@@ -362,7 +362,7 @@ Los colaboradores son muy bienvenidos: correcciones de las compilaciones **macOS
 
 Hago software libre e investigo en IA; casi todo lo que creo es gratuito. Las donaciones me permiten crear e investigar más.
 
-**[Todas las formas de apoyar](DONATE.md)** | **[dalink.to/nerual_dreming](https://dalink.to/nerual_dreming)** | **[boosty.to/neuro_art](https://boosty.to/neuro_art)**
+**[Todas las formas de apoyar](DONATE.md)** | **[dalink.to/nerual_dreming](https://dalink.to/nerual_dreming)** | **[boosty.to/neuro_art](https://boosty.to/neuro_art)** | **[lava.top/timoncool](https://app.lava.top/timoncool)**
 
 - **BTC:** `1E7dHL22RpyhJGVpcvKdbyZgksSYkYeEBC`
 - **ETH (ERC20):** `0xb5db65adf478983186d4897ba92fe2c25c594a0c`

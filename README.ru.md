@@ -362,7 +362,7 @@ cd desktop && npm install && npx tauri build            # 3) оболочка (T
 
 Я делаю открытый софт и занимаюсь ИИ-исследованиями — большая часть того, что я делаю, доступна бесплатно. Донаты позволяют делать и исследовать больше.
 
-**[Все способы поддержать](DONATE.md)** | **[dalink.to/nerual_dreming](https://dalink.to/nerual_dreming)** | **[boosty.to/neuro_art](https://boosty.to/neuro_art)**
+**[Все способы поддержать](DONATE.md)** | **[dalink.to/nerual_dreming](https://dalink.to/nerual_dreming)** | **[boosty.to/neuro_art](https://boosty.to/neuro_art)** | **[lava.top/timoncool](https://app.lava.top/timoncool)**
 
 - **BTC:** `1E7dHL22RpyhJGVpcvKdbyZgksSYkYeEBC`
 - **ETH (ERC20):** `0xb5db65adf478983186d4897ba92fe2c25c594a0c`

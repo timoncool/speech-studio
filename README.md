@@ -367,7 +367,7 @@ Collaborators are very welcome: fixes to the **macOS and Linux** builds, **AMD a
 
 I build open-source software and do AI research — most of what I make is freely available. Donations let me build and research more.
 
-**[All the ways to support](DONATE.md)** | **[dalink.to/nerual_dreming](https://dalink.to/nerual_dreming)** | **[boosty.to/neuro_art](https://boosty.to/neuro_art)**
+**[All the ways to support](DONATE.md)** | **[dalink.to/nerual_dreming](https://dalink.to/nerual_dreming)** | **[boosty.to/neuro_art](https://boosty.to/neuro_art)** | **[lava.top/timoncool](https://app.lava.top/timoncool)**
 
 - **BTC:** `1E7dHL22RpyhJGVpcvKdbyZgksSYkYeEBC`
 - **ETH (ERC20):** `0xb5db65adf478983186d4897ba92fe2c25c594a0c`
