@@ -85,7 +85,7 @@ fn engine_for(p: &ListenPaths, project: &ListenProject, lang: &str) -> Result<En
             if !crate::engines::tcpp_asr::knows(model, lang) {
                 return Err(t!("listen-gguf-lang", engine = model.name, lang = lang.to_string()));
             }
-            Ok(Engine::Local(choice.clone(), if model.id == "nemotron" { "nemotron" } else { "parakeet" }))
+            Ok(Engine::Local(choice.clone(), if model.id == "nemotron" { "nemotron" } else if model.id.starts_with("gigaam") { "gigaam" } else { "parakeet" }))
         }
         crate::engines::models::AsrChoice::Server { model, .. } => {
             if !dub_asr::tcpp::model_path(&p.models_root, model).is_file() {
@@ -94,7 +94,7 @@ fn engine_for(p: &ListenPaths, project: &ListenProject, lang: &str) -> Result<En
             if !crate::engines::tcpp_asr::knows(model, lang) {
                 return Err(t!("listen-gguf-lang", engine = model.name, lang = lang.to_string()));
             }
-            Ok(Engine::Local(choice.clone(), if model.id == "nemotron" { "nemotron" } else { "parakeet" }))
+            Ok(Engine::Local(choice.clone(), if model.id == "nemotron" { "nemotron" } else if model.id.starts_with("gigaam") { "gigaam" } else { "parakeet" }))
         }
     }
 }

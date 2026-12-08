@@ -8,6 +8,8 @@ const VARIANT_SLOT: Record<string, [string, string]> = {
   "qwen3-tts": ["qwen_tts_quant", "Q4_K_M"], "qwen3-tts-q8_0": ["qwen_tts_quant", "Q8_0"],
   parakeet: ["asr", "int8"],
   "parakeet-ultra": ["asr", "ultra-int8"],
+  "asr-gguf-gigaam-v4": ["asr", "v4"],
+  "asr-gguf-gigaam-multilingual": ["asr", "multilingual"],
   gemma: ["mt", "q4_0"], "gemma-q5_0": ["mt", "q5_0"], "gemma-q6_k": ["mt", "q6_k"], "gemma-q8_0": ["mt", "q8_0"],
   roformer: ["sep", "Q8_0"], "roformer-q5": ["sep", "Q5_0"], "roformer-q4": ["sep", "Q4_0"],
 };
@@ -15,9 +17,14 @@ const VARIANT_SLOT: Record<string, [string, string]> = {
 export const activeVariantId = (ids: string[], sel: Selection): string | undefined =>
   ids.find((id) => { const m = VARIANT_SLOT[id]; return !!m && sel[m[0]] === m[1]; });
 
-export type VariantI18n = Record<string, { label: "asrVariant.int8" | "asrVariant.ultraInt8"; hint: "asrVariant.int8Hint" | "asrVariant.ultraInt8Hint" }>;
+export type VariantI18n = Record<string, { label: "asrVariant.int8" | "asrVariant.ultraInt8" | "asrVariant.gigaamV4" | "asrVariant.gigaamMultilingual"; hint: "asrVariant.int8Hint" | "asrVariant.ultraInt8Hint" | "asrVariant.gigaamV4Hint" | "asrVariant.gigaamMultilingualHint" }>;
 // Варианты Parakeet (GGUF Q8_0 на transcribe.cpp): базовая модель NVIDIA и Ultra — её дообученная Moondream версия.
 export const ASR_VARIANT_I18N: VariantI18n = {
   parakeet: { label: "asrVariant.int8", hint: "asrVariant.int8Hint" },
   "parakeet-ultra": { label: "asrVariant.ultraInt8", hint: "asrVariant.ultraInt8Hint" },
+};
+// Варианты GigaAM (Сбер) на audio.cpp: v4 — русский, Multilingual v2 — 21 язык.
+export const GIGAAM_VARIANT_I18N: VariantI18n = {
+  "asr-gguf-gigaam-v4": { label: "asrVariant.gigaamV4", hint: "asrVariant.gigaamV4Hint" },
+  "asr-gguf-gigaam-multilingual": { label: "asrVariant.gigaamMultilingual", hint: "asrVariant.gigaamMultilingualHint" },
 };

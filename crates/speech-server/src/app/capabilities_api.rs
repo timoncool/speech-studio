@@ -45,9 +45,9 @@ pub(super) async fn capabilities(State(st): State<AppState>) -> Json<Value> {
         "ffmpeg": ffmpeg,
         "languages": langs,
         "modes": ["speech","listening"],
-        // ASR: parakeet | nemotron | whisper (CrisperWhisper 2.0 turbo).
+        // ASR: parakeet | nemotron | gigaam | whisper (CrisperWhisper 2.0 turbo).
         "selection": sel,
-        "asr_engines": ["parakeet","nemotron","whisper"],
+        "asr_engines": ["parakeet","nemotron","gigaam","whisper"],
         // Видимые лимиты RAM (настройки, не авто-магия): против OOM на слабой памяти. "0" = авто (дефолт).
         "llama_ubatches": ["0","512","256","128"],      // prefill-батч Gemma (меньше = меньше RAM)
         "higgs_ref_secs_opts": ["12","8","6","4"],       // длина реф-клипа клона (сек; <12 спасает 32ГБ)

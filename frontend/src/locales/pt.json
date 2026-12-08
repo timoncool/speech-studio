@@ -465,7 +465,11 @@
     "int8": "v3 · Q8_0",
     "int8Hint": "Modelo base da NVIDIA, quantização Q8_0 — rápido e leve (~0,7 GB)",
     "ultraInt8": "Ultra · Q8_0",
-    "ultraInt8Hint": "Versão do modelo base ajustada pela Moondream, quantizada: menos erros de reconhecimento, os mesmos 25 idiomas · Q8_0 ~0,7 GB"
+    "ultraInt8Hint": "Versão do modelo base ajustada pela Moondream, quantizada: menos erros de reconhecimento, os mesmos 25 idiomas · Q8_0 ~0,7 GB",
+    "gigaamV4": "v4 · Q6_K",
+    "gigaamV4Hint": "Russo com pontuação, o mais preciso na fala russa (Sber) · Q6_K ~0,2 GB",
+    "gigaamMultilingual": "Multilingual v2 · Q4_K_M",
+    "gigaamMultilingualHint": "21 idiomas com pontuação, entre eles russo, Ásia Central e Cáucaso (Sber) · Q4_K_M ~0,5 GB"
   },
   "units": {
     "gb": "GB",
@@ -1712,11 +1716,13 @@
     "engine_default": "Como nas Configurações",
     "engine_parakeet": "Parakeet (GPU, rápido)",
     "engine_nemotron": "Nemotron 3.5 (GPU, 28 idiomas)",
+    "engine_gigaam": "GigaAM (GPU, russo)",
     "engine_whisper": "CrisperWhisper (99 idiomas)",
     "engine_openrouter": "OpenRouter (nuvem)",
     "engineHint_default": "O reconhecedor de Configurações → Modelos; se for o Parakeet e o idioma da gravação não estiver entre os 25 dele (europeus), o CrisperWhisper reconhece.",
     "engineHint_parakeet": "Parakeet TDT: rápido na placa de vídeo, tempos de palavras exatos, 25 idiomas europeus e russo.",
     "engineHint_nemotron": "Nemotron 3.5 ASR da NVIDIA: na placa de vídeo, 28 idiomas com pontuação, entre eles russo, chinês e japonês; é baixado sozinho na primeira vez que é usado.",
+    "engineHint_gigaam": "GigaAM da Sber: na placa de vídeo, o mais preciso na fala russa, com pontuação; v4 é russo, Multilingual v2 acrescenta 20 idiomas (escolha em Configurações → Modelos). É baixado sozinho na primeira vez que é usado.",
     "engineHint_whisper": "CrisperWhisper: cerca de 99 idiomas, mais lento; inventa texto no silêncio com mais frequência, o filtro abaixo pega isso.",
     "engineHint_openrouter": "Um modelo na nuvem do catálogo do OpenRouter: pago, precisa da chave; tempos de palavras aproximados.",
     "cloudModelDefault": "O modelo escolhido em Nuvem",

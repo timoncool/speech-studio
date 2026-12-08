@@ -1283,6 +1283,28 @@ pub fn manifest() -> Vec<Component> {
             markers: &[Marker { rel: "models/asr-gguf-nemotron/nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf", expect: 751_094_240 }],
             external_url: None,
         },
+        Component {
+            id: "asr-gguf-gigaam-v4",
+            name: "GigaAM v4 (GGUF Q6_K)".into(),
+            purpose: t!("setup-comp-asr-gguf-gigaam-v4-purpose"),
+            requirement: Requirement::Optional,
+            delivery: Delivery::Download,
+            size: 198_385_536,
+            files: &[FileSpec { url: "https://huggingface.co/handy-computer/gigaam-v4-e2e-rnnt-gguf/resolve/442d9ac7b0e71f6db48ad8021600a51bf48509c8/gigaam-v4-e2e-rnnt-Q6_K.gguf", dest_rel: "models/asr-gguf-gigaam-v4/gigaam-v4-e2e-rnnt-Q6_K.gguf", size: 198_385_536, sha256: "2a026b8f602b657009440404c58babff079ca459d947f2af9b481e6e0cb2a38b", extract: Extract::None }],
+            markers: &[Marker { rel: "models/asr-gguf-gigaam-v4/gigaam-v4-e2e-rnnt-Q6_K.gguf", expect: 198_385_536 }],
+            external_url: None,
+        },
+        Component {
+            id: "asr-gguf-gigaam-multilingual",
+            name: "GigaAM Multilingual v2 (GGUF Q4_K_M)".into(),
+            purpose: t!("setup-comp-asr-gguf-gigaam-multilingual-purpose"),
+            requirement: Requirement::Optional,
+            delivery: Delivery::Download,
+            size: 465_101_952,
+            files: &[FileSpec { url: "https://huggingface.co/handy-computer/gigaam-multilingual-v2-e2e-rnnt-gguf/resolve/900498822f139362454a97a487a9e9778ca57b01/gigaam-multilingual-v2-e2e-rnnt-Q4_K_M.gguf", dest_rel: "models/asr-gguf-gigaam-multilingual/gigaam-multilingual-v2-e2e-rnnt-Q4_K_M.gguf", size: 465_101_952, sha256: "787de12c943d14c947376447260da75272e92a1ff3eb981203b3985fb82379b6", extract: Extract::None }],
+            markers: &[Marker { rel: "models/asr-gguf-gigaam-multilingual/gigaam-multilingual-v2-e2e-rnnt-Q4_K_M.gguf", expect: 465_101_952 }],
+            external_url: None,
+        },
         // ── Whisper: CrisperWhisper 2.0 turbo (nyralabs, лицензия nyra health Non-Commercial, LICENSE.md рядом) ──
         // Репозиторий Hugging Face как есть, ревизия закреплена: audio.cpp читает папку. Идёт в audiocpp_server студии.
         Component {
@@ -1898,6 +1920,8 @@ fn vram_estimate(id: &str) -> u64 {
         "parakeet" => gb(1.1),
         "parakeet-ultra" => gb(1.1),
         "asr-gguf-nemotron" => gb(1.5),
+        "asr-gguf-gigaam-v4" => gb(0.6),
+        "asr-gguf-gigaam-multilingual" => gb(1.0),
         "supertonic3" => gb(0.6),
         "audio8" => gb(2.0),
         "qwen3-tts" => gb(2.8),

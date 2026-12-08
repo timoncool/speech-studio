@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ASR_VARIANT_I18N, activeVariantId, type VariantI18n } from "../../lib/modelVariants";
+import { ASR_VARIANT_I18N, GIGAAM_VARIANT_I18N, activeVariantId, type VariantI18n } from "../../lib/modelVariants";
 import { useTranslation } from "react-i18next";
 import { Download, FolderDown, RefreshCw, X } from "lucide-react";
 import { api, llmProviderOf, SELECTION_CHANGED, slot, SetupError, type Capabilities, type SetupComponent } from "../../lib/api";
@@ -28,7 +28,7 @@ export default function ModelsSection({ part = "models" }: { part?: "models" | "
   const { t } = useTranslation();
   const errText = useDownloadErrorText();
   const gpuReasonText = useGpuReasonText();
-  // Выбор ASR-движка (parakeet | nemotron | whisper = CrisperWhisper) — из capabilities.selection.
+  // Выбор ASR-движка (parakeet | nemotron | gigaam | whisper = CrisperWhisper) — из capabilities.selection.
   const [cap, setCap] = useState<Capabilities | null>(null);
   const [asrEngine, setAsrEngine] = useState<string>("parakeet");
   const [dramaVram, setDramaVram] = useState<string>("0");
@@ -368,7 +368,7 @@ export default function ModelsSection({ part = "models" }: { part?: "models" | "
       {group(t("settings.roleAsr"), <>
         {/* Модель ASR — одна кнопка на модель: Parakeet-TDT и Nemotron 3.5 на transcribe.cpp, CrisperWhisper в audiocpp_server, OpenRouter (облако). */}
         <div className="flex gap-1 mb-1.5">
-          {[{ id: "parakeet", label: "Parakeet-TDT", cloud: false }, { id: "nemotron", label: "Nemotron 3.5", cloud: false }, { id: "whisper", label: "CrisperWhisper", cloud: false }, { id: "openrouter", label: "OpenRouter", cloud: true }].map((e) => {
+          {[{ id: "parakeet", label: "Parakeet-TDT", cloud: false }, { id: "nemotron", label: "Nemotron 3.5", cloud: false }, { id: "gigaam", label: "GigaAM", cloud: false }, { id: "whisper", label: "CrisperWhisper", cloud: false }, { id: "openrouter", label: "OpenRouter", cloud: true }].map((e) => {
             const asrCloud = selv("or_asr_on") === "1";
             const active = e.cloud ? asrCloud : (!asrCloud && asrEngine === e.id);
             const dis = e.cloud && !hasOrKey;
@@ -396,6 +396,11 @@ export default function ModelsSection({ part = "models" }: { part?: "models" | "
           <>
             {rowOf(["transcribe-engine", "transcribe-engine-vulkan", "transcribe-engine-cpu"].find((x) => get(x)?.requirement === "required") ?? "transcribe-engine")}
             {rowOf("asr-gguf-nemotron")}
+          </>
+        ) : asrEngine === "gigaam" ? (
+          <>
+            {rowOf(["transcribe-engine", "transcribe-engine-vulkan", "transcribe-engine-cpu"].find((x) => get(x)?.requirement === "required") ?? "transcribe-engine")}
+            {variantPicker("GigaAM", ["asr-gguf-gigaam-v4", "asr-gguf-gigaam-multilingual"], GIGAAM_VARIANT_I18N)}
           </>
         ) : (
           <>

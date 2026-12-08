@@ -14,6 +14,8 @@ pub fn component_selection(id: &str) -> Vec<(&'static str, String)> {
         "parakeet" => vec![("asr_engine", "parakeet".into()), ("asr", "int8".into())],
         "parakeet-ultra" => vec![("asr_engine", "parakeet".into()), ("asr", "ultra-int8".into())],
         "asr-gguf-nemotron" => vec![("asr_engine", "nemotron".into())],
+        "asr-gguf-gigaam-v4" => vec![("asr_engine", "gigaam".into()), ("asr", "v4".into())],
+        "asr-gguf-gigaam-multilingual" => vec![("asr_engine", "gigaam".into()), ("asr", "multilingual".into())],
         "crisperwhisper-turbo" => vec![("asr_engine", "whisper".into())],
         "gemma" => vec![("mt", "q4_0".into())],
         "gemma-q5_0" => vec![("mt", "q5_0".into())],

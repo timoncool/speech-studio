@@ -17,12 +17,15 @@ pub const DIAR: &str = "nemotron-diar";
 pub const HIGGS: &str = "higgs";
 pub const NEMOTRON: &str = "nemotron";
 pub const PARAKEET: &str = "parakeet-v3";
+pub const GIGAAM: &str = "gigaam-v4";
+pub const GIGAAM_MULTILINGUAL: &str = "gigaam-multilingual";
 pub const SUPERTONIC: &str = "supertonic";
 pub const AUDIO8: &str = "audio8";
 
-/// The models of transcribe.cpp's catalogue the server runs, reading their GGUF in place: Parakeet TDT v3 and Nemotron
-/// 3.5. Parakeet Ultra stays on transcribe.cpp: audio.cpp does not read its built-in VAD head.
-pub const SERVER_ASR: [&str; 2] = [PARAKEET, NEMOTRON];
+/// The models of transcribe.cpp's catalogue the server runs, reading their GGUF in place: Parakeet TDT v3, Nemotron
+/// 3.5 and GigaAM v4 and Multilingual v2. Parakeet Ultra stays on transcribe.cpp: audio.cpp does not read its built-in
+/// VAD head.
+pub const SERVER_ASR: [&str; 4] = [PARAKEET, NEMOTRON, GIGAAM, GIGAAM_MULTILINGUAL];
 
 /// The CrisperWhisper folder under the models root (the Hugging Face repository as it is; audio.cpp reads the folder).
 pub const CRISPERWHISPER_DIR: &str = "crisperwhisper2-turbo";
@@ -191,7 +194,11 @@ fn models(models_root: &Path) -> Vec<ModelEntry> {
         let Some(model) = crate::engines::tcpp_asr::model(id) else { continue };
         let gguf = dub_asr::tcpp::model_path(models_root, model);
         if gguf.is_file() {
-            out.push(if id == NEMOTRON { ModelEntry::nemotron_asr(id, &gguf) } else { ModelEntry::parakeet_tdt(id, &gguf) });
+            out.push(match id {
+                NEMOTRON => ModelEntry::nemotron_asr(id, &gguf),
+                GIGAAM | GIGAAM_MULTILINGUAL => ModelEntry::gigaam_asr(id, &gguf),
+                _ => ModelEntry::parakeet_tdt(id, &gguf),
+            });
         }
     }
     out

@@ -201,6 +201,7 @@ fn models_in_use(mroot: &Path, stages: &[&str]) -> Vec<String> {
             "asr" if models::openrouter_asr_on(mroot) => format!("asr:openrouter:{}", slot("or_asr")),
             "asr" if slot("asr_engine") == "whisper" => "asr:crisperwhisper-turbo".to_string(),
             "asr" if slot("asr_engine") == "nemotron" => "asr:nemotron-3.5-int8".to_string(),
+            "asr" if slot("asr_engine") == "gigaam" => format!("asr:gigaam-{}", if slot("asr") == "multilingual" { "multilingual-v2" } else { "v4" }),
             "asr" if slot("asr_engine").starts_with("gguf-") => format!("asr:{}", slot("asr_engine")),
             "asr" => format!("asr:parakeet-{}", slot("asr")),
             "sep" => format!("sep:roformer-{}", slot("sep")),

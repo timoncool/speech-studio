@@ -575,7 +575,7 @@ pub async fn listen_start(State(st): State<AppState>, headers: HeaderMap, body: 
     if let Some(pid) = crate::listening::recording().filter(|_| crate::listening::recognition::state()["running"] == true) {
         let engine = body.get("engine").and_then(Value::as_str).filter(|e| !e.is_empty()).map(str::to_string);
         if let Some(engine) = engine {
-            if !matches!(engine.as_str(), "parakeet" | "nemotron" | "whisper") {
+            if !matches!(engine.as_str(), "parakeet" | "nemotron" | "gigaam" | "whisper") {
                 return refuse(StatusCode::BAD_REQUEST, "bad_engine", t!("listen-live-engine", engine = engine));
             }
             let (root, models, asked) = (st.repo_root.clone(), st.models_root.clone(), engine.clone());

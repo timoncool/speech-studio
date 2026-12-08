@@ -465,7 +465,11 @@
     "int8": "v3 · Q8_0",
     "int8Hint": "NVIDIA 基础模型，Q8_0 量化——快速轻量（约 0.7 GB）",
     "ultraInt8": "Ultra · Q8_0",
-    "ultraInt8Hint": "Moondream 在基础模型上微调并量化的版本：识别错误更少，同样支持 25 种语言 · Q8_0 约 0.7 GB"
+    "ultraInt8Hint": "Moondream 在基础模型上微调并量化的版本：识别错误更少，同样支持 25 种语言 · Q8_0 约 0.7 GB",
+    "gigaamV4": "v4 · Q6_K",
+    "gigaamV4Hint": "带标点的俄语，俄语语音最准确（Sber）· Q6_K 约 0.2 GB",
+    "gigaamMultilingual": "Multilingual v2 · Q4_K_M",
+    "gigaamMultilingualHint": "21 种带标点的语言，包括俄语、中亚和高加索语言（Sber）· Q4_K_M 约 0.5 GB"
   },
   "units": {
     "gb": "GB",
@@ -1712,11 +1716,13 @@
     "engine_default": "与设置相同",
     "engine_parakeet": "Parakeet（显卡，快速）",
     "engine_nemotron": "Nemotron 3.5（显卡，28 种语言）",
+    "engine_gigaam": "GigaAM（显卡，俄语）",
     "engine_whisper": "CrisperWhisper（99 种语言）",
     "engine_openrouter": "OpenRouter（云端）",
     "engineHint_default": "使用“设置 → 模型”中选择的识别器；若为 Parakeet 而录音语言不在其支持的 25 种（欧洲）语言中，则改用 CrisperWhisper 识别。",
     "engineHint_parakeet": "Parakeet TDT：显卡上速度快，词时间精确，支持 25 种欧洲语言和俄语。",
     "engineHint_nemotron": "NVIDIA 的 Nemotron 3.5 ASR：在显卡上运行，支持 28 种语言并带标点，包括俄语、中文和日语；首次使用时会自动下载。",
+    "engineHint_gigaam": "Sber 的 GigaAM：在显卡上运行，俄语语音最准确，带标点；v4 为俄语，Multilingual v2 另支持 20 种语言（在“设置 → 模型”中选择）。首次使用时会自动下载。",
     "engineHint_whisper": "CrisperWhisper：约 99 种语言，较慢；更常在静音处编造文本，下面的过滤器会处理。",
     "engineHint_openrouter": "OpenRouter 目录中的云端模型：付费，需要密钥；词时间为近似值。",
     "cloudModelDefault": "在“云端”中选择的模型",

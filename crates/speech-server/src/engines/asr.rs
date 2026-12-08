@@ -139,8 +139,8 @@ pub fn build_engine(choice: &AsrChoice, prompt: Option<String>) -> Result<Box<dy
         }
         AsrChoice::Server { repo_root, models_root, choice, model, .. } => {
             let id = model.id;
-            // Nemotron is told the language; Parakeet finds it itself
-            let language = if id == crate::engines::acpp::NEMOTRON { dub_asr::acpp::Language::Told } else { dub_asr::acpp::Language::Own };
+            // Nemotron and GigaAM Multilingual are told the language; Parakeet and GigaAM v4 find it themselves
+            let language = if matches!(id, crate::engines::acpp::NEMOTRON | crate::engines::acpp::GIGAAM_MULTILINGUAL) { dub_asr::acpp::Language::Told } else { dub_asr::acpp::Language::Own };
             let server = crate::engines::acpp::server(repo_root, models_root, crate::engines::acpp::build_for(choice)?, id)?;
             Box::new(ServerUnloading(dub_asr::acpp::AcppAsr::new(server, id, language), id))
         }

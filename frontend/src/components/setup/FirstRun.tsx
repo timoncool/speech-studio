@@ -51,7 +51,7 @@ function needs(id: string, s: SetupStatus): string[] {
   };
   if (id.startsWith("higgs")) return ["higgs-engine"];
   if (id.startsWith("qwen3-tts")) return ["qwen3-tts-engine"];
-  if (id.startsWith("parakeet") || id === "asr-gguf-nemotron") {
+  if (id.startsWith("parakeet") || id === "asr-gguf-nemotron" || id.startsWith("asr-gguf-gigaam")) {
     // the build the server owes for this computer (CUDA, Vulkan or the processor)
     const owed = ["transcribe-engine", "transcribe-engine-vulkan", "transcribe-engine-cpu"].find((x) => s.components.find((c) => c.id === x)?.requirement === "required");
     return [owed ?? build("transcribe-engine", "transcribe-engine-cpu"), "langid", "silero-vad"];

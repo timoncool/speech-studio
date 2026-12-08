@@ -465,7 +465,11 @@
     "int8": "v3 · Q8_0",
     "int8Hint": "NVIDIA base model, Q8_0 quant — fast and light (~0.7 GB)",
     "ultraInt8": "Ultra · Q8_0",
-    "ultraInt8Hint": "Moondream fine-tune of the base model, quantized: fewer recognition errors, same 25 languages · Q8_0 ~0.7 GB"
+    "ultraInt8Hint": "Moondream fine-tune of the base model, quantized: fewer recognition errors, same 25 languages · Q8_0 ~0.7 GB",
+    "gigaamV4": "v4 · Q6_K",
+    "gigaamV4Hint": "Russian with punctuation, the most accurate on Russian speech (Sber) · Q6_K ~0.2 GB",
+    "gigaamMultilingual": "Multilingual v2 · Q4_K_M",
+    "gigaamMultilingualHint": "21 languages with punctuation, Russian, Central Asia and the Caucasus among them (Sber) · Q4_K_M ~0.5 GB"
   },
   "units": {
     "gb": "GB",
@@ -1712,11 +1716,13 @@
     "engine_default": "As in Settings",
     "engine_parakeet": "Parakeet (GPU, fast)",
     "engine_nemotron": "Nemotron 3.5 (GPU, 28 languages)",
+    "engine_gigaam": "GigaAM (GPU, Russian)",
     "engine_whisper": "CrisperWhisper (99 languages)",
     "engine_openrouter": "OpenRouter (cloud)",
     "engineHint_default": "The recogniser chosen in Settings → Models; when that is Parakeet and the recording's language is not one of its 25 (European), CrisperWhisper recognises it.",
     "engineHint_parakeet": "Parakeet TDT: fast on the video card, exact word times, 25 European languages and Russian.",
     "engineHint_nemotron": "Nemotron 3.5 ASR by NVIDIA: on the video card, 28 languages with punctuation, Russian, Chinese and Japanese among them; it downloads itself the first time it is used.",
+    "engineHint_gigaam": "GigaAM by Sber: on the video card, the most accurate on Russian speech, with punctuation; v4 is Russian, Multilingual v2 adds 20 languages (pick it in Settings → Models). It downloads itself the first time it is used.",
     "engineHint_whisper": "CrisperWhisper: about 99 languages, slower; it makes up text on silence more often, the filter below catches it.",
     "engineHint_openrouter": "A cloud model from the OpenRouter catalogue: paid, needs the key; word times are approximate.",
     "cloudModelDefault": "The model chosen in Cloud",

@@ -27,7 +27,7 @@ export default function ListenSettings({ project, onChange, onClose }: { project
   }, []);
   const effective = s.engine || studioAsr;
   const whisper = effective === "whisper";
-  const local = effective === "parakeet" || effective === "nemotron";
+  const local = effective === "parakeet" || effective === "nemotron" || effective === "gigaam";
   const vad = { ...VAD_DEFAULTS, ...s.vad };
   const setVad = (patch: Partial<VadConfig>) => set({ vad: { ...vad, ...patch } });
   const vadFields: { key: keyof VadConfig; step: number; min: number; max: number }[] = [

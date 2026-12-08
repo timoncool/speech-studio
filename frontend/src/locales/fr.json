@@ -465,7 +465,11 @@
     "int8": "v3 · Q8_0",
     "int8Hint": "Modèle de base NVIDIA, quantification Q8_0 — rapide et léger (~0,7 Go)",
     "ultraInt8": "Ultra · Q8_0",
-    "ultraInt8Hint": "Version du modèle de base affinée par Moondream, quantifiée : moins d'erreurs de reconnaissance, les mêmes 25 langues · Q8_0 ~0,7 Go"
+    "ultraInt8Hint": "Version du modèle de base affinée par Moondream, quantifiée : moins d'erreurs de reconnaissance, les mêmes 25 langues · Q8_0 ~0,7 Go",
+    "gigaamV4": "v4 · Q6_K",
+    "gigaamV4Hint": "Russe avec ponctuation, le plus précis sur la parole russe (Sber) · Q6_K ~0,2 Go",
+    "gigaamMultilingual": "Multilingual v2 · Q4_K_M",
+    "gigaamMultilingualHint": "21 langues avec ponctuation, dont le russe, l'Asie centrale et le Caucase (Sber) · Q4_K_M ~0,5 Go"
   },
   "units": {
     "gb": "Go",
@@ -1712,11 +1716,13 @@
     "engine_default": "Comme dans Réglages",
     "engine_parakeet": "Parakeet (GPU, rapide)",
     "engine_nemotron": "Nemotron 3.5 (GPU, 28 langues)",
+    "engine_gigaam": "GigaAM (GPU, russe)",
     "engine_whisper": "CrisperWhisper (99 langues)",
     "engine_openrouter": "OpenRouter (cloud)",
     "engineHint_default": "Le reconnaisseur de Réglages → Modèles ; si c’est Parakeet et que la langue de l’enregistrement n’est pas parmi ses 25 (européennes), CrisperWhisper reconnaît.",
     "engineHint_parakeet": "Parakeet TDT : rapide sur la carte graphique, horaires des mots exacts, 25 langues européennes et le russe.",
     "engineHint_nemotron": "Nemotron 3.5 ASR de NVIDIA : sur la carte graphique, 28 langues avec ponctuation, dont le russe, le chinois et le japonais ; il se télécharge tout seul à la première utilisation.",
+    "engineHint_gigaam": "GigaAM de Sber : sur la carte graphique, le plus précis sur la parole russe, avec ponctuation ; v4 est russe, Multilingual v2 ajoute 20 langues (au choix dans Paramètres → Modèles). Il se télécharge tout seul à la première utilisation.",
     "engineHint_whisper": "CrisperWhisper : environ 99 langues, plus lent ; invente plus souvent du texte sur le silence, le filtre ci-dessous le repère.",
     "engineHint_openrouter": "Un modèle cloud du catalogue OpenRouter : payant, demande la clé ; horaires des mots approximatifs.",
     "cloudModelDefault": "Le modèle choisi dans Cloud",
