@@ -136,6 +136,16 @@ pub async fn record_start(State(st): State<AppState>, headers: HeaderMap, body: 
             return r;
         }
     }
+    // a request dropped while the microphone opens would leave it on with no recording to stop it: the opening runs to
+    // its end on its own task
+    match tokio::spawn(open_recording(st, device, live, lang, engine)).await {
+        Ok(r) => r,
+        Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()),
+    }
+}
+
+
+async fn open_recording(st: AppState, device: Option<String>, live: bool, lang: String, engine: String) -> Response {
     let pid = crate::platform::ids::new_id();
     let dir = crate::listening::project_dir(&st.workspace, &pid);
     if let Err(e) = std::fs::create_dir_all(&dir) {
