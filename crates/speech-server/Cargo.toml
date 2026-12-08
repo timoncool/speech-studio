@@ -9,17 +9,17 @@ description = "axum-сервис Speech Studio: озвучка (Speech) и ра�
 tempfile = "3"
 trash = "5"
 fluent-templates = "0.15.1"
-dub-core = { git = "https://github.com/timoncool/dub-studio", rev = "5ae0051bae18d98095985411fe9def9503631d24", features = ["ort"] }
-dub-asr = { git = "https://github.com/timoncool/dub-studio", rev = "5ae0051bae18d98095985411fe9def9503631d24", features = ["cuda"] }
-dub-tcpp = { git = "https://github.com/timoncool/dub-studio", rev = "5ae0051bae18d98095985411fe9def9503631d24" }
-acpp-server = { git = "https://github.com/timoncool/dub-studio", rev = "5ae0051bae18d98095985411fe9def9503631d24", features = ["langid"] }
-dub-llm = { git = "https://github.com/timoncool/dub-studio", rev = "5ae0051bae18d98095985411fe9def9503631d24" }
-dub-translate = { git = "https://github.com/timoncool/dub-studio", rev = "5ae0051bae18d98095985411fe9def9503631d24" }
-dub-captions = { git = "https://github.com/timoncool/dub-studio", rev = "5ae0051bae18d98095985411fe9def9503631d24" }
-dub-sep = { git = "https://github.com/timoncool/dub-studio", rev = "5ae0051bae18d98095985411fe9def9503631d24" }
-dub-faces = { git = "https://github.com/timoncool/dub-studio", rev = "5ae0051bae18d98095985411fe9def9503631d24" }
+dub-core = { git = "https://github.com/timoncool/dub-studio", rev = "87d0884f979ed9fce3bba1f4044b92bd430b5037", features = ["ort"] }
+dub-asr = { git = "https://github.com/timoncool/dub-studio", rev = "87d0884f979ed9fce3bba1f4044b92bd430b5037", features = ["cuda"] }
+dub-tcpp = { git = "https://github.com/timoncool/dub-studio", rev = "87d0884f979ed9fce3bba1f4044b92bd430b5037" }
+acpp-server = { git = "https://github.com/timoncool/dub-studio", rev = "87d0884f979ed9fce3bba1f4044b92bd430b5037", features = ["langid"] }
+dub-llm = { git = "https://github.com/timoncool/dub-studio", rev = "87d0884f979ed9fce3bba1f4044b92bd430b5037" }
+dub-translate = { git = "https://github.com/timoncool/dub-studio", rev = "87d0884f979ed9fce3bba1f4044b92bd430b5037" }
+dub-captions = { git = "https://github.com/timoncool/dub-studio", rev = "87d0884f979ed9fce3bba1f4044b92bd430b5037" }
+dub-sep = { git = "https://github.com/timoncool/dub-studio", rev = "87d0884f979ed9fce3bba1f4044b92bd430b5037" }
+dub-faces = { git = "https://github.com/timoncool/dub-studio", rev = "87d0884f979ed9fce3bba1f4044b92bd430b5037" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-drama = { git = "https://github.com/timoncool/dub-studio", rev = "5ae0051bae18d98095985411fe9def9503631d24" }
+drama = { git = "https://github.com/timoncool/dub-studio", rev = "87d0884f979ed9fce3bba1f4044b92bd430b5037" }
 hound = "3"
 axum = { version = "0.8", features = ["multipart"] }
 tower = { version = "0.5", features = ["util"] }
@@ -120,7 +120,7 @@ libc = "0.2"
 
 [dev-dependencies]
 # Поддельный HTTP-сервер для тестов провайдеров.
-dub-llm = { git = "https://github.com/timoncool/dub-studio", rev = "5ae0051bae18d98095985411fe9def9503631d24", features = ["test-support"] }
+dub-llm = { git = "https://github.com/timoncool/dub-studio", rev = "87d0884f979ed9fce3bba1f4044b92bd430b5037", features = ["test-support"] }
 
 # The README download tables (scripts/readme-downloads.rs), checked or rewritten from what the app downloads.
 [[example]]
