@@ -743,10 +743,12 @@ pub(super) fn person_lines(state: &Value) -> (Vec<Value>, usize) {
 }
 
 /// GET /speech/listen/next?after=N&seconds=S — the person's lines after the first N, waiting up to S seconds (at most 55)
-/// for one; `heard` is how many lines there are to get, so the next call asks after it.
+/// for one; `heard` is how many lines there are to get, so the next call asks after it. With `draft_after=K` it also
+/// answers as soon as the phrase being said gives a draft numbered above K (`draft`: what it says so far at a short pause).
 pub async fn listen_next(axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>) -> Json<Value> {
     let after: usize = q.get("after").and_then(|v| v.parse().ok()).unwrap_or(0);
     let seconds: u64 = q.get("seconds").and_then(|v| v.parse().ok()).unwrap_or(30).min(55);
+    let draft_after: Option<u64> = q.get("draft_after").and_then(|v| v.parse().ok());
     let until = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
     loop {
         let state = crate::listening::recognition::state();
@@ -766,8 +768,9 @@ pub async fn listen_next(axum::extract::Query(q): axum::extract::Query<HashMap<S
         let running = state["running"].as_bool().unwrap_or(false);
         // a recogniser that broke hears nothing more: the agent learns it now, not after the wait
         let broken = !state["error"].is_null();
-        if !fresh.is_empty() || !running || broken || std::time::Instant::now() >= until {
-            return Json(json!({ "lines": fresh, "heard": heard, "gated": gated, "partial": state["partial"], "listening": running, "error": state["error"] }));
+        let new_draft = draft_after.is_some_and(|k| state["draft"]["n"].as_u64().is_some_and(|n| n > k));
+        if !fresh.is_empty() || new_draft || !running || broken || std::time::Instant::now() >= until {
+            return Json(json!({ "lines": fresh, "heard": heard, "gated": gated, "partial": state["partial"], "draft": state["draft"], "listening": running, "error": state["error"] }));
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }

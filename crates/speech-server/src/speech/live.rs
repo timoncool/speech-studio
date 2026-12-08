@@ -589,12 +589,16 @@ mod tests {
         phrase.chunk(&[0.5, -0.5], 24_000);
         phrase.restart();
         phrase.end(true);
-        let kinds: Vec<String> = (0..5).map(|_| rx.try_recv().unwrap()["kind"].as_str().unwrap().to_string()).collect();
+        // other tests run at the same time on the same channel: only this phrase's events count
+        let kinds: Vec<String> = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|ev| ev["project"] == "p1")
+            .map(|ev| ev["kind"].as_str().unwrap().to_string())
+            .collect();
         assert_eq!(kinds, ["start", "chunk", "chunk", "restart", "end"]);
         assert!(phrase.first_ms().is_some());
         let mut again = channel().subscribe();
         phrase.chunk(&[0.25], 24_000);
-        let ev = again.try_recv().unwrap();
+        let ev = std::iter::from_fn(|| again.try_recv().ok()).find(|ev| ev["project"] == "p1").unwrap();
         let bytes = base64::engine::general_purpose::STANDARD.decode(ev["data"].as_str().unwrap()).unwrap();
         assert_eq!(f32::from_le_bytes(bytes[..4].try_into().unwrap()), 0.25);
         assert_eq!(ev["sr"], 24_000);
