@@ -6,6 +6,10 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+### Added
+
+- **A long book is filtered by block status and searched**: from twenty blocks a project shows a filter — all blocks, the ones that need work (not voiced, out of date, failed), one state, or a search over the text and the speaker — with the number of matches and arrows that bring the next match into view; a 4500-block book is where finding the last few defective blocks hurt (#47, #37).
+
 ## 0.5.0 — 2026-11-10
 
 ### Added

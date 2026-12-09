@@ -42,6 +42,7 @@ import LazyBlock from "./LazyBlock";
 /** Where the settings mend what keeps voicing from starting, by the studio's code for it. */
 const NOT_READY_SETTINGS: Record<string, string> = { no_key: "cloud:key", model_missing: "models", no_device: "models" };
 import { LAZY_FROM, showBlockRow } from "./blockRows";
+import { STATUS_FILTERS, visibleBlocks, type ReviewFilter, type StatusFilter } from "../../lib/blockFilter";
 import VoicePicker from "./VoicePicker";
 import ProjectSettings from "./ProjectSettings";
 import ExportDialog from "./ExportDialog";
@@ -133,7 +134,11 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     } catch (e) { setJobError(errorText(e)); } finally { setCasting(false); }
   };
   const [enriching, setEnriching] = useState(false);
-  const [shownReview, setShownReview] = useState<"all" | "none" | "approved" | "fix">("all");
+  const [shownReview, setShownReview] = useState<ReviewFilter>("all");
+  // A long book: show only the blocks that still need work, one state, or what the search finds.
+  const [shownState, setShownState] = useState<StatusFilter>("all");
+  const [filterQuery, setFilterQuery] = useState("");
+  const [matchAt, setMatchAt] = useState(0);
   const [enriched, setEnriched] = useState<{ changes: EnrichChange[]; refused: number; mode: EnrichMode } | null>(null);
   /** The director's tags for the selected blocks, or every block: shown to keep or drop before anything changes. */
   const enrich = async (ids: string[] | null, mode: "tags" | "punctuation" = "tags") => {
@@ -241,6 +246,21 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     return { id: b.id, speaker: b.speaker, text: b.text, duration: take ? take.duration : null };
   }), [blocks, project]);
   const counts = blocks.reduce<Record<string, number>>((acc, b) => { const s = stateOf(b); acc[s] = (acc[s] ?? 0) + 1; return acc; }, {});
+  // The filter is one walk over the blocks; the list itself then looks up the ids it shows.
+  const shownBlocks = useMemo(
+    () => visibleBlocks(blocks, (b) => project?.status?.[b.id]?.state ?? "pending", shownState, shownReview, filterQuery),
+    [blocks, project, shownState, shownReview, filterQuery],
+  );
+  const shownIds = useMemo(() => new Set(shownBlocks.map((b) => b.id)), [shownBlocks]);
+  const countOf = (f: StatusFilter) => f === "all" ? blocks.length
+    : f === "problem" ? (counts.pending ?? 0) + (counts.stale ?? 0) + (counts.failed ?? 0)
+    : counts[f] ?? 0;
+  const jumpMatch = (step: 1 | -1) => {
+    if (!shownBlocks.length) return;
+    const next = (matchAt + step + shownBlocks.length) % shownBlocks.length;
+    setMatchAt(next);
+    showBlockRow(shownBlocks[next].id, { smooth: true });
+  };
   const dirty = (counts.pending ?? 0) + (counts.stale ?? 0) + (counts.failed ?? 0);
   const paid = project && (project.settings.engine === "fal" || project.settings.engine === "runware") && project.settings.cloud_model ? project.settings.engine : null;
   const paidBlocks = paid && project ? blocks.filter((b) => ["pending", "stale", "failed"].includes(stateOf(b)) && engineOf(project, b) === paid) : [];
@@ -850,6 +870,26 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
               <button onClick={() => { setStressMissing(false); openSettings("models"); }} className="px-2 py-1 rounded-md border border-[var(--color-warn)]/60 hover:bg-[var(--color-warn)]/10">{t("speech.openModels")}</button>
             </div>
           )}
+          {blocks.length >= 20 && (
+            <div className="max-w-4xl mx-auto mb-2 flex flex-wrap items-center gap-2 text-[12px]">
+              <label className="inline-flex items-center gap-1.5 text-[var(--color-muted)]">{t("speech.filterStatus")}
+                <select value={shownState} onChange={(e) => { setShownState(e.target.value as StatusFilter); setMatchAt(0); }} className="bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-1.5 py-1 text-[12px]">
+                  {STATUS_FILTERS.map((f) => <option key={f} value={f}>{t(`speech.filter_${f}`, { n: countOf(f) })}</option>)}
+                </select>
+              </label>
+              <input value={filterQuery} onChange={(e) => { setFilterQuery(e.target.value); setMatchAt(0); }} placeholder={t("speech.filterSearch")}
+                aria-label={t("speech.filterSearch")} className="flex-1 min-w-[140px] max-w-xs bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]" />
+              {shownBlocks.length > 0 ? (
+                <div className="inline-flex items-center gap-1">
+                  <button onClick={() => jumpMatch(-1)} aria-label={t("speech.filterPrev")} className="px-1.5 py-0.5 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]">‹</button>
+                  <span className="tabnum text-[var(--color-muted)]">{Math.min(matchAt + 1, shownBlocks.length)} / {shownBlocks.length}</span>
+                  <button onClick={() => jumpMatch(1)} aria-label={t("speech.filterNext")} className="px-1.5 py-0.5 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]">›</button>
+                </div>
+              ) : (
+                <button onClick={() => { setShownState("all"); setFilterQuery(""); }} className="px-2 py-1 rounded-md border border-[var(--color-border)] text-[var(--color-muted)] hover:border-[var(--color-accent)]">{t("speech.filterReset")}</button>
+              )}
+            </div>
+          )}
           {blocks.some((b) => b.review) && (
             <div className="max-w-4xl mx-auto mb-2 flex items-center gap-2 text-[12px]">
               <label className="inline-flex items-center gap-1.5 text-[var(--color-muted)]">{t("review.show")}
@@ -862,12 +902,15 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
           <datalist id="speech-speakers">{speakers.map((s) => <option key={s} value={s} />)}</datalist>
           <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}
             accessibility={{ announcements, screenReaderInstructions: { draggable: t("speech.dragInstructions") } }}>
-          {project.chapters.map((c) => (
+          {project.chapters.map((c) => {
+            const shown = c.blocks.filter((b) => shownIds.has(b.id));
+            if (!shown.length) return null;
+            return (
             <SortableContext key={c.id} items={c.blocks.map((b) => b.id)} strategy={verticalListSortingStrategy}>
             <section className="max-w-4xl mx-auto">
               {project.chapters.length > 1 && <h2 className="mt-4 mb-2 text-[13px] font-semibold text-[var(--color-muted)]">{c.title || t("speech.chapter")}</h2>}
               <ol className="space-y-0.5">
-                {c.blocks.filter((b) => shownReview === "all" || (shownReview === "none" ? !b.review : b.review === shownReview)).map((b) => {
+                {shown.map((b) => {
                   const index = blockIndex.get(b.id) ?? 0;
                   const rendering = !!job && (job.ids === null ? ["pending", "stale", "failed"].includes(stateOf(b)) : job.ids.includes(b.id));
                   const note = notes[b.id];
@@ -881,7 +924,8 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
               </ol>
             </section>
             </SortableContext>
-          ))}
+            );
+          })}
           </DndContext>
         </div>
         <aside ref={setSide} aria-label={t("speech.blockPanel")} className={`${wide && panel ? "block" : "hidden"} w-80 shrink-0 border-l border-[var(--color-border)] bg-[var(--color-surface)]/60 overflow-y-auto`} />
