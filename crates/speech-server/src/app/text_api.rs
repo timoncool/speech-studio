@@ -92,6 +92,9 @@ struct PrepareBody {
     block: Option<String>,
     #[serde(default)]
     lang: Option<String>,
+    /// Движок, для которого показывается подготовка: ударения и разметка доходят не до каждого.
+    #[serde(default)]
+    engine: Option<String>,
 }
 
 /// POST /text/prepare — что синтез сделает с текстом: итог, шаги по слоям, нераспознанное, что движок проигнорирует.
@@ -106,6 +109,7 @@ async fn prepare(State(st): State<AppState>, Json(body): Json<PrepareBody>) -> R
                     pid: body.pid,
                     block: body.block,
                     lang: body.lang,
+                    engine: body.engine,
                 },
             )
         })

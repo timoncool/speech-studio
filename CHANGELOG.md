@@ -49,6 +49,7 @@ release notes on GitHub are taken from the release's section.
 - **Live no longer loses what the person says** — the agent gets every phrase heard (`heard` is the number of lines there are to get); the studio's own voice heard back through the microphone is marked as echo, told by when its phrase sounded rather than by shared words, and a stop pressed in the window ends with the conversation.
 - **Qwen3-TTS downloads whole from the Models screen**: the engine's build for the video card is shown beside the engine, so the engine no longer stays "not fully downloaded" after its files are there.
 - **The first start on a Mac no longer stops with an error** before the recognition runtime is downloaded.
+- **«Подготовка текста» answers for the engine the block actually uses**: the panel always adapted the text for the project's default engine, so with a cloned voice — Higgs by default — every engine showed the same answer, and a hand-placed stress came back stripped and reported as dropped even for Supertonic 3 and Qwen3-TTS (Russian stress), which read the acute. It now takes the engine it is asked about, then the block's, and shows either the marked text the engine will receive or the honest «ударения отброшены». The same panel also judged the block's language by the project's, so a Russian block in an English project reported no stress at all while synthesis placed it; the block's own language decides now.
 
 ## 0.4.0 — 2026-11-03
 
