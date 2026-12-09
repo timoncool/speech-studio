@@ -142,7 +142,7 @@ fn push_spans(out: &mut Vec<(String, usize, usize)>, word: &str, start: usize, e
 
 /// Where in the take of `text` the words of the char range `from..to` sound: `(start, end)` seconds, with the margin
 /// around the words and clamped by the neighbouring words. `None` when the check gave no word times to place them by.
-pub fn span(text: &str, lang: &str, check: &Check, duration: f64, from: usize, to: usize) -> Option<(f64, f64)> {
+pub fn span(text: &str, check: &Check, duration: f64, from: usize, to: usize) -> Option<(f64, f64)> {
     if check.timed.is_empty() || to <= from {
         return None;
     }
@@ -305,12 +305,12 @@ pub fn splice(x: &[f32], sr: u32, edits: &[Edit], pieces: &std::collections::BTr
         let from = 7usize; // "мир" starts at char 7
         let to = 14usize; // and "как" ends at char 14
         assert_eq!(text.chars().skip(from).take(to - from).collect::<String>(), "мир как");
-        let (a, z) = span(text, "ru", &check, 2.0, from, to).expect("the words of the range are timed");
+        let (a, z) = span(text, &check, 2.0, from, to).expect("the words of the range are timed");
         assert!((a - 0.42).abs() < 0.02, "start before the first word, clamped by the margin: {a}");
         assert!((z - 1.18).abs() < 0.02, "end after the last word with the margin: {z}");
-        let (_, z) = span(text, "ru", &check, 2.0, 15, text.chars().count()).expect("the last words are timed");
+        let (_, z) = span(text, &check, 2.0, 15, text.chars().count()).expect("the last words are timed");
         assert_eq!(z, 2.0, "the end of the block is the end of the take");
-        assert!(span(text, "ru", &crate::audio::qc::Check::default(), 2.0, from, to).is_none(), "no word times, no span");
+        assert!(span(text, &crate::audio::qc::Check::default(), 2.0, from, to).is_none(), "no word times, no span");
     }
 #[cfg(test)]
 mod tests {

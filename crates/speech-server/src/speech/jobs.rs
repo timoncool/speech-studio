@@ -1689,8 +1689,7 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     let b = project.blocks().find(|b| b.id == id).cloned().ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
     let old = b.takes.iter().find(|t| t.n == old.n).cloned().ok_or_else(|| t!("speech-fragment-no-take"))?;
     let qc = old.qc.clone().unwrap_or_default();
-    let lang = crate::text::prep::block_lang(&b.text, project.lang_of(&b));
-    let (a, z) = crate::speech::take_fix::span(&b.text, &lang, &qc, old.duration, from, to).ok_or_else(|| t!("speech-fragment-no-words"))?;
+    let (a, z) = crate::speech::take_fix::span(&b.text, &qc, old.duration, from, to).ok_or_else(|| t!("speech-fragment-no-words"))?;
     let words = text.trim();
     if words.is_empty() {
         return Err(t!("speech-fragment-empty"));
