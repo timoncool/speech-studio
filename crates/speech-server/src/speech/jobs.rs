@@ -1054,7 +1054,9 @@ fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, re
                     // numbers are written alike on both sides before the texts are compared: a recogniser writes
                     // «18.30» and «150» where the take's text says them in words, and that is not mush
                     let said_lang = crate::text::prep::block_lang(&b.text, &lang);
-                    let written = spoken.clone();
+                    // the confirmation reads the same projection, with synthesis tags and stress marks off: the flags
+                    // cleaner must not see a tag or a combining acute where the engine read plain words
+                    let written: String = stx::visible(&spoken).chars().filter(|c| !('\u{0300}'..='\u{036f}').contains(c)).collect();
                     let text_said = crate::audio::qc::said_alike(&written, "", &said_lang)?.0;
                     let heard_said: Vec<String> = std::iter::once(first.as_str())
                         .chain(second.as_deref())
@@ -1627,7 +1629,12 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
     }
     let lang = crate::text::prep::block_lang(&b.text, project.lang_of(&b));
     let pause = stx::pieces(&b.text).iter().filter_map(|x| if let Piece::Pause(ms) = x { Some(*ms as f64 / 1000.0) } else { None }).fold(0.0, f64::max);
-    let plan = crate::speech::take_fix::plan(&b.text, &lang, &qc, old.duration, pause);
+    // the check compared the engine's projection, so a removed cue must not mark its sentence as damaged
+    let entries = dictionary(p, &project);
+    let voice = project.voice_of(&b);
+    let prepared = preparation::prepare(&b.text, &prep_opts(p, &project, project.lang_of(&b), project.engine_of(&b), voice.as_deref(), &entries, false)).map_err(|e| t!("stress-failed", detail = e))?;
+    let spoken = if crate::engines::is_cloud(project.engine_of(&b)) { cloud_visible(&prepared) } else { prepared.engine_text };
+    let plan = crate::speech::take_fix::plan_from(&spoken, &b.text, &lang, &qc, old.duration, pause);
     let n = if plan.whole || plan.edits.is_empty() {
         let made = voice_block(p, pid, id, 1, "patch", progress)?;
         *made.first().ok_or_else(|| t!("speech-fix-no-take"))?
