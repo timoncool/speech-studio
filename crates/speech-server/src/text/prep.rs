@@ -134,6 +134,9 @@ impl Draft {
                 p.ignored.accent |= ig.accent;
                 p.ignored.phonemes |= ig.phonemes;
                 p.ignored.unknown_tags.extend(ig.unknown_tags);
+                for remark in &ig.remarks {
+                    p.steps.push(Step { layer: "engine", rule: "remark".into(), from: remark.clone(), to: String::new() });
+                }
                 engine.push(out);
             }
         }
@@ -236,5 +239,17 @@ mod tests {
         assert_ne!(fingerprint("Привет, кот", &opts(&entries), &compiled, None), "");
         assert_ne!(fingerprint("Привет, 5 мир", &opts(&entries), &compiled, None), "");
         assert_ne!(fingerprint("Привет, мир", &opts(&entries), &compiled, Some("tiny2")), "");
+    }
+
+    #[test]
+    fn a_drama_preview_shows_a_parenthetical_remark_as_removed() {
+        let p = prepare("He said (with a smirk) it was fine.", &opts(&[])).finish(Adapter::Drama);
+        assert_eq!(p.engine_text, "He said it was fine.");
+        assert!(p.text.contains("(with a smirk)"), "the block keeps its text: {}", p.text);
+        assert!(
+            p.steps.iter().any(|s| s.layer == "engine" && s.from == "(with a smirk)" && s.to.is_empty()),
+            "the preview names the remark it took off: {:?}",
+            p.steps
+        );
     }
 }

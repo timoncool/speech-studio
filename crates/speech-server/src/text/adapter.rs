@@ -112,12 +112,18 @@ pub struct Ignored {
     pub phonemes: bool,
     pub stress: bool,
     pub unknown_tags: Vec<String>,
+    /// Ремарки в скобках, снятые из фразы Drama 3 (`(с усмешкой)`): движок прочёл бы их как речь.
+    #[serde(skip)]
+    pub remarks: Vec<String>,
 }
 
 /// Точечный тег Drama 3: событие в квадратных скобках по месту — `[laughs]`, `[sighs]`.
 static DRAMA_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[([\p{L}][\p{L} '-]{0,38})\]").expect("drama tag"));
 /// Тег Drama 3 на отрезок: `<whisper>…</whisper>` задаёт подачу только обёрнутых слов.
 static DRAMA_SCOPE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"</?[a-z][a-z -]{0,30}>").expect("drama scope"));
+/// Ремарка Drama 3 в скобках: `(с усмешкой)` или `（тихо）` — это указание, а не речь, и модель на нём срывается
+/// в реф. Снимается только фраза с буквами: «(2020)» — это речь о числе.
+static DRAMA_REMARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s*\(([^()]{1,60})\)|\s*（([^（）]{1,60})）").expect("drama remark"));
 
 /// Палитра Drama 3 — примеры приложения C техотчёта (Table 10): события по месту и подача отрезка; теги — свободный текст.
 pub const DRAMA_TAGS: [(&str, &[&str]); 2] = [
@@ -143,6 +149,14 @@ pub fn for_drama(say: &str, lang: &str) -> (String, Ignored) {
     let t = STRESS.replace_all(&t, |c: &regex::Captures| {
         ignored.stress = true;
         c[1].to_string()
+    });
+    let t = DRAMA_REMARK.replace_all(&t, |c: &regex::Captures| {
+        if c[0].chars().any(char::is_alphabetic) {
+            ignored.remarks.push(c[0].trim().to_string());
+            String::new()
+        } else {
+            c[0].to_string()
+        }
     });
     let mut tags: Vec<String> = Vec::new();
     let t = DRAMA_SCOPE.replace_all(&t, |c: &regex::Captures| {
@@ -284,7 +298,8 @@ mod tests {
                 accent: true,
                 phonemes: true,
                 stress: true,
-                unknown_tags: vec![]
+                unknown_tags: vec![],
+                remarks: vec![]
             }
         );
         let (t, ig) = for_higgs("Обычная фраза.", "ru");
@@ -302,5 +317,18 @@ mod tests {
             ig.unknown_tags,
             vec!["<|emotion:rage|>".to_string(), "<b>".to_string(), "</b>".to_string()]
         );
+    }
+
+    #[test]
+    fn drama_takes_a_remark_in_parentheses_off_and_names_it() {
+        let (text, ig) = for_drama("Ну (с усмешкой), давай. (тихо) Пойдём.", "ru");
+        assert_eq!(text, "Ну, давай. Пойдём.");
+        assert_eq!(ig.remarks, vec!["(с усмешкой)".to_string(), "(тихо)".to_string()]);
+        // a number in brackets is speech about a number, not a remark
+        let (number, _) = for_drama("В 2020 (2020) году.", "ru");
+        assert!(number.contains("(2020)"), "{number}");
+        // the other engines keep the remark: it is Drama that breaks on it
+        let (higgs, _) = for_higgs("Ну (с усмешкой), давай.", "ru");
+        assert!(higgs.contains("(с усмешкой)"), "{higgs}");
     }
 }

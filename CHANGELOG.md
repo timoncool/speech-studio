@@ -49,6 +49,7 @@ release notes on GitHub are taken from the release's section.
 - **Live no longer loses what the person says** — the agent gets every phrase heard (`heard` is the number of lines there are to get); the studio's own voice heard back through the microphone is marked as echo, told by when its phrase sounded rather than by shared words, and a stop pressed in the window ends with the conversation.
 - **Qwen3-TTS downloads whole from the Models screen**: the engine's build for the video card is shown beside the engine, so the engine no longer stays "not fully downloaded" after its files are there.
 - **The first start on a Mac no longer stops with an error** before the recognition runtime is downloaded.
+- **A remark in brackets reaches Drama 3 as none**: the engine ignored it or fell into the reference clip; the Drama preparation now takes a remark like «(с усмешкой)» off the phrase (a bracketed number stays speech) and «Подготовка текста» shows it as removed, while the other engines keep it (#37).
 
 ## 0.4.0 — 2026-11-03
 
