@@ -111,7 +111,7 @@ impl Drop for ServerUnloading {
 
 impl dub_asr::AsrEngine for ServerUnloading {
     fn transcribe(&mut self, wav: &Path, lang: &str) -> Result<Vec<dub_asr::Segment>, dub_asr::AsrError> {
-        let _alone = crate::engines::acpp::one_at_a_time();
+        let _alone = crate::engines::acpp::one_at_a_time(self.1);
         match self.0.transcribe(wav, lang) {
             // The request that makes the server load the model is answered with a dropped connection now and then; the
             // same phrase asked again finds the weights in memory. Anything the server heard and refused is not asked
@@ -124,7 +124,7 @@ impl dub_asr::AsrEngine for ServerUnloading {
         }
     }
     fn transcribe_turns(&mut self, wav: &Path, turns: &[dub_asr::Turn], lang: &str) -> Result<Vec<dub_asr::SpeakerSegment>, dub_asr::AsrError> {
-        let _alone = crate::engines::acpp::one_at_a_time();
+        let _alone = crate::engines::acpp::one_at_a_time(self.1);
         match self.0.transcribe_turns(wav, turns, lang) {
             Err(e) if dropped(&e) => {
                 tracing::warn!("audiocpp_server dropped the recognition ({e}); asking once more");

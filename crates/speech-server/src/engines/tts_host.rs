@@ -35,12 +35,13 @@ pub enum Tts {
 }
 
 impl Tts {
-    /// A Supertonic phrase is a few graph runs of well under a second and has no stop of its own: the guard waits it out.
+    /// Stops an engine whose request can be cancelled: the guard waits for the call to return, and a phrase waiting for
+    /// the audio.cpp gate must not sit there until the guard gives up on it.
     fn cancel(&self) {
         match self {
             Tts::Higgs(e) => e.cancel(),
             Tts::Drama(e) => e.cancel(),
-            Tts::Supertonic(_) => {}
+            Tts::Supertonic(e) => e.cancel(),
             Tts::Qwen(e) => e.cancel(),
             Tts::Audio8(e) => e.cancel(),
         }

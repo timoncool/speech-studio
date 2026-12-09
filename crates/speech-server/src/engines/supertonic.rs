@@ -85,13 +85,19 @@ impl Model {
         self.rate
     }
 
+    /// Stops the phrase being spoken at its next piece.
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+
     /// Speaks one phrase (up to `MAX_CHARS`) in a preset voice; the same `seed` gives the same take.
     pub fn speak(&self, text: &str, lang: &str, voice: &str, steps: u32, speed: f64, seed: u64) -> Result<Vec<f32>, String> {
         if !VOICES.contains(&voice) {
             return Err(format!("supertonic: no voice {voice}; the voices are {}", VOICES.join(", ")));
         }
-        let _speaking = crate::engines::acpp::one_at_a_time();
+        // A cancel that arrives while the gate is held by another request must not be thrown away when the gate opens.
         self.cancel.store(false, Ordering::SeqCst);
+        let _speaking = crate::engines::acpp::one_at_a_time_or_cancel(crate::engines::acpp::SUPERTONIC, &self.cancel)?;
         let req = SpeechRequest {
             model: crate::engines::acpp::SUPERTONIC.to_string(),
             input: text.chars().filter(|c| !is_emoji(*c)).collect(),

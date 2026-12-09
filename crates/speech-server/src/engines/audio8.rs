@@ -122,14 +122,14 @@ impl Model {
         let rate = self.rate;
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _speaking = match crate::engines::acpp::one_at_a_time_or_cancel(&cancel) {
+            let _speaking = match crate::engines::acpp::one_at_a_time_or_cancel(crate::engines::acpp::AUDIO8, &cancel) {
                 Ok(guard) => guard,
                 Err(e) => {
                     let _ = tx.send(Err(e));
                     return;
                 }
             };
-            let client = match reqwest::blocking::Client::builder().no_proxy().timeout(SPEECH_STALL).build() {
+            let client = match reqwest::blocking::Client::builder().no_proxy().timeout(SPEECH_STALL * ATTEMPTS as u32).build() {
                 Ok(client) => client,
                 Err(e) => {
                     let _ = tx.send(Err(format!("HTTP client: {e}")));

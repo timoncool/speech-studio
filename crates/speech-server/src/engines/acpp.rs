@@ -33,24 +33,39 @@ const READY_WITHIN: Duration = Duration::from_secs(60);
 const SPEECH_STALL: Duration = Duration::from_secs(120);
 
 /// The server serves one request at a time: a second one arriving while a phrase streams makes it drop the first, which
-/// reaches the window as «audiocpp_server stream: request or response body error». Every call into it — speech,
-/// recognition, a task, an unload — passes this gate, so a phrase keeps its stream while a take check runs beside it.
+/// reaches the window as «audiocpp_server stream: request or response body error». Every call into one server — speech,
+/// recognition, a task, an unload — passes the gate of that server's model, so a phrase keeps its stream while a take
+/// check runs beside it, while a recognition on another server (another stage device) does not wait for the voicing.
 /// The guard lives as long as the request does.
-static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+fn gates() -> &'static std::sync::Mutex<std::collections::HashMap<String, &'static std::sync::Mutex<()>>> {
+    static GATES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, &'static std::sync::Mutex<()>>>> = std::sync::OnceLock::new();
+    GATES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
 
-/// Waits for the request in flight on the server, if any, and keeps the caller alone until the guard is dropped.
-pub(crate) fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
-    ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+fn gate(key: &str) -> &'static std::sync::Mutex<()> {
+    let mut gates = gates().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(gate) = gates.get(key) {
+        return gate;
+    }
+    let gate: &'static std::sync::Mutex<()> = Box::leak(Box::new(std::sync::Mutex::new(())));
+    gates.insert(key.to_string(), gate);
+    gate
+}
+
+/// Waits for the request in flight on the same server, if any, and keeps the caller alone until the guard is dropped.
+pub(crate) fn one_at_a_time(key: &str) -> std::sync::MutexGuard<'static, ()> {
+    gate(key).lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// The same, but a caller that is cancelled while the gate is held by someone else stops waiting instead of sitting
 /// through the 20 s the voicing guard gives a cancel: returning from `speak` is what tells the guard the phrase ended.
-pub(crate) fn one_at_a_time_or_cancel(cancel: &AtomicBool) -> Result<std::sync::MutexGuard<'static, ()>, String> {
+pub(crate) fn one_at_a_time_or_cancel(key: &str, cancel: &AtomicBool) -> Result<std::sync::MutexGuard<'static, ()>, String> {
+    let gate = gate(key);
     loop {
         if cancel.load(Ordering::SeqCst) {
             return Err(crate::jobs::CANCELLED.to_string());
         }
-        if let Ok(guard) = ONE_AT_A_TIME.try_lock() {
+        if let Ok(guard) = gate.try_lock() {
             return Ok(guard);
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -167,7 +182,7 @@ pub fn smart_turn_gguf(models_root: &Path) -> PathBuf {
 pub fn turn_finished(repo_root: &Path, models_root: &Path, wav: &Path, threshold: f64) -> Result<(bool, f64), String> {
     let build = build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
     let server = server(repo_root, models_root, build, SMART_TURN)?;
-    let _alone = one_at_a_time();
+    let _alone = one_at_a_time(SMART_TURN);
     let answer = server
         .run_task(SMART_TURN, serde_json::json!({ "audio": wav, "options": { "threshold": threshold.to_string() } }), &AtomicBool::new(false))
         .map_err(|e| localize(&e))?;
@@ -259,8 +274,12 @@ pub fn server(repo_root: &Path, models_root: &Path, build: Build, model: &str) -
 
 /// Frees the memory of these models on every running server; their next request loads them again.
 pub fn unload(ids: &[&str]) {
-    // The unload is a request too: freeing a model while a phrase streams drops that phrase.
-    let _alone = one_at_a_time();
+    // The unload is a request too: freeing a model while a phrase streams drops that phrase. The gates are taken in a
+    // sorted order, so two unloads that name overlapping models cannot deadlock.
+    let mut keys = ids.to_vec();
+    keys.sort_unstable();
+    keys.dedup();
+    let _held: Vec<std::sync::MutexGuard<'static, ()>> = keys.into_iter().map(one_at_a_time).collect();
     for (pid, e) in acpp_server::SERVERS.unload(ids) {
         tracing::error!("[ERROR] audiocpp_server {pid} did not unload {ids:?}: {e}");
     }
@@ -375,7 +394,7 @@ impl Higgs {
         const ATTEMPTS: usize = 3;
         self.cancel.store(false, Ordering::SeqCst);
         // A cancel that arrives while the gate is held by someone else must not be thrown away when the gate opens.
-        let _speaking = one_at_a_time_or_cancel(&self.cancel)?;
+        let _speaking = one_at_a_time_or_cancel(HIGGS, &self.cancel)?;
         let reference = reference.map(|r| prepared_reference(&reference_cache(&self.repo_root), r)).transpose()?;
         let req = SpeechRequest {
             model: HIGGS.to_string(),
