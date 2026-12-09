@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import i18n from "./i18n";
 import { ApiError } from "./api";
 import { speechApi, type SpeechProject } from "./speech";
+import { cloneProject } from "./blockEdits";
 import { rebaseProject } from "./projectMerge";
 import { listenApi, type ListenProject } from "./listen";
 import { PROJECT_CHANGED, isMine, useChanged } from "./mcpBridge";
@@ -15,6 +16,8 @@ type Doc<T> = {
   put: (pid: string, project: T) => Promise<T>;
   /** What of the saved answer the window takes while newer local edits wait to be saved. */
   keep: (cur: T, saved: T) => T;
+  /** A copy an edit may change: cheap for a book of thousands of blocks, and not touching the last undo snapshot. */
+  clone?: (project: T) => T;
   /** The window's edits put on top of an answer another author saved meanwhile (a job voiced a block, an agent edited
    * one): what this window did not change comes from the server. */
   rebase?: (base: T, local: T, server: T) => T;
@@ -24,6 +27,7 @@ const SPEECH: Doc<SpeechProject> = {
   get: speechApi.get,
   put: speechApi.put,
   keep: (cur, saved) => ({ ...cur, status: saved.status }),
+  clone: cloneProject,
   rebase: (base, local, server) => rebaseProject(base, local, server),
 };
 const LISTEN: Doc<ListenProject> = { get: listenApi.get, put: listenApi.put, keep: (cur) => cur };
@@ -123,21 +127,25 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   const edit = useCallback((change: (p: T) => T) => {
     const cur = latest.current;
     if (!cur) return;
-    const next = change(structuredClone(cur));
-    past.current = [...past.current, cur].slice(-HISTORY);
-    future.current = [];
+    // Typing is one undo step: while a save of the same burst is pending, its snapshot stays the step to go back to;
+    // a full copy of the project is only taken then, not on every keystroke.
+    if (timer.current === null) {
+      past.current = [...past.current, structuredClone(cur)].slice(-HISTORY);
+      future.current = [];
+    }
+    const next = change(doc.clone ? doc.clone(cur) : structuredClone(cur));
     latest.current = next;
     setProject(next);
     counted();
     schedule();
-  }, [schedule]);
+  }, [schedule, doc]);
 
   const step = useCallback((from: React.MutableRefObject<T[]>, to: React.MutableRefObject<T[]>) => {
     const cur = latest.current;
     const target = from.current[from.current.length - 1];
     if (!cur || !target) return;
     from.current = from.current.slice(0, -1);
-    to.current = [...to.current, cur].slice(-HISTORY);
+    to.current = [...to.current, structuredClone(cur)].slice(-HISTORY);
     latest.current = target;
     setProject(target);
     counted();

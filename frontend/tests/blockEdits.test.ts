@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { duplicateBlocks, emptyBlock, insertBlock, removeBlocks } from "../src/lib/blockEdits";
+import { cloneProject, duplicateBlocks, emptyBlock, insertBlock, removeBlocks } from "../src/lib/blockEdits";
 import type { Block, SpeechProject } from "../src/lib/speech";
 
 const project = (blocks: Block[]): SpeechProject => ({
@@ -19,6 +19,19 @@ describe("editing the blocks of a project", () => {
     expect(p.chapters[0].blocks[0].speaker).toBe("Анна");
     expect(p.chapters[0].blocks[3].speaker).toBe("Пётр");
     expect(insertBlock(p, "missing", "below", "z")).toBeNull();
+  });
+
+  it("copies a book for an edit without copying untouched parts by identity", () => {
+    const p = project([emptyBlock("a", "Анна", "Раз")]);
+    p.chapters[0].blocks[0].takes.push({ n: 1 } as never);
+    const copy = cloneProject(p);
+    copy.chapters[0].blocks[0].text = "Два";
+    copy.chapters[0].blocks[0].takes.push({ n: 2 } as never);
+    expect(p.chapters[0].blocks[0].text).toBe("Раз");
+    expect(p.chapters[0].blocks[0].takes.length).toBe(1);
+    expect(copy.chapters).not.toBe(p.chapters);
+    expect(copy.chapters[0]).not.toBe(p.chapters[0]);
+    expect(copy.chapters[0].blocks[0]).not.toBe(p.chapters[0].blocks[0]);
   });
 
   it("duplicates a block after its original without its takes or review", () => {

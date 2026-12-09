@@ -525,6 +525,11 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     revealWant.current = null;
     showBlockRow(want.id, { smooth: true, focus: want.focus });
   }, [revealNonce, shownIds]);
+  // dnd-kit keeps its sortable items by the identity of the array: one walk per project or filter, not per list render.
+  const chapterItemIds = useMemo(
+    () => new Map((project?.chapters ?? []).map((c) => [c.id, c.blocks.filter((b) => shownIds.has(b.id)).map((b) => b.id)])),
+    [project, shownIds],
+  );
   const countOf = (f: StatusFilter) => f === "all" ? blocks.length
     : f === "problem" ? (counts.pending ?? 0) + (counts.stale ?? 0) + (counts.failed ?? 0)
     : counts[f] ?? 0;
@@ -1555,7 +1560,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
             const shown = c.blocks.filter((b) => shownIds.has(b.id));
             if (!shown.length) return null;
             return (
-            <SortableContext key={c.id} items={c.blocks.filter((b) => shownIds.has(b.id)).map((b) => b.id)} strategy={verticalListSortingStrategy}>
+            <SortableContext key={c.id} items={chapterItemIds.get(c.id) ?? []} strategy={verticalListSortingStrategy}>
             <section className="max-w-4xl mx-auto">
               {project.chapters.length > 1 && <h2 className="mt-4 mb-2 text-[13px] font-semibold text-[var(--color-muted)]">{c.title || t("speech.chapter")}</h2>}
               <ol className="space-y-0.5">

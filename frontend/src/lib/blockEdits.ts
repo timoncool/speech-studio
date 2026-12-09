@@ -1,5 +1,21 @@
 import type { Block, SpeechProject } from "./speech";
 
+/** A shallow copy deep enough for an edit: a project of thousands of blocks is copied on every keystroke, so a full
+ * structuredClone is too heavy — the chapters, the blocks and their takes are copied, the settings go by reference and
+ * an edit callback replaces what it changes. */
+export function cloneProject(project: SpeechProject): SpeechProject {
+  return {
+    ...project,
+    settings: { ...project.settings },
+    cast: { ...project.cast },
+    cast_engines: project.cast_engines ? { ...project.cast_engines } : project.cast_engines,
+    chapters: project.chapters.map((chapter) => ({
+      ...chapter,
+      blocks: chapter.blocks.map((block) => ({ ...block, takes: block.takes.map((take) => ({ ...take })) })),
+    })),
+  };
+}
+
 /** A block with nothing voiced yet: what a new empty block starts as. */
 export function emptyBlock(id: string, speaker: string, text = ""): Block {
   return { id, speaker, voice: null, text, direction: "", pause_ms: null, hidden: false, takes: [], active: null, pinned: null, error: null, note: "", marker: "", start: null, end: null };

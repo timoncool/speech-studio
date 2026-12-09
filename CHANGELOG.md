@@ -14,6 +14,10 @@ release notes on GitHub are taken from the release's section.
 - **A block is ticked by its empty space and has a context menu**: a click on the row's free area selects it (Ctrl or Cmd adds another or drops it, Shift takes the range from the last click), a right-click gives play, voice, duplicate, add above, add below, approve, mark to fix and delete, and Delete removes the selection — the block management of [#36](https://github.com/timoncool/speech-studio/issues/36).
 - **A long book is filtered by block status and searched**: from twenty blocks a project shows a filter — all blocks, the ones that need work (not voiced, out of date, failed), one state, or a search over the text and the speaker — with the number of matches and arrows that bring the next match into view; a 4500-block book is where finding the last few defective blocks hurt ([#47](https://github.com/timoncool/speech-studio/issues/47), [#37](https://github.com/timoncool/speech-studio/issues/37)).
 
+### Changed
+
+- **A book of thousands of blocks edits without a pause**: every keystroke deep-copied the whole project for undo — on 4500 blocks that was the lag; the working copy is a light copy now and a typing burst is one undo step, while a filter no longer hides the block a search or a check jumps to (#47).
+
 ### Fixed
 
 - **An approved block exports its take even after its text changes**: approval outranked a failed check but not «out of date», so a reader who cut the half of a block that came out well lost the take they had approved and could not export it (the report of [#37](https://github.com/timoncool/speech-studio/issues/37)); the approval now outranks every state of the block.
