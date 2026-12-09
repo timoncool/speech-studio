@@ -2278,7 +2278,7 @@
     "none": "non relu",
     "approved": "validé",
     "fix": "à corriger",
-    "approvedHint": "Son texte est verrouillé et « Tout doubler à nouveau » le garde",
+    "approvedHint": "Son texte est figé, « tout doubler » ne le touche pas, et la prise qu'il a est exportée même si son texte change.",
     "fixHint": "Marqué à corriger",
     "show": "Afficher",
     "filter_all": "tous ({{n}})",

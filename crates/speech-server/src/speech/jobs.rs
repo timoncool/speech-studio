@@ -2463,6 +2463,24 @@ mod tests {
     }
 
     #[test]
+    fn an_approved_block_exports_although_its_text_changed_since() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let block = Block { id: "a".into(), speaker: "A".into(), text: "Текст.".into(), ..Default::default() };
+        let mut project = SpeechProject::default();
+        project.chapters = vec![sp::Chapter { id: "c".into(), title: String::new(), blocks: vec![block] }];
+        let dir = takes_dir(&p, "pid");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a-1.flac"), b"flac!").unwrap();
+        // The take was made for other text: its key is not the key of the text as it is now.
+        project.chapters[0].blocks[0].takes.push(Take { n: 1, file: "a-1.flac".into(), key: "old-key".into(), bytes: 5, ..Default::default() });
+        project.chapters[0].blocks[0].active = Some(1);
+        assert_eq!(export_check(&p, "pid", &project)[0]["state"], "stale", "a changed text would be voiced again");
+        project.chapters[0].blocks[0].review = "approved".into();
+        assert!(export_check(&p, "pid", &project).is_empty(), "the take the person approved is exported whatever the text became");
+    }
+
+    #[test]
     fn resampling_keeps_the_length_in_time() {
         let x = vec![0.5f32; 48_000];
         assert_eq!(resample_to(x.clone(), 48_000).len(), 24_000);

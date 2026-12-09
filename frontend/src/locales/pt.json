@@ -2278,7 +2278,7 @@
     "none": "não revisado",
     "approved": "aprovado",
     "fix": "corrigir",
-    "approvedHint": "O texto fica fechado e «Locutar tudo de novo» não o altera",
+    "approvedHint": "O texto fica fechado, «dublar tudo» não o altera, e a tomada que ele tem é exportada mesmo que o texto mude.",
     "fixHint": "Marcado para corrigir",
     "show": "Mostrar",
     "filter_all": "todos ({{n}})",

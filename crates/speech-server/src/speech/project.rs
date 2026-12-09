@@ -811,8 +811,9 @@ pub fn status(b: &Block, key: &str) -> &'static str {
         return "skipped";
     }
     let active = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n));
-    // a take the person listened to and approved is the block's voice whatever the check or a later attempt came to
-    if b.review == "approved" && active.is_some_and(|t| t.key == key) {
+    // A take the person listened to and approved is the block's voice: the check and the text having changed since do
+    // not take it away — the approval is the reader's decision, and that take is what they want exported.
+    if b.review == "approved" && active.is_some() {
         return "ready";
     }
     if b.error.as_ref().is_some_and(|e| e.key == key) {
@@ -1035,7 +1036,13 @@ mod tests {
         assert_eq!(status(&b, "k1"), "failed", "a take the check turned down keeps the block from export");
         b.review = "approved".into();
         assert_eq!(status(&b, "k1"), "ready", "until the person approves it by ear");
-        assert_eq!(status(&b, "k2"), "stale", "an approved block whose text changed since is voiced again");
+        assert_eq!(status(&b, "k2"), "ready", "an approved take is kept when the text changed since: the reader approved it");
+        b.error = Some(BlockError { key: "k2".into(), text: "the check heard other words".into() });
+        assert_eq!(status(&b, "k2"), "ready", "the check that turned it down does not outrank the reader either");
+        b.active = None;
+        b.error = None;
+        assert_eq!(status(&b, "k2"), "stale", "an approval without an active take does not make one");
+        b.active = Some(1);
         b.hidden = true;
         assert_eq!(status(&b, "k2"), "skipped");
     }

@@ -2278,7 +2278,7 @@
     "none": "not reviewed",
     "approved": "approved",
     "fix": "to fix",
-    "approvedHint": "Its text is closed and \"voice all again\" keeps it",
+    "approvedHint": "Its text is closed, \"voice all again\" keeps it, and the take it has is exported even after its text changes.",
     "fixHint": "Marked to fix",
     "show": "Show",
     "filter_all": "all ({{n}})",

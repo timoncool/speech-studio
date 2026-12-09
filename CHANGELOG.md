@@ -13,6 +13,7 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **An approved block exports its take even after its text changes**: approval outranked a failed check but not «out of date», so a reader who cut the half of a block that came out well lost the take they had approved and could not export it (the report of #37); the approval now outranks every state of the block.
 - **A block being voiced stops from its own button**: while a block was voiced its «Переозвучить» button turned into a spinner and could not be pressed (the run stopped only from the toolbar); the button is the stop button now and stops the run — the abort asked for in #36.
 
 ## 0.5.0 — 2026-11-10
