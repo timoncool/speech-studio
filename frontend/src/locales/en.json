@@ -1192,6 +1192,8 @@
     "tidyPauses": "Even pauses",
     "tidyPausesHint": "Removes silence at the edges of takes so the pauses between blocks are exactly as set; pauses inside a take longer than 1.2 s are shortened.",
     "levelPieces": "Even piece levels",
+    "autoplay": "Play when voiced",
+    "autoplayHint": "When a voicing run ends, the window plays the result: the block it voiced, or the whole project from its first voiced block.",
     "levelPiecesHint": "Every take is brought to one loudness before joining, so quiet and loud pieces and different voices sound even. The take files stay as they are.",
     "roomTone": "Room tone instead of digital silence",
     "breaths": "Breaths between blocks",

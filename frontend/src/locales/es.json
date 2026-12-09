@@ -1192,6 +1192,8 @@
     "tidyPauses": "Pausas uniformes",
     "tidyPausesHint": "Quita el silencio en los bordes de las tomas para que las pausas entre bloques sean exactamente las fijadas; las pausas internas de más de 1,2 s se acortan.",
     "levelPieces": "Volumen parejo de las piezas",
+    "autoplay": "Reproducir al terminar la voz",
+    "autoplayHint": "Cuando termina una voz, la ventana reproduce el resultado: el bloque locutado, o todo el proyecto desde su primer bloque locutado.",
     "levelPiecesHint": "Todas las tomas se llevan a un mismo volumen antes de unirlas: fragmentos suaves y fuertes y voces distintas suenan parejos. Los archivos de las tomas no cambian.",
     "roomTone": "Tono de sala en lugar de silencio digital",
     "breaths": "Respiraciones entre bloques",

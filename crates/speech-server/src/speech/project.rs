@@ -278,6 +278,8 @@ pub struct Settings {
     pub tidy_pauses: bool,
     /// Склейка выравнивает каждый кусок к общей громкости до громкости программы (Dub `normalize_voice`).
     pub level_pieces: bool,
+    /// Окно само включает прослушивание, когда озвучка заканчивается: озвученный блок или проект с первого блока.
+    pub autoplay: bool,
     /// The export's file name by a template (`speech_jobs::EXPORT_NAME_KEYS`); empty — the studio's own names.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub export_name: String,
@@ -301,7 +303,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { lang: "auto".into(), engine: "higgs".into(), params: Params::default(), voice: None, pause_same_ms: 300, pause_switch_ms: 600, loudness: "video".into(), qc: QcSettings::default(), auto_stress: true, normalize: true, normalize_off: Vec::new(), timeline: false, max_stretch: 1.25, lead_into_silence: true, room_tone: false, breaths: false, continuation: false, tidy_pauses: true, level_pieces: true, export_name: String::new(), clip_name: String::new(), cloud_model: String::new(), cloud_voice: String::new(), cloud_values: serde_json::Map::new(), lang_voices: BTreeMap::new(), one_voice: false }
+        Settings { lang: "auto".into(), engine: "higgs".into(), params: Params::default(), voice: None, pause_same_ms: 300, pause_switch_ms: 600, loudness: "video".into(), qc: QcSettings::default(), auto_stress: true, normalize: true, normalize_off: Vec::new(), timeline: false, max_stretch: 1.25, lead_into_silence: true, room_tone: false, breaths: false, continuation: false, tidy_pauses: true, level_pieces: true, autoplay: false, export_name: String::new(), clip_name: String::new(), cloud_model: String::new(), cloud_voice: String::new(), cloud_values: serde_json::Map::new(), lang_voices: BTreeMap::new(), one_voice: false }
     }
 }
 
@@ -1108,5 +1110,12 @@ mod tests {
         let mut p = SpeechProject::default();
         p.chapters.push(Chapter { id: "c".into(), title: String::new(), blocks: vec![Block { id: "b".into(), text: "Да.".into(), mix: Mix { gain_db: 30.0, ..Mix::default() }, ..Default::default() }] });
         assert!(crate::speech::validate(&p).unwrap_err().contains("gain"));
+    }
+
+    #[test]
+    fn an_old_project_without_autoplay_keeps_it_off() {
+        let json = r#"{"kind":"speech","version":1,"name":"Book","created":0,"settings":{},"chapters":[]}"#;
+        let project: SpeechProject = serde_json::from_str(json).unwrap();
+        assert!(!project.settings.autoplay, "a project saved before the setting existed does not start playing");
     }
 }

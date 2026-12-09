@@ -1192,6 +1192,8 @@
     "tidyPauses": "Pausas uniformes",
     "tidyPausesHint": "Remove o silêncio nas bordas das tomadas para que as pausas entre blocos tenham exatamente a duração definida; pausas internas acima de 1,2 s são encurtadas.",
     "levelPieces": "Volume uniforme dos trechos",
+    "autoplay": "Reproduzir ao terminar a voz",
+    "autoplayHint": "Quando uma dublagem termina, a janela reproduz o resultado: o bloco dublado ou o projeto inteiro desde o primeiro bloco dublado.",
     "levelPiecesHint": "Todas as tomadas são levadas ao mesmo volume antes da junção: trechos baixos e altos e vozes diferentes soam iguais. Os arquivos das tomadas não mudam.",
     "roomTone": "Tom de sala em vez de silêncio digital",
     "breaths": "Respirações entre blocos",
