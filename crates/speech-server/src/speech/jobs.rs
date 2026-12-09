@@ -287,13 +287,22 @@ fn synth_block_cloud(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Bl
         return Err(t!("speech-block-silent"));
     }
     let fitted = fit_to_cue(project, b, out)?;
+    let tidy = crate::audio::trim::tidy(&fitted.samples, SR).samples.len() as f64 / SR as f64;
+    let tidy_pauses = project.settings.tidy_pauses.then(|| {
+        if crate::text::markup::has_explicit_pause(&b.text) {
+            crate::audio::trim::tidy_keeping_pauses(&fitted.samples, SR).samples.len() as f64 / SR as f64
+        } else {
+            tidy
+        }
+    });
     let take = Take {
         n,
         created: sp::now(),
         source: "cloud".into(),
         synth_secs: started.elapsed().as_secs_f64(),
         duration: fitted.samples.len() as f64 / SR as f64,
-        tidy: Some(crate::audio::trim::tidy(&fitted.samples, SR).samples.len() as f64 / SR as f64),
+        tidy: Some(tidy),
+        tidy_pauses,
         text: b.text.clone(),
         direction: b.direction.clone(),
         voice: voice.clone(),
@@ -539,6 +548,14 @@ fn synth_block_with(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Blo
     }
     ignored.stress = stx::has_stress(&b.text) && !manifest.as_ref().is_some_and(|m| m.reads.stress);
     let out = fitted.samples;
+    let tidy = crate::audio::trim::tidy(&out, SR).samples.len() as f64 / SR as f64;
+    let tidy_pauses = project.settings.tidy_pauses.then(|| {
+        if crate::text::markup::has_explicit_pause(&b.text) {
+            crate::audio::trim::tidy_keeping_pauses(&out, SR).samples.len() as f64 / SR as f64
+        } else {
+            tidy
+        }
+    });
     let take = Take {
         n,
         seed,
@@ -548,7 +565,8 @@ fn synth_block_with(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Blo
         synth_secs: secs,
         retried,
         duration: out.len() as f64 / SR as f64,
-        tidy: Some(crate::audio::trim::tidy(&out, SR).samples.len() as f64 / SR as f64),
+        tidy: Some(tidy),
+        tidy_pauses,
         text: b.text.clone(),
         direction: b.direction.clone(),
         top_k: params.top_k,
@@ -1468,7 +1486,18 @@ pub fn timeline(project: &SpeechProject) -> Vec<Value> {
         let lang = match project.lang_of(b) { "auto" => if crate::engines::stress::is_russian(&b.text, "auto") { "ru" } else { "en" }, own => own };
         let secs = take.map(|t| match t.cut {
             Some([a, z]) => z - a,
-            None if project.settings.tidy_pauses => t.tidy.unwrap_or(t.duration),
+            None if project.settings.tidy_pauses => t.tidy_pauses.unwrap_or_else(|| {
+                // An old take stored only the plain tidy length, which caps an abnormal pause at 0.6 s while the export
+                // with written pauses keeps it as recorded: the pause the text asks for puts the length right again.
+                let written: f64 = stx::pieces(&b.text)
+                    .iter()
+                    .filter_map(|piece| match piece {
+                        Piece::Pause(ms) => Some((*ms as f64 / 1000.0 - 0.6).max(0.0)),
+                        _ => None,
+                    })
+                    .sum();
+                t.tidy.unwrap_or(t.duration) + written
+            }),
             None => t.duration,
         }).unwrap_or_else(|| dub_core::fit::estimate(&crate::speech::text::visible(&b.text), dub_core::fit::table_cps(lang)));
         let start = placer.place(b, take.map(|t| t.fit_lead).unwrap_or(0.0), (secs * RATE as f64) as usize) as f64 / RATE as f64;
@@ -1645,6 +1674,7 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
             take.qc = None;
             take.cut = None;
             take.tidy = None;
+        take.tidy_pauses = None;
             take.text = b.text.clone();
             block.takes.push(take);
             if block.pinned.is_none() {
@@ -2714,6 +2744,29 @@ mod tests {
         assert_eq!((mix[999], mix[1000]), (1.0, 1.0));
         assert!(mix[1000 + fade / 2] > 0.4 && mix[1000 + fade / 2] < 0.6);
         assert!(mix[1000 + fade..].iter().all(|v| v.abs() < 1e-6));
+    }
+
+    #[test]
+    fn a_written_pause_lengthens_the_timeline_as_it_lengthens_the_export() {
+        let mut project = SpeechProject::default();
+        project.chapters = vec![sp::Chapter {
+            id: "c".into(),
+            title: String::new(),
+            blocks: vec![Block {
+                id: "a".into(),
+                speaker: "A".into(),
+                text: "Да. [pause 2s] Нет.".into(),
+                takes: vec![Take { n: 1, duration: 1.6, tidy: Some(1.6), ..Default::default() }],
+                active: Some(1),
+                ..Default::default()
+            }],
+        }];
+        let end = |project: &SpeechProject| timeline(project)[0]["end"].as_f64().unwrap();
+        // an old take stored only the plain tidy length: its abnormal pause was capped at 0.6 s, the export keeps 2 s
+        assert_eq!(end(&project), 3.0);
+        // a take made with the preserving policy carries the length the export uses
+        project.chapters[0].blocks[0].takes[0].tidy_pauses = Some(2.4);
+        assert_eq!(end(&project), 2.4);
     }
 
     #[test]

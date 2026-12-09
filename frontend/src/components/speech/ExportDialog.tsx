@@ -41,7 +41,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
   const [stems, setStems] = useState<string | null>(null);
   const [table, setTable] = useState<string | null>(null);
   const [manifest, setManifest] = useState<string | null>(null);
-  type Part = { file: string; subtitles: string; timings: string; chapters: string | null; duration: number };
+  type Part = { file: string; subtitles: string; subtitle_files?: string[]; table?: string | null; player?: string | null; recipe?: string | null; timings: string; chapters: string | null; duration: number };
   const [parts, setParts] = useState<Part[] | null>(null);
   const [timings, setTimings] = useState<string | null>(null);
   const [player, setPlayer] = useState<string | null>(null);
@@ -70,6 +70,10 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
   const run = async () => {
     setBusy(true);
     setError(null);
+    // Every result is from this run only: a previous joined export must not leave subtitles, tables or players behind.
+    setFile(null); setSubs([]); setClips(null); setChapterList(null); setAcx(null);
+    setTimings(null); setPlayer(null); setRecipe(null); setParts(null); setStems(null);
+    setTable(null); setManifest(null);
     try {
       await flush();
       const { job_id } = await speechApi.export(pid, format, undefined, perBlock, perBlock ? 0 : Math.max(partMinutes, 0), allowDuration, { sample_rate: rate || undefined, bits: bits || undefined, kbps: kbps || undefined }, !perBlock && partMinutes === -1, !perBlock && withStems, allowUnvoiced);
@@ -101,6 +105,10 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
     for (const p of parts ?? []) {
       out.push(p.file, p.subtitles, p.timings);
       if (p.chapters) out.push(p.chapters);
+      if (p.table) out.push(p.table);
+      if (p.player) out.push(p.player);
+      if (p.recipe) out.push(p.recipe);
+      out.push(...(p.subtitle_files ?? []));
     }
     if (chapterList) out.push(chapterList);
     out.push(...subs);

@@ -69,6 +69,10 @@ pub struct Take {
     /// Длина дубля в склейке с ровными паузами, с.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tidy: Option<f64>,
+    /// Длина дубля в склейке, когда паузы из текста сохраняются (`tidy_pauses`), с: экспорт с такой настройкой не
+    /// срезает аномальные паузы, поэтому и шкала проекта обязана считать её так же. У старых дублей её нет.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tidy_pauses: Option<f64>,
     /// The part of the take the project uses, start and end in seconds, when its edges were moved on the waveform;
     /// the take's file stays as the model made it.
     #[serde(skip_serializing_if = "Option::is_none")]
