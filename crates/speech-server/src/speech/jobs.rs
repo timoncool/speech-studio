@@ -926,6 +926,23 @@ fn take_language(project: &SpeechProject, b: &Block) -> String {
     Some(crate::text::prep::block_lang(&b.text, project.lang_of(b))).filter(|l| !l.is_empty()).unwrap_or_else(|| "auto".into())
 }
 
+/// The text a cloud provider is given: the visible words of every spoken piece of the prepared text, pauses left out.
+/// The dictionary rules are already applied in `prepared.text`, so the QC reference and the heuristic counts speak the
+/// same words the provider was asked for.
+fn cloud_visible(prepared: &crate::text::prep::Prepared) -> String {
+    stx::pieces(&prepared.text)
+        .into_iter()
+        .filter_map(|piece| match piece {
+            Piece::Say(text) => {
+                let say = stx::visible(&text);
+                (!say.trim().is_empty()).then_some(say)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// `recognise` checks the text by recognition whatever the project's settings say.
 fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, recognise: bool, progress: &dyn Fn(Value)) -> Result<Vec<String>, String> {
     tts_host::make_room();
@@ -989,8 +1006,8 @@ fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, re
             let mut check = if asr_on {
                 let heard = heard_all.remove(&file).ok_or_else(|| format!("{}: not recognised", file.display()))??;
                 let prepared = preparation::prepare(&b.text, &prep_opts(p, &project, project.lang_of(&b), project.engine_of(&b), voice.as_deref(), &entries, false)).map_err(|e| t!("stress-failed", detail = e))?;
-                // A cloud provider is given the visible text as it is; a local engine is given the adapter's projection.
-                let expected = if crate::engines::is_cloud(project.engine_of(&b)) { stx::visible(&b.text) } else { prepared.engine_text };
+                // A cloud provider is given the visible words of the prepared text; a local engine the adapter projection.
+                let expected = if crate::engines::is_cloud(project.engine_of(&b)) { cloud_visible(&prepared) } else { prepared.engine_text };
                 let (expected, heard_said) = crate::audio::qc::said_alike(&expected, &heard.text, &crate::text::prep::block_lang(&b.text, &lang))?;
                 let mut c = crate::audio::qc::check(&expected, &heard_said, &strictness);
                 c.heard = heard.text.clone();
@@ -1009,7 +1026,7 @@ fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, re
             };
             if !want.is_empty() {
                 let prepared = preparation::prepare(&take.text, &prep_opts(p, &project, project.lang_of(&b), project.engine_of(&b), voice.as_deref(), &entries, false)).map_err(|e| t!("stress-failed", detail = e))?;
-                let spoken = if crate::engines::is_cloud(project.engine_of(&b)) { stx::visible(&take.text) } else { prepared.engine_text };
+                let spoken = if crate::engines::is_cloud(project.engine_of(&b)) { cloud_visible(&prepared) } else { prepared.engine_text };
                 let (features, raised) = sound_flags(take, &spoken, &lang, asked_pace(&project, &b), &file, &want, norm)?;
                 check.speech_secs = Some(features.trimmed_s);
                 check.syllables = Some(crate::audio::flags::syllables(&spoken));
@@ -1037,7 +1054,7 @@ fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, re
                     // numbers are written alike on both sides before the texts are compared: a recogniser writes
                     // «18.30» and «150» where the take's text says them in words, and that is not mush
                     let said_lang = crate::text::prep::block_lang(&b.text, &lang);
-                    let written = stx::visible(&take.text);
+                    let written = spoken.clone();
                     let text_said = crate::audio::qc::said_alike(&written, "", &said_lang)?.0;
                     let heard_said: Vec<String> = std::iter::once(first.as_str())
                         .chain(second.as_deref())
