@@ -335,7 +335,7 @@ O aplicativo pede novidades ao servidor do autor ao iniciar e depois a cada hora
 
 ## Contribuições e forks
 
-Colaboradores são muito bem-vindos: correções dos builds **macOS e Linux**, **placas AMD e Intel** no Vulkan e mais idiomas da interface (`frontend/src/locales/`, `crates/speech-server/locales/`) — faça um fork e envie um pull request.
+Colaboradores são muito bem-vindos: correções dos builds **macOS e Linux**, **placas AMD e Intel** no Vulkan e mais idiomas da interface (`frontend/src/locales/`, `crates/speech-i18n/locales/`) — faça um fork e envie um pull request.
 
 ## Autores
 

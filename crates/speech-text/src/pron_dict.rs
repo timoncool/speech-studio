@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use fancy_regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
+use speech_i18n::t;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
@@ -197,7 +198,7 @@ pub struct Applied {
 fn segments(text: &str) -> Vec<(String, bool)> {
     let mut out = Vec::new();
     let mut last = 0;
-    for m in super::stress::MARKUP.find_iter(text) {
+    for m in crate::stress::MARKUP.find_iter(text) {
         if m.start() > last {
             out.push((text[last..m.start()].to_string(), true));
         }
@@ -296,7 +297,7 @@ pub fn save_global(repo_root: &Path, entries: &[Entry]) -> Result<(), String> {
     let path = global_path(repo_root);
     std::fs::create_dir_all(path.parent().expect("a folder")).map_err(|e| e.to_string())?;
     let text = serde_json::to_string_pretty(&File { version: 1, entries: entries.to_vec() }).map_err(|e| e.to_string())?;
-    crate::platform::fs::write_atomic(&path, text.as_bytes())
+    crate::fs::write_atomic(&path, text.as_bytes())
 }
 
 /// Записи без пустого `find`, известного типа, с собирающимся шаблоном и уникальным id.
@@ -321,7 +322,7 @@ pub fn validate(entries: &[Entry]) -> Result<(), String> {
 }
 
 pub fn new_id() -> String {
-    crate::platform::ids::new_id()
+    crate::ids::new_id()
 }
 
 /// Импорт словаря Balabolka по расширению: `.dic` (шаблоны), `.rex` (регулярные выражения), `.bxd` (оба вида).

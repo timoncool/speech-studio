@@ -335,7 +335,7 @@ La aplicación pide novedades al servidor del autor al iniciarse y luego cada ho
 
 ## Contribuir y forks
 
-Los colaboradores son muy bienvenidos: correcciones de las compilaciones **macOS y Linux**, **tarjetas AMD e Intel** sobre Vulkan y más idiomas de la interfaz (`frontend/src/locales/`, `crates/speech-server/locales/`): haz un fork y envía un pull request.
+Los colaboradores son muy bienvenidos: correcciones de las compilaciones **macOS y Linux**, **tarjetas AMD e Intel** sobre Vulkan y más idiomas de la interfaz (`frontend/src/locales/`, `crates/speech-i18n/locales/`): haz un fork y envía un pull request.
 
 ## Autores
 

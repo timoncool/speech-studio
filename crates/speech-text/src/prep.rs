@@ -3,10 +3,10 @@
 
 use serde::Serialize;
 
-use super::adapter::{Adapter, Ignored};
-use super::markup::{self, Piece};
-use super::pron_dict::{self, Entry, Scope};
-use super::stress::Stressed;
+use crate::adapter::{Adapter, Ignored};
+use crate::markup::{self, Piece};
+use crate::pron_dict::{self, Entry, Scope};
+use crate::stress::Stressed;
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Step {
@@ -42,7 +42,7 @@ pub struct Opts<'a> {
     pub normalize_off: &'a [String],
 }
 
-pub(crate) struct Draft {
+pub struct Draft {
     pub prepared: Prepared,
     pub lang: String,
     /// Предупреждение об исходных метках не учитывает метки, добавленные словарём или моделью.
@@ -52,7 +52,7 @@ pub(crate) struct Draft {
 /// Язык блока для правил: язык проекта или, при `auto`, русский по кириллице.
 pub fn block_lang(text: &str, lang: &str) -> String {
     if lang == "auto" || lang.is_empty() {
-        if super::stress::is_russian(text, "auto") {
+        if crate::stress::is_russian(text, "auto") {
             "ru".into()
         } else {
             String::new()
@@ -70,7 +70,7 @@ pub fn prepare(text: &str, o: &Opts) -> Draft {
         voice: o.voice,
         engine: o.engine,
     };
-    let (text, ssml) = super::ssml::to_markup(text);
+    let (text, ssml) = crate::ssml::to_markup(text);
     let manual_stress = markup::has_stress(&text);
     p.steps.extend(ssml.into_iter().map(|h| Step {
         layer: "ssml",
@@ -90,7 +90,7 @@ pub fn prepare(text: &str, o: &Opts) -> Draft {
     let mut t = applied.text;
     let russian = lang == "ru";
     if russian && o.normalize {
-        let n = super::normalize_ru::normalize_with(&t, o.normalize_off);
+        let n = crate::normalize_ru::normalize_with(&t, o.normalize_off);
         p.steps.extend(n.changes.into_iter().map(|c| Step {
             layer: "normalizer",
             rule: c.rule.to_string(),
@@ -109,7 +109,7 @@ pub fn prepare(text: &str, o: &Opts) -> Draft {
 }
 
 impl Draft {
-    pub(crate) fn apply_stress(&mut self, s: Stressed) {
+    pub fn apply_stress(&mut self, s: Stressed) {
         for w in s
             .words
             .iter()
@@ -125,7 +125,7 @@ impl Draft {
         self.prepared.text = s.text;
     }
 
-    pub(crate) fn finish(mut self, adapter: Adapter) -> Prepared {
+    pub fn finish(mut self, adapter: Adapter) -> Prepared {
         let p = &mut self.prepared;
         let mut engine = Vec::new();
         for piece in markup::pieces(&p.text) {

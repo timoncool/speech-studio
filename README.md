@@ -340,7 +340,7 @@ The app asks the author's server for news at start and then every hour; the requ
 
 ## Contributing & forks
 
-Collaborators are very welcome: fixes to the **macOS and Linux** builds, **AMD and Intel cards** on Vulkan, and more interface languages (`frontend/src/locales/`, `crates/speech-server/locales/`) — fork it and send a pull request.
+Collaborators are very welcome: fixes to the **macOS and Linux** builds, **AMD and Intel cards** on Vulkan, and more interface languages (`frontend/src/locales/`, `crates/speech-i18n/locales/`) — fork it and send a pull request.
 
 ## Authors
 

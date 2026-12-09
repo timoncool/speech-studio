@@ -25,7 +25,7 @@ Taken from `timoncool/dub-studio` at `11f909a8e798d56f5f43e0b7ae959d77a05a1866`.
 | `crates/speech-server/src/app/endpoints.rs`, `crates/speech-server/src/integrations/google_tts.rs` | same files | only what the skeleton calls; the rest returns with its stage |
 | `crates/speech-server/src/app/hub.rs` | `crates/dub-server/src/hub.rs` | app id `speech`, `track` for the router |
 | `crates/speech-server/src/mcp.rs`, `app/tools.rs`, `app/tools/window.rs` | `crates/dub-server/src/mcp.rs`, `mcp/window.rs` | Speech and Listening tools; `editor_open`, `editor_state`, `editor_select` instead of Dub's editor |
-| `crates/speech-server/locales/` | `crates/dub-server/locales/` | the component texts of voicing and recognition |
+| `crates/speech-i18n/locales/` | `crates/dub-server/locales/` | the component texts of voicing and recognition |
 | `desktop/` | `desktop/` | identifier `com.speechstudio.desktop`, its own updater key, empty installer hooks |
 | `frontend/src/components/` (`AgentPanel`, `ConfirmDialog`, `DownloadProgress`, `GoogleTts`, `GpuNotice`, `HubBars`, `HubTelemetryPreview`, `LlmProviders`, `ModelsFolder`, `OpenRouterKey`, `OpenRouterModelSelect`, `ProxySection`, `RemoveComponent`, `ResourceMonitor`, `ServerOffline`, `WhatsNew`, `YtDlpTool`, `settings/*`) | `frontend/src/components/` | `LlmProviders` keeps one stage, the script assistant |
 | `frontend/src/components/setup/` (`FirstRun`, `ModelsSection`, `PresetsSection`), `components/shell/HelpModal`, the status bar of `components/shell/TopBar` | `frontend/src/App.tsx` | moved into files of their own |

@@ -335,7 +335,7 @@ L’application demande les actualités au serveur de l’auteur au démarrage p
 
 ## Contribuer et forks
 
-Les contributeurs sont les bienvenus : corrections des builds **macOS et Linux**, **cartes AMD et Intel** sur Vulkan et nouvelles langues d’interface (`frontend/src/locales/`, `crates/speech-server/locales/`) — forkez et envoyez une pull request.
+Les contributeurs sont les bienvenus : corrections des builds **macOS et Linux**, **cartes AMD et Intel** sur Vulkan et nouvelles langues d’interface (`frontend/src/locales/`, `crates/speech-i18n/locales/`) — forkez et envoyez une pull request.
 
 ## Auteurs
 

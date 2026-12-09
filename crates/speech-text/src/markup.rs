@@ -5,14 +5,14 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::Serialize;
 
-pub(crate) static PAUSE: LazyLock<Regex> = LazyLock::new(|| {
+pub static PAUSE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\[\s*pause\s+(\d+(?:[.,]\d+)?)\s*(ms|s)?\s*\]|sil\s*<\[\s*(\d+)\s*\]>|<\[\s*(tiny|small|medium|large|huge)\s*\]>|\[\s*rate\s*:\s*(\d+(?:[.,]\d+)?)\s*\]").expect("pause")
 });
-pub(crate) static ACCENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\*\*([^*\n]{1,80})\*\*").expect("accent"));
-pub(crate) static ACCENT_MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<\[\s*accented\s*\]>").expect("accented"));
-pub(crate) static PHONEMES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\[([^\[\]]{1,120})\]\]").expect("phonemes"));
-pub(crate) static ANGLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^<>\n]{1,48}>").expect("angle"));
-pub(crate) static STRESS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\+([АаЕеЁёИиОоУуЫыЭэЮюЯяAaEeIiOoUuYy])").expect("stress"));
+pub static ACCENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\*\*([^*\n]{1,80})\*\*").expect("accent"));
+pub static ACCENT_MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<\[\s*accented\s*\]>").expect("accented"));
+pub static PHONEMES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\[([^\[\]]{1,120})\]\]").expect("phonemes"));
+pub static ANGLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^<>\n]{1,48}>").expect("angle"));
+pub static STRESS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\+([АаЕеЁёИиОоУуЫыЭэЮюЯяAaEeIiOoUuYy])").expect("stress"));
 
 /// Видимый текст без разметки синтеза: для субтитров, глав и поиска.
 pub fn visible(text: &str) -> String {
@@ -39,7 +39,7 @@ pub enum Piece {
 /// Темп `[rate:x]` — от четверти до учетверённого.
 pub const RATE_RANGE: (f64, f64) = (0.25, 4.0);
 
-pub(crate) static HIGGS_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^<\|(\w+):(\w+)\|>$").expect("higgs tag"));
+pub static HIGGS_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^<\|(\w+):(\w+)\|>$").expect("higgs tag"));
 
 fn context_pause(word: &str) -> u32 {
     match word.to_ascii_lowercase().as_str() {
@@ -186,7 +186,7 @@ pub fn phrases(text: &str, max: usize) -> Vec<(String, u32)> {
 }
 
 /// Предложения: конец — `.`, `!`, `?` или `…` с пробелом после, кроме сокращений.
-pub(crate) fn sentences(text: &str) -> Vec<&str> {
+pub fn sentences(text: &str) -> Vec<&str> {
     const ABBREVIATIONS: &[&str] = &[
         "Dr.", "Mr.", "Mrs.", "Ms.", "Prof.", "Sr.", "Jr.", "St.", "etc.", "vs.", "i.e.", "e.g.", "т.е.", "т.д.", "т.п.", "др.", "г.",
         "гг.", "им.", "ул.", "св.",

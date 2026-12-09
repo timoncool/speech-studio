@@ -335,7 +335,7 @@ Linux x86-64 的 .deb 和 AppImage 为**实验性**：同一份代码，配上�
 
 ## 参与与分支
 
-非常欢迎协作者：修复 **macOS 和 Linux** 构建，改进 Vulkan 上的 **AMD 和 Intel 显卡**支持，增加界面语言（`frontend/src/locales/`、`crates/speech-server/locales/`）——fork 后提交 pull request。
+非常欢迎协作者：修复 **macOS 和 Linux** 构建，改进 Vulkan 上的 **AMD 和 Intel 显卡**支持，增加界面语言（`frontend/src/locales/`、`crates/speech-i18n/locales/`）——fork 后提交 pull request。
 
 ## 作者
 

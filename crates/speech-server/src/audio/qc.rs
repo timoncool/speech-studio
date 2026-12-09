@@ -263,7 +263,7 @@ mod tests {
 
     #[test]
     fn every_defect_has_a_name_in_every_catalogue() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
+        let root = std::path::Path::new(speech_i18n::CATALOGUES);
         for lang in crate::i18n::LANGUAGES {
             let ftl = std::fs::read_to_string(root.join(lang).join("server.ftl")).unwrap();
             for code in ISSUES {

@@ -335,7 +335,7 @@ cd desktop && npm install && npx tauri build            # 3) оболочка (T
 
 ## Участие и форки
 
-Участникам очень рады: исправления сборок **macOS и Linux**, **карты AMD и Intel** на Vulkan и новые языки интерфейса (`frontend/src/locales/`, `crates/speech-server/locales/`) — форкайте и присылайте пулл-реквест.
+Участникам очень рады: исправления сборок **macOS и Linux**, **карты AMD и Intel** на Vulkan и новые языки интерфейса (`frontend/src/locales/`, `crates/speech-i18n/locales/`) — форкайте и присылайте пулл-реквест.
 
 ## Авторы
 

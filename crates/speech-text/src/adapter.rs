@@ -5,17 +5,17 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::Serialize;
 
-use super::markup::{ACCENT, ACCENT_MARK, ANGLE, HIGGS_TAG, PHONEMES, STRESS};
+use crate::markup::{ACCENT, ACCENT_MARK, ANGLE, HIGGS_TAG, PHONEMES, STRESS};
 
 #[derive(Clone, Copy)]
-pub(crate) enum Adapter {
+pub enum Adapter {
     Higgs,
     Drama,
     Plain { acute: bool, own: &'static [&'static str] },
 }
 
 impl Adapter {
-    pub(crate) fn apply(self, say: &str, lang: &str) -> (String, Ignored) {
+    pub fn apply(self, say: &str, lang: &str) -> (String, Ignored) {
         match self {
             Self::Higgs => for_higgs(say, lang),
             Self::Drama => for_drama(say, lang),
@@ -157,7 +157,7 @@ pub fn for_drama(say: &str, lang: &str) -> (String, Ignored) {
         tags.push(c[0].to_string());
         format!("\u{E000}{}\u{E001}", tags.len() - 1)
     });
-    let cleaned = super::tts::tts_text(&t, &t, lang, &[]);
+    let cleaned = crate::tts::tts_text(&t, &t, lang, &[]);
     let mut text = cleaned.text;
     for (i, tag) in tags.iter().enumerate() {
         text = text.replace(&format!("\u{E000}{i}\u{E001}"), tag);
@@ -198,7 +198,7 @@ pub fn for_higgs(say: &str, lang: &str) -> (String, Ignored) {
             }
         }
     });
-    let cleaned = super::tts::tts_text(&t, &t, lang, &[]);
+    let cleaned = crate::tts::tts_text(&t, &t, lang, &[]);
     let mut text = cleaned.text;
     for (i, tag) in tags.iter().enumerate() {
         text = text.replace(&format!("\u{E000}{i}\u{E001}"), tag);
@@ -245,7 +245,7 @@ pub fn for_plain(say: &str, lang: &str, acute: bool, own: &[&str]) -> (String, I
         ignored.unknown_tags.push(c[0].to_string());
         String::new()
     });
-    let mut text = super::tts::tts_text(&t, &t, lang, &[]).text.replace('\u{E002}', "\u{301}");
+    let mut text = crate::tts::tts_text(&t, &t, lang, &[]).text.replace('\u{E002}', "\u{301}");
     for (i, tag) in tags.iter().enumerate() {
         text = text.replace(&format!("\u{E000}{i}\u{E001}"), tag);
     }

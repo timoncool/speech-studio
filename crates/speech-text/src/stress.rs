@@ -19,7 +19,7 @@ const VOWELS: &str = "аеёиоуыэюя";
 /// Омограф спорный, когда сеть отдала лучшему варианту меньше этого отрыва от второго.
 const DOUBT_MARGIN: f32 = 0.2;
 
-pub(crate) static MARKUP: LazyLock<Regex> = LazyLock::new(|| {
+pub static MARKUP: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)<\|[^|\n]*\|>|\[\[[^\[\]]*\]\]|\[\s*pause[^\]]*\]|\[\s*rate\s*:[^\]]*\]|sil\s*<\[[^\]]*\]>|<\[[^\]]*\]>")
         .expect("markup")
 });
@@ -29,7 +29,7 @@ fn is_cyr(c: char) -> bool {
     matches!(c, 'а'..='я' | 'А'..='Я' | 'ё' | 'Ё')
 }
 
-pub(crate) fn is_vowel(c: char) -> bool {
+pub fn is_vowel(c: char) -> bool {
     VOWELS.contains(c.to_lowercase().next().unwrap_or(c))
 }
 
@@ -62,13 +62,13 @@ pub struct Stressed {
     pub words: Vec<WordNote>,
 }
 
-pub(crate) trait Inference {
+pub trait Inference {
     /// Positions count Unicode characters in the unstressed word.
     fn accent_position(&self, word: &str) -> Result<Option<usize>, String>;
     fn omograph_probability(&self, context: &str, hypothesis: &str) -> Result<f32, String>;
 }
 
-pub(crate) struct Rules {
+pub struct Rules {
     accents: fst::Map<Vec<u8>>,
     omographs: HashMap<String, Vec<String>>,
     yo_words: HashMap<String, String>,
@@ -108,7 +108,7 @@ fn build_accents(path: &Path) -> Result<fst::Map<Vec<u8>>, String> {
 }
 
 impl Rules {
-    pub(crate) fn load(d: &Path) -> Result<Self, String> {
+    pub fn load(d: &Path) -> Result<Self, String> {
         let dict = d.join("dictionary");
         let mut omographs: HashMap<String, Vec<String>> = json_gz(&dict.join("omographs.json.gz"))?;
         omographs.insert("коса".into(), vec!["к+оса".into(), "кос+а".into()]);
@@ -137,7 +137,7 @@ impl Rules {
     }
 
     /// Расставить ударения и «ё» в тексте блока.
-    pub(crate) fn annotate(&self, text: &str, model: &impl Inference) -> Result<Stressed, String> {
+    pub fn annotate(&self, text: &str, model: &impl Inference) -> Result<Stressed, String> {
         let plan = Plan::new(text);
         let mut words: Vec<Decision> = Vec::new();
         for sentence in plan.sentences() {
@@ -487,7 +487,7 @@ pub fn is_russian(text: &str, lang: &str) -> bool {
     match lang {
         "ru" => true,
         "auto" | "" => {
-            let visible = super::markup::visible(text);
+            let visible = crate::markup::visible(text);
             let letters = visible.chars().filter(|c| c.is_alphabetic()).count();
             let cyr = visible.chars().filter(|c| is_cyr(*c)).count();
             letters > 0 && cyr * 2 > letters

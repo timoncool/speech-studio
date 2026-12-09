@@ -1,6 +1,8 @@
 //! Speech Studio service and desktop embedding API.
 
 #[macro_use]
+extern crate speech_i18n;
+
 pub mod i18n;
 #[cfg(test)]
 mod alloc_meter;

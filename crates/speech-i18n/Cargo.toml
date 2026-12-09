@@ -1,0 +1,9 @@
+[package]
+name = "speech-i18n"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Fluent catalogues and message lookup of Speech Studio"
+
+[dependencies]
+fluent-templates = "0.15.1"

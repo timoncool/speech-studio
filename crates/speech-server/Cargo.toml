@@ -6,6 +6,8 @@ license.workspace = true
 description = "axum-сервис Speech Studio: озвучка (Speech) и распознавание (Listening)"
 
 [dependencies]
+speech-text = { path = "../speech-text" }
+speech-i18n = { path = "../speech-i18n" }
 tempfile = "3"
 trash = "5"
 fluent-templates = "0.15.1"
