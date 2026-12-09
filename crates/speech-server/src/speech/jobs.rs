@@ -1487,12 +1487,15 @@ pub fn timeline(project: &SpeechProject) -> Vec<Value> {
         let secs = take.map(|t| match t.cut {
             Some([a, z]) => z - a,
             None if project.settings.tidy_pauses => t.tidy_pauses.unwrap_or_else(|| {
-                // An old take stored only the plain tidy length, which caps an abnormal pause at 0.6 s while the export
-                // with written pauses keeps it as recorded: the pause the text asks for puts the length right again.
+                // An old take stored only the plain tidy length, which shortens a pause over 1.2 s to 0.6 s while the
+                // export with written pauses keeps it as recorded: put back only what the text asked for beyond that.
                 let written: f64 = stx::pieces(&b.text)
                     .iter()
                     .filter_map(|piece| match piece {
-                        Piece::Pause(ms) => Some((*ms as f64 / 1000.0 - 0.6).max(0.0)),
+                        Piece::Pause(ms) => {
+                            let secs = *ms as f64 / 1000.0;
+                            (secs > 1.2).then_some(secs - 0.6)
+                        }
                         _ => None,
                     })
                     .sum();
@@ -2762,8 +2765,11 @@ mod tests {
             }],
         }];
         let end = |project: &SpeechProject| timeline(project)[0]["end"].as_f64().unwrap();
-        // an old take stored only the plain tidy length: its abnormal pause was capped at 0.6 s, the export keeps 2 s
+        // an old take stored only the plain tidy length: its abnormal pause was shortened to 0.6 s, the export keeps 2 s
         assert_eq!(end(&project), 3.0);
+        // a pause under the 1.2 s the tidy treats as abnormal was never shortened, so it adds nothing
+        project.chapters[0].blocks[0].text = "Да. [pause 1s] Нет.".into();
+        assert_eq!(end(&project), 1.6);
         // a take made with the preserving policy carries the length the export uses
         project.chapters[0].blocks[0].takes[0].tidy_pauses = Some(2.4);
         assert_eq!(end(&project), 2.4);
