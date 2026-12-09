@@ -1204,6 +1204,8 @@
     "similarityHint": "Each new take is compared with the voice's sample; one that sounds unlike it is redone. The first time it downloads a 26 MB model.",
     "splitHint": "How the text is split into blocks: by paragraphs and dialogue lines, or each line on its own.",
     "splitParagraphs": "By paragraphs",
+    "splitMarkers": "By chapter marks",
+    "splitMarkersHint": "A line starting with # opens a chapter named by the rest of the line; a line of --- opens an unnamed chapter. An export by chapters gives a file per chapter.",
     "splitLines": "Each line is a clip",
     "fromFiles": ".txt files",
     "fromFilesHint": "A batch from text files: each file becomes a block named after it",

@@ -143,6 +143,8 @@ pub async fn create(State(st): State<AppState>, Json(body): Json<Value>) -> Resp
             crate::speech::corpus::project(&if named { name } else { t!("speech-corpus-name") }, &narrator)
         } else if !files.is_empty() {
             sp::from_files_split(&name, &files, &narrator, &split)
+        } else if split == "markers" {
+            sp::from_marked_text(&name, &text, &narrator)
         } else if split == "lines" {
             sp::from_lines(&name, &text, &narrator)
         } else {

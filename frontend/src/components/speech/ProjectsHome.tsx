@@ -50,7 +50,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
   const { t, i18n } = useTranslation();
   const [name, setName] = useState("");
   const [text, setText] = useState("");
-  const [split, setSplit] = useState<"paragraphs" | "lines">("paragraphs");
+  const [split, setSplit] = useState<"paragraphs" | "lines" | "markers">("paragraphs");
   const txtFiles = useRef<HTMLInputElement>(null);
   const batchFiles = useRef<HTMLInputElement>(null);
   const [batch, setBatch] = useState<BatchItem[] | null>(null);
@@ -206,10 +206,11 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
                   </select>
                 </label>
                 <label className="text-[11px] text-[var(--color-muted)] space-y-1">
-                  <span className="block">{t("speech.splitBy")} <Hint text={t("speech.splitHint")} /></span>
-                  <select value={split} onChange={(e) => setSplit(e.target.value === "lines" ? "lines" : "paragraphs")} className={pick}>
+                  <span className="block">{t("speech.splitBy")} <Hint text={split === "markers" ? t("speech.splitMarkersHint") : t("speech.splitHint")} /></span>
+                  <select value={split} onChange={(e) => setSplit(e.target.value === "lines" ? "lines" : e.target.value === "markers" ? "markers" : "paragraphs")} className={pick}>
                     <option value="paragraphs">{t("speech.splitParagraphs")}</option>
                     <option value="lines">{t("speech.splitLines")}</option>
+                    <option value="markers">{t("speech.splitMarkers")}</option>
                   </select>
                 </label>
                 <label className="text-[11px] text-[var(--color-muted)] space-y-1">

@@ -1204,6 +1204,8 @@
     "similarityHint": "Cada tomada nova é comparada com a amostra da voz; a que não parece é refeita. Na primeira vez baixa um modelo de 26 MB.",
     "splitHint": "Como dividir o texto em blocos: por parágrafos e falas de diálogo, ou cada linha à parte.",
     "splitParagraphs": "Por parágrafos",
+    "splitMarkers": "Por marcas de capítulo",
+    "splitMarkersHint": "Uma linha que começa com # abre um capítulo com o resto da linha como título; uma linha --- abre um capítulo sem título. A exportação por capítulos dá um arquivo por capítulo.",
     "splitLines": "Cada linha é um clipe",
     "fromFiles": "Arquivos .txt",
     "fromFilesHint": "Um lote de arquivos de texto: cada arquivo vira um bloco com o seu nome",

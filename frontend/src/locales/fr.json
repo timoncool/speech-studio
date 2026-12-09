@@ -1204,6 +1204,8 @@
     "similarityHint": "Chaque nouvelle prise est comparée à l’échantillon de la voix ; une prise qui ne ressemble pas est refaite. La première fois, un modèle de 26 Mo est téléchargé.",
     "splitHint": "Comment découper le texte en blocs : par paragraphes et répliques de dialogue, ou chaque ligne à part.",
     "splitParagraphs": "Par paragraphes",
+    "splitMarkers": "Par marques de chapitre",
+    "splitMarkersHint": "Une ligne commençant par # ouvre un chapitre nommé par le reste de la ligne ; une ligne --- ouvre un chapitre sans nom. L'export par chapitres donne un fichier par chapitre.",
     "splitLines": "Chaque ligne est un clip",
     "fromFiles": "Fichiers .txt",
     "fromFilesHint": "Un lot de fichiers texte : chaque fichier devient un bloc à son nom",
