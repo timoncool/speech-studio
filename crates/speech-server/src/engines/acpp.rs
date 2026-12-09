@@ -27,6 +27,19 @@ pub const AUDIO8: &str = "audio8";
 /// VAD head.
 pub const SERVER_ASR: [&str; 4] = [PARAKEET, NEMOTRON, GIGAAM, GIGAAM_MULTILINGUAL];
 
+/// The live entry of a model that recognises speech as it is spoken on the server (`Server::live_asr`): GigaAM v4 and
+/// Multilingual, by the id of their whole-file entry. The same GGUF, its Zapformer encoder run chunk by chunk.
+pub fn live_id(id: &str) -> Option<&'static str> {
+    match id {
+        GIGAAM => Some("gigaam-v4-live"),
+        GIGAAM_MULTILINGUAL => Some("gigaam-multilingual-live"),
+        _ => None,
+    }
+}
+
+/// How far ahead GigaAM's live encoder looks, ms: the first words come about a chunk after they are said.
+const LIVE_FUTURE_MS: u32 = 320;
+
 /// The CrisperWhisper folder under the models root (the Hugging Face repository as it is; audio.cpp reads the folder).
 pub const CRISPERWHISPER_DIR: &str = "crisperwhisper2-turbo";
 
@@ -199,6 +212,9 @@ fn models(models_root: &Path) -> Vec<ModelEntry> {
                 GIGAAM | GIGAAM_MULTILINGUAL => ModelEntry::gigaam_asr(id, &gguf),
                 _ => ModelEntry::parakeet_tdt(id, &gguf),
             });
+            if let Some(live) = live_id(id) {
+                out.push(ModelEntry::gigaam_asr_live(live, &gguf, None, LIVE_FUTURE_MS));
+            }
         }
     }
     out

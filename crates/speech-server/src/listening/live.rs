@@ -434,24 +434,75 @@ pub fn finish() -> Result<Vec<Heard>, String> {
     }
 }
 
+/// The recogniser of a streaming model: Nemotron's stream in transcribe.cpp, or GigaAM recognising live on the
+/// audio.cpp server, one request a phrase, opened at its first sound and ended with it.
+enum PhraseStream {
+    Tcpp(dub_asr::tcpp::TcppStream),
+    Server { server: Arc<acpp_server::Server>, model: &'static str, lang: String, live: Option<acpp_server::LiveAsr> },
+}
+
+impl PhraseStream {
+    /// Gives the phrase's next samples (16 kHz); answers what it says so far.
+    fn feed(&mut self, pcm: &[f32]) -> Result<String, String> {
+        match self {
+            PhraseStream::Tcpp(s) => s.feed(pcm),
+            PhraseStream::Server { server, model, lang, live } => {
+                if live.is_none() {
+                    *live = Some(server.live_asr(model, lang, None).map_err(|e| crate::engines::acpp::localize(&e))?);
+                }
+                let Some(l) = live.as_mut() else { unreachable!("opened above") };
+                l.feed(pcm).map(|h| h.text).map_err(|e| crate::engines::acpp::localize(&e))
+            }
+        }
+    }
+
+    /// Ends the phrase: its whole text, and the stream ready for the next one.
+    fn finish(&mut self) -> Result<String, String> {
+        match self {
+            PhraseStream::Tcpp(s) => s.finish(),
+            PhraseStream::Server { live, .. } => match live.take() {
+                Some(l) => l.finish().map_err(|e| crate::engines::acpp::localize(&e)),
+                None => Ok(String::new()),
+            },
+        }
+    }
+}
+
+impl Drop for PhraseStream {
+    fn drop(&mut self) {
+        if let PhraseStream::Server { model, .. } = self {
+            crate::engines::acpp::unload(&[model]);
+        }
+    }
+}
+
 fn listen(
     choice: crate::engines::models::AsrChoice,
     repo_root: &Path,
     models_root: &Path, lang: &str, from: Receiver<Vec<f32>>, stop: &AtomicBool, rate: &dyn Fn() -> u32, at: f64) -> Result<(), String> {
     let label = choice.label();
     let lang = if lang == "auto" { "" } else { lang };
-    // Nemotron 3.5 is a streaming model: a phrase is recognised as it is spoken instead of again from its start
+    // Nemotron 3.5 (transcribe.cpp) and GigaAM v4 and Multilingual (live on the audio.cpp server) are streaming
+    // models: a phrase is recognised as it is spoken instead of again from its start
     let streaming = match &choice {
         crate::engines::models::AsrChoice::Ggml { models_root, build, model } | crate::engines::models::AsrChoice::Server { models_root, build, model, .. }
-            if model.id == "nemotron" =>
+            if model.id == "nemotron" || crate::engines::acpp::live_id(model.id).is_some() =>
         {
             Some((models_root.clone(), *build, *model))
         }
         _ => None,
     };
-    let open_stream = |told: &str| -> Result<dub_asr::tcpp::TcppStream, String> {
+    let open_stream = |told: &str| -> Result<PhraseStream, String> {
         let (root, build, model) = streaming.as_ref().expect("a stream is opened for a streaming model");
-        dub_asr::tcpp::TcppStream::new(&dub_asr::tcpp::engine_dir(root, *build), &dub_asr::tcpp::model_path(root, model), told)
+        match (&choice, crate::engines::acpp::live_id(model.id)) {
+            (crate::engines::models::AsrChoice::Server { repo_root, choice: device, .. }, Some(id)) => {
+                let server = crate::engines::acpp::server(repo_root, root, crate::engines::acpp::build_for(device)?, id)?;
+                // GigaAM v4 hears Russian only and is told nothing, as for a file
+                let lang = if model.id == crate::engines::acpp::GIGAAM_MULTILINGUAL { told.to_string() } else { String::new() };
+                Ok(PhraseStream::Server { server, model: id, lang, live: None })
+            }
+            _ => dub_asr::tcpp::TcppStream::new(&dub_asr::tcpp::engine_dir(root, *build), &dub_asr::tcpp::model_path(root, model), told).map(PhraseStream::Tcpp),
+        }
     };
     // under Auto the stream opens once the language of the first speech is heard (Nemotron told none loses its first
     // word); until then nothing is shown of the phrase
@@ -688,7 +739,7 @@ mod tests {
         let (x, sr) = crate::audio::wavio::read_mono_f32(Path::new(&std::env::var("LIVE_WAV").expect("LIVE_WAV"))).unwrap();
         let lang = std::env::var("LIVE_LANG").unwrap_or_else(|_| "ru".into());
         let choice = crate::app::recognition::choice(&root, &models, &lang, "test").unwrap();
-        let streams = matches!(&choice, crate::engines::models::AsrChoice::Ggml { model, .. } | crate::engines::models::AsrChoice::Server { model, .. } if model.id == "nemotron");
+        let streams = matches!(&choice, crate::engines::models::AsrChoice::Ggml { model, .. } | crate::engines::models::AsrChoice::Server { model, .. } if model.id == "nemotron" || crate::engines::acpp::live_id(model.id).is_some());
         std::env::set_var("DUB_ASR_BACKEND", crate::engines::models::stage_backend(&models, "asr_backend"));
         *live().lock().unwrap() = Some(Live { lines: Vec::new(), partial: None, draft: None, drafts: 0, error: None, muted: false, typed: Default::default(), foreign: Default::default(), echo: Default::default(), words: Default::default(), duplex_secs: 0.0, turn_error: None, zero: std::time::Instant::now(), engine: String::new(), lang: lang.clone(), stop: Arc::new(AtomicBool::new(false)), worker: None });
         let (to, from) = channel::<Vec<f32>>();
