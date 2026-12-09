@@ -49,7 +49,8 @@ pub struct Model {
     server: Arc<Server>,
     repo_root: PathBuf,
     rate: u32,
-    cancel: Arc<AtomicBool>,
+    /// The token of the phrase in flight: a cancelled phrase keeps its own token, so a later phrase cannot clear it.
+    cancel: std::sync::Mutex<Arc<AtomicBool>>,
 }
 
 impl Model {
@@ -62,7 +63,7 @@ impl Model {
         let build = crate::engines::acpp::build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
         let server = crate::engines::acpp::server(repo_root, models_root, build, crate::engines::acpp::AUDIO8)?;
         let rate = server.speech_rate(crate::engines::acpp::AUDIO8).map_err(|e| crate::engines::acpp::localize(&e))?;
-        Ok(Model { server, repo_root: repo_root.to_path_buf(), rate, cancel: Arc::new(AtomicBool::new(false)) })
+        Ok(Model { server, repo_root: repo_root.to_path_buf(), rate, cancel: std::sync::Mutex::new(Arc::new(AtomicBool::new(false))) })
     }
 
     pub fn backend(&self) -> Backend {
@@ -75,7 +76,8 @@ impl Model {
 
     /// Stops the phrase being spoken at its next piece.
     pub fn cancel(&self) {
-        self.cancel.store(true, Ordering::SeqCst);
+        let token = self.cancel.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        token.store(true, Ordering::SeqCst);
     }
 
     /// One phrase, the whole audio in the answer, every piece handed to `piece` as it is ready. With a reference WAV and
@@ -91,7 +93,9 @@ impl Model {
         if reference.is_none() {
             return Err(t!("render-audio8-needs-voice"));
         }
-        self.cancel.store(false, Ordering::SeqCst);
+        // A token of this phrase: a cancelled phrase keeps its own, so a phrase started beside it cannot clear it.
+        let token = Arc::new(AtomicBool::new(false));
+        *self.cancel.lock().unwrap_or_else(|p| p.into_inner()) = token.clone();
         let prepared = reference.map(|r| crate::engines::acpp::prepared_reference(&crate::engines::acpp::reference_cache(&self.repo_root), r)).transpose()?;
         let mut body = serde_json::json!({
             "model": crate::engines::acpp::AUDIO8,
@@ -113,12 +117,18 @@ impl Model {
         let url = format!("{}/v1/audio/speech", self.base()?);
         // The blocking request cannot be aborted, but the phrase can stop waiting for it: the request runs in its own
         // thread, which also holds the audio.cpp gate until it ends, and the caller is woken by a cancel within 100 ms.
-        let cancel = self.cancel.clone();
+        let cancel = token.clone();
         let server = self.server.clone();
         let rate = self.rate;
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _speaking = crate::engines::acpp::one_at_a_time();
+            let _speaking = match crate::engines::acpp::one_at_a_time_or_cancel(&cancel) {
+                Ok(guard) => guard,
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                    return;
+                }
+            };
             let client = match reqwest::blocking::Client::builder().no_proxy().timeout(SPEECH_STALL).build() {
                 Ok(client) => client,
                 Err(e) => {
@@ -161,7 +171,7 @@ impl Model {
         loop {
             match rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(result) => {
-                    if self.cancel.load(Ordering::SeqCst) {
+                    if token.load(Ordering::SeqCst) {
                         return Err(crate::jobs::CANCELLED.to_string());
                     }
                     if let Ok(samples) = &result {
@@ -170,7 +180,7 @@ impl Model {
                     return result;
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    if self.cancel.load(Ordering::SeqCst) {
+                    if token.load(Ordering::SeqCst) {
                         return Err(crate::jobs::CANCELLED.to_string());
                     }
                 }

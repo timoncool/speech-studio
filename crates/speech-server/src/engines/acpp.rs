@@ -43,6 +43,20 @@ pub(crate) fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
     ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// The same, but a caller that is cancelled while the gate is held by someone else stops waiting instead of sitting
+/// through the 20 s the voicing guard gives a cancel: returning from `speak` is what tells the guard the phrase ended.
+pub(crate) fn one_at_a_time_or_cancel(cancel: &AtomicBool) -> Result<std::sync::MutexGuard<'static, ()>, String> {
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(crate::jobs::CANCELLED.to_string());
+        }
+        if let Ok(guard) = ONE_AT_A_TIME.try_lock() {
+            return Ok(guard);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 /// The build of the server a backend choice runs: `cpu`; `vulkan`; `gpu` (the card's CUDA build: 13, else 12.9); or
 /// В«autoВ»: the card's CUDA build, else Vulkan on a card of another make, else the processor. An NVIDIA card runs Vulkan
 /// only when it is chosen. An error when the card is chosen and it runs neither CUDA build.
@@ -359,8 +373,9 @@ impl Higgs {
     /// server that ended is started again first.
     pub fn speak(&self, text: &str, reference: Option<&Path>, reference_text: Option<&str>, options: Map<String, Value>, piece: &mut dyn FnMut(&[f32]), aloud: bool) -> Result<Vec<f32>, String> {
         const ATTEMPTS: usize = 3;
-        let _speaking = one_at_a_time();
         self.cancel.store(false, Ordering::SeqCst);
+        // A cancel that arrives while the gate is held by someone else must not be thrown away when the gate opens.
+        let _speaking = one_at_a_time_or_cancel(&self.cancel)?;
         let reference = reference.map(|r| prepared_reference(&reference_cache(&self.repo_root), r)).transpose()?;
         let req = SpeechRequest {
             model: HIGGS.to_string(),
