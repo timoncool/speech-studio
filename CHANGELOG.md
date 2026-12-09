@@ -10,6 +10,10 @@ release notes on GitHub are taken from the release's section.
 
 - **A text can be split so that each paragraph between blank lines is one block**: the split choice offered «By paragraphs» (a long paragraph is cut at sentences) and «Each line is a clip»; a third one keeps a paragraph whole, which is how a text whose paragraphs are items reads best.
 
+### Fixed
+
+- **A book pasted with Windows line endings splits correctly**: the blank-line split and the paragraph split looked for `\n\n`, so a text copied from a Windows file (CRLF) became one block; the text is normalised before splitting (#47).
+
 ## 0.5.0 — 2026-11-10
 
 ### Added
