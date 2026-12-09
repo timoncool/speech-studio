@@ -729,6 +729,17 @@ pub fn from_text(name: &str, text: &str, narrator: &str) -> SpeechProject {
     }
 }
 
+/// Пакет: каждый абзац между пустыми строками — один блок целиком, без нарезки длинного абзаца по предложениям.
+pub fn from_blank_lines(name: &str, text: &str, narrator: &str) -> SpeechProject {
+    let blocks = text
+        .split("\n\n")
+        .map(|p| p.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|p| !says_nothing(p))
+        .map(|p| Block { id: new_id(), speaker: narrator.to_string(), text: p, ..Default::default() })
+        .collect();
+    SpeechProject { name: name.to_string(), created: now(), chapters: vec![Chapter { id: new_id(), title: String::new(), blocks }], ..Default::default() }
+}
+
 /// Пакет: каждая непустая строка — отдельный клип (блок), без нарезки; в диалоге строка `Имя: …` — реплика этого
 /// спикера, как в разборе по абзацам.
 pub fn from_lines(name: &str, text: &str, narrator: &str) -> SpeechProject {
@@ -899,6 +910,16 @@ pub fn with_status(project: &SpeechProject, keys: &BTreeMap<String, String>) -> 
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_paragraph_between_blank_lines_stays_one_block_when_asked() {
+        let long = format!("{} {} {}", "Первое предложение.".repeat(30), "Второе предложение.".repeat(30), "Третье.".repeat(30));
+        let text = format!("{long}\n\nКороткий второй абзац.");
+        let whole = from_blank_lines("Book", &text, "Narrator");
+        assert_eq!(whole.blocks().count(), 2, "one block per paragraph");
+        assert!(whole.blocks().next().unwrap().text.chars().count() > crate::speech::project::BLOCK_CHARS, "the long paragraph is not cut");
+        let split = from_text("Book", &text, "Narrator");
+        assert!(split.blocks().count() > 2, "the default split cuts the long paragraph");
+    }
     #[test]
     fn one_voice_speaks_every_block_with_the_project_s_and_keeps_the_cast() {
         let mut p = SpeechProject::default();

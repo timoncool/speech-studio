@@ -145,6 +145,8 @@ pub async fn create(State(st): State<AppState>, Json(body): Json<Value>) -> Resp
             sp::from_files(&name, &files, &narrator)
         } else if split == "lines" {
             sp::from_lines(&name, &text, &narrator)
+        } else if split == "blank" {
+            sp::from_blank_lines(&name, &text, &narrator)
         } else {
             sp::from_text(&name, &text, &narrator)
         };
