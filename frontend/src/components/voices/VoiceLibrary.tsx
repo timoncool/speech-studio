@@ -282,10 +282,12 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
           onRenamed={(to) => { setEditing(to); reload(); }} onDeleted={() => { setEditing(null); reload(); }} />
       )}
       {confirmingDelete && (
-        <ConfirmDialog title={t("voices.deleteSelectedTitle", { n: current.size })}
-          message={t("voices.deleteSelectedMessage", { n: current.size })}
-          confirmLabel={t("voices.deleteSelected", { n: current.size })} danger
-          onCancel={() => setConfirmingDelete(false)} onConfirm={deleteSelected} />
+        <div onClick={(e) => e.stopPropagation()}>
+          <ConfirmDialog title={t("voices.deleteSelectedTitle", { n: current.size })}
+            message={t("voices.deleteSelectedMessage", { n: current.size })}
+            confirmLabel={t("voices.deleteSelected", { n: current.size })} danger
+            onCancel={() => setConfirmingDelete(false)} onConfirm={deleteSelected} />
+        </div>
       )}
       {recording && <VoiceRecorder clean={cleanOn} onClose={() => setRecording(false)} onRecorded={() => reload()} />}
       {catalog && <VoiceCatalog have={names} onClose={() => setCatalog(false)} onGot={reload} />}
