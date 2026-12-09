@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
-import { Pause, PencilLine, Play, RotateCcw, RotateCw, SkipBack, SkipForward, Square, Volume2, VolumeX } from "lucide-react";
+import { AlignJustify, Pause, PencilLine, Play, RotateCcw, RotateCw, SkipBack, SkipForward, Square, Volume2, VolumeX } from "lucide-react";
 import { named } from "../../lib/a11y";
 import { masterVolume, setMasterVolume, MASTER_VOLUME_EVENT } from "../../lib/masterVolume";
 
 import { RATES } from "./rates";
-
-export type TransportBlock = { id: string; speaker: string; text: string; duration: number | null };
+import type { TimedBlock, TransportBlock } from "../../lib/transportTimeline";
+export type { TransportBlock };
 
 const NO_TIME = { at: 0, of: 0 };
 
@@ -20,7 +20,8 @@ function clock(s: number): string {
 }
 
 /** The editor's player bar: what plays, where in it, and the controls to move through the project. */
-export default function Transport({ blocks, audio, playing, paused, rate, start, tint, onPlay, onPause, onResume, onStop, onSkip, onRate, onShow, onEdit }: {
+export default function Transport({ blocks, audio, playing, paused, rate, start, tint, continuous, timeline, duration, onContinuous, onSeekProject,
+  onPlay, onPause, onResume, onStop, onSkip, onRate, onShow, onEdit }: {
   /** Every block in reading order; duration is null for a block without a take. */
   blocks: TransportBlock[];
   audio: RefObject<HTMLAudioElement | null>;
@@ -29,6 +30,13 @@ export default function Transport({ blocks, audio, playing, paused, rate, start,
   rate: number;
   /** Where ▶ starts when nothing plays: the selected block or the first. */
   start: string | null;
+  /** The player runs the whole book as one: blocks in order with the project pauses, on one scale. */
+  continuous: boolean;
+  onContinuous: () => void;
+  /** The project's own scale: where each block starts and how long it sounds; `duration` is its end. */
+  timeline: TimedBlock[];
+  duration: number;
+  onSeekProject: (at: number) => void;
   tint: (speaker: string) => string;
   onPlay: (from: string) => void;
   onPause: () => void;
@@ -69,6 +77,8 @@ export default function Transport({ blocks, audio, playing, paused, rate, start,
 
   const index = playing ? blocks.findIndex((b) => b.id === playing) : -1;
   const current = index >= 0 ? blocks[index] : null;
+  const entry = continuous && playing ? timeline.find((e) => e.id === playing) ?? null : null;
+  const projectAt = entry ? Math.min(entry.start + time.at, duration) : 0;
   const total = blocks.reduce((s, b) => s + (b.duration ?? 0), 0);
   const voiced = blocks.filter((b) => b.duration != null).length;
   const seek = (to: number) => { const a = audio.current; if (a && playing) moveTo(a, Math.max(0, Math.min(to, time.of || to))); };
@@ -93,12 +103,22 @@ export default function Transport({ blocks, audio, playing, paused, rate, start,
             <span className="font-semibold" style={{ color: tint(current.speaker) }}>{current.speaker}</span>{" "}
             <span className="text-[var(--color-muted)]">{current.text}</span>
           </button>
-          <span className="mono text-[11px] tabnum text-[var(--color-muted)] shrink-0 max-sm:hidden">{clock(time.at)} / {clock(time.of)}</span>
-          <input type="range" min={0} max={time.of || 1} step={0.05} value={time.at} onChange={(e) => seek(Number(e.target.value))} aria-label={t("transport.position")}
-            className="flex-1 min-w-0 accent-[var(--color-accent)] max-sm:hidden" />
+          {continuous ? (
+            <>
+              <span className="mono text-[11px] tabnum text-[var(--color-muted)] shrink-0 max-sm:hidden">{clock(projectAt)} / {clock(duration)}</span>
+              <input type="range" min={0} max={duration || 1} step={0.05} value={projectAt} onChange={(e) => onSeekProject(Number(e.target.value))} aria-label={t("transport.position")}
+                className="flex-1 min-w-0 accent-[var(--color-accent)] max-sm:hidden" />
+            </>
+          ) : (
+            <>
+              <span className="mono text-[11px] tabnum text-[var(--color-muted)] shrink-0 max-sm:hidden">{clock(time.at)} / {clock(time.of)}</span>
+              <input type="range" min={0} max={time.of || 1} step={0.05} value={time.at} onChange={(e) => seek(Number(e.target.value))} aria-label={t("transport.position")}
+                className="flex-1 min-w-0 accent-[var(--color-accent)] max-sm:hidden" />
+            </>
+          )}
         </>
       ) : (
-        <span className="min-w-0 flex-1 text-[12px] text-[var(--color-muted)] truncate tabnum">{t("transport.idle", { voiced, total: blocks.length, length: clock(total) })}</span>
+        <span className="min-w-0 flex-1 text-[12px] text-[var(--color-muted)] truncate tabnum">{t("transport.idle", { voiced, total: blocks.length, length: clock(continuous ? duration : total) })}</span>
       )}
       <button onClick={toggleMute} className={`${round} shrink-0`} {...named(vol > 0 ? t("transport.mute") : t("transport.unmute"))}>
         {vol > 0 ? <Volume2 size={15} /> : <VolumeX size={15} />}
@@ -109,6 +129,7 @@ export default function Transport({ blocks, audio, playing, paused, rate, start,
         className="shrink-0 bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-1.5 py-1 text-[12px] tabnum">
         {RATES.map((r) => <option key={r} value={r}>{r}×</option>)}
       </select>
+      <button onClick={onContinuous} aria-pressed={continuous} className={`${round} ${continuous ? "text-[var(--color-accent)]" : ""}`} {...named(t("transport.continuous"))}><AlignJustify size={15} /></button>
       {playing && <button onClick={onEdit} className={round} {...named(t("transport.edit"))}><PencilLine size={14} /></button>}
       {playing && <button onClick={onStop} className={round} {...named(t("transport.stop"))}><Square size={14} /></button>}
     </div>

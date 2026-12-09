@@ -2191,6 +2191,7 @@
   },
   "transport": {
     "label": "Lecteur",
+    "continuous": "Lecture continue",
     "prev": "Bloc précédent",
     "next": "Bloc suivant",
     "back5": "Reculer de 5 s",

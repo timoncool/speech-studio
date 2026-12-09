@@ -2191,6 +2191,7 @@
   },
   "transport": {
     "label": "播放器",
+    "continuous": "连续播放",
     "prev": "上一个段落",
     "next": "下一个段落",
     "back5": "后退 5 秒",

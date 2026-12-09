@@ -2191,6 +2191,7 @@
   },
   "transport": {
     "label": "Player",
+    "continuous": "Continuous playback",
     "prev": "Previous block",
     "next": "Next block",
     "back5": "Back 5 s",

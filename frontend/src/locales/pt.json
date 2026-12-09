@@ -2191,6 +2191,7 @@
   },
   "transport": {
     "label": "Reprodutor",
+    "continuous": "Reprodução contínua",
     "prev": "Bloco anterior",
     "next": "Próximo bloco",
     "back5": "Voltar 5 s",

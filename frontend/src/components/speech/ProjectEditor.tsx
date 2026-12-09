@@ -43,6 +43,7 @@ import LazyBlock from "./LazyBlock";
 /** Where the settings mend what keeps voicing from starting, by the studio's code for it. */
 const NOT_READY_SETTINGS: Record<string, string> = { no_key: "cloud:key", model_missing: "models", no_device: "models" };
 import { LAZY_FROM, showBlockRow } from "./blockRows";
+import { timelineOf, seekProject } from "../../lib/transportTimeline";
 import { STATUS_FILTERS, visibleBlocks, type ReviewFilter, type StatusFilter } from "../../lib/blockFilter";
 import { duplicateBlocks, insertBlock, removeBlocks } from "../../lib/blockEdits";
 import VoicePicker from "./VoicePicker";
@@ -184,6 +185,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const [recast, setRecast] = useState<{ speaker: string; to: string | null } | null>(null);
   const [anchor, setAnchor] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ left: number; top: number; id: string } | null>(null);
+  // The player runs the book as one when asked: blocks with the project pauses between them, on one scale.
+  const [continuous, setContinuous] = useState(() => { try { return window.localStorage.getItem("speech.continuous") === "1"; } catch { return false; } });
+  const lastPlayed = useRef<Block | null>(null);
 
   const [synthQueue, setQueueList] = useState<QueuedSynth[]>([]);
   const [queueOpen, setQueueOpen] = useState(false);
@@ -291,8 +295,33 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const stateOf = (b: Block): BlockState => project?.status?.[b.id]?.state ?? "pending";
   const transportBlocks = useMemo<TransportBlock[]>(() => blocks.map((b) => {
     const take = project?.status?.[b.id]?.state === "ready" ? activeTake(b) : null;
-    return { id: b.id, speaker: b.speaker, text: b.text, duration: take ? take.duration : null };
+    return { id: b.id, speaker: b.speaker, text: b.text, duration: take ? take.duration : null, pauseAfter: b.pause_ms };
   }), [blocks, project]);
+  const timeline = useMemo(
+    () => timelineOf(transportBlocks, { pause_same_ms: project?.settings.pause_same_ms ?? 300, pause_switch_ms: project?.settings.pause_switch_ms ?? 600 }, continuous),
+    [transportBlocks, project?.settings.pause_same_ms, project?.settings.pause_switch_ms, continuous],
+  );
+  const toggleContinuous = () => setContinuous((was) => {
+    const next = !was;
+    try { window.localStorage.setItem("speech.continuous", next ? "1" : "0"); } catch { /* a window without storage keeps it for the session */ }
+    return next;
+  });
+  /** Jumps to a moment of the continuous player's scale: the block that holds it plays from its offset on. */
+  const seekToProject = (at: number) => {
+    const hit = seekProject(timeline.entries, Math.max(0, at));
+    if (!hit) return;
+    const order = blocks.map((b) => b.id);
+    const from = order.indexOf(hit.id);
+    if (from < 0) return;
+    const block = blocks[from];
+    if (!activeTake(block)) {
+      const next = blocks.slice(from).find((b) => activeTake(b));
+      if (next) playBlock(next, order.slice(order.indexOf(next.id) + 1));
+      return;
+    }
+    playBlock(block, order.slice(from + 1), undefined, hit.offset);
+  };
+
   const counts = blocks.reduce<Record<string, number>>((acc, b) => { const s = stateOf(b); acc[s] = (acc[s] ?? 0) + 1; return acc; }, {});
   // A row the reader is working in stays drawn whatever the filter says of its block: a status the save brings in must
   // not unmount the field that holds newer keystrokes. A row just inserted joins them until the caret leaves it.
@@ -488,6 +517,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     setPlaying(b.id);
     setPlayingTake(take.n);
     setPaused(false);
+    lastPlayed.current = b;
     setQueue(rest);
     a.onended = () => setPlaying(null);
     a.play().catch((e: unknown) => { if (pausedBeforeStart(e)) return; setPlaying(null); setJobError(errorText(e)); });
@@ -499,8 +529,20 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     const timer = window.setInterval(tick, 2000);
     return () => window.clearInterval(timer);
   }, [job, pid]);
+  /** The pause the project gives between the block that played and the next of the queue, ms: a block's own pause
+   * after it wins; at the very start there is none. */
+  const continuousPause = useCallback(() => {
+    const p = latestProject.current;
+    const before = lastPlayed.current;
+    if (!p || !before) return 0;
+    const next = queue.length ? blockList(p).find((b) => b.id === queue[0]) : null;
+    const ms = before.pause_ms ?? (next && next.speaker !== before.speaker ? p.settings.pause_switch_ms : p.settings.pause_same_ms);
+    return Number(ms) || 0;
+  }, [queue]);
   useEffect(() => {
     if (playing || !queue.length) return;
+    // The next block plays at once, or after the pause the project gives between these two when the player is continuous.
+    const delay = continuous ? Math.max(0, continuousPause()) : 0;
     const advance = () => {
       const p = latestProject.current;
       if (!p) return;
@@ -511,9 +553,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       else if (!b || state === "skipped") setQueue(rest);
       else if (!latestJob.current) setQueue([]);
     };
-    const timer = window.setInterval(advance, 300);
-    return () => window.clearInterval(timer);
-  }, [playing, queue, playBlock]);
+    const timer = delay > 0 ? window.setTimeout(advance, delay) : (window.setTimeout(advance, 0) as number);
+    return () => window.clearTimeout(timer);
+  }, [playing, queue, playBlock, continuous, continuousPause]);
 
   const runSynth = async (scope: { ids?: string[]; from?: string; force?: boolean; seed?: number }) => {
     setJobError(null);
@@ -1199,6 +1241,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
           })} />
       )}
       <Transport blocks={transportBlocks} audio={audio} playing={playing} paused={paused} rate={speed} start={selected[0] ?? blocks[0]?.id ?? null} tint={tintOf}
+        continuous={continuous} onContinuous={toggleContinuous} timeline={timeline.entries} duration={timeline.total} onSeekProject={seekToProject}
         onPlay={listenFrom} onPause={pauseAudio} onResume={resumeAudio} onStop={stopAudio} onSkip={skip} onRate={changeRate} onShow={showBlock} onEdit={editSpoken} />
       {asking && <DirectorAsk mode={asking.mode} count={selected.length} busy={enriching} error={asking.error} onRun={(text, minutes) => void direct(text, minutes)} onClose={() => setAsking(null)} />}
       {enriched && (
