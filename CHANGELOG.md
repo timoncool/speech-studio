@@ -8,6 +8,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **A long direction in square brackets is a note, not speech**: the text handed to the engine removed bracketed notes only up to 80 characters, so a longer direction like «[speaking very slowly, softly, with heartfelt gratitude, with standard Russian pronunciation]» was read aloud, counted by the check and made the take fail (stretched word, gap) — a pasted block could not pass the check. Bracketed notes up to 300 characters are now left out of the engine text, and the verdict is built from that text, so only the speech is voiced and judged.
+
 - **A take is checked against the words that are said, not the notes beside them**: direction in square brackets and timestamps or author labels pasted from a chat are not spoken by the engine, but the recognition check counted them as missed words — a right take showed WER 53% and «пропущено 25» and the block was marked failed after a text edit. The verdict is now built from the text the engine is given (adapter-cleaned, stress marks the engine adds are not letters), and a take voiced from a text that has changed since is left stale instead of failed: voicing the block anew is what mends it.
 
 - **A take whose edges moved is checked again**: the quality verdict stayed on a take after its `cut` changed, so a false defect could travel into the report with the new edges; moving the edges now drops the old verdict and the take is checked anew (#37).

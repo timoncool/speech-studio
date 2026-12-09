@@ -21,7 +21,9 @@ pub struct TtsText {
 static HTML_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"</?[A-Za-z][^<>]{0,200}>").expect("html tag"));
 static ASS_OVERRIDE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{\\[^{}]*\}").expect("ass override"));
 static ASS_BREAK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\[Nn]").expect("ass break"));
-static SQUARE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[[^\[\]]{0,80}\]|【[^【】]{0,80}】").expect("square"));
+/// Квадратные вставки: режиссура вроде `[speaking very slowly, softly, ...]`, таймкоды и метки из переписки. До 300
+/// символов и без перевода строки: длинная режиссёрская фраза тоже не речь, а тегом её никто не размечает.
+static SQUARE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[[^\[\]]{0,300}\]|【[^【】]{0,300}】").expect("square"));
 static ROUND: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(([^()]{1,60})\)|（([^（）]{1,60})）").expect("round"));
 static NOTES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[♪♫♬♩][^♪♫♬♩]*[♪♫♬♩]|[♪♫♬♩]").expect("notes"));
 static ASTERISK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\*([^*\n]{1,40})\*").expect("asterisk"));
@@ -195,6 +197,11 @@ mod tests {
     fn speaker_labels_and_markup_are_not_read_aloud() {
         assert_eq!(clean("JOHN: Get down!").text, "Get down!");
         assert_eq!(clean("- Where? - Here.").text, "Where? - Here.");
+        assert_eq!(
+            clean("[speaking very slowly, softly, with heartfelt gratitude, with standard Russian pronunciation] He went on.").text,
+            "He went on.",
+            "a long direction in square brackets is a note, not speech to read aloud"
+        );
         assert_eq!(tts_text("— Куда?\\N— Сюда.", "", "ru", &[]).text, "Куда? Сюда.");
         assert_eq!(clean("<i>Hello</i> {\\an8}world").text, "Hello world");
         assert_eq!(clean("Look: here").text, "Look: here", "a colon in speech stays");

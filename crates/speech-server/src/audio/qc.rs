@@ -244,12 +244,13 @@ mod tests {
 
     #[test]
     fn the_verdict_is_built_from_the_words_that_are_said_not_from_the_notes_beside_them() {
-        let written = "[speaking softly] Он поблагодарил Обезьянку. [pause 3s] [09. 12. 2026 20:11] [music] В жизни нам предстоит пройти много дорог.";
+        let written = "[speaking very slowly, softly, with heartfelt gratitude, with standard Russian pronunciation] Он поблагодарил Обезьянку. [pause 3s] [09. 12. 2026 20:11] [speaking very slowly, softly, warmly and thoughtfully, with standard Russian pronunciation] В жизни нам предстоит пройти много дорог.";
         let said = "Он поблагодарил Обезьянку. В жизни нам предстоит пройти много дорог.";
         let from_written = check(written, said, "normal");
-        assert!(!from_written.passed && from_written.deleted >= 4, "the written form counts the notes as words: {from_written:?}");
+        assert!(!from_written.passed && from_written.deleted >= 20, "the written form counts the notes as words: {from_written:?}");
         let opts = crate::text::prep::Opts { lang: "ru", voice: None, engine: "higgs", entries: &[], normalize: true, normalize_off: &[] };
         let spoken = crate::text::prep::prepare(written, &opts).finish(crate::text::adapter::Adapter::Higgs).engine_text;
+        assert!(!spoken.contains("speaking"), "even a long direction is not spoken: {spoken}");
         let from_spoken = check(&spoken, said, "normal");
         assert!(from_spoken.passed && from_spoken.deleted == 0 && from_spoken.wer == 0.0, "the engine says {spoken:?}: {from_spoken:?}");
     }
