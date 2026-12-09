@@ -13,6 +13,9 @@ use serde_json::{json, Value};
 
 
 const GUARD_GRACE_SECS: u64 = 20;
+/// The first phrase of an engine in a process pays for its weights being read into memory, which the guard cannot tell
+/// from slow speech: it waits this much longer than the phrase is worth.
+const WEIGHTS_LOAD_SECS: u64 = 120;
 pub const ENGINE_STUCK: &str = "ENGINE_STUCK";
 /// Higgs v3 in audio.cpp counts `max_tokens` in codec frames of 40 ms (model_specs/higgs_audio_tts.json).
 const FRAMES_PER_SEC: f64 = 25.0;
@@ -854,7 +857,10 @@ pub fn synth(engine: &Tts, req: &Request) -> Result<Synth, String> {
                 live.restart();
             }
         }
-        let timeout = guard_timeout(engine.name(), expected);
+        // The first phrase of an engine in this process pays for its weights: the guard waits longer for that one, as a
+        // cold start is not a hung engine.
+        let first_phrase = PACE.lock().unwrap_or_else(|p| p.into_inner()).iter().all(|(e, _)| e != engine.name());
+        let timeout = guard_timeout(engine.name(), expected) + if first_phrase { Duration::from_secs(WEIGHTS_LOAD_SECS) } else { Duration::ZERO };
         let started = Instant::now();
         let ran = run_guarded(engine, call, timeout, req.live.clone());
         if ran.is_ok() || started.elapsed() >= timeout {

@@ -6,6 +6,10 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+### Fixed
+
+- **The first phrase of an engine is no longer taken for a hung one**: the weights are read into memory inside that phrase, which the guard could not tell from slow speech; it now waits longer for the first phrase of an engine in a process, so a cold start of Higgs or Audio8 no longer ends with «синтез не отменяется» and a broken render.
+
 ## 0.5.0 — 2026-11-10
 
 ### Added
