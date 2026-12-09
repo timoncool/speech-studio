@@ -47,6 +47,8 @@ pub(crate) struct Draft {
     pub lang: String,
     /// Предупреждение об исходных метках не учитывает метки, добавленные словарём или моделью.
     pub manual_stress: bool,
+    /// Скобки, чьё число нормализатор развернул в слова: Drama должна оставить их речью, а не ремаркой.
+    numeric_parentheses: Vec<String>,
 }
 
 /// Язык блока для правил: язык проекта или, при `auto`, русский по кириллице.
@@ -89,8 +91,19 @@ pub fn prepare(text: &str, o: &Opts) -> Draft {
     p.broken = applied.broken;
     let mut t = applied.text;
     let russian = lang == "ru";
+    let mut numeric_parentheses = Vec::new();
     if russian && o.normalize {
         let n = super::normalize_ru::normalize_with(&t, o.normalize_off);
+        if o.engine == crate::engines::models::DRAMA_TTS {
+            // a number in brackets is speech about a number: Drama must not take it for a remark after the number is
+            // written out in words, so the parentheses are marked and the adapter keeps them
+            numeric_parentheses = n
+                .changes
+                .iter()
+                .filter(|c| c.from.chars().any(|ch| ch.is_ascii_digit()) && c.from.chars().all(|ch| ch.is_ascii_digit() || ch.is_whitespace() || ".,:/-".contains(ch)))
+                .map(|c| c.to.clone())
+                .collect();
+        }
         p.steps.extend(n.changes.into_iter().map(|c| Step {
             layer: "normalizer",
             rule: c.rule.to_string(),
@@ -105,6 +118,7 @@ pub fn prepare(text: &str, o: &Opts) -> Draft {
         prepared: p,
         lang,
         manual_stress,
+        numeric_parentheses,
     }
 }
 
@@ -130,6 +144,10 @@ impl Draft {
         let mut engine = Vec::new();
         for piece in markup::pieces(&p.text) {
             if let Piece::Say(say) = piece {
+                let mut say = say;
+                for expanded in &self.numeric_parentheses {
+                    say = super::adapter::mark_numeric_parenthesis(&say, expanded);
+                }
                 let (out, ig) = adapter.apply(&say, &self.lang);
                 p.ignored.accent |= ig.accent;
                 p.ignored.phonemes |= ig.phonemes;
@@ -239,6 +257,15 @@ mod tests {
         assert_ne!(fingerprint("Привет, кот", &opts(&entries), &compiled, None), "");
         assert_ne!(fingerprint("Привет, 5 мир", &opts(&entries), &compiled, None), "");
         assert_ne!(fingerprint("Привет, мир", &opts(&entries), &compiled, Some("tiny2")), "");
+    }
+
+    #[test]
+    fn a_bracketed_number_is_speech_through_normalization_for_drama() {
+        let mut o = opts(&[]);
+        o.engine = crate::engines::models::DRAMA_TTS;
+        let p = prepare("В 2020 (2020) году.", &o).finish(Adapter::Drama);
+        assert!(p.engine_text.contains("(две тысячи двадцать)"), "the bracketed number stays speech: {}", p.engine_text);
+        assert!(p.engine_text.contains("году"), "{}", p.engine_text);
     }
 
     #[test]

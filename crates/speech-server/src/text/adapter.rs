@@ -124,6 +124,21 @@ static DRAMA_SCOPE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"</?[a-z][a-z
 /// Ремарка Drama 3 в скобках: `(с усмешкой)` или `（тихо）` — это указание, а не речь, и модель на нём срывается
 /// в реф. Снимается только фраза с буквами: «(2020)» — это речь о числе.
 static DRAMA_REMARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s*\(([^()]{1,60})\)|\s*（([^（）]{1,60})）").expect("drama remark"));
+/// Пробел перед знаком препинания, оставшийся от снятой ремарки: `Ну , давай` → `Ну, давай`.
+static SPACE_BEFORE_PUNCT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+([,.;:!?，。！？；：、])").expect("space before punctuation"));
+/// Метки вокруг скобок, чьё число нормализатор развернул в слова: Drama должна оставить их речью.
+pub(crate) const NUMERIC_OPEN: &str = "\u{E010}";
+pub(crate) const NUMERIC_CLOSE: &str = "\u{E011}";
+
+/// Отметить скобку, чьё число нормализатор уже развернул в слова: `(две тысячи двадцать)` → скобка с метками,
+/// чтобы Drama не приняла её за ремарку. Метки снимаются в [`for_drama`].
+pub(crate) fn mark_numeric_parenthesis(say: &str, expanded: &str) -> String {
+    let ascii = format!("({expanded})");
+    let full = format!("（{expanded}）");
+    let marked_ascii = format!("({NUMERIC_OPEN}{expanded}{NUMERIC_CLOSE})");
+    let marked_full = format!("（{NUMERIC_OPEN}{expanded}{NUMERIC_CLOSE}）");
+    say.replace(&ascii, &marked_ascii).replace(&full, &marked_full)
+}
 
 /// Палитра Drama 3 — примеры приложения C техотчёта (Table 10): события по месту и подача отрезка; теги — свободный текст.
 pub const DRAMA_TAGS: [(&str, &[&str]); 2] = [
@@ -151,13 +166,17 @@ pub fn for_drama(say: &str, lang: &str) -> (String, Ignored) {
         c[1].to_string()
     });
     let t = DRAMA_REMARK.replace_all(&t, |c: &regex::Captures| {
-        if c[0].chars().any(char::is_alphabetic) {
+        let numeric = c[0].contains(NUMERIC_OPEN);
+        let inner = c[0].replace(NUMERIC_OPEN, "").replace(NUMERIC_CLOSE, "");
+        if !numeric && inner.chars().any(char::is_alphabetic) {
             ignored.remarks.push(c[0].trim().to_string());
-            String::new()
+            " ".to_string()
         } else {
-            c[0].to_string()
+            inner
         }
     });
+    // a removed remark leaves a space before the comma it stood before, and two words where it stood between them
+    let t = SPACE_BEFORE_PUNCT.replace_all(&t, "$1");
     let mut tags: Vec<String> = Vec::new();
     let t = DRAMA_SCOPE.replace_all(&t, |c: &regex::Captures| {
         tags.push(c[0].to_string());
@@ -330,5 +349,8 @@ mod tests {
         // the other engines keep the remark: it is Drama that breaks on it
         let (higgs, _) = for_higgs("Ну (с усмешкой), давай.", "ru");
         assert!(higgs.contains("(с усмешкой)"), "{higgs}");
+        // a remark between two words leaves the separator, not a joined word
+        let (boundary, _) = for_drama("Hello (whispering)world.", "en");
+        assert_eq!(boundary, "Hello world.");
     }
 }
