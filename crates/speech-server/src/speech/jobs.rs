@@ -1629,12 +1629,17 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
     }
     let lang = crate::text::prep::block_lang(&b.text, project.lang_of(&b));
     let pause = stx::pieces(&b.text).iter().filter_map(|x| if let Piece::Pause(ms) = x { Some(*ms as f64 / 1000.0) } else { None }).fold(0.0, f64::max);
-    // the check compared the engine's projection, so a removed cue must not mark its sentence as damaged
+    // the check compared the engine's projection, so a removed cue must not mark its sentence as damaged; the projection
+    // is cut per written sentence, keeping the source sentence of each so a patch revoices the right fragment
     let entries = dictionary(p, &project);
     let voice = project.voice_of(&b);
-    let prepared = preparation::prepare(&b.text, &prep_opts(p, &project, project.lang_of(&b), project.engine_of(&b), voice.as_deref(), &entries, false)).map_err(|e| t!("stress-failed", detail = e))?;
-    let spoken = if crate::engines::is_cloud(project.engine_of(&b)) { cloud_visible(&prepared) } else { prepared.engine_text };
-    let plan = crate::speech::take_fix::plan_from(&spoken, &b.text, &lang, &qc, old.duration, pause);
+    let source: Vec<String> = crate::speech::text::sentences(&b.text).into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    let mut projected = Vec::with_capacity(source.len());
+    for sentence in &source {
+        let prepared = preparation::prepare(sentence, &prep_opts(p, &project, project.lang_of(&b), project.engine_of(&b), voice.as_deref(), &entries, false)).map_err(|e| t!("stress-failed", detail = e))?;
+        projected.push(if crate::engines::is_cloud(project.engine_of(&b)) { cloud_visible(&prepared) } else { prepared.engine_text });
+    }
+    let plan = crate::speech::take_fix::plan_projected(&b.text, &projected, &lang, &qc, old.duration, pause);
     let n = if plan.whole || plan.edits.is_empty() {
         let made = voice_block(p, pid, id, 1, "patch", progress)?;
         *made.first().ok_or_else(|| t!("speech-fix-no-take"))?
