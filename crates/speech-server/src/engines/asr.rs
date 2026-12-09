@@ -156,7 +156,7 @@ pub fn build_engine(choice: &AsrChoice, prompt: Option<String>) -> Result<Box<dy
         AsrChoice::CrisperWhisper { repo_root, models_root, choice, build } => {
             let id = crate::engines::acpp::CRISPERWHISPER;
             let acpp_build = crate::engines::acpp::build_for(choice)?;
-            let gate = acpp_build.folder();
+            let gate = crate::engines::acpp::backend_key(acpp_build.backend());
             let server = crate::engines::acpp::server(repo_root, models_root, acpp_build, id)?;
             let language = dub_asr::acpp::Language::Whisper {
                 engine_dir: dub_asr::tcpp::engine_dir(models_root, *build),
@@ -169,7 +169,7 @@ pub fn build_engine(choice: &AsrChoice, prompt: Option<String>) -> Result<Box<dy
             // Nemotron is told the language; Parakeet finds it itself
             let language = if id == crate::engines::acpp::NEMOTRON { dub_asr::acpp::Language::Told } else { dub_asr::acpp::Language::Own };
             let acpp_build = crate::engines::acpp::build_for(choice)?;
-            let gate = acpp_build.folder();
+            let gate = crate::engines::acpp::backend_key(acpp_build.backend());
             let server = crate::engines::acpp::server(repo_root, models_root, acpp_build, id)?;
             Box::new(ServerUnloading(dub_asr::acpp::AcppAsr::new(server, id, language), id, gate))
         }

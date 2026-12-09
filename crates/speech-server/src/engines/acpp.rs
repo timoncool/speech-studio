@@ -34,12 +34,31 @@ const SPEECH_STALL: Duration = Duration::from_secs(120);
 
 /// The server serves one request at a time: a second one arriving while a phrase streams makes it drop the first, which
 /// reaches the window as «audiocpp_server stream: request or response body error». Every call into one server — speech,
-/// recognition, a task, an unload — passes the gate of that server's model, so a phrase keeps its stream while a take
-/// check runs beside it, while a recognition on another server (another stage device) does not wait for the voicing.
-/// The guard lives as long as the request does.
+/// recognition, a task, an unload — passes the gate of that server, so a phrase keeps its stream while a take check runs
+/// beside it, while a recognition on another server (another stage device) does not wait for the voicing. The guard
+/// lives as long as the request does.
 fn gates() -> &'static std::sync::Mutex<std::collections::HashMap<String, &'static std::sync::Mutex<()>>> {
     static GATES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, &'static std::sync::Mutex<()>>>> = std::sync::OnceLock::new();
-    GATES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+    GATES.get_or_init(|| {
+        // Every backend a server can run on gets its gate before the first request: an unload takes each running
+        // server's gate in turn and must not miss a server whose build made its gate after the unload looked around.
+        let mut gates = std::collections::HashMap::new();
+        for backend in [Backend::Cuda, Backend::Vulkan, Backend::Cpu, Backend::Metal] {
+            let gate: &'static std::sync::Mutex<()> = Box::leak(Box::new(std::sync::Mutex::new(())));
+            gates.insert(backend_key(backend).to_string(), gate);
+        }
+        std::sync::Mutex::new(gates)
+    })
+}
+
+/// The name of a backend's server gate: one process per backend, whatever build (`cuda13`/`cuda12`) started it.
+pub(crate) fn backend_key(backend: Backend) -> &'static str {
+    match backend {
+        Backend::Cuda => "cuda",
+        Backend::Vulkan => "vulkan",
+        Backend::Cpu => "cpu",
+        Backend::Metal => "metal",
+    }
 }
 
 fn gate(key: &str) -> &'static std::sync::Mutex<()> {
@@ -55,14 +74,6 @@ fn gate(key: &str) -> &'static std::sync::Mutex<()> {
 /// Waits for the request in flight on the same server, if any, and keeps the caller alone until the guard is dropped.
 pub(crate) fn one_at_a_time(key: &str) -> std::sync::MutexGuard<'static, ()> {
     gate(key).lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// Every gate that exists now, taken in sorted order: an unload is a request to every running server, and two unloads
-/// naming overlapping servers cannot deadlock when both take the gates in the same order.
-pub(crate) fn lock_all_gates() -> Vec<std::sync::MutexGuard<'static, ()>> {
-    let mut keys: Vec<String> = gates().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).keys().cloned().collect();
-    keys.sort_unstable();
-    keys.iter().map(|key| gate(key).lock().unwrap_or_else(|poisoned| poisoned.into_inner())).collect()
 }
 
 /// The same, but a caller that is cancelled while the gate is held by someone else stops waiting instead of sitting
@@ -189,7 +200,7 @@ pub fn smart_turn_gguf(models_root: &Path) -> PathBuf {
 pub fn turn_finished(repo_root: &Path, models_root: &Path, wav: &Path, threshold: f64) -> Result<(bool, f64), String> {
     let build = build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
     let server = server(repo_root, models_root, build, SMART_TURN)?;
-    let _alone = one_at_a_time(build.folder());
+    let _alone = one_at_a_time(backend_key(build.backend()));
     let answer = server
         .run_task(SMART_TURN, serde_json::json!({ "audio": wav, "options": { "threshold": threshold.to_string() } }), &AtomicBool::new(false))
         .map_err(|e| localize(&e))?;
@@ -281,10 +292,19 @@ pub fn server(repo_root: &Path, models_root: &Path, build: Build, model: &str) -
 
 /// Frees the memory of these models on every running server; their next request loads them again.
 pub fn unload(ids: &[&str]) {
-    // The unload is a request to every running server: freeing a model while a phrase streams drops that phrase.
-    let _held = lock_all_gates();
-    for (pid, e) in acpp_server::SERVERS.unload(ids) {
-        tracing::error!("[ERROR] audiocpp_server {pid} did not unload {ids:?}: {e}");
+    // The unload is a request to each running server: freeing a model while a phrase streams drops that phrase. Each
+    // server is unloaded under its own gate, which is released before the next one is waited for, so an idle card does
+    // not sit behind a busy processor.
+    for backend in [Backend::Cuda, Backend::Vulkan, Backend::Cpu, Backend::Metal] {
+        let Some(server) = acpp_server::SERVERS.running(backend) else { continue };
+        let present: Vec<&str> = ids.iter().copied().filter(|id| server.config().models.iter().any(|m| m.id == *id)).collect();
+        if present.is_empty() {
+            continue;
+        }
+        let _one = one_at_a_time(backend_key(backend));
+        if let Err(e) = server.unload(&present) {
+            tracing::error!("[ERROR] audiocpp_server {} did not unload {present:?}: {e}", server.pid());
+        }
     }
 }
 
@@ -397,7 +417,7 @@ impl Higgs {
         const ATTEMPTS: usize = 3;
         self.cancel.store(false, Ordering::SeqCst);
         // A cancel that arrives while the gate is held by someone else must not be thrown away when the gate opens.
-        let _speaking = one_at_a_time_or_cancel(self.build.folder(), &self.cancel)?;
+        let _speaking = one_at_a_time_or_cancel(backend_key(self.backend()), &self.cancel)?;
         let reference = reference.map(|r| prepared_reference(&reference_cache(&self.repo_root), r)).transpose()?;
         let req = SpeechRequest {
             model: HIGGS.to_string(),

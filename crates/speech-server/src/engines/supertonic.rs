@@ -99,7 +99,7 @@ impl Model {
         }
         // A cancel that arrives while the gate is held by another request must not be thrown away when the gate opens.
         self.cancel.store(false, Ordering::SeqCst);
-        let _speaking = crate::engines::acpp::one_at_a_time_or_cancel(self.build.folder(), &self.cancel)?;
+        let _speaking = crate::engines::acpp::one_at_a_time_or_cancel(crate::engines::acpp::backend_key(self.build.backend()), &self.cancel)?;
         let req = SpeechRequest {
             model: crate::engines::acpp::SUPERTONIC.to_string(),
             input: text.chars().filter(|c| !is_emoji(*c)).collect(),

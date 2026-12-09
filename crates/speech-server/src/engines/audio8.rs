@@ -120,7 +120,7 @@ impl Model {
         // The blocking request cannot be aborted, but the phrase can stop waiting for it: the request runs in its own
         // thread, which also holds the audio.cpp gate until it ends, and the caller is woken by a cancel within 100 ms.
         let cancel = token.clone();
-        let build_key = self.build.folder().to_string();
+        let build_key = crate::engines::acpp::backend_key(self.build.backend()).to_string();
         let server = self.server.clone();
         let rate = self.rate;
         let (tx, rx) = std::sync::mpsc::channel();
