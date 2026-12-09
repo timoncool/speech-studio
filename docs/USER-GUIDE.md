@@ -17,8 +17,8 @@ a voice, export the result.
    EPUB, FB2, PDF, DOCX, HTML, Markdown or TXT — and shows its chapters before import: choose the
    chapters to voice, correct their titles and give the book one narrator voice.
 
-   A text with `Глава 1` on its own line and a blank line after it becomes a chapter when the file
-   is imported as a book; otherwise use «Разбить на главы» in the project menu.
+   A text pasted here becomes one chapter. Chapters come from the **Book** tab, which reads the
+   book's headings (a line such as `Глава 1`) and shows them before import.
 2. **Give the project a voice.** In «Настройки проекта» / Project settings choose the engine and a
    library voice (or clone your own in the voice library). With a cloning engine the reference
    transcript matters: transcribe it once («Распознать текст рефа») — the clone then reads the
@@ -30,8 +30,9 @@ a voice, export the result.
    or is out of date is shown on the block. If one project becomes too heavy to edit, make several
    projects up front, one per part, and voice each on its own.
 5. **Export.** «Экспорт» → format (wav/mp3/flac), quality, and «Частями» for a long voicing:
-   a part per chapter or per N minutes/hours. The dialog shows every finished file — and «Сохранить
-   все файлы в папку» saves them together, with subtitles when they were asked for.
+   a part per chapter or per N minutes/hours. The dialog lists every finished file with its own save
+   action; the whole set is in the project's `exports/` folder. For «каждый блок — клип» the
+   dialog also saves all the clips to one folder.
 
 ### How long a book takes
 
@@ -73,10 +74,11 @@ window's «Агент (MCP)» panel shows.
 1. Open «Агент (MCP)» (in Settings, or the agent button beside the Assistant) and **copy what fits
    your client**:
    - **Claude Code** — the `claude mcp add …` command; run it in a terminal once.
-   - **Claude Desktop, Cursor and other clients** — the JSON block. For Claude Desktop on Windows,
-     open `%APPDATA%\Claude\claude_desktop_config.json` (create the file if it is not there), put
-     the block inside it and restart Claude Desktop. Other clients have their own MCP config file;
-     the shape is the same: the address above as a `streamable-http` server.
+   - **Cursor and other clients that speak streamable HTTP** — the JSON block; put it in the client's
+     MCP settings (the address above as a `streamable-http` server).
+   - **Claude Desktop** — its configuration takes stdio servers, not this block: add a command server
+     that runs `npx -y mcp-remote http://127.0.0.1:8797/mcp` (Node.js is needed for the bridge), then
+     restart Desktop.
 2. **Check the connection**: the panel's first dot turns on and the agent's last call is named after
    the agent has called a tool once. The second dot says whether the studio window is connected to
    the agent (it becomes the agent's target when it opens a window through the tools).
