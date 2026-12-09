@@ -280,11 +280,6 @@ fn hf_client() -> Result<reqwest::blocking::Client, String> {
         .map_err(|e| format!("http: {e}"))
 }
 
-fn revision_slot() -> &'static std::sync::Mutex<Option<String>> {
-    static REVISION: std::sync::OnceLock<std::sync::Mutex<Option<String>>> = std::sync::OnceLock::new();
-    REVISION.get_or_init(|| std::sync::Mutex::new(None))
-}
-
 fn revision_of(dataset: &serde_json::Value) -> Option<String> {
     let sha = dataset.get("sha")?.as_str()?;
     (sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())).then(|| sha.to_string())
@@ -298,43 +293,9 @@ fn current_revision(client: &reqwest::blocking::Client) -> Result<String, String
     revision_of(&v).ok_or_else(|| format!("{url}: no commit in the answer"))
 }
 
-/// Ревизия на процесс: один раз спрошена — и её же читают и список, и файлы; закреплённый коммит — запасной.
-/// Неудачный запрос ревизии не запоминается: следующий вызов спросит HF снова, иначе после переписанной истории
-/// процесс до конца жизни ходил бы по несуществующему коммиту. `Err` — причина, по которой ревизию не спросили.
-fn resolved_revision(client: &reqwest::blocking::Client) -> (String, Option<String>) {
-    let mut slot = revision_slot().lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(rev) = slot.as_ref() {
-        return (rev.clone(), None);
-    }
-    match current_revision(client) {
-        Ok(rev) => {
-            *slot = Some(rev.clone());
-            (rev, None)
-        }
-        Err(e) => {
-            tracing::warn!("voices: the dataset revision is not asked for ({e}); the pinned commit is tried");
-            (VOICES_REVISION.to_string(), Some(e))
-        }
-    }
-}
-
-/// Запомнить ревизию, по которой каталог действительно собрался: с этого момента её читают и список, и файлы.
-fn remember_revision(rev: &str) {
-    let mut slot = revision_slot().lock().unwrap_or_else(|p| p.into_inner());
-    if slot.is_none() {
-        *slot = Some(rev.to_string());
-    }
-}
-
 /// Файл датасета по ревизии, с которой собран каталог.
 fn file_url(path: &str, revision: &str) -> String {
     format!("https://huggingface.co/datasets/{VOICES_DATASET}/resolve/{revision}/{path}")
-}
-
-/// Файл датасета для скачивания: каталог уже собрался и запомнил ревизию, иначе — закреплённый коммит.
-fn voice_file_url(path: &str) -> String {
-    let revision = revision_slot().lock().unwrap_or_else(|p| p.into_inner()).clone().unwrap_or_else(|| VOICES_REVISION.to_string());
-    file_url(path, &revision)
 }
 
 /// Следующая страница списка файлов HF: заголовок `Link: <…>; rel="next"`.
@@ -467,23 +428,33 @@ pub fn filter_catalog(voices: &[serde_json::Value], f: &CatalogFilter) -> Vec<se
         .collect()
 }
 
-fn catalog_cache() -> &'static std::sync::Mutex<Option<serde_json::Value>> {
-    static CACHE: OnceLock<std::sync::Mutex<Option<serde_json::Value>>> = OnceLock::new();
+/// Каталог и ревизия, по которой он собран: файлы скачиваются по этой же ревизии, даже если следующий запрос каталога
+/// успел увидеть новый коммит.
+#[derive(Clone)]
+struct CachedCatalog {
+    voices: serde_json::Value,
+    revision: String,
+}
+
+fn catalog_cache() -> &'static std::sync::Mutex<Option<CachedCatalog>> {
+    static CACHE: OnceLock<std::sync::Mutex<Option<CachedCatalog>>> = OnceLock::new();
     CACHE.get_or_init(|| std::sync::Mutex::new(None))
 }
 
-/// Каталог доп-голосов из HF-датасета закреплённой ревизии: по строке metadata.jsonl на голос
-/// ({name, file, displayName, gender, age_group, language, description, duration_s, birth_year, url, size, sha256,
-/// txt_size}), размер и SHA-256 аудио — из списка файлов датасета. Ревизия не меняется, поэтому удачный ответ живёт
-/// до конца процесса; неудачный не запоминается.
-pub fn catalog() -> Result<serde_json::Value, String> {
-    if let Some(v) = catalog_cache().lock().unwrap_or_else(|e| e.into_inner()).clone() {
-        return Ok(v);
+fn catalog_with_revision() -> Result<(serde_json::Value, String), String> {
+    if let Some(cached) = catalog_cache().lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return Ok((cached.voices, cached.revision));
     }
     let client = hf_client()?;
-    let (revision, lookup_error) = resolved_revision(&client);
+    let (revision, cause) = match current_revision(&client) {
+        Ok(revision) => (revision, None),
+        Err(e) => {
+            tracing::warn!("voices: the dataset revision is not asked for ({e}); the pinned commit is tried");
+            (VOICES_REVISION.to_string(), Some(e))
+        }
+    };
     // when the revision lookup failed, the cause goes back to the window with whatever failed next
-    let note = |error: String| match &lookup_error {
+    let note = |error: String| match &cause {
         Some(cause) => format!("{error}; the dataset revision was not read: {cause}"),
         None => error,
     };
@@ -500,9 +471,15 @@ pub fn catalog() -> Result<serde_json::Value, String> {
     }
     let meta = fetch_metadata(&client, &revision).map_err(note)?;
     let v = serde_json::json!({ "voices": voices_of(&items, &meta, &revision) });
-    *catalog_cache().lock().unwrap_or_else(|e| e.into_inner()) = Some(v.clone());
-    remember_revision(&revision);
-    Ok(v)
+    *catalog_cache().lock().unwrap_or_else(|e| e.into_inner()) = Some(CachedCatalog { voices: v.clone(), revision: revision.clone() });
+    Ok((v, revision))
+}
+
+/// Каталог доп-голосов из HF-датасета: по строке metadata.jsonl на голос ({name, file, displayName, gender,
+/// age_group, language, description, duration_s, birth_year, url, size, sha256, txt_size}), размер и SHA-256 аудио —
+/// из списка файлов датасета. Удачный ответ живёт до конца процесса; неудачный не запоминается.
+pub fn catalog() -> Result<serde_json::Value, String> {
+    catalog_with_revision().map(|(voices, _)| voices)
 }
 
 fn fetch_checked(
@@ -514,7 +491,11 @@ fn fetch_checked(
     progress: &dyn Fn(u64),
 ) -> Result<(), String> {
     use std::io::{Read, Write};
-    let part = dest.with_extension(format!("{}.part", dest.extension().and_then(|e| e.to_str()).unwrap_or("")));
+    // a part belongs to one dataset revision: the same transcript path in another revision is other content, and a part
+    // kept across revisions would be mixed with (or published as) the wrong one
+    let ext = dest.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let revision = url.split("/resolve/").nth(1).and_then(|rest| rest.split('/').next()).unwrap_or("pinned");
+    let part = dest.with_extension(format!("{ext}.{revision}.part"));
     // a dropped connection is taken up again where it stopped, a few times; the part stays for the next try too
     let mut tries = 0;
     loop {
@@ -589,7 +570,7 @@ pub fn fetch_voice(dir: &std::path::Path, name: &str) -> Result<(), String> {
     if name.is_empty() || name.contains("..") || name.contains('/') || name.contains('\\') {
         return Err(t!("voices-bad-name"));
     }
-    let catalog = catalog()?;
+    let (catalog, revision) = catalog_with_revision()?;
     let entry = catalog["voices"]
         .as_array()
         .into_iter()
@@ -603,17 +584,16 @@ pub fn fetch_voice(dir: &std::path::Path, name: &str) -> Result<(), String> {
     let sha256 = entry["sha256"].as_str();
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let client = hf_client()?;
-    // the list and the files must be of one revision: it is set when the catalog is read, and here in case
-    // the catalog came from the cache of another thread while this one built its own client
-    resolved_revision(&client);
     let base = std::path::Path::new(name).file_name().and_then(|s| s.to_str()).unwrap_or(name);
     let ext = std::path::Path::new(file).extension().and_then(|e| e.to_str()).unwrap_or("mp3");
-    fetch_checked(&client, &voice_file_url(file), &dir.join(format!("{base}.{ext}")), size, sha256, &|_| {})?;
+    // the entry carries the URL of the revision its catalog was built from; the text file is asked for by that revision
+    let audio = entry["url"].as_str().map(str::to_string).unwrap_or_else(|| file_url(file, &revision));
+    fetch_checked(&client, &audio, &dir.join(format!("{base}.{ext}")), size, sha256, &|_| {})?;
     if let Some(txt) = entry["txt_size"].as_u64() {
         if txt > VOICE_FILE_LIMIT {
             return Err(t!("voices-bad-size", name = format!("{name}.txt")));
         }
-        fetch_checked(&client, &voice_file_url(&format!("{name}.txt")), &dir.join(format!("{base}.txt")), txt, None, &|_| {})?;
+        fetch_checked(&client, &file_url(&format!("{name}.txt"), &revision), &dir.join(format!("{base}.txt")), txt, None, &|_| {})?;
     }
     Ok(())
 }
@@ -712,7 +692,7 @@ mod tests {
     #[test]
     fn voice_downloads_are_pinned_to_a_commit() {
         // The urls of a process that has not asked HF yet use the pinned commit: no branch name, always a commit.
-        for url in [VOICE_PACK_URL.to_string(), voice_file_url("RU_Female_x.mp3")] {
+        for url in [VOICE_PACK_URL.to_string(), file_url("RU_Female_x.mp3", VOICES_REVISION)] {
             assert!(!url.contains("/resolve/main/"), "{url}");
             let rev = url.split("/resolve/").nth(1).and_then(|r| r.split('/').next()).unwrap_or_default();
             assert!(rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit()), "{url}");
@@ -729,7 +709,7 @@ mod tests {
         assert_eq!(revision_of(&serde_json::json!({})), None);
         // the pinned commit is the fallback when HF is not asked: it must be a commit, not a branch
         assert!(VOICES_REVISION.len() == 40 && VOICES_REVISION.bytes().all(|b| b.is_ascii_hexdigit()), "{VOICES_REVISION}");
-        assert!(voice_file_url("RU_Female_x.mp3").contains(VOICES_REVISION));
+        assert!(file_url("RU_Female_x.mp3", VOICES_REVISION).contains(VOICES_REVISION));
     }
 
     #[test]
@@ -815,8 +795,8 @@ mod tests {
         let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("v.mp3");
-        std::fs::write(dir.path().join("v.mp3.part"), &body[..10]).unwrap();
-        fetch_checked(&client, &format!("{}/v", server.base()), &dest, body.len() as u64, None, &|_| {}).unwrap();
+        std::fs::write(dir.path().join("v.mp3.0123456789abcdef0123456789abcdef01234567.part"), &body[..10]).unwrap();
+        fetch_checked(&client, &format!("{}/resolve/0123456789abcdef0123456789abcdef01234567/v", server.base()), &dest, body.len() as u64, None, &|_| {}).unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), body);
     }
 
@@ -829,8 +809,24 @@ mod tests {
         let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("v.mp3");
-        std::fs::write(dir.path().join("v.mp3.part"), &body).unwrap();
-        fetch_checked(&client, &format!("{}/v", server.base()), &dest, body.len() as u64, None, &|_| {}).unwrap();
+        std::fs::write(dir.path().join("v.mp3.0123456789abcdef0123456789abcdef01234567.part"), &body).unwrap();
+        fetch_checked(&client, &format!("{}/resolve/0123456789abcdef0123456789abcdef01234567/v", server.base()), &dest, body.len() as u64, None, &|_| {}).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+    }
+
+    #[test]
+    fn a_part_of_another_revision_is_not_taken_for_this_one() {
+        use dub_llm::test_http::{serve, Reply};
+        let body = b"new revision bytes".to_vec();
+        let server = serve(vec![Reply::bytes(200, "audio/mpeg", body.clone())]);
+        let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("v.mp3");
+        let old_rev = "a".repeat(40);
+        let new_rev = "b".repeat(40);
+        // the old part has the same length as the new file, so only the revision in its name keeps it from being published
+        std::fs::write(dir.path().join(format!("v.mp3.{old_rev}.part")), b"old revision bytes").unwrap();
+        fetch_checked(&client, &format!("{}/resolve/{new_rev}/v", server.base()), &dest, body.len() as u64, None, &|_| {}).unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), body);
     }
 
@@ -843,8 +839,8 @@ mod tests {
         let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("v.mp3");
-        std::fs::write(dir.path().join("v.mp3.part"), b"an earlier and longer version of this voice").unwrap();
-        fetch_checked(&client, &format!("{}/v", server.base()), &dest, body.len() as u64, None, &|_| {}).unwrap();
+        std::fs::write(dir.path().join("v.mp3.0123456789abcdef0123456789abcdef01234567.part"), b"an earlier and longer version of this voice").unwrap();
+        fetch_checked(&client, &format!("{}/resolve/0123456789abcdef0123456789abcdef01234567/v", server.base()), &dest, body.len() as u64, None, &|_| {}).unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), body);
     }
 
