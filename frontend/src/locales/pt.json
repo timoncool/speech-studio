@@ -981,6 +981,7 @@
     "lang": "Idioma",
     "langAuto": "Automático",
     "create": "Criar",
+    "filesChaptersHint": "Cada arquivo vira um capítulo e o texto é dividido como escolhido: a exportação por capítulos dá um arquivo por arquivo de origem.",
     "splitBy": "Divisão",
     "startWith": "Ou comece a partir de",
     "sampleInsert": "Inserir um diálogo de exemplo",

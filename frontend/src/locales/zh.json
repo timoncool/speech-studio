@@ -981,6 +981,7 @@
     "lang": "语言",
     "langAuto": "自动",
     "create": "创建",
+    "filesChaptersHint": "每个文件成为一个章节，文本按所选方式分块：按章节导出时每个源文件得到一个文件。",
     "splitBy": "分段方式",
     "startWith": "或者从这里开始",
     "sampleInsert": "插入示例对话",

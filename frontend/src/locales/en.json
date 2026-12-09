@@ -981,6 +981,7 @@
     "lang": "Language",
     "langAuto": "Auto",
     "create": "Create",
+    "filesChaptersHint": "Each file becomes a chapter, its text cut as chosen: an export by chapters gives a file per source file.",
     "splitBy": "Split",
     "startWith": "Or start from",
     "sampleInsert": "Insert a sample dialog",

@@ -745,14 +745,28 @@ pub fn from_lines(name: &str, text: &str, narrator: &str) -> SpeechProject {
     SpeechProject { name: name.to_string(), created: now(), chapters: vec![Chapter { id: new_id(), title: String::new(), blocks }], ..Default::default() }
 }
 
-/// Пакет из файлов: текст файла — блок, имя файла — заметка блока и имя его клипа при экспорте.
-pub fn from_files(name: &str, files: &[(String, String)], narrator: &str) -> SpeechProject {
-    let blocks = files
+/// The blocks of a text cut by the asked split mode: `paragraphs` (long ones at sentences) or `lines` (one per
+/// non-empty line).
+fn blocks_by_split(text: &str, split: &str, narrator: &str) -> Vec<Block> {
+    let project = match split {
+        "lines" => from_lines("", text, narrator),
+        _ => from_text("", text, narrator),
+    };
+    project.chapters.into_iter().flat_map(|c| c.blocks).collect()
+}
+
+/// A project from files: each file is a chapter of its own (named by the file, its extension dropped), its text cut by
+/// `split` into blocks. An export by chapters then gives a file per source file.
+pub fn from_files_split(name: &str, files: &[(String, String)], narrator: &str, split: &str) -> SpeechProject {
+    let chapters = files
         .iter()
-        .filter(|(_, t)| !t.trim().is_empty())
-        .map(|(file, t)| Block { id: new_id(), speaker: narrator.to_string(), text: t.trim().to_string(), note: file.clone(), ..Default::default() })
+        .filter(|(_, text)| !text.trim().is_empty())
+        .map(|(file, text)| {
+            let title = std::path::Path::new(file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| file.clone());
+            Chapter { id: new_id(), title, blocks: blocks_by_split(text, split, narrator) }
+        })
         .collect();
-    SpeechProject { name: name.to_string(), created: now(), chapters: vec![Chapter { id: new_id(), title: String::new(), blocks }], ..Default::default() }
+    SpeechProject { name: name.to_string(), created: now(), chapters, ..Default::default() }
 }
 
 /// Блок, чей дубль служит рефом продолжения: ближайший видимый выше с тем же голосом и выбранным дублем.
@@ -1101,5 +1115,22 @@ mod tests {
         let mut p = SpeechProject::default();
         p.chapters.push(Chapter { id: "c".into(), title: String::new(), blocks: vec![Block { id: "b".into(), text: "Да.".into(), mix: Mix { gain_db: 30.0, ..Mix::default() }, ..Default::default() }] });
         assert!(crate::speech::validate(&p).unwrap_err().contains("gain"));
+    }
+
+    #[test]
+    fn each_imported_file_is_a_chapter_cut_by_the_split() {
+        let files = vec![
+            ("глава-1.txt".to_string(), "Первый абзац. Второй абзац.".to_string()),
+            ("глава-2.txt".to_string(), "Третий абзац.\n\nЧетвёртый абзац.".to_string()),
+        ];
+        let project = from_files_split("Книга", &files, "Рассказчик", "paragraphs");
+        assert_eq!(project.chapters.len(), 2, "a chapter per file");
+        assert_eq!(project.chapters[0].title, "глава-1");
+        assert_eq!(project.chapters[0].blocks.len(), 1, "a short paragraph stays one block, as at creation");
+        assert_eq!(project.chapters[1].blocks.len(), 2, "the blank line starts another block");
+        assert_eq!(project.chapters[1].blocks[0].note, "", "the chapter names the file, the block does not");
+        let one = from_files_split("Книга", &files[..1], "Рассказчик", "lines");
+        assert_eq!(one.chapters.len(), 1);
+        assert_eq!(one.chapters[0].blocks.len(), 1, "no line break in the text, one block");
     }
 }

@@ -104,7 +104,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
     setError(null);
     try {
       const files = await Promise.all([...list].map(async (f) => ({ name: f.name, text: await f.text() })));
-      const r = await speechApi.create({ name: name.trim() || undefined, text: "", voice, lang, files, engine });
+      const r = await speechApi.create({ name: name.trim() || undefined, text: "", voice, lang, files, split, engine });
       onOpen(r.project_id);
     } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
@@ -228,9 +228,18 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
               </>
             )}
             {way === "files" && (
+              <div className="space-y-3">
               <div className="grid gap-2 sm:grid-cols-2">
                 <button onClick={() => txtFiles.current?.click()} disabled={busy} className={start}><Files size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("speech.fromFiles")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("speech.fromFilesHint")}</span></span></button>
                 <button onClick={() => batchFiles.current?.click()} disabled={busy || batchRunning} className={start}><FolderDown size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("batch.speechOpen")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("batch.speechHint")}</span></span></button>
+              </div>
+              <label className="block text-[11px] text-[var(--color-muted)] space-y-1">
+                <span>{t("speech.splitBy")} <Hint text={t("speech.filesChaptersHint")} /></span>
+                <select value={split} onChange={(e) => setSplit(e.target.value === "lines" ? "lines" : "paragraphs")} className={pick}>
+                  <option value="paragraphs">{t("speech.splitParagraphs")}</option>
+                  <option value="lines">{t("speech.splitLines")}</option>
+                </select>
+              </label>
               </div>
             )}
             {way === "book" && <div className="grid gap-2"><button onClick={() => bookFile.current?.click()} disabled={busy} className={start}><Library size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("book.open")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("book.openHint")}</span></span></button></div>}

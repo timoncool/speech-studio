@@ -142,12 +142,15 @@ pub async fn create(State(st): State<AppState>, Json(body): Json<Value>) -> Resp
         let mut project = if corpus.is_some() {
             crate::speech::corpus::project(&if named { name } else { t!("speech-corpus-name") }, &narrator)
         } else if !files.is_empty() {
-            sp::from_files(&name, &files, &narrator)
+            sp::from_files_split(&name, &files, &narrator, &split)
         } else if split == "lines" {
             sp::from_lines(&name, &text, &narrator)
         } else {
             sp::from_text(&name, &text, &narrator)
         };
+        if project.chapters.is_empty() {
+            project.chapters.push(sp::Chapter { id: sp::new_id(), title: String::new(), blocks: vec![sp::Block { id: sp::new_id(), speaker: t!("speech-narrator"), ..Default::default() }] });
+        }
         if project.chapters[0].blocks.is_empty() {
             project.chapters[0].blocks.push(sp::Block { id: sp::new_id(), speaker: t!("speech-narrator"), ..Default::default() });
         }
