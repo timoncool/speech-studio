@@ -53,6 +53,8 @@ export type BlockActions = {
   ownRef: (file: File, whole: boolean) => Promise<void>;
   /** Opens the blind comparison of two engines on this block. */
   compare: () => void;
+  /** Opens this block's actions menu at the pointer. */
+  menu: (x: number, y: number) => void;
 };
 
 /** A/B of two takes: the button switches between the active take and the chosen one from the same moment. */
@@ -407,7 +409,18 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
     </div>
   );
   return (
-    <li id={`block-${block.id}`} ref={setNodeRef} onFocus={a.focus} onClick={a.focus} data-mcp-row={`block ${index + 1} ${block.speaker || "-"} ${shown}${take ? ` ${take.duration.toFixed(1)}s` : ""}${block.hidden ? " hidden" : ""}: ${block.text.slice(0, 60)}`} style={{ transform: CSS.Transform.toString(transform), transition }}
+    <li id={`block-${block.id}`} ref={setNodeRef} onFocus={a.focus}
+      onClick={(e) => {
+        // A click on the row's own empty space ticks it; a click into a field, a button or a text selection only moves
+        // the panel here. Ctrl, Cmd and Shift add the block to the selection.
+        const target = e.target as HTMLElement;
+        if (target.closest("input, textarea, button, a, select, [contenteditable='true']")) { a.focus(); return; }
+        const picked = window.getSelection();
+        if (picked && !picked.isCollapsed && picked.toString().trim()) { a.focus(); return; }
+        a.select(e.ctrlKey || e.metaKey || e.shiftKey);
+      }}
+      onContextMenu={(e) => { e.preventDefault(); a.menu(e.clientX, e.clientY); }}
+      data-mcp-row={`block ${index + 1} ${block.speaker || "-"} ${shown}${take ? ` ${take.duration.toFixed(1)}s` : ""}${block.hidden ? " hidden" : ""}: ${block.text.slice(0, 60)}`} style={{ transform: CSS.Transform.toString(transform), transition }}
       className={`group rounded-xl border transition-colors ${playing ? "border-[var(--color-accent)]" : selected ? "border-[var(--color-accent)]/60 bg-[color-mix(in_oklab,var(--color-accent)_6%,transparent)]" : "border-transparent hover:border-[var(--color-border)]"} ${block.hidden ? "opacity-50" : ""} ${isDragging ? "relative z-10 bg-[var(--color-surface)] shadow-lg" : ""}`}>
       <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] gap-x-3 gap-y-1 px-2 py-2 sm:flex sm:gap-3">
         <div className="flex flex-col items-center gap-1 pt-1 -mr-1">

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowLeft, BookOpen, BookUp, ChartGantt, Download, Drama, History, ListOrdered, Loader2, MessagesSquare, PenLine, Redo2, Search, Settings2, Sparkles, SpellCheck, Square, Undo2, Users, Wand2, X, ListChecks } from "lucide-react";
+import { ArrowLeft, BookOpen, BookUp, ChartGantt, Check, CopyPlus, Download, Drama, History, ListOrdered, Loader2, MessagesSquare, PenLine, Play, Redo2, Search, Settings2, Sparkles, SpellCheck, Square, Trash2, Undo2, Users, Wand2, Wrench, X, ListChecks } from "lucide-react";
 import { api, ApiError } from "../../lib/api";
 import type { VoiceAge, VoiceGender } from "../../lib/api";
 import { activeTake, engineOf, fxOf, newId, VOICE_FX, spliceChars, SPEAKER_TINTS, speechApi, stressDoubts, voiceOf, type Block, type BlockState, type SpeechProject, type QueuedSynth, type StressWord, type BookPreview } from "../../lib/speech";
@@ -43,6 +43,7 @@ import LazyBlock from "./LazyBlock";
 const NOT_READY_SETTINGS: Record<string, string> = { no_key: "cloud:key", model_missing: "models", no_device: "models" };
 import { LAZY_FROM, showBlockRow } from "./blockRows";
 import { STATUS_FILTERS, visibleBlocks, type ReviewFilter, type StatusFilter } from "../../lib/blockFilter";
+import { duplicateBlocks, insertBlock, removeBlocks } from "../../lib/blockEdits";
 import VoicePicker from "./VoicePicker";
 import ProjectSettings from "./ProjectSettings";
 import ExportDialog from "./ExportDialog";
@@ -179,6 +180,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const [selected, setSelected] = useState<string[]>([]);
   const [recast, setRecast] = useState<{ speaker: string; to: string | null } | null>(null);
   const [anchor, setAnchor] = useState<string | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; id: string } | null>(null);
 
   const [synthQueue, setQueueList] = useState<QueuedSynth[]>([]);
   const [queueOpen, setQueueOpen] = useState(false);
@@ -205,6 +207,27 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
   }, [undo, redo]);
+  useEffect(() => {
+    if (!menu) return;
+    const escape = (e: KeyboardEvent) => { if (e.key === "Escape") setMenu(null); };
+    const scrolled = () => setMenu(null);
+    window.addEventListener("keydown", escape);
+    window.addEventListener("scroll", scrolled, true);
+    return () => {
+      window.removeEventListener("keydown", escape);
+      window.removeEventListener("scroll", scrolled, true);
+    };
+  }, [menu]);
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => {
+      if (e.key !== "Delete" || !selected.length || typingIn(e.target)) return;
+      e.preventDefault();
+      edit((p) => { if (blockList(p).length > selected.length) removeBlocks(p, selected); return p; });
+      setSelected([]);
+    };
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, [selected, edit]);
   useEffect(() => () => { audio.current?.pause(); }, []);
   useLivePlayback(pid);
   const setSpeechEngine = useStore((s) => s.setSpeechEngine);
@@ -639,7 +662,33 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   };
 
 
+  // The actions of a block's right-click menu: what it does to the clicked block or to the whole selection.
+  const menuIds = (): string[] => (menu ? (selected.includes(menu.id) ? selected : [menu.id]) : []);
+  const openMenu = (id: string, x: number, y: number) => {
+    setSelected((cur) => (cur.includes(id) ? cur : [id]));
+    setMenu({ x, y, id });
+  };
+  const cloneChosen = (ids: string[]) => {
+    let made: string[] = [];
+    edit((p) => { made = duplicateBlocks(p, ids, newId); return p; });
+    setSelected(made);
+  };
+  const addNear = (target: string, where: "above" | "below") => {
+    let id: string | null = null;
+    edit((p) => { id = insertBlock(p, target, where, newId()); return p; });
+    if (id) { setSelected([id]); showBlockRow(id, { focus: true }); }
+  };
+  const deleteChosen = (ids: string[]) => {
+    if (!ids.length) return;
+    edit((p) => { if (blockList(p).length > ids.length) removeBlocks(p, ids); return p; });
+    setSelected([]);
+  };
+  const markReview = (ids: string[], review: "approved" | "fix") => edit((p) => {
+    for (const b of blockList(p)) if (ids.includes(b.id)) b.review = review;
+    return p;
+  });
   const actions = (b: Block): BlockActions => ({
+    menu: (x, y) => openMenu(b.id, x, y),
     select: (range) => selectBlock(b.id, range),
     panel: (open) => setPanel(open ? b.id : null),
     focus: () => { if (wide && panel && panel !== b.id) setPanel(b.id); },
@@ -1021,6 +1070,50 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       {quality && <QualityReport pid={pid} blocks={blocks} onClose={() => setQuality(false)} onChanged={reload} onJump={(id) => { setSelected([id]); showBlockRow(id, { smooth: true }); }} />}
       {linting && <LintDialog pid={pid} blocks={blocks} onClose={() => setLinting(false)} onJump={(id) => { setSelected([id]); showBlockRow(id, { smooth: true }); }} />}
       {exporting && <ExportDialog pid={pid} project={project} onChange={edit} flush={flush} onClose={() => setExporting(false)} onVoiceMissing={(ids) => { setExporting(false); void runSynth({ ids, force: true }); }} onDone={(file) => { setExported(true); pushActivity(t("speech.exported", { file }), "done"); }} />}
+      {menu && (() => {
+        const ids = menuIds();
+        const target = blocks.find((b) => b.id === menu.id);
+        const item = "w-full inline-flex items-center gap-2 px-2 py-1.5 rounded-md hover:bg-[var(--color-surface-2)] text-left";
+        return (
+          <>
+            <div className="fixed inset-0 z-[75]" onMouseDown={() => setMenu(null)}
+              onContextMenu={(e) => { e.preventDefault(); setMenu(null); }} />
+            <div role="menu" aria-label={t("speech.blockMenu")}
+              style={{ left: Math.min(menu.x, Math.max(0, window.innerWidth - 240)), top: Math.min(menu.y, Math.max(0, window.innerHeight - 320)) }}
+              className="fixed z-[76] w-56 rounded-lg glass-panel border border-[var(--color-border)] p-1 space-y-0.5 text-[12px] shadow-xl">
+              {target && (
+                <button role="menuitem" className={item} onClick={() => { setMenu(null); actions(target).play(); }}>
+                  <Play size={13} />{playing === target.id ? t("voices.stop") : t("voice.preview")}
+                </button>
+              )}
+              <button role="menuitem" className={item} disabled={!target} onClick={() => { setMenu(null); void runSynth({ ids, force: true }); }}>
+                <Sparkles size={13} />{t("speech.voiceBlock")}
+              </button>
+              <div className="my-1 border-t border-[var(--color-border)]" />
+              <button role="menuitem" className={item} onClick={() => { setMenu(null); cloneChosen(ids); }}>
+                <CopyPlus size={13} />{t("speech.cloneBlock")}
+              </button>
+              <button role="menuitem" className={item} onClick={() => { setMenu(null); addNear(menu.id, "above"); }}>
+                <ArrowLeft size={13} className="rotate-90" />{t("speech.addAbove")}
+              </button>
+              <button role="menuitem" className={item} onClick={() => { setMenu(null); addNear(menu.id, "below"); }}>
+                <ArrowLeft size={13} className="-rotate-90" />{t("speech.insertAfter")}
+              </button>
+              <div className="my-1 border-t border-[var(--color-border)]" />
+              <button role="menuitem" className={item} onClick={() => { setMenu(null); markReview(ids, "approved"); }}>
+                <Check size={13} />{t("review.approveSelected")}
+              </button>
+              <button role="menuitem" className={item} onClick={() => { setMenu(null); markReview(ids, "fix"); }}>
+                <Wrench size={13} />{t("speech.menuFix")}
+              </button>
+              <button role="menuitem" className={`${item} text-[var(--color-warn)]`} disabled={blocks.length <= ids.length}
+                onClick={() => { setMenu(null); deleteChosen(ids); }}>
+                <Trash2 size={13} />{t("speech.deleteChosen", { n: ids.length })}
+              </button>
+            </div>
+          </>
+        );
+      })()}
     </main>
   );
 }
