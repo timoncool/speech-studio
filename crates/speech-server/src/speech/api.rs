@@ -244,7 +244,9 @@ pub async fn put(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(b
     let p = paths(&st);
     let res = joined(tokio::task::spawn_blocking(crate::app::carry(move || -> Result<Value, String> {
         let mut project: SpeechProject = serde_json::from_value(body).map_err(|e| e.to_string())?;
-        crate::speech::load(&p.workspace, &pid)?;
+        let was = crate::speech::load(&p.workspace, &pid)?;
+        // A take whose edges moved is checked anew: the old verdict was about another part of its sound.
+        sp::reset_moved_checks(&mut project, &was);
         project.kind = sp::KIND.into();
         crate::speech::save(&p.workspace, &pid, &project)?;
         Ok(shown(&p, &project))

@@ -806,6 +806,22 @@ pub fn synth_key(project: &SpeechProject, b: &Block, voice_tag: &str, engine: &s
     h.finalize().to_hex()[..20].to_string()
 }
 
+/// A take whose kept edges moved is checked anew: the verdict left on it was about another part of its sound.
+pub fn reset_moved_checks(project: &mut SpeechProject, was: &SpeechProject) {
+    let cuts: std::collections::BTreeMap<(&str, u32), Option<[f64; 2]>> =
+        was.blocks().flat_map(|b| b.takes.iter().map(move |t| ((b.id.as_str(), t.n), t.cut))).collect();
+    for chapter in &mut project.chapters {
+        for block in &mut chapter.blocks {
+            let id = block.id.clone();
+            for take in &mut block.takes {
+                if cuts.get(&(id.as_str(), take.n)).copied().flatten() != take.cut {
+                    take.qc = None;
+                }
+            }
+        }
+    }
+}
+
 pub fn status(b: &Block, key: &str) -> &'static str {
     if says_nothing(&b.text) || b.hidden {
         return "skipped";
@@ -1102,4 +1118,17 @@ mod tests {
         p.chapters.push(Chapter { id: "c".into(), title: String::new(), blocks: vec![Block { id: "b".into(), text: "Да.".into(), mix: Mix { gain_db: 30.0, ..Mix::default() }, ..Default::default() }] });
         assert!(crate::speech::validate(&p).unwrap_err().contains("gain"));
     }
+
+    #[test]
+    fn a_take_whose_edges_moved_is_checked_anew() {
+        let mut p = from_text("t", "Привет.", "Р");
+        p.chapters[0].blocks[0].takes.push(Take { n: 1, cut: None, qc: Some(Default::default()), ..Default::default() });
+        let mut next = p.clone();
+        reset_moved_checks(&mut next, &p);
+        assert!(next.chapters[0].blocks[0].takes[0].qc.is_some(), "an untouched take keeps its check");
+        next.chapters[0].blocks[0].takes[0].cut = Some([0.1, 0.9]);
+        reset_moved_checks(&mut next, &p);
+        assert!(next.chapters[0].blocks[0].takes[0].qc.is_none(), "a moved cut drops the verdict about the old edges");
+    }
+
 }
