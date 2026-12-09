@@ -1489,6 +1489,8 @@ pub fn timeline(project: &SpeechProject) -> Vec<Value> {
             None if project.settings.tidy_pauses => t.tidy_pauses.unwrap_or_else(|| {
                 // An old take stored only the plain tidy length, which shortens a pause over 1.2 s to 0.6 s while the
                 // export with written pauses keeps it as recorded: put back only what the text asked for beyond that.
+                // A repaired take has no tidy of its own and its raw duration already carries the whole pause.
+                let Some(tidy) = t.tidy else { return t.duration };
                 let written: f64 = stx::pieces(&b.text)
                     .iter()
                     .filter_map(|piece| match piece {
@@ -1499,7 +1501,7 @@ pub fn timeline(project: &SpeechProject) -> Vec<Value> {
                         _ => None,
                     })
                     .sum();
-                t.tidy.unwrap_or(t.duration) + written
+                tidy + written
             }),
             None => t.duration,
         }).unwrap_or_else(|| dub_core::fit::estimate(&crate::speech::text::visible(&b.text), dub_core::fit::table_cps(lang)));
@@ -2767,7 +2769,12 @@ mod tests {
         let end = |project: &SpeechProject| timeline(project)[0]["end"].as_f64().unwrap();
         // an old take stored only the plain tidy length: its abnormal pause was shortened to 0.6 s, the export keeps 2 s
         assert_eq!(end(&project), 3.0);
+        // a repaired take has no tidy of its own and its duration already includes the whole pause: nothing is added
+        project.chapters[0].blocks[0].takes[0].tidy = None;
+        project.chapters[0].blocks[0].takes[0].duration = 3.0;
+        assert_eq!(end(&project), 3.0);
         // a pause under the 1.2 s the tidy treats as abnormal was never shortened, so it adds nothing
+        project.chapters[0].blocks[0].takes[0].tidy = Some(1.6);
         project.chapters[0].blocks[0].text = "Да. [pause 1s] Нет.".into();
         assert_eq!(end(&project), 1.6);
         // a take made with the preserving policy carries the length the export uses
