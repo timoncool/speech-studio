@@ -6517,6 +6517,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "speech-i18n"
+version = "0.5.0"
+dependencies = [
+ "fluent-templates",
+]
+
+[[package]]
 name = "speech-server"
 version = "0.5.0"
 dependencies = [
@@ -6577,6 +6584,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "speech-i18n",
+ "speech-text",
  "studio-hub-client",
  "subtle",
  "sysinfo",
@@ -6615,6 +6624,25 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
+]
+
+[[package]]
+name = "speech-text"
+version = "0.5.0"
+dependencies = [
+ "blake3",
+ "dub-core",
+ "fancy-regex 0.20.1",
+ "flate2",
+ "fst",
+ "ort",
+ "regex",
+ "serde",
+ "serde_json",
+ "speech-i18n",
+ "tempfile",
+ "tokenizers",
+ "uuid",
 ]
 
 [[package]]
