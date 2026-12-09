@@ -260,6 +260,37 @@ pub async fn put(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(b
     }
 }
 
+/// POST /projects/{pid}/text {text, split?} — заменить весь текст проекта (пустой текст очищает проект): блоки старого
+/// текста убираются, имя, настройки и роли остаются; дубли убранных блоков остаются на диске.
+pub async fn replace_text(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(body): Json<Value>) -> Response {
+    let p = paths(&st);
+    let text = body.get("text").and_then(Value::as_str).unwrap_or("").to_string();
+    let split = body.get("split").and_then(Value::as_str).unwrap_or("paragraphs").to_string();
+    let narrator = body
+        .get("narrator")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| t!("speech-narrator"));
+    let inner_pid = pid.clone();
+    let res = joined(tokio::task::spawn_blocking(crate::app::carry(move || -> Result<Value, String> {
+        let mut project = crate::speech::load(&p.workspace, &inner_pid)?;
+        project.chapters = sp::chapters_from_text(&text, &split, &narrator, "");
+        crate::speech::save(&p.workspace, &inner_pid, &project)?;
+        Ok(shown(&p, &project))
+    }))
+    .await);
+    match res {
+        Ok(Ok(v)) => {
+            crate::app::publish(json!({ "changed": "project", "pid": pid }));
+            Json(v).into_response()
+        }
+        Ok(Err(e)) => refuse(StatusCode::BAD_REQUEST, "bad_project", e),
+        Err(r) => r,
+    }
+}
+
 /// DELETE /projects/{pid} — проект в корзину системы (восстанавливается оттуда).
 pub async fn delete(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Response {
     if !sp::is_pid(&pid) {

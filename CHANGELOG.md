@@ -8,6 +8,7 @@ release notes on GitHub are taken from the release's section.
 
 ### Added
 
+- **A project's text is replaced or cleared whole**: «Текст проекта» pastes a new text with the same split modes as creation, or clears the project keeping its name, settings and cast - the «clear the project and paste the text again» of #36; the takes of the removed blocks stay on disk.
 - **A text can be split so that each paragraph between blank lines is one block**: the split choice offered «By paragraphs» (a long paragraph is cut at sentences) and «Each line is a clip»; a third one keeps a paragraph whole, which is how a text whose paragraphs are items reads best.
 
 ### Fixed

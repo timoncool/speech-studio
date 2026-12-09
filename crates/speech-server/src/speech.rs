@@ -50,7 +50,7 @@ pub(crate) mod http {
         ab, auto_cast, book_chapter, book_preview, check, create, delete, direct_speech, engines, export, export_check, export_file,
         export_reveal, export_save_as, exports_list, exports_to_folder, fix, from_book, from_subtitles, get, google_report, history,
         import_package, lint, list, media_file, media_peaks, music_studios, own_ref, package, put, quality, queue, queue_clear,
-        queue_remove, renders, restore, save_export, stress, synth, tags, take_file, take_peaks, timeline, tracks_import, tracks_music,
+        queue_remove, renders, replace_text, restore, save_export, stress, synth, tags, take_file, take_peaks, timeline, tracks_import, tracks_music,
         tracks_upload, try_file, try_rule,
     };
     pub(crate) mod director {

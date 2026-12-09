@@ -128,6 +128,12 @@ pub(super) fn tools() -> Vec<Tool> {
             call: |args| get(project_path(args, "/unknown-words")?),
         },
         Tool {
+            name: "project_text_replace",
+            description: "Replace all the text of a project with a given text, or clear the project with an empty text: the blocks of the old text and their statuses are gone, the project's name, settings and cast stay, and the takes of the removed blocks stay on disk. The split is the one project_create takes: paragraphs (long ones cut at sentences), blank (a paragraph between blank lines kept whole) or lines (one block per non-empty line).",
+            schema: || object(json!({ "pid": pid(), "text": { "type": "string" }, "split": { "type": "string", "enum": ["paragraphs", "blank", "lines"] }, "narrator": { "type": "string" } }), &["pid", "text"]),
+            call: |args| post(project_path(args, "/text")?, body_without(args, &["pid"])),
+        },
+        Tool {
             name: "dictionary_try",
             description: "Hear a pronunciation rule before saving it: the phrase is voiced without and with the rule (an entry as dictionary_set takes it: find, say, kind word, regex or phonemes, whole_word, case_sensitive) in the project's engine and voice (or voice). A job: follow it with studio_wait; its result names the file, which dictionary_try_file gives.",
             schema: || object(json!({ "pid": pid(), "phrase": { "type": "string" }, "rule": { "type": "object", "properties": { "find": { "type": "string" }, "say": { "type": "string" }, "kind": { "type": "string", "enum": ["word", "regex", "phonemes"] }, "whole_word": { "type": "boolean" }, "case_sensitive": { "type": "boolean" } }, "required": ["find", "say"], "description": "one dictionary entry" }, "voice": { "type": "string" } }), &["pid", "phrase", "rule"]),

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowLeft, BookOpen, BookUp, ChartGantt, Download, Drama, History, ListOrdered, Loader2, MessagesSquare, PenLine, Redo2, Search, Settings2, Sparkles, SpellCheck, Square, Undo2, Users, Wand2, X, ListChecks } from "lucide-react";
+import { ArrowLeft, BookOpen, BookUp, ChartGantt, Download, Drama, FileText, History, ListOrdered, Loader2, MessagesSquare, PenLine, Redo2, Search, Settings2, Sparkles, SpellCheck, Square, Undo2, Users, Wand2, X, ListChecks } from "lucide-react";
 import { api, ApiError } from "../../lib/api";
 import type { VoiceAge, VoiceGender } from "../../lib/api";
 import { activeTake, engineOf, fxOf, newId, VOICE_FX, spliceChars, SPEAKER_TINTS, speechApi, stressDoubts, voiceOf, type Block, type BlockState, type SpeechProject, type QueuedSynth, type StressWord, type BookPreview } from "../../lib/speech";
@@ -44,6 +44,7 @@ const NOT_READY_SETTINGS: Record<string, string> = { no_key: "cloud:key", model_
 import { LAZY_FROM, showBlockRow } from "./blockRows";
 import VoicePicker from "./VoicePicker";
 import ProjectSettings from "./ProjectSettings";
+import ProjectTextDialog from "./ProjectTextDialog";
 import ExportDialog from "./ExportDialog";
 import DictionaryDialog from "./DictionaryDialog";
 import SearchReplace from "./SearchReplace";
@@ -174,6 +175,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const [selected, setSelected] = useState<string[]>([]);
   const [recast, setRecast] = useState<{ speaker: string; to: string | null } | null>(null);
   const [anchor, setAnchor] = useState<string | null>(null);
+  const [textDialog, setTextDialog] = useState(false);
 
   const [synthQueue, setQueueList] = useState<QueuedSynth[]>([]);
   const [queueOpen, setQueueOpen] = useState(false);
@@ -733,6 +735,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
         </div>
         <EditorMore className="ml-auto md:ml-0" items={[
           { icon: Settings2, label: t("speech.projectSettings"), act: () => setSettings(true), narrowOnly: true },
+          { icon: FileText, label: t("speech.textReplace"), act: () => setTextDialog(true) },
           { icon: Search, label: t("search.open"), act: () => setSearching((v) => !v), narrowOnly: true },
           { icon: ChartGantt, label: t("timeline.open"), act: () => setTimelineOpen((v) => !v), narrowOnly: !simple },
           { icon: BookOpen, label: t("speech.dictionary"), act: () => setDictionary(true), narrowOnly: !simple },
@@ -970,6 +973,8 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
           onClose={() => setRecast(null)} />
       )}
       {settings && <ProjectSettings project={project} onChange={edit} onClose={() => setSettings(false)} />}
+      {textDialog && <ProjectTextDialog pid={pid} hasBlocks={blocks.length > 0} onClose={() => setTextDialog(false)}
+        onReplaced={() => { setTextDialog(false); setSelected([]); reload(); }} />}
       {comparing && blockList(project).some((b) => b.id === comparing) && (
         <EngineAB pid={pid} project={project} block={blockList(project).find((b) => b.id === comparing)!} onClose={() => setComparing(null)} onReload={reload}
           onPick={(change) => edit((p) => { const at = locate(p, comparing); if (at) Object.assign(p.chapters[at[0]].blocks[at[1]], change); return p; })} />

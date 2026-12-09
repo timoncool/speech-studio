@@ -199,6 +199,8 @@ export const speechApi = {
     void _status;
     return sendCoded<SpeechProject>("PUT", `/projects/${pid}`, body);
   },
+  /** Replaces all the text of a project (or clears it with an empty text); the project's name, settings and cast stay. */
+  replaceText: (pid: string, body: { text: string; split?: "paragraphs" | "lines" | "blank" }) => postCoded<SpeechProject>(`/projects/${pid}/text`, body),
   remove: (pid: string) => sendCoded<{ deleted: string }>("DELETE", `/projects/${pid}`),
   /** Takes back from the recycle bin the project deleted last under this id. */
   restore: (pid: string) => postCoded<{ restored: string }>(`/projects/${pid}/restore`, {}),
