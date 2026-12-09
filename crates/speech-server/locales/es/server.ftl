@@ -1130,6 +1130,7 @@ render-supertonic-load-failed = Supertonic 3 no se cargó: { $error }
 render-audio8-missing = Audio8 TTS está elegido pero no descargado: descárgalo en Modelos (locución) o elige otro motor.
 render-audio8-load-failed = Audio8 TTS no se cargó: { $error }
 render-audio8-model-missing = Audio8 TTS no está descargado ({ $path }): descárgalo en Ajustes → Modelos → Voz.
+render-audio8-needs-voice = Audio8 no habla con su propia voz en esta versión del motor: elija una voz para el papel (un clon) u otro motor de voz.
 setup-comp-audio8-purpose = Voz multilingüe compacta con clonación zero-shot; un motor de locución alternativo.
 speech-voice-not-preset = La voz «{ $voice }» es de la biblioteca y { $engine } solo habla con sus propias voces: elige una de ellas para el proyecto, el hablante o el bloque.
 speech-voice-preset-needed = Este motor necesita una de sus propias voces.

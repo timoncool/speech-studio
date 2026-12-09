@@ -929,6 +929,7 @@ render-supertonic-load-failed = Supertonic 3 加载失败：{ $error }
 render-audio8-missing = 已选择 Audio8 TTS 但尚未下载：请在「模型」（配音）中下载，或选择其他引擎。
 render-audio8-load-failed = Audio8 TTS 加载失败：{ $error }
 render-audio8-model-missing = Audio8 TTS 尚未下载（{ $path }）：请在"设置 → 模型 → 配音"中下载。
+render-audio8-needs-voice = 此版本引擎中的 Audio8 无法用自己的声音说话：请为该角色选择一个声音（克隆），或改用其他配音引擎。
 setup-comp-audio8-purpose = 紧凑的多语言语音，支持零样本克隆；可选的配音引擎。
 speech-voice-not-preset = 声音“{ $voice }”来自声音库，而 { $engine } 只能使用自带的声音：请为项目、说话人或段落选择其中之一。
 speech-voice-preset-needed = 此引擎需要使用其自带的声音之一。

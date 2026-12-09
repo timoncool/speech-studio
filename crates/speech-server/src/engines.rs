@@ -163,7 +163,9 @@ pub fn audio8() -> Engine {
         direction: false,
         direction_presets_only: false,
         presets: Vec::new(),
-        needs_voice: false,
+        // The Realistic-Air package of this engine build cannot speak in its own voice: a phrase without a reference
+        // is dropped before its first piece, so the engine is told to need a voice like Drama 3 does.
+        needs_voice: true,
         ref_text_required: true,
         ref_max_secs: None,
         unavailable: None,
