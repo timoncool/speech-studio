@@ -90,6 +90,7 @@ impl Model {
         if !VOICES.contains(&voice) {
             return Err(format!("supertonic: no voice {voice}; the voices are {}", VOICES.join(", ")));
         }
+        let _speaking = crate::engines::acpp::one_at_a_time();
         self.cancel.store(false, Ordering::SeqCst);
         let req = SpeechRequest {
             model: crate::engines::acpp::SUPERTONIC.to_string(),

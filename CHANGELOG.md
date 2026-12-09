@@ -9,6 +9,7 @@ release notes on GitHub are taken from the release's section.
 ### Fixed
 
 - **The first phrase of an engine is no longer taken for a hung one**: the weights are read into memory inside that phrase, which the guard could not tell from slow speech; it now waits longer for the first phrase of an engine in a process, so a cold start of Higgs or Audio8 no longer ends with «синтез не отменяется» and a broken render.
+- **A phrase is no longer lost when the engine drops its stream**: the audio.cpp server serves one request at a time and answers a second one arriving beside it by tearing the first connection down, which reached the window as «audiocpp_server stream: request or response body error» and lost the block. Every call into that server — voicing, recognition, a task, an unloading of weights — now passes one gate, so nothing runs beside a phrase, and a phrase it dropped anyway is asked again (up to three times) instead of failing the block.
 
 ## 0.5.0 — 2026-11-10
 

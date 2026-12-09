@@ -32,8 +32,19 @@ const READY_WITHIN: Duration = Duration::from_secs(60);
 /// The longest wait for the next piece of a phrase; the first one also waits for Higgs to load.
 const SPEECH_STALL: Duration = Duration::from_secs(120);
 
+/// The server serves one request at a time: a second one arriving while a phrase streams makes it drop the first, which
+/// reaches the window as «audiocpp_server stream: request or response body error». Every call into it — speech,
+/// recognition, a task, an unload — passes this gate, so a phrase keeps its stream while a take check runs beside it.
+/// The guard lives as long as the request does.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Waits for the request in flight on the server, if any, and keeps the caller alone until the guard is dropped.
+pub(crate) fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// The build of the server a backend choice runs: `cpu`; `vulkan`; `gpu` (the card's CUDA build: 13, else 12.9); or
-/// «auto»: the card's CUDA build, else Vulkan on a card of another make, else the processor. An NVIDIA card runs Vulkan
+/// В«autoВ»: the card's CUDA build, else Vulkan on a card of another make, else the processor. An NVIDIA card runs Vulkan
 /// only when it is chosen. An error when the card is chosen and it runs neither CUDA build.
 pub fn build_for(choice: &str) -> Result<Build, String> {
     // a Mac with Apple silicon has one program, Metal and the processor in it, for every choice
@@ -56,7 +67,7 @@ pub fn build_for(choice: &str) -> Result<Build, String> {
     }
 }
 
-/// The build «auto» runs on this computer.
+/// The build В«autoВ» runs on this computer.
 pub fn build() -> Build {
     build_for("auto").expect("auto always names a build")
 }
@@ -70,7 +81,7 @@ pub fn exe(repo_root: &Path, build: Build) -> PathBuf {
     repo_root.join("tools").join(build.folder()).join(name)
 }
 
-/// The component that downloads a build: `higgs-engine` is the build «auto» runs here, the others are fetched when a
+/// The component that downloads a build: `higgs-engine` is the build В«autoВ» runs here, the others are fetched when a
 /// stage is set to them.
 pub fn component(build: Build) -> &'static str {
     if build == crate::engines::acpp::build() {
@@ -142,6 +153,7 @@ pub fn smart_turn_gguf(models_root: &Path) -> PathBuf {
 pub fn turn_finished(repo_root: &Path, models_root: &Path, wav: &Path, threshold: f64) -> Result<(bool, f64), String> {
     let build = build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
     let server = server(repo_root, models_root, build, SMART_TURN)?;
+    let _alone = one_at_a_time();
     let answer = server
         .run_task(SMART_TURN, serde_json::json!({ "audio": wav, "options": { "threshold": threshold.to_string() } }), &AtomicBool::new(false))
         .map_err(|e| localize(&e))?;
@@ -233,6 +245,8 @@ pub fn server(repo_root: &Path, models_root: &Path, build: Build, model: &str) -
 
 /// Frees the memory of these models on every running server; their next request loads them again.
 pub fn unload(ids: &[&str]) {
+    // The unload is a request too: freeing a model while a phrase streams drops that phrase.
+    let _alone = one_at_a_time();
     for (pid, e) in acpp_server::SERVERS.unload(ids) {
         tracing::error!("[ERROR] audiocpp_server {pid} did not unload {ids:?}: {e}");
     }
@@ -274,7 +288,7 @@ pub struct Higgs {
 
 /// `src` as Higgs's codec takes a reference (`media::ref_for_higgs`), kept in the studio's own cache under `cache`, by
 /// the source's path, size and time: never beside the source (a library folder, a project, a neighbour's file).
-fn higgs_reference(cache: &Path, src: &Path) -> Result<PathBuf, String> {
+pub(crate) fn prepared_reference(cache: &Path, src: &Path) -> Result<PathBuf, String> {
     let meta = std::fs::metadata(src).map_err(|e| format!("{}: {e}", src.display()))?;
     let stamp = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
     let key = blake3::hash(format!("{}|{}|{stamp}", src.display(), meta.len()).as_bytes()).to_hex()[..16].to_string();
@@ -287,7 +301,7 @@ fn higgs_reference(cache: &Path, src: &Path) -> Result<PathBuf, String> {
 }
 
 /// Where the references prepared for Higgs are kept.
-fn higgs_cache(repo_root: &Path) -> PathBuf {
+pub(crate) fn reference_cache(repo_root: &Path) -> PathBuf {
     repo_root.join("temp").join("higgs-refs")
 }
 
@@ -308,7 +322,7 @@ fn prune_higgs_cache(cache: &Path, keeps: std::time::Duration) {
 }
 
 impl Higgs {
-    /// On the build of the voicing device chosen in the settings (`tts_backend`, else `local_backend`; «auto» — see
+    /// On the build of the voicing device chosen in the settings (`tts_backend`, else `local_backend`; В«autoВ» вЂ” see
     /// [`build_for`]).
     pub fn load(repo_root: &Path, models_root: &Path) -> Result<Higgs, String> {
         let gguf = higgs_gguf(models_root);
@@ -318,7 +332,7 @@ impl Higgs {
         let build = build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
         let server = server(repo_root, models_root, build, HIGGS)?;
         let rate = server.speech_rate(HIGGS).map_err(|e| localize(&e))?;
-        prune_higgs_cache(&higgs_cache(repo_root), HIGGS_CACHE_KEEPS);
+        prune_higgs_cache(&reference_cache(repo_root), HIGGS_CACHE_KEEPS);
         Ok(Higgs { server: std::sync::Mutex::new(server), rate, cancel: AtomicBool::new(false), repo_root: repo_root.to_path_buf(), models_root: models_root.to_path_buf(), build })
     }
 
@@ -340,11 +354,14 @@ impl Higgs {
     }
 
     /// One phrase, every piece to `piece` as it comes; the whole phrase in the answer. Without a reference the
-    /// model speaks in its own voice. A server that ended before the phrase's first piece is started again and asked
-    /// once more; one that ended later is told with what its log says.
+    /// model speaks in its own voice. The engine closes a stream at the end of a phrase without its terminator now and
+    /// then, which reaches this side as a body error, so a phrase dropped that way is asked again from the start; a
+    /// server that ended is started again first.
     pub fn speak(&self, text: &str, reference: Option<&Path>, reference_text: Option<&str>, options: Map<String, Value>, piece: &mut dyn FnMut(&[f32])) -> Result<Vec<f32>, String> {
+        const ATTEMPTS: usize = 3;
+        let _speaking = one_at_a_time();
         self.cancel.store(false, Ordering::SeqCst);
-        let reference = reference.map(|r| higgs_reference(&higgs_cache(&self.repo_root), r)).transpose()?;
+        let reference = reference.map(|r| prepared_reference(&reference_cache(&self.repo_root), r)).transpose()?;
         let req = SpeechRequest {
             model: HIGGS.to_string(),
             input: text.to_string(),
@@ -362,17 +379,34 @@ impl Higgs {
                 Flow::Continue
             })
         };
-        let first = ask(&self.server(), &mut all);
-        let Err(e) = first else { return Ok(all) };
-        let Err(died) = self.server().check_alive() else { return Err(localize(&e)) };
-        if !all.is_empty() {
-            return Err(localize(&died));
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let dropped = match ask(&self.server(), &mut all) {
+                Ok(_) => return Ok(all),
+                Err(e) => e,
+            };
+            let heard = all.len();
+            if heard == 0 {
+                tracing::warn!("audiocpp_server dropped the phrase before its first piece ({dropped}); attempt {attempt} of {ATTEMPTS}");
+            } else {
+                tracing::warn!("audiocpp_server dropped the phrase after {heard} samples ({dropped}); attempt {attempt} of {ATTEMPTS} from the start");
+                all.clear();
+            }
+            match self.server().check_alive() {
+                // The server is gone: the next attempt needs it back, and its weights load again.
+                Err(died) => {
+                    if attempt >= ATTEMPTS {
+                        return Err(localize(&died));
+                    }
+                    tracing::warn!("audiocpp_server ended ({died}); started again for another try");
+                    let fresh = server(&self.repo_root, &self.models_root, self.build, HIGGS)?;
+                    *self.server.lock().unwrap_or_else(|p| p.into_inner()) = fresh;
+                }
+                Ok(()) if attempt >= ATTEMPTS => return Err(localize(&dropped)),
+                Ok(()) => {}
+            }
         }
-        tracing::warn!("audiocpp_server ended before the phrase's first piece ({died}); started again for one more try");
-        let fresh = server(&self.repo_root, &self.models_root, self.build, HIGGS)?;
-        *self.server.lock().unwrap_or_else(|p| p.into_inner()) = fresh.clone();
-        ask(&fresh, &mut all).map_err(|again| format!("{} ({})", localize(&again), localize(&died)))?;
-        Ok(all)
     }
 }
 
@@ -429,8 +463,8 @@ mod tests {
         assert!(refused > 30_000, "most references under a second are refused as they are: {refused}");
     }
 
-    /// Higgs on a real server, before and after: `HIGGS_ROOT` — a studio root with the server under `tools` and Higgs
-    /// under `models`, `HIGGS_REF` — a voice recording. A reference of 0.6 s at 44.1 kHz given as it is cut, and given as
+    /// Higgs on a real server, before and after: `HIGGS_ROOT` вЂ” a studio root with the server under `tools` and Higgs
+    /// under `models`, `HIGGS_REF` вЂ” a voice recording. A reference of 0.6 s at 44.1 kHz given as it is cut, and given as
     /// `speak` prepares it; a server killed before a phrase, then asked through `speak`; a phrase cancelled as it goes.
     #[test]
     #[ignore = "needs the audio.cpp server, Higgs and a card"]
@@ -451,7 +485,7 @@ mod tests {
         let ok = std::process::Command::new("ffmpeg").args(["-v", "error", "-y", "-ss", "1", "-t", "0.6", "-i"]).arg(&voice).args(["-ac", "1", "-ar", "44100", "-c:a", "pcm_s16le"]).arg(&short).status().unwrap();
         assert!(ok.success());
         let higgs = super::Higgs::load(&root, &root.join("models")).unwrap();
-        let text = "Проверка голоса на коротком образце.";
+        let text = "РџСЂРѕРІРµСЂРєР° РіРѕР»РѕСЃР° РЅР° РєРѕСЂРѕС‚РєРѕРј РѕР±СЂР°Р·С†Рµ.";
         let opts = || serde_json::json!({ "seed": 7, "temperature": 0.7 }).as_object().unwrap().clone();
         let req = super::SpeechRequest {
             model: super::HIGGS.to_string(),
@@ -474,7 +508,7 @@ mod tests {
         eprintln!("server {pid} killed before a phrase: {:?} in {:.1} s, server now {}", again.as_ref().map(Vec::len), started.elapsed().as_secs_f64(), higgs.server().pid());
         let started = std::time::Instant::now();
         let mut pieces = 0;
-        let cancelled = higgs.speak(&"Длинная фраза для отмены посреди синтеза. ".repeat(6), None, None, opts(), &mut |_| {
+        let cancelled = higgs.speak(&"Р”Р»РёРЅРЅР°СЏ С„СЂР°Р·Р° РґР»СЏ РѕС‚РјРµРЅС‹ РїРѕСЃСЂРµРґРё СЃРёРЅС‚РµР·Р°. ".repeat(6), None, None, opts(), &mut |_| {
             pieces += 1;
             if pieces == 3 {
                 higgs.cancel.store(true, Ordering::SeqCst);
@@ -492,12 +526,12 @@ mod tests {
         let voices = root.path().join("voices");
         std::fs::create_dir_all(&voices).unwrap();
         let tone: Vec<f32> = (0..44_100 * 2).map(|i| 0.2 * (i as f32 * 0.03).sin()).collect();
-        crate::audio::wavio::write_mono_f32(&voices.join("Анна.wav"), &tone, 44_100).unwrap();
+        crate::audio::wavio::write_mono_f32(&voices.join("РђРЅРЅР°.wav"), &tone, 44_100).unwrap();
         let before: Vec<String> = crate::voices::list(&voices).0.into_iter().map(|v| v.name).collect();
-        let cache = super::higgs_cache(root.path());
-        let first = super::higgs_reference(&cache, &voices.join("Анна.wav")).unwrap();
+        let cache = super::reference_cache(root.path());
+        let first = super::prepared_reference(&cache, &voices.join("РђРЅРЅР°.wav")).unwrap();
         assert!(first.starts_with(&cache));
-        assert_eq!(super::higgs_reference(&cache, &voices.join("Анна.wav")).unwrap(), first, "kept, not made again");
+        assert_eq!(super::prepared_reference(&cache, &voices.join("РђРЅРЅР°.wav")).unwrap(), first, "kept, not made again");
         assert_eq!(std::fs::read_dir(&voices).unwrap().count(), 1, "nothing beside the voice");
         assert_eq!(crate::voices::list(&voices).0.into_iter().map(|v| v.name).collect::<Vec<_>>(), before);
         let (x, sr) = crate::audio::wavio::read_mono_f32(&first).unwrap();
@@ -507,10 +541,10 @@ mod tests {
         assert!(first.is_file(), "a reference made lately stays");
         super::prune_higgs_cache(&cache, std::time::Duration::ZERO);
         assert!(!first.is_file(), "one made longer ago than the cache keeps leaves it");
-        assert!(super::higgs_reference(&cache, &voices.join("Анна.wav")).unwrap().is_file(), "and is made again when asked for");
+        assert!(super::prepared_reference(&cache, &voices.join("РђРЅРЅР°.wav")).unwrap().is_file(), "and is made again when asked for");
     }
 
-    /// How long one Smart Turn decision takes on the server of the voicing build (`SMART_ROOT` — a studio root with the
+    /// How long one Smart Turn decision takes on the server of the voicing build (`SMART_ROOT` вЂ” a studio root with the
     /// server and `models/smart-turn`, its active.json choosing `tts_backend`), over 8 s windows of `SMART_WAV` every 4 s:
     /// the median and the slowest, after the first call that loads the model.
     #[test]
