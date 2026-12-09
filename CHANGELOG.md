@@ -8,6 +8,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **A label pasted with a timestamp is not speech**: `[09. 12. 2026 20:11] alexey t:` from a chat export was read aloud after the bracketed timestamp and heard as a stretched word, which kept a right take failed; a label at the start of a piece that began with a bracketed note is now left out of the engine text together with the note, while a colon in ordinary speech stays.
+
 - **A long direction in square brackets is a note, not speech**: the text handed to the engine removed bracketed notes only up to 80 characters, so a longer direction like «[speaking very slowly, softly, with heartfelt gratitude, with standard Russian pronunciation]» was read aloud, counted by the check and made the take fail (stretched word, gap) — a pasted block could not pass the check. Bracketed notes up to 300 characters are now left out of the engine text, and the verdict is built from that text, so only the speech is voiced and judged.
 
 - **A take is checked against the words that are said, not the notes beside them**: direction in square brackets and timestamps or author labels pasted from a chat are not spoken by the engine, but the recognition check counted them as missed words — a right take showed WER 53% and «пропущено 25» and the block was marked failed after a text edit. The verdict is now built from the text the engine is given (adapter-cleaned, stress marks the engine adds are not letters), and a take voiced from a text that has changed since is left stale instead of failed: voicing the block anew is what mends it.

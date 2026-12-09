@@ -125,9 +125,16 @@ fn normalize_quotes(s: &str) -> String {
         .collect()
 }
 
+/// Метка автора в начале реплики после снятой квадратной вставки: `[09.12.2026 20:11] alexey t: ...` из переписки.
+/// Снимается только когда реплика начиналась со вставки: имя с двоеточием в обычной речи остаётся.
+static LEADING_LABEL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*[\p{L}\p{N}][\p{L}\p{N}_.'#-]{0,20}(?:\s+[\p{L}\p{N}_.'#-]{0,20})?\s*:\s+").expect("leading label")
+});
+
 /// Текст без того, что движок не прочтёт: разметки HTML/ASS, квадратных вставок (режиссура, таймкоды и метки,
 /// вставленные из переписки), тегов неречевых звуков и меток говорящего. Речь и её порядок остаются.
 fn without_notes(text: &str) -> String {
+    let leading_note = text.trim_start().starts_with('[');
     let t = ASS_OVERRIDE.replace_all(text, "");
     let t = ASS_BREAK.replace_all(&t, "\n").replace("\\h", " ");
     let t = HTML_TAG.replace_all(&t, "");
@@ -144,6 +151,7 @@ fn without_notes(text: &str) -> String {
         Some(label) if label.as_str().chars().filter(|ch| ch.is_alphabetic()).count() < 3 => c[0].to_string(),
         _ => String::new(),
     });
+    let t = if leading_note { LEADING_LABEL.replace(&t, "") } else { t };
     t.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -201,6 +209,11 @@ mod tests {
             clean("[speaking very slowly, softly, with heartfelt gratitude, with standard Russian pronunciation] He went on.").text,
             "He went on.",
             "a long direction in square brackets is a note, not speech to read aloud"
+        );
+        assert_eq!(
+            clean("[09. 12. 2026 20:11] alexey t: [speaking softly] He went on.").text,
+            "He went on.",
+            "a timestamp and the author's label pasted with it are not speech either"
         );
         assert_eq!(tts_text("— Куда?\\N— Сюда.", "", "ru", &[]).text, "Куда? Сюда.");
         assert_eq!(clean("<i>Hello</i> {\\an8}world").text, "Hello world");
