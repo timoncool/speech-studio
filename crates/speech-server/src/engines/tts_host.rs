@@ -517,17 +517,20 @@ pub fn pace_of(speed: f64) -> f64 {
 /// Дефект синтеза по сэмплам: разнос, обрыв, тишина, гул (пороги Dub, подобраны на 149 клипах QC-прогона),
 /// клиппинг и щелчок в конце (open-tts-eval). `pace` — во сколько раз заказанный темп растягивает речь (1 — обычный
 /// темп, 2 — вдвое медленнее, 0,5 — вдвое быстрее): пределы обрыва и разноса идут за ним.
-pub fn defect(samples: &[f32], sr: i32, chars: usize, lang: &str, pace: f64) -> Option<&'static str> {
+/// The defects of a finished phrase: `pause_secs` is the silence the text asks for inside the take (a written
+/// `[pause 5s]`), so it is no runaway of the model and no cutoff — only the words are judged.
+pub fn defect(samples: &[f32], sr: i32, chars: usize, lang: &str, pace: f64, pause_secs: f64) -> Option<&'static str> {
     if sr <= 0 || samples.is_empty() {
         return Some("silence");
     }
     let srn = sr as usize;
     let dur = samples.len() as f64 / srn as f64;
+    let speech_dur = (dur - pause_secs.max(0.0)).max(0.0);
     let pace = if pace.is_finite() && pace > 0.0 { pace } else { 1.0 };
-    if chars >= 1 && dur > runaway_secs(chars, lang) * pace.max(1.0) {
+    if chars >= 1 && speech_dur > runaway_secs(chars, lang) * pace.max(1.0) {
         return Some("runaway");
     }
-    if chars >= 4 && dur < chars as f64 * CUTOFF_PER_CHAR * pace.min(1.0) {
+    if chars >= 4 && speech_dur < chars as f64 * CUTOFF_PER_CHAR * pace.min(1.0) {
         return Some("cutoff");
     }
     let clipped = samples.iter().filter(|v| v.abs() >= CLIP_LEVEL).count() as f64 / samples.len() as f64;
@@ -876,7 +879,7 @@ pub fn synth(engine: &Tts, req: &Request) -> Result<Synth, String> {
         if aloud {
             return Ok(Synth { samples, sr, seed, temperature, defects, seconds, flawed: None });
         }
-        match defect(&samples, sr, chars, pace_lang(req.text, req.lang), req.pace) {
+        match defect(&samples, sr, chars, pace_lang(req.text, req.lang), req.pace, 0.0) {
             None => return Ok(Synth { samples, sr, seed, temperature, defects, seconds, flawed: None }),
             Some(kind) => {
                 // each rejected take is named in the log with what it was measured by: a guard that turns takes away
@@ -921,12 +924,23 @@ mod tests {
     #[test]
     fn a_runaway_a_cut_off_and_silence_are_defects_and_speech_is_not() {
         let sr = 24_000;
-        assert_eq!(defect(&speech(30.0, sr), sr, 10, "ru", 1.0), Some("runaway"));
-        assert_eq!(defect(&speech(4.8, sr), sr, 10, "ru", 1.0), None, "0.2 s a char + 3 s is still speech");
-        assert_eq!(defect(&speech(5.5, sr), sr, 10, "ru", 1.0), Some("runaway"));
-        assert_eq!(defect(&speech(0.2, sr), sr, 40, "ru", 1.0), Some("cutoff"));
-        assert_eq!(defect(&vec![0.001; sr as usize * 2], sr, 20, "ru", 1.0), Some("silence"));
-        assert_eq!(defect(&speech(2.0, sr), sr, 25, "ru", 1.0), None);
+        assert_eq!(defect(&speech(30.0, sr), sr, 10, "ru", 1.0, 0.0), Some("runaway"));
+        assert_eq!(defect(&speech(4.8, sr), sr, 10, "ru", 1.0, 0.0), None, "0.2 s a char + 3 s is still speech");
+        assert_eq!(defect(&speech(5.5, sr), sr, 10, "ru", 1.0, 0.0), Some("runaway"));
+        assert_eq!(defect(&speech(0.2, sr), sr, 40, "ru", 1.0, 0.0), Some("cutoff"));
+        assert_eq!(defect(&vec![0.001; sr as usize * 2], sr, 20, "ru", 1.0, 0.0), Some("silence"));
+        assert_eq!(defect(&speech(2.0, sr), sr, 25, "ru", 1.0, 0.0), None);
+    }
+
+    #[test]
+    fn a_written_pause_is_no_runaway_and_no_cutoff_of_the_model() {
+        let sr = 24_000;
+        // «Спокойной ночи.» and a written [pause 5s]: the words take 1.4 s, the take 6.4 s
+        let mut take = speech(1.4, sr);
+        take.extend(std::iter::repeat_n(0.0, sr as usize * 5));
+        assert_eq!(defect(&take, sr, 16, "ru", 1.0, 0.0), Some("runaway"), "without the written pause the take is too long");
+        assert_eq!(defect(&take, sr, 16, "ru", 1.0, 5.0), None, "the written pause explains the length, so the words are judged alone");
+        assert_eq!(defect(&take, sr, 16, "ru", 1.0, 5.0), None, "and the words are long enough for no cutoff");
     }
 
     /// A Chinese phrase in a project of language «auto» is paced as Chinese: 40 ideographs read in 9 s were a «runaway»
@@ -942,9 +956,9 @@ mod tests {
         assert_eq!(pace_lang("오늘 날씨가 좋네요", "auto"), "ko");
         assert_eq!(pace_lang("Сегодня в восемь вечера", "auto"), "ru");
         assert_eq!(pace_lang(zh, "en"), "en", "a language set by hand stands");
-        assert_eq!(defect(&speech(9.0, sr), sr, chars, pace_lang(zh, "auto"), 1.0), None);
-        assert_eq!(defect(&speech(12.0, sr), sr, chars, pace_lang(zh, "auto"), 1.0), None);
-        assert_eq!(defect(&speech(12.0, sr), sr, chars, "ru", 1.0), Some("runaway"));
+        assert_eq!(defect(&speech(9.0, sr), sr, chars, pace_lang(zh, "auto"), 1.0, 0.0), None);
+        assert_eq!(defect(&speech(12.0, sr), sr, chars, pace_lang(zh, "auto"), 1.0, 0.0), None);
+        assert_eq!(defect(&speech(12.0, sr), sr, chars, "ru", 1.0, 0.0), Some("runaway"));
         assert!(expected_secs(zh, "auto") > 6.0);
     }
 
@@ -953,9 +967,9 @@ mod tests {
         let sr = 24_000;
         let line = "床前明月光，疑是地上霜。举头望明月，低头思故乡。";
         let chars = line.chars().filter(|c| c.is_alphanumeric()).count();
-        assert_eq!(defect(&speech(8.0, sr), sr, chars, "zh", 1.0), None, "20 syllables in 8 s is a calm reading");
-        assert_eq!(defect(&speech(8.0, sr), sr, chars, "ru", 1.0), Some("runaway"), "20 Russian letters in 8 s are not");
-        assert_eq!(defect(&speech(30.0, sr), sr, chars, "zh", 1.0), Some("runaway"));
+        assert_eq!(defect(&speech(8.0, sr), sr, chars, "zh", 1.0, 0.0), None, "20 syllables in 8 s is a calm reading");
+        assert_eq!(defect(&speech(8.0, sr), sr, chars, "ru", 1.0, 0.0), Some("runaway"), "20 Russian letters in 8 s are not");
+        assert_eq!(defect(&speech(30.0, sr), sr, chars, "zh", 1.0, 0.0), Some("runaway"));
     }
 
     #[test]
@@ -966,8 +980,8 @@ mod tests {
         let spoken = crate::text::prep::prepare(raw, &opts).prepared.text;
         let count = |t: &str| t.chars().filter(|c| c.is_alphanumeric()).count();
         let take = speech(count(raw) as f64 * RUNAWAY_PER_CHAR + RUNAWAY_SLACK + 1.0, sr);
-        assert_eq!(defect(&take, sr, count(raw), "ru", 1.0), Some("runaway"), "the written digits are too short a yardstick");
-        assert_eq!(defect(&take, sr, count(&spoken), "ru", 1.0), None, "{spoken}");
+        assert_eq!(defect(&take, sr, count(raw), "ru", 1.0, 0.0), Some("runaway"), "the written digits are too short a yardstick");
+        assert_eq!(defect(&take, sr, count(&spoken), "ru", 1.0, 0.0), None, "{spoken}");
     }
 
     #[test]
@@ -977,10 +991,10 @@ mod tests {
         for v in loud.iter_mut().step_by(50) {
             *v = 1.0;
         }
-        assert_eq!(defect(&loud, sr, 25, "ru", 1.0), Some("clipping"));
+        assert_eq!(defect(&loud, sr, 25, "ru", 1.0, 0.0), Some("clipping"));
         let mut touched = speech(2.0, sr);
         touched[100..110].iter_mut().for_each(|v| *v = 1.0);
-        assert_eq!(defect(&touched, sr, 25, "ru", 1.0), None, "a few samples at full scale are not heard");
+        assert_eq!(defect(&touched, sr, 25, "ru", 1.0, 0.0), None, "a few samples at full scale are not heard");
     }
 
     /// A click at the end of a take is faded out and the take is kept, at any sample rate; a take that ends clean is
@@ -1002,7 +1016,7 @@ mod tests {
             assert!(tail_click(&take, sr as usize).1 < 0.3, "the step is taken down with the fade, {sr} Hz");
             assert_eq!(take[n - 1], 0.0);
             assert_eq!(take[..n - sr as usize * 30 / 1000], clean[..n - sr as usize * 30 / 1000], "the speech before the last 30 ms is untouched");
-            assert_eq!(defect(&take, sr, 25, "ru", 1.0), None);
+            assert_eq!(defect(&take, sr, 25, "ru", 1.0, 0.0), None);
             let mut untouched = clean.clone();
             assert!(!soften_tail_click(&mut untouched, sr as usize));
             assert_eq!(untouched, clean);
@@ -1013,10 +1027,10 @@ mod tests {
     #[test]
     fn the_asked_pace_moves_the_limits() {
         let sr = 24_000;
-        assert_eq!(defect(&speech(1.5, sr), sr, 40, "ru", 1.0), Some("cutoff"));
-        assert_eq!(defect(&speech(1.5, sr), sr, 40, "ru", 0.5), None, "twice as fast: 40 chars in 1.5 s is the asked pace");
-        assert_eq!(defect(&speech(14.0, sr), sr, 40, "ru", 1.0), Some("runaway"));
-        assert_eq!(defect(&speech(14.0, sr), sr, 40, "ru", 2.0), None, "twice as slow");
+        assert_eq!(defect(&speech(1.5, sr), sr, 40, "ru", 1.0, 0.0), Some("cutoff"));
+        assert_eq!(defect(&speech(1.5, sr), sr, 40, "ru", 0.5, 0.0), None, "twice as fast: 40 chars in 1.5 s is the asked pace");
+        assert_eq!(defect(&speech(14.0, sr), sr, 40, "ru", 1.0, 0.0), Some("runaway"));
+        assert_eq!(defect(&speech(14.0, sr), sr, 40, "ru", 2.0, 0.0), None, "twice as slow");
         assert_eq!(pace_of(crate::engines::supertonic::DEFAULT_SPEED), 1.0);
     }
 
@@ -1024,7 +1038,7 @@ mod tests {
     fn a_steady_hum_is_a_defect() {
         let sr = 24_000;
         let hum: Vec<f32> = (0..sr as usize * 3).map(|i| 0.2 * ((i as f32) * 0.03).sin()).collect();
-        assert_eq!(defect(&hum, sr, 30, "ru", 1.0), Some("hum"));
+        assert_eq!(defect(&hum, sr, 30, "ru", 1.0, 0.0), Some("hum"));
     }
 
     #[test]

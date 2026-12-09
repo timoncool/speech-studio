@@ -8,6 +8,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **A written pause is no runaway of the model**: a take carries the silence the text asks for (`[pause 5s]`), but the take-level defect check compared the whole file length with the words alone — a right take of «Спокойной ночи.» with a 5 s pause was flagged «модель не остановилась» (and a short phrase as «каша»). The defect check now measures the words only, leaving the written pause out of the runaway and cutoff limits.
+
 - **A word beside a written pause is not stretched**: recognition hands the pause written in the text (`[pause 3s]`) to the word before it, so «конца.» measured 3.3 s and the take failed as a stretched word although the speech was right; the stretch allowance now covers the written pause (up to 3 s), as the gap allowance already did, and a long pause no longer fails a correct take.
 
 - **A label pasted with a timestamp is not speech**: `[09. 12. 2026 20:11] alexey t:` from a chat export was read aloud after the bracketed timestamp and heard as a stretched word, which kept a right take failed; a label at the start of a piece that began with a bracketed note is now left out of the engine text together with the note, while a colon in ordinary speech stays.

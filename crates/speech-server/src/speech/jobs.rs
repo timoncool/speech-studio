@@ -918,7 +918,9 @@ fn sound_flags(take: &Take, spoken: &str, lang: &str, pace: f64, file: &Path, wa
     let mut raised = crate::audio::flags::flags(&features, want, spoken, norm);
     if on("defect") {
         let chars = stx::visible(spoken).chars().filter(|c| c.is_alphanumeric()).count();
-        if let Some(d) = tts_host::defect(&samples, SR as i32, chars, lang, pace) {
+        // a written pause ([pause 5s]) is silence the take is meant to carry: it is neither a runaway nor a cutoff
+        let pause = stx::pieces(&take.text).iter().filter_map(|x| if let Piece::Pause(ms) = x { Some(*ms as f64 / 1000.0) } else { None }).fold(0.0, f64::max);
+        if let Some(d) = tts_host::defect(&samples, SR as i32, chars, lang, pace, pause) {
             raised.insert(0, d.to_string());
         }
     }
