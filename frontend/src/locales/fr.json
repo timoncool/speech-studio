@@ -1208,7 +1208,7 @@
     "fromFilesHint": "Un lot de fichiers texte : chaque fichier devient un bloc à son nom",
     "perBlock": "Chaque bloc dans un fichier à part (lot)",
     "clipsDone": "Fichiers prêts : {{n}}",
-    "clipsToFolder": "Tout enregistrer dans un dossier…",
+    "saveAllToFolder": "Enregistrer les {{n}} fichiers dans un dossier",
     "splitMode": "Comment découper le texte",
     "continuation": "Intonation continue",
     "continuationHint": "Chaque bloc est doublé dans la continuité du précédent : ton et rythme se prolongent comme dans la parole réelle. Une nouvelle prise redouble les blocs suivants.",

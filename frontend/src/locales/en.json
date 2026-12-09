@@ -1208,7 +1208,7 @@
     "fromFilesHint": "A batch from text files: each file becomes a block named after it",
     "perBlock": "Each block as a separate file (a batch)",
     "clipsDone": "Files made: {{n}}",
-    "clipsToFolder": "Save all to a folder…",
+    "saveAllToFolder": "Save all {{n}} files to a folder",
     "splitMode": "How to cut the text",
     "continuation": "Continuous intonation",
     "continuationHint": "Each block is voiced following the one before, so tone and pace carry on as in live speech. A new take revoices the blocks after it.",

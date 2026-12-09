@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Download, Loader2, Package, Sparkles, X } from "lucide-react";
+import { Download, FolderInput, Loader2, Package, Sparkles, X } from "lucide-react";
 import { EXPORT_FORMATS, speechApi, type AcxReport, type ExportFormat, type ExportProblem, type SpeechProject } from "../../lib/speech";
 import { followJob } from "../../lib/followJob";
 import { errorText } from "../../lib/voices";
@@ -47,7 +47,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
   const [player, setPlayer] = useState<string | null>(null);
   const [recipe, setRecipe] = useState<string | null>(null);
   const [clips, setClips] = useState<string[] | null>(null);
-  const [clipsSaved, setClipsSaved] = useState<string | null>(null);
+  const [savedFolder, setSavedFolder] = useState<string | null>(null);
   /** An error shows beside what failed: the export (and the check before it), the package or the list of files. */
   const [error, setFailure] = useState<{ at: "export" | "pack" | "files"; text: string } | null>(null);
   const setError = (text: string | null, at: "export" | "pack" | "files" = "export") => setFailure(text ? { at, text } : null);
@@ -93,8 +93,32 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
   const unvoiced = (problems ?? []).filter((p) => p.state !== "duration").map((p) => p.block);
   const tooLong = (problems ?? []).some((p) => p.state === "duration");
   const counts = (problems ?? []).reduce<Record<string, number>>((a, p) => { a[p.state] = (a[p.state] ?? 0) + 1; return a; }, {});
+  // Every file the export made: a folder takes them together, so a set of chapter parts does not mean clicking each one.
+  const allFiles = (() => {
+    const out: string[] = [];
+    if (clips) out.push(...clips);
+    if (file) out.push(file);
+    for (const p of parts ?? []) {
+      out.push(p.file, p.subtitles, p.timings);
+      if (p.chapters) out.push(p.chapters);
+    }
+    if (chapterList) out.push(chapterList);
+    out.push(...subs);
+    for (const one of [table, player, timings, recipe, stems, manifest]) {
+      if (one) out.push(one);
+    }
+    return [...new Set(out)];
+  })();
+  const saveAll = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      setSavedFolder((await speechApi.exportsToFolder(pid, allFiles)).folder);
+    } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+  };
   return (
-    <div className="fixed inset-0 z-[60] grid place-items-center glass-scrim anim-fade" onClick={() => { if (!busy) onClose(); }}>
+    <div className="fixed inset-0 z-[60] overflow-y-auto glass-scrim anim-fade" onClick={() => { if (!busy) onClose(); }}>
+      <div className="min-h-full flex items-start justify-center p-4 sm:p-6">
       <div role="dialog" aria-modal="true" aria-labelledby="ex-title" className="w-[min(94vw,460px)] rounded-xl glass-panel anim-pop p-5 space-y-4" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between">
           <h2 id="ex-title" className="font-semibold">{t("speech.exportTitle")}</h2>
@@ -180,11 +204,15 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
                 <span>{t("speech.stems")} <Hint text={t("speech.stemsHint")} /></span>
               </label>
             )}
-            {clips && (
+            {(file || clips) && allFiles.length > 0 && (
               <div className="space-y-1.5">
-                <p className="text-[12px]">{t("speech.clipsDone", { n: clips.length })}</p>
-                <button onClick={() => speechApi.exportsToFolder(pid, recipe ? [...clips, recipe] : clips).then((r) => setClipsSaved(r.folder), (e: unknown) => setError(errorText(e)))} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[12px] font-semibold">{t("speech.clipsToFolder")}</button>
-                {clipsSaved && <p className="text-[11px] text-[var(--color-muted)] break-all">{t("files.savedTo", { path: clipsSaved })}</p>}
+                {clips && <p className="text-[12px]">{t("speech.clipsDone", { n: clips.length })}</p>}
+                {allFiles.length > 1 && (
+                  <button onClick={() => void saveAll()} disabled={busy} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[12px] font-semibold disabled:opacity-40">
+                    {busy ? <Loader2 size={13} className="animate-spin" /> : <FolderInput size={13} />}{t("speech.saveAllToFolder", { n: allFiles.length })}
+                  </button>
+                )}
+                {savedFolder && <p className="text-[11px] text-[var(--color-muted)] break-all">{t("files.savedTo", { path: savedFolder })}</p>}
               </div>
             )}
             <p className="text-[12px] text-[var(--color-muted)]">{t("speech.exportLoudness", { preset: t(`speech.loudness_${project.settings.loudness}`) })}</p>
@@ -247,6 +275,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
           </ul>
           {shown("files")}
         </details>
+      </div>
       </div>
     </div>
   );

@@ -19,6 +19,7 @@ release notes on GitHub are taken from the release's section.
 - **The agent sees when its speech stalls** — `say_state` gives for each phrase the silence heard before it because it was not ready in time (`queue_wait_ms`) and how many such pauses were over 300 ms.
 - **A benchmark of Live for the agent** — `live_bench` measures and keeps each run as a JSON file in the studio's bench folder, to compare two attempts: the waits of the conversation (median and 95th percentile), the rule that tells an interruption from a «mhm» on a marked set of phrases, and the word error rate of the recogniser on your recordings with their texts. The same from the command line: `cargo run -p speech-server --example live-bench`.
 - **Echo protection in Live** — the agent no longer hears itself from the speakers: by default the microphone is not heard while the studio's sound is far louder than it, and you speaking over it are heard at once; or by your voice (voice gate), or by words only.
+- **Every file of an export goes to a folder at once**: «Сохранить все файлы в папку» appears for the parts of a long voicing, their subtitles and timings, chapters, stems and the rest — not only for the clips of «Каждый блок — клип».
 
 ### Changed
 
@@ -50,6 +51,7 @@ release notes on GitHub are taken from the release's section.
 - **Qwen3-TTS downloads whole from the Models screen**: the engine's build for the video card is shown beside the engine, so the engine no longer stays "not fully downloaded" after its files are there.
 - **The first start on a Mac no longer stops with an error** before the recognition runtime is downloaded.
 - **A pause written in the text reaches the exported file**: the export tidied every take, and the tidy shortened any silence longer than 1.2 s to 0.6 s as if it were an engine slip — so `[pause 2s]` played as written inside the window but came out of the exported file as half a second. A block whose text sets its own pauses (`[pause …]`, `sil<[…]>`) is now only trimmed at the edges, and the window's hint for «Ровные паузы» says so.
+- **The export dialog scrolls**: its content — what holds the export back, the format and quality, parts and the finished files — is taller than a window on a laptop, and the bottom with the files could not be reached; the dialog scrolls now.
 
 ## 0.4.0 — 2026-11-03
 

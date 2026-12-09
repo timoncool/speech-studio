@@ -1208,7 +1208,7 @@
     "fromFilesHint": "Un lote de archivos de texto: cada archivo es un bloque con su nombre",
     "perBlock": "Cada bloque en un archivo aparte (lote)",
     "clipsDone": "Archivos listos: {{n}}",
-    "clipsToFolder": "Guardar todo en una carpeta…",
+    "saveAllToFolder": "Guardar los {{n}} archivos en una carpeta",
     "splitMode": "Cómo cortar el texto",
     "continuation": "Entonación continua",
     "continuationHint": "Cada bloque se locuta siguiendo al anterior: el tono y el ritmo continúan como en el habla real. Una toma nueva vuelve a locutar los bloques siguientes.",

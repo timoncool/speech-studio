@@ -1208,7 +1208,7 @@
     "fromFilesHint": "从文本文件批量创建：每个文件成为一个以其命名的文本块",
     "perBlock": "每个文本块单独成文件（批量）",
     "clipsDone": "已生成文件：{{n}}",
-    "clipsToFolder": "全部保存到文件夹…",
+    "saveAllToFolder": "将全部 {{n}} 个文件保存到文件夹",
     "splitMode": "如何切分文本",
     "continuation": "连贯语调",
     "continuationHint": "每个块在前一块的基础上配音，语调和节奏像真人说话一样延续。新配音会让其后的块重新配音。",
