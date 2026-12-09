@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import i18n from "./i18n";
 import { ApiError } from "./api";
 import { speechApi, type SpeechProject } from "./speech";
+import { rebaseProject } from "./projectMerge";
 import { listenApi, type ListenProject } from "./listen";
 import { PROJECT_CHANGED, isMine, useChanged } from "./mcpBridge";
 import { errorText } from "./voices";
@@ -14,9 +15,17 @@ type Doc<T> = {
   put: (pid: string, project: T) => Promise<T>;
   /** What of the saved answer the window takes while newer local edits wait to be saved. */
   keep: (cur: T, saved: T) => T;
+  /** The window's edits put on top of an answer another author saved meanwhile (a job voiced a block, an agent edited
+   * one): what this window did not change comes from the server. */
+  rebase?: (base: T, local: T, server: T) => T;
 };
 
-const SPEECH: Doc<SpeechProject> = { get: speechApi.get, put: speechApi.put, keep: (cur, saved) => ({ ...cur, status: saved.status }) };
+const SPEECH: Doc<SpeechProject> = {
+  get: speechApi.get,
+  put: speechApi.put,
+  keep: (cur, saved) => ({ ...cur, status: saved.status }),
+  rebase: (base, local, server) => rebaseProject(base, local, server),
+};
 const LISTEN: Doc<ListenProject> = { get: listenApi.get, put: listenApi.put, keep: (cur) => cur };
 
 /**
@@ -27,6 +36,23 @@ export function useSpeechProject(pid: string) {
   return useEditedProject(pid, SPEECH);
 }
 
+/** Saves the window's copy on top of the answer the server holds now: a job that voiced a block meanwhile is not lost
+ * and the edits made during the voicing are not refused. Three tries, each merging onto a fresh answer. */
+async function rebaseAndSave<T>(doc: Doc<T>, pid: string, base: T, local: T): Promise<T> {
+  const rebase = doc.rebase;
+  if (!rebase) throw new Error("no rebase for this project kind");
+  let conflict: unknown = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const server = await doc.get(pid);
+    try {
+      return await doc.put(pid, rebase(base, local, server));
+    } catch (e) {
+      if (!(e instanceof ApiError && e.code === "project_changed")) throw e;
+      conflict = e;
+    }
+  }
+  throw conflict instanceof Error ? conflict : new Error("project changed");
+}
 /** The same for a Listening project. */
 export function useListenProject(pid: string) {
   return useEditedProject(pid, LISTEN);
@@ -39,13 +65,16 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   const past = useRef<T[]>([]);
   const future = useRef<T[]>([]);
   const latest = useRef<T | null>(null);
+  /** What the server holds as far as this window knows: the base of the next merge. */
+  const lastSaved = useRef<T | null>(null);
+  const inFlight = useRef(false);
   const timer = useRef<number | null>(null);
   const [history, setHistory] = useState({ undo: 0, redo: 0 });
   const counted = () => setHistory({ undo: past.current.length, redo: future.current.length });
 
   // Answers the project it read: a caller that needs it after an awaited job can wait for the read.
   const load = useCallback(() => doc.get(pid).then(
-    (p) => { latest.current = p; setProject(p); setError(null); return p; },
+    (p) => { latest.current = p; lastSaved.current = p; setProject(p); setError(null); return p; },
     (e: unknown) => { setError(errorText(e)); },
   ), [pid, doc]);
   useEffect(() => { past.current = []; future.current = []; load(); }, [load]);
@@ -55,16 +84,34 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
     const p = latest.current;
     if (!p) return;
+    inFlight.current = true;
     setSaving(true);
     try {
       const saved = await doc.put(pid, p);
+      lastSaved.current = saved;
       if (latest.current === p) { latest.current = saved; setProject(saved); }
       else setProject((cur) => (cur ? doc.keep(cur, saved) : cur));
       setError(null);
     } catch (e) {
-      if (e instanceof ApiError && e.code === "project_changed") { setError(i18n.t("speech.changedElsewhere")); load(); }
-      else setError(errorText(e));
-    } finally { setSaving(false); }
+      if (e instanceof ApiError && e.code === "project_changed") {
+        try {
+          // A job or another author saved meanwhile: the edits made during the voicing go on top of that answer.
+          const base = lastSaved.current ?? p;
+          const local = latest.current ?? p;
+          const merged = await rebaseAndSave(doc, pid, base, local);
+          latest.current = merged;
+          lastSaved.current = merged;
+          setProject(merged);
+          setError(null);
+        } catch {
+          setError(i18n.t("speech.changedElsewhere"));
+          load();
+        }
+      } else setError(errorText(e));
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
+    }
   }, [pid, load, doc]);
 
   const schedule = useCallback(() => {
@@ -109,7 +156,7 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
       return;
     }
     if (isMine(n) && !n.job) return;
-    if (timer.current) return;
+    if (timer.current || inFlight.current) return;
     // the project was changed by an agent or another window: the old snapshots would undo their change too
     if (!isMine(n)) { past.current = []; future.current = []; counted(); }
     load();
