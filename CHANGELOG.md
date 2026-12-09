@@ -8,6 +8,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **A written pause is not little speech and not a pause to mend**: the sound flags measured the whole take, so «Спокойной ночи. [pause 5s]» was noted as «мало речи», «пауза внутри» and «слишком длинный», and those notes fed the second-opinion check that called a right take «каша». The flags now leave the written pause out: speaking time, pause length and word length are judged on the words alone (the pause is still reported when it is longer than the one asked for).
+
 - **A written pause is no runaway of the model**: a take carries the silence the text asks for (`[pause 5s]`), but the take-level defect check compared the whole file length with the words alone — a right take of «Спокойной ночи.» with a 5 s pause was flagged «модель не остановилась» (and a short phrase as «каша»). The defect check now measures the words only, leaving the written pause out of the runaway and cutoff limits.
 
 - **A word beside a written pause is not stretched**: recognition hands the pause written in the text (`[pause 3s]`) to the word before it, so «конца.» measured 3.3 s and the take failed as a stretched word although the speech was right; the stretch allowance now covers the written pause (up to 3 s), as the gap allowance already did, and a long pause no longer fails a correct take.
