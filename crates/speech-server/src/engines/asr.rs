@@ -111,17 +111,42 @@ impl Drop for ServerUnloading {
 
 impl dub_asr::AsrEngine for ServerUnloading {
     fn transcribe(&mut self, wav: &Path, lang: &str) -> Result<Vec<dub_asr::Segment>, dub_asr::AsrError> {
-        self.0.transcribe(wav, lang)
+        let _alone = crate::engines::acpp::one_at_a_time();
+        match self.0.transcribe(wav, lang) {
+            // The request that makes the server load the model is answered with a dropped connection now and then; the
+            // same phrase asked again finds the weights in memory. Anything the server heard and refused is not asked
+            // again, so a broken file is not made slow as well.
+            Err(e) if dropped(&e) => {
+                tracing::warn!("audiocpp_server dropped the recognition ({e}); asking once more");
+                self.0.transcribe(wav, lang)
+            }
+            other => other,
+        }
     }
     fn transcribe_turns(&mut self, wav: &Path, turns: &[dub_asr::Turn], lang: &str) -> Result<Vec<dub_asr::SpeakerSegment>, dub_asr::AsrError> {
-        self.0.transcribe_turns(wav, turns, lang)
+        let _alone = crate::engines::acpp::one_at_a_time();
+        match self.0.transcribe_turns(wav, turns, lang) {
+            Err(e) if dropped(&e) => {
+                tracing::warn!("audiocpp_server dropped the recognition ({e}); asking once more");
+                self.0.transcribe_turns(wav, turns, lang)
+            }
+            other => other,
+        }
     }
+    /// The server takes one request at a time: the batch is asked file by file instead of all beside itself, whose
+    /// parallel requests made the server drop every one but the first.
     fn transcribe_many(&mut self, files: &[PathBuf], lang: &str) -> Vec<Result<String, dub_asr::AsrError>> {
-        self.0.transcribe_many(files, lang)
+        files.iter().map(|f| self.transcribe(f, lang).map(|segs| dub_asr::join_text(segs.iter().map(|s| s.text.as_str())))).collect()
     }
     fn transcribe_many_words(&mut self, files: &[PathBuf], lang: &str) -> Vec<Result<Vec<dub_asr::Word>, dub_asr::AsrError>> {
-        self.0.transcribe_many_words(files, lang)
+        files.iter().map(|f| self.transcribe(f, lang).map(|segs| segs.into_iter().flat_map(|s| s.words).collect())).collect()
     }
+}
+
+/// Whether the error is the connection to the server, not what it heard.
+fn dropped(e: &dub_asr::AsrError) -> bool {
+    let told = e.to_string();
+    told.contains("error sending request") || told.contains("request or response body error") || told.contains("connection")
 }
 
 pub fn build_engine(choice: &AsrChoice, prompt: Option<String>) -> Result<Box<dyn dub_asr::AsrEngine>, String> {
