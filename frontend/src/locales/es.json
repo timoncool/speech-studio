@@ -507,6 +507,10 @@
   "agent": {
     "title": "Agente (MCP)",
     "intro": "Un agente conectado aquí (Claude Code, Cursor, Codex y otros) maneja el estudio: descarga los modelos, gestiona tus voces y claves, trae grabaciones desde un enlace y trabaja en esta ventana mientras miras. El servidor se ejecuta con el estudio; no hay nada que instalar.",
+    "stepsTitle": "Cómo conectar",
+    "step1": "Copie el comando o el bloque de ajustes de abajo.",
+    "step2": "Claude Code: ejecute el comando una vez. Claude Desktop: pegue el bloque en %APPDATA%\\Claude\\claude_desktop_config.json y reinicie la aplicación. Otros clientes: su configuración MCP, la misma dirección como servidor streamable-http.",
+    "step3": "Escriba la tarea en la ventana del propio agente. El primer punto de arriba se enciende tras su primera llamada y el estudio debe estar abierto.",
     "lastCall": "Última llamada del agente: {{call}} · hace {{seconds}} s",
     "none": "Ningún agente se ha conectado todavía",
     "windowOn": "La ventana está conectada: el agente la ve",

@@ -507,6 +507,10 @@
   "agent": {
     "title": "智能体 (MCP)",
     "intro": "连接到这里的智能体（Claude Code、Cursor、Codex 等）可以操作工作室：下载模型、管理你的声音和密钥、按链接获取录音，并在你眼前操作这个窗口。服务器随工作室一起运行，无需安装任何东西。",
+    "stepsTitle": "如何连接",
+    "step1": "复制下面的命令或配置块。",
+    "step2": "Claude Code：运行一次该命令。Claude Desktop：把配置块粘贴到 %APPDATA%\\Claude\\claude_desktop_config.json 并重启应用。其他客户端：使用其 MCP 配置，把同一地址配置为 streamable-http 服务器。",
+    "step3": "在智能体自己的窗口中写任务。上面的第一个圆点会在它首次调用后亮起，工作室必须保持运行。",
     "lastCall": "智能体最近一次调用：{{call}} · {{seconds}} 秒前",
     "none": "尚无智能体连接",
     "windowOn": "窗口已连接：智能体可以看到它",

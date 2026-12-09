@@ -507,6 +507,10 @@
   "agent": {
     "title": "Agent IA (MCP)",
     "intro": "Un agent connecté ici (Claude Code, Cursor, Codex et d'autres) pilote le studio : il télécharge les modèles, gère vos voix et vos clés, récupère des enregistrements par un lien et travaille dans cette fenêtre sous vos yeux. Le serveur tourne avec le studio ; il n'y a rien à installer.",
+    "stepsTitle": "Comment connecter",
+    "step1": "Copiez la commande ou le bloc de réglages ci-dessous.",
+    "step2": "Claude Code : exécutez la commande une fois. Claude Desktop : collez le bloc dans %APPDATA%\\Claude\\claude_desktop_config.json et redémarrez l'application. Autres clients : leurs réglages MCP, la même adresse comme serveur streamable-http.",
+    "step3": "Écrivez la tâche dans la fenêtre de l'agent lui-même. Le premier point ci-dessus s'allume après son premier appel, et le studio doit être ouvert.",
     "lastCall": "Dernier appel de l'agent : {{call}} · il y a {{seconds}} s",
     "none": "Aucun agent ne s'est encore connecté",
     "windowOn": "La fenêtre est connectée : l'agent la voit",

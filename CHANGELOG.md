@@ -19,6 +19,8 @@ release notes on GitHub are taken from the release's section.
 - **The agent sees when its speech stalls** — `say_state` gives for each phrase the silence heard before it because it was not ready in time (`queue_wait_ms`) and how many such pauses were over 300 ms.
 - **A benchmark of Live for the agent** — `live_bench` measures and keeps each run as a JSON file in the studio's bench folder, to compare two attempts: the waits of the conversation (median and 95th percentile), the rule that tells an interruption from a «mhm» on a marked set of phrases, and the word error rate of the recogniser on your recordings with their texts. The same from the command line: `cargo run -p speech-server --example live-bench`.
 - **Echo protection in Live** — the agent no longer hears itself from the speakers: by default the microphone is not heard while the studio's sound is far louder than it, and you speaking over it are heard at once; or by your voice (voice gate), or by words only.
+- **The agent panel shows the steps of connecting an agent**: it listed the address, the `claude mcp add` command and the client config block, but not what to do with them — «не могу подключить агента» (#51). The panel now names the three steps: copy, paste into the client (Claude Code command, or `%APPDATA%\Claude\claude_desktop_config.json` for Claude Desktop) and write in the agent's own window.
+- **A user guide tells how a book is voiced**: `docs/USER-GUIDE.md` walks from a text file to the exported parts, with the split modes, the speed and memory a long voicing really takes, and the way an agent is connected (#44, #51); the export dialog's own hints already follow it.
 
 ### Changed
 

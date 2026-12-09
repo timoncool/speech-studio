@@ -289,6 +289,8 @@ Each stage has its own device in Settings → Models: Auto, GPU (CUDA), Vulkan o
 
 ## Troubleshooting
 
+Step-by-step guides — [docs/USER-GUIDE.md](docs/USER-GUIDE.md): voicing a whole book from a text file, and connecting an agent (MCP).
+
 **The installer stops on WebView2.** Install WebView2 from Microsoft's [Evergreen Standalone x64](https://go.microsoft.com/fwlink/p/?LinkId=2124701) installer, then run the installer of Speech Studio again.
 
 **Downloads stall or fail.** Large files resume from where they stopped, so press the button again. If Hugging Face or GitHub is blocked for you, set a proxy in Settings → **Network**, or put the files from the table in place and press **Import from folder**.
