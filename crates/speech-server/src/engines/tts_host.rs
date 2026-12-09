@@ -646,7 +646,7 @@ fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<cra
                         if let Some(phrase) = &live {
                             phrase.chunk(piece, sr);
                         }
-                    })
+                    }, live.is_some())
                     .map(|samples| (samples, sr as i32))
                 })
             }

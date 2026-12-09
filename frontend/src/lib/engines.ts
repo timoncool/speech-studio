@@ -7,14 +7,25 @@ export const CLOUD_ENGINES: readonly string[] = ["openrouter", "google", "fal", 
 
 let cache: EngineCaps[] | null = null;
 let loading: Promise<EngineCaps[]> | null = null;
+let generation = 0;
 const listeners = new Set<() => void>();
 
 function load(): Promise<EngineCaps[]> {
-  loading ??= speechApi.engines().then(
-    (r) => { cache = r.engines; loading = null; return r.engines; },
-    (e: unknown) => { loading = null; throw e; },
+  if (loading) return loading;
+  const started = generation;
+  const promise = speechApi.engines().then(
+    (r) => {
+      if (started === generation) cache = r.engines;
+      if (loading === promise) loading = null;
+      return r.engines;
+    },
+    (e: unknown) => {
+      if (loading === promise) loading = null;
+      throw e;
+    },
   );
-  return loading;
+  loading = promise;
+  return promise;
 }
 
 /** A picker that is already open follows the list: a download in Models can make an engine available. */
@@ -27,6 +38,7 @@ export function subscribeEngines(listener: () => void): () => void {
 export function refreshEngines(): void {
   cache = null;
   loading = null;
+  generation += 1;
   for (const listener of listeners) listener();
 }
 
@@ -37,7 +49,8 @@ export function useEngines(): EngineCaps[] | null {
   useEffect(() => {
     let mounted = true;
     const read = () => {
-      load().then((e) => { if (mounted) setEngines(e); }, () => undefined);
+      const started = generation;
+      load().then((e) => { if (mounted && started === generation) setEngines(e); }, () => undefined);
     };
     read();
     const stop = subscribeEngines(read);

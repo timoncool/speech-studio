@@ -357,7 +357,7 @@ impl Higgs {
     /// model speaks in its own voice. The engine closes a stream at the end of a phrase without its terminator now and
     /// then, which reaches this side as a body error, so a phrase dropped that way is asked again from the start; a
     /// server that ended is started again first.
-    pub fn speak(&self, text: &str, reference: Option<&Path>, reference_text: Option<&str>, options: Map<String, Value>, piece: &mut dyn FnMut(&[f32])) -> Result<Vec<f32>, String> {
+    pub fn speak(&self, text: &str, reference: Option<&Path>, reference_text: Option<&str>, options: Map<String, Value>, piece: &mut dyn FnMut(&[f32]), aloud: bool) -> Result<Vec<f32>, String> {
         const ATTEMPTS: usize = 3;
         let _speaking = one_at_a_time();
         self.cancel.store(false, Ordering::SeqCst);
@@ -389,6 +389,9 @@ impl Higgs {
             let heard = all.len();
             if heard == 0 {
                 tracing::warn!("audiocpp_server dropped the phrase before its first piece ({dropped}); attempt {attempt} of {ATTEMPTS}");
+            } else if aloud {
+                // the live player already has the prefix: a retry would speak the phrase again over it
+                return Err(localize(&dropped));
             } else {
                 tracing::warn!("audiocpp_server dropped the phrase after {heard} samples ({dropped}); attempt {attempt} of {ATTEMPTS} from the start");
                 all.clear();
@@ -499,12 +502,12 @@ mod tests {
         let raw = higgs.server().speech_stream(&req, &std::sync::atomic::AtomicBool::new(false), &mut |_| super::Flow::Continue);
         eprintln!("before: the 0.6 s reference as it is cut: {:?}", raw.as_ref().map(|d| d.samples).map_err(|e| e.to_string()));
         let started = std::time::Instant::now();
-        let prepared = higgs.speak(text, Some(&short), None, opts(), &mut |_| {});
+        let prepared = higgs.speak(text, Some(&short), None, opts(), &mut |_| {}, false);
         eprintln!("after: the same reference prepared: {:?} in {:.1} s", prepared.as_ref().map(Vec::len), started.elapsed().as_secs_f64());
         let pid = higgs.server().pid();
         higgs.server().kill();
         let started = std::time::Instant::now();
-        let again = higgs.speak(text, None, None, opts(), &mut |_| {});
+        let again = higgs.speak(text, None, None, opts(), &mut |_| {}, false);
         eprintln!("server {pid} killed before a phrase: {:?} in {:.1} s, server now {}", again.as_ref().map(Vec::len), started.elapsed().as_secs_f64(), higgs.server().pid());
         let started = std::time::Instant::now();
         let mut pieces = 0;
@@ -513,7 +516,7 @@ mod tests {
             if pieces == 3 {
                 higgs.cancel.store(true, Ordering::SeqCst);
             }
-        });
+        }, false);
         eprintln!("cancelled at the third piece: {:?} after {:.1} s", cancelled.as_ref().map(Vec::len), started.elapsed().as_secs_f64());
         assert!(prepared.is_ok() && again.is_ok());
     }
