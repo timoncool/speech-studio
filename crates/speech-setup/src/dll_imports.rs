@@ -2,8 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::platform::dll_imports::check_binaries;
-use crate::setup::{self, Component, Delivery};
+use crate::pe::check_binaries;
+use crate as setup;
+use crate::{Component, Delivery};
 
 /// Каталоги, где процессы студии ищут DLL: PATH приложения (lib.rs::augment_path_for_tools) — ffmpeg, llama и
 /// каталог движка Higgs с CUDA-библиотеками. Каталог самого бинаря добавляется к ним при проверке.
@@ -63,7 +64,7 @@ pub fn entry_points() -> Vec<(&'static str, String)> {
     };
     out.extend(backend.map(|lib| ("llama", llama.join(lib).to_string_lossy().into_owned())));
     for build in [Build::Cuda13, Build::Cuda12, Build::Vulkan, Build::Cpu] {
-        let server = crate::engines::acpp::component(build);
+        let server = crate::build::component(build);
         if listed(server) {
             out.push((server, format!("tools/{}/audiocpp_server.exe", build.folder())));
         }
@@ -106,7 +107,7 @@ fn check_root(root: &Path, seen: &mut dyn FnMut(&str, &(String, PathBuf))) -> Re
     check_components(root, &|_| true, seen)
 }
 
-pub(crate) fn check_components(
+pub fn check_components(
     root: &Path,
     include: &dyn Fn(&str) -> bool,
     seen: &mut dyn FnMut(&str, &(String, PathBuf)),
@@ -226,7 +227,7 @@ mod tests {
                 }
             }
         };
-        crate::app::download_components(&root, &ids, &|| false, &progress).unwrap_or_else(|e| panic!("закачка: {} ({})", e.detail, e.code));
+        setup::fetch_components(&root, &ids, &|| false, &progress, |_| ()).unwrap_or_else(|e| panic!("закачка: {} ({})", e.detail, e.code));
         let problems = check_root(&root, &mut |entry, (name, path)| {
             if Path::new(entry).parent() != path.strip_prefix(&root).ok().and_then(Path::parent) {
                 eprintln!("{entry} -> {name} ({})", path.strip_prefix(&root).unwrap_or(path).display());

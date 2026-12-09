@@ -9,6 +9,7 @@ description = "axum-сервис Speech Studio: озвучка (Speech) и ра�
 speech-text = { path = "../speech-text" }
 speech-i18n = { path = "../speech-i18n" }
 speech-sys = { path = "../speech-sys" }
+speech-setup = { path = "../speech-setup" }
 tempfile = "3"
 trash = "5"
 fluent-templates = "0.15.1"

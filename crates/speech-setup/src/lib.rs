@@ -27,13 +27,19 @@
 //! Сайдкары, движок Higgs и CUDA-библиотеки у каждой платформы свои (модуль `platform`): на Linux это tar-сборки
 //! тех же релизов, колёса manylinux и redist NVIDIA linux-x86_64, а VC++ runtime не нужен.
 
+#[macro_use]
+extern crate speech_i18n;
+
+pub mod build;
 mod installed;
 mod selection;
 pub use installed::component_status;
 pub use selection::component_selection;
 use installed::{archive_installed, file_installed, is_program};
 #[cfg(windows)]
-pub(crate) mod dll_imports;
+pub mod dll_imports;
+#[cfg(windows)]
+pub mod pe;
 
 use std::fs::File;
 use std::io::Read;
@@ -164,7 +170,7 @@ pub struct Parts {
 }
 
 // Сборка llama.cpp одна на обе платформы (билд b12248).
-pub(crate) const GH_LLAMA_BUILD: &str = "b12248";
+pub const GH_LLAMA_BUILD: &str = "b12248";
 
 /// The llama.cpp build of this computer's card, as YuE2 picks it: CUDA 13, CUDA 12, Vulkan on another card, the
 /// processor without one (the build «auto» of the engines, `acpp::build`).
@@ -184,7 +190,7 @@ const LLAMA_CUDA_GLIBC: (u32, u32) = (2, 38);
 /// The llama.cpp build the assistant runs on: the card's build, except a CUDA one on a Linux whose glibc is older than
 /// the upstream CUDA builds need; the card then runs the Vulkan build.
 pub fn llama_build() -> acpp_server::asset::Build {
-    llama_build_for(crate::engines::acpp::build(), glibc_version())
+    llama_build_for(build::build(), glibc_version())
 }
 
 fn llama_build_for(card: acpp_server::asset::Build, glibc: Option<(u32, u32)>) -> acpp_server::asset::Build {
@@ -198,7 +204,7 @@ fn llama_build_for(card: acpp_server::asset::Build, glibc: Option<(u32, u32)>) -
 /// Why the assistant does not run the card's CUDA build, for Settings; None when it does.
 pub fn llama_note() -> Option<String> {
     let glibc = glibc_version()?;
-    (llama_build() != crate::engines::acpp::build()).then(|| {
+    (llama_build() != build::build()).then(|| {
         t!(
             "setup-llama-vulkan-glibc",
             glibc = format!("{}.{}", glibc.0, glibc.1),
@@ -241,9 +247,9 @@ pub fn llama_dir(repo_root: &Path, build: acpp_server::asset::Build) -> PathBuf 
 
 /// The download of a transcribe.cpp build as dub_tcpp pins it, to `dest_rel`: an archive unpacked flat where the build
 /// is a library with its ggml modules, the library itself where it is one file.
-const fn tcpp_file(build: dub_asr::tcpp::Build, dest_rel: &'static str) -> FileSpec {
+const fn tcpp_file(build: dub_tcpp::Build, dest_rel: &'static str) -> FileSpec {
     let d = build.download();
-    let extract = if dub_asr::tcpp::ARCHIVE.is_some() { Extract::Flat } else { Extract::None };
+    let extract = if dub_tcpp::ARCHIVE.is_some() { Extract::Flat } else { Extract::None };
     FileSpec { url: d.url, dest_rel, size: d.size, sha256: d.sha256, extract }
 }
 
@@ -350,20 +356,20 @@ mod platform {
     // 75/80/86/89/90/100/120 without PTX, cudart and cuBLAS from cuda-runtime; the CPU build for a computer without a card
     // CUDA 13 runs on. The pins are dub_tcpp's.
     pub const TRANSCRIBE_ENGINE: Parts = Parts {
-        size: dub_asr::tcpp::Build::Cuda.download().size,
-        files: &[super::tcpp_file(dub_asr::tcpp::Build::Cuda, "models/transcribe-engine/_engine.zip")],
-        markers: &[Marker { rel: "models/transcribe-engine/transcribe.dll", expect: dub_asr::tcpp::Build::Cuda.library_size() }, Marker { rel: "models/transcribe-engine/transcribe-ggml.dll", expect: 0 }],
+        size: dub_tcpp::Build::Cuda.download().size,
+        files: &[super::tcpp_file(dub_tcpp::Build::Cuda, "models/transcribe-engine/_engine.zip")],
+        markers: &[Marker { rel: "models/transcribe-engine/transcribe.dll", expect: dub_tcpp::Build::Cuda.library_size() }, Marker { rel: "models/transcribe-engine/transcribe-ggml.dll", expect: 0 }],
     };
     pub const TRANSCRIBE_ENGINE_CPU: Parts = Parts {
-        size: dub_asr::tcpp::Build::Cpu.download().size,
-        files: &[super::tcpp_file(dub_asr::tcpp::Build::Cpu, "models/transcribe-engine-cpu/_engine.zip")],
-        markers: &[Marker { rel: "models/transcribe-engine-cpu/transcribe.dll", expect: dub_asr::tcpp::Build::Cpu.library_size() }, Marker { rel: "models/transcribe-engine-cpu/transcribe-ggml.dll", expect: 0 }],
+        size: dub_tcpp::Build::Cpu.download().size,
+        files: &[super::tcpp_file(dub_tcpp::Build::Cpu, "models/transcribe-engine-cpu/_engine.zip")],
+        markers: &[Marker { rel: "models/transcribe-engine-cpu/transcribe.dll", expect: dub_tcpp::Build::Cpu.library_size() }, Marker { rel: "models/transcribe-engine-cpu/transcribe-ggml.dll", expect: 0 }],
     };
     // the Vulkan build for a card CUDA 13 does not run on (AMD, Intel, older NVIDIA)
     pub const TRANSCRIBE_ENGINE_VULKAN: Parts = Parts {
-        size: dub_asr::tcpp::Build::Vulkan.download().size,
-        files: &[super::tcpp_file(dub_asr::tcpp::Build::Vulkan, "models/transcribe-engine-vulkan/_engine.zip")],
-        markers: &[Marker { rel: "models/transcribe-engine-vulkan/transcribe.dll", expect: dub_asr::tcpp::Build::Vulkan.library_size() }, Marker { rel: "models/transcribe-engine-vulkan/transcribe-ggml.dll", expect: 0 }],
+        size: dub_tcpp::Build::Vulkan.download().size,
+        files: &[super::tcpp_file(dub_tcpp::Build::Vulkan, "models/transcribe-engine-vulkan/_engine.zip")],
+        markers: &[Marker { rel: "models/transcribe-engine-vulkan/transcribe.dll", expect: dub_tcpp::Build::Vulkan.library_size() }, Marker { rel: "models/transcribe-engine-vulkan/transcribe-ggml.dll", expect: 0 }],
     };
 
     // Qwen3-TTS (timoncool/qwentts.cpp, branch studio, ABI 7, scripts/build-engine-windows.cmd): qwen.dll with ggml and
@@ -581,19 +587,19 @@ mod platform {
     // sm 75/80/86/89/90/100/120, RUNPATH $ORIGIN and ../higgs-engine, where libcudart and libcublas come from
     // cuda-runtime; the CPU build for a computer without a card CUDA 13 runs on. The pins are dub_tcpp's.
     pub const TRANSCRIBE_ENGINE: Parts = Parts {
-        size: dub_asr::tcpp::Build::Cuda.download().size,
-        files: &[super::tcpp_file(dub_asr::tcpp::Build::Cuda, "models/transcribe-engine/_engine.tar.gz")],
-        markers: &[Marker { rel: "models/transcribe-engine/libtranscribe.so", expect: dub_asr::tcpp::Build::Cuda.library_size() }, Marker { rel: "models/transcribe-engine/libtranscribe-ggml.so.0", expect: 0 }],
+        size: dub_tcpp::Build::Cuda.download().size,
+        files: &[super::tcpp_file(dub_tcpp::Build::Cuda, "models/transcribe-engine/_engine.tar.gz")],
+        markers: &[Marker { rel: "models/transcribe-engine/libtranscribe.so", expect: dub_tcpp::Build::Cuda.library_size() }, Marker { rel: "models/transcribe-engine/libtranscribe-ggml.so.0", expect: 0 }],
     };
     pub const TRANSCRIBE_ENGINE_CPU: Parts = Parts {
-        size: dub_asr::tcpp::Build::Cpu.download().size,
-        files: &[super::tcpp_file(dub_asr::tcpp::Build::Cpu, "models/transcribe-engine-cpu/_engine.tar.gz")],
-        markers: &[Marker { rel: "models/transcribe-engine-cpu/libtranscribe.so", expect: dub_asr::tcpp::Build::Cpu.library_size() }, Marker { rel: "models/transcribe-engine-cpu/libtranscribe-ggml.so.0", expect: 0 }],
+        size: dub_tcpp::Build::Cpu.download().size,
+        files: &[super::tcpp_file(dub_tcpp::Build::Cpu, "models/transcribe-engine-cpu/_engine.tar.gz")],
+        markers: &[Marker { rel: "models/transcribe-engine-cpu/libtranscribe.so", expect: dub_tcpp::Build::Cpu.library_size() }, Marker { rel: "models/transcribe-engine-cpu/libtranscribe-ggml.so.0", expect: 0 }],
     };
     pub const TRANSCRIBE_ENGINE_VULKAN: Parts = Parts {
-        size: dub_asr::tcpp::Build::Vulkan.download().size,
-        files: &[super::tcpp_file(dub_asr::tcpp::Build::Vulkan, "models/transcribe-engine-vulkan/_engine.tar.gz")],
-        markers: &[Marker { rel: "models/transcribe-engine-vulkan/libtranscribe.so", expect: dub_asr::tcpp::Build::Vulkan.library_size() }, Marker { rel: "models/transcribe-engine-vulkan/libtranscribe-ggml.so.0", expect: 0 }],
+        size: dub_tcpp::Build::Vulkan.download().size,
+        files: &[super::tcpp_file(dub_tcpp::Build::Vulkan, "models/transcribe-engine-vulkan/_engine.tar.gz")],
+        markers: &[Marker { rel: "models/transcribe-engine-vulkan/libtranscribe.so", expect: dub_tcpp::Build::Vulkan.library_size() }, Marker { rel: "models/transcribe-engine-vulkan/libtranscribe-ggml.so.0", expect: 0 }],
     };
 
     // Qwen3-TTS (timoncool/qwentts.cpp, branch studio, ABI 7, scripts/build-engine-linux-docker.sh, Ubuntu 22.04):
@@ -791,9 +797,9 @@ mod platform {
     pub const TRANSCRIBE_ENGINE: Parts = NONE;
     pub const TRANSCRIBE_ENGINE_VULKAN: Parts = NONE;
     pub const TRANSCRIBE_ENGINE_CPU: Parts = Parts {
-        size: dub_asr::tcpp::Build::Cpu.download().size,
-        files: &[super::tcpp_file(dub_asr::tcpp::Build::Cpu, "models/transcribe-engine-cpu/libtranscribe_engine.dylib")],
-        markers: &[Marker { rel: "models/transcribe-engine-cpu/libtranscribe_engine.dylib", expect: dub_asr::tcpp::Build::Cpu.download().size }],
+        size: dub_tcpp::Build::Cpu.download().size,
+        files: &[super::tcpp_file(dub_tcpp::Build::Cpu, "models/transcribe-engine-cpu/libtranscribe_engine.dylib")],
+        markers: &[Marker { rel: "models/transcribe-engine-cpu/libtranscribe_engine.dylib", expect: dub_tcpp::Build::Cpu.download().size }],
     };
 
     // Qwen3-TTS (timoncool/qwentts.cpp engine-0.2.1, scripts/build-engine-macos.sh, ABI 7): libqwen.dylib with ggml,
@@ -1018,9 +1024,9 @@ pub fn manifest() -> Vec<Component> {
             purpose: t!("setup-comp-higgs-engine-purpose"),
             requirement: Requirement::Required,
             delivery: Delivery::Download,
-            size: platform::server_parts(crate::engines::acpp::build()).size,
-            files: platform::server_parts(crate::engines::acpp::build()).files,
-            markers: platform::server_parts(crate::engines::acpp::build()).markers,
+            size: platform::server_parts(build::build()).size,
+            files: platform::server_parts(build::build()).files,
+            markers: platform::server_parts(build::build()).markers,
             external_url: None,
         },
         Component {
@@ -1237,7 +1243,7 @@ pub fn manifest() -> Vec<Component> {
             external_url: None,
         },
         // Recognition by transcribe.cpp (ggml): the engine, the CUDA build on the card and the CPU build without one
-        // (asr_backend), then each model it runs (dub_asr::tcpp::MODELS) as its GGUF from its authors' repository at a
+        // (asr_backend), then each model it runs (dub_tcpp::MODELS) as its GGUF from its authors' repository at a
         // pinned revision.
         Component {
             id: "transcribe-engine",
@@ -1671,10 +1677,10 @@ pub fn manifest() -> Vec<Component> {
     }
     // the server's other builds this computer can be set to, fetched when a stage is set to their device: the card's
     // CUDA build, Vulkan and the processor
-    let card = crate::engines::acpp::build_for("gpu").ok();
+    let card = build::build_for("gpu").ok();
     for build in [acpp_server::asset::Build::Cuda13, acpp_server::asset::Build::Cuda12, acpp_server::asset::Build::Vulkan, acpp_server::asset::Build::Cpu] {
         let cuda = matches!(build, acpp_server::asset::Build::Cuda13 | acpp_server::asset::Build::Cuda12);
-        if build == crate::engines::acpp::build() || (cuda && Some(build) != card) {
+        if build == build::build() || (cuda && Some(build) != card) {
             continue;
         }
         let label = match build {
@@ -1686,7 +1692,7 @@ pub fn manifest() -> Vec<Component> {
         };
         let parts = platform::server_parts(build);
         all.push(Component {
-            id: crate::engines::acpp::component(build),
+            id: build::component(build),
             name: t!("setup-comp-audiocpp-build-name", build = label),
             purpose: t!("setup-comp-audiocpp-build-purpose"),
             requirement: Requirement::Optional,
@@ -1744,7 +1750,7 @@ pub fn manifest() -> Vec<Component> {
             });
         }
     }
-    if crate::engines::acpp::build() == acpp_server::asset::Build::Cuda12 {
+    if build::build() == acpp_server::asset::Build::Cuda12 {
         all.push(Component {
             id: "cuda12-runtime",
             name: "CUDA 12.9 runtime (cudart + cuBLAS + cuFFT)".into(),
@@ -1768,7 +1774,7 @@ pub fn manifest() -> Vec<Component> {
         all.retain(|c| !c.id.starts_with("transcribe-engine") && !c.id.starts_with("asr-gguf-"));
     }
     // a platform without a build of audiocpp_server has nothing to run Higgs, Supertonic and CrisperWhisper on
-    if platform::server_parts(crate::engines::acpp::build()).files.is_empty() {
+    if platform::server_parts(build::build()).files.is_empty() {
         all.retain(|c| !SERVER_ONLY.contains(&c.id));
     }
     // macOS: no NVIDIA card and no CUDA engine; what has no build here is not offered
@@ -1889,7 +1895,7 @@ fn take_from_neighbor(dest: &Path, f: &FileSpec, cancel: &dyn Fn() -> bool) -> O
 
 /// `dest` from another program of timoncool's that has a file of its name in a folder of its folder's name, of `size`
 /// bytes and SHA-256 `sha256`: linked, or copied from another disk; the program's id, or None when nobody has it.
-pub(crate) fn take_neighbor_file(dest: &Path, size: u64, sha256: &str, cancel: &dyn Fn() -> bool) -> Option<String> {
+pub fn take_neighbor_file(dest: &Path, size: u64, sha256: &str, cancel: &dyn Fn() -> bool) -> Option<String> {
     let (source, app) = studio_hub_client::neighbors::find_file(dest.file_name()?, size, dest.parent().and_then(Path::file_name))?;
     let accept = |p: &Path| matches!(sha256_file(p, cancel), Ok(Some(h)) if h == sha256);
     match studio_hub_client::neighbors::take_file(&source, dest, true, accept) {
@@ -1990,7 +1996,7 @@ fn download_dir(repo_root: &Path) -> PathBuf {
 
 /// Куда качается файл до проверки: прямой — рядом с финальным (публикация = rename на том же томе), архив —
 /// в каталог закачек.
-fn part_path(repo_root: &Path, f: &FileSpec) -> PathBuf {
+pub fn part_path(repo_root: &Path, f: &FileSpec) -> PathBuf {
     match f.extract {
         Extract::None => with_suffix(&repo_root.join(f.dest_rel), ".part"),
         _ => download_dir(repo_root).join(format!("{}.part", f.dest_rel.replace('/', "_"))),
@@ -2080,7 +2086,7 @@ fn write_record_of(repo_root: &Path, f: &FileSpec, sha256: &str, written: &[Path
 
 /// ffmpeg и ffprobe доступны в системном PATH? Студия зовёт оба по имени, а ffmpeg без ffprobe рядом
 /// валит анализ на первом же замере длительности.
-pub(crate) fn ffmpeg_on_path() -> bool {
+pub fn ffmpeg_on_path() -> bool {
     let names: &[&str] = if cfg!(windows) { &["ffmpeg.exe", "ffprobe.exe"] } else { &["ffmpeg", "ffprobe"] };
     let Some(paths) = std::env::var_os("PATH") else { return false };
     let dirs: Vec<PathBuf> = std::env::split_paths(&paths).collect();
@@ -2346,7 +2352,7 @@ pub struct RemovalReport {
 /// установке — в общих каталогах вроде models/higgs-engine снимается ровно своё), недокачанные .part/.done и
 /// маркеры старой установки без записи. `after_remove` выполняется под тем же claim для каждого компонента,
 /// даже если его файлов уже нет. Идущую закачку этих компонентов не трогаем (отказ «busy»).
-pub(crate) fn remove_files(repo_root: &Path, ids: &[String], after_remove: impl Fn(&str) -> Vec<String>) -> Result<RemovalReport, DlError> {
+pub fn remove_files(repo_root: &Path, ids: &[String], after_remove: impl Fn(&str) -> Vec<String>) -> Result<RemovalReport, DlError> {
     let all = manifest();
     let mut targets: Vec<&Component> = Vec::new();
     for id in ids {
@@ -2484,7 +2490,7 @@ fn claims() -> &'static Claims {
     })
 }
 
-struct ClaimGuard {
+pub struct ClaimGuard {
     ids: Vec<String>,
 }
 
@@ -2499,7 +2505,7 @@ impl Drop for ClaimGuard {
     }
 }
 
-fn try_claim(ids: &[String]) -> Option<ClaimGuard> {
+pub fn try_claim(ids: &[String]) -> Option<ClaimGuard> {
     let mut held = lock(&claims().ids);
     if ids.iter().any(|id| held.contains(id)) {
         return None;
@@ -2965,7 +2971,7 @@ fn download_whole(
 }
 
 /// Потоковый SHA-256 файла блоками по 1 МиБ. None — остановлено (stop): пауза не ждёт конца хэширования 12 ГБ.
-pub(crate) fn sha256_file(path: &Path, stop: &dyn Fn() -> bool) -> std::io::Result<Option<String>> {
+pub fn sha256_file(path: &Path, stop: &dyn Fn() -> bool) -> std::io::Result<Option<String>> {
     sha256_file_with(path, stop, &|_| {})
 }
 
@@ -3103,7 +3109,7 @@ pub fn has_earlier_version(repo_root: &Path, c: &Component) -> bool {
 /// Why this release updates the component, in the interface language: the release's own table of changes, and a plain
 /// «newer version» for a component the table does not name.
 pub fn update_reason(id: &str) -> String {
-    if dub_asr::tcpp::Build::ALL.iter().any(|b| b.dir() == id) {
+    if dub_tcpp::Build::ALL.iter().any(|b| b.dir() == id) {
         t!("update-reason-transcribe-own-ggml")
     } else {
         t!("update-reason-newer")
@@ -3111,7 +3117,7 @@ pub fn update_reason(id: &str) -> String {
 }
 
 /// `completed` runs after verification while the selected components are still claimed.
-pub(crate) fn fetch_components<T>(
+pub fn fetch_components<T>(
     repo_root: &Path,
     ids: &[String],
     cancel: &dyn Fn() -> bool,
@@ -3799,8 +3805,6 @@ mod tests {
     }
     use super::*;
     use super::installed::status_with_system_dir;
-    use crate::app::setup_status;
-    use crate::app::remove_components;
 
     /// A file a neighbouring program has is taken (copied here) only when its SHA-256 is the pinned one.
     #[test]
@@ -4194,38 +4198,6 @@ mod tests {
         }
     }
 
-    /// The recognition models and their engine download the same files as dub_asr::tcpp names, so every program
-    /// that keeps them takes them from its neighbour.
-    #[test]
-    fn transcribe_cpp_components_are_dub_asrs() {
-        for m in crate::engines::tcpp_asr::MODELS {
-            let c = comp(m.component);
-            let [f] = c.files else { panic!("{}: one file", c.id) };
-            assert_eq!((f.url, f.size, f.sha256), (m.download.url, m.download.size, m.download.sha256), "{}", c.id);
-            assert_eq!(std::path::Path::new(f.dest_rel), std::path::Path::new("models").join(m.dir).join(m.file), "{}", c.id);
-        }
-        for h in [&dub_asr::tcpp::VAD, &dub_asr::tcpp::LANGID] {
-            let c = comp(h.id);
-            let [f] = c.files else { panic!("{}: one file", c.id) };
-            assert_eq!((f.url, f.size, f.sha256), (h.download.url, h.download.size, h.download.sha256), "{}", c.id);
-            assert_eq!(std::path::Path::new(f.dest_rel), std::path::Path::new("models").join(h.dir).join(h.file), "{}", c.id);
-        }
-        // the builds this platform ships: CUDA 13, Vulkan and the processor (not yet CUDA 12.9), on a Mac the processor's
-        // slot alone
-        let shipped = dub_asr::tcpp::Build::ALL
-            .into_iter()
-            .filter(|b| *b != dub_asr::tcpp::Build::Cuda12 && !(cfg!(target_os = "macos") && *b != dub_asr::tcpp::Build::Cpu));
-        for b in shipped {
-            let d = b.download();
-            let [f] = comp(b.dir()).files else { panic!("{b:?}: one file") };
-            assert_eq!((f.url, f.size, f.sha256), (d.url, d.size, d.sha256), "{b:?}");
-            let file = dub_asr::tcpp::ARCHIVE.unwrap_or(dub_asr::tcpp::LIBRARY);
-            assert_eq!(std::path::Path::new(f.dest_rel), std::path::Path::new("models").join(b.dir()).join(file), "{b:?}");
-            let library = std::path::Path::new("models").join(b.dir()).join(dub_asr::tcpp::LIBRARY);
-            assert!(comp(b.dir()).markers.iter().any(|m| std::path::Path::new(m.rel) == library && m.expect == b.library_size()), "{b:?}");
-        }
-    }
-
     /// Имена архивов в каталоге закачек не пересекаются (два _engine.zip разных движков); общий файл двух
     /// компонентов — один и тот же закреплённый файл.
     #[test]
@@ -4362,19 +4334,6 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_root_reports_every_download_missing_with_its_size() {
-        let root = temp_root("empty");
-        let st = setup_status(&root);
-        for c in st.components.iter().filter(|c| c.delivery == Delivery::Download && c.id != "ffmpeg") {
-            assert!(!c.installed, "{} установлен в пустом корне", c.id);
-            assert_eq!(c.bytes_on_disk, 0, "{}", c.id);
-            assert!(c.space_needed >= c.size, "{}: места меньше размера закачки", c.id);
-        }
-        assert!(!st.ready);
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    #[test]
     fn resumed_bytes_come_from_the_chunk_manifest() {
         let root = temp_root("resume");
         let part = root.join("x.part");
@@ -4384,45 +4343,6 @@ mod tests {
         let offs: Vec<u8> = [0u64, CHUNK * 2, CHUNK * 2].iter().flat_map(|o| o.to_le_bytes()).collect();
         std::fs::write(done_manifest_path(&part), offs).unwrap();
         assert_eq!(resumed_bytes(&part, total), CHUNK + 10, "повтор офсета не считается дважды, хвост — по размеру");
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    #[test]
-    fn removal_frees_the_files_and_the_partial_download() {
-        let root = temp_root("remove");
-        let all = manifest();
-        let tiny = all.iter().find(|c| c.id == "langid").unwrap();
-        for f in tiny.files {
-            sized(&root.join(f.dest_rel), f.size);
-        }
-        let leftover = part_path(&root, &all.iter().find(|c| c.id == "roformer-q4").unwrap().files[0],
-        );
-        sized(&leftover, 1000);
-        assert!(component_status(&root, tiny).installed);
-
-        let r = remove_components(&root, &["langid".to_string(), "roformer-q4".to_string()],
-        ).unwrap();
-        assert_eq!(r.removed, vec!["langid".to_string(), "roformer-q4".to_string()]);
-        assert_eq!(r.freed_bytes, tiny.size + 1000);
-        assert!(r.errors.is_empty(), "{:?}", r.errors);
-        assert!(!component_status(&root, tiny).installed);
-        assert!(!root.join("models/langid-voxlingua107").exists(), "пустой каталог модели снят");
-        assert!(root.join("models").is_dir(), "models/ остаётся");
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    #[test]
-    fn removal_refuses_what_the_app_does_not_install() {
-        let root = temp_root("refuse");
-        if cfg!(windows) {
-            assert_eq!(remove_components(&root, &["vcruntime".to_string()]).unwrap_err().code, "not_removable");
-        }
-        if !cfg!(target_os = "macos") {
-            assert_eq!(remove_components(&root, &["nvidia-driver".to_string()]).unwrap_err().code, "not_removable");
-        }
-        assert_eq!(remove_components(&root, &["nope".to_string()]).unwrap_err().code, "unknown_component");
-        let _busy = try_claim(&["roformer-q5".to_string()]).unwrap();
-        assert_eq!(remove_components(&root, &["roformer-q5".to_string()]).unwrap_err().code, "busy");
         std::fs::remove_dir_all(&root).ok();
     }
 
@@ -4519,33 +4439,6 @@ mod tests {
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
         std::fs::remove_dir_all(&root).ok();
-    }
-
-    #[test]
-    fn all_installed_on_this_machine() {
-        // Манифест против реального диска. repo_root — из SPEECH_STUDIO_ROOT (задаётся в CI/приёмке), иначе
-        // CARGO_MANIFEST_DIR/../..; без models/ тест пропускается.
-        let repo_root = std::env::var("SPEECH_STUDIO_ROOT")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|_| {
-                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
-            });
-        if !repo_root.join("models").is_dir() {
-            eprintln!("skip: нет {}/models (не приёмочная машина)", repo_root.display());
-            return;
-        }
-        let st = setup_status(&repo_root);
-        let mut broken = Vec::new();
-        for c in &st.components {
-            // Драйвер зависит от железа; опциональные кванты — взаимозаменяемые альтернативы дефолту.
-            if c.delivery == Delivery::External || c.requirement == Requirement::Optional {
-                continue;
-            }
-            if !c.installed {
-                broken.push(format!("{} (missing: {:?})", c.id, c.missing));
-            }
-        }
-        assert!(broken.is_empty(), "не установлены компоненты: {broken:?}");
     }
 
     /// tar.gz как у redist NVIDIA: ссылки раньше своих целей и цепочкой, заглушки stubs/ с теми же именами,

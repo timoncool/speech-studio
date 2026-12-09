@@ -81,7 +81,7 @@ pub(crate) use localize::Localize;
 pub(crate) use timings::{arrived, note, recent_timings, since_arrival};
 
 #[cfg(test)]
-pub(crate) use engine_setup::{download_components, remove_components, setup_status};
+pub(crate) use engine_setup::{remove_components, setup_status};
 pub(crate) use engine_setup::{ensure_components, ensure_job_components, ensure_llm_components};
 
 pub(crate) use listening::{paths as listening_paths, watch_dependencies};
