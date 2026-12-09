@@ -19,6 +19,7 @@ release notes on GitHub are taken from the release's section.
 - **The agent sees when its speech stalls** — `say_state` gives for each phrase the silence heard before it because it was not ready in time (`queue_wait_ms`) and how many such pauses were over 300 ms.
 - **A benchmark of Live for the agent** — `live_bench` measures and keeps each run as a JSON file in the studio's bench folder, to compare two attempts: the waits of the conversation (median and 95th percentile), the rule that tells an interruption from a «mhm» on a marked set of phrases, and the word error rate of the recogniser on your recordings with their texts. The same from the command line: `cargo run -p speech-server --example live-bench`.
 - **Echo protection in Live** — the agent no longer hears itself from the speakers: by default the microphone is not heard while the studio's sound is far louder than it, and you speaking over it are heard at once; or by your voice (voice gate), or by words only.
+- **Several voices are deleted at once**: the library takes a selection of voices and deletes it after one confirmation — the same for one voice or fifty, which closes the request of #52 and #53.
 
 ### Changed
 
@@ -49,6 +50,7 @@ release notes on GitHub are taken from the release's section.
 - **Live no longer loses what the person says** — the agent gets every phrase heard (`heard` is the number of lines there are to get); the studio's own voice heard back through the microphone is marked as echo, told by when its phrase sounded rather than by shared words, and a stop pressed in the window ends with the conversation.
 - **Qwen3-TTS downloads whole from the Models screen**: the engine's build for the video card is shown beside the engine, so the engine no longer stays "not fully downloaded" after its files are there.
 - **The first start on a Mac no longer stops with an error** before the recognition runtime is downloaded.
+- **A voice whose name has brackets can be deleted**: every operation on a voice ran its name through the cleanup used for new names, so the pack voice `RU_MALE_Zadornov(koncert)` became `RU_MALE_Zadornovkoncert` and the server answered «no voice named …» — the name the library shows is the name every operation takes now (the reported pack voice that could not be deleted).
 
 ## 0.4.0 — 2026-11-03
 

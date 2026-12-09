@@ -34,8 +34,18 @@ fn paths(st: &AppState) -> VoicePaths {
     VoicePaths { repo_root: st.repo_root.clone(), models_root: st.models_root.clone(), voices_dir: st.voices_dir.clone() }
 }
 
-fn body_name(body: &Value, key: &str) -> String {
-    lib::sanitize(body.get(key).and_then(Value::as_str).unwrap_or(""))
+/// Имя голоса ровно как его показал список: `RU_MALE_Zadornov(koncert)` — это имя файла, и очищать его нельзя.
+fn exact_name(body: &Value, key: &str) -> Result<String, String> {
+    lib::check_name(body.get(key).and_then(Value::as_str).unwrap_or(""))
+}
+
+/// Имя, которое голосу дают: его приводит к виду файла `sanitize` (скобки и прочее в новом имени не нужны).
+fn new_name(body: &Value, key: &str) -> Result<String, String> {
+    let name = lib::sanitize(body.get(key).and_then(Value::as_str).unwrap_or(""));
+    if name.is_empty() {
+        return Err(t!("voices-bad-name"));
+    }
+    Ok(name)
 }
 
 pub fn listing(dir: &Path) -> Value {
@@ -181,7 +191,7 @@ pub async fn set_photo(State(st): State<AppState>, mut multipart: Multipart) -> 
 
 /// POST /voices/card {name, card: {...}} — поменять карточку персоны.
 pub async fn set_card(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
-    let name = body_name(&body, "name");
+    let name = match exact_name(&body, "name") { Ok(n) => n, Err(e) => return bad(e) };
     let patch = body.get("card").cloned().unwrap_or(Value::Null);
     let dir = st.voices_dir.clone();
     let res = joined(tokio::task::spawn_blocking(move || -> Result<lib::Voice, String> {
@@ -202,7 +212,7 @@ pub async fn set_card(State(st): State<AppState>, Json(body): Json<Value>) -> Re
 
 /// POST /voices/transcript {name, text} — транскрипт рефа рукой: пустой текст убирает его.
 pub async fn set_transcript(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
-    let name = body_name(&body, "name");
+    let name = match exact_name(&body, "name") { Ok(n) => n, Err(e) => return bad(e) };
     let text = body.get("text").and_then(Value::as_str).unwrap_or("").to_string();
     let dir = st.voices_dir.clone();
     let res = joined(tokio::task::spawn_blocking(move || -> Result<lib::Voice, String> {
@@ -248,19 +258,25 @@ pub(crate) async fn enqueue(p: VoicePaths, queue: &jobs::JobQueue, kind: jobs::J
 
 /// POST /voices/transcribe {name} — распознать транскрипт рефа задачей.
 pub async fn transcribe(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
-    enqueue(paths(&st), &st.jobs, jobs::JobKind::VoiceTranscript, body_name(&body, "name"), false).await
+    match exact_name(&body, "name") {
+        Ok(name) => enqueue(paths(&st), &st.jobs, jobs::JobKind::VoiceTranscript, name, false).await,
+        Err(e) => bad(e),
+    }
 }
 
 /// POST /voices/clean {name} — очистить голос от музыки и шума задачей. Нет Roformer — 409 clean_missing.
 pub async fn clean(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
-    enqueue(paths(&st), &st.jobs, jobs::JobKind::VoiceClean, body_name(&body, "name"), false).await
+    match exact_name(&body, "name") {
+        Ok(name) => enqueue(paths(&st), &st.jobs, jobs::JobKind::VoiceClean, name, false).await,
+        Err(e) => bad(e),
+    }
 }
 
 /// POST /voices/denoise {name, db?} — убрать шум из голоса задачей (DPDFNet); `db` — предел подавления, 0 или нет — без
 /// предела.
 pub async fn denoise(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
     let p = paths(&st);
-    let name = body_name(&body, "name");
+    let name = match exact_name(&body, "name") { Ok(n) => n, Err(e) => return bad(e) };
     if lib::audio_path(&p.voices_dir, &name).is_none() {
         return missing(&name);
     }
@@ -283,7 +299,7 @@ pub async fn denoise(State(st): State<AppState>, Json(body): Json<Value>) -> Res
 /// original («Restore the original» brings it back). Answers `lufs` and whether it is `quiet` (under −26 LUFS).
 pub async fn level(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
     let dir = st.voices_dir.clone();
-    let name = body_name(&body, "name");
+    let name = match exact_name(&body, "name") { Ok(n) => n, Err(e) => return bad(e) };
     if lib::audio_path(&dir, &name).is_none() {
         return missing(&name);
     }
@@ -303,7 +319,7 @@ pub async fn level(State(st): State<AppState>, Json(body): Json<Value>) -> Respo
 
 /// POST /voices/restore {name} — вернуть звук до очистки.
 pub async fn restore(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
-    let name = body_name(&body, "name");
+    let name = match exact_name(&body, "name") { Ok(n) => n, Err(e) => return bad(e) };
     let dir = st.voices_dir.clone();
     match joined(tokio::task::spawn_blocking(move || lib::restore_original(&dir, &name).and_then(|_| lib::get(&dir, &name))).await) {
         Ok(Ok(v)) => Json(json!({ "voice": v })).into_response(),
@@ -314,7 +330,8 @@ pub async fn restore(State(st): State<AppState>, Json(body): Json<Value>) -> Res
 
 /// POST /voices/rename {from, to}: the projects that speak with the voice follow its new name.
 pub async fn rename(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
-    let (from, to) = (body_name(&body, "from"), body_name(&body, "to"));
+    let from = match exact_name(&body, "from") { Ok(n) => n, Err(e) => return bad(e) };
+    let to = match new_name(&body, "to") { Ok(n) => n, Err(e) => return bad(e) };
     let dir = st.voices_dir.clone();
     let app = st.clone();
     match joined(tokio::task::spawn_blocking(move || crate::app::rename_voice(&app, &from, &to).map(|_| listing(&dir))).await) {
@@ -327,12 +344,46 @@ pub async fn rename(State(st): State<AppState>, Json(body): Json<Value>) -> Resp
     }
 }
 
-/// POST /voices/delete {name}.
+/// POST /voices/delete {name} или {names: [...]} — удалить голос или несколько сразу. Сначала проверяются все имена:
+/// голос из выбора не должен остаться невидимым, а удалённые файлы — потеряться из-за одного чужого имени.
 pub async fn delete(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
-    let name = body_name(&body, "name");
+    let names: Vec<String> = match body.get("names") {
+        Some(Value::Array(items)) => {
+            let mut names = Vec::with_capacity(items.len());
+            for item in items {
+                match lib::check_name(item.as_str().unwrap_or("")) {
+                    Ok(n) => names.push(n),
+                    Err(e) => return bad(e),
+                }
+            }
+            names
+        }
+        _ => match exact_name(&body, "name") {
+            Ok(n) => vec![n],
+            Err(e) => return bad(e),
+        },
+    };
+    if names.is_empty() {
+        return bad(t!("voices-bad-name"));
+    }
     let dir = st.voices_dir.clone();
-    match joined(tokio::task::spawn_blocking(move || lib::delete(&dir, &name).map(|_| listing(&dir))).await) {
-        Ok(Ok(v)) => Json(v).into_response(),
+    match joined(tokio::task::spawn_blocking(move || -> Result<Value, String> {
+        for name in &names {
+            lib::audio_path(&dir, name).ok_or_else(|| t!("voice-missing", name = name.clone()))?;
+        }
+        for name in &names {
+            lib::delete(&dir, name)?;
+        }
+        let mut answer = listing(&dir);
+        if let Value::Object(o) = &mut answer {
+            o.insert("deleted".into(), json!(names));
+        }
+        Ok(answer)
+    }).await) {
+        Ok(Ok(v)) => {
+            crate::app::publish(json!({ "changed": "voices" }));
+            Json(v).into_response()
+        }
         Ok(Err(e)) => bad(e),
         Err(r) => r,
     }
@@ -573,7 +624,7 @@ mod tests {
 
 /// POST /voices/ref-candidates {name} — куски рефа по словам распознавания с длиной, паузой, шумом и клиппингом.
 pub async fn ref_candidates(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
-    let name = body_name(&body, "name");
+    let name = match exact_name(&body, "name") { Ok(n) => n, Err(e) => return bad(e) };
     let p = paths(&st);
     match joined(tokio::task::spawn_blocking(move || voice_jobs::ref_candidates(&p, &name)).await) {
         Ok(Ok(v)) => Json(v).into_response(),
@@ -584,7 +635,7 @@ pub async fn ref_candidates(State(st): State<AppState>, Json(body): Json<Value>)
 
 /// POST /voices/ref-apply {name, start, end} — оставить от рефа этот кусок (исходник сохраняется).
 pub async fn ref_apply(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
-    let name = body_name(&body, "name");
+    let name = match exact_name(&body, "name") { Ok(n) => n, Err(e) => return bad(e) };
     let (Some(start), Some(end)) = (body.get("start").and_then(Value::as_f64), body.get("end").and_then(Value::as_f64)) else {
         return bad("start and end are seconds");
     };

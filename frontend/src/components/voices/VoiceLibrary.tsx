@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Archive, Check, Cloud, FileAudio, FolderInput, Loader2, Mic, Package, Pause, Play, ScanText, Sparkles, Star, Wand2, X } from "lucide-react";
+import { Archive, Check, Cloud, FileAudio, FolderInput, Loader2, Mic, Package, Pause, Play, ScanText, Sparkles, Star, Trash2, Wand2, X } from "lucide-react";
 import { api, ApiError, slot, type Selection, type VoiceEntry } from "../../lib/api";
 import { askCloneTerms } from "../../lib/cloudConsent";
 import { named } from "../../lib/a11y";
@@ -10,6 +10,7 @@ import { SETTINGS_CHANGED, useChanged } from "../../lib/mcpBridge";
 import { errorText, langName, prettyVoice, useVoices, voiceLabel } from "../../lib/voices";
 import { applyVoiceFilter, NO_FILTER, type VoiceFacts, type VoiceFilter } from "../../lib/voiceFilter";
 import VoiceFilterBar from "./VoiceFilterBar";
+import ConfirmDialog from "../ConfirmDialog";
 import { followJob } from "../../lib/followJob";
 import { useStore } from "../../store";
 import VoiceAvatar from "./VoiceAvatar";
@@ -33,6 +34,7 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
   const [filter, setFilter] = useState<VoiceFilter>(NO_FILTER);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<string | null>(null);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [recording, setRecording] = useState(false);
   const [catalog, setCatalog] = useState(false);
   const [designing, setDesigning] = useState(false);
@@ -133,6 +135,17 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
       URL.revokeObjectURL(url);
     } catch (e) { setError(errorText(e)); } finally { setBusy(null); }
   };
+  // Delete the checked voices together: the library takes a selection, one confirmation deletes all of it.
+  const deleteSelected = async () => {
+    setBusy("deleteSelected");
+    setError(null);
+    try {
+      const r = await api.voicesDeleteMany([...selected]);
+      pushActivity(t("voices.deletedMany", { n: r.deleted.length }), "done");
+      setSelected(new Set());
+      reload();
+    } catch (e) { setError(errorText(e)); } finally { setBusy(null); setConfirmingDelete(false); }
+  };
   const importZip = async (f: File) => {
     setBusy("zip");
     setError(null);
@@ -156,6 +169,11 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
             <Tip text={t("hint.voicePack")}><button onClick={pack} disabled={!!busy} className={tool}>{busy === "pack" ? <Loader2 size={13} className="animate-spin" /> : <Package size={13} />}{t("voices.pack")}</button></Tip>
             <Tip text={t("hint.voiceZipIn")}><button onClick={() => zipInput.current?.click()} disabled={!!busy} className={tool}>{busy === "zip" ? <Loader2 size={13} className="animate-spin" /> : <FolderInput size={13} />}{t("voices.importZip")}</button></Tip>
             <Tip text={t("hint.voiceZipOut")}><button onClick={exportZip} disabled={!selected.size || !!busy} className={tool}>{busy === "export" ? <Loader2 size={13} className="animate-spin" /> : <Archive size={13} />}{t("voices.exportPicked", { n: selected.size })}</button></Tip>
+            {selected.size > 0 && (
+              <button onClick={() => setConfirmingDelete(true)} disabled={!!busy} className={`${tool} text-[var(--color-warn)]`}>
+                <Trash2 size={13} />{t("voices.deleteSelected", { n: selected.size })}
+              </button>
+            )}
             <button onClick={onClose} {...named(t("a11y.close"))} className="ml-1 p-1.5 text-[var(--color-muted)] hover:text-[var(--color-text)]"><X size={16} /></button>
           </div>
           <input ref={fileInput} type="file" multiple accept={AUDIO_ACCEPT} className="hidden" onChange={(e) => { const f = [...(e.target.files ?? [])]; e.target.value = ""; if (f.length) importFiles(f, cleanOn); }} />
@@ -255,6 +273,12 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
       {editingVoice && (
         <VoiceEditor key={editingVoice.name} voice={editingVoice} all={voices} onClose={() => setEditing(null)} onChanged={patch}
           onRenamed={(to) => { setEditing(to); reload(); }} onDeleted={() => { setEditing(null); reload(); }} />
+      )}
+      {confirmingDelete && (
+        <ConfirmDialog title={t("voices.deleteSelectedTitle", { n: selected.size })}
+          message={t("voices.deleteSelectedMessage", { n: selected.size })}
+          confirmLabel={t("voices.deleteSelected", { n: selected.size })} danger
+          onCancel={() => setConfirmingDelete(false)} onConfirm={deleteSelected} />
       )}
       {recording && <VoiceRecorder clean={cleanOn} onClose={() => setRecording(false)} onRecorded={() => reload()} />}
       {catalog && <VoiceCatalog have={names} onClose={() => setCatalog(false)} onGot={reload} />}

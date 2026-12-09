@@ -485,6 +485,7 @@ export const api = {
   voicePhotoUrl: (name: string, rev: number) => `${BASE}/voices/photo?name=${encodeURIComponent(name)}&rev=${rev}`,
   voicesRename: (from: string, to: string) => postCoded<VoiceListing>("/voices/rename", { from, to }),
   voicesDelete: (name: string) => postCoded<VoiceListing>("/voices/delete", { name }),
+  voicesDeleteMany: (names: string[]) => postCoded<VoiceListing & { deleted: string[] }>("/voices/delete", { names }),
   voiceSetCard: (name: string, card: Partial<VoiceCard>) => postCoded<{ voice: VoiceEntry }>("/voices/card", { name, card }),
   voiceSetTranscript: (name: string, text: string) => postCoded<{ voice: VoiceEntry }>("/voices/transcript", { name, text }),
   voiceTranscribe: (name: string) => postCoded<{ job_id: string }>("/voices/transcribe", { name }),

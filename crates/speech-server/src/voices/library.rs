@@ -105,6 +105,16 @@ pub fn sanitize(s: &str) -> String {
     n.trim().to_string()
 }
 
+/// Имя голоса, как оно лежит в папке: ровно то, что показал список. Разделитель пути и `..` не пропускаем —
+/// имя превращается в путь файла, — а скобки, дефисы и любые буквы имени файла остаются как есть.
+pub fn check_name(name: &str) -> Result<String, String> {
+    let n = name.trim();
+    if n.is_empty() || n == "." || n == ".." || n.contains('/') || n.contains('\\') || n.contains('\0') {
+        return Err(t!("voices-bad-name"));
+    }
+    Ok(n.to_string())
+}
+
 fn with_ext(dir: &Path, name: &str, exts: &[&str]) -> Option<(PathBuf, String)> {
     exts.iter().map(|e| (dir.join(format!("{name}.{e}")), e.to_string())).find(|(p, _)| p.is_file())
 }
@@ -797,5 +807,33 @@ mod tests {
         voice(d.path(), "Голос", "wav");
         voice(d.path(), "Голос 2", "mp3");
         assert_eq!(free_name(d.path(), "Голос"), "Голос 3");
+    }
+
+    /// The library shows a voice by its file's name: the name with brackets of a pack voice must be the name that
+    /// every operation takes, while a name that turns into a path is refused.
+    #[test]
+    fn a_voice_is_named_by_its_file_with_brackets_and_all() {
+        assert_eq!(check_name("RU_MALE_Zadornov(koncert)").unwrap(), "RU_MALE_Zadornov(koncert)");
+        assert_eq!(check_name("  Анна  ").unwrap(), "Анна");
+        for bad in ["", "  ", ".", "..", "a/b", "a\\b"] {
+            assert!(check_name(bad).is_err(), "{bad:?} is not a voice name");
+        }
+    }
+
+    /// A voice of the pack whose name has brackets is deleted under the name the library lists it by, with every file
+    /// of it: this is the report of the pack voice that could not be deleted.
+    #[test]
+    fn a_pack_voice_is_deleted_under_the_name_the_library_shows() {
+        let d = tempfile::tempdir().unwrap();
+        let name = "RU_MALE_Zadornov(koncert)";
+        voice(d.path(), name, "mp3");
+        std::fs::write(d.path().join(format!("{name}.txt")), b"text").unwrap();
+        std::fs::write(d.path().join(format!("{name}.words.json")), b"{}").unwrap();
+        write_card(d.path(), name, &VoiceCard::default()).unwrap();
+        assert!(audio_path(d.path(), name).is_some());
+        delete(d.path(), name).unwrap();
+        assert!(audio_path(d.path(), name).is_none(), "the audio is gone");
+        let left: Vec<String> = std::fs::read_dir(d.path()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        assert!(left.is_empty(), "every file of the voice is gone, left: {left:?}");
     }
 }
