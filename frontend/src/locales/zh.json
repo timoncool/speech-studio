@@ -1046,6 +1046,7 @@
     "play": "试听",
     "newTake": "新版本",
     "voiceBlock": "为此段配音",
+    "stopVoice": "停止配音",
     "blockVoice": "此段的声音",
     "blockEngine": "段落引擎",
     "engineAsProject": "引擎同项目",

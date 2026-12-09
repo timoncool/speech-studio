@@ -866,6 +866,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     }),
     remove: () => edit((p) => { const at = locate(p, b.id); if (at && blockList(p).length > 1) p.chapters[at[0]].blocks.splice(at[1], 1); return p; }),
     synth: (force) => void runSynth({ ids: [b.id], force }),
+    cancel: () => void stopSynth(),
     play: () => (playing === b.id ? stopAudio() : playBlock(b, [])),
     ab: (n) => {
       if (playing !== b.id) { playBlock(b, [], n); return; }

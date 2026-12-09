@@ -1046,6 +1046,7 @@
     "play": "Listen",
     "newTake": "New take",
     "voiceBlock": "Voice the block",
+    "stopVoice": "Stop voicing",
     "blockVoice": "Voice of the block",
     "blockEngine": "Block engine",
     "engineAsProject": "engine as the project's",

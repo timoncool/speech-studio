@@ -1046,6 +1046,7 @@
     "play": "Слушать",
     "newTake": "Новый дубль",
     "voiceBlock": "Озвучить блок",
+    "stopVoice": "Остановить озвучку",
     "blockVoice": "Голос блока",
     "blockEngine": "Движок блока",
     "engineAsProject": "движок как у проекта",

@@ -11,6 +11,10 @@ release notes on GitHub are taken from the release's section.
 - **A block is ticked by its empty space and has a context menu**: a click on the row's free area selects it (Ctrl or Cmd adds another or drops it, Shift takes the range from the last click), a right-click gives play, voice, duplicate, add above, add below, approve, mark to fix and delete, and Delete removes the selection — the block management of [#36](https://github.com/timoncool/speech-studio/issues/36).
 - **A long book is filtered by block status and searched**: from twenty blocks a project shows a filter — all blocks, the ones that need work (not voiced, out of date, failed), one state, or a search over the text and the speaker — with the number of matches and arrows that bring the next match into view; a 4500-block book is where finding the last few defective blocks hurt ([#47](https://github.com/timoncool/speech-studio/issues/47), [#37](https://github.com/timoncool/speech-studio/issues/37)).
 
+### Fixed
+
+- **A block being voiced stops from its own button**: while a block was voiced its «Переозвучить» button turned into a spinner and could not be pressed (the run stopped only from the toolbar); the button is the stop button now and stops the run — the abort asked for in #36.
+
 ## 0.5.0 — 2026-11-10
 
 ### Added
