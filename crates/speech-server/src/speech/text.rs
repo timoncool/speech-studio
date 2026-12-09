@@ -2,7 +2,7 @@
 
 use crate::text::adapter::Adapter;
 pub(crate) use crate::text::adapter::Ignored;
-pub(crate) use crate::text::markup::{has_stress, markup_problems, phrases, pieces, sentences, visible, Piece, WORD_GAP_MS};
+pub(crate) use crate::text::markup::{has_stress, markup_problems, phrases, pieces, sentences, visible, written_pause, Piece, WORD_GAP_MS};
 
 pub(super) fn adapter(engine: &str) -> Adapter {
     match engine {

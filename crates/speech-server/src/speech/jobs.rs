@@ -893,6 +893,13 @@ fn asked_pace(project: &SpeechProject, b: &Block) -> f64 {
 /// The take's sound measured and the flags of `want` it raises (Dub Studio's synthesis defect first), over the part of
 /// the take the project uses; its expected length is counted on `spoken`, the take's text as the engine was given it,
 /// at the `pace` it was asked at (`asked_pace`), as the voicing guard counts it.
+/// Где кончается звук той части дубля, которую использует проект: последний громкий кадр, но не дальше края `cut`.
+/// Без замеров звука — край `cut`: обрезанный хвост дефектом не считается.
+fn used_sound_end(take: &Take, features: Option<&crate::audio::flags::Features>) -> f64 {
+    let end = take.cut.map_or(take.duration, |c| c[1]);
+    features.map_or(end, |f| f.speech_end_s.min(end))
+}
+
 fn sound_flags(take: &Take, spoken: &str, lang: &str, pace: f64, file: &Path, want: &[String], norm: crate::audio::flags::Norm) -> Result<(crate::audio::flags::Features, Vec<String>), String> {
     const SR: u32 = 24_000;
     let tmp = tempfile::Builder::new().prefix("flags-").tempdir().map_err(|e| e.to_string())?;
@@ -986,14 +993,22 @@ fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, re
         for n in takes {
             let Some(take) = b.takes.iter().find(|t| t.n == *n) else { continue };
             let file = takes_dir(p, pid).join(&take.file);
+            // The sound is measured before the recognition verdict, so the tail is judged by where the sound ends and
+            // not by where the engine file ends; the flags themselves are applied after the check.
+            let sound = if want.is_empty() {
+                None
+            } else {
+                let spoken = preparation::prepare(&take.text, &prep_opts(p, &project, project.lang_of(&b), project.engine_of(&b), voice.as_deref(), &entries, false)).map_err(|e| t!("stress-failed", detail = e))?.text;
+                let flags = sound_flags(take, &spoken, &lang, asked_pace(&project, &b), &file, &want, norm)?;
+                Some((spoken, flags))
+            };
             let mut check = if asr_on {
                 let heard = heard_all.remove(&file).ok_or_else(|| format!("{}: not recognised", file.display()))??;
                 let expected = preparation::prepare(&b.text, &prep_opts(p, &project, project.lang_of(&b), project.engine_of(&b), voice.as_deref(), &entries, false)).map_err(|e| t!("stress-failed", detail = e))?.text;
                 let (expected, heard_said) = crate::audio::qc::said_alike(&expected, &heard.text, &crate::text::prep::block_lang(&b.text, &lang))?;
                 let mut c = crate::audio::qc::check(&expected, &heard_said, &strictness);
                 c.heard = heard.text.clone();
-                let pause = stx::pieces(&b.text).iter().filter_map(|x| if let Piece::Pause(ms) = x { Some(*ms as f64 / 1000.0) } else { None }).fold(0.0, f64::max);
-                c.issues = crate::audio::qc::timing_issues(&heard.words, take.duration, pause);
+                c.issues = crate::audio::qc::timing_issues(&heard.words, used_sound_end(take, sound.as_ref().map(|(_, (f, _))| f)), stx::written_pause(&b.text));
                 if crate::audio::qc::repeated(&crate::audio::qc::normalize(&expected), &crate::audio::qc::normalize(&heard_said)) {
                     c.issues.push("repeat".to_string());
                 }
@@ -1005,9 +1020,7 @@ fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, re
             } else {
                 crate::audio::qc::Check { passed: true, ..Default::default() }
             };
-            if !want.is_empty() {
-                let spoken = preparation::prepare(&take.text, &prep_opts(p, &project, project.lang_of(&b), project.engine_of(&b), voice.as_deref(), &entries, false)).map_err(|e| t!("stress-failed", detail = e))?.text;
-                let (features, raised) = sound_flags(take, &spoken, &lang, asked_pace(&project, &b), &file, &want, norm)?;
+            if let Some((spoken, (features, raised))) = sound {
                 check.speech_secs = Some(features.trimmed_s);
                 check.syllables = Some(crate::audio::flags::syllables(&spoken));
                 check.lufs = features.lufs;
@@ -1606,8 +1619,7 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
         return Ok(json!({ "mode": "none", "take": old.n, "passed": true }));
     }
     let lang = crate::text::prep::block_lang(&b.text, project.lang_of(&b));
-    let pause = stx::pieces(&b.text).iter().filter_map(|x| if let Piece::Pause(ms) = x { Some(*ms as f64 / 1000.0) } else { None }).fold(0.0, f64::max);
-    let plan = crate::speech::take_fix::plan(&b.text, &lang, &qc, old.duration, pause);
+    let plan = crate::speech::take_fix::plan(&b.text, &lang, &qc, old.duration, stx::written_pause(&b.text));
     let n = if plan.whole || plan.edits.is_empty() {
         let made = voice_block(p, pid, id, 1, "patch", progress)?;
         *made.first().ok_or_else(|| t!("speech-fix-no-take"))?
@@ -2725,5 +2737,17 @@ mod tests {
         assert_eq!(loudness("video"), Some((-14.0, -1.0, 11.0)));
         assert_eq!(loudness("acx").map(|l| l.1), Some(-3.0));
         assert_eq!(loudness("off"), None);
+    }
+
+    #[test]
+    fn a_tail_outside_the_kept_part_or_after_the_last_sound_is_no_defect() {
+        let take = Take { n: 1, duration: 3.3, cut: Some([0.0, 1.0]), ..Default::default() };
+        let kept = crate::audio::flags::Features { speech_end_s: 0.8, ..Default::default() };
+        let words = [crate::voices::ref_pick::Word { word: "да".into(), start: 0.0, end: 0.8 }];
+        assert!((used_sound_end(&take, Some(&kept)) - 0.8).abs() < 1e-9, "2.3 с файла за cut не считаются");
+        assert!(crate::audio::qc::timing_issues(&words, used_sound_end(&take, Some(&kept)), 0.0).is_empty());
+        let whole = Take { cut: None, ..take.clone() };
+        assert!(crate::audio::qc::timing_issues(&words, used_sound_end(&whole, Some(&kept)), 0.0).is_empty(), "тишина после последнего слова — не звук");
+        assert_eq!(crate::audio::qc::timing_issues(&words, whole.duration, 0.0), ["tail".to_string()], "старый вызов по длине файла дал бы ложный хвост");
     }
 }

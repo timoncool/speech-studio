@@ -98,6 +98,16 @@ pub fn pieces(text: &str) -> Vec<Piece> {
     push_say(&mut out, &text[last..]);
     out
 }
+/// Пауза, которую текст задаёт многоточием без тега: фраза с «…» или «...» кончается паузой, а не тянется.
+pub const ELLIPSIS_PAUSE_MS: u32 = 800;
+
+/// Самая длинная пауза, которую текст задаёт сам: размеченная или многоточием в конце фразы. По ней судят проверки
+/// дубля (хвост, разрыв, протяжка слова), чтобы заказанная пауза не считалась дефектом движка.
+pub fn written_pause(text: &str) -> f64 {
+    let tagged = pieces(text).iter().filter_map(|p| if let Piece::Pause(ms) = p { Some(*ms as f64 / 1000.0) } else { None }).fold(0.0, f64::max);
+    let ellipsis = if text.contains('…') || text.contains("...") { ELLIPSIS_PAUSE_MS as f64 / 1000.0 } else { 0.0 };
+    tagged.max(ellipsis)
+}
 
 /// Есть ли в тексте ручные ударения `+`.
 pub fn has_stress(text: &str) -> bool {
@@ -385,7 +395,7 @@ mod tests {
 
 #[cfg(test)]
 mod projection_tests {
-    use super::visible;
+    use super::{visible, written_pause};
 
     #[test]
     fn pauses_and_rates_of_every_supported_spelling_leave_only_words() {
@@ -434,5 +444,14 @@ mod projection_tests {
         for text in ["", " \t\n", "[pause 500ms] [rate:0.8] sil<[200]> <[accented]> <|sfx:laughter|>"] {
             assert!(visible(text).is_empty(), "{text}");
         }
+    }
+
+    #[test]
+    fn an_ellipsis_is_a_phrase_end_with_a_pause() {
+        assert_eq!(written_pause("Ну..."), 0.8);
+        assert_eq!(written_pause("Ну…"), 0.8);
+        assert_eq!(written_pause("Ну."), 0.0);
+        assert_eq!(written_pause("Ну [pause 2s]"), 2.0);
+        assert_eq!(written_pause("Ну [pause 500ms] и..."), 0.8);
     }
 }

@@ -40,6 +40,8 @@ pub struct Features {
     pub raw_s: f64,
     /// Without silence at the edges.
     pub trimmed_s: f64,
+    /// Where the sound ends (the end of the last loud frame), seconds: silence after the last word is not sound.
+    pub speech_end_s: f64,
     /// Share of 10 ms frames no quieter than the speech peak −35 dB.
     pub speech_frac: f64,
     /// Runs of three or more samples at full scale.
@@ -102,6 +104,7 @@ pub fn measure(x: &[f32], sr: u32, whistle: bool, repeat: bool) -> Features {
             }
         }
         f.max_pause_s = longest as f64 * w as f64 / sr as f64;
+        f.speech_end_s = ((b + 1) * w) as f64 / sr as f64;
     }
     let n20 = (sr as usize / 50).min(x.len());
     let edge = |s: &[f32]| s.iter().fold(0.0f32, |m, v| m.max(v.abs())) as f64;
@@ -476,5 +479,14 @@ mod tests {
         let n = x.len();
         x.iter_mut().step_by(50).take(n / 50).for_each(|v| *v = 1.0);
         assert_eq!(flags(&measure(&x, SR, false, false), &["clipping".to_string()], "Привет.", Norm::default()), vec!["clipping"]);
+    }
+
+    #[test]
+    fn a_take_that_ends_with_silence_has_its_sound_end_before_it() {
+        let mut x = tone(0.8, 0.5);
+        x.extend(std::iter::repeat_n(0.0f32, (2.5 * SR as f64) as usize));
+        let f = measure(&x, SR, false, false);
+        assert!((f.speech_end_s - 0.8).abs() < 0.1, "звук кончился в {:.2}", f.speech_end_s);
+        assert!(f.raw_s > 3.0 && f.raw_s - f.speech_end_s > 1.0, "файл длиннее своего звука");
     }
 }

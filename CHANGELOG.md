@@ -6,6 +6,10 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+### Fixed
+
+- **A take that ends with silence is not a defect**: the check measured the tail by the file's length, so the engine's padding and a pause the text asked for were reported as «звук после последнего слова», and a phrase with an ellipsis as a stretched word; the tail is now measured where the sound ends, within the part of the take the project uses, and a pause the text asks for (an ellipsis means 0.8 s) is allowed by the check (#37).
+
 ## 0.5.0 — 2026-11-10
 
 ### Added
