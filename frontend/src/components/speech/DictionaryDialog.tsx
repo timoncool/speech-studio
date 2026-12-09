@@ -74,10 +74,11 @@ const KINDS: DictKind[] = ["word", "regex", "phonemes"];
 const field = "bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px] focus:border-[var(--color-accent)] focus:outline-none";
 
 /** Pronunciation dictionary of the project and of the studio: order, kinds, scope, counts, Balabolka import, unknown words. */
-export default function DictionaryDialog({ pid, project, onChange, onClose }: {
+export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
   pid: string;
   project: SpeechProject;
-  onChange: (f: (p: SpeechProject) => SpeechProject) => void;
+  /** Проект сохранён на сервере после правки словаря: окно перечитывает ключи блоков. */
+  onSaved: () => void;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
@@ -98,7 +99,23 @@ export default function DictionaryDialog({ pid, project, onChange, onClose }: {
   useEffect(() => {
     speechApi.dictionary().then((r) => setGlobal(r.entries), (e: unknown) => setError(errorText(e)));
   }, []);
-  const projectEntries = project.dictionary;
+  // словарь проекта приходит отдельным запросом: он бывает в сотню тысяч записей и не едет вместе с проектом
+  const [projectEntries, setProjectEntries] = useState<DictEntry[] | null>(null);
+  const dirtyProject = useRef(false);
+  useEffect(() => {
+    speechApi.projectDictionary(pid).then((r) => setProjectEntries(r.entries), (e: unknown) => setError(errorText(e)));
+  }, [pid]);
+  useEffect(() => {
+    if (!dirtyProject.current || !projectEntries) return;
+    const timer = window.setTimeout(() => {
+      setSaving(true);
+      speechApi.saveProjectDictionary(pid, projectEntries).then(
+        () => { dirtyProject.current = false; setError(null); onSaved(); },
+        (e: unknown) => setError(errorText(e)),
+      ).finally(() => setSaving(false));
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [pid, projectEntries, onSaved]);
   useEffect(() => {
     const timer = window.setTimeout(() => {
       speechApi.dictionaryCounts(pid).then((r) => setCounts(r.counts), () => undefined);
@@ -114,9 +131,9 @@ export default function DictionaryDialog({ pid, project, onChange, onClose }: {
     return () => window.clearTimeout(timer);
   }, [global]);
 
-  const entries = useMemo(() => (tab === "project" ? projectEntries : global ?? []), [tab, projectEntries, global]);
+  const entries = useMemo(() => (tab === "project" ? projectEntries ?? [] : global ?? []), [tab, projectEntries, global]);
   const setEntries = (f: (list: DictEntry[]) => DictEntry[], target: Tab = tab) => {
-    if (target === "project") onChange((p) => { p.dictionary = f([...p.dictionary]); return p; });
+    if (target === "project") { dirtyProject.current = true; setProjectEntries((list) => f([...(list ?? [])])); }
     else { dirtyGlobal.current = true; setGlobal((g) => f([...(g ?? [])])); }
   };
   const patch = (id: string, change: Partial<DictEntry>) => setEntries((list) => list.map((e) => (e.id === id ? { ...e, ...change } : e)));
@@ -166,7 +183,7 @@ export default function DictionaryDialog({ pid, project, onChange, onClose }: {
           <BookOpen size={16} className="text-[var(--color-accent)]" />
           <h2 id="dict-title" className="font-semibold">{t("dict.title")}</h2>
           <div role="tablist" className="flex gap-1.5">
-            {tabBtn("project", t("dict.project"), projectEntries.length)}
+            {tabBtn("project", t("dict.project"), projectEntries?.length ?? 0)}
             {tabBtn("global", t("dict.global"), global?.length ?? 0)}
           </div>
           {saving && <Loader2 size={13} className="animate-spin text-[var(--color-muted)]" />}
@@ -188,7 +205,8 @@ export default function DictionaryDialog({ pid, project, onChange, onClose }: {
         <div className="flex-1 min-h-0 flex">
           <div className="flex-1 min-w-0 overflow-y-auto px-5 pb-4">
             <p className="text-[11px] text-[var(--color-muted)] mb-2">{t(tab === "project" ? "dict.projectHint" : "dict.globalHint")}</p>
-            {!shown.length && <p className="py-10 text-center text-[13px] text-[var(--color-muted)]">{filter ? t("dict.nothingFound") : t("dict.empty")}</p>}
+            {tab === "project" && projectEntries === null && <p className="py-10 text-center text-[13px] text-[var(--color-muted)]"><Loader2 size={14} className="animate-spin inline mr-1" />{t("dict.loading")}</p>}
+            {!(tab === "project" && projectEntries === null) && !shown.length && <p className="py-10 text-center text-[13px] text-[var(--color-muted)]">{filter ? t("dict.nothingFound") : t("dict.empty")}</p>}
             <ol className="space-y-1">
               {shown.map((e, i) => {
                 const n = counts[e.id] ?? 0;

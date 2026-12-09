@@ -1483,6 +1483,7 @@
     "search": "Buscar",
     "projectHint": "Las reglas del proyecto actúan antes que las comunes; gana la de arriba y las de abajo no tocan lo que ya reemplazó. Las reglas se aplican antes del modelo de acentos: así se fijan tus propios homógrafos, con la frase entera y + antes de la vocal tónica.",
     "globalHint": "Reglas para todos los proyectos; gana la de arriba",
+    "loading": "Cargando el diccionario…",
     "empty": "Aún no hay reglas",
     "nothingFound": "Nada encontrado",
     "enabled": "Activada",

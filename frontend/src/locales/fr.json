@@ -1483,6 +1483,7 @@
     "search": "Rechercher",
     "projectHint": "Les règles du projet passent avant les communes ; la règle du haut l’emporte et celles du bas ne touchent plus ce qu’elle a remplacé. Les règles passent avant le modèle d'accentuation : c'est ainsi qu'on fixe ses homographes, la phrase entière avec + avant la voyelle accentuée.",
     "globalHint": "Règles pour tous les projets ; celle du haut l’emporte",
+    "loading": "Chargement du dictionnaire…",
     "empty": "Aucune règle pour l’instant",
     "nothingFound": "Rien trouvé",
     "enabled": "Activée",

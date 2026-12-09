@@ -6,8 +6,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::Deserialize;
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use crate::text::pron_dict;
 use crate::text::pron_dict::Entry;
@@ -20,6 +20,7 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/dictionary", get(get_global).put(put_global))
         .route("/dictionary/import", post(import))
         .route("/projects/{pid}/dictionary-counts", get(counts))
+        .route("/projects/{pid}/dictionary", get(get_project_dictionary).put(put_project_dictionary))
         .route("/projects/{pid}/unknown-words", get(unknown_words))
 }
 
@@ -40,9 +41,15 @@ fn paths(st: &AppState) -> SpeechPaths {
     }
 }
 
+/// Ответ словаря: записи сверху вниз.
+#[derive(Serialize)]
+struct EntriesResponse {
+    entries: Vec<Entry>,
+}
+
 /// GET /dictionary — глобальные записи сверху вниз.
-async fn get_global(State(st): State<AppState>) -> Json<Value> {
-    Json(json!({ "entries": pron_dict::load_global(&st.repo_root) }))
+async fn get_global(State(st): State<AppState>) -> Json<EntriesResponse> {
+    Json(EntriesResponse { entries: pron_dict::load_global(&st.repo_root) })
 }
 
 #[derive(Deserialize)]
@@ -50,10 +57,38 @@ struct EntriesBody {
     entries: Vec<Entry>,
 }
 
+/// GET /projects/{pid}/dictionary — записи словаря проекта сверху вниз. Проект приходит окну без словаря, и он
+/// спрашивает его отдельно, когда окно словаря открыто: словарь бывает в сотню тысяч записей.
+async fn get_project_dictionary(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Response {
+    let ws = st.workspace.clone();
+    let done = joined(tokio::task::spawn_blocking(move || crate::speech::load(&ws, &pid).map(|project| project.dictionary)).await);
+    match done {
+        Ok(Ok(entries)) => Json(EntriesResponse { entries }).into_response(),
+        Ok(Err(e)) => refuse(StatusCode::NOT_FOUND, "no_project", e),
+        Err(r) => r,
+    }
+}
+
+/// PUT /projects/{pid}/dictionary — заменить словарь проекта целиком (порядок записей — порядок срабатывания).
+async fn put_project_dictionary(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(body): Json<EntriesBody>) -> Response {
+    if let Err(e) = pron_dict::validate(&body.entries) {
+        return refuse(StatusCode::BAD_REQUEST, "dict-invalid", e);
+    }
+    let entries = body.entries;
+    let saved = entries.clone();
+    let ws = st.workspace.clone();
+    let done = joined(tokio::task::spawn_blocking(move || crate::speech::edit(&ws, &pid, |project| project.dictionary = entries)).await);
+    match done {
+        Ok(Ok(())) => Json(EntriesResponse { entries: saved }).into_response(),
+        Ok(Err(e)) => refuse(StatusCode::NOT_FOUND, "no_project", e),
+        Err(r) => r,
+    }
+}
+
 /// PUT /dictionary — заменить глобальный словарь целиком (порядок записей — порядок срабатывания).
 async fn put_global(State(st): State<AppState>, Json(body): Json<EntriesBody>) -> Response {
     match pron_dict::save_global(&st.repo_root, &body.entries) {
-        Ok(()) => Json(json!({ "entries": body.entries })).into_response(),
+        Ok(()) => Json(EntriesResponse { entries: body.entries }).into_response(),
         Err(e) => refuse(StatusCode::BAD_REQUEST, "dict-invalid", e),
     }
 }
@@ -144,6 +179,7 @@ async fn unknown_words(State(st): State<AppState>, AxPath(pid): AxPath<String>) 
 #[cfg(test)]
 mod tests {
     use axum::body::{to_bytes, Body};
+    use serde_json::Value;
     use axum::http::{header, Request};
     use tower::ServiceExt;
 
@@ -313,5 +349,40 @@ mod tests {
         assert_ne!(error["detail"], "no file");
         assert!(error["detail"].as_str().is_some_and(|detail| !detail.is_empty()));
         assert!(!pron_dict::global_path(root.path()).exists());
+    }
+    #[tokio::test]
+    async fn the_project_carries_no_dictionary_but_its_own_route_does() {
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new(root.path());
+        let ws = state.workspace.clone();
+        let mut project = crate::speech::from_text("P", "Замок стоял.", "Narrator");
+        project.dictionary = vec![Entry { id: "e1".into(), find: "замок".into(), say: "з+амок".into(), ..Default::default() }];
+        crate::speech::save(&ws, "proj1", &project).unwrap();
+        let app = crate::build_router(state);
+        // полный маршрут защищён проверкой Host: без него студия отвечает только своему окну
+        let local = |method: &str, uri: &str, body: Value| {
+            let mut made = request(method, uri, body);
+            made.headers_mut().insert(header::HOST, "127.0.0.1:8797".parse().unwrap());
+            made
+        };
+        let (status, shown) = send(&app, local("GET", "/projects/proj1", json!({}))).await;
+        assert_eq!(status, StatusCode::OK, "{shown}");
+        assert_eq!(shown["dictionary"], json!([]), "словарь не едет вместе с проектом");
+        let (status, listed) = send(&app, local("GET", "/projects/proj1/dictionary", json!({}))).await;
+        assert_eq!(status, StatusCode::OK, "{listed}");
+        assert_eq!(listed["entries"][0]["id"], "e1");
+        // окно правит словарь отдельным маршрутом, затем сохраняет проект тем, что получило, — словарь не теряется
+        let (status, saved) = send(
+            &app,
+            local("PUT", "/projects/proj1/dictionary", json!({ "entries": [{ "id": "e2", "find": "кот", "say": "кот" }] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert_eq!(saved["entries"][0]["id"], "e2");
+        let (status, again) = send(&app, local("PUT", "/projects/proj1", shown)).await;
+        assert_eq!(status, StatusCode::OK, "{again}");
+        let (_, listed) = send(&app, local("GET", "/projects/proj1/dictionary", json!({}))).await;
+        assert_eq!(listed["entries"].as_array().unwrap().len(), 1, "проект без словаря не стирает сохранённый словарь");
+        assert_eq!(listed["entries"][0]["id"], "e2");
     }
 }

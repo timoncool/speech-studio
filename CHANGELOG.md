@@ -6,6 +6,10 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+### Changed
+
+- **A project with a huge pronunciation dictionary opens at once**: the dictionary lived inside `project.json`, so an imported list of a hundred thousand entries made the file 41 MB and every opening and every window read carried it — such a project took 16 to 23 seconds to open. The dictionary is now `workspace/<pid>/dictionary.json`, the window asks for it separately when the dictionary panel is opened, and the project payload stays tiny; the same project opens in about a fifth of a second, and the dictionary itself arrives in half a second. Packages and older projects still carry it inside `project.json`, and saving moves it out.
+
 ### Fixed
 
 - **A big pronunciation dictionary no longer freezes the window**: the dictionary was compiled into regular expressions on every block and every recount of a project's keys, so an imported word list of a hundred thousand entries — a Wikipedia names file, for one — took minutes of processor time inside the request that asked for it, and the window stopped answering while the process stayed alive. The expressions are now compiled once per dictionary and only for the entries whose word is actually in the text; the same hundred-thousand-entry list is read in about a quarter of a second instead of six minutes, and a project with it opens and voices again.

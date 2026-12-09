@@ -33,7 +33,7 @@ pub(crate) use crate::platform::workspace::project_file as project_path;
 pub(crate) use preparation::voice_tag;
 pub(crate) use live::{playback_level, rms};
 pub(crate) use say::is_echo;
-pub(crate) use storage::{edit, load, save};
+pub(crate) use storage::{attach_dictionary, edit, load, save};
 pub(crate) use validation::validate;
 
 #[cfg(test)]

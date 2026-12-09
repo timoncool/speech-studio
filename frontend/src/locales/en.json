@@ -1483,6 +1483,7 @@
     "search": "Search",
     "projectHint": "Rules of this project work before the common ones; the upper rule wins and lower ones do not touch what it replaced. Rules apply before the stress model, which is how you set your own homographs: a whole phrase with + before the stressed vowel.",
     "globalHint": "Rules for every project; the upper rule wins",
+    "loading": "Loading the dictionary…",
     "empty": "No rules yet",
     "nothingFound": "Nothing found",
     "enabled": "On",

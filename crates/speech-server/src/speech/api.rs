@@ -32,8 +32,13 @@ pub fn paths(st: &AppState) -> SpeechPaths {
     }
 }
 
+/// Окно получает проект без словаря: он бывает в сотню тысяч записей и грузится отдельно, когда открыт. Ключи блоков
+/// при этом считаются по полному словарю, иначе готовые дубли выглядели бы устаревшими.
 fn shown(p: &SpeechPaths, project: &SpeechProject) -> Value {
-    sp::with_status(project, &speech_jobs::keys(p, project))
+    let keys = speech_jobs::keys(p, project);
+    let mut thin = project.clone();
+    thin.dictionary = Vec::new();
+    sp::with_status(&thin, &keys)
 }
 
 /// Карточка проекта для списка: вид, имя, время, число блоков и готовых.
@@ -226,7 +231,9 @@ pub async fn get(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Res
         let text = std::fs::read_to_string(&file).map_err(|_| (StatusCode::NOT_FOUND, t!("speech-no-project", pid = pid.clone())))?;
         let v: Value = serde_json::from_str(&text).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{}: {e}", file.display())))?;
         if v.get("kind").and_then(Value::as_str) == Some(sp::KIND) {
-            let project: SpeechProject = serde_json::from_value(v).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            let mut project: SpeechProject = serde_json::from_value(v).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            crate::speech::attach_dictionary(&p.workspace, &pid, &mut project)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
             return Ok(shown(&p, &project));
         }
         Ok(v)
@@ -244,7 +251,12 @@ pub async fn put(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(b
     let p = paths(&st);
     let res = joined(tokio::task::spawn_blocking(crate::app::carry(move || -> Result<Value, String> {
         let mut project: SpeechProject = serde_json::from_value(body).map_err(|e| e.to_string())?;
-        crate::speech::load(&p.workspace, &pid)?;
+        let was = crate::speech::load(&p.workspace, &pid)?;
+        // Окно присылает проект без словаря (он сохраняется отдельным маршрутом): пустой словарь в теле не трогает
+        // сохранённый. Непустой — запись старой версии, ей и следуем.
+        if project.dictionary.is_empty() {
+            project.dictionary = was.dictionary;
+        }
         project.kind = sp::KIND.into();
         crate::speech::save(&p.workspace, &pid, &project)?;
         Ok(shown(&p, &project))
