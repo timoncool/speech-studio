@@ -104,6 +104,84 @@ fn align(e: &[(String, usize)], h: &[Heard]) -> Vec<(Option<usize>, Option<usize
     out
 }
 
+/// The words of `text` with the place each takes in it (char indices from the start), as the check compares them: a word
+/// written in digits stays one word and covers the whole run.
+fn expected_spans(text: &str) -> Vec<(String, usize, usize)> {
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let mut start = 0usize;
+    let mut chars = 0usize;
+    for c in text.chars() {
+        chars += 1;
+        if c.is_alphanumeric() {
+            if word.is_empty() {
+                start = chars - 1;
+            }
+            word.push(c);
+        } else if !word.is_empty() {
+            push_spans(&mut out, &word, start, chars - 1);
+            word.clear();
+        }
+    }
+    if !word.is_empty() {
+        push_spans(&mut out, &word, start, chars);
+    }
+    out
+}
+
+fn push_spans(out: &mut Vec<(String, usize, usize)>, word: &str, start: usize, end: usize) {
+    let tokens = crate::audio::qc::normalize(word);
+    if tokens.is_empty() {
+        out.push((word.to_lowercase(), start, end));
+    } else {
+        for token in tokens {
+            out.push((token, start, end));
+        }
+    }
+}
+
+/// Where in the take of `text` the words of the char range `from..to` sound: `(start, end)` seconds, with the margin
+/// around the words and clamped by the neighbouring words. `None` when the check gave no word times to place them by.
+pub fn span(text: &str, lang: &str, check: &Check, duration: f64, from: usize, to: usize) -> Option<(f64, f64)> {
+    if check.timed.is_empty() || to <= from {
+        return None;
+    }
+    let total = text.chars().count();
+    let e = expected_spans(text);
+    let words: Vec<(String, usize)> = e.iter().map(|(word, _, _)| (word.clone(), 0)).collect();
+    let h = heard(&check.timed);
+    let steps = align(&words, &h);
+    let mut matched: Vec<(usize, usize)> = Vec::new();
+    for &(i, j, _) in &steps {
+        if let (Some(i), Some(j)) = (i, j) {
+            matched.push((i, j));
+        }
+    }
+    let mine: Vec<usize> = matched.iter().filter(|(i, _)| e[*i].2 > from && e[*i].1 < to).map(|(_, j)| *j).collect();
+    let (first, last) = match (mine.iter().min(), mine.iter().max()) {
+        (Some(&f), Some(&l)) => (f, l),
+        _ => {
+            // The selection falls on words the check did not hear: keep it between the sounds around it.
+            let before = matched.iter().filter(|(i, _)| e[*i].2 <= from).map(|(_, j)| h[*j].end).fold(0.0, f64::max);
+            let after = matched.iter().filter(|(i, _)| e[*i].1 >= to).map(|(_, j)| h[*j].start).fold(duration, f64::min);
+            if after - before < 0.05 {
+                return None;
+            }
+            return Some((before.max(0.0), after.min(duration)));
+        }
+    };
+    let first_expected = matched.iter().find(|(_, j)| *j == first).map(|(i, _)| *i).unwrap_or(0);
+    let last_expected = matched.iter().find(|(_, j)| *j == last).map(|(i, _)| *i).unwrap_or(first_expected);
+    let prev_end = matched.iter().filter(|(i, _)| *i < first_expected).map(|(_, j)| h[*j].end).fold(0.0, f64::max);
+    let next_start = matched.iter().filter(|(i, _)| *i > last_expected).map(|(_, j)| h[*j].start).fold(duration, f64::min);
+    let reaches_end = e.iter().any(|w| w.2 >= total && w.1 < to && w.2 > from);
+    let from_s = (h[first].start - MARGIN).max(prev_end).max(0.0);
+    let to_s = if reaches_end { duration } else { (h[last].end + MARGIN).min(next_start).min(duration) };
+    if to_s - from_s < 0.05 {
+        return None;
+    }
+    Some((from_s, to_s))
+}
 /// What to do with a take of `text` that failed `check`; `pause` is the longest pause the text asks for, seconds.
 pub fn plan(text: &str, lang: &str, check: &Check, duration: f64, pause: f64) -> Plan {
     let sentences: Vec<String> = crate::speech::text::sentences(text).into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
@@ -211,6 +289,29 @@ pub fn splice(x: &[f32], sr: u32, edits: &[Edit], pieces: &std::collections::BTr
     cur
 }
 
+    #[test]
+    fn a_range_of_words_maps_to_their_time_in_the_take() {
+        let check = crate::audio::qc::Check {
+            text_checked: true,
+            timed: vec![
+                ("привет".into(), 0.1, 0.4),
+                ("мир".into(), 0.5, 0.8),
+                ("как".into(), 0.9, 1.1),
+                ("дела".into(), 1.2, 1.6),
+            ],
+            ..Default::default()
+        };
+        let text = "Привет мир как дела";
+        let from = 7usize; // "мир" starts at char 7
+        let to = 14usize; // and "как" ends at char 14
+        assert_eq!(text.chars().skip(from).take(to - from).collect::<String>(), "мир как");
+        let (a, z) = span(text, "ru", &check, 2.0, from, to).expect("the words of the range are timed");
+        assert!((a - 0.42).abs() < 0.02, "start before the first word, clamped by the margin: {a}");
+        assert!((z - 1.18).abs() < 0.02, "end after the last word with the margin: {z}");
+        let (_, z) = span(text, "ru", &check, 2.0, 15, text.chars().count()).expect("the last words are timed");
+        assert_eq!(z, 2.0, "the end of the block is the end of the take");
+        assert!(span(text, "ru", &crate::audio::qc::Check::default(), 2.0, from, to).is_none(), "no word times, no span");
+    }
 #[cfg(test)]
 mod tests {
     use super::*;

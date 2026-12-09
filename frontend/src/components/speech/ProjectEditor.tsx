@@ -45,6 +45,7 @@ import { LAZY_FROM, showBlockRow } from "./blockRows";
 import { chapterVoiceEngine, chapterVoiceOf, setChapterVoice } from "../../lib/blockEdits";
 import VoicePicker from "./VoicePicker";
 import ProjectSettings from "./ProjectSettings";
+import FragmentRevoice from "./FragmentRevoice";
 import ExportDialog from "./ExportDialog";
 import DictionaryDialog from "./DictionaryDialog";
 import SearchReplace from "./SearchReplace";
@@ -175,6 +176,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const [selected, setSelected] = useState<string[]>([]);
   const [recast, setRecast] = useState<{ speaker: string; to: string | null } | null>(null);
   const [anchor, setAnchor] = useState<string | null>(null);
+  const [fragment, setFragment] = useState<string | null>(null);
 
   const [synthQueue, setQueueList] = useState<QueuedSynth[]>([]);
   const [queueOpen, setQueueOpen] = useState(false);
@@ -626,6 +628,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     focus: () => { if (wide && panel && panel !== b.id) setPanel(b.id); },
     ownRef: async (file, whole) => { await flush(); await speechApi.setOwnRef(pid, b.id, file, whole).catch((e: unknown) => { throw new Error(errorText(e)); }); reload(); },
     setText: (text) => edit((p) => { const at = locate(p, b.id); if (at) p.chapters[at[0]].blocks[at[1]].text = text; return p; }),
+    fragment: () => setFragment(b.id),
     patch: (change) => edit((p) => { const at = locate(p, b.id); if (at) Object.assign(p.chapters[at[0]].blocks[at[1]], change); return p; }),
     compare: () => void flush().then(() => setComparing(b.id)),
     split: (pos) => edit((p) => {
@@ -988,6 +991,11 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
           onClose={() => setRecast(null)} />
       )}
       {settings && <ProjectSettings project={project} onChange={edit} onClose={() => setSettings(false)} />}
+      {(() => {
+        const target = fragment ? blocks.find((b) => b.id === fragment) : null;
+        return target ? <FragmentRevoice pid={pid} block={target} follow={(jobId) => followJob(jobId, "synth")}
+          onClose={() => setFragment(null)} onDone={() => { setFragment(null); reload(); }} /> : null;
+      })()}
       {comparing && blockList(project).some((b) => b.id === comparing) && (
         <EngineAB pid={pid} project={project} block={blockList(project).find((b) => b.id === comparing)!} onClose={() => setComparing(null)} onReload={reload}
           onPick={(change) => edit((p) => { const at = locate(p, comparing); if (at) Object.assign(p.chapters[at[0]].blocks[at[1]], change); return p; })} />

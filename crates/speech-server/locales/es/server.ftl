@@ -1237,3 +1237,10 @@ role-bad-id = «{ $id }» no puede ser el identificador de un rol: hasta 40 letr
 role-unknown = No hay ningún rol «{ $id }» en la carpeta de roles.
 role-none = No hay ningún rol elegido: elija uno primero en Live.
 role-review-no-lines = Con este rol aún no se ha oído nada de la persona: mantenga primero la conversación y pida después su análisis.
+
+speech-fragment-no-take = El bloque no tiene toma donde poner la frase: locútalo primero.
+speech-fragment-checking = Revisando la toma de oído para encontrar sus palabras…
+speech-fragment-voicing = Locutando la frase…
+speech-fragment-no-words = La toma no tiene tiempos de palabra para colocar la frase: revísala de oído primero y vuelve a locutar la frase.
+speech-fragment-empty = La frase está vacía.
+speech-fragment-bad-range = Selecciona una frase en el texto del bloque.

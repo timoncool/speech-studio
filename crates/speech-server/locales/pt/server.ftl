@@ -1237,3 +1237,10 @@ role-bad-id = «{ $id }» não pode ser o identificador de um papel: até 40 let
 role-unknown = Não há nenhum papel «{ $id }» na pasta de papéis.
 role-none = Nenhum papel foi escolhido: escolha um primeiro no Live.
 role-review-no-lines = Neste papel ainda não se ouviu nada da pessoa: tenha primeiro a conversa e depois peça a análise.
+
+speech-fragment-no-take = O bloco não tem tomada onde pôr a frase: narre o bloco primeiro.
+speech-fragment-checking = Verificando a tomada de ouvido para achar as palavras…
+speech-fragment-voicing = Narrando a frase…
+speech-fragment-no-words = A tomada não tem tempos de palavra para colocar a frase: verifique-a de ouvido primeiro e narre a frase de novo.
+speech-fragment-empty = A frase está vazia.
+speech-fragment-bad-range = Selecione uma frase no texto do bloco.

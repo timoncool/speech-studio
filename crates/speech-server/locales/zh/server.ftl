@@ -1036,3 +1036,10 @@ role-bad-id = “{ $id }”不能作为角色的标识：最多 40 个小写拉�
 role-unknown = 角色文件夹里没有角色“{ $id }”。
 role-none = 还没有选择角色：请先在 Live 中选择一个。
 role-review-no-lines = 在这个角色下还没有听到对方说的话：请先进行对话，再请求复盘。
+
+speech-fragment-no-take = 该块还没有配音，无法插入短语：请先为该块配音。
+speech-fragment-checking = 正在听辨该配音以找出词的时间…
+speech-fragment-voicing = 正在为短语配音…
+speech-fragment-no-words = 该配音没有词的时间，无法定位短语：请先听辨检查该配音，再重新为短语配音。
+speech-fragment-empty = 短语为空。
+speech-fragment-bad-range = 请在块文本中选中一个短语。

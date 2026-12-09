@@ -1243,3 +1243,10 @@ role-bad-id = «{ $id }» cannot be a role's id: up to 40 lowercase Latin letter
 role-unknown = There is no role «{ $id }» in the roles folder.
 role-none = No role is in play: take one in Live first.
 role-review-no-lines = Nothing was heard from the person under this role yet: hold the conversation first, then ask for its review.
+
+speech-fragment-no-take = The block has no take to put the phrase into: voice the block first.
+speech-fragment-checking = Checking the take by ear to find its words…
+speech-fragment-voicing = Voicing the phrase…
+speech-fragment-no-words = The take has no word times to place the phrase by: check it by ear first, then voice the phrase again.
+speech-fragment-empty = The phrase is empty.
+speech-fragment-bad-range = Select a phrase in the block's text.
