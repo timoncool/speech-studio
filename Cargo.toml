@@ -8,14 +8,13 @@ members = [
 exclude = ["desktop/src-tauri"]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
 license = "MIT"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-thiserror = "2"
 anyhow = "1"
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"

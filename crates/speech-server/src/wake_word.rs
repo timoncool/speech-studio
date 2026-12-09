@@ -13,9 +13,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-/// The recogniser works on 16 kHz mono audio.
-pub const SR: u32 = 16_000;
-
 /// PhoneticXeus universal phone recogniser: raw 16 kHz mono f32 waveform in, frame-level IPA CTC logits out. The
 /// onnxruntime dylib is set for the process at start (`app::runtime`), so loading needs no further setup.
 pub struct PhoneRecognizer {

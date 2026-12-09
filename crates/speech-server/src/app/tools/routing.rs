@@ -55,7 +55,11 @@ pub(super) async fn respond(call: Call) -> Result<Response, String> {
         }
     }
     .map_err(|error| error.to_string())?;
-    let response = api.oneshot(request).await.map_err(|error| error.to_string())?;
+    // `Router::oneshot` answers every request: its error type is `Infallible`, so there is no failure to map.
+    let response = match api.oneshot(request).await {
+        Ok(response) => response,
+        Err(never) => match never {},
+    };
     if mime_of(&response).starts_with("text/html") {
         return Err(format!("The studio has no route {asked}: its page answered instead."));
     }

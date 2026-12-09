@@ -1,9 +1,5 @@
 use crate::platform::process_group;
-use axum::{
-    http::StatusCode,
-    response::{IntoResponse, Response},
-    Json,
-};
+use axum::{response::Response, Json};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -63,27 +59,27 @@ pub(crate) async fn serve_file_range(path: &Path, req: axum::http::Request<axum:
     use tower::ServiceExt;
     use tower_http::services::ServeFile;
     let svc = ServeFile::new(path);
-    match svc.oneshot(req).await {
-        Ok(mut resp) => {
-            if let Some(name) = download_name {
-                // RFC 6266: filename — ASCII для старых клиентов, filename* — настоящее имя в UTF-8.
-                let ascii: String = name
-                    .chars()
-                    .map(|c| {
-                        if c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ' {
-                            c
-                        } else {
-                            '_'
-                        }
-                    })
-                    .collect();
-                let utf8 = percent_encoding::utf8_percent_encode(&name, percent_encoding::NON_ALPHANUMERIC);
-                if let Ok(v) = axum::http::HeaderValue::from_str(&format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{utf8}")) {
-                    resp.headers_mut().insert(axum::http::header::CONTENT_DISPOSITION, v);
+    // `ServeFile::oneshot` answers a file or a 404 itself: its error type is `Infallible`, so there is nothing to map.
+    let mut resp = match svc.oneshot(req).await {
+        Ok(resp) => resp,
+        Err(never) => match never {},
+    };
+    if let Some(name) = download_name {
+        // RFC 6266: filename — ASCII для старых клиентов, filename* — настоящее имя в UTF-8.
+        let ascii: String = name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ' {
+                    c
+                } else {
+                    '_'
                 }
-            }
-            resp.map(axum::body::Body::new)
+            })
+            .collect();
+        let utf8 = percent_encoding::utf8_percent_encode(&name, percent_encoding::NON_ALPHANUMERIC);
+        if let Ok(v) = axum::http::HeaderValue::from_str(&format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{utf8}")) {
+            resp.headers_mut().insert(axum::http::header::CONTENT_DISPOSITION, v);
         }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
+    resp.map(axum::body::Body::new)
 }
