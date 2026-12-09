@@ -64,6 +64,11 @@ pub fn normalize(text: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut word = String::new();
     for c in visible.chars() {
+        // The stress an engine places is written as a combining acute after the vowel: recognition does not hear it,
+        // and it is not a word separator either.
+        if ('\u{0300}'..='\u{036f}').contains(&c) {
+            continue;
+        }
         if crate::audio::flags::is_cjk(c) {
             if !word.is_empty() {
                 words.push(std::mem::take(&mut word));
@@ -235,6 +240,13 @@ pub fn check(expected: &str, heard: &str, strictness: &str) -> Check {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stress_mark_an_engine_adds_is_not_a_word_separator() {
+        assert_eq!(normalize("Это з\u{301}амок."), vec!["это".to_string(), "замок".to_string()]);
+        let c = check("Это з\u{301}амок.", "Это замок.", "normal");
+        assert_eq!((c.wer, c.passed), (0.0, true), "{:?}", c.off);
+    }
 
     #[test]
     fn numbers_match_however_recognition_writes_them() {
