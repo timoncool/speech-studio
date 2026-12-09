@@ -6,13 +6,16 @@ a voice, export the result.
 
 ## An audiobook from a text file
 
-1. **Home → «Новый проект» / New project → «Из текста» / From text.** Choose the file, give the
-   project a name and pick how the text is split:
+1. **Home → «Новый проект» / New project → «Из текста» / From text.** Paste the text into the field,
+   give the project a name and pick how it is split:
    - «По абзацам» (by paragraphs) — a long paragraph is cut at sentences into blocks of about
      400 characters;
-   - «Абзац — один блок» (one block per paragraph) — a paragraph between blank lines stays whole,
-     which is what a book whose paragraphs are scenes wants;
    - «Каждая строка — клип» (each line is a clip) — one block per non-empty line.
+
+   To start from files instead, the **Files** tab takes one or several text files (each file becomes
+   a block; several files also voice as separate projects), and the **Book** tab opens a book —
+   EPUB, FB2, PDF, DOCX, HTML, Markdown or TXT — and shows its chapters before import: choose the
+   chapters to voice, correct their titles and give the book one narrator voice.
 
    A text with `Глава 1` on its own line and a blank line after it becomes a chapter when the file
    is imported as a book; otherwise use «Разбить на главы» in the project menu.
@@ -24,11 +27,11 @@ a voice, export the result.
    voice, pauses and rate. «Подготовка текста» shows what the engine will actually read, including
    the stress the app places and the pauses written in the text (`[pause 2s]`, `sil<[300]>`).
 4. **Voice the whole project** with «Озвучить» / Voice. Every block gets a take; a take that fails
-   or is out of date is shown on the block. A long book can be voiced in parts: «Разбить на части»
-   makes a project per chapter or per N hours, and each part exports on its own.
+   or is out of date is shown on the block. If one project becomes too heavy to edit, make several
+   projects up front, one per part, and voice each on its own.
 5. **Export.** «Экспорт» → format (wav/mp3/flac), quality, and «Частями» for a long voicing:
-   a part per chapter or per 1–10 hours. The dialog shows every finished file — and «Сохранить все
-   файлы в папку» saves them together, with subtitles when they were asked for.
+   a part per chapter or per N minutes/hours. The dialog shows every finished file — and «Сохранить
+   все файлы в папку» saves them together, with subtitles when they were asked for.
 
 ### How long a book takes
 
@@ -81,7 +84,8 @@ window's «Агент (MCP)» panel shows.
    проект «Книга», голос Анна, экспорт в mp3 частями по главам». The agent calls the studio's
    tools; the studio does the work and the window shows it.
 
-The server is local only: it answers `localhost`/`127.0.0.1` hosts and refuses a foreign `Origin`,
-so nothing outside this machine can use it unless the `SPEECH_STUDIO_API_TOKEN` environment
-variable is set. `docs/mcp-skill.md` is the same skill text the server serves as the `studio://skill`
-resource — give it to an agent that does not read resources.
+The server is local only: it binds `localhost`/`127.0.0.1`, answers only that host name and refuses
+a foreign `Origin`, so MCP stays on this machine. `SPEECH_STUDIO_API_TOKEN` is not an MCP setting: it
+authorises the OpenAI-compatible API (`/v1/...`) and does not open MCP to another machine.
+`docs/mcp-skill.md` is the same skill text the server serves as the `studio://skill` resource — give
+it to an agent that does not read resources.
