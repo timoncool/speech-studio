@@ -266,8 +266,10 @@ const VOICE_PACK_SHA256: &str = "682e73c189dbe9bc66fc35bc8fb29438641155957a917a7
 
 // Датасет доп-голосов (mp3+txt пары) закреплён коммитом: список и файлы одной ревизии. У mp3 (LFS) есть SHA-256,
 // у txt (обычные файлы git, по SHA-256 Hugging Face их не описывает) — точный размер.
+// Хозяин датасета переписывает историю force-push'ем, и закреплённый коммит пропадает — HF отвечает на него 404.
+// Поэтому ревизия спрашивается у HF при первом обращении к каталогу, а этот коммит остаётся запасным.
 const VOICES_DATASET: &str = "nerualdreming/russia_voices";
-const VOICES_REVISION: &str = "f04ae484af4c10ff6e4dc9e1dfb924f52361f55a";
+const VOICES_REVISION: &str = "343e91b68909798d799133dadd00a016b2c0cd5d";
 /// Больше этого голос датасета не бывает (самый крупный ~10 МБ).
 const VOICE_FILE_LIMIT: u64 = 64 * 1024 * 1024;
 
@@ -278,8 +280,41 @@ fn hf_client() -> Result<reqwest::blocking::Client, String> {
         .map_err(|e| format!("http: {e}"))
 }
 
+fn revision_slot() -> &'static std::sync::Mutex<Option<String>> {
+    static REVISION: std::sync::OnceLock<std::sync::Mutex<Option<String>>> = std::sync::OnceLock::new();
+    REVISION.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn revision_of(dataset: &serde_json::Value) -> Option<String> {
+    let sha = dataset.get("sha")?.as_str()?;
+    (sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())).then(|| sha.to_string())
+}
+
+/// Ревизия датасета из ответа HF: закреплённый коммит может быть переписан, поэтому ревизия спрашивается у HF.
+fn current_revision(client: &reqwest::blocking::Client) -> Result<String, String> {
+    let url = format!("https://huggingface.co/api/datasets/{VOICES_DATASET}");
+    let resp = client.get(&url).send().and_then(|r| r.error_for_status()).map_err(|e| format!("{url}: {e}"))?;
+    let v: serde_json::Value = resp.json().map_err(|e| format!("{url}: {e}"))?;
+    revision_of(&v).ok_or_else(|| format!("{url}: no commit in the answer"))
+}
+
+/// Ревизия на процесс: один раз спрошена — и её же читают и список, и файлы; закреплённый коммит — запасной.
+fn resolved_revision(client: &reqwest::blocking::Client) -> String {
+    let mut slot = revision_slot().lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(rev) = slot.as_ref() {
+        return rev.clone();
+    }
+    let rev = current_revision(client).unwrap_or_else(|e| {
+        tracing::warn!("voices: the dataset revision is not asked for ({e}); the pinned commit is used");
+        VOICES_REVISION.to_string()
+    });
+    *slot = Some(rev.clone());
+    rev
+}
+
 fn voice_file_url(path: &str) -> String {
-    format!("https://huggingface.co/datasets/{VOICES_DATASET}/resolve/{VOICES_REVISION}/{path}")
+    let revision = revision_slot().lock().unwrap_or_else(|p| p.into_inner()).clone().unwrap_or_else(|| VOICES_REVISION.to_string());
+    format!("https://huggingface.co/datasets/{VOICES_DATASET}/resolve/{revision}/{path}")
 }
 
 /// Следующая страница списка файлов HF: заголовок `Link: <…>; rel="next"`.
@@ -426,7 +461,8 @@ pub fn catalog() -> Result<serde_json::Value, String> {
         return Ok(v);
     }
     let client = hf_client()?;
-    let mut url = Some(format!("https://huggingface.co/api/datasets/{VOICES_DATASET}/tree/{VOICES_REVISION}?recursive=1"));
+    let revision = resolved_revision(&client);
+    let mut url = Some(format!("https://huggingface.co/api/datasets/{VOICES_DATASET}/tree/{revision}?recursive=1"));
     let mut items: Vec<serde_json::Value> = Vec::new();
     while let Some(page) = url.take() {
         let resp = client.get(&page).send().and_then(|r| r.error_for_status()).map_err(|e| format!("{page}: {e}"))?;
@@ -541,6 +577,9 @@ pub fn fetch_voice(dir: &std::path::Path, name: &str) -> Result<(), String> {
     let sha256 = entry["sha256"].as_str();
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let client = hf_client()?;
+    // the list and the files must be of one revision: it is set when the catalog is read, and here in case
+    // the catalog came from the cache of another thread while this one built its own client
+    resolved_revision(&client);
     let base = std::path::Path::new(name).file_name().and_then(|s| s.to_str()).unwrap_or(name);
     let ext = std::path::Path::new(file).extension().and_then(|e| e.to_str()).unwrap_or("mp3");
     fetch_checked(&client, &voice_file_url(file), &dir.join(format!("{base}.{ext}")), size, sha256, &|_| {})?;
@@ -646,12 +685,25 @@ mod tests {
 
     #[test]
     fn voice_downloads_are_pinned_to_a_commit() {
+        // The urls of a process that has not asked HF yet use the pinned commit: no branch name, always a commit.
         for url in [VOICE_PACK_URL.to_string(), voice_file_url("RU_Female_x.mp3")] {
             assert!(!url.contains("/resolve/main/"), "{url}");
             let rev = url.split("/resolve/").nth(1).and_then(|r| r.split('/').next()).unwrap_or_default();
             assert!(rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit()), "{url}");
         }
         assert_eq!(VOICE_PACK_SHA256.len(), 64);
+    }
+
+    #[test]
+    fn the_dataset_revision_is_the_commit_of_the_answer_never_the_name_of_a_branch() {
+        let answer = serde_json::json!({ "id": "nerualdreming/russia_voices", "sha": "343e91b68909798d799133dadd00a016b2c0cd5d" });
+        assert_eq!(revision_of(&answer).as_deref(), Some("343e91b68909798d799133dadd00a016b2c0cd5d"));
+        assert_eq!(revision_of(&serde_json::json!({ "sha": "main" })), None);
+        assert_eq!(revision_of(&serde_json::json!({ "sha": "343e91b" })), None);
+        assert_eq!(revision_of(&serde_json::json!({})), None);
+        // the pinned commit is the fallback when HF is not asked: it must be a commit, not a branch
+        assert!(VOICES_REVISION.len() == 40 && VOICES_REVISION.bytes().all(|b| b.is_ascii_hexdigit()), "{VOICES_REVISION}");
+        assert!(voice_file_url("RU_Female_x.mp3").contains(VOICES_REVISION));
     }
 
     #[test]

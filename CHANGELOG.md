@@ -9,6 +9,7 @@ release notes on GitHub are taken from the release's section.
 ### Fixed
 
 - **The voice pack downloads again**: the catalog asked Hugging Face for a revision by a commit hash it does not accept («Invalid rev id») — the dataset's history had been rewritten — which left the cloud library empty; it is pinned to the dataset's current commit again, so the list and the files are of one revision.
+- **The cloud voice catalog reads the current revision of the dataset**: its author force-pushes the history, so the commit the catalog was pinned to disappears and Hugging Face answers that list with 404 while the downloaded pack keeps working — the window showed «Не удалось загрузить список голосов» with that URL. The revision is now asked for when the catalog is first read and used for both the list and the files, and the last known commit stays the fallback when Hugging Face does not answer; a downloaded voice is checked against the same list.
 
 ## 0.5.0 — 2026-11-10
 
