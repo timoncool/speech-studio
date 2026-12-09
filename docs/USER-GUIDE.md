@@ -77,8 +77,8 @@ window's «Агент (MCP)» panel shows.
    - **Cursor and other clients that speak streamable HTTP** — the JSON block; put it in the client's
      MCP settings (the address above as a `streamable-http` server).
    - **Claude Desktop** — its configuration takes stdio servers, not this block: add a command server
-     that runs `npx -y mcp-remote http://127.0.0.1:8797/mcp` (Node.js is needed for the bridge), then
-     restart Desktop.
+     that runs `npx -y mcp-remote` with the address the panel shows (by default
+     `http://127.0.0.1:8797/mcp`; Node.js is needed for the bridge), then restart Desktop.
 2. **Check the connection**: the panel's first dot turns on and the agent's last call is named after
    the agent has called a tool once. The second dot says whether the studio window is connected to
    the agent (it becomes the agent's target when it opens a window through the tools).

@@ -509,7 +509,7 @@
     "intro": "An agent connected here (Claude Code, Cursor, Codex and others) drives the studio: it downloads the models, manages your voices and keys, fetches recordings by a link and works in this window while you watch. The server runs with the studio; there is nothing to install.",
     "stepsTitle": "How to connect",
     "step1": "Copy the command or the settings block below.",
-    "step2": "Claude Code: run the command once. Cursor and other clients that speak streamable HTTP: add the block to their MCP settings. Claude Desktop: its config takes stdio servers, so add a command server that runs npx -y mcp-remote http://127.0.0.1:8797/mcp and restart the app.",
+    "step2": "Claude Code: run the command once. Cursor and other clients that speak streamable HTTP: add the block to their MCP settings. Claude Desktop: its config takes stdio servers, so add a command server that runs npx -y mcp-remote with the address shown above and restart the app.",
     "step3": "Write the task in the agent's own window. The first dot above turns on after its first call, and the studio must be running.",
     "lastCall": "Agent's last call: {{call}} · {{seconds}} s ago",
     "none": "No agent has connected yet",
