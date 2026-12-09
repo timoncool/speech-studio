@@ -108,14 +108,17 @@ pub(crate) fn prepare_text(p: &SpeechPaths, request: PrepareText) -> Result<Text
     }
     let block = request.block.as_ref().and_then(|id| project.blocks().find(|b| &b.id == id));
     let voice = block.and_then(|b| project.voice_of(b));
-    // Движок берётся тот, для которого спрашивают: запрошенный, иначе движок блока, иначе движок проекта. От него
-    // зависит, дойдут ли ударения до синтеза, — с движком проекта превью показывало чужой ответ.
-    let engine = request
-        .engine
-        .clone()
-        .filter(|engine| crate::engines::get(engine).is_some())
-        .or_else(|| block.map(|b| project.engine_of(b).to_string()))
-        .unwrap_or_else(|| project.settings.engine.clone());
+    // Движок берётся тот, для которого спрашивают: запрошенный, иначе движок блока, иначе движок проекта — от него
+    // зависит, дойдут ли ударения до синтеза.
+    let engine = match request.engine {
+        Some(engine) => {
+            if crate::engines::get(&engine).is_none() {
+                return Err(t!("speech-engine-unknown", engine = engine));
+            }
+            engine
+        }
+        None => block.map(|b| project.engine_of(b).to_string()).unwrap_or_else(|| project.settings.engine.clone()),
+    };
     let entries = jobs::dictionary(p, &project);
     // Язык блока, а не проекта: блок может быть русским в английском проекте, и тогда ударения синтез ставит.
     let lang = block.map_or(project.settings.lang.as_str(), |b| project.lang_of(b));
@@ -255,6 +258,26 @@ mod tests {
         let qwen = ask(crate::engines::qwen_tts::ENGINE_STRESS);
         assert!(qwen.prepared.engine_text.contains("За\u{301}мок"), "{}", qwen.prepared.engine_text);
         assert!(!qwen.prepared.ignored.stress);
+    }
+
+    #[test]
+    fn an_unknown_engine_asked_for_a_preview_is_an_error_not_a_fallback() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let error = match prepare_text(
+            &p,
+            PrepareText {
+                text: "Привет".into(),
+                pid: None,
+                block: None,
+                lang: Some("ru".into()),
+                engine: Some("supertonc".into()),
+            },
+        ) {
+            Ok(_) => panic!("an unknown engine must be an error"),
+            Err(error) => error,
+        };
+        assert!(error.contains("supertonc"), "the cause names the engine: {error}");
     }
 
     #[test]
