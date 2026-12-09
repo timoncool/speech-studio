@@ -6,6 +6,10 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+### Fixed
+
+- **The voice pack downloads again**: the catalog asked Hugging Face for a revision by a commit hash it does not accept («Invalid rev id») — the dataset's history had been rewritten — which left the cloud library empty; it is pinned to the dataset's current commit again, so the list and the files are of one revision.
+
 ## 0.5.0 — 2026-11-10
 
 ### Added

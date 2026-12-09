@@ -267,7 +267,7 @@ const VOICE_PACK_SHA256: &str = "682e73c189dbe9bc66fc35bc8fb29438641155957a917a7
 // Датасет доп-голосов (mp3+txt пары) закреплён коммитом: список и файлы одной ревизии. У mp3 (LFS) есть SHA-256,
 // у txt (обычные файлы git, по SHA-256 Hugging Face их не описывает) — точный размер.
 const VOICES_DATASET: &str = "nerualdreming/russia_voices";
-const VOICES_REVISION: &str = "0269d8b31e7f522a3c4ff4cb2e096720ad764c44";
+const VOICES_REVISION: &str = "f04ae484af4c10ff6e4dc9e1dfb924f52361f55a";
 /// Больше этого голос датасета не бывает (самый крупный ~10 МБ).
 const VOICE_FILE_LIMIT: u64 = 64 * 1024 * 1024;
 
