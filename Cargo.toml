@@ -4,6 +4,7 @@ members = [
     "crates/speech-server",
     "crates/speech-text",
     "crates/speech-i18n",
+    "crates/speech-sys",
 ]
 # Оболочка Tauri — отдельная единица сборки (тяжёлое дерево tauri), собирается своим
 # `npx tauri build --no-bundle`, не тянется в `cargo build --workspace`.
