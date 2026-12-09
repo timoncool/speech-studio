@@ -105,11 +105,19 @@ pub fn sanitize(s: &str) -> String {
     n.trim().to_string()
 }
 
-/// Имя голоса, как оно лежит в папке: ровно то, что показал список. Разделитель пути и `..` не пропускаем —
-/// имя превращается в путь файла, — а скобки, дефисы и любые буквы имени файла остаются как есть.
+/// Имя голоса, как оно лежит в папке: ровно то, что показал список. Разделитель пути, диск Windows (`D:`, который
+/// `Path::join` считает путём и выбрасывает папку голосов), управляющие символы и `..` не пропускаем — имя
+/// превращается в путь файла, — а скобки, дефисы и любые буквы имени файла остаются как есть.
 pub fn check_name(name: &str) -> Result<String, String> {
     let n = name.trim();
-    if n.is_empty() || n == "." || n == ".." || n.contains('/') || n.contains('\\') || n.contains('\0') {
+    if n.is_empty()
+        || n == "."
+        || n == ".."
+        || n.contains('/')
+        || n.contains('\\')
+        || n.contains(':')
+        || n.chars().any(char::is_control)
+    {
         return Err(t!("voices-bad-name"));
     }
     Ok(n.to_string())
@@ -815,7 +823,7 @@ mod tests {
     fn a_voice_is_named_by_its_file_with_brackets_and_all() {
         assert_eq!(check_name("RU_MALE_Zadornov(koncert)").unwrap(), "RU_MALE_Zadornov(koncert)");
         assert_eq!(check_name("  Анна  ").unwrap(), "Анна");
-        for bad in ["", "  ", ".", "..", "a/b", "a\\b"] {
+        for bad in ["", "  ", ".", "..", "a/b", "a\\b", "D:outside", "a:b", "a\u{1}b"] {
             assert!(check_name(bad).is_err(), "{bad:?} is not a voice name");
         }
     }

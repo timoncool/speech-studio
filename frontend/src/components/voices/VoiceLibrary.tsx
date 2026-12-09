@@ -71,6 +71,10 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
   const shown = applyVoiceFilter(voices, facts, filter).sort((a, b) => Number(b.card.favorite) - Number(a.card.favorite));
   const editingVoice = editing ? voices.find((v) => v.name === editing) ?? null : null;
   const names = useMemo(() => new Set(voices.map((v) => v.name)), [voices]);
+  // A ticked name can be renamed or deleted in the editor while it stays ticked: only names the library still lists
+  // take part in exporting and deleting, or the delete preflight would refuse the whole batch over a name no checkbox
+  // can untick.
+  const current = useMemo(() => new Set([...selected].filter((n) => names.has(n))), [selected, names]);
 
   const play = (v: VoiceEntry) => {
     audio.current?.pause();
@@ -126,7 +130,7 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
     setBusy("export");
     setError(null);
     try {
-      const blob = await api.voicesExport([...selected]);
+      const blob = await api.voicesExport([...current]);
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -140,7 +144,10 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
     setBusy("deleteSelected");
     setError(null);
     try {
-      const r = await api.voicesDeleteMany([...selected]);
+      const targets = [...current];
+      setSelected(new Set(targets));
+      if (!targets.length) { setConfirmingDelete(false); return; }
+      const r = await api.voicesDeleteMany(targets);
       pushActivity(t("voices.deletedMany", { n: r.deleted.length }), "done");
       setSelected(new Set());
       reload();
@@ -168,10 +175,10 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
             <Tip text={t("voices.designHint")}><button onClick={() => setDesigning(true)} className={tool}><Wand2 size={13} />{t("voices.design")}</button></Tip>
             <Tip text={t("hint.voicePack")}><button onClick={pack} disabled={!!busy} className={tool}>{busy === "pack" ? <Loader2 size={13} className="animate-spin" /> : <Package size={13} />}{t("voices.pack")}</button></Tip>
             <Tip text={t("hint.voiceZipIn")}><button onClick={() => zipInput.current?.click()} disabled={!!busy} className={tool}>{busy === "zip" ? <Loader2 size={13} className="animate-spin" /> : <FolderInput size={13} />}{t("voices.importZip")}</button></Tip>
-            <Tip text={t("hint.voiceZipOut")}><button onClick={exportZip} disabled={!selected.size || !!busy} className={tool}>{busy === "export" ? <Loader2 size={13} className="animate-spin" /> : <Archive size={13} />}{t("voices.exportPicked", { n: selected.size })}</button></Tip>
-            {selected.size > 0 && (
+            <Tip text={t("hint.voiceZipOut")}><button onClick={exportZip} disabled={!current.size || !!busy} className={tool}>{busy === "export" ? <Loader2 size={13} className="animate-spin" /> : <Archive size={13} />}{t("voices.exportPicked", { n: current.size })}</button></Tip>
+            {current.size > 0 && (
               <button onClick={() => setConfirmingDelete(true)} disabled={!!busy} className={`${tool} text-[var(--color-warn)]`}>
-                <Trash2 size={13} />{t("voices.deleteSelected", { n: selected.size })}
+                <Trash2 size={13} />{t("voices.deleteSelected", { n: current.size })}
               </button>
             )}
             <button onClick={onClose} {...named(t("a11y.close"))} className="ml-1 p-1.5 text-[var(--color-muted)] hover:text-[var(--color-text)]"><X size={16} /></button>
@@ -233,7 +240,7 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
           )}
           <ul className="grid gap-2.5 [grid-template-columns:repeat(auto-fill,minmax(240px,1fr))]">
             {shown.map((v) => (
-              <li key={v.name} data-mcp-row={`voice ${voiceLabel(v)}${v.transcript ? "" : " (no reference text)"}`} className={`group relative rounded-xl border p-3 transition-colors ${selected.has(v.name) ? "border-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_7%,var(--color-surface))]" : "border-[var(--color-border)] bg-[var(--color-surface)] hover:border-[color-mix(in_oklab,var(--color-accent)_45%,var(--color-border))]"}`}>
+              <li key={v.name} data-mcp-row={`voice ${voiceLabel(v)}${v.transcript ? "" : " (no reference text)"}`} className={`group relative rounded-xl border p-3 transition-colors ${current.has(v.name) ? "border-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_7%,var(--color-surface))]" : "border-[var(--color-border)] bg-[var(--color-surface)] hover:border-[color-mix(in_oklab,var(--color-accent)_45%,var(--color-border))]"}`}>
                 <div className="flex items-start gap-2.5">
                   <button onClick={() => setEditing(v.name)} className="rounded-full" {...named(t("voices.edit"))}><VoiceAvatar voice={v} /></button>
                   <div className="min-w-0 flex-1">
@@ -249,7 +256,7 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
                     </div>
                     {v.card.description && <p className="mt-1 text-[11px] text-[var(--color-muted)] line-clamp-2" title={v.card.description}>{v.card.description}</p>}
                   </div>
-                  <input type="checkbox" checked={selected.has(v.name)} onChange={() => toggle(v.name)} aria-label={t("voices.select", { name: voiceLabel(v) })}
+                  <input type="checkbox" checked={current.has(v.name)} onChange={() => toggle(v.name)} aria-label={t("voices.select", { name: voiceLabel(v) })}
                     className="mt-0.5 w-3.5 h-3.5 accent-[var(--color-accent)] opacity-60 group-hover:opacity-100 focus:opacity-100" />
                 </div>
                 {v.card.tags.length > 0 && <div className="mt-2 text-[11px] text-[var(--color-muted)] truncate">#{v.card.tags.join(" #")}</div>}
@@ -275,9 +282,9 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
           onRenamed={(to) => { setEditing(to); reload(); }} onDeleted={() => { setEditing(null); reload(); }} />
       )}
       {confirmingDelete && (
-        <ConfirmDialog title={t("voices.deleteSelectedTitle", { n: selected.size })}
-          message={t("voices.deleteSelectedMessage", { n: selected.size })}
-          confirmLabel={t("voices.deleteSelected", { n: selected.size })} danger
+        <ConfirmDialog title={t("voices.deleteSelectedTitle", { n: current.size })}
+          message={t("voices.deleteSelectedMessage", { n: current.size })}
+          confirmLabel={t("voices.deleteSelected", { n: current.size })} danger
           onCancel={() => setConfirmingDelete(false)} onConfirm={deleteSelected} />
       )}
       {recording && <VoiceRecorder clean={cleanOn} onClose={() => setRecording(false)} onRecorded={() => reload()} />}

@@ -344,6 +344,13 @@ pub async fn rename(State(st): State<AppState>, Json(body): Json<Value>) -> Resp
     }
 }
 
+/// Имя, повторённое в запросе, — одно удаление: второй проход по тому же имени упал бы уже после первого, оставив
+/// запрос неуспешным при уже удалённых файлах.
+fn unique_names(names: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    names.into_iter().filter(|name| seen.insert(name.clone())).collect()
+}
+
 /// POST /voices/delete {name} или {names: [...]} — удалить голос или несколько сразу. Сначала проверяются все имена:
 /// голос из выбора не должен остаться невидимым, а удалённые файлы — потеряться из-за одного чужого имени.
 pub async fn delete(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
@@ -366,6 +373,7 @@ pub async fn delete(State(st): State<AppState>, Json(body): Json<Value>) -> Resp
     if names.is_empty() {
         return bad(t!("voices-bad-name"));
     }
+    let names = unique_names(names);
     let dir = st.voices_dir.clone();
     match joined(tokio::task::spawn_blocking(move || -> Result<Value, String> {
         for name in &names {
@@ -619,6 +627,12 @@ mod tests {
     fn exporting_a_voice_that_is_not_there_fails() {
         let a = tempfile::tempdir().unwrap();
         assert!(export_zip(a.path(), &["нет".to_string()]).is_err());
+    }
+
+    #[test]
+    fn a_name_repeated_in_a_batch_is_deleted_once() {
+        let names = vec!["Анна".to_string(), "Борис".to_string(), "Анна".to_string()];
+        assert_eq!(unique_names(names), vec!["Анна".to_string(), "Борис".to_string()]);
     }
 }
 
