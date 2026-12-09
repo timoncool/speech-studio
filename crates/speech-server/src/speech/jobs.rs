@@ -1491,9 +1491,16 @@ pub fn timeline(project: &SpeechProject) -> Vec<Value> {
                 // export with written pauses keeps it as recorded: put back only what the text asked for beyond that.
                 // A repaired take has no tidy of its own and its raw duration already carries the whole pause.
                 let Some(tidy) = t.tidy else { return t.duration };
-                let written: f64 = stx::pieces(&b.text)
+                // Only an interior pause is shortened by the tidy; a leading or trailing one is edge silence, which both
+                // trimmers cut to the edge margin alike, so it must not be put back.
+                let pieces = stx::pieces(&b.text);
+                let first = pieces.iter().position(|piece| matches!(piece, Piece::Say(_)));
+                let last = pieces.iter().rposition(|piece| matches!(piece, Piece::Say(_)));
+                let written: f64 = pieces
                     .iter()
-                    .filter_map(|piece| match piece {
+                    .enumerate()
+                    .filter(|(i, _)| first.is_some_and(|f| *i > f) && last.is_some_and(|l| *i < l))
+                    .filter_map(|(_, piece)| match piece {
                         Piece::Pause(ms) => {
                             let secs = *ms as f64 / 1000.0;
                             (secs > 1.2).then_some(secs - 0.6)
@@ -2776,6 +2783,9 @@ mod tests {
         // a pause under the 1.2 s the tidy treats as abnormal was never shortened, so it adds nothing
         project.chapters[0].blocks[0].takes[0].tidy = Some(1.6);
         project.chapters[0].blocks[0].text = "Да. [pause 1s] Нет.".into();
+        assert_eq!(end(&project), 1.6);
+        // a pause at the edge is edge silence, which both trimmers cut alike: nothing is put back for it either
+        project.chapters[0].blocks[0].text = "[pause 2s] Да.".into();
         assert_eq!(end(&project), 1.6);
         // a take made with the preserving policy carries the length the export uses
         project.chapters[0].blocks[0].takes[0].tidy_pauses = Some(2.4);
