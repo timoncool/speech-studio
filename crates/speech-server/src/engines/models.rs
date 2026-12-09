@@ -649,7 +649,7 @@ pub fn resolve_tts(mroot: &Path, sel: &Value) -> (PathBuf, String) {
 }
 
 /// Папка весов Drama 3 (apiplant/drama-q4) в каталоге моделей и id движка в проекте.
-pub const DRAMA_TTS: &str = "drama3";
+pub use speech_engines::catalog::DRAMA_TTS;
 
 /// Видеопамять, в которую Drama 3 входит целиком: карты «24 ГБ» проходят, 20-гиговые — нет. На меньшей карте эксперты
 /// модели (18 ГБ из 21) живут в оперативной памяти, а видеокарта держит кэш нужных сейчас (движок engine-0.1.3+).

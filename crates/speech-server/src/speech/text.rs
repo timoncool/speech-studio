@@ -1,22 +1,8 @@
 //! Speech selects the text format for its engine; parsing and adaptation live in shared text modules.
 
-use crate::text::adapter::Adapter;
 pub(crate) use crate::text::adapter::Ignored;
 pub(crate) use crate::text::markup::{has_stress, markup_problems, phrases, pieces, sentences, visible, Piece, WORD_GAP_MS};
-
-pub(super) fn adapter(engine: &str) -> Adapter {
-    match engine {
-        crate::engines::models::DRAMA_TTS => Adapter::Drama,
-        crate::engines::supertonic::ENGINE => Adapter::Plain {
-            acute: true,
-            own: crate::text::adapter::SUPERTONIC_TAGS[0].1,
-        },
-        crate::engines::qwen_tts::ENGINE_STRESS => Adapter::Plain { acute: true, own: &[] },
-        crate::engines::qwen_tts::ENGINE => Adapter::Plain { acute: false, own: &[] },
-        crate::engines::audio8::ENGINE => Adapter::Plain { acute: false, own: &[] },
-        _ => Adapter::Higgs,
-    }
-}
+pub(super) use speech_engines::prepare::adapter;
 
 pub fn for_engine(say: &str, lang: &str, engine: &str) -> (String, Ignored) {
     adapter(engine).apply(say, lang)

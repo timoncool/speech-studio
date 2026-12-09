@@ -7,5 +7,7 @@
 
 pub mod acpp;
 pub mod audio8;
+pub mod catalog;
+pub mod prepare;
 pub mod qwen;
 pub mod supertonic;

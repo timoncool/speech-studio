@@ -27,15 +27,21 @@ pub(super) struct Opts<'a> {
 }
 
 impl<'a> Opts<'a> {
-    fn rules(&self) -> prep::Opts<'a> {
-        prep::Opts {
+    /// Ядро подготовки без путей: то же, что зовёт `speech_engines::prepare`.
+    fn core(&self) -> speech_engines::prepare::Opts<'a> {
+        speech_engines::prepare::Opts {
             lang: self.lang,
             voice: self.voice,
             engine: self.engine,
             entries: self.entries,
             normalize: self.normalize,
             normalize_off: self.normalize_off,
+            stress: self.stress,
         }
+    }
+
+    fn rules(&self) -> prep::Opts<'a> {
+        self.core().rules()
     }
 }
 
@@ -65,15 +71,7 @@ pub(super) fn prepare(text: &str, o: &Opts) -> Result<prep::Prepared, String> {
 }
 
 fn prepare_with(text: &str, o: &Opts, annotate: impl FnOnce(&str) -> Result<stress::Stressed, String>) -> Result<prep::Prepared, String> {
-    let mut draft = prep::prepare(text, &o.rules());
-    if draft.lang == "ru" && o.stress {
-        let stressed = annotate(&draft.prepared.text)?;
-        draft.apply_stress(stressed);
-    }
-    let manual_stress = draft.manual_stress;
-    let mut prepared = draft.finish(super::text::adapter(o.engine));
-    prepared.ignored.stress = manual_stress && !crate::engines::get(o.engine).is_some_and(|e| e.reads.stress);
-    Ok(prepared)
+    speech_engines::prepare::prepare(text, &o.core(), annotate)
 }
 
 pub(super) fn fingerprint(text: &str, o: &Opts, compiled: &[(pron_dict::Entry, fancy_regex::Regex)]) -> String {

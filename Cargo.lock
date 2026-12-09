@@ -4807,7 +4807,9 @@ version = "0.5.0"
 dependencies = [
  "acpp-server",
  "dub-tcpp",
+ "serde",
  "serde_json",
+ "speech-text",
  "tempfile",
 ]
 

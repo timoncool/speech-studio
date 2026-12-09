@@ -8,7 +8,9 @@ description = "Model ids, model files and paths of the audio.cpp server (Crisper
 [dependencies]
 acpp-server = { git = "https://github.com/timoncool/dub-studio", rev = "c0cf76214fcc6faf36742fdbc115539dfce7e323", features = ["langid"] }
 dub-tcpp = { git = "https://github.com/timoncool/dub-studio", rev = "c0cf76214fcc6faf36742fdbc115539dfce7e323" }
+serde = { workspace = true }
 serde_json = { workspace = true }
+speech-text = { path = "../speech-text" }
 
 [dev-dependencies]
 tempfile = "3"
