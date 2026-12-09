@@ -547,7 +547,7 @@ pub async fn own_ref(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(Str
     if !sp::is_pid(&pid) || !sp::is_pid(&bid) {
         return refuse(StatusCode::BAD_REQUEST, "bad_request", format!("{pid}/{bid}"));
     }
-    let (mut bytes, mut name, mut text, mut whole) = (Vec::new(), String::new(), String::new(), false);
+    let (mut bytes, mut name, mut text, mut whole, mut keep) = (Vec::new(), String::new(), String::new(), false, false);
     while let Ok(Some(field)) = multipart.next_field().await {
         match field.name().unwrap_or("") {
             "file" => {
@@ -559,6 +559,7 @@ pub async fn own_ref(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(Str
             }
             "text" => text = field.text().await.unwrap_or_default(),
             "whole" => whole = matches!(field.text().await.unwrap_or_default().as_str(), "1" | "true"),
+            "keep" => keep = matches!(field.text().await.unwrap_or_default().as_str(), "1" | "true"),
             _ => {}
         }
     }
@@ -582,6 +583,44 @@ pub async fn own_ref(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(Str
         let _ = std::fs::remove_file(&raw);
         made?;
         let text = if text.trim().is_empty() { crate::app::recognition::transcribe(&p.repo_root, &p.models_root, &wav, &project.settings.lang, &name)?.text } else { text.trim().to_string() };
+        if keep {
+            // The recording itself stays as the block's take: its text is the block's text, to correct, and a phrase is
+            // voiced again over the recording by the word times recognition heard from it now.
+            let (samples, sr) = crate::audio::wavio::read_mono_f32(&wav)?;
+            let n = crate::speech::edit(&p.workspace, &pid, |project| -> Result<u32, String> {
+                let key = speech_jobs::keys(&p, project).remove(&bid).unwrap_or_default();
+                let (voice_name, engine_name) = {
+                    let found = project.blocks().find(|b| b.id == bid).ok_or_else(|| t!("speech-no-block", id = bid.clone()))?;
+                    (project.voice_of(found).unwrap_or_default(), project.engine_of(found).to_string())
+                };
+                let block = project.block_mut(&bid).ok_or_else(|| t!("speech-no-block", id = bid.clone()))?;
+                block.text = text.clone();
+                block.own_ref = Some(sp::OwnRef { file: file.clone(), text: text.clone(), whole });
+                let n = block.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
+                let name = format!("{bid}-{n}.flac");
+                let path = speech_jobs::takes_dir(&p, &pid).join(&name);
+                speech_jobs::write_flac(&samples, &path)?;
+                let mut take = sp::Take::default();
+                take.n = n;
+                take.file = name;
+                take.duration = samples.len() as f64 / sr as f64;
+                take.key = key;
+                take.source = "own".into();
+                take.created = sp::now();
+                take.text = text.clone();
+                take.voice = voice_name;
+                take.engine = engine_name;
+                take.bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                block.takes.push(take);
+                if block.pinned.is_none() {
+                    block.active = Some(n);
+                }
+                Ok(n)
+            })??;
+            speech_jobs::check_takes(&p, &pid, &std::collections::BTreeMap::from([(bid.clone(), vec![n])]), true, &|_| {})?;
+            let project = crate::speech::load(&p.workspace, &pid)?;
+            return Ok(shown(&p, &project));
+        }
         let project = crate::speech::edit(&p.workspace, &pid, |project| {
             for c in project.chapters.iter_mut() {
                 for b in c.blocks.iter_mut().filter(|b| b.id == bid) {

@@ -243,10 +243,11 @@ export const speechApi = {
   trackMusic: (pid: string, body: { studio: string; values: Record<string, unknown>; track?: string | null; name?: string; at?: number | null }) => postCoded<{ job_id: string }>(`/projects/${pid}/tracks/music`, body),
   mediaUrl: (pid: string, file: string) => `${BASE}/projects/${pid}/media/${encodeURIComponent(file)}`,
   mediaPeaks: (pid: string, file: string) => getCoded<{ secs: number; per_second: number; peaks: number[] }>(`/projects/${pid}/media/${encodeURIComponent(file)}/peaks`),
-  setOwnRef: (pid: string, block: string, file: File, whole: boolean) => {
+  setOwnRef: (pid: string, block: string, file: File, whole: boolean, keep: boolean) => {
     const form = new FormData();
     form.append("file", file, file.name);
     if (whole) form.append("whole", "1");
+    if (keep) form.append("keep", "1");
     return fetch(`${BASE}/projects/${pid}/blocks/${block}/ref`, { method: "POST", body: form }).then(coded<SpeechProject>);
   },
   bookPreview: (file: File) => {

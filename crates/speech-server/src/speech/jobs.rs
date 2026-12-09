@@ -186,7 +186,7 @@ pub fn dictionary(p: &SpeechPaths, project: &SpeechProject) -> Vec<crate::text::
     all
 }
 
-fn takes_dir(p: &SpeechPaths, pid: &str) -> PathBuf {
+pub(crate) fn takes_dir(p: &SpeechPaths, pid: &str) -> PathBuf {
     p.workspace.join(pid).join("takes")
 }
 
@@ -783,7 +783,7 @@ pub fn try_rule(p: &SpeechPaths, pid: &str, phrase: &str, rule: crate::text::pro
     Ok(out)
 }
 
-fn write_flac(samples: &[f32], dst: &Path) -> Result<(), String> {
+pub(crate) fn write_flac(samples: &[f32], dst: &Path) -> Result<(), String> {
     let dir = dst.parent().expect("a folder");
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let wav = dir.join(format!(".{}.wav", sp::new_id()));
@@ -1010,7 +1010,7 @@ pub(crate) struct CheckOutcome {
 }
 
 /// `recognise` checks the text by recognition whatever the project's settings say.
-fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, recognise: bool, adopt: bool, progress: &dyn Fn(Value)) -> Result<CheckOutcome, String> {
+pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, recognise: bool, adopt: bool, progress: &dyn Fn(Value)) -> Result<CheckOutcome, String> {
     tts_host::make_room();
     let settings = crate::speech::load(&p.workspace, pid)?.settings;
     let asr_on = recognise || settings.qc.asr_check || settings.qc.takes > 1;

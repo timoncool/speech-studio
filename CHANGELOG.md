@@ -8,6 +8,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Added
 
+- **A recording of yours becomes a block's take**: importing a clip as a block's own reference can keep the clip itself as the block's take — its recognised text becomes the block's text to correct, and a phrase voiced again replaces those words in the recording, the rest of the recording staying (#36).
+
 - **A phrase is voiced again where it sounds**: select a word or a phrase in a block, correct the phrase, and «Voice the phrase again» replaces those words in the block's text and voices only them in the block's voice and direction, putting them in place of the old ones by the word times the recognition check heard, so the rest of the take is kept; a take without those times is checked first (#36).
 
 - **Chapters can be marked in the text**: the new «by chapter marks» split opens a chapter at a line starting with `#` (the rest of the line is its title) or at a line of `---`; an export by chapters gives a file per chapter, with the chapter titles in the names, so one big text becomes the audio files of a book (#55).

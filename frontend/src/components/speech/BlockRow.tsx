@@ -50,7 +50,7 @@ export type BlockActions = {
   /** The user is in this block: an open side panel moves to it. */
   focus: () => void;
   /** Uploads a clip as this block's own reference; its text is recognised. */
-  ownRef: (file: File, whole: boolean) => Promise<void>;
+  ownRef: (file: File, whole: boolean, keep: boolean) => Promise<void>;
   /** Opens the blind comparison of two engines on this block. */
   compare: () => void;
   /** Voices again only the phrase selected in the block's text. */
@@ -526,6 +526,7 @@ function OwnRefField({ block, a }: { block: Block; a: BlockActions }) {
   const { t } = useTranslation();
   const input = useRef<HTMLInputElement>(null);
   const [whole, setWhole] = useState(false);
+  const [keep, setKeep] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const r = block.own_ref;
@@ -533,7 +534,7 @@ function OwnRefField({ block, a }: { block: Block; a: BlockActions }) {
     if (!(await askCloneTerms())) return;
     setBusy(true);
     setError(null);
-    try { await a.ownRef(f, whole); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
+    try { await a.ownRef(f, whole, keep); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
   };
   const field = "mt-1 w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]";
   return (
@@ -557,6 +558,9 @@ function OwnRefField({ block, a }: { block: Block; a: BlockActions }) {
           <button onClick={() => input.current?.click()} disabled={busy} className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--color-border)] text-[11px] hover:border-[var(--color-accent)] disabled:opacity-40">
             {busy ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}{t("speech.ownRefUpload")}
           </button>
+          <label className="flex items-center gap-1.5 text-[11px]">
+            <input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} className="accent-[var(--color-accent)]" />{t("speech.ownRefKeep")} <Hint text={t("speech.ownRefKeepHint")} />
+          </label>
           <label className="flex items-center gap-1.5 text-[11px]">
             <input type="checkbox" checked={whole} onChange={(e) => setWhole(e.target.checked)} className="accent-[var(--color-accent)]" />{t("speech.ownRefWhole")} <Hint text={t("hint.ownRefWhole")} />
           </label>

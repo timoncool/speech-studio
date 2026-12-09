@@ -626,7 +626,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     select: (range) => selectBlock(b.id, range),
     panel: (open) => setPanel(open ? b.id : null),
     focus: () => { if (wide && panel && panel !== b.id) setPanel(b.id); },
-    ownRef: async (file, whole) => { await flush(); await speechApi.setOwnRef(pid, b.id, file, whole).catch((e: unknown) => { throw new Error(errorText(e)); }); reload(); },
+    ownRef: async (file, whole, keep) => { await flush(); await speechApi.setOwnRef(pid, b.id, file, whole, keep).catch((e: unknown) => { throw new Error(errorText(e)); }); reload(); },
     setText: (text) => edit((p) => { const at = locate(p, b.id); if (at) p.chapters[at[0]].blocks[at[1]].text = text; return p; }),
     fragment: () => void flush().then(() => setFragment(b.id)),
     patch: (change) => edit((p) => { const at = locate(p, b.id); if (at) Object.assign(p.chapters[at[0]].blocks[at[1]], change); return p; }),
