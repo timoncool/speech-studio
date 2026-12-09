@@ -33,7 +33,7 @@ pub fn paths(st: &AppState) -> SpeechPaths {
 }
 
 fn shown(p: &SpeechPaths, project: &SpeechProject) -> Value {
-    sp::with_status(project, &speech_jobs::keys(p, project))
+    sp::with_status(project, &speech_jobs::keys_cached(p, project))
 }
 
 /// Карточка проекта для списка: вид, имя, время, число блоков и готовых.
@@ -46,7 +46,7 @@ fn summary(p: &SpeechPaths, dir: &Path) -> Option<Value> {
     let mut card = json!({ "pid": pid, "kind": kind, "mtime": mtime });
     if kind == sp::KIND {
         let project: SpeechProject = serde_json::from_value(v).ok()?;
-        let keys = speech_jobs::keys(p, &project);
+        let keys = speech_jobs::keys_cached(p, &project);
         let total = project.blocks().filter(|b| !b.hidden && !sp::says_nothing(&b.text)).count();
         let ready = project.blocks().filter(|b| sp::status(b, keys.get(&b.id).map(String::as_str).unwrap_or("")) == "ready").count();
         card["name"] = json!(project.name);

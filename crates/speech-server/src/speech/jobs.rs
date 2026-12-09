@@ -107,6 +107,71 @@ pub fn keys(p: &SpeechPaths, project: &SpeechProject) -> BTreeMap<String, String
         .collect()
 }
 
+struct KeyCache {
+    settings: String,
+    entries: String,
+    blocks: std::collections::HashMap<String, (String, String)>,
+}
+
+fn keys_cache() -> &'static std::sync::Mutex<Vec<(String, KeyCache)>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Vec<(String, KeyCache)>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+/// Keys for the reads of the window: a book of thousands of blocks changes a phrase at a time, so the keys of blocks whose
+/// sound inputs did not change come from the last answer (a full walk is about a third of a second on 4500 blocks). A
+/// change of the settings, the model choice or the dictionary changes the inputs; a project that continues each block
+/// from the previous take keeps no cache.
+pub fn keys_cached(p: &SpeechPaths, project: &SpeechProject) -> BTreeMap<String, String> {
+    if project.settings.continuation {
+        return keys(p, project);
+    }
+    let limit = ref_limit(&p.models_root);
+    let entries = dictionary(p, project);
+    let compiled = crate::text::prep::compile_all(&entries);
+    let selection = serde_json::to_string(&crate::engines::models::load_selection(&p.models_root)).unwrap_or_default();
+    let settings_sig = format!("{selection}\u{1f}{}", serde_json::to_string(&project.settings).unwrap_or_default());
+    let entries_sig = serde_json::to_string(&entries).unwrap_or_default();
+    let id = format!("{}|{}|{}|{}", p.workspace.display(), project.kind, project.created, project.name);
+    let mut cache = keys_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let known = cache
+        .iter()
+        .position(|(key, _)| *key == id)
+        .map(|at| cache.remove(at))
+        .filter(|(_, entry)| entry.settings == settings_sig && entry.entries == entries_sig)
+        .map(|(_, entry)| entry.blocks)
+        .unwrap_or_default();
+    let mut tags: BTreeMap<(String, Option<String>), String> = BTreeMap::new();
+    let mut engines: BTreeMap<String, String> = BTreeMap::new();
+    let mut out = BTreeMap::new();
+    let mut stored = std::collections::HashMap::with_capacity(project.blocks().count());
+    for b in project.blocks() {
+        let voice = project.voice_of(b);
+        let own = project.engine_of(b);
+        let engine = engines.entry(own.to_string()).or_insert_with(|| engine_tag(p, project, own)).clone();
+        let tag = tags
+            .entry((own.to_string(), voice.clone()))
+            .or_insert_with(|| match preset_of(own, voice.as_deref()) {
+                Some(preset) => format!("preset:{preset}"),
+                None => crate::speech::voice_tag(&p.voices_dir, voice.as_deref()),
+            })
+            .clone();
+        // The key without what preparation adds: cheap, and it says whether the block's sound inputs changed at all.
+        let inputs = sp::synth_key(project, b, &tag, &engine, limit, "");
+        let key = match known.get(&b.id) {
+            Some((before, key)) if *before == inputs => key.clone(),
+            _ => {
+                let prep = preparation::fingerprint(&b.text, &prep_opts(p, project, project.lang_of(b), own, voice.as_deref(), &entries, project.settings.auto_stress), &compiled);
+                sp::synth_key(project, b, &tag, &engine, limit, &prep)
+            }
+        };
+        stored.insert(b.id.clone(), (inputs, key.clone()));
+        out.insert(b.id.clone(), key);
+    }
+    cache.push((id, KeyCache { settings: settings_sig, entries: entries_sig, blocks: stored }));
+    cache.truncate(4);
+    out
+}
 /// Renames a library voice (`rename` moves its files) and the Speech projects that speak with it follow: they name
 /// the new voice, and a take made with the old name stays the block's voiced take, the voice being the same sound.
 pub fn rename_voice(p: &SpeechPaths, from: &str, to: &str, rename: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
@@ -2744,4 +2809,25 @@ mod tests {
         assert_eq!(loudness("acx").map(|l| l.1), Some(-3.0));
         assert_eq!(loudness("off"), None);
     }
+
+    #[test]
+    fn a_saved_project_reuses_the_keys_of_the_blocks_that_did_not_change() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let mut project = sp::from_text("t", "First paragraph.\n\nSecond paragraph.", "Narrator");
+        let first = project.chapters[0].blocks[0].id.clone();
+        let second = project.chapters[0].blocks[1].id.clone();
+        let before = keys_cached(&p, &project);
+        project.chapters[0].blocks[1].text = "Second paragraph, changed.".into();
+        let after = keys_cached(&p, &project);
+        assert_eq!(after[&first], before[&first], "an untouched block keeps its key");
+        assert_ne!(after[&second], before[&second], "the changed block is counted anew");
+        project.settings.params.temperature = 0.7;
+        let settings_changed = keys_cached(&p, &project);
+        assert_ne!(settings_changed[&first], before[&first], "a changed setting reaches every block");
+        project.dictionary.push(crate::text::pron_dict::Entry { find: "First".into(), say: "First!".into(), ..Default::default() });
+        let dict_changed = keys_cached(&p, &project);
+        assert_ne!(dict_changed[&first], settings_changed[&first], "a changed dictionary reaches the blocks it speaks in");
+    }
+
 }

@@ -16,6 +16,7 @@ release notes on GitHub are taken from the release's section.
 
 ### Changed
 
+- **A large book saves without recounting the whole project**: the keys of every block were computed on every save and every read of a project (about a third of a second on 4500 blocks); now the keys of the blocks whose sound inputs did not change come from the last answer, while a changed setting, model choice or dictionary still recounts them (#47).
 - **A book of thousands of blocks edits without a pause**: every keystroke deep-copied the whole project for undo — on 4500 blocks that was the lag; the working copy is a light copy now and a typing burst is one undo step, while a filter no longer hides the block a search or a check jumps to (#47).
 
 ### Fixed
