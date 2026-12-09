@@ -54,10 +54,13 @@ What makes a long voicing slower than that:
 
 RAM and VRAM: a voicing keeps the project, the takes and the audio buffers in memory, and a 450 MB
 WAV is what four hours of 24 kHz mono audio weighs; 48 GB of RAM filling up is not expected for that
-alone — if it happens, close other apps, keep one engine at a time and send the window's log (the
-gear in the corner → «Журнал» / Journal) with the report. The GPU falling from 6 GB to 1 GB of use
-means the engine handed the work to the CPU (a too-large model, a driver reset, or a thermal limit);
-the engine line under the block names the device it really used.
+alone — if it happens, close other apps, keep one engine at a time, and attach the diagnostics with
+the report: Settings → Quality → Diagnostics has the report pack («Отчёт») and opens the log folder
+(«Логи»), and the status button in the title bar opens the journal. A drop in VRAM alone does not
+mean the engine fell back to the CPU: a quality check unloads the voicing model on purpose when it
+needs the memory, and the model is loaded again for the next phrase. The device the engine really
+ran on is named by the engine line under the block and in the engine log; a model that does not fit,
+a driver reset or a thermal limit show there.
 
 ### Where the files are
 
