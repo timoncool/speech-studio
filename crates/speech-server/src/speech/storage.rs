@@ -1,11 +1,98 @@
 //! Speech project persistence; keeps the existing writer and revision ordering.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use super::project::{SpeechProject, KIND};
 use crate::platform::workspace::{is_pid, project_file as path};
+use crate::text::pron_dict::Entry;
 use serde_json::Value;
+
+/// Словарь проекта лежит отдельным файлом: он бывает в сотню тысяч записей, а проект.json читается на каждый показ,
+/// поэтому 40 МБ словаря внутри него превращали открытие проекта в десятки секунд.
+const DICTIONARY_FILE: &str = "dictionary.json";
+
+fn dictionary_file(dir: &Path) -> PathBuf {
+    dir.join(DICTIONARY_FILE)
+}
+
+/// Словарь из отдельного файла; `None` — файла нет. Разобранный словарь помнится по пути, времени правки и размеру:
+/// проект на сто тысяч записей иначе разбирает 26 МБ на каждый показ, а показов у окна много.
+fn read_dictionary(dir: &Path) -> Result<Option<Vec<Entry>>, String> {
+    struct Cached {
+        path: PathBuf,
+        modified: Option<std::time::SystemTime>,
+        len: u64,
+        entries: Vec<Entry>,
+    }
+    static CACHE: std::sync::Mutex<Vec<Cached>> = std::sync::Mutex::new(Vec::new());
+    const KEPT: usize = 4;
+
+    let file = dictionary_file(dir);
+    let meta = match std::fs::metadata(&file) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", file.display())),
+    };
+    let (modified, len) = (meta.modified().ok(), meta.len());
+    {
+        let cache = CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(hit) = cache.iter().find(|hit| hit.path == file && hit.modified == modified && hit.len == len) {
+            return Ok(Some(hit.entries.clone()));
+        }
+    }
+    let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let entries: Vec<Entry> = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+    let mut cache = CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    cache.retain(|hit| hit.path != file);
+    cache.insert(0, Cached { path: file, modified, len, entries: entries.clone() });
+    cache.truncate(KEPT);
+    Ok(Some(entries))
+}
+
+/// Записать словарь, если он отличается от лежащего на диске. Пустой словарь у проекта, где файла ещё нет, не
+/// создаётся: проект без словаря остаётся одной папкой с одним файлом. Отличие определяется отпечатком содержимого, а
+/// не сравнением 26 МБ: сохранение проекта идёт после каждой правки текста.
+fn write_dictionary(dir: &Path, entries: &[Entry]) -> Result<(), String> {
+    struct Written {
+        file: PathBuf,
+        modified: Option<std::time::SystemTime>,
+        len: u64,
+        digest: u64,
+    }
+    static WRITTEN: std::sync::Mutex<Vec<Written>> = std::sync::Mutex::new(Vec::new());
+
+    let file = dictionary_file(dir);
+    if entries.is_empty() && !file.exists() {
+        return Ok(());
+    }
+    let meta = std::fs::metadata(&file).ok();
+    let (modified, len) = match &meta {
+        Some(meta) => (meta.modified().ok(), meta.len()),
+        None => (None, 0),
+    };
+    let digest = crate::text::pron_dict::content_key(entries);
+    {
+        let written = WRITTEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if written.iter().any(|hit| hit.file == file && hit.modified == modified && hit.len == len && hit.digest == digest) {
+            return Ok(());
+        }
+    }
+    let text = serde_json::to_string(entries).map_err(|e| e.to_string())?;
+    let tmp = file.with_extension("json.tmp");
+    std::fs::write(&tmp, text.as_bytes()).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let meta = std::fs::metadata(&file).ok();
+    let mut written = WRITTEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    written.retain(|hit| hit.file != file);
+    written.push(Written {
+        file,
+        modified: meta.as_ref().and_then(|meta| meta.modified().ok()),
+        len: meta.as_ref().map_or(0, std::fs::Metadata::len),
+        digest,
+    });
+    Ok(())
+}
 
 pub fn load(workspace: &Path, pid: &str) -> Result<SpeechProject, String> {
     if !is_pid(pid) {
@@ -23,7 +110,21 @@ pub fn load(workspace: &Path, pid: &str) -> Result<SpeechProject, String> {
     if v.get("kind").and_then(Value::as_str) != Some(KIND) {
         return Err(format!("project {pid} is not a speech project"));
     }
-    serde_json::from_value(v).map_err(|e| format!("{}: {e}", p.display()))
+    let mut project: SpeechProject = serde_json::from_value(v).map_err(|e| format!("{}: {e}", p.display()))?;
+    attach_dictionary(workspace, pid, &mut project)?;
+    Ok(project)
+}
+
+/// Дописать словарь проекта из отдельного файла в уже разобранный проект. Непустой словарь внутри проекта.json —
+/// запись старой версии, которая ещё не знает отдельного файла: ему и верим, а отдельный файл появится при первом
+/// сохранении. Иначе словарь берётся из отдельного файла.
+pub fn attach_dictionary(workspace: &Path, pid: &str, project: &mut SpeechProject) -> Result<(), String> {
+    if project.dictionary.is_empty() {
+        if let Some(entries) = read_dictionary(&workspace.join(pid))? {
+            project.dictionary = entries;
+        }
+    }
+    Ok(())
 }
 
 /// Записать проект через ревизии (кто сохранил — окно, агент, задача — узнают все окна).
@@ -31,7 +132,11 @@ pub fn save(workspace: &Path, pid: &str, project: &SpeechProject) -> Result<(), 
     super::validation::validate(project)?;
     let dir = workspace.join(pid);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let text = serde_json::to_string_pretty(project).map_err(|e| e.to_string())?;
+    write_dictionary(&dir, &project.dictionary)?;
+    // в проект.json словарь не пишется: он уже в отдельном файле, а пустой массив оставляет поле для старых версий
+    let mut thin = project.clone();
+    thin.dictionary = Vec::new();
+    let text = serde_json::to_string_pretty(&thin).map_err(|e| e.to_string())?;
     crate::app::save_with_revision(&dir, || {
         let tmp = dir.join("project.json.tmp");
         std::fs::write(&tmp, text.as_bytes()).map_err(|e| format!("{}: {e}", tmp.display()))?;
@@ -54,4 +159,76 @@ pub fn edit<R>(workspace: &Path, pid: &str, change: impl FnOnce(&mut SpeechProje
     let out = change(&mut project);
     save(workspace, pid, &project)?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::speech::project as sp;
+
+    fn entry(id: &str) -> Entry {
+        Entry { id: id.into(), find: "замок".into(), say: "з+амок".into(), ..Default::default() }
+    }
+
+    fn shown(ws: &Path, pid: &str) -> Value {
+        serde_json::from_slice(&std::fs::read(path(ws, pid)).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_dictionary_lives_in_its_own_file_and_the_project_stays_small() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path();
+        let mut project = sp::from_text("P", "Hello", "Narrator");
+        project.dictionary = vec![entry("e1"), entry("e2")];
+        save(ws, "p1", &project).unwrap();
+        assert_eq!(shown(ws, "p1")["dictionary"], serde_json::json!([]), "в проекте.json словаря нет");
+        let side: Vec<Entry> = serde_json::from_slice(&std::fs::read(dictionary_file(&ws.join("p1"))).unwrap()).unwrap();
+        assert_eq!(side.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["e1", "e2"]);
+        let again = load(ws, "p1").unwrap();
+        assert_eq!(again.dictionary.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["e1", "e2"]);
+    }
+
+    #[test]
+    fn an_empty_dictionary_written_on_purpose_is_not_replaced_by_the_side_file() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path();
+        let mut project = sp::from_text("P", "Hello", "Narrator");
+        project.dictionary = vec![entry("e1")];
+        save(ws, "p2", &project).unwrap();
+        project.dictionary.clear();
+        save(ws, "p2", &project).unwrap();
+        assert!(load(ws, "p2").unwrap().dictionary.is_empty(), "удалённый словарь не воскресает");
+    }
+
+    #[test]
+    fn a_dictionary_inside_an_old_project_is_read_and_moves_out_on_save() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path();
+        let mut project = sp::from_text("P", "Hello", "Narrator");
+        project.dictionary = vec![entry("old")];
+        std::fs::create_dir_all(ws.join("p3")).unwrap();
+        std::fs::write(path(ws, "p3"), serde_json::to_vec_pretty(&project).unwrap()).unwrap();
+        assert!(!dictionary_file(&ws.join("p3")).exists());
+        let loaded = load(ws, "p3").unwrap();
+        assert_eq!(loaded.dictionary.len(), 1, "старый проект читается как раньше");
+        save(ws, "p3", &loaded).unwrap();
+        assert!(dictionary_file(&ws.join("p3")).exists(), "сохранение выносит словарь в отдельный файл");
+        assert_eq!(shown(ws, "p3")["dictionary"], serde_json::json!([]));
+        assert_eq!(load(ws, "p3").unwrap().dictionary.len(), 1);
+    }
+
+    #[test]
+    fn a_dictionary_written_into_the_project_by_an_old_version_wins_over_the_side_file() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path();
+        let mut project = sp::from_text("P", "Hello", "Narrator");
+        project.dictionary = vec![entry("side")];
+        save(ws, "p4", &project).unwrap();
+        // старая версия не знает отдельного файла и пишет словарь внутрь проекта.json
+        project.dictionary = vec![entry("inline")];
+        let mut v = serde_json::to_value(&project).unwrap();
+        v["dictionary"] = serde_json::to_value(&project.dictionary).unwrap();
+        std::fs::write(path(ws, "p4"), serde_json::to_vec_pretty(&v).unwrap()).unwrap();
+        assert_eq!(load(ws, "p4").unwrap().dictionary.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["inline"]);
+    }
 }
