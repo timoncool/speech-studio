@@ -8,6 +8,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **A take is checked against the words that are said, not the notes beside them**: direction in square brackets and timestamps or author labels pasted from a chat are not spoken by the engine, but the recognition check counted them as missed words — a right take showed WER 53% and «пропущено 25» and the block was marked failed after a text edit. The verdict is now built from the text the engine is given (adapter-cleaned, stress marks the engine adds are not letters), and a take voiced from a text that has changed since is left stale instead of failed: voicing the block anew is what mends it.
+
 - **A take whose edges moved is checked again**: the quality verdict stayed on a take after its `cut` changed, so a false defect could travel into the report with the new edges; moving the edges now drops the old verdict and the take is checked anew (#37).
 
 - **A take that ends with silence is not a defect**: the check measured the tail by the file's length, so the engine's padding and a pause the text asked for were reported as «звук после последнего слова», and a phrase with an ellipsis as a stretched word; the tail is now measured where the sound ends, within the part of the take the project uses, and a pause the text asks for (an ellipsis means 0.8 s) is allowed by the check (#37).

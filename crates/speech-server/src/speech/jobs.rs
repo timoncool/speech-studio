@@ -933,6 +933,17 @@ fn take_language(project: &SpeechProject, b: &Block) -> String {
     Some(crate::text::prep::block_lang(&b.text, project.lang_of(b))).filter(|l| !l.is_empty()).unwrap_or_else(|| "auto".into())
 }
 
+/// The text the engine is given for a block (`text` is the block's text or the text a take was made from): markup, the
+/// direction in square brackets and speaker labels the engine does not read are not part of it. A recognition verdict
+/// compares the sound to these words, not to the written form, so notes beside the speech are not counted as missed.
+fn engine_text_of(p: &SpeechPaths, project: &SpeechProject, b: &Block, text: &str) -> Result<String, String> {
+    let entries = dictionary(p, project);
+    let stress = project.settings.auto_stress && crate::engines::stress::is_russian(text, project.lang_of(b));
+    preparation::prepare(text, &prep_opts(p, project, project.lang_of(b), project.engine_of(b), project.voice_of(b).as_deref(), &entries, stress))
+        .map(|prepared| prepared.engine_text)
+        .map_err(|e| t!("stress-failed", detail = e))
+}
+
 /// `recognise` checks the text by recognition whatever the project's settings say.
 fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, recognise: bool, progress: &dyn Fn(Value)) -> Result<Vec<String>, String> {
     tts_host::make_room();
@@ -967,6 +978,12 @@ fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, re
         Default::default()
     };
     let mut refs: BTreeMap<String, Vec<f32>> = BTreeMap::new();
+    // A take voiced from a text that has since changed is stale, not broken: judging its sound against the new text would
+    // mark the block failed after every text edit. Its verdict stays as it was, and voicing the block anew is the mending.
+    let current_keys = {
+        let project = crate::speech::load(&p.workspace, pid)?;
+        keys(p, &project)
+    };
     let mut failed = Vec::new();
     for (i, (id, takes)) in made.iter().enumerate() {
         progress(json!({ "type": "progress", "stage": "speech_qc", "msg": t!("speech-qc-block", n = (i + 1) as i64, total = made.len() as i64), "pct": (i * 100 / made.len().max(1)) as i64 }));
@@ -988,23 +1005,25 @@ fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, re
             },
             _ => None,
         };
-        let entries = dictionary(p, &project);
         let mut checks: Vec<(u32, crate::audio::qc::Check)> = Vec::new();
         for n in takes {
             let Some(take) = b.takes.iter().find(|t| t.n == *n) else { continue };
+            if take.key != current_keys.get(id).cloned().unwrap_or_default() {
+                continue;
+            }
             let file = takes_dir(p, pid).join(&take.file);
             // The sound is measured before the recognition verdict, so the tail is judged by where the sound ends and
             // not by where the engine file ends; the flags themselves are applied after the check.
             let sound = if want.is_empty() {
                 None
             } else {
-                let spoken = preparation::prepare(&take.text, &prep_opts(p, &project, project.lang_of(&b), project.engine_of(&b), voice.as_deref(), &entries, false)).map_err(|e| t!("stress-failed", detail = e))?.text;
+                let spoken = engine_text_of(p, &project, &b, &take.text)?;
                 let flags = sound_flags(take, &spoken, &lang, asked_pace(&project, &b), &file, &want, norm)?;
                 Some((spoken, flags))
             };
             let mut check = if asr_on {
                 let heard = heard_all.remove(&file).ok_or_else(|| format!("{}: not recognised", file.display()))??;
-                let expected = preparation::prepare(&b.text, &prep_opts(p, &project, project.lang_of(&b), project.engine_of(&b), voice.as_deref(), &entries, false)).map_err(|e| t!("stress-failed", detail = e))?.text;
+                let expected = engine_text_of(p, &project, &b, &b.text)?;
                 let (expected, heard_said) = crate::audio::qc::said_alike(&expected, &heard.text, &crate::text::prep::block_lang(&b.text, &lang))?;
                 let mut c = crate::audio::qc::check(&expected, &heard_said, &strictness);
                 c.heard = heard.text.clone();
@@ -1047,7 +1066,7 @@ fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, re
                     // numbers are written alike on both sides before the texts are compared: a recogniser writes
                     // «18.30» and «150» where the take's text says them in words, and that is not mush
                     let said_lang = crate::text::prep::block_lang(&b.text, &lang);
-                    let written = stx::visible(&take.text);
+                    let written = engine_text_of(p, &project, &b, &take.text)?;
                     let text_said = crate::audio::qc::said_alike(&written, "", &said_lang)?.0;
                     let heard_said: Vec<String> = std::iter::once(first.as_str())
                         .chain(second.as_deref())
@@ -1619,7 +1638,8 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
         return Ok(json!({ "mode": "none", "take": old.n, "passed": true }));
     }
     let lang = crate::text::prep::block_lang(&b.text, project.lang_of(&b));
-    let plan = crate::speech::take_fix::plan(&b.text, &lang, &qc, old.duration, stx::written_pause(&b.text));
+    let spoken = engine_text_of(p, &project, &b, &b.text)?;
+    let plan = crate::speech::take_fix::plan(&spoken, &lang, &qc, old.duration, stx::written_pause(&b.text));
     let n = if plan.whole || plan.edits.is_empty() {
         let made = voice_block(p, pid, id, 1, "patch", progress)?;
         *made.first().ok_or_else(|| t!("speech-fix-no-take"))?

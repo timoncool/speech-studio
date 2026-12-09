@@ -123,11 +123,10 @@ fn normalize_quotes(s: &str) -> String {
         .collect()
 }
 
-/// Текст для синтеза. `src` — исходная реплика: петля, которую сказал сам говорящий («no, no, no»),
-/// озвучивается как сказана; схлопывается только петля перевода.
-pub fn tts_text(tgt: &str, src: &str, lang: &str, glossary: &[GlossaryEntry]) -> TtsText {
-    let original_has_words = has_words(tgt);
-    let t = ASS_OVERRIDE.replace_all(tgt, "");
+/// Текст без того, что движок не прочтёт: разметки HTML/ASS, квадратных вставок (режиссура, таймкоды и метки,
+/// вставленные из переписки), тегов неречевых звуков и меток говорящего. Речь и её порядок остаются.
+fn without_notes(text: &str) -> String {
+    let t = ASS_OVERRIDE.replace_all(text, "");
     let t = ASS_BREAK.replace_all(&t, "\n").replace("\\h", " ");
     let t = HTML_TAG.replace_all(&t, "");
     let t = SQUARE.replace_all(&t, " ");
@@ -143,7 +142,14 @@ pub fn tts_text(tgt: &str, src: &str, lang: &str, glossary: &[GlossaryEntry]) ->
         Some(label) if label.as_str().chars().filter(|ch| ch.is_alphabetic()).count() < 3 => c[0].to_string(),
         _ => String::new(),
     });
-    let mut t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    t.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Текст для синтеза. `src` — исходная реплика: петля, которую сказал сам говорящий («no, no, no»),
+/// озвучивается как сказана; схлопывается только петля перевода.
+pub fn tts_text(tgt: &str, src: &str, lang: &str, glossary: &[GlossaryEntry]) -> TtsText {
+    let original_has_words = has_words(tgt);
+    let mut t = without_notes(tgt);
     if loops_in(&t) && !loops_in(src) {
         t = collapse_loops(&t);
     }

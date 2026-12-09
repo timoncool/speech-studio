@@ -64,6 +64,10 @@ pub fn normalize(text: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut word = String::new();
     for c in visible.chars() {
+        // Ударение, которое движок получил (U+0301 после гласной), — не часть слова: распознавание его не слышит.
+        if ('\u{0300}'..='\u{036f}').contains(&c) {
+            continue;
+        }
         if crate::audio::flags::is_cjk(c) {
             if !word.is_empty() {
                 words.push(std::mem::take(&mut word));
@@ -237,6 +241,18 @@ pub fn check(expected: &str, heard: &str, strictness: &str) -> Check {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_verdict_is_built_from_the_words_that_are_said_not_from_the_notes_beside_them() {
+        let written = "[speaking softly] Он поблагодарил Обезьянку. [pause 3s] [09. 12. 2026 20:11] [music] В жизни нам предстоит пройти много дорог.";
+        let said = "Он поблагодарил Обезьянку. В жизни нам предстоит пройти много дорог.";
+        let from_written = check(written, said, "normal");
+        assert!(!from_written.passed && from_written.deleted >= 4, "the written form counts the notes as words: {from_written:?}");
+        let opts = crate::text::prep::Opts { lang: "ru", voice: None, engine: "higgs", entries: &[], normalize: true, normalize_off: &[] };
+        let spoken = crate::text::prep::prepare(written, &opts).finish(crate::text::adapter::Adapter::Higgs).engine_text;
+        let from_spoken = check(&spoken, said, "normal");
+        assert!(from_spoken.passed && from_spoken.deleted == 0 && from_spoken.wer == 0.0, "the engine says {spoken:?}: {from_spoken:?}");
+    }
 
     #[test]
     fn numbers_match_however_recognition_writes_them() {
