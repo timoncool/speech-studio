@@ -49,6 +49,7 @@ release notes on GitHub are taken from the release's section.
 - **Live no longer loses what the person says** — the agent gets every phrase heard (`heard` is the number of lines there are to get); the studio's own voice heard back through the microphone is marked as echo, told by when its phrase sounded rather than by shared words, and a stop pressed in the window ends with the conversation.
 - **Qwen3-TTS downloads whole from the Models screen**: the engine's build for the video card is shown beside the engine, so the engine no longer stays "not fully downloaded" after its files are there.
 - **The first start on a Mac no longer stops with an error** before the recognition runtime is downloaded.
+- **A pause written in the text reaches the exported file**: the export tidied every take, and the tidy shortened any silence longer than 1.2 s to 0.6 s as if it were an engine slip — so `[pause 2s]` played as written inside the window but came out of the exported file as half a second. A block whose text sets its own pauses (`[pause …]`, `sil<[…]>`) is now only trimmed at the edges, and the window's hint for «Ровные паузы» says so.
 
 ## 0.4.0 — 2026-11-03
 

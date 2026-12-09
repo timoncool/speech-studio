@@ -1173,7 +1173,7 @@
     "saveChapters": "Lista de capítulos",
     "chaptersHint": "HH:MM:SS<TAB>Título para plataformas sem capítulos",
     "tidyPauses": "Pausas uniformes",
-    "tidyPausesHint": "Remove o silêncio nas bordas das tomadas para que as pausas entre blocos tenham exatamente a duração definida; pausas internas acima de 1,2 s são encurtadas.",
+    "tidyPausesHint": "Remove o silêncio nas bordas das tomadas para que as pausas entre blocos tenham exatamente a duração definida; a pausa escrita no texto ([pause 2s], sil<[300]>) fica como escrita e o restante do silêncio interno acima de 1,2 s é encurtado.",
     "levelPieces": "Volume uniforme dos trechos",
     "levelPiecesHint": "Todas as tomadas são levadas ao mesmo volume antes da junção: trechos baixos e altos e vozes diferentes soam iguais. Os arquivos das tomadas não mudam.",
     "roomTone": "Tom de sala em vez de silêncio digital",

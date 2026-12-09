@@ -1917,7 +1917,13 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
             }
             None => samples,
         };
-        let tidied = project.settings.tidy_pauses.then(|| crate::audio::trim::tidy(&samples, SR));
+        let tidied = project.settings.tidy_pauses.then(|| {
+            if crate::text::markup::has_explicit_pause(&b.text) {
+                crate::audio::trim::tidy_keeping_pauses(&samples, SR)
+            } else {
+                crate::audio::trim::tidy(&samples, SR)
+            }
+        });
         let place = |secs: f64| tidied.as_ref().map_or(secs, |t| t.at(secs));
         let samples = match &tidied { Some(t) => t.samples.clone(), None => samples };
         let mut samples = match project.fx_of(b) {
@@ -2274,7 +2280,15 @@ fn export_clips(p: &SpeechPaths, pid: &str, project: &SpeechProject, blocks: &[&
         let wav = work.join(format!("{i}.wav"));
         crate::audio::media::extract_audio(&takes_dir(p, pid).join(&take.file), &wav, SR, 1)?;
         let (samples, _) = crate::audio::wavio::read_mono_f32(&wav)?;
-        let samples = if project.settings.tidy_pauses { crate::audio::trim::tidy(&samples, SR).samples } else { samples };
+        let samples = if project.settings.tidy_pauses {
+            if crate::text::markup::has_explicit_pause(&b.text) {
+                crate::audio::trim::tidy_keeping_pauses(&samples, SR).samples
+            } else {
+                crate::audio::trim::tidy(&samples, SR).samples
+            }
+        } else {
+            samples
+        };
         let mut samples = match project.fx_of(b) {
             Some(fx) => crate::voices::fx::apply(&samples, SR, fx)?,
             None => samples,

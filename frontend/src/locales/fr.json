@@ -1173,7 +1173,7 @@
     "saveChapters": "Liste des chapitres",
     "chaptersHint": "HH:MM:SS<TAB>Titre pour les plateformes sans chapitres",
     "tidyPauses": "Pauses régulières",
-    "tidyPausesHint": "Retire le silence aux bords des prises pour que les pauses entre blocs aient exactement la durée réglée ; les pauses de plus de 1,2 s dans une prise sont raccourcies.",
+    "tidyPausesHint": "Retire le silence aux bords des prises pour que les pauses entre blocs aient exactement la durée réglée ; une pause écrite dans le texte ([pause 2s], sil<[300]>) reste telle quelle, les autres silences de plus de 1,2 s dans une prise sont raccourcis.",
     "levelPieces": "Niveau égal des morceaux",
     "levelPiecesHint": "Chaque prise est ramenée au même volume avant l’assemblage : morceaux faibles et forts et voix différentes sonnent égal. Les fichiers des prises ne changent pas.",
     "roomTone": "Ambiance de pièce au lieu du silence numérique",

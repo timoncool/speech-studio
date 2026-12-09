@@ -1173,7 +1173,7 @@
     "saveChapters": "Chapter list",
     "chaptersHint": "HH:MM:SS<TAB>Title for platforms without chapters",
     "tidyPauses": "Even pauses",
-    "tidyPausesHint": "Removes silence at the edges of takes so the pauses between blocks are exactly as set; pauses inside a take longer than 1.2 s are shortened.",
+    "tidyPausesHint": "Removes silence at the edges of takes so the pauses between blocks are exactly as set; a pause written in the text ([pause 2s], sil<[300]>) stays as written, other silence inside a take longer than 1.2 s is shortened.",
     "levelPieces": "Even piece levels",
     "levelPiecesHint": "Every take is brought to one loudness before joining, so quiet and loud pieces and different voices sound even. The take files stay as they are.",
     "roomTone": "Room tone instead of digital silence",
