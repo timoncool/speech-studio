@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use acpp_server::asset::Build;
 use acpp_server::{Backend, Server};
 use serde_json::{Map, Value};
 
@@ -49,6 +50,7 @@ pub struct Model {
     server: Arc<Server>,
     repo_root: PathBuf,
     rate: u32,
+    build: Build,
     /// The token of the phrase in flight: a cancelled phrase keeps its own token, so a later phrase cannot clear it.
     cancel: std::sync::Mutex<Arc<AtomicBool>>,
 }
@@ -63,7 +65,7 @@ impl Model {
         let build = crate::engines::acpp::build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
         let server = crate::engines::acpp::server(repo_root, models_root, build, crate::engines::acpp::AUDIO8)?;
         let rate = server.speech_rate(crate::engines::acpp::AUDIO8).map_err(|e| crate::engines::acpp::localize(&e))?;
-        Ok(Model { server, repo_root: repo_root.to_path_buf(), rate, cancel: std::sync::Mutex::new(Arc::new(AtomicBool::new(false))) })
+        Ok(Model { server, repo_root: repo_root.to_path_buf(), rate, build, cancel: std::sync::Mutex::new(Arc::new(AtomicBool::new(false))) })
     }
 
     pub fn backend(&self) -> Backend {
@@ -118,11 +120,12 @@ impl Model {
         // The blocking request cannot be aborted, but the phrase can stop waiting for it: the request runs in its own
         // thread, which also holds the audio.cpp gate until it ends, and the caller is woken by a cancel within 100 ms.
         let cancel = token.clone();
+        let build_key = self.build.folder().to_string();
         let server = self.server.clone();
         let rate = self.rate;
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _speaking = match crate::engines::acpp::one_at_a_time_or_cancel(crate::engines::acpp::AUDIO8, &cancel) {
+            let _speaking = match crate::engines::acpp::one_at_a_time_or_cancel(&build_key, &cancel) {
                 Ok(guard) => guard,
                 Err(e) => {
                     let _ = tx.send(Err(e));
@@ -217,7 +220,9 @@ impl Model {
 
 impl Drop for Model {
     fn drop(&mut self) {
-        crate::engines::acpp::unload(&[crate::engines::acpp::AUDIO8]);
+        // A detached worker can still hold the gate of this build: unloading on this thread would block the TTS host, so
+        // the request waits for the gate in a thread of its own.
+        std::thread::spawn(|| crate::engines::acpp::unload(&[crate::engines::acpp::AUDIO8]));
     }
 }
 

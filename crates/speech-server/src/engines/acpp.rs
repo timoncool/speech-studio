@@ -57,6 +57,14 @@ pub(crate) fn one_at_a_time(key: &str) -> std::sync::MutexGuard<'static, ()> {
     gate(key).lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Every gate that exists now, taken in sorted order: an unload is a request to every running server, and two unloads
+/// naming overlapping servers cannot deadlock when both take the gates in the same order.
+pub(crate) fn lock_all_gates() -> Vec<std::sync::MutexGuard<'static, ()>> {
+    let mut keys: Vec<String> = gates().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).keys().cloned().collect();
+    keys.sort_unstable();
+    keys.iter().map(|key| gate(key).lock().unwrap_or_else(|poisoned| poisoned.into_inner())).collect()
+}
+
 /// The same, but a caller that is cancelled while the gate is held by someone else stops waiting instead of sitting
 /// through the 20 s the voicing guard gives a cancel: returning from `speak` is what tells the guard the phrase ended.
 pub(crate) fn one_at_a_time_or_cancel(key: &str, cancel: &AtomicBool) -> Result<std::sync::MutexGuard<'static, ()>, String> {
@@ -175,14 +183,13 @@ pub const SMART_TURN: &str = "smart-turn";
 pub fn smart_turn_gguf(models_root: &Path) -> PathBuf {
     models_root.join("smart-turn").join("smart-turn-v3.2-f32.gguf")
 }
-
 /// Whether the speech in `wav` (16 kHz mono, the phrase's last seconds up to its end) sounds like a finished turn, by
 /// Smart Turn v3.2 on the server the voicing engines use (the same build, no second copy for a 32 MB model): the
 /// model's probability, finished when it is over `threshold`.
 pub fn turn_finished(repo_root: &Path, models_root: &Path, wav: &Path, threshold: f64) -> Result<(bool, f64), String> {
     let build = build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
     let server = server(repo_root, models_root, build, SMART_TURN)?;
-    let _alone = one_at_a_time(SMART_TURN);
+    let _alone = one_at_a_time(build.folder());
     let answer = server
         .run_task(SMART_TURN, serde_json::json!({ "audio": wav, "options": { "threshold": threshold.to_string() } }), &AtomicBool::new(false))
         .map_err(|e| localize(&e))?;
@@ -274,12 +281,8 @@ pub fn server(repo_root: &Path, models_root: &Path, build: Build, model: &str) -
 
 /// Frees the memory of these models on every running server; their next request loads them again.
 pub fn unload(ids: &[&str]) {
-    // The unload is a request too: freeing a model while a phrase streams drops that phrase. The gates are taken in a
-    // sorted order, so two unloads that name overlapping models cannot deadlock.
-    let mut keys = ids.to_vec();
-    keys.sort_unstable();
-    keys.dedup();
-    let _held: Vec<std::sync::MutexGuard<'static, ()>> = keys.into_iter().map(one_at_a_time).collect();
+    // The unload is a request to every running server: freeing a model while a phrase streams drops that phrase.
+    let _held = lock_all_gates();
     for (pid, e) in acpp_server::SERVERS.unload(ids) {
         tracing::error!("[ERROR] audiocpp_server {pid} did not unload {ids:?}: {e}");
     }
@@ -394,7 +397,7 @@ impl Higgs {
         const ATTEMPTS: usize = 3;
         self.cancel.store(false, Ordering::SeqCst);
         // A cancel that arrives while the gate is held by someone else must not be thrown away when the gate opens.
-        let _speaking = one_at_a_time_or_cancel(HIGGS, &self.cancel)?;
+        let _speaking = one_at_a_time_or_cancel(self.build.folder(), &self.cancel)?;
         let reference = reference.map(|r| prepared_reference(&reference_cache(&self.repo_root), r)).transpose()?;
         let req = SpeechRequest {
             model: HIGGS.to_string(),
