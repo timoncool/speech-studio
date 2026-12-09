@@ -180,8 +180,9 @@ pub fn timing_issues(words: &[crate::voices::ref_pick::Word], speech_end: f64, p
     if words.iter().filter(|w| !w.word.chars().any(|c| c.is_ascii_digit())).any(|w| {
         let letters = w.word.chars().filter(|c| c.is_alphabetic()).count().max(1) as f64;
         let d = w.end - w.start;
-        // a phrase the text ends with a pause ("Ну...") lets the last word sound longer by that pause
-        d > STRETCH_SECS + pause_secs.min(1.0) && d > letters * STRETCH_PER_LETTER
+        // a pause written in the text (an ellipsis is 0.8 s, a [pause 3s] is longer) lets a word beside it sound longer:
+        // recognition gives the pause to the word before it, so the word may carry it whole
+        d > STRETCH_SECS + pause_secs.min(3.0) && d > letters * STRETCH_PER_LETTER
     }) {
         issues.push("stretched".to_string());
     }
@@ -253,6 +254,15 @@ mod tests {
         assert!(!spoken.contains("speaking"), "even a long direction is not spoken: {spoken}");
         let from_spoken = check(&spoken, said, "normal");
         assert!(from_spoken.passed && from_spoken.deleted == 0 && from_spoken.wer == 0.0, "the engine says {spoken:?}: {from_spoken:?}");
+    }
+
+    #[test]
+    fn a_pause_written_between_phrases_is_no_stretched_word() {
+        let word = |w: &str, a: f64, z: f64| crate::voices::ref_pick::Word { word: w.to_string(), start: a, end: z };
+        // recognition heard the 3 s pause after «конца.» as the tail of that word
+        let words = vec![word("Он", 0.0, 0.3), word("конца", 0.5, 3.8), word("В", 3.8, 4.1)];
+        assert!(!timing_issues(&words, 4.1, 3.0).contains(&"stretched".to_string()), "the written pause explains the length");
+        assert!(timing_issues(&words, 4.1, 0.0).contains(&"stretched".to_string()), "without the pause the word is stretched");
     }
 
     #[test]

@@ -8,6 +8,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **A word beside a written pause is not stretched**: recognition hands the pause written in the text (`[pause 3s]`) to the word before it, so «конца.» measured 3.3 s and the take failed as a stretched word although the speech was right; the stretch allowance now covers the written pause (up to 3 s), as the gap allowance already did, and a long pause no longer fails a correct take.
+
 - **A label pasted with a timestamp is not speech**: `[09. 12. 2026 20:11] alexey t:` from a chat export was read aloud after the bracketed timestamp and heard as a stretched word, which kept a right take failed; a label at the start of a piece that began with a bracketed note is now left out of the engine text together with the note, while a colon in ordinary speech stays.
 
 - **A long direction in square brackets is a note, not speech**: the text handed to the engine removed bracketed notes only up to 80 characters, so a longer direction like «[speaking very slowly, softly, with heartfelt gratitude, with standard Russian pronunciation]» was read aloud, counted by the check and made the take fail (stretched word, gap) — a pasted block could not pass the check. Bracketed notes up to 300 characters are now left out of the engine text, and the verdict is built from that text, so only the speech is voiced and judged.
