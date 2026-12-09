@@ -4802,6 +4802,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "speech-engines"
+version = "0.5.0"
+dependencies = [
+ "acpp-server",
+ "dub-tcpp",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "speech-i18n"
 version = "0.5.0"
 dependencies = [
@@ -4869,6 +4879,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "speech-engines",
  "speech-i18n",
  "speech-setup",
  "speech-sys",

@@ -4,7 +4,7 @@
 //! model frees its memory there. At the Rust layer it behaves like Higgs — clone-or-own-voice, options, streaming — so
 //! the dispatch in `tts_host` reuses the Higgs path; only the engine id and the model file differ.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,11 +12,7 @@ use std::time::Duration;
 use acpp_server::{Backend, Flow, Server, SpeechRequest, VoiceRef};
 use serde_json::{Map, Value};
 
-/// The folder of the weights inside the models root.
-pub const DIR: &str = "audio8";
-pub const ENGINE: &str = "audio8";
-/// The single GGUF the server reads (the Realistic-Air package, q8_0).
-pub const GGUF: &str = "Audio8-TTS-Realistic-Air-Q8_0.gguf";
+pub use speech_engines::audio8::*;
 
 /// The model ends every phrase with one codec frame (2048 samples at 44.1 kHz) that is not speech: after the voice
 /// has died away it holds a burst, heard as a click at the end of the take.
@@ -29,18 +25,6 @@ fn spoken(len: usize, rate: u32) -> usize {
 }
 /// The longest wait for the next piece of a phrase; the first one also waits for the model to load.
 const SPEECH_STALL: Duration = Duration::from_secs(120);
-
-pub fn dir(models_root: &Path) -> PathBuf {
-    models_root.join(DIR)
-}
-
-pub fn gguf(models_root: &Path) -> PathBuf {
-    dir(models_root).join(GGUF)
-}
-
-pub fn installed(models_root: &Path) -> bool {
-    gguf(models_root).is_file()
-}
 
 /// Audio8 TTS on the audio.cpp server; dropping it frees its memory there.
 pub struct Model {

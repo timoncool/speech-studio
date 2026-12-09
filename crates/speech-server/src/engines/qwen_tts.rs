@@ -3,29 +3,14 @@
 //! adapter on the talker applied beside its quantised weights.
 
 use std::ffi::{c_char, c_void, CStr, CString};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use acpp_server::asset::Build;
 use libloading::Library;
 
-pub const ENGINE: &str = "qwen3-tts";
-/// The Base talker with the Russian stress adapter: a clone that reads U+0301 after the stressed vowel.
-pub const ENGINE_STRESS: &str = "qwen3-tts-ru";
-/// siriusfreak/qwen3-tts-12hz-1.7b-ru-stress-cf `lora/adapter.safetensors`: r 16, alpha 32 on the Base talker.
-pub const STRESS_LORA: &str = "qwen-talker-1.7b-base-ru-stress-lora.safetensors";
-const STRESS_LORA_SCALE: f32 = 32.0 / 16.0;
-/// The longest reference the stress adapter clones from: trained on short clips, it ends phrases early after a longer one.
-pub const STRESS_REF_SECS: f64 = 10.0;
-/// The folder of the weights and the library inside the models root.
-pub const DIR: &str = "qwen3-tts";
-pub const CODEC: &str = "qwen-tokenizer-12hz-Q8_0.gguf";
-/// Talker quantisations, the first the default (Q4_K_M, as GGUF models go here): the CustomVoice talker speaks the
-/// named speakers, the Base talker clones a reference.
-pub const QUANTS: &[(&str, &str, &str)] = &[
-    ("Q4_K_M", "qwen-talker-1.7b-customvoice-Q4_K_M.gguf", "qwen-talker-1.7b-base-Q4_K_M.gguf"),
-    ("Q8_0", "qwen-talker-1.7b-customvoice-Q8_0.gguf", "qwen-talker-1.7b-base-Q8_0.gguf"),
-];
+pub use speech_engines::qwen::*;
+
 #[cfg(windows)]
 pub const LIBRARY: &str = "qwen.dll";
 #[cfg(target_os = "linux")]
@@ -33,20 +18,6 @@ pub const LIBRARY: &str = "libqwen.so";
 /// macOS: the CPU backend and Metal are linked into the library, so no device has a module beside it.
 #[cfg(target_os = "macos")]
 pub const LIBRARY: &str = "libqwen.dylib";
-/// The speakers of the CustomVoice checkpoints with the native language the model card gives them.
-pub const SPEAKERS: &[(&str, &str, &str, &str, &str)] = &[
-    ("vivian", "Vivian", "female", "zh", "Bright, slightly edgy young female voice."),
-    ("serena", "Serena", "female", "zh", "Warm, gentle young female voice."),
-    ("uncle_fu", "Uncle Fu", "male", "zh", "Seasoned male voice with a low, mellow timbre."),
-    ("dylan", "Dylan", "male", "zh", "Youthful Beijing male voice with a clear, natural timbre."),
-    ("eric", "Eric", "male", "zh", "Lively Chengdu male voice with a slightly husky brightness."),
-    ("ryan", "Ryan", "male", "en", "Dynamic male voice with strong rhythmic drive."),
-    ("aiden", "Aiden", "male", "en", "Sunny American male voice with a clear midrange."),
-    ("ono_anna", "Ono Anna", "female", "ja", "Playful Japanese female voice with a light, nimble timbre."),
-    ("sohee", "Sohee", "female", "ko", "Warm Korean female voice with rich emotion."),
-];
-pub const LANGS: &[&str] = &["ru", "en", "zh", "ja", "ko", "de", "fr", "es", "pt", "it"];
-pub const SAMPLE_RATE: u32 = 24_000;
 const ABI_VERSION: i32 = 7;
 const STATUS_CANCELLED: i32 = -5;
 
@@ -216,10 +187,6 @@ pub struct Say<'a> {
     pub max_new_tokens: i32,
 }
 
-pub fn dir(models_root: &Path) -> PathBuf {
-    models_root.join(DIR)
-}
-
 /// The ggml backend module of a device the library loads beside itself; the CPU one ships with the library.
 #[cfg(windows)]
 fn module(build: Build) -> Option<&'static str> {
@@ -281,17 +248,6 @@ pub fn is_engine(id: &str) -> bool {
     id == ENGINE || id == ENGINE_STRESS
 }
 
-pub fn talker(models_root: &Path, quant: &str, clone: bool) -> Option<PathBuf> {
-    QUANTS.iter().find(|(q, _, _)| *q == quant).map(|(_, custom, base)| dir(models_root).join(if clone { base } else { custom }))
-}
-
-/// The library, the codec and the talker of `quant` for named speakers (`clone` false) or for cloning, with the
-/// stress adapter when `stress`.
-/// The VoiceDesign talker of a quantisation.
-pub fn design_talker(models_root: &Path, quant: &str) -> PathBuf {
-    dir(models_root).join(format!("qwen-talker-1.7b-voicedesign-{quant}.gguf"))
-}
-
 /// The engine, its codec and the VoiceDesign talker of the quantisation are on disk.
 pub fn design_installed(models_root: &Path, quant: &str) -> bool {
     library_installed(models_root) && dir(models_root).join(CODEC).is_file() && design_talker(models_root, quant).is_file()
@@ -307,23 +263,6 @@ pub fn installed(models_root: &Path, quant: &str, clone: bool, stress: bool) -> 
 
 fn cstring(s: &str, what: &str) -> Result<CString, String> {
     CString::new(s).map_err(|_| format!("qwen3-tts: {what} contains NUL"))
-}
-
-/// The upstream language name the ABI reads; `None` lets the model infer it.
-fn lang_name(code: &str) -> Option<&'static str> {
-    Some(match code {
-        "ru" => "russian",
-        "en" => "english",
-        "zh" => "chinese",
-        "ja" => "japanese",
-        "ko" => "korean",
-        "de" => "german",
-        "fr" => "french",
-        "es" => "spanish",
-        "pt" => "portuguese",
-        "it" => "italian",
-        _ => return None,
-    })
 }
 
 unsafe extern "C" fn chunk_trampoline(samples: *const f32, n: i32, user: *mut c_void) -> bool {
@@ -487,6 +426,7 @@ unsafe fn last_error(api: &Api) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn languages_map_to_the_names_the_library_reads() {

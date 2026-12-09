@@ -11,36 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-pub const CRISPERWHISPER: &str = "crisperwhisper";
-pub const DIAR: &str = "nemotron-diar";
-pub const HIGGS: &str = "higgs";
-pub const NEMOTRON: &str = "nemotron";
-pub const PARAKEET: &str = "parakeet-v3";
-pub const GIGAAM: &str = "gigaam-v4";
-pub const GIGAAM_MULTILINGUAL: &str = "gigaam-multilingual";
-pub const SUPERTONIC: &str = "supertonic";
-pub const AUDIO8: &str = "audio8";
-
-/// The models of transcribe.cpp's catalogue the server runs, reading their GGUF in place: Parakeet TDT v3, Nemotron
-/// 3.5 and GigaAM v4 and Multilingual v2. Parakeet Ultra stays on transcribe.cpp: audio.cpp does not read its built-in
-/// VAD head.
-pub const SERVER_ASR: [&str; 4] = [PARAKEET, NEMOTRON, GIGAAM, GIGAAM_MULTILINGUAL];
-
-/// The live entry of a model that recognises speech as it is spoken on the server (`Server::live_asr`): GigaAM v4 and
-/// Multilingual, by the id of their whole-file entry. The same GGUF, its Zapformer encoder run chunk by chunk.
-pub fn live_id(id: &str) -> Option<&'static str> {
-    match id {
-        GIGAAM => Some("gigaam-v4-live"),
-        GIGAAM_MULTILINGUAL => Some("gigaam-multilingual-live"),
-        _ => None,
-    }
-}
-
-/// How far ahead GigaAM's live encoder looks, ms: the first words come about a chunk after they are said.
-const LIVE_FUTURE_MS: u32 = 320;
-
-/// The CrisperWhisper folder under the models root (the Hugging Face repository as it is; audio.cpp reads the folder).
-pub const CRISPERWHISPER_DIR: &str = "crisperwhisper2-turbo";
+pub use speech_engines::acpp::*;
 
 /// How long a start may take before the server answers `/health` (it loads no model at start).
 const READY_WITHIN: Duration = Duration::from_secs(60);
@@ -67,12 +38,6 @@ pub fn missing_libraries(repo_root: &Path, build: Build) -> Vec<&'static str> {
     acpp_server::asset::missing_libraries(build, &[&beside, &cuda13, &cuda12])
 }
 
-/// The CrisperWhisper folder: env SPEECH_STUDIO_CRISPERWHISPER (a copy kept elsewhere, read only), else
-/// `<models>/crisperwhisper2-turbo`.
-pub fn crisperwhisper_dir(models_root: &Path) -> PathBuf {
-    std::env::var_os("SPEECH_STUDIO_CRISPERWHISPER").map(PathBuf::from).unwrap_or_else(|| models_root.join(CRISPERWHISPER_DIR))
-}
-
 /// Nemotron 3 Diarization, which the server reads as it is: env SPEECH_STUDIO_SORTFORMER, else
 /// `<models>/nemotron-diar/nemotron3_diar_v3.onnx`.
 pub fn diar_onnx(models_root: &Path) -> PathBuf {
@@ -81,23 +46,10 @@ pub fn diar_onnx(models_root: &Path) -> PathBuf {
         .unwrap_or_else(|| models_root.join(dub_asr::DIAR_MODEL_DIR).join(dub_asr::DIAR_MODEL_FILE))
 }
 
-/// Whether CrisperWhisper is downloaded (the Hugging Face repository folder as it is).
-pub fn crisperwhisper_installed(models_root: &Path) -> bool {
-    crisperwhisper_dir(models_root).join("model.safetensors").is_file()
-}
-
 /// The Higgs GGUF of the quantization the settings pick.
 pub fn higgs_gguf(models_root: &Path) -> PathBuf {
     let (dir, quant) = crate::engines::models::resolve_tts(models_root, &crate::engines::models::load_selection(models_root));
     dir.join(format!("{quant}.gguf"))
-}
-
-/// The model id of Smart Turn v3.2 on the server.
-pub const SMART_TURN: &str = "smart-turn";
-
-/// Smart Turn v3.2's GGUF (component `smart-turn`).
-pub fn smart_turn_gguf(models_root: &Path) -> PathBuf {
-    models_root.join("smart-turn").join("smart-turn-v3.2-f32.gguf")
 }
 
 /// Whether the speech in `wav` (16 kHz mono, the phrase's last seconds up to its end) sounds like a finished turn, by
@@ -114,58 +66,16 @@ pub fn turn_finished(repo_root: &Path, models_root: &Path, wav: &Path, threshold
     Ok((p > threshold, p))
 }
 
-/// Every model the server can carry now. A model whose files are not on disk stays out: the server reads each
-/// configured model's contract when it starts, and one missing file would stop all of them.
+/// Every model the server can carry now: the catalogue of `speech_engines::acpp`, with Higgs at the quantization the
+/// settings pick and the diarization ONNX its constants name, each left out when its file is not on disk.
 fn models(models_root: &Path) -> Vec<ModelEntry> {
-    let mut out = Vec::new();
-    if crisperwhisper_installed(models_root) {
-        out.push(ModelEntry::crisperwhisper(CRISPERWHISPER, &crisperwhisper_dir(models_root)));
-    }
     let higgs = higgs_gguf(models_root);
-    if higgs.is_file() {
-        out.push(ModelEntry::higgs_tts(HIGGS, &higgs));
-    }
     let diar = diar_onnx(models_root);
-    if diar.is_file() {
-        out.push(ModelEntry::nemotron_3_diar(DIAR, &diar));
-    }
-    if crate::engines::supertonic::installed(models_root) {
-        out.push(ModelEntry::supertonic(SUPERTONIC, &crate::engines::supertonic::dir(models_root)));
-    }
-    if crate::engines::audio8::installed(models_root) {
-        out.push(ModelEntry::audio8_tts(AUDIO8, &crate::engines::audio8::gguf(models_root)));
-    }
-    let turn = smart_turn_gguf(models_root);
-    if turn.is_file() {
-        out.push(ModelEntry {
-            id: SMART_TURN.to_string(),
-            family: "smart_turn".into(),
-            path: turn,
-            task: "turn".into(),
-            mode: acpp_server::Mode::Offline,
-            load_options: Map::new(),
-            session_options: Map::new(),
-            default_request_options: Map::new(),
-            busy_timeout_ms: None,
-            output_rate: None,
-        });
-    }
-    // the transcribe.cpp GGUFs, which audio.cpp reads in place
-    for id in SERVER_ASR {
-        let Some(model) = crate::engines::tcpp_asr::model(id) else { continue };
-        let gguf = dub_asr::tcpp::model_path(models_root, model);
-        if gguf.is_file() {
-            out.push(match id {
-                NEMOTRON => ModelEntry::nemotron_asr(id, &gguf),
-                GIGAAM | GIGAAM_MULTILINGUAL => ModelEntry::gigaam_asr(id, &gguf),
-                _ => ModelEntry::parakeet_tdt(id, &gguf),
-            });
-            if let Some(live) = live_id(id) {
-                out.push(ModelEntry::gigaam_asr_live(live, &gguf, None, LIVE_FUTURE_MS));
-            }
-        }
-    }
-    out
+    speech_engines::acpp::server_models(
+        models_root,
+        higgs.is_file().then_some(higgs.as_path()),
+        diar.is_file().then_some(diar.as_path()),
+    )
 }
 
 fn config(repo_root: &Path, models_root: &Path, build: Build) -> ServerConfig {
