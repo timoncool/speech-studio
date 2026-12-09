@@ -1491,6 +1491,10 @@ pub fn timeline(project: &SpeechProject) -> Vec<Value> {
                 // export with written pauses keeps it as recorded: put back only what the text asked for beyond that.
                 // A repaired take has no tidy of its own and its raw duration already carries the whole pause.
                 let Some(tidy) = t.tidy else { return t.duration };
+                // The written pause is in the unfitted timeline: the take was fitted to its cue, and a fitted pause is the
+                // written one divided by the speed the whole waveform was played at, both for the 1.2 s threshold and for
+                // the amount the tidy removed down to 0.6 s.
+                let pace = if t.fit_stretch.is_finite() && t.fit_stretch > 0.0 { t.fit_stretch } else { 1.0 };
                 // Only an interior pause is shortened by the tidy; a leading or trailing one is edge silence, which both
                 // trimmers cut to the edge margin alike, so it must not be put back.
                 let pieces = stx::pieces(&b.text);
@@ -1502,7 +1506,7 @@ pub fn timeline(project: &SpeechProject) -> Vec<Value> {
                     .filter(|(i, _)| first.is_some_and(|f| *i > f) && last.is_some_and(|l| *i < l))
                     .filter_map(|(_, piece)| match piece {
                         Piece::Pause(ms) => {
-                            let secs = *ms as f64 / 1000.0;
+                            let secs = *ms as f64 / 1000.0 / pace;
                             (secs > 1.2).then_some(secs - 0.6)
                         }
                         _ => None,
@@ -2787,9 +2791,14 @@ mod tests {
         // a pause at the edge is edge silence, which both trimmers cut alike: nothing is put back for it either
         project.chapters[0].blocks[0].text = "[pause 2s] Да.".into();
         assert_eq!(end(&project), 1.6);
-        // a take made with the preserving policy carries the length the export uses
-        project.chapters[0].blocks[0].takes[0].tidy_pauses = Some(2.4);
+        // a take fitted to its cue measures the pause after its speed: 2 s at 1.25× is 1.6 s, of which the tidy kept 0.6
+        project.chapters[0].blocks[0].text = "Да. [pause 2s] Нет.".into();
+        project.chapters[0].blocks[0].takes[0].tidy = Some(1.4);
+        project.chapters[0].blocks[0].takes[0].fit_stretch = 1.25;
         assert_eq!(end(&project), 2.4);
+        // a take made with the preserving policy carries the length the export uses
+        project.chapters[0].blocks[0].takes[0].tidy_pauses = Some(2.3);
+        assert_eq!(end(&project), 2.3);
     }
 
     #[test]
