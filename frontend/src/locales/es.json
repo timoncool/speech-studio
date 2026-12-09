@@ -116,6 +116,8 @@
     "theme_light": "Claro",
     "vram": "Memoria de vídeo",
     "idleUnload": "Descargar el modelo de locución tras inactividad",
+    "keepTts": "Mantener el modelo de voz en memoria",
+    "keepTtsHint": "No descargar el modelo de voz cuando el reconocimiento, la separación o el director necesita su sitio en la VRAM: un libro largo se locuta más rápido, pero en una tarjeta pequeña esas etapas pueden esperar o fallar.",
     "idleUnloadHint": "Libera la tarjeta gráfica para otros programas; la siguiente locución vuelve a cargar el modelo (unos segundos).",
     "idleNever": "Nunca",
     "idleMinutes": "{{n}} min"

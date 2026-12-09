@@ -199,6 +199,7 @@ pub fn is_selection_key(key: &str) -> bool {
             | "assistant"       // кто отвечает в панели «Ассистент»: openrouter (модель на ключе) или agent (подключённый MCP-агент)
             | "assistant_model" // модель OpenRouter ассистента
             | "tts_idle_unload_min" // через сколько минут простоя выгружать модель озвучки (0 — никогда)
+            | "tts_keep_loaded" // "1" — держать модель озвучки в памяти, даже когда распознавание, разделение или режиссёр просят места
             | "live_interrupt"  // кто обрывает речь студии, когда человек говорит поверх: always | agent | never
             | "live_interrupt_ms" // сколько ждать решения агента, мс, прежде чем студия замолчит сама
             | "live_echo_guard" // как Live не слышит саму студию: gate | duplex | text
@@ -225,6 +226,7 @@ pub fn is_selection_value(key: &str, value: &str) -> bool {
         "assistant" => matches!(value, "openrouter" | "agent"),
         "cloud_ok_speech" | "cloud_ok_listening" | "cloud_ok_director" | "cloud_ok_assistant" | "clone_terms_ok" => matches!(value, "0" | "1"),
         "tts_idle_unload_min" => matches!(value, "0" | "5" | "15" | "30" | "60"),
+        "tts_keep_loaded" => matches!(value, "0" | "1"),
         "qwen_tts_quant" => crate::engines::qwen_tts::QUANTS.iter().any(|(q, _, _)| *q == value),
         "voice_clean" => matches!(value, "0" | "1"),
         "gpu_index" => value == "auto" || value.parse::<u32>().is_ok_and(|i| i < 64),
@@ -891,6 +893,8 @@ mod secret_tests {
         assert!(is_selection_key("or_llm_on") && is_selection_key("llm_provider") && is_selection_key("srv_url"));
         assert!(!is_selection_key("proxy_on") && !is_selection_key("proxy_mode"), "the proxy changes only through its form");
         assert!(is_selection_value("vision_provider", "server") && !is_selection_value("llm_provider", "ollama"));
+        assert!(is_selection_value("tts_keep_loaded", "1") && is_selection_value("tts_keep_loaded", "0"));
+        assert!(!is_selection_value("tts_keep_loaded", "2") && !is_selection_value("tts_keep_loaded", ""));
     }
 }
 
