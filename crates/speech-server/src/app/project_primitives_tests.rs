@@ -80,12 +80,17 @@ fn saving_old_projects_keeps_the_layout_timestamps_and_revisions() {
     assert_eq!(crate::listening::load(root.path(), &heard_pid).unwrap(), heard);
     assert_eq!(super::revisions::revision(&spoken_pid), spoken_rev + 1);
     assert_eq!(super::revisions::revision(&heard_pid), heard_rev + 1);
-    for path in [speech_path, listening_path] {
-        let json: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for (path, files) in [(&speech_path, 2), (&listening_path, 1)] {
+        let json: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         assert_eq!(json["created"], 1_700_000_123_u64);
         assert_eq!(path.file_name().unwrap(), "project.json");
-        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+        // у проекта со словарём рядом лежит его словарь, у записи без словаря — только project.json
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), files);
     }
+    let thin: Value = serde_json::from_slice(&fs::read(&speech_path).unwrap()).unwrap();
+    assert!(thin["dictionary"].as_array().is_some_and(|rules| rules.is_empty()), "the dictionary moved out of project.json");
+    let moved: Value = serde_json::from_slice(&fs::read(speech_path.parent().unwrap().join("dictionary.json")).unwrap()).unwrap();
+    assert_eq!(moved[0]["id"], "old-rule:ё", "the project's rules are in its own file");
     assert_eq!(heard.made.as_ref().unwrap().at, 1_700_000_456);
     assert_eq!(spoken.blocks().next().unwrap().takes[0].created, 1_700_000_456);
 }

@@ -128,6 +128,18 @@ pub(super) fn tools() -> Vec<Tool> {
             call: |args| get(project_path(args, "/unknown-words")?),
         },
         Tool {
+            name: "project_dictionary_get",
+            description: "The pronunciation dictionary of one project: its own entries in the order they apply, before the studio's global dictionary (dictionary_get). Each entry has find, say, kind (word, regex or phonemes), whole_word, case_sensitive, lang, voice, engine, enabled and review.",
+            schema: project_only,
+            call: |args| get(project_path(args, "/dictionary")?),
+        },
+        Tool {
+            name: "project_dictionary_set",
+            description: "Save a project's own pronunciation dictionary whole (entries as project_dictionary_get gives them; the studio's global dictionary is dictionary_set). The window reads a project without its dictionary, so rules of a project are changed with this tool, not with project_update.",
+            schema: || object(json!({ "pid": pid(), "entries": { "type": "array", "items": { "type": "object" } } }), &["pid", "entries"]),
+            call: |args| send(Method::PUT, project_path(args, "/dictionary")?, json!({ "entries": args.get("entries").cloned().unwrap_or(Value::Array(Vec::new())) })),
+        },
+        Tool {
             name: "dictionary_try",
             description: "Hear a pronunciation rule before saving it: the phrase is voiced without and with the rule (an entry as dictionary_set takes it: find, say, kind word, regex or phonemes, whole_word, case_sensitive) in the project's engine and voice (or voice). A job: follow it with studio_wait; its result names the file, which dictionary_try_file gives.",
             schema: || object(json!({ "pid": pid(), "phrase": { "type": "string" }, "rule": { "type": "object", "properties": { "find": { "type": "string" }, "say": { "type": "string" }, "kind": { "type": "string", "enum": ["word", "regex", "phonemes"] }, "whole_word": { "type": "boolean" }, "case_sensitive": { "type": "boolean" } }, "required": ["find", "say"], "description": "one dictionary entry" }, "voice": { "type": "string" } }), &["pid", "phrase", "rule"]),
