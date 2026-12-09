@@ -6,6 +6,10 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+### Fixed
+
+- **A big pronunciation dictionary no longer freezes the window**: the dictionary was compiled into regular expressions on every block and every recount of a project's keys, so an imported word list of a hundred thousand entries — a Wikipedia names file, for one — took minutes of processor time inside the request that asked for it, and the window stopped answering while the process stayed alive. The expressions are now compiled once per dictionary and only for the entries whose word is actually in the text; the same hundred-thousand-entry list is read in about a quarter of a second instead of six minutes, and a project with it opens and voices again.
+
 ## 0.5.0 — 2026-11-10
 
 ### Added

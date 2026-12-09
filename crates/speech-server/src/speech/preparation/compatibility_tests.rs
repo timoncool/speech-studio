@@ -48,7 +48,7 @@ fn prepared_and_fingerprints_match_the_pre_boundary_baseline() {
             case["name"]
         );
         assert_eq!(
-            fingerprint(text, &o, &prep::compile_all(&entries)),
+            fingerprint(text, &o),
             case["fingerprint"].as_str().unwrap(),
             "{}",
             case["name"]
@@ -73,7 +73,7 @@ fn model_choice_and_capabilities_preserve_fingerprints_without_loading_models() 
             ..basic_opts(root.path())
         };
         assert_eq!(
-            fingerprint(case["text"].as_str().unwrap(), &o, &[]),
+            fingerprint(case["text"].as_str().unwrap(), &o),
             case["fingerprint"].as_str().unwrap(),
             "{case}"
         );
@@ -238,7 +238,7 @@ fn common_preparation_accepts_opaque_engine_scope_and_explicit_adapter_data() {
     assert!(p.ignored.accent && p.ignored.phonemes);
     assert!(p.ignored.unknown_tags.is_empty());
     assert_ne!(
-        prep::fingerprint("Привет", &o, &[], Some("caller-owned-stress")),
-        prep::fingerprint("Привет", &o, &[], None)
+        prep::fingerprint("Привет", &o, Some("caller-owned-stress")),
+        prep::fingerprint("Привет", &o, None)
     );
 }

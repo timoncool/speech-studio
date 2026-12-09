@@ -85,7 +85,6 @@ fn preset_of<'a>(engine: &str, voice: Option<&'a str>) -> Option<&'a str> {
 pub fn keys(p: &SpeechPaths, project: &SpeechProject) -> BTreeMap<String, String> {
     let limit = ref_limit(&p.models_root);
     let entries = dictionary(p, project);
-    let compiled = crate::text::prep::compile_all(&entries);
     let mut tags: BTreeMap<(String, Option<String>), String> = BTreeMap::new();
     let mut engines: BTreeMap<String, String> = BTreeMap::new();
     project
@@ -101,7 +100,7 @@ pub fn keys(p: &SpeechPaths, project: &SpeechProject) -> BTreeMap<String, String
                     None => crate::speech::voice_tag(&p.voices_dir, voice.as_deref()),
                 })
                 .clone();
-            let prep = preparation::fingerprint(&b.text, &prep_opts(p, project, project.lang_of(b), own, voice.as_deref(), &entries, project.settings.auto_stress), &compiled);
+            let prep = preparation::fingerprint(&b.text, &prep_opts(p, project, project.lang_of(b), own, voice.as_deref(), &entries, project.settings.auto_stress));
             (b.id.clone(), sp::synth_key(project, b, &tag, &engine, limit, &prep))
         })
         .collect()

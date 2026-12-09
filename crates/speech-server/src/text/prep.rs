@@ -144,7 +144,7 @@ impl Draft {
 
 /// Отпечаток того, что подготовка сделает с блоком помимо самого текста: записи словаря, которые в нём срабатывают,
 /// и включённые слои. Пустой — подготовка текст не трогает (ключ дубля остаётся прежним).
-pub fn fingerprint(text: &str, o: &Opts, compiled: &[(Entry, fancy_regex::Regex)], stress_model: Option<&str>) -> String {
+pub fn fingerprint(text: &str, o: &Opts, stress_model: Option<&str>) -> String {
     let lang = block_lang(text, o.lang);
     let scope = Scope {
         lang: &lang,
@@ -153,14 +153,21 @@ pub fn fingerprint(text: &str, o: &Opts, compiled: &[(Entry, fancy_regex::Regex)
     };
     let mut h = blake3::Hasher::new();
     let mut any = false;
-    for (e, re) in compiled.iter().filter(|(e, _)| e.applies(&scope)) {
+    let compiled = pron_dict::compiled(o.entries);
+    let lowered = text.to_lowercase();
+    for index in compiled.candidates(&lowered) {
+        let slot = &compiled.slots[index];
+        if !slot.entry.applies(&scope) {
+            continue;
+        }
+        let Ok(re) = slot.regex() else { continue };
         if re.is_match(text).unwrap_or(false) {
             any = true;
-            for part in [&e.kind, &e.find, &e.say] {
+            for part in [&slot.entry.kind, &slot.entry.find, &slot.entry.say] {
                 h.update(part.as_bytes());
                 h.update(b"\x1f");
             }
-            h.update(&[e.case_sensitive as u8, e.whole_word as u8]);
+            h.update(&[slot.entry.case_sensitive as u8, slot.entry.whole_word as u8]);
         }
     }
     if lang == "ru" && o.normalize && text.chars().any(|c| c.is_ascii_digit() || matches!(c, '$' | '€' | '£' | '₽' | '%')) {
@@ -177,13 +184,6 @@ pub fn fingerprint(text: &str, o: &Opts, compiled: &[(Entry, fancy_regex::Regex)
     } else {
         String::new()
     }
-}
-
-pub fn compile_all(entries: &[Entry]) -> Vec<(Entry, fancy_regex::Regex)> {
-    entries
-        .iter()
-        .filter_map(|e| pron_dict::compile(e).ok().map(|re| (e.clone(), re)))
-        .collect()
 }
 
 #[cfg(test)]
@@ -231,10 +231,9 @@ mod tests {
             say: "котик".into(),
             ..Default::default()
         }];
-        let compiled = compile_all(&entries);
-        assert_eq!(fingerprint("Привет, мир", &opts(&entries), &compiled, None), "");
-        assert_ne!(fingerprint("Привет, кот", &opts(&entries), &compiled, None), "");
-        assert_ne!(fingerprint("Привет, 5 мир", &opts(&entries), &compiled, None), "");
-        assert_ne!(fingerprint("Привет, мир", &opts(&entries), &compiled, Some("tiny2")), "");
+        assert_eq!(fingerprint("Привет, мир", &opts(&entries), None), "");
+        assert_ne!(fingerprint("Привет, кот", &opts(&entries), None), "");
+        assert_ne!(fingerprint("Привет, 5 мир", &opts(&entries), None), "");
+        assert_ne!(fingerprint("Привет, мир", &opts(&entries), Some("tiny2")), "");
     }
 }
