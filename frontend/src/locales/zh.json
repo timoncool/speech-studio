@@ -1074,6 +1074,8 @@
     "projectVoice": "项目声音",
     "voiceAsProject": "与项目相同",
     "voiceFor": "{{speaker}} 的声音",
+    "chapterVoice": "章节声音",
+    "chapterVoiceHint": "一次为该章节的所有块设置此声音：整章可用另一位旁白；单个块仍可单独指定声音。",
     "chapter": "章节",
     "exported": "已保存：{{file}}",
     "settingsTitle": "项目设置",

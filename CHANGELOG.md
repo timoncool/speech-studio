@@ -10,6 +10,8 @@ release notes on GitHub are taken from the release's section.
 
 - **Chapters can be marked in the text**: the new «by chapter marks» split opens a chapter at a line starting with `#` (the rest of the line is its title) or at a line of `---`; an export by chapters gives a file per chapter, with the chapter titles in the names, so one big text becomes the audio files of a book (#55).
 
+- **A chapter speaks with its own voice**: the heading of each chapter of a multi-chapter book has a voice picker that sets that voice on all the blocks of the chapter at once (or back to the cast's), so chapters can have different narrators without recreating the project; a single block can still be given its own voice (#55).
+
 - **Each imported file is a chapter**: a project made from files keeps one chapter per file (named by the file), its text cut by the chosen split mode; an export by chapters now gives a file per source file, so a book imported from separate chapters exports as separate audio files (#55).
 
 ## 0.5.0 — 2026-11-10

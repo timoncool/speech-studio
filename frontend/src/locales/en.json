@@ -1074,6 +1074,8 @@
     "projectVoice": "Voice of the project",
     "voiceAsProject": "as the project's",
     "voiceFor": "Voice of {{speaker}}",
+    "chapterVoice": "Chapter voice",
+    "chapterVoiceHint": "Sets that voice on every block of the chapter at once: a whole chapter can have another narrator; a block can still be given its own voice.",
     "chapter": "Chapter",
     "exported": "Saved: {{file}}",
     "settingsTitle": "Project settings",
