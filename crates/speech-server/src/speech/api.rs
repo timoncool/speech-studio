@@ -52,8 +52,11 @@ fn summary(p: &SpeechPaths, dir: &Path) -> Option<Value> {
     if kind == sp::KIND {
         let mut project: SpeechProject = serde_json::from_value(v).ok()?;
         // словарь проекта лежит рядом отдельным файлом: без него ключ дубля не совпадёт и готовый блок выглядел бы
-        // устаревшим
-        crate::speech::attach_dictionary(&p.workspace, &pid, &mut project).ok()?;
+        // устаревшим. Нечитаемый словарь не прячет проект из списка: карточка остаётся, а причина видна в её поле —
+        // счёт «готовых» при этом может быть занижен.
+        if let Err(e) = crate::speech::attach_dictionary(&p.workspace, &pid, &mut project) {
+            card["dictionary_error"] = json!(e);
+        }
         let keys = speech_jobs::keys(p, &project);
         let total = project.blocks().filter(|b| !b.hidden && !sp::says_nothing(&b.text)).count();
         let ready = project.blocks().filter(|b| sp::status(b, keys.get(&b.id).map(String::as_str).unwrap_or("")) == "ready").count();
@@ -701,6 +704,22 @@ mod summary_tests {
         crate::speech::save(&p.workspace, pid, &project).unwrap();
         let card = summary(&p, &p.workspace.join(pid)).unwrap();
         assert_eq!((card["blocks"].clone(), card["ready"].clone()), (json!(1), json!(1)));
+    }
+
+    /// An unreadable dictionary keeps the project in the list: the ready count may be off, but the card names the reason.
+    #[tokio::test]
+    async fn a_broken_dictionary_keeps_the_card_and_names_the_error() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::AppState::new(root.path());
+        let p = paths(&state);
+        let project = sp::from_text("P", "Замок стоял.", "Narrator");
+        let pid = "card2";
+        crate::speech::save(&p.workspace, pid, &project).unwrap();
+        std::fs::write(p.workspace.join(pid).join("dictionary.json"), b"{ not a dictionary").unwrap();
+        let card = summary(&p, &p.workspace.join(pid)).expect("the project stays in the list");
+        assert_eq!((card["blocks"].clone(), card["name"].clone()), (json!(1), json!("P")));
+        let error = card["dictionary_error"].as_str().expect("the card names the unreadable dictionary");
+        assert!(error.contains("dictionary.json"), "{error}");
     }
 }
 
