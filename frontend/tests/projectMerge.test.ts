@@ -119,6 +119,26 @@ describe("the window's edits on top of a project a job saved meanwhile", () => {
     expect(rebaseProject(base, local, server).chapters[0].blocks.map((b) => b.id)).toEqual(["a", "c"]);
   });
 
+  it("keeps a block voice with the engine it was chosen for when another author changed the block's engine", () => {
+    // This window changed the block's Supertonic preset F1 -> M2 while another window switched the block to Qwen with its
+    // own voice: saving M2 under qwen3-tts would be a voice that engine does not have.
+    const base = project([{ ...block("a", "one"), engine: null, voice: "F1" }]);
+    const local = project([{ ...block("a", "one"), engine: null, voice: "M2" }]);
+    const server = project([{ ...block("a", "one"), engine: "qwen3-tts", voice: "vivian" }]);
+    const merged = rebaseProject(base, local, server).chapters[0].blocks[0];
+    expect(merged.engine).toBe("qwen3-tts");
+    expect(merged.voice).toBe("vivian");
+  });
+
+  it("keeps the project voice with the engine it was chosen for when another author changed the engine", () => {
+    const base = project([block("a", "one")], { settings: settings({ engine: "supertonic", voice: "F1" }) });
+    const local = project([block("a", "one")], { settings: settings({ engine: "supertonic", voice: "M2" }) });
+    const server = project([block("a", "one")], { settings: settings({ engine: "qwen3-tts", voice: "vivian" }) });
+    const merged = rebaseProject(base, local, server);
+    expect(merged.settings.engine).toBe("qwen3-tts");
+    expect(merged.settings.voice).toBe("vivian");
+  });
+
   it("keeps a voice with the engine it belongs to when another author changed the engine", () => {
     // This window changed Anna's Supertonic preset F1 -> M2 while another window switched Anna to Higgs and cleared the
     // preset: saving M2 with Higgs would be a voice Higgs cannot use.

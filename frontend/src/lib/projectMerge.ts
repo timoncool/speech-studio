@@ -61,6 +61,9 @@ function mergeBlock(base: Block, local: Block, server: Block): Block {
   // A pin the window just added is a choice of its take the same way an approval is: the job's newer selection must not
   // be what playback and export use while the pin names another take.
   if (!same(local.pinned ?? null, base.pinned ?? null) && local.pinned != null && nums.has(local.pinned)) out.active = local.pinned;
+  // A voice belongs to the engine it was chosen for: when the engine the merge keeps is not the one this window chose the
+  // voice under (another author set the engine meanwhile), the window's voice cannot go with it, so the server's does.
+  if (!same(local.voice ?? null, base.voice ?? null) && !same(out.engine ?? null, local.engine ?? null)) out.voice = server.voice ?? null;
   if (!same(local.ab, base.ab)) out.ab = local.ab;
   else if (server.ab) out.ab = server.ab;
   if (!same(local.word_notes, base.word_notes)) {
@@ -240,6 +243,11 @@ export function rebaseProject(base: SpeechProject, local: SpeechProject, server:
   const serverBlocks = new Map(server.chapters.flatMap((c) => c.blocks).map((b) => [b.id, b]));
   out.chapters = mergeChapters(base.chapters, local.chapters, server.chapters, baseBlocks, serverBlocks);
   out.settings = mergeRecord(base.settings, local.settings, server.settings);
+  // The project's own engine and voice are one choice, like a block's: a voice this window changed cannot be saved under
+  // an engine another author chose meanwhile.
+  if (!same(local.settings.voice ?? null, base.settings.voice ?? null) && !same(out.settings.engine, local.settings.engine)) {
+    out.settings.voice = server.settings.voice ?? null;
+  }
   out.status = server.status;
   out.dictionary = same(local.dictionary, base.dictionary) ? server.dictionary : local.dictionary;
   return out;
