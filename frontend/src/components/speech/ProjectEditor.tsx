@@ -105,18 +105,17 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const runPending = useRef(false);
   const savingNow = useRef(saving);
   // The revision-neutral snapshot the completion autoplay read: the queue plays its remaining blocks from it while the
-  // editor's own copy may still be behind the takes the run wrote.
+  // editor's own copy may still be behind the takes the run wrote, and the copy it was read against.
   const autoplayFresh = useRef<SpeechProject | null>(null);
+  const autoplayBase = useRef<SpeechProject | null>(null);
   useEffect(() => { latestProject.current = project; latestJob.current = job; savingNow.current = saving; }, [project, job, saving]);
-  // The read snapshot serves the autoplay queue only until the editor's own copy changes: a change notice, a save answer
-  // or an edit brings newer playback data (a chosen active take among it), and the queue must follow that, not the read.
-  useEffect(() => { autoplayFresh.current = null; }, [project]);
   // The player's setting is read before the editor's error state: a window whose storage refuses the read says why in
   // that state, and the setting then lasts for the session rather than being quietly off.
   const [storedContinuous] = useState(() => readContinuous(() => window.localStorage));
   const [jobError, setJobError] = useState<string | null>(storedContinuous.error);
   const [playing, setPlaying] = useState<string | null>(null);
   const [playingTake, setPlayingTake] = useState<number | null>(null);
+  const playingTakeNow = useRef(playingTake);
   const [queue, setQueue] = useState<string[]>([]);
   const [settings, setSettings] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -361,9 +360,24 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   useEffect(() => {
     pausedNow.current = paused;
     playingNow.current = playing;
+    playingTakeNow.current = playingTake;
     queueNow.current = queue;
     timelineNow.current = timeline;
   });
+  // The read snapshot serves the autoplay queue until the window's own copy changes something it plays: a take choice for
+  // a block still in the queue retires it, while renaming the project or another unrelated edit keeps the run's takes.
+  useEffect(() => {
+    const base = autoplayBase.current;
+    if (!autoplayFresh.current || !base || !project) return;
+    const before = new Map(blockList(base).map((b) => [b.id, b]));
+    const queued = new Set(queueNow.current);
+    const chosen = blockList(project).some((b) => {
+      if (!queued.has(b.id)) return false;
+      const was = before.get(b.id);
+      return !was || (was.active ?? null) !== (b.active ?? null) || was.takes.length !== b.takes.length;
+    });
+    if (chosen) autoplayFresh.current = null;
+  }, [project]);
   /** Jumps to a moment of the continuous player's scale: the block that holds it plays from its offset on. A drag sends
    * many moments, so the take restarts for the latest one rather than for every step of the slider. A seek while paused
    * loads that block where the moment says and leaves the player paused; a moment inside the pause between two blocks
@@ -406,8 +420,11 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
         return;
       }
       const hold = pausedNow.current && (!!playingNow.current || queueNow.current.length > 0);
-      // The seek's offset is kept time; the player takes file time, so a moved edge adds its cut start.
-      playBlock(block, order.slice(from + 1), undefined, (take.cut ? take.cut[0] : 0) + hit.offset, hold);
+      // A seek within the block that is auditioning another take keeps that take: only the position moves, so the seek's
+      // offset is put on that take's own trim rather than silently bringing the active take back.
+      const audition = playingNow.current === block.id && playingTakeNow.current != null ? playingTakeNow.current : null;
+      const heard = audition != null ? block.takes.find((tk) => tk.n === audition) ?? take : take;
+      playBlock(block, order.slice(from + 1), audition ?? undefined, (heard.cut ? heard.cut[0] : 0) + hit.offset, hold);
       pauseLeft.current = hit.pauseLeft > 0 ? hit.pauseLeft : null;
     }, SEEK_THROTTLE_MS);
   };
@@ -568,6 +585,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     gapLeft.current = null;
     gapWait.current = null;
     autoplayFresh.current = null;
+    autoplayBase.current = null;
     setWaitAt(null);
     if (seekTimer.current !== null) window.clearTimeout(seekTimer.current);
     seekTimer.current = null;
@@ -624,7 +642,18 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     };
     open(12);
   };
-  const changeRate = (r: number) => { rate.current = r; setSpeed(r); if (audio.current) audio.current.playbackRate = r; };
+  const changeRate = (r: number) => {
+    const wait = gapWait.current;
+    if (wait) {
+      // The pause runs on the player's speed: re-time what is left so a speed change mid-gap keeps the project's silence.
+      const left = pauseLeftNow(wait);
+      gapWait.current = startPause(left, r);
+      gapLeft.current = left;
+    }
+    rate.current = r;
+    setSpeed(r);
+    if (audio.current) audio.current.playbackRate = r;
+  };
   const playBlock = useCallback((b: Block, rest: string[], n?: number, at = 0, hold = false) => {
     const take = (n == null ? null : b.takes.find((tk) => tk.n === n)) ?? activeTake(b);
     if (!take) return;
@@ -676,7 +705,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   }, [queue]);
   useEffect(() => {
     if (playing) return;
-    if (!queue.length) { autoplayFresh.current = null; return; }
+    if (!queue.length) { autoplayFresh.current = null; autoplayBase.current = null; return; }
     const p = latestProject.current;
     if (!p) return;
     // A skipped block, or one gone elsewhere, takes no time: it leaves the queue before the pause to the next audible
@@ -695,7 +724,8 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     gapLeft.current = pause;
     // The pause is timed from the moment its wait began; a slice only says when to look at the clock again, so the
     // heard silence is exactly the pause the scale shows, a late timer does not stretch it, and a hold keeps the rest.
-    const wait = startPause(pause);
+    // The player's speed applies to the silence too: the wait runs in real time at `rate`, while `pause` is project time.
+    const wait = startPause(pause, rate.current);
     gapWait.current = wait;
     // The transport draws its own slider through the pause: where the next block starts less what the pause still owes.
     const nextEntry = timelineNow.current.entries.find((e) => e.id === queue[0]) ?? null;
@@ -733,9 +763,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       }
       gapLeft.current = left;
       show(left);
-      timer = window.setTimeout(slice, Math.min(GAP_SLICE_MS, left));
+      timer = window.setTimeout(slice, Math.min(GAP_SLICE_MS, left / cur.rate));
     };
-    timer = window.setTimeout(slice, Math.min(GAP_SLICE_MS, pause));
+    timer = window.setTimeout(slice, Math.min(GAP_SLICE_MS, pause / rate.current));
     return () => window.clearTimeout(timer);
   }, [playing, queue, playBlock, continuous, continuousPause, paused]);
 
@@ -787,6 +817,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
             // The snapshot belongs to the queue that starts now: stopAudio clears the previous session's refs, so it is
             // installed after the reset and serves the blocks after the head.
             autoplayFresh.current = fresh;
+            autoplayBase.current = local;
             playBlock(head, order.slice(order.indexOf(head.id) + 1));
           }
         }

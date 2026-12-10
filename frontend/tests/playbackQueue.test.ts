@@ -55,4 +55,12 @@ describe("what is left of a pause between two blocks", () => {
     expect(pauseRemaining(-100, 1000, 1000)).toBe(0);
     expect(pauseRemaining(100, 1000, 900)).toBe(100);
   });
+
+  it("spends the pause at the speed the player runs at", () => {
+    // A 2× listen hears the project's 300 ms of silence in 150 ms of real time, and a half-speed one in 600 ms.
+    expect(pauseRemaining(300, 1000, 1100, 2)).toBe(100);
+    expect(pauseRemaining(300, 1000, 1150, 2)).toBe(0);
+    expect(pauseRemaining(300, 1000, 1100, 0.5)).toBe(250);
+    expect(pauseRemaining(300, 1000, 1000, 0)).toBe(300);
+  });
 });

@@ -27,23 +27,24 @@ export function dropSkipped(heads: readonly string[], skipped: (id: string) => b
   return at === 0 ? heads : heads.slice(at);
 }
 
-/** A pause between two blocks being waited: its whole length and the moment its wait began. */
-export type PauseWait = { pause: number; began: number };
+/** A pause between two blocks being waited: its project length, when its wait began, and the speed the player runs at. */
+export type PauseWait = { pause: number; began: number; rate: number };
 
-/** Starts the clock of a pause between two blocks. */
-export function startPause(pause: number): PauseWait {
-  return { pause: Math.max(0, Math.round(pause)), began: Date.now() };
+/** Starts the clock of a pause between two blocks: `pause` is project time (what the scale shows), and the wait itself
+ * runs as fast as the player's speed. */
+export function startPause(pause: number, rate = 1): PauseWait {
+  return { pause: Math.max(0, Math.round(pause)), began: Date.now(), rate: rate > 0 ? rate : 1 };
 }
 
 /**
- * What is left of a pause that began at `beganAt`: measured from the time already waited, not from a slice taken off
- * before its timer ran, so a hold keeps exactly the silence the scale still owes and a late timer adds no drift.
+ * What is left of a pause that began at `beganAt`, in project time: the wall time already waited counts at the speed the
+ * player runs at, so a 2× listen hears the project's silence in half the real time. Never negative.
  */
-export function pauseRemaining(ms: number, beganAt: number, now: number): number {
-  return Math.max(0, Math.round(ms) - Math.max(0, now - beganAt));
+export function pauseRemaining(ms: number, beganAt: number, now: number, rate = 1): number {
+  return Math.max(0, Math.round(ms) - Math.max(0, now - beganAt) * (rate > 0 ? rate : 1));
 }
 
-/** The pause still owed now, for the hold or the timer that asks for it. */
+/** The pause still owed now, in project time, for the hold or the timer that asks for it. */
 export function pauseLeftNow(wait: PauseWait): number {
-  return pauseRemaining(wait.pause, wait.began, Date.now());
+  return pauseRemaining(wait.pause, wait.began, Date.now(), wait.rate);
 }
