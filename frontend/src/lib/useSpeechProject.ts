@@ -5,6 +5,7 @@ import { speechApi, type SpeechProject } from "./speech";
 import { listenApi, type ListenProject } from "./listen";
 import { PROJECT_CHANGED, isMine, useChanged } from "./mcpBridge";
 import { errorText } from "./voices";
+import { mergeRead } from "./mergeRead";
 
 const SAVE_DELAY = 500;
 const HISTORY = 100;
@@ -15,28 +16,13 @@ type Doc<T> = {
   put: (pid: string, project: T, base?: number) => Promise<T>;
   /** What of the saved answer the window takes while newer local edits wait to be saved. */
   keep: (cur: T, saved: T) => T;
-  /** The server's own changes (a job's take, its active choice) carried into a locally edited state whose read was not
-   * taken: an edit of a name or a setting is no reason to drop them. */
-  merge: (cur: T, read: T) => T;
+  /** The server's own changes carried into a locally edited state whose read was not taken: `before` is the state the read
+   * started from, `cur` the edited state, `read` the answer. */
+  merge: (before: T, cur: T, read: T) => T;
 };
 
-const SPEECH: Doc<SpeechProject> = {
-  get: speechApi.get,
-  put: speechApi.put,
-  keep: (cur, saved) => ({ ...cur, status: saved.status }),
-  merge: (cur, read) => {
-    const server = new Map(read.chapters.flatMap((c) => c.blocks.map((b) => [b.id, b] as const)));
-    const chapters = cur.chapters.map((c) => ({
-      ...c,
-      blocks: c.blocks.map((b) => {
-        const r = server.get(b.id);
-        return r ? { ...b, takes: r.takes, active: b.active ?? r.active, pinned: b.pinned ?? r.pinned } : b;
-      }),
-    }));
-    return { ...cur, chapters, status: read.status };
-  },
-};
-const LISTEN: Doc<ListenProject> = { get: listenApi.get, put: listenApi.put, keep: (cur) => cur, merge: (cur) => cur };
+const SPEECH: Doc<SpeechProject> = { get: speechApi.get, put: speechApi.put, keep: (cur, saved) => ({ ...cur, status: saved.status }), merge: mergeRead };
+const LISTEN: Doc<ListenProject> = { get: listenApi.get, put: listenApi.put, keep: (cur) => cur, merge: mergeRead };
 
 /**
  * One speech project in the window: read, edited locally, saved after a short pause (a PUT with the revision the
@@ -99,11 +85,11 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
         // a replacement or a newer read has answered since this one started: its project is the one to keep
         if (at !== epoch.current || started !== read.current) return;
         // an edit made while the read was on its way is newer than the read, but the read may carry this window's own
-        // job's take or its active choice: merge those into the edited state instead of dropping them, or the next save
-        // (accepted over the job's, same window) would remove the take's association
+        // job's result (a take, a rewritten chapter, a transcript): merge it into the edited state rather than dropping
+        // it, or the next save (accepted over the job's, same window) would write the old result back
         if (latest.current !== seen) {
           if (latest.current) {
-            const merged = doc.merge(latest.current, p);
+            const merged = seen ? doc.merge(seen, latest.current, p) : latest.current;
             latest.current = merged;
             setProject(merged);
           }

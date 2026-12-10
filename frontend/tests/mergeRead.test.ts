@@ -1,0 +1,59 @@
+import { describe, expect, it } from "vitest";
+import { mergeRead } from "../src/lib/mergeRead";
+
+const take = (n: number, cut: [number, number] | null = null) => ({ n, file: `t${n}.flac`, cut, text: "фраза" });
+const block = (id: string, text: string, takes: ReturnType<typeof take>[] = [], pinned: string | null = null) => ({ id, text, takes, active: takes.length ? takes[0].n : null, pinned });
+const project = (name: string, chapters: { id: string; blocks: ReturnType<typeof block>[] }[]) => ({ name, chapters, status: {} });
+
+describe("a read merged into a locally edited document", () => {
+  it("keeps a local rename and a job's new take", () => {
+    const before = project("Книга", [{ id: "c1", blocks: [block("b1", "Привет.", [take(1)])] }]);
+    const cur = { ...structuredClone(before), name: "Новая книга" };
+    const read = project("Книга", [{ id: "c1", blocks: [block("b1", "Привет.", [take(1), take(2)])] }]);
+    const merged = mergeRead(before, cur, read);
+    expect(merged.name).toBe("Новая книга");
+    expect(merged.chapters[0].blocks[0].takes.map((t) => t.n)).toEqual([1, 2]);
+  });
+
+  it("keeps a locally trimmed take while taking the job's new take", () => {
+    const before = project("Книга", [{ id: "c1", blocks: [block("b1", "Привет.", [take(1)])] }]);
+    const cur = structuredClone(before);
+    cur.chapters[0].blocks[0].takes[0].cut = [0.1, 0.9];
+    const read = project("Книга", [{ id: "c1", blocks: [block("b1", "Привет.", [take(1), take(2)])] }]);
+    const merged = mergeRead(before, cur, read);
+    expect(merged.chapters[0].blocks[0].takes).toHaveLength(2);
+    expect(merged.chapters[0].blocks[0].takes[0].cut).toEqual([0.1, 0.9]);
+  });
+
+  it("keeps an explicit unpin, and a local deletion stays deleted", () => {
+    const before = project("Книга", [{ id: "c1", blocks: [block("b1", "Привет.", [take(1)], "b1"), block("b2", "Пока.")] }]);
+    const cur = structuredClone(before);
+    cur.chapters[0].blocks[0].pinned = null;
+    cur.chapters[0].blocks = [cur.chapters[0].blocks[0]];
+    const read = project("Книга", [{ id: "c1", blocks: [block("b1", "Привет.", [take(1), take(2)], "b1"), block("b2", "Пока.")] }]);
+    const merged = mergeRead(before, cur, read);
+    expect(merged.chapters[0].blocks.map((b) => b.id)).toEqual(["b1"]);
+    expect(merged.chapters[0].blocks[0].pinned).toBeNull();
+    expect(merged.chapters[0].blocks[0].takes).toHaveLength(2);
+  });
+
+  it("takes the job's rewritten chapters when the local edit is not about them", () => {
+    const before = project("Книга", [{ id: "c1", blocks: [block("b1", "Привет.")] }]);
+    const cur = { ...structuredClone(before), name: "Новая книга" };
+    const read = project("Книга", [{ id: "c2", blocks: [block("b9", "Новая сцена."), block("b10", "Ответ.")] }]);
+    const merged = mergeRead(before, cur, read);
+    expect(merged.name).toBe("Новая книга");
+    expect(merged.chapters[0].id).toBe("c2");
+    expect(merged.chapters[0].blocks.map((b) => b.id)).toEqual(["b9", "b10"]);
+  });
+
+  it("merges a Listening transcript the same way", () => {
+    const before = { name: "Запись", lines: [{ id: "l1", text: "раз" }], speakers: {}, made: "" };
+    const cur = { ...structuredClone(before), name: "Новая запись" };
+    const read = { name: "Запись", lines: [{ id: "l1", text: "раз" }, { id: "l2", text: "два" }], speakers: { s1: "Голос" }, made: "done" };
+    const merged = mergeRead(before, cur, read);
+    expect(merged.name).toBe("Новая запись");
+    expect(merged.lines.map((l) => l.id)).toEqual(["l1", "l2"]);
+    expect(merged.made).toBe("done");
+  });
+});
