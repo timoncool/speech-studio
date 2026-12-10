@@ -923,17 +923,14 @@ fn measures_sound(want: &[String], asr_on: bool) -> bool {
 
 /// The written silence the retained part of a take can carry, seconds: a trimmed take keeps only the inserted pauses
 /// between its phrases, since the pauses at its edges were cut away with them. A take that recorded the inserted silence
-/// its sound really has tells that instead: after a repair some of it is cut or replaced.
+/// its sound really has tells that instead: after a repair some of it is cut or replaced, and trimming it afterwards does
+/// not bring the source text's pauses back.
 fn retained_pause(take: &Take, pauses: crate::text::markup::WrittenPause) -> f64 {
-    match (take.cut, take.inserted_silence) {
-        (None, Some(recorded)) => recorded.max(0.0),
-        _ => {
-            if take.cut.is_some() {
-                pauses.inserted_inner_s
-            } else {
-                pauses.inserted_s
-            }
-        }
+    match take.inserted_silence {
+        Some(recorded) if take.cut.is_none() => recorded.max(0.0),
+        Some(recorded) => recorded.max(0.0).min(pauses.inserted_inner_s),
+        None if take.cut.is_some() => pauses.inserted_inner_s,
+        None => pauses.inserted_s,
     }
 }
 
@@ -1004,9 +1001,11 @@ fn prepared_text_of(p: &SpeechPaths, project: &SpeechProject, b: &Block, text: &
 
 /// Whether the projections of a block's sentences add up to the block's own projection: a sentence prepared alone can be
 /// given words the whole block was not (a rule anchored to the block's start, a speaker label only a line's start has),
-/// and a repair by sentence would then voice words the checked take never said.
+/// and a repair by sentence would then voice words the checked take never said. Whitespace is not a difference: a pause
+/// after the last sentence projects to an empty sentence that only adds a space.
 fn sentence_projections_add_up(projected: &[String], whole: &str) -> bool {
-    projected.join(" ") == whole
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    words(&projected.join(" ")) == words(whole)
 }
 
 /// Whether a projection mismatch must abandon a sentence repair: only a plan that voices a sentence again depends on the
@@ -2985,10 +2984,9 @@ mod tests {
         let source: Vec<String> = crate::speech::text::sentences(&b.text).into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
         let projected: Vec<String> = source.iter().map(|s| prepared_text_of(&p, &project, &b, s, false).unwrap().engine_text).collect();
         assert_eq!(projected[1], "Kitten slept.", "alone, the sentence starts where the rule looks");
-        assert!(
-            !sentence_projections_add_up(&projected, &whole),
-            "the sentence words are not the block's: a repair by sentence would say words the checked take never did"
-        );
+        assert!(!sentence_projections_add_up(&projected, &whole));
+        // a pause after the last sentence projects to an empty sentence: its space is not a different projection
+        assert!(sentence_projections_add_up(&["Hello there.".into(), "Good night.".into(), String::new()], "Hello there. Good night."));
         // only a plan that voices a sentence again depends on those words: a cut of the existing sound is kept
         assert!(
             !projection_mismatch_needs_whole(&projected, &whole, &[crate::speech::take_fix::Edit::Cut { from: 1.0, to: 2.0 }]),
@@ -3069,6 +3067,9 @@ mod tests {
         // a take that recorded its own inserted silence tells the check that, not what its text asks for
         let recorded = Take { n: 2, cut: None, inserted_silence: Some(0.5), ..Default::default() };
         assert_eq!(retained_pause(&recorded, pauses), 0.5);
+        // trimming a patched take afterwards must not bring the source text's paces back
+        let trimmed_patch = Take { n: 3, cut: Some([0.1, 2.7]), inserted_silence: Some(0.0), ..Default::default() };
+        assert_eq!(retained_pause(&trimmed_patch, pauses), 0.0);
     }
 
     #[test]
