@@ -1,4 +1,4 @@
-//! Задачи Speech: синтез блоков и экспорт. Синтез перечитывает проект перед каждым блоком и пишет дубль сразу —
+﻿//! Задачи Speech: синтез блоков и экспорт. Синтез перечитывает проект перед каждым блоком и пишет дубль сразу —
 //! правки окна и агента во время озвучки не теряются, а окно видит блоки готовыми по одному. Сырой выход модели —
 //! FLAC в `takes/`. Экспорт склеивает выбранные дубли с паузами (отрицательная — перекрытие), ставит громкость
 //! пресета в два прохода и кодирует в нужный формат; блоки без звука или устаревшие экспорт не пропускает.
@@ -699,6 +699,15 @@ fn keep_edge_pauses(mut samples: Vec<f32>, lead: f64, tail: f64, sr: u32) -> Vec
     samples
 }
 
+/// Where a kept recording's length stands against its block's cue: it is not stretched (the recording is kept as it was
+/// made), but one longer than its slot is marked `fit_over` so the export does not slide the block after it silently.
+pub(crate) fn kept_fit(project: &SpeechProject, b: &Block, clip: f64) -> (f64, bool) {
+    let Some((slot, free, rules)) = cue_slot(project, b) else { return (0.0, false) };
+    let lead = dub_core::fit::lead(clip, &slot, free, &rules);
+    let needed = dub_core::fit::needed(clip, slot.target + lead);
+    (lead, needed > 1.0 + 1e-6)
+}
+
 /// Реф продолжения: дубль предыдущего блока (24 кГц моно) и его видимый текст.
 /// Реф реплики из `refs/` проекта: целиком (продолжение клипа) или его начало до предела рефа.
 fn own_reference(project_dir: &Path, r: &sp::OwnRef, limit: f64) -> Result<(PathBuf, Option<String>), String> {
@@ -857,37 +866,47 @@ fn voice_block(p: &SpeechPaths, pid: &str, id: &str, count: u32, source: &str, p
         let project = crate::speech::load(&p.workspace, pid)?;
         let Some(b) = project.blocks().find(|b| b.id == id).cloned() else { return Ok(made) };
         let key = keys(p, &project).remove(id).unwrap_or_default();
-        let n = b.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
-        let result = synth_block(p, pid, &project, &b, n, None).and_then(|(samples, ignored, mut take)| {
-            let file = format!("{}-{n}.flac", b.id);
-            let path = takes_dir(p, pid).join(&file);
-            write_flac(&samples, &path)?;
-            take.bytes = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
-            take.file = file;
-            take.key = key.clone();
-            take.source = source.into();
-            Ok((take, ignored))
-        });
-        let kept = crate::speech::edit(&p.workspace, pid, |fresh| {
+        // the number seeds and caches the synthesis; the take it makes is numbered under the commit lock, where a
+        // recording imported meanwhile is numbered too
+        let attempt = b.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
+        let result = synth_block(p, pid, &project, &b, attempt, None);
+        let kept = crate::speech::edit(&p.workspace, pid, |fresh| -> Option<Result<(u32, Value), String>> {
             let block = fresh.block_mut(id)?;
             Some(match result {
-                Ok((take, ignored)) => {
-                    block.takes.push(take);
-                    if block.pinned.is_none() {
-                        block.active = Some(n);
+                Ok((samples, ignored, mut take)) => {
+                    let n = block.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
+                    let file = format!("{}-{n}.flac", b.id);
+                    let path = takes_dir(p, pid).join(&file);
+                    let written = write_flac(&samples, &path).and_then(|()| std::fs::metadata(&path).map(|m| m.len()).map_err(|e| e.to_string()));
+                    match written {
+                        Ok(bytes) => {
+                            take.n = n;
+                            take.file = file;
+                            take.bytes = bytes;
+                            take.key = key.clone();
+                            take.source = source.into();
+                            block.takes.push(take);
+                            if block.pinned.is_none() {
+                                block.active = Some(n);
+                            }
+                            block.error = None;
+                            Ok((n, ignored))
+                        }
+                        Err(e) => {
+                            block.error = Some(sp::BlockError { key: key.clone(), text: e.clone() });
+                            Err(e)
+                        }
                     }
-                    block.error = None;
-                    Ok(ignored)
                 }
                 Err(e) => {
-                    block.error = Some(sp::BlockError { key, text: e.clone() });
+                    block.error = Some(sp::BlockError { key: key.clone(), text: e.clone() });
                     Err(e)
                 }
             })
         })?;
         match kept {
             None => return Ok(made),
-            Some(Ok(ignored)) => {
+            Some(Ok((n, ignored))) => {
                 made.push(n);
                 progress(json!({ "type": "progress", "stage": "speech_block_done", "block": id, "ignored": ignored }));
             }
@@ -2187,21 +2206,23 @@ pub fn ab_takes(p: &SpeechPaths, pid: &str, id: &str, sides: &[sp::AbSide], prog
         }
         let b = block.clone();
         let key = keys(p, &project).remove(id).unwrap_or_default();
-        let n = b.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
-        let (samples, _, mut take) = synth_block(p, pid, &project, &b, n, None)?;
-        let file = format!("{}-{n}.flac", b.id);
-        let path = takes_dir(p, pid).join(&file);
-        write_flac(&samples, &path)?;
-        take.bytes = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
-        take.file = file;
-        take.key = key;
-        take.source = "ab".into();
-        crate::speech::edit(&p.workspace, pid, |fresh| match fresh.block_mut(id) {
-            Some(block) => {
-                block.takes.push(take);
-                Ok(())
-            }
-            None => Err(t!("speech-no-block", id = id.to_string())),
+        // the number seeds and caches the synthesis; the take it makes is numbered under the commit lock, where a
+        // recording imported meanwhile is numbered too
+        let attempt = b.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
+        let (samples, _, mut take) = synth_block(p, pid, &project, &b, attempt, None)?;
+        let n = crate::speech::edit(&p.workspace, pid, |fresh| -> Result<u32, String> {
+            let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
+            let n = block.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
+            let file = format!("{}-{n}.flac", b.id);
+            let path = takes_dir(p, pid).join(&file);
+            write_flac(&samples, &path)?;
+            take.bytes = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
+            take.n = n;
+            take.file = file;
+            take.key = key;
+            take.source = "ab".into();
+            block.takes.push(take);
+            Ok(n)
         })??;
         made.push(n);
     }
