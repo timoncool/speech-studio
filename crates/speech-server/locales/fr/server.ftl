@@ -1151,6 +1151,7 @@ media-bad-kbps = { $kbps } kbit/s ne convient pas à { $format } (MP3, OGG, M4A 
 speech-own-ref-missing = le fichier de référence { $file } manque dans le dossier refs du projet : chargez-le de nouveau
 speech-own-ref-no-file = aucun fichier de référence reçu
 speech-recording-edited = Le bloc a changé dans une autre fenêtre pendant l'import de l'enregistrement : rien n'a été conservé. Réessayez.
+speech-recording-no-text = Aucun mot n'a pu être reconnu dans l'enregistrement et le bloc resterait sans texte : rien n'a été conservé. Enregistrez plus clairement ou saisissez le texte au préalable.
 speech-no-block = le projet n’a pas de bloc { $id }
 director-no-tags = { $engine } ne lit aucune balise d’expression : rien à ajouter
 director-enriching = Le directeur place les balises : partie { $n } sur { $total }

@@ -104,6 +104,7 @@ mod tests {
             tokio::task::spawn_blocking(move || work(())).await.unwrap().unwrap();
         }).await;
         assert_eq!(revision("jobrev1"), base + 1);
+        // the window's PUT of the state it had before the job would erase the job's take
         let dir2 = dir.clone();
         let stale: Result<(), String> = context::RequestContext::new("window:a".into(), Some(base)).run(async move {
             let work = context::carry(move || save_with_revision(&dir2, || Ok(())));

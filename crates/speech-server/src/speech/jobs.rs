@@ -1076,30 +1076,41 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
         let strictness = project.settings.qc.strictness.clone();
         let voice = project.voice_of(&b).filter(|v| preset_of(project.engine_of(&b), Some(v)).is_none());
         let norm = voice_norm(&project, project.voice_of(&b).as_deref());
-        // a kept recording is its own reference: comparing it to the block's library voice would fail the take for being
-        // another speaker, though it is the sound the block now uses
-        let own_ref = b.own_ref.as_ref().is_some_and(|r| !r.file.is_empty());
-        let reference = if own_ref {
-            None
-        } else {
-            match (&mut embedder, voice.as_deref()) {
-                (Some(emb), Some(v)) => match refs.get(v) {
-                    Some(e) => Some(e.clone()),
-                    None => {
-                        let audio = crate::voices::audio_path(&p.voices_dir, v).ok_or_else(|| t!("voice-missing", name = v.to_string()))?;
-                        let e = voice_embedding(emb, &audio)?;
-                        refs.insert(v.to_string(), e.clone());
-                        Some(e)
-                    }
-                },
-                _ => None,
-            }
+        // a recording is its own reference, while a take generated for a block with an own reference is compared to that
+        // reference sound: the library voice is not what the block uses any more
+        let own_ref = b.own_ref.as_ref().filter(|r| !r.file.is_empty()).cloned();
+        let lib_reference = match (&mut embedder, voice.as_deref()) {
+            (Some(emb), Some(v)) => match refs.get(v) {
+                Some(e) => Some(e.clone()),
+                None => {
+                    let audio = crate::voices::audio_path(&p.voices_dir, v).ok_or_else(|| t!("voice-missing", name = v.to_string()))?;
+                    let e = voice_embedding(emb, &audio)?;
+                    refs.insert(v.to_string(), e.clone());
+                    Some(e)
+                }
+            },
+            _ => None,
         };
+        let mut own_ref_emb: Option<Vec<f32>> = None;
         let entries = dictionary(p, &project);
         let mut checks: Vec<(u32, crate::audio::qc::Check)> = Vec::new();
         for n in takes {
             let Some(take) = b.takes.iter().find(|t| t.n == *n) else { continue };
             let file = takes_dir(p, pid).join(&take.file);
+            let reference = match (own_ref.as_ref(), take.source.as_str()) {
+                (Some(_), "own") => None,
+                (Some(r), _) => match embedder.as_mut() {
+                    Some(emb) => {
+                        if own_ref_emb.is_none() {
+                            let audio = p.workspace.join(pid).join("refs").join(&r.file);
+                            own_ref_emb = Some(voice_embedding(emb, &audio)?);
+                        }
+                        own_ref_emb.clone()
+                    }
+                    None => None,
+                },
+                (None, _) => lib_reference.clone(),
+            };
             let mut check = if asr_on {
                 let heard = heard_all.remove(&file).ok_or_else(|| format!("{}: not recognised", file.display()))??;
                 let expected = preparation::prepare(&b.text, &prep_opts(p, &project, project.lang_of(&b), project.engine_of(&b), voice.as_deref(), &entries, false)).map_err(|e| t!("stress-failed", detail = e))?.text;

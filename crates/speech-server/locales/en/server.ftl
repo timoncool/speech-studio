@@ -1157,6 +1157,7 @@ media-bad-kbps = { $kbps } kbps does not suit { $format } (MP3, OGG, M4A: 64 to 
 speech-own-ref-missing = the own reference file { $file } is not in the project's refs folder - upload the reference again
 speech-own-ref-no-file = no reference file came
 speech-recording-edited = The block changed in another window while the recording was imported: nothing was kept. Try again.
+speech-recording-no-text = No speech could be read in the recording, so the block would have no text: nothing was kept. Try a clearer recording or type its text first.
 speech-no-block = the project has no block { $id }
 director-no-tags = { $engine } reads no expression tags - there is nothing to put in
 director-enriching = The director puts in tags: part { $n } of { $total }
