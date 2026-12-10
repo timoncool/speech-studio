@@ -148,9 +148,18 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
       } catch (e: unknown) {
         // The window's work is not on the server: keep the working copy and say why the merge failed instead of
         // reloading over it, which would drop the edits and the cause with them. An answer the merge already saved is
-        // the base the next attempt compares against.
+        // the base the next attempt compares against, and the kept copy is first put on that answer exactly as the
+        // completed path does: the next merge then compares snapshots that grew from one another, so a take the server
+        // saved meanwhile is not read as a local reversion.
         failed = true;
-        if (last) lastSaved.current = last;
+        if (last) {
+          if (doc.rebase) {
+            const onTop = doc.rebase(compared, latest.current ?? p, last);
+            latest.current = onTop;
+            setProject(onTop);
+          }
+          lastSaved.current = last;
+        }
         recoverNext.current = true;
         setError(`${i18n.t("speech.changedElsewhere")}: ${errorText(e)}`);
       }
@@ -227,6 +236,9 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
       return;
     }
     if (isMine(n) && !n.job) return;
+    // A change by another author makes the old snapshots wrong however the read is timed: Undo must not put a copy from
+    // before their save on top of the newer answer, so the history goes even when the read waits for the save chain.
+    if (!isMine(n)) { past.current = []; future.current = []; counted(); }
     // A queued or running save reads the newer answer when it conflicts; a save already on its way has sent its copy,
     // so the notice would be lost and its older answer installed — read again once the chain is done.
     if (inFlight.current || queued.current) {
@@ -234,8 +246,6 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
       return;
     }
     if (timer.current) return;
-    // the project was changed by an agent or another window: the old snapshots would undo their change too
-    if (!isMine(n)) { past.current = []; future.current = []; counted(); }
     load();
   });
 

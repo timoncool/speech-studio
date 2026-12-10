@@ -2,6 +2,7 @@ import { act, createElement, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../src/lib/api";
+import { PROJECT_CHANGED } from "../src/lib/mcpBridge";
 import type { Block, QcSettings, SpeechParams, SpeechProject, SpeechSettings, Take } from "../src/lib/speech";
 import { useSpeechProject } from "../src/lib/useSpeechProject";
 
@@ -146,5 +147,57 @@ describe("saves of the window", () => {
     expect(firstTakeNumbers(sent)).toEqual([1, 2]);
     expect(speech.get.mock.invocationCallOrder[0]).toBeLessThan(speech.put.mock.invocationCallOrder[0]);
     expect(api!.project && firstTakeNumbers(api!.project)).toEqual([1, 2]);
+  });
+
+  it("clears the undo history when a change elsewhere arrives while a save is on its way", async () => {
+    const base = project([block("a", "one", [take(1)])]);
+    speech.get.mockResolvedValue(base);
+    const onItsWay = deferred<SpeechProject>();
+    speech.put.mockImplementationOnce(() => onItsWay.promise);
+    await render();
+    await act(async () => {
+      api!.edit((p) => ({ ...p, chapters: [{ id: "c", title: "", blocks: [block("a", "two", [take(1)])] }] }));
+      api!.edit((p) => ({ ...p, chapters: [{ id: "c", title: "", blocks: [block("a", "three", [take(1)])] }] }));
+    });
+    expect(api!.canUndo).toBe(true);
+    // The save has sent the window's copy and stays on its way: a read waits for it, the history cannot.
+    let flushing!: Promise<void>;
+    await act(async () => { flushing = api!.flush(); });
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(PROJECT_CHANGED, { detail: { changed: "project", pid: "p1", by: "agent" } }));
+    });
+    expect(api!.canUndo).toBe(false);
+    expect(api!.canRedo).toBe(false);
+    await act(async () => { onItsWay.resolve(base); await flushing; });
+    await tick();
+    // The read that followed the save did not bring a pre-notice snapshot back to undo.
+    expect(api!.canUndo).toBe(false);
+  });
+
+  it("puts the kept copy on the answer a partial recovery saved before it failed", async () => {
+    const base = project([block("a", "one", [take(1)])]);
+    // A job voiced take 2 while the window changed the text of the block.
+    const server = project([{ ...block("a", "one", [take(1), take(2)]), active: 2 }], { status: { a: { state: "ready", key: "k2" } } });
+    speech.get.mockResolvedValueOnce(base).mockResolvedValue(server);
+    const mergedSave = deferred<SpeechProject>();
+    let merged: SpeechProject | null = null;
+    speech.put
+      .mockRejectedValueOnce(new ApiError("project_changed", "revision 2"))
+      // The first recovery pass saves the merged answer; typing arrives before it settles, and the second pass fails.
+      .mockImplementationOnce((_pid: string, sent: SpeechProject) => { merged = sent; return mergedSave.promise; })
+      .mockRejectedValueOnce(new Error("the studio did not answer"));
+    await render();
+    await act(async () => { api!.edit((p) => ({ ...p, chapters: [{ id: "c", title: "", blocks: [block("a", "two", [take(1)])] }] })); });
+    let flushing!: Promise<void>;
+    await act(async () => { flushing = api!.flush(); });
+    await act(async () => { api!.edit((p) => ({ ...p, chapters: [{ id: "c", title: "", blocks: [block("a", "three", [take(1)])] }] })); });
+    expect(merged).not.toBeNull();
+    await act(async () => { mergedSave.resolve(merged!); await flushing; });
+    await tick();
+    expect(api!.error).toBeTruthy();
+    // The kept copy holds the typing and the take the merge had just saved: the next attempt must not read the take
+    // the server saved meanwhile as a local reversion and overwrite it.
+    expect(firstText(api!.project!)).toBe("three");
+    expect(firstTakeNumbers(api!.project!)).toEqual([1, 2]);
   });
 });

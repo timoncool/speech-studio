@@ -173,7 +173,9 @@ pub fn keys_cached(p: &SpeechPaths, project: &SpeechProject) -> BTreeMap<String,
             })
             .clone();
         // The key without what preparation adds: cheap, and it says whether the block's sound inputs changed at all.
-        let inputs = sp::synth_key(project, b, &tag, &engine, limit, "");
+        // The raw text joins it: preparation matches the dictionary rules against the untrimmed text, so a leading space
+        // can change what is spoken while the trimmed text the key hashes stays the same.
+        let inputs = format!("{}\u{1f}{}", sp::synth_key(project, b, &tag, &engine, limit, ""), b.text);
         let key = match known.get(&b.id) {
             Some((before, key)) if *before == inputs => key.clone(),
             _ => {
@@ -2844,6 +2846,22 @@ mod tests {
         project.dictionary.push(crate::text::pron_dict::Entry { find: "First".into(), say: "First!".into(), ..Default::default() });
         let dict_changed = keys_cached(&p, &project);
         assert_ne!(dict_changed[&first], settings_changed[&first], "a changed dictionary reaches the blocks it speaks in");
+    }
+
+    #[test]
+    fn a_leading_space_counts_again_though_the_trimmed_text_does_not() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let mut project = sp::from_text("t", "cot", "Narrator");
+        project.dictionary.push(crate::text::pron_dict::Entry { kind: "regex".into(), find: "^cot$".into(), say: "cat".into(), ..Default::default() });
+        let block = project.chapters[0].blocks[0].id.clone();
+        let before = keys_cached(&p, &project);
+        // Preparation anchors the rule to the raw text, where the leading space breaks the match; the key alone hashes
+        // the trimmed text and would reuse the prepared take of the block without the space.
+        project.chapters[0].blocks[0].text = " cot".into();
+        assert_eq!(project.chapters[0].blocks[0].text.trim(), "cot", "the key sees no change in the trimmed text");
+        let after = keys_cached(&p, &project);
+        assert_ne!(after[&block], before[&block], "the raw text preparation reads is part of the cache comparison");
     }
 
     #[test]
