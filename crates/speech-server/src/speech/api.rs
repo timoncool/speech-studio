@@ -568,15 +568,14 @@ pub async fn own_ref(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(Str
         return refuse(StatusCode::BAD_REQUEST, "no_file", t!("speech-own-ref-no-file"));
     }
     let p = paths(&st);
-    let res = joined(tokio::task::spawn_blocking(crate::app::carry(move || -> Result<Value, String> {
+    // the blocking part takes the paths and strings; the handler keeps its own copies to load the project and answer
+    let (p_after, pid_after, bid_after) = (p.clone(), pid.clone(), bid.clone());
+    let imported = joined(tokio::task::spawn_blocking(crate::app::carry(move || -> Result<Imported, String> {
         let project = crate::speech::load(&p.workspace, &pid)?;
-        if !project.blocks().any(|b| b.id == bid) {
-            return Err(t!("speech-no-block", id = bid.clone()));
-        }
+        let found = project.blocks().find(|b| b.id == bid).cloned().ok_or_else(|| t!("speech-no-block", id = bid.clone()))?;
         // extraction and recognition take a while and the editor stays writable: the block the recording is kept for is
         // taken before them and checked again under the commit lock, so an edit made meanwhile is not overwritten
         let expected = if keep {
-            let found = project.blocks().find(|b| b.id == bid).cloned().ok_or_else(|| t!("speech-no-block", id = bid.clone()))?;
             let key = speech_jobs::keys(&p, &project).remove(&bid).unwrap_or_default();
             Some((found, key))
         } else {
@@ -593,32 +592,70 @@ pub async fn own_ref(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(Str
         let _ = std::fs::remove_file(&raw);
         made?;
         let text = if text.trim().is_empty() { crate::app::recognition::transcribe(&p.repo_root, &p.models_root, &wav, &project.settings.lang, &name)?.text } else { text.trim().to_string() };
-        if keep {
-            let (expected, expected_key) = expected.ok_or_else(|| t!("speech-no-block", id = bid.clone()))?;
-            let (samples, sr) = crate::audio::wavio::read_mono_f32(&wav)?;
-            let n = keep_recording(&p, &pid, &bid, &file, &text, whole, &samples, sr, &expected, &expected_key)?;
-            let failed = speech_jobs::check_takes(&p, &pid, &std::collections::BTreeMap::from([(bid.clone(), vec![n])]), true, &|_| {})?;
-            speech_jobs::mark_checked(&p, &pid, &[bid.clone()], &failed)?;
-            let project = crate::speech::load(&p.workspace, &pid)?;
-            return Ok(shown(&p, &project));
-        }
-        let project = crate::speech::edit(&p.workspace, &pid, |project| {
-            for c in project.chapters.iter_mut() {
-                for b in c.blocks.iter_mut().filter(|b| b.id == bid) {
-                    b.own_ref = Some(sp::OwnRef { file: file.clone(), text: text.clone(), whole });
-                }
-            }
-            project.clone()
-        })?;
-        Ok(shown(&p, &project))
+        let samples = if keep { Some(crate::audio::wavio::read_mono_f32(&wav)?) } else { None };
+        Ok(Imported { file, text, samples, expected })
     }))
     .await);
-    match res {
-        Ok(Ok(v)) => Json(v).into_response(),
-        Ok(Err(e)) if e.starts_with(crate::app::PROJECT_CHANGED) => refuse(StatusCode::CONFLICT, crate::app::PROJECT_CHANGED, e),
-        Ok(Err(e)) => refuse(StatusCode::BAD_REQUEST, "bad_ref", e),
-        Err(r) => r,
+    let imported = match imported {
+        Ok(Ok(imported)) => imported,
+        Ok(Err(e)) if e.starts_with(crate::app::PROJECT_CHANGED) => return refuse(StatusCode::CONFLICT, crate::app::PROJECT_CHANGED, e),
+        Ok(Err(e)) => return refuse(StatusCode::BAD_REQUEST, "bad_ref", e),
+        Err(r) => return r,
+    };
+    if keep {
+        let Imported { file, text, samples, expected } = imported;
+        let Some((samples, sr)) = samples else {
+            return refuse(StatusCode::BAD_REQUEST, "bad_ref", t!("speech-own-ref-no-file"));
+        };
+        let Some((expected, expected_key)) = expected else {
+            return refuse(StatusCode::BAD_REQUEST, "bad_ref", t!("speech-no-block", id = bid_after));
+        };
+        // `check_takes` asks the engine host for room and unloads the voicing model: it runs in the global job worker, where
+        // a synthesis of any project is not in flight any more, never in this upload's blocking task beside one
+        let (p2, pid2, bid2) = (p_after.clone(), pid_after.clone(), bid_after.clone());
+        let job: jobs::JobFn = Box::new(move |_progress| {
+            let n = keep_recording(&p2, &pid2, &bid2, &file, &text, whole, &samples, sr, &expected, &expected_key)?;
+            let failed = speech_jobs::check_takes(&p2, &pid2, &std::collections::BTreeMap::from([(bid2.clone(), vec![n])]), true, &|_| {})?;
+            speech_jobs::mark_checked(&p2, &pid2, &[bid2.clone()], &failed)?;
+            Ok(json!({ "kept": n }))
+        });
+        let (job_id, rx) = match st.jobs.enqueue_awaitable(jobs::JobMeta::new(jobs::JobKind::Synth, Some(&pid_after)), job).await {
+            Ok(v) => v,
+            Err(e) => return crate::app::enqueue_error(e),
+        };
+        match rx.await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) if e.starts_with(crate::app::PROJECT_CHANGED) => return refuse(StatusCode::CONFLICT, crate::app::PROJECT_CHANGED, e),
+            Ok(Err(e)) => return refuse(StatusCode::BAD_REQUEST, "bad_ref", e),
+            Err(_) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, "internal", format!("the keep job {job_id} was lost")),
+        }
+        let project = match crate::speech::load(&p_after.workspace, &pid_after) {
+            Ok(project) => project,
+            Err(e) => return refuse(StatusCode::NOT_FOUND, "no_project", e),
+        };
+        return Json(shown(&p_after, &project)).into_response();
     }
+    match crate::speech::edit(&p_after.workspace, &pid_after, |project| {
+        for c in project.chapters.iter_mut() {
+            for b in c.blocks.iter_mut().filter(|b| b.id == bid_after) {
+                b.own_ref = Some(sp::OwnRef { file: imported.file.clone(), text: imported.text.clone(), whole });
+            }
+        }
+        project.clone()
+    }) {
+        Ok(project) => Json(shown(&p_after, &project)).into_response(),
+        Err(e) if e.starts_with(crate::app::PROJECT_CHANGED) => refuse(StatusCode::CONFLICT, crate::app::PROJECT_CHANGED, e),
+        Err(e) => refuse(StatusCode::BAD_REQUEST, "bad_ref", e),
+    }
+}
+
+/// What the slow part of a clip upload left: the clip in `refs/` and its text; with `keep`, also the samples and the block
+/// and key from before the import, checked under the commit lock.
+struct Imported {
+    file: String,
+    text: String,
+    samples: Option<(Vec<f32>, u32)>,
+    expected: Option<(sp::Block, String)>,
 }
 
 /// The imported recording kept as the block's own take: the recording's text becomes the block's text and the file is
