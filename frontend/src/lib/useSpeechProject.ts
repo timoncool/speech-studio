@@ -93,11 +93,16 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   const replaying = useRef(false);
   /** The editor is gone: an outstanding read or retry must not install its state or save over a newer one. */
   const disposed = useRef(false);
+  /** The editor is closing: its intentional final saves still run, reads do not. */
+  const finalFlush = useRef(false);
+  /** A merge could not prove the two states describe the same thing: the kept local state must not be saved over it. */
+  const writeBlocked = useRef(false);
   const [history, setHistory] = useState({ undo: 0, redo: 0 });
   const counted = () => setHistory({ undo: past.current.length, redo: future.current.length });
 
   const load = useCallback(() => {
-    if (disposed.current) return;
+    // StrictMode runs effect setups again after their cleanup: a load is always for a live editor
+    disposed.current = false;
     // an edit waits in a merged rebase: a plain read would install the disk state and drop it
     if (rebase.current || rebaseWanted.current) { missed.current = true; return; }
     const at = epoch.current;
@@ -121,6 +126,7 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
               // the studio refuses the next save instead of the merge silently mixing the two
               failed.current = true;
               failure.current = outcome.conflict;
+              writeBlocked.current = true;
               setError(outcome.conflict);
               if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
               return;
@@ -139,6 +145,10 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
         latest.current = p;
         setProject(p);
         setError(null);
+        // an acknowledged replacing read clears a failure from before: the server state is what is shown now
+        failed.current = false;
+        failure.current = null;
+        writeBlocked.current = false;
         baseRev.current = projectRev(pid);
         lastSaved.current = p;
       },
@@ -188,6 +198,7 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
           rebaseWanted.current = false;
           failed.current = true;
           failure.current = outcome.conflict;
+          writeBlocked.current = true;
           setError(outcome.conflict);
           if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
           past.current = [];
@@ -236,8 +247,11 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
         // a conflict or a replacement since this save was queued: its snapshot is a state the server no longer has, and
         // the read that followed the conflict has put the new revision in the window's cache: sending it would overwrite
         // the very save it lost to.
-        if (generation !== epoch.current || disposed.current) return;
+        if (generation !== epoch.current) return;
+        if (disposed.current && !finalFlush.current) return;
         if (!snapshot) return;
+        // a conflicted transcript cannot be written over the newer one: reload is the way out, not another PUT
+        if (writeBlocked.current) return;
         // a save created while this window's own job save waits to be merged carries the pre-job state too
         if (mergeMissed.current || rebaseWanted.current) { mergeMissed.current = true; missed.current = true; return; }
         // the revision is read when the save starts: an earlier save of this chain may have raised it since the snapshot
@@ -341,7 +355,11 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     if (timer.current) window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => { void save(); }, SAVE_DELAY);
   }, [save]);
-  useEffect(() => () => { if (timer.current) { window.clearTimeout(timer.current); void save(); } }, [save]);
+  useEffect(() => () => {
+    // the last edit still waits for its debounce: it is saved on leaving, as this window always did
+    finalFlush.current = true;
+    if (timer.current) { window.clearTimeout(timer.current); void save(); }
+  }, [save]);
 
   const edit = useCallback((change: (p: T) => T) => {
     const cur = latest.current;
@@ -388,6 +406,9 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     latest.current = fresh;
     setProject(fresh);
     setError(null);
+    failed.current = false;
+    failure.current = null;
+    writeBlocked.current = false;
     baseRev.current = projectRev(pid);
     lastSaved.current = fresh;
   }, [pid, clearHistory]);
@@ -471,6 +492,7 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
 
   return { project, error, saving, edit, undo, redo, canUndo: history.undo > 0, canRedo: history.redo > 0, reload: load, clearHistory, install, replace, flush: save, flushStrict };
 }
+
 
 
 

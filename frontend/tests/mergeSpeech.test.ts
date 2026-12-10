@@ -16,6 +16,15 @@ describe("a speech read merged into the edited project", () => {
     expect(merged.chapters[0].blocks[0].review).toBe("");
   });
 
+
+  it("does not transfer an approval to a retake that shares the synthesis key", () => {
+    const before = project([block("b1", [take(1, "same"), take(2, "same")], 1, "approved")]);
+    const cur = structuredClone(before);
+    const read = project([block("b1", [take(1, "same"), take(2, "same"), take(3, "same")], 2, "")]);
+    const merged = mergeSpeechRead(before, cur, read);
+    expect(merged.chapters[0].blocks[0].active).toBe(2);
+    expect(merged.chapters[0].blocks[0].review).toBe("");
+  });
   it("does not leave a selection pointing at a take the server removed", () => {
     const before = project([block("b1", [take(1, "one")], 1)]);
     const cur = structuredClone(before);
@@ -25,4 +34,5 @@ describe("a speech read merged into the edited project", () => {
     expect(merged.chapters[0].blocks[0].active).toBeNull();
   });
 });
+
 

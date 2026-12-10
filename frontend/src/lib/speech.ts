@@ -343,15 +343,17 @@ export function cueTime(t: number): string {
 export function mergeSpeechRead(before: SpeechProject, cur: SpeechProject, read: SpeechProject): SpeechProject {
   const merged = mergeRead(before, cur, read);
   const was = new Map<Block["id"], Block>(before.chapters.flatMap((c) => c.blocks.map((b) => [b.id, b] as const)));
-  const activeKey = (block: Block) => block.takes.find((t) => t.n === block.active)?.key;
+  const activeFile = (block: Block) => block.takes.find((t) => t.n === block.active)?.file;
   for (const chapter of merged.chapters) {
     for (const block of chapter.blocks) {
       if (block.active !== null && !block.takes.some((t) => t.n === block.active)) block.active = null;
       if (block.pinned !== null && !block.takes.some((t) => t.n === block.pinned)) block.pinned = null;
       const old = was.get(block.id);
-      if (old && block.review === "approved" && activeKey(old) !== undefined && activeKey(old) !== activeKey(block)) block.review = "";
+      // an approval belongs to the file the person heard: a retake can share the synthesis key and still be other audio
+      if (old && block.review === "approved" && activeFile(old) !== undefined && activeFile(old) !== activeFile(block)) block.review = "";
     }
   }
   return merged;
 }
+
 

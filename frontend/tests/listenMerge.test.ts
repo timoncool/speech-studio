@@ -49,6 +49,28 @@ describe("a read of a recognised recording merged into local edits", () => {
     expect(merged.project.lines[0].words[1].cut).toBe(true);
   });
 
+
+  it("keeps a local split when only metadata changed on the server", () => {
+    const before = project(1, [line("l0", [["Hello", 0, 0.5], ["there", 0.6, 1.0]])], "Запись");
+    const cur = structuredClone(before);
+    cur.lines = [line("l0", [["Hello", 0, 0.5]]), line("l0a", [["there", 0.6, 1.0]])];
+    const read = project(1, [line("l0", [["Hello", 0, 0.5], ["there", 0.6, 1.0]])], "Чужое имя");
+    const merged = mergeListenRead(before, cur, read, "changed");
+    expect(merged.conflict).toBeUndefined();
+    expect(merged.project.lines.map((l) => l.id)).toEqual(["l0", "l0a"]);
+    expect(merged.project.name).toBe("Чужое имя");
+  });
+
+  it("raises a conflict when the server retexted a line while a word was cut locally", () => {
+    const before = project(1, [line("l0", [["Hello", 0, 0.5], ["there", 0.6, 1.0]])]);
+    const cur = structuredClone(before);
+    cur.lines[0].words[1].cut = true;
+    const read = project(1, [line("l0", [["Hello", 0, 0.5], ["everyone", 0.6, 1.2]])]);
+    const merged = mergeListenRead(before, cur, read, "changed");
+    expect(merged.conflict).toBe("changed");
+    expect(merged.project.lines[0].words[1].cut).toBe(true);
+    expect(merged.project.lines[0].words[1].text).toBe("there");
+  });
   it("keeps a local rename when a new recognition is accepted", () => {
     const before = project(1, [line("l0", [["Hello", 0, 0.5]])], "Запись");
     const cur = { ...structuredClone(before), name: "Новая запись" };
@@ -68,4 +90,5 @@ describe("a read of a recognised recording merged into local edits", () => {
     expect(merged.project.lines[0].text).toBe("Goodbye");
   });
 });
+
 

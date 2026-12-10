@@ -769,6 +769,10 @@ pub fn from_blank_lines(name: &str, text: &str, narrator: &str) -> SpeechProject
     let text = blank_lines_empty(&text);
     let mut blocks: Vec<Block> = Vec::new();
     for p in text.split("\n\n").map(|p| p.split_whitespace().collect::<Vec<_>>().join(" ")) {
+        // a surplus blank line is no paragraph at all: only a paragraph that says nothing (a scene break marker) spaces blocks
+        if p.is_empty() {
+            continue;
+        }
         if says_nothing(&p) {
             // a paragraph that says nothing is a scene break: it spaces the blocks around it, it is not a block of its own
             if let Some(prev) = blocks.last_mut() {
@@ -1203,4 +1207,5 @@ mod tests {
         assert_eq!(chapters_from_text(text, "paragraphs", "Н").len(), 1, "one chapter, as the replacing text gives");
     }
 }
+
 

@@ -206,20 +206,25 @@ export type ListenMerge = { project: ListenProject; conflict?: string };
  * local state is kept and the conflict is shown, never a mixture of old timestamps and new text. */
 export function mergeListenRead(before: ListenProject, cur: ListenProject, read: ListenProject, replaced: string): ListenMerge {
   const generation = (project: ListenProject) => project.recognition ?? 0;
-  const lineLayout = (project: ListenProject) => JSON.stringify(project.lines.map((l) => [l.id, l.start, l.end]));
   const lineEdits = JSON.stringify(before.lines) !== JSON.stringify(cur.lines);
-  // a recognition change or a split/merge/re-time makes ids name other spans: only independent metadata can be taken over
-  const metadata = (base: ListenProject) : ListenProject => ({
+  const serverLines = JSON.stringify(before.lines) !== JSON.stringify(read.lines);
+  // the name is merged like any other value: an unchanged local name does not overwrite a rename from another window
+  const metadata = (base: ListenProject): ListenProject => ({
     ...read,
-    name: cur.name,
+    name: mergeRead(base.name, cur.name, read.name),
     settings: mergeRead(base.settings, cur.settings, read.settings),
     speakers: mergeRead(base.speakers, cur.speakers, read.speakers),
   });
-  if (generation(before) !== generation(read) || lineLayout(before) !== lineLayout(cur) || lineLayout(before) !== lineLayout(read)) {
+  if (generation(before) !== generation(read)) {
     return lineEdits ? { project: cur, conflict: replaced } : { project: metadata(before) };
   }
+  // the same recognition with a changed server transcript (a split, a corrected line, new word times) cannot be merged
+  // word by word under recycled ids; an unchanged server transcript leaves the local split/join safe to merge
+  if (serverLines && lineEdits) return { project: cur, conflict: replaced };
   return { project: mergeRead(before, cur, read) };
 }
+
+
 
 
 
