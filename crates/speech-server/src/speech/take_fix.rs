@@ -163,7 +163,7 @@ pub fn plan_projected(source: &str, alignment: &[String], lang: &str, check: &Ch
     }
     // a sentence the engine is given nothing for cannot be voiced again: what was heard where it says nothing is cut out
     let silent = |k: usize| !alignment[k].chars().any(char::is_alphanumeric);
-    let mut revoiced = 0usize;
+    let mut revoice_edits: Vec<Edit> = Vec::new();
     for k in (0..count).filter(|&k| bad[k]) {
         let mine: Vec<usize> = (0..h.len()).filter(|&j| owner[j] == Some(k)).collect();
         let before = h.iter().enumerate().filter(|(j, _)| owner[*j].is_some_and(|o| o < k)).map(|(_, w)| w.end).fold(0.0, f64::max);
@@ -184,28 +184,66 @@ pub fn plan_projected(source: &str, alignment: &[String], lang: &str, check: &Ch
         };
         let from = (a - MARGIN).max(before).max(0.0);
         let to = if k + 1 == count { duration } else { (z + MARGIN).min(after).min(duration) };
-        plan.edits.push(Edit::Revoice { sentence: k, from, to });
-        revoiced += 1;
+        revoice_edits.push(Edit::Revoice { sentence: k, from, to });
     }
-    if revoiced == count {
+    if revoice_edits.len() == count {
         plan.edits.clear();
         plan.whole = true;
         return plan;
     }
-    let revoiced = |t: f64| plan.edits.iter().any(|e| matches!(e, Edit::Revoice { from, to, .. } if t >= *from && t <= *to));
+    let span = |e: &Edit| match e {
+        Edit::Cut { from, to } | Edit::Revoice { from, to, .. } => (*from, *to),
+    };
+    let covered = |from: f64, to: f64| plan.edits.iter().chain(revoice_edits.iter()).any(|e| {
+        let (f, t) = span(e);
+        f < to && from < t
+    });
+    let revoiced = |t: f64| revoice_edits.iter().any(|e| matches!(e, Edit::Revoice { from, to, .. } if t >= *from && t <= *to));
     let mut cuts = Vec::new();
     for w in h.windows(2) {
         let (a, b) = (w[0].end, w[1].start);
-        if b - a > crate::audio::qc::GAP_SECS + pause && !revoiced(a) && !revoiced(b) {
+        if b - a > crate::audio::qc::GAP_SECS + pause && !revoiced(a) && !revoiced(b) && !covered(a, b) {
             cuts.push(Edit::Cut { from: a + KEEP / 2.0, to: b - KEEP / 2.0 });
         }
     }
     if let Some(l) = h.last() {
-        if duration - l.end > crate::audio::qc::TAIL_SECS && !revoiced(l.end) {
+        if duration - l.end > crate::audio::qc::TAIL_SECS && !revoiced(l.end) && !covered(l.end, duration) {
             cuts.push(Edit::Cut { from: l.end + KEEP, to: duration });
         }
     }
-    plan.edits.extend(cuts);
+    cuts.extend(plan.edits.drain(..));
+    // splice applies each edit at its original offsets, so no edit may overlap another: a cut inside a revoiced span is
+    // already covered by the replacement, and two voiced sentences cannot replace the same piece of audio (whole take).
+    let mut bands: Vec<(f64, f64)> = cuts.into_iter().map(|e| span(&e)).collect();
+    for (from, to) in revoice_edits.iter().map(span) {
+        bands = bands
+            .into_iter()
+            .flat_map(|(f, t)| {
+                if from < t && f < to {
+                    [(f, from), (to, t)].into_iter().filter(|(a, z)| a < z).collect::<Vec<_>>()
+                } else {
+                    vec![(f, t)]
+                }
+            })
+            .collect();
+    }
+    bands.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut merged: Vec<(f64, f64)> = Vec::new();
+    for (from, to) in bands {
+        match merged.last_mut() {
+            Some(last) if from <= last.1 => last.1 = last.1.max(to),
+            _ => merged.push((from, to)),
+        }
+    }
+    let mut voiced: Vec<(f64, f64)> = revoice_edits.iter().map(span).collect();
+    voiced.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if voiced.windows(2).any(|w| w[0].1 > w[1].0) {
+        plan.edits.clear();
+        plan.whole = true;
+        return plan;
+    }
+    plan.edits = revoice_edits;
+    plan.edits.extend(merged.into_iter().map(|(from, to)| Edit::Cut { from, to }));
     plan.edits.sort_by(|a, b| a.from().total_cmp(&b.from()));
     plan
 }

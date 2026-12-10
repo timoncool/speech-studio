@@ -47,8 +47,8 @@ fn summary(p: &SpeechPaths, dir: &Path) -> Option<Value> {
     if kind == sp::KIND {
         let project: SpeechProject = serde_json::from_value(v).ok()?;
         let keys = speech_jobs::keys(p, &project);
-        let total = project.blocks().filter(|b| !b.hidden && !sp::says_nothing(&b.text)).count();
-        let ready = project.blocks().filter(|b| sp::status(b, keys.get(&b.id).map(String::as_str).unwrap_or("")) == "ready").count();
+        let total = project.blocks().filter(|b| !b.hidden && !sp::says_nothing_in(&project, b)).count();
+        let ready = project.blocks().filter(|b| sp::status(&project, b, keys.get(&b.id).map(String::as_str).unwrap_or("")) == "ready").count();
         card["name"] = json!(project.name);
         card["created"] = json!(project.created);
         card["blocks"] = json!(total);

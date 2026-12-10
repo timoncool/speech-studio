@@ -28,6 +28,9 @@ pub struct Prepared {
     pub ignored: Ignored,
     pub ignored_phonemes: Vec<String>,
     pub broken: Vec<(String, String)>,
+    /// Скобки, чьё число нормализатор развернул в слова: адаптер движка должен прочесть их как речь, а не как ремарку.
+    #[serde(skip)]
+    pub(crate) numeric_parentheses: Vec<String>,
 }
 
 pub struct Opts<'a> {
@@ -140,14 +143,12 @@ impl Draft {
     }
 
     pub(crate) fn finish(mut self, adapter: Adapter) -> Prepared {
+        let numeric_parentheses = std::mem::take(&mut self.numeric_parentheses);
         let p = &mut self.prepared;
         let mut engine = Vec::new();
         for piece in markup::pieces(&p.text) {
             if let Piece::Say(say) = piece {
-                let mut say = say;
-                for expanded in &self.numeric_parentheses {
-                    say = super::adapter::mark_numeric_parenthesis(&say, expanded);
-                }
+                let say = mark_numeric_parentheses(&say, &numeric_parentheses);
                 let (out, ig) = adapter.apply(&say, &self.lang);
                 p.ignored.accent |= ig.accent;
                 p.ignored.phonemes |= ig.phonemes;
@@ -159,8 +160,14 @@ impl Draft {
             }
         }
         p.engine_text = engine.join(" ");
+        p.numeric_parentheses = numeric_parentheses;
         self.prepared
     }
+}
+
+/// Отметить скобки, чьё число нормализатор развернул в слова: адаптер Drama не примет их за ремарку.
+pub(crate) fn mark_numeric_parentheses(say: &str, expansions: &[String]) -> String {
+    expansions.iter().fold(say.to_string(), |t, e| super::adapter::mark_numeric_parenthesis(&t, e))
 }
 
 /// Отпечаток того, что подготовка сделает с блоком помимо самого текста: записи словаря, которые в нём срабатывают,

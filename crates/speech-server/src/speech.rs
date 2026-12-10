@@ -39,6 +39,8 @@ pub(crate) use validation::validate;
 #[cfg(test)]
 pub(crate) use floor::TEST_SLOT as FLOOR_SLOT;
 #[cfg(test)]
+mod drama_remarks_tests;
+#[cfg(test)]
 pub(crate) use live::{level_for_test, unduck_for_test};
 #[cfg(test)]
 pub(crate) use project::{from_text, SpeechProject};

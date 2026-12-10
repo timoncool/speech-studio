@@ -773,7 +773,7 @@ pub fn continuation_source<'a>(project: &'a SpeechProject, b: &Block) -> Option<
     let src = blocks[..at]
         .iter()
         .rev()
-        .filter(|x| !x.hidden && !says_nothing(&x.text))
+        .filter(|x| !x.hidden && !says_nothing_in(project, x))
         .find(|x| project.voice_of(x) == voice)?;
     let take = src.active.and_then(|n| src.takes.iter().find(|t| t.n == n))?;
     (!take.spoken.trim().is_empty()).then_some((*src, take))
@@ -814,8 +814,8 @@ pub fn synth_key(project: &SpeechProject, b: &Block, voice_tag: &str, engine: &s
     h.finalize().to_hex()[..20].to_string()
 }
 
-pub fn status(b: &Block, key: &str) -> &'static str {
-    if says_nothing(&b.text) || b.hidden {
+pub fn status(project: &SpeechProject, b: &Block, key: &str) -> &'static str {
+    if says_nothing_in(project, b) || b.hidden {
         return "skipped";
     }
     let active = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n));
@@ -838,6 +838,12 @@ pub fn status(b: &Block, key: &str) -> &'static str {
 /// `* * *` or `—`, or pauses alone. Voicing makes nothing of it, so it is never waited for.
 pub fn says_nothing(text: &str) -> bool {
     !crate::speech::text::visible(text).chars().any(char::is_alphanumeric)
+}
+
+/// Whether a block has no word its engine would say: besides an empty text, a Drama 3 direction in brackets alone is
+/// nothing to voice. The block's engine decides that, so the filters that wait for a take, check it or export it ask this.
+pub fn says_nothing_in(project: &SpeechProject, b: &Block) -> bool {
+    says_nothing(&b.text) || crate::speech::text::speaks_nothing(&b.text, project.lang_of(b), project.engine_of(b))
 }
 
 /// The pause after the block before a scene break (`* * *`), which is no block of its own.
@@ -892,7 +898,7 @@ pub fn with_status(project: &SpeechProject, keys: &BTreeMap<String, String>) -> 
         .blocks()
         .map(|b| {
             let key = keys.get(&b.id).cloned().unwrap_or_default();
-            let mut entry = json!({ "state": status(b, &key), "key": key });
+            let mut entry = json!({ "state": status(project, b, &key), "key": key });
             if let Some(fit) = fit_forecast(project, b) {
                 entry["fit"] = json!(fit);
             }
@@ -980,9 +986,10 @@ mod tests {
         assert_eq!(blocks[1].pause_ms, Some(SCENE_BREAK_MS));
         assert_eq!(blocks[2].pause_ms, None);
         assert!(blocks_of("* * *\n\nНачало.", "Р", None).len() == 1, "a break before any block is the chapter's own pause");
+        let p = from_text("t", "Начало.", "Р");
         let old = Block { text: "* * *".into(), ..Default::default() };
-        assert_eq!(status(&old, "k"), "skipped");
-        assert_eq!(status(&Block { text: "1945".into(), ..Default::default() }, "k"), "pending", "a number is said");
+        assert_eq!(status(&p, &old, "k"), "skipped");
+        assert_eq!(status(&p, &Block { text: "1945".into(), ..Default::default() }, "k"), "pending", "a number is said");
     }
 
     #[test]
@@ -1031,21 +1038,22 @@ mod tests {
 
     #[test]
     fn status_follows_the_key_of_the_active_take() {
+        let p = from_text("t", "Да", "Р");
         let mut b = Block { id: "b".into(), text: "Да".into(), ..Default::default() };
-        assert_eq!(status(&b, "k1"), "pending");
+        assert_eq!(status(&p, &b, "k1"), "pending");
         b.takes.push(Take { n: 1, key: "k1".into(), ..Default::default() });
         b.active = Some(1);
-        assert_eq!(status(&b, "k1"), "ready");
-        assert_eq!(status(&b, "k2"), "stale");
+        assert_eq!(status(&p, &b, "k1"), "ready");
+        assert_eq!(status(&p, &b, "k2"), "stale");
         b.error = Some(BlockError { key: "k2".into(), text: "x".into() });
-        assert_eq!(status(&b, "k2"), "failed");
+        assert_eq!(status(&p, &b, "k2"), "failed");
         b.error = Some(BlockError { key: "k1".into(), text: "the check heard other words".into() });
-        assert_eq!(status(&b, "k1"), "failed", "a take the check turned down keeps the block from export");
+        assert_eq!(status(&p, &b, "k1"), "failed", "a take the check turned down keeps the block from export");
         b.review = "approved".into();
-        assert_eq!(status(&b, "k1"), "ready", "until the person approves it by ear");
-        assert_eq!(status(&b, "k2"), "stale", "an approved block whose text changed since is voiced again");
+        assert_eq!(status(&p, &b, "k1"), "ready", "until the person approves it by ear");
+        assert_eq!(status(&p, &b, "k2"), "stale", "an approved block whose text changed since is voiced again");
         b.hidden = true;
-        assert_eq!(status(&b, "k2"), "skipped");
+        assert_eq!(status(&p, &b, "k2"), "skipped");
     }
 
     #[test]

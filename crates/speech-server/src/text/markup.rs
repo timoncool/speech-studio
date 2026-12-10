@@ -185,7 +185,8 @@ pub fn phrases(text: &str, max: usize) -> Vec<(String, u32)> {
         .collect()
 }
 
-/// Предложения: конец — `.`, `!`, `?` или `…` с пробелом после, кроме сокращений.
+/// Предложения: конец — `.`, `!`, `?` или `…` с пробелом после, кроме сокращений и скобок: ремарка Drama 3 может
+/// занимать несколько предложений, и её нельзя резать — иначе починка озвучит обрывок ремарки как слова.
 pub(crate) fn sentences(text: &str) -> Vec<&str> {
     const ABBREVIATIONS: &[&str] = &[
         "Dr.", "Mr.", "Mrs.", "Ms.", "Prof.", "Sr.", "Jr.", "St.", "etc.", "vs.", "i.e.", "e.g.", "т.е.", "т.д.", "т.п.", "др.", "г.",
@@ -193,8 +194,23 @@ pub(crate) fn sentences(text: &str) -> Vec<&str> {
     ];
     let mut out = Vec::new();
     let mut start = 0;
+    let mut depth = 0usize;
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     for (i, &(at, c)) in chars.iter().enumerate() {
+        match c {
+            '(' | '（' => {
+                depth += 1;
+                continue;
+            }
+            ')' | '）' => {
+                depth = depth.saturating_sub(1);
+                continue;
+            }
+            _ => {}
+        }
+        if depth > 0 {
+            continue;
+        }
         if !matches!(c, '.' | '!' | '?' | '…') || !chars.get(i + 1).is_some_and(|&(_, n)| n.is_whitespace()) {
             continue;
         }
@@ -329,6 +345,18 @@ mod tests {
         assert!(cut.len() > 1 && cut.iter().all(|(p, _)| p.chars().count() <= 50), "{cut:?}");
         assert!(cut.iter().skip(1).all(|(_, gap)| *gap == WORD_GAP_MS), "{cut:?}");
         assert_eq!(cut.iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>().join(" "), long.trim());
+    }
+
+    #[test]
+    fn a_direction_in_brackets_is_not_cut_into_sentences() {
+        // Drama 3 takes a whole direction off; a sentence cut inside it would make repair voice its fragment as words
+        assert_eq!(
+            sentences("Hello.(with anger. Very upset) Get out now. Good night."),
+            vec!["Hello.(with anger. Very upset) Get out now.", " Good night."]
+        );
+        assert_eq!(sentences("A. B (q. r) C."), vec!["A.", " B (q. r) C."]);
+        assert_eq!(sentences("Тихо. （шёпотом. устало） Иди."), vec!["Тихо.", " （шёпотом. устало） Иди."]);
+        assert_eq!(sentences("One (unclosed. Two."), vec!["One (unclosed. Two."]);
     }
 
     #[test]

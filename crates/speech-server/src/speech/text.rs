@@ -22,6 +22,24 @@ pub fn for_engine(say: &str, lang: &str, engine: &str) -> (String, Ignored) {
     adapter(engine).apply(say, lang)
 }
 
+/// What the engine is given for one spoken piece of a prepared block: a bracketed number the normalizer wrote out stays
+/// speech for Drama 3, which would take the parentheses for a direction.
+pub(crate) fn engine_say(prepared: &crate::text::prep::Prepared, say: &str, lang: &str, engine: &str) -> (String, Ignored) {
+    for_engine(&crate::text::prep::mark_numeric_parentheses(say, &prepared.numeric_parentheses), lang, engine)
+}
+
+/// Whether the engine's own projection of `text` has no word to say: only directions in brackets, tags or pauses.
+pub(crate) fn speaks_nothing(text: &str, lang: &str, engine: &str) -> bool {
+    let format = adapter(engine);
+    pieces(text).into_iter().all(|piece| match piece {
+        Piece::Say(say) => {
+            let (out, _) = format.apply(&say, lang);
+            !out.chars().any(char::is_alphanumeric)
+        }
+        Piece::Pause(_) | Piece::Rate(_) => true,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
