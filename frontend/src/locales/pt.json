@@ -2292,6 +2292,12 @@
     }
   },
   "engineTable": {
+    "pageTitle": "Modelos e motores",
+    "modelsByTask": "Modelos por tarefa",
+    "engines": "Motores",
+    "storage": "Armazenamento",
+    "engineComponents": "Componentes de motor",
+    "runtimeLibraries": "Bibliotecas de execução",
     "title": "Qual motor escolher",
     "hint": "O que cada motor de voz sabe fazer: clonar uma voz a partir de uma gravação, vozes próprias, etiquetas de emoção e som, marcas de acento, indicações de direção. O motor é escolhido nas configurações do projeto.",
     "loading": "Carregando os motores…",

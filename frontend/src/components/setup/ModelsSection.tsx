@@ -15,6 +15,7 @@ import LlmProviders from "../LlmProviders";
 import YtDlpTool from "../YtDlpTool";
 import ModelsFolder from "../ModelsFolder";
 import GpuNotice from "../GpuNotice";
+import EngineTable from "../shell/EngineTable";
 import DownloadProgress from "../DownloadProgress";
 import RemoveComponent from "../RemoveComponent";
 import ConfirmDialog from "../ConfirmDialog";
@@ -34,6 +35,8 @@ export default function ModelsSection({ part = "models" }: { part?: "models" | "
   const [dramaVram, setDramaVram] = useState<string>("0");
   // Сохранения по очереди: при быстрой смене (стрелками) последним на сервер приходит последнее значение.
   const dramaSaves = useRef<Promise<unknown>>(Promise.resolve());
+  // Единая страница «Модели и движки»: вкладки «Модели по задачам», «Движки», «Хранилище».
+  const [tab, setTab] = useState<"models" | "engines" | "storage">("models");
   // Выбор варианта в дропдаунах поднят СЮДА (а не в локальный useState VariantPicker) — иначе ре-рендер
   // секции ремаунтил пикер и сбрасывал выбор на дефолт. Ключ = ids[0] группы.
   const [picks, setPicks] = useState<Record<string, string>>({});
@@ -225,12 +228,6 @@ export default function ModelsSection({ part = "models" }: { part?: "models" | "
   );
 
   const rowOf = (id: string) => { const c = get(id); return c ? rowView(c) : null; };
-  // the build of an engine the voicing device runs; the device «auto» picks is the component itself
-  const voicingBuild = (component: string, prefix: string) => {
-    const device = selv("tts_backend");
-    const build = device === "cpu" ? `${prefix}-cpu` : device === "vulkan" ? `${prefix}-vulkan` : null;
-    return build && get(build) ? build : component;
-  };
 
   // Тумблер движка «локально | OpenRouter» — тот же вид, что переключатель Parakeet|Whisper в группе ASR.
   const orRowCls = "px-2.5 py-2 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)]";
@@ -271,8 +268,42 @@ export default function ModelsSection({ part = "models" }: { part?: "models" | "
   return (
     <div>
       {confirmDownload()}
+      <div role="tablist" aria-label={t("engineTable.pageTitle")} className="flex gap-1 mb-3">
+        {([["models", t("engineTable.modelsByTask")], ["engines", t("engineTable.engines")], ["storage", t("engineTable.storage")]] as const).map(([id, label]) => (
+          <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
+            className={`flex-1 px-2 py-1.5 rounded-md text-[12px] font-medium border transition-colors ${tab === id ? "border-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_14%,transparent)] text-[var(--color-text)]" : "border-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}>{label}</button>
+        ))}
+      </div>
+      {tab === "engines" && (
+        <div className="space-y-3">
+          <p className="text-[11px] leading-relaxed text-[var(--color-muted)]">{t("engineTable.hint")}</p>
+          <EngineTable />
+          <div>
+            <div className="text-[11px] uppercase tracking-[0.14em] text-[var(--color-muted)] mb-1.5">{t("engineTable.engineComponents")}</div>
+            <div className="space-y-1.5">
+              {["higgs-engine", "audiocpp-cuda13", "audiocpp-cuda12", "audiocpp-vulkan", "audiocpp-cpu", "qwen3-tts-engine", "qwen3-tts-vulkan", "qwen3-tts-cuda", "transcribe-engine", "transcribe-engine-vulkan", "transcribe-engine-cpu", "bsroformer-engine", "bsroformer-engine-cpu", "bsroformer-engine-vulkan", "bsroformer-engine-cuda12", "llama"].filter((id) => get(id)).map((id) => rowOf(id))}
+            </div>
+          </div>
+          <div>
+            <div className="text-[11px] uppercase tracking-[0.14em] text-[var(--color-muted)] mb-1.5">{t("engineTable.runtimeLibraries")}</div>
+            <div className="space-y-1.5">
+              {["onnxruntime", "onnxruntime-gpu", "cudnn", "ffmpeg", "cuda-runtime", "cuda12-runtime", "vcruntime"].filter((id) => get(id)).map((id) => rowOf(id))}
+              <YtDlpTool installed={!!get("ytdlp")?.installed} row={rowOf("ytdlp")} />
+            </div>
+          </div>
+        </div>
+      )}
+      {tab === "storage" && (
+        <div className="space-y-3">
+          <ModelsFolder status={status} />
+          <button onClick={browse} disabled={!!prog}
+            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-dashed border-[var(--color-border)] text-[12px] text-[var(--color-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-text)] transition-colors disabled:opacity-40">
+            <FolderDown size={14} />{t("settings.browseFolder")}
+          </button>
+        </div>
+      )}
+      {tab === "models" && (<>
       <div className="mb-3 space-y-2">
-        <ModelsFolder status={status} />
         <GpuNotice gpu={status.gpu} driverUrl={driverUrl} />
         {(status.gpu.cards.length > 1 || status.gpu.reason === "gpu_missing") && (
           <label className="block px-2.5 py-2 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)] text-[12px]">
@@ -289,10 +320,6 @@ export default function ModelsSection({ part = "models" }: { part?: "models" | "
           <DownloadProgress job={status.active} onPause={pause} onResume={(ids) => { void startDownload(ids); }} />
         )}
       </div>
-      <button onClick={browse} disabled={!!prog}
-        className="mb-3 w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-dashed border-[var(--color-border)] text-[12px] text-[var(--color-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-text)] transition-colors disabled:opacity-40">
-        <FolderDown size={14} />{t("settings.browseFolder")}
-      </button>
       {err && (
         <div className="mb-3 flex items-start gap-2 px-2.5 py-2 rounded-lg border border-[var(--color-danger,#ef4444)]/40 bg-[color-mix(in_oklab,#ef4444_10%,transparent)] text-[11px]">
           <span className="mono text-[var(--color-danger,#ef4444)] break-words flex-1">{err}</span>
@@ -327,7 +354,6 @@ export default function ModelsSection({ part = "models" }: { part?: "models" | "
           <>
             {backendTabs("tts_backend")}
             {variantPicker("Higgs Audio v3", ["higgs", "higgs-q6_k", "higgs-q4_k_m"])}
-            {rowOf(voicingBuild("higgs-engine", "audiocpp"))}
             {rowOf("drama3")}
             {get("drama3") && <>
               <p className="text-[11px] text-[var(--color-muted)] px-1">{t("settings.dramaNote")}</p>
@@ -347,18 +373,6 @@ export default function ModelsSection({ part = "models" }: { part?: "models" | "
             {rowOf("supertonic3")}
             {rowOf("audio8")}
             {variantPicker("Qwen3-TTS 1.7B", ["qwen3-tts", "qwen3-tts-q8_0"])}
-            {rowOf("qwen3-tts-engine")}
-            {(() => {
-              // Qwen's library and its GPU backend module are two components (audio.cpp builds are whole engines):
-              // the backend of the voicing device goes beside the engine. CPU needs none.
-              const device = selv("tts_backend");
-              const id = device === "cpu" ? null
-                : device === "vulkan" ? "qwen3-tts-vulkan"
-                : get("qwen3-tts-cuda") ? "qwen3-tts-cuda"
-                : status.gpu.cards.length > 0 ? "qwen3-tts-vulkan"
-                : null;
-              return id && get(id) ? rowOf(id) : null;
-            })()}
             {rowOf("qwen3-tts-ru-stress")}
             {rowOf(selv("qwen_tts_quant") === "Q8_0" ? "qwen3-tts-design-q8_0" : "qwen3-tts-design")}
           </>
@@ -433,8 +447,6 @@ export default function ModelsSection({ part = "models" }: { part?: "models" | "
         {backendTabs("diar_backend")}
         {rowOf("sortformer")}
       </>)}
-      {group(t("settings.roleRuntime"), <>{rowOf("onnxruntime")}{selv("asr_backend") === "gpu" && rowOf("onnxruntime-gpu")}{selv("asr_backend") === "gpu" && rowOf("cudnn")}{rowOf("ffmpeg")}{rowOf("cuda-runtime")}{rowOf("cuda12-runtime")}{rowOf("vcruntime")}</>)}
-      <YtDlpTool installed={!!get("ytdlp")?.installed} row={rowOf("ytdlp")} />
       {/* Производительность / экономия RAM — ВИДИМЫЕ контролы (не авто-магия): против OOM на слабой памяти. */}
       {group(t("settings.perfTitle"), <>
         {[
@@ -457,6 +469,7 @@ export default function ModelsSection({ part = "models" }: { part?: "models" | "
             </div>
           );
         })}
+      </>)}
       </>)}
     </div>
   );

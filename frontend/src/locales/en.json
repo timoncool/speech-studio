@@ -2292,6 +2292,12 @@
     }
   },
   "engineTable": {
+    "modelsByTask": "Models by task",
+    "engines": "Engines",
+    "storage": "Storage",
+    "pageTitle": "Models and engines",
+    "engineComponents": "Engine components",
+    "runtimeLibraries": "Runtime libraries",
     "title": "Which engine to choose",
     "hint": "What each voicing engine can do: cloning a voice from a recording, ready voices of its own, emotion and sound tags, stress marks, director's notes. The engine is chosen in the project settings.",
     "loading": "Loading the engines…",

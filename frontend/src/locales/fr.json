@@ -2292,6 +2292,12 @@
     }
   },
   "engineTable": {
+    "pageTitle": "Modèles et moteurs",
+    "modelsByTask": "Modèles par tâche",
+    "engines": "Moteurs",
+    "storage": "Stockage",
+    "engineComponents": "Composants moteur",
+    "runtimeLibraries": "Bibliothèques d'exécution",
     "title": "Quel moteur choisir",
     "hint": "Ce que sait faire chaque moteur de voix : cloner une voix depuis un enregistrement, ses propres voix, des balises d'émotion et de son, les accents toniques, les indications de direction. Le moteur se choisit dans les réglages du projet.",
     "loading": "Chargement des moteurs…",

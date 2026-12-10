@@ -2292,6 +2292,12 @@
     }
   },
   "engineTable": {
+    "pageTitle": "模型与引擎",
+    "modelsByTask": "按任务的模型",
+    "engines": "引擎",
+    "storage": "存储",
+    "engineComponents": "引擎组件",
+    "runtimeLibraries": "运行时库",
     "title": "选择哪个引擎",
     "hint": "每个配音引擎能做什么：根据录音克隆声音、自带声音、情感和音效标签、重音标记、导演提示。引擎在项目设置中选择。",
     "loading": "正在加载引擎…",
