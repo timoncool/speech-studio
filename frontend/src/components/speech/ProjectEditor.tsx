@@ -427,11 +427,21 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     const take = b.takes.find((tk) => tk.n === playingTake) ?? activeTake(b);
     const word = take && (!take.text || take.text === b.text) ? wordAt(wordTimes(b.text, take.duration, take.qc?.timed), audio.current?.currentTime ?? 0) : null;
     pauseAudio();
-    const field = document.getElementById(`block-${b.id}`)?.querySelector("textarea");
-    if (!field) return;
-    field.scrollIntoView({ block: "center" });
-    field.focus();
-    if (word) field.setSelectionRange(...sentenceAt(b.text, word[0]));
+    // The row can be filtered out or lazily unrendered: the edit reveals it first, then takes the caret to the sentence
+    // being read once the row exists.
+    const open = (tries: number) => {
+      const field = document.getElementById(`block-${b.id}`)?.querySelector<HTMLTextAreaElement>("textarea");
+      if (!field) {
+        if (tries <= 0) return;
+        if (tries === 12) revealBlock(b.id);
+        window.setTimeout(() => open(tries - 1), 50);
+        return;
+      }
+      field.scrollIntoView({ block: "center" });
+      field.focus();
+      if (word) field.setSelectionRange(...sentenceAt(b.text, word[0]));
+    };
+    open(12);
   };
   const changeRate = (r: number) => { rate.current = r; setSpeed(r); if (audio.current) audio.current.playbackRate = r; };
   const playBlock = useCallback((b: Block, rest: string[], n?: number, at = 0) => {
@@ -1177,7 +1187,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
               style={{ left: menu.left, top: menu.top }}
               className="fixed z-[76] w-56 rounded-lg glass-panel border border-[var(--color-border)] p-1 space-y-0.5 text-[12px] shadow-xl">
               {target && (
-                <button role="menuitem" className={item} onClick={() => { setMenu(null); actions(target).play(); }}>
+                <button role="menuitem" className={item} disabled={!target || !activeTake(target)} onClick={() => { setMenu(null); actions(target).play(); }}>
                   <Play size={13} />{playing === target.id ? t("voices.stop") : t("voice.preview")}
                 </button>
               )}
