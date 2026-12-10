@@ -164,6 +164,64 @@ describe("the window's edits on top of a project a job saved meanwhile", () => {
     expect(merged.dictionary.map((e) => [e.id, e.say])).toEqual([["r1", "kot"], ["r2", "dog"]]);
   });
 
+  it("keeps a deliberate local engine-and-voice pair when the conflict is elsewhere", () => {
+    // The window moved a block to Qwen with its voice while another author only renamed the project: the pair stays.
+    const base = project([block("a", "one")], { settings: settings({ engine: "supertonic" }) });
+    const local = project([{ ...block("a", "one"), engine: "qwen3-tts", voice: "vivian" }], { settings: settings({ engine: "supertonic" }) });
+    const server = project([block("a", "one")], { name: "renamed", settings: settings({ engine: "supertonic" }) });
+    const merged = rebaseProject(base, local, server).chapters[0].blocks[0];
+    expect(merged.engine).toBe("qwen3-tts");
+    expect(merged.voice).toBe("vivian");
+  });
+
+  it("follows a block another author moved between chapters", () => {
+    // The server moved a into the second chapter while the window only renamed the project: the narration order follows.
+    const base = project([], { chapters: [
+      { id: "c1", title: "", blocks: [block("a", "one")] },
+      { id: "c2", title: "", blocks: [block("b", "two")] },
+    ] });
+    const local = project([], { name: "renamed", chapters: [
+      { id: "c1", title: "", blocks: [block("a", "one")] },
+      { id: "c2", title: "", blocks: [block("b", "two")] },
+    ] });
+    const server = project([], { chapters: [
+      { id: "c1", title: "", blocks: [] },
+      { id: "c2", title: "", blocks: [block("b", "two"), block("a", "one")] },
+    ] });
+    const merged = rebaseProject(base, local, server);
+    expect(merged.chapters.map((c) => c.blocks.map((b) => b.id))).toEqual([[], ["b", "a"]]);
+  });
+
+  it("puts a block moved into a server-added chapter there once", () => {
+    const base = project([], { chapters: [{ id: "c1", title: "", blocks: [block("a", "one")] }] });
+    const local = project([], { name: "renamed", chapters: [{ id: "c1", title: "", blocks: [block("a", "one")] }] });
+    const server = project([], { chapters: [
+      { id: "c1", title: "", blocks: [] },
+      { id: "c2", title: "", blocks: [block("a", "one")] },
+    ] });
+    const merged = rebaseProject(base, local, server);
+    expect(merged.chapters.map((c) => c.blocks.map((b) => b.id))).toEqual([[], ["a"]]);
+  });
+
+  it("keeps the window's own move when another author moved the block too", () => {
+    // The window moved a to c3 and the server moved it to c2: the window's move wins and the block appears once.
+    const chapter = (id: string, blocks: Block[]) => ({ id, title: "", blocks });
+    const base = project([], { chapters: [chapter("c1", [block("a", "one")]), chapter("c2", []), chapter("c3", [])] });
+    const local = project([], { name: "renamed", chapters: [chapter("c1", []), chapter("c2", []), chapter("c3", [block("a", "one")])] });
+    const server = project([], { chapters: [chapter("c1", []), chapter("c2", [block("a", "one")]), chapter("c3", [])] });
+    const merged = rebaseProject(base, local, server);
+    expect(merged.chapters.map((c) => c.blocks.map((b) => b.id))).toEqual([[], [], ["a"]]);
+  });
+
+  it("does not duplicate a block the window moved into a chapter the server added", () => {
+    const chapter = (id: string, blocks: Block[]) => ({ id, title: "", blocks });
+    const base = project([], { chapters: [chapter("c1", [block("a", "one")])] });
+    const local = project([], { chapters: [chapter("c1", []), chapter("c2", [block("a", "one")])] });
+    const server = project([], { chapters: [chapter("c1", []), chapter("c2", [block("a", "one")])] });
+    const merged = rebaseProject(base, local, server);
+    expect(merged.chapters.map((c) => c.blocks.map((b) => b.id))).toEqual([[], ["a"]]);
+  });
+
   it("keeps a block voice with the effective engine it was chosen under", () => {
     // The window picked a voice for a block that inherited the project's Supertonic engine while another author switched the
     // project to Qwen: the inherited voice cannot be saved under the new engine.

@@ -75,18 +75,46 @@ function mergeBlock(base: Block, local: Block, server: Block): Block {
 }
 
 /** The blocks of a chapter after a merge: the server's deletions and — unless the window reordered or its set of blocks,
- * not their fields, changed — the server's order win, with the blocks the server added in their server places. A block
- * the server deleted stays only when the window changed it meanwhile; a block moved between chapters is found by the
- * project-wide maps, so its base and server versions follow it. */
-function mergeBlocks(base: Block[], local: Block[], server: Block[], baseById: ReadonlyMap<string, Block>, serverById: ReadonlyMap<string, Block>): Block[] {
+ * not their fields, changed — the server's order win, with the blocks the server added or moved into the chapter in their
+ * server places. A block the server deleted stays only when the window changed it meanwhile; a block another author moved
+ * between chapters follows the move, and the window's edits to it go with it. */
+function mergeBlocks(
+  base: Block[],
+  local: Block[],
+  server: Block[],
+  baseById: ReadonlyMap<string, Block>,
+  localById: ReadonlyMap<string, Block>,
+  serverById: ReadonlyMap<string, Block>,
+  chapterId: string,
+  baseChapterOf: ReadonlyMap<string, string>,
+  localChapterOf: ReadonlyMap<string, string>,
+  placed: ReadonlySet<string>,
+): Block[] {
+  const here = new Set(server.map((b) => b.id));
   const kept = new Map<string, Block>();
   for (const lb of local) {
     const bb = baseById.get(lb.id);
     const sb = serverById.get(lb.id);
-    if (sb) kept.set(lb.id, bb ? mergeBlock(bb, lb, sb) : lb);
-    else if (!bb || !same(lb, bb)) kept.set(lb.id, lb);
+    if (sb && here.has(lb.id)) kept.set(lb.id, bb ? mergeBlock(bb, lb, sb) : lb);
+    else if (sb && baseChapterOf.get(lb.id) !== undefined && baseChapterOf.get(lb.id) !== chapterId) {
+      // The window moved the block into this chapter: its move wins, and the server's take changes ride along.
+      kept.set(lb.id, bb ? mergeBlock(bb, lb, sb) : lb);
+    } else if (!sb && (!bb || !same(lb, bb))) kept.set(lb.id, lb);
   }
-  const added = server.filter((b) => !baseById.has(b.id) && !kept.has(b.id));
+  // A block the server added here, or moved here from another chapter: a window edit of it rides along, a block already
+  // placed in its old chapter keeps it there and is not added twice.
+  const added: Block[] = [];
+  for (const sb of server) {
+    if (kept.has(sb.id) || placed.has(sb.id)) continue;
+    const bb = baseById.get(sb.id);
+    const lb = localById.get(sb.id);
+    // The window moved the block to another chapter itself: its move wins over the server's, and the block is not added
+    // here as well (it is kept in the chapter the window put it in).
+    const windowMoved = localChapterOf.get(sb.id) !== undefined && localChapterOf.get(sb.id) !== baseChapterOf.get(sb.id) && localChapterOf.get(sb.id) !== chapterId;
+    if (windowMoved) continue;
+    if (!bb) added.push(sb);
+    else if (baseChapterOf.get(sb.id) !== chapterId) added.push(lb && !same(lb, bb) ? mergeBlock(bb, lb, sb) : sb);
+  }
   const localOrder = local.map((b) => b.id).filter((id) => kept.has(id));
   const baseOrder = base.map((b) => b.id).filter((id) => kept.has(id));
   if (!sameIds(localOrder, baseOrder)) {
@@ -130,10 +158,20 @@ function mergeBlocks(base: Block[], local: Block[], server: Block[], baseById: R
   return out;
 }
 
-/** One chapter of the answer: the window's title and block changes win, the server's deletions, additions and — unless
- * the window reordered the chapter — order come from the server. */
-function mergeChapter(base: Chapter | undefined, local: Chapter, server: Chapter, baseById: ReadonlyMap<string, Block>, serverById: ReadonlyMap<string, Block>): Chapter {
-  const blocks = mergeBlocks(base?.blocks ?? [], local.blocks, server.blocks, baseById, serverById);
+/** One chapter of the answer: the window's title and block changes win, the server's deletions, additions, moves and —
+ * unless the window reordered the chapter — order come from the server. */
+function mergeChapter(
+  base: Chapter | undefined,
+  local: Chapter,
+  server: Chapter,
+  baseById: ReadonlyMap<string, Block>,
+  localById: ReadonlyMap<string, Block>,
+  serverById: ReadonlyMap<string, Block>,
+  baseChapterOf: ReadonlyMap<string, string>,
+  localChapterOf: ReadonlyMap<string, string>,
+  placed: ReadonlySet<string>,
+): Chapter {
+  const blocks = mergeBlocks(base?.blocks ?? [], local.blocks, server.blocks, baseById, localById, serverById, server.id, baseChapterOf, localChapterOf, placed);
   const title = base && !same(local.title, base.title) ? local.title : server.title;
   return { ...server, title, blocks };
 }
@@ -144,12 +182,33 @@ function mergeChapter(base: Chapter | undefined, local: Chapter, server: Chapter
 function mergeChapters(base: Chapter[], local: Chapter[], server: Chapter[], baseById: ReadonlyMap<string, Block>, serverById: ReadonlyMap<string, Block>): Chapter[] {
   const baseChapters = new Map(base.map((c) => [c.id, c]));
   const serverChapters = new Map(server.map((c) => [c.id, c]));
+  const localById = new Map(local.flatMap((c) => c.blocks).map((b) => [b.id, b]));
+  // Which chapter a block was in before the merge: another author's move between chapters is found by comparing it with the
+  // chapter the block is being merged for, and `placed` keeps a moved block from appearing in both.
+  const baseChapterOf = new Map<string, string>();
+  for (const c of base) for (const b of c.blocks) baseChapterOf.set(b.id, c.id);
+  const localChapterOf = new Map<string, string>();
+  for (const c of local) for (const b of c.blocks) localChapterOf.set(b.id, c.id);
+  const placed = new Set<string>();
+  const markPlaced = (chapter: Chapter) => { for (const b of chapter.blocks) placed.add(b.id); };
+  // A chapter the server added: its blocks, minus one this window moved somewhere else — kept there, it would be a
+  // duplicate here.
+  const serverChapter = (c: Chapter): Chapter => {
+    const blocks = c.blocks.filter((b) => !placed.has(b.id) && !(localChapterOf.get(b.id) !== undefined && localChapterOf.get(b.id) !== baseChapterOf.get(b.id)));
+    return blocks.length === c.blocks.length ? c : { ...c, blocks };
+  };
   const kept = new Map<string, Chapter>();
   for (const lc of local) {
     const bc = baseChapters.get(lc.id);
     const sc = serverChapters.get(lc.id);
-    if (sc) kept.set(lc.id, mergeChapter(bc, lc, sc, baseById, serverById));
-    else if (!bc || !same(lc, bc)) kept.set(lc.id, lc);
+    if (sc) {
+      const merged = mergeChapter(bc, lc, sc, baseById, localById, serverById, baseChapterOf, localChapterOf, placed);
+      kept.set(lc.id, merged);
+      markPlaced(merged);
+    } else if (!bc || !same(lc, bc)) {
+      kept.set(lc.id, lc);
+      markPlaced(lc);
+    }
   }
   const added = server.filter((sc) => !baseChapters.has(sc.id) && !kept.has(sc.id));
   const localIds = local.map((c) => c.id).filter((id) => kept.has(id));
@@ -157,7 +216,9 @@ function mergeChapters(base: Chapter[], local: Chapter[], server: Chapter[], bas
   if (!sameIds(localIds, baseIds)) {
     const order = [...localIds];
     for (const c of added) {
-      kept.set(c.id, c);
+      const chapter = serverChapter(c);
+      kept.set(c.id, chapter);
+      markPlaced(chapter);
       const at = server.findIndex((x) => x.id === c.id);
       // The same placement as blocks: after the closest preceding server chapter in the order, else before the closest
       // following one, else at the start.
@@ -180,7 +241,7 @@ function mergeChapters(base: Chapter[], local: Chapter[], server: Chapter[], bas
   const order: string[] = [];
   for (const sc of server) {
     if (kept.has(sc.id)) order.push(sc.id);
-    else if (addedIds.has(sc.id)) { kept.set(sc.id, sc); order.push(sc.id); }
+    else if (addedIds.has(sc.id)) { const chapter = serverChapter(sc); kept.set(sc.id, chapter); markPlaced(chapter); order.push(sc.id); }
   }
   let at = 0;
   for (const lc of local) {
@@ -351,14 +412,15 @@ export function rebaseProject(base: SpeechProject, local: SpeechProject, server:
     out.settings.voice = server.settings.voice ?? null;
   }
   // A block voice belongs to the engine it is voiced with: when the merged project carries the block onto another effective
-  // engine (the project's, the speaker's or the block's changed elsewhere), a voice this window changed cannot go with it.
+  // engine than the one the window chose its voice under, that voice cannot go with it. A deliberate local engine-and-voice
+  // change stays, since the merged engine is then still the local one.
   const localBlocks = new Map(local.chapters.flatMap((c) => c.blocks).map((b) => [b.id, b]));
   for (const block of out.chapters.flatMap((c) => c.blocks)) {
     const baseBlock = baseBlocks.get(block.id);
     const serverBlock = serverBlocks.get(block.id);
     const localBlock = localBlocks.get(block.id);
     if (!baseBlock || !serverBlock || !localBlock) continue;
-    if (!same(localBlock.voice ?? null, baseBlock.voice ?? null) && engineOf(out, block) !== engineOf(base, baseBlock)) {
+    if (!same(localBlock.voice ?? null, baseBlock.voice ?? null) && engineOf(out, block) !== engineOf(local, localBlock)) {
       block.voice = serverBlock.voice ?? null;
     }
   }
