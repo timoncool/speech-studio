@@ -174,20 +174,17 @@ pub fn save(workspace: &Path, pid: &str, project: &SpeechProject) -> Result<(), 
         let backup = dictionary.with_extension("json.bak");
         let staged = stage_dictionary(&dir, &project.dictionary)?;
         let mut backup_made = false;
-        if staged.is_some() {
-            // a rename keeps the rules to put back without copying 26 MB
+        if let Some(staged) = &staged {
+            // a hard link keeps the rules to put back without removing the live file a running job reads, and without
+            // copying 26 MB
             if dictionary.exists() {
                 let _ = std::fs::remove_file(&backup);
-                std::fs::rename(&dictionary, &backup).map_err(|e| format!("{}: {e}", backup.display()))?;
+                if let Err(link) = std::fs::hard_link(&dictionary, &backup) {
+                    std::fs::copy(&dictionary, &backup).map_err(|e| format!("{}: {e}; the link failed: {link}", backup.display()))?;
+                }
                 backup_made = true;
             }
-            let tmp = staged.as_ref().map(|staged| staged.tmp.clone()).expect("staged");
-            if let Err(error) = std::fs::rename(&tmp, &dictionary) {
-                if backup_made {
-                    let _ = std::fs::rename(&backup, &dictionary);
-                }
-                return Err(format!("{}: {error}", dictionary.display()));
-            }
+            std::fs::rename(&staged.tmp, &dictionary).map_err(|e| format!("{}: {e}", dictionary.display()))?;
         }
         match std::fs::rename(&project_tmp, dir.join("project.json")) {
             Ok(()) => {
@@ -202,11 +199,10 @@ pub fn save(workspace: &Path, pid: &str, project: &SpeechProject) -> Result<(), 
             Err(error) => {
                 let mut restore = String::new();
                 if staged.is_some() {
-                    let _ = std::fs::remove_file(&dictionary);
-                    if backup_made {
-                        if let Err(e) = std::fs::rename(&backup, &dictionary) {
-                            restore = format!("; the dictionary was not put back either: {e}");
-                        }
+                    // the live path is never left absent: the backup replaces the new rules in one rename
+                    let restored = if backup_made { std::fs::rename(&backup, &dictionary) } else { std::fs::remove_file(&dictionary) };
+                    if let Err(e) = restored {
+                        restore = format!("; the dictionary was not put back either: {e}");
                     }
                 }
                 Err(format!("{}: {error}{restore}", dir.display()))
