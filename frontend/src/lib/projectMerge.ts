@@ -222,6 +222,19 @@ export function rebaseProject(base: SpeechProject, local: SpeechProject, server:
     if (Object.keys(merged).length) keyed[key] = merged;
     else delete keyed[key];
   }
+  // A voice belongs to the engine it was chosen for: when another author changed the speaker's engine and this window
+  // changed only its voice, the old engine's voice cannot go with the new engine, so the speaker takes the server's
+  // voice with the server's engine.
+  for (const speaker of new Set([...Object.keys(local.cast), ...Object.keys(out.cast)])) {
+    const engineUnchangedHere = same(local.cast_engines?.[speaker] ?? null, base.cast_engines?.[speaker] ?? null);
+    const voiceChangedHere = !same(local.cast[speaker] ?? null, base.cast[speaker] ?? null);
+    const engineChangedElsewhere = !same(out.cast_engines?.[speaker] ?? null, base.cast_engines?.[speaker] ?? null);
+    if (engineUnchangedHere && voiceChangedHere && engineChangedElsewhere) {
+      const serverVoice = server.cast[speaker];
+      if (serverVoice === undefined) delete out.cast[speaker];
+      else out.cast[speaker] = serverVoice;
+    }
+  }
   // Block identities are project-wide: a block dragged into another chapter is still the same block to the job's take.
   const baseBlocks = new Map(base.chapters.flatMap((c) => c.blocks).map((b) => [b.id, b]));
   const serverBlocks = new Map(server.chapters.flatMap((c) => c.blocks).map((b) => [b.id, b]));

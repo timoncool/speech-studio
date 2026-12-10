@@ -119,6 +119,17 @@ describe("the window's edits on top of a project a job saved meanwhile", () => {
     expect(rebaseProject(base, local, server).chapters[0].blocks.map((b) => b.id)).toEqual(["a", "c"]);
   });
 
+  it("keeps a voice with the engine it belongs to when another author changed the engine", () => {
+    // This window changed Anna's Supertonic preset F1 -> M2 while another window switched Anna to Higgs and cleared the
+    // preset: saving M2 with Higgs would be a voice Higgs cannot use.
+    const base = project([block("a", "one")], { cast: { An: "F1" }, cast_engines: { An: "supertonic" } });
+    const local = project([block("a", "one")], { cast: { An: "M2" }, cast_engines: { An: "supertonic" } });
+    const server = project([block("a", "one")], { cast: {}, cast_engines: { An: "higgs" } });
+    const merged = rebaseProject(base, local, server);
+    expect(merged.cast_engines?.An).toBe("higgs");
+    expect(merged.cast.An).toBeUndefined();
+  });
+
   it("restores kept blocks in their order when another author deleted several of them", () => {
     // a and b were both changed here and deleted there: inserting both at one cursor would reverse the narration.
     const base = project([block("a", "one"), block("b", "two"), block("c", "three")]);

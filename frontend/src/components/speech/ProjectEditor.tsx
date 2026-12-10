@@ -884,7 +884,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       const runOrder = latestProject.current ? blockList(latestProject.current).map((b) => b.id) : [];
       const fromAt = scope.ids === undefined && scope.from !== undefined ? runOrder.indexOf(scope.from) : -1;
       setJob({ id: job_id, ids: scope.ids ?? null, suffix: fromAt >= 0 ? runOrder.slice(fromAt) : null, forced: !!scope.force });
-      await followJob(job_id, "synth");
+      // The result says how many blocks the run actually voiced: a run over approved blocks returns none, and it must
+      // not restart the listen below.
+      const result = (await followJob(job_id, "synth")) as { done?: number } | null;
       // The project can ask for the result to sound once the run ends: the block it voiced, or the whole book from the
       // first block that got a take. Nothing is started when nothing was voiced, and a run started to voice what a
       // listen already plays does not restart that listen: its queue goes on instead of jumping back to the first take.
@@ -900,7 +902,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       const p = fresh ?? local;
       // The reader may have turned autoplay off while the read was in flight: the choice is the local project's now, not
       // the snapshot the read answered with.
-      if (p && latestProject.current?.settings.autoplay && scope.from === undefined && mounted.current && !coveringLayerOpen()) {
+      if (p && (result?.done ?? 0) > 0 && latestProject.current?.settings.autoplay && scope.from === undefined && mounted.current && !coveringLayerOpen()) {
         // The live preview may still have chunks queued: the saved take must not sound over it.
         stopLivePlayback();
         if (scope.ids?.length === 1) {
