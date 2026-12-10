@@ -195,6 +195,8 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const [paused, setPaused] = useState(false);
   const [panel, setPanel] = useState<string | null>(null);
   const [side, setSide] = useState<HTMLElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const menuReturn = useRef<HTMLElement | null>(null);
   const wide = useWide();
   const pushActivity = useStore((s) => s.pushActivity);
 
@@ -216,6 +218,19 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     const scrolled = () => setMenu(null);
     window.addEventListener("scroll", scrolled, true);
     return () => window.removeEventListener("scroll", scrolled, true);
+  }, [menu]);
+  // The menu takes the place of the browser's own context menu, so it takes the keyboard's focus and gives it back when
+  // it closes: Shift+F10 on a row's button must reach the items instead of Enter toggling the panel underneath.
+  useEffect(() => {
+    if (!menu) return;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && !menuRef.current?.contains(active)) menuReturn.current = active;
+    menuRef.current?.querySelector<HTMLButtonElement>('button[role="menuitem"]:not([disabled])')?.focus();
+    return () => {
+      const now = document.activeElement;
+      const lost = !now || now === document.body || !(now as HTMLElement).isConnected;
+      if (menuReturn.current?.isConnected && lost) menuReturn.current.focus();
+    };
   }, [menu]);
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
@@ -722,7 +737,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const addNear = (target: string, where: "above" | "below") => {
     let id: string | null = null;
     edit((p) => { id = insertBlock(p, target, where, newId()); return p; });
-    if (id) { keepRow(id); setSelected([id]); showBlockRow(id, { focus: true }); }
+    if (id) { keepRow(id); setSelected([id]); setAnchor(id); showBlockRow(id, { focus: true }); }
   };
   const deleteChosen = (ids: string[]) => {
     if (!ids.length) return;
@@ -790,7 +805,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     insertAfter: () => {
       let id: string | null = null;
       edit((p) => { id = insertBlock(p, b.id, "below", newId()); return p; });
-      if (id) { keepRow(id); setSelected([id]); showBlockRow(id, { focus: true }); }
+      if (id) { keepRow(id); setSelected([id]); setAnchor(id); showBlockRow(id, { focus: true }); }
     },
     move: (dir) => edit((p) => {
       const at = locate(p, b.id);
@@ -1148,7 +1163,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
           <>
             <div className="fixed inset-0 z-[75]" onMouseDown={() => setMenu(null)}
               onContextMenu={(e) => { e.preventDefault(); setMenu(null); }} />
-            <div role="menu" aria-label={t("speech.blockMenu")}
+            <div ref={menuRef} role="menu" aria-label={t("speech.blockMenu")}
               style={{ left: menu.left, top: menu.top }}
               className="fixed z-[76] w-56 rounded-lg glass-panel border border-[var(--color-border)] p-1 space-y-0.5 text-[12px] shadow-xl">
               {target && (
