@@ -24,6 +24,22 @@ describe("the project on a continuous player's scale", () => {
     expect(timelineOf([block("a", "Анна", 2), block("b", "Анна", null), block("c", "Анна", 1)], pauses, true).entries.map((e) => e.start)).toEqual([0, 2.3, 2.3]);
   });
 
+  it("leaves out a hidden block and takes the pause from the next block that sounds", () => {
+    // A is voiced, B is hidden with another speaker and its own take, C is voiced with A's speaker: playback drops B
+    // and starts C after the same-speaker pause, so the scale must place C there too.
+    const a = block("a", "Анна", 2);
+    const hidden: TransportBlock = { id: "b", speaker: "Пётр", text: "b", duration: 2, skipped: true };
+    const c = block("c", "Анна", 1);
+    const { entries, total } = timelineOf([a, hidden, c], pauses, true);
+    expect(entries.map((e) => [e.id, e.start, e.pause])).toEqual([["a", 0, 0.3], ["c", 2.3, 0]]);
+    expect(total).toBeCloseTo(3.3);
+    // A seek into the pause between A and C keeps what is left of it, not of a pause chosen by the hidden speaker.
+    const hit = seekProject(entries, 2.2);
+    expect(hit?.id).toBe("a");
+    expect(hit?.offset).toBe(2);
+    expect(hit?.pauseLeft ?? 0).toBeCloseTo(0.1);
+  });
+
   it("finds the block a moment belongs to and how far into it", () => {
     const { entries } = timelineOf([block("a", "Анна", 2), block("b", "Анна", 3)], pauses, true);
     expect(seekProject(entries, 0.5)).toEqual({ id: "a", offset: 0.5, pauseLeft: 0 });

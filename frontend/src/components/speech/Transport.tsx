@@ -20,13 +20,15 @@ function clock(s: number): string {
 }
 
 /** The editor's player bar: what plays, where in it, and the controls to move through the project. */
-export default function Transport({ blocks, audio, playing, paused, rate, start, tint, continuous, timeline, duration, onContinuous, onSeekProject,
+export default function Transport({ blocks, audio, playing, paused, waiting, rate, start, tint, continuous, timeline, duration, onContinuous, onSeekProject,
   onPlay, onPause, onResume, onStop, onSkip, onRate, onShow, onEdit }: {
   /** Every block in reading order; duration is null for a block without a take. */
   blocks: TransportBlock[];
   audio: RefObject<HTMLAudioElement | null>;
   playing: string | null;
   paused: boolean;
+  /** A listen is between two blocks, its pause running: the session is on with nothing sounding. */
+  waiting: boolean;
   rate: number;
   /** Where ▶ starts when nothing plays: the selected block or the first. */
   start: string | null;
@@ -99,14 +101,18 @@ export default function Transport({ blocks, audio, playing, paused, rate, start,
   const seek = (to: number) => { const a = audio.current; if (a && playing) moveTo(a, Math.max(0, Math.min(to, time.of || to))); };
   const round = "grid place-items-center w-8 h-8 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-30";
   const fromSelected = start && blocks[0] && start !== blocks[0].id;
+  // A listen is on while a block sounds and while its pause runs: both the pause asked for and the stop belong to the
+  // whole listen, not only to the block sounding now.
+  const on = !!playing || waiting;
+  const held = on && paused;
 
   return (
     <div role="region" aria-label={t("transport.label")} className="shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)]/80 px-3 md:px-5 py-2 flex items-center gap-2 md:gap-3">
       <button onClick={() => onSkip(-1)} disabled={index <= 0} className={round} {...named(t("transport.prev"))}><SkipBack size={15} /></button>
-      <button onClick={() => (!playing ? start && onPlay(start) : paused ? onResume() : onPause())} disabled={!playing && !start}
+      <button onClick={() => (!on ? start && onPlay(start) : held ? onResume() : onPause())} disabled={!on && !start}
         className="grid place-items-center w-9 h-9 rounded-full bg-[var(--color-accent)] text-[var(--color-on-accent)] disabled:opacity-40 shrink-0"
-        {...named(!playing ? (fromSelected ? t("transport.fromSelected") : t("transport.fromStart")) : paused ? t("transport.resume") : t("transport.pause"))}>
-        {playing && !paused ? <Pause size={15} /> : <Play size={15} />}
+        {...named(!on ? (fromSelected ? t("transport.fromSelected") : t("transport.fromStart")) : held ? t("transport.resume") : t("transport.pause"))}>
+        {on && !held ? <Pause size={15} /> : <Play size={15} />}
       </button>
       <button onClick={() => onSkip(1)} disabled={!playing || index >= blocks.length - 1} className={round} {...named(t("transport.next"))}><SkipForward size={15} /></button>
       <button onClick={() => seek(time.at - 5)} disabled={!playing} className={`${round} max-md:hidden`} {...named(t("transport.back5"))}><RotateCcw size={14} /></button>
@@ -146,7 +152,7 @@ export default function Transport({ blocks, audio, playing, paused, rate, start,
       </select>
       <button onClick={onContinuous} aria-pressed={continuous} className={`${round} ${continuous ? "text-[var(--color-accent)]" : ""}`} {...named(t("transport.continuous"))}><AlignJustify size={15} /></button>
       {playing && <button onClick={onEdit} className={round} {...named(t("transport.edit"))}><PencilLine size={14} /></button>}
-      {playing && <button onClick={onStop} className={round} {...named(t("transport.stop"))}><Square size={14} /></button>}
+      {on && <button onClick={onStop} className={round} {...named(t("transport.stop"))}><Square size={14} /></button>}
     </div>
   );
 }

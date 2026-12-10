@@ -1,6 +1,7 @@
 /** A block as the player sees it: duration is null for a block without a take, `pauseAfter` is its own pause after it
- * (ms), and `from` is where in the take's file the part the block keeps starts (a moved edge; unset for a whole take). */
-export type TransportBlock = { id: string; speaker: string; text: string; duration: number | null; pauseAfter?: number | null; from?: number | null };
+ * (ms), `from` is where in the take's file the part the block keeps starts (a moved edge; unset for a whole take), and
+ * `skipped` is a hidden block, which never sounds. */
+export type TransportBlock = { id: string; speaker: string; text: string; duration: number | null; pauseAfter?: number | null; from?: number | null; skipped?: boolean };
 
 /** A block's place on the project's own scale: where it starts, how long it sounds, and the pause before the next. */
 export type TimedBlock = { id: string; start: number; duration: number; pause: number };
@@ -12,11 +13,14 @@ export type PauseSettings = { pause_same_ms: number; pause_switch_ms: number };
  * `continuous` off there are no pauses: the blocks follow each other as the queue plays them. */
 export function timelineOf(blocks: TransportBlock[], pauses: PauseSettings, continuous: boolean): { entries: TimedBlock[]; total: number } {
   const entries: TimedBlock[] = [];
+  // A hidden block never sounds: the queue drops it before the pause to the next audible block is measured, so the scale
+  // leaves it out too — its speaker must not choose the pause, and its take must not take time.
+  const heard = blocks.filter((b) => !b.skipped);
   let at = 0;
-  for (let i = 0; i < blocks.length; i++) {
-    const b = blocks[i];
+  for (let i = 0; i < heard.length; i++) {
+    const b = heard[i];
     const duration = b.duration ?? 0;
-    const next = blocks[i + 1];
+    const next = heard[i + 1];
     const own = (next ? b : null)?.pauseAfter;
     const fallback = next && next.speaker !== b.speaker ? pauses.pause_switch_ms : pauses.pause_same_ms;
     const pause = !continuous || !next || duration === 0 ? 0 : Math.max(0, own ?? fallback) / 1000;

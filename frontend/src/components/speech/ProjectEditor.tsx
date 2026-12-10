@@ -45,6 +45,7 @@ const NOT_READY_SETTINGS: Record<string, string> = { no_key: "cloud:key", model_
 import { LAZY_FROM, showBlockRow } from "./blockRows";
 import { timelineOf, seekProject } from "../../lib/transportTimeline";
 import { QUEUE_POLL_MS, dropSkipped, queueMove } from "../../lib/playbackQueue";
+import { readContinuous, writeContinuous } from "../../lib/continuousPlayback";
 import { STATUS_FILTERS, visibleBlocks, type ReviewFilter, type StatusFilter } from "../../lib/blockFilter";
 import { duplicateBlocks, insertBlock, removeBlocks } from "../../lib/blockEdits";
 import VoicePicker from "./VoicePicker";
@@ -102,7 +103,10 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const runPending = useRef(false);
   const savingNow = useRef(saving);
   useEffect(() => { latestProject.current = project; latestJob.current = job; savingNow.current = saving; }, [project, job, saving]);
-  const [jobError, setJobError] = useState<string | null>(null);
+  // The player's setting is read before the editor's error state: a window whose storage refuses the read says why in
+  // that state, and the setting then lasts for the session rather than being quietly off.
+  const [storedContinuous] = useState(() => readContinuous(() => window.localStorage));
+  const [jobError, setJobError] = useState<string | null>(storedContinuous.error);
   const [playing, setPlaying] = useState<string | null>(null);
   const [playingTake, setPlayingTake] = useState<number | null>(null);
   const [queue, setQueue] = useState<string[]>([]);
@@ -194,12 +198,13 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const [anchor, setAnchor] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ left: number; top: number; id: string } | null>(null);
   // The player runs the book as one when asked: blocks with the project pauses between them, on one scale.
-  const [continuous, setContinuous] = useState(() => { try { return window.localStorage.getItem("speech.continuous") === "1"; } catch { return false; } });
+  const [continuous, setContinuous] = useState(storedContinuous.on);
   const lastPlayed = useRef<Block | null>(null);
   const seekTimer = useRef<number | null>(null);
   const seekWanted = useRef<number | null>(null);
   // How much of the pause between two blocks a seek landed in is still to be waited: the queue waits that instead of
-  // the whole pause after the block that played.
+  // the whole pause after the block that played. It is spent when the pause has been waited out, so holding the pause
+  // and resuming keeps its remainder.
   const pauseLeft = useRef<number | null>(null);
 
   const [synthQueue, setQueueList] = useState<QueuedSynth[]>([]);
@@ -271,6 +276,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     return () => window.removeEventListener("keydown", h);
   }, [selected, edit, project]);
   useEffect(() => () => { audio.current?.pause(); }, []);
+  // A voicing run followed after the editor went away must not start a sound no transport can stop.
+  const mounted = useRef(true);
+  useEffect(() => () => { mounted.current = false; }, []);
   useLivePlayback(pid);
   const setSpeechEngine = useStore((s) => s.setSpeechEngine);
   const engines = useEngines();
@@ -310,7 +318,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     const take = project?.status?.[b.id]?.state === "ready" ? activeTake(b) : null;
     // The player sounds the part of the take the block keeps: a take whose edges were moved counts from its cut.
     const duration = take ? (take.cut ? Math.max(0, take.cut[1] - take.cut[0]) : take.duration) : null;
-    return { id: b.id, speaker: b.speaker, text: b.text, duration, pauseAfter: b.pause_ms, from: take?.cut ? take.cut[0] : null };
+    // A hidden block never sounds: the player drops it from the queue, so the scale leaves it out too.
+    const skipped = (project?.status?.[b.id]?.state ?? "pending") === "skipped";
+    return { id: b.id, speaker: b.speaker, text: b.text, duration, pauseAfter: b.pause_ms, from: take?.cut ? take.cut[0] : null, skipped };
   }), [blocks, project]);
   const timeline = useMemo(
     () => timelineOf(transportBlocks, { pause_same_ms: project?.settings.pause_same_ms ?? 300, pause_switch_ms: project?.settings.pause_switch_ms ?? 600 }, continuous),
@@ -318,11 +328,10 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   );
   const toggleContinuous = () => {
     pauseLeft.current = null;
-    setContinuous((was) => {
-      const next = !was;
-      try { window.localStorage.setItem("speech.continuous", next ? "1" : "0"); } catch { /* a window without storage keeps it for the session */ }
-      return next;
-    });
+    const next = !continuous;
+    setContinuous(next);
+    const problem = writeContinuous(() => window.localStorage, next);
+    if (problem) setJobError(problem);
   };
   /** Jumps to a moment of the continuous player's scale: the block that holds it plays from its offset on. A drag sends
    * many moments, so the take restarts for the latest one rather than for every step of the slider. A seek while paused
@@ -500,9 +509,24 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   });
 
   // A stop ends the run of blocks: a new listen starts with no pause, not with the pause after the block that played
-  // in the previous one.
-  const stopAudio = useCallback(() => { audio.current?.pause(); setPlaying(null); setPaused(false); setQueue([]); lastPlayed.current = null; }, []);
-  const pauseAudio = () => { if (!playing) return; audio.current?.pause(); setPaused(true); };
+  // in the previous one. A seek asked for a moment ago is dropped too, so the slider cannot start the sound again.
+  const stopAudio = useCallback(() => {
+    audio.current?.pause();
+    setPlaying(null);
+    setPaused(false);
+    setQueue([]);
+    lastPlayed.current = null;
+    pauseLeft.current = null;
+    if (seekTimer.current !== null) window.clearTimeout(seekTimer.current);
+    seekTimer.current = null;
+    seekWanted.current = null;
+  }, []);
+  // A pause between two blocks is part of the listen: with no block sounding the pause is the transport's to hold.
+  const pauseAudio = () => {
+    if (playing) audio.current?.pause();
+    else if (!queue.length) return;
+    setPaused(true);
+  };
   const pauseLatest = useRef(pauseAudio);
   useEffect(() => { pauseLatest.current = pauseAudio; });
   useEffect(() => {
@@ -512,7 +536,15 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     window.addEventListener(LAYER_OPENED, pause);
     return () => window.removeEventListener(LAYER_OPENED, pause);
   }, []);
-  const resumeAudio = () => { if (!playing || !audio.current) return; setPaused(false); audio.current.play().catch((e: unknown) => { if (pausedBeforeStart(e)) return; setPlaying(null); setJobError(errorText(e)); }); };
+  const resumeAudio = () => {
+    if (!playing) {
+      if (queue.length) setPaused(false);
+      return;
+    }
+    if (!audio.current) return;
+    setPaused(false);
+    audio.current.play().catch((e: unknown) => { if (pausedBeforeStart(e)) return; setPlaying(null); setJobError(errorText(e)); });
+  };
   const editSpoken = () => {
     const b = playing ? blocks.find((x) => x.id === playing) : null;
     if (!b) return;
@@ -572,10 +604,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
    * after it wins; at the very start there is none. A seek into the pause carries what is left of it. */
   const continuousPause = useCallback(() => {
     const left = pauseLeft.current;
-    if (left !== null) {
-      pauseLeft.current = null;
-      return left * 1000;
-    }
+    if (left !== null) return left * 1000;
     const p = latestProject.current;
     const before = lastPlayed.current;
     if (!p || !before) return 0;
@@ -594,12 +623,16 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       return !b || (p.status?.[id]?.state ?? "pending") === "skipped";
     });
     if (audible.length !== queue.length) { setQueue([...audible]); return; }
+    // The reader held the listen in the pause: the remainder waits with it, and the transport keeps its stop.
+    if (paused) return;
     // The next block plays once the pause the project gives between the two has passed when the player is continuous.
     // While a voicing run may still give that block its take the queue looks at its head again instead of stopping:
     // the head has no timer of its own otherwise, and the queue would stall until something else moved it.
     const pause = continuous ? Math.max(0, continuousPause()) : 0;
     let timer = 0;
     const tick = () => {
+      // The pause has been waited out: what a seek kept of it is spent.
+      pauseLeft.current = null;
       const p = latestProject.current;
       if (!p) return;
       const [next, ...rest] = queue;
@@ -612,7 +645,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     };
     timer = window.setTimeout(tick, pause);
     return () => window.clearTimeout(timer);
-  }, [playing, queue, playBlock, continuous, continuousPause]);
+  }, [playing, queue, playBlock, continuous, continuousPause, paused]);
 
   const runSynth = async (scope: { ids?: string[]; from?: string; force?: boolean; seed?: number }) => {
     setJobError(null);
@@ -630,13 +663,14 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       setJob({ id: job_id, ids: scope.ids ?? null });
       await followJob(job_id, "synth");
       // The project can ask for the result to sound once the run ends: the block it voiced, or the whole book from the
-      // first block that got a take. Nothing is started when nothing was voiced.
+      // first block that got a take. Nothing is started when nothing was voiced, and a run started to voice what a
+      // listen already plays does not restart that listen: its queue goes on instead of jumping back to the first take.
       // The window follows the run through change notices whose last one may still be on its way: read the project the
       // server holds now, so the blocks the run voiced are ready here too. A save waiting to be made keeps the
       // window's copy — reloading would drop that typing — and the decision then uses what the window already has.
       const fresh = !savingNow.current && !pending() ? await reload() : null;
       const p = fresh ?? latestProject.current;
-      if (p?.settings.autoplay) {
+      if (p?.settings.autoplay && scope.from === undefined && mounted.current) {
         const order = blockList(p).map((b) => b.id);
         if (scope.ids?.length === 1) {
           const b = blockList(p).find((x) => x.id === scope.ids![0]);
@@ -1012,6 +1046,8 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     );
   }
   const menuTarget = menu ? blocks.find((b) => b.id === menu.id) ?? null : null;
+  // A listen is between two blocks while its queue waits and nothing sounds: the transport keeps its pause and stop.
+  const waiting = !playing && queue.length > 0;
   const menuIdList = menuIds();
   // A block deleted elsewhere stays selected: only the blocks the project still holds are worth acting on.
   const menuPresent = menuIdList.filter((id) => blockIndex.has(id));
@@ -1304,7 +1340,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
             return p;
           })} />
       )}
-      <Transport blocks={transportBlocks} audio={audio} playing={playing} paused={paused} rate={speed} start={selected[0] ?? blocks[0]?.id ?? null} tint={tintOf}
+      <Transport blocks={transportBlocks} audio={audio} playing={playing} paused={paused} waiting={waiting} rate={speed} start={selected[0] ?? blocks[0]?.id ?? null} tint={tintOf}
         continuous={continuous} onContinuous={toggleContinuous} timeline={timeline.entries} duration={timeline.total} onSeekProject={seekToProject}
         onPlay={listenFrom} onPause={pauseAudio} onResume={resumeAudio} onStop={stopAudio} onSkip={skip} onRate={changeRate} onShow={showBlock} onEdit={editSpoken} />
       {asking && <DirectorAsk mode={asking.mode} count={selected.length} busy={enriching} error={asking.error} onRun={(text, minutes) => void direct(text, minutes)} onClose={() => setAsking(null)} />}
