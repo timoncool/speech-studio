@@ -135,7 +135,7 @@ pub struct Compiled {
     pub slots: Vec<Slot>,
     /// слово-подсказка → места записей: проверяются только те, чьё слово есть в тексте
     by_word: std::collections::HashMap<String, Vec<usize>>,
-    /// записи без слова-подсказки: выражения, слова с `*`, слова с учётом регистра и из нескольких частей
+    /// записи без слова-подсказки: выражения, слова с `*` по краю, без границ слова и из нескольких частей
     others: Vec<usize>,
     /// записи с `*`: слово ищется по началу слова текста, выражение решает остальное
     wild: Vec<(String, usize)>,
@@ -218,6 +218,18 @@ pub fn compiled(entries: &[Entry]) -> std::sync::Arc<Compiled> {
     guard.insert(0, Cache { key, compiled: built.clone() });
     guard.truncate(4);
     built
+}
+
+/// Первое слово записи в нижнем регистре — то, с чего начинается её поиск; `None`, если поиск начинается не с буквы
+/// или цифры (выражение, знак, `*`), и если запись без границ слова может сработать в середине чужого слова: такие
+/// проверяются всегда.
+fn first_word(e: &Entry) -> Option<String> {
+    if e.kind == "regex" || e.find.is_empty() || !e.whole_word {
+        return None;
+    }
+    let lowered = e.find.to_lowercase();
+    let word: String = lowered.chars().take_while(|c| c.is_alphanumeric()).collect();
+    (!word.is_empty()).then_some(word)
 }
 
 /// Подстановка REX: `$N` и `\N` — группы, `\U…\E`, `\L…\E` — регистр до конца или до `\E`, `\u`, `\l` — следующая буква.
@@ -462,7 +474,8 @@ pub fn import_balabolka(file_name: &str, bytes: &[u8]) -> Result<Vec<Entry>, Str
     if ext == "dic" {
         entries.sort_by(|a, b| b.case_sensitive.cmp(&a.case_sensitive).then(b.find.chars().count().cmp(&a.find.chars().count())));
     }
-    Ok(entries.into_iter().filter(|e| compile(e).is_ok()).collect())
+    // собрать можно только выражение: слово и фонемы экранируются и шаблоном не являются
+    Ok(entries.into_iter().filter(|e| e.kind != "regex" || compile(e).is_ok()).collect())
 }
 
 fn decode(bytes: &[u8]) -> String {
@@ -642,16 +655,25 @@ mod tests {
         assert_eq!((b[0].kind.as_str(), b[1].kind.as_str(), b[1].say.as_str()), ("word", "regex", "$2"));
         assert_eq!(import_balabolka("a.dic", &[0xCA, 0xCE, 0xD2, b'=', 0xEA, 0xEE, 0xF2]).unwrap()[0].find, "КОТ");
     }
-}
 
-
-/// Первое слово записи в нижнем регистре — то, с чего начинается её поиск; `None`, если поиск начинается не с буквы
-/// или цифры (выражением или знаком): такие проверяются всегда.
-fn first_word(e: &Entry) -> Option<String> {
-    if e.kind == "regex" || e.find.is_empty() {
-        return None;
+    #[test]
+    fn a_rule_without_word_boundaries_matches_inside_a_longer_word() {
+        let mut inside = e("word", "кот", "котик");
+        inside.whole_word = false;
+        let r = apply("котлета и кот", std::slice::from_ref(&inside), &ANY, false);
+        assert_eq!(r.text, "котиклета и котик");
+        assert_eq!(counts("котлета и кот", std::slice::from_ref(&inside)), [("кот".to_string(), 2)]);
+        // границы слова выключены и у шаблона с `*`: он срабатывает не только с начала слова текста
+        let mut tail = e("word", "от*", "отэ");
+        tail.whole_word = false;
+        assert_eq!(apply("котлета", std::slice::from_ref(&tail), &ANY, false).text, "котэлета");
+        // в письме без пробелов границ слова у иероглифа нет вовсе
+        let mut cjk = e("word", "猫", "猫咪");
+        cjk.whole_word = false;
+        assert_eq!(apply("我喜欢猫", std::slice::from_ref(&cjk), &ANY, false).text, "我喜欢猫咪");
+        // от границ слова зависит отпечаток: кэш обязан собрать записи заново
+        let mut bounded = inside.clone();
+        bounded.whole_word = true;
+        assert_ne!(content_key(std::slice::from_ref(&inside)), content_key(std::slice::from_ref(&bounded)));
     }
-    let lowered = e.find.to_lowercase();
-    let word: String = lowered.chars().take_while(|c| c.is_alphanumeric()).collect();
-    (!word.is_empty()).then_some(word)
 }
