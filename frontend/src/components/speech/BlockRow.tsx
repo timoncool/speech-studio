@@ -20,6 +20,11 @@ import { cues, spans, withoutCue, type Cue } from "../../lib/prosody";
 import { wordAt, wordTimes } from "../../lib/readAlong";
 import Hint, { Tip } from "../Hint";
 
+/** A click that lands on one of these belongs to the control, not to the row's empty space: the row only moves its
+ * panel to it. The voice list's options are divs portaled out of the row, so the roles carry them like the tag name does
+ * the row's own controls. */
+const ROW_CONTROLS = "input, textarea, button, a, select, [contenteditable='true'], [role='option'], [role='listbox']";
+
 const STATE_DOT: Record<BlockState | "rendering", string> = {
   pending: "bg-[var(--color-muted)]",
   ready: "bg-[var(--color-accent)]",
@@ -245,6 +250,9 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id: block.id });
   const [howRead, setHowRead] = useState(false);
   const text = useRef<HTMLTextAreaElement>(null);
+  // The panel is portaled to `side` on a wide screen: its controls are still this row's, and its focus boundary is the
+  // row's too.
+  const panelRef = useRef<HTMLDivElement | null>(null);
   const take = activeTake(block);
   const sounding = (playingTake != null ? block.takes.find((tk) => tk.n === playingTake) : null) ?? take;
   const reading = useSpokenWord(playhead, block.text, sounding, playing);
@@ -274,7 +282,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
   const shown: BlockState | "rendering" = rendering ? "rendering" : state;
   const icon = "p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-30";
   const panel = (
-    <div data-mcp-row={side ? `panel of block ${index + 1} ${block.speaker || "-"}` : undefined} className={`@container space-y-2 ${side ? "p-3" : "mx-2 mb-2 sm:ml-[10.25rem] rounded-lg bg-[var(--color-surface-2)]/60 border border-[var(--color-border)] p-2.5"}`}>
+    <div ref={panelRef} data-mcp-row={side ? `panel of block ${index + 1} ${block.speaker || "-"}` : undefined} className={`@container space-y-2 ${side ? "p-3" : "mx-2 mb-2 sm:ml-[10.25rem] rounded-lg bg-[var(--color-surface-2)]/60 border border-[var(--color-border)] p-2.5"}`}>
       {side && (
         <div className="flex items-center gap-2 pb-1 border-b border-[var(--color-border)]">
           <span className="text-[12px] tabnum text-[var(--color-muted)]">{t("speech.blockN", { n: index + 1 })}</span>
@@ -417,15 +425,21 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         // A Shift-click takes a range of rows: without this the browser selects the text from the previous click to
         // this one first, and that selection would swallow the range gesture before the click handler sees it.
         const target = e.target as HTMLElement;
-        if (e.shiftKey && !target.closest("input, textarea, button, a, select, [contenteditable='true']")) e.preventDefault();
+        if (e.shiftKey && !target.closest(ROW_CONTROLS)) e.preventDefault();
       }}
-      onBlur={(e) => { const to = e.relatedTarget as Node | null; if (!to || !e.currentTarget.contains(to)) a.release(); }}
+      onBlur={(e) => {
+        const to = e.relatedTarget as Node | null;
+        // Focus moving inside the portaled panel has not left this block: the panel is drawn in `side`, outside the
+        // row's own subtree, so its controls are checked against the panel itself.
+        if (to && (e.currentTarget.contains(to) || panelRef.current?.contains(to))) return;
+        a.release();
+      }}
       onClick={(e) => {
         // A click on the row's own empty space selects it; Ctrl or Cmd adds or drops it from the selection, Shift
-        // selects between it and the last clicked block. A click into a field or a button, or on a text selection,
-        // only moves the panel here.
+        // selects between it and the last clicked block. A click into a field, a button, an option of the voice list, or
+        // on a text selection only moves the panel here.
         const target = e.target as HTMLElement;
-        if (target.closest("input, textarea, button, a, select, [contenteditable='true']")) { a.focus(); return; }
+        if (target.closest(ROW_CONTROLS)) { a.focus(); return; }
         const picked = window.getSelection();
         if (picked && !picked.isCollapsed && picked.toString().trim()) { a.focus(); return; }
         a.select(e.shiftKey, e.ctrlKey || e.metaKey);
