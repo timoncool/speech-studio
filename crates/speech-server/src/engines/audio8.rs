@@ -222,7 +222,7 @@ impl Drop for Model {
     fn drop(&mut self) {
         // A detached worker can still hold the gate of this build: unloading on this thread would block the TTS host, so
         // the request waits for the gate in a thread of its own.
-        std::thread::spawn(|| crate::engines::acpp::unload(&[crate::engines::acpp::AUDIO8]));
+        crate::engines::acpp::defer_unload(&[crate::engines::acpp::AUDIO8]);
     }
 }
 

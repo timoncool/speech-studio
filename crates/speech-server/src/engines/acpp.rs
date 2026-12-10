@@ -311,6 +311,27 @@ pub fn unload(ids: &[&str]) {
     }
 }
 
+/// Unloads these models in a thread of its own, so dropping a model while a detached request still holds the gate does
+/// not block the TTS host. The handles are kept: a load of another GPU model waits for the memory to be really freed.
+static PENDING_UNLOADS: std::sync::OnceLock<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>> = std::sync::OnceLock::new();
+
+fn pending_unloads() -> &'static std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> {
+    PENDING_UNLOADS.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+pub(crate) fn defer_unload(ids: &'static [&'static str]) {
+    let pending = pending_unloads();
+    if let Ok(handle) = std::thread::Builder::new().name("acpp-unload".into()).spawn(move || unload(ids)) {
+        pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(handle);
+    }
+}
+pub(crate) fn wait_pending_unloads() {
+    let handles: Vec<std::thread::JoinHandle<()>> = pending_unloads().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).drain(..).collect();
+    for handle in handles {
+        let _ = handle.join();
+    }
+}
+
 /// The server's error in the window's language; a cancel is the job's own cancel.
 pub fn localize(e: &AcppError) -> String {
     match e {

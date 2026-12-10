@@ -124,6 +124,7 @@ pub fn watch_idle(models_root: PathBuf) {
 
 /// Higgs на сервере audio.cpp в выбранном кванте; другой квант или другая модель озвучки выгружаются.
 pub fn higgs(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
+    crate::engines::acpp::wait_pending_unloads();
     let key = format!("{}:{}", crate::engines::acpp::HIGGS, crate::engines::acpp::higgs_gguf(models_root).display());
     let mut slot = host();
     if let Some((k, Tts::Higgs(e))) = slot.as_ref() {
@@ -153,6 +154,7 @@ pub fn higgs(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
 const DRAMA_MAX_LEN: u32 = 2048;
 
 pub fn drama(models_root: &Path) -> Result<Tts, String> {
+    crate::engines::acpp::wait_pending_unloads();
     let limit = crate::engines::models::drama_vram_limit_mb(models_root);
     let want = format!("{}:{limit}", crate::engines::models::DRAMA_TTS);
     let mut slot = host();
@@ -209,6 +211,7 @@ fn drama_load_error(error: &str, limit_mb: u32) -> String {
 
 /// Supertonic 3 на сервере audio.cpp, на сборке устройства озвучки (`tts_backend`); другое устройство — перезагрузка.
 pub fn supertonic(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
+    crate::engines::acpp::wait_pending_unloads();
     let build = crate::engines::acpp::build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
     let key = format!("{}:{}", crate::engines::supertonic::ENGINE, crate::engines::models::build_name(build));
     let mut slot = host();
@@ -232,6 +235,7 @@ pub fn supertonic(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
 
 /// Audio8 TTS на сервере audio.cpp, на сборке устройства озвучки (`tts_backend`); другая модель озвучки выгружается.
 pub fn audio8(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
+    crate::engines::acpp::wait_pending_unloads();
     let build = crate::engines::acpp::build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
     let key = format!("{}:{}", crate::engines::audio8::ENGINE, crate::engines::models::build_name(build));
     let mut slot = host();
@@ -257,6 +261,7 @@ pub fn audio8(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
 /// адаптером русских ударений (`stress`); другой квант, другой чекпоинт или другой движок выгружаются. На сборке
 /// устройства озвучки; другое устройство — после перезапуска, с причиной.
 pub fn qwen(models_root: &Path, clone: bool, stress: bool) -> Result<Tts, String> {
+    crate::engines::acpp::wait_pending_unloads();
     let quant = crate::engines::models::qwen_quant(models_root);
     let talker = match (clone, stress) {
         (_, true) => "base+ru-stress",
@@ -313,6 +318,7 @@ fn cuda13_ready() -> Result<(), String> {
 
 /// Qwen3-TTS VoiceDesign: голос по описанию, одна модель на процесс вместо прочих.
 pub fn qwen_design(models_root: &Path) -> Result<Tts, String> {
+    crate::engines::acpp::wait_pending_unloads();
     let quant = crate::engines::models::qwen_quant(models_root);
     let device = crate::engines::qwen_tts::build(models_root)?;
     let key = format!("{}:design:{quant}:{device:?}", crate::engines::qwen_tts::ENGINE);
