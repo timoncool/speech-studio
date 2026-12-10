@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { rebaseProject } from "../src/lib/projectMerge";
 import { cloneProject } from "../src/lib/blockEdits";
-import type { Block, QcSettings, SpeechParams, SpeechProject, SpeechSettings, Take } from "../src/lib/speech";
+import type { Block, QcSettings, SpeechParams, SpeechProject, SpeechSettings, Take, Track, TrackClip } from "../src/lib/speech";
 
 const take = (n: number): Take => ({
   n, file: `take-${n}.flac`, duration: 2, seed: n, temperature: 1, key: `k${n}`, created: 0, source: "synth",
@@ -117,6 +117,20 @@ describe("the window's edits on top of a project a job saved meanwhile", () => {
     const local = project([block("a", "one"), block("b", "two"), block("c", "three")]);
     const server = project([block("a", "one"), block("c", "three")]);
     expect(rebaseProject(base, local, server).chapters[0].blocks.map((b) => b.id)).toEqual(["a", "c"]);
+  });
+
+  it("merges sound tracks and their clips by identity", () => {
+    // The window moved t1's clip while another window uploaded t2 and appended a clip to t1: neither may be dropped by the
+    // window's whole-array change.
+    const clip = (id: string, start: number): TrackClip => ({ id, file: `${id}.wav`, label: id, start, duration: 5, cut: null });
+    const track = (id: string, clips: TrackClip[]): Track => ({ id, name: id, gain_db: 0, muted: false, clips });
+    const base = project([block("a", "one")], { tracks: [track("t1", [clip("c1", 0)])] });
+    const local = project([block("a", "one")], { tracks: [track("t1", [clip("c1", 5)])] });
+    const server = project([block("a", "one")], { tracks: [track("t1", [clip("c1", 0), clip("c2", 6)]), track("t2", [clip("c3", 0)])] });
+    const merged = rebaseProject(base, local, server);
+    expect(merged.tracks?.map((t) => t.id)).toEqual(["t1", "t2"]);
+    expect(merged.tracks?.[0].clips.map((c) => [c.id, c.start])).toEqual([["c1", 5], ["c2", 6]]);
+    expect(merged.tracks?.[1].clips.map((c) => c.id)).toEqual(["c3"]);
   });
 
   it("keeps a block voice with the engine it was chosen for when another author changed the block's engine", () => {

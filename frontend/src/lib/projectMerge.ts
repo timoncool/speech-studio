@@ -1,4 +1,4 @@
-import type { Block, Chapter, SpeechProject, Take } from "./speech";
+import type { Block, Chapter, SpeechProject, Take, Track, TrackClip } from "./speech";
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -199,6 +199,61 @@ function mergeKeyed<T>(base: Record<string, T>, local: Record<string, T>, server
 /** The project's records keyed by speaker: one speaker's change must not replace another speaker's assignment. */
 const KEYED_BY_SPEAKER = ["cast", "cast_engines", "cast_params", "characters", "cast_fx"] as const;
 
+/** A track's clips after a merge: the window's moved, trimmed or added clip wins, the server's new clip keeps its place,
+ * and a clip the server dropped stays only when the window changed it meanwhile. */
+function mergeClips(base: TrackClip[], local: TrackClip[], server: TrackClip[]): TrackClip[] {
+  const baseById = new Map(base.map((c) => [c.id, c]));
+  const kept = new Map<string, TrackClip>();
+  for (const lc of local) {
+    const bc = baseById.get(lc.id);
+    const sc = server.find((c) => c.id === lc.id);
+    if (sc) kept.set(lc.id, bc ? mergeFields(bc, lc, sc, new Set()) : lc);
+    else if (!bc || !same(lc, bc)) kept.set(lc.id, lc);
+  }
+  const out: TrackClip[] = [];
+  for (const sc of server) {
+    const merged = kept.get(sc.id);
+    if (merged) out.push(merged);
+    else if (!baseById.has(sc.id)) out.push(sc);
+  }
+  for (const lc of local) {
+    const merged = kept.get(lc.id);
+    if (merged && !out.some((c) => c.id === merged.id)) out.push(merged);
+  }
+  return out;
+}
+
+/** A track after a merge: the window's name, gain and mute win over the base, and its clips merge by identity. */
+function mergeTrack(base: Track, local: Track, server: Track): Track {
+  const out = mergeFields(base, local, server, new Set(["clips"]));
+  out.clips = mergeClips(base.clips ?? [], local.clips ?? [], server.clips ?? []);
+  return out;
+}
+
+/** The project's sound tracks after a merge: the server's order and additions, the window's field and clip changes, and a
+ * track the window changed although the server deleted it. */
+function mergeTracks(base: Track[], local: Track[], server: Track[]): Track[] {
+  const baseById = new Map(base.map((t) => [t.id, t]));
+  const kept = new Map<string, Track>();
+  for (const lt of local) {
+    const bt = baseById.get(lt.id);
+    const st = server.find((t) => t.id === lt.id);
+    if (st) kept.set(lt.id, bt ? mergeTrack(bt, lt, st) : lt);
+    else if (!bt || !same(lt, bt)) kept.set(lt.id, lt);
+  }
+  const out: Track[] = [];
+  for (const st of server) {
+    const merged = kept.get(st.id);
+    if (merged) out.push(merged);
+    else if (!baseById.has(st.id)) out.push(st);
+  }
+  for (const lt of local) {
+    const merged = kept.get(lt.id);
+    if (merged && !out.some((t) => t.id === merged.id)) out.push(merged);
+  }
+  return out;
+}
+
 /**
  * The window's edits put on top of a project another author saved meanwhile (a voicing job, an agent, another window):
  * the work goes on while the project is voiced, and the answer that comes back carries the job's takes.
@@ -210,7 +265,7 @@ const KEYED_BY_SPEAKER = ["cast", "cast_engines", "cast_params", "characters", "
 export function rebaseProject(base: SpeechProject, local: SpeechProject, server: SpeechProject): SpeechProject {
   const out: SpeechProject = { ...server };
   for (const key of Object.keys(local) as (keyof SpeechProject)[]) {
-    if (key === "chapters" || key === "settings" || key === "status" || key === "dictionary") continue;
+    if (key === "chapters" || key === "settings" || key === "status" || key === "dictionary" || key === "tracks") continue;
     if ((KEYED_BY_SPEAKER as readonly string[]).includes(key)) continue;
     if (!same(local[key], base[key])) (out as Record<string, unknown>)[key] = local[key];
   }
@@ -238,6 +293,10 @@ export function rebaseProject(base: SpeechProject, local: SpeechProject, server:
       else out.cast[speaker] = serverVoice;
     }
   }
+  // Sound tracks and their clips merge by identity too: another author's uploaded track or clip survives a window that
+  // moved or trimmed one clip instead of being replaced by the window's whole array.
+  out.tracks = mergeTracks(base.tracks ?? [], local.tracks ?? [], server.tracks ?? []);
+  if (!out.tracks.length) delete out.tracks;
   // Block identities are project-wide: a block dragged into another chapter is still the same block to the job's take.
   const baseBlocks = new Map(base.chapters.flatMap((c) => c.blocks).map((b) => [b.id, b]));
   const serverBlocks = new Map(server.chapters.flatMap((c) => c.blocks).map((b) => [b.id, b]));
