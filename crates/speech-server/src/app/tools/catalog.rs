@@ -426,9 +426,21 @@ pub(super) fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "voice_delete",
-                description: "Delete a voice from the library.",
-                schema: || id_only("name", "voice name from voices_list"),
-                call: |args| post("/voices/delete".into(), json!({ "name": text(args, "name")? })),
+                description: "Delete one voice from the library, or several when `names` is given; the names are exactly those of voices_list.",
+                schema: || object(json!({
+                    "name": { "type": "string" },
+                    "names": { "type": "array", "items": { "type": "string" } }
+                }), &[]),
+                call: |args| {
+                    let mut body = json!({});
+                    if let Some(names) = args.get("names") {
+                        body["names"] = names.clone();
+                    }
+                    if args.get("name").and_then(Value::as_str).is_some() {
+                        body["name"] = json!(text(args, "name")?);
+                    }
+                    post("/voices/delete".into(), body)
+                },
             },
             Tool {
                 name: "voice_card_set",

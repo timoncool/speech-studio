@@ -6,6 +6,10 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+### Added
+
+- **Several voices are deleted at once**: the library takes a selection of voices and deletes it after one confirmation — the same for one voice or fifty, which closes the request of #52 and #53.
+
 ### Changed
 
 - **ONNX Runtime 1.31.1 and llama.cpp b12248**: recognition, diarization, noise suppression, stresses and the voice gate run on ONNX Runtime 1.31.1, the assistant on llama.cpp b12248, downloads by link on yt-dlp 2026.10.26; the start screen offers them as a components update and removes ONNX Runtime 1.28.2. Noise suppression, speech marking and Russian numbers in words are the same code as Dub Studio's.
@@ -17,6 +21,7 @@ release notes on GitHub are taken from the release's section.
 - **An ONNX Runtime that does not load is told, not a crash of the task**: when the library cannot be loaded (a missing Visual C++ runtime, error 1114), recognition, noise suppression and stresses say which file and what to install instead of failing inside the engine.
 - **«Stop» is not an error**: stopping a voicing, the casting or the director no longer shows a red «job cancelled» banner with «Report a problem» nor marks the block it was voicing as failed; the activity log says it was cancelled, in the window's language.
 - **Dragging at an interface scale other than 100 %**: a clip on the project timeline and a floating panel follow the mouse at 90–150 % instead of running ahead of it or lagging behind.
+- **A voice whose name has brackets can be deleted**: every operation on a voice ran its name through the cleanup used for new names, so the pack voice `RU_MALE_Zadornov(koncert)` became `RU_MALE_Zadornovkoncert` and the server answered «no voice named …» — the name the library shows is the name every operation takes now (the reported pack voice that could not be deleted).
 
 ## 0.5.0 — 2026-11-10
 
