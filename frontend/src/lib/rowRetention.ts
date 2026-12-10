@@ -14,8 +14,10 @@ let watching = false;
 
 function onDown() {
   // A new press does not discard a release owed to a row that lost the focus meanwhile: that row cannot regain it by this
-  // press's completion, and the row's own focus/keep path is what cancels a release the reader returned to.
+  // press's completion, and the row's own focus/keep path is what cancels a release the reader returned to. An armed
+  // flush is only disarmed: its releases stay owed and complete with this press's pointerup, never before its click.
   pressed = true;
+  if (flushTimer !== null) { window.clearTimeout(flushTimer); flushTimer = null; }
 }
 
 function onUp() {

@@ -49,6 +49,22 @@ describe("a row's deferred release", () => {
     expect(released).toEqual(["c"]);
   });
 
+  it("does not drain an armed flush when another press starts", async () => {
+    const released: string[] = [];
+    pointer("pointerdown");
+    rows.scheduleRowRelease("a", () => released.push("a"));
+    pointer("pointerup");
+    // The zero-delay flush armed by that pointerup has not run yet: a new press must not let it release a row before this
+    // press's own click lands.
+    pointer("pointerdown");
+    rows.scheduleRowRelease("b", () => released.push("b"));
+    await tick();
+    expect(released).toEqual([]);
+    pointer("pointerup");
+    await tick();
+    expect(released).toEqual(["a", "b"]);
+  });
+
   it("tells the row's own focus apart from its portaled panel", () => {
     document.body.innerHTML = `<ol><li id="block-a"><textarea aria-label="text"></textarea></li></ol><aside><div id="panel-a"><button type="button">x</button></div></aside>`;
     const area = document.querySelector("#block-a textarea") as HTMLTextAreaElement;
