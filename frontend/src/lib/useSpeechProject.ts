@@ -51,11 +51,24 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
    * whole-text replacement drops the ones queued for the old text.
    */
   const epoch = useRef(0);
+  /** A save failed without the studio's answer: its state is still unsaved, so a read of the project must not replace
+   * it and hide the failure; the deferred reload waits for a save that succeeds. */
+  const failed = useRef(false);
   const [history, setHistory] = useState({ undo: 0, redo: 0 });
   const counted = () => setHistory({ undo: past.current.length, redo: future.current.length });
 
   const load = useCallback(() => {
-    doc.get(pid).then((p) => { latest.current = p; setProject(p); setError(null); }, (e: unknown) => setError(errorText(e)));
+    const at = epoch.current;
+    doc.get(pid).then(
+      (p) => {
+        // a replacement installed while this read was on its way is newer than the read: its project is the one to keep
+        if (at !== epoch.current) return;
+        latest.current = p;
+        setProject(p);
+        setError(null);
+      },
+      (e: unknown) => { if (at === epoch.current) setError(errorText(e)); },
+    );
   }, [pid, doc]);
   useEffect(() => { past.current = []; future.current = []; load(); }, [load]);
   useEffect(() => () => { past.current = []; future.current = []; }, []);
@@ -81,17 +94,22 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
           const saved = await doc.put(pid, snapshot);
           if (latest.current === snapshot) { latest.current = saved; setProject(saved); }
           else setProject((cur) => (cur ? doc.keep(cur, saved) : cur));
+          failed.current = false;
           setError(null);
         } catch (e) {
           if (e instanceof ApiError && e.code === "project_changed") {
             epoch.current += 1;
+            failed.current = false;
             setError(i18n.t("speech.changedElsewhere"));
             load();
-          } else setError(errorText(e));
+          } else {
+            failed.current = true;
+            setError(errorText(e));
+          }
         } finally { setSaving(false); }
       } finally {
         busy.current -= 1;
-        if (busy.current === 0 && missed.current && timer.current === null) {
+        if (busy.current === 0 && missed.current && timer.current === null && !failed.current) {
           missed.current = false;
           load();
         }
@@ -142,6 +160,7 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
    * cannot be edited and saved back while a read of the new ones is pending, and drop the saves of the old text. */
   const install = useCallback((fresh: T) => {
     epoch.current += 1;
+    failed.current = false;
     clearHistory();
     latest.current = fresh;
     setProject(fresh);
@@ -162,8 +181,9 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     // deferred reload below, which is why they are dropped here and not after it
     if (!isMine(n)) { past.current = []; future.current = []; counted(); }
     // Пока сохранения ждут очереди или идут, их снимки новее прочитанного с сервера: перечитывание откладывается до
-    // конца цепочки, иначе оно подменит ещё не сохранённую правку.
-    if (timer.current || busy.current > 0) { missed.current = true; return; }
+    // конца цепочки, иначе оно подменит ещё не сохранённую правку. Правка, чьё сохранение не удалось, — тоже: пока
+    // удачное сохранение не сменит её, чтение стёрло бы её и спрятало причину отказа.
+    if (timer.current || busy.current > 0 || failed.current) { missed.current = true; return; }
     load();
   });
 
