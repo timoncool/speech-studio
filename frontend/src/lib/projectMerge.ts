@@ -69,6 +69,13 @@ function mergeBlock(base: Block, local: Block, server: Block): Block {
   // A pin the window just added is a choice of its take the same way an approval is: the job's newer selection must not
   // be what playback and export use while the pin names another take.
   if (!same(local.pinned ?? null, base.pinned ?? null) && local.pinned != null && nums.has(local.pinned)) out.active = local.pinned;
+  // The approval names the take that was active when it was given: any later override — the job's newer selection or the
+  // window's pin — must clear it when it selects another take, or recovery would save an approval of a take nobody
+  // reviewed (and `status()` would treat it as ready).
+  if (out.review === "approved") {
+    const approved = local.review === "approved" ? (local.active ?? null) : (server.active ?? null);
+    if (approved === null || !nums.has(approved) || approved !== out.active) out.review = "";
+  }
   // A voice belongs to the engine it was chosen for, and the engine it is merged with is only known once the settings,
   // cast and chapter membership are merged: rebaseProject reconciles it there.
   if (!same(local.ab, base.ab)) out.ab = local.ab;
@@ -154,14 +161,19 @@ function mergeBlocks(
     if (merged) out.push(merged);
     else if (keep.has(sb.id)) out.push(addedById.get(sb.id)!);
   }
-  // A block the window added, or kept although the server dropped it, goes back where the window has it.
-  let at = 0;
-  for (const lb of local) {
-    const block = kept.get(lb.id);
-    if (!block) continue;
-    const found = out.findIndex((b) => b.id === lb.id);
-    if (found < 0) { out.splice(at, 0, block); at += 1; }
-    else at = found + 1;
+  // A block the window added, or kept although the server dropped it, goes back where the window has it. When the server
+  // order already holds every kept block (the usual case) there is nothing to walk: a large chapter must not scan `out`
+  // once per block on every recovery.
+  const present = new Set(out.map((b) => b.id));
+  if (local.some((lb) => kept.has(lb.id) && !present.has(lb.id))) {
+    let at = 0;
+    for (const lb of local) {
+      const block = kept.get(lb.id);
+      if (!block) continue;
+      const found = out.findIndex((b) => b.id === lb.id);
+      if (found < 0) { out.splice(at, 0, block); at += 1; }
+      else at = found + 1;
+    }
   }
   return out;
 }
@@ -197,6 +209,8 @@ function mergeChapters(base: Chapter[], local: Chapter[], server: Chapter[], bas
   for (const c of base) for (const b of c.blocks) baseChapterOf.set(b.id, c.id);
   const localChapterOf = new Map<string, string>();
   for (const c of local) for (const b of c.blocks) localChapterOf.set(b.id, c.id);
+  const serverChapterOf = new Map<string, string>();
+  for (const c of server) for (const b of c.blocks) serverChapterOf.set(b.id, c.id);
   const placed = new Set<string>();
   const markPlaced = (chapter: Chapter) => { for (const b of chapter.blocks) placed.add(b.id); };
   // A block can be kept by a retained chapter and added by the server's destination for it; the first chapter in the
@@ -220,7 +234,9 @@ function mergeChapters(base: Chapter[], local: Chapter[], server: Chapter[], bas
       if (localChapterOf.get(sb.id) !== undefined && localChapterOf.get(sb.id) !== baseChapterOf.get(sb.id)) continue;
       blocks.push(bb && lb ? mergeBlock(bb, lb, sb) : lb ?? sb);
     }
-    return blocks.length === c.blocks.length ? c : { ...c, blocks };
+    // The reconstructed chapter always replaces the server's copy: a merged block (the window's edit, a new take) is
+    // discarded if its count happened to match the server's.
+    return { ...c, blocks };
   };
   const kept = new Map<string, Chapter>();
   for (const lc of local) {
@@ -231,12 +247,17 @@ function mergeChapters(base: Chapter[], local: Chapter[], server: Chapter[], bas
       kept.set(lc.id, merged);
       markPlaced(merged);
     } else if (!bc || !same(lc, bc)) {
-      // The server dropped this chapter but the window kept it: its blocks are rebased with the job's takes and deletions,
-      // and a block the server moved elsewhere still carries the window's edits when the destination places it.
+      // The server dropped this chapter but the window kept it: its blocks are rebased with the job's takes and deletions.
+      // A block another author moved to another chapter follows that move — the destination installs it — and only the
+      // blocks the server did not move stay here.
       const blocks: Block[] = [];
       for (const lb of lc.blocks) {
         const bb = baseById.get(lb.id);
         const sb = serverById.get(lb.id);
+        // Only a move the window did not make itself follows the server: a block it moved here keeps its window chapter.
+        const moved = serverChapterOf.get(lb.id) !== undefined && serverChapterOf.get(lb.id) !== lc.id
+          && localChapterOf.get(lb.id) === baseChapterOf.get(lb.id);
+        if (moved) continue;
         if (!sb && bb && same(lb, bb)) continue;
         blocks.push(bb ? mergeBlock(bb, lb, sb ?? lb) : lb);
       }
@@ -384,9 +405,16 @@ function mergeDictionary(base: DictEntry[], local: DictEntry[], server: DictEntr
   }
   // A rule the server added survives even though the window never listed it.
   for (const se of server) if (!merged.has(se.id) && !baseById.has(se.id)) merged.set(se.id, se);
-  const out: DictEntry[] = local.filter((e) => merged.has(e.id)).map((e) => merged.get(e.id)!);
+  // The order is the rules' priority. The window's own order wins only when it really reordered: an unchanged local order
+  // adopts the server's, so another writer's reordering is not silently reverted.
+  const localCommon = local.map((e) => e.id).filter((id) => merged.has(id) && baseById.has(id));
+  const baseCommon = base.map((e) => e.id).filter((id) => merged.has(id));
+  const localOrder = sameIds(localCommon, baseCommon)
+    ? server.filter((e) => merged.has(e.id)).map((e) => merged.get(e.id)!)
+    : local.filter((e) => merged.has(e.id)).map((e) => merged.get(e.id)!);
+  const out: DictEntry[] = localOrder;
   // A rule the server added goes after the closest preceding server rule the answer holds, else before the closest
-  // following one, else at the start — the window's own order is never rewritten.
+  // following one, else at the start.
   for (const se of server) {
     const entry = merged.get(se.id);
     if (!entry || out.some((e) => e.id === entry.id)) continue;
@@ -403,6 +431,11 @@ function mergeDictionary(base: DictEntry[], local: DictEntry[], server: DictEntr
       }
     }
     out.splice(place < 0 ? 0 : place, 0, entry);
+  }
+  // A rule the window added stays after the rules it followed.
+  for (const le of local) {
+    const entry = merged.get(le.id);
+    if (entry && !out.some((e) => e.id === entry.id)) out.push(entry);
   }
   return out;
 }
@@ -441,15 +474,25 @@ export function rebaseProject(base: SpeechProject, local: SpeechProject, server:
   if (!same(local.settings.voice ?? null, base.settings.voice ?? null) && !same(out.settings.engine, local.settings.engine)) {
     out.settings.voice = server.settings.voice ?? null;
   }
-  // A speaker's voice belongs to the speaker's effective engine (their own or the project's): a voice chosen locally goes
-  // when the merged project voices that speaker elsewhere, and an assignment another author deleted is not resurrected.
+  // A speaker's voice belongs to the speaker's effective engine (their own or the project's), in both directions: a voice
+  // the window chose goes when the merged project voices that speaker elsewhere, and a voice another author supplied under
+  // the server's engine goes when this window changed that engine.
   const speakerEngine = (p: SpeechProject, speaker: string): string => (p.settings.one_voice ? p.settings.engine : (p.cast_engines?.[speaker] || p.settings.engine));
-  for (const speaker of new Set([...Object.keys(local.cast), ...Object.keys(out.cast)])) {
-    if (same(local.cast[speaker] ?? null, base.cast[speaker] ?? null)) continue;
-    if (speakerEngine(out, speaker) === speakerEngine(local, speaker)) continue;
-    const serverVoice = server.cast[speaker];
-    if (serverVoice === undefined) delete out.cast[speaker];
-    else out.cast[speaker] = serverVoice;
+  for (const speaker of new Set([...Object.keys(local.cast), ...Object.keys(server.cast), ...Object.keys(out.cast)])) {
+    const localChanged = !same(local.cast[speaker] ?? null, base.cast[speaker] ?? null);
+    const serverChanged = !same(server.cast[speaker] ?? null, base.cast[speaker] ?? null);
+    if (localChanged) {
+      if (speakerEngine(out, speaker) === speakerEngine(local, speaker)) continue;
+      const serverVoice = server.cast[speaker];
+      if (serverVoice === undefined) delete out.cast[speaker];
+      else out.cast[speaker] = serverVoice;
+      continue;
+    }
+    if (serverChanged && speakerEngine(out, speaker) !== speakerEngine(server, speaker)) {
+      const localVoice = local.cast[speaker];
+      if (localVoice === undefined) delete out.cast[speaker];
+      else out.cast[speaker] = localVoice;
+    }
   }
   // Sound tracks and their clips merge by identity too: another author's uploaded track or clip survives a window that
   // moved or trimmed one clip instead of being replaced by the window's whole array.
@@ -460,21 +503,28 @@ export function rebaseProject(base: SpeechProject, local: SpeechProject, server:
   const baseBlocks = new Map(base.chapters.flatMap((c) => c.blocks).map((b) => [b.id, b]));
   const serverBlocks = new Map(server.chapters.flatMap((c) => c.blocks).map((b) => [b.id, b]));
   out.chapters = mergeChapters(base.chapters, local.chapters, server.chapters, baseBlocks, serverBlocks);
-  // A block voice belongs to the engine it was voiced with: a voice chosen locally is given up when the merged project
-  // carries the block onto another effective engine, and a block the server brought into a project whose engine this
-  // window changed inherits instead of keeping a voice of the engine it came from.
+  // A block voice belongs to the engine it was voiced with, in both directions: a voice chosen locally is given up when
+  // the merged project carries the block onto another effective engine, a server-supplied voice is given up when this
+  // window changed the engine under it, and a server block brought into the project inherits instead of keeping the old
+  // engine's voice. Blocks are replaced, never mutated: a failed recovery must leave the working copy and the snapshots
+  // the next retry compares untouched.
+  const replace = new Map<string, Block>();
   for (const block of out.chapters.flatMap((c) => c.blocks)) {
     const bb = baseBlocks.get(block.id);
     const lb = localBlocks.get(block.id);
     const sb = serverBlocks.get(block.id);
-    const chosenUnder = lb ? engineOf(local, lb) : sb ? engineOf(server, sb) : null;
-    if (chosenUnder === null) continue;
+    const outEngine = engineOf(out, block);
+    let voice: string | null = block.voice ?? null;
     if (lb && !same(lb.voice ?? null, bb?.voice ?? null)) {
-      if (engineOf(out, block) !== chosenUnder) block.voice = sb?.voice ?? null;
-    } else if (!lb && block.voice != null && engineOf(out, block) !== chosenUnder) {
-      block.voice = null;
+      if (outEngine !== engineOf(local, lb)) voice = sb?.voice ?? null;
+    } else if (sb && !same(sb.voice ?? null, bb?.voice ?? null)) {
+      if (outEngine !== engineOf(server, sb)) voice = lb?.voice ?? null;
+    } else if (!lb && sb && voice != null && outEngine !== engineOf(server, sb)) {
+      voice = null;
     }
+    if (!same(voice, block.voice ?? null)) replace.set(block.id, { ...block, voice });
   }
+  if (replace.size) out.chapters = out.chapters.map((chapter) => ({ ...chapter, blocks: chapter.blocks.map((block) => replace.get(block.id) ?? block) }));
   out.status = server.status;
   out.dictionary = mergeDictionary(base.dictionary, local.dictionary, server.dictionary);
   return out;

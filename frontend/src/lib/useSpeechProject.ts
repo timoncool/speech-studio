@@ -95,7 +95,12 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     const at = edits.current;
     return doc.get(pid).then(
       (p) => {
-        if (edits.current !== at && latest.current) return latest.current;
+        if (edits.current !== at && latest.current) {
+          // The answer was read but not installed, and reading it still moved the revision `api.ts` remembers. A plain PUT
+          // of the kept copy would now be accepted over the takes this answer carries, so the next save reads and merges.
+          recoverNext.current = true;
+          return latest.current;
+        }
         latest.current = p; lastSaved.current = p; setProject(p); setError(null); return p;
       },
       (e: unknown) => { setError(errorText(e)); },
@@ -268,6 +273,9 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
       return;
     }
     if (timer.current) return;
+    // Work kept from a failed recovery is unsaved: a read now would replace it with the server's copy. The next save
+    // reads and merges (recoverNext), so the notice only asks for that retry instead of a reload.
+    if (recoverNext.current) { schedule(); return; }
     load();
   });
 

@@ -224,6 +224,33 @@ describe("the window's edits on top of a project a job saved meanwhile", () => {
     expect(merged.chapters.map((c) => c.blocks.map((b) => b.id))).toEqual([[], ["a"]]);
   });
 
+  it("clears an incoming approval when the window's pin selects another take", () => {
+    const base = project([block("a", "one", [take(1), take(2)])]);
+    const local = project([{ ...block("a", "one", [take(1), take(2)]), pinned: 1 }]);
+    const server = project([{ ...block("a", "one", [take(1), take(2)]), active: 2, review: "approved" as const }]);
+    const merged = rebaseProject(base, local, server).chapters[0].blocks[0];
+    expect(merged.active).toBe(1);
+    expect(merged.review).toBe("");
+  });
+
+  it("follows another author's dictionary reordering when the window did not reorder", () => {
+    const base = project([block("a", "one")], { dictionary: [rule("r1", "cat"), rule("r2", "dog")] });
+    const local = project([block("a", "one")], { name: "renamed", dictionary: [rule("r1", "cat"), rule("r2", "dog")] });
+    const server = project([block("a", "one")], { dictionary: [rule("r2", "dog"), rule("r1", "cat")] });
+    const merged = rebaseProject(base, local, server);
+    expect(merged.dictionary.map((e) => e.id)).toEqual(["r2", "r1"]);
+  });
+
+  it("leaves the window's working copy untouched when a block voice is dropped", () => {
+    const base = project([block("a", "one")], { settings: settings({ engine: "supertonic" }) });
+    const mine = { ...block("x", "x"), voice: "M2" };
+    const local = project([block("a", "one"), mine], { settings: settings({ engine: "supertonic" }) });
+    const server = project([block("a", "one")], { settings: settings({ engine: "qwen3-tts" }) });
+    const merged = rebaseProject(base, local, server);
+    expect(merged.chapters[0].blocks.find((b) => b.id === "x")?.voice).toBeNull();
+    expect(mine.voice).toBe("M2");
+  });
+
   it("keeps a block voice with the effective engine it was chosen under", () => {
     // The window picked a voice for a block that inherited the project's Supertonic engine while another author switched the
     // project to Qwen: the inherited voice cannot be saved under the new engine.
