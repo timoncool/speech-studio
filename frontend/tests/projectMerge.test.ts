@@ -68,6 +68,17 @@ describe("the window's edits on top of a project a job saved meanwhile", () => {
     expect(merged.active).toBe(1);
   });
 
+  it("keeps a pin on the take it names when the job selected its new take", () => {
+    // The reader pinned take 1, then the job appended take 2 and selected it before the window's autosave: playback and
+    // export must stay on the pinned take, not on the job's newer selection.
+    const base = project([block("a", "one", [take(1)])]);
+    const local = project([{ ...block("a", "one", [take(1)]), pinned: 1 }]);
+    const server = project([{ ...block("a", "one", [take(1), take(2)]), active: 2 }]);
+    const merged = rebaseProject(base, local, server).chapters[0].blocks[0];
+    expect(merged.pinned).toBe(1);
+    expect(merged.active).toBe(1);
+  });
+
   it("lets the window's take choice win while the job appends another take", () => {
     const base = project([block("a", "one", [take(1), take(2)])]);
     const local = project([{ ...block("a", "one", [take(1), take(2)]), active: 2 }]);

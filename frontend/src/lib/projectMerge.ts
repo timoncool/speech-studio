@@ -58,6 +58,9 @@ function mergeBlock(base: Block, local: Block, server: Block): Block {
     if (reviewed !== null && nums.has(reviewed)) out.active = reviewed;
     else out.review = "";
   }
+  // A pin the window just added is a choice of its take the same way an approval is: the job's newer selection must not
+  // be what playback and export use while the pin names another take.
+  if (!same(local.pinned ?? null, base.pinned ?? null) && local.pinned != null && nums.has(local.pinned)) out.active = local.pinned;
   if (!same(local.ab, base.ab)) out.ab = local.ab;
   else if (server.ab) out.ab = server.ab;
   if (!same(local.word_notes, base.word_notes)) {
