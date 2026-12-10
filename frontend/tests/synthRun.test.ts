@@ -12,6 +12,7 @@ describe("which blocks a voicing run covers", () => {
     // the run.
     expect(runCovers({ ids: null, forced: true }, at("b"), ready)).toBe(true);
     expect(runCovers({ ids: null, forced: true }, at("b"), pending)).toBe(true);
+    expect(runCovers({ ids: null, forced: true }, at("b"), "skipped")).toBe(false);
   });
 
   it("leaves approved blocks out of a forced whole-project run", () => {

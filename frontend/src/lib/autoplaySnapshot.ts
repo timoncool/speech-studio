@@ -36,7 +36,13 @@ export function withLiveBlocks(snapshot: SpeechProject, live: SpeechProject, ids
     ...(status ? { status } : {}),
     chapters: snapshot.chapters.map((chapter) => ({
       ...chapter,
-      blocks: chapter.blocks.map((block) => (ids.has(block.id) ? liveBlock(live, block.id) ?? block : block)),
+      // A block the window deleted has no live copy to stand in: it leaves the model too, so the scale and every seek
+      // over it describe what can still sound.
+      blocks: chapter.blocks.flatMap((block) => {
+        if (!ids.has(block.id)) return [block];
+        const mine = liveBlock(live, block.id);
+        return mine ? [mine] : [];
+      }),
     })),
   };
 }

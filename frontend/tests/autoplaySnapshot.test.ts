@@ -75,4 +75,14 @@ describe("the autoplay run's snapshot against the window's edits", () => {
     const live = project([block("a", [take(1)]), block("b", [take(1, [5, 10])], { hidden: true })]);
     expect([...changedBlocks(snapshot, live)]).toEqual(["b"]);
   });
+
+  it("drops a block the window deleted from the reconciled model", () => {
+    const snapshot = project([block("a", [take(1)]), block("b", [take(1)]), block("c", [take(1)])]);
+    const live = project([block("a", [take(1)]), block("c", [take(1)])]);
+    const reconciled = withLiveBlocks(snapshot, live, new Set(["b"]));
+    // The deleted block has no live copy to stand in: it leaves the scale and the seeks over it.
+    expect(reconciled.chapters[0].blocks.map((b) => b.id)).toEqual(["a", "c"]);
+    const { entries } = timelineOf(transportOf(reconciled), { pause_same_ms: 300, pause_switch_ms: 600 }, true);
+    expect(entries.map((e) => e.id)).toEqual(["a", "c"]);
+  });
 });
