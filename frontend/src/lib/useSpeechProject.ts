@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import i18n from "./i18n";
 import { ApiError } from "./api";
 import { speechApi, type SpeechProject } from "./speech";
@@ -40,11 +40,24 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   const future = useRef<T[]>([]);
   const latest = useRef<T | null>(null);
   const timer = useRef<number | null>(null);
+  /** A read that a newer read or a local edit has made obsolete: its answer is not installed. */
+  const read = useRef(0);
   const [history, setHistory] = useState({ undo: 0, redo: 0 });
   const counted = () => setHistory({ undo: past.current.length, redo: future.current.length });
 
   const load = useCallback(() => {
-    doc.get(pid).then((p) => { latest.current = p; setProject(p); setError(null); }, (e: unknown) => setError(errorText(e)));
+    const started = ++read.current;
+    const seen = latest.current;
+    doc.get(pid).then(
+      (p) => {
+        // a newer read has answered, or an edit was made while this one was on its way: it is newer than this answer
+        if (started !== read.current || latest.current !== seen) return;
+        latest.current = p;
+        setProject(p);
+        setError(null);
+      },
+      (e: unknown) => { if (started === read.current) setError(errorText(e)); },
+    );
   }, [pid, doc]);
   /** Read the project again for a change made behind this window (its dictionary changed the blocks' statuses): a status
    * refresh needs no save, and it waits while an edit's own save has not started, so it cannot replace that edit. */

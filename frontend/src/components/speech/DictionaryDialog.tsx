@@ -119,8 +119,9 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
   useEffect(() => { globalNow.current = global; }, [global]);
   // Номер попытки сохранения: 409 устаревшей попытки не должен отменять правки, сделанные после перечитывания.
   const saveAttempt = useRef(0);
-  // Импорт словаря ещё идёт: закрытие окна ждёт его, иначе добавленные записи не успеют попасть в сохранение.
-  const importing = useRef<Promise<void> | null>(null);
+  // Импорт словаря ещё идёт: закрытие окна ждёт его, иначе добавленные записи не успеют попасть в сохранение. Импортов
+  // может быть несколько сразу — ждём все.
+  const importing = useRef(new Set<Promise<void>>());
 
   const loadProjectDictionary = useCallback(() => {
     const request = ++listRequest.current;
@@ -206,9 +207,9 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
     if (closing.current) return;
     closing.current = true;
     try {
-      if (importing.current) {
-        // the imported entries reach the save only after the import answers: wait for it and for the save it schedules
-        await importing.current;
+      if (importing.current.size) {
+        // the imported entries reach the save only after the import answers: wait for them and for the save it schedules
+        await Promise.all([...importing.current]);
         await new Promise<void>((resolve) => { window.setTimeout(resolve, 0); });
       }
       await projectSave.current.flush();
@@ -256,9 +257,8 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
         setEntries((list) => [...list, ...r.entries]);
       } catch (e) { setError(errorText(e)); }
     })();
-    importing.current = task;
-    await task;
-    importing.current = null;
+    importing.current.add(task);
+    try { await task; } finally { importing.current.delete(task); }
   };
   const findUnknown = async () => {
     setLooking(true);

@@ -49,11 +49,16 @@ pub(crate) fn revision(pid: &str) -> u64 {
 
 pub(crate) fn save_with_revision(dir: &Path, write: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     let pid = dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    let context::SaveOrigin { actor, expected, job } = context::save_origin();
+    let context::SaveOrigin { actor, expected, exact, job } = context::save_origin();
     let rev = {
         let mut revisions = revisions();
         let saves = revisions.entry(pid.clone()).or_default();
-        if expected.is_some_and(|base| !saves.only_by_since(&actor, base)) {
+        // a page token names an exact revision: no intervening save is written over it, not even the same author's
+        let stale = match exact {
+            Some(base) => saves.rev != base,
+            None => expected.is_some_and(|base| !saves.only_by_since(&actor, base)),
+        };
+        if stale {
             context::record_conflict();
             return Err(format!("{PROJECT_CHANGED}: project {pid} is at revision {}", saves.rev));
         }
@@ -101,6 +106,31 @@ mod tests {
             .await;
         assert_eq!(revision(pid), 1);
         assert_eq!(outcome.saved_revision(), Some(1));
+    }
+
+    #[tokio::test]
+    async fn an_exact_revision_refuses_even_the_same_author_s_save_over_it() {
+        let dir = std::path::PathBuf::from(uuid::Uuid::new_v4().simple().to_string());
+        context::RequestContext::new("agent".into(), None)
+            .run(async { save_with_revision(&dir, || Ok(())).unwrap() })
+            .await;
+        let base = revision(dir.to_str().unwrap());
+        // another save by the same author, as a second tool call would make
+        context::RequestContext::new("agent".into(), None)
+            .run(async { save_with_revision(&dir, || Ok(())).unwrap() })
+            .await;
+        let request = context::RequestContext::new("agent".into(), Some(base)).exact(Some(base));
+        let called = std::cell::Cell::new(false);
+        let result = request
+            .run(async {
+                save_with_revision(&dir, || {
+                    called.set(true);
+                    Ok(())
+                })
+            })
+            .await;
+        assert!(result.unwrap_err().starts_with(PROJECT_CHANGED), "the token names one exact revision");
+        assert!(!called.get(), "the list read before the other save cannot replace it");
     }
 
     #[tokio::test]

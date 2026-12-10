@@ -50,6 +50,10 @@ struct EntriesResponse {
 /// Заголовок с токеном содержимого глобального словаря: страница, прочитанная с ним, сохраняется, только пока файл тот же.
 const DICTIONARY_REV_HEADER: &str = "x-dictionary-rev";
 
+/// Чтение, сверка токена и запись глобального словаря — одно критическое сечение: две страницы с одним токеном не должны
+/// обе пройти сверку и заменить одна другую.
+static GLOBAL_DICTIONARY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn global_answer(token: String, body: EntriesResponse) -> Response {
     ([(HeaderName::from_static(DICTIONARY_REV_HEADER), token)], Json(body)).into_response()
 }
@@ -57,6 +61,7 @@ fn global_answer(token: String, body: EntriesResponse) -> Response {
 /// GET /dictionary[?rev=] — глобальные записи сверху вниз; `rev` — токен, с которым прочитана предыдущая страница: страница,
 /// прочитанная после чужой правки, им отклоняется.
 async fn get_global(State(st): State<AppState>, Query(q): Query<std::collections::HashMap<String, String>>) -> Response {
+    let _writing = GLOBAL_DICTIONARY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let entries = pron_dict::load_global(&st.repo_root);
     let token = pron_dict::revision(&entries);
     if let Some(wanted) = q.get("rev").filter(|wanted| **wanted != token) {
@@ -149,6 +154,7 @@ fn dictionary_failure(status: StatusCode, detail: String) -> Response {
 /// PUT /dictionary[?rev=] — заменить глобальный словарь целиком (порядок записей — порядок срабатывания); с `rev` — только
 /// если список прочитан на этом же содержимом.
 async fn put_global(State(st): State<AppState>, Query(q): Query<std::collections::HashMap<String, String>>, Json(body): Json<EntriesBody>) -> Response {
+    let _writing = GLOBAL_DICTIONARY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let current = pron_dict::revision(&pron_dict::load_global(&st.repo_root));
     if let Some(wanted) = q.get("rev").filter(|wanted| **wanted != current) {
         return refuse(

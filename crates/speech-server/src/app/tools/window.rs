@@ -246,18 +246,19 @@ pub(crate) async fn track(request: Request<Body>, next: Next) -> Response {
     // the project's dictionary is read and replaced whole too: its answers name the revision they were read at
     let dictionary = pid.is_some() && depth == 3 && path.trim_end_matches('/').ends_with("/dictionary");
     // the revision an answer is asked to be based on: the header a window sends, or the `rev` of a paged read
-    let asked = request
+    let header_rev = request
         .headers()
         .get(REV_HEADER)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .or_else(|| {
-            request
-                .uri()
-                .query()
-                .and_then(|query| query.split('&').find_map(|pair| pair.strip_prefix("rev=")))
-                .and_then(|rev| rev.trim().parse::<u64>().ok())
-        });
+        .and_then(|value| value.trim().parse::<u64>().ok());
+    // a paged read names its revision in the query: unlike the window's own undo, that is an exact precondition
+    let query_rev = request
+        .uri()
+        .query()
+        .and_then(|query| query.split('&').find_map(|pair| pair.strip_prefix("rev=")))
+        .and_then(|rev| rev.trim().parse::<u64>().ok());
+    let exact = query_rev.is_some();
+    let asked = header_rev.or(query_rev);
     let expected = match (&method, whole_project, dictionary) {
         // an answer that replaces the state, and a page read, carries the revision it is based on
         (&Method::PUT, true, _) | (&Method::PUT, _, true) | (&Method::GET, true, _) | (&Method::GET, _, true) => asked,
@@ -273,7 +274,7 @@ pub(crate) async fn track(request: Request<Body>, next: Next) -> Response {
             }
         }
     }
-    let context = RequestContext::new(actor.clone(), expected);
+    let context = RequestContext::new(actor.clone(), expected).exact(if exact { expected } else { None });
     let outcome = context.outcome();
     let mut response = context.run(next.run(request)).await;
     if outcome.conflicted() {

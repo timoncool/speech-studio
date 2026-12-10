@@ -152,11 +152,13 @@ fn word_runs(text: &str) -> impl Iterator<Item = &str> {
 }
 
 impl Compiled {
-    /// Места записей, которые могут сработать в тексте: чьё слово в нём встретилось, и все записи без подсказки.
-    pub fn candidates(&self, lowered: &str) -> Vec<usize> {
+    /// Места записей, которые могут сработать в тексте: чьё слово в нём встретилось, и все записи без подсказки. Текст
+    /// режется по словам до сворачивания регистра: нижний регистр `İ` — это `i` и точка, и границы слов стали бы не те,
+    /// что проверяет выражение.
+    pub fn candidates(&self, text: &str) -> Vec<usize> {
         let mut found = self.others.clone();
         if !self.by_word.is_empty() || !self.wild.is_empty() {
-            for word in word_runs(lowered) {
+            for word in word_runs(text) {
                 let key = fold_key(word);
                 if let Some(list) = self.by_word.get(key.as_ref()) {
                     found.extend_from_slice(list);
@@ -362,7 +364,7 @@ pub fn apply(text: &str, entries: &[Entry], scope: &Scope, phonemes_ok: bool) ->
         let mut candidates = Vec::new();
         for (seg, free) in segs {
             if *free {
-                candidates.extend(compiled.candidates(&seg.to_lowercase()));
+                candidates.extend(compiled.candidates(seg));
             }
         }
         candidates.sort_unstable();
@@ -444,9 +446,8 @@ pub fn apply(text: &str, entries: &[Entry], scope: &Scope, phonemes_ok: bool) ->
 /// Сколько раз каждая запись сработала бы в тексте (без учёта порядка) — счётчик в окне словаря.
 pub fn counts(text: &str, entries: &[Entry]) -> Vec<(String, usize)> {
     let compiled = compiled(entries);
-    let lowered = text.to_lowercase();
     let mut seen: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
-    for index in compiled.candidates(&lowered) {
+    for index in compiled.candidates(text) {
         let n = match compiled.slots[index].regex() {
             Ok(re) => re.find_iter(text).flatten().filter(|m| !m.as_str().is_empty()).count(),
             Err(_) => 0,
@@ -761,6 +762,15 @@ mod tests {
     }
 
     #[test]
+    fn a_rule_with_a_dotted_capital_is_found_before_lowercasing_moves_the_letters() {
+        // `İ` lowercases to `i` and a combining dot: lowercasing the text before splitting it would cut the word there
+        let mut exact = e("word", "İstanbul", "Стамбул");
+        exact.case_sensitive = true;
+        assert_eq!(apply("İstanbul", std::slice::from_ref(&exact), &ANY, false).text, "Стамбул");
+        assert_eq!(counts("İstanbul", std::slice::from_ref(&exact)), [("İstanbul".to_string(), 1)]);
+    }
+
+    #[test]
     fn a_rule_without_word_boundaries_matches_inside_a_longer_word() {
         let mut inside = e("word", "кот", "котик");
         inside.whole_word = false;
@@ -781,3 +791,4 @@ mod tests {
         assert_ne!(content_key(std::slice::from_ref(&inside)), content_key(std::slice::from_ref(&bounded)));
     }
 }
+

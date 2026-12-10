@@ -24,6 +24,8 @@ impl Outcome {
 pub(crate) struct RequestContext {
     actor: String,
     expected: Option<u64>,
+    /// The exact revision a token-bound save is based on: unlike the window's own undo, no intervening save is allowed.
+    exact: Option<u64>,
     job: bool,
     outcome: Outcome,
 }
@@ -33,6 +35,7 @@ impl RequestContext {
         Self {
             actor,
             expected,
+            exact: None,
             job: false,
             outcome: Outcome::default(),
         }
@@ -40,6 +43,13 @@ impl RequestContext {
 
     pub fn outcome(&self) -> Outcome {
         self.outcome.clone()
+    }
+
+    /// A paged read names an exact revision: a save based on it may not be written over any intervening save, not even the
+    /// same author's (the whole-project undo exemption is for a window's own undo).
+    pub fn exact(mut self, revision: Option<u64>) -> Self {
+        self.exact = revision;
+        self
     }
 
     pub async fn run<F: Future>(self, work: F) -> F::Output {
@@ -52,6 +62,7 @@ tokio::task_local! { static CURRENT: RequestContext; }
 pub(crate) struct SaveOrigin {
     pub actor: String,
     pub expected: Option<u64>,
+    pub exact: Option<u64>,
     pub job: bool,
 }
 
@@ -60,11 +71,13 @@ pub(crate) fn save_origin() -> SaveOrigin {
         .try_with(|context| SaveOrigin {
             actor: context.actor.clone(),
             expected: context.expected,
+            exact: context.exact,
             job: context.job,
         })
         .unwrap_or_else(|_| SaveOrigin {
             actor: "studio".into(),
             expected: None,
+            exact: None,
             job: false,
         })
 }
