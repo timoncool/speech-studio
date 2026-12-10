@@ -464,12 +464,24 @@ pub fn download_running(repo_root: &Path) -> bool {
 /// How much of what is in the studio folder would have to be copied to `home`: zero on the same volume.
 pub fn bytes_to_copy(repo_root: &Path, home: &Path) -> u64 {
     let same_volume = |a: &Path, b: &Path| -> bool {
-        let root_of = |path: &Path| {
-            fs::canonicalize(path.ancestors().find(|p| p.exists()).unwrap_or(path))
-                .ok()
-                .and_then(|p| p.components().next().map(|c| c.as_os_str().to_os_string()))
-        };
-        cfg!(windows) && root_of(a).is_some() && root_of(a) == root_of(b)
+        #[cfg(windows)]
+        {
+            let root_of = |path: &Path| {
+                fs::canonicalize(path.ancestors().find(|p| p.exists()).unwrap_or(path))
+                    .ok()
+                    .and_then(|p| p.components().next().map(|c| c.as_os_str().to_os_string()))
+            };
+            root_of(a).is_some() && root_of(a) == root_of(b)
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let dev_of = |path: &Path| {
+                let existing = path.ancestors().find(|p| p.exists()).unwrap_or(path);
+                fs::canonicalize(existing).ok().and_then(|p| fs::metadata(&p).ok()).map(|m| m.dev())
+            };
+            dev_of(a).is_some() && dev_of(a) == dev_of(b)
+        }
     };
     let real = current_dir(repo_root);
     if same_volume(&real, home) { 0 } else { tree_bytes(&real) }
