@@ -2,7 +2,7 @@
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, ArrowDown, ArrowUp, BookOpen, CheckCircle2, ChevronDown, Circle, Ear, FileUp, Loader2, Plus, SearchCheck, Trash2, X } from "lucide-react";
 import { newEntry, speechApi, type DictEntry, type DictKind, type SpeechProject, type UnknownWord } from "../../lib/speech";
-import { ApiError } from "../../lib/api";
+import { ApiError, acceptDictionaryRevision, resetDictionaryRevisions } from "../../lib/api";
 import { errorText } from "../../lib/voices";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
@@ -125,11 +125,19 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
 
   const loadProjectDictionary = useCallback(() => {
     const request = ++listRequest.current;
-    speechApi.projectDictionary(pid).then(
-      (r) => { if (request === listRequest.current) setProjectEntries(r.entries); },
-      (e: unknown) => { if (request === listRequest.current) setError(errorText(e)); },
-    );
-  }, [pid]);
+    const read = async (attempt: number): Promise<void> => {
+      const { entries, rev } = await speechApi.projectDictionary(pid);
+      if (request !== listRequest.current) return;
+      // the list and the revision it was read at are accepted together: an answer older than the installed list is stale
+      if (rev !== undefined && !acceptDictionaryRevision(pid, rev)) {
+        if (attempt < 2) { await read(attempt + 1); return; }
+        setError(t("dict.changedElsewhere"));
+        return;
+      }
+      setProjectEntries(entries);
+    };
+    read(0).catch((e: unknown) => { if (request === listRequest.current) setError(errorText(e)); });
+  }, [pid, t]);
 
   useEffect(() => {
     speechApi.dictionary().then((r) => setGlobal(r.entries), (e: unknown) => setError(errorText(e)));
@@ -146,6 +154,12 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
     loadProjectDictionary();
   }, [loadProjectDictionary]);
   useChanged(PROJECT_CHANGED, (notice) => {
+    // the studio restarted: its revisions begin again, so nothing accepted before names the new sequence
+    if ((notice as { changed?: string }).changed === "everything") {
+      resetDictionaryRevisions();
+      reloadProject();
+      return;
+    }
     if (notice.pid !== pid || notice.deleted || isMine(notice)) return;
     if (dirtyProject.current) setError(t("dict.changedElsewhere"));
     reloadProject();
@@ -398,4 +412,6 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
     </div>
   );
 }
+
+
 

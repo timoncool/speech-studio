@@ -1,4 +1,4 @@
-﻿//! Словарь произношения: замены, которые меняют только текст для синтеза. Записи глобальные (файл студии) и
+//! Словарь произношения: замены, которые меняют только текст для синтеза. Записи глобальные (файл студии) и
 //! проекта; у каждой — скоуп (язык, голос, движок), тип (`word` — слово или фраза с `*` по краям, как DIC
 //! Balabolka; `regex` — регулярное выражение с `$N` и операторами регистра `\U \L \E \u \l`, как REX; `phonemes` —
 //! фонемы, где движок их принимает), учёт регистра и границ слова. Порядок явный: запись выше срабатывает первой,
@@ -158,7 +158,11 @@ impl Compiled {
     pub fn candidates(&self, text: &str) -> Vec<usize> {
         let mut found = self.others.clone();
         if !self.by_word.is_empty() || !self.wild.is_empty() {
-            for word in word_runs(text) {
+            // Г¤\u{301} or О± О±П…: a combined mark can fold into a letter, so the word the expression sees reaches past the plain
+            // word run; both the plain tokens and the run with its marks are looked up, never only one of them
+            static EXTENDED: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+            let extended = EXTENDED.get_or_init(|| regex::Regex::new(r"[\p{L}\p{N}][\p{L}\p{N}\p{M}]*").expect("the word-with-marks class is a valid expression"));
+            let mut lookup = |word: &str| {
                 let key = fold_key(word);
                 if let Some(list) = self.by_word.get(key.as_ref()) {
                     found.extend_from_slice(list);
@@ -168,6 +172,12 @@ impl Compiled {
                         found.push(*index);
                     }
                 }
+            };
+            for run in extended.find_iter(text) {
+                for word in word_runs(run.as_str()) {
+                    lookup(word);
+                }
+                lookup(run.as_str());
             }
         }
         found.sort_unstable();
@@ -772,6 +782,18 @@ mod tests {
     }
 
     #[test]
+    fn a_mark_that_folds_into_a_letter_is_looked_up_with_its_word() {
+        // `α` + U+0345 COMBINING GREEK YPOGEGRAMMENI folds to `αι`, which the case-insensitive expression matches even though
+        // the plain word run stops at the mark: the run with its marks must be looked up too
+        let entry = e("word", "αι", "альфа-йота");
+        assert_eq!(apply("\u{3b1}\u{345}", std::slice::from_ref(&entry), &ANY, false).text, "альфа-йота");
+        assert_eq!(counts("\u{3b1}\u{345}", std::slice::from_ref(&entry)), [("αι".to_string(), 1)]);
+        // and the plain tokens of a run with marks are still looked up: a rule for `e` matches `e` + U+0301 as before
+        let plain = e("word", "e", "е");
+        assert_eq!(apply("e\u{301}", std::slice::from_ref(&plain), &ANY, false).text, "е\u{301}");
+    }
+
+    #[test]
     fn a_letter_whose_case_folds_to_two_letters_is_still_found() {
         // `ᾀ` and `ᾈ` have two-letter uppercase expansions while the case-insensitive expression matches both: the folded
         // word is no safe hint, so the rule is checked on every text instead of being skipped
@@ -810,5 +832,6 @@ mod tests {
         assert_ne!(content_key(std::slice::from_ref(&inside)), content_key(std::slice::from_ref(&bounded)));
     }
 }
+
 
 

@@ -279,7 +279,11 @@ export const speechApi = {
   directSpeech: (text: string) => postCoded<{ parts: { speech: boolean; text: string }[]; speaker: string }>("/text/direct-speech", { text }),
   prepare: (text: string, pid?: string, block?: string) => postCoded<{ prepared: Prepared; stress_applied: boolean; stress_missing: boolean }>("/text/prepare", { text, pid, block }),
   dictionary: () => getCoded<{ entries: DictEntry[] }>("/dictionary"),
-  projectDictionary: (pid: string) => getCoded<{ entries: DictEntry[] }>(`/projects/${pid}/dictionary`),
+  /** The project dictionary and the revision its answer named: the dialog accepts the list with that revision. */
+  projectDictionary: async (pid: string) => {
+    const { body, rev } = await getCodedWithRev<{ entries: DictEntry[] }>(`/projects/${pid}/dictionary`);
+    return { entries: body.entries, rev };
+  },
   saveProjectDictionary: (pid: string, entries: DictEntry[]) => sendCoded<{ entries: DictEntry[] }>("PUT", `/projects/${pid}/dictionary`, { entries }),
   saveDictionary: (entries: DictEntry[]) => sendCoded<{ entries: DictEntry[] }>("PUT", "/dictionary", { entries }),
   importDictionary: (file: File) => {
@@ -348,5 +352,6 @@ export function cueTime(t: number): string {
   const sec = (t % 60).toFixed(1).padStart(4, "0");
   return h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
 }
+
 
 

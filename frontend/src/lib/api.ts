@@ -1,4 +1,4 @@
-import i18n from "./i18n";
+﻿import i18n from "./i18n";
 import type en from "../locales/en.json";
 // Speech Studio API client. dev: Vite (5173) -> speech-server (8797, SPEECH_STUDIO_PORT). desktop/portable: the
 // server serves the SPA itself, so calls are same-origin (""). VITE_API overrides both.
@@ -46,26 +46,34 @@ function fetch(input: string, init: RequestInit = {}): Promise<Response> {
     if (pid === undefined || !r.ok || rev === null) return r;
     const revision = Number(rev);
     responseRevisions.set(r, revision);
-    const mutation = init.method !== undefined && init.method !== "GET" && known !== undefined;
+    const mutation = init.method !== undefined && init.method !== "GET";
     if (dictionary) {
-      // a read that was already superseded may answer after the newer one: revisions only grow, so the newer answer keeps
-      // its revision instead of being replaced by the older one, whose list is not the one the dialog shows. A restarted
-      // service begins its revisions again from zero, though: when even the project copy is at or below this answer, the
-      // lower revision is the fresh sequence and must replace the old one.
-      const current = dictionaryRevisions.get(pid);
-      const project = revisions.get(pid);
-      if (current === undefined || revision >= current || project === undefined || project <= revision) dictionaryRevisions.set(pid, revision);
+      // a read is installed by whoever accepts its list, together with this revision (the dialog accepts them in one step);
+      // a save is accepted as it succeeds and names the revision it wrote
+      if (!mutation) return r;
+      dictionaryRevisions.set(pid, revision);
       // the dictionary save writes the whole project too: a project copy that was at the save's base is at this revision
-      if (mutation && revisions.get(pid) === known) revisions.set(pid, revision);
+      if (known !== undefined && revisions.get(pid) === known) revisions.set(pid, revision);
     } else if (path === `/projects/${pid}`) {
       revisions.set(pid, revision);
       // an edit of the project does not change the dictionary: a dictionary copy at the base is still the current one
-      if (mutation && dictionaryRevisions.get(pid) === known) dictionaryRevisions.set(pid, revision);
+      if (known !== undefined && dictionaryRevisions.get(pid) === known) dictionaryRevisions.set(pid, revision);
     }
     return r;
   });
 }
 
+/** The revision of the project dictionary the window's accepted list is at. */
+export const dictionaryRevision = (pid: string): number | undefined => dictionaryRevisions.get(pid);
+/** Install a dictionary list's revision together with the list the caller accepted: an older answer changes nothing. */
+export const acceptDictionaryRevision = (pid: string, revision: number): boolean => {
+  const current = dictionaryRevisions.get(pid);
+  if (current !== undefined && revision < current) return false;
+  dictionaryRevisions.set(pid, revision);
+  return true;
+};
+/** The studio restarted and begins its revisions again: nothing cached names the new sequence. */
+export const resetDictionaryRevisions = (): void => dictionaryRevisions.clear();
 export type SubStyle = {
   color: string; outline: string; italic: boolean; bold: boolean; uppercase: boolean;
   font?: string | null; scene_color?: string | null; scene_flat: boolean;
@@ -694,5 +702,7 @@ export type LaunchDefaults = {
 };
 export type LaunchDefaultsState = { defaults: LaunchDefaults; saved: boolean };
 export type AppPaths = { data_dir: string; projects_dir: string; models_dir: string };
+
+
 
 
