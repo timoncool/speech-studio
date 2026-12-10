@@ -324,6 +324,7 @@ fn synth_block_cloud(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Bl
         fit_stretch: fitted.stretch,
         fit_lead: fitted.lead,
         fit_over: fitted.over,
+        native_speed: 1.0,
         cost,
         estimate,
         first_ms: live.first_ms(),
@@ -447,6 +448,8 @@ fn synth_block_with(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Blo
     let (mut secs, mut retried, mut flawed) = (0.0, Vec::<String>::new(), Vec::<String>::new());
     let fresh = seed_for(&b.id, n);
     let mut params = take_params(project.params_of(b), n);
+    let base_speed = params.speed.max(1e-6);
+    let mut native_speed;
     if let Some(seed) = REPEAT_SEED.with(|s| s.get()) {
         params.seed_mode = "fixed".into();
         params.seed = seed % tts_host::SEED_RANGE;
@@ -461,6 +464,9 @@ fn synth_block_with(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Blo
     if let Some(ahead) = tempo_ahead(project, b).filter(|_| speeds) {
         params.speed = (params.speed * ahead).min(SPEED_MAX);
     }
+    // what the take's engine speed is against the block's own: `fit_stretch` does not record this, and a fragment spliced
+    // into the take must be voiced at this tempo to sound like the audio it stands among
+    native_speed = (params.speed / base_speed).max(1.0);
     let live = std::sync::Arc::new(crate::speech::live::Phrase::begin(pid, &b.id));
     let said_in = preset.clone().or_else(|| voice.clone()).unwrap_or_default();
     live.voiced(&p.workspace, &format!("{own}|{said_in}"), voice_norm(project, voice.as_deref()).lufs);
@@ -562,6 +568,7 @@ fn synth_block_with(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Blo
         let second = fit_to_cue(project, b, second)?;
         if !second.samples.is_empty() && second.needed < fitted.needed {
             (fitted, params, seed, temperature) = (second, again, s2, t2);
+            native_speed = (params.speed / base_speed).max(1.0);
             live.restart();
             live.chunk(&fitted.samples, SR);
         }
@@ -588,6 +595,7 @@ fn synth_block_with(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Blo
         fit_stretch: fitted.stretch,
         fit_lead: fitted.lead,
         fit_over: fitted.over,
+        native_speed,
         first_ms: live.first_ms(),
         heard_ms: live.heard_ms(),
         qc: marked(None, &flawed),
@@ -1772,7 +1780,18 @@ fn outgoing_kept(text: &str, from: usize, to: usize, new_text: &str, phrase: &st
     outgoing(text, to + rel) == outgoing(new_text, after_new + rel)
 }
 
-fn prepared_in_context(p: &SpeechPaths, project: &SpeechProject, b: &Block, from: usize, to: usize, new_text: &str) -> Result<String, String> {
+/// What a fragment takes from the block's preparation: the phrase to voice as the corrected block reads it, the prepared
+/// words of the original block (what the check compared the take with, each with the source chars it stands for), and
+/// where the phrase begins in the prepared original, whose delivery it inherits.
+#[derive(Debug)]
+struct PreparedFragment {
+    spoken: String,
+    words: Vec<take_fix::PreparedWord>,
+    original: String,
+    at: usize,
+}
+
+fn prepared_in_context(p: &SpeechPaths, project: &SpeechProject, b: &Block, from: usize, to: usize, new_text: &str) -> Result<PreparedFragment, String> {
     let lang = project.lang_of(b);
     let stress = project.settings.auto_stress && crate::engines::stress::is_russian(&b.text, lang);
     let entries = dictionary(p, project);
@@ -1806,7 +1825,16 @@ fn prepared_in_context(p: &SpeechPaths, project: &SpeechProject, b: &Block, from
             return Err(t!("speech-fragment-context"));
         }
     }
-    Ok(full[head.len()..full.len() - tail.len()].to_string())
+    // the prepared projection of the block: the words the check compares the take with, each keeping the source chars it
+    // stands for, so an expansion stays with the word it expands
+    let words = take_fix::prepared_words(&old_full, &b.text);
+    let at = words
+        .iter()
+        .find(|w| w.end > from && w.start < to)
+        .or_else(|| words.iter().find(|w| w.start >= to))
+        .map(|w| w.at)
+        .unwrap_or(0);
+    Ok(PreparedFragment { spoken: full[head.len()..full.len() - tail.len()].to_string(), words, original: old_full, at })
 }
 
 /// Re-voices only the words of the char range `from..to` (Unicode scalar indices into the block's text) of block `id`:
@@ -1850,7 +1878,11 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
         return Err(t!("speech-fragment-edited"));
     }
     let qc = old.qc.clone().unwrap_or_default();
-    let (a, z) = match take_fix::span(&b.text, &qc, old.duration, from, to) {
+    let new_text = take_fix::replace_chars(&b.text, from, to, &phrase).ok_or_else(|| t!("speech-fragment-bad-range"))?;
+    // what the block's own preparation makes of these words: the prepared original is what the check compared the take
+    // with, and the delivery in force there is what the phrase inherits
+    let prepared = prepared_in_context(p, &project, &b, from, to, &new_text)?;
+    let (a, z) = match take_fix::span(&b.text, &prepared.words, &qc, old.duration, from, to) {
         take_fix::Span::Time(a, z) => (a, z),
         take_fix::Span::NoWords => return Err(t!("speech-fragment-no-words")),
         take_fix::Span::Shared => return Err(t!("speech-fragment-shared-word")),
@@ -1866,31 +1898,27 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     // the tempo standing where the words were is no char of the phrase: voiced alone it would play at normal speed beside
     // the slow take it is spliced into, so the piece is voiced under the rate it stood under; a Drama delivery scope
     // (`<whisper>…</whisper>`) around the words is the same: the phrase alone would lose the delivery the block asks for
-    let rate = crate::text::markup::rate_at(&b.text, from);
+    let rate = crate::text::markup::rate_at(&prepared.original, prepared.at);
     let engine = project.engine_of(&b);
     let drama = engine == crate::engines::models::DRAMA_TTS;
-    let higgs_tags = if engine == crate::engines::acpp::HIGGS { crate::text::adapter::sentence_tags_at(&b.text, from) } else { Vec::new() };
+    let higgs_tags = if engine == crate::engines::acpp::HIGGS { crate::text::adapter::sentence_tags_at(&prepared.original, prepared.at) } else { Vec::new() };
     let scene = |text: &str| {
         if drama {
-            crate::text::adapter::in_scopes(text, &b.text, from)
+            crate::text::adapter::in_scopes(text, &prepared.original, prepared.at)
         } else if higgs_tags.is_empty() {
             text.to_string()
         } else {
             format!("{}{text}", higgs_tags.concat())
         }
     };
-    let spoken = scene(phrase.trim());
+    let spoken = scene(prepared.spoken.trim());
     one.text = if (rate - 1.0).abs() > 1e-3 { format!("[rate:{rate}]{spoken}") } else { spoken };
-    let new_text = take_fix::replace_chars(&b.text, from, to, &phrase).ok_or_else(|| t!("speech-fragment-bad-range"))?;
     // the replacement must leave the markup in force after it as it found it, where words follow it: a rate or delivery
     // tag it brings would make the retained suffix sound other than its text asks
     if !outgoing_kept(&b.text, from, to, &new_text, &phrase) {
         return Err(t!("speech-fragment-context"));
     }
-    // the phrase is voiced with the reading the corrected block gives it, its surrounding text included
-    let middle = prepared_in_context(p, &project, &b, from, to, &new_text)?;
-    let scoped = scene(&middle);
-    let voiced_text = if (rate - 1.0).abs() > 1e-3 { format!("[rate:{rate}]{scoped}") } else { scoped };
+    let voiced_text = one.text.clone();
     // a pause the phrase asks for at its edge is no padding of the model: it must survive the edge trim below
     let (edge_lead, edge_tail) = edge_pauses(&voiced_text);
     // an engine caches its speech by the text and take number: a fresh number keeps a retry from replaying the rejected
@@ -1905,7 +1933,10 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     crate::audio::media::extract_audio(&takes_dir(p, pid).join(&old.file), &wav, SR, 1)?;
     let (x, sr) = crate::audio::wavio::read_mono_f32(&wav)?;
     let piece = keep_edge_pauses(crate::audio::trim::trim_edges(&samples, SR).0, edge_lead, edge_tail, SR);
-    let piece = if already > 1.0 + 1e-6 { at_rate(&piece, already)? } else { piece };
+    // the source take was written at its engine tempo and then stretched: a phrase put beside the retained audio must get
+    // both; a replacement of the whole take has no retained audio and starts from the normal tempo with a fresh fit
+    let source_pace = if replaced_all { 1.0 } else { (old.native_speed.max(1.0) * already).max(1.0) };
+    let piece = if source_pace > 1.0 + 1e-6 { at_rate(&piece, source_pace)? } else { piece };
     let piece_secs = piece.len() as f64 / sr as f64;
     let edits = [take_fix::Edit::Revoice { sentence: 0, from: a, to: z }];
     let out = take_fix::splice(&x, sr, &edits, &BTreeMap::from([(0usize, piece)]));
@@ -2072,6 +2103,7 @@ fn add_take(fresh: &mut SpeechProject, p: &SpeechPaths, pid: &str, id: &str, old
     take.qc = None;
     take.cut = None;
     take.tidy = None;
+    take.native_speed = take.native_speed.max(1.0);
     // the take keeps the flaws of the audio it carries: the old take's samples stay beside the new phrase, whose own guard
     // defects are added to them; a replacement of the whole take carries none of the old sound
     if !inherit_flaws {
@@ -2103,6 +2135,7 @@ fn fresh_synthesis(take: &mut Take, voiced: &Take) {
     take.retried = voiced.retried.clone();
     take.first_ms = voiced.first_ms;
     take.heard_ms = voiced.heard_ms;
+    take.native_speed = voiced.native_speed.max(1.0);
 }
 
 /// A take of block `id` by each side of a blind comparison: the engine and voice set on a copy of the block, the take
@@ -2878,13 +2911,13 @@ mod tests {
         let b = project.chapters[0].blocks[0].clone();
         let from = b.text.chars().enumerate().filter(|(_, c)| *c == '2').nth(1).map(|(i, _)| i).expect("the second 2");
         let new_text = take_fix::replace_chars(&b.text, from, from + 1, "2").expect("the chars are in the text");
-        let phrase = prepared_in_context(&p, &project, &b, from, from + 1, &new_text).unwrap();
+        let phrase = prepared_in_context(&p, &project, &b, from, from + 1, &new_text).unwrap().spoken;
         assert_eq!(phrase.trim(), "две", "2 книги is две, not the два of 2 стола: {phrase}");
         let mut english = sp::from_text("Book", "The cat sleeps.", "A");
         english.settings.lang = "en".into();
         english.settings.normalize = false;
         let b = english.chapters[0].blocks[0].clone();
-        assert_eq!(prepared_in_context(&p, &english, &b, 4, 7, "The dog sleeps.").unwrap(), "dog", "the phrase reads as the block prepares it, prepared once");
+        assert_eq!(prepared_in_context(&p, &english, &b, 4, 7, "The dog sleeps.").unwrap().spoken, "dog", "the phrase reads as the block prepares it, prepared once");
         // changing the noun beside a number changes the number's reading, and the number's audio is outside the range
         let mut one_book = sp::from_text("Книга", "У нас 2 книги.", "Рассказчик");
         one_book.settings.lang = "ru".into();
@@ -2906,7 +2939,7 @@ mod tests {
         anchored.dictionary.push(crate::text::pron_dict::Entry { id: "cat".into(), kind: "regex".into(), find: "^cat$".into(), say: "dog".into(), ..Default::default() });
         let b = anchored.chapters[0].blocks[0].clone();
         let new_text = take_fix::replace_chars(&b.text, 4, 9, "cat").expect("the characters are in the text");
-        assert_eq!(prepared_in_context(&p, &anchored, &b, 4, 9, &new_text).unwrap(), "cat", "the block reads cat, where the rule on the whole text does not match");
+        assert_eq!(prepared_in_context(&p, &anchored, &b, 4, 9, &new_text).unwrap().spoken, "cat", "the block reads cat, where the rule on the whole text does not match");
         // a rule that brings a rate control changes the delivery of the retained words after the replacement
         let mut rate_rule = sp::from_text("Book", "Say normal words.", "Narrator");
         rate_rule.settings.lang = "en".into();
@@ -2914,6 +2947,15 @@ mod tests {
         let b = rate_rule.chapters[0].blocks[0].clone();
         let new_text = take_fix::replace_chars(&b.text, 4, 10, "slow").expect("the characters are in the text");
         assert_eq!(prepared_in_context(&p, &rate_rule, &b, 4, 10, &new_text).unwrap_err(), t!("speech-fragment-context"), "the rule would put the retained words under another rate");
+        // a rule that reads the place slower is inherited by the phrase: it is voiced at the delivery the prepared block asks
+        let mut slow_head = sp::from_text("Book", "The cat sleeps.", "Narrator");
+        slow_head.settings.lang = "en".into();
+        slow_head.dictionary.push(crate::text::pron_dict::Entry { id: "the".into(), find: "the".into(), say: "[rate:0.5]the".into(), ..Default::default() });
+        let b = slow_head.chapters[0].blocks[0].clone();
+        let new_text = take_fix::replace_chars(&b.text, 4, 7, "dog").expect("the characters are in the text");
+        let phrase = prepared_in_context(&p, &slow_head, &b, 4, 7, &new_text).unwrap();
+        assert_eq!(phrase.spoken, "dog");
+        assert!((crate::text::markup::rate_at(&phrase.original, phrase.at) - 0.5).abs() < 1e-9, "the phrase inherits the delivery the prepared block gives the place");
     }
 
     #[test]
@@ -3004,6 +3046,13 @@ mod tests {
         assert_eq!((take.seed, take.temperature, take.top_k, take.top_p, take.max_tokens, take.synth_secs), (11, 0.7, 30, 0.9, 64, 1.5));
         assert_eq!(take.retried, vec!["fit".to_string()]);
         assert_eq!((take.first_ms, take.heard_ms), (Some(70), Some(80)));
+        assert_eq!(take.native_speed, 1.0, "the native tempo is the one the fresh synthesis wrote at");
+    }
+
+    #[test]
+    fn a_take_of_an_old_project_has_a_normal_native_speed() {
+        let take: Take = serde_json::from_str("{\"n\": 1, \"fit_stretch\": 1.1}").expect("an old take");
+        assert_eq!(take.native_speed, 1.0, "a take written before the field was recorded has no engine tempo to keep");
     }
 
     #[test]

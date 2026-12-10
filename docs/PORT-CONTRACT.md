@@ -268,6 +268,14 @@ nothing. A window that measured the range on a block it read earlier also sends 
 snapshots the block's text and active take as it is when the request arrives, and a block changed while the job waited in
 the queue answers `speech-fragment-edited` all the same.
 
+The words are placed by the block's prepared projection: a word a dictionary rule or the number normalizer expands
+(`NYC` read as `New York City`) keeps the source characters it stands for, so selecting it replaces the whole sound of
+that source word, while a literal word with the same spelling keeps its own sound. The phrase is voiced with the delivery
+the prepared block gives the replacement at that place and at the source take's stored `native_speed` (the engine tempo it
+was written at, a multiple of the normal one) together with its `fit_stretch`, so the new sound is at the pace of the
+audio retained beside it; a whole-take replacement starts its own fit budget. A trim moved while the phrase was voiced
+answers `speech-fragment-edited` instead of saving a take fitted for other audio.
+
 ### record
 
 | Method | Path | Declared in |

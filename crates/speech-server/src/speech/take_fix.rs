@@ -1,4 +1,4 @@
-//! Where a failed take went wrong and how to mend it without voicing the whole block again. The words of the block,
+﻿//! Where a failed take went wrong and how to mend it without voicing the whole block again. The words of the block,
 //! sentence by sentence, are aligned with the words recognition heard and their times: a sentence with words missed,
 //! extra, wrong or stretched is voiced again alone and put in its place; a tail after the last word is cut, a gap
 //! inside is shortened. A defect of the whole sound, or a block of one sentence, is voiced again whole.
@@ -37,6 +37,7 @@ pub struct Plan {
     pub whole: bool,
 }
 
+#[derive(Clone)]
 struct Heard {
     word: String,
     /// Written in digits: the text reads it out, so any word of it may match.
@@ -170,34 +171,100 @@ pub enum Span {
     Shared,
 }
 
+/// A word the prepared text asks for, with the chars of the source text it stands for: a pronunciation rule or the
+/// number normalizer gives one source word several prepared words, and all of them keep that source word's range.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreparedWord {
+    pub word: String,
+    /// The chars of the source text this prepared word stands for.
+    pub start: usize,
+    pub end: usize,
+    /// Where the word starts in the prepared text, chars.
+    pub at: usize,
+}
+
+/// The prepared words of `prepared` (the text the check compares the take with) with the source chars each stands for:
+/// aligned in order with the words of `source`. A prepared word a rule or the normalizer added takes the range of the
+/// source word it expands, so a selection maps to the whole sound of the word it replaces.
+pub fn prepared_words(prepared: &str, source: &str) -> Vec<PreparedWord> {
+    let p = expected_spans(prepared);
+    let s = expected_spans(source);
+    let words: Vec<(String, usize)> = p.iter().map(|(w, _, _)| (w.clone(), 0)).collect();
+    let heard_source: Vec<Heard> = s.iter().enumerate().map(|(k, (w, a, z))| Heard { word: w.clone(), wild: false, start: *a as f64, end: *z as f64, token: k }).collect();
+    // read from the end: a tie between reading an added word before or after a word two rules could name goes to the
+    // reading that keeps the first words in order, so a literal `new` stays before the expansion of the word after it
+    let words_rev: Vec<(String, usize)> = words.iter().rev().cloned().collect();
+    let source_rev: Vec<Heard> = heard_source.iter().rev().cloned().collect();
+    let steps = align(&words_rev, &source_rev);
+    let mut source_of: Vec<Option<usize>> = vec![None; p.len()];
+    for &(i, j, _) in &steps {
+        if let (Some(i), Some(j)) = (i, j) {
+            source_of[words.len() - 1 - i] = Some(heard_source.len() - 1 - j);
+        }
+    }
+    // an added word belongs to the source word its expansion came from: a run before a word read as another belongs to
+    // that word, a run after an exactly matched word to the matched word before it
+    let mut ok_of: Vec<Option<bool>> = vec![None; p.len()];
+    for &(i, _, ok) in &steps {
+        if let Some(i) = i {
+            ok_of[i] = Some(ok);
+        }
+    }
+    let mut k = 0;
+    while k < p.len() {
+        if source_of[k].is_some() {
+            k += 1;
+            continue;
+        }
+        let run = k;
+        while k < p.len() && source_of[k].is_none() {
+            k += 1;
+        }
+        let prev = (0..run).rev().find_map(|x| source_of[x].map(|s| (s, ok_of[x] == Some(false))));
+        let next = (k..p.len()).find_map(|x| source_of[x].map(|s| (s, ok_of[x] == Some(false))));
+        let span = match (prev, next) {
+            (Some((_, true)), _) => prev.map(|(s, _)| s),
+            (_, Some((_, true))) => next.map(|(s, _)| s),
+            (Some((s, _)), _) => Some(s),
+            (_, Some((s, _))) => Some(s),
+            _ => None,
+        };
+        for x in run..k {
+            source_of[x] = span;
+        }
+    }
+    p.into_iter().enumerate().map(|(k, (word, at, _))| {
+        let (start, end) = source_of[k].and_then(|j| s.get(j)).map(|(_, a, z)| (*a, *z)).unwrap_or((at, at + word.chars().count()));
+        PreparedWord { word, start, end, at }
+    }).collect()
+}
 /// Where in the take of `text` the words of the char range `from..to` sound: `(start, end)` seconds, with the margin
 /// around the words and clamped by the neighbouring sounds. `NoWords` when the check gave no word times; `Shared` when
-/// the selection cuts through words the recogniser timed as one spoken token, which one take interval cannot split. The
-/// words are read from the text as written, while the check compares its prepared projection (dictionary rules, Russian
-/// numbers and dates read out): around such a word the span is clamped by the sounds the check heard beside it, the
-/// words of a neighbouring expansion included.
-pub fn span(text: &str, check: &Check, duration: f64, from: usize, to: usize) -> Span {
+/// the selection cuts words the recogniser timed as one spoken token, which one take interval cannot split. `prepared`
+/// is the block's prepared projection: alignment on the prepared words the check compares with keeps an expansion (`NYC`
+/// read as `New York City`) together with the chars of the word it expands, so the selection maps to the sound it replaces.
+pub fn span(text: &str, prepared: &[PreparedWord], check: &Check, duration: f64, from: usize, to: usize) -> Span {
     if check.timed.is_empty() || to <= from {
         return Span::NoWords;
     }
-    let e = expected_spans(text);
-    let words: Vec<(String, usize)> = e.iter().map(|(word, _, _)| (word.clone(), 0)).collect();
     let h = heard(&check.timed);
+    let words: Vec<(String, usize)> = prepared.iter().map(|w| (w.word.clone(), 0)).collect();
     let steps = align(&words, &h);
-    // the expected word, the heard word it is read as, and whether they are the same word
+    // the prepared word, the heard word it is read as, and whether they are the same word
     let matched: Vec<(usize, usize, bool)> = steps.iter().filter_map(|&(i, j, ok)| Some((i?, j?, ok))).collect();
-    let inside = |i: usize| e[i].2 > from && e[i].1 < to;
+    let inside = |k: usize| prepared[k].end > from && prepared[k].start < to;
+    let selected: Vec<usize> = (0..prepared.len()).filter(|k| inside(*k)).collect();
     // the words one timed token normalized to share its interval: the selection must take all of them or none
-    let mut expected_of: Vec<Option<usize>> = vec![None; h.len()];
-    for &(i, j, _) in &matched {
-        expected_of[j] = Some(i);
+    let mut prepared_of: Vec<Option<usize>> = vec![None; h.len()];
+    for &(k, j, _) in &matched {
+        prepared_of[j] = Some(k);
     }
-    for &(i, j, _) in &matched {
-        if !inside(i) {
+    for &(k, j, _) in &matched {
+        if !inside(k) {
             continue;
         }
         let token = h[j].token;
-        let whole = h.iter().enumerate().all(|(k, x)| x.token != token || expected_of[k].is_some_and(inside));
+        let whole = h.iter().enumerate().all(|(x, w)| w.token != token || prepared_of[x].is_some_and(|p| inside(p)));
         if !whole {
             return Span::Shared;
         }
@@ -206,72 +273,58 @@ pub fn span(text: &str, check: &Check, duration: f64, from: usize, to: usize) ->
     let tokens: Vec<(f64, f64)> = (0..check.timed.len())
         .map(|t| h.iter().filter(|x| x.token == t).fold((duration, 0.0f64), |(s, z), x| (s.min(x.start), z.max(x.end))))
         .collect();
-    let selected: Vec<usize> = (0..e.len()).filter(|i| inside(*i)).collect();
-    let mut mine: Vec<(usize, usize, bool)> = matched.iter().copied().filter(|(i, _, _)| inside(*i)).collect();
+    let mut mine: Vec<(usize, usize, bool)> = matched.iter().copied().filter(|(k, _, _)| inside(*k)).collect();
     if mine.is_empty() {
         // The selection falls on words the check did not hear: keep it between the sounds around it.
-        let before = matched.iter().filter(|(i, _, _)| e[*i].2 <= from).map(|(_, j, _)| tokens[h[*j].token].1).fold(0.0, f64::max);
-        let after = matched.iter().filter(|(i, _, _)| e[*i].1 >= to).map(|(_, j, _)| tokens[h[*j].token].0).fold(duration, f64::min);
+        let before = matched.iter().filter(|(k, _, _)| prepared[*k].end <= from).map(|(_, j, _)| tokens[h[*j].token].1).fold(0.0, f64::max);
+        let after = matched.iter().filter(|(k, _, _)| prepared[*k].start >= to).map(|(_, j, _)| tokens[h[*j].token].0).fold(duration, f64::min);
         if after - before < 0.05 {
             return Span::NoWords;
         }
         return Span::Time(before.max(0.0), after.min(duration));
     }
-    mine.sort_by_key(|(i, j, _)| (e[*i].1, h[*j].token));
-    let (first_expected, first, first_said) = mine[0];
+    mine.sort_by_key(|(k, j, _)| (prepared[*k].at, *j));
+    let (first_expected, first, _) = mine[0];
     let (last_expected, last, last_said) = *mine.last().expect("not empty");
-    let (first_selected, last_selected) = (*selected.first().expect("not empty"), *selected.last().expect("not empty"));
+    let first_selected = *selected.first().expect("not empty");
+    let last_selected = *selected.last().expect("not empty");
     // a selected edge word the check did not hear has no times of its own: the splice takes it up to the heard neighbour
     let first_unheard = first_expected != first_selected;
     let last_unheard = last_expected != last_selected;
-    // a repetition the take says beside the selected word (a stutter the script does not have) is part of that word's sound
-    let mut token_matched = vec![false; check.timed.len()];
+    // a sound beside the selected words that no prepared word claims is part of that prepared word's sound when it says
+    // the same word again (a repetition the script does not have) or is another token of the same number one token of the
+    // text was heard as
+    let mut token_matched = vec![false; tokens.len()];
     for &(_, j, _) in &matched {
         token_matched[h[j].token] = true;
     }
-    let signature = |t: usize| h.iter().filter(|x| x.token == t).map(|x| x.word.as_str()).collect::<Vec<_>>().join(" ");
-    let expected_numeric = |i: usize| e[i].0.chars().all(|c| c.is_ascii_digit());
-    let numeric = |t: usize| h.iter().filter(|x| x.token == t).all(|x| x.wild || x.word.chars().all(|c| c.is_ascii_digit()));
-    let mut first_token = h[first].token;
-    while first_token > 0 && !token_matched[first_token - 1] {
-        let prev = first_token - 1;
-        let expands = signature(prev) == signature(h[first].token) || !first_said || (expected_numeric(first_expected) && numeric(prev));
-        if !expands {
-            break;
-        }
-        first_token = prev;
+    let token_words = |t: usize| h.iter().filter(|x| x.token == t).map(|x| x.word.clone()).collect::<Vec<_>>().join(" ");
+    let token_numeric = |t: usize| h.iter().filter(|x| x.token == t).all(|x| x.wild || x.word.chars().all(|c| c.is_ascii_digit()));
+    let numeric = |k: usize| prepared[k].word.chars().all(|c| c.is_ascii_digit());
+    let mut first_h = h[first].token;
+    let first_words = token_words(first_h);
+    while first_h > 0 && !token_matched[first_h - 1] && (token_words(first_h - 1) == first_words || (numeric(first_expected) && token_numeric(first_h - 1))) {
+        first_h -= 1;
     }
-    let mut last_token = h[last].token;
-    while last_token + 1 < token_matched.len() && !token_matched[last_token + 1] {
-        let next = last_token + 1;
-        let expands = signature(next) == signature(h[last].token) || !last_said || (expected_numeric(last_expected) && numeric(next));
-        if !expands {
-            break;
-        }
-        last_token = next;
+    let mut last_h = h[last].token;
+    let last_words = token_words(last_h);
+    while last_h + 1 < tokens.len() && !token_matched[last_h + 1] && (token_words(last_h + 1) == last_words || (numeric(last_expected) && token_numeric(last_h + 1))) {
+        last_h += 1;
     }
-    let prev_end = matched.iter().filter(|(i, _, _)| *i < first_selected).map(|(_, j, _)| tokens[h[*j].token].1).fold(0.0, f64::max);
-    // after a word heard exactly, the next sounds are the neighbour's, its expansion included; after a word read as
-    // another (a number, a pronunciation) its own expansion may continue, so only the matched words bound it
-    let next_start = if last_unheard {
-        matched.iter().filter(|(i, _, _)| *i > last_selected).map(|(_, j, _)| tokens[h[*j].token].0).fold(duration, f64::min)
-    } else if last_said {
-        tokens.iter().enumerate().filter(|(t, _)| *t > last_token).map(|(_, z)| z.0).fold(duration, f64::min)
-    } else {
-        matched.iter().filter(|(i, _, _)| *i > last_expected).map(|(_, j, _)| tokens[h[*j].token].0).fold(duration, f64::min)
-    };
-    // the selection takes the last spoken word: the tail of the take after it goes too, terminal punctuation or not — but
+    let prev_end = tokens.iter().take(first_h).map(|(_, z)| *z).fold(0.0, f64::max);
+    let next_start = tokens.iter().skip(last_h + 1).map(|(s, _)| *s).fold(duration, f64::min);
+    // the selection takes the last spoken word: the tail of the take after it goes too, terminal punctuation or not - but
     // the sounds the unselected text after the selection still asks for stay: a pause, an engine sound, a word
     let suffix: String = text.chars().skip(to).collect();
     let silent_suffix = !suffix.chars().any(|c| c.is_alphanumeric() || matches!(c, '<' | '[' | '*' | '+'));
-    let reaches_end = selected.contains(&(e.len() - 1)) && silent_suffix;
-    // the selection takes the first spoken word: the lead before it goes too, terminal punctuation or not — but the
-    // sounds the unselected text before the selection still asks for stay: a pause, an engine sound, a word
+    let reaches_end = last_selected == prepared.len() - 1 && silent_suffix;
+    // the selection takes the first spoken word: the lead before it goes too, terminal punctuation or not - but the sounds
+    // the unselected text before the selection still asks for stay: a pause, an engine sound, a word
     let prefix: String = text.chars().take(from).collect();
     let silent_prefix = !prefix.chars().any(|c| c.is_alphanumeric() || matches!(c, '<' | '[' | '*' | '+'));
-    let starts_at_zero = selected.contains(&0) && silent_prefix;
-    let (first_start, _) = tokens[first_token];
-    let (_, last_end) = tokens[last_token];
+    let starts_at_zero = first_selected == 0 && silent_prefix;
+    let (first_start, _) = tokens[first_h];
+    let (_, last_end) = tokens[last_h];
     let from_s = if starts_at_zero {
         0.0
     } else if first_unheard {
@@ -460,7 +513,7 @@ mod tests {
     }
 
     fn time(text: &str, check: &Check, duration: f64, from: usize, to: usize) -> (f64, f64) {
-        match span(text, check, duration, from, to) {
+        match span(text, &prepared_words(text, text), check, duration, from, to) {
             Span::Time(a, z) => (a, z),
             other => panic!("expected the words to be timed, got {other:?}"),
         }
@@ -478,7 +531,7 @@ mod tests {
         assert!((z - 1.18).abs() < 0.02, "end after the last word with the margin: {z}");
         let (_, z) = time(text, &check, 2.0, 15, text.chars().count());
         assert_eq!(z, 2.0, "the end of the block is the end of the take");
-        assert_eq!(span(text, &crate::audio::qc::Check::default(), 2.0, from, to), Span::NoWords, "no word times, no span");
+        assert_eq!(span(text, &prepared_words(text, text), &crate::audio::qc::Check::default(), 2.0, from, to), Span::NoWords, "no word times, no span");
     }
 
     #[test]
@@ -520,28 +573,57 @@ mod tests {
 
     #[test]
     fn a_source_word_read_as_several_covers_all_its_words() {
-        // a pronunciation rule `NYC -> New York City`, as the check hears it
+        // a pronunciation rule `NYC -> New York City`, as the check hears it: the prepared words keep NYC's chars
         let c = check(&[("visit", 0.0, 0.4), ("new", 0.4, 0.6), ("york", 0.6, 0.8), ("city", 0.8, 1.0), ("today", 1.1, 1.4)], true, &[]);
-        let (a, z) = time("Visit NYC today.", &c, 1.6, 6, 9);
+        let prepared = prepared_words("Visit New York City today.", "Visit NYC today.");
+        let (a, z) = match span("Visit NYC today.", &prepared, &c, 1.6, 6, 9) {
+            Span::Time(a, z) => (a, z),
+            other => panic!("expected the expanded word to be timed, got {other:?}"),
+        };
         assert!((a - 0.4).abs() < 0.02, "the first word NYC is read as: {a}");
-        assert!((z - 1.1).abs() < 0.02, "up to the unchanged word after it: {z}");
+        assert!((z - 1.08).abs() < 0.02, "up to the last word it is read as: {z}");
         // a number said in words is the same case
         let c = check(&[("мне", 0.0, 0.3), ("двадцать", 0.3, 0.7), ("пять", 0.7, 1.0), ("лет", 1.1, 1.4)], true, &[]);
-        let (a, z) = time("Мне 25 лет", &c, 1.6, 4, 6);
-        assert!((a - 0.3).abs() < 0.02 && (z - 1.1).abs() < 0.02, "the number covers twenty five: {a} {z}");
+        let prepared = prepared_words("Мне двадцать пять лет", "Мне 25 лет");
+        let (a, z) = match span("Мне 25 лет", &prepared, &c, 1.6, 4, 6) {
+            Span::Time(a, z) => (a, z),
+            other => panic!("expected the number to be timed, got {other:?}"),
+        };
+        assert!((a - 0.3).abs() < 0.02 && (z - 1.08).abs() < 0.02, "the number covers twenty five: {a} {z}");
+        // a literal word that a rule also expands stays its own sound
+        let c = check(&[("tour", 0.0, 0.2), ("the", 0.2, 0.3), ("new", 0.3, 0.6), ("new", 0.6, 0.8), ("york", 0.8, 1.0), ("city", 1.0, 1.2), ("attraction", 1.3, 1.6)], true, &[]);
+        let prepared = prepared_words("Tour the new New York City attraction.", "Tour the new NYC attraction.");
+        let (a, z) = match span("Tour the new NYC attraction.", &prepared, &c, 1.8, 9, 12) {
+            Span::Time(a, z) => (a, z),
+            other => panic!("expected the literal word to be timed, got {other:?}"),
+        };
+        assert!((a - 0.3).abs() < 0.02 && (z - 0.6).abs() < 0.02, "only the literal new goes: {a} {z}");
+        let (a, z) = match span("Tour the new NYC attraction.", &prepared, &c, 1.8, 13, 16) {
+            Span::Time(a, z) => (a, z),
+            other => panic!("expected the expanded word to be timed, got {other:?}"),
+        };
+        assert!((a - 0.6).abs() < 0.02 && (z - 1.28).abs() < 0.02, "NYC takes its whole expansion and the margin before the next sound: {a} {z}");
+        // a rule that keeps the source word in its expansion is one word's sound
+        let c = check(&[("the", 0.0, 0.3), ("new", 0.3, 0.6), ("york", 0.6, 0.9), ("plan", 1.0, 1.3)], true, &[]);
+        let prepared = prepared_words("The New York plan.", "The New plan.");
+        let (a, z) = match span("The New plan.", &prepared, &c, 1.5, 4, 7) {
+            Span::Time(a, z) => (a, z),
+            other => panic!("expected the expanded word to be timed, got {other:?}"),
+        };
+        assert!((a - 0.3).abs() < 0.02 && (z - 0.98).abs() < 0.02, "New and its expansion go together, the margin before the next word included: {a} {z}");
     }
 
     #[test]
     fn a_word_the_recogniser_timed_as_one_cannot_be_cut_inside() {
         // two Han characters heard as one timed token: half of it has no interval of its own
         let c = check(&[("你好", 0.1, 0.7), ("世界", 0.8, 1.4)], true, &[]);
-        assert_eq!(span("你好世界", &c, 1.6, 0, 1), Span::Shared, "half the word has no time of its own");
+        assert_eq!(span("你好世界", &prepared_words("你好世界", "你好世界"), &c, 1.6, 0, 1), Span::Shared, "half the word has no time of its own");
         let (a, z) = time("你好世界", &c, 1.6, 0, 2);
         assert_eq!(a, 0.0, "the lead before the first selected word goes too");
         assert!((z - 0.78).abs() < 1e-9, "the whole word takes the whole interval: {a} {z}");
         // a hyphenated token the recogniser wrote as one word is the same
         let c = check(&[("well-known", 0.0, 0.5), ("word", 0.6, 0.9)], true, &[]);
-        assert_eq!(span("well-known word", &c, 1.0, 0, 4), Span::Shared);
+        assert_eq!(span("well-known word", &prepared_words("well-known word", "well-known word"), &c, 1.0, 0, 4), Span::Shared);
         let (a, z) = time("well-known word", &c, 1.0, 0, 10);
         assert!((a - 0.0).abs() < 1e-9 && (z - 0.58).abs() < 1e-9, "{a} {z}");
     }

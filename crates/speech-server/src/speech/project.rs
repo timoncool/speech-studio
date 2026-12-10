@@ -56,6 +56,11 @@ pub struct Take {
     pub fit_stretch: f64,
     pub fit_lead: f64,
     pub fit_over: bool,
+    /// The tempo the engine wrote this take at, a multiple of the normal one (`fit_stretch` measures only the stretching
+    /// applied after synthesis): a fragment spliced into the take is voiced at this tempo too, so it does not sound slow
+    /// beside the retained audio.
+    #[serde(default = "speed_default")]
+    pub native_speed: f64,
     /// Цена облачного дубля из ответа провайдера (USD), если он её назвал.
     pub cost: Option<f64>,
     /// Оценка цены облачного дубля до запуска (USD).
@@ -80,6 +85,10 @@ pub struct Take {
 
 fn is_zero(n: &u64) -> bool {
     *n == 0
+}
+
+fn speed_default() -> f64 {
+    1.0
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]

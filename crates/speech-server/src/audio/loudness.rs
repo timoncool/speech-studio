@@ -51,13 +51,23 @@ pub fn integrated_lufs(x: &[f32], sr: u32) -> Option<f64> {
     Some(loud(mean_rel))
 }
 
-/// The loudness of a clip too short for the gated measure above (under 400 ms): the same BS.1770 offset over its whole
-/// length, ungated. Used to match a short fragment to the take it is spliced into.
+/// The loudness of a clip too short for the gated measure above (under 400 ms): the same K-weighting and BS.1770 offset
+/// over its whole length, ungated. Used to match a short fragment to the take it is spliced into.
 pub fn short_lufs(x: &[f32], sr: u32) -> Option<f64> {
     if x.is_empty() || sr == 0 {
         return None;
     }
-    let ms = x.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>() / x.len() as f64;
+    let hs = biquad_high_shelf(1681.9744509555319, 0.7071752369554196, 4.0, sr as f64);
+    let hp = biquad_high_pass(38.13547087613982, 0.5003270373253953, sr as f64);
+    let (mut shelf, mut pass) = (Biquad::new(&hs), Biquad::new(&hp));
+    let ms = x
+        .iter()
+        .map(|&v| {
+            let y = pass.next(shelf.next(v)) as f64;
+            y * y
+        })
+        .sum::<f64>()
+        / x.len() as f64;
     if ms <= 1e-12 {
         return None;
     }
