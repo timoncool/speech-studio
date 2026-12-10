@@ -4,6 +4,7 @@ pub mod adapter;
 pub mod fs;
 pub mod ids;
 pub mod markup;
+pub mod ort_runtime;
 pub mod prep;
 pub mod pron_dict;
 pub mod ruaccent;
