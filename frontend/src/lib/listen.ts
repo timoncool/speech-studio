@@ -1,4 +1,4 @@
-import { BASE, coded, getCoded, getCodedPolled, postCoded, sendCoded } from "./api";
+﻿import { BASE, coded, getCoded, getCodedPolled, postCoded, sendCoded } from "./api";
 import { mergeRead } from "./mergeRead";
 
 export type HallucinationFlag = "wordless" | "numeric" | "bracketed" | "credit" | "subtitle_word" | "shouted" | "known_phrase";
@@ -82,7 +82,7 @@ export const listenApi = {
   recordLive: () => getCodedPolled<{ running: boolean; lines: { start: number; end: number; text: string }[]; partial: { start: number; text: string } | null; error: string | null }>("/listen/record/live"),
   recordStop: () => postCoded<{ pid: string; project: ListenProject }>("/listen/record/stop", {}),
   get: (pid: string) => getCoded<ListenProject>(`/listen/${pid}`),
-  put: (pid: string, project: ListenProject) => sendCoded<ListenProject>("PUT", `/listen/${pid}`, project),
+  put: (pid: string, project: ListenProject, base?: number) => sendCoded<ListenProject>("PUT", `/listen/${pid}`, project, base === undefined ? undefined : { "x-project-rev": String(base) }),
   audioUrl: (pid: string) => `${BASE}/listen/${pid}/audio`,
   aligned: (pid: string, reference: string) => postCoded<{ lines: ListenLine[] }>(`/listen/${pid}/aligned`, { reference }),
   transcribe: (pid: string) => postCoded<{ job_id: string }>(`/listen/${pid}/transcribe`, {}),
@@ -206,9 +206,21 @@ export type ListenMerge = { project: ListenProject; conflict?: string };
  * local state is kept and the conflict is shown, never a mixture of old timestamps and new text. */
 export function mergeListenRead(before: ListenProject, cur: ListenProject, read: ListenProject, replaced: string): ListenMerge {
   const generation = (project: ListenProject) => project.recognition ?? 0;
-  if (generation(before) === generation(read)) return { project: mergeRead(before, cur, read) };
-  if (JSON.stringify(before.lines) === JSON.stringify(cur.lines)) return { project: read };
-  return { project: cur, conflict: replaced };
+  const lineLayout = (project: ListenProject) => JSON.stringify(project.lines.map((l) => [l.id, l.start, l.end]));
+  const lineEdits = JSON.stringify(before.lines) !== JSON.stringify(cur.lines);
+  // a recognition change or a split/merge/re-time makes ids name other spans: only independent metadata can be taken over
+  const metadata = (base: ListenProject) : ListenProject => ({
+    ...read,
+    name: cur.name,
+    settings: mergeRead(base.settings, cur.settings, read.settings),
+    speakers: mergeRead(base.speakers, cur.speakers, read.speakers),
+  });
+  if (generation(before) !== generation(read) || lineLayout(before) !== lineLayout(cur) || lineLayout(before) !== lineLayout(read)) {
+    return lineEdits ? { project: cur, conflict: replaced } : { project: metadata(before) };
+  }
+  return { project: mergeRead(before, cur, read) };
 }
+
+
 
 

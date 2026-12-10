@@ -1,4 +1,5 @@
-import { BASE, coded, postCoded, sendCoded, getCoded, getCodedPolled, type VoiceAge, type VoiceGender } from "./api";
+﻿import { BASE, coded, postCoded, sendCoded, getCoded, getCodedPolled, type VoiceAge, type VoiceGender } from "./api";
+import { mergeRead } from "./mergeRead";
 
 export type Take = {
   n: number; file: string; duration: number; seed: number; temperature: number; key: string; created: number;
@@ -336,3 +337,21 @@ export function cueTime(t: number): string {
   const sec = (t % 60).toFixed(1).padStart(4, "0");
   return h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
 }
+
+/** A read merged into the edited project, with references and approvals reconciled to the merged takes: a take the server
+ * removed cannot stay selected, and an approval stays with the audio of the take it was given to. */
+export function mergeSpeechRead(before: SpeechProject, cur: SpeechProject, read: SpeechProject): SpeechProject {
+  const merged = mergeRead(before, cur, read);
+  const was = new Map<Block["id"], Block>(before.chapters.flatMap((c) => c.blocks.map((b) => [b.id, b] as const)));
+  const activeKey = (block: Block) => block.takes.find((t) => t.n === block.active)?.key;
+  for (const chapter of merged.chapters) {
+    for (const block of chapter.blocks) {
+      if (block.active !== null && !block.takes.some((t) => t.n === block.active)) block.active = null;
+      if (block.pinned !== null && !block.takes.some((t) => t.n === block.pinned)) block.pinned = null;
+      const old = was.get(block.id);
+      if (old && block.review === "approved" && activeKey(old) !== undefined && activeKey(old) !== activeKey(block)) block.review = "";
+    }
+  }
+  return merged;
+}
+

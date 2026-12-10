@@ -1,4 +1,4 @@
-//! Проект Speech: `workspace/<pid>/project.json` вида `speech` — главы из блоков (спикер, голос, текст, указание,
+﻿//! Проект Speech: `workspace/<pid>/project.json` вида `speech` — главы из блоков (спикер, голос, текст, указание,
 //! пауза после, дубли), состав «спикер → голос» и настройки синтеза. Статус блока выводится, а не хранится: ключ
 //! синтеза (текст для синтеза, голос и его файлы, движок, квант, параметры, язык) сравнивается с ключом выбранного
 //! дубля — совпал `ready`, нет `stale`, дублей нет `pending`, последняя ошибка на этом ключе `failed`.
@@ -767,12 +767,17 @@ pub fn chapters_from_text(text: &str, split: &str, narrator: &str) -> Vec<Chapte
 pub fn from_blank_lines(name: &str, text: &str, narrator: &str) -> SpeechProject {
     let text = lf(text);
     let text = blank_lines_empty(&text);
-    let blocks = text
-        .split("\n\n")
-        .map(|p| p.split_whitespace().collect::<Vec<_>>().join(" "))
-        .filter(|p| !says_nothing(p))
-        .map(|p| Block { id: new_id(), speaker: narrator.to_string(), text: p, ..Default::default() })
-        .collect();
+    let mut blocks: Vec<Block> = Vec::new();
+    for p in text.split("\n\n").map(|p| p.split_whitespace().collect::<Vec<_>>().join(" ")) {
+        if says_nothing(&p) {
+            // a paragraph that says nothing is a scene break: it spaces the blocks around it, it is not a block of its own
+            if let Some(prev) = blocks.last_mut() {
+                prev.pause_ms = Some(prev.pause_ms.unwrap_or(0).max(SCENE_BREAK_MS));
+            }
+            continue;
+        }
+        blocks.push(Block { id: new_id(), speaker: narrator.to_string(), text: p, ..Default::default() });
+    }
     SpeechProject { name: name.to_string(), created: now(), chapters: vec![Chapter { id: new_id(), title: String::new(), blocks }], ..Default::default() }
 }
 
@@ -1020,6 +1025,14 @@ mod tests {
 
     /// A book's scene breaks (`* * *`) are a pause after the block before them, not blocks voicing makes nothing of;
     /// such a block already in a project is skipped, not waited for.
+
+    #[test]
+    fn a_whole_paragraph_split_keeps_a_scene_break_as_a_pause() {
+        let p = from_blank_lines("t", "Первый абзац.\n\n* * *\n\nВторой абзац.", "Рассказчик");
+        let blocks: Vec<&Block> = p.blocks().collect();
+        assert_eq!(blocks.len(), 2, "the scene break is no block to voice");
+        assert_eq!(blocks[0].pause_ms, Some(SCENE_BREAK_MS), "the break spaces the block before it");
+    }
     #[test]
     fn a_scene_break_is_a_pause_not_a_block_to_voice() {
         let blocks = blocks_of("Первая сцена кончилась.\n\n* * *\n\nВторая началась.\n\n—\n\nИ кончилась.", "Р", None);
@@ -1190,3 +1203,4 @@ mod tests {
         assert_eq!(chapters_from_text(text, "paragraphs", "Н").len(), 1, "one chapter, as the replacing text gives");
     }
 }
+

@@ -1,0 +1,28 @@
+﻿import { describe, expect, it } from "vitest";
+import { mergeSpeechRead, type Block, type SpeechProject, type Take } from "../src/lib/speech";
+
+const take = (n: number, key: string): Take => ({ n, file: `${key}.flac`, duration: 1, seed: 0, temperature: 0, key, created: 0, source: "synth", synth_secs: 0, retried: [], qc: null, cost: null, estimate: null, text: "", direction: "", fit_stretch: 1, fit_lead: 0, fit_over: false });
+const block = (id: string, takes: Take[], active: number | null, review: Block["review"] = ""): Block => ({ id, speaker: "0", voice: null, text: "Привет.", direction: "", pause_ms: null, hidden: false, takes, active, pinned: null, error: null, note: "", marker: "", start: null, end: null, review });
+const project = (blocks: Block[]): SpeechProject => ({ kind: "speech", version: 1, name: "Книга", created: 0, settings: {} as SpeechProject["settings"], cast: {}, chapters: [{ id: "c1", title: "", blocks }], dictionary: [] });
+
+describe("a speech read merged into the edited project", () => {
+  it("does not attach an approval to another active take", () => {
+    const before = project([block("b1", [take(1, "one"), take(2, "two")], 1, "approved")]);
+    const cur = structuredClone(before);
+    // the studio takes a new take and makes it active: different audio under the same block
+    const read = project([block("b1", [take(1, "one"), take(2, "two"), take(3, "three")], 2, "")]);
+    const merged = mergeSpeechRead(before, cur, read);
+    expect(merged.chapters[0].blocks[0].active).toBe(2);
+    expect(merged.chapters[0].blocks[0].review).toBe("");
+  });
+
+  it("does not leave a selection pointing at a take the server removed", () => {
+    const before = project([block("b1", [take(1, "one")], 1)]);
+    const cur = structuredClone(before);
+    const read = project([block("b1", [], null)]);
+    const merged = mergeSpeechRead(before, cur, read);
+    expect(merged.chapters[0].blocks[0].takes).toHaveLength(0);
+    expect(merged.chapters[0].blocks[0].active).toBeNull();
+  });
+});
+

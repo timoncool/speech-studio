@@ -1,4 +1,4 @@
-//! Маршруты Listening: запись в проект (файл, микрофон; ссылка — через загрузку по ссылке), транскрипт, распознавание
+﻿//! Маршруты Listening: запись в проект (файл, микрофон; ссылка — через загрузку по ссылке), транскрипт, распознавание
 //! и монтаж по тексту задачами общей очереди, звук записи с Range, экспорт, проверка по эталонному тексту, проект
 //! Speech из транскрипта и голоса из спикеров.
 
@@ -210,13 +210,27 @@ pub async fn put(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(b
     let res = joined(tokio::task::spawn_blocking(crate::app::carry(move || -> Result<Value, String> {
         let mut project: ListenProject = serde_json::from_value(body).map_err(|e| e.to_string())?;
         let was = crate::listening::load(&ws, &pid)?;
+        // line ids name the lines of one recognition run: an edit of the old transcript cannot be written over a newer run
+        if project.recognition != was.recognition {
+            return Err(format!(
+                "{}: the recording was recognised again ({} -> {}): read the transcript again",
+                crate::app::PROJECT_CHANGED,
+                was.recognition,
+                project.recognition
+            ));
+        }
         project.kind = lp::KIND.into();
         project.source = was.source;
         crate::listening::save(&ws, &pid, &project)?;
         Ok(json!(project))
     }))
     .await);
-    saved(res, StatusCode::BAD_REQUEST)
+    match res {
+        Ok(Ok(body)) => Json(body).into_response(),
+        Ok(Err(e)) if e.starts_with(crate::app::PROJECT_CHANGED) => refuse(StatusCode::CONFLICT, crate::app::PROJECT_CHANGED, e),
+        Ok(Err(e)) => refuse(StatusCode::BAD_REQUEST, "bad_request", e),
+        Err(r) => r,
+    }
 }
 
 /// GET /listen/{pid}/audio — запись (или её AAC-копия для формата, который webview не играет) с Range.
@@ -427,3 +441,4 @@ pub async fn separate_file(State(st): State<AppState>, Json(body): Json<Value>) 
         Err(e) => crate::app::enqueue_error(e),
     }
 }
+
