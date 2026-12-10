@@ -267,14 +267,19 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
   const pointerDown = useRef(false);
   const pendingRelease = useRef<(() => void) | null>(null);
   const releaseTimer = useRef<number | null>(null);
-  const cancelRelease = useCallback(() => {
+  const dropLocalRelease = useCallback(() => {
     if (pendingRelease.current) window.removeEventListener("pointerup", pendingRelease.current, true);
     pendingRelease.current = null;
     if (releaseTimer.current !== null) { window.clearTimeout(releaseTimer.current); releaseTimer.current = null; }
+  }, []);
+  // A new press cancels the row's own pending release, but a release the editor still owes for this row is cancelled only
+  // by the row taking the focus back: an unfocused row must not be left retained because a press began elsewhere.
+  const cancelRelease = useCallback(() => {
+    dropLocalRelease();
     cancelRowRelease(block.id);
-  }, [block.id]);
+  }, [dropLocalRelease, block.id]);
   useEffect(() => {
-    const down = () => { pointerDown.current = true; cancelRelease(); };
+    const down = () => { pointerDown.current = true; dropLocalRelease(); };
     const up = () => { pointerDown.current = false; };
     window.addEventListener("pointerdown", down, true);
     window.addEventListener("pointerup", up, true);
@@ -283,7 +288,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
       window.removeEventListener("pointerup", up, true);
       cancelRelease();
     };
-  }, [cancelRelease]);
+  }, [cancelRelease, dropLocalRelease]);
   const take = activeTake(block);
   const sounding = (playingTake != null ? block.takes.find((tk) => tk.n === playingTake) : null) ?? take;
   const reading = useSpokenWord(playhead, block.text, sounding, playing);

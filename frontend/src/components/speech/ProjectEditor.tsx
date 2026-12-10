@@ -45,7 +45,7 @@ const NOT_READY_SETTINGS: Record<string, string> = { no_key: "cloud:key", model_
 import { LAZY_FROM, showBlockRow } from "./blockRows";
 import { STATUS_FILTERS, visibleBlocks, type ReviewFilter, type StatusFilter } from "../../lib/blockFilter";
 import { duplicateBlocks, insertBlock, removeBlocks } from "../../lib/blockEdits";
-import { cancelRowRelease, retainedAlive, rowHoldsFocus, scheduleRowRelease, watchRowRelease } from "../../lib/rowRetention";
+import { cancelRowRelease, retainedAlive, rowContainsFocus, scheduleRowRelease, watchRowRelease } from "../../lib/rowRetention";
 import VoicePicker from "./VoicePicker";
 import ProjectSettings from "./ProjectSettings";
 import ExportDialog from "./ExportDialog";
@@ -318,10 +318,11 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     setKeptRows((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : cur));
   }, []);
   const forgetRows = useCallback((ids: readonly string[]) => setKeptRows((cur) => (cur.some((x) => ids.includes(x)) ? cur.filter((x) => !ids.includes(x)) : cur)), []);
-  // The row the open panel leaves stays until the click that moves the focus lands, and not at all while its field (or
-  // its portaled panel) still holds the focus: its draft commits on blur, and only then does the row leave.
+  // The row the open panel leaves stays until the click that moved the focus lands, and while a field in the row itself is
+  // still being typed in. Focus inside the leaving panel cannot keep the row: the switch closes that panel, and its
+  // focused control is removed with it without emitting a blur.
   const releasePanelRow = (id: string) => scheduleRowRelease(id, () => {
-    if (rowHoldsFocus(id)) return;
+    if (rowContainsFocus(id)) return;
     releaseRow(id);
   });
   useEffect(() => watchRowRelease(), []);

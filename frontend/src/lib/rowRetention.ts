@@ -1,7 +1,7 @@
 /**
  * A row that leaves on a pointer press must not vanish before that press's click lands: its release waits for the
- * pointer's own completion, a press starting anywhere cancels an older pending release, and a row that regains the
- * focus or a release asked for by keyboard is not left holding a stale deadline.
+ * pointer's own completion, a row that regains the focus or asks to be kept cancels it, and a release owed by a row that
+ * already lost the focus is not abandoned when another pointer contact begins — it completes with that press.
  */
 
 type Pending = () => void;
@@ -13,9 +13,9 @@ let flushTimer: number | null = null;
 let watching = false;
 
 function onDown() {
+  // A new press does not discard a release owed to a row that lost the focus meanwhile: that row cannot regain it by this
+  // press's completion, and the row's own focus/keep path is what cancels a release the reader returned to.
   pressed = true;
-  pending.clear();
-  if (flushTimer !== null) { window.clearTimeout(flushTimer); flushTimer = null; }
 }
 
 function onUp() {
@@ -62,12 +62,18 @@ export function registerRowPanel(id: string, panel: HTMLElement | null) {
   if (panel) panels.set(id, panel); else panels.delete(id);
 }
 
-/** Whether the row or its portaled panel holds the keyboard's focus. */
-export function rowHoldsFocus(id: string): boolean {
+/** Whether the row's own subtree holds the keyboard's focus. */
+export function rowContainsFocus(id: string): boolean {
   const active = document.activeElement;
   if (!active || active === document.body) return false;
-  const row = document.getElementById(`block-${id}`);
-  if (row?.contains(active)) return true;
+  return !!document.getElementById(`block-${id}`)?.contains(active);
+}
+
+/** Whether the row or its portaled panel holds the keyboard's focus. */
+export function rowHoldsFocus(id: string): boolean {
+  if (rowContainsFocus(id)) return true;
+  const active = document.activeElement;
+  if (!active || active === document.body) return false;
   const panel = panels.get(id);
   return !!panel?.contains(active);
 }

@@ -31,21 +31,35 @@ describe("a row's deferred release", () => {
     expect(released).toEqual(["b"]);
   });
 
-  it("cancels an older pending release from a new press or an explicit cancel", async () => {
+  it("keeps a release owed by an unfocused row through another press, and cancels it only explicitly", async () => {
     const released: string[] = [];
     pointer("pointerdown");
     rows.scheduleRowRelease("c", () => released.push("c"));
+    // A second contact does not abandon the release the first interaction owes: it completes with a pointerup.
     pointer("pointerdown");
     pointer("pointerup");
     await tick();
-    expect(released).toEqual([]);
+    expect(released).toEqual(["c"]);
 
     pointer("pointerdown");
     rows.scheduleRowRelease("d", () => released.push("d"));
     rows.cancelRowRelease("d");
     pointer("pointerup");
     await tick();
-    expect(released).toEqual([]);
+    expect(released).toEqual(["c"]);
+  });
+
+  it("tells the row's own focus apart from its portaled panel", () => {
+    document.body.innerHTML = `<ol><li id="block-a"><textarea aria-label="text"></textarea></li></ol><aside><div id="panel-a"><button type="button">x</button></div></aside>`;
+    const area = document.querySelector("#block-a textarea") as HTMLTextAreaElement;
+    const panel = document.getElementById("panel-a") as HTMLElement;
+    rows.registerRowPanel("a", panel);
+    area.focus();
+    expect(rows.rowContainsFocus("a")).toBe(true);
+    (panel.querySelector("button") as HTMLButtonElement).focus();
+    expect(rows.rowContainsFocus("a"), "the panel is portaled out of the row's own subtree").toBe(false);
+    expect(rows.rowHoldsFocus("a"), "but it is still the row's focus boundary").toBe(true);
+    rows.registerRowPanel("a", null);
   });
 
   it("knows whether the row or its portaled panel holds the focus", () => {
