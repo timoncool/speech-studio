@@ -78,7 +78,10 @@ export default function Transport({ blocks, audio, playing, paused, rate, start,
   const index = playing ? blocks.findIndex((b) => b.id === playing) : -1;
   const current = index >= 0 ? blocks[index] : null;
   const entry = continuous && playing ? timeline.find((e) => e.id === playing) ?? null : null;
-  const projectAt = entry ? Math.min(entry.start + time.at, duration) : 0;
+  // The audio element plays the take's file: a take whose edges were moved starts at its cut, so the project's position
+  // is the block's start plus the time heard since that cut.
+  const from = current?.from ?? 0;
+  const projectAt = entry ? Math.min(entry.start + Math.max(0, time.at - from), duration) : 0;
   const total = blocks.reduce((s, b) => s + (b.duration ?? 0), 0);
   const voiced = blocks.filter((b) => b.duration != null).length;
   const seek = (to: number) => { const a = audio.current; if (a && playing) moveTo(a, Math.max(0, Math.min(to, time.of || to))); };

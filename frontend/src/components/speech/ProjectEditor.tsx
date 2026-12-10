@@ -97,6 +97,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const [job, setJob] = useState<{ id: string; ids: string[] | null } | null>(null);
   const latestProject = useRef(project);
   const latestJob = useRef(job);
+  // A run asked for here whose job has not reached setJob yet: the queue must wait for it instead of reading its
+  // unvoiced head as the end of the queue.
+  const runPending = useRef(false);
   const savingNow = useRef(saving);
   useEffect(() => { latestProject.current = project; latestJob.current = job; savingNow.current = saving; }, [project, job, saving]);
   const [jobError, setJobError] = useState<string | null>(null);
@@ -304,7 +307,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     const take = project?.status?.[b.id]?.state === "ready" ? activeTake(b) : null;
     // The player sounds the part of the take the block keeps: a take whose edges were moved counts from its cut.
     const duration = take ? (take.cut ? Math.max(0, take.cut[1] - take.cut[0]) : take.duration) : null;
-    return { id: b.id, speaker: b.speaker, text: b.text, duration, pauseAfter: b.pause_ms };
+    return { id: b.id, speaker: b.speaker, text: b.text, duration, pauseAfter: b.pause_ms, from: take?.cut ? take.cut[0] : null };
   }), [blocks, project]);
   const timeline = useMemo(
     () => timelineOf(transportBlocks, { pause_same_ms: project?.settings.pause_same_ms ?? 300, pause_switch_ms: project?.settings.pause_switch_ms ?? 600 }, continuous),
@@ -331,12 +334,14 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       const from = order.indexOf(hit.id);
       if (from < 0) return;
       const block = blocks[from];
-      if (!activeTake(block)) {
+      const take = activeTake(block);
+      if (!take) {
         const next = blocks.slice(from).find((b) => activeTake(b));
         if (next) playBlock(next, order.slice(order.indexOf(next.id) + 1));
         return;
       }
-      playBlock(block, order.slice(from + 1), undefined, hit.offset);
+      // The seek's offset is kept time; the player takes file time, so a moved edge adds its cut start.
+      playBlock(block, order.slice(from + 1), undefined, (take.cut ? take.cut[0] : 0) + hit.offset);
     }, SEEK_THROTTLE_MS);
   };
   useEffect(() => () => { if (seekTimer.current !== null) window.clearTimeout(seekTimer.current); }, []);
@@ -572,7 +577,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       if (!p) return;
       const [next, ...rest] = queue;
       const b = blockList(p).find((x) => x.id === next);
-      const move = queueMove(b ? { state: p.status?.[b.id]?.state ?? "pending", hasTake: !!activeTake(b) } : null, !!latestJob.current);
+      const move = queueMove(b ? { state: p.status?.[b.id]?.state ?? "pending", hasTake: !!activeTake(b) } : null, !!latestJob.current || runPending.current);
       if (move === "play" && b) playBlock(b, rest);
       else if (move === "skip") setQueue(rest);
       else if (move === "stop") setQueue([]);
@@ -626,7 +631,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       const mend = e instanceof ApiError ? NOT_READY_SETTINGS[e.code] : undefined;
       if (mend) openSettings(mend);
       if (e instanceof ApiError && e.code === "no_model") setSettings(true);
-    } finally { setJob(null); }
+    } finally { runPending.current = false; setJob(null); }
   };
   /** A voicing of this project started elsewhere (the agent, another window) is followed here as if started here. */
   const adoptJob = useCallback((id: string) => {
@@ -678,7 +683,10 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     const needs = rest.some((x) => { const b = blockList(project).find((y) => y.id === x); return b && ["pending", "stale", "failed"].includes(stateOf(b)); });
     stopAudio();
     setQueue(rest);
-    if (needs && !job) void runSynth({ from: id });
+    if (needs && !job) {
+      runPending.current = true;
+      void runSynth({ from: id });
+    }
   };
 
   const [splitting, setSplitting] = useState(false);

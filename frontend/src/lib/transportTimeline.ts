@@ -1,5 +1,6 @@
-/** A block as the player sees it: duration is null for a block without a take, `pauseAfter` is its own pause after it (ms). */
-export type TransportBlock = { id: string; speaker: string; text: string; duration: number | null; pauseAfter?: number | null };
+/** A block as the player sees it: duration is null for a block without a take, `pauseAfter` is its own pause after it
+ * (ms), and `from` is where in the take's file the part the block keeps starts (a moved edge; unset for a whole take). */
+export type TransportBlock = { id: string; speaker: string; text: string; duration: number | null; pauseAfter?: number | null; from?: number | null };
 
 /** A block's place on the project's own scale: where it starts, how long it sounds, and the pause before the next. */
 export type TimedBlock = { id: string; start: number; duration: number; pause: number };
