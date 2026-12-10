@@ -541,8 +541,9 @@ pub async fn auto_cast(State(st): State<AppState>, AxPath(pid): AxPath<String>) 
     }
 }
 
-/// POST /projects/{pid}/blocks/{bid}/ref (multipart: file, text?, whole?) — свой реф реплики: звук в `refs/` проекта
-/// (WAV 24 кГц моно), его текст (пустой — распознаётся) и «весь клип в контекст».
+/// POST /projects/{pid}/blocks/{bid}/ref (multipart: file, text?, whole?, keep?) — свой реф реплики: звук в `refs/`
+/// проекта (WAV 24 кГц моно), его текст (пустой — распознаётся), «весь клип в контекст»; `keep` оставляет саму запись
+/// дублем блока: её текст становится текстом блока, а переозвученная фраза встаёт поверх записи.
 pub async fn own_ref(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(String, String)>, mut multipart: axum::extract::Multipart) -> Response {
     if !sp::is_pid(&pid) || !sp::is_pid(&bid) {
         return refuse(StatusCode::BAD_REQUEST, "bad_request", format!("{pid}/{bid}"));
@@ -584,40 +585,10 @@ pub async fn own_ref(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(Str
         made?;
         let text = if text.trim().is_empty() { crate::app::recognition::transcribe(&p.repo_root, &p.models_root, &wav, &project.settings.lang, &name)?.text } else { text.trim().to_string() };
         if keep {
-            // The recording itself stays as the block's take: its text is the block's text, to correct, and a phrase is
-            // voiced again over the recording by the word times recognition heard from it now.
             let (samples, sr) = crate::audio::wavio::read_mono_f32(&wav)?;
-            let n = crate::speech::edit(&p.workspace, &pid, |project| -> Result<u32, String> {
-                let key = speech_jobs::keys(&p, project).remove(&bid).unwrap_or_default();
-                let (voice_name, engine_name) = {
-                    let found = project.blocks().find(|b| b.id == bid).ok_or_else(|| t!("speech-no-block", id = bid.clone()))?;
-                    (project.voice_of(found).unwrap_or_default(), project.engine_of(found).to_string())
-                };
-                let block = project.block_mut(&bid).ok_or_else(|| t!("speech-no-block", id = bid.clone()))?;
-                block.text = text.clone();
-                block.own_ref = Some(sp::OwnRef { file: file.clone(), text: text.clone(), whole });
-                let n = block.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
-                let name = format!("{bid}-{n}.flac");
-                let path = speech_jobs::takes_dir(&p, &pid).join(&name);
-                speech_jobs::write_flac(&samples, &path)?;
-                let mut take = sp::Take::default();
-                take.n = n;
-                take.file = name;
-                take.duration = samples.len() as f64 / sr as f64;
-                take.key = key;
-                take.source = "own".into();
-                take.created = sp::now();
-                take.text = text.clone();
-                take.voice = voice_name;
-                take.engine = engine_name;
-                take.bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-                block.takes.push(take);
-                if block.pinned.is_none() {
-                    block.active = Some(n);
-                }
-                Ok(n)
-            })??;
-            speech_jobs::check_takes(&p, &pid, &std::collections::BTreeMap::from([(bid.clone(), vec![n])]), true, &|_| {})?;
+            let n = keep_recording(&p, &pid, &bid, &file, &text, whole, &samples, sr)?;
+            let failed = speech_jobs::check_takes(&p, &pid, &std::collections::BTreeMap::from([(bid.clone(), vec![n])]), true, &|_| {})?;
+            speech_jobs::mark_checked(&p, &pid, &[bid.clone()], &failed)?;
             let project = crate::speech::load(&p.workspace, &pid)?;
             return Ok(shown(&p, &project));
         }
@@ -638,6 +609,45 @@ pub async fn own_ref(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(Str
         Ok(Err(e)) => refuse(StatusCode::BAD_REQUEST, "bad_ref", e),
         Err(r) => r,
     }
+}
+
+/// The imported recording kept as the block's own take: the recording's text becomes the block's text and the file is
+/// written as the take whose key names that text, made active unless the block is pinned. The key is taken after the text
+/// is in the project, so a kept take is not left stale.
+fn keep_recording(p: &SpeechPaths, pid: &str, bid: &str, file: &str, text: &str, whole: bool, samples: &[f32], sr: u32) -> Result<u32, String> {
+    crate::speech::edit(&p.workspace, pid, |project| -> Result<u32, String> {
+        let (voice_name, engine_name) = {
+            let found = project.blocks().find(|b| b.id == bid).ok_or_else(|| t!("speech-no-block", id = bid.to_string()))?;
+            (project.voice_of(found).unwrap_or_default(), project.engine_of(found).to_string())
+        };
+        {
+            let block = project.block_mut(bid).ok_or_else(|| t!("speech-no-block", id = bid.to_string()))?;
+            block.text = text.to_string();
+            block.own_ref = Some(sp::OwnRef { file: file.to_string(), text: text.to_string(), whole });
+        }
+        let key = speech_jobs::keys(p, project).remove(bid).unwrap_or_default();
+        let block = project.block_mut(bid).ok_or_else(|| t!("speech-no-block", id = bid.to_string()))?;
+        let n = block.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
+        let name = format!("{bid}-{n}.flac");
+        let path = speech_jobs::takes_dir(p, pid).join(&name);
+        speech_jobs::write_flac(samples, &path)?;
+        let mut take = sp::Take::default();
+        take.n = n;
+        take.file = name;
+        take.duration = samples.len() as f64 / sr as f64;
+        take.key = key;
+        take.source = "own".into();
+        take.created = sp::now();
+        take.text = text.to_string();
+        take.voice = voice_name;
+        take.engine = engine_name;
+        take.bytes = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
+        block.takes.push(take);
+        if block.pinned.is_none() {
+            block.active = Some(n);
+        }
+        Ok(n)
+    })?
 }
 
 /// POST /projects/{pid}/export {format, chapter?, per_block?, part_minutes?, per_chapter?, stems?, allow_duration?, sample_rate?, bits?, kbps?} —
@@ -741,6 +751,32 @@ mod take_tests {
         let flat = sp::Mix { gain_db: 0.0, fade_in: 0.0, fade_out: 0.0 };
         let played = take_as_played(vec![0.0; 24_000], 24_000, None, &flat, None, Some((-14.0, -1.0, true))).unwrap();
         assert!(played.iter().all(|v| *v == 0.0));
+    }
+
+    /// A recording kept as a block's take is written, named for the text it now carries, and the block exports with it.
+    #[test]
+    fn a_kept_recording_becomes_the_blocks_ready_take() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let pid = "pid";
+        let mut project = sp::from_text("Книга", "Старый текст.", "Рассказчик");
+        let bid = project.chapters[0].blocks[0].id.clone();
+        crate::speech::save(&p.workspace, pid, &project).unwrap();
+        let sr = 24_000;
+        let samples = quiet_speech(sr);
+        let text = "Новый текст записи.";
+        let n = keep_recording(&p, pid, &bid, "rec.wav", text, false, &samples, sr).unwrap();
+        project = crate::speech::load(&p.workspace, pid).unwrap();
+        let block = project.blocks().find(|b| b.id == bid).unwrap();
+        let take = block.takes.iter().find(|t| t.n == n).unwrap();
+        assert_eq!(block.text, text);
+        assert_eq!(block.own_ref.as_ref().map(|r| r.text.as_str()), Some(text));
+        assert_eq!(take.source, "own");
+        assert_eq!(take.text, text);
+        assert_eq!(take.key, speech_jobs::keys(&p, &project)[&bid], "the key names the text the block now has");
+        assert_eq!(take.bytes, std::fs::metadata(speech_jobs::takes_dir(&p, pid).join(&take.file)).unwrap().len());
+        assert_eq!(sp::status(block, &take.key), "ready", "a kept recording is not stale");
+        assert!(speech_jobs::export_check(&p, pid, &project).is_empty(), "the kept recording exports: {:?}", speech_jobs::export_check(&p, pid, &project));
     }
 }
 
