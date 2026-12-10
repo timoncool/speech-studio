@@ -1019,13 +1019,30 @@ fn take_language(project: &SpeechProject, b: &Block) -> String {
     Some(crate::text::prep::block_lang(&b.text, project.lang_of(b))).filter(|l| !l.is_empty()).unwrap_or_else(|| "auto".into())
 }
 
-/// What a check did: the blocks whose checked take failed, and those whose script or key changed while the audio was
-/// checked, so their verdict was discarded instead of being saved on another script.
+/// What a check did: the blocks whose checked take failed, those whose script or key changed while the audio was checked,
+/// and the script and key each block's verdict was computed against, so a finalizer can compare with the snapshot that was
+/// actually checked, not the one its own caller started from.
 pub(crate) struct CheckOutcome {
     pub failed: Vec<String>,
     /// Blocks whose script changed while the audio was checked: the kept-recording job on top of this branch reads it.
-    #[allow(dead_code)]
     pub skipped: Vec<String>,
+    /// The script and key the verdict of each checked block was computed against, keyed by block id. A script changed
+    /// then restored while the audio was checked makes these differ from the caller's own snapshot, and its verdict must
+    /// be discarded rather than attached to the restored script.
+    pub checked: BTreeMap<String, (String, String)>,
+}
+
+/// Whether any take being checked needs a similarity comparison: a kept recording (`source == "own"`) is its own reference
+/// and is never compared to another voice, so a check of only recordings must not load the similarity model, whose absence
+/// would otherwise abort the recording's mandatory check.
+fn needs_similarity(project: &SpeechProject, made: &BTreeMap<String, Vec<u32>>, sim_on: bool) -> bool {
+    sim_on
+        && made.iter().any(|(id, takes)| {
+            project
+                .blocks()
+                .find(|b| &b.id == id)
+                .is_some_and(|b| b.takes.iter().filter(|t| takes.contains(&t.n)).any(|t| t.source != "own"))
+        })
 }
 
 /// `recognise` checks the text by recognition whatever the project's settings say.
@@ -1035,13 +1052,16 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
     let asr_on = recognise || settings.qc.asr_check || settings.qc.takes > 1;
     let sim_on = settings.qc.similarity;
     let want = settings.qc.heuristics.clone();
-    crate::app::ensure_job_components(&p.repo_root, &p.models_root, sim_on, false, &|ev| progress(ev))?;
+    // a kept recording is its own reference: when every take being checked is one, no similarity model is loaded, so a
+    // missing WeSpeaker cannot abort a self-checked recording
+    let needs_similarity = needs_similarity(&crate::speech::load(&p.workspace, pid)?, made, sim_on);
+    crate::app::ensure_job_components(&p.repo_root, &p.models_root, needs_similarity, false, &|ev| progress(ev))?;
     if asr_on {
         crate::app::recognition::ensure(&p.repo_root, &p.models_root, "", &|ev| progress(ev))?;
         let vad = crate::engines::vad::missing(&p.models_root);
         crate::app::ensure_components(&p.repo_root, &vad.iter().map(String::as_str).collect::<Vec<_>>(), &|ev| progress(ev))?;
     }
-    let mut embedder = if sim_on {
+    let mut embedder = if needs_similarity {
         Some(dub_faces::VoiceEmbedder::load(&dub_faces::wespeaker_path(&p.models_root)).map_err(|e| e.to_string())?)
     } else {
         None
@@ -1064,6 +1084,7 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
     let mut refs: BTreeMap<String, Vec<f32>> = BTreeMap::new();
     let mut failed = Vec::new();
     let mut skipped = Vec::new();
+    let mut checked = BTreeMap::new();
     for (i, (id, takes)) in made.iter().enumerate() {
         progress(json!({ "type": "progress", "stage": "speech_qc", "msg": t!("speech-qc-block", n = (i + 1) as i64, total = made.len() as i64), "pct": (i * 100 / made.len().max(1)) as i64 }));
         let project = crate::speech::load(&p.workspace, pid)?;
@@ -1072,6 +1093,7 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
         // and its failure is not reported as a verdict on the script that replaced it
         let checked_text = b.text.clone();
         let checked_key = key_for_text(p, &project, &b, &b.text);
+        checked.insert(id.clone(), (checked_text.clone(), checked_key.clone()));
         let lang = take_language(&project, &b);
         let strictness = project.settings.qc.strictness.clone();
         let voice = project.voice_of(&b).filter(|v| preset_of(project.engine_of(&b), Some(v)).is_none());
@@ -1225,7 +1247,7 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
             _ => {}
         }
     }
-    Ok(CheckOutcome { failed, skipped })
+    Ok(CheckOutcome { failed, skipped, checked })
 }
 
 /// Задача озвучки проекта: свой запрос, затем всё, что встало в очередь, пока она шла.
@@ -2293,16 +2315,34 @@ fn mark_checked_when(p: &SpeechPaths, pid: &str, checked: &[String], failed: &[S
                 continue;
             }
             let qc = block.active.and_then(|n| block.takes.iter().find(|t| t.n == n)).and_then(|t| t.qc.clone()).unwrap_or_default();
-            let text = if qc.text_checked && !qc.passed {
-                t!("speech-qc-failed", heard = qc.heard.clone())
-            } else if qc.similar == Some(false) {
-                t!("speech-qc-unlike", similarity = format!("{:.2}", qc.similarity.unwrap_or(0.0)))
-            } else {
-                t!("speech-qc-defects", list = crate::audio::qc::issue_names(&qc.issues))
-            };
-            block.error = Some(sp::BlockError { key, text });
+            block.error = Some(sp::BlockError { key, text: qc_error_text(&qc) });
         }
     })
+}
+
+/// The failure message a check that did not pass names, as `mark_checked_when` writes it.
+fn qc_error_text(qc: &crate::audio::qc::Check) -> String {
+    if qc.text_checked && !qc.passed {
+        t!("speech-qc-failed", heard = qc.heard.clone())
+    } else if qc.similar == Some(false) {
+        t!("speech-qc-unlike", similarity = format!("{:.2}", qc.similarity.unwrap_or(0.0)))
+    } else {
+        t!("speech-qc-defects", list = crate::audio::qc::issue_names(&qc.issues))
+    }
+}
+
+/// The block error the active take's saved check deserves: `None` for a take that passed or has no saved check, the
+/// failure message for one that did not. The rollback of a kept recording re-derives the block's status from the fallback
+/// take it selected, so a fallback that failed its check is not left ready and exportable.
+pub(crate) fn error_for_active(block: &Block, key: &str) -> Option<sp::BlockError> {
+    let Some(qc) = block.active.and_then(|n| block.takes.iter().find(|t| t.n == n)).and_then(|t| t.qc.clone()) else {
+        return None;
+    };
+    if qc.ok() {
+        None
+    } else {
+        Some(sp::BlockError { key: key.to_string(), text: qc_error_text(&qc) })
+    }
 }
 
 /// The ready blocks' takes checked by recognition after the fact: those of `ids`, or every one not checked yet.
@@ -3032,6 +3072,53 @@ mod tests {
         let project = crate::speech::load(&p.workspace, pid).unwrap();
         let block = project.blocks().find(|b| b.id == bid).unwrap();
         assert!(block.error.is_some(), "the verdict lands on the take it was computed for");
+    }
+
+    #[test]
+    fn a_verdict_for_another_script_is_not_attached_when_the_script_changed_back() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let pid = "pid";
+        let mut project = sp::from_text("Книга", "Старый текст.", "Рассказчик");
+        project.settings.lang = "ru".into();
+        project.settings.auto_stress = false;
+        let bid = project.chapters[0].blocks[0].id.clone();
+        crate::speech::save(&p.workspace, pid, &project).unwrap();
+        let checked_key = key_for_text(&p, &project, &project.chapters[0].blocks[0], "Новый текст.");
+        crate::speech::edit(&p.workspace, pid, |fresh| {
+            let b = fresh.block_mut(&bid).unwrap();
+            b.takes.push(Take { n: 1, ..Default::default() });
+            b.active = Some(1);
+        }).unwrap();
+        // the checker read the new script Y; the block was then restored to the original X before the verdict was finalised
+        mark_checked_if_active(&p, pid, &[bid.clone()], &[bid.clone()], 1, "Новый текст.", &checked_key).unwrap();
+        let project = crate::speech::load(&p.workspace, pid).unwrap();
+        let block = project.blocks().find(|b| b.id == bid).unwrap();
+        assert_eq!(block.text, "Старый текст.", "the restored script stays");
+        assert!(block.error.is_none(), "Y's verdict is not attached to the restored X");
+        // when the block really reads Y, the verdict lands
+        crate::speech::edit(&p.workspace, pid, |fresh| {
+            fresh.block_mut(&bid).unwrap().text = "Новый текст.".into();
+        }).unwrap();
+        mark_checked_if_active(&p, pid, &[bid.clone()], &[bid.clone()], 1, "Новый текст.", &checked_key).unwrap();
+        let project = crate::speech::load(&p.workspace, pid).unwrap();
+        let block = project.blocks().find(|b| b.id == bid).unwrap();
+        assert!(block.error.is_some(), "the verdict lands on the script it was computed for");
+    }
+
+    #[test]
+    fn a_check_of_only_kept_recordings_needs_no_similarity_model() {
+        let mut project = sp::from_text("Книга", "Текст.", "Рассказчик");
+        let bid = project.chapters[0].blocks[0].id.clone();
+        project.chapters[0].blocks[0].takes = vec![
+            Take { n: 1, source: "own".into(), ..Default::default() },
+            Take { n: 2, source: "own".into(), ..Default::default() },
+        ];
+        let made = BTreeMap::from([(bid.clone(), vec![1, 2])]);
+        assert!(!needs_similarity(&project, &made, true), "recordings are their own reference: no similarity model");
+        project.chapters[0].blocks[0].takes[1].source = "synth".into();
+        assert!(needs_similarity(&project, &made, true), "a synthesized take needs the reference voice");
+        assert!(!needs_similarity(&project, &made, false), "the setting off needs none whatever the take");
     }
 
     #[test]

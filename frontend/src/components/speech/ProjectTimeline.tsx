@@ -32,7 +32,15 @@ type Row = TimelineBlock & { track?: string; file?: string; label?: string };
 /** What the editor changed on a clip of a book's track. */
 export type ClipChange = { start?: number; cut?: [number, number] | null; mix?: Mix };
 const trackLane = (id: string) => `\u0000track:${id}`;
-const peakKey = (r: Row) => (r.track ? (r.file ? `media:${r.file}` : null) : r.take);
+/** The take file (or a track's media file) whose waveform the editor draws, as the peaks endpoint names it. */
+const peakFile = (r: Row) => (r.track ? (r.file ? `media:${r.file}` : null) : r.take);
+/** The cache identity of that waveform. A rolled-back kept recording frees its take number, so a later take reuses the
+ * same file name for different audio; the file's length (`take_secs`) is part of the key, so the old peaks are fetched
+ * again instead of staying drawn over the new sound. A track's media file name is already a content hash. */
+const peakKey = (r: Row) => {
+  const file = peakFile(r);
+  return file && !r.track ? `${file}:${r.take_secs ?? 0}` : file;
+};
 const TRACK_TINT = "var(--color-accent-2)";
 
 type Drag = { block: string; kind: "move" | "left" | "right" | "fin" | "fout" | "gain"; x0: number; y0: number; moved: boolean; from: Live };
@@ -100,14 +108,23 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
   useEffect(() => {
     if (!editing) return;
     let alive = true;
-    const wanted = [...new Set(all.map(peakKey).filter((f): f is string => !!f && !asked.current.has(f)))];
-    wanted.forEach((f) => asked.current.add(f));
+    const wanted: { file: string; key: string }[] = [];
+    const seen = new Set<string>();
+    for (const r of all) {
+      const key = peakKey(r);
+      const file = peakFile(r);
+      if (key && file && !seen.has(key) && !asked.current.has(key)) {
+        seen.add(key);
+        wanted.push({ file, key });
+      }
+    }
+    wanted.forEach((w) => asked.current.add(w.key));
     void (async () => {
-      for (const file of wanted) {
+      for (const { file, key } of wanted) {
         try {
           const got = file.startsWith("media:") ? await speechApi.mediaPeaks(pid, file.slice(6)) : await speechApi.takePeaks(pid, file);
-          setPeaks((p) => ({ ...p, [file]: { per_second: got.per_second, peaks: got.peaks } }));
-        } catch (e) { asked.current.delete(file); if (alive) setError(errorText(e)); return; }
+          setPeaks((p) => ({ ...p, [key]: { per_second: got.per_second, peaks: got.peaks } }));
+        } catch (e) { asked.current.delete(key); if (alive) setError(errorText(e)); return; }
       }
     })();
     return () => { alive = false; };
