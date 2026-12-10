@@ -5,6 +5,7 @@ import { ArrowDown, ArrowUp, ChevronDown, Combine, Eye, EyeOff, GripVertical, Lo
 import { activeTake, cueTime, MARKERS, speechApi, VOICE_FX, withCase, type Block, type BlockState, type Marker, type QcCheck, type SpeechParams, type StressWord, type Take } from "../../lib/speech";
 import { askCloneTerms } from "../../lib/cloudConsent";
 import { named } from "../../lib/a11y";
+import { cancelRowRelease, registerRowPanel, rowHoldsFocus } from "../../lib/rowRetention";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import VoicePicker from "./VoicePicker";
@@ -255,8 +256,12 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
   const [howRead, setHowRead] = useState(false);
   const text = useRef<HTMLTextAreaElement>(null);
   // The panel is portaled to `side` on a wide screen: its controls are still this row's, and its focus boundary is the
-  // row's too.
-  const panelRef = useRef<HTMLDivElement | null>(null);
+  // row's too. The editor checks that boundary when it gives a row up, so the panel's element is registered with it.
+  const panelEl = useRef<HTMLDivElement | null>(null);
+  const mountPanel = useCallback((el: HTMLDivElement | null) => {
+    panelEl.current = el;
+    registerRowPanel(block.id, el);
+  }, [block.id]);
   // A row that leaves on a pointer click stays drawn until that click lands, and one that regains focus must not be
   // released by an older interaction: both go through this one pending release.
   const pointerDown = useRef(false);
@@ -266,7 +271,8 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
     if (pendingRelease.current) window.removeEventListener("pointerup", pendingRelease.current, true);
     pendingRelease.current = null;
     if (releaseTimer.current !== null) { window.clearTimeout(releaseTimer.current); releaseTimer.current = null; }
-  }, []);
+    cancelRowRelease(block.id);
+  }, [block.id]);
   useEffect(() => {
     const down = () => { pointerDown.current = true; cancelRelease(); };
     const up = () => { pointerDown.current = false; };
@@ -307,7 +313,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
   const shown: BlockState | "rendering" = rendering ? "rendering" : state;
   const icon = "p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-30";
   const panel = (
-    <div ref={panelRef} data-mcp-row={side ? `panel of block ${index + 1} ${block.speaker || "-"}` : undefined} className={`@container space-y-2 ${side ? "p-3" : "mx-2 mb-2 sm:ml-[10.25rem] rounded-lg bg-[var(--color-surface-2)]/60 border border-[var(--color-border)] p-2.5"}`}>
+    <div ref={mountPanel} data-mcp-row={side ? `panel of block ${index + 1} ${block.speaker || "-"}` : undefined} className={`@container space-y-2 ${side ? "p-3" : "mx-2 mb-2 sm:ml-[10.25rem] rounded-lg bg-[var(--color-surface-2)]/60 border border-[var(--color-border)] p-2.5"}`}>
       {side && (
         <div className="flex items-center gap-2 pb-1 border-b border-[var(--color-border)]">
           <span className="text-[12px] tabnum text-[var(--color-muted)]">{t("speech.blockN", { n: index + 1 })}</span>
@@ -456,7 +462,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         const to = e.relatedTarget as Node | null;
         // Focus moving inside the portaled panel has not left this block: the panel is drawn in `side`, outside the
         // row's own subtree, so its controls are checked against the panel itself.
-        if (to && (e.currentTarget.contains(to) || panelRef.current?.contains(to))) return;
+        if (to && (e.currentTarget.contains(to) || panelEl.current?.contains(to))) return;
         // A pointer press takes the focus before its click lands: the row stays until the click completes (no fixed
         // deadline a held press can outrun), while a keyboard move has no click to protect and leaves at once.
         cancelRelease();
@@ -475,8 +481,19 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         const target = e.target as HTMLElement;
         // The open side panel is portaled out of the row's DOM but its clicks still bubble through React: a control
         // inside it (the close button included) must not re-enter the row's focus-retention path.
-        if (panelRef.current?.contains(target)) return;
-        if (target.closest(ROW_CONTROLS)) { a.focus(); return; }
+        if (panelEl.current?.contains(target)) return;
+        if (target.closest(ROW_CONTROLS)) {
+          a.focus();
+          // A control that removes itself on its click — a cue or a word note taken off, a stress choice that settles
+          // its word — takes the row's focus with it and its unmount emits no blur: the row would stay retained with
+          // nothing focused in it. Once the click has committed, the row gives its retention up unless the focus
+          // survives in the row, in its portaled panel, or the panel is open.
+          window.setTimeout(() => {
+            if (panelEl.current || rowHoldsFocus(block.id)) return;
+            a.release();
+          }, 0);
+          return;
+        }
         const picked = window.getSelection();
         if (picked && !picked.isCollapsed && picked.toString().trim()) { a.focus(); return; }
         a.select(e.shiftKey, e.ctrlKey || e.metaKey);

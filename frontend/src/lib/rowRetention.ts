@@ -1,0 +1,78 @@
+/**
+ * A row that leaves on a pointer press must not vanish before that press's click lands: its release waits for the
+ * pointer's own completion, a press starting anywhere cancels an older pending release, and a row that regains the
+ * focus or a release asked for by keyboard is not left holding a stale deadline.
+ */
+
+type Pending = () => void;
+
+const pending = new Map<string, Pending>();
+const panels = new Map<string, HTMLElement>();
+let pressed = false;
+let flushTimer: number | null = null;
+let watching = false;
+
+function onDown() {
+  pressed = true;
+  pending.clear();
+  if (flushTimer !== null) { window.clearTimeout(flushTimer); flushTimer = null; }
+}
+
+function onUp() {
+  pressed = false;
+  if (!pending.size) return;
+  if (flushTimer !== null) window.clearTimeout(flushTimer);
+  // The click of this press is dispatched after its pointerup: the rows leave once it has landed.
+  flushTimer = window.setTimeout(() => {
+    flushTimer = null;
+    const releases = [...pending.values()];
+    pending.clear();
+    for (const release of releases) release();
+  }, 0);
+}
+
+function watch() {
+  if (watching) return;
+  watching = true;
+  window.addEventListener("pointerdown", onDown, true);
+  window.addEventListener("pointerup", onUp, true);
+  window.addEventListener("pointercancel", onUp, true);
+}
+
+/** Starts following the pointer before the first release is asked for, so a press already in flight is known. */
+export function watchRowRelease() {
+  watch();
+}
+
+/** Releases `id` when the pointer that moved the focus away completes; with no press in flight this is now. */
+export function scheduleRowRelease(id: string, release: () => void) {
+  watch();
+  pending.set(id, release);
+  if (pressed) return;
+  pending.delete(id);
+  release();
+}
+
+export function cancelRowRelease(id: string) {
+  pending.delete(id);
+}
+
+/** The panel a row has portaled out of itself: its controls are still the row's focus boundary. */
+export function registerRowPanel(id: string, panel: HTMLElement | null) {
+  if (panel) panels.set(id, panel); else panels.delete(id);
+}
+
+/** Whether the row or its portaled panel holds the keyboard's focus. */
+export function rowHoldsFocus(id: string): boolean {
+  const active = document.activeElement;
+  if (!active || active === document.body) return false;
+  const row = document.getElementById(`block-${id}`);
+  if (row?.contains(active)) return true;
+  const panel = panels.get(id);
+  return !!panel?.contains(active);
+}
+
+/** The retained ids whose blocks the project still has: an id that lost its block must not come back with an Undo. */
+export function retainedAlive(kept: readonly string[], alive: { has(id: string): boolean }): readonly string[] {
+  return kept.every((id) => alive.has(id)) ? kept : kept.filter((id) => alive.has(id));
+}

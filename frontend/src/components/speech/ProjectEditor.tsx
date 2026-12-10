@@ -45,6 +45,7 @@ const NOT_READY_SETTINGS: Record<string, string> = { no_key: "cloud:key", model_
 import { LAZY_FROM, showBlockRow } from "./blockRows";
 import { STATUS_FILTERS, visibleBlocks, type ReviewFilter, type StatusFilter } from "../../lib/blockFilter";
 import { duplicateBlocks, insertBlock, removeBlocks } from "../../lib/blockEdits";
+import { cancelRowRelease, retainedAlive, rowHoldsFocus, scheduleRowRelease, watchRowRelease } from "../../lib/rowRetention";
 import VoicePicker from "./VoicePicker";
 import ProjectSettings from "./ProjectSettings";
 import ExportDialog from "./ExportDialog";
@@ -301,19 +302,29 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   // retention of a row that outlived its block.
   const blockIndexRef = useRef(blockIndex);
   useEffect(() => { blockIndexRef.current = blockIndex; }, [blockIndex]);
-  const keepRow = useCallback((id: string) => setKeptRows((cur) => {
-    const alive = cur.filter((x) => blockIndexRef.current.has(x));
-    return alive.includes(id) ? alive : [...alive, id];
-  }), []);
-  const releaseRow = useCallback((id: string) => setKeptRows((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : cur)), []);
+  // Every structural removal — a Delete from the keyboard, the toolbar or the menu, a merge taking the next block,
+  // a delete from another window — prunes the stored list as the block index loses the id, so an Undo cannot bring
+  // an exemption back. Only the tree that has lost a retained block changes anything, so ordinary edits do not.
+  if (keptRows.some((id) => !blockIndex.has(id))) setKeptRows((cur) => retainedAlive(cur, blockIndex));
+  const keepRow = useCallback((id: string) => {
+    cancelRowRelease(id);
+    setKeptRows((cur) => {
+      const alive = cur.filter((x) => blockIndexRef.current.has(x));
+      return alive.includes(id) ? alive : [...alive, id];
+    });
+  }, []);
+  const releaseRow = useCallback((id: string) => {
+    cancelRowRelease(id);
+    setKeptRows((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : cur));
+  }, []);
   const forgetRows = useCallback((ids: readonly string[]) => setKeptRows((cur) => (cur.some((x) => ids.includes(x)) ? cur.filter((x) => !ids.includes(x)) : cur)), []);
-  // A row the pointer is about to leave for another row stays until the click lands, or the row it leads to can move under
-  // the pointer and lose the click. A keyboard move has no click to protect and gets a short fallback.
-  const releaseRowAfterClick = (id: string) => {
-    const release = () => { window.removeEventListener("pointerup", release, true); releaseRow(id); };
-    window.addEventListener("pointerup", release, true);
-    window.setTimeout(() => { window.removeEventListener("pointerup", release, true); releaseRow(id); }, 400);
-  };
+  // The row the open panel leaves stays until the click that moves the focus lands, and not at all while its field (or
+  // its portaled panel) still holds the focus: its draft commits on blur, and only then does the row leave.
+  const releasePanelRow = (id: string) => scheduleRowRelease(id, () => {
+    if (rowHoldsFocus(id)) return;
+    releaseRow(id);
+  });
+  useEffect(() => watchRowRelease(), []);
   const keptIds = useMemo(() => new Set(keptRows.filter((id) => blockIndex.has(id))), [keptRows, blockIndex]);
   useEffect(() => {
     const h = (e: Event) => forgetRows((e as CustomEvent<readonly string[]>).detail);
@@ -803,9 +814,8 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       // clicked. A row the panel leaves keeps its retention while focus is still inside it — its draft is being typed —
       // and gives it up on blur; the clicked row stays drawn for as long as its panel is open.
       if (wide && panel && panel !== b.id) {
-        const left = document.getElementById(`block-${panel}`);
-        if (!left?.contains(document.activeElement)) releaseRowAfterClick(panel);
         keepRow(b.id);
+        releasePanelRow(panel);
         setPanel(b.id);
       }
     },
@@ -819,8 +829,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     focus: () => {
       keepRow(b.id);
       if (wide && panel && panel !== b.id) {
-        // The click that moves focus lands on this row: the old panel's row stays drawn until it has.
-        releaseRowAfterClick(panel);
+        // The click that moves focus lands on this row: the old panel's row stays drawn until it has, and only while
+        // nothing in it holds the focus.
+        releasePanelRow(panel);
         setPanel(b.id);
       }
     },
@@ -1220,7 +1231,10 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
                   <Play size={13} />{playing === target.id ? t("voices.stop") : t("voice.preview")}
                 </button>
               )}
-              <button role="menuitem" className={item} disabled={!target} onClick={() => { setMenu(null); void runSynth({ ids, force: true }); }}>
+              {/* A scope of nothing but skipped blocks is never voiced: the job skips that state even when the run is
+                  forced, so the item stays disabled as the row's own voicing button does. */}
+              <button role="menuitem" className={item} disabled={!target || !present.some((id) => (project?.status?.[id]?.state ?? "pending") !== "skipped")}
+                onClick={() => { setMenu(null); void runSynth({ ids, force: true }); }}>
                 <Sparkles size={13} />{t("speech.voiceBlock")}
               </button>
               <div className="my-1 border-t border-[var(--color-border)]" />
