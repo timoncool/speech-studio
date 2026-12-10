@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dropSkipped, pauseRemaining, queueMove } from "../src/lib/playbackQueue";
+import { audibleHead, dropSkipped, pauseRemaining, queueMove } from "../src/lib/playbackQueue";
 import type { BlockState } from "../src/lib/speech";
 
 const pending: BlockState = "pending";
@@ -36,6 +36,15 @@ describe("the hidden heads of a queue", () => {
     expect(dropSkipped(["hidden", "gone", "c"], skipped)).toEqual(["c"]);
     expect(dropSkipped(["hidden", "gone"], skipped)).toEqual([]);
     expect(dropSkipped([], skipped)).toEqual([]);
+  });
+
+  it("measures the pause to the head the queue will play or wait for, not to a later ready block", () => {
+    // The queue waits for a head that is still being voiced, so the pause after the block that played belongs to that
+    // head — a later ready block must not choose the pause by a different speaker.
+    const skipped = (id: string) => id === "hidden" || id === "gone";
+    expect(audibleHead(["hidden", "gone", "voicing", "ready"], skipped)).toBe("voicing");
+    expect(audibleHead(["hidden", "gone"], skipped)).toBeNull();
+    expect(audibleHead(["ready"], skipped)).toBe("ready");
   });
 });
 

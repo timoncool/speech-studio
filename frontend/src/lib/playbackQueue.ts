@@ -27,6 +27,14 @@ export function dropSkipped(heads: readonly string[], skipped: (id: string) => b
   return at === 0 ? heads : heads.slice(at);
 }
 
+/**
+ * The head the pause after the block that played belongs to: the first one left after the blocks that take no time have
+ * left. The queue plays that head or waits for its take, so a later ready block must not choose the pause.
+ */
+export function audibleHead(heads: readonly string[], skipped: (id: string) => boolean): string | null {
+  return dropSkipped(heads, skipped)[0] ?? null;
+}
+
 /** A pause between two blocks being waited: its project length, when its wait began, and the speed the player runs at. */
 export type PauseWait = { pause: number; began: number; rate: number };
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { changedBlocks, nextPlayable, playable, withLiveBlocks } from "../src/lib/autoplaySnapshot";
+import { editsAfter, nextPlayable, playable, withLiveBlocks } from "../src/lib/autoplaySnapshot";
 import { seekProject, timelineOf } from "../src/lib/transportTimeline";
 import type { TransportBlock } from "../src/lib/transportTimeline";
 import type { Block, SpeechProject, Take } from "../src/lib/speech";
@@ -70,10 +70,14 @@ describe("the autoplay run's snapshot against the window's edits", () => {
     expect(reconciled.chapters[0].blocks[0].active).toBe(2);
   });
 
-  it("finds the edits that landed while the run's read was in flight", () => {
-    const snapshot = project([block("a", [take(1)]), block("b", [take(1)])]);
-    const live = project([block("a", [take(1)]), block("b", [take(1, [5, 10])], { hidden: true })]);
-    expect([...changedBlocks(snapshot, live)]).toEqual(["b"]);
+  it("numbers the reader's edits so a take the run reloaded is not mistaken for one", () => {
+    // `a` was edited before the run began, `b` and `c` while it was reading: only the latter two ride along.
+    const edits = new Map([["a", 4], ["b", 5], ["c", 7]]);
+    expect([...editsAfter(edits, 4)]).toEqual(["b", "c"]);
+    expect([...editsAfter(edits, 6)]).toEqual(["c"]);
+    expect(editsAfter(new Map(), 0).size).toBe(0);
+    // The edit made after the completion read started is still part of the run: its number is only compared to the run's.
+    expect([...editsAfter(edits, 3)]).toContain("a");
   });
 
   it("drops a block the window deleted from the reconciled model", () => {

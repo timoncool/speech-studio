@@ -51,26 +51,12 @@ export function withLiveBlocks(snapshot: SpeechProject, live: SpeechProject, ids
   };
 }
 
-/** The blocks whose playback data differs between the run's snapshot and the window's copy: the edits that landed while
- * the snapshot was being read, and that must ride along with it instead of being replaced by the older read. */
-export function changedBlocks(snapshot: SpeechProject, live: SpeechProject): ReadonlySet<string> {
+/** The blocks whose local playback edit is numbered after `since`: the reader's edits made since a voicing run began.
+ * A take the run writes reaches the window through the job's own reloads and is never numbered, so it cannot be mistaken
+ * for one of these. */
+export function editsAfter(edits: ReadonlyMap<string, number>, since: number): ReadonlySet<string> {
   const ids = new Set<string>();
-  const liveById = new Map<string, Block>();
-  for (const chapter of live.chapters) for (const block of chapter.blocks) liveById.set(block.id, block);
-  for (const chapter of snapshot.chapters) {
-    for (const block of chapter.blocks) {
-      const mine = liveById.get(block.id);
-      if (!mine) continue;
-      if (
-        JSON.stringify(block.takes) !== JSON.stringify(mine.takes) ||
-        block.active !== mine.active ||
-        block.pinned !== mine.pinned ||
-        block.hidden !== mine.hidden ||
-        block.pause_ms !== mine.pause_ms ||
-        (block.voice ?? null) !== (mine.voice ?? null)
-      ) ids.add(block.id);
-    }
-  }
+  for (const [id, at] of edits) if (at > since) ids.add(id);
   return ids;
 }
 
