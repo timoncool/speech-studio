@@ -72,9 +72,14 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   /** What the server holds as far as this window knows: the base of the next merge. */
   const lastSaved = useRef<T | null>(null);
   const inFlight = useRef(false);
+  /** A save asked for while another was still on its way: it runs once that one has installed its merged answer. */
+  const queuedSave = useRef(false);
+  /** A change notice that arrived while this window's save was in flight: the project is read again after it. */
+  const noticeWhileSaving = useRef(false);
   const timer = useRef<number | null>(null);
   /** Queues the next save: a merge that met keystrokes made meanwhile saves their result once more. */
   const saveAfter = useRef<() => void>(() => {});
+  const saveRef = useRef<() => void>(() => {});
   const [history, setHistory] = useState({ undo: 0, redo: 0 });
   const counted = () => setHistory({ undo: past.current.length, redo: future.current.length });
   // Answers the project it read: a caller that needs it after an awaited job can wait for the read.
@@ -87,10 +92,15 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
 
   const save = useCallback(async () => {
     if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
+    // One save at a time: the recovery below reads the server's revision before it merges, and a second PUT made during
+    // that read would be accepted there and write the window's older copy over the takes just read. A burst that lands
+    // meanwhile asks once more, after the merged answer is installed.
+    if (inFlight.current) { queuedSave.current = true; return; }
     const p = latest.current;
     if (!p) return;
     inFlight.current = true;
     setSaving(true);
+    let failed = false;
     try {
       const saved = await doc.put(pid, p);
       lastSaved.current = saved;
@@ -101,38 +111,53 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
       if (e instanceof ApiError && e.code === "project_changed") {
         try {
           // A job or another author saved meanwhile: the edits made during the voicing go on top of that answer. The
-          // base is the last answer this window knew before the conflict, the one every local edit grew from. Typing
-          // that goes on while an answer is being read is merged again, not thrown away with the old local copy.
-          const base = lastSaved.current ?? p;
+          // base is the last answer this window knew before the conflict, the one every local edit grew from.
+          let compared = lastSaved.current ?? p;
           let last: T | null = null;
           let merged: T | null = null;
           for (let attempt = 0; attempt < 3 && !merged; attempt++) {
             const local = latest.current ?? p;
-            last = await rebaseAndSave(doc, pid, base, local);
+            last = await rebaseAndSave(doc, pid, compared, local);
             if (latest.current === local) merged = last;
+            // The next pass compares against the copy this one already saved: a field changed back reads as a change
+            // again, not as untouched, so a reversion is not overwritten with the previous pass's value.
+            else compared = local;
           }
           if (merged) {
             lastSaved.current = merged;
             latest.current = merged;
             setProject(merged);
+            setError(null);
           } else if (last) {
             // A keystroke landed after every answer read: the working copy goes on top of the answer the server now
             // holds, and the next save writes that, not the copy that lost the job's takes.
-            const onTop = doc.rebase ? doc.rebase(base, latest.current ?? p, last) : latest.current ?? p;
+            const onTop = doc.rebase ? doc.rebase(compared, latest.current ?? p, last) : latest.current ?? p;
             lastSaved.current = last;
             latest.current = onTop;
             setProject(onTop);
+            setError(null);
             saveAfter.current();
           }
-          setError(null);
-        } catch {
-          setError(i18n.t("speech.changedElsewhere"));
-          load();
+        } catch (e: unknown) {
+          // The window's work is not on the server: keep the working copy and say why the merge failed instead of
+          // reloading over it, which would drop the edits and the cause with them.
+          failed = true;
+          setError(`${i18n.t("speech.changedElsewhere")}: ${errorText(e)}`);
         }
-      } else setError(errorText(e));
+      } else {
+        failed = true;
+        setError(errorText(e));
+      }
     } finally {
       inFlight.current = false;
       setSaving(false);
+      if (queuedSave.current) {
+        queuedSave.current = false;
+        saveRef.current();
+      } else if (!failed && noticeWhileSaving.current) {
+        noticeWhileSaving.current = false;
+        if (!timer.current) void load();
+      }
     }
   }, [pid, load, doc]);
 
@@ -141,6 +166,7 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     timer.current = window.setTimeout(() => { void save(); }, SAVE_DELAY);
   }, [save]);
   useEffect(() => { saveAfter.current = schedule; }, [schedule]);
+  useEffect(() => { saveRef.current = () => { void save(); }; }, [save]);
   useEffect(() => () => { if (timer.current) { window.clearTimeout(timer.current); void save(); } }, [save]);
 
   const edit = useCallback((change: (p: T) => T) => {
@@ -183,7 +209,13 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
       return;
     }
     if (isMine(n) && !n.job) return;
-    if (timer.current || inFlight.current) return;
+    // A pending save reads the newer answer when it conflicts; a save on its way has already sent its copy, so the
+    // notice would be lost and its older answer installed — read again once that save is done.
+    if (inFlight.current) {
+      noticeWhileSaving.current = true;
+      return;
+    }
+    if (timer.current) return;
     // the project was changed by an agent or another window: the old snapshots would undo their change too
     if (!isMine(n)) { past.current = []; future.current = []; counted(); }
     load();

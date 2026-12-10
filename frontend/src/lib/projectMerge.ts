@@ -1,19 +1,56 @@
-import type { Block, Chapter, SpeechProject } from "./speech";
+import type { Block, Chapter, SpeechProject, Take } from "./speech";
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /** Whether two id lists hold the same ids in the same order. */
 const sameIds = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((id, i) => id === b[i]);
 
-/** A block of the answer: what this window changed since `base` wins, the rest — the job's takes among it — comes from
- * the server. Takes are one value: the window kept them, or the job made a new set. */
-function mergeBlock(base: Block, local: Block, server: Block): Block {
-  const out: Block = { ...server };
-  for (const key of Object.keys(local) as (keyof Block)[]) {
-    if (key === "takes" || key === "ab" || key === "word_notes") continue;
-    if (!same(local[key], base[key])) (out as Record<string, unknown>)[key] = local[key];
+/** What `local` changed against `base` wins, everything else comes from `server`; `skip` are the values merged apart. */
+function mergeFields<T extends object>(base: T, local: T, server: T, skip: ReadonlySet<string>): T {
+  const out = { ...server } as Record<string, unknown>;
+  for (const key of Object.keys(local)) {
+    if (skip.has(key)) continue;
+    if (!same((local as Record<string, unknown>)[key], (base as Record<string, unknown>)[key])) out[key] = (local as Record<string, unknown>)[key];
   }
-  out.takes = same(local.takes, base.takes) ? server.takes : local.takes;
+  return out as T;
+}
+
+/** A block's takes by their number: the trim the window made on an older take and the take a job appended meanwhile both
+ * stay, and a take the job or the window changed keeps its changes field by field. */
+function mergeTakes(base: Take[], local: Take[], server: Take[]): Take[] {
+  const baseBy = new Map(base.map((t) => [t.n, t]));
+  const localBy = new Map(local.map((t) => [t.n, t]));
+  const out = server.map((st) => {
+    const lt = localBy.get(st.n);
+    const bt = baseBy.get(st.n);
+    return lt && bt ? mergeFields(bt, lt, st, new Set()) : st;
+  });
+  const seen = new Set(server.map((t) => t.n));
+  for (const lt of local) {
+    if (seen.has(lt.n)) continue;
+    const bt = baseBy.get(lt.n);
+    // A take the server no longer has stays only when the window changed it meanwhile.
+    if (!bt || !same(lt, bt)) out.push(lt);
+  }
+  return out.sort((a, b) => a.n - b.n);
+}
+
+/** A block of the answer: what this window changed since `base` wins, the rest — a job's newer fields among it — comes
+ * from the server. Takes and the references into them are merged apart, together. */
+function mergeBlock(base: Block, local: Block, server: Block): Block {
+  const out = mergeFields(base, local, server, new Set(["takes", "ab", "word_notes", "active", "pinned"]));
+  out.takes = mergeTakes(base.takes, local.takes, server.takes);
+  // active and pinned point into the takes: the window's choice wins, the job's stands where the window did not choose,
+  // and a reference the merged set does not hold falls back to a take that exists instead of being saved dangling.
+  const nums = new Set(out.takes.map((t) => t.n));
+  const pick = (which: "active" | "pinned"): number | null => {
+    const mine = local[which] ?? null;
+    const chosen = same(mine, base[which] ?? null) ? server[which] ?? null : mine;
+    if (chosen === null || nums.has(chosen)) return chosen;
+    return mine !== null && nums.has(mine) ? mine : null;
+  };
+  out.active = pick("active");
+  out.pinned = pick("pinned");
   if (!same(local.ab, base.ab)) out.ab = local.ab;
   else if (server.ab) out.ab = server.ab;
   if (!same(local.word_notes, base.word_notes)) {
@@ -23,9 +60,42 @@ function mergeBlock(base: Block, local: Block, server: Block): Block {
   return out;
 }
 
-/** `server`'s order of the kept blocks, with a block the server no longer has put back where the window kept it. */
-function inServerOrder(server: Block[], local: Block[], kept: Map<string, Block>): Block[] {
-  const out = server.map((b) => kept.get(b.id)).filter((b): b is Block => b !== undefined);
+/** The blocks of a chapter after a merge: the server's deletions and — unless the window reordered or its set of blocks,
+ * not their fields, changed — the server's order win, with the blocks the server added in their server places. A block
+ * the server deleted stays only when the window changed it meanwhile; a block moved between chapters is found by the
+ * project-wide maps, so its base and server versions follow it. */
+function mergeBlocks(base: Block[], local: Block[], server: Block[], baseById: ReadonlyMap<string, Block>, serverById: ReadonlyMap<string, Block>): Block[] {
+  const kept = new Map<string, Block>();
+  for (const lb of local) {
+    const bb = baseById.get(lb.id);
+    const sb = serverById.get(lb.id);
+    if (sb) kept.set(lb.id, bb ? mergeBlock(bb, lb, sb) : lb);
+    else if (!bb || !same(lb, bb)) kept.set(lb.id, lb);
+  }
+  const added = server.filter((b) => !baseById.has(b.id) && !kept.has(b.id));
+  const localOrder = local.map((b) => b.id).filter((id) => kept.has(id));
+  const baseOrder = base.map((b) => b.id).filter((id) => kept.has(id));
+  if (!sameIds(localOrder, baseOrder)) {
+    // The window made its own order: it wins, and a block the server added goes after the block the server has before it.
+    const out = localOrder.map((id) => kept.get(id)!);
+    for (const b of added) {
+      let place = out.length;
+      for (let i = server.findIndex((x) => x.id === b.id) - 1; i >= 0; i--) {
+        const found = out.findIndex((x) => x.id === server[i].id);
+        if (found >= 0) { place = found + 1; break; }
+      }
+      out.splice(place, 0, b);
+    }
+    return out;
+  }
+  const keep = new Set(added.map((b) => b.id));
+  const out: Block[] = [];
+  for (const sb of server) {
+    const merged = kept.get(sb.id);
+    if (merged) out.push(merged);
+    else if (keep.has(sb.id)) out.push(sb);
+  }
+  // A block the window added, or kept although the server dropped it, goes back where the window has it.
   let at = 0;
   for (const lb of local) {
     const block = kept.get(lb.id);
@@ -37,66 +107,55 @@ function inServerOrder(server: Block[], local: Block[], kept: Map<string, Block>
   return out;
 }
 
-/** The blocks of a chapter after a merge: the server's deletions and — unless the window reordered or its set of blocks,
- * not their fields, changed — the server's order win. A block the server deleted stays only when the window changed it
- * meanwhile; a block the server added is kept. */
-function mergeBlocks(base: Block[], local: Block[], server: Block[]): Block[] {
-  const baseById = new Map(base.map((b) => [b.id, b]));
-  const serverById = new Map(server.map((b) => [b.id, b]));
-  const kept = new Map<string, Block>();
-  for (const lb of local) {
-    const bb = baseById.get(lb.id);
-    const sb = serverById.get(lb.id);
-    if (sb) kept.set(lb.id, bb ? mergeBlock(bb, lb, sb) : lb);
-    else if (!bb || !same(lb, bb)) kept.set(lb.id, lb);
-  }
-  const localOrder = local.map((b) => b.id).filter((id) => kept.has(id));
-  const baseOrder = base.map((b) => b.id).filter((id) => kept.has(id));
-  const order = sameIds(localOrder, baseOrder) ? inServerOrder(server, local, kept) : localOrder.map((id) => kept.get(id)!);
-  const added = server.filter((b) => !baseById.has(b.id) && !kept.has(b.id));
-  return [...order, ...added];
+/** One chapter of the answer: the window's title and block changes win, the server's deletions, additions and — unless
+ * the window reordered the chapter — order come from the server. */
+function mergeChapter(base: Chapter | undefined, local: Chapter, server: Chapter, baseById: ReadonlyMap<string, Block>, serverById: ReadonlyMap<string, Block>): Chapter {
+  const blocks = mergeBlocks(base?.blocks ?? [], local.blocks, server.blocks, baseById, serverById);
+  const title = base && !same(local.title, base.title) ? local.title : server.title;
+  return { ...server, title, blocks };
 }
 
-/** `server`'s order of the kept chapters, with a chapter the server no longer has put back where the window kept it. */
-function inServerChapterOrder(server: Chapter[], local: Chapter[], kept: Map<string, Chapter>): string[] {
-  const order = server.map((c) => c.id).filter((id) => kept.has(id));
+/** The chapters of the answer: a chapter the window did not change follows the server's, block for block; a window's
+ * change of a chapter wins, a chapter the server added keeps its place in the server's order, and a chapter the server
+ * deleted stays only when the window changed it meanwhile. */
+function mergeChapters(base: Chapter[], local: Chapter[], server: Chapter[], baseById: ReadonlyMap<string, Block>, serverById: ReadonlyMap<string, Block>): Chapter[] {
+  const baseChapters = new Map(base.map((c) => [c.id, c]));
+  const serverChapters = new Map(server.map((c) => [c.id, c]));
+  const kept = new Map<string, Chapter>();
+  for (const lc of local) {
+    const bc = baseChapters.get(lc.id);
+    const sc = serverChapters.get(lc.id);
+    if (sc) kept.set(lc.id, mergeChapter(bc, lc, sc, baseById, serverById));
+    else if (!bc || !same(lc, bc)) kept.set(lc.id, lc);
+  }
+  const added = server.filter((sc) => !baseChapters.has(sc.id) && !kept.has(sc.id));
+  const localIds = local.map((c) => c.id).filter((id) => kept.has(id));
+  const baseIds = base.map((c) => c.id).filter((id) => kept.has(id));
+  if (!sameIds(localIds, baseIds)) {
+    const order = [...localIds];
+    for (const c of added) {
+      kept.set(c.id, c);
+      let place = order.length;
+      for (let i = server.findIndex((x) => x.id === c.id) - 1; i >= 0; i--) {
+        const found = order.indexOf(server[i].id);
+        if (found >= 0) { place = found + 1; break; }
+      }
+      order.splice(place, 0, c.id);
+    }
+    return order.map((id) => kept.get(id)!);
+  }
+  const addedIds = new Set(added.map((c) => c.id));
+  const order: string[] = [];
+  for (const sc of server) {
+    if (kept.has(sc.id)) order.push(sc.id);
+    else if (addedIds.has(sc.id)) { kept.set(sc.id, sc); order.push(sc.id); }
+  }
   let at = 0;
   for (const lc of local) {
     if (!kept.has(lc.id)) continue;
     const found = order.indexOf(lc.id);
     if (found < 0) order.splice(at, 0, lc.id);
     else at = found + 1;
-  }
-  return order;
-}
-
-/** One chapter of the answer: the window's title and block changes win, the server's deletions, additions and — unless
- * the window reordered the chapter — order come from the server. */
-function mergeChapter(base: Chapter | undefined, local: Chapter, server: Chapter): Chapter {
-  const blocks = mergeBlocks(base?.blocks ?? [], local.blocks, server.blocks);
-  const title = base && !same(local.title, base.title) ? local.title : server.title;
-  return { ...server, title, blocks };
-}
-
-/** The chapters of the answer: a chapter the window did not change follows the server's, block for block; a window's
- * change of a chapter wins, and a chapter the server deleted stays only when the window changed it meanwhile. */
-function mergeChapters(base: Chapter[], local: Chapter[], server: Chapter[]): Chapter[] {
-  const baseById = new Map(base.map((c) => [c.id, c]));
-  const serverById = new Map(server.map((c) => [c.id, c]));
-  const kept = new Map<string, Chapter>();
-  for (const lc of local) {
-    const bc = baseById.get(lc.id);
-    const sc = serverById.get(lc.id);
-    if (sc) kept.set(lc.id, mergeChapter(bc, lc, sc));
-    else if (!bc || !same(lc, bc)) kept.set(lc.id, lc);
-  }
-  const localIds = local.map((c) => c.id).filter((id) => kept.has(id));
-  const baseIds = base.map((c) => c.id).filter((id) => kept.has(id));
-  const order = sameIds(localIds, baseIds) ? inServerChapterOrder(server, local, kept) : localIds;
-  for (const sc of server) {
-    if (baseById.has(sc.id) || local.some((c) => c.id === sc.id)) continue;
-    kept.set(sc.id, sc);
-    order.push(sc.id);
   }
   return order.map((id) => kept.get(id)!);
 }
@@ -114,7 +173,7 @@ function mergeRecord<T extends object>(base: T, local: T, server: T): T {
  * the work goes on while the project is voiced, and the answer that comes back carries the job's takes.
  * A field this window did not touch comes from the server; one it changed wins. `status` is always the server's, as the
  * job above changed what is ready; a chapter or block the server deleted is not brought back unless the window changed
- * it, and the server's order is kept where the window did not make its own.
+ * it, and the server's order and its additions keep the places the server gave them where the window did not reorder.
  */
 export function rebaseProject(base: SpeechProject, local: SpeechProject, server: SpeechProject): SpeechProject {
   const out: SpeechProject = { ...server };
@@ -122,7 +181,10 @@ export function rebaseProject(base: SpeechProject, local: SpeechProject, server:
     if (key === "chapters" || key === "settings" || key === "status" || key === "dictionary") continue;
     if (!same(local[key], base[key])) (out as Record<string, unknown>)[key] = local[key];
   }
-  out.chapters = mergeChapters(base.chapters, local.chapters, server.chapters);
+  // Block identities are project-wide: a block dragged into another chapter is still the same block to the job's take.
+  const baseBlocks = new Map(base.chapters.flatMap((c) => c.blocks).map((b) => [b.id, b]));
+  const serverBlocks = new Map(server.chapters.flatMap((c) => c.blocks).map((b) => [b.id, b]));
+  out.chapters = mergeChapters(base.chapters, local.chapters, server.chapters, baseBlocks, serverBlocks);
   out.settings = mergeRecord(base.settings, local.settings, server.settings);
   out.status = server.status;
   out.dictionary = same(local.dictionary, base.dictionary) ? server.dictionary : local.dictionary;

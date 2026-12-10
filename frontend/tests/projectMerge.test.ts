@@ -43,11 +43,42 @@ describe("the window's edits on top of a project a job saved meanwhile", () => {
     expect(merged.status?.a.state).toBe("ready");
   });
 
-  it("lets a take the window chose win over the job's set", () => {
+  it("keeps the job's new take and the window's trim of an older one, with a reference that exists", () => {
+    // The window trimmed take 1 while the job appended and activated take 2: both the trim and the new take stay, and
+    // active points at a take the merged block really has.
+    const trimmed = { ...take(1), cut: [0.5, 1.5] as [number, number] };
     const base = project([block("a", "one", [take(1)])]);
-    const local = project([block("a", "one", [take(9)])]);
-    const server = project([block("a", "one", [take(1), take(2)])]);
-    expect(rebaseProject(base, local, server).chapters[0].blocks[0].takes.map((t) => t.n)).toEqual([9]);
+    const local = project([block("a", "one", [trimmed])]);
+    const server = project([{ ...block("a", "one", [take(1), take(2)]), active: 2 }]);
+    const merged = rebaseProject(base, local, server).chapters[0].blocks[0];
+    expect(merged.takes.map((t) => t.n)).toEqual([1, 2]);
+    expect(merged.takes[0].cut).toEqual([0.5, 1.5]);
+    expect(merged.active).toBe(2);
+    expect(merged.pinned).toBeNull();
+  });
+
+  it("lets the window's take choice win while the job appends another take", () => {
+    const base = project([block("a", "one", [take(1), take(2)])]);
+    const local = project([{ ...block("a", "one", [take(1), take(2)]), active: 2 }]);
+    const server = project([block("a", "one", [take(1), take(2), take(3)])]);
+    const merged = rebaseProject(base, local, server).chapters[0].blocks[0];
+    expect(merged.takes.map((t) => t.n)).toEqual([1, 2, 3]);
+    expect(merged.active).toBe(2);
+  });
+
+  it("reconciles a take reference the merged set does not hold", () => {
+    // A dangling reference must never be saved: validate rejects the whole project and recovery would reload over the
+    // window's work. A window reference that exists falls back to the window's take, one that does not goes to none.
+    const base = project([{ ...block("a", "one", [take(1)]), active: 1, pinned: 1 }]);
+    const mine = project([{ ...block("a", "one", [take(1)]), active: 1, pinned: 1 }]);
+    const server = project([{ ...block("a", "one", [take(1)]), active: 7, pinned: 7 }]);
+    const repaired = rebaseProject(base, mine, server).chapters[0].blocks[0];
+    expect(repaired.active).toBe(1);
+    expect(repaired.pinned).toBe(1);
+    const dangling = project([{ ...block("a", "one", [take(1)]), active: 7, pinned: 7 }]);
+    const dropped = rebaseProject(base, dangling, mine).chapters[0].blocks[0];
+    expect(dropped.active).toBeNull();
+    expect(dropped.pinned).toBeNull();
   });
 
   it("keeps a block the agent added and drops one the window deleted", () => {
@@ -103,6 +134,34 @@ describe("the window's edits on top of a project a job saved meanwhile", () => {
     const local = project([block("a", "one")]);
     const server = { ...project([block("a", "one")]), chapters: [project([block("a", "one")]).chapters[0], { id: "c2", title: "", blocks: [block("b", "two")] }] };
     expect(rebaseProject(base, local, server).chapters.map((c) => c.id)).toEqual(["c", "c2"]);
+  });
+
+  it("keeps a block another window inserted in its server place", () => {
+    const base = project([block("a", "one"), block("b", "two")]);
+    const local = project([block("a", "one (edited)"), block("b", "two")]);
+    const server = project([block("a", "one"), block("x", "inserted"), block("b", "two")]);
+    const merged = rebaseProject(base, local, server);
+    expect(merged.chapters[0].blocks.map((b) => b.id)).toEqual(["a", "x", "b"]);
+    expect(merged.chapters[0].blocks[0].text).toBe("one (edited)");
+  });
+
+  it("finds a block moved into another chapter by its project-wide identity and keeps the job's take", () => {
+    const chapter = (id: string, blocks: Block[]) => ({ id, title: "", blocks });
+    const base = { ...project([]), chapters: [chapter("one", [block("a", "one", [take(1)])]), chapter("two", [])] };
+    const local = { ...project([]), chapters: [chapter("one", []), chapter("two", [block("a", "one", [{ ...take(1), cut: [0.5, 1.5] as [number, number] }])])] };
+    const server = { ...project([]), chapters: [chapter("one", [{ ...block("a", "one", [take(1), take(2)]), active: 2 }]), chapter("two", [])] };
+    const merged = rebaseProject(base, local, server);
+    expect(merged.chapters.map((c) => c.blocks.map((b) => b.id))).toEqual([[], ["a"]]);
+    expect(merged.chapters[1].blocks[0].takes.map((t) => t.n)).toEqual([1, 2]);
+    expect(merged.chapters[1].blocks[0].active).toBe(2);
+  });
+
+  it("keeps a chapter another window inserted in its server place", () => {
+    const chapter = (id: string) => ({ id, title: "", blocks: [block(`${id}-block`, id)] });
+    const base = { ...project([]), chapters: [chapter("one"), chapter("three")] };
+    const local = { ...project([]), chapters: [chapter("one"), chapter("three")] };
+    const server = { ...project([]), chapters: [chapter("one"), chapter("two"), chapter("three")] };
+    expect(rebaseProject(base, local, server).chapters.map((c) => c.id)).toEqual(["one", "two", "three"]);
   });
 
   it("takes the settings and the dictionary from whoever changed them", () => {

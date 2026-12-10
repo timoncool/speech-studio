@@ -143,7 +143,10 @@ pub fn keys_cached(p: &SpeechPaths, project: &SpeechProject) -> BTreeMap<String,
     // The dictionary is compiled only when a block's preparation has to be counted again, not on every read.
     let mut compiled: Option<Vec<(crate::text::pron_dict::Entry, fancy_regex::Regex)>> = None;
     let selection = serde_json::to_string(&crate::engines::models::load_selection(&p.models_root)).unwrap_or_default();
-    let settings_sig = format!("{selection}\u{1f}{}", serde_json::to_string(&project.settings).unwrap_or_default());
+    // RUAccent picks tiny2 or big_poetry by what is installed, not by active.json: that choice is in the preparation
+    // fingerprint of a Russian block, so a download or a removal has to invalidate the cached keys too.
+    let stress_model = crate::engines::stress::omograph_model(&p.models_root);
+    let settings_sig = format!("{selection}\u{1f}{stress_model}\u{1f}{}", serde_json::to_string(&project.settings).unwrap_or_default());
     let entries_sig = serde_json::to_string(&entries).unwrap_or_default();
     let id = format!("{}|{}|{}|{}", p.workspace.display(), project.kind, project.created, project.name);
     let mut cache = keys_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -2841,6 +2844,24 @@ mod tests {
         project.dictionary.push(crate::text::pron_dict::Entry { find: "First".into(), say: "First!".into(), ..Default::default() });
         let dict_changed = keys_cached(&p, &project);
         assert_ne!(dict_changed[&first], settings_changed[&first], "a changed dictionary reaches the blocks it speaks in");
+    }
+
+    #[test]
+    fn the_key_cache_follows_the_installed_stress_model() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let mut project = sp::from_text("t", "Привет, замок.", "Narrator");
+        project.settings.lang = "ru".into();
+        project.settings.engine = crate::engines::qwen_tts::ENGINE_STRESS.into();
+        let block = project.chapters[0].blocks[0].id.clone();
+        let tiny = keys_cached(&p, &project);
+        // RUAccent switches to big_poetry once it is installed; active.json does not change, the prepared text does.
+        let big = p.models_root.join("ruaccent/nn/nn_omograph/big_poetry");
+        std::fs::create_dir_all(&big).unwrap();
+        std::fs::write(big.join("model.onnx"), b"").unwrap();
+        std::fs::write(big.join("tokenizer.json"), b"").unwrap();
+        let big_poetry = keys_cached(&p, &project);
+        assert_ne!(big_poetry[&block], tiny[&block], "the stress model that preparation used is part of the key");
     }
 
     #[test]
