@@ -494,6 +494,9 @@ export const api = {
   voiceDesign: (description: string, sample: string, lang: string, count: number) => postCoded<{ job_id: string }>("/voices/design", { description, sample, lang, count }),
   voiceDesignSampleUrl: (id: string, k: number) => `${BASE}/voices/design/sample?id=${encodeURIComponent(id)}&k=${k}`,
   voiceDesignKeep: (body: { id: string; k: number; name: string; description: string; sample: string; lang: string }) => postCoded<{ voice: VoiceEntry }>("/voices/design/keep", body),
+  voiceTransfer: (source: string, lang: string, text: string) => postCoded<{ job_id: string }>("/voices/transfer", { source, lang, text }),
+  voiceTransferSampleUrl: (id: string) => `${BASE}/voices/transfer/sample?id=${encodeURIComponent(id)}`,
+  voiceTransferKeep: (id: string, name: string) => postCoded<{ voice: VoiceEntry }>("/voices/transfer/keep", { id, name }),
   voiceRestore: (name: string) => postCoded<{ voice: VoiceEntry }>("/voices/restore", { name }),
   /** The reference's loudness; `measure` only measures it, otherwise it is brought to -20 LUFS (the original kept). */
   voiceLevel: (name: string, measure: boolean) => postCoded<{ name: string; lufs: number; quiet: boolean }>("/voices/level", { name, measure }),

@@ -424,13 +424,17 @@ pub fn import_audio(dir: &Path, base: &str, src: &Path, card: VoiceCard) -> Resu
     let name = free_name(dir, base);
     let target = dir.join(format!("{name}.wav"));
     let part = staging_wav(dir, &name)?;
-    let made = crate::audio::media::loudnorm(src, &part, -20.0, -2.0, 11.0).and_then(|_| std::fs::rename(&part, &target).map_err(|e| format!("{}: {e}", target.display())));
+    let made = normalize_reference(src, &part).and_then(|_| std::fs::rename(&part, &target).map_err(|e| format!("{}: {e}", target.display())));
     if let Err(e) = made {
         let _ = std::fs::remove_file(&part);
         return Err(e);
     }
     write_card(dir, &name, &card)?;
     Ok(name)
+}
+
+pub(super) fn normalize_reference(src: &Path, dst: &Path) -> Result<(), String> {
+    crate::audio::media::loudnorm(src, dst, -20.0, -2.0, 11.0)
 }
 
 /// Заменить звук голоса очищенным, сохранив исходник в `.originals` (только первый: повторная очистка не

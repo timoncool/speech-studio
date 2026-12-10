@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Archive, Check, Cloud, FileAudio, FolderInput, Loader2, Mic, Package, Pause, Play, ScanText, Sparkles, Star, Trash2, Wand2, X } from "lucide-react";
+import { Archive, Check, Cloud, FileAudio, FolderInput, Languages, Loader2, Mic, Package, Pause, Play, ScanText, Sparkles, Star, Trash2, Wand2, X } from "lucide-react";
 import { api, ApiError, slot, type Selection, type VoiceEntry } from "../../lib/api";
 import { askCloneTerms } from "../../lib/cloudConsent";
 import { named } from "../../lib/a11y";
@@ -18,13 +18,14 @@ import VoiceEditor from "./VoiceEditor";
 import VoiceRecorder from "./VoiceRecorder";
 import VoiceCatalog from "./VoiceCatalog";
 import VoiceDesigner from "./VoiceDesigner";
+import VoiceTransfer from "./VoiceTransfer";
 import Hint, { Tip } from "../Hint";
 
 const AUDIO_ACCEPT = "audio/*,.wav,.mp3,.flac,.m4a,.ogg";
 const chip = "inline-flex items-center px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wide bg-[var(--color-surface)] border border-[var(--color-border)] text-[var(--color-muted)]";
 const tool = "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] text-[var(--color-text)] hover:border-[var(--color-accent)] disabled:opacity-40 transition-colors";
 
-const SOURCES = ["pack", "file", "mic", "russia_voices", "speaker"] as const;
+const SOURCES = ["pack", "file", "mic", "russia_voices", "speaker", "transfer"] as const;
 
 
 /** The voice library: every voice of the studio as a persona card, with search, filters and every way to add voices. */
@@ -38,6 +39,7 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
   const [recording, setRecording] = useState(false);
   const [catalog, setCatalog] = useState(false);
   const [designing, setDesigning] = useState(false);
+  const [transfer, setTransfer] = useState<VoiceEntry | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [cleanBlocked, setCleanBlocked] = useState<File[] | null>(null);
@@ -52,7 +54,7 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
   useEffect(loadSel, []);
   useChanged(SETTINGS_CHANGED, loadSel);
   useEffect(() => () => { audio.current?.pause(); }, []);
-  useEscapeLayer(onClose, !editing && !recording && !catalog && !designing && !cleanBlocked);
+  useEscapeLayer(onClose, !editing && !recording && !catalog && !designing && !transfer && !cleanBlocked);
   const cleanOn = (slot(sel ?? undefined, "voice_clean") ?? "1") !== "0";
   const setCleanOn = (on: boolean) => { api.setSelection("voice_clean", on ? "1" : "0").then(setSel, (e: unknown) => setError(errorText(e))); };
 
@@ -266,6 +268,8 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
                   <span className={`text-[11px] truncate flex-1 ${v.transcript ? "text-[var(--color-muted)]" : "text-[var(--color-warn)]"}`} title={v.transcript ?? ""}>
                     {v.transcript ? <><Check size={11} className="inline mr-0.5 -mt-0.5" />{t("voices.transcriptReady")}</> : t("voices.transcriptNone")}
                   </span>
+                  <button type="button" onClick={() => { audio.current?.pause(); setPlaying(null); setTransfer(v); }} {...named(t("voices.transfer"))}
+                    className="p-1 rounded-md text-[var(--color-muted)] hover:text-[var(--color-accent)]"><Languages size={14} /></button>
                   <button onClick={() => api.voiceSetCard(v.name, { favorite: !v.card.favorite }).then((r) => patch(r.voice), (e: unknown) => setError(errorText(e)))}
                     aria-pressed={v.card.favorite} {...named(t("voices.favorite"))}
                     className={`p-1 rounded-md ${v.card.favorite ? "text-[var(--color-warn)]" : "text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}><Star size={14} fill={v.card.favorite ? "currentColor" : "none"} /></button>
@@ -292,6 +296,7 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
       {recording && <VoiceRecorder clean={cleanOn} onClose={() => setRecording(false)} onRecorded={() => reload()} />}
       {catalog && <VoiceCatalog have={names} onClose={() => setCatalog(false)} onGot={reload} />}
       {designing && <VoiceDesigner onClose={() => setDesigning(false)} onKept={(name) => { setDesigning(false); reload(); setEditing(name); }} />}
+      {transfer && <VoiceTransfer source={transfer} onClose={() => setTransfer(null)} onKept={(name) => { setTransfer(null); reload(); setEditing(name); }} />}
     </div>
   );
 }

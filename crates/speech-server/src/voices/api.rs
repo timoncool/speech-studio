@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
 
-use crate::voices::{jobs as voice_jobs, library as lib};
+use crate::voices::{jobs as voice_jobs, library as lib, transfer as voice_transfer};
 use crate::voices::jobs::VoicePaths;
 use crate::{jobs, AppState};
 
@@ -138,6 +138,63 @@ pub async fn design_keep(State(st): State<AppState>, Json(body): Json<Value>) ->
         Ok(Ok(v)) => {
             crate::app::publish(json!({ "changed": "voices" }));
             Json(json!({ "voice": v })).into_response()
+        }
+        Ok(Err(e)) => bad(e),
+        Err(r) => r,
+    }
+}
+
+/// POST /voices/transfer {source, lang, text} — образец голоса `source` в другом языке задачей (VoiceTransfer).
+pub async fn transfer(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
+    let source = match exact_name(&body, "source") { Ok(n) => n, Err(e) => return bad(e) };
+    let lang = body["lang"].as_str().unwrap_or("").trim().to_string();
+    let text = body["text"].as_str().unwrap_or("").trim().to_string();
+    if let Err(e) = voice_transfer::validate_text(&lang, &text) {
+        return bad(e);
+    }
+    if lib::audio_path(&st.voices_dir, &source).is_none() {
+        return missing(&source);
+    }
+    if let Err(e) = crate::engines::qwen_tts::build(&st.models_root) {
+        return bad(e);
+    }
+    if !voice_transfer::model_installed(&st.models_root) {
+        return refuse(StatusCode::CONFLICT, "transfer_model_missing", t!("voice-transfer-model"));
+    }
+    let models = st.models_root.clone();
+    let voices = st.voices_dir.clone();
+    let job: jobs::JobFn = Box::new(move |progress| voice_transfer::generate(&models, &voices, &source, &lang, &text, &|event| progress(event)));
+    match st.jobs.enqueue(jobs::JobMeta::new(jobs::JobKind::VoiceTransfer, Some("voice:transfer")), job).await {
+        Ok(job_id) => Json(json!({ "job_id": job_id })).into_response(),
+        Err(e) => crate::app::enqueue_error(e),
+    }
+}
+
+/// GET /voices/transfer/sample?id= — звук образца переноса с Range для `<audio>`.
+pub async fn transfer_sample(
+    State(st): State<AppState>,
+    Query(q): Query<std::collections::HashMap<String, String>>,
+    req: axum::http::Request<axum::body::Body>,
+) -> Response {
+    let id = q.get("id").map(String::as_str).unwrap_or("");
+    match voice_transfer::preview_audio(&st.voices_dir, id) {
+        Some(path) => crate::app::serve_file_range(&path, req, None).await,
+        None => refuse(StatusCode::NOT_FOUND, "transfer_gone", t!("voice-transfer-gone")),
+    }
+}
+
+/// POST /voices/transfer/keep {id, name} — прослушанный образец становится голосом библиотеки.
+pub async fn transfer_keep(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
+    let id = body["id"].as_str().unwrap_or("").to_string();
+    let name = match new_name(&body, "name") { Ok(n) => n, Err(e) => return bad(e) };
+    if !name.chars().any(char::is_alphanumeric) {
+        return bad(t!("voice-transfer-name"));
+    }
+    let dir = st.voices_dir.clone();
+    match joined(tokio::task::spawn_blocking(move || voice_transfer::keep(&dir, &id, &name)).await) {
+        Ok(Ok(voice)) => {
+            crate::app::publish(json!({ "changed": "voices" }));
+            Json(json!({ "voice": voice })).into_response()
         }
         Ok(Err(e)) => bad(e),
         Err(r) => r,
