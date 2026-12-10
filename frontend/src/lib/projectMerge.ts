@@ -92,12 +92,21 @@ function mergeBlocks(base: Block[], local: Block[], server: Block[], baseById: R
     // The window made its own order: it wins, and a block the server added goes after the block the server has before it.
     const out = localOrder.map((id) => kept.get(id)!);
     for (const b of added) {
-      let place = out.length;
-      for (let i = server.findIndex((x) => x.id === b.id) - 1; i >= 0; i--) {
+      const at = server.findIndex((x) => x.id === b.id);
+      // After the closest preceding server block the output holds; when the block leads the server order (no predecessor
+      // there), before the closest following one, or at the start — never at the end because nothing precedes it.
+      let place = -1;
+      for (let i = at - 1; i >= 0; i--) {
         const found = out.findIndex((x) => x.id === server[i].id);
         if (found >= 0) { place = found + 1; break; }
       }
-      out.splice(place, 0, b);
+      if (place < 0) {
+        for (let i = at + 1; i < server.length; i++) {
+          const found = out.findIndex((x) => x.id === server[i].id);
+          if (found >= 0) { place = found; break; }
+        }
+      }
+      out.splice(place < 0 ? 0 : place, 0, b);
     }
     return out;
   }
@@ -148,12 +157,21 @@ function mergeChapters(base: Chapter[], local: Chapter[], server: Chapter[], bas
     const order = [...localIds];
     for (const c of added) {
       kept.set(c.id, c);
-      let place = order.length;
-      for (let i = server.findIndex((x) => x.id === c.id) - 1; i >= 0; i--) {
+      const at = server.findIndex((x) => x.id === c.id);
+      // The same placement as blocks: after the closest preceding server chapter in the order, else before the closest
+      // following one, else at the start.
+      let place = -1;
+      for (let i = at - 1; i >= 0; i--) {
         const found = order.indexOf(server[i].id);
         if (found >= 0) { place = found + 1; break; }
       }
-      order.splice(place, 0, c.id);
+      if (place < 0) {
+        for (let i = at + 1; i < server.length; i++) {
+          const found = order.indexOf(server[i].id);
+          if (found >= 0) { place = found; break; }
+        }
+      }
+      order.splice(place < 0 ? 0 : place, 0, c.id);
     }
     return order.map((id) => kept.get(id)!);
   }

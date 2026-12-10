@@ -181,6 +181,30 @@ describe("the window's edits on top of a project a job saved meanwhile", () => {
     expect(merged.chapters[0].blocks.map((b) => [b.id, b.text])).toEqual([["a", "one"], ["b", "two (kept)"]]);
   });
 
+  it("places a server insertion that leads the block order before the window's appended block", () => {
+    // The window appended `ending` while another author inserted `introduction` above the first block: both additions stand,
+    // the leading one in front, not after the window's tail.
+    const base = project([block("a", "one")]);
+    const local = project([block("a", "one"), block("ending", "tail")]);
+    const server = project([block("introduction", "intro"), block("a", "one")]);
+    const merged = rebaseProject(base, local, server);
+    expect(merged.chapters[0].blocks.map((b) => b.id)).toEqual(["introduction", "a", "ending"]);
+  });
+
+  it("places a server chapter insertion that leads the chapter order before the window's appended chapter", () => {
+    const base = project([], { chapters: [{ id: "c1", title: "", blocks: [block("a", "one")] }] });
+    const local = project([], { chapters: [
+      { id: "c1", title: "", blocks: [block("a", "one")] },
+      { id: "c2", title: "", blocks: [block("ending", "tail")] },
+    ] });
+    const server = project([], { chapters: [
+      { id: "intro", title: "", blocks: [block("introduction", "intro")] },
+      { id: "c1", title: "", blocks: [block("a", "one")] },
+    ] });
+    const merged = rebaseProject(base, local, server);
+    expect(merged.chapters.map((c) => c.id)).toEqual(["intro", "c1", "c2"]);
+  });
+
   it("follows the server's block order when the window did not reorder", () => {
     const base = project([block("a", "one"), block("b", "two"), block("c", "three")]);
     const local = project([block("a", "one"), block("b", "two"), block("c", "three")]);
