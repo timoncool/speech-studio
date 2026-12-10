@@ -735,7 +735,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
         </div>
         <EditorMore className="ml-auto md:ml-0" items={[
           { icon: Settings2, label: t("speech.projectSettings"), act: () => setSettings(true), narrowOnly: true },
-          { icon: FileText, label: t("speech.textReplace"), act: () => setTextDialog(true) },
+          { icon: FileText, label: t("speech.textReplace"), act: () => void flush().then(() => setTextDialog(true)) },
           { icon: Search, label: t("search.open"), act: () => setSearching((v) => !v), narrowOnly: true },
           { icon: ChartGantt, label: t("timeline.open"), act: () => setTimelineOpen((v) => !v), narrowOnly: !simple },
           { icon: BookOpen, label: t("speech.dictionary"), act: () => setDictionary(true), narrowOnly: !simple },
