@@ -51,6 +51,13 @@ function mergeBlock(base: Block, local: Block, server: Block): Block {
   };
   out.active = pick("active");
   out.pinned = pick("pinned");
+  // An approval names the take that was active when the reader gave it: a job that selected its new take meanwhile must
+  // not move the approval onto that take, and an approval whose take is gone is no approval of what is left.
+  if (local.review === "approved" && base.review !== "approved") {
+    const reviewed = local.active ?? null;
+    if (reviewed !== null && nums.has(reviewed)) out.active = reviewed;
+    else out.review = "";
+  }
   if (!same(local.ab, base.ab)) out.ab = local.ab;
   else if (server.ab) out.ab = server.ab;
   if (!same(local.word_notes, base.word_notes)) {
