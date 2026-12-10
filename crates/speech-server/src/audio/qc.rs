@@ -83,6 +83,15 @@ pub fn normalize(text: &str) -> Vec<String> {
     if !word.is_empty() {
         words.push(word);
     }
+    // A quotation delimiter is not a word: the engine's projection turns typographic quotes into ASCII apostrophes, and
+    // recognition writes the words without them, so «'good'» and «good» must compare equal (an inner apostrophe stays).
+    let words: Vec<String> = words
+        .into_iter()
+        .filter_map(|word| {
+            let word = word.trim_matches(|c: char| matches!(c, '\'' | '\u{2019}' | '\u{2018}' | '"' | '\u{201C}' | '\u{201D}' | '«' | '»'));
+            (!word.is_empty()).then(|| word.to_string())
+        })
+        .collect();
     // A number is one word however it was written or heard: "18th" and "1er" are 18 and 1, "10:30", "10 30" and
     // "1030" are one 1030.
     let mut out: Vec<String> = Vec::with_capacity(words.len());
@@ -246,6 +255,15 @@ mod tests {
         assert_eq!(normalize("Это з\u{301}амок."), vec!["это".to_string(), "замок".to_string()]);
         let c = check("Это з\u{301}амок.", "Это замок.", "normal");
         assert_eq!((c.wer, c.passed), (0.0, true), "{:?}", c.off);
+    }
+
+    #[test]
+    fn quotation_delimiters_are_not_words_to_hear() {
+        assert_eq!(normalize("‘Good morning.’"), vec!["good".to_string(), "morning".to_string()]);
+        let c = check("‘Good morning.’", "Good morning.", "normal");
+        assert_eq!((c.wer, c.passed), (0.0, true), "{:?}", c.off);
+        // an apostrophe inside a word is part of it
+        assert_eq!(normalize("Don't stop."), vec!["don't".to_string(), "stop".to_string()]);
     }
 
     #[test]
