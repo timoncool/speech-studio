@@ -154,8 +154,8 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   const edit = useCallback((change: (p: T) => T) => {
     const cur = latest.current;
     if (!cur) return;
-    // the state this edit is made on: a save of it names this revision, so a background save it has not read refuses it
-    baseRev.current = projectRev(pid);
+    // `baseRev` stays at the revision of the project actually installed here: a read this edit did not take must not
+    // hand the save the revision of a state the edit has not seen
     const next = change(structuredClone(cur));
     past.current = [...past.current, cur].slice(-HISTORY);
     future.current = [];
@@ -163,20 +163,19 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     setProject(next);
     counted();
     schedule();
-  }, [pid, schedule]);
+  }, [schedule]);
 
   const step = useCallback((from: React.MutableRefObject<T[]>, to: React.MutableRefObject<T[]>) => {
     const cur = latest.current;
     const target = from.current[from.current.length - 1];
     if (!cur || !target) return;
-    baseRev.current = projectRev(pid);
     from.current = from.current.slice(0, -1);
     to.current = [...to.current, cur].slice(-HISTORY);
     latest.current = target;
     setProject(target);
     counted();
     void save();
-  }, [pid, save]);
+  }, [save]);
   const undo = useCallback(() => step(past, future), [step]);
   const redo = useCallback(() => step(future, past), [step]);
   /** The project was replaced as a whole: the old snapshots would bring the removed chapters back through Undo/Redo. */
