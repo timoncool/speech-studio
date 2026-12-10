@@ -332,6 +332,33 @@ export function charOffset(text: string, at: number): number {
   return Array.from(text.slice(0, at)).length;
 }
 
+/** The UTF-16 range `from..to` of a textarea selection over `value` as UTF-16 offsets in `source`: a textarea normalises
+ * CRLF and CR to LF, so a block's Windows line endings shift its offsets. */
+export function sourceOffsets(source: string, value: string, from: number, to: number): [number, number] {
+  const starts: number[] = [];
+  let at = 0;
+  for (let i = 0; i < source.length; ) {
+    if (source[i] === "\r") {
+      starts.push(at);
+      if (source[i + 1] === "\n") {
+        at += 2;
+        i += 2;
+      } else {
+        at += 1;
+        i += 1;
+      }
+      continue;
+    }
+    const size = (source.codePointAt(i) ?? 0) > 0xffff ? 2 : 1;
+    starts.push(at);
+    at += size;
+    i += size;
+  }
+  const index = (utf16: number) => Array.from(value.slice(0, Math.max(0, Math.min(utf16, value.length)))).length;
+  const offset = (i: number) => (i < starts.length ? starts[i] : source.length);
+  return [offset(index(from)), offset(index(to))];
+}
+
 export const newEntry = (find = "", say = ""): DictEntry => ({
   id: newId(), enabled: true, kind: "word", find, say, case_sensitive: false, whole_word: true, lang: "", voice: "", engine: "", note: "", source: "manual",
 });

@@ -265,8 +265,7 @@ pub fn phrases(text: &str, max: usize) -> Vec<(String, u32)> {
 }
 
 /// Предложения: конец — `.`, `!`, `?` или `…` с пробелом после, кроме сокращений.
-pub(crate) fn sentences(text: &str) -> Vec<&str> {
-    const ABBREVIATIONS: &[&str] = &[
+pub(crate) fn sentences(text: &str) -> Vec<&str> {    const ABBREVIATIONS: &[&str] = &[
         "Dr.", "Mr.", "Mrs.", "Ms.", "Prof.", "Sr.", "Jr.", "St.", "etc.", "vs.", "i.e.", "e.g.", "т.е.", "т.д.", "т.п.", "др.", "г.",
         "гг.", "им.", "ул.", "св.",
     ];
@@ -293,6 +292,20 @@ pub(crate) fn sentences(text: &str) -> Vec<&str> {
         out.push(&text[start..]);
     }
     out
+}
+
+/// The char index where the sentence holding the char `at` of `text` starts, by the same segmentation `sentences` uses
+/// (abbreviations and decimal points do not end a sentence).
+pub(crate) fn sentence_start(text: &str, at: usize) -> usize {
+    let mut start = 0usize;
+    for sentence in sentences(text) {
+        let end = start + sentence.chars().count();
+        if at < end {
+            return start;
+        }
+        start = end;
+    }
+    start
 }
 
 static COMMAND: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\[\s*(pause|rate)\b[^\]\n]{0,40}\]").expect("command"));

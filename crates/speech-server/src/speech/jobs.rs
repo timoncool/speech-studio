@@ -643,21 +643,23 @@ fn tempo_ahead(project: &SpeechProject, b: &Block) -> Option<f64> {
 /// не влезает — начать раньше, в тишину перед репликой; ещё не влезает — ускорить до предела; дальше — пометить.
 fn fit_to_cue(project: &SpeechProject, b: &Block, samples: Vec<f32>) -> Result<Fitted, String> {
     let clip = samples.len() as f64 / SR as f64;
-    fit_to_cue_clip(project, b, samples, clip)
+    fit_to_cue_clip(project, b, samples, clip, 1.0)
 }
 
 /// `clip` — the length of the part of `samples` the project keeps: a take trimmed at its edges drops them, and the cue is
-/// fitted to what is heard, not to the audio the trim hides.
-fn fit_to_cue_clip(project: &SpeechProject, b: &Block, samples: Vec<f32>, clip: f64) -> Result<Fitted, String> {
+/// fitted to what is heard, not to the audio the trim hides. `already` is how much the audio kept was accelerated before
+/// (a source take's `fit_stretch`): the configured cap is the limit of the sum, so only the rest of it is left to this fit.
+fn fit_to_cue_clip(project: &SpeechProject, b: &Block, samples: Vec<f32>, clip: f64, already: f64) -> Result<Fitted, String> {
     let Some((slot, free, rules)) = cue_slot(project, b) else { return Ok(Fitted { samples, stretch: 1.0, lead: 0.0, over: false, needed: 1.0 }) };
     let lead = dub_core::fit::lead(clip, &slot, free, &rules);
     let needed = dub_core::fit::needed(clip, slot.target + lead);
     if needed <= 1.0 + 1e-6 {
         return Ok(Fitted { samples, stretch: 1.0, lead, over: false, needed });
     }
-    let stretch = needed.min(slot.cap);
+    let cap = (slot.cap / already.max(1.0)).max(1.0);
+    let stretch = needed.min(cap);
     let samples = at_rate(&samples, stretch)?;
-    Ok(Fitted { samples, stretch, lead, over: dub_core::fit::over(needed, slot.cap), needed })
+    Ok(Fitted { samples, stretch, lead, over: dub_core::fit::over(needed, cap), needed })
 }
 
 /// Реф продолжения: дубль предыдущего блока (24 кГц моно) и его видимый текст.
@@ -1717,7 +1719,13 @@ fn effective_voice(p: &SpeechPaths, project: &SpeechProject, b: &Block) -> Resul
     }
 }
 
-fn prepared_in_context(p: &SpeechPaths, project: &SpeechProject, b: &Block, from: usize, to: usize, new_text: &str) -> Result<Option<String>, String> {
+/// The prepared form of the phrase a fragment replaces, cut out of the preparation of the corrected block: a number's
+/// gender, for one, is read from the word after it (`2 стола` is `два`, `2 книги` is `две`), so the phrase voiced alone
+/// could be read otherwise than the block's text asks. An error when the phrase cannot be cut out of the block's
+/// preparation or the block's own preparation of the retained part changed: a safe refusal instead of voicing a reading
+/// the saved text does not ask for. The phrase is always returned prepared, even when the block's preparation changes
+/// nothing, so the isolated phrase is never prepared again — a rule anchored to the whole text would match it alone.
+fn prepared_in_context(p: &SpeechPaths, project: &SpeechProject, b: &Block, from: usize, to: usize, new_text: &str) -> Result<String, String> {
     let lang = project.lang_of(b);
     let stress = project.settings.auto_stress && crate::engines::stress::is_russian(&b.text, lang);
     let entries = dictionary(p, project);
@@ -1738,13 +1746,10 @@ fn prepared_in_context(p: &SpeechPaths, project: &SpeechProject, b: &Block, from
     if !old_full.starts_with(&head) || !old_full.ends_with(&tail) {
         return Err(t!("speech-fragment-context"));
     }
-    if full == new_text && head == before && tail == after {
-        return Ok(None);
-    }
     if !full.starts_with(&head) || !full.ends_with(&tail) || full.len() < head.len() + tail.len() {
         return Err(t!("speech-fragment-context"));
     }
-    Ok(Some(full[head.len()..full.len() - tail.len()].to_string()))
+    Ok(full[head.len()..full.len() - tail.len()].to_string())
 }
 
 /// Re-voices only the words of the char range `from..to` (Unicode scalar indices into the block's text) of block `id`:
@@ -1820,14 +1825,13 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     one.text = if (rate - 1.0).abs() > 1e-3 { format!("[rate:{rate}]{spoken}") } else { spoken };
     let new_text = take_fix::replace_chars(&b.text, from, to, &phrase).ok_or_else(|| t!("speech-fragment-bad-range"))?;
     // the phrase is voiced with the reading the corrected block gives it, its surrounding text included
-    let voiced_text = prepared_in_context(p, &project, &b, from, to, &new_text)?.map(|middle| {
-        let scoped = scene(&middle);
-        if (rate - 1.0).abs() > 1e-3 { format!("[rate:{rate}]{scoped}") } else { scoped }
-    });
+    let middle = prepared_in_context(p, &project, &b, from, to, &new_text)?;
+    let scoped = scene(&middle);
+    let voiced_text = if (rate - 1.0).abs() > 1e-3 { format!("[rate:{rate}]{scoped}") } else { scoped };
     // an engine caches its speech by the text and take number: a fresh number keeps a retry from replaying the rejected
     // attempt (the take itself gets its number under the commit lock)
     let attempt = b.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
-    let (samples, _, voiced) = synth_block(p, pid, &project, &one, attempt, voiced_text.as_deref())?;
+    let (samples, _, voiced) = synth_block(p, pid, &project, &one, attempt, Some(&voiced_text))?;
     let tmp = tempfile::Builder::new().prefix("fragment-").tempdir().map_err(|e| e.to_string())?;
     let wav = tmp.path().join("take.wav");
     crate::audio::media::extract_audio(&takes_dir(p, pid).join(&old.file), &wav, SR, 1)?;
@@ -1842,7 +1846,10 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     // keeps rather than over the audio it hides
     let out_secs = out.len() as f64 / sr as f64;
     let clip = cut.map_or(out_secs, |[a, z]| (z.min(out_secs) - a.max(0.0)).max(0.05));
-    let fitted = fit_to_cue_clip(&project, &b, out, clip)?;
+    // the take's audio may already be accelerated: only the rest of the configured cap is left to this fit, and the saved
+    // stretch is the accumulated one
+    let already = old.fit_stretch.max(1.0);
+    let fitted = fit_to_cue_clip(&project, &b, out, clip, already)?;
     let stretch = fitted.stretch;
     let cut = cut.map(|[a, z]| [a / stretch, z / stretch]);
     let out = fitted.samples;
@@ -1865,7 +1872,7 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
         block.text = new_text.clone();
         if let Some(take) = block.takes.iter_mut().find(|t| t.n == n) {
             take.cut = cut;
-            take.fit_stretch = fitted.stretch;
+            take.fit_stretch = already * fitted.stretch;
             take.fit_lead = fitted.lead;
             take.fit_over = fitted.over;
         }
@@ -2756,13 +2763,13 @@ mod tests {
         let b = project.chapters[0].blocks[0].clone();
         let from = b.text.chars().enumerate().filter(|(_, c)| *c == '2').nth(1).map(|(i, _)| i).expect("the second 2");
         let new_text = take_fix::replace_chars(&b.text, from, from + 1, "2").expect("the chars are in the text");
-        let phrase = prepared_in_context(&p, &project, &b, from, from + 1, &new_text).unwrap().expect("2 книги needs the block's reading");
+        let phrase = prepared_in_context(&p, &project, &b, from, from + 1, &new_text).unwrap();
         assert_eq!(phrase.trim(), "две", "2 книги is две, not the два of 2 стола: {phrase}");
         let mut english = sp::from_text("Book", "The cat sleeps.", "A");
         english.settings.lang = "en".into();
         english.settings.normalize = false;
         let b = english.chapters[0].blocks[0].clone();
-        assert!(prepared_in_context(&p, &english, &b, 4, 7, "The dog sleeps.").unwrap().is_none(), "nothing to prepare, the phrase reads the same alone");
+        assert_eq!(prepared_in_context(&p, &english, &b, 4, 7, "The dog sleeps.").unwrap(), "dog", "the phrase reads as the block prepares it, prepared once");
         // changing the noun beside a number changes the number's reading, and the number's audio is outside the range
         let mut one_book = sp::from_text("Книга", "У нас 2 книги.", "Рассказчик");
         one_book.settings.lang = "ru".into();
@@ -2778,6 +2785,13 @@ mod tests {
         let b = ruled.chapters[0].blocks[0].clone();
         let new_text = take_fix::replace_chars(&b.text, 13, 17, "Jersey").expect("the characters are in the text");
         assert_eq!(prepared_in_context(&p, &ruled, &b, 13, 17, &new_text).unwrap_err(), t!("speech-fragment-context"), "the retained New was voiced as part of NYC");
+        // an anchored rule matches the isolated phrase but not inside the block: the contextual phrase is passed as it is
+        let mut anchored = sp::from_text("Book", "The kitty sleeps.", "Narrator");
+        anchored.settings.lang = "en".into();
+        anchored.dictionary.push(crate::text::pron_dict::Entry { id: "cat".into(), kind: "regex".into(), find: "^cat$".into(), say: "dog".into(), ..Default::default() });
+        let b = anchored.chapters[0].blocks[0].clone();
+        let new_text = take_fix::replace_chars(&b.text, 4, 9, "cat").expect("the characters are in the text");
+        assert_eq!(prepared_in_context(&p, &anchored, &b, 4, 9, &new_text).unwrap(), "cat", "the block reads cat, where the rule on the whole text does not match");
     }
 
     #[test]
@@ -2826,10 +2840,15 @@ mod tests {
         project.chapters = vec![sp::Chapter { id: "c".into(), title: String::new(), blocks: vec![block.clone(), next] }];
         let samples = vec![0.0f32; 4 * SR as usize];
         // four seconds of audio do not fit the 1.5 s slot, but the one second the trim keeps does
-        let kept = fit_to_cue_clip(&project, &block, samples, 1.0).unwrap();
+        let kept = fit_to_cue_clip(&project, &block, samples, 1.0, 1.0).unwrap();
         assert_eq!(kept.stretch, 1.0, "the kept interval has room");
         assert!(!kept.over);
         assert!(kept.needed < 1.0, "the fit was measured over the kept one second, not the whole file: {}", kept.needed);
+        // an already accelerated take may take no further speed inside the configured cap
+        let long = vec![0.0f32; (1.8 * SR as f64) as usize];
+        let more = fit_to_cue_clip(&project, &block, long, 1.8, 1.25).unwrap();
+        assert_eq!(more.stretch, 1.0, "1.25 of the 1.2 cap is spent already");
+        assert!(more.over, "the cue cannot take another unit without passing the cap");
     }
 
     #[test]

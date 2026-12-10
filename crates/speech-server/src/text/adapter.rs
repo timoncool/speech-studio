@@ -130,7 +130,8 @@ pub const DRAMA_TAGS: [(&str, &[&str]); 2] = [
 pub fn sentence_tags_at(text: &str, from: usize) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
     let at = from.min(chars.len());
-    let start = chars[..at].iter().rposition(|c| matches!(c, '.' | '!' | '?' | '…' | '\n')).map_or(0, |i| i + 1);
+    // the block's own sentence segmentation: abbreviations and decimal points do not end a sentence
+    let start = crate::text::markup::sentence_start(text, at);
     let lead: String = chars[start..at].iter().collect();
     ANGLE
         .find_iter(&lead)
@@ -327,6 +328,12 @@ mod tests {
         let plain = "<|sfx:laughter|>Ha";
         assert!(sentence_tags_at(plain, plain.find('H').expect("the word")).is_empty());
         assert!(sentence_tags_at("The cat", 4).is_empty());
+        // an abbreviation or a decimal point before the phrase does not end its sentence
+        for text in ["<|style:whispering|>Mr. Smith likes cats.", "<|style:whispering|>At 3.5 the cat sleeps."] {
+            let word = if text.contains("cats") { "cats" } else { "cat" };
+            let at = text[..text.find(word).expect("the word")].chars().count();
+            assert_eq!(sentence_tags_at(text, at), vec!["<|style:whispering|>".to_string()], "{text}");
+        }
     }
 
     #[test]

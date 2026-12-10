@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AudioLines, Loader2 } from "lucide-react";
-import { charOffset, speechApi, type Block } from "../../lib/speech";
+import { charOffset, sourceOffsets, speechApi, type Block } from "../../lib/speech";
 import { CLOUD_ENGINE_NAMES, askCloud } from "../../lib/cloudConsent";
 import { errorText } from "../../lib/voices";
 import { useEscapeLayer } from "../../lib/escape";
@@ -38,12 +38,13 @@ export default function FragmentRevoice({ pid, block, engine, follow, onClose, o
   const grab = () => {
     const el = area.current;
     if (!el) return;
+    // the textarea shows CRLF-normalised text: its selection offsets are mapped back to the block's text
+    const [from, to] = sourceOffsets(block.text, el.value, el.selectionStart, el.selectionEnd);
     // a selection is made on the text the block holds now, whatever changed since the dialog opened
     setOrigin({ text: block.text, active: block.active });
-    if (el.selectionEnd > el.selectionStart) {
-      const next: [number, number] = [el.selectionStart, el.selectionEnd];
-      setRange(next);
-      setPhrase(block.text.slice(next[0], next[1]));
+    if (to > from) {
+      setRange([from, to]);
+      setPhrase(block.text.slice(from, to));
     } else {
       setRange(null);
       setPhrase("");
