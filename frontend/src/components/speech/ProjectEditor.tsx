@@ -669,7 +669,15 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     const [from, to] = take.cut ?? [0, Infinity];
     const startAt = Math.max(at, from);
     if (startAt > 0) a.addEventListener("loadedmetadata", () => { a.currentTime = Math.min(startAt, Math.max(0, a.duration - 0.05)); }, { once: true });
-    if (to < Infinity) a.addEventListener("timeupdate", () => { if (a.currentTime >= to && !a.paused) { a.pause(); if (audio.current === a) setPlaying(null); } });
+    if (to < Infinity) a.addEventListener("timeupdate", () => {
+      if (a.currentTime >= to && !a.paused) {
+        a.pause();
+        if (audio.current !== a) return;
+        setPlaying(null);
+        // The take's own edge ended the listen, not its `onended`: the autoplay session is over too when nothing follows.
+        if (!rest.length) { autoplayFresh.current = null; setAutoplayView(null); }
+      }
+    });
     audio.current = a;
     setPlaying(b.id);
     setPlayingTake(take.n);
@@ -745,9 +753,11 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       const p = latestProject.current;
       if (!p) return;
       const [next, ...rest] = queue;
-      // The autoplay snapshot stands in for the editor's copy while the queue it started plays out: the read knows the
-      // takes the run wrote even where a deferred change notice has not refreshed the window yet.
-      const src = autoplayFresh.current ?? p;
+      // The snapshot stands in for the editor's copy, but a block the reader hides or deletes meanwhile does not sound: the
+      // live copy decides whether the next block is still there at all.
+      const fresh = autoplayFresh.current;
+      const liveNext = latestProject.current ? blockList(latestProject.current).find((x) => x.id === next) ?? null : null;
+      const src = fresh && liveNext && !liveNext.hidden && (latestProject.current?.status?.[next]?.state ?? "pending") !== "skipped" ? fresh : p;
       const b = blockList(src).find((x) => x.id === next);
       const queued = queueMove(b ? { state: src.status?.[b.id]?.state ?? "pending", hasTake: !!activeTake(b) } : null, !!latestJob.current || runPending.current);
       if (queued === "play" && b) playBlock(b, rest);
