@@ -6,6 +6,7 @@ import { listenApi, type ListenProject } from "./listen";
 import { PROJECT_CHANGED, isMine, useChanged } from "./mcpBridge";
 import { errorText } from "./voices";
 import { mergeRead } from "./mergeRead";
+import { mergeListenRead } from "./listen";
 
 const SAVE_DELAY = 500;
 const HISTORY = 100;
@@ -17,12 +18,13 @@ type Doc<T> = {
   /** What of the saved answer the window takes while newer local edits wait to be saved. */
   keep: (cur: T, saved: T) => T;
   /** The server's own changes carried into a locally edited state whose read was not taken: `before` is the state the read
-   * started from, `cur` the edited state, `read` the answer. */
-  merge: (before: T, cur: T, read: T) => T;
+   * started from, `cur` the edited state, `read` the answer. `conflict` is set when the two cannot be proven to describe
+   * the same thing: the edited state is then kept and the conflict shown, never a silent mixture. */
+  merge: (before: T, cur: T, read: T) => { project: T; conflict?: string };
 };
 
-const SPEECH: Doc<SpeechProject> = { get: speechApi.get, put: speechApi.put, keep: (cur, saved) => ({ ...cur, status: saved.status }), merge: mergeRead };
-const LISTEN: Doc<ListenProject> = { get: listenApi.get, put: listenApi.put, keep: (cur) => cur, merge: mergeRead };
+const SPEECH: Doc<SpeechProject> = { get: speechApi.get, put: speechApi.put, keep: (cur, saved) => ({ ...cur, status: saved.status }), merge: (before, cur, read) => ({ project: mergeRead(before, cur, read) }) };
+const LISTEN: Doc<ListenProject> = { get: listenApi.get, put: listenApi.put, keep: (cur) => cur, merge: (before, cur, read) => mergeListenRead(before, cur, read, i18n.t("listen.retranscribed")) };
 
 /**
  * One speech project in the window: read, edited locally, saved after a short pause (a PUT with the revision the
@@ -108,9 +110,17 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
         // it, or the next save (accepted over the job's, same window) would write the old result back
         if (latest.current !== seen) {
           if (latest.current) {
-            const merged = seen ? doc.merge(seen, latest.current, p) : latest.current;
-            latest.current = merged;
-            setProject(merged);
+            const outcome = seen ? doc.merge(seen, latest.current, p) : { project: latest.current };
+            latest.current = outcome.project;
+            setProject(outcome.project);
+            if (outcome.conflict) {
+              // the read and the edit cannot be proven to describe the same lines: keep the edit and show the conflict;
+              // the studio refuses the next save instead of the merge silently mixing the two
+              failed.current = true;
+              failure.current = outcome.conflict;
+              setError(outcome.conflict);
+              return;
+            }
             // the response carries the revision the merged document is now based on, so the next edit's save is taken;
             // the older undo/redo snapshots do not contain the server's part and would bring the old document back
             baseRev.current = projectRev(pid);
@@ -162,9 +172,21 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
           reloadRef.current();
           return;
         }
-        const merged = current && before ? doc.merge(before, current, p) : p;
-        latest.current = merged;
-        setProject(merged);
+        const outcome = current && before ? doc.merge(before, current, p) : { project: p };
+        latest.current = outcome.project;
+        setProject(outcome.project);
+        if (outcome.conflict) {
+          // a new recognition replaced the lines under the same ids: the local edits are kept and the conflict shown
+          rebase.current = false;
+          rebaseWanted.current = false;
+          failed.current = true;
+          failure.current = outcome.conflict;
+          setError(outcome.conflict);
+          past.current = [];
+          future.current = [];
+          counted();
+          return;
+        }
         setError(null);
         baseRev.current = projectRev(pid);
         // the acknowledged base is what the server answered; the merged local part is not saved yet
@@ -436,6 +458,7 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
 
   return { project, error, saving, edit, undo, redo, canUndo: history.undo > 0, canRedo: history.redo > 0, reload: load, clearHistory, install, replace, flush: save, flushStrict };
 }
+
 
 
 

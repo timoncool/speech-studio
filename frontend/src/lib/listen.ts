@@ -1,4 +1,5 @@
 import { BASE, coded, getCoded, getCodedPolled, postCoded, sendCoded } from "./api";
+import { mergeRead } from "./mergeRead";
 
 export type HallucinationFlag = "wordless" | "numeric" | "bracketed" | "credit" | "subtitle_word" | "shouted" | "known_phrase";
 export type ListenWord = { text: string; start: number; end: number; cut: boolean };
@@ -20,6 +21,8 @@ export type ListenMade = { by: string; at: number; lang: string; separated: bool
 export type ListenProject = {
   kind: "listening"; version: number; name: string; created: number; source: string; origin: string; duration: number;
   settings: ListenSettings; speakers: Record<string, string>; lines: ListenLine[]; fixes: ListenFix[]; reference: string; made: ListenMade | null;
+  /** How many times the recording was recognised: line ids are assigned afresh by each run. */
+  recognition?: number;
 };
 export type ListenCard = { pid: string; kind: "listening"; name: string; mtime: number; created: number; duration: number; lines: number; speakers: number; transcribed: boolean };
 export type TranscriptFormat = "srt" | "vtt" | "ass" | "txt" | "json";
@@ -193,3 +196,19 @@ export async function prepare(pid: string, project: ListenProject, start: Start)
   if (project.made || (project.settings.engine === start.engine && project.settings.lang === start.lang)) return;
   await listenApi.put(pid, { ...project, settings: { ...project.settings, engine: start.engine, lang: start.lang } });
 }
+
+/** What a merged Listening read gives: the project to install and, when the two cannot be proven to describe the same
+ * recognition, the conflict to show instead of mixing the old lines with the new text. */
+export type ListenMerge = { project: ListenProject; conflict?: string };
+
+/** Lines are known by ids a recognition run assigns afresh (`l0`, `l1`, ...): a read from another run is not the same
+ * lines, so the local edits cannot be merged into it. Without local line edits the new recognition is taken; with them the
+ * local state is kept and the conflict is shown, never a mixture of old timestamps and new text. */
+export function mergeListenRead(before: ListenProject, cur: ListenProject, read: ListenProject, replaced: string): ListenMerge {
+  const generation = (project: ListenProject) => project.recognition ?? 0;
+  if (generation(before) === generation(read)) return { project: mergeRead(before, cur, read) };
+  if (JSON.stringify(before.lines) === JSON.stringify(cur.lines)) return { project: read };
+  return { project: cur, conflict: replaced };
+}
+
+

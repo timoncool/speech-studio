@@ -1622,6 +1622,7 @@
   },
   "listen": {
     "live": "Ao vivo",
+    "retranscribed": "A gravação foi reconhecida novamente: as suas alterações nas linhas antigas são mantidas e o próximo salvamento mostrará o conflito em vez de as misturar com o novo texto.",
     "liveHint": "O texto aparece frase a frase enquanto você grava. As palavras exatas e os falantes vêm do reconhecimento normal depois de parar.",
     "liveWaiting": "Fale — a frase aparece após uma pausa…",
     "quickTitle": "Reconhecimento rápido",

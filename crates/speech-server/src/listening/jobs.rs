@@ -1,4 +1,4 @@
-//! Задачи Listening. Распознавание — конвейер анализа Dub: запись в 16 кГц моно, при желании голос отдельно от музыки
+﻿//! Задачи Listening. Распознавание — конвейер анализа Dub: запись в 16 кГц моно, при желании голос отдельно от музыки
 //! (Roformer), диаризация (Sortformer; при заданном числе спикеров — с WeSpeaker), распознаватель (Parakeet, Whisper
 //! или OpenRouter), реплика режется на слове смены спикера, галлюцинации помечаются и скрываются по голосу на
 //! интервале, обрывки одной фразы склеиваются, словарь исправлений правит слова. Монтаж по тексту собирает новую
@@ -474,6 +474,8 @@ pub fn transcribe(p: &ListenPaths, pid: &str, progress: &dyn Fn(Value)) -> Resul
     project.made = Some(Made { by, at: crate::platform::time::unix_seconds(), lang: s.lang.clone(), separated: clean.is_some(), hidden });
     let count = lines.len();
     project.lines = lines;
+    // a new recognition assigns the line ids afresh: the generation tells the window which lines those ids name
+    project.recognition += 1;
     crate::listening::save(&p.workspace, pid, &project)?;
     step(progress, t!("listen-step-done", lines = count as i64), 100);
     Ok(json!({ "pid": pid, "lines": count, "speakers": project.speakers.len(), "hidden": hidden }))
@@ -712,3 +714,4 @@ mod tests {
         assert!(lines[1].flag.is_some());
     }
 }
+
