@@ -115,6 +115,7 @@
     "theme_dark": "Oscuro",
     "theme_light": "Claro",
     "vram": "Memoria de vídeo",
+    "reportProblem": "Reportar un problema",
     "idleUnload": "Descargar el modelo de locución tras inactividad",
     "keepTts": "Mantener el modelo de voz en memoria",
     "keepTtsHint": "No descargar el modelo de voz cuando el reconocimiento, la separación o el director necesita su sitio en la VRAM: un libro largo se locuta más rápido, pero en una tarjeta pequeña esas etapas pueden esperar o fallar.",
@@ -780,6 +781,43 @@
     "close": "Cerrar",
     "ad": "Publicidad",
     "adErid": "Publicidad · erid {{erid}}"
+  },
+  "report": {
+    "title": "Reportar un problema",
+    "intro": "El informe pasa por el hub del estudio y se convierte en un issue de GitHub. No hace falta cuenta.",
+    "kindLabel": "Tipo de informe",
+    "kind": {
+      "bug": "Error",
+      "idea": "Idea",
+      "question": "Pregunta"
+    },
+    "whatLabel": "Qué pasó",
+    "whatPlaceholder": "Describe el error: qué hiciste, qué pasó, qué se ve",
+    "stepsLabel": "Pasos para reproducirlo",
+    "stepsPlaceholder": "1. Abrir…  2. Pulsar…  3. Ver…",
+    "expectedLabel": "Qué esperabas",
+    "expectedPlaceholder": "Qué debería haber pasado en su lugar",
+    "ideaWhatLabel": "Qué te gustaría",
+    "ideaWhatPlaceholder": "Describe la función o el cambio que te gustaría ver",
+    "howLabel": "Cómo debería funcionar",
+    "howPlaceholder": "Cómo debería comportarse, con tus palabras",
+    "examplesLabel": "Ejemplos",
+    "examplesPlaceholder": "Enlaces, capturas u otros programas que lo hacen bien",
+    "questionLabel": "Tu pregunta",
+    "questionPlaceholder": "Qué quieres saber sobre Speech Studio",
+    "tooShort": "Escribe al menos {{min}} caracteres para que el issue sea útil",
+    "submit": "Enviar informe",
+    "githubFallback": "Abrirlo en GitHub",
+    "successTitle": "Informe enviado",
+    "successBody": "Se creó el issue #{{number}} en el repositorio:",
+    "error": {
+      "refused": "El informe fue rechazado: revisa el texto o los campos obligatorios.",
+      "rateLimited": "Demasiados informes — inténtalo de nuevo en {{minutes}} min.",
+      "hubNotConfigured": "El hub del estudio no está configurado en este servidor; los informes no se aceptan.",
+      "hubBusy": "El hub del estudio está ocupado; inténtalo de nuevo en un minuto.",
+      "hubUnreachable": "No se pudo contactar con el hub del estudio; revisa tu conexión.",
+      "unknown": "El informe no se envió ({{code}})."
+    }
   },
   "modes": {
     "label": "Modo",

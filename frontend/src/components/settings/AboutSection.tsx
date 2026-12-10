@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Bug, Check, CodeXml, Copy, ExternalLink, FolderOpen, Globe, HandHeart, Scale, Send, Star, Tag } from "lucide-react";
 import { api, type AppPaths, type GpuReport } from "../../lib/api";
-import { DONATE, LINKS, issueReportUrl } from "../../lib/links";
+import { DONATE, LINKS } from "../../lib/links";
+import ProblemReportDialog from "./ProblemReportDialog";
 
 // Handles are identical in every language and are not prose, so they are literals here, not t() keys.
 const HANDLE = { telegram: "@nerual_dreming", neuroport: "@neuroport", x: "@nerualdreming", github: "timoncool" };
@@ -43,6 +44,7 @@ export default function AboutSection() {
   const [paths, setPaths] = useState<AppPaths | null>(null);
   const [pathsError, setPathsError] = useState<string | null>(null);
   const [gpu, setGpu] = useState<GpuReport | null>(null);
+  const [reportOpen, setReportOpen] = useState(false);
   const donatePage = `https://timoncool.github.io/speech-studio/donate.html?from=app&lang=${encodeURIComponent((i18n.language || "en").slice(0, 2))}`;
   useEffect(() => {
     api.setupStatus().then((status) => setGpu(status.gpu), (e: unknown) => console.error("[ERROR] the report link goes without the graphics card:", e));
@@ -69,7 +71,7 @@ export default function AboutSection() {
         <h4 className={heading}>{t("prefs.links")}</h4>
         <div className="flex flex-wrap gap-2">
           <a href={LINKS.repo} target="_blank" rel="noreferrer" className={link}><CodeXml size={13} />{t("prefs.repo")}</a>
-          <a href={issueReportUrl(__APP_VERSION__, gpu)} target="_blank" rel="noreferrer" className={link}><Bug size={13} />{t("prefs.issues")}</a>
+          <button type="button" onClick={() => setReportOpen(true)} className={link}><Bug size={13} />{t("prefs.reportProblem")}</button>
           <a href={LINKS.releases} target="_blank" rel="noreferrer" className={link}><Tag size={13} />{t("prefs.releases")}</a>
           <a href={LINKS.license} target="_blank" rel="noreferrer" className={link}><Scale size={13} />{t("prefs.license")}</a>
           <a href={LINKS.modelLicenses} target="_blank" rel="noreferrer" className={link}><ExternalLink size={13} />{t("prefs.modelLicenses")}</a>
@@ -131,6 +133,7 @@ export default function AboutSection() {
           <a href={DONATE.github} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-2)] text-[11px] hover:border-[var(--color-accent)] transition-colors"><Star size={11} />GitHub<span className="text-[var(--color-muted)]"> · </span><span className="mono">{HANDLE.github}</span></a>
         </div>
       </section>
+      <ProblemReportDialog open={reportOpen} onClose={() => setReportOpen(false)} gpu={gpu} />
     </div>
   );
 }

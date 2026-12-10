@@ -115,6 +115,7 @@
     "theme_dark": "Escuro",
     "theme_light": "Claro",
     "vram": "Memória de vídeo",
+    "reportProblem": "Reportar um problema",
     "idleUnload": "Descarregar o modelo de locução após inatividade",
     "keepTts": "Manter o modelo de voz na memória",
     "keepTtsHint": "Não descarregar o modelo de voz quando o reconhecimento, a separação ou o diretor precisa do seu espaço na VRAM: um livro longo é dublado mais rápido, mas numa placa pequena essas etapas podem esperar ou falhar.",
@@ -780,6 +781,43 @@
     "close": "Fechar",
     "ad": "Publicidade",
     "adErid": "Publicidade · erid {{erid}}"
+  },
+  "report": {
+    "title": "Reportar um problema",
+    "intro": "O relatório passa pelo hub do estúdio e vira um issue no GitHub. Não precisa de conta.",
+    "kindLabel": "Tipo de relatório",
+    "kind": {
+      "bug": "Bug",
+      "idea": "Ideia",
+      "question": "Pergunta"
+    },
+    "whatLabel": "O que aconteceu",
+    "whatPlaceholder": "Descreva o bug: o que você fez, o que aconteceu, o que aparece",
+    "stepsLabel": "Passos para reproduzir",
+    "stepsPlaceholder": "1. Abrir…  2. Clicar…  3. Ver…",
+    "expectedLabel": "O que você esperava",
+    "expectedPlaceholder": "O que deveria ter acontecido em vez disso",
+    "ideaWhatLabel": "O que você gostaria",
+    "ideaWhatPlaceholder": "Descreva o recurso ou a mudança que você gostaria de ver",
+    "howLabel": "Como deveria funcionar",
+    "howPlaceholder": "Como deveria se comportar, com suas palavras",
+    "examplesLabel": "Exemplos",
+    "examplesPlaceholder": "Links, capturas ou outros programas que fazem isso bem",
+    "questionLabel": "Sua pergunta",
+    "questionPlaceholder": "O que você quer saber sobre o Speech Studio",
+    "tooShort": "Escreva pelo menos {{min}} caracteres para o issue ser útil",
+    "submit": "Enviar relatório",
+    "githubFallback": "Abrir no GitHub",
+    "successTitle": "Relatório enviado",
+    "successBody": "O issue #{{number}} foi criado no repositório:",
+    "error": {
+      "refused": "O relatório foi recusado: verifique o texto ou os campos obrigatórios.",
+      "rateLimited": "Relatórios demais — tente novamente em {{minutes}} min.",
+      "hubNotConfigured": "O hub do estúdio não está configurado neste servidor; relatórios não são aceitos.",
+      "hubBusy": "O hub do estúdio está ocupado; tente novamente em um minuto.",
+      "hubUnreachable": "Não foi possível contactar o hub do estúdio; verifique sua conexão.",
+      "unknown": "O relatório não foi enviado ({{code}})."
+    }
   },
   "modes": {
     "label": "Modo",

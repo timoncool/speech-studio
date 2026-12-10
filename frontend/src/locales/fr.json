@@ -115,6 +115,7 @@
     "theme_dark": "Sombre",
     "theme_light": "Clair",
     "vram": "Mémoire vidéo",
+    "reportProblem": "Signaler un problème",
     "idleUnload": "Décharger le modèle de voix après inactivité",
     "keepTts": "Garder le modèle de doublage en mémoire",
     "keepTtsHint": "Ne pas décharger le modèle de doublage quand la reconnaissance, la séparation ou le directeur a besoin de sa place en VRAM : un long livre est doublé plus vite, mais sur une petite carte ces étapes peuvent attendre ou échouer.",
@@ -780,6 +781,43 @@
     "close": "Fermer",
     "ad": "Publicité",
     "adErid": "Publicité · erid {{erid}}"
+  },
+  "report": {
+    "title": "Signaler un problème",
+    "intro": "Le signalement passe par le hub du studio et devient un issue GitHub. Aucun compte nécessaire.",
+    "kindLabel": "Type de signalement",
+    "kind": {
+      "bug": "Bogue",
+      "idea": "Idée",
+      "question": "Question"
+    },
+    "whatLabel": "Ce qui s'est passé",
+    "whatPlaceholder": "Décrivez le bogue : ce que vous avez fait, ce qui est arrivé, ce que vous voyez",
+    "stepsLabel": "Étapes pour reproduire",
+    "stepsPlaceholder": "1. Ouvrir…  2. Cliquer…  3. Constater…",
+    "expectedLabel": "Ce que vous attendiez",
+    "expectedPlaceholder": "Ce qui aurait dû se passer à la place",
+    "ideaWhatLabel": "Ce que vous souhaiteriez",
+    "ideaWhatPlaceholder": "Décrivez la fonctionnalité ou le changement que vous aimeriez voir",
+    "howLabel": "Comment cela devrait fonctionner",
+    "howPlaceholder": "Comment cela devrait se comporter, avec vos mots",
+    "examplesLabel": "Exemples",
+    "examplesPlaceholder": "Liens, captures ou autres programmes qui le font bien",
+    "questionLabel": "Votre question",
+    "questionPlaceholder": "Ce que vous voulez savoir sur Speech Studio",
+    "tooShort": "Écrivez au moins {{min}} caractères pour que l'issue soit utile",
+    "submit": "Envoyer le signalement",
+    "githubFallback": "Ouvrir sur GitHub",
+    "successTitle": "Signalement envoyé",
+    "successBody": "L'issue #{{number}} a été créée dans le dépôt :",
+    "error": {
+      "refused": "Le signalement a été refusé : vérifiez le texte ou les champs obligatoires.",
+      "rateLimited": "Trop de signalements — réessayez dans {{minutes}} min.",
+      "hubNotConfigured": "Le hub du studio n'est pas configuré sur ce serveur ; les signalements ne sont pas acceptés.",
+      "hubBusy": "Le hub du studio est occupé ; réessayez dans une minute.",
+      "hubUnreachable": "Impossible de joindre le hub du studio ; vérifiez votre connexion.",
+      "unknown": "Le signalement n'a pas été envoyé ({{code}})."
+    }
   },
   "modes": {
     "label": "Mode",
