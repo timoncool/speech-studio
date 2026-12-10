@@ -1,6 +1,6 @@
 use super::*;
 use axum::body::{to_bytes, Body};
-use axum::http::{header, Request};
+use axum::http::{header, Request, StatusCode};
 
 #[tokio::test]
 async fn ranges_and_unicode_download_names_keep_their_headers_and_bytes() {
