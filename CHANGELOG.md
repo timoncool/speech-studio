@@ -19,7 +19,6 @@ release notes on GitHub are taken from the release's section.
 - **Block status filter, search and a block context menu**: a long project is filtered by what its blocks still need, searched by text, and a right click on a block gives what can be done with it.
 - **Per-block voicing controls and the whole project played as one** — a block carries its own voicing wishes, and the project plays through continuously instead of block by block.
 - **Configurable zero-padding in exported filenames** — the order of exported chapters and parts is yours to set (ported from Tomosawa).
-- **An experimental native VoxCPM 1.5 inference adapter** (ported from Code-Explode-Studios).
 - **Several voices are deleted at once** ([#52](https://github.com/timoncool/speech-studio/issues/52), [#53](https://github.com/timoncool/speech-studio/issues/53)): the library takes a selection of voices and deletes it after one confirmation — the same for one voice or fifty.
 - **The engine and model catalogue updates without a new release** — engines, runtimes and model weights are pinned in a signed remote catalogue: Settings → Models and engines shows its revision and the channel state, a click fetches a minisign-verified update and the downloads follow it at once, and a rollback returns the previous revision when one exists.
 - **A new voice catalogue of 1,600+ voices** on `nerualdreming/russia_voices` — the Voice Library filters by gender, age group and language, plays a sample of a voice before anything is downloaded, and a selection of voices downloads in one batch.

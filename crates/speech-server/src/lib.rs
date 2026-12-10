@@ -37,4 +37,3 @@ pub use setup::windows_downloads;
 pub use setup::{Download, Extract, FileSpec, Requirement};
 
 // Experimental native VoxCPM adapter; not yet exposed in the production engine catalog.
-pub mod voxcpm_native;
