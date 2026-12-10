@@ -690,6 +690,8 @@ fn keep_recording(p: &SpeechPaths, pid: &str, bid: &str, file: &str, text: &str,
         take.source = "own".into();
         take.created = sp::now();
         take.text = text.to_string();
+        // the key names the block's direction: bringing this take's text back must not clear it
+        take.direction = found.direction.clone();
         take.voice = voice_name;
         take.engine = engine_name;
         take.bytes = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
@@ -823,6 +825,7 @@ mod take_tests {
         let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
         let pid = "pid";
         let mut project = sp::from_text("Книга", "Старый текст.", "Рассказчик");
+        project.chapters[0].blocks[0].direction = "whisper".into();
         let bid = project.chapters[0].blocks[0].id.clone();
         crate::speech::save(&p.workspace, pid, &project).unwrap();
         let sr = 24_000;
@@ -837,6 +840,7 @@ mod take_tests {
         assert_eq!(block.own_ref.as_ref().map(|r| r.text.as_str()), Some(text));
         assert_eq!(take.source, "own");
         assert_eq!(take.text, text);
+        assert_eq!(take.direction, "whisper", "the take keeps the direction its key names");
         assert_eq!(take.key, speech_jobs::keys(&p, &project)[&bid], "the key names the text the block now has");
         assert_eq!(take.bytes, std::fs::metadata(speech_jobs::takes_dir(&p, pid).join(&take.file)).unwrap().len());
         assert_eq!(sp::status(block, &take.key), "ready", "a kept recording is not stale");
