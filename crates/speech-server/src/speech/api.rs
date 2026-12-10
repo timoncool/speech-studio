@@ -423,16 +423,22 @@ pub async fn fix(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(String,
 /// name the text and active take the window measured the range on: a block changed while the job waited in the queue is
 /// refused. An agent that reads the block it passes the range for sends neither.
 pub async fn fragment(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(String, String)>, Json(body): Json<Value>) -> Response {
-    if let Err(e) = crate::speech::load(&st.workspace, &pid) {
-        return refuse(StatusCode::NOT_FOUND, "no_project", e);
-    }
+    let project = match crate::speech::load(&st.workspace, &pid) {
+        Ok(project) => project,
+        Err(e) => return refuse(StatusCode::NOT_FOUND, "no_project", e),
+    };
     let from = body.get("from").and_then(Value::as_u64).unwrap_or(0) as usize;
     let to = body.get("to").and_then(Value::as_u64).unwrap_or(0) as usize;
     let phrase = body.get("text").and_then(Value::as_str).unwrap_or("").to_string();
-    let source = body.get("expect_text").and_then(Value::as_str).map(|text| speech_jobs::FragmentSource {
-        text: text.to_string(),
-        take: body.get("expect_take").and_then(Value::as_u64).map(|n| n as u32),
-    });
+    // a window measures the range on the block it shows and sends the expectations; an agent sends neither, and the range
+    // it passes names the block as it is when the request arrives — that block is snapshotted here, before the job waits
+    let source = match body.get("expect_text").and_then(Value::as_str) {
+        Some(text) => Some(speech_jobs::FragmentSource {
+            text: text.to_string(),
+            take: body.get("expect_take").and_then(Value::as_u64).map(|n| n as u32),
+        }),
+        None => project.blocks().find(|b| b.id == bid).map(|b| speech_jobs::FragmentSource { text: b.text.clone(), take: b.active }),
+    };
     if to <= from || phrase.trim().is_empty() {
         return refuse(StatusCode::BAD_REQUEST, "bad_request", t!("speech-fragment-bad-range"));
     }

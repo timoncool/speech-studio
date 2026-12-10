@@ -1702,12 +1702,28 @@ pub struct FragmentSource {
 /// could be read otherwise than the block's text asks. `None` when preparing the block changes nothing, so the phrase
 /// reads the same alone. An error when the phrase cannot be cut out of the block's preparation: a safe refusal instead
 /// of voicing a reading the saved text does not ask for.
+/// The voice a block's text is prepared for: a cloud engine's resolved provider voice (the one `synth_block_cloud` passes
+/// to the preparation), not the library or cast name the block keeps.
+fn effective_voice(p: &SpeechPaths, project: &SpeechProject, b: &Block) -> Result<Option<String>, String> {
+    let own = project.engine_of(b);
+    if own == "google" {
+        Ok(Some(crate::app::google::setup(&p.models_root, &project.settings.cloud_model, &project.settings.cloud_voice)?.voice))
+    } else if own == "openrouter" {
+        Ok(Some(crate::app::voice_synthesis::model_and_voice(&p.models_root, &project.settings.cloud_model, &project.settings.cloud_voice)?.1))
+    } else if crate::engines::is_cloud(own) {
+        Ok(project.settings.cloud_values.iter().find(|(k, _)| k.to_lowercase().contains("voice")).and_then(|(_, v)| v.as_str()).map(str::to_string))
+    } else {
+        Ok(project.voice_of(b))
+    }
+}
+
 fn prepared_in_context(p: &SpeechPaths, project: &SpeechProject, b: &Block, from: usize, to: usize, new_text: &str) -> Result<Option<String>, String> {
     let lang = project.lang_of(b);
     let stress = project.settings.auto_stress && crate::engines::stress::is_russian(&b.text, lang);
     let entries = dictionary(p, project);
+    let voice = effective_voice(p, project, b)?;
     let prepare = |text: &str| {
-        preparation::prepare(text, &prep_opts(p, project, project.lang_of(b), project.engine_of(b), project.voice_of(b).as_deref(), &entries, stress))
+        preparation::prepare(text, &prep_opts(p, project, project.lang_of(b), project.engine_of(b), voice.as_deref(), &entries, stress))
             .map(|d| d.text)
             .map_err(|e| t!("stress-failed", detail = e))
     };
@@ -1718,6 +1734,12 @@ fn prepared_in_context(p: &SpeechPaths, project: &SpeechProject, b: &Block, from
     let tail = prepare(&after)?;
     if full == new_text && head == before && tail == after {
         return Ok(None);
+    }
+    // the splice keeps the take's audio outside the range: if the block's own preparation of that part changed, the
+    // retained sound no longer says what the corrected text asks
+    let old_full = prepare(&b.text)?;
+    if !old_full.starts_with(&head) || !old_full.ends_with(&tail) {
+        return Err(t!("speech-fragment-context"));
     }
     if !full.starts_with(&head) || !full.ends_with(&tail) || full.len() < head.len() + tail.len() {
         return Err(t!("speech-fragment-context"));
@@ -2721,6 +2743,23 @@ mod tests {
         english.settings.normalize = false;
         let b = english.chapters[0].blocks[0].clone();
         assert!(prepared_in_context(&p, &english, &b, 4, 7, "The dog sleeps.").unwrap().is_none(), "nothing to prepare, the phrase reads the same alone");
+        // changing the noun beside a number changes the number's reading, and the number's audio is outside the range
+        let mut one_book = sp::from_text("Книга", "У нас 2 книги.", "Рассказчик");
+        one_book.settings.lang = "ru".into();
+        one_book.settings.auto_stress = false;
+        let b = one_book.chapters[0].blocks[0].clone();
+        let new_text = take_fix::replace_chars(&b.text, 8, 13, "стола").expect("the characters are in the text");
+        assert_eq!(prepared_in_context(&p, &one_book, &b, 8, 13, &new_text).unwrap_err(), t!("speech-fragment-context"), "the retained number says две while the new noun reads два");
+    }
+
+    #[test]
+    fn the_voice_a_phrase_is_prepared_for_is_the_one_the_block_is_voiced_with() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let mut project = sp::from_text("Book", "The cat sleeps.", "Narrator");
+        project.chapters[0].blocks[0].voice = Some("Anna".into());
+        let b = project.chapters[0].blocks[0].clone();
+        assert_eq!(effective_voice(&p, &project, &b).unwrap(), Some("Anna".to_string()), "a local block is prepared for its own voice");
     }
 
     #[test]

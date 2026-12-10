@@ -264,8 +264,9 @@ of those words in the active take. The answer is `{"job_id": "<id>"}`; the finis
 text, voice or take the block gained meanwhile is not overwritten: the job answers `speech-fragment-edited` and changes
 nothing. A window that measured the range on a block it read earlier also sends `"expect_text": "<block text>"` and
 `"expect_take": <n|null>`; a block whose text or active take changed while the job waited in the queue answers
-`speech-fragment-edited` instead of replacing the words the offsets no longer name. An agent sends neither and passes a
-range for the block it has just read.
+`speech-fragment-edited` instead of replacing the words the offsets no longer name. An agent sends neither: the request
+snapshots the block's text and active take as it is when the request arrives, and a block changed while the job waited in
+the queue answers `speech-fragment-edited` all the same.
 
 ### record
 
