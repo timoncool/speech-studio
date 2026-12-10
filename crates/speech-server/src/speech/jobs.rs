@@ -1654,7 +1654,7 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
         let out = crate::speech::take_fix::splice(&x, sr, &plan.edits, &pieces);
         crate::speech::edit(&p.workspace, pid, |fresh| -> Result<u32, String> {
             let key = keys(p, fresh).remove(id).unwrap_or_default();
-            add_take(fresh, p, pid, id, &old, &out, sr, key, "patch", b.text.clone(), &[])
+            add_take(fresh, p, pid, id, &old, &out, sr, key, "patch", b.text.clone(), None)
         })??
     };
     let failed = check_takes(p, pid, &BTreeMap::from([(id.to_string(), vec![n])]), true, progress)?;
@@ -1758,7 +1758,7 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
         // the key names the text: it is taken for the corrected phrase before the block holds it, so a take write that
         // fails leaves the block with the text and take it had
         let key = key_for_text(p, fresh, &probe, &new_text);
-        let n = add_take(fresh, p, pid, id, &old, &out, sr, key, "fragment", new_text.clone(), &voiced.flawed)?;
+        let n = add_take(fresh, p, pid, id, &old, &out, sr, key, "fragment", new_text.clone(), Some(&voiced.flawed))?;
         let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
         block.text = new_text.clone();
         if let Some(take) = block.takes.iter_mut().find(|t| t.n == n) {
@@ -1833,9 +1833,9 @@ fn kept_passed(kept: Option<u32>, made: u32, failed: &[String], stayed: &crate::
 }
 
 /// The take of the active one's sound with `out` written beside it: numbered, keyed for the text it was voiced for, made
-/// active unless the block is pinned. The defects the voicing guard kept of the new sound are written with it, not the
-/// ones the old take carried.
-fn add_take(fresh: &mut SpeechProject, p: &SpeechPaths, pid: &str, id: &str, old: &Take, out: &[f32], sr: u32, key: String, source: &str, text: String, flawed: &[String]) -> Result<u32, String> {
+/// active unless the block is pinned. `flawed` is the phrase's own defect list when the sound is a new one (the fragment's
+/// phrase), so the take carries the causes the voicing guard found instead of the old take's.
+fn add_take(fresh: &mut SpeechProject, p: &SpeechPaths, pid: &str, id: &str, old: &Take, out: &[f32], sr: u32, key: String, source: &str, text: String, flawed: Option<&[String]>) -> Result<u32, String> {
     let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
     let n = block.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
     let file = format!("{id}-{n}.flac");
@@ -1853,7 +1853,7 @@ fn add_take(fresh: &mut SpeechProject, p: &SpeechPaths, pid: &str, id: &str, old
     take.cut = None;
     take.tidy = None;
     // the flaws name the new sound when the engine reported them, else the old take's stay with their audio
-    if !flawed.is_empty() {
+    if let Some(flawed) = flawed {
         take.flawed = flawed.to_vec();
     }
     take.text = text;
@@ -2641,6 +2641,24 @@ mod tests {
         assert_eq!(kept.stretch, 1.0, "the kept interval has room");
         assert!(!kept.over);
         assert!(kept.needed < 1.0, "the fit was measured over the kept one second, not the whole file: {}", kept.needed);
+    }
+
+    #[test]
+    fn a_fragment_take_carries_the_flaws_of_the_phrase_instead_of_the_old_takes() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let mut project = sp::from_text("Книга", "Старый текст.", "Рассказчик");
+        let bid = project.chapters[0].blocks[0].id.clone();
+        let old = Take { n: 1, file: "x.flac".into(), key: "k".into(), flawed: vec!["hum".into()], ..Default::default() };
+        let block = &mut project.chapters[0].blocks[0];
+        block.takes.push(old.clone());
+        block.active = Some(1);
+        let n = add_take(&mut project, &p, "pid", &bid, &old, &vec![0.0f32; 240], 24_000, "key".into(), "fragment", "Новый текст.".into(), Some(&["clipped".to_string()])).unwrap();
+        let take = project.blocks().find(|b| b.id == bid).unwrap().takes.iter().find(|t| t.n == n).unwrap();
+        assert_eq!(take.flawed, vec!["clipped".to_string()], "the phrase's cause, not the old take's");
+        let again = add_take(&mut project, &p, "pid", &bid, &old, &vec![0.0f32; 240], 24_000, "key".into(), "patch", "Старый текст.".into(), None).unwrap();
+        let take = project.blocks().find(|b| b.id == bid).unwrap().takes.iter().find(|t| t.n == again).unwrap();
+        assert_eq!(take.flawed, vec!["hum".to_string()], "a patch has no new cause and keeps the old take's");
     }
 
     #[test]
