@@ -66,6 +66,13 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   const read = useRef(0);
   /** The failure the last save chain ended with, for an action that must not go on after a failed save. */
   const failure = useRef<string | null>(null);
+  /** The last state the server answered with: the base a read after a job of this window is merged against. */
+  const lastSaved = useRef<T | null>(null);
+  /** A job of this window saved while saves were queued: the queued snapshots are older than the job and must not be
+   * written over it; the answer is merged into the edited state and saved instead. */
+  const mergeMissed = useRef(false);
+  /** Starts a save of the merged state; assigned once the save chain is defined (the read that starts it is defined before). */
+  const persist = useRef<() => void>(() => {});
   /** A whole-document request in flight (a text replaced as a whole): a save queued while it is on its way waits for its
    * answer, and the install of the answer drops it - it carries the state that request replaced. */
   const replacing = useRef<Promise<void> | null>(null);
@@ -95,6 +102,7 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
             // the response carries the revision the merged document is now based on, so the next edit's save is taken;
             // the older undo/redo snapshots do not contain the server's part and would bring the old document back
             baseRev.current = projectRev(pid);
+            lastSaved.current = merged;
             past.current = [];
             future.current = [];
             counted();
@@ -105,12 +113,42 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
         setProject(p);
         setError(null);
         baseRev.current = projectRev(pid);
+        lastSaved.current = p;
       },
       (e: unknown) => { if (at === epoch.current && started === read.current) setError(errorText(e)); },
     );
   }, [pid, doc]);
   useEffect(() => { past.current = []; future.current = []; load(); }, [load]);
   useEffect(() => () => { past.current = []; future.current = []; }, []);
+
+  /** Read the project again after this window's job saved while saves were queued: the job's take is in the answer, the
+   * local edits are in the current state, and the queued snapshots (older than the job) would write it away - so the two
+   * are merged and the merged state is saved over the job's revision. A read that cannot be installed leaves the local
+   * state and the error as they are, never a silent overwrite. */
+  const reloadMerged = useCallback(() => {
+    mergeMissed.current = false;
+    const at = epoch.current;
+    const cur = latest.current;
+    const before = lastSaved.current;
+    const started = ++read.current;
+    doc.get(pid).then(
+      (p) => {
+        if (at !== epoch.current || started !== read.current) return;
+        const merged = cur && before ? doc.merge(before, cur, p) : p;
+        latest.current = merged;
+        setProject(merged);
+        setError(null);
+        baseRev.current = projectRev(pid);
+        lastSaved.current = merged;
+        // the server's part is in the merged state; the local edits may not be on the server yet
+        if (cur) persist.current();
+        past.current = [];
+        future.current = [];
+        counted();
+      },
+      (e: unknown) => { if (at === epoch.current && started === read.current) setError(errorText(e)); },
+    );
+  }, [pid, doc]);
 
   const save = useCallback((): Promise<void> => {
     if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
@@ -137,12 +175,17 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
         setSaving(true);
         try {
           const saved = await doc.put(pid, snapshot, base);
-          if (latest.current === snapshot) { latest.current = saved; setProject(saved); }
-          else setProject((cur) => (cur ? doc.keep(cur, saved) : cur));
-          baseRev.current = projectRev(pid);
-          failed.current = false;
-          failure.current = null;
-          setError(null);
+          // a job of this window saved while this save was on its way: its answer is newer than this one, and installing
+          // the snapshot would hide the job's take until the merged read
+          if (generation === epoch.current) {
+            if (latest.current === snapshot) { latest.current = saved; setProject(saved); }
+            else setProject((cur) => (cur ? doc.keep(cur, saved) : cur));
+            baseRev.current = projectRev(pid);
+            lastSaved.current = saved;
+            failed.current = false;
+            failure.current = null;
+            setError(null);
+          }
         } catch (e) {
           if (e instanceof ApiError && e.code === "project_changed") {
             epoch.current += 1;
@@ -160,13 +203,15 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
         busy.current -= 1;
         if (busy.current === 0 && missed.current && timer.current === null && !failed.current) {
           missed.current = false;
-          load();
+          if (mergeMissed.current) reloadMerged();
+          else load();
         }
       }
     });
     pending.current = queued;
     return queued;
-  }, [pid, load, doc]);
+  }, [pid, load, doc, reloadMerged]);
+  useEffect(() => { persist.current = () => { void save(); }; }, [save]);
 
   /** Save what waits now and wait for the chain; a failed save rejects with its cause, so an action that destroys state
    * does not go on over an unsaved project (the failure is shown in the editor as well). */
@@ -246,6 +291,7 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     setProject(fresh);
     setError(null);
     baseRev.current = projectRev(pid);
+    lastSaved.current = fresh;
   }, [pid, clearHistory]);
 
   /** Replace the whole document (a project's text): what waits is saved first, so no save of the replaced state is left
@@ -292,6 +338,16 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
       return;
     }
     if (isMine(n) && !n.job) return;
+    if (isMine(n) && n.job && (timer.current || busy.current > 0 || failed.current)) {
+      // the job's save is newer than any save queued before it: those snapshots would write the job's take away over the
+      // same author's revision, so they are dropped and the job's answer is merged into the edited state instead
+      if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
+      epoch.current += 1;
+      mergeMissed.current = true;
+      missed.current = true;
+      if (busy.current === 0) reloadMerged();
+      return;
+    }
     // the project was changed by an agent or another window: the old snapshots would undo their change too — before the
     // deferred reload below, which is why they are dropped here and not after it
     if (!isMine(n)) { past.current = []; future.current = []; counted(); }
@@ -304,3 +360,4 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
 
   return { project, error, saving, edit, undo, redo, canUndo: history.undo > 0, canRedo: history.redo > 0, reload: load, clearHistory, install, replace, flush: save, flushStrict };
 }
+

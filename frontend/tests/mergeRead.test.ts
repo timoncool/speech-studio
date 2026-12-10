@@ -135,6 +135,38 @@ describe("a read merged into a locally edited document", () => {
     const merged = mergeRead(before, cur, read) as Record<string, unknown>;
     expect(merged.cast_fx).toEqual({ Анна: "radio", Олег: "phone" });
   });
+
+  it("keeps a block a server rebuild left without the chapter the person moved it into", () => {
+    const before = project("Книга", [{ id: "c1", blocks: [block("a", "Раз.", [take(1)])] }, { id: "c2", blocks: [block("b", "Два.")] }]);
+    const cur = structuredClone(before);
+    cur.chapters[0].blocks = [];
+    cur.chapters[1].blocks = [cur.chapters[1].blocks[0], block("a", "Раз.", [take(1)])];
+    const read = project("Книга", [{ id: "c1", blocks: [block("a", "Раз.", [take(1), take(2)])] }]);
+    const merged = mergeRead(before, cur, read);
+    expect(merged.chapters.map((c) => c.id)).toEqual(["c1"]);
+    expect(merged.chapters[0].blocks.map((b) => b.id)).toEqual(["a"]);
+    expect(merged.chapters[0].blocks[0].takes.map((t) => t.n)).toEqual([1, 2]);
+  });
+
+  it("drops a map entry the server removed while keeping the local addition", () => {
+    const before = project("Книга", [{ id: "c1", blocks: [block("a", "Раз.")] }]) as Record<string, unknown>;
+    (before as Record<string, unknown>).cast_fx = { Олег: "phone" };
+    const cur = { ...structuredClone(before), cast_fx: { Олег: "phone", Анна: "radio" } };
+    const { cast_fx: _removed, ...without } = structuredClone(before) as Record<string, unknown>;
+    void _removed;
+    const read = without;
+    const merged = mergeRead(before, cur, read) as Record<string, unknown>;
+    expect(merged.cast_fx).toEqual({ Анна: "radio" });
+  });
+
+  it("rebases a save queued before a job's take over the job's answer", () => {
+    const before = project("Книга", [{ id: "c1", blocks: [block("a", "Раз.", [take(1)])] }]);
+    const cur = { ...structuredClone(before), name: "Новая книга" };
+    const read = project("Книга", [{ id: "c1", blocks: [block("a", "Раз.", [take(1), take(2)])] }]);
+    const merged = mergeRead(before, cur, read);
+    expect(merged.name).toBe("Новая книга");
+    expect(merged.chapters[0].blocks[0].takes.map((t) => t.n)).toEqual([1, 2]);
+  });
 });
 
 
