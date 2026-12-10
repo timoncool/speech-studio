@@ -112,12 +112,34 @@ pub struct Ignored {
     pub phonemes: bool,
     pub stress: bool,
     pub unknown_tags: Vec<String>,
+    /// Ремарки в скобках, снятые из фразы Drama 3 (`(с усмешкой)`): движок прочёл бы их как речь.
+    #[serde(skip)]
+    pub remarks: Vec<String>,
 }
 
 /// Точечный тег Drama 3: событие в квадратных скобках по месту — `[laughs]`, `[sighs]`.
 static DRAMA_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[([\p{L}][\p{L} '-]{0,38})\]").expect("drama tag"));
 /// Тег Drama 3 на отрезок: `<whisper>…</whisper>` задаёт подачу только обёрнутых слов.
 static DRAMA_SCOPE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"</?[a-z][a-z -]{0,30}>").expect("drama scope"));
+/// Ремарка Drama 3 в скобках: `(с усмешкой)` или `（тихо）` — это указание, а не речь, и модель на нём срывается
+/// в реф. Снимается только фраза с буквами: «(2020)» — это речь о числе. Перед ремаркой съедается только
+/// горизонтальный пробел: перевод строки нужен правилу спикера `tts::tts_text`, которое привязано к `^`.
+static DRAMA_REMARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ \t]*\(([^()]{1,60})\)|[ \t]*（([^（）]{1,60})）").expect("drama remark"));
+/// Пробел перед знаком препинания, оставшийся от снятой ремарки: `Ну , давай` → `Ну, давай`.
+static SPACE_BEFORE_PUNCT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+([,.;:!?，。！？；：、])").expect("space before punctuation"));
+/// Метки вокруг скобок, чьё число нормализатор развернул в слова: Drama должна оставить их речью.
+pub(crate) const NUMERIC_OPEN: &str = "\u{E010}";
+pub(crate) const NUMERIC_CLOSE: &str = "\u{E011}";
+
+/// Отметить скобку, чьё число нормализатор уже развернул в слова: `(две тысячи двадцать)` → скобка с метками,
+/// чтобы Drama не приняла её за ремарку. Метки снимаются в [`for_drama`].
+pub(crate) fn mark_numeric_parenthesis(say: &str, expanded: &str) -> String {
+    let ascii = format!("({expanded})");
+    let full = format!("（{expanded}）");
+    let marked_ascii = format!("({NUMERIC_OPEN}{expanded}{NUMERIC_CLOSE})");
+    let marked_full = format!("（{NUMERIC_OPEN}{expanded}{NUMERIC_CLOSE}）");
+    say.replace(&ascii, &marked_ascii).replace(&full, &marked_full)
+}
 
 /// Палитра Drama 3 — примеры приложения C техотчёта (Table 10): события по месту и подача отрезка; теги — свободный текст.
 pub const DRAMA_TAGS: [(&str, &[&str]); 2] = [
@@ -144,6 +166,18 @@ pub fn for_drama(say: &str, lang: &str) -> (String, Ignored) {
         ignored.stress = true;
         c[1].to_string()
     });
+    let t = DRAMA_REMARK.replace_all(&t, |c: &regex::Captures| {
+        let numeric = c[0].contains(NUMERIC_OPEN);
+        let inner = c[0].replace(NUMERIC_OPEN, "").replace(NUMERIC_CLOSE, "");
+        if !numeric && inner.chars().any(char::is_alphabetic) {
+            ignored.remarks.push(c[0].trim().to_string());
+            " ".to_string()
+        } else {
+            inner
+        }
+    });
+    // a removed remark leaves a space before the comma it stood before, and two words where it stood between them
+    let t = SPACE_BEFORE_PUNCT.replace_all(&t, "$1");
     let mut tags: Vec<String> = Vec::new();
     let t = DRAMA_SCOPE.replace_all(&t, |c: &regex::Captures| {
         tags.push(c[0].to_string());
@@ -284,7 +318,8 @@ mod tests {
                 accent: true,
                 phonemes: true,
                 stress: true,
-                unknown_tags: vec![]
+                unknown_tags: vec![],
+                remarks: vec![]
             }
         );
         let (t, ig) = for_higgs("Обычная фраза.", "ru");
@@ -302,5 +337,33 @@ mod tests {
             ig.unknown_tags,
             vec!["<|emotion:rage|>".to_string(), "<b>".to_string(), "</b>".to_string()]
         );
+    }
+
+    #[test]
+    fn drama_takes_a_remark_in_parentheses_off_and_names_it() {
+        let (text, ig) = for_drama("Ну (с усмешкой), давай. (тихо) Пойдём.", "ru");
+        assert_eq!(text, "Ну, давай. Пойдём.");
+        assert_eq!(ig.remarks, vec!["(с усмешкой)".to_string(), "(тихо)".to_string()]);
+        // a number in brackets is speech about a number, not a remark
+        let (number, _) = for_drama("В 2020 (2020) году.", "ru");
+        assert!(number.contains("(2020)"), "{number}");
+        // the other engines keep the remark: it is Drama that breaks on it
+        let (higgs, _) = for_higgs("Ну (с усмешкой), давай.", "ru");
+        assert!(higgs.contains("(с усмешкой)"), "{higgs}");
+        // a remark between two words leaves the separator, not a joined word
+        let (boundary, _) = for_drama("Hello (whispering)world.", "en");
+        assert_eq!(boundary, "Hello world.");
+    }
+
+    #[test]
+    fn a_remark_before_a_cue_on_the_next_line_keeps_the_speaker_label_on_a_line_start() {
+        // `tts::tts_text` strips a speaker label with a multiline-anchored rule: joining the cue
+        // line with the previous one would leave "JOHN:" mid-line and the engine would voice it.
+        let (text, ig) = for_drama("Hello.\n(whispering) JOHN: Go.", "en");
+        assert_eq!(text, "Hello. Go.");
+        assert_eq!(ig.remarks, vec!["(whispering)".to_string()]);
+        // a remark inside a line still leaves one space, and the single-line phrase is unchanged
+        let (inline, _) = for_drama("Hello. (whispering) there.", "en");
+        assert_eq!(inline, "Hello. there.");
     }
 }

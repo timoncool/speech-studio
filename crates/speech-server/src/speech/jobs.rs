@@ -102,9 +102,23 @@ pub fn keys(p: &SpeechPaths, project: &SpeechProject) -> BTreeMap<String, String
                 })
                 .clone();
             let prep = preparation::fingerprint(&b.text, &prep_opts(p, project, project.lang_of(b), own, voice.as_deref(), &entries, project.settings.auto_stress), &compiled);
+            // движок дообрабатывает фразу адаптером после подготовки: ревизия адаптера тоже меняет звук
+            let adapter = adapter_revision(own);
+            let prep = if adapter.is_empty() { prep } else { format!("{prep}|{adapter}") };
             (b.id.clone(), sp::synth_key(project, b, &tag, &engine, limit, &prep))
         })
         .collect()
+}
+
+/// Ревизия того, что движок делает с фразой после подготовки: адаптер снимает разметку, которой движок не понимает.
+/// Он меняет звучание, не меняя отпечатка подготовки, поэтому ревизия входит в ключ синтеза и отменяет дубли,
+/// озвученные по прежним правилам; у движков, чей адаптер не менялся, она пуста — их ключи остаются прежними.
+fn adapter_revision(engine: &str) -> &'static str {
+    match engine {
+        // Drama 3: ремарка в скобках — указание, а не речь; до этой ревизии она читалась как слова.
+        crate::engines::models::DRAMA_TTS => "drama3-remark-v1",
+        _ => "",
+    }
 }
 
 /// Renames a library voice (`rename` moves its files) and the Speech projects that speak with it follow: they name
@@ -400,7 +414,7 @@ fn synth_block_with(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Blo
     }
     let reference = match (own_ref, continued, voice.as_deref().filter(|_| clones)) {
         (Some(r), _, _) => Some(own_reference(&p.workspace.join(pid), r, limit)?),
-        (None, Some((src, take)), _) => Some(continuation_ref(&takes_dir(p, pid), take, &src.text)?),
+        (None, Some((src, take)), _) => Some(continuation_ref(&takes_dir(p, pid), take, &take_transcript(p, project, src, take, entries)?)?),
         (None, None, Some(v)) => Some(crate::voices::prepare_reference(&p.voices_dir, v, limit, n)?),
         (None, None, None) => None,
     };
@@ -435,7 +449,8 @@ fn synth_block_with(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Blo
         params.seed = seed % tts_host::SEED_RANGE;
     }
     let stress = project.settings.auto_stress && crate::engines::stress::is_russian(&b.text, project.lang_of(b));
-    let text = preparation::prepare(&b.text, &prep_opts(p, project, project.lang_of(b), own, voice.as_deref(), entries, stress)).map_err(|e| t!("stress-failed", detail = e))?.text;
+    let prepared = preparation::prepare(&b.text, &prep_opts(p, project, project.lang_of(b), own, voice.as_deref(), entries, stress)).map_err(|e| t!("stress-failed", detail = e))?;
+    let text = prepared.text;
     let max_chars = manifest.as_ref().map_or(usize::MAX, |m| m.max_chars.max(1));
     let speeds = manifest.as_ref().is_some_and(|m| m.params.iter().any(|s| s.key == "speed"));
     if let Some(ahead) = tempo_ahead(project, b).filter(|_| speeds) {
@@ -643,7 +658,6 @@ fn fit_to_cue(project: &SpeechProject, b: &Block, samples: Vec<f32>) -> Result<F
     Ok(Fitted { samples, stretch, lead, over: dub_core::fit::over(needed, slot.cap), needed })
 }
 
-/// Реф продолжения: дубль предыдущего блока (24 кГц моно) и его видимый текст.
 /// Реф реплики из `refs/` проекта: целиком (продолжение клипа) или его начало до предела рефа.
 fn own_reference(project_dir: &Path, r: &sp::OwnRef, limit: f64) -> Result<(PathBuf, Option<String>), String> {
     let src = project_dir.join("refs").join(&r.file);
@@ -662,14 +676,35 @@ fn own_reference(project_dir: &Path, r: &sp::OwnRef, limit: f64) -> Result<(Path
     Ok((cut, None))
 }
 
-fn continuation_ref(takes: &Path, take: &sp::Take, text: &str) -> Result<(PathBuf, Option<String>), String> {
+/// Реф продолжения: дубль предыдущего блока (24 кГц моно) и транскрипт того, что в нём сказано.
+fn continuation_ref(takes: &Path, take: &sp::Take, transcript: &str) -> Result<(PathBuf, Option<String>), String> {
     let src = takes.join(&take.file);
     let wav = takes.join(format!(".ref-{}.wav", take.file.trim_end_matches(".flac")));
     if !wav.is_file() {
         crate::audio::media::extract_audio(&src, &wav, SR, 1)?;
     }
-    let said = crate::speech::text::visible(text);
-    Ok((wav, (!said.trim().is_empty()).then_some(said)))
+    let said = transcript.trim().to_string();
+    Ok((wav, (!said.is_empty()).then_some(said)))
+}
+
+/// What a take's audio says: the words its engine was given, projected with the engine the take names — the visible
+/// words for a cloud provider, the adapter output for a local engine — the way that engine read the text it was given,
+/// so a block whose engine or voice changed does not read the take's audio as what its new engine would make of it.
+fn take_transcript(p: &SpeechPaths, project: &SpeechProject, b: &Block, take: &Take, entries: &[crate::text::pron_dict::Entry]) -> Result<String, String> {
+    let lang = project.lang_of(b);
+    let engine = take_engine(project, b, take);
+    let voice = project.voice_of(b);
+    let stress = project.settings.auto_stress && crate::engines::stress::is_russian(&take.text, lang);
+    let prepared = preparation::prepare(&take.text, &prep_opts(p, project, lang, engine, voice.as_deref(), entries, stress)).map_err(|e| t!("stress-failed", detail = e))?;
+    let spoken = if crate::engines::is_cloud(engine) { cloud_visible(&prepared) } else { prepared.engine_text };
+    Ok(stx::visible(&spoken))
+}
+
+/// The engine a take was voiced with, from the tag recorded on it (`higgs:q8_0`, `google:gemini-2.5-flash:Zephyr`); a
+/// take that names no engine the app has is read with the block's engine.
+fn take_engine<'a>(project: &'a SpeechProject, b: &'a Block, take: &'a Take) -> &'a str {
+    let named = take.engine.split(':').next().unwrap_or_default();
+    if crate::engines::get(named).is_some() { named } else { project.engine_of(b) }
 }
 
 /// Фраза в темпе `rate` (atempo ffmpeg, как подгонка длины в Dub): высота голоса не меняется.
@@ -946,6 +981,23 @@ fn take_language(project: &SpeechProject, b: &Block) -> String {
     Some(crate::text::prep::block_lang(&b.text, project.lang_of(b))).filter(|l| !l.is_empty()).unwrap_or_else(|| "auto".into())
 }
 
+/// The text a cloud provider is given: the visible words of every spoken piece of the prepared text, pauses left out.
+/// The dictionary rules are already applied in `prepared.text`, so the QC reference and the heuristic counts speak the
+/// same words the provider was asked for.
+fn cloud_visible(prepared: &crate::text::prep::Prepared) -> String {
+    stx::pieces(&prepared.text)
+        .into_iter()
+        .filter_map(|piece| match piece {
+            Piece::Say(text) => {
+                let say = stx::visible(&text);
+                (!say.trim().is_empty()).then_some(say)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// `recognise` checks the text by recognition whatever the project's settings say.
 fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, recognise: bool, progress: &dyn Fn(Value)) -> Result<Vec<String>, String> {
     tts_host::make_room();
@@ -1008,7 +1060,9 @@ fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, re
             let file = takes_dir(p, pid).join(&take.file);
             let mut check = if asr_on {
                 let heard = heard_all.remove(&file).ok_or_else(|| format!("{}: not recognised", file.display()))??;
-                let expected = preparation::prepare(&b.text, &prep_opts(p, &project, project.lang_of(&b), project.engine_of(&b), voice.as_deref(), &entries, false)).map_err(|e| t!("stress-failed", detail = e))?.text;
+                let prepared = preparation::prepare(&b.text, &prep_opts(p, &project, project.lang_of(&b), project.engine_of(&b), voice.as_deref(), &entries, false)).map_err(|e| t!("stress-failed", detail = e))?;
+                // A cloud provider is given the visible words of the prepared text; a local engine the adapter projection.
+                let expected = if crate::engines::is_cloud(project.engine_of(&b)) { cloud_visible(&prepared) } else { prepared.engine_text };
                 let (expected, heard_said) = crate::audio::qc::said_alike(&expected, &heard.text, &crate::text::prep::block_lang(&b.text, &lang))?;
                 let mut c = crate::audio::qc::check(&expected, &heard_said, &strictness);
                 c.heard = heard.text.clone();
@@ -1026,7 +1080,8 @@ fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, re
                 crate::audio::qc::Check { passed: true, ..Default::default() }
             };
             if !want.is_empty() {
-                let spoken = preparation::prepare(&take.text, &prep_opts(p, &project, project.lang_of(&b), project.engine_of(&b), voice.as_deref(), &entries, false)).map_err(|e| t!("stress-failed", detail = e))?.text;
+                let prepared = preparation::prepare(&take.text, &prep_opts(p, &project, project.lang_of(&b), project.engine_of(&b), voice.as_deref(), &entries, false)).map_err(|e| t!("stress-failed", detail = e))?;
+                let spoken = if crate::engines::is_cloud(project.engine_of(&b)) { cloud_visible(&prepared) } else { prepared.engine_text };
                 let (features, raised) = sound_flags(take, &spoken, &lang, asked_pace(&project, &b), &file, &want, norm)?;
                 check.speech_secs = Some(features.trimmed_s);
                 check.syllables = Some(crate::audio::flags::syllables(&spoken));
@@ -1054,7 +1109,9 @@ fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, re
                     // numbers are written alike on both sides before the texts are compared: a recogniser writes
                     // «18.30» and «150» where the take's text says them in words, and that is not mush
                     let said_lang = crate::text::prep::block_lang(&b.text, &lang);
-                    let written = stx::visible(&take.text);
+                    // the confirmation reads the same projection, with synthesis tags and stress marks off: the flags
+                    // cleaner must not see a tag or a combining acute where the engine read plain words
+                    let written: String = stx::visible(&spoken).chars().filter(|c| !('\u{0300}'..='\u{036f}').contains(c)).collect();
                     let text_said = crate::audio::qc::said_alike(&written, "", &said_lang)?.0;
                     let heard_said: Vec<String> = std::iter::once(first.as_str())
                         .chain(second.as_deref())
@@ -1729,7 +1786,17 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
     }
     let lang = crate::text::prep::block_lang(&b.text, project.lang_of(&b));
     let pause = stx::pieces(&b.text).iter().filter_map(|x| if let Piece::Pause(ms) = x { Some(*ms as f64 / 1000.0) } else { None }).fold(0.0, f64::max);
-    let plan = crate::speech::take_fix::plan(&b.text, &lang, &qc, old.duration, pause);
+    // the check compared the engine's projection, so a removed cue must not mark its sentence as damaged; the projection
+    // is cut per written sentence, keeping the source sentence of each so a patch revoices the right fragment
+    let entries = dictionary(p, &project);
+    let voice = project.voice_of(&b);
+    let source: Vec<String> = crate::speech::text::sentences(&b.text).into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    let mut projected = Vec::with_capacity(source.len());
+    for sentence in &source {
+        let prepared = preparation::prepare(sentence, &prep_opts(p, &project, project.lang_of(&b), project.engine_of(&b), voice.as_deref(), &entries, false)).map_err(|e| t!("stress-failed", detail = e))?;
+        projected.push(if crate::engines::is_cloud(project.engine_of(&b)) { cloud_visible(&prepared) } else { prepared.engine_text });
+    }
+    let plan = crate::speech::take_fix::plan_projected(&b.text, &projected, &lang, &qc, old.duration, pause);
     let n = if plan.whole || plan.edits.is_empty() {
         let made = voice_block(p, pid, id, 1, "patch", progress)?;
         *made.first().ok_or_else(|| t!("speech-fix-no-take"))?
@@ -2965,5 +3032,63 @@ mod tests {
         assert_eq!(loudness("video"), Some((-14.0, -1.0, 11.0)));
         assert_eq!(loudness("acx").map(|l| l.1), Some(-3.0));
         assert_eq!(loudness("off"), None);
+    }
+
+    /// A take's audio is read as the words its engine was given, not as what the block's engine says today: a Higgs
+    /// take in a block switched to Drama is projected with Higgs, keeping the remark its audio speaks.
+    #[test]
+    fn a_continuation_transcript_uses_the_engine_the_take_was_voiced_with() {
+        let work = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: work.path().into(), workspace: work.path().join("ws"), voices_dir: work.path().join("voices"), models_root: work.path().join("models") };
+        let mut project = sp::from_text("Книга", "He said (with a smirk) it was fine.", "n");
+        project.settings.lang = "en".into();
+        project.settings.engine = crate::engines::models::DRAMA_TTS.into();
+        let b = project.chapters[0].blocks[0].clone();
+        let entries = dictionary(&p, &project);
+        let said = "He said (with a smirk) it was fine.";
+        let take = Take { n: 1, text: b.text.clone(), engine: "higgs:q8_0".into(), ..Default::default() };
+        assert_eq!(take_transcript(&p, &project, &b, &take, &entries).unwrap(), said);
+    }
+
+    /// A Drama take is voiced without the remark in brackets: its projection leaves the remark out even when its block
+    /// now speaks with an engine that would keep it.
+    #[test]
+    fn a_continuation_transcript_leaves_out_a_remark_the_drama_take_does_not_say() {
+        let work = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: work.path().into(), workspace: work.path().join("ws"), voices_dir: work.path().join("voices"), models_root: work.path().join("models") };
+        let mut project = sp::from_text("Книга", "He said (with a smirk) it was fine.", "n");
+        project.settings.lang = "en".into();
+        let b = project.chapters[0].blocks[0].clone();
+        let entries = dictionary(&p, &project);
+        let take = Take { n: 1, text: b.text.clone(), engine: crate::engines::models::DRAMA_TTS.into(), ..Default::default() };
+        let said = take_transcript(&p, &project, &b, &take, &entries).unwrap();
+        assert_eq!(said, "He said it was fine.");
+        assert!(!said.contains("(with a smirk)"), "the cue is not in the take's audio: {said}");
+    }
+
+    /// A Drama take voiced before the adapter revision no longer matches its block's key: the remark the adapter now
+    /// takes off made another sound, so the take is stale and is voiced again.
+    #[test]
+    fn a_drama_take_voiced_under_the_old_text_rules_is_stale() {
+        let work = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: work.path().into(), workspace: work.path().join("ws"), voices_dir: work.path().join("voices"), models_root: work.path().join("models") };
+        let mut project = sp::from_text("Книга", "He said (with a smirk) it was fine.", "n");
+        project.settings.lang = "en".into();
+        project.settings.engine = crate::engines::models::DRAMA_TTS.into();
+        let b = project.chapters[0].blocks[0].clone();
+        let key = keys(&p, &project).remove(&b.id).unwrap();
+        // the key a take carried under the old text rules: the same block, voice and tag, no adapter revision
+        let tag = crate::speech::voice_tag(&p.voices_dir, project.voice_of(&b).as_deref());
+        let old = sp::synth_key(&project, &b, &tag, &engine_tag(&p, &project, project.engine_of(&b)), ref_limit(&p.models_root), "");
+        assert_ne!(old, key, "the adapter revision must reach the key");
+        let mut voiced = b.clone();
+        voiced.takes.push(Take { n: 1, key: old, ..Default::default() });
+        voiced.active = Some(1);
+        assert_eq!(sp::status(&voiced, &key), "stale", "a take of the old text rules needs a new render");
+        // an engine whose adapter did not change keeps the key it had, and its takes stay ready
+        project.settings.engine = "higgs".into();
+        let b = project.chapters[0].blocks[0].clone();
+        let key = keys(&p, &project).remove(&b.id).unwrap();
+        assert_eq!(key, sp::synth_key(&project, &b, &crate::speech::voice_tag(&p.voices_dir, None), &engine_tag(&p, &project, "higgs"), ref_limit(&p.models_root), ""));
     }
 }

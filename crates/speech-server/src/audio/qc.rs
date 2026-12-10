@@ -60,10 +60,17 @@ impl Check {
 }
 
 pub fn normalize(text: &str) -> Vec<String> {
-    let visible = crate::text::markup::visible(text).to_lowercase().replace('ё', "е");
+    // A typographic apostrophe is the same mark an engine projection writes as an ASCII one: canonicalise both sides
+    // before splitting, so «We’re» and «We're» are one word and an inner apostrophe stays part of it.
+    let visible = crate::text::markup::visible(text).to_lowercase().replace('ё', "е").replace('\u{2019}', "'").replace('\u{2018}', "'");
     let mut words = Vec::new();
     let mut word = String::new();
     for c in visible.chars() {
+        // The stress an engine places is written as a combining acute after the vowel: recognition does not hear it,
+        // and it is not a word separator either.
+        if ('\u{0300}'..='\u{036f}').contains(&c) {
+            continue;
+        }
         if crate::audio::flags::is_cjk(c) {
             if !word.is_empty() {
                 words.push(std::mem::take(&mut word));
@@ -78,6 +85,15 @@ pub fn normalize(text: &str) -> Vec<String> {
     if !word.is_empty() {
         words.push(word);
     }
+    // A quotation delimiter is not a word: the engine's projection turns typographic quotes into ASCII apostrophes, and
+    // recognition writes the words without them, so «'good'» and «good» must compare equal (an inner apostrophe stays).
+    let words: Vec<String> = words
+        .into_iter()
+        .filter_map(|word| {
+            let word = word.trim_matches(|c: char| matches!(c, '\'' | '\u{2019}' | '\u{2018}' | '"' | '\u{201C}' | '\u{201D}' | '«' | '»'));
+            (!word.is_empty()).then(|| word.to_string())
+        })
+        .collect();
     // A number is one word however it was written or heard: "18th" and "1er" are 18 and 1, "10:30", "10 30" and
     // "1030" are one 1030.
     let mut out: Vec<String> = Vec::with_capacity(words.len());
@@ -235,6 +251,26 @@ pub fn check(expected: &str, heard: &str, strictness: &str) -> Check {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stress_mark_an_engine_adds_is_not_a_word_separator() {
+        assert_eq!(normalize("Это з\u{301}амок."), vec!["это".to_string(), "замок".to_string()]);
+        let c = check("Это з\u{301}амок.", "Это замок.", "normal");
+        assert_eq!((c.wer, c.passed), (0.0, true), "{:?}", c.off);
+    }
+
+    #[test]
+    fn quotation_delimiters_are_not_words_to_hear() {
+        assert_eq!(normalize("‘Good morning.’"), vec!["good".to_string(), "morning".to_string()]);
+        let c = check("‘Good morning.’", "Good morning.", "normal");
+        assert_eq!((c.wer, c.passed), (0.0, true), "{:?}", c.off);
+        // an apostrophe inside a word is part of it
+        assert_eq!(normalize("Don't stop."), vec!["don't".to_string(), "stop".to_string()]);
+        // a typographic apostrophe is the same mark on both sides of the comparison
+        assert_eq!(normalize("We\u{2019}re ready."), vec!["we're".to_string(), "ready".to_string()]);
+        let c = check("We’re ready.", "We're ready.", "normal");
+        assert_eq!((c.wer, c.passed), (0.0, true), "{:?}", c.off);
+    }
 
     #[test]
     fn numbers_match_however_recognition_writes_them() {

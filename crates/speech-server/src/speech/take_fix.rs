@@ -106,13 +106,28 @@ fn align(e: &[(String, usize)], h: &[Heard]) -> Vec<(Option<usize>, Option<usize
 
 /// What to do with a take of `text` that failed `check`; `pause` is the longest pause the text asks for, seconds.
 pub fn plan(text: &str, lang: &str, check: &Check, duration: f64, pause: f64) -> Plan {
-    let sentences: Vec<String> = crate::speech::text::sentences(text).into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    plan_from(text, text, lang, check, duration, pause)
+}
+
+/// The same, with the text the check compared against separate from the written text: `alignment` is the engine's
+/// projection (synthesis tags, cues and stresses off), while `source` keeps the written sentences a damaged one is
+/// revoiced from. A different sentence count falls back to redoing the whole take, since the mapping would be wrong.
+pub fn plan_from(alignment: &str, source: &str, lang: &str, check: &Check, duration: f64, pause: f64) -> Plan {
+    let alignment_sentences: Vec<String> = crate::speech::text::sentences(alignment).into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    plan_projected(source, &alignment_sentences, lang, check, duration, pause)
+}
+
+/// The same, with the projection already cut per source sentence: one entry for each source sentence, exactly the words
+/// the engine was given for it. A cue removed from the start of one sentence therefore does not shift the next one, and a
+/// damaged sentence is revoiced from its own written sentence.
+pub fn plan_projected(source: &str, alignment: &[String], lang: &str, check: &Check, duration: f64, pause: f64) -> Plan {
+    let sentences: Vec<String> = crate::speech::text::sentences(source).into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
     let mut plan = Plan { sentences, ..Default::default() };
-    if check.similar == Some(false) || check.issues.iter().any(|i| WHOLE.contains(&i.as_str())) || check.timed.is_empty() {
+    if check.similar == Some(false) || check.issues.iter().any(|i| WHOLE.contains(&i.as_str())) || check.timed.is_empty() || alignment.len() != plan.sentences.len() {
         plan.whole = true;
         return plan;
     }
-    let e = expected(&plan.sentences, lang);
+    let e = expected(alignment, lang);
     let h = heard(&check.timed);
     let steps = align(&e, &h);
     let count = plan.sentences.len();
