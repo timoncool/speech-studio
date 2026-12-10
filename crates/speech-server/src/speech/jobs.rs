@@ -113,9 +113,21 @@ struct KeyCache {
     blocks: std::collections::HashMap<String, (String, String)>,
 }
 
+/// How many projects keep their keys: the window walks a handful of books in a row.
+const KEYS_CACHE_PROJECTS: usize = 4;
+
 fn keys_cache() -> &'static std::sync::Mutex<Vec<(String, KeyCache)>> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<Vec<(String, KeyCache)>>> = std::sync::OnceLock::new();
     CACHE.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+/// Keeps the answer just read and forgets the one read longest ago. The newest answer must stay: a fifth project that
+/// pushed itself out at once would walk all its blocks on every read again.
+fn remember_keys(cache: &mut Vec<(String, KeyCache)>, id: String, entry: KeyCache) {
+    cache.push((id, entry));
+    while cache.len() > KEYS_CACHE_PROJECTS {
+        cache.remove(0);
+    }
 }
 
 /// Keys for the reads of the window: a book of thousands of blocks changes a phrase at a time, so the keys of blocks whose
@@ -128,7 +140,8 @@ pub fn keys_cached(p: &SpeechPaths, project: &SpeechProject) -> BTreeMap<String,
     }
     let limit = ref_limit(&p.models_root);
     let entries = dictionary(p, project);
-    let compiled = crate::text::prep::compile_all(&entries);
+    // The dictionary is compiled only when a block's preparation has to be counted again, not on every read.
+    let mut compiled: Option<Vec<(crate::text::pron_dict::Entry, fancy_regex::Regex)>> = None;
     let selection = serde_json::to_string(&crate::engines::models::load_selection(&p.models_root)).unwrap_or_default();
     let settings_sig = format!("{selection}\u{1f}{}", serde_json::to_string(&project.settings).unwrap_or_default());
     let entries_sig = serde_json::to_string(&entries).unwrap_or_default();
@@ -161,15 +174,15 @@ pub fn keys_cached(p: &SpeechPaths, project: &SpeechProject) -> BTreeMap<String,
         let key = match known.get(&b.id) {
             Some((before, key)) if *before == inputs => key.clone(),
             _ => {
-                let prep = preparation::fingerprint(&b.text, &prep_opts(p, project, project.lang_of(b), own, voice.as_deref(), &entries, project.settings.auto_stress), &compiled);
+                let compiled = compiled.get_or_insert_with(|| crate::text::prep::compile_all(&entries));
+                let prep = preparation::fingerprint(&b.text, &prep_opts(p, project, project.lang_of(b), own, voice.as_deref(), &entries, project.settings.auto_stress), compiled);
                 sp::synth_key(project, b, &tag, &engine, limit, &prep)
             }
         };
         stored.insert(b.id.clone(), (inputs, key.clone()));
         out.insert(b.id.clone(), key);
     }
-    cache.push((id, KeyCache { settings: settings_sig, entries: entries_sig, blocks: stored }));
-    cache.truncate(4);
+    remember_keys(&mut cache, id, KeyCache { settings: settings_sig, entries: entries_sig, blocks: stored });
     out
 }
 /// Renames a library voice (`rename` moves its files) and the Speech projects that speak with it follow: they name
@@ -2828,6 +2841,21 @@ mod tests {
         project.dictionary.push(crate::text::pron_dict::Entry { find: "First".into(), say: "First!".into(), ..Default::default() });
         let dict_changed = keys_cached(&p, &project);
         assert_ne!(dict_changed[&first], settings_changed[&first], "a changed dictionary reaches the blocks it speaks in");
+    }
+
+    #[test]
+    fn the_key_cache_forgets_the_project_read_longest_ago_not_the_one_just_read() {
+        fn ids(cache: &[(String, KeyCache)]) -> Vec<&str> {
+            cache.iter().map(|(id, _)| id.as_str()).collect()
+        }
+        let entry = || KeyCache { settings: String::new(), entries: String::new(), blocks: std::collections::HashMap::new() };
+        let mut cache: Vec<(String, KeyCache)> = Vec::new();
+        for n in 0..5 {
+            remember_keys(&mut cache, format!("book-{n}"), entry());
+        }
+        assert_eq!(ids(&cache), ["book-1", "book-2", "book-3", "book-4"], "the fifth project pushes out the one read first, and keeps its own keys");
+        remember_keys(&mut cache, "book-1".into(), entry());
+        assert_eq!(ids(&cache), ["book-2", "book-3", "book-4", "book-1"], "a project read again becomes the newest answer");
     }
 
 }

@@ -73,9 +73,10 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   const lastSaved = useRef<T | null>(null);
   const inFlight = useRef(false);
   const timer = useRef<number | null>(null);
+  /** Queues the next save: a merge that met keystrokes made meanwhile saves their result once more. */
+  const saveAfter = useRef<() => void>(() => {});
   const [history, setHistory] = useState({ undo: 0, redo: 0 });
   const counted = () => setHistory({ undo: past.current.length, redo: future.current.length });
-
   // Answers the project it read: a caller that needs it after an awaited job can wait for the read.
   const load = useCallback(() => doc.get(pid).then(
     (p) => { latest.current = p; lastSaved.current = p; setProject(p); setError(null); return p; },
@@ -99,13 +100,30 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     } catch (e) {
       if (e instanceof ApiError && e.code === "project_changed") {
         try {
-          // A job or another author saved meanwhile: the edits made during the voicing go on top of that answer.
+          // A job or another author saved meanwhile: the edits made during the voicing go on top of that answer. The
+          // base is the last answer this window knew before the conflict, the one every local edit grew from. Typing
+          // that goes on while an answer is being read is merged again, not thrown away with the old local copy.
           const base = lastSaved.current ?? p;
-          const local = latest.current ?? p;
-          const merged = await rebaseAndSave(doc, pid, base, local);
-          latest.current = merged;
-          lastSaved.current = merged;
-          setProject(merged);
+          let last: T | null = null;
+          let merged: T | null = null;
+          for (let attempt = 0; attempt < 3 && !merged; attempt++) {
+            const local = latest.current ?? p;
+            last = await rebaseAndSave(doc, pid, base, local);
+            if (latest.current === local) merged = last;
+          }
+          if (merged) {
+            lastSaved.current = merged;
+            latest.current = merged;
+            setProject(merged);
+          } else if (last) {
+            // A keystroke landed after every answer read: the working copy goes on top of the answer the server now
+            // holds, and the next save writes that, not the copy that lost the job's takes.
+            const onTop = doc.rebase ? doc.rebase(base, latest.current ?? p, last) : latest.current ?? p;
+            lastSaved.current = last;
+            latest.current = onTop;
+            setProject(onTop);
+            saveAfter.current();
+          }
           setError(null);
         } catch {
           setError(i18n.t("speech.changedElsewhere"));
@@ -122,6 +140,7 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     if (timer.current) window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => { void save(); }, SAVE_DELAY);
   }, [save]);
+  useEffect(() => { saveAfter.current = schedule; }, [schedule]);
   useEffect(() => () => { if (timer.current) { window.clearTimeout(timer.current); void save(); } }, [save]);
 
   const edit = useCallback((change: (p: T) => T) => {

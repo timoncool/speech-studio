@@ -50,15 +50,19 @@ pub(crate) fn revision(pid: &str) -> u64 {
 pub(crate) fn save_with_revision(dir: &Path, write: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     let pid = dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let context::SaveOrigin { actor, expected, job } = context::save_origin();
+    // A job keeps the author that started it, but its saves count as another author's for a revision check: the
+    // window's next save on the revision it knew then rebases its edits on the takes the job wrote instead of
+    // overwriting them.
+    let author = if job { format!("job/{actor}") } else { actor.clone() };
     let rev = {
         let mut revisions = revisions();
         let saves = revisions.entry(pid.clone()).or_default();
-        if expected.is_some_and(|base| !saves.only_by_since(&actor, base)) {
+        if expected.is_some_and(|base| !saves.only_by_since(&author, base)) {
             context::record_conflict();
             return Err(format!("{PROJECT_CHANGED}: project {pid} is at revision {}", saves.rev));
         }
         write()?;
-        saves.record(&actor)
+        saves.record(&author)
     };
     context::record_save(rev);
     events::publish(json!({ "changed": "project", "pid": pid, "rev": rev, "by": actor, "job": job }));
@@ -127,5 +131,40 @@ mod tests {
         assert!(outcome.conflicted());
         assert_eq!(outcome.saved_revision(), None);
         assert_eq!(revision(dir.to_str().unwrap()), 1);
+    }
+
+    #[tokio::test]
+    async fn a_job_save_counts_as_another_author_so_the_window_rebases_on_its_takes() {
+        let dir = std::path::PathBuf::from(uuid::Uuid::new_v4().simple().to_string());
+        let pid = dir.to_str().unwrap();
+        // the window saves the project it has read
+        context::RequestContext::new("window:one".into(), Some(0))
+            .run(async {
+                save_with_revision(&dir, || Ok(())).unwrap();
+            })
+            .await;
+        let base = revision(pid);
+        // the voicing job the window started saves a take while the window's edits wait to be saved
+        let job = context::RequestContext::new("window:one".into(), None)
+            .run(async {
+                let dir = dir.clone();
+                context::carry_job(move |()| save_with_revision(&dir, || Ok(())))
+            })
+            .await;
+        job(()).unwrap();
+        assert_eq!(revision(pid), base + 1);
+        // the window's save on the revision it knew is now a conflict: the frontend merges its edits over the take
+        let called = std::cell::Cell::new(false);
+        let result = context::RequestContext::new("window:one".into(), Some(base))
+            .run(async {
+                save_with_revision(&dir, || {
+                    called.set(true);
+                    Ok(())
+                })
+            })
+            .await;
+        assert!(result.unwrap_err().starts_with(PROJECT_CHANGED), "a job's save is another author's for the revision check");
+        assert!(!called.get(), "the window's stale copy is not written over the take");
+        assert_eq!(revision(pid), base + 1);
     }
 }

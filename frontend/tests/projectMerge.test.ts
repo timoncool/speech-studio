@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { rebaseProject } from "../src/lib/projectMerge";
-import type { Block, SpeechProject, Take } from "../src/lib/speech";
+import { cloneProject } from "../src/lib/blockEdits";
+import type { Block, QcSettings, SpeechParams, SpeechProject, SpeechSettings, Take } from "../src/lib/speech";
 
 const take = (n: number): Take => ({
   n, file: `take-${n}.flac`, duration: 2, seed: n, temperature: 1, key: `k${n}`, created: 0, source: "synth",
@@ -13,11 +14,22 @@ const block = (id: string, text: string, takes: Take[] = []): Block => ({
   pinned: null, error: null, note: "", marker: "", start: null, end: null,
 });
 
+const params = (temperature = 1): SpeechParams => ({
+  temperature, top_k: 50, top_p: 0.95, seed_mode: "random", seed: 42, max_tokens: 0, steps: 8, speed: 1,
+});
+const qc = (takes = 1): QcSettings => ({ asr_check: false, strictness: "normal", takes, similarity: false, heuristics: ["defect"] });
+const settings = (over: Partial<SpeechSettings> = {}): SpeechSettings => ({
+  lang: "ru", engine: "higgs", params: params(), voice: null, pause_same_ms: 300, pause_switch_ms: 600, loudness: "video",
+  qc: qc(), auto_stress: true, normalize: true, normalize_off: [], timeline: false, max_stretch: 1.25,
+  lead_into_silence: true, room_tone: false, breaths: false, continuation: false, tidy_pauses: true, level_pieces: true,
+  autoplay: false, cloud_model: "", cloud_voice: "", cloud_values: {}, lang_voices: {}, one_voice: false, ...over,
+});
+
 function project(blocks: Block[], extra: Partial<SpeechProject> = {}): SpeechProject {
   return {
-    kind: "speech", version: 1, name: "Книга", created: 0, settings: { lang: "ru", engine: "higgs", temperature: 1 } as never,
+    kind: "speech", version: 1, name: "Книга", created: 0, settings: settings(),
     cast: {}, chapters: [{ id: "c", title: "", blocks }], dictionary: [], ...extra,
-  } as SpeechProject;
+  };
 }
 
 describe("the window's edits on top of a project a job saved meanwhile", () => {
@@ -47,19 +59,79 @@ describe("the window's edits on top of a project a job saved meanwhile", () => {
     expect(merged.chapters[0].blocks[0].text).toBe("one (edited)");
   });
 
+  it("honours the server's deletion of a block the window did not change", () => {
+    const base = project([block("a", "one"), block("b", "two"), block("c", "three")]);
+    const local = project([block("a", "one"), block("b", "two"), block("c", "three")]);
+    const server = project([block("a", "one"), block("c", "three")]);
+    expect(rebaseProject(base, local, server).chapters[0].blocks.map((b) => b.id)).toEqual(["a", "c"]);
+  });
+
+  it("keeps a block the window changed although the server deleted it", () => {
+    const base = project([block("a", "one"), block("b", "two")]);
+    const local = project([block("a", "one"), block("b", "two (kept)")]);
+    const server = project([block("a", "one")]);
+    const merged = rebaseProject(base, local, server);
+    expect(merged.chapters[0].blocks.map((b) => [b.id, b.text])).toEqual([["a", "one"], ["b", "two (kept)"]]);
+  });
+
+  it("follows the server's block order when the window did not reorder", () => {
+    const base = project([block("a", "one"), block("b", "two"), block("c", "three")]);
+    const local = project([block("a", "one"), block("b", "two"), block("c", "three")]);
+    const server = project([block("c", "three"), block("a", "one"), block("b", "two")]);
+    expect(rebaseProject(base, local, server).chapters[0].blocks.map((b) => b.id)).toEqual(["c", "a", "b"]);
+  });
+
+  it("keeps the window's block order when the window reordered", () => {
+    const base = project([block("a", "one"), block("b", "two"), block("c", "three")]);
+    const local = project([block("b", "two"), block("a", "one"), block("c", "three")]);
+    const server = project([block("a", "one"), block("b", "two"), block("c", "three")]);
+    expect(rebaseProject(base, local, server).chapters[0].blocks.map((b) => b.id)).toEqual(["b", "a", "c"]);
+  });
+
+  it("drops a chapter the server deleted unless the window changed it", () => {
+    const chapter = (id: string, text: string) => ({ id, title: "", blocks: [block(`${id}-block`, text)] });
+    const base = { ...project([]), chapters: [chapter("one", "first"), chapter("two", "second")] };
+    const untouched = { ...project([]), chapters: [chapter("one", "first"), chapter("two", "second")] };
+    const server = { ...project([]), chapters: [chapter("one", "first")] };
+    expect(rebaseProject(base, untouched, server).chapters.map((c) => c.id)).toEqual(["one"]);
+    const changed = { ...project([]), chapters: [chapter("one", "first"), chapter("two", "second (edited)")] };
+    expect(rebaseProject(base, changed, server).chapters.map((c) => c.id)).toEqual(["one", "two"]);
+  });
+
+  it("keeps a chapter the server added", () => {
+    const base = project([block("a", "one")]);
+    const local = project([block("a", "one")]);
+    const server = { ...project([block("a", "one")]), chapters: [project([block("a", "one")]).chapters[0], { id: "c2", title: "", blocks: [block("b", "two")] }] };
+    expect(rebaseProject(base, local, server).chapters.map((c) => c.id)).toEqual(["c", "c2"]);
+  });
+
   it("takes the settings and the dictionary from whoever changed them", () => {
-    const base = project([block("a", "one")], { settings: { lang: "ru", engine: "higgs", temperature: 1, pause_same_ms: 300 } as never });
+    const base = project([block("a", "one")], { settings: settings({ params: params(1) }) });
     const local = project([block("a", "one")], {
-      settings: { lang: "ru", engine: "higgs", temperature: 0.7, pause_same_ms: 300 } as never,
+      settings: settings({ params: params(0.7) }),
       dictionary: [{ id: "d1", enabled: true, kind: "word", find: "кот", say: "кот", case_sensitive: false, whole_word: true, lang: "", voice: "", engine: "", note: "", source: "" }],
     });
     const server = project([block("a", "one")], {
-      settings: { lang: "ru", engine: "higgs", temperature: 1, pause_same_ms: 500 } as never,
+      settings: settings({ params: params(1), pause_same_ms: 500 }),
     });
     const merged = rebaseProject(base, local, server);
-    expect((merged.settings as unknown as { temperature: number }).temperature).toBe(0.7);
-    expect((merged.settings as unknown as { pause_same_ms: number }).pause_same_ms).toBe(500);
+    expect(merged.settings.params.temperature).toBe(0.7);
+    expect(merged.settings.pause_same_ms).toBe(500);
     expect(merged.dictionary).toHaveLength(1);
+  });
+
+  it("does not let the window's own working copy change the settings the merge compares", () => {
+    // An edit changes the settings in place; the base must not see that, or the merge reads it as the server's change.
+    const base = project([block("a", "one")]);
+    const local = cloneProject(base);
+    local.settings.params.temperature = 0.7;
+    local.settings.qc.takes = 5;
+    const server = project([block("a", "one")], { settings: settings({ params: params(1) }) });
+    const merged = rebaseProject(base, local, server);
+    expect(merged.settings.params.temperature).toBe(0.7);
+    expect(merged.settings.qc.takes).toBe(5);
+    expect(base.settings.params.temperature).toBe(1);
+    expect(base.settings.qc.takes).toBe(1);
   });
 
   it("leaves a project it did not change exactly as the server has it", () => {
