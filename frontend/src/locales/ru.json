@@ -305,12 +305,15 @@
     "copy": "Скопировать адрес",
     "madeBy": "Собрал",
     "founder": "основатель",
-    "donateAnyCountry": "Любая страна",
-    "donateAnyCountryMeta": "Разово или ежемесячно · рубли · доллары · евро",
-    "donateAnyCountryMethods": "Банковские карты, Apple Pay, Google Pay и другие",
-    "donateRussiaCis": "Россия и СНГ",
-    "donateRussiaCisMeta": "Разово или ежемесячно",
-    "donateRussiaCisMethods": "Российские карты, СБП, СберPay и другие"
+    "donateAnyCountry": "Весь мир, включая Китай",
+    "donateAnyCountryMeta": "Разово или ежемесячно",
+    "donateAnyCountryMethods": "Visa · Mastercard · Apple Pay · PayPal · JCB · Diners Club · Discover · PIX · SEPA · iDEAL / Wero · Bancontact · MB WAY · «Мир» · СБП",
+    "donateRussiaCis": "Россия, Беларусь и СНГ",
+    "donateRussiaCisMeta": "Ежемесячная подписка",
+    "donateRussiaCisMethods": "Visa / Mastercard из любой страны (USD, EUR) · RUB — карты РФ («Мир») · СБП · SberPay",
+    "supportLine": "Без поддержки программы не исчезнут за один день, но начнут гаснуть: обновления реже, баги висят дольше, новые модели приходят с опозданием. С поддержкой всё наоборот.",
+    "supportThanks": "Спасибо. Каждая звезда, каждый репост и каждый доллар помогают этому продолжаться.",
+    "supportPageButton": "Все способы поддержки с инструкциями"
   },
   "common": {
     "undo": "Отменить",

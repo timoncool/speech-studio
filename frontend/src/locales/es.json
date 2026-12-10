@@ -305,12 +305,15 @@
     "copy": "Copiar dirección",
     "madeBy": "Hecho por",
     "founder": "fundador de",
-    "donateAnyCountry": "Cualquier país",
-    "donateAnyCountryMeta": "Único o mensual · RUB · USD · EUR",
-    "donateAnyCountryMethods": "Tarjetas bancarias, Apple Pay, Google Pay y más",
-    "donateRussiaCis": "Rusia y la CEI",
-    "donateRussiaCisMeta": "Único o mensual",
-    "donateRussiaCisMethods": "Tarjetas rusas, SBP, SberPay y más"
+    "donateAnyCountry": "Todo el mundo, incluida China",
+    "donateAnyCountryMeta": "Puntual o mensual",
+    "donateAnyCountryMethods": "Visa · Mastercard · Apple Pay · PayPal · JCB · Diners Club · Discover · PIX · SEPA · iDEAL / Wero · Bancontact · MB WAY · Mir · SBP",
+    "donateRussiaCis": "Rusia, Bielorrusia y la CEI",
+    "donateRussiaCisMeta": "Suscripción mensual",
+    "donateRussiaCisMethods": "Visa / Mastercard de cualquier país (USD, EUR) · RUB — tarjetas rusas (Mir) · SBP · SberPay",
+    "supportLine": "Sin apoyo, las aplicaciones no desaparecerán de la noche a la mañana, pero se irán apagando poco a poco: menos actualizaciones, errores que tardan más en arreglarse y nuevos modelos que llegan tarde. Con apoyo, ocurre lo contrario.",
+    "supportThanks": "Gracias. Cada estrella, cada recomendación y cada dólar mantienen esto en marcha.",
+    "supportPageButton": "Todas las formas de apoyar, con instrucciones"
   },
   "common": {
     "undo": "Deshacer",

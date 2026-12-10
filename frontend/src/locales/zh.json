@@ -305,12 +305,15 @@
     "copy": "复制地址",
     "madeBy": "作者",
     "founder": "创始人",
-    "donateAnyCountry": "任何国家",
-    "donateAnyCountryMeta": "单次或每月 · 卢布 · 美元 · 欧元",
-    "donateAnyCountryMethods": "银行卡、Apple Pay、Google Pay 等",
-    "donateRussiaCis": "俄罗斯与独联体",
-    "donateRussiaCisMeta": "单次或每月",
-    "donateRussiaCisMethods": "俄罗斯银行卡、SBP、SberPay 等"
+    "donateAnyCountry": "全球（包括中国）",
+    "donateAnyCountryMeta": "单次或按月支持",
+    "donateAnyCountryMethods": "Visa · Mastercard · Apple Pay · PayPal · JCB · Diners Club · Discover · PIX · SEPA · iDEAL / Wero · Bancontact · MB WAY · Mir · SBP",
+    "donateRussiaCis": "俄罗斯、白俄罗斯及独联体",
+    "donateRussiaCisMeta": "按月订阅",
+    "donateRussiaCisMethods": "Visa / Mastercard，任何国家（美元 USD、欧元 EUR）· RUB：俄罗斯银行卡（Mir）· SBP · SberPay",
+    "supportLine": "没有支持，这些应用不会一夜之间消失，但会慢慢黯淡下去：更新变少，bug 迟迟修不好，新模型也来得更晚。有了支持，情况就正好相反。",
+    "supportThanks": "谢谢。每一个 star、每一次分享、每一美元，都让这一切得以继续。",
+    "supportPageButton": "全部支持方式及说明"
   },
   "common": {
     "undo": "撤销",
