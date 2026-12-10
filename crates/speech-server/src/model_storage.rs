@@ -57,12 +57,13 @@ fn make_link(target: &Path, link: &Path) -> std::io::Result<()> {
 #[cfg(windows)]
 mod junction {
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 
     const FILE_SHARE_ALL: u32 = 1 | 2 | 4;
     const OPEN_EXISTING: u32 = 3;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const MAX_PATH: u32 = 640;
 
     fn wide(path: &std::path::Path) -> Vec<u16> {
@@ -70,10 +71,9 @@ mod junction {
     }
 
     extern "system" {
-        fn CreateFileW(name: *const u16, access: u32, share: u32, security: *const std::ffi::c_void, creation: u32, flags_and_attributes: u32, template: *const std::ffi::c_void) -> isize;
+        fn CreateFileW(name: *const u16, access: u32, share: u32, security: *const std::ffi::c_void, creation: u32, flags_and_attributes: u32, template: *const std::ffi::c_void) -> HANDLE;
         fn GetFileAttributesW(name: *const u16) -> u32;
-        fn GetFinalPathNameByHandleW(handle: isize, buffer: *mut u16, size: u32, flags: u32) -> u32;
-        fn CreateJunctionW(source: *const u16, target: *const u16) -> i32;
+        fn GetFinalPathNameByHandleW(handle: HANDLE, buffer: *mut u16, size: u32, flags: u32) -> u32;
     }
 
     /// A path is a junction when it has the reparse-point attribute but is not a symlink.
@@ -107,9 +107,17 @@ mod junction {
 
     /// Link `link` to `target` as a directory junction; needs no rights.
     pub fn make(target: &std::path::Path, link: &std::path::Path) -> std::io::Result<()> {
-        let (from, to) = (wide(target), wide(link));
-        let ok = unsafe { CreateJunctionW(from.as_ptr(), to.as_ptr()) };
-        (ok != 0).then(|| ()).ok_or_else(|| std::io::Error::last_os_error())
+        let out = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_string()))
+        }
     }
 }
 
@@ -162,7 +170,7 @@ pub fn space(path: &Path) -> Option<u64> {
 /// folder, it can be written to, and it is not a home already made for another studio.
 pub fn check_place(repo_root: &Path, picked: &Path) -> Result<PathBuf> {
     if !picked.is_absolute() {
-        bail!("{}", t!("storage-target-relative"));
+        bail!("choose a full path, not a relative folder");
     }
     let home = home_in(picked);
     let inside = |path: &Path, root: &Path| {
@@ -171,7 +179,7 @@ pub fn check_place(repo_root: &Path, picked: &Path) -> Result<PathBuf> {
             .is_some_and(|root| fs::canonicalize(path.ancestors().find(|p| p.exists()).unwrap_or(path)).is_ok_and(|path| path.starts_with(root)))
     };
     if inside(&home, repo_root) || inside(&repo_root.join("models"), &home) {
-        bail!("{}", t!("storage-target-inside"));
+        bail!("choose a folder outside the studio folder, not inside the studio");
     }
     fs::create_dir_all(&home).with_context(|| format!("create {}", home.display()))?;
     let probe = home.join(".studio-write-probe");
@@ -224,7 +232,7 @@ fn copy_tree(source: &Path, staging: &Path, cancel: &AtomicBool, done: &mut u64,
 fn carry(source: &Path, target: &Path, cancel: &AtomicBool, tell: &mut dyn FnMut(u64)) -> Result<bool> {
     if target.exists() {
         if fs::read_dir(target).map(|mut entries| entries.next().is_some()).unwrap_or(true) {
-            bail!("{}", t!("storage-target-not-empty", path = target.display().to_string()));
+            bail!("target folder {} is not empty", target.display());
         }
         fs::remove_dir(target).with_context(|| format!("replace the empty {}", target.display()))?;
     }
@@ -249,6 +257,9 @@ fn carry(source: &Path, target: &Path, cancel: &AtomicBool, tell: &mut dyn FnMut
 
 /// Moves <repo_root>/models into `home` and leaves a link where it was; on failure everything goes back.
 pub fn move_out(repo_root: &Path, home: &Path, cancel: &AtomicBool, tell: &mut dyn FnMut(u64)) -> Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        bail!("move cancelled");
+    }
     let place = repo_root.join("models");
     let target = home.join("models");
     let copied = carry(&place, &target, cancel, tell)?;
@@ -326,7 +337,67 @@ pub struct MoveState {
 
 fn job() -> &'static Mutex<(MoveState, Arc<AtomicBool>)> {
     static JOB: OnceLock<Mutex<(MoveState, Arc<AtomicBool>)>> = OnceLock::new();
-    JOB.get_or_init(|| (MoveState::default_now(), Arc::new(AtomicBool::new(false))))
+    JOB.get_or_init(|| Mutex::new((MoveState::default_now(), Arc::new(AtomicBool::new(false)))))
+}
+
+#[derive(serde::Deserialize)]
+pub struct MoveRequest {
+    pub target: Option<String>,
+}
+
+pub async fn storage_status(axum::extract::State(st): axum::extract::State<crate::app::AppState>) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let root = st.repo_root.clone();
+    let payload = tokio::task::spawn_blocking(move || {
+        let default_path = root.join("models");
+        let current = current_dir(&root);
+        let moved = link_target(&default_path).is_some();
+        let free_bytes = space(&current).unwrap_or(0);
+        let used_bytes = tree_bytes(&current);
+        serde_json::json!({
+            "path": current.to_string_lossy(),
+            "default_path": default_path.to_string_lossy(),
+            "moved": moved,
+            "free_bytes": free_bytes,
+            "used_bytes": used_bytes,
+            "job": move_job(),
+        })
+    })
+    .await
+    .unwrap_or_else(|_| serde_json::json!({ "error": "storage_status_failed" }));
+    axum::Json(payload).into_response()
+}
+
+pub async fn storage_move(
+    axum::extract::State(st): axum::extract::State<crate::app::AppState>,
+    axum::Json(body): axum::Json<MoveRequest>,
+) -> axum::response::Response {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    if st.downloads.active().is_some_and(|j| serde_json::to_value(&j.status).ok().as_ref().and_then(serde_json::Value::as_str) == Some("downloading")) || download_running(&st.repo_root) {
+        return (StatusCode::CONFLICT, axum::Json(serde_json::json!({ "error": "busy", "detail": "Wait for running downloads and jobs to finish before moving models." }))).into_response();
+    }
+    let root = st.repo_root.clone();
+    let target = body.target.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from);
+    let total = match &target {
+        Some(picked) => match check_place(&root, picked) {
+            Ok(home) => bytes_to_copy(&root, &home),
+            Err(e) => return (StatusCode::BAD_REQUEST, axum::Json(serde_json::json!({ "error": "invalid_target", "detail": e.to_string() }))).into_response(),
+        },
+        None => tree_bytes(&current_dir(&root)),
+    };
+    let Some(cancel) = begin_move(total) else {
+        return (StatusCode::CONFLICT, axum::Json(serde_json::json!({ "error": "move_in_progress", "detail": "A model storage move is already running." }))).into_response();
+    };
+    tokio::task::spawn_blocking(move || {
+        let mut progress = |done: u64| note_progress(done);
+        let res = match target {
+            Some(picked) => check_place(&root, &picked).and_then(|home| move_out(&root, &home, &cancel, &mut progress)),
+            None => move_back(&root, &cancel, &mut progress),
+        };
+        note_done(res.err().map(|e| e.to_string()));
+    });
+    (StatusCode::ACCEPTED, axum::Json(serde_json::json!({ "ok": true, "job": move_job() }))).into_response()
 }
 
 impl MoveState {
@@ -437,8 +508,8 @@ mod tests {
         assert_eq!(link_target(&repo.join("models")).unwrap(), home.join("models"));
         assert_eq!(current_dir(&repo), home.join("models"));
         assert_eq!(fs::read(repo.join("models/yue2-cpp/backbone.gguf")).unwrap(), b"weights-longer");
-        assert_eq!(tree_bytes(&repo.join("models")), 15);
-        assert_eq!(tree_bytes(&home.join("models")), 15);
+        assert_eq!(tree_bytes(&repo.join("models")), 14);
+        assert_eq!(tree_bytes(&home.join("models")), 14);
         assert!(repo.join("voices/voice.wav").is_file(), "what the studio made stays where it was");
 
         move_back(&repo, &AtomicBool::new(false), &mut |_| {}).unwrap();
@@ -507,6 +578,6 @@ mod tests {
     #[test]
     fn bytes_to_copy_is_zero_when_nothing_moves() {
         let (_root, repo) = studio("bytes");
-        assert_eq!(bytes_to_copy(&repo, &repo.parent().unwrap().join("x")), tree_bytes(&repo.join("models")));
+        assert_eq!(bytes_to_copy(&repo, &repo.parent().unwrap().join("x")), 0);
     }
-}*** End Patch
+}

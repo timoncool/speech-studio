@@ -214,6 +214,13 @@
     "proxyKind": "Tipo de una dirección sin esquema",
     "proxySave": "Guardar",
     "proxySaved": "Guardado: se aplica al instante",
+    "hfMirrorTitle": "Descargas de Hugging Face",
+    "hfMirrorOfficial": "Oficial (huggingface.co)",
+    "hfMirrorMirror": "Espejo HF · hf-mirror.com",
+    "hfMirrorHint": "Desde dónde se descargan los modelos y las voces. hf-mirror.com es el espejo chino de Hugging Face, funciona sin VPN. Una variable de entorno HF_ENDPOINT siempre tiene prioridad sobre esta elección.",
+    "hfMirrorSaved": "Guardado: las descargas cambian al instante",
+    "hfMirrorSavedEnv": "Guardado. HF_ENDPOINT está definida, así que se usa el espejo hasta que se elimine esa variable",
+    "hfMirrorSaveFailed": "No se pudo guardar el origen: {{detail}}",
     "proxyReachable": "accesible",
     "proxyNotReachable": "no accesible",
     "proxyUrlRequired": "Un proxy propio necesita una dirección",
@@ -418,7 +425,12 @@
     "noVram": "No cabe en la memoria de vídeo de esta tarjeta, así que no tiene sentido descargarlo.",
     "noVramShort": "no cabe en VRAM",
     "noVramGroup": "Ninguna variante cabe en la memoria de vídeo de esta tarjeta: ejecuta esta etapa en un servidor o en la nube con el preajuste de arriba.",
-    "cloudHint": "¿Elegiste <b>Nube</b> e introdujiste la clave? Puedes no descargar los modelos locales pesados de abajo: la locución y el reconocimiento irán por OpenRouter."
+    "cloudHint": "¿Elegiste <b>Nube</b> e introdujiste la clave? Puedes no descargar los modelos locales pesados de abajo: la locución y el reconocimiento irán por OpenRouter.",
+    "storageMoveTitle": "Mover modelos a otra carpeta",
+    "storageMoveHint": "Mueve la carpeta de modelos a otra unidad y deja un enlace en su lugar para que las descargas y los motores sigan funcionando.",
+    "storageMovePlaceholder": "Ruta completa de la carpeta de destino",
+    "storageMoveBtn": "Mover carpeta",
+    "storageMoveBack": "Volver a la carpeta del estudio"
   },
   "downloads": {
     "errDiskSpace": "No hay suficiente espacio libre en la carpeta de modelos",

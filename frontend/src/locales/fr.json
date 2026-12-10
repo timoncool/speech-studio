@@ -214,6 +214,13 @@
     "proxyKind": "Type d'une adresse sans schéma",
     "proxySave": "Enregistrer",
     "proxySaved": "Enregistré — s'applique immédiatement",
+    "hfMirrorTitle": "Téléchargements Hugging Face",
+    "hfMirrorOfficial": "Officiel (huggingface.co)",
+    "hfMirrorMirror": "Miroir HF · hf-mirror.com",
+    "hfMirrorHint": "D'où proviennent les modèles et les voix. hf-mirror.com est le miroir chinois de Hugging Face, accessible sans VPN. Une variable d'environnement HF_ENDPOINT définie prime toujours sur ce choix.",
+    "hfMirrorSaved": "Enregistré — les téléchargements passent au miroir aussitôt",
+    "hfMirrorSavedEnv": "Enregistré. HF_ENDPOINT est défini, le miroir est donc utilisé tant que cette variable n'est pas retirée",
+    "hfMirrorSaveFailed": "Impossible d'enregistrer la source : {{detail}}",
     "proxyReachable": "joignable",
     "proxyNotReachable": "injoignable",
     "proxyUrlRequired": "Votre propre proxy a besoin d'une adresse",
@@ -418,7 +425,12 @@
     "noVram": "Ne tiendra pas dans la mémoire vidéo de cette carte : inutile de le télécharger.",
     "noVramShort": "ne tient pas en VRAM",
     "noVramGroup": "Aucune variante ne tient dans la mémoire vidéo de cette carte : faites tourner cette étape sur un serveur ou dans le cloud, avec le préréglage ci-dessus.",
-    "cloudHint": "Vous avez choisi <b>Cloud</b> et saisi la clé ? Inutile de télécharger les gros modèles locaux ci-dessous : la voix et la reconnaissance passeront par OpenRouter."
+    "cloudHint": "Vous avez choisi <b>Cloud</b> et saisi la clé ? Inutile de télécharger les gros modèles locaux ci-dessous : la voix et la reconnaissance passeront par OpenRouter.",
+    "storageMoveTitle": "Déplacer les modèles vers un autre dossier",
+    "storageMoveHint": "Déplace le dossier des modèles sur un autre disque et laisse un lien à sa place afin que les téléchargements et moteurs continuent de fonctionner.",
+    "storageMovePlaceholder": "Chemin complet du dossier de destination",
+    "storageMoveBtn": "Déplacer",
+    "storageMoveBack": "Revenir dans le dossier du studio"
   },
   "downloads": {
     "errDiskSpace": "Espace libre insuffisant dans le dossier des modèles",

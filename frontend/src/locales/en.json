@@ -214,6 +214,13 @@
     "proxyKind": "Type of an address without a scheme",
     "proxySave": "Save",
     "proxySaved": "Saved — applies right away",
+    "hfMirrorTitle": "Hugging Face downloads",
+    "hfMirrorOfficial": "Official (huggingface.co)",
+    "hfMirrorMirror": "HF-Mirror · hf-mirror.com",
+    "hfMirrorHint": "Where model and voice downloads come from. hf-mirror.com is the Chinese mirror of Hugging Face — no VPN needed. A set HF_ENDPOINT environment variable always wins over this choice.",
+    "hfMirrorSaved": "Saved — downloads switch right away",
+    "hfMirrorSavedEnv": "Saved. HF_ENDPOINT is set, so the mirror is used until that variable is removed",
+    "hfMirrorSaveFailed": "Could not save the source: {{detail}}",
     "proxyReachable": "reachable",
     "proxyNotReachable": "not reachable",
     "proxyUrlRequired": "Your own proxy needs an address",
@@ -418,7 +425,12 @@
     "done": "Done",
     "owed": "To start, these are still needed: {{list}}.",
     "error": "Error",
-    "cloudHint": "Picked <b>Cloud</b> and entered the key? You can skip the heavy local models below: voicing and recognition will go through OpenRouter."
+    "cloudHint": "Picked <b>Cloud</b> and entered the key? You can skip the heavy local models below: voicing and recognition will go through OpenRouter.",
+    "storageMoveTitle": "Move models to another folder",
+    "storageMoveHint": "Moves the models folder to another drive and leaves a link in place so downloads and engines keep working.",
+    "storageMovePlaceholder": "Full path to destination folder",
+    "storageMoveBtn": "Move folder",
+    "storageMoveBack": "Back into the studio folder"
   },
   "downloads": {
     "errDiskSpace": "Not enough free space in the models folder",

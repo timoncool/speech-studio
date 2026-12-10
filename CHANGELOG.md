@@ -10,6 +10,9 @@ release notes on GitHub are taken from the release's section.
 
 ### Added
 
+- **HF-Mirror (`hf-mirror.com`) download source in Settings → Network**: users in regions where Hugging Face is slow or blocked can switch model and voice catalogue downloads to HF-Mirror without changing pinned hashes.
+- **Report a problem without a GitHub account**: **Report a problem** in Settings → About opens an in-app form (Bug, Idea, Question) that submits through Studio Hub with automatic log scrubbing and keeps the direct GitHub link beside it.
+- **Move the models folder to another drive**: Settings → Models → Storage can relocate `models/` to another drive while keeping a junction/symlink in place, or move it back into the studio folder.
 - **Chapters, chapter marks and a narrator per chapter** ([#55](https://github.com/timoncool/speech-studio/issues/55)): an imported file can be split into chapters, a chapter break is marked where you need one, and every chapter can speak in its own narrator's voice — a book of several voices no longer needs several projects.
 - **Revoice only a selected phrase of a block**: select the words inside a voiced block that came out wrong and revoice just that fragment — the rest of the block is not generated again.
 - **Keep an imported recording as a block's take**: your own recording (a line read aloud, a fragment from another studio) is taken onto a block as its take directly.

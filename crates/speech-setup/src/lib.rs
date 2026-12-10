@@ -35,6 +35,43 @@ mod installed;
 mod selection;
 pub use installed::component_status;
 pub use selection::component_selection;
+
+/// The mirror of huggingface.co (`hf-mirror.com`), reachable from China without a VPN. Files keep their pinned
+/// revision, size and SHA-256, so the mirror is only a host rewrite.
+pub const HF_MIRROR_HOST: &str = "hf-mirror.com";
+
+static HF_MIRROR: AtomicBool = AtomicBool::new(false);
+
+/// The download source for huggingface.co: true sends every `https://huggingface.co/...` download to the mirror.
+/// Set once at startup from the saved setting (or the HF_ENDPOINT environment variable) and read by the downloader.
+pub fn set_hf_mirror(on: bool) {
+    HF_MIRROR.store(on, Ordering::Relaxed);
+}
+
+/// Whether downloads go to hf-mirror.com instead of huggingface.co.
+pub fn hf_mirror_on() -> bool {
+    HF_MIRROR.load(Ordering::Relaxed)
+}
+
+/// Rewrite `https://huggingface.co/...` to `https://hf-mirror.com/...`, leaving every other URL untouched. Only the
+/// exact host matches: a lookalike such as `huggingface.co.evil.test` keeps its address, and http:// URLs stay.
+pub fn mirror_url(url: &str) -> String {
+    const PREFIX: &str = "https://huggingface.co/";
+    match url.strip_prefix(PREFIX) {
+        Some(rest) => format!("https://{HF_MIRROR_HOST}/{rest}"),
+        None => url.to_string(),
+    }
+}
+
+/// The download address with the mirror applied when it is on: non-HF URLs borrow the caller's &str, so the
+/// downloader keeps taking &str without allocating or changing types on the unchanged path.
+fn download_url<'a>(url: &'a str, mirrored: &'a str) -> &'a str {
+    if hf_mirror_on() {
+        mirrored
+    } else {
+        url
+    }
+}
 use installed::{archive_installed, file_installed, is_program};
 #[cfg(windows)]
 pub mod dll_imports;
@@ -2783,6 +2820,8 @@ fn dl_proxy(url: &reqwest::Url) -> Result<ureq::Proxy, String> {
 /// Размер файла + поддержка byte-range: 1-байтовый ranged-пробник. HF CDN (в т.ч. Xet-CAS) отдаёт 206 +
 /// content-range на ureq-запрос (reqwest/curl-UA CAS душит 403). Сетевой сбой — повтор с паузой.
 fn probe(agent: &ureq::Agent, url: &str, stop: &dyn Fn() -> bool) -> Result<(u64, bool), DlError> {
+    let mirrored = mirror_url(url);
+    let url = download_url(url, &mirrored);
     let mut last = String::new();
     for attempt in 0..RETRIES {
         match probe_once(agent, url, stop) {
@@ -2847,6 +2886,8 @@ fn download_range(
     abort: &Arc<AtomicBool>,
     done: &Arc<Mutex<File>>,
 ) -> Result<(), DlError> {
+    let mirrored = mirror_url(url);
+    let url = download_url(url, &mirrored);
     let stop = || abort.load(Ordering::Relaxed);
     let want = end - start + 1;
     let mut last = String::new();
@@ -2936,6 +2977,8 @@ fn download_whole(
     downloaded: &Arc<AtomicU64>,
     abort: &Arc<AtomicBool>,
 ) -> Result<(), DlError> {
+    let mirrored = mirror_url(url);
+    let url = download_url(url, &mirrored);
     use std::io::Write;
     let stop = || abort.load(Ordering::Relaxed);
     let mut last = String::new();
@@ -3741,6 +3784,31 @@ pub fn remove_retired_whisper(repo_root: &Path) {
 
 #[cfg(test)]
 mod tests {
+
+    /// mirror_url rewrites only exact https://huggingface.co/ URLs; lookalikes and other hosts stay untouched.
+    #[test]
+    fn mirror_url_rewrites_only_the_exact_huggingface_host() {
+        assert_eq!(
+            crate::mirror_url("https://huggingface.co/tts-models/resolve/abc/f.wav"),
+            "https://hf-mirror.com/tts-models/resolve/abc/f.wav"
+        );
+        assert_eq!(crate::mirror_url("https://huggingface.co"), "https://huggingface.co");
+        assert_eq!(crate::mirror_url("https://huggingface.co.evil.test/x"), "https://huggingface.co.evil.test/x");
+        assert_eq!(crate::mirror_url("https://not-huggingface.co/x"), "https://not-huggingface.co/x");
+        assert_eq!(crate::mirror_url("http://huggingface.co/x"), "http://huggingface.co/x");
+        assert_eq!(crate::mirror_url("https://github.com/x/y.zip"), "https://github.com/x/y.zip");
+    }
+
+    #[test]
+    fn the_mirror_flag_gates_the_rewrite() {
+        crate::set_hf_mirror(true);
+        assert!(crate::hf_mirror_on());
+        assert_eq!(download_url("https://huggingface.co/a/b", &crate::mirror_url("https://huggingface.co/a/b")), "https://hf-mirror.com/a/b");
+        assert_eq!(download_url("https://github.com/x/y.zip", &crate::mirror_url("https://github.com/x/y.zip")), "https://github.com/x/y.zip");
+        crate::set_hf_mirror(false);
+        assert!(!crate::hf_mirror_on());
+        assert_eq!(download_url("https://huggingface.co/a/b", &crate::mirror_url("https://huggingface.co/a/b")), "https://huggingface.co/a/b");
+    }
 
     #[test]
     fn completion_and_removal_hooks_keep_the_component_claimed() {

@@ -214,6 +214,13 @@
     "proxyKind": "无协议前缀地址的类型",
     "proxySave": "保存",
     "proxySaved": "已保存——立即生效",
+    "hfMirrorTitle": "Hugging Face 下载",
+    "hfMirrorOfficial": "官方 (huggingface.co)",
+    "hfMirrorMirror": "镜像 HF · hf-mirror.com",
+    "hfMirrorHint": "模型与语音的下载来源。hf-mirror.com 是 Hugging Face 的中国镜像，无需 VPN。设置了环境变量 HF_ENDPOINT 时始终优先于这里的选项。",
+    "hfMirrorSaved": "已保存——下载立即切换",
+    "hfMirrorSavedEnv": "已保存。已设置 HF_ENDPOINT，因此会一直用镜像，直到移除该变量",
+    "hfMirrorSaveFailed": "无法保存来源：{{detail}}",
     "proxyReachable": "可访问",
     "proxyNotReachable": "无法访问",
     "proxyUrlRequired": "自定义代理需要填写地址",
@@ -418,7 +425,12 @@
     "noVram": "此显卡的显存放不下它，无需下载。",
     "noVramShort": "显存放不下",
     "noVramGroup": "没有任何变体能放进此显卡的显存：请用上方预设在服务器或云端运行此阶段。",
-    "cloudHint": "选择了<b>云端</b>并填写了密钥？下方的大型本地模型可以不下载：配音和识别将通过 OpenRouter 进行。"
+    "cloudHint": "选择了<b>云端</b>并填写了密钥？下方的大型本地模型可以不下载：配音和识别将通过 OpenRouter 进行。",
+    "storageMoveTitle": "将模型移动到其他文件夹",
+    "storageMoveHint": "将 models 文件夹移动到其他磁盘并在原位置保留链接，下载和引擎均可继续正常工作。",
+    "storageMovePlaceholder": "目标文件夹的完整路径",
+    "storageMoveBtn": "移动文件夹",
+    "storageMoveBack": "移回工作室文件夹"
   },
   "downloads": {
     "errDiskSpace": "模型文件夹所在磁盘空间不足",

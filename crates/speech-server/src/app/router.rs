@@ -36,6 +36,7 @@ pub fn build_router(state: AppState) -> Router {
     let api = Router::new()
         .route("/health", get(service::health))
         .route("/engine/capabilities", get(capabilities))
+        .route("/settings/hf-mirror", axum::routing::put(set_hf_mirror_source))
         .route(
             "/engine/server/key",
             get(secrets_api::server_key_settings)

@@ -214,6 +214,13 @@
     "proxyKind": "Tipo de um endereço sem esquema",
     "proxySave": "Salvar",
     "proxySaved": "Salvo — vale na hora",
+    "hfMirrorTitle": "Downloads do Hugging Face",
+    "hfMirrorOfficial": "Oficial (huggingface.co)",
+    "hfMirrorMirror": "Espelho HF · hf-mirror.com",
+    "hfMirrorHint": "De onde vêm os downloads de modelos e vozes. hf-mirror.com é o espelho chinês do Hugging Face, funciona sem VPN. Uma variável de ambiente HF_ENDPOINT definida sempre prevalece sobre esta escolha.",
+    "hfMirrorSaved": "Salvo — os downloads mudam na hora",
+    "hfMirrorSavedEnv": "Salvo. HF_ENDPOINT está definido, então o espelho é usado até a variável ser removida",
+    "hfMirrorSaveFailed": "Não foi possível salvar a origem: {{detail}}",
     "proxyReachable": "acessível",
     "proxyNotReachable": "inacessível",
     "proxyUrlRequired": "Um proxy próprio precisa de um endereço",
@@ -418,7 +425,12 @@
     "noVram": "Não cabe na memória de vídeo desta placa, então não vale a pena baixá-lo.",
     "noVramShort": "não cabe na VRAM",
     "noVramGroup": "Nenhuma variante cabe na memória de vídeo desta placa: rode esta etapa em um servidor ou na nuvem, com a predefinição acima.",
-    "cloudHint": "Escolheu <b>Nuvem</b> e informou a chave? Pode pular os modelos locais pesados abaixo: a locução e o reconhecimento passarão pelo OpenRouter."
+    "cloudHint": "Escolheu <b>Nuvem</b> e informou a chave? Pode pular os modelos locais pesados abaixo: a locução e o reconhecimento passarão pelo OpenRouter.",
+    "storageMoveTitle": "Mover modelos para outra pasta",
+    "storageMoveHint": "Move a pasta de modelos para outra unidade e deixa uma ligação no local para que as transferências e motores continuem a funcionar.",
+    "storageMovePlaceholder": "Caminho completo da pasta de destino",
+    "storageMoveBtn": "Mover pasta",
+    "storageMoveBack": "Voltar para a pasta do estúdio"
   },
   "downloads": {
     "errDiskSpace": "Não há espaço livre suficiente na pasta de modelos",

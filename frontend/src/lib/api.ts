@@ -415,6 +415,9 @@ export type ProxyMode = "system" | "custom" | "off";
 export type ProxyKind = "http" | "https" | "socks5" | "socks4";
 export type ProxySettings = { mode: ProxyMode; kind: ProxyKind; on: boolean; url: string; password_set: boolean; problem: string | null };
 export type ProxyProbe = { ok: boolean; hf?: boolean; openrouter?: boolean; hf_error?: string | null; openrouter_error?: string | null; error?: string };
+// Источник загрузки huggingface.co: official (huggingface.co) или mirror (hf-mirror.com, без VPN из Китая).
+export type HfMirror = "official" | "mirror";
+export type HfMirrorState = { hf_mirror: HfMirror; applied: boolean };
 // Модель каталога OpenRouter: цены — строки USD за единицу (токен), как у OpenRouter.
 export type OrPricing = { prompt?: string; completion?: string; image?: string; audio?: string; request?: string };
 export type OrModel = { id: string; name: string; context_length?: number | null; pricing?: OrPricing | null; input_modalities?: string[]; voices?: string[] };
@@ -464,6 +467,9 @@ export const api = {
   // Прокси: адрес без пароля + флаг. password: нет поля — оставить сохранённый, null — удалить, строка — заменить.
   proxySettings: () => getJson<ProxySettings>("/engine/proxy/settings"),
   saveProxy: (form: { mode?: ProxyMode; kind?: ProxyKind; url?: string; password?: string | null }) => sendCoded<ProxySettings>("PUT", "/engine/proxy/settings", form),
+  // Источник загрузки huggingface.co: PUT /settings/hf-mirror {source}.HF_ENDPOINT всегда перекрывает сохранённое.
+  hfMirror: () => getJson<HfMirrorState>("/settings/hf-mirror"),
+  setHfMirror: (source: HfMirror) => sendCoded<HfMirrorState>("PUT", "/settings/hf-mirror", { source }),
   // Каталог OpenRouter (кэш на сервере, ключ не нужен): модели стадии, сводка, обновление из сети.
   openrouterModels: (kind: OrModelKind) => getJson<{ models: OrModel[]; refreshed_at: number }>(`/engine/openrouter/models?kind=${kind}`),
   openrouterCatalog: () => getJson<OrCatalog>("/engine/openrouter/catalog"),
