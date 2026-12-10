@@ -8,6 +8,8 @@ export function deferredSave(delay: number) {
   let waiting: (() => Promise<void>) | null = null;
   /** The save this saver started and has not seen finish, if any: a saver runs its saves one at a time. */
   let running: Promise<void> | null = null;
+  /** The wait generation: `cancel` drops the failure of the save it canceled, so its stale snapshot is not retried. */
+  let generation = 0;
 
   const run = async (): Promise<void> => {
     if (running) await running;
@@ -18,13 +20,15 @@ export function deferredSave(delay: number) {
     const task = waiting;
     waiting = null;
     if (!task) return;
+    const attemptGeneration = generation;
     const attempt = task();
     running = attempt;
     try {
       await attempt;
     } catch (e) {
       // Несохранённая правка остаётся ждать: иначе следующее закрытие увидит пустой flush и закроет окно, бросив её.
-      if (!waiting) waiting = task;
+      // Отменённая `cancel` правка — нет: её состояние уже не то, что надо сохранить.
+      if (attemptGeneration === generation && !waiting) waiting = task;
       throw e;
     } finally {
       if (running === attempt) running = null;
@@ -49,8 +53,12 @@ export function deferredSave(delay: number) {
     },
     /** Save what waits now and wait for the save in flight; a failed save rejects. */
     flush,
-    /** Forget a wait that has not started: the state it would save is no longer the one to save. */
+    /**
+     * Forget a wait that has not started and drop a running save's failure: the state both would save is no longer the
+     * one to save (a foreign change made it stale), so neither may come back with a retry.
+     */
     cancel() {
+      generation += 1;
       if (timer !== null) {
         window.clearTimeout(timer);
         timer = null;

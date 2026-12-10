@@ -348,22 +348,29 @@ pub fn apply(text: &str, entries: &[Entry], scope: &Scope, phonemes_ok: bool) ->
     let compiled = compiled(entries);
     let mut segs = segments(text);
     let mut res = Applied::default();
-    // Слово из замены само может сработать записью ниже, поэтому список записей для проверки собирается по тексту,
-    // каким он стал: это дешевле, чем перебирать словарь в сотню тысяч слов после каждой замены.
-    let mut from = 0;
-    loop {
-        // Кандидаты ищутся по каждому свободному куску отдельно: замена может убрать разделитель, и тогда соседние
-        // куски слились бы в слово, которого в тексте нет, а выражение следующей записи проверяет куски по границам,
-        // которые у него действительно есть.
+    // Кандидаты ищутся по каждому свободному куску отдельно: замена может убрать разделитель, и тогда соседние куски
+    // слились бы в слово, которого в тексте нет, а выражение следующей записи проверяет куски по границам, которые у
+    // него действительно есть. Список собирается заново только после замены: без неё свободные куски те же.
+    let candidates_of = |segs: &[(String, bool)]| {
         let mut candidates = Vec::new();
-        for (seg, free) in &segs {
+        for (seg, free) in segs {
             if *free {
                 candidates.extend(compiled.candidates(&seg.to_lowercase()));
             }
         }
         candidates.sort_unstable();
         candidates.dedup();
-        let Some(index) = candidates.into_iter().find(|index| *index >= from) else { break };
+        candidates
+    };
+    let mut candidates = candidates_of(&segs);
+    // `from` — первая ещё не проверенная запись, `cursor` ведёт по собранному списку.
+    let (mut from, mut cursor) = (0usize, 0usize);
+    loop {
+        while cursor < candidates.len() && candidates[cursor] < from {
+            cursor += 1;
+        }
+        let Some(&index) = candidates.get(cursor) else { break };
+        cursor += 1;
         from = index + 1;
         let slot = &compiled.slots[index];
         let e = &slot.entry;
@@ -382,9 +389,9 @@ pub fn apply(text: &str, entries: &[Entry], scope: &Scope, phonemes_ok: bool) ->
             }
         };
         let mut next: Vec<(String, bool)> = Vec::new();
-        for (seg, free) in segs {
-            if !free {
-                next.push((seg, false));
+        for (seg, free) in &segs {
+            if !*free {
+                next.push((seg.clone(), false));
                 continue;
             }
             let mut last = 0;
@@ -414,7 +421,14 @@ pub fn apply(text: &str, entries: &[Entry], scope: &Scope, phonemes_ok: bool) ->
                 next.push((seg[last..].to_string(), true));
             }
         }
+        // Слово из замены само может сработать записью ниже, поэтому список для проверки собирается по тексту, каким
+        // он стал: без замены он тот же, и собирать его на каждой отключённой записи незачем.
+        let changed = next != segs;
         segs = next;
+        if changed {
+            candidates = candidates_of(&segs);
+            cursor = 0;
+        }
     }
     res.text = segs.into_iter().map(|(s, _)| s).collect();
     res
@@ -688,6 +702,20 @@ mod tests {
     fn a_removed_separator_keeps_the_free_segments_a_later_rule_checks() {
         let r = apply("foo-bar", &[e("regex", "-", ""), e("word", "bar", "BAZ")], &ANY, false);
         assert_eq!(r.text, "fooBAZ");
+    }
+
+    #[test]
+    fn rules_that_cannot_fire_do_not_change_the_order_of_the_ones_that_do() {
+        // отключённая, чужая по голосу и сломанная записи ничего не меняют, а записи ниже применяются в своём порядке
+        let mut disabled = e("regex", "(foo)", "bar");
+        disabled.enabled = false;
+        let mut for_anna = e("word", "кот", "котик");
+        for_anna.voice = "Anna".into();
+        let entries = [disabled, for_anna, e("regex", "(", "x"), e("word", "кот", "кис")];
+        let r = apply("кот и кот", &entries, &ANY, false);
+        assert_eq!(r.text, "кис и кис", "the first applicable rule replaces every occurrence");
+        assert_eq!(r.hits.len(), 2);
+        assert_eq!(r.broken.len(), 1, "the broken rule is named once");
     }
 
     #[test]

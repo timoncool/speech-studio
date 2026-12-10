@@ -107,4 +107,24 @@ describe("a save put off until the changes stop", () => {
     await expect(save.flush()).rejects.toThrow("disk full");
     await expect(save.flush(), "a failed save stays for the next attempt").rejects.toThrow("disk full");
   });
+
+  it("does not revive a failed save that a foreign change canceled", async () => {
+    const save = deferredSave(100);
+    let attempts = 0;
+    let release!: () => void;
+    save.schedule(async () => {
+      attempts += 1;
+      await new Promise<void>((resolve) => { release = resolve; });
+      throw new Error("project changed");
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    // the conflict handler cancels the stale snapshot and reads the project again: the rejected save must not wait
+    save.cancel();
+    let failed: unknown = null;
+    const flushing = save.flush().catch((e: unknown) => { failed = e; });
+    release();
+    await flushing;
+    expect(failed).toBeInstanceOf(Error);
+    expect(attempts, "the canceled snapshot is not sent again").toBe(1);
+  });
 });

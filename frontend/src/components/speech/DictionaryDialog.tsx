@@ -115,11 +115,14 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
     speechApi.projectDictionary(pid).then((r) => setProjectEntries(r.entries), (e: unknown) => setError(errorText(e)));
   }, [pid]);
   // Чужое сохранение: список окна устарел, а PUT словаря заменяет его целиком. Перед перечитыванием отменяем
-  // отложенную запись, иначе она вернула бы устаревший список поверх чужой правки.
+  // отложенную запись, иначе она вернула бы устаревший список поверх чужой правки; и до ответа список закрыт, чтобы
+  // правка, начатая под старый список, не попала в PUT.
   const reloadProject = useCallback(() => {
     projectSave.current.cancel();
+    dirtyProject.current = false;
+    setProjectEntries(null);
     speechApi.projectDictionary(pid).then(
-      (r) => { dirtyProject.current = false; setProjectEntries(r.entries); },
+      (r) => setProjectEntries(r.entries),
       (e: unknown) => setError(errorText(e)),
     );
   }, [pid]);
