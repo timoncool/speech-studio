@@ -47,6 +47,10 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   const read = useRef(0);
   /** The revision the installed state was read at: a save names it, so a save the window has not read is refused. */
   const baseRev = useRef<number | undefined>(projectRev(pid));
+  /** Saves of this window on their way: a read of the project must not replace the state they are about to put. */
+  const busy = useRef(0);
+  /** A read that came while a save was on its way: the project is read again once it ends. */
+  const refreshMissed = useRef(false);
   const [history, setHistory] = useState({ undo: 0, redo: 0 });
   const counted = () => setHistory({ undo: past.current.length, redo: future.current.length });
 
@@ -55,6 +59,8 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     const seen = latest.current;
     doc.get(pid).then(
       ({ project: p, rev }) => {
+        // a save of this window is on its way: its answer is newer than this read, which would bring the state before it
+        if (busy.current > 0) { refreshMissed.current = true; return; }
         // a newer read has answered, or an edit was made while this one was on its way: it is newer than this answer
         if (started !== read.current || latest.current !== seen) return;
         latest.current = p;
@@ -68,7 +74,7 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   /** Read the project again for a change made behind this window (its dictionary changed the blocks' statuses): a status
    * refresh needs no save, and it waits while an edit's own save has not started, so it cannot replace that edit. */
   const refresh = useCallback(() => {
-    if (timer.current) return;
+    if (timer.current || busy.current > 0) { refreshMissed.current = true; return; }
     load();
   }, [load]);
   useEffect(() => { past.current = []; future.current = []; load(); }, [load]);
@@ -78,6 +84,7 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
     const p = latest.current;
     if (!p) return;
+    busy.current += 1;
     setSaving(true);
     try {
       const { project: saved, rev } = await doc.put(pid, p, baseRev.current);
@@ -89,7 +96,12 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     } catch (e) {
       if (e instanceof ApiError && e.code === "project_changed") { setError(i18n.t("speech.changedElsewhere")); load(); }
       else setError(errorText(e));
-    } finally { setSaving(false); }
+    } finally {
+      setSaving(false);
+      busy.current -= 1;
+      // the read that came while this save was on its way is made now that the server has the save
+      if (busy.current === 0 && refreshMissed.current) { refreshMissed.current = false; load(); }
+    }
   }, [pid, load, doc]);
 
   const schedule = useCallback(() => {
@@ -142,5 +154,6 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
 
   return { project, error, saving, edit, undo, redo, canUndo: history.undo > 0, canRedo: history.redo > 0, reload: load, refresh, flush: save };
 }
+
 
 
