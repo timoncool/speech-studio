@@ -256,7 +256,17 @@ fn first_word(e: &Entry) -> Option<String> {
         return None;
     }
     let word = word_runs(&e.find).next().filter(|word| e.find.starts_with(*word))?;
+    // a hint is only safe when its letters fold one to one: an uppercase letter that expands to two (`ᾀ` -> `ἈΙ`) keeps a
+    // different hint than the lowercase while the expression matches both, and the rule would never be looked up
+    if !word.chars().all(simple_case) {
+        return None;
+    }
     Some(fold_key(word).into_owned())
+}
+
+/// A letter whose case maps to one letter in both directions, so a folded word is a safe index hint for it.
+fn simple_case(ch: char) -> bool {
+    ch.to_lowercase().count() == 1 && ch.to_uppercase().count() == 1
 }
 
 /// Подстановка REX: `$N` и `\N` — группы, `\U…\E`, `\L…\E` — регистр до конца или до `\E`, `\u`, `\l` — следующая буква.
@@ -759,6 +769,15 @@ mod tests {
         assert_eq!(apply("בָ", &entries, &ANY, false).text, "бет\u{05b8}");
         assert_eq!(counts("בָ", &entries), [("ב".to_string(), 1)]);
         assert_eq!(first_word(&entries[0]), Some("ב".to_string()), "the hint is the same word the expression matches");
+    }
+
+    #[test]
+    fn a_letter_whose_case_folds_to_two_letters_is_still_found() {
+        // `ᾀ` and `ᾈ` have two-letter uppercase expansions while the case-insensitive expression matches both: the folded
+        // word is no safe hint, so the rule is checked on every text instead of being skipped
+        let entry = e("word", "ᾀ", "альфа");
+        assert_eq!(apply("ᾈ", std::slice::from_ref(&entry), &ANY, false).text, "альфа");
+        assert_eq!(counts("ᾈ", std::slice::from_ref(&entry)), [("ᾀ".to_string(), 1)]);
     }
 
     #[test]

@@ -83,7 +83,8 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
       const { project: saved, rev } = await doc.put(pid, p, baseRev.current);
       if (latest.current === p) { latest.current = saved; setProject(saved); }
       else setProject((cur) => (cur ? doc.keep(cur, saved) : cur));
-      baseRev.current = rev;
+      // a read installed after this save started may already name a newer revision: the save's own answer cannot lower it
+      if (rev !== undefined) baseRev.current = Math.max(baseRev.current ?? 0, rev);
       setError(null);
     } catch (e) {
       if (e instanceof ApiError && e.code === "project_changed") { setError(i18n.t("speech.changedElsewhere")); load(); }
