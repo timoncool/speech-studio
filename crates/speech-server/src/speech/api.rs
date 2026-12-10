@@ -612,25 +612,23 @@ pub async fn own_ref(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(Str
 }
 
 /// The imported recording kept as the block's own take: the recording's text becomes the block's text and the file is
-/// written as the take whose key names that text, made active unless the block is pinned. The key is taken after the text
-/// is in the project, so a kept take is not left stale.
+/// written as the take whose key names that text, made active unless the block is pinned. The key is taken for the text and
+/// reference the block will carry before it holds them, and the block is changed only after the take is written, so a failed
+/// write leaves it as it was.
 fn keep_recording(p: &SpeechPaths, pid: &str, bid: &str, file: &str, text: &str, whole: bool, samples: &[f32], sr: u32) -> Result<u32, String> {
     crate::speech::edit(&p.workspace, pid, |project| -> Result<u32, String> {
-        let (voice_name, engine_name) = {
-            let found = project.blocks().find(|b| b.id == bid).ok_or_else(|| t!("speech-no-block", id = bid.to_string()))?;
-            (project.voice_of(found).unwrap_or_default(), project.engine_of(found).to_string())
-        };
-        {
-            let block = project.block_mut(bid).ok_or_else(|| t!("speech-no-block", id = bid.to_string()))?;
-            block.text = text.to_string();
-            block.own_ref = Some(sp::OwnRef { file: file.to_string(), text: text.to_string(), whole });
-        }
-        let key = speech_jobs::keys(p, project).remove(bid).unwrap_or_default();
-        let block = project.block_mut(bid).ok_or_else(|| t!("speech-no-block", id = bid.to_string()))?;
-        let n = block.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
+        let found = project.blocks().find(|b| b.id == bid).cloned().ok_or_else(|| t!("speech-no-block", id = bid.to_string()))?;
+        let (voice_name, engine_name) = (project.voice_of(&found).unwrap_or_default(), project.engine_of(&found).to_string());
+        let reference = sp::OwnRef { file: file.to_string(), text: text.to_string(), whole };
+        let mut probe = found.clone();
+        probe.text = text.to_string();
+        probe.own_ref = Some(reference.clone());
+        let key = speech_jobs::key_for_text(p, project, &probe, text);
+        let n = found.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
         let name = format!("{bid}-{n}.flac");
         let path = speech_jobs::takes_dir(p, pid).join(&name);
         speech_jobs::write_flac(samples, &path)?;
+        let (fit_lead, fit_over) = speech_jobs::kept_fit(project, &found, samples.len() as f64 / sr as f64);
         let mut take = sp::Take::default();
         take.n = n;
         take.file = name;
@@ -642,6 +640,11 @@ fn keep_recording(p: &SpeechPaths, pid: &str, bid: &str, file: &str, text: &str,
         take.voice = voice_name;
         take.engine = engine_name;
         take.bytes = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
+        take.fit_lead = fit_lead;
+        take.fit_over = fit_over;
+        let block = project.block_mut(bid).ok_or_else(|| t!("speech-no-block", id = bid.to_string()))?;
+        block.text = text.to_string();
+        block.own_ref = Some(reference);
         block.takes.push(take);
         if block.pinned.is_none() {
             block.active = Some(n);
@@ -777,6 +780,40 @@ mod take_tests {
         assert_eq!(take.bytes, std::fs::metadata(speech_jobs::takes_dir(&p, pid).join(&take.file)).unwrap().len());
         assert_eq!(sp::status(block, &take.key), "ready", "a kept recording is not stale");
         assert!(speech_jobs::export_check(&p, pid, &project).is_empty(), "the kept recording exports: {:?}", speech_jobs::export_check(&p, pid, &project));
+    }
+
+    /// A recording longer than the block's cue is kept as it was made, marked as overflowing and named by the export
+    /// instead of sliding the block after it silently.
+    #[test]
+    fn a_kept_recording_longer_than_its_cue_is_marked_as_over() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let pid = "pid";
+        let mut project = sp::from_text("Книга", "Старый текст.", "Рассказчик");
+        let mut next = project.chapters[0].blocks[0].clone();
+        next.id = sp::new_id();
+        next.text = "Дальше.".into();
+        next.start = Some(2.5);
+        next.end = Some(3.5);
+        next.takes.clear();
+        next.active = None;
+        project.chapters[0].blocks[0].start = Some(0.0);
+        project.chapters[0].blocks[0].end = Some(2.0);
+        project.chapters[0].blocks.push(next);
+        project.settings.timeline = true;
+        project.settings.max_stretch = 1.1;
+        project.settings.lead_into_silence = false;
+        let bid = project.chapters[0].blocks[0].id.clone();
+        crate::speech::save(&p.workspace, pid, &project).unwrap();
+        let sr = 24_000;
+        let samples = quiet_speech(sr);
+        let n = keep_recording(&p, pid, &bid, "rec.wav", "Новый текст записи.", false, &samples, sr).unwrap();
+        let project = crate::speech::load(&p.workspace, pid).unwrap();
+        let block = project.blocks().find(|b| b.id == bid).unwrap();
+        let take = block.takes.iter().find(|t| t.n == n).unwrap();
+        assert!(take.fit_over, "three seconds do not fit a two second cue: {:?}", take.fit_lead);
+        assert_eq!(take.duration, samples.len() as f64 / sr as f64, "the recording stays as it was made");
+        assert!(speech_jobs::export_check(&p, pid, &project).iter().any(|x| x["block"] == bid.as_str() && x["state"] == "duration"), "the export names the overflowing recording");
     }
 }
 
