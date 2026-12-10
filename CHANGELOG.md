@@ -9,19 +9,12 @@ release notes on GitHub are taken from the release's section.
 ### Fixed
 
 - **A written pause is not little speech and not a pause to mend**: the sound flags measured the whole take, so «Спокойной ночи. [pause 5s]» was noted as «мало речи», «пауза внутри» and «слишком длинный», and those notes fed the second-opinion check that called a right take «каша». The flags now leave the written pause out: speaking time, pause length and word length are judged on the words alone (the pause is still reported when it is longer than the one asked for).
-
 - **A written pause is no runaway of the model**: a take carries the silence the text asks for (`[pause 5s]`), but the take-level defect check compared the whole file length with the words alone — a right take of «Спокойной ночи.» with a 5 s pause was flagged «модель не остановилась» (and a short phrase as «каша»). The defect check now measures the words only, leaving the written pause out of the runaway and cutoff limits.
-
 - **A word beside a written pause is not stretched**: recognition hands the pause written in the text (`[pause 3s]`) to the word before it, so «конца.» measured 3.3 s and the take failed as a stretched word although the speech was right; the stretch allowance now covers the written pause (up to 3 s), as the gap allowance already did, and a long pause no longer fails a correct take.
-
 - **A label pasted with a timestamp is not speech**: `[09. 12. 2026 20:11] alexey t:` from a chat export was read aloud after the bracketed timestamp and heard as a stretched word, which kept a right take failed; a label at the start of a piece that began with a bracketed note is now left out of the engine text together with the note, while a colon in ordinary speech stays.
-
 - **A long direction in square brackets is a note, not speech**: the text handed to the engine removed bracketed notes only up to 80 characters, so a longer direction like «[speaking very slowly, softly, with heartfelt gratitude, with standard Russian pronunciation]» was read aloud, counted by the check and made the take fail (stretched word, gap) — a pasted block could not pass the check. Bracketed notes up to 300 characters are now left out of the engine text, and the verdict is built from that text, so only the speech is voiced and judged.
-
 - **A take is checked against the words that are said, not the notes beside them**: direction in square brackets and timestamps or author labels pasted from a chat are not spoken by the engine, but the recognition check counted them as missed words — a right take showed WER 53% and «пропущено 25» and the block was marked failed after a text edit. The verdict is now built from the text the engine is given (adapter-cleaned, stress marks the engine adds are not letters), and a take voiced from a text that has changed since is left stale instead of failed: voicing the block anew is what mends it.
-
 - **A take whose edges moved is checked again**: the quality verdict stayed on a take after its `cut` changed, so a false defect could travel into the report with the new edges; moving the edges now drops the old verdict and the take is checked anew (#37).
-
 - **A take that ends with silence is not a defect**: the check measured the tail by the file's length, so the engine's padding and a pause the text asked for were reported as «звук после последнего слова», and a phrase with an ellipsis as a stretched word; the tail is now measured where the sound ends, within the part of the take the project uses, and a pause the text asks for (an ellipsis means 0.8 s) is allowed by the check (#37).
 
 ## 0.5.0 — 2026-11-10

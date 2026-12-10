@@ -516,9 +516,8 @@ pub fn pace_of(speed: f64) -> f64 {
 
 /// Дефект синтеза по сэмплам: разнос, обрыв, тишина, гул (пороги Dub, подобраны на 149 клипах QC-прогона),
 /// клиппинг и щелчок в конце (open-tts-eval). `pace` — во сколько раз заказанный темп растягивает речь (1 — обычный
-/// темп, 2 — вдвое медленнее, 0,5 — вдвое быстрее): пределы обрыва и разноса идут за ним.
-/// The defects of a finished phrase: `pause_secs` is the silence the text asks for inside the take (a written
-/// `[pause 5s]`), so it is no runaway of the model and no cutoff — only the words are judged.
+/// темп, 2 — вдвое медленнее, 0,5 — вдвое быстрее): пределы обрыва и разноса идут за ним. `pause_secs` — тишина,
+/// которую текст задаёт внутри дубля (`[pause 5s]`): она не разнос и не обрыв модели, судят только слова.
 pub fn defect(samples: &[f32], sr: i32, chars: usize, lang: &str, pace: f64, pause_secs: f64) -> Option<&'static str> {
     if sr <= 0 || samples.is_empty() {
         return Some("silence");
@@ -940,7 +939,9 @@ mod tests {
         take.extend(std::iter::repeat_n(0.0, sr as usize * 5));
         assert_eq!(defect(&take, sr, 16, "ru", 1.0, 0.0), Some("runaway"), "without the written pause the take is too long");
         assert_eq!(defect(&take, sr, 16, "ru", 1.0, 5.0), None, "the written pause explains the length, so the words are judged alone");
-        assert_eq!(defect(&take, sr, 16, "ru", 1.0, 5.0), None, "and the words are long enough for no cutoff");
+        // 60 characters need at least 2.7 s: the 6.4 s file hides it, the 1.4 s of words do not
+        assert_eq!(defect(&take, sr, 60, "ru", 1.0, 0.0), None, "without the pause the file is long enough");
+        assert_eq!(defect(&take, sr, 60, "ru", 1.0, 5.0), Some("cutoff"), "the written pause leaves 1.4 s for 60 characters");
     }
 
     /// A Chinese phrase in a project of language «auto» is paced as Chinese: 40 ideographs read in 9 s were a «runaway»
