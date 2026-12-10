@@ -15,10 +15,28 @@ type Doc<T> = {
   put: (pid: string, project: T, base?: number) => Promise<T>;
   /** What of the saved answer the window takes while newer local edits wait to be saved. */
   keep: (cur: T, saved: T) => T;
+  /** The server's own changes (a job's take, its active choice) carried into a locally edited state whose read was not
+   * taken: an edit of a name or a setting is no reason to drop them. */
+  merge: (cur: T, read: T) => T;
 };
 
-const SPEECH: Doc<SpeechProject> = { get: speechApi.get, put: speechApi.put, keep: (cur, saved) => ({ ...cur, status: saved.status }) };
-const LISTEN: Doc<ListenProject> = { get: listenApi.get, put: listenApi.put, keep: (cur) => cur };
+const SPEECH: Doc<SpeechProject> = {
+  get: speechApi.get,
+  put: speechApi.put,
+  keep: (cur, saved) => ({ ...cur, status: saved.status }),
+  merge: (cur, read) => {
+    const server = new Map(read.chapters.flatMap((c) => c.blocks.map((b) => [b.id, b] as const)));
+    const chapters = cur.chapters.map((c) => ({
+      ...c,
+      blocks: c.blocks.map((b) => {
+        const r = server.get(b.id);
+        return r ? { ...b, takes: r.takes, active: b.active ?? r.active, pinned: b.pinned ?? r.pinned } : b;
+      }),
+    }));
+    return { ...cur, chapters, status: read.status };
+  },
+};
+const LISTEN: Doc<ListenProject> = { get: listenApi.get, put: listenApi.put, keep: (cur) => cur, merge: (cur) => cur };
 
 /**
  * One speech project in the window: read, edited locally, saved after a short pause (a PUT with the revision the
@@ -80,8 +98,17 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
       (p) => {
         // a replacement or a newer read has answered since this one started: its project is the one to keep
         if (at !== epoch.current || started !== read.current) return;
-        // an edit made while the read was on its way is newer than the read: it, not the server copy, is what to save
-        if (latest.current !== seen) return;
+        // an edit made while the read was on its way is newer than the read, but the read may carry this window's own
+        // job's take or its active choice: merge those into the edited state instead of dropping them, or the next save
+        // (accepted over the job's, same window) would remove the take's association
+        if (latest.current !== seen) {
+          if (latest.current) {
+            const merged = doc.merge(latest.current, p);
+            latest.current = merged;
+            setProject(merged);
+          }
+          return;
+        }
         latest.current = p;
         setProject(p);
         setError(null);
@@ -161,6 +188,8 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
    * whose pause runs out), and an edit made while the last save runs can start a new timer without touching the queue:
    * the drain goes on until neither is left. */
   const settle = useCallback(async (): Promise<void> => {
+    // a failed save left an unsaved snapshot: a new attempt saves it again instead of replaying the cached failure
+    if (failure.current) await save();
     for (;;) {
       if (timer.current) {
         await save();
