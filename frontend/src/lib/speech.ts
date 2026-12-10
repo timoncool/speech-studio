@@ -1,4 +1,4 @@
-import { BASE, coded, postCoded, sendCoded, getCoded, getCodedPolled, type VoiceAge, type VoiceGender } from "./api";
+import { BASE, WINDOW_ID, coded, postCoded, sendCoded, getCoded, getCodedPolled, type VoiceAge, type VoiceGender } from "./api";
 
 export type Take = {
   n: number; file: string; duration: number; seed: number; temperature: number; key: string; created: number;
@@ -84,7 +84,9 @@ export type SpeechSettings = {
   pause_same_ms: number; pause_switch_ms: number; loudness: Loudness; qc: QcSettings; auto_stress: boolean; normalize: boolean;
   /** Groups of the normalizer left as written: numbers, dates, time, money, phones, web, codes, roman. */
   normalize_off: string[];
-  timeline: boolean; max_stretch: number; lead_into_silence: boolean; room_tone: boolean; breaths: boolean; continuation: boolean; tidy_pauses: boolean; level_pieces: boolean; export_name?: string; clip_name?: string; cloud_model: string; cloud_voice: string; cloud_values: Record<string, unknown>;
+  timeline: boolean; max_stretch: number; lead_into_silence: boolean; room_tone: boolean; breaths: boolean; continuation: boolean; tidy_pauses: boolean; level_pieces: boolean;
+  /** Plays the result when a voicing run ends: the block it voiced, or the whole project from the first voiced block. */
+  autoplay?: boolean; export_name?: string; clip_name?: string; cloud_model: string; cloud_voice: string; cloud_values: Record<string, unknown>;
   /** The voice of each language a block is in when it is not the project's. */
   lang_voices?: Record<string, string>;
   one_voice?: boolean;
@@ -194,6 +196,10 @@ export const speechApi = {
   extend: (pid: string, minutes: number, direction: string) => postCoded<{ job_id: string }>(`/projects/${pid}/extend`, { minutes, direction }),
   create: (body: { name?: string; text: string; corpus?: "ru_hard"; voice?: string | null; lang?: string; split?: "paragraphs" | "lines" | "blank"; files?: { name: string; text: string }[]; engine?: string; key?: string }) => postCoded<{ project_id: string; project: SpeechProject }>("/projects", body),
   get: (pid: string) => getCoded<SpeechProject>(`/projects/${pid}`),
+  /** The project as the server holds it, read to decide what to play: it does not become the window's copy and does not
+   * move the revision that copy is at. The read goes around the wrapping fetch of `api` exactly so that its answer's
+   * revision is not remembered as the window's own. */
+  peek: (pid: string) => globalThis.fetch(`${BASE}/projects/${pid}`, { headers: { "x-speech-window": WINDOW_ID } }).then(coded<SpeechProject>),
   put: (pid: string, project: SpeechProject, base?: number) => {
     const { status: _status, ...body } = project;
     void _status;
