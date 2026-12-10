@@ -57,26 +57,16 @@ fn source_positions(source: &str, words: &[(String, usize)]) -> Vec<Option<(usiz
 /// Find a written word in the source from `cursor`, ignoring case (the expected words are normalized to lower case): its
 /// start and end byte offsets, so the markup between two words can be read.
 fn find_word_ci(source: &str, cursor: usize, word: &str) -> Option<(usize, usize)> {
-    let wanted = word.to_lowercase();
-    let mut at = cursor;
-    while at < source.len() {
-        let rest = &source[at..];
-        let mut ends = rest.char_indices();
-        let mut end = None;
-        for _ in 0..word.chars().count() {
-            match ends.next() {
-                Some((offset, ch)) => end = Some(offset + ch.len_utf8()),
-                None => break,
-            }
-        }
-        if let Some(end) = end {
-            if rest[..end].to_lowercase() == wanted {
-                return Some((at, at + end));
-            }
-        }
-        at += rest.chars().next()?.len_utf8();
+    // the source is matched by spoken tokens, not by substrings: `a` must not be found inside `pause`, and a prepared word
+    // (`c+at` -> `cat`) matches the token it was prepared from
+    static TOKEN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let token = TOKEN.get_or_init(|| regex::Regex::new(r"[\p{L}\p{N}+]+").expect("a spoken token is a valid expression"));
+    let said = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let wanted = said(word);
+    if wanted.is_empty() {
+        return None;
     }
-    None
+    token.find_iter(&source[cursor..]).find_map(|found| (said(found.as_str()) == wanted).then_some((cursor + found.start(), cursor + found.end())))
 }
 /// The inserted silence the written text asks for between two adjacent expected words: the markup between them is read as
 /// a small two-sided phrase, so an inserted `[pause 3s]` counts and text without a pause asks for nothing.
@@ -368,6 +358,17 @@ mod tests {
             other => panic!("{other:?}"),
         }
     }
+
+    #[test]
+    fn a_short_word_is_not_found_inside_a_direction_word() {
+        // the expected `a` must map to the spoken token, not to the `a` inside `pause`; the written pause is then carried
+        let c = check(&[("one.", 0.0, 0.3), ("a", 5.0, 5.2), ("cat.", 5.2, 5.5)], true, &["gap"]);
+        let p = plan("One. [pause 3s] A cat.", "en", &c, 6.0, 3.0, 0.0);
+        match p.edits.as_slice() {
+            [Edit::Cut { asked, .. }] => assert!((*asked - 3.0).abs() < 1e-9, "the written pause is carried: {asked}"),
+            other => panic!("{other:?}"),
+        }
+    }
     #[test]
     fn numbers_heard_in_digits_and_a_long_tail_and_gap() {
         let text = "Мне 25 лет. Это было давно.";
@@ -448,6 +449,8 @@ mod tests {
         assert!((out.len() as i64 - 2500).abs() <= 60);
     }
 }
+
+
 
 
 

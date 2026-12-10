@@ -303,9 +303,10 @@ fn synth_block_cloud(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Bl
         tidy: Some(crate::audio::trim::tidy(&fitted.samples, SR).samples.len() as f64 / SR as f64),
         text: b.text.clone(),
         direction: b.direction.clone(),
-        // the pauses this synthesis inserted between the phrases: its sound carries them, and the check subtracts them
-        inserted_silence: Some(stx::written_pause(&b.text).inserted_s),
-        inserted_silence_inner: Some(stx::written_pause(&b.text).inserted_inner_s),
+        // the pauses this synthesis inserted between the phrases: its sound carries them, and the check subtracts them -
+        // scaled with the sound when cue fitting retimed the whole waveform
+        inserted_silence: Some(stx::written_pause(&b.text).inserted_s / fitted.stretch.max(0.01)),
+        inserted_silence_inner: Some(stx::written_pause(&b.text).inserted_inner_s / fitted.stretch.max(0.01)),
         voice: voice.clone(),
         engine: format!("{provider}:{model}"),
         fit_stretch: fitted.stretch,
@@ -562,8 +563,9 @@ fn synth_block_with(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Blo
         tidy: Some(crate::audio::trim::tidy(&out, SR).samples.len() as f64 / SR as f64),
         text: b.text.clone(),
         direction: b.direction.clone(),
-        inserted_silence: Some(stx::written_pause(&b.text).inserted_s),
-        inserted_silence_inner: Some(stx::written_pause(&b.text).inserted_inner_s),
+        // the pauses are carried in fitted-audio seconds: cue fitting may have retimed the whole waveform
+        inserted_silence: Some(stx::written_pause(&b.text).inserted_s / fitted.stretch.max(0.01)),
+        inserted_silence_inner: Some(stx::written_pause(&b.text).inserted_inner_s / fitted.stretch.max(0.01)),
         top_k: params.top_k,
         top_p: params.top_p,
         max_tokens: params.max_tokens,
@@ -937,6 +939,28 @@ fn retained_pause(take: &Take, pauses: crate::text::markup::WrittenPause) -> f64
     }
 }
 
+
+/// How much of `from..to` is silence, seconds: the actual inserted silence a voiced-again span replaces, read from the
+/// predecessor's sound rather than guessed from the record.
+fn silence_seconds(x: &[f32], sr: u32, from: f64, to: f64) -> f64 {
+    const FRAME: f64 = 0.01;
+    let step = ((sr as f64 * FRAME) as usize).max(1);
+    let a = ((from.max(0.0) * sr as f64) as usize).min(x.len());
+    let b = ((to.max(from) * sr as f64) as usize).min(x.len());
+    if b <= a {
+        return 0.0;
+    }
+    let mut silent = 0usize;
+    let mut frames = 0usize;
+    for frame in x[a..b].chunks(step) {
+        frames += 1;
+        let rms = (frame.iter().map(|s| (*s as f64) * (*s as f64)).sum::<f64>() / frame.len().max(1) as f64).sqrt();
+        if rms < 0.01 {
+            silent += 1;
+        }
+    }
+    silent as f64 * FRAME
+}
 /// The pauses a check may charge a take for: its text's, bounded by the inserted silence its sound really carries (a
 /// repaired patch keeps its source text but not the pauses its cuts removed).
 fn checked_pauses(take: &Take, text: &str) -> crate::text::markup::WrittenPause {
@@ -979,11 +1003,12 @@ fn surviving_inserted(before: &Take, pauses: crate::text::markup::WrittenPause, 
             // the predecessor already recorded what its sound carries: this repair can only take from it or restore what a
             // sentence voiced again puts back, never a pause an earlier repair removed
             let recorded = recorded.max(0.0);
-            let trailing_before = pauses.trailing_s.max(0.0).min(recorded);
+            // the trailing part of the record is what is left after the inner count: successive repairs only leave that much
+            let inner_before = before.inserted_silence_inner.unwrap_or(recorded.min(pauses.inserted_inner_s.max(0.0))).max(0.0);
+            let trailing_before = (recorded - inner_before).max(0.0).min(pauses.trailing_s.max(0.0));
             let kept_trailing = if tail { trailing_before.min(crate::speech::take_fix::KEEP) } else { trailing_before };
             let taken_gap = gap.min((recorded - trailing_before).max(0.0));
             let total = (recorded - trailing_before - taken_gap + kept_trailing + restored_total).max(0.0);
-            let inner_before = before.inserted_silence_inner.unwrap_or(recorded).max(0.0);
             let inner = (inner_before - gap.min(inner_before) + restored_inner).max(0.0);
             return (total, inner);
         }
@@ -1838,18 +1863,21 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
         // added back, so a take that still has the pause is not charged for it twice
         let text_pauses = stx::written_pause(&b.text);
         let (text_inner, text_total) = (text_pauses.inserted_inner_s.max(0.0), text_pauses.inserted_s.max(0.0));
-        let recorded_inner = old.inserted_silence_inner.or(old.inserted_silence).unwrap_or(text_inner).max(0.0);
         let recorded_total = old.inserted_silence.unwrap_or(text_total).max(0.0);
+        let recorded_inner = old.inserted_silence_inner.unwrap_or(text_inner).max(0.0);
+        // what a voiced-again sentence restores is what the old take no longer had in that span: its measured silence is the
+        // predecessor's actual inserted silence there, not a share of the record spread over all sentences
         let revived: Vec<(f64, f64)> = plan
             .edits
             .iter()
             .filter_map(|edit| match edit {
-                crate::speech::take_fix::Edit::Revoice { sentence, .. } => {
+                crate::speech::take_fix::Edit::Revoice { sentence, from, to } => {
                     let s = stx::written_pause(&plan.sentences[*sentence]);
-                    let (s_inner, s_total) = (s.inserted_inner_s.max(0.0), s.inserted_s.max(0.0));
-                    let allocated_inner = if text_inner > 0.0 { recorded_inner * s_inner / text_inner } else { 0.0 };
-                    let allocated_total = if text_total > 0.0 { recorded_total * s_total / text_total } else { 0.0 };
-                    Some(((s_total - allocated_total).max(0.0), (s_inner - allocated_inner).max(0.0)))
+                    let inner = s.inserted_inner_s.max(0.0);
+                    // the piece is trimmed: only a pause between its own phrases survives, plus the trailing one put back
+                    let piece_total = inner + if *sentence + 1 == plan.sentences.len() { pauses.trailing_s.max(0.0) } else { 0.0 };
+                    let old_silence = silence_seconds(&x, sr, *from, *to).min(piece_total);
+                    Some(((piece_total - old_silence).max(0.0), (inner - old_silence.min(inner)).max(0.0)))
                 }
                 crate::speech::take_fix::Edit::Cut { .. } => None,
             })
@@ -3281,6 +3309,8 @@ mod tests {
         assert!(b.takes[0].qc.is_some(), "the stale take keeps the verdict it got");
     }
 }
+
+
 
 
 

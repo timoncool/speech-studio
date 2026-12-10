@@ -1,4 +1,4 @@
-//! Shared synthesis markup syntax and its visible text projection, independent of projects and engines.
+﻿//! Shared synthesis markup syntax and its visible text projection, independent of projects and engines.
 
 use std::sync::LazyLock;
 
@@ -142,7 +142,9 @@ pub fn written_pause(text: &str) -> WrittenPause {
     let piece_list = pieces(text);
     for (k, piece) in piece_list.iter().enumerate() {
         if let Piece::Pause(ms) = piece {
-            let says = |s: &[Piece]| s.iter().any(|p| matches!(p, Piece::Say(_)));
+            // a direction-only piece is no word for the expression: only a piece that actually says something makes a pause
+            // internal, the way the spoken projection reads it
+            let says = |s: &[Piece]| s.iter().any(|p| matches!(p, Piece::Say(text) if spoken_projection(text).chars().any(char::is_alphanumeric)));
             let (before, after) = (says(&piece_list[..k]), says(&piece_list[k + 1..]));
             let edge = !before || !after;
             let secs = *ms as f64 / 1000.0;
@@ -551,3 +553,5 @@ mod projection_tests {
         assert_eq!((p.max_s, p.total_s, p.inner_s, p.inserted_s, p.trailing_s), (0.8, 1.6, 0.8, 0.0, 0.0), "the last ellipsis ends the text");
     }
 }
+
+

@@ -1,4 +1,4 @@
-//! Текст, уходящий в синтез (Higgs и облачный TTS): без тегов неречевых звуков, меток спикеров, разметки
+﻿//! Текст, уходящий в синтез (Higgs и облачный TTS): без тегов неречевых звуков, меток спикеров, разметки
 //! HTML/ASS и петель, с нормальными пробелами и кавычками и с произношением глоссария. Отображаемый tgt_text
 //! не меняется. Фраза, в которой после чистки не осталось слов, не синтезируется (тишина), причина — в
 //! segment.extra.tts_skip.
@@ -134,12 +134,14 @@ static LEADING_LABEL: LazyLock<Regex> = LazyLock::new(|| {
 /// Вставка в начале реплики — метка переписки (`[09.12.2026 20:11]`), а не режиссура: только после неё снимается
 /// метка автора. Режиссёрская вставка метки автора не доказывает: `[speaking softly] Look: here` — это речь.
 fn is_chat_timestamp(note: &str) -> bool {
-    let inner = note.trim_start_matches(['[', '【']).trim_end_matches([']', '】']);
-    // a chat insert has a clock time or a full date: a bare number like `[2026]` is prose, and the label after it must be read
-    static STAMP: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?:\d{1,2}[:.]\d{2}(?:[:.]\d{2})?|\d{1,2}[./-]\d{1,2}[./-]\d{2,4})").expect("chat stamp")
+    let inner = note.trim_start_matches(['[', '【']).trim_end_matches([']', '】']).trim();
+    // a chat insert is a whole clock time or a whole date (optionally with its time): a direction like `[volume 0.75]` or a
+    // bare `[2026]` is prose, and the label after it must be read aloud
+    static CLOCK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d{1,2}[:.]\d{2}(?:[:.]\d{2})?$").expect("a chat clock"));
+    static DATE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\d{1,2}\s*[./-]\s*\d{1,2}\s*[./-]\s*\d{2,4}(?:\s*,?\s+\d{1,2}[:.]\d{2}(?:[:.]\d{2})?)?$").expect("a chat date")
     });
-    STAMP.is_match(inner)
+    CLOCK.is_match(inner) || DATE.is_match(inner)
 }
 
 /// Текст без того, что движок не прочтёт: разметки HTML/ASS, квадратных вставок (режиссура, таймкоды и метки,
@@ -232,6 +234,7 @@ mod tests {
         );
         assert_eq!(clean("[speaking softly] Look: here").text, "Look: here", "a direction is no chat timestamp: the words after it stay");
         assert_eq!(clean("[2026] Top speed: one hundred.").text, "Top speed: one hundred.", "a bare number is prose: its label is speech");
+        assert_eq!(clean("[volume 0.75] Top speed: one hundred.").text, "Top speed: one hundred.", "a decimal in a direction is no clock");
         assert_eq!(clean("[whispers] He said: run").text, "He said: run", "only a timestamp in front makes the next label an author's");
         assert_eq!(
             clean("[09.12.2026 20:11] JOHN: Look: here").text,
@@ -279,3 +282,6 @@ mod tests {
     }
 
 }
+
+
+
