@@ -45,6 +45,7 @@ const NOT_READY_SETTINGS: Record<string, string> = { no_key: "cloud:key", model_
 import { LAZY_FROM, showBlockRow } from "./blockRows";
 import { timelineOf, pauseAfter, pausePosition, seekProject } from "../../lib/transportTimeline";
 import { runCovers } from "../../lib/synthRun";
+import { playbackModel, skipTarget } from "../../lib/playbackSession";
 import { QUEUE_POLL_MS, dropSkipped, pauseLeftNow, queueMove, startPause, type PauseWait } from "../../lib/playbackQueue";
 import { readContinuous, writeContinuous } from "../../lib/continuousPlayback";
 import { STATUS_FILTERS, visibleBlocks, type ReviewFilter, type StatusFilter } from "../../lib/blockFilter";
@@ -110,7 +111,7 @@ function pausedBeforeStart(e: unknown): boolean {
 export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: () => void }) {
   const { t, i18n } = useTranslation();
   const { project, error, saving, edit, undo, redo, canUndo, canRedo, flush, reload } = useSpeechProject(pid);
-  const [job, setJob] = useState<{ id: string; ids: string[] | null; forced?: boolean } | null>(null);
+  const [job, setJob] = useState<{ id: string; ids: string[] | null; suffix?: string[] | null; forced?: boolean } | null>(null);
   const latestProject = useRef(project);
   const latestJob = useRef(job);
   // A run asked for here whose job has not reached setJob yet: the queue must wait for it instead of reading its
@@ -346,7 +347,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const stateOf = (b: Block): BlockState => project?.status?.[b.id]?.state ?? "pending";
   // While a completion run's queue plays, its read snapshot is the player's model: the editor's copy may still be behind
   // the takes the run wrote, and the transport, its scale and seeks must all describe what is actually heard.
-  const playbackProject = autoplayView ?? project ?? null;
+  const playbackProject = playbackModel(autoplayView, project);
   const transportBlocks = useMemo<TransportBlock[]>(() => (playbackProject ? transportOf(playbackProject) : []), [playbackProject]);
   const timeline = useMemo(
     () => timelineOf(transportBlocks, { pause_same_ms: playbackProject?.settings.pause_same_ms ?? 300, pause_switch_ms: playbackProject?.settings.pause_switch_ms ?? 600 }, continuous),
@@ -806,7 +807,11 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
         return;
       }
       const job_id = r.job_id;
-      setJob({ id: job_id, ids: scope.ids ?? null, forced: !!scope.force });
+      // A Listen-from-here run is tracked as the suffix it asked for: earlier blocks are not part of it, so their rows
+      // keep their voicing action instead of offering to cancel this run.
+      const runOrder = latestProject.current ? blockList(latestProject.current).map((b) => b.id) : [];
+      const fromAt = scope.ids === undefined && scope.from !== undefined ? runOrder.indexOf(scope.from) : -1;
+      setJob({ id: job_id, ids: scope.ids ?? null, suffix: fromAt >= 0 ? runOrder.slice(fromAt) : null, forced: !!scope.force });
       await followJob(job_id, "synth");
       // The project can ask for the result to sound once the run ends: the block it voiced, or the whole book from the
       // first block that got a take. Nothing is started when nothing was voiced, and a run started to voice what a
@@ -888,10 +893,25 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     if (ids[0]) showBlock(ids[0]);
     setSelected(ids);
   };
+  /** Plays `to` inside an autoplay run's snapshot: the run owns playback, so its order and takes stay the source. */
+  const playWithin = (snapshot: SpeechProject, to: string) => {
+    const order = blockList(snapshot).map((b) => b.id);
+    const b = blockList(snapshot).find((x) => x.id === to);
+    if (!b) return;
+    stopAudio();
+    // stopAudio drops the previous session's refs; the run's snapshot is installed again for the queue that starts now.
+    autoplayFresh.current = snapshot;
+    setAutoplayView(snapshot);
+    playBlock(b, order.slice(order.indexOf(to) + 1));
+  };
   const skip = (step: 1 | -1) => {
-    const order = blocks.map((b) => b.id);
-    const to = order[(playing ? order.indexOf(playing) : -1) + step];
-    if (to) listenFrom(to);
+    const snapshot = autoplayFresh.current;
+    const source = snapshot ?? project;
+    if (!source) return;
+    const to = skipTarget(blockList(source).map((b) => b.id), playing, step);
+    if (!to) return;
+    if (snapshot) playWithin(snapshot, to);
+    else listenFrom(to);
   };
   const showBlock = (id: string) => {
     setSelected([id]);
@@ -901,6 +921,10 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
 
   const listenFrom = (id: string) => {
     if (!project) return;
+    // A completion run's snapshot owns playback: a block it holds is reached inside the run, not by rebuilding the queue
+    // from the editor's older copy. A block it does not hold falls through to the editor's copy.
+    const snapshot = autoplayFresh.current;
+    if (snapshot && blockList(snapshot).some((b) => b.id === id)) { playWithin(snapshot, id); return; }
     const order = blockList(project).map((b) => b.id);
     const from = order.indexOf(id);
     const rest = order.slice(from);
@@ -1131,8 +1155,14 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     panel: (open) => {
       // The panel's close button is a portal child of the row, so its click keeps the row like any click in it does:
       // closing the panel is what ends that use, and the row must leave a filter that excludes it again.
-      if (open) keepRow(b.id);
-      else releaseRow(b.id);
+      if (open) {
+        // A panel switching rows releases the row it leaves, unless that row still holds the focus (its draft waits).
+        if (panel && panel !== b.id) {
+          const left = document.getElementById(`block-${panel}`);
+          if (!left?.contains(document.activeElement)) releaseRow(panel);
+        }
+        keepRow(b.id);
+      } else releaseRow(b.id);
       setPanel(open ? b.id : null);
     },
     focus: () => {

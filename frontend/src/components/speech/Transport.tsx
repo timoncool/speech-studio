@@ -102,6 +102,11 @@ export default function Transport({ blocks, audio, playing, paused, waiting, wai
   const projectAt = entry ? Math.min(entry.start + Math.max(0, time.at - from), duration) : 0;
   const total = blocks.reduce((s, b) => s + (b.duration ?? 0), 0);
   const voiced = blocks.filter((b) => b.duration != null).length;
+  // Continuous mode reads the project's scale only for ready takes; a stale or failed take the row still lets the reader
+  // audition stays block-local, and with no ready take at all the project's transport has nothing to play.
+  const anyReady = voiced > 0;
+  const standalone = !!current && current.duration == null;
+  const projectScale = continuous && !standalone;
   const seek = (to: number) => { const a = audio.current; if (a && playing) moveTo(a, Math.max(0, Math.min(to, time.of || to))); };
   const round = "grid place-items-center w-8 h-8 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-30";
   const fromSelected = start && blocks[0] && start !== blocks[0].id;
@@ -113,7 +118,7 @@ export default function Transport({ blocks, audio, playing, paused, waiting, wai
   return (
     <div role="region" aria-label={t("transport.label")} className="shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)]/80 px-3 md:px-5 py-2 flex items-center gap-2 md:gap-3">
       <button onClick={() => onSkip(-1)} disabled={index <= 0} className={round} {...named(t("transport.prev"))}><SkipBack size={15} /></button>
-      <button onClick={() => (!on ? start && onPlay(start) : held ? onResume() : onPause())} disabled={!on && !start}
+      <button onClick={() => (!on ? start && onPlay(start) : held ? onResume() : onPause())} disabled={!on && (!start || !anyReady)}
         className="grid place-items-center w-9 h-9 rounded-full bg-[var(--color-accent)] text-[var(--color-on-accent)] disabled:opacity-40 shrink-0"
         {...named(!on ? (fromSelected ? t("transport.fromSelected") : t("transport.fromStart")) : held ? t("transport.resume") : t("transport.pause"))}>
         {on && !held ? <Pause size={15} /> : <Play size={15} />}
@@ -128,7 +133,7 @@ export default function Transport({ blocks, audio, playing, paused, waiting, wai
             <span className="font-semibold" style={{ color: tint(current.speaker) }}>{current.speaker}</span>{" "}
             <span className="text-[var(--color-muted)]">{current.text}</span>
           </button>
-          {continuous ? (
+          {projectScale ? (
             <>
               <span className="mono text-[11px] tabnum text-[var(--color-muted)] shrink-0 max-sm:hidden">{clock(projectAt)} / {clock(duration)}</span>
               <input type="range" min={0} max={duration || 1} step={0.05} value={projectAt} onChange={(e) => onSeekProject(Number(e.target.value))} aria-label={t("transport.position")}
@@ -149,6 +154,8 @@ export default function Transport({ blocks, audio, playing, paused, waiting, wai
           <input type="range" min={0} max={duration || 1} step={0.05} value={gapAt} onChange={(e) => onSeekProject(Number(e.target.value))} aria-label={t("transport.position")}
             className="flex-1 min-w-0 accent-[var(--color-accent)] max-sm:hidden" />
         </>
+      ) : !anyReady ? (
+        <span className="min-w-0 flex-1 text-[12px] text-[var(--color-muted)] truncate">{t("transport.noReady")}</span>
       ) : (
         <span className="min-w-0 flex-1 text-[12px] text-[var(--color-muted)] truncate tabnum">{t("transport.idle", { voiced, total: blocks.length, length: clock(continuous ? duration : total) })}</span>
       )}
@@ -161,7 +168,7 @@ export default function Transport({ blocks, audio, playing, paused, waiting, wai
         className="shrink-0 bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-1.5 py-1 text-[12px] tabnum">
         {RATES.map((r) => <option key={r} value={r}>{r}×</option>)}
       </select>
-      <button onClick={onContinuous} aria-pressed={continuous} className={`${round} ${continuous ? "text-[var(--color-accent)]" : ""}`} {...named(t("transport.continuous"))}><AlignJustify size={15} /></button>
+      <button onClick={onContinuous} aria-pressed={continuous} disabled={!anyReady} className={`${round} ${continuous ? "text-[var(--color-accent)]" : ""}`} {...named(t("transport.continuous"))}><AlignJustify size={15} /></button>
       {playing && <button onClick={onEdit} className={round} {...named(t("transport.edit"))}><PencilLine size={14} /></button>}
       {on && <button onClick={onStop} className={round} {...named(t("transport.stop"))}><Square size={14} /></button>}
     </div>

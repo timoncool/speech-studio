@@ -2203,6 +2203,7 @@
     "fromSelected": "Escuchar desde el bloque seleccionado",
     "position": "Posición en el bloque",
     "gap": "Pausa entre bloques",
+    "noReady": "Aún no hay nada locutado: locuta un bloque para escuchar el libro",
     "rate": "Velocidad",
     "idle": "Bloques con voz: {{voiced}} de {{total}} · {{length}}",
     "edit": "Editar la frase: pausa y selecciona la oración que suena en su bloque",
