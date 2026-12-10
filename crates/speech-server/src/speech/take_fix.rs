@@ -129,7 +129,7 @@ pub fn plan_projected(source: &str, alignment: &[String], lang: &str, check: &Ch
         plan.whole = true;
         return plan;
     }
-    let e = expected(&plan.sentences, lang);
+    let e = expected(alignment, lang);
     let h = heard(&check.timed);
     let steps = align(&e, &h);
     let count = plan.sentences.len();
@@ -262,6 +262,17 @@ mod tests {
         let p = plan(text, "ru", &c, 6.0, 0.0);
         assert!(!p.whole);
         assert_eq!(p.edits, vec![Edit::Cut { from: 1.425, to: 3.375 }, Edit::Cut { from: 4.75, to: 6.0 }]);
+    }
+
+    #[test]
+    fn a_dictionary_replacement_is_not_a_missed_word() {
+        // the engine says Maria where the written text says Alice: the plan must align the projection and keep the
+        // written sentence for the re-voicing
+        let c = check(&[("hello", 0.0, 0.4), ("maria", 0.4, 0.9), ("good", 1.2, 1.5), ("night.", 1.5, 2.0)], true, &[]);
+        let p = plan_from("Hello Maria. Good night.", "Hello Alice. Good night.", "en", &c, 2.2, 0.0);
+        assert!(!p.whole);
+        assert!(p.edits.is_empty(), "{:?}", p.edits);
+        assert_eq!(p.sentences[0], "Hello Alice.");
     }
 
     #[test]

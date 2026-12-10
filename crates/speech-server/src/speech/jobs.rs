@@ -2862,6 +2862,29 @@ mod tests {
     }
 
     #[test]
+    fn a_dictionary_replacement_is_not_a_missed_word_in_a_repair() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let mut project = SpeechProject::default();
+        project.settings.auto_stress = false;
+        project.dictionary = vec![crate::text::pron_dict::Entry { id: "e1".into(), find: "Alice".into(), say: "Maria".into(), ..Default::default() }];
+        let text = "Hello Alice. Good night.";
+        let b = Block { id: "b".into(), text: text.into(), ..Default::default() };
+        let source: Vec<String> = crate::speech::text::sentences(&b.text).into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        let projected: Vec<String> = source.iter().map(|s| prepared_text_of(&p, &project, &b, s).unwrap().engine_text).collect();
+        assert_eq!(projected[0], "Hello Maria.", "the engine says the rule's word");
+        let check = crate::audio::qc::Check {
+            text_checked: true,
+            passed: true,
+            timed: vec![("hello".into(), 0.0, 0.4), ("maria".into(), 0.4, 0.9), ("good".into(), 1.2, 1.5), ("night.".into(), 1.5, 2.0)],
+            ..Default::default()
+        };
+        let plan = crate::speech::take_fix::plan_projected(&b.text, &projected, "en", &check, 2.2, 0.0);
+        assert!(!plan.whole);
+        assert!(plan.edits.is_empty(), "the heard rule's word is not a defect: {:?}", plan.edits);
+    }
+
+    #[test]
     fn a_trimmed_take_is_not_charged_for_the_pause_the_cut_removed() {
         let pauses = stx::written_pause("Спокойной ночи. [pause 5s]");
         let whole = Take { n: 1, ..Default::default() };
