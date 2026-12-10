@@ -265,7 +265,7 @@ pub fn flags(f: &Features, want: &[String], text: &str, norm: Norm, pauses: crat
     if on("little_speech") && audible >= 3.0 && speech_frac < 0.3 {
         out.push("little_speech".into());
     }
-    if on("long_pause") && f.max_pause_s >= 1.2 && f.max_pause_s > pauses.max_s + 0.3 {
+    if on("long_pause") && f.max_pause_s >= 1.2 && f.max_pause_s > pauses.max_s.min(pauses.inserted_inner_s.max(0.0)) + 0.3 {
         out.push("long_pause".into());
     }
     if on("edge") && f.edge_db >= -20.0 {
@@ -469,6 +469,19 @@ mod tests {
         let got = flags(&f, &all(), "Да.", Norm::default(), none());
         assert!(got.contains(&"long_pause".to_string()) && got.contains(&"edge".to_string()) && got.contains(&"little_speech".to_string()), "{got:?}");
         assert!(flags(&f, &[], "Да.", Norm::default(), none()).is_empty(), "a kind turned off raises nothing");
+    }
+
+    #[test]
+    fn a_trailing_written_pause_does_not_excuse_an_internal_gap() {
+        // the measured gap is between the phrases; the written 5 s pause is after the last phrase, so it allows nothing here
+        let f = Features { raw_s: 8.0, trimmed_s: 8.0, speech_frac: 3.0 / 8.0, max_pause_s: 4.0, ..Default::default() };
+        let trailing = WrittenPause { max_s: 5.0, total_s: 5.0, inner_s: 0.0, inserted_s: 5.0, inserted_inner_s: 0.0, trailing_s: 5.0, ..Default::default() };
+        let raised = flags(&f, &["long_pause".into()], "Спокойной ночи. [pause 5s]", Norm::default(), trailing);
+        assert!(raised.contains(&"long_pause".to_string()), "{raised:?}");
+        // a pause written between the phrases allows the gap it is meant for
+        let inner = WrittenPause { max_s: 4.0, total_s: 4.0, inner_s: 4.0, inserted_s: 4.0, inserted_inner_s: 4.0, ..Default::default() };
+        let left = flags(&f, &["long_pause".into()], "Спокойной ночи. [pause 4s] Да.", Norm::default(), inner);
+        assert!(!left.contains(&"long_pause".to_string()), "{left:?}");
     }
 
     #[test]

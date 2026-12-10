@@ -964,6 +964,17 @@ fn surviving_inserted(before: &Take, pauses: crate::text::markup::WrittenPause, 
         }
     }
     let base = retained_pause(before, pauses);
+    if before.cut.is_none() {
+        if let Some(recorded) = before.inserted_silence {
+            // the predecessor already recorded what its sound carries: this repair can only take from it, never restore a
+            // pause an earlier repair removed
+            let recorded = recorded.max(0.0);
+            let trailing_before = pauses.trailing_s.max(0.0).min(recorded);
+            let kept_trailing = if tail { trailing_before.min(crate::speech::take_fix::KEEP) } else { trailing_before };
+            let taken_gap = gap.min((recorded - trailing_before).max(0.0));
+            return (recorded - trailing_before - taken_gap + kept_trailing).max(0.0);
+        }
+    }
     if before.cut.is_some() {
         return (base - gap.min(base)).max(0.0);
     }
@@ -3098,6 +3109,11 @@ mod tests {
         // a gap cut takes the pause in the gap it joins
         let gap = [crate::speech::take_fix::Edit::Cut { from: 1.0, to: 5.5 }];
         assert_eq!(surviving_inserted(&short, internal, &gap), 0.0);
+        // a later repair keeps the predecessor's deductions for the regions it does not touch
+        let repaired = Take { n: 5, duration: 8.0, text: "Раз [pause 3s] два".into(), inserted_silence: Some(0.0), ..Default::default() };
+        let voiced_again = [crate::speech::take_fix::Edit::Revoice { sentence: 0, from: 0.0, to: 3.0 }];
+        assert_eq!(surviving_inserted(&repaired, internal, &voiced_again), 0.0);
+        assert_eq!(surviving_inserted(&repaired, internal, &tail), 0.0);
         // a take that recorded its own inserted silence tells the check that, not what its text asks for
         let recorded = Take { n: 3, cut: None, inserted_silence: Some(0.5), ..Default::default() };
         assert_eq!(retained_pause(&recorded, pauses), 0.5);
