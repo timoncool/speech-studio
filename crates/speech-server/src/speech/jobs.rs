@@ -223,6 +223,12 @@ fn breath(sr: u32, seed: usize, level: f32) -> Vec<f32> {
         .collect()
 }
 
+/// The words a cloud engine is given for one `Piece::Say`: the same adapter the recognition verdict reads the block
+/// through, so a direction note dropped from the check is dropped from the request too.
+fn cloud_say(text: &str, lang: &str, engine: &str) -> String {
+    stx::for_engine(text, lang, engine).0
+}
+
 /// Звук одного блока: фразы синтезом, паузы тишиной. Возвращает сэмплы (SR), что разметки проигнорировано и сводку.
 /// Блок облаком: фраза за фразой, паузы и темп — как у Higgs. OpenRouter — своим клиентом, fal и Runware — через
 /// каталог (`cloud`), с ручкой задачи на диске до ответа и ценой в журнале расходов.
@@ -244,6 +250,7 @@ fn synth_block_cloud(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Bl
     let entries = dictionary(p, project);
     let stress = project.settings.auto_stress && crate::engines::stress::is_russian(&b.text, project.lang_of(b));
     let prepared = preparation::prepare(&b.text, &prep_opts(p, project, project.lang_of(b), project.engine_of(b), Some(voice.as_str()), &entries, stress)).map_err(|e| t!("stress-failed", detail = e))?;
+    let lang = crate::text::prep::block_lang(&b.text, project.lang_of(b));
     let (mut out, mut rate, started) = (Vec::new(), 1.0f64, std::time::Instant::now());
     let (mut cost, mut estimate) = (None::<f64>, None::<f64>);
     let live = crate::speech::live::Phrase::begin(pid, &b.id);
@@ -256,7 +263,7 @@ fn synth_block_cloud(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Bl
             }
             Piece::Rate(r) => rate = r,
             Piece::Say(text) => {
-                let say = stx::visible(&text);
+                let say = cloud_say(&text, &lang, project.engine_of(b));
                 if say.trim().is_empty() {
                     continue;
                 }
@@ -328,10 +335,11 @@ fn google_prefetch(p: &SpeechPaths, pid: &str, ids: &[String], force: bool, take
         }
         let stress = project.settings.auto_stress && crate::engines::stress::is_russian(&b.text, project.lang_of(b));
         let prepared = preparation::prepare(&b.text, &prep_opts(p, &project, project.lang_of(b), project.engine_of(b), Some(g.voice.as_str()), &entries, stress)).map_err(|e| t!("stress-failed", detail = e))?;
+        let lang = crate::text::prep::block_lang(&b.text, project.lang_of(&b));
         let first = b.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
         for piece in stx::pieces(&prepared.text) {
             if let Piece::Say(text) = piece {
-                let say = stx::visible(&text);
+                let say = cloud_say(&text, &lang, project.engine_of(&b));
                 if !say.trim().is_empty() {
                     for n in first..first + takes.max(1) {
                         phrases.push(crate::app::google::Want { text: say.clone(), style: b.direction.trim().to_string(), n });
@@ -956,19 +964,28 @@ fn take_language(project: &SpeechProject, b: &Block) -> String {
 }
 
 /// The block's text prepared for its engine: `engine_text` is the words it is given, with the pauses and tempo the text
-/// asks for still in `text` (a sentence voiced again alone is prepared from its own written text).
-fn prepared_text_of(p: &SpeechPaths, project: &SpeechProject, b: &Block, text: &str) -> Result<crate::text::prep::Prepared, String> {
+/// asks for still in `text` (a sentence voiced again alone is prepared from its own written text). `stress` says whether
+/// the Russian stress model is applied: the voicing does it, a check must not need the model to judge audio it has.
+fn prepared_text_of(p: &SpeechPaths, project: &SpeechProject, b: &Block, text: &str, stress: bool) -> Result<crate::text::prep::Prepared, String> {
     let entries = dictionary(p, project);
-    let stress = project.settings.auto_stress && crate::engines::stress::is_russian(text, project.lang_of(b));
     preparation::prepare(text, &prep_opts(p, project, project.lang_of(b), project.engine_of(b), project.voice_of(b).as_deref(), &entries, stress))
         .map_err(|e| t!("stress-failed", detail = e))
+}
+
+/// Whether the projections of a block's sentences add up to the block's own projection: a sentence prepared alone can be
+/// given words the whole block was not (a rule anchored to the block's start, a speaker label only a line's start has),
+/// and a repair by sentence would then voice words the checked take never said.
+fn sentence_projections_add_up(projected: &[String], whole: &str) -> bool {
+    projected.join(" ") == whole
 }
 
 /// The text the engine is given for a block (`text` is the block's text or the text a take was made from): markup, the
 /// direction in square brackets and speaker labels the engine does not read are not part of it. A recognition verdict
 /// compares the sound to these words, not to the written form, so notes beside the speech are not counted as missed.
 fn engine_text_of(p: &SpeechPaths, project: &SpeechProject, b: &Block, text: &str) -> Result<String, String> {
-    prepared_text_of(p, project, b, text).map(|prepared| prepared.engine_text)
+    // the verdict compares words, where the stress mark and ё are levelled; the check must not fail on a machine where
+    // RUAccent was removed since the take was voiced, so it prepares the text without the stress model
+    prepared_text_of(p, project, b, text, false).map(|prepared| prepared.engine_text)
 }
 
 /// A take voiced from a text that has changed since is stale: its key is not the block's current one.
@@ -1677,11 +1694,20 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
     // the check compared the engine's projection of each written sentence: a cue the adapter drops must not mark its
     // sentence damaged, and the sentence voiced again is the written one, prepared once by the synthesis
     let source: Vec<String> = crate::speech::text::sentences(&b.text).into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    let stress_of = |text: &str| project.settings.auto_stress && crate::engines::stress::is_russian(text, project.lang_of(&b));
+    let whole = prepared_text_of(p, &project, &b, &b.text, stress_of(&b.text))?.engine_text;
     let mut projected = Vec::with_capacity(source.len());
     for sentence in &source {
-        projected.push(prepared_text_of(p, &project, &b, sentence)?.engine_text);
+        projected.push(prepared_text_of(p, &project, &b, sentence, stress_of(sentence))?.engine_text);
     }
-    let plan = crate::speech::take_fix::plan_projected(&b.text, &projected, &lang, &qc, old.duration, pause);
+    let mut plan = crate::speech::take_fix::plan_projected(&b.text, &projected, &lang, &qc, old.duration, pause);
+    // the check judged the sound against the block's own projection: a sentence prepared alone may be given words the
+    // block was not (a rule anchored to the block's start, a label only a line's start has), and voicing it alone would
+    // say words the checked take never did — such a repair is the whole block voiced again
+    if !sentence_projections_add_up(&projected, &whole) {
+        plan.whole = true;
+        plan.edits.clear();
+    }
     let n = if plan.whole || plan.edits.is_empty() {
         let made = voice_block(p, pid, id, 1, "patch", progress)?;
         *made.first().ok_or_else(|| t!("speech-fix-no-take"))?
@@ -2843,7 +2869,7 @@ mod tests {
         project.settings.auto_stress = false;
         let text = "Привет [pause 2s] мир. Потом ушли.";
         let b = Block { id: "b".into(), text: text.into(), ..Default::default() };
-        let prepared = prepared_text_of(&p, &project, &b, text).unwrap();
+        let prepared = prepared_text_of(&p, &project, &b, text, false).unwrap();
         assert_eq!(prepared.engine_text, "Привет мир. Потом ушли.", "the engine is not given the pause");
         let check = crate::audio::qc::Check {
             text_checked: true,
@@ -2871,7 +2897,7 @@ mod tests {
         let text = "Hello Alice. Good night.";
         let b = Block { id: "b".into(), text: text.into(), ..Default::default() };
         let source: Vec<String> = crate::speech::text::sentences(&b.text).into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
-        let projected: Vec<String> = source.iter().map(|s| prepared_text_of(&p, &project, &b, s).unwrap().engine_text).collect();
+        let projected: Vec<String> = source.iter().map(|s| prepared_text_of(&p, &project, &b, s, false).unwrap().engine_text).collect();
         assert_eq!(projected[0], "Hello Maria.", "the engine says the rule's word");
         let check = crate::audio::qc::Check {
             text_checked: true,
@@ -2882,6 +2908,63 @@ mod tests {
         let plan = crate::speech::take_fix::plan_projected(&b.text, &projected, "en", &check, 2.2, 0.0);
         assert!(!plan.whole);
         assert!(plan.edits.is_empty(), "the heard rule's word is not a defect: {:?}", plan.edits);
+    }
+
+    #[test]
+    fn a_repair_by_sentence_is_whole_when_a_sentence_alone_says_other_words() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        // `^` anchors the rule to the start of what is prepared: inside the block it does not fire, alone it does
+        let mut project = SpeechProject::default();
+        project.settings.auto_stress = false;
+        project.dictionary = vec![crate::text::pron_dict::Entry { id: "e1".into(), kind: "regex".into(), find: "^Cat".into(), say: "Kitten".into(), ..Default::default() }];
+        let text = "Hello there. Cat slept. Dog barked.";
+        let b = Block { id: "b".into(), text: text.into(), ..Default::default() };
+        let whole = prepared_text_of(&p, &project, &b, text, false).unwrap().engine_text;
+        assert_eq!(whole, "Hello there. Cat slept. Dog barked.", "the rule is anchored to the block's start and does not fire inside it");
+        let source: Vec<String> = crate::speech::text::sentences(&b.text).into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        let projected: Vec<String> = source.iter().map(|s| prepared_text_of(&p, &project, &b, s, false).unwrap().engine_text).collect();
+        assert_eq!(projected[1], "Kitten slept.", "alone, the sentence starts where the rule looks");
+        assert!(
+            !sentence_projections_add_up(&projected, &whole),
+            "the sentence words are not the block's: a repair by sentence would say words the checked take never did"
+        );
+    }
+
+    #[test]
+    fn rechecking_existing_audio_does_not_need_the_stress_model() {
+        let root = tempfile::tempdir().unwrap();
+        // no RUAccent under models_root: it was removed since the take was voiced
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let mut project = SpeechProject::default();
+        project.settings.lang = "ru".into();
+        project.settings.auto_stress = true;
+        let b = Block { id: "b".into(), text: "Привет, мир.".into(), ..Default::default() };
+        assert_eq!(engine_text_of(&p, &project, &b, &b.text).unwrap(), "Привет, мир.", "the words are read without the stress model");
+    }
+
+    #[test]
+    fn a_cloud_request_says_what_the_recognition_verdict_expects() {
+        // a direction note is not speech: the adapter drops it from the request and from the expected words alike
+        assert_eq!(cloud_say("[speaking softly] Hello.", "en", "openrouter"), "Hello.");
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let mut project = SpeechProject::default();
+        project.settings.auto_stress = false;
+        project.settings.engine = "openrouter".into();
+        let text = "[speaking softly] Hello there. [pause 1s] Dog barked.";
+        let b = Block { id: "b".into(), text: text.into(), ..Default::default() };
+        let prepared = prepared_text_of(&p, &project, &b, text, false).unwrap();
+        let lang = crate::text::prep::block_lang(&b.text, project.lang_of(&b));
+        let sent: Vec<String> = stx::pieces(&prepared.text)
+            .into_iter()
+            .filter_map(|piece| match piece {
+                Piece::Say(text) => Some(cloud_say(&text, &lang, project.engine_of(&b))),
+                _ => None,
+            })
+            .filter(|say| !say.trim().is_empty())
+            .collect();
+        assert_eq!(sent.join(" "), prepared.engine_text, "the request and the check are built through the same adapter");
     }
 
     #[test]
