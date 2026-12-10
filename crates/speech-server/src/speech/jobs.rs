@@ -391,7 +391,7 @@ fn synth_block_with(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Blo
     }
     let reference = match (own_ref, continued, voice.as_deref().filter(|_| clones)) {
         (Some(r), _, _) => Some(own_reference(&p.workspace.join(pid), r, limit)?),
-        (None, Some((src, take)), _) => Some(continuation_ref(&takes_dir(p, pid), take, &src.text)?),
+        (None, Some((src, take)), _) => Some(continuation_ref(&takes_dir(p, pid), take, &take_transcript(p, project, src, take, entries)?)?),
         (None, None, Some(v)) => Some(crate::voices::prepare_reference(&p.voices_dir, v, limit, n)?),
         (None, None, None) => None,
     };
@@ -625,7 +625,6 @@ fn fit_to_cue(project: &SpeechProject, b: &Block, samples: Vec<f32>) -> Result<F
     Ok(Fitted { samples, stretch, lead, over: dub_core::fit::over(needed, slot.cap), needed })
 }
 
-/// Реф продолжения: дубль предыдущего блока (24 кГц моно) и его видимый текст.
 /// Реф реплики из `refs/` проекта: целиком (продолжение клипа) или его начало до предела рефа.
 fn own_reference(project_dir: &Path, r: &sp::OwnRef, limit: f64) -> Result<(PathBuf, Option<String>), String> {
     let src = project_dir.join("refs").join(&r.file);
@@ -644,14 +643,28 @@ fn own_reference(project_dir: &Path, r: &sp::OwnRef, limit: f64) -> Result<(Path
     Ok((cut, None))
 }
 
-fn continuation_ref(takes: &Path, take: &sp::Take, text: &str) -> Result<(PathBuf, Option<String>), String> {
+/// Реф продолжения: дубль предыдущего блока (24 кГц моно) и транскрипт того, что в нём сказано.
+fn continuation_ref(takes: &Path, take: &sp::Take, transcript: &str) -> Result<(PathBuf, Option<String>), String> {
     let src = takes.join(&take.file);
     let wav = takes.join(format!(".ref-{}.wav", take.file.trim_end_matches(".flac")));
     if !wav.is_file() {
         crate::audio::media::extract_audio(&src, &wav, SR, 1)?;
     }
-    let said = crate::speech::text::visible(text);
-    Ok((wav, (!said.trim().is_empty()).then_some(said)))
+    let said = transcript.trim().to_string();
+    Ok((wav, (!said.is_empty()).then_some(said)))
+}
+
+/// What a take's audio says: the text it was voiced from, prepared and projected the way its engine read it — the
+/// visible words for a cloud provider, the adapter output for a local engine — so a Drama remark taken off the phrase
+/// is not named in the transcript of the audio that no longer speaks it.
+fn take_transcript(p: &SpeechPaths, project: &SpeechProject, b: &Block, take: &Take, entries: &[crate::text::pron_dict::Entry]) -> Result<String, String> {
+    let lang = project.lang_of(b);
+    let engine = project.engine_of(b);
+    let voice = project.voice_of(b);
+    let stress = project.settings.auto_stress && crate::engines::stress::is_russian(&take.text, lang);
+    let prepared = preparation::prepare(&take.text, &prep_opts(p, project, lang, engine, voice.as_deref(), entries, stress)).map_err(|e| t!("stress-failed", detail = e))?;
+    let spoken = if crate::engines::is_cloud(engine) { cloud_visible(&prepared) } else { prepared.engine_text };
+    Ok(stx::visible(&spoken))
 }
 
 /// Фраза в темпе `rate` (atempo ffmpeg, как подгонка длины в Dub): высота голоса не меняется.
@@ -2757,5 +2770,21 @@ mod tests {
         assert_eq!(loudness("video"), Some((-14.0, -1.0, 11.0)));
         assert_eq!(loudness("acx").map(|l| l.1), Some(-3.0));
         assert_eq!(loudness("off"), None);
+    }
+
+    /// A Drama take is voiced without the remark in brackets; the block continuing from it gets the transcript of what
+    /// its audio says, not the written cue.
+    #[test]
+    fn a_continuation_transcript_leaves_out_a_remark_the_drama_take_does_not_say() {
+        let work = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: work.path().into(), workspace: work.path().join("ws"), voices_dir: work.path().join("voices"), models_root: work.path().join("models") };
+        let mut project = sp::from_text("Книга", "He said (with a smirk) it was fine.", "n");
+        project.settings.lang = "en".into();
+        project.settings.engine = crate::engines::models::DRAMA_TTS.into();
+        let b = project.chapters[0].blocks[0].clone();
+        let take = Take { n: 1, text: b.text.clone(), ..Default::default() };
+        let said = take_transcript(&p, &project, &b, &take, &dictionary(&p, &project)).unwrap();
+        assert_eq!(said, "He said it was fine.");
+        assert!(!said.contains("(with a smirk)"), "the cue is not in the take's audio: {said}");
     }
 }
