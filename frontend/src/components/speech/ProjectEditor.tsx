@@ -767,8 +767,6 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       // The reader may have turned autoplay off while the read was in flight: the choice is the local project's now, not
       // the snapshot the read answered with.
       if (p && latestProject.current?.settings.autoplay && scope.from === undefined && mounted.current && !coveringLayerOpen()) {
-        // The queue of the remaining blocks plays from the read snapshot, whose takes the editor may not have yet.
-        autoplayFresh.current = fresh;
         // The live preview may still have chunks queued: the saved take must not sound over it.
         stopLivePlayback();
         const order = blockList(p).map((b) => b.id);
@@ -783,6 +781,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
           const head = first ? blockList(p).find((b) => b.id === first) : null;
           if (head) {
             stopAudio();
+            // The snapshot belongs to the queue that starts now: stopAudio clears the previous session's refs, so it is
+            // installed after the reset and serves the blocks after the head.
+            autoplayFresh.current = fresh;
             playBlock(head, order.slice(order.indexOf(head.id) + 1));
           }
         }
