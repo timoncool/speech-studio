@@ -59,13 +59,19 @@ impl Check {
     }
 }
 
+/// A combining mark: a diacritic written apart from its letter. Not a word of its own, but a letter of the word it sits on.
+fn is_combining(c: char) -> bool {
+    ('\u{0300}'..='\u{036f}').contains(&c)
+}
+
 pub fn normalize(text: &str) -> Vec<String> {
     let visible = crate::text::markup::visible(text).to_lowercase().replace('ё', "е");
     let mut words = Vec::new();
     let mut word = String::new();
     for c in visible.chars() {
-        // Ударение, которое движок получил (U+0301 после гласной), — не часть слова: распознавание его не слышит.
-        if ('\u{0300}'..='\u{036f}').contains(&c) {
+        // Ударение, которое движок получил (U+0301 после гласной), — не часть слова: распознавание его не слышит. Прочие
+        // диакритики (вьетнамские, разложенные) остаются в слове: сняв их, сверка потеряла бы разницу между словами.
+        if c == '\u{0301}' {
             continue;
         }
         if crate::audio::flags::is_cjk(c) {
@@ -73,7 +79,7 @@ pub fn normalize(text: &str) -> Vec<String> {
                 words.push(std::mem::take(&mut word));
             }
             words.push(c.to_string());
-        } else if c.is_alphanumeric() || c == '\'' {
+        } else if c.is_alphanumeric() || c == '\'' || is_combining(c) {
             word.push(c);
         } else if !word.is_empty() {
             words.push(std::mem::take(&mut word));
@@ -339,6 +345,15 @@ mod tests {
         assert_eq!(normalize(text), ["мама", "мыла", "раму"]);
         assert!(checked.passed);
         assert_eq!((checked.wer, checked.inserted, checked.deleted, checked.substituted), (0.0, 0, 0, 0));
+    }
+
+    #[test]
+    fn only_the_engine_stress_mark_leaves_the_words() {
+        // the stress the engine was given (U+0301 after the vowel) is not heard by recognition
+        assert_eq!(normalize("за\u{301}мок"), ["замок"]);
+        // other diacritics written apart are letters of their word: dropping them would lose the difference between words
+        assert_eq!(normalize("tie\u{0302}ng"), ["tie\u{0302}ng"]);
+        assert_eq!(normalize("e\u{0300}"), ["e\u{0300}"]);
     }
 
     #[test]

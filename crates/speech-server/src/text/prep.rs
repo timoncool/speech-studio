@@ -23,6 +23,10 @@ pub struct Prepared {
     pub text: String,
     /// Что увидит движок (адаптер применён к каждому куску, паузы — пробелом).
     pub engine_text: String,
+    /// То, что движок скажет, но с паузами и темпом, которые задаёт текст: фразу, озвученную заново одну, текст
+    /// повторяет вместе с её паузами.
+    #[serde(skip)]
+    pub spoken_text: String,
     pub steps: Vec<Step>,
     pub unknown: Vec<String>,
     pub ignored: Ignored,
@@ -128,16 +132,23 @@ impl Draft {
     pub(crate) fn finish(mut self, adapter: Adapter) -> Prepared {
         let p = &mut self.prepared;
         let mut engine = Vec::new();
+        let mut spoken = Vec::new();
         for piece in markup::pieces(&p.text) {
-            if let Piece::Say(say) = piece {
-                let (out, ig) = adapter.apply(&say, &self.lang);
-                p.ignored.accent |= ig.accent;
-                p.ignored.phonemes |= ig.phonemes;
-                p.ignored.unknown_tags.extend(ig.unknown_tags);
-                engine.push(out);
+            match piece {
+                Piece::Say(say) => {
+                    let (out, ig) = adapter.apply(&say, &self.lang);
+                    p.ignored.accent |= ig.accent;
+                    p.ignored.phonemes |= ig.phonemes;
+                    p.ignored.unknown_tags.extend(ig.unknown_tags);
+                    engine.push(out.clone());
+                    spoken.push(out);
+                }
+                Piece::Pause(ms) => spoken.push(format!("[pause {ms}ms]")),
+                Piece::Rate(rate) => spoken.push(format!("[rate:{rate}]")),
             }
         }
         p.engine_text = engine.join(" ");
+        p.spoken_text = spoken.join(" ");
         self.prepared
     }
 }
@@ -215,6 +226,14 @@ mod tests {
         let layers: Vec<&str> = p.steps.iter().map(|s| s.layer).collect();
         assert_eq!(layers, vec!["dictionary", "normalizer", "normalizer"]);
         assert_eq!(p.engine_text, "искусственный интеллект за пять минут прочтёт две книги.");
+        assert_eq!(p.spoken_text, "искусственный интеллект за пять минут [pause 300ms] прочтёт две книги.");
+    }
+
+    #[test]
+    fn a_sentence_voiced_again_keeps_the_pause_written_inside_it() {
+        let p = prepare("Ну [pause 2s] да, [rate:0,8] конечно.", &opts(&[])).finish(Adapter::Higgs);
+        assert_eq!(p.engine_text, "Ну да, конечно.");
+        assert_eq!(p.spoken_text, "Ну [pause 2000ms] да, [rate:0.8] конечно.");
     }
 
     #[test]

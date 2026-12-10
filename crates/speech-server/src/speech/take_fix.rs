@@ -30,7 +30,7 @@ impl Edit {
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Plan {
-    /// The block's sentences as written, markup kept.
+    /// The block's sentences as the engine is given them, markup kept (a written pause stays in the sentence voiced again).
     pub sentences: Vec<String>,
     pub edits: Vec<Edit>,
     /// Nothing to mend in place: the block is voiced again whole.

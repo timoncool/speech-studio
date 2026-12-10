@@ -101,12 +101,45 @@ pub fn pieces(text: &str) -> Vec<Piece> {
 /// Пауза, которую текст задаёт многоточием без тега: фраза с «…» или «...» кончается паузой, а не тянется.
 pub const ELLIPSIS_PAUSE_MS: u32 = 800;
 
-/// Самая длинная пауза, которую текст задаёт сам: размеченная или многоточием в конце фразы. По ней судят проверки
-/// дубля (хвост, разрыв, протяжка слова), чтобы заказанная пауза не считалась дефектом движка.
-pub fn written_pause(text: &str) -> f64 {
-    let tagged = pieces(text).iter().filter_map(|p| if let Piece::Pause(ms) = p { Some(*ms as f64 / 1000.0) } else { None }).fold(0.0, f64::max);
-    let ellipsis = if text.contains('…') || text.contains("...") { ELLIPSIS_PAUSE_MS as f64 / 1000.0 } else { 0.0 };
-    tagged.max(ellipsis)
+static ELLIPSIS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"…|\.{3,}").expect("ellipsis"));
+
+/// Паузы, которые текст задаёт сам: размеченные (`[pause 2s]`, `sil<[500]>`, `<[large]>`) и многоточия.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct WrittenPause {
+    /// Самая длинная — по ней судят о паузе внутри дубля (`long_pause`) и о разрыве.
+    pub max_s: f64,
+    /// Все вместе: их вычитают из длины файла, чтобы слышать речь, а не заказанную тишину.
+    pub total_s: f64,
+    /// Те, что между фразами: тишину на краях `trim_edges` уже снимает, и вычитать её из длины слов второй раз нельзя.
+    pub inner_s: f64,
+}
+
+/// Паузы, которые просит текст (см. [`WrittenPause`]).
+pub fn written_pause(text: &str) -> WrittenPause {
+    let without_pauses = |s: &str| PAUSE.replace_all(s, " ").into_owned();
+    let mut found: Vec<(f64, bool)> = Vec::new();
+    let piece_list = pieces(text);
+    for (k, piece) in piece_list.iter().enumerate() {
+        if let Piece::Pause(ms) = piece {
+            let says = |s: &[Piece]| s.iter().any(|p| matches!(p, Piece::Say(_)));
+            let edge = !says(&piece_list[..k]) || !says(&piece_list[k + 1..]);
+            found.push((*ms as f64 / 1000.0, edge));
+        }
+    }
+    for m in ELLIPSIS.find_iter(text) {
+        let head = without_pauses(&text[..m.start()]);
+        let tail = ELLIPSIS.replace_all(&without_pauses(&text[m.end()..]), " ").into_owned();
+        found.push((ELLIPSIS_PAUSE_MS as f64 / 1000.0, head.trim().is_empty() || tail.trim().is_empty()));
+    }
+    let mut out = WrittenPause::default();
+    for (secs, edge) in found {
+        out.max_s = out.max_s.max(secs);
+        out.total_s += secs;
+        if !edge {
+            out.inner_s += secs;
+        }
+    }
+    out
 }
 
 /// Есть ли в тексте ручные ударения `+`.
@@ -395,7 +428,7 @@ mod tests {
 
 #[cfg(test)]
 mod projection_tests {
-    use super::{visible, written_pause};
+    use super::{visible, written_pause, WrittenPause};
 
     #[test]
     fn pauses_and_rates_of_every_supported_spelling_leave_only_words() {
@@ -448,10 +481,26 @@ mod projection_tests {
 
     #[test]
     fn an_ellipsis_is_a_phrase_end_with_a_pause() {
-        assert_eq!(written_pause("Ну..."), 0.8);
-        assert_eq!(written_pause("Ну…"), 0.8);
-        assert_eq!(written_pause("Ну."), 0.0);
-        assert_eq!(written_pause("Ну [pause 2s]"), 2.0);
-        assert_eq!(written_pause("Ну [pause 500ms] и..."), 0.8);
+        let p = written_pause("Ну...");
+        assert_eq!((p.max_s, p.total_s, p.inner_s), (0.8, 0.8, 0.0), "a trailing pause is outside the trimmed sound");
+        let p = written_pause("Ну…");
+        assert_eq!((p.max_s, p.total_s, p.inner_s), (0.8, 0.8, 0.0));
+        assert_eq!(written_pause("Ну."), WrittenPause::default());
+        let p = written_pause("Ну [pause 2s]");
+        assert_eq!((p.max_s, p.total_s, p.inner_s), (2.0, 2.0, 0.0), "a trailing tagged pause");
+        let p = written_pause("Ну [pause 500ms] и...");
+        assert_eq!((p.max_s, p.total_s, p.inner_s), (0.8, 1.3, 0.5), "the tag is between the phrases, the ellipsis ends the text");
+    }
+
+    #[test]
+    fn every_written_pause_counts_for_the_silence_the_text_asks_for() {
+        let p = written_pause("Раз [pause 1s] два [pause 2s] три");
+        assert_eq!((p.max_s, p.total_s, p.inner_s), (2.0, 3.0, 3.0), "the longest is for a long pause, all of them are for the words");
+        let p = written_pause("[pause 1s] Раз [pause 2s] два [pause 3s]");
+        assert_eq!((p.max_s, p.total_s, p.inner_s), (3.0, 6.0, 2.0), "the edge pauses are already outside the trimmed sound");
+        let p = written_pause("Раз... два... три");
+        assert_eq!((p.max_s, p.total_s, p.inner_s), (0.8, 1.6, 1.6), "two ellipses are two pauses inside the sound");
+        let p = written_pause("Раз... два...");
+        assert_eq!((p.max_s, p.total_s, p.inner_s), (0.8, 1.6, 0.8), "the last ellipsis ends the text");
     }
 }
