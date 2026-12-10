@@ -3,7 +3,8 @@
 //! синтеза (текст для синтеза, голос и его файлы, движок, квант, параметры, язык) сравнивается с ключом выбранного
 //! дубля — совпал `ready`, нет `stale`, дублей нет `pending`, последняя ошибка на этом ключе `failed`.
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -637,6 +638,22 @@ pub fn visible_snippet(text: &str) -> String {
 static DIALOG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(?:\[([^\[\]\n]{1,40})\]\s+|([\p{L}][\p{L}\p{N} ._'-]{0,30}?)\s*(?::\s+|：\s*))(\S.*)$").expect("dialog"));
 static SENTENCE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^.!?…]+[.!?…]+[»”\x22)]*\s*|[^.!?…]+$").expect("sentence"));
 
+fn normalize_pasted_text(text: &str) -> Cow<'_, str> {
+    const ESCAPED_SPACE: &str = "&#x20;";
+    // An escaped blank line distinguishes copied Markdown from literal backslashes in a plain-text script.
+    if !text.lines().any(|line| line.trim().strip_suffix('\\').is_some_and(|s| s.trim_end() == ESCAPED_SPACE)) {
+        return Cow::Borrowed(text);
+    }
+    let lines = text.lines().map(|line| {
+        let line = line.trim_start().trim_start_matches(ESCAPED_SPACE).trim();
+        if line == "\\" {
+            return "";
+        }
+        line.strip_suffix(" \\").unwrap_or(line).trim_end()
+    });
+    Cow::Owned(lines.collect::<Vec<_>>().join("\n"))
+}
+
 /// Длинный абзац — по предложениям в куски не длиннее `BLOCK_CHARS`.
 fn chunk(text: &str) -> Vec<String> {
     let text = text.trim();
@@ -660,9 +677,8 @@ fn chunk(text: &str) -> Vec<String> {
     out
 }
 
-/// Текст → блоки (спикер, текст). Диалог — когда не меньше половины строк начинаются с `Имя:` или `[Имя]` и
-/// спикеров не больше восьми; иначе абзацы рассказчика, длинные — по предложениям. В диалоге строка без имени сразу
-/// под репликой — её продолжение, а после пустой строки — абзац рассказчика.
+/// Текст → блоки (спикер, текст). В диалоге строка без имени сразу под репликой — её продолжение,
+/// а после пустой строки — абзац рассказчика.
 #[cfg(test)]
 pub fn split_text(text: &str, narrator: &str) -> Vec<(String, String)> {
     split_text_lines(text, narrator, None)
@@ -680,8 +696,8 @@ pub fn split_text_lines(text: &str, narrator: &str, lines: Option<&str>) -> Vec<
                 after_break = true;
                 continue;
             }
-            match tags.get(line).cloned().flatten() {
-                Some((s, t)) => out.extend(chunk(&t).into_iter().map(|c| (s.clone(), c))),
+            match tags.get(line).copied().flatten() {
+                Some((s, t)) => out.extend(chunk(t).into_iter().map(|c| (s.to_string(), c))),
                 None => match out.last_mut() {
                     Some(last) if !after_break => {
                         last.1.push(' ');
@@ -709,18 +725,22 @@ pub fn split_text_lines(text: &str, narrator: &str, lines: Option<&str>) -> Vec<
         .collect()
 }
 
-/// Строки текста с их спикером, если текст — диалог (хотя бы две строки с `Имя:` или `[Имя]` и не меньше половины
-/// непустых строк, не больше восьми спикеров): строка → `Some((спикер, реплика))` или `None` для строки без имени.
-/// Одна строка «Слово: текст» — фраза, а не диалог («Внимание: поезд прибывает»).
-fn dialog_tags(text: &str) -> Option<std::collections::HashMap<&str, Option<(String, String)>>> {
-    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    let tags: std::collections::HashMap<&str, Option<(String, String)>> = lines
-        .iter()
-        .map(|l| (*l, DIALOG.captures(l).map(|c| (c.get(1).or_else(|| c.get(2)).map(|m| m.as_str().trim().to_string()).unwrap_or_default(), c[3].trim().to_string()))))
-        .collect();
-    let tagged = lines.iter().filter(|l| tags.get(*l).is_some_and(Option::is_some)).count();
-    let speakers: std::collections::BTreeSet<&str> = tags.values().flatten().map(|(s, _)| s.as_str()).collect();
-    (tagged >= 2 && tagged * 2 >= lines.len() && speakers.len() <= 8).then_some(tags)
+/// Treat the text as dialogue when at least two lines and at least half the nonblank lines carry speaker labels.
+fn dialog_tags(text: &str) -> Option<HashMap<&str, Option<(&str, &str)>>> {
+    let mut tags = HashMap::new();
+    let mut total = 0;
+    let mut tagged = 0;
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        total += 1;
+        let tag = tags.entry(line).or_insert_with(|| {
+            let captures = DIALOG.captures(line)?;
+            let speaker = captures.get(1).or_else(|| captures.get(2))?.as_str().trim();
+            let speech = captures.get(3)?.as_str();
+            Some((speaker, speech))
+        });
+        tagged += usize::from(tag.is_some());
+    }
+    (tagged >= 2 && tagged * 2 >= total).then_some(tags)
 }
 
 /// Новый проект из текста: одна глава, блоки по `blocks_of`.
@@ -728,7 +748,7 @@ pub fn from_text(name: &str, text: &str, narrator: &str) -> SpeechProject {
     SpeechProject {
         name: name.to_string(),
         created: now(),
-        chapters: vec![Chapter { id: new_id(), title: String::new(), blocks: blocks_of(text, narrator, None) }],
+        chapters: vec![Chapter { id: new_id(), title: String::new(), blocks: blocks_of(&normalize_pasted_text(text), narrator, None) }],
         ..Default::default()
     }
 }
@@ -736,14 +756,15 @@ pub fn from_text(name: &str, text: &str, narrator: &str) -> SpeechProject {
 /// Пакет: каждая непустая строка — отдельный клип (блок), без нарезки; в диалоге строка `Имя: …` — реплика этого
 /// спикера, как в разборе по абзацам.
 pub fn from_lines(name: &str, text: &str, narrator: &str) -> SpeechProject {
-    let tags = dialog_tags(text);
+    let text = normalize_pasted_text(text);
+    let tags = dialog_tags(&text);
     let blocks = text
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .map(|l| {
-            let (speaker, said) = tags.as_ref().and_then(|t| t.get(l).cloned().flatten()).unwrap_or_else(|| (narrator.to_string(), l.to_string()));
-            Block { id: new_id(), speaker, text: said, ..Default::default() }
+            let (speaker, said) = tags.as_ref().and_then(|t| t.get(l).copied().flatten()).unwrap_or((narrator, l));
+            Block { id: new_id(), speaker: speaker.to_string(), text: said.to_string(), ..Default::default() }
         })
         .collect();
     SpeechProject { name: name.to_string(), created: now(), chapters: vec![Chapter { id: new_id(), title: String::new(), blocks }], ..Default::default() }
