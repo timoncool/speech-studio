@@ -1718,9 +1718,15 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     progress(json!({ "type": "progress", "stage": "speech_fragment", "msg": t!("speech-fragment-voicing"), "pct": 20 }));
     let mut one = b.clone();
     // the tempo standing where the words were is no char of the phrase: voiced alone it would play at normal speed beside
-    // the slow take it is spliced into, so the piece is voiced under the rate it stood under
+    // the slow take it is spliced into, so the piece is voiced under the rate it stood under; a Drama delivery scope
+    // (`<whisper>…</whisper>`) around the words is the same: the phrase alone would lose the delivery the block asks for
     let rate = crate::text::markup::rate_at(&b.text, from);
-    one.text = if (rate - 1.0).abs() > 1e-3 { format!("[rate:{rate}]{}", phrase.trim()) } else { phrase.trim().to_string() };
+    let spoken = if project.engine_of(&b) == crate::engines::models::DRAMA_TTS {
+        crate::text::adapter::in_scopes(phrase.trim(), &b.text, from)
+    } else {
+        phrase.trim().to_string()
+    };
+    one.text = if (rate - 1.0).abs() > 1e-3 { format!("[rate:{rate}]{spoken}") } else { spoken };
     // an engine caches its speech by the text and take number: a fresh number keeps a retry from replaying the rejected
     // attempt (the take itself gets its number under the commit lock)
     let attempt = b.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
@@ -1834,7 +1840,7 @@ fn kept_passed(kept: Option<u32>, made: u32, failed: &[String], stayed: &crate::
 
 /// The take of the active one's sound with `out` written beside it: numbered, keyed for the text it was voiced for, made
 /// active unless the block is pinned. `flawed` is the phrase's own defect list when the sound is a new one (the fragment's
-/// phrase), so the take carries the causes the voicing guard found instead of the old take's.
+/// phrase); its defects are added to the old take's, whose audio the take still carries, so no cause is dropped.
 fn add_take(fresh: &mut SpeechProject, p: &SpeechPaths, pid: &str, id: &str, old: &Take, out: &[f32], sr: u32, key: String, source: &str, text: String, flawed: Option<&[String]>) -> Result<u32, String> {
     let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
     let n = block.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
@@ -1852,9 +1858,14 @@ fn add_take(fresh: &mut SpeechProject, p: &SpeechPaths, pid: &str, id: &str, old
     take.qc = None;
     take.cut = None;
     take.tidy = None;
-    // the flaws name the new sound when the engine reported them, else the old take's stay with their audio
+    // the take keeps the flaws of the audio it carries: the old take's samples stay beside the new phrase, whose own guard
+    // defects are added to them
     if let Some(flawed) = flawed {
-        take.flawed = flawed.to_vec();
+        for d in flawed {
+            if !take.flawed.contains(d) {
+                take.flawed.push(d.clone());
+            }
+        }
     }
     take.text = text;
     block.takes.push(take);
@@ -2644,7 +2655,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fragment_take_carries_the_flaws_of_the_phrase_instead_of_the_old_takes() {
+    fn a_fragment_take_keeps_the_flaws_of_the_audio_it_carries() {
         let root = tempfile::tempdir().unwrap();
         let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
         let mut project = sp::from_text("Книга", "Старый текст.", "Рассказчик");
@@ -2655,7 +2666,7 @@ mod tests {
         block.active = Some(1);
         let n = add_take(&mut project, &p, "pid", &bid, &old, &vec![0.0f32; 240], 24_000, "key".into(), "fragment", "Новый текст.".into(), Some(&["clipped".to_string()])).unwrap();
         let take = project.blocks().find(|b| b.id == bid).unwrap().takes.iter().find(|t| t.n == n).unwrap();
-        assert_eq!(take.flawed, vec!["clipped".to_string()], "the phrase's cause, not the old take's");
+        assert_eq!(take.flawed, vec!["hum".to_string(), "clipped".to_string()], "the retained audio keeps its cause and the phrase adds its own");
         let again = add_take(&mut project, &p, "pid", &bid, &old, &vec![0.0f32; 240], 24_000, "key".into(), "patch", "Старый текст.".into(), None).unwrap();
         let take = project.blocks().find(|b| b.id == bid).unwrap().takes.iter().find(|t| t.n == again).unwrap();
         assert_eq!(take.flawed, vec!["hum".to_string()], "a patch has no new cause and keeps the old take's");

@@ -125,6 +125,28 @@ pub const DRAMA_TAGS: [(&str, &[&str]); 2] = [
     ("scope", &["whisper", "slow", "emphasis"]),
 ];
 
+/// `phrase` wrapped in the Drama delivery scopes (`<whisper>…</whisper>`, `<slow>…</slow>`) open around the char `from`
+/// of `text`, outermost first: a phrase voiced on its own inside them would otherwise lose the delivery the block asks.
+pub fn in_scopes(phrase: &str, text: &str, from: usize) -> String {
+    let mut open: Vec<String> = Vec::new();
+    for m in DRAMA_SCOPE.find_iter(text) {
+        if text[..m.start()].chars().count() >= from {
+            break;
+        }
+        let tag = m.as_str();
+        match tag.strip_prefix("</") {
+            Some(name) => {
+                let name = name.trim_end_matches('>');
+                if let Some(i) = open.iter().rposition(|t| t == name) {
+                    open.truncate(i);
+                }
+            }
+            None => open.push(tag.trim_matches(['<', '>']).to_string()),
+        }
+    }
+    open.iter().rev().fold(phrase.to_string(), |out, tag| format!("<{tag}>{out}</{tag}>"))
+}
+
 /// Фраза для Drama 3: ударения, фонемы и теги Higgs снимаются (что снято — в `Ignored`), точечные теги остаются.
 pub fn for_drama(say: &str, lang: &str) -> (String, Ignored) {
     let mut ignored = Ignored::default();
@@ -266,6 +288,14 @@ mod tests {
         assert!(text.contains("<whisper>тихо</whisper>"), "the scoped tag stays: {text}");
         assert!(!text.contains("<|") && !text.contains('+'), "{text}");
         assert!(ig.stress && ig.unknown_tags == vec!["<|emotion:awe|>".to_string()]);
+    }
+
+    #[test]
+    fn a_phrase_voiced_inside_a_delivery_scope_keeps_it() {
+        let text = "<slow><whisper>The cat sleeps</whisper></slow>";
+        assert_eq!(in_scopes("dog", text, 19), "<slow><whisper>dog</whisper></slow>", "the scopes open around the phrase wrap it outermost first");
+        assert_eq!(in_scopes("dog", "The cat sleeps", 4), "dog", "no scope, no wrapping");
+        assert_eq!(in_scopes("dog", "<whisper>a</whisper> b", 21), "dog", "a scope closed before the phrase is not carried");
     }
 
     #[test]
