@@ -150,11 +150,12 @@ impl Compiled {
                 if word.is_empty() {
                     continue;
                 }
-                if let Some(list) = self.by_word.get(word) {
+                let key = fold_key(word);
+                if let Some(list) = self.by_word.get(key.as_ref()) {
                     found.extend_from_slice(list);
                 }
                 for (prefix, index) in &self.wild {
-                    if word.starts_with(prefix.as_str()) {
+                    if key.starts_with(prefix.as_str()) {
                         found.push(*index);
                     }
                 }
@@ -220,16 +221,33 @@ pub fn compiled(entries: &[Entry]) -> std::sync::Arc<Compiled> {
     built
 }
 
-/// Первое слово записи в нижнем регистре — то, с чего начинается её поиск; `None`, если поиск начинается не с буквы
-/// или цифры (выражение, знак, `*`), и если запись без границ слова может сработать в середине чужого слова: такие
+/// Место записи в индексе слов: нижний регистр — не то же, что свёртка регистра у выражения. `(?i)` считает `σ` и
+/// конечную `ς` одной буквой, а `to_lowercase` оставляет их разными; ключ проходит через верхний регистр, чтобы обе
+/// стороны попали в одну букву. Буквы, чей верхний регистр состоит из нескольких букв (`ß`), остаются как есть.
+fn fold_key(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.chars().all(|c| fold_char(c) == c) {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    s.chars().map(fold_char).collect::<String>().into()
+}
+
+fn fold_char(c: char) -> char {
+    let mut upper = c.to_uppercase();
+    match (upper.next(), upper.next()) {
+        (Some(first), None) => first.to_lowercase().next().unwrap_or(first),
+        _ => c,
+    }
+}
+
+/// Первое слово записи в свёрнутом регистре — то, с чего начинается её поиск; `None`, если поиск начинается не с
+/// буквы или цифры (выражение, знак, `*`), и если запись без границ слова может сработать в середине чужого слова: такие
 /// проверяются всегда.
 fn first_word(e: &Entry) -> Option<String> {
     if e.kind == "regex" || e.find.is_empty() || !e.whole_word {
         return None;
     }
-    let lowered = e.find.to_lowercase();
-    let word: String = lowered.chars().take_while(|c| c.is_alphanumeric()).collect();
-    (!word.is_empty()).then_some(word)
+    let word: String = e.find.chars().take_while(|c| c.is_alphanumeric()).collect();
+    (!word.is_empty()).then(|| fold_key(&word).into_owned())
 }
 
 /// Подстановка REX: `$N` и `\N` — группы, `\U…\E`, `\L…\E` — регистр до конца или до `\E`, `\u`, `\l` — следующая буква.
@@ -670,6 +688,15 @@ mod tests {
     fn a_removed_separator_keeps_the_free_segments_a_later_rule_checks() {
         let r = apply("foo-bar", &[e("regex", "-", ""), e("word", "bar", "BAZ")], &ANY, false);
         assert_eq!(r.text, "fooBAZ");
+    }
+
+    #[test]
+    fn a_case_insensitive_rule_is_found_through_unicode_case_folding() {
+        // (?i) считает σ и конечную ς одной буквой, а to_lowercase — нет; индекс слов обязан их свести.
+        // В тексте Σ в конце слова, в записи — конечная сигма ς: без свёртки ключ записи не нашёлся бы в индексе.
+        let entries = [e("word", "σοφιας", "софиас")];
+        assert_eq!(apply("ΣΟΦΙΑΣ", &entries, &ANY, false).text, "софиас");
+        assert_eq!(counts("ΣΟΦΙΑΣ", &entries), [("σοφιας".to_string(), 1)]);
     }
 
     #[test]

@@ -283,6 +283,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
                 <button onClick={() => onOpen(p.pid)} className="flex-1 min-w-0 text-left px-3 py-2">
                   <div className="text-[13px] font-medium truncate">{p.name || t("speech.untitled")}</div>
                   <div className="text-[11px] text-[var(--color-muted)]">{when(p.mtime)} · {t("speech.readyOf", { ready: p.ready ?? 0, total: p.blocks ?? 0 })}</div>
+                  {p.dictionary_error && <div title={p.dictionary_error} className="text-[11px] text-[var(--color-warn)] break-words">{t("speech.dictionaryBroken")}</div>}
                 </button>
                 <button onClick={() => void remove(p)} {...named(t("speech.deleteProject"))} className="p-2 mr-1 rounded-md text-[var(--color-muted)] pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 focus:opacity-100 hover:text-[var(--color-warn)]"><Trash2 size={14} /></button>
               </li>

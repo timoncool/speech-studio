@@ -1013,6 +1013,7 @@
     "noProjects": "Aucun projet pour l’instant.",
     "untitled": "Sans titre",
     "readyOf": "{{ready}} sur {{total}} en voix",
+    "dictionaryBroken": "Le dictionnaire de prononciation est illisible : le nombre de passages en voix peut être sous-estimé",
     "deleteProject": "Supprimer le projet",
     "deleteProjectMessage": "{{name}} part à la corbeille avec ses prises et exports.",
     "delete": "Supprimer",

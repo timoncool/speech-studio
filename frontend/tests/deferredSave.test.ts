@@ -86,4 +86,25 @@ describe("a save put off until the changes stop", () => {
     save.schedule(async () => { throw new Error("disk full"); });
     await expect(save.flush()).rejects.toThrow("disk full");
   });
+
+  it("keeps a failed save for the closing flush to retry", async () => {
+    const save = deferredSave(100);
+    let attempts = 0;
+    save.schedule(async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("disk full");
+    });
+    // the timer's save fails in the background: its task is not lost with the timer
+    await vi.advanceTimersByTimeAsync(100);
+    expect(attempts).toBe(1);
+    await expect(save.flush()).resolves.toBeUndefined();
+    expect(attempts, "the closing flush retried the failed save").toBe(2);
+  });
+
+  it("keeps reporting a failure that the closing flush repeats", async () => {
+    const save = deferredSave(600);
+    save.schedule(async () => { throw new Error("disk full"); });
+    await expect(save.flush()).rejects.toThrow("disk full");
+    await expect(save.flush(), "a failed save stays for the next attempt").rejects.toThrow("disk full");
+  });
 });

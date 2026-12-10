@@ -255,17 +255,24 @@ pub async fn get(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Res
 /// PUT /projects/{pid} — проект Speech целиком (окно, undo, агент). Состояние, снятое до чужого сохранения, — 409.
 pub async fn put(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(body): Json<Value>) -> Response {
     let p = paths(&st);
+    let parsed: SpeechProject = match serde_json::from_value(body) {
+        Ok(project) => project,
+        Err(e) => return refuse(StatusCode::BAD_REQUEST, "bad_project", e.to_string()),
+    };
     let res = joined(tokio::task::spawn_blocking(crate::app::carry(move || -> Result<Value, String> {
-        let mut project: SpeechProject = serde_json::from_value(body).map_err(|e| e.to_string())?;
-        let was = crate::speech::load(&p.workspace, &pid)?;
-        // Окно присылает проект без словаря (он сохраняется отдельным маршрутом): пустой словарь в теле не трогает
-        // сохранённый. Непустой — запись старой версии, ей и следуем.
-        if project.dictionary.is_empty() {
-            project.dictionary = was.dictionary;
-        }
-        project.kind = sp::KIND.into();
-        crate::speech::save(&p.workspace, &pid, &project)?;
-        Ok(shown(&p, &project))
+        // То же критическое сечение, что и у правки проекта (включая PUT /projects/{pid}/dictionary): иначе
+        // автосохранение окна, прочитавшее проект до записи словаря, вернуло бы старый словарь поверх нового.
+        crate::speech::edit(&p.workspace, &pid, |was| {
+            let mut project = parsed;
+            // Окно присылает проект без словаря (он сохраняется отдельным маршрутом): пустой словарь в теле не трогает
+            // сохранённый. Непустой — запись старой версии, ей и следуем.
+            if project.dictionary.is_empty() {
+                project.dictionary = std::mem::take(&mut was.dictionary);
+            }
+            project.kind = sp::KIND.into();
+            *was = project;
+            shown(&p, was)
+        })
     }))
     .await);
     match res {
@@ -704,6 +711,51 @@ mod summary_tests {
         crate::speech::save(&p.workspace, pid, &project).unwrap();
         let card = summary(&p, &p.workspace.join(pid)).unwrap();
         assert_eq!((card["blocks"].clone(), card["ready"].clone()), (json!(1), json!(1)));
+    }
+
+    /// The whole-project save takes the same read-modify-write lock as the dictionary save: an autosave that read the
+    /// project before a dictionary PUT must not write its old dictionary back after it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_project_save_waits_for_the_shared_project_lock() {
+        use axum::body::Body;
+        use axum::http::{header, Request};
+        use tower::ServiceExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::AppState::new(root.path());
+        let ws = state.workspace.clone();
+        let pid = "lock1";
+        let project = sp::from_text("P", "Hello", "Narrator");
+        crate::speech::save(&ws, pid, &project).unwrap();
+        let body = serde_json::to_value(&project).unwrap();
+        let app = crate::build_router(state);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel();
+        let edit_ws = ws.clone();
+        // держим замок правки, как это делает словарный PUT или фоновая задача
+        let holder = std::thread::spawn(move || {
+            crate::speech::edit(&edit_ws, pid, |_project| {
+                started_tx.send(()).unwrap();
+                go_rx.recv().unwrap();
+            })
+            .unwrap();
+        });
+        started_rx.recv().unwrap();
+        let request = Request::builder()
+            .method("PUT")
+            .uri(format!("/projects/{pid}"))
+            .header(header::HOST, "127.0.0.1:8797")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let mut call = tokio::spawn(async move { app.oneshot(request).await.unwrap() });
+        let early = tokio::time::timeout(std::time::Duration::from_millis(150), &mut call).await;
+        assert!(early.is_err(), "the whole-project PUT waits for the project's read-modify-write lock");
+        go_tx.send(()).unwrap();
+        let response = call.await.unwrap();
+        holder.join().unwrap();
+        assert!(response.status().is_success());
+        assert_eq!(crate::speech::load(&ws, pid).unwrap().name, "P");
     }
 
     /// An unreadable dictionary keeps the project in the list: the ready count may be off, but the card names the reason.

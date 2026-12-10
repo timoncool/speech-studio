@@ -22,6 +22,10 @@ export function deferredSave(delay: number) {
     running = attempt;
     try {
       await attempt;
+    } catch (e) {
+      // Несохранённая правка остаётся ждать: иначе следующее закрытие увидит пустой flush и закроет окно, бросив её.
+      if (!waiting) waiting = task;
+      throw e;
     } finally {
       if (running === attempt) running = null;
     }

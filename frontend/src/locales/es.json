@@ -1013,6 +1013,7 @@
     "noProjects": "Aún no hay proyectos.",
     "untitled": "Sin título",
     "readyOf": "{{ready}} de {{total}} locutados",
+    "dictionaryBroken": "No se puede leer el diccionario de pronunciación: el recuento de locutados puede ser menor",
     "deleteProject": "Eliminar el proyecto",
     "deleteProjectMessage": "{{name}} irá a la papelera con sus tomas y exportaciones.",
     "delete": "Eliminar",

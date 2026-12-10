@@ -1013,6 +1013,7 @@
     "noProjects": "还没有项目。",
     "untitled": "未命名",
     "readyOf": "已配音 {{ready}} / {{total}}",
+    "dictionaryBroken": "发音词典无法读取：已配音计数可能偏低",
     "deleteProject": "删除项目",
     "deleteProjectMessage": "{{name}} 将连同配音版本和导出文件一起移入回收站。",
     "delete": "删除",

@@ -1013,6 +1013,7 @@
     "noProjects": "No projects yet.",
     "untitled": "Untitled",
     "readyOf": "{{ready}} of {{total}} voiced",
+    "dictionaryBroken": "The pronunciation dictionary cannot be read: the ready count may be too low",
     "deleteProject": "Delete the project",
     "deleteProjectMessage": "{{name}} goes to the recycle bin with its takes and exports.",
     "delete": "Delete",

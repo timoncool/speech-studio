@@ -125,7 +125,7 @@ export type SpeechProject = {
 export type TrackClip = { id: string; file: string; label: string; start: number; duration: number; cut: [number, number] | null; mix?: Mix; source?: { studio: string; song: string; values: Record<string, unknown> } };
 export type Track = { id: string; name: string; gain_db: number; muted: boolean; clips: TrackClip[] };
 export type MusicStudio = { id: string; name: string; page: string; running: boolean; fields: import("./cloud").CloudField[] };
-export type ProjectCard = { pid: string; kind: string; name: string; mtime: number; created?: number; blocks?: number; ready?: number };
+export type ProjectCard = { pid: string; kind: string; name: string; mtime: number; created?: number; blocks?: number; ready?: number; dictionary_error?: string };
 export type ExportFormat = "wav" | "flac" | "mp3" | "ogg" | "m4a" | "m4b";
 /** The export's sample rate, bit depth (WAV, FLAC) and bitrate (MP3, OGG, M4A); unset — the format's own. */
 export type ExportQuality = { sample_rate?: number; bits?: number; kbps?: number };
