@@ -1,4 +1,4 @@
-﻿//! Shared synthesis markup syntax and its visible text projection, independent of projects and engines.
+//! Shared synthesis markup syntax and its visible text projection, independent of projects and engines.
 
 use std::sync::LazyLock;
 

@@ -1,4 +1,4 @@
-﻿//! Задачи Speech: синтез блоков и экспорт. Синтез перечитывает проект перед каждым блоком и пишет дубль сразу —
+//! Задачи Speech: синтез блоков и экспорт. Синтез перечитывает проект перед каждым блоком и пишет дубль сразу —
 //! правки окна и агента во время озвучки не теряются, а окно видит блоки готовыми по одному. Сырой выход модели —
 //! FLAC в `takes/`. Экспорт склеивает выбранные дубли с паузами (отрицательная — перекрытие), ставит громкость
 //! пресета в два прохода и кодирует в нужный формат; блоки без звука или устаревшие экспорт не пропускает.
@@ -926,17 +926,44 @@ fn measures_sound(want: &[String], asr_on: bool) -> bool {
     asr_on || !want.is_empty()
 }
 
-/// The written silence the retained part of a take can carry, seconds: a trimmed take keeps only the inserted pauses
-/// between its phrases, since the pauses at its edges were cut away with them. A take that recorded the inserted silence
-/// its sound really has tells that instead: after a repair some of it is cut or replaced, and trimming it afterwards does
-/// not bring the source text's pauses back.
+/// The pause each recognised word may sound longer by in the timing checks, seconds: the written pause after the word it
+/// stands for, bounded by the take's inserted-silence record - a repaired take's audio no longer carries a pause its text
+/// still asks for. An ellipsis allowance is not inserted silence and is not bounded by the record.
+fn timing_pauses(take: &Take, text: &str, spoken: &str, lang: &str, heard: &[crate::voices::ref_pick::Word]) -> Vec<f64> {
+    let timed: Vec<(String, f64, f64)> = heard.iter().map(|w| (w.word.clone(), w.start, w.end)).collect();
+    let asked = crate::speech::take_fix::pause_after(text, spoken, lang, &timed);
+    let bound = |j: usize| -> f64 {
+        let last = j + 1 == asked.len();
+        match (take.inserted_silence, take.inserted_silence_inner) {
+            (Some(total), _) if last => total.max(0.0),
+            (Some(total), None) => total.max(0.0),
+            (Some(_), Some(inner)) => inner.max(0.0),
+            (None, Some(inner)) => inner.max(0.0),
+            (None, None) => f64::INFINITY,
+        }
+    };
+    asked.iter().enumerate().map(|(j, (inserted, timing))| inserted.min(bound(j)) + (timing - inserted).max(0.0)).collect()
+}
+
+/// The inserted silence a take's file carries, seconds: a take that recorded it tells that, a take that never recorded one
+/// (an old project) is counted from its text. The file stays whole when its edges are moved, so a cut changes what the
+/// project uses, not what the file holds: [`kept_silence`] reads the part the project keeps.
 fn retained_pause(take: &Take, pauses: crate::text::markup::WrittenPause) -> f64 {
-    match take.inserted_silence {
-        Some(recorded) if take.cut.is_none() => recorded.max(0.0),
-        Some(recorded) => recorded.max(0.0).min(take.inserted_silence_inner.unwrap_or(pauses.inserted_inner_s)),
-        None if take.cut.is_some() => take.inserted_silence_inner.unwrap_or(pauses.inserted_inner_s),
-        None => pauses.inserted_s,
+    take.inserted_silence.unwrap_or(pauses.inserted_s).max(0.0)
+}
+
+/// The inserted silence the kept part of a take carries, seconds: the pauses between its phrases plus the silence left
+/// before or after its speech. A cut that leaves a written pause inside the kept sound keeps charging the take for it; a
+/// cut that took the pause away must not. A take's record bounds all of it.
+fn kept_silence(take: &Take, pauses: crate::text::markup::WrittenPause, f: &crate::audio::flags::Features) -> f64 {
+    let total = retained_pause(take, pauses);
+    if take.cut.is_none() {
+        return total;
     }
+    let inner = take.inserted_silence_inner.unwrap_or(pauses.inserted_inner_s).max(0.0).min(total);
+    let lead = (f.speech_end_s - f.trimmed_s).max(0.0);
+    let tail = (f.raw_s - f.speech_end_s).max(0.0);
+    total.min(inner + lead + tail).max(0.0)
 }
 
 
@@ -951,9 +978,7 @@ fn silence_seconds(x: &[f32], sr: u32, from: f64, to: f64) -> f64 {
         return 0.0;
     }
     let mut silent = 0usize;
-    let mut frames = 0usize;
     for frame in x[a..b].chunks(step) {
-        frames += 1;
         let rms = (frame.iter().map(|s| (*s as f64) * (*s as f64)).sum::<f64>() / frame.len().max(1) as f64).sqrt();
         if rms < 0.01 {
             silent += 1;
@@ -974,6 +999,9 @@ fn checked_pauses(take: &Take, text: &str) -> crate::text::markup::WrittenPause 
     } else if let Some(inner) = take.inserted_silence_inner {
         pauses.inserted_inner_s = pauses.inserted_inner_s.min(inner.max(0.0));
     }
+    // a gap is compared with the longest pause the audio still carries between the phrases, not with the longest one the
+    // text asks for: a pause a repair removed cannot excuse an unrequested gap
+    pauses.max_inner_s = pauses.max_inner_s.min(pauses.inserted_inner_s);
     pauses
 }
 
@@ -1014,13 +1042,39 @@ fn surviving_inserted(before: &Take, pauses: crate::text::markup::WrittenPause, 
         }
     }
     if before.cut.is_some() {
-        return ((base - gap.min(base)).max(0.0), (base - gap.min(base)).max(0.0));
+        // the file stays whole under a cut, and a patch is spliced from it: the repair only takes the silence its cuts reach
+        let inner_before = before.inserted_silence_inner.unwrap_or(pauses.inserted_inner_s).max(0.0);
+        let total = (base - gap.min(base)).max(0.0);
+        let inner = (inner_before - gap.min(inner_before)).max(0.0);
+        return (total, inner);
     }
     let trailing = if tail { pauses.trailing_s.max(0.0).min(crate::speech::take_fix::KEEP) } else { pauses.trailing_s.max(0.0) };
     let inner = (pauses.inserted_inner_s.max(0.0) - gap).max(0.0);
     // pauses at the edges of the take are part of the count but neither inner nor trailing
     let edges = (base - pauses.inserted_inner_s.max(0.0) - pauses.trailing_s.max(0.0)).max(0.0);
     (inner + trailing + edges, inner)
+}
+
+/// The inserted silence, whole and between the phrases, a patched take spliced from `x` carries. A sentence voiced again
+/// replaces the silence inside its span, so only the part the predecessor no longer carried there is added back; a trimmed
+/// piece keeps no leading pause, and the trailing pause written after the block's last words is put back with the piece.
+fn patch_record(x: &[f32], sr: u32, old: &Take, text: &str, plan: &crate::speech::take_fix::Plan) -> (f64, f64) {
+    let pauses = stx::written_pause(text);
+    let revived: Vec<(f64, f64)> = plan
+        .edits
+        .iter()
+        .filter_map(|edit| match edit {
+            crate::speech::take_fix::Edit::Revoice { sentence, from, to } => {
+                let s = stx::written_pause(&plan.sentences[*sentence]);
+                let inner = s.inserted_inner_s.max(0.0);
+                let piece_total = inner + if *sentence + 1 == plan.sentences.len() { pauses.trailing_s.max(0.0) } else { 0.0 };
+                let old_silence = silence_seconds(x, sr, *from, *to).min(piece_total);
+                Some(((piece_total - old_silence).max(0.0), (inner - old_silence.min(inner)).max(0.0)))
+            }
+            crate::speech::take_fix::Edit::Cut { .. } => None,
+        })
+        .collect();
+    surviving_inserted(old, pauses, &plan.edits, &revived)
 }
 
 /// The take's sound measured and the flags of `want` it raises (Dub Studio's synthesis defect first), over the part of
@@ -1039,21 +1093,28 @@ fn sound_flags(take: &Take, spoken: &str, lang: &str, pace: f64, file: &Path, wa
         }
         None => all,
     };
+    Ok(sound_verdict(take, spoken, lang, pace, &samples, want, norm))
+}
+
+/// The measured sound of a take's kept samples and the flags of `want` it raises. The take's record and text say which
+/// written silence those samples carry, so a pause the synthesis inserted is not judged as a defect of the model.
+fn sound_verdict(take: &Take, spoken: &str, lang: &str, pace: f64, samples: &[f32], want: &[String], norm: crate::audio::flags::Norm) -> (crate::audio::flags::Features, Vec<String>) {
+    const SR: u32 = 24_000;
     let on = |k: &str| want.iter().any(|w| w == k);
-    let features = crate::audio::flags::measure(&samples, SR, on("whistle"), on("audio_repeat"));
+    let features = crate::audio::flags::measure(samples, SR, on("whistle"), on("audio_repeat"));
     // a written pause ([pause 5s] or an ellipsis) is silence the take is meant to carry: it is neither little speech,
     // nor a pause to mend, nor length to measure the words by, nor a runaway or cutoff of the model
     let pause = checked_pauses(take, &take.text);
     let mut raised = crate::audio::flags::flags(&features, want, spoken, norm, pause);
     if on("defect") {
         let chars = stx::visible(spoken).chars().filter(|c| c.is_alphanumeric()).count();
-        // the samples are the take's kept part: a written pause the cut removed is not silence they carry
-        let written_silence = retained_pause(take, pause);
-        if let Some(d) = tts_host::defect(&samples, SR as i32, chars, lang, pace, written_silence) {
+        // the samples are the take's kept part: only the written pause they still carry is not a defect of the model
+        let written_silence = kept_silence(take, pause, &features);
+        if let Some(d) = tts_host::defect(samples, SR as i32, chars, lang, pace, written_silence) {
             raised.insert(0, d.to_string());
         }
     }
-    Ok((features, raised))
+    (features, raised)
 }
 
 /// The language a block's take is checked in: the block's own, or under «auto» the one its text is read in
@@ -1117,6 +1178,29 @@ fn stale(take: &Take, current_key: &str) -> bool {
 /// fail the block after every text edit, and voicing the block anew is the mending.
 fn judged_takes<'a>(b: &'a Block, takes: &'a [u32], current_key: &'a str) -> impl Iterator<Item = &'a Take> + 'a {
     takes.iter().filter_map(move |n| b.takes.iter().find(|t| t.n == *n)).filter(move |t| !stale(t, current_key))
+}
+
+/// How the check ranks a take: one that passed beats one that did not, then fewer word errors, then the voice closer to
+/// the reference.
+fn check_rank(c: &crate::audio::qc::Check) -> (bool, f64, f64) {
+    (!c.ok(), c.wer, -c.similarity.unwrap_or(0.0))
+}
+
+/// The best of a block's checked takes, the one left active.
+fn best_checked(checks: &[(u32, crate::audio::qc::Check)]) -> Option<&(u32, crate::audio::qc::Check)> {
+    checks.iter().min_by(|a, b| check_rank(&a.1).partial_cmp(&check_rank(&b.1)).unwrap_or(std::cmp::Ordering::Equal))
+}
+
+/// Why a block stands failed: a recognition verdict that did not pass, a voice unlike the reference, or the defects the
+/// check named.
+fn check_error_text(qc: &crate::audio::qc::Check) -> String {
+    if qc.text_checked && !qc.passed {
+        t!("speech-qc-failed", heard = qc.heard.clone())
+    } else if qc.similar == Some(false) {
+        t!("speech-qc-unlike", similarity = format!("{:.2}", qc.similarity.unwrap_or(0.0)))
+    } else {
+        t!("speech-qc-defects", list = crate::audio::qc::issue_names(&qc.issues))
+    }
 }
 
 /// `recognise` checks the text by recognition whatever the project's settings say.
@@ -1199,7 +1283,10 @@ fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, re
                 let (expected, heard_said) = crate::audio::qc::said_alike(&expected, &heard.text, &crate::text::prep::block_lang(&b.text, &lang))?;
                 let mut c = crate::audio::qc::check(&expected, &heard_said, &strictness, &lang);
                 c.heard = heard.text.clone();
-                c.issues = crate::audio::qc::timing_issues(&heard.words, used_sound_end(take, sound.as_ref().map(|(_, (f, _))| f)), stx::written_pause(&b.text).max_s);
+                // the written pause a word may carry is the one the text writes after that word, not the longest pause of
+                // the block: an unrelated stretched word elsewhere is still a defect
+                let pauses_after = timing_pauses(take, &b.text, &expected, &lang, &heard.words);
+                c.issues = crate::audio::qc::timing_issues(&heard.words, used_sound_end(take, sound.as_ref().map(|(_, (f, _))| f)), &pauses_after);
                 if crate::audio::qc::repeated(&crate::audio::qc::normalize_in(&expected, &lang), &crate::audio::qc::normalize_in(&heard_said, &lang)) {
                     c.issues.push("repeat".to_string());
                 }
@@ -1260,7 +1347,6 @@ fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, re
             }
             checks.push((take.n, check));
         }
-        let rank = |c: &crate::audio::qc::Check| (!c.ok(), c.wer, -c.similarity.unwrap_or(0.0));
         let bad = crate::speech::edit(&p.workspace, pid, |fresh| {
             let block = fresh.block_mut(id)?;
             for (n, c) in &checks {
@@ -1268,7 +1354,7 @@ fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, re
                     t.qc = marked(Some(c.clone()), &t.flawed);
                 }
             }
-            let best = checks.iter().min_by(|a, b| rank(&a.1).partial_cmp(&rank(&b.1)).unwrap_or(std::cmp::Ordering::Equal))?;
+            let best = best_checked(&checks)?;
             if block.pinned.is_none() {
                 block.active = Some(best.0);
             }
@@ -1859,30 +1945,7 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
         let out = crate::speech::take_fix::splice(&x, sr, &plan.edits, &pieces);
         // the patch's sound carries the predecessor's inserted silence less what its cuts took away, plus what a
         // sentence voiced again puts back
-        // a voiced-again sentence replaces the silence inside its span: only the part the predecessor no longer carried is
-        // added back, so a take that still has the pause is not charged for it twice
-        let text_pauses = stx::written_pause(&b.text);
-        let (text_inner, text_total) = (text_pauses.inserted_inner_s.max(0.0), text_pauses.inserted_s.max(0.0));
-        let recorded_total = old.inserted_silence.unwrap_or(text_total).max(0.0);
-        let recorded_inner = old.inserted_silence_inner.unwrap_or(text_inner).max(0.0);
-        // what a voiced-again sentence restores is what the old take no longer had in that span: its measured silence is the
-        // predecessor's actual inserted silence there, not a share of the record spread over all sentences
-        let revived: Vec<(f64, f64)> = plan
-            .edits
-            .iter()
-            .filter_map(|edit| match edit {
-                crate::speech::take_fix::Edit::Revoice { sentence, from, to } => {
-                    let s = stx::written_pause(&plan.sentences[*sentence]);
-                    let inner = s.inserted_inner_s.max(0.0);
-                    // the piece is trimmed: only a pause between its own phrases survives, plus the trailing one put back
-                    let piece_total = inner + if *sentence + 1 == plan.sentences.len() { pauses.trailing_s.max(0.0) } else { 0.0 };
-                    let old_silence = silence_seconds(&x, sr, *from, *to).min(piece_total);
-                    Some(((piece_total - old_silence).max(0.0), (inner - old_silence.min(inner)).max(0.0)))
-                }
-                crate::speech::take_fix::Edit::Cut { .. } => None,
-            })
-            .collect();
-        let (surviving, surviving_inner) = surviving_inserted(&old, pauses, &plan.edits, &revived);
+        let (surviving, surviving_inner) = patch_record(&x, sr, &old, &b.text, &plan);
         crate::speech::edit(&p.workspace, pid, |fresh| -> Result<u32, String> {
             let key = keys(p, fresh).remove(id).unwrap_or_default();
             let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
@@ -1989,14 +2052,7 @@ fn mark_checked(p: &SpeechPaths, pid: &str, checked: &[String], failed: &[String
                 continue;
             }
             let qc = block.active.and_then(|n| block.takes.iter().find(|t| t.n == n)).and_then(|t| t.qc.clone()).unwrap_or_default();
-            let text = if qc.text_checked && !qc.passed {
-                t!("speech-qc-failed", heard = qc.heard.clone())
-            } else if qc.similar == Some(false) {
-                t!("speech-qc-unlike", similarity = format!("{:.2}", qc.similarity.unwrap_or(0.0)))
-            } else {
-                t!("speech-qc-defects", list = crate::audio::qc::issue_names(&qc.issues))
-            };
-            block.error = Some(sp::BlockError { key, text });
+            block.error = Some(sp::BlockError { key, text: check_error_text(&qc) });
         }
     })
 }
@@ -2641,6 +2697,8 @@ pub fn file_stem(project: &str, chapter: Option<&str>) -> String {
 }
 
 #[cfg(test)]
+mod take_check_matrix;
+
 mod tests {
 
     #[test]
@@ -2993,17 +3051,17 @@ mod tests {
         assert!((used_sound_end(&take, Some(&kept)) - 1.3).abs() < 1e-9, "the start of the cut is added to the sound end");
         let words = [crate::voices::ref_pick::Word { word: "да".into(), start: 0.0, end: 0.2 }];
         assert_eq!(
-            crate::audio::qc::timing_issues(&words, used_sound_end(&take, Some(&kept)), 0.0),
+            crate::audio::qc::timing_issues(&words, used_sound_end(&take, Some(&kept)), &[0.0]),
             ["tail".to_string()],
             "the sound goes on 1.1 s past the word"
         );
         let words = [crate::voices::ref_pick::Word { word: "да".into(), start: 0.0, end: 1.2 }];
-        assert!(crate::audio::qc::timing_issues(&words, used_sound_end(&take, Some(&kept)), 0.0).is_empty());
+        assert!(crate::audio::qc::timing_issues(&words, used_sound_end(&take, Some(&kept)), &[0.0]).is_empty());
         let long = crate::audio::flags::Features { speech_end_s: 2.8, ..Default::default() };
         assert!((used_sound_end(&take, Some(&long)) - 3.0).abs() < 1e-9, "the sound end is not past the cut");
         let whole = Take { cut: None, ..take.clone() };
-        assert!(crate::audio::qc::timing_issues(&words, used_sound_end(&whole, Some(&kept)), 0.0).is_empty(), "тишина после последнего слова — не звук");
-        assert_eq!(crate::audio::qc::timing_issues(&words, whole.duration, 0.0), ["tail".to_string()], "старый вызов по длине файла дал бы ложный хвост");
+        assert!(crate::audio::qc::timing_issues(&words, used_sound_end(&whole, Some(&kept)), &[0.0]).is_empty(), "тишина после последнего слова — не звук");
+        assert_eq!(crate::audio::qc::timing_issues(&words, whole.duration, &[0.0]), ["tail".to_string()], "старый вызов по длине файла дал бы ложный хвост");
     }
 
     #[test]
@@ -3015,8 +3073,8 @@ mod tests {
         let take = Take { duration: 4.0, ..Default::default() };
         let words = [crate::voices::ref_pick::Word { word: "да".into(), start: 0.0, end: 1.1 }];
         let measured = crate::audio::flags::Features { speech_end_s: 1.2, ..Default::default() };
-        assert!(crate::audio::qc::timing_issues(&words, used_sound_end(&take, Some(&measured)), 0.0).is_empty(), "the measured sound ends after the last word");
-        assert_eq!(crate::audio::qc::timing_issues(&words, used_sound_end(&take, None), 0.0), ["tail".to_string()], "the file end of an unmeasured take is the false tail");
+        assert!(crate::audio::qc::timing_issues(&words, used_sound_end(&take, Some(&measured)), &[0.0]).is_empty(), "the measured sound ends after the last word");
+        assert_eq!(crate::audio::qc::timing_issues(&words, used_sound_end(&take, None), &[0.0]), ["tail".to_string()], "the file end of an unmeasured take is the false tail");
     }
 
     #[test]
@@ -3260,12 +3318,19 @@ mod tests {
     fn a_trimmed_take_is_not_charged_for_the_pause_the_cut_removed() {
         let pauses = stx::written_pause("Спокойной ночи. [pause 5s]");
         let whole = Take { n: 1, ..Default::default() };
-        assert_eq!(retained_pause(&whole, pauses), 5.0, "the whole take carries the written pause");
+        assert_eq!(retained_pause(&whole, pauses), 5.0, "the whole file carries the written pause");
+        // the file still holds the pause, but the kept part is the words alone: the cut took it away
         let trimmed = Take { n: 1, cut: Some([0.0, 1.4]), ..Default::default() };
-        assert_eq!(retained_pause(&trimmed, pauses), 0.0, "the cut took the written pause away: the kept sound is not charged for it");
+        let words_only = crate::audio::flags::Features { raw_s: 1.4, trimmed_s: 1.4, speech_end_s: 1.4, ..Default::default() };
+        assert_eq!(kept_silence(&trimmed, pauses, &words_only), 0.0, "the cut took the written pause away: the kept sound is not charged for it");
+        // a cut that leaves most of the trailing pause keeps carrying it: a correct reading is no runaway
+        let kept_tail = crate::audio::flags::Features { raw_s: 6.3, trimmed_s: 1.4, speech_end_s: 1.4, ..Default::default() };
+        let kept = kept_silence(&trimmed, pauses, &kept_tail);
+        assert!(kept > 4.8, "the trailing pause inside the kept part is silence the take carries: {kept}");
         let inner = stx::written_pause("Спокойной ночи. [pause 5s] И снова ночь.");
         let trimmed = Take { n: 1, cut: Some([0.5, 4.0]), ..Default::default() };
-        assert_eq!(retained_pause(&trimmed, inner), 5.0, "a pause between the phrases stays in the kept part");
+        let between = crate::audio::flags::Features { raw_s: 3.5, trimmed_s: 3.5, speech_end_s: 3.5, ..Default::default() };
+        assert_eq!(kept_silence(&trimmed, inner, &between), 5.0, "a pause between the phrases stays in the kept part");
     }
 
     #[test]
@@ -3309,10 +3374,3 @@ mod tests {
         assert!(b.takes[0].qc.is_some(), "the stale take keeps the verdict it got");
     }
 }
-
-
-
-
-
-
-

@@ -1,4 +1,4 @@
-﻿//! Where a failed take went wrong and how to mend it without voicing the whole block again. The words of the block,
+//! Where a failed take went wrong and how to mend it without voicing the whole block again. The words of the block,
 //! sentence by sentence, are aligned with the words recognition heard and their times: a sentence with words missed,
 //! extra, wrong or stretched is voiced again alone and put in its place; a tail after the last word is cut, a gap
 //! inside is shortened. A defect of the whole sound, or a block of one sentence, is voiced again whole.
@@ -80,6 +80,43 @@ fn asked_between(source: &str, positions: &[Option<(usize, usize)>], a: usize, b
     let between = &source[end..start];
     crate::text::markup::written_pause(&format!("a {between} b")).inserted_inner_s.max(0.0)
 }
+
+/// The pause a timing check may excuse after each recognised word, as `(inserted, timing)` seconds: the pause the written
+/// text asks for after the word it stands for - recognition gives such a pause to the word before it, so only that word
+/// may sound longer by it. `timing` is the whole allowance (an ellipsis asks for a pause in the timing checks but inserts
+/// no silence), `inserted` the part the synthesis really puts in the sound, which a take's own record may take away. The
+/// pause written after the last word belongs to the last word. A word the written text does not name maps to no boundary.
+pub(crate) fn pause_after(source: &str, spoken: &str, lang: &str, timed: &[(String, f64, f64)]) -> Vec<(f64, f64)> {
+    let mut out = vec![(0.0, 0.0); timed.len()];
+    let e = expected(&[spoken.to_string()], lang);
+    let h = heard(timed, lang);
+    if e.is_empty() || h.is_empty() {
+        return out;
+    }
+    let positions = source_positions(source, &e);
+    let allow = |i: usize| -> (f64, f64) {
+        let Some((_, end)) = positions.get(i).copied().flatten() else { return (0.0, 0.0) };
+        match positions.get(i + 1).copied().flatten() {
+            Some((next, _)) if next >= end => {
+                let p = crate::text::markup::written_pause(&format!("a {} b", &source[end..next]));
+                (p.inserted_inner_s.max(0.0), p.inner_s.max(0.0))
+            }
+            Some(_) => (0.0, 0.0),
+            None => {
+                let p = crate::text::markup::written_pause(&format!("a {}", &source[end..]));
+                (p.inserted_s.max(0.0), p.total_s.max(0.0))
+            }
+        }
+    };
+    for (i, j, _) in align(&e, &h) {
+        if let (Some(i), Some(j)) = (i, j) {
+            let seen = allow(i);
+            let slot = &mut out[h[j].at];
+            *slot = (slot.0.max(seen.0), slot.1.max(seen.1));
+        }
+    }
+    out
+}
 #[derive(Debug, Default, PartialEq)]
 pub struct Plan {
     /// The block's written sentences, markup kept (a written pause stays in the sentence voiced again): the synthesis
@@ -96,16 +133,18 @@ struct Heard {
     wild: bool,
     start: f64,
     end: f64,
+    /// The entry of the recognition's timestamped words this word came from.
+    at: usize,
 }
 
 fn heard(timed: &[(String, f64, f64)], lang: &str) -> Vec<Heard> {
     let mut out = Vec::new();
-    for (w, a, z) in timed {
+    for (at, (w, a, z)) in timed.iter().enumerate() {
         if w.chars().any(|c| c.is_ascii_digit()) {
-            out.push(Heard { word: w.clone(), wild: true, start: *a, end: *z });
+            out.push(Heard { word: w.clone(), wild: true, start: *a, end: *z, at });
         } else {
             for t in crate::audio::qc::normalize_in(w, lang) {
-                out.push(Heard { word: t, wild: false, start: *a, end: *z });
+                out.push(Heard { word: t, wild: false, start: *a, end: *z, at });
             }
         }
     }
@@ -449,11 +488,3 @@ mod tests {
         assert!((out.len() as i64 - 2500).abs() <= 60);
     }
 }
-
-
-
-
-
-
-
-

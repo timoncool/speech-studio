@@ -18,7 +18,9 @@ pub(crate) use crate::platform::workspace::is_pid;
 
 pub const KIND: &str = "speech";
 /// Поднимать при смене правил текста или синтеза, меняющей звучание уже озвученного.
-const KEY_VERSION: &str = "speech-key-v1";
+/// v2: движок больше не читает режиссёрские вставки, теги и метки автора, которые старая проекция отдавала в речь —
+/// дубли, озвученные под ней, устарели, и сверять их с новыми словами нельзя.
+const KEY_VERSION: &str = "speech-key-v2";
 
 #[cfg(test)]
 mod boundary_tests;
@@ -1088,6 +1090,25 @@ mod tests {
         b2.pause_ms = Some(900);
         p.settings.params.temperature = 1.0;
         assert_eq!(k, synth_key(&p, &b2, "v1", "higgs:q8_0", 12.0, ""), "a pause is silence, it does not change the clip");
+    }
+
+    #[test]
+    fn the_engine_projection_change_retires_the_takes_voiced_under_the_old_one() {
+        // v2: directions, tags and pasted author labels are not speech any more, so a take voiced under v1 said words the
+        // check no longer expects. The key must not match it: otherwise the take passes as current and a recheck fails it
+        // instead of voicing the block anew.
+        assert_eq!(KEY_VERSION, "speech-key-v2", "a change of the engine's words is a new key version: the older takes are stale");
+        let text = "[speaking softly] Привет.";
+        let p = from_text("t", text, "Р");
+        let b = &p.chapters[0].blocks[0];
+        let key = synth_key(&p, b, "", "higgs:q8_0", 12.0, "");
+        let mut take = Take { n: 1, key: "a take voiced under the old projection".into(), ..Default::default() };
+        assert_ne!(take.key, key);
+        take.qc = Some(Default::default());
+        let mut block = b.clone();
+        block.takes.push(take);
+        block.active = Some(1);
+        assert_eq!(status(&block, &key), "stale", "the old take is voiced again, not judged against words it never said");
     }
 
     #[test]

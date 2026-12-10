@@ -186,25 +186,26 @@ pub fn repeated(expected: &[String], heard: &[String]) -> bool {
     })
 }
 
-/// Дефекты дубля по таймингам слов распознавания; `speech_end` — где в дубле кончается звук (а не файл), `pause_secs`
-/// — самая длинная пауза, заданная в тексте блока (разметкой или многоточием).
-pub fn timing_issues(words: &[crate::voices::ref_pick::Word], speech_end: f64, pause_secs: f64) -> Vec<String> {
+/// Дефекты дубля по таймингам слов распознавания; `speech_end` — где в дубле кончается звук (а не файл), `pause_after`
+/// — пауза, заданная текстом после каждого услышанного слова (разметкой или многоточием): recognition gives a written
+/// pause to the word before it, so only that word may sound longer by it.
+pub fn timing_issues(words: &[crate::voices::ref_pick::Word], speech_end: f64, pause_after: &[f64]) -> Vec<String> {
+    let pause_at = |j: usize| pause_after.get(j).copied().unwrap_or(0.0).max(0.0);
     let mut issues = Vec::new();
     let Some(last) = words.last() else { return issues };
     if speech_end - last.end > TAIL_SECS {
         issues.push("tail".to_string());
     }
     // a number heard in digits stands for several spoken words, so its length says nothing of stretching
-    if words.iter().filter(|w| !w.word.chars().any(|c| c.is_ascii_digit())).any(|w| {
+    if words.iter().enumerate().filter(|(_, w)| !w.word.chars().any(|c| c.is_ascii_digit())).any(|(j, w)| {
         let letters = w.word.chars().filter(|c| c.is_alphabetic()).count().max(1) as f64;
         let d = w.end - w.start;
-        // a pause written in the text (an ellipsis is 0.8 s, a [pause 3s] is longer) lets a word beside it sound longer:
-        // recognition gives the pause to the word before it, so the word may carry it whole
-        d > STRETCH_SECS + pause_secs.min(3.0) && d > letters * STRETCH_PER_LETTER
+        // a pause written after this word (an ellipsis is 0.8 s, a [pause 3s] is longer) lets it sound longer
+        d > STRETCH_SECS + pause_at(j).min(3.0) && d > letters * STRETCH_PER_LETTER
     }) {
         issues.push("stretched".to_string());
     }
-    if words.windows(2).any(|w| w[1].start - w[0].end > GAP_SECS + pause_secs) {
+    if words.windows(2).enumerate().any(|(j, w)| w[1].start - w[0].end > GAP_SECS + pause_at(j)) {
         issues.push("gap".to_string());
     }
     issues
@@ -279,8 +280,11 @@ mod tests {
         let word = |w: &str, a: f64, z: f64| crate::voices::ref_pick::Word { word: w.to_string(), start: a, end: z };
         // recognition heard the 3 s pause after «конца.» as the tail of that word
         let words = vec![word("Он", 0.0, 0.3), word("конца", 0.5, 3.8), word("В", 3.8, 4.1)];
-        assert!(!timing_issues(&words, 4.1, 3.0).contains(&"stretched".to_string()), "the written pause explains the length");
-        assert!(timing_issues(&words, 4.1, 0.0).contains(&"stretched".to_string()), "without the pause the word is stretched");
+        assert!(!timing_issues(&words, 4.1, &[0.0, 3.0, 0.0]).contains(&"stretched".to_string()), "the written pause explains the length");
+        assert!(timing_issues(&words, 4.1, &[0.0, 0.0, 0.0]).contains(&"stretched".to_string()), "without the pause the word is stretched");
+        // an unrelated word further along the take does not get the pause written after «конца.»
+        let behind = vec![word("Он", 0.0, 0.3), word("конца", 0.5, 3.8), word("В", 3.8, 4.1), word("да", 4.2, 6.2)];
+        assert!(timing_issues(&behind, 6.2, &[0.0, 3.0, 0.0, 0.0]).contains(&"stretched".to_string()), "the allowance belongs to the word before the pause alone");
     }
 
     #[test]
@@ -304,8 +308,8 @@ mod tests {
     #[test]
     fn a_number_in_digits_is_not_a_stretched_word() {
         let w = |word: &str, start: f64, end: f64| crate::voices::ref_pick::Word { word: word.into(), start, end };
-        assert!(timing_issues(&[w("встреча", 0.0, 0.6), w("18.30.", 1.84, 3.12)], 3.12, 0.0).is_empty());
-        assert_eq!(timing_issues(&[w("встреча", 0.0, 0.6), w("да", 1.0, 3.0)], 3.0, 0.0), vec!["stretched".to_string()]);
+        assert!(timing_issues(&[w("встреча", 0.0, 0.6), w("18.30.", 1.84, 3.12)], 3.12, &[0.0, 0.0]).is_empty());
+        assert_eq!(timing_issues(&[w("встреча", 0.0, 0.6), w("да", 1.0, 3.0)], 3.0, &[0.0, 0.0]), vec!["stretched".to_string()]);
     }
 
     #[test]
@@ -325,11 +329,11 @@ mod tests {
     #[test]
     fn a_tail_a_stretched_word_and_a_gap_are_named() {
         let w = |word: &str, start: f64, end: f64| crate::voices::ref_pick::Word { word: word.into(), start, end };
-        assert!(timing_issues(&[w("да", 0.0, 0.3), w("нет", 0.4, 0.8)], 1.0, 0.0).is_empty());
-        assert_eq!(timing_issues(&[w("да", 0.0, 0.3)], 2.0, 0.0), vec!["tail"]);
-        assert_eq!(timing_issues(&[w("да", 0.0, 1.5)], 1.6, 0.0), vec!["stretched"]);
-        assert_eq!(timing_issues(&[w("да", 0.0, 0.3), w("нет", 2.2, 2.5)], 2.6, 0.0), vec!["gap"]);
-        assert!(timing_issues(&[w("да", 0.0, 0.3), w("нет", 2.2, 2.5)], 2.6, 1.0).is_empty(), "a written pause is no gap");
+        assert!(timing_issues(&[w("да", 0.0, 0.3), w("нет", 0.4, 0.8)], 1.0, &[0.0, 0.0]).is_empty());
+        assert_eq!(timing_issues(&[w("да", 0.0, 0.3)], 2.0, &[0.0]), vec!["tail"]);
+        assert_eq!(timing_issues(&[w("да", 0.0, 1.5)], 1.6, &[0.0]), vec!["stretched"]);
+        assert_eq!(timing_issues(&[w("да", 0.0, 0.3), w("нет", 2.2, 2.5)], 2.6, &[0.0, 0.0]), vec!["gap"]);
+        assert!(timing_issues(&[w("да", 0.0, 0.3), w("нет", 2.2, 2.5)], 2.6, &[1.0, 0.0]).is_empty(), "a written pause is no gap");
         let words = |t: &str| normalize(t);
         assert!(repeated(&words("Он пришёл домой и лёг спать."), &words("Он пришёл домой домой и лёг спать пришёл домой пришёл домой.")));
         assert!(!repeated(&words("Он пришёл домой и лёг спать."), &words("Он пришёл домой и лёг спать.")));
@@ -403,11 +407,11 @@ mod tests {
     fn a_pause_the_text_asks_for_is_no_tail_and_no_stretch() {
         let w = |word: &str, start: f64, end: f64| crate::voices::ref_pick::Word { word: word.into(), start, end };
         // «Ну...»: движок протянул слог до 1.4 с; пауза 0.8 с заказана многоточием
-        assert!(timing_issues(&[w("ну", 0.0, 1.4)], 1.4, 0.8).is_empty(), "выразительная фраза с многоточием — не дефект");
+        assert!(timing_issues(&[w("ну", 0.0, 1.4)], 1.4, &[0.8]).is_empty(), "выразительная фраза с многоточием — не дефект");
         // а настоящее затягивание остаётся
-        assert_eq!(timing_issues(&[w("да", 0.0, 3.0)], 3.0, 0.8), ["stretched"]);
+        assert_eq!(timing_issues(&[w("да", 0.0, 3.0)], 3.0, &[0.8]), ["stretched"]);
         // хвост считается по концу звука: тишина после слова звуком не является
-        assert!(timing_issues(&[w("да", 0.0, 0.8)], 0.8, 0.0).is_empty(), "тишина в файле — не хвост");
+        assert!(timing_issues(&[w("да", 0.0, 0.8)], 0.8, &[0.0]).is_empty(), "тишина в файле — не хвост");
     }
 }
 
