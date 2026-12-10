@@ -123,11 +123,15 @@ function AutoText({ value, onCommit, label, inputRef, stale, locked, reading, fo
     watch.observe(el);
     return () => watch.disconnect();
   }, [draft, inputRef]);
+  // The row is redrawn while a listen plays, and the commit callback changes with every draw: the debounce reads the
+  // newest one through a ref, or a redraw would keep moving the commit past the typing it is waiting for.
+  const commit = useRef(onCommit);
+  useEffect(() => { commit.current = onCommit; });
   useEffect(() => {
     if (draft === value) return;
-    const timer = window.setTimeout(() => onCommit(draft), 700);
+    const timer = window.setTimeout(() => commit.current(draft), 700);
     return () => window.clearTimeout(timer);
-  }, [draft, value, onCommit]);
+  }, [draft, value]);
   const marks = useMemo(() => [
     ...cues(draft),
     ...(reading && draft === value ? [{ kind: "read" as const, from: reading[0], to: reading[1] }] : []),
