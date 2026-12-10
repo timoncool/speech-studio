@@ -862,13 +862,14 @@ fn voice_norm(project: &SpeechProject, voice: Option<&str>) -> crate::audio::fla
     for b in project.blocks() {
         let same = project.voice_of(b).as_deref() == voice;
         for (q, syl, pauses) in b.takes.iter().filter_map(|t| {
-            t.qc.as_ref().map(|q| (q, q.syllables.unwrap_or_else(|| crate::audio::flags::syllables(&t.text)), stx::written_pause(&t.text)))
+            t.qc.as_ref().map(|q| (q, q.syllables.unwrap_or_else(|| crate::audio::flags::syllables(&t.text)), checked_pauses(t, &t.text)))
         }) {
             if let Some(s) = q.speech_secs.filter(|_| syl >= 6) {
                 // the recorded speech length counted the pauses the text wrote inside the take, while the syllables of
                 // the baseline are the words alone: the pace of the voice is the words' own. Only silence the synthesis
                 // inserts is in the audio: an ellipsis asks for a pause without writing one, and subtracting its timing
-                // allowance would teach a faster voice than the take has.
+                // allowance would teach a faster voice than the take has - and a repaired take keeps only the inserted
+                // silence its sound really carries.
                 let s = (s - pauses.inserted_inner_s).max(0.1);
                 rate_all.push(s / syl as f64);
                 if same {
@@ -945,17 +946,32 @@ fn checked_pauses(take: &Take, text: &str) -> crate::text::markup::WrittenPause 
     pauses
 }
 
-/// The inserted silence a repaired take's audio still carries: what its predecessor carried, less the silence the plan cuts
-/// away. A sentence voiced again keeps the pauses of its own text (the trailing pause is put back by the repair), so only
-/// the cuts change it.
-fn surviving_inserted(before: &Take, pauses: crate::text::markup::WrittenPause, edits: &[crate::speech::take_fix::Edit]) -> f64 {    let removed: f64 = edits
-        .iter()
-        .map(|edit| match edit {
-            crate::speech::take_fix::Edit::Cut { from, to } => (to - from).max(0.0),
-            crate::speech::take_fix::Edit::Revoice { .. } => 0.0,
-        })
-        .sum();
-    (retained_pause(before, pauses) - removed).max(0.0)
+/// The inserted silence a repaired take's audio still carries: a cut takes silence where it cuts, but only the written
+/// pauses it reaches are lost - a tail cut takes the end pause (a small kept margin stays), a gap cut takes a pause
+/// between phrases, at most the longest written one, and never a pause elsewhere. A sentence voiced again keeps the
+/// pauses of its own text (the trailing pause is put back by the repair), so only the cuts change the count.
+fn surviving_inserted(before: &Take, pauses: crate::text::markup::WrittenPause, edits: &[crate::speech::take_fix::Edit]) -> f64 {
+    let mut gap = 0.0;
+    let mut tail = false;
+    for edit in edits {
+        if let crate::speech::take_fix::Edit::Cut { from, to } = edit {
+            if *to >= before.duration - 1e-6 {
+                tail = true;
+            } else {
+                // a gap cut joins the phrases of one written pause: it can take no more than the longest pause the text asks
+                gap += (to - from).max(0.0).min(pauses.max_s.max(0.0));
+            }
+        }
+    }
+    let base = retained_pause(before, pauses);
+    if before.cut.is_some() {
+        return (base - gap.min(base)).max(0.0);
+    }
+    let trailing = if tail { pauses.trailing_s.max(0.0).min(crate::speech::take_fix::KEEP) } else { pauses.trailing_s.max(0.0) };
+    let inner = (pauses.inserted_inner_s.max(0.0) - gap).max(0.0);
+    // pauses at the edges of the take are part of the count but neither inner nor trailing
+    let edges = (base - pauses.inserted_inner_s.max(0.0) - pauses.trailing_s.max(0.0)).max(0.0);
+    inner + trailing + edges
 }
 
 /// The take's sound measured and the flags of `want` it raises (Dub Studio's synthesis defect first), over the part of
@@ -3067,18 +3083,26 @@ mod tests {
     #[test]
     fn a_repair_records_the_inserted_silence_its_patch_still_carries() {
         let pauses = stx::written_pause("Привет [pause 5s]");
-        let old = Take { n: 1, text: "Привет [pause 5s]".into(), ..Default::default() };
-        // a cut takes the requested 5 s away, only the kept margin around it stays
-        let cut = [crate::speech::take_fix::Edit::Cut { from: 2.0, to: 6.5 }];
-        assert!((surviving_inserted(&old, pauses, &cut) - 0.5).abs() < 1e-9);
+        let old = Take { n: 1, duration: 10.0, text: "Привет [pause 5s]".into(), ..Default::default() };
+        // a tail cut takes the written end pause down to the margin it keeps
+        let cut = [crate::speech::take_fix::Edit::Cut { from: 7.0, to: 10.0 }];
+        assert!((surviving_inserted(&old, pauses, &cut) - crate::speech::take_fix::KEEP).abs() < 1e-9);
         // a sentence voiced again keeps the pauses of its own text, the trailing pause included
-        let revoice = [crate::speech::take_fix::Edit::Revoice { sentence: 0, from: 0.0, to: 6.5 }];
+        let revoice = [crate::speech::take_fix::Edit::Revoice { sentence: 0, from: 0.0, to: 10.0 }];
         assert!((surviving_inserted(&old, pauses, &revoice) - 5.0).abs() < 1e-9);
+        // a tail cut takes no pause elsewhere in the take
+        let internal = stx::written_pause("Раз [pause 3s] два");
+        let short = Take { n: 2, duration: 8.0, text: "Раз [pause 3s] два".into(), ..Default::default() };
+        let tail = [crate::speech::take_fix::Edit::Cut { from: 7.0, to: 8.0 }];
+        assert!((surviving_inserted(&short, internal, &tail) - 3.0).abs() < 1e-9);
+        // a gap cut takes the pause in the gap it joins
+        let gap = [crate::speech::take_fix::Edit::Cut { from: 1.0, to: 5.5 }];
+        assert_eq!(surviving_inserted(&short, internal, &gap), 0.0);
         // a take that recorded its own inserted silence tells the check that, not what its text asks for
-        let recorded = Take { n: 2, cut: None, inserted_silence: Some(0.5), ..Default::default() };
+        let recorded = Take { n: 3, cut: None, inserted_silence: Some(0.5), ..Default::default() };
         assert_eq!(retained_pause(&recorded, pauses), 0.5);
         // trimming a patched take afterwards must not bring the source text's paces back
-        let trimmed_patch = Take { n: 3, cut: Some([0.1, 2.7]), inserted_silence: Some(0.0), ..Default::default() };
+        let trimmed_patch = Take { n: 4, cut: Some([0.1, 2.7]), inserted_silence: Some(0.0), ..Default::default() };
         assert_eq!(retained_pause(&trimmed_patch, pauses), 0.0);
     }
 
@@ -3102,6 +3126,27 @@ mod tests {
         // an untouched take keeps its text's pauses
         let untouched = Take { text: "Раз [pause 3s] два".into(), inserted_silence: Some(3.0), ..Default::default() };
         assert_eq!(checked_pauses(&untouched, &untouched.text).inserted_inner_s, 3.0);
+    }
+
+    #[test]
+    fn a_repaired_take_teaches_the_pace_of_the_sound_it_carries() {
+        // five patches still carry [pause 3s] in their text but recorded that their sound carries none: their pace must be
+        // the words' own, not 0.1 s of words for a 2 s take
+        let mut project = SpeechProject { name: "t".into(), ..Default::default() };
+        let mut chapter = crate::speech::project::Chapter { id: "c".into(), title: String::new(), blocks: Vec::new(), ..Default::default() };
+        for n in 0..5 {
+            let take = Take {
+                n: 1,
+                text: "Раз [pause 3s] два".into(),
+                inserted_silence: Some(0.0),
+                qc: Some(crate::audio::qc::Check { speech_secs: Some(2.0), syllables: Some(8), ..Default::default() }),
+                ..Default::default()
+            };
+            chapter.blocks.push(crate::speech::project::Block { id: format!("b{n}"), text: "Раз [pause 3s] два".into(), takes: vec![take], ..Default::default() });
+        }
+        project.chapters.push(chapter);
+        let norm = voice_norm(&project, None);
+        assert!((norm.secs_per_syllable.unwrap() - 0.25).abs() < 1e-9, "{norm:?}");
     }
 
     #[test]

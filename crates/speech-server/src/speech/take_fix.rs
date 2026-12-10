@@ -10,7 +10,8 @@ const WHOLE: [&str; 8] = ["runaway", "cutoff", "silence", "hum", "noise", "clipp
 /// Sound kept around a cut, so the breath and the room of the take stay.
 const MARGIN: f64 = 0.08;
 /// What of a gap or a tail is kept.
-const KEEP: f64 = 0.25;
+/// The silence a cut keeps at each of its edges, seconds.
+pub const KEEP: f64 = 0.25;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Edit {
