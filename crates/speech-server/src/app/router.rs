@@ -32,6 +32,7 @@ pub fn build_router(state: AppState) -> Router {
     crate::components::load_downloaded(&state.repo_root);
     journal::open(&state.repo_root);
     tts_host::watch_idle(state.models_root.clone());
+    hub::note_backend();
     let api = Router::new()
         .route("/health", get(service::health))
         .route("/engine/capabilities", get(capabilities))

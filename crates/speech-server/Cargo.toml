@@ -79,7 +79,7 @@ vs-providers = { git = "https://github.com/timoncool/videosos", rev = "03eabb3d4
 # FLAC (libFLAC) and MP3 (LAME) encoders and their tags, as the music studios write them
 audio-post = { git = "https://github.com/timoncool/YuE2-Studio", rev = "a9924fbe415443fc33a0016f8acb61af5444e470" }
 lofty = "0.25.4"
-studio-hub-client = { git = "https://github.com/timoncool/studio-hub-client", rev = "365c2b757bfddd45fff67e7264b41f4f961a0032" }
+studio-hub-client = { git = "https://github.com/timoncool/studio-hub-client", rev = "096595d4c4b9ac07dcc5221d79aaa41b4667c36e" }
 # чистка текста перед синтезом (tts_text.rs): теги звуков, разметка, метки спикеров.
 regex = "1"
 # ударения и омографы (stress.rs): ONNX-сети RUAccent на той же onnxruntime 1.31.1, что ASR, их токенизатор и словарь как FST.

@@ -6479,7 +6479,7 @@ dependencies = [
  "speech-setup",
  "speech-sys",
  "speech-text",
- "studio-hub-client",
+ "studio-hub-client 0.1.0 (git+https://github.com/timoncool/studio-hub-client?rev=096595d4c4b9ac07dcc5221d79aaa41b4667c36e)",
  "subtle",
  "sysinfo",
  "tar",
@@ -6517,7 +6517,7 @@ dependencies = [
  "sha2 0.11.3",
  "speech-i18n",
  "speech-sys",
- "studio-hub-client",
+ "studio-hub-client 0.1.0 (git+https://github.com/timoncool/studio-hub-client?rev=365c2b757bfddd45fff67e7264b41f4f961a0032)",
  "tar",
  "tracing",
  "ureq",
@@ -6680,6 +6680,25 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "studio-hub-client"
+version = "0.1.0"
+source = "git+https://github.com/timoncool/studio-hub-client?rev=096595d4c4b9ac07dcc5221d79aaa41b4667c36e#096595d4c4b9ac07dcc5221d79aaa41b4667c36e"
+dependencies = [
+ "axum",
+ "chrono",
+ "hmac",
+ "machine-uid",
+ "regex",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
