@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowLeft, BookOpen, BookUp, ChartGantt, Download, Drama, History, ListOrdered, Loader2, MessagesSquare, PenLine, Redo2, Search, Settings2, Sparkles, SpellCheck, Square, Undo2, Users, Wand2, X, ListChecks } from "lucide-react";
+import { ArrowLeft, BookOpen, BookUp, ChartGantt, Check, CopyPlus, Download, Drama, History, ListOrdered, Loader2, MessagesSquare, PenLine, Play, Redo2, Search, Settings2, Sparkles, SpellCheck, Square, Trash2, Undo2, Users, Wand2, Wrench, X, ListChecks } from "lucide-react";
 import { api, ApiError, JobCancelledError } from "../../lib/api";
 import type { VoiceAge, VoiceGender } from "../../lib/api";
 import { activeTake, engineOf, fxOf, newId, VOICE_FX, spliceChars, SPEAKER_TINTS, speechApi, stressDoubts, voiceOf, type Block, type BlockState, type Take, type SpeechProject, type QueuedSynth, type StressWord, type BookPreview } from "../../lib/speech";
@@ -9,7 +9,7 @@ import { useSpeechProject } from "../../lib/useSpeechProject";
 import BookImport from "./BookImport";
 import { sentenceAt, wordAt, wordTimes } from "../../lib/readAlong";
 import { useLivePlayback } from "../../lib/livePlayback";
-import { LAYER_OPENED } from "../../lib/escape";
+import { LAYER_OPENED, useEscapeLayer } from "../../lib/escape";
 import { useEngines } from "../../lib/engines";
 import { followJob } from "../../lib/followJob";
 import { errorText } from "../../lib/voices";
@@ -22,7 +22,8 @@ import QualityReport, { QualityButton } from "./QualityReport";
 import OwnParams from "./OwnParams";
 import { useSimpleMode } from "../../lib/simpleMode";
 import { useVoices } from "../../lib/voices";
-import { comboOf, matches, typingIn, useShortcuts } from "../../lib/shortcuts";
+import { comboOf, matches, modalOpen, typingIn, unclaimedDelete, useShortcuts } from "../../lib/shortcuts";
+import { currentUiZoom, menuPlacement } from "../../lib/uiScale";
 import DirectorAsk from "./DirectorAsk";
 import EnrichDialog, { type EnrichChange, type EnrichMode } from "./EnrichDialog";
 import { cloudApi } from "../../lib/cloud";
@@ -42,6 +43,8 @@ import LazyBlock from "./LazyBlock";
 /** Where the settings mend what keeps voicing from starting, by the studio's code for it. */
 const NOT_READY_SETTINGS: Record<string, string> = { no_key: "cloud:key", model_missing: "models", no_device: "models" };
 import { LAZY_FROM, showBlockRow } from "./blockRows";
+import { STATUS_FILTERS, visibleBlocks, type ReviewFilter, type StatusFilter } from "../../lib/blockFilter";
+import { duplicateBlocks, insertBlock, removeBlocks } from "../../lib/blockEdits";
 import VoicePicker from "./VoicePicker";
 import ProjectSettings from "./ProjectSettings";
 import ExportDialog from "./ExportDialog";
@@ -82,7 +85,7 @@ function pausedBeforeStart(e: unknown): boolean {
 }
 
 export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: () => void }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { project, error, saving, edit, undo, redo, canUndo, canRedo, flush, reload } = useSpeechProject(pid);
   const [job, setJob] = useState<{ id: string; ids: string[] | null } | null>(null);
   const [stoppingJob, setStoppingJob] = useState<string | null>(null);
@@ -136,7 +139,11 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     } catch (e) { if (!(e instanceof JobCancelledError)) setJobError(errorText(e)); } finally { setCasting(false); }
   };
   const [enriching, setEnriching] = useState(false);
-  const [shownReview, setShownReview] = useState<"all" | "none" | "approved" | "fix">("all");
+  const [shownReview, setShownReview] = useState<ReviewFilter>("all");
+  // A long book: show only the blocks that still need work, one state, or what the search finds.
+  const [shownState, setShownState] = useState<StatusFilter>("all");
+  const [filterQuery, setFilterQuery] = useState("");
+  const [matchAt, setMatchAt] = useState(0);
   const [enriched, setEnriched] = useState<{ changes: EnrichChange[]; refused: number; mode: EnrichMode } | null>(null);
   /** The director's tags for the selected blocks, or every block: shown to keep or drop before anything changes. */
   const enrich = async (ids: string[] | null, mode: "tags" | "punctuation" = "tags") => {
@@ -177,6 +184,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const [selected, setSelected] = useState<string[]>([]);
   const [recast, setRecast] = useState<{ speaker: string; to: string | null } | null>(null);
   const [anchor, setAnchor] = useState<string | null>(null);
+  const [menu, setMenu] = useState<{ left: number; top: number; id: string } | null>(null);
 
   const [synthQueue, setQueueList] = useState<QueuedSynth[]>([]);
   const [queueOpen, setQueueOpen] = useState(false);
@@ -190,6 +198,8 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const [paused, setPaused] = useState(false);
   const [panel, setPanel] = useState<string | null>(null);
   const [side, setSide] = useState<HTMLElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const menuReturn = useRef<HTMLElement | null>(null);
   const wide = useWide();
   const pushActivity = useStore((s) => s.pushActivity);
 
@@ -203,6 +213,43 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
   }, [undo, redo]);
+  // The menu is the newest window: Escape dismisses it before the bar or the dialog opened earlier, without pausing
+  // the player a covering window would pause.
+  useEscapeLayer(() => setMenu(null), menu !== null, false);
+  useEffect(() => {
+    if (!menu) return;
+    const scrolled = () => setMenu(null);
+    window.addEventListener("scroll", scrolled, true);
+    return () => window.removeEventListener("scroll", scrolled, true);
+  }, [menu]);
+  // The menu takes the place of the browser's own context menu, so it takes the keyboard's focus and gives it back when
+  // it closes: Shift+F10 on a row's button must reach the items instead of Enter toggling the panel underneath.
+  useEffect(() => {
+    if (!menu) return;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && !menuRef.current?.contains(active)) menuReturn.current = active;
+    menuRef.current?.querySelector<HTMLButtonElement>('button[role="menuitem"]:not([disabled])')?.focus();
+    return () => {
+      const now = document.activeElement;
+      const lost = !now || now === document.body || !(now as HTMLElement).isConnected;
+      if (menuReturn.current?.isConnected && lost) menuReturn.current.focus();
+    };
+  }, [menu]);
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => {
+      if (!unclaimedDelete(e) || !selected.length || typingIn(e.target) || modalOpen()) return;
+      // A block deleted elsewhere stays selected: only the selected blocks the project still holds count here.
+      const present = project ? selected.filter((id) => blockList(project).some((b) => b.id === id)) : [];
+      if (!present.length) return;
+      e.preventDefault();
+      // the last block stays, as in the menu and the row: a selection that would empty the project keeps itself
+      if (!project || blockList(project).length <= present.length) return;
+      edit((p) => { removeBlocks(p, present); return p; });
+      setSelected([]);
+    };
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, [selected, edit, project]);
   useEffect(() => () => { audio.current?.pause(); }, []);
   useLivePlayback(pid);
   const setSpeechEngine = useStore((s) => s.setSpeechEngine);
@@ -244,6 +291,49 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     return { id: b.id, speaker: b.speaker, text: b.text, duration: take ? take.duration : null };
   }), [blocks, project]);
   const counts = blocks.reduce<Record<string, number>>((acc, b) => { const s = stateOf(b); acc[s] = (acc[s] ?? 0) + 1; return acc; }, {});
+  // A row the reader is working in stays drawn whatever the filter says of its block: a status the save brings in must
+  // not unmount the field that holds newer keystrokes. A row just inserted joins them until the caret leaves it.
+  const [keptRows, setKeptRows] = useState<readonly string[]>([]);
+  const keepRow = useCallback((id: string) => setKeptRows((cur) => (cur.includes(id) ? cur : [...cur, id])), []);
+  const releaseRow = useCallback((id: string) => setKeptRows((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : cur)), []);
+  const keptIds = useMemo(() => new Set(keptRows.filter((id) => blockIndex.has(id))), [keptRows, blockIndex]);
+  // The filter is one walk over the blocks; the list itself then looks up the ids it shows.
+  const shownBlocks = useMemo(
+    () => visibleBlocks(blocks, (b) => project?.status?.[b.id]?.state ?? "pending", shownState, shownReview, filterQuery, keptIds),
+    [blocks, project, shownState, shownReview, filterQuery, keptIds],
+  );
+  const shownIds = useMemo(() => new Set(shownBlocks.map((b) => b.id)), [shownBlocks]);
+  // A jump asked for from outside the list — the search bar, the quality report, the timeline, another window — must
+  // reach a block the filter hides: the filters that hide it are cleared, and the row is shown once the list has it.
+  const [revealNonce, setRevealNonce] = useState(0);
+  const revealWant = useRef<{ id: string; focus?: boolean } | null>(null);
+  const revealBlock = useCallback((id: string, how: { focus?: boolean } = {}) => {
+    if (!shownIds.has(id)) {
+      setShownState("all");
+      setShownReview("all");
+      setFilterQuery("");
+      setMatchAt(0);
+    }
+    revealWant.current = { id, focus: how.focus };
+    setRevealNonce((n) => n + 1);
+  }, [shownIds]);
+  useEffect(() => {
+    const want = revealWant.current;
+    if (!want || !shownIds.has(want.id)) return;
+    revealWant.current = null;
+    showBlockRow(want.id, { smooth: true, focus: want.focus });
+  }, [revealNonce, shownIds]);
+  const countOf = (f: StatusFilter) => f === "all" ? blocks.length
+    : f === "problem" ? (counts.pending ?? 0) + (counts.stale ?? 0) + (counts.failed ?? 0)
+    : counts[f] ?? 0;
+  // Counts shown to the reader are written in the interface language, not as bare digits.
+  const countText = (n: number) => n.toLocaleString(i18n.language);
+  const jumpMatch = (step: 1 | -1) => {
+    if (!shownBlocks.length) return;
+    const next = (matchAt + step + shownBlocks.length) % shownBlocks.length;
+    setMatchAt(next);
+    showBlockRow(shownBlocks[next].id, { smooth: true });
+  };
   const dirty = (counts.pending ?? 0) + (counts.stale ?? 0) + (counts.failed ?? 0);
   const paid = project && (project.settings.engine === "fal" || project.settings.engine === "runware") && project.settings.cloud_model ? project.settings.engine : null;
   const paidBlocks = paid && project ? blocks.filter((b) => ["pending", "stale", "failed"].includes(stateOf(b)) && engineOf(project, b) === paid) : [];
@@ -283,7 +373,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       if (!blocks.some((b) => b.id === id)) return false;
       setSelected([id]);
       setAnchor(id);
-      showBlockRow(id, { smooth: true });
+      revealBlock(id);
       return true;
     },
     player: {
@@ -325,7 +415,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const pauseLatest = useRef(pauseAudio);
   useEffect(() => { pauseLatest.current = pauseAudio; });
   useEffect(() => {
-    const pause = () => pauseLatest.current();
+    // A covering window that opens now is the newest window: the block menu, with its backdrop above the others, goes
+    // first, and the sound pauses with it.
+    const pause = () => { setMenu(null); pauseLatest.current(); };
     window.addEventListener(LAYER_OPENED, pause);
     return () => window.removeEventListener(LAYER_OPENED, pause);
   }, []);
@@ -494,7 +586,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const showBlock = (id: string) => {
     setSelected([id]);
     setAnchor(id);
-    showBlockRow(id, { smooth: true });
+    revealBlock(id);
   };
 
   const listenFrom = (id: string) => {
@@ -615,15 +707,24 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     setNotes((n) => ({ ...n, [b.id]: { text, words: note.words.filter((x) => x !== w).map((x) => (x.start > w.start ? { ...x, start: x.start + shift, end: x.end + shift } : x)) } }));
   };
 
-  const selectBlock = (id: string, range: boolean) => {
-    const order = blocks.map((x) => x.id);
+  /** A plain click selects one block; Ctrl/Cmd adds it to the selection or drops it; Shift keeps what lies between it
+   * and the last clicked block. */
+  const selectBlock = (id: string, range: boolean, toggle: boolean) => {
     if (range && anchor) {
-      const [a1, a2] = [order.indexOf(anchor), order.indexOf(id)].sort((x, y) => x - y);
-      setSelected([...new Set([...selected, ...order.slice(a1, a2 + 1)])]);
-    } else {
-      setSelected((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
-      setAnchor(id);
+      // The list shows the filtered blocks only: the range is what the reader sees between the two clicks, and a
+      // hidden anchor (the filter changed after its click) falls back to a plain select.
+      const order = shownBlocks.map((x) => x.id);
+      const from = order.indexOf(anchor);
+      const to = order.indexOf(id);
+      if (from >= 0 && to >= 0) {
+        const [a1, a2] = [from, to].sort((x, y) => x - y);
+        setSelected([...new Set([...selected, ...order.slice(a1, a2 + 1)])]);
+        return;
+      }
     }
+    if (toggle) setSelected((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
+    else setSelected([id]);
+    setAnchor(id);
   };
   /** Move blocks (in their order) next to `target`: after it when dragged down, before it when dragged up; across chapters too. */
   const moveTo = useCallback((ids: string[], target: string, after: boolean) => {
@@ -664,10 +765,70 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   };
 
 
+  // The actions of a block's right-click menu: what it does to the clicked block or to the whole selection.
+  const menuIds = (): string[] => (menu ? (selected.includes(menu.id) ? selected : [menu.id]) : []);
+  const openMenu = (id: string, x: number, y: number) => {
+    // The menu makes its block the selection, so the range a later Shift-click spans starts from it, not from the block
+    // selected before the menu opened.
+    setSelected((cur) => (cur.includes(id) ? cur : [id]));
+    setAnchor(id);
+    setMenu({ id, ...menuPlacement(x, y, window.innerWidth, window.innerHeight, currentUiZoom()) });
+  };
+  const cloneChosen = (ids: string[]) => {
+    let made: string[] = [];
+    edit((p) => { made = duplicateBlocks(p, ids, newId); return p; });
+    setSelected(made);
+    // The copies have no status of their own, so a status or review filter can hide them: the batch is revealed through
+    // the filters rather than kept as a set of stray exemptions that no focus would release. The first copy is the range
+    // anchor, as with an inserted block, since it is what the selection was replaced with.
+    if (made[0]) { setAnchor(made[0]); revealBlock(made[0], { focus: true }); }
+  };
+  const addNear = (target: string, where: "above" | "below") => {
+    let id: string | null = null;
+    edit((p) => { id = insertBlock(p, target, where, newId()); return p; });
+    if (id) { keepRow(id); setSelected([id]); setAnchor(id); showBlockRow(id, { focus: true }); }
+  };
+  const deleteChosen = (ids: string[]) => {
+    // Deleted elsewhere but still selected: only the blocks the project holds are deleted, so the count of what would be
+    // taken away is the count of those.
+    const present = ids.filter((id) => blockIndex.has(id));
+    if (!present.length) return;
+    edit((p) => { if (blockList(p).length > present.length) removeBlocks(p, present); return p; });
+    setSelected([]);
+  };
+  const markReview = (ids: string[], review: "approved" | "fix") => edit((p) => {
+    for (const b of blockList(p)) if (ids.includes(b.id)) b.review = review;
+    return p;
+  });
   const actions = (b: Block): BlockActions => ({
-    select: (range) => selectBlock(b.id, range),
-    panel: (open) => setPanel(open ? b.id : null),
-    focus: () => { if (wide && panel && panel !== b.id) setPanel(b.id); },
+    menu: (x, y) => openMenu(b.id, x, y),
+    select: (range, toggle) => {
+      selectBlock(b.id, range, toggle);
+      // Selecting a row is working in it: the open side panel follows the click, as it does when a control in the row is
+      // clicked. A row the panel leaves keeps its retention while focus is still inside it — its draft is being typed —
+      // and gives it up on blur; the clicked row stays drawn for as long as its panel is open.
+      if (wide && panel && panel !== b.id) {
+        const left = document.getElementById(`block-${panel}`);
+        if (!left?.contains(document.activeElement)) releaseRow(panel);
+        keepRow(b.id);
+        setPanel(b.id);
+      }
+    },
+    panel: (open) => {
+      // The panel's close button is a portal child of the row, so its click keeps the row like any click in it does:
+      // closing the panel is what ends that use, and the row must leave a filter that excludes it again.
+      if (open) keepRow(b.id);
+      else releaseRow(b.id);
+      setPanel(open ? b.id : null);
+    },
+    focus: () => {
+      keepRow(b.id);
+      if (wide && panel && panel !== b.id) {
+        releaseRow(panel);
+        setPanel(b.id);
+      }
+    },
+    release: () => releaseRow(b.id),
     ownRef: async (file, whole) => { await flush(); await speechApi.setOwnRef(pid, b.id, file, whole).catch((e: unknown) => { throw new Error(errorText(e)); }); reload(); },
     setText: (text) => edit((p) => { const at = locate(p, b.id); if (at) p.chapters[at[0]].blocks[at[1]].text = text; return p; }),
     patch: (change) => edit((p) => { const at = locate(p, b.id); if (at) Object.assign(p.chapters[at[0]].blocks[at[1]], change); return p; }),
@@ -693,11 +854,11 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       list.splice(at[1] + 1, 1);
       return p;
     }),
-    insertAfter: () => edit((p) => {
-      const at = locate(p, b.id);
-      if (at) p.chapters[at[0]].blocks.splice(at[1] + 1, 0, { id: newId(), speaker: b.speaker, voice: null, text: "", direction: "", pause_ms: null, hidden: false, takes: [], active: null, pinned: null, error: null, note: "", marker: "", start: null, end: null });
-      return p;
-    }),
+    insertAfter: () => {
+      let id: string | null = null;
+      edit((p) => { id = insertBlock(p, b.id, "below", newId()); return p; });
+      if (id) { keepRow(id); setSelected([id]); setAnchor(id); showBlockRow(id, { focus: true }); }
+    },
     move: (dir) => edit((p) => {
       const at = locate(p, b.id);
       if (!at) return p;
@@ -805,7 +966,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       </div>
       {simple && (
         <StepBar steps={[
-          { id: "text", done: blocks.some((b) => b.text.trim()), run: () => { const first = blocks[0]; if (first) showBlockRow(first.id, { focus: true }); } },
+          { id: "text", done: blocks.some((b) => b.text.trim()), run: () => { const first = blocks[0]; if (first) revealBlock(first.id, { focus: true }); } },
           { id: "voices", done: blocks.length > 0 && blocks.every((b) => voiceOf(project, b) !== null || engines?.find((e) => e.id === engineOf(project, b))?.needs_voice === false), run: () => { setCastOpen(true); document.getElementById("speech-cast")?.scrollIntoView({ block: "nearest" }); } },
           { id: "voice", done: (counts.ready ?? 0) > 0 && (counts.ready ?? 0) >= blocks.length - (counts.skipped ?? 0), run: () => { if (!job) void runSynth({}); } },
           { id: "export", done: exported, run: () => setExporting(true) },
@@ -834,7 +995,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       {musicOpen && <MusicDialog pid={pid} tracks={(project.tracks ?? []).map((tr) => ({ id: tr.id, name: tr.name }))} flush={flush} onClose={() => setMusicOpen(false)} onDone={() => { setMusicOpen(false); reload(); }} />}
       {searching && (
         <SearchReplace blocks={blocks} onClose={() => { setSearching(false); setFound({ re: null, current: null }); }} onFound={onFound}
-          onJump={(id) => showBlockRow(id, { smooth: true })}
+          onJump={(id) => revealBlock(id)}
           onReplace={(changes) => edit((p) => { for (const b of blockList(p)) if (changes[b.id] !== undefined) b.text = changes[b.id]; return p; })} />
       )}
       <div className="relative flex-1 min-h-0 flex">
@@ -907,11 +1068,31 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
               <button onClick={() => { setStressMissing(false); openSettings("models"); }} className="px-2 py-1 rounded-md border border-[var(--color-warn)]/60 hover:bg-[var(--color-warn)]/10">{t("speech.openModels")}</button>
             </div>
           )}
+          {(blocks.length >= 20 || shownState !== "all" || filterQuery.trim() !== "") && (
+            <div className="max-w-4xl mx-auto mb-2 flex flex-wrap items-center gap-2 text-[12px]">
+              <label className="inline-flex items-center gap-1.5 text-[var(--color-muted)]">{t("speech.filterStatus")}
+                <select value={shownState} onChange={(e) => { setShownState(e.target.value as StatusFilter); setMatchAt(0); }} className="bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-1.5 py-1 text-[12px]">
+                  {STATUS_FILTERS.map((f) => <option key={f} value={f}>{t(`speech.filter_${f}`, { n: countText(countOf(f)) })}</option>)}
+                </select>
+              </label>
+              <input value={filterQuery} onChange={(e) => { setFilterQuery(e.target.value); setMatchAt(0); }} placeholder={t("speech.filterSearch")}
+                aria-label={t("speech.filterSearch")} className="flex-1 min-w-[140px] max-w-xs bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]" />
+              {shownBlocks.length > 0 ? (
+                <div className="inline-flex items-center gap-1">
+                  <button onClick={() => jumpMatch(-1)} aria-label={t("speech.filterPrev")} className="px-1.5 py-0.5 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]">‹</button>
+                  <span className="tabnum text-[var(--color-muted)]">{Math.min(matchAt + 1, shownBlocks.length).toLocaleString(i18n.language)} / {shownBlocks.length.toLocaleString(i18n.language)}</span>
+                  <button onClick={() => jumpMatch(1)} aria-label={t("speech.filterNext")} className="px-1.5 py-0.5 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]">›</button>
+                </div>
+              ) : (
+                <button onClick={() => { setShownState("all"); setShownReview("all"); setFilterQuery(""); setMatchAt(0); }} className="px-2 py-1 rounded-md border border-[var(--color-border)] text-[var(--color-muted)] hover:border-[var(--color-accent)]">{t("speech.filterReset")}</button>
+              )}
+            </div>
+          )}
           {blocks.some((b) => b.review) && (
             <div className="max-w-4xl mx-auto mb-2 flex items-center gap-2 text-[12px]">
               <label className="inline-flex items-center gap-1.5 text-[var(--color-muted)]">{t("review.show")}
-                <select value={shownReview} onChange={(e) => setShownReview(e.target.value as typeof shownReview)} className="bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-1.5 py-1 text-[12px] text-[var(--color-text)]">
-                  {(["all", "none", "approved", "fix"] as const).map((r) => <option key={r} value={r}>{t(`review.filter_${r}`, { n: r === "all" ? blocks.length : blocks.filter((b) => (r === "none" ? !b.review : b.review === r)).length })}</option>)}
+                <select value={shownReview} onChange={(e) => { setShownReview(e.target.value as typeof shownReview); setMatchAt(0); }} className="bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-1.5 py-1 text-[12px] text-[var(--color-text)]">
+                  {(["all", "none", "approved", "fix"] as const).map((r) => <option key={r} value={r}>{t(`review.filter_${r}`, { n: countText(r === "all" ? blocks.length : blocks.filter((b) => (r === "none" ? !b.review : b.review === r)).length) })}</option>)}
                 </select>
               </label>
             </div>
@@ -919,12 +1100,15 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
           <datalist id="speech-speakers">{speakers.map((s) => <option key={s} value={s} />)}</datalist>
           <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}
             accessibility={{ announcements, screenReaderInstructions: { draggable: t("speech.dragInstructions") } }}>
-          {project.chapters.map((c) => (
-            <SortableContext key={c.id} items={c.blocks.map((b) => b.id)} strategy={verticalListSortingStrategy}>
+          {project.chapters.map((c) => {
+            const shown = c.blocks.filter((b) => shownIds.has(b.id));
+            if (!shown.length) return null;
+            return (
+            <SortableContext key={c.id} items={c.blocks.filter((b) => shownIds.has(b.id)).map((b) => b.id)} strategy={verticalListSortingStrategy}>
             <section className="max-w-4xl mx-auto">
               {project.chapters.length > 1 && <h2 className="mt-4 mb-2 text-[13px] font-semibold text-[var(--color-muted)]">{c.title || t("speech.chapter")}</h2>}
               <ol className="space-y-0.5">
-                {c.blocks.filter((b) => shownReview === "all" || (shownReview === "none" ? !b.review : b.review === shownReview)).map((b) => {
+                {shown.map((b) => {
                   const index = blockIndex.get(b.id) ?? 0;
                   const rendering = !!job && (job.ids === null ? ["pending", "stale", "failed"].includes(stateOf(b)) : job.ids.includes(b.id));
                   const note = notes[b.id];
@@ -933,12 +1117,13 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
                     selected={selected.includes(b.id)} selecting={selected.length > 0} open={panel === b.id} side={wide ? side : null} a={actions(b)}
                     found={found.re} foundHere={found.current === b.id} />;
                   if (blocks.length < LAZY_FROM) return row();
-                  return <LazyBlock key={b.id} id={b.id} chars={b.text.length} keep={panel === b.id || playing === b.id || found.current === b.id} label={t("speech.blockN", { n: index + 1 })}>{row}</LazyBlock>;
+                  return <LazyBlock key={b.id} id={b.id} chars={b.text.length} keep={panel === b.id || playing === b.id || found.current === b.id || keptIds.has(b.id)} label={t("speech.blockN", { n: index + 1 })}>{row}</LazyBlock>;
                 })}
               </ol>
             </section>
             </SortableContext>
-          ))}
+            );
+          })}
           </DndContext>
         </div>
         <aside ref={setSide} aria-label={t("speech.blockPanel")} className={`${wide && panel ? "block" : "hidden"} w-80 shrink-0 border-l border-[var(--color-border)] bg-[var(--color-surface)]/60 overflow-y-auto`} />
@@ -997,7 +1182,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
             }
             return p;
           })}
-          onJump={(id) => showBlockRow(id, { smooth: true })}
+          onJump={(id) => revealBlock(id)}
           onChoose={(id, previous, choice: OverlapChoice) => edit((p) => {
             const at = locate(p, id);
             const before = locate(p, previous);
@@ -1031,9 +1216,54 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
         <EngineAB pid={pid} project={project} block={blockList(project).find((b) => b.id === comparing)!} onClose={() => setComparing(null)} onReload={reload}
           onPick={(change) => edit((p) => { const at = locate(p, comparing); if (at) Object.assign(p.chapters[at[0]].blocks[at[1]], change); return p; })} />
       )}
-      {quality && <QualityReport pid={pid} blocks={blocks} onClose={() => setQuality(false)} onChanged={reload} onJump={(id) => { setSelected([id]); showBlockRow(id, { smooth: true }); }} />}
-      {linting && <LintDialog pid={pid} blocks={blocks} onClose={() => setLinting(false)} onJump={(id) => { setSelected([id]); showBlockRow(id, { smooth: true }); }} />}
+      {quality && <QualityReport pid={pid} blocks={blocks} onClose={() => setQuality(false)} onChanged={reload} onJump={(id) => { setSelected([id]); revealBlock(id); }} />}
+      {linting && <LintDialog pid={pid} blocks={blocks} onClose={() => setLinting(false)} onJump={(id) => { setSelected([id]); revealBlock(id); }} />}
       {exporting && <ExportDialog pid={pid} project={project} onChange={edit} flush={flush} onClose={() => setExporting(false)} onVoiceMissing={(ids) => { setExporting(false); void runSynth({ ids, force: true }); }} onDone={(file) => { setExported(true); pushActivity(t("speech.exported", { file }), "done"); }} />}
+      {menu && (() => {
+        const ids = menuIds();
+        const present = ids.filter((id) => blockIndex.has(id));
+        const target = blocks.find((b) => b.id === menu.id);
+        const item = "w-full inline-flex items-center gap-2 px-2 py-1.5 rounded-md hover:bg-[var(--color-surface-2)] text-left";
+        return (
+          <>
+            <div className="fixed inset-0 z-[75]" onMouseDown={() => setMenu(null)}
+              onContextMenu={(e) => { e.preventDefault(); setMenu(null); }} />
+            <div ref={menuRef} role="menu" aria-label={t("speech.blockMenu")}
+              style={{ left: menu.left, top: menu.top }}
+              className="fixed z-[76] w-56 rounded-lg glass-panel border border-[var(--color-border)] p-1 space-y-0.5 text-[12px] shadow-xl">
+              {target && (
+                <button role="menuitem" className={item} onClick={() => { setMenu(null); actions(target).play(); }}>
+                  <Play size={13} />{playing === target.id ? t("voices.stop") : t("voice.preview")}
+                </button>
+              )}
+              <button role="menuitem" className={item} disabled={!target} onClick={() => { setMenu(null); void runSynth({ ids, force: true }); }}>
+                <Sparkles size={13} />{t("speech.voiceBlock")}
+              </button>
+              <div className="my-1 border-t border-[var(--color-border)]" />
+              <button role="menuitem" className={item} onClick={() => { setMenu(null); cloneChosen(ids); }}>
+                <CopyPlus size={13} />{t("speech.cloneBlock")}
+              </button>
+              <button role="menuitem" className={item} onClick={() => { setMenu(null); addNear(menu.id, "above"); }}>
+                <ArrowLeft size={13} className="rotate-90" />{t("speech.addAbove")}
+              </button>
+              <button role="menuitem" className={item} onClick={() => { setMenu(null); addNear(menu.id, "below"); }}>
+                <ArrowLeft size={13} className="-rotate-90" />{t("speech.insertAfter")}
+              </button>
+              <div className="my-1 border-t border-[var(--color-border)]" />
+              <button role="menuitem" className={item} onClick={() => { setMenu(null); markReview(ids, "approved"); }}>
+                <Check size={13} />{t("review.approveSelected")}
+              </button>
+              <button role="menuitem" className={item} onClick={() => { setMenu(null); markReview(ids, "fix"); }}>
+                <Wrench size={13} />{t("speech.menuFix")}
+              </button>
+              <button role="menuitem" className={`${item} text-[var(--color-warn)]`} disabled={blocks.length <= present.length}
+                onClick={() => { setMenu(null); deleteChosen(present); }}>
+                <Trash2 size={13} />{t("speech.deleteChosen", { n: countText(present.length) })}
+              </button>
+            </div>
+          </>
+        );
+      })()}
     </main>
   );
 }

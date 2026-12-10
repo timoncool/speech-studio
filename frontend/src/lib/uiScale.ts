@@ -55,6 +55,28 @@ export function scaleForKey(key: string, current: number): number | null {
   return null;
 }
 
+/** A block's context menu: 14rem wide, and room for its items below the pointer. */
+const MENU_WIDTH = 224;
+const MENU_HEIGHT = 320;
+
+/** The scale the page is drawn at now: 1 when it is not zoomed. */
+export function currentUiZoom(): number {
+  const raw = document.documentElement.style.zoom || window.getComputedStyle(document.documentElement).zoom;
+  const factor = Number(raw);
+  return Number.isFinite(factor) && factor > 0 ? factor : 1;
+}
+
+/**
+ * Where a fixed menu opened at a pointer goes: the zoomed page takes the menu's own coordinates, while the pointer and
+ * the window are measured as drawn, so both are divided by the scale before the menu is clamped inside the window.
+ */
+export function menuPlacement(clientX: number, clientY: number, width: number, height: number, zoom: number): { left: number; top: number } {
+  const factor = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  const left = Math.min(clientX / factor, Math.max(0, width / factor - MENU_WIDTH));
+  const top = Math.min(clientY / factor, Math.max(0, height / factor - MENU_HEIGHT));
+  return { left: Math.max(0, left), top: Math.max(0, top) };
+}
+
 /** The page's own scale: a pointer's clientX and an element's getBoundingClientRect come in screen pixels, the layout
  * (scrollLeft, a width in CSS, a position set in style) in CSS pixels, which is the screen's divided by this. */
 export function pageZoom(): number {

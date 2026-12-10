@@ -1,0 +1,41 @@
+import { describe, expect, it } from "vitest";
+import { duplicateBlocks, emptyBlock, insertBlock, removeBlocks } from "../src/lib/blockEdits";
+import type { Block, SpeechProject } from "../src/lib/speech";
+
+const project = (blocks: Block[]): SpeechProject => ({
+  kind: "speech", version: 1, name: "Book", created: 0,
+  settings: { lang: "ru", engine: "higgs", params: {} as never, voice: null, pause_same_ms: 300, pause_switch_ms: 600, loudness: "video", qc: {} as never, auto_stress: true, normalize: true, normalize_off: [], timeline: false, max_stretch: 1.25, lead_into_silence: true, room_tone: false, breaths: false, continuation: false, tidy_pauses: true, level_pieces: true, cloud_model: "", cloud_voice: "", cloud_values: {} } as never,
+  cast: {}, chapters: [{ id: "c", title: "", blocks }], dictionary: [],
+});
+
+const ids = (p: SpeechProject) => p.chapters.flatMap((c) => c.blocks.map((b) => b.id));
+
+describe("editing the blocks of a project", () => {
+  it("adds an empty block above or below, speaking with the neighbour", () => {
+    const p = project([emptyBlock("a", "Анна", "Раз"), emptyBlock("b", "Пётр", "Два")]);
+    insertBlock(p, "a", "above", "x");
+    insertBlock(p, "b", "below", "y");
+    expect(ids(p)).toEqual(["x", "a", "b", "y"]);
+    expect(p.chapters[0].blocks[0].speaker).toBe("Анна");
+    expect(p.chapters[0].blocks[3].speaker).toBe("Пётр");
+    expect(insertBlock(p, "missing", "below", "z")).toBeNull();
+  });
+
+  it("duplicates a block after its original without its takes or review", () => {
+    const src = { ...emptyBlock("a", "Анна", "Раз"), voice: "Анна", takes: [{ n: 1 } as never], active: 1, review: "approved" as const };
+    const p = project([src, emptyBlock("b", "Анна", "Два")]);
+    const made = duplicateBlocks(p, ["a"], () => "copy");
+    expect(made).toEqual(["copy"]);
+    expect(ids(p)).toEqual(["a", "copy", "b"]);
+    const copy = p.chapters[0].blocks[1];
+    expect([copy.text, copy.voice, copy.takes, copy.active, copy.pinned, copy.review]).toEqual(["Раз", "Анна", [], null, null, undefined]);
+  });
+
+  it("duplicates the blocks of a selection and removes exactly the removed ones", () => {
+    const p = project([emptyBlock("a", "Анна", "Раз"), emptyBlock("b", "Анна", "Два"), emptyBlock("c", "Анна", "Три")]);
+    duplicateBlocks(p, ["a", "c"], (() => { let n = 0; return () => `n${++n}`; })());
+    expect(ids(p)).toEqual(["a", "n1", "b", "c", "n2"]);
+    expect(removeBlocks(p, ["b", "n2"])).toBe(2);
+    expect(ids(p)).toEqual(["a", "n1", "c"]);
+  });
+});
