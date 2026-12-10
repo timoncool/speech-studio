@@ -1481,9 +1481,20 @@ pub fn timeline(project: &SpeechProject) -> Vec<Value> {
 }
 
 /// The same, with the takes' audio at hand: a take made before `tidy_pauses` is measured as the pause-preserving export
-/// will trim it, instead of estimating the written pauses of the text, so the window and the export agree exactly.
-pub fn timeline_for(p: &SpeechPaths, pid: &str, project: &SpeechProject) -> Vec<Value> {
-    timeline_with(project, Some((p, pid)))
+/// will trim it, instead of estimating the written pauses of the text, so the window and the export agree exactly. A take
+/// the measurement needs but cannot read is an error, not a silent estimate: the window shows why its timeline changed.
+pub fn timeline_for(p: &SpeechPaths, pid: &str, project: &SpeechProject) -> Result<Vec<Value>, String> {
+    if project.settings.tidy_pauses {
+        for b in project.blocks().filter(|b| !b.hidden && !sp::says_nothing(&b.text)) {
+            let Some(take) = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n)) else { continue };
+            if take.cut.is_some() || take.tidy_pauses.is_some() || take.tidy.is_none() || !crate::text::markup::has_explicit_pause(&b.text) {
+                continue;
+            }
+            let path = takes_dir(p, pid).join(&take.file);
+            crate::audio::wavio::read_mono_f32(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+    }
+    Ok(timeline_with(project, Some((p, pid))))
 }
 
 fn timeline_with(project: &SpeechProject, audio: Option<(&SpeechPaths, &str)>) -> Vec<Value> {
@@ -1502,6 +1513,10 @@ fn timeline_with(project: &SpeechProject, audio: Option<(&SpeechPaths, &str)>) -
                 // A repaired take has no tidy of its own and its raw duration already carries the whole pause.
                 let Some(tidy) = t.tidy else { return t.duration };
                 if let Some((p, pid)) = audio {
+                    // export keeps the written pauses only when the text asks for one; otherwise it uses the plain tidy
+                    if !crate::text::markup::has_explicit_pause(&b.text) {
+                        return tidy;
+                    }
                     let path = takes_dir(p, pid).join(&t.file);
                     if let Ok((samples, sr)) = crate::audio::wavio::read_mono_f32(&path) {
                         return crate::audio::trim::tidy_keeping_pauses(&samples, sr).samples.len() as f64 / sr as f64;
