@@ -1,4 +1,4 @@
-import { BASE, coded, postCoded, sendCoded, getCoded, getCodedPolled, type VoiceAge, type VoiceGender } from "./api";
+import { BASE, coded, postCoded, sendCoded, getCoded, getCodedPeek, getCodedPolled, type VoiceAge, type VoiceGender } from "./api";
 
 export type Take = {
   n: number; file: string; duration: number; seed: number; temperature: number; key: string; created: number;
@@ -196,6 +196,9 @@ export const speechApi = {
   extend: (pid: string, minutes: number, direction: string) => postCoded<{ job_id: string }>(`/projects/${pid}/extend`, { minutes, direction }),
   create: (body: { name?: string; text: string; corpus?: "ru_hard"; voice?: string | null; lang?: string; split?: "paragraphs" | "lines"; files?: { name: string; text: string }[]; engine?: string; key?: string }) => postCoded<{ project_id: string; project: SpeechProject }>("/projects", body),
   get: (pid: string) => getCoded<SpeechProject>(`/projects/${pid}`),
+  /** The project as the server holds it, read to decide what to play: it does not become the window's copy and does not
+   * move the revision that copy is at. */
+  peek: (pid: string) => getCodedPeek<SpeechProject>(`/projects/${pid}`),
   put: (pid: string, project: SpeechProject) => {
     const { status: _status, ...body } = project;
     void _status;

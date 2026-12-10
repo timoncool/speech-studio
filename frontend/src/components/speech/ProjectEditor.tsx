@@ -741,12 +741,12 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       // first block that got a take. Nothing is started when nothing was voiced, and a run started to voice what a
       // listen already plays does not restart that listen: its queue goes on instead of jumping back to the first take.
       // The window follows the run through change notices whose last one may still be on its way: the decision reads the
-      // project the server holds now, so the blocks the run voiced are ready here too. The read does not take that copy
-      // into the window — an answer that comes back after newer typing must not replace the typing, and a save still
-      // waiting to be made writes the window's copy — so it happens only when autoplay is on and nothing waits to save.
+      // project the server holds now, so the blocks the run voiced are ready here too. The read only looks at that copy —
+      // it does not become the window's and does not advance the revision its copy is at, so an answer that comes back
+      // after newer typing cannot replace the typing, and the next save still meets the merge path if the job saved.
       const local = latestProject.current;
       const fresh = local?.settings.autoplay && !savingNow.current && !pending()
-        ? await speechApi.get(pid).catch((e: unknown) => { setJobError(errorText(e)); return null; })
+        ? await speechApi.peek(pid).catch((e: unknown) => { setJobError(errorText(e)); return null; })
         : null;
       const p = fresh ?? local;
       if (p?.settings.autoplay && scope.from === undefined && mounted.current && !coveringLayerOpen()) {

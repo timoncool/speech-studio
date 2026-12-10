@@ -11,6 +11,9 @@ export const WINDOW_ID = crypto.randomUUID();
 const revisions = new Map<string, number>();
 const REV_HEADER = "x-project-rev";
 const PROJECT_ROUTE = /^\/projects\/([A-Za-z0-9]+)(\/|$)/;
+/** A read the window only looks at — it decides what to play — and must not install as its copy: what it saw does not
+ * advance the revision the window's own copy is at, so the next save still meets the merge path if a job saved meanwhile. */
+const PEEK = { "x-speech-peek": "1" };
 
 /** The revision the window's copy of a project is at, as far as it knows. */
 export function projectRev(pid: string): number | undefined {
@@ -29,13 +32,15 @@ export function apiFetch(input: string, init: RequestInit = {}): Promise<Respons
 function fetch(input: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   headers.set("x-speech-window", WINDOW_ID);
+  const peek = headers.get("x-speech-peek") !== null;
+  if (peek) headers.delete("x-speech-peek");
   const path = new URL(input, window.location.href).pathname;
   const pid = PROJECT_ROUTE.exec(path)?.[1];
   const known = pid === undefined ? undefined : revisions.get(pid);
   if (pid !== undefined && known !== undefined && init.method === "PUT" && path === `/projects/${pid}` && !headers.has(REV_HEADER)) headers.set(REV_HEADER, String(known));
   return globalThis.fetch(input, { ...init, headers }).then((r) => {
     const rev = r.headers.get(REV_HEADER);
-    if (pid !== undefined && r.ok && rev !== null) revisions.set(pid, Number(rev));
+    if (!peek && pid !== undefined && r.ok && rev !== null) revisions.set(pid, Number(rev));
     return r;
   });
 }
@@ -339,6 +344,8 @@ export async function coded<T>(r: Response): Promise<T> {
 export const sendCoded = <T>(method: "POST" | "PUT" | "DELETE", path: string, body?: unknown): Promise<T> =>
   fetch(`${BASE}${path}`, body === undefined ? { method } : { method, headers: JSON_HEADERS, body: JSON.stringify(body) }).then(coded<T>);
 export const getCoded = <T>(path: string): Promise<T> => fetch(`${BASE}${path}`).then(coded<T>);
+/** `getCoded` for a read only looked at (see `PEEK`): it does not advance the revision the window remembers. */
+export const getCodedPeek = <T>(path: string): Promise<T> => fetch(`${BASE}${path}`, { headers: PEEK }).then(coded<T>);
 /** `getCoded` for a read the window makes by itself (see `POLLED`). */
 export const getCodedPolled = <T>(path: string): Promise<T> => fetch(`${BASE}${path}`, { headers: POLLED }).then(coded<T>);
 export const postCoded = <T>(path: string, body: unknown): Promise<T> =>
