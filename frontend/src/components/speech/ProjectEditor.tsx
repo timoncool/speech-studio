@@ -619,7 +619,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
    * and the last clicked block. */
   const selectBlock = (id: string, range: boolean, toggle: boolean) => {
     if (range && anchor) {
-      const order = blocks.map((x) => x.id);
+      // The list shows the filtered blocks only: the range is what the reader sees between the two clicks, and a
+      // hidden anchor (the filter changed after its click) falls back to a plain select.
+      const order = shownBlocks.map((x) => x.id);
       const from = order.indexOf(anchor);
       const to = order.indexOf(id);
       if (from >= 0 && to >= 0) {
