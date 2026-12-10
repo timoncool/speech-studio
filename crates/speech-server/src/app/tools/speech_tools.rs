@@ -50,13 +50,13 @@ pub(super) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "project_get",
-            description: "A Speech project whole: settings, cast (speaker -> voice), chapters with blocks, each block with its text, speaker, voice, direction, takes (with their check: WER, similarity, issues) and status (new, stale, ready, error).",
+            description: "A Speech project whole: settings, cast (speaker -> voice), chapters with blocks, each block with its text, speaker, voice, direction, takes (with their check: WER, similarity, issues) and status (new, stale, ready, error). The project's pronunciation dictionary is not part of it: project_dictionary_get reads its rules.",
             schema: project_only,
             call: |args| get(project_path(args, "")?),
         },
         Tool {
             name: "project_update",
-            description: "Save a Speech project as edited: send the whole project as project_get gave it with your changes (texts, speakers, cast, settings, blocks added or removed). Changed blocks go stale by themselves. Refused with project_changed when the window saved it meanwhile: read it again.",
+            description: "Save a Speech project as edited: send the whole project as project_get gave it with your changes (texts, speakers, cast, settings, blocks added or removed). Changed blocks go stale by themselves. The project's pronunciation dictionary is left as stored: its rules are changed with project_dictionary_set. Refused with project_changed when the window saved it meanwhile: read it again.",
             schema: || object(json!({ "pid": pid(), "project": { "type": "object" } }), &["pid", "project"]),
             call: |args| send(Method::PUT, project_path(args, "")?, args.get("project").cloned().ok_or("'project' is required")?),
         },
