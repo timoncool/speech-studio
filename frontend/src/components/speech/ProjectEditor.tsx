@@ -391,7 +391,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   );
   // The take actually sounding: an A/B audition can make it different from the block's active take, and the player's clock
   // and the project slider then follow that recording, not the one the scale was built from.
-  const soundingTake = playing ? blocks.find((b) => b.id === playing)?.takes.find((tk) => tk.n === playingTake) ?? null : null;
+  const soundingTake = playing ? playbackBlocks.find((b) => b.id === playing)?.takes.find((tk) => tk.n === playingTake) ?? null : null;
   const sounding = soundingTake
     ? { from: soundingTake.cut ? soundingTake.cut[0] : 0, span: soundingTake.cut ? Math.max(0, soundingTake.cut[1] - soundingTake.cut[0]) : soundingTake.duration }
     : null;

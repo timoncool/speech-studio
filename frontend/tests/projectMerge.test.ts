@@ -25,6 +25,8 @@ const settings = (over: Partial<SpeechSettings> = {}): SpeechSettings => ({
   autoplay: false, cloud_model: "", cloud_voice: "", cloud_values: {}, lang_voices: {}, one_voice: false, ...over,
 });
 
+const rule = (id: string, say: string): DictEntry => ({ id, enabled: true, kind: "word", find: id, say, case_sensitive: false, whole_word: true, lang: "", voice: "", engine: "", note: "", source: "" });
+
 function project(blocks: Block[], extra: Partial<SpeechProject> = {}): SpeechProject {
   return {
     kind: "speech", version: 1, name: "Книга", created: 0, settings: settings(),
@@ -396,5 +398,74 @@ describe("the window's edits on top of a project a job saved meanwhile", () => {
     expect(merged.name).toBe("renamed");
     expect(merged.chapters[0].blocks[0].takes).toHaveLength(1);
     expect(merged.status?.a.state).toBe("ready");
+  });
+
+  it("binds an approval that came with the job to the take it named", () => {
+    const base = project([block("a", "one", [take(1), take(2)])]);
+    const local = project([block("a", "one", [take(1), take(2)])]);
+    const server = project([{ ...block("a", "one", [take(1), take(2)]), active: 2, review: "approved" as const }]);
+    const merged = rebaseProject(base, local, server).chapters[0].blocks[0];
+    expect(merged.review).toBe("approved");
+    expect(merged.active).toBe(2);
+  });
+
+  it("drops the job's approval when the window chose another take meanwhile", () => {
+    const base = project([block("a", "one", [take(1), take(2)])]);
+    const local = project([{ ...block("a", "one", [take(1), take(2)]), active: 2 }]);
+    const server = project([{ ...block("a", "one", [take(1), take(2)]), active: 1, review: "approved" as const }]);
+    const merged = rebaseProject(base, local, server).chapters[0].blocks[0];
+    expect(merged.review).toBe("");
+    expect(merged.active).toBe(2);
+  });
+
+  it("keeps a block this window deleted out of a chapter the server moved it to", () => {
+    const chapter = (id: string, blocks: Block[]) => ({ id, title: "", blocks });
+    const base = project([], { chapters: [chapter("c1", [block("a", "one")]), chapter("c2", [])] });
+    const local = project([], { chapters: [chapter("c1", []), chapter("c2", [])] });
+    const server = project([], { chapters: [chapter("c1", []), chapter("c2", [block("a", "one")])] });
+    const merged = rebaseProject(base, local, server);
+    expect(merged.chapters.map((c) => c.blocks.map((b) => b.id))).toEqual([[], []]);
+  });
+
+  it("installs a block the server moved with the window's edits", () => {
+    const chapter = (id: string, blocks: Block[]) => ({ id, title: "", blocks });
+    const base = project([], { chapters: [chapter("c1", [block("a", "one")]), chapter("c2", [])] });
+    const local = project([], { chapters: [chapter("c1", [block("a", "edited")]), chapter("c2", [])] });
+    const server = project([], { chapters: [chapter("c1", []), chapter("c2", [block("a", "one")])] });
+    const merged = rebaseProject(base, local, server);
+    expect(merged.chapters[1].blocks[0].text).toBe("edited");
+  });
+
+  it("rebases a chapter the server deleted but the window kept", () => {
+    const chapter = (id: string, blocks: Block[]) => ({ id, title: "", blocks });
+    const base = project([], { chapters: [chapter("c1", [block("a", "one", [take(1)])]), chapter("c2", [])] });
+    const local = project([], { chapters: [chapter("c1", []), chapter("c2", [block("a", "one", [take(1)])])] });
+    const server = project([], { chapters: [chapter("c1", [block("a", "one", [take(1), take(2)])])] });
+    const merged = rebaseProject(base, local, server);
+    expect(merged.chapters[1].blocks[0].takes.map((t) => t.n)).toEqual([1, 2]);
+  });
+
+  it("keeps the window's dictionary order and places the server's new rule", () => {
+    const base = project([block("a", "one")], { dictionary: [rule("r1", "cat"), rule("r2", "dog")] });
+    const local = project([block("a", "one")], { dictionary: [rule("r2", "dog"), rule("r1", "cat")] });
+    const server = project([block("a", "one")], { dictionary: [rule("r1", "cat"), rule("r2", "dog"), rule("r3", "fox")] });
+    const merged = rebaseProject(base, local, server);
+    expect(merged.dictionary.map((e) => e.id)).toEqual(["r2", "r3", "r1"]);
+  });
+
+  it("drops a speaker's voice chosen under an engine the merge changes", () => {
+    const base = project([block("a", "one")], { settings: settings({ engine: "supertonic" }), cast: { Anna: "F1" } });
+    const local = project([block("a", "one")], { settings: settings({ engine: "supertonic" }), cast: { Anna: "M2" } });
+    const server = project([block("a", "one")], { settings: settings({ engine: "qwen3-tts" }), cast: {} });
+    const merged = rebaseProject(base, local, server);
+    expect(merged.cast.Anna).toBeUndefined();
+  });
+
+  it("clears a new block's voice when the merge changes its inherited engine", () => {
+    const base = project([block("a", "one")], { settings: settings({ engine: "supertonic" }) });
+    const local = project([block("a", "one"), { ...block("x", "x"), voice: "M2" }], { settings: settings({ engine: "supertonic" }) });
+    const server = project([block("a", "one")], { settings: settings({ engine: "qwen3-tts" }) });
+    const merged = rebaseProject(base, local, server);
+    expect(merged.chapters[0].blocks.find((b) => b.id === "x")?.voice).toBeNull();
   });
 });
