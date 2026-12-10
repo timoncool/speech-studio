@@ -662,6 +662,35 @@ fn fit_to_cue_clip(project: &SpeechProject, b: &Block, samples: Vec<f32>, clip: 
     Ok(Fitted { samples, stretch, lead, over: dub_core::fit::over(needed, cap), needed })
 }
 
+/// The pauses the synthesis text asks for at its edges, seconds: the leading and trailing `[pause …]` pieces.
+fn edge_pauses(text: &str) -> (f64, f64) {
+    use crate::text::markup::Piece;
+    let pieces = crate::text::markup::pieces(text);
+    let sum = |pieces: &[Piece]| pieces.iter().filter_map(|p| if let Piece::Pause(ms) = p { Some(*ms) } else { None }).sum::<u32>() as f64 / 1000.0;
+    match (pieces.iter().position(|p| matches!(p, Piece::Say(_))), pieces.iter().rposition(|p| matches!(p, Piece::Say(_)))) {
+        (Some(first), Some(last)) => (sum(&pieces[..first]), sum(&pieces[last + 1..])),
+        _ => (0.0, 0.0),
+    }
+}
+
+/// `samples` with the pauses the text asked for at its edges kept: the edge trim leaves a 60 ms margin of a silent edge, the
+/// rest of a requested pause is put back, so the take sounds the pause its text names.
+fn keep_edge_pauses(mut samples: Vec<f32>, lead: f64, tail: f64, sr: u32) -> Vec<f32> {
+    const EDGE_MARGIN: f64 = 0.060;
+    let pad = |want: f64| (((want - EDGE_MARGIN).max(0.0)) * sr as f64).round() as usize;
+    let lead = pad(lead);
+    if lead > 0 {
+        let mut with = vec![0.0f32; lead];
+        with.extend_from_slice(&samples);
+        samples = with;
+    }
+    let tail = pad(tail);
+    if tail > 0 {
+        samples.extend(std::iter::repeat_n(0.0f32, tail));
+    }
+    samples
+}
+
 /// Реф продолжения: дубль предыдущего блока (24 кГц моно) и его видимый текст.
 /// Реф реплики из `refs/` проекта: целиком (продолжение клипа) или его начало до предела рефа.
 fn own_reference(project_dir: &Path, r: &sp::OwnRef, limit: f64) -> Result<(PathBuf, Option<String>), String> {
@@ -1850,6 +1879,8 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     let middle = prepared_in_context(p, &project, &b, from, to, &new_text)?;
     let scoped = scene(&middle);
     let voiced_text = if (rate - 1.0).abs() > 1e-3 { format!("[rate:{rate}]{scoped}") } else { scoped };
+    // a pause the phrase asks for at its edge is no padding of the model: it must survive the edge trim below
+    let (edge_lead, edge_tail) = edge_pauses(&voiced_text);
     // an engine caches its speech by the text and take number: a fresh number keeps a retry from replaying the rejected
     // attempt (the take itself gets its number under the commit lock)
     let attempt = b.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
@@ -1858,7 +1889,7 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     let wav = tmp.path().join("take.wav");
     crate::audio::media::extract_audio(&takes_dir(p, pid).join(&old.file), &wav, SR, 1)?;
     let (x, sr) = crate::audio::wavio::read_mono_f32(&wav)?;
-    let piece = crate::audio::trim::trim_edges(&samples, SR).0;
+    let piece = keep_edge_pauses(crate::audio::trim::trim_edges(&samples, SR).0, edge_lead, edge_tail, SR);
     let piece_secs = piece.len() as f64 / sr as f64;
     let edits = [take_fix::Edit::Revoice { sentence: 0, from: a, to: z }];
     let out = take_fix::splice(&x, sr, &edits, &BTreeMap::from([(0usize, piece)]));
@@ -2909,6 +2940,18 @@ mod tests {
         let more = fit_to_cue_clip(&project, &block, long, 1.8, 1.25).unwrap();
         assert_eq!(more.stretch, 1.0, "1.25 of the 1.2 cap is spent already");
         assert!(more.over, "the cue cannot take another unit without passing the cap");
+    }
+
+    #[test]
+    fn a_requested_edge_pause_survives_the_fragment_trim() {
+        assert_eq!(edge_pauses("[pause 500] Hello. [pause 300]"), (0.5, 0.3));
+        assert_eq!(edge_pauses("Hello."), (0.0, 0.0));
+        let sr = 24_000;
+        let speech = vec![0.5f32; sr as usize];
+        let tail = keep_edge_pauses(speech.clone(), 0.0, 0.3, sr);
+        assert_eq!(tail.len(), speech.len() + ((0.3 - 0.060) * sr as f64).round() as usize, "the asked pause is put back after the trim's margin");
+        let lead = keep_edge_pauses(speech.clone(), 0.5, 0.0, sr);
+        assert_eq!(lead.len(), speech.len() + ((0.5 - 0.060) * sr as f64).round() as usize, "the asked pause before the words is put back");
     }
 
     #[test]

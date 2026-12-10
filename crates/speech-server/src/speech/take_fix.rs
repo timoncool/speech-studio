@@ -224,13 +224,27 @@ pub fn span(text: &str, check: &Check, duration: f64, from: usize, to: usize) ->
     // a selected edge word the check did not hear has no times of its own: the splice takes it up to the heard neighbour
     let first_unheard = first_expected != first_selected;
     let last_unheard = last_expected != last_selected;
+    // a repetition the take says beside the selected word (a stutter the script does not have) is part of that word's sound
+    let mut token_matched = vec![false; check.timed.len()];
+    for &(_, j, _) in &matched {
+        token_matched[h[j].token] = true;
+    }
+    let signature = |t: usize| h.iter().filter(|x| x.token == t).map(|x| x.word.as_str()).collect::<Vec<_>>().join(" ");
+    let mut first_token = h[first].token;
+    while first_token > 0 && !token_matched[first_token - 1] && signature(first_token - 1) == signature(h[first].token) {
+        first_token -= 1;
+    }
+    let mut last_token = h[last].token;
+    while last_token + 1 < token_matched.len() && !token_matched[last_token + 1] && signature(last_token + 1) == signature(h[last].token) {
+        last_token += 1;
+    }
     let prev_end = matched.iter().filter(|(i, _, _)| *i < first_selected).map(|(_, j, _)| tokens[h[*j].token].1).fold(0.0, f64::max);
     // after a word heard exactly, the next sounds are the neighbour's, its expansion included; after a word read as
     // another (a number, a pronunciation) its own expansion may continue, so only the matched words bound it
     let next_start = if last_unheard {
         matched.iter().filter(|(i, _, _)| *i > last_selected).map(|(_, j, _)| tokens[h[*j].token].0).fold(duration, f64::min)
     } else if last_said {
-        tokens.iter().enumerate().filter(|(t, _)| *t > h[last].token).map(|(_, z)| z.0).fold(duration, f64::min)
+        tokens.iter().enumerate().filter(|(t, _)| *t > last_token).map(|(_, z)| z.0).fold(duration, f64::min)
     } else {
         matched.iter().filter(|(i, _, _)| *i > last_expected).map(|(_, j, _)| tokens[h[*j].token].0).fold(duration, f64::min)
     };
@@ -244,8 +258,8 @@ pub fn span(text: &str, check: &Check, duration: f64, from: usize, to: usize) ->
     let prefix: String = text.chars().take(from).collect();
     let silent_prefix = !prefix.chars().any(|c| c.is_alphanumeric() || matches!(c, '<' | '[' | '*' | '+'));
     let starts_at_zero = selected.contains(&0) && silent_prefix;
-    let (first_start, _) = tokens[h[first].token];
-    let (_, last_end) = tokens[h[last].token];
+    let (first_start, _) = tokens[first_token];
+    let (_, last_end) = tokens[last_token];
     let from_s = if starts_at_zero {
         0.0
     } else if first_unheard {
@@ -576,6 +590,15 @@ mod tests {
         let (from, to, phrase) = whole_selection("Это +орган.", 5, 10, "орган");
         assert_eq!((from, to), (4, 10), "the marker goes with the word it marks");
         assert_eq!(phrase, "+орган", "the phrase keeps the pronunciation instruction");
+    }
+
+    #[test]
+    fn a_repeated_heard_word_is_part_of_the_selected_words_sound() {
+        // the take says the selected word twice (a stutter the script does not have): both copies are that word's sound
+        let c = check(&[("the", 0.0, 0.2), ("cat", 0.3, 0.6), ("cat", 0.7, 1.0), ("sleeps", 1.1, 1.4)], true, &[]);
+        let (a, z) = time("The cat sleeps.", &c, 1.6, 4, 7);
+        assert!((a - 0.22).abs() < 0.01, "the first copy goes with the word: {a}");
+        assert!((z - 1.08).abs() < 0.01, "and so does the second: {z}");
     }
 
     #[test]
