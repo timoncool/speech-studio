@@ -1477,6 +1477,16 @@ fn cut_tail(mix: &mut [f32], prev_at: usize, prev: &[f32], cut: usize) {
 /// нет, по оценке длины текста) и перекрытием с тем из прежних, что звучит дольше всех; перебивание, что обрывает
 /// предыдущую реплику, укорачивает её.
 pub fn timeline(project: &SpeechProject) -> Vec<Value> {
+    timeline_with(project, None)
+}
+
+/// The same, with the takes' audio at hand: a take made before `tidy_pauses` is measured as the pause-preserving export
+/// will trim it, instead of estimating the written pauses of the text, so the window and the export agree exactly.
+pub fn timeline_for(p: &SpeechPaths, pid: &str, project: &SpeechProject) -> Vec<Value> {
+    timeline_with(project, Some((p, pid)))
+}
+
+fn timeline_with(project: &SpeechProject, audio: Option<(&SpeechPaths, &str)>) -> Vec<Value> {
     const RATE: u32 = 1000;
     let mut placer = Placer::new(project, RATE);
     let mut furthest: Option<(&str, f64)> = None;
@@ -1491,6 +1501,12 @@ pub fn timeline(project: &SpeechProject) -> Vec<Value> {
                 // export with written pauses keeps it as recorded: put back only what the text asked for beyond that.
                 // A repaired take has no tidy of its own and its raw duration already carries the whole pause.
                 let Some(tidy) = t.tidy else { return t.duration };
+                if let Some((p, pid)) = audio {
+                    let path = takes_dir(p, pid).join(&t.file);
+                    if let Ok((samples, sr)) = crate::audio::wavio::read_mono_f32(&path) {
+                        return crate::audio::trim::tidy_keeping_pauses(&samples, sr).samples.len() as f64 / sr as f64;
+                    }
+                }
                 // The written pause is in the unfitted timeline: the take was fitted to its cue, and a fitted pause is the
                 // written one divided by the speed the whole waveform was played at, both for the 1.2 s threshold and for
                 // the amount the tidy removed down to 0.6 s.
