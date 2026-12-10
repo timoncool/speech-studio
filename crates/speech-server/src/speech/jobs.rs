@@ -1732,14 +1732,14 @@ fn prepared_in_context(p: &SpeechPaths, project: &SpeechProject, b: &Block, from
     let full = prepare(new_text)?;
     let head = prepare(&before)?;
     let tail = prepare(&after)?;
-    if full == new_text && head == before && tail == after {
-        return Ok(None);
-    }
     // the splice keeps the take's audio outside the range: if the block's own preparation of that part changed, the
     // retained sound no longer says what the corrected text asks
     let old_full = prepare(&b.text)?;
     if !old_full.starts_with(&head) || !old_full.ends_with(&tail) {
         return Err(t!("speech-fragment-context"));
+    }
+    if full == new_text && head == before && tail == after {
+        return Ok(None);
     }
     if !full.starts_with(&head) || !full.ends_with(&tail) || full.len() < head.len() + tail.len() {
         return Err(t!("speech-fragment-context"));
@@ -1796,6 +1796,10 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     let replaced_all = a <= 0.01 && z >= old.duration - 0.01;
     progress(json!({ "type": "progress", "stage": "speech_fragment", "msg": t!("speech-fragment-voicing"), "pct": 20 }));
     let mut one = b.clone();
+    // the phrase is spliced into the take and the assembled take is fitted to the cue below: fitting this phrase alone
+    // would compress it twice and the saved take would report only the second stretch
+    one.start = None;
+    one.end = None;
     // the tempo standing where the words were is no char of the phrase: voiced alone it would play at normal speed beside
     // the slow take it is spliced into, so the piece is voiced under the rate it stood under; a Drama delivery scope
     // (`<whisper>…</whisper>`) around the words is the same: the phrase alone would lose the delivery the block asks for
@@ -2766,6 +2770,14 @@ mod tests {
         let b = one_book.chapters[0].blocks[0].clone();
         let new_text = take_fix::replace_chars(&b.text, 8, 13, "стола").expect("the characters are in the text");
         assert_eq!(prepared_in_context(&p, &one_book, &b, 8, 13, &new_text).unwrap_err(), t!("speech-fragment-context"), "the retained number says две while the new noun reads два");
+        // a boundary-spanning rule that stops matching leaves the retained audio saying what the corrected text no longer
+        // does, even though preparing the corrected text changes nothing
+        let mut ruled = sp::from_text("Book", "We visit New York today.", "Narrator");
+        ruled.settings.lang = "en".into();
+        ruled.dictionary.push(crate::text::pron_dict::Entry { id: "nyc".into(), find: "New York".into(), say: "NYC".into(), ..Default::default() });
+        let b = ruled.chapters[0].blocks[0].clone();
+        let new_text = take_fix::replace_chars(&b.text, 13, 17, "Jersey").expect("the characters are in the text");
+        assert_eq!(prepared_in_context(&p, &ruled, &b, 13, 17, &new_text).unwrap_err(), t!("speech-fragment-context"), "the retained New was voiced as part of NYC");
     }
 
     #[test]

@@ -171,7 +171,6 @@ pub fn span(text: &str, check: &Check, duration: f64, from: usize, to: usize) ->
     if check.timed.is_empty() || to <= from {
         return Span::NoWords;
     }
-    let total = text.chars().count();
     let e = expected_spans(text);
     let words: Vec<(String, usize)> = e.iter().map(|(word, _, _)| (word.clone(), 0)).collect();
     let h = heard(&check.timed);
@@ -198,6 +197,7 @@ pub fn span(text: &str, check: &Check, duration: f64, from: usize, to: usize) ->
     let tokens: Vec<(f64, f64)> = (0..check.timed.len())
         .map(|t| h.iter().filter(|x| x.token == t).fold((duration, 0.0f64), |(s, z), x| (s.min(x.start), z.max(x.end))))
         .collect();
+    let selected: Vec<usize> = (0..e.len()).filter(|i| inside(*i)).collect();
     let mut mine: Vec<(usize, usize, bool)> = matched.iter().copied().filter(|(i, _, _)| inside(*i)).collect();
     if mine.is_empty() {
         // The selection falls on words the check did not hear: keep it between the sounds around it.
@@ -211,20 +211,38 @@ pub fn span(text: &str, check: &Check, duration: f64, from: usize, to: usize) ->
     mine.sort_by_key(|(i, j, _)| (e[*i].1, h[*j].token));
     let (first_expected, first, first_said) = mine[0];
     let (last_expected, last, last_said) = *mine.last().expect("not empty");
-    let prev_end = matched.iter().filter(|(i, _, _)| *i < first_expected).map(|(_, j, _)| tokens[h[*j].token].1).fold(0.0, f64::max);
+    let (first_selected, last_selected) = (*selected.first().expect("not empty"), *selected.last().expect("not empty"));
+    // a selected edge word the check did not hear has no times of its own: the splice takes it up to the heard neighbour
+    let first_unheard = first_expected != first_selected;
+    let last_unheard = last_expected != last_selected;
+    let prev_end = matched.iter().filter(|(i, _, _)| *i < first_selected).map(|(_, j, _)| tokens[h[*j].token].1).fold(0.0, f64::max);
     // after a word heard exactly, the next sounds are the neighbour's, its expansion included; after a word read as
     // another (a number, a pronunciation) its own expansion may continue, so only the matched words bound it
-    let next_start = if last_said {
+    let next_start = if last_unheard {
+        matched.iter().filter(|(i, _, _)| *i > last_selected).map(|(_, j, _)| tokens[h[*j].token].0).fold(duration, f64::min)
+    } else if last_said {
         tokens.iter().enumerate().filter(|(t, _)| *t > h[last].token).map(|(_, z)| z.0).fold(duration, f64::min)
     } else {
         matched.iter().filter(|(i, _, _)| *i > last_expected).map(|(_, j, _)| tokens[h[*j].token].0).fold(duration, f64::min)
     };
-    let reaches_end = e.iter().any(|w| w.2 >= total && w.1 < to && w.2 > from);
+    // the selection takes the last spoken word: the tail of the take after it goes too, terminal punctuation or not — but
+    // a pause the unselected text after it still asks for stays
+    let after_last: String = text.chars().skip(e[e.len() - 1].2).collect();
+    let asks_pause = crate::text::markup::pieces(&after_last).iter().any(|p| matches!(p, crate::text::markup::Piece::Pause(_)));
+    let reaches_end = selected.contains(&(e.len() - 1)) && !asks_pause;
     let (first_start, _) = tokens[h[first].token];
     let (_, last_end) = tokens[h[last].token];
-    let from_s = if first_said { (first_start - MARGIN).max(prev_end).max(0.0) } else { prev_end.max(0.0) };
+    let from_s = if first_unheard {
+        prev_end.max(0.0)
+    } else if first_said {
+        (first_start - MARGIN).max(prev_end).max(0.0)
+    } else {
+        prev_end.max(0.0)
+    };
     let to_s = if reaches_end {
         duration
+    } else if last_unheard {
+        next_start.min(duration)
     } else if last_said {
         (last_end + MARGIN).min(next_start).min(duration)
     } else {
@@ -493,6 +511,25 @@ mod tests {
         // "Visit" is followed by the spoken expansion of "NYC": the margin stops at its first sound, not at the matched word
         let (a, z) = time("Visit NYC today.", &c, 1.6, 0, 5);
         assert!((a - 0.0).abs() < 1e-9 && (z - 0.4).abs() < 1e-9, "the unselected expansion is not cut into: {a} {z}");
+    }
+
+    #[test]
+    fn a_selected_word_the_check_did_not_hear_keeps_its_audio_in_the_splice() {
+        // "friend" was not heard by the check: the selection takes its sound up to the next heard word
+        let c = check(&[("say", 0.0, 0.2), ("hello", 0.3, 0.6), ("now", 1.3, 1.5)], true, &[]);
+        let (a, z) = time("Say hello friend now.", &c, 2.0, 4, 16);
+        assert!((a - 0.22).abs() < 0.01, "the margin before the first heard word: {a}");
+        assert!((z - 1.3).abs() < 1e-9, "up to the next word heard, the unheard one included: {z}");
+    }
+
+    #[test]
+    fn a_selection_of_the_last_spoken_word_reaches_the_end_of_the_take() {
+        let c = check(&[("hi", 0.1, 0.6)], true, &[]);
+        let (_, z) = time("Hi.", &c, 2.0, 0, 3);
+        assert_eq!(z, 2.0, "the tail after the last word goes with it, the period is no word");
+        // a pause the unselected text still asks for keeps its sound
+        let (_, z) = time("Hi. [pause 500]", &c, 2.0, 0, 3);
+        assert!((z - 0.68).abs() < 0.01, "the requested pause stays with the take: {z}");
     }
 
     #[test]
