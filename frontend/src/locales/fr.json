@@ -1032,6 +1032,7 @@
     "noProjects": "Aucun projet pour l’instant.",
     "untitled": "Sans titre",
     "readyOf": "{{ready}} sur {{total}} en voix",
+    "dictionaryBroken": "Le dictionnaire de prononciation est illisible : le nombre de passages en voix peut être sous-estimé",
     "deleteProject": "Supprimer le projet",
     "deleteProjectMessage": "{{name}} part à la corbeille avec ses prises et exports.",
     "delete": "Supprimer",
@@ -1503,6 +1504,7 @@
     "search": "Rechercher",
     "projectHint": "Les règles du projet passent avant les communes ; la règle du haut l’emporte et celles du bas ne touchent plus ce qu’elle a remplacé. Les règles passent avant le modèle d'accentuation : c'est ainsi qu'on fixe ses homographes, la phrase entière avec + avant la voyelle accentuée.",
     "globalHint": "Règles pour tous les projets ; celle du haut l’emporte",
+    "loading": "Chargement du dictionnaire…",
     "empty": "Aucune règle pour l’instant",
     "nothingFound": "Rien trouvé",
     "enabled": "Activée",
@@ -1544,7 +1546,8 @@
     "reviewShow_fix": "à corriger ({{n}})",
     "review_none": "Pas vérifiée à l'oreille : appuyez une fois écoutée",
     "review_approved": "Vérifiée à l'oreille : sonne juste",
-    "review_fix": "À corriger : ne sonne pas juste"
+    "review_fix": "À corriger : ne sonne pas juste",
+    "changedElsewhere": "Le dictionnaire a été modifié ailleurs : vos modifications non enregistrées ont été remplacées par ses règles actuelles"
   },
   "prep": {
     "layer_dictionary": "dictionnaire",

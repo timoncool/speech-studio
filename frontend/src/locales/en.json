@@ -1032,6 +1032,7 @@
     "noProjects": "No projects yet.",
     "untitled": "Untitled",
     "readyOf": "{{ready}} of {{total}} voiced",
+    "dictionaryBroken": "The pronunciation dictionary cannot be read: the ready count may be too low",
     "deleteProject": "Delete the project",
     "deleteProjectMessage": "{{name}} goes to the recycle bin with its takes and exports.",
     "delete": "Delete",
@@ -1503,6 +1504,7 @@
     "search": "Search",
     "projectHint": "Rules of this project work before the common ones; the upper rule wins and lower ones do not touch what it replaced. Rules apply before the stress model, which is how you set your own homographs: a whole phrase with + before the stressed vowel.",
     "globalHint": "Rules for every project; the upper rule wins",
+    "loading": "Loading the dictionary…",
     "empty": "No rules yet",
     "nothingFound": "Nothing found",
     "enabled": "On",
@@ -1544,7 +1546,8 @@
     "reviewShow_fix": "to fix ({{n}})",
     "review_none": "Not checked by ear: press once you have listened",
     "review_approved": "Checked by ear: sounds right",
-    "review_fix": "To fix: does not sound right"
+    "review_fix": "To fix: does not sound right",
+    "changedElsewhere": "The dictionary was changed elsewhere: your unsaved edits were replaced with its current rules"
   },
   "prep": {
     "layer_dictionary": "dictionary",

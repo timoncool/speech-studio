@@ -7,8 +7,10 @@ export const BASE = (import.meta.env.VITE_API as string | undefined) ?? (import.
 /** This window's mark: the studio tells the changes the window made itself apart from an agent's or another window's. */
 export const WINDOW_ID = crypto.randomUUID();
 
-// Ревизия копии проекта в окне: её называет заголовок ответов, которые и есть проект (GET, PATCH, PUT).
+// Ревизия копии проекта в окне и ревизия словаря проекта — разные снимки: ответ словаря не может поднять ревизию
+// проекта, чей снимок ещё старый, иначе PUT проекта обойдёт проверку и затрёт чужое сохранение.
 const revisions = new Map<string, number>();
+const dictionaryRevisions = new Map<string, number>();
 const REV_HEADER = "x-project-rev";
 const PROJECT_ROUTE = /^\/projects\/([A-Za-z0-9]+)(\/|$)/;
 
@@ -21,7 +23,7 @@ export function projectRev(pid: string): number | undefined {
  * Every request of this module goes through here instead of the global fetch: it carries the window's mark,
  * a whole-project PUT carries the revision its state was taken at - the one it names itself, or the latest the
  * window knows (the studio refuses it when someone else saved the project after that revision) - and the
- * revision an answer shows is remembered.
+ * revision an answer shows is remembered, per snapshot: the project's copy and the dictionary's copy apart.
  */
 export function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
   return fetch(input, init);
@@ -31,11 +33,25 @@ function fetch(input: string, init: RequestInit = {}): Promise<Response> {
   headers.set("x-speech-window", WINDOW_ID);
   const path = new URL(input, window.location.href).pathname;
   const pid = PROJECT_ROUTE.exec(path)?.[1];
-  const known = pid === undefined ? undefined : revisions.get(pid);
-  if (pid !== undefined && known !== undefined && init.method === "PUT" && path === `/projects/${pid}` && !headers.has(REV_HEADER)) headers.set(REV_HEADER, String(known));
+  const dictionary = pid !== undefined && path === `/projects/${pid}/dictionary`;
+  const known = pid === undefined ? undefined : (dictionary ? dictionaryRevisions : revisions).get(pid);
+  // the whole project and its dictionary are replaced as a whole: each carries the revision its own state was read at
+  const replacing = init.method === "PUT" && pid !== undefined && (path === `/projects/${pid}` || dictionary);
+  if (replacing && known !== undefined && !headers.has(REV_HEADER)) headers.set(REV_HEADER, String(known));
   return globalThis.fetch(input, { ...init, headers }).then((r) => {
     const rev = r.headers.get(REV_HEADER);
-    if (pid !== undefined && r.ok && rev !== null) revisions.set(pid, Number(rev));
+    if (pid === undefined || !r.ok || rev === null) return r;
+    const revision = Number(rev);
+    const mutation = init.method !== undefined && init.method !== "GET" && known !== undefined;
+    if (dictionary) {
+      dictionaryRevisions.set(pid, revision);
+      // the dictionary save writes the whole project too: a project copy that was at the save's base is at this revision
+      if (mutation && revisions.get(pid) === known) revisions.set(pid, revision);
+    } else if (path === `/projects/${pid}`) {
+      revisions.set(pid, revision);
+      // an edit of the project does not change the dictionary: a dictionary copy at the base is still the current one
+      if (mutation && dictionaryRevisions.get(pid) === known) dictionaryRevisions.set(pid, revision);
+    }
     return r;
   });
 }

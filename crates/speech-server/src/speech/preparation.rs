@@ -74,10 +74,10 @@ fn prepare_with(text: &str, o: &Opts, annotate: impl FnOnce(&str) -> Result<stre
     speech_engines::prepare::prepare(text, &o.core(), annotate)
 }
 
-pub(super) fn fingerprint(text: &str, o: &Opts, compiled: &[(pron_dict::Entry, fancy_regex::Regex)]) -> String {
+pub(super) fn fingerprint(text: &str, o: &Opts) -> String {
     let model = (prep::block_lang(text, o.lang) == "ru" && o.stress && crate::engines::get(o.engine).is_some_and(|e| e.reads.stress))
         .then(|| stress_engine::omograph_model(o.models_root));
-    prep::fingerprint(text, &o.rules(), compiled, model.as_deref())
+    prep::fingerprint(text, &o.rules(), model.as_deref())
 }
 
 pub(crate) struct PrepareText {

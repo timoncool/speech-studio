@@ -24,6 +24,7 @@ pub(super) const JOURNAL: &[(&str, &str, &str)] = &[
     ("listen_to_speech", "create", "project"),
     ("dictionary_set", "update", "dictionary"),
     ("dictionary_import", "import", "dictionary"),
+    ("project_dictionary_set", "update", "dictionary"),
     ("voice_download", "download", "voice"),
     ("voices_download_pack", "download", "voices"),
     ("voice_record_stop", "record", "voice"),

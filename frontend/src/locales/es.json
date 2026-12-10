@@ -1032,6 +1032,7 @@
     "noProjects": "Aún no hay proyectos.",
     "untitled": "Sin título",
     "readyOf": "{{ready}} de {{total}} locutados",
+    "dictionaryBroken": "No se puede leer el diccionario de pronunciación: el recuento de locutados puede ser menor",
     "deleteProject": "Eliminar el proyecto",
     "deleteProjectMessage": "{{name}} irá a la papelera con sus tomas y exportaciones.",
     "delete": "Eliminar",
@@ -1503,6 +1504,7 @@
     "search": "Buscar",
     "projectHint": "Las reglas del proyecto actúan antes que las comunes; gana la de arriba y las de abajo no tocan lo que ya reemplazó. Las reglas se aplican antes del modelo de acentos: así se fijan tus propios homógrafos, con la frase entera y + antes de la vocal tónica.",
     "globalHint": "Reglas para todos los proyectos; gana la de arriba",
+    "loading": "Cargando el diccionario…",
     "empty": "Aún no hay reglas",
     "nothingFound": "Nada encontrado",
     "enabled": "Activada",
@@ -1544,7 +1546,8 @@
     "reviewShow_fix": "por corregir ({{n}})",
     "review_none": "Sin revisar de oído: pulsa cuando la escuches",
     "review_approved": "Revisada de oído: suena bien",
-    "review_fix": "Por corregir: no suena bien"
+    "review_fix": "Por corregir: no suena bien",
+    "changedElsewhere": "El diccionario se cambió en otro lugar: tus cambios sin guardar se sustituyeron por sus reglas actuales"
   },
   "prep": {
     "layer_dictionary": "diccionario",

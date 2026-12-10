@@ -1032,6 +1032,7 @@
     "noProjects": "Ainda não há projetos.",
     "untitled": "Sem título",
     "readyOf": "{{ready}} de {{total}} locutados",
+    "dictionaryBroken": "Não é possível ler o dicionário de pronúncia: a contagem de locutados pode estar baixa",
     "deleteProject": "Excluir o projeto",
     "deleteProjectMessage": "{{name}} vai para a lixeira com as tomadas e exportações.",
     "delete": "Excluir",
@@ -1503,6 +1504,7 @@
     "search": "Buscar",
     "projectHint": "As regras do projeto agem antes das comuns; a de cima vence e as de baixo não mexem no que ela substituiu. As regras valem antes do modelo de acentos: assim se definem os seus homógrafos, a frase inteira com + antes da vogal tônica.",
     "globalHint": "Regras para todos os projetos; a de cima vence",
+    "loading": "Carregando o dicionário…",
     "empty": "Ainda não há regras",
     "nothingFound": "Nada encontrado",
     "enabled": "Ativa",
@@ -1544,7 +1546,8 @@
     "reviewShow_fix": "a corrigir ({{n}})",
     "review_none": "Não conferida de ouvido: pressione depois de ouvir",
     "review_approved": "Conferida de ouvido: soa certo",
-    "review_fix": "A corrigir: não soa certo"
+    "review_fix": "A corrigir: não soa certo",
+    "changedElsewhere": "O dicionário foi alterado em outro lugar: suas alterações não salvas foram substituídas pelas regras atuais"
   },
   "prep": {
     "layer_dictionary": "dicionário",

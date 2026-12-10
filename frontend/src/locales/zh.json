@@ -1032,6 +1032,7 @@
     "noProjects": "还没有项目。",
     "untitled": "未命名",
     "readyOf": "已配音 {{ready}} / {{total}}",
+    "dictionaryBroken": "发音词典无法读取：已配音计数可能偏低",
     "deleteProject": "删除项目",
     "deleteProjectMessage": "{{name}} 将连同配音版本和导出文件一起移入回收站。",
     "delete": "删除",
@@ -1503,6 +1504,7 @@
     "search": "搜索",
     "projectHint": "项目。规则先于通用规则生效；上方规则优先，下方规则不会再改动已替换的内容 规则先于重音模型生效，可用来设定自己的同形词：写出整个短语，并在重读元音前加 +。",
     "globalHint": "适用于所有项目的规则；上方规则优先",
+    "loading": "正在加载词典…",
     "empty": "还没有规则",
     "nothingFound": "未找到",
     "enabled": "启用",
@@ -1544,7 +1546,8 @@
     "reviewShow_fix": "待修正（{{n}}）",
     "review_none": "尚未试听确认：听过后点击",
     "review_approved": "已试听确认：听起来正确",
-    "review_fix": "待修正：听起来不对"
+    "review_fix": "待修正：听起来不对",
+    "changedElsewhere": "词典已在别处被修改：未保存的修改已替换为它当前的规则"
   },
   "prep": {
     "layer_dictionary": "词典",
