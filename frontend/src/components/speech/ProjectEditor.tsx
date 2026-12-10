@@ -709,7 +709,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       const left = pauseLeftNow(cur);
       if (left <= 0) {
         gapWait.current = null;
-        gapLeft.current = null;
+        // The pause is spent, not absent: a hold while the queue is still waiting for the next take must not wait the
+        // whole pause again. A block that starts, a stop or a new listen sets the ref where it belongs.
+        gapLeft.current = 0;
         setWaitAt(null);
         move();
         return;
@@ -749,7 +751,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
         ? await speechApi.peek(pid).catch((e: unknown) => { setJobError(errorText(e)); return null; })
         : null;
       const p = fresh ?? local;
-      if (p?.settings.autoplay && scope.from === undefined && mounted.current && !coveringLayerOpen()) {
+      // The reader may have turned autoplay off while the read was in flight: the choice is the local project's now, not
+      // the snapshot the read answered with.
+      if (p && latestProject.current?.settings.autoplay && scope.from === undefined && mounted.current && !coveringLayerOpen()) {
         // The live preview may still have chunks queued: the saved take must not sound over it.
         stopLivePlayback();
         const order = blockList(p).map((b) => b.id);
