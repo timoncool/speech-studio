@@ -42,7 +42,8 @@ export type BlockActions = {
   /** Plays take n, or switches between it and the active take from the same moment while this block plays. */
   ab: (n: number) => void;
   playFrom: () => void;
-  select: (range: boolean) => void;
+  /** Selects this block; `range` keeps what lies between it and the last clicked block, `toggle` adds or drops it. */
+  select: (range: boolean, toggle: boolean) => void;
   stress: () => void;
   pick: (w: StressWord, value: string) => void;
   /** Opens or closes this block's panel; only one is open at a time. */
@@ -411,22 +412,32 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
   return (
     <li id={`block-${block.id}`} ref={setNodeRef} onFocus={a.focus}
       onClick={(e) => {
-        // A click on the row's own empty space ticks it; a click into a field, a button or a text selection only moves
-        // the panel here. Ctrl, Cmd and Shift add the block to the selection.
+        // A click on the row's own empty space selects it; Ctrl or Cmd adds or drops it from the selection, Shift
+        // selects between it and the last clicked block. A click into a field or a button, or on a text selection,
+        // only moves the panel here.
         const target = e.target as HTMLElement;
         if (target.closest("input, textarea, button, a, select, [contenteditable='true']")) { a.focus(); return; }
         const picked = window.getSelection();
         if (picked && !picked.isCollapsed && picked.toString().trim()) { a.focus(); return; }
-        a.select(e.ctrlKey || e.metaKey || e.shiftKey);
+        a.select(e.shiftKey, e.ctrlKey || e.metaKey);
       }}
-      onContextMenu={(e) => { e.preventDefault(); a.menu(e.clientX, e.clientY); }}
+      onContextMenu={(e) => {
+        // The app menu opens on the row's own space; a field keeps the browser's menu for cutting and pasting text,
+        // and a selection of text keeps it too.
+        const target = e.target as HTMLElement;
+        if (target.closest("input, textarea, select, [contenteditable]")) return;
+        const picked = window.getSelection();
+        if (picked && !picked.isCollapsed && picked.toString().trim()) return;
+        e.preventDefault();
+        a.menu(e.clientX, e.clientY);
+      }}
       data-mcp-row={`block ${index + 1} ${block.speaker || "-"} ${shown}${take ? ` ${take.duration.toFixed(1)}s` : ""}${block.hidden ? " hidden" : ""}: ${block.text.slice(0, 60)}`} style={{ transform: CSS.Transform.toString(transform), transition }}
       className={`group rounded-xl border transition-colors ${playing ? "border-[var(--color-accent)]" : selected ? "border-[var(--color-accent)]/60 bg-[color-mix(in_oklab,var(--color-accent)_6%,transparent)]" : "border-transparent hover:border-[var(--color-border)]"} ${block.hidden ? "opacity-50" : ""} ${isDragging ? "relative z-10 bg-[var(--color-surface)] shadow-lg" : ""}`}>
       <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] gap-x-3 gap-y-1 px-2 py-2 sm:flex sm:gap-3">
         <div className="flex flex-col items-center gap-1 pt-1 -mr-1">
           <button type="button" ref={setActivatorNodeRef} {...attributes} {...listeners} aria-label={t("speech.drag")} title={t("speech.drag")}
             className="cursor-grab touch-none rounded text-[var(--color-muted)] pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 focus-visible:opacity-100"><GripVertical size={13} /></button>
-          <input type="checkbox" checked={selected} onChange={() => undefined} onClick={(e) => a.select(e.shiftKey)} {...named(t("speech.selectBlock"))}
+          <input type="checkbox" checked={selected} onChange={() => undefined} onClick={(e) => a.select(e.shiftKey, true)} {...named(t("speech.selectBlock"))}
             className={`w-3.5 h-3.5 accent-[var(--color-accent)] ${selecting || selected ? "" : "pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 focus-visible:opacity-100"}`} />
         </div>
         <div className="min-w-0 pt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 sm:block sm:w-36 sm:shrink-0 sm:space-y-1">

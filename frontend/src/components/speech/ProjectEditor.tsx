@@ -22,7 +22,7 @@ import QualityReport, { QualityButton } from "./QualityReport";
 import OwnParams from "./OwnParams";
 import { useSimpleMode } from "../../lib/simpleMode";
 import { useVoices } from "../../lib/voices";
-import { comboOf, matches, typingIn, useShortcuts } from "../../lib/shortcuts";
+import { comboOf, matches, modalOpen, typingIn, useShortcuts } from "../../lib/shortcuts";
 import DirectorAsk from "./DirectorAsk";
 import EnrichDialog, { type EnrichChange, type EnrichMode } from "./EnrichDialog";
 import { cloudApi } from "../../lib/cloud";
@@ -220,14 +220,16 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   }, [menu]);
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      if (e.key !== "Delete" || !selected.length || typingIn(e.target)) return;
+      if (e.key !== "Delete" || !selected.length || typingIn(e.target) || modalOpen()) return;
       e.preventDefault();
-      edit((p) => { if (blockList(p).length > selected.length) removeBlocks(p, selected); return p; });
+      // the last block stays, as in the menu and the row: a selection that would empty the project keeps itself
+      if (!project || blockList(project).length <= selected.length) return;
+      edit((p) => { removeBlocks(p, selected); return p; });
       setSelected([]);
     };
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
-  }, [selected, edit]);
+  }, [selected, edit, project]);
   useEffect(() => () => { audio.current?.pause(); }, []);
   useLivePlayback(pid);
   const setSpeechEngine = useStore((s) => s.setSpeechEngine);
@@ -613,15 +615,22 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     setNotes((n) => ({ ...n, [b.id]: { text, words: note.words.filter((x) => x !== w).map((x) => (x.start > w.start ? { ...x, start: x.start + shift, end: x.end + shift } : x)) } }));
   };
 
-  const selectBlock = (id: string, range: boolean) => {
-    const order = blocks.map((x) => x.id);
+  /** A plain click selects one block; Ctrl/Cmd adds it to the selection or drops it; Shift keeps what lies between it
+   * and the last clicked block. */
+  const selectBlock = (id: string, range: boolean, toggle: boolean) => {
     if (range && anchor) {
-      const [a1, a2] = [order.indexOf(anchor), order.indexOf(id)].sort((x, y) => x - y);
-      setSelected([...new Set([...selected, ...order.slice(a1, a2 + 1)])]);
-    } else {
-      setSelected((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
-      setAnchor(id);
+      const order = blocks.map((x) => x.id);
+      const from = order.indexOf(anchor);
+      const to = order.indexOf(id);
+      if (from >= 0 && to >= 0) {
+        const [a1, a2] = [from, to].sort((x, y) => x - y);
+        setSelected([...new Set([...selected, ...order.slice(a1, a2 + 1)])]);
+        return;
+      }
     }
+    if (toggle) setSelected((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
+    else setSelected([id]);
+    setAnchor(id);
   };
   /** Move blocks (in their order) next to `target`: after it when dragged down, before it when dragged up; across chapters too. */
   const moveTo = useCallback((ids: string[], target: string, after: boolean) => {
@@ -689,7 +698,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   });
   const actions = (b: Block): BlockActions => ({
     menu: (x, y) => openMenu(b.id, x, y),
-    select: (range) => selectBlock(b.id, range),
+    select: (range, toggle) => selectBlock(b.id, range, toggle),
     panel: (open) => setPanel(open ? b.id : null),
     focus: () => { if (wide && panel && panel !== b.id) setPanel(b.id); },
     ownRef: async (file, whole) => { await flush(); await speechApi.setOwnRef(pid, b.id, file, whole).catch((e: unknown) => { throw new Error(errorText(e)); }); reload(); },
@@ -919,7 +928,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
               <button onClick={() => { setStressMissing(false); openSettings("models"); }} className="px-2 py-1 rounded-md border border-[var(--color-warn)]/60 hover:bg-[var(--color-warn)]/10">{t("speech.openModels")}</button>
             </div>
           )}
-          {blocks.length >= 20 && (
+          {(blocks.length >= 20 || shownState !== "all" || filterQuery.trim() !== "") && (
             <div className="max-w-4xl mx-auto mb-2 flex flex-wrap items-center gap-2 text-[12px]">
               <label className="inline-flex items-center gap-1.5 text-[var(--color-muted)]">{t("speech.filterStatus")}
                 <select value={shownState} onChange={(e) => { setShownState(e.target.value as StatusFilter); setMatchAt(0); }} className="bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-1.5 py-1 text-[12px]">
@@ -935,14 +944,14 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
                   <button onClick={() => jumpMatch(1)} aria-label={t("speech.filterNext")} className="px-1.5 py-0.5 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]">›</button>
                 </div>
               ) : (
-                <button onClick={() => { setShownState("all"); setFilterQuery(""); }} className="px-2 py-1 rounded-md border border-[var(--color-border)] text-[var(--color-muted)] hover:border-[var(--color-accent)]">{t("speech.filterReset")}</button>
+                <button onClick={() => { setShownState("all"); setFilterQuery(""); setMatchAt(0); }} className="px-2 py-1 rounded-md border border-[var(--color-border)] text-[var(--color-muted)] hover:border-[var(--color-accent)]">{t("speech.filterReset")}</button>
               )}
             </div>
           )}
           {blocks.some((b) => b.review) && (
             <div className="max-w-4xl mx-auto mb-2 flex items-center gap-2 text-[12px]">
               <label className="inline-flex items-center gap-1.5 text-[var(--color-muted)]">{t("review.show")}
-                <select value={shownReview} onChange={(e) => setShownReview(e.target.value as typeof shownReview)} className="bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-1.5 py-1 text-[12px] text-[var(--color-text)]">
+                <select value={shownReview} onChange={(e) => { setShownReview(e.target.value as typeof shownReview); setMatchAt(0); }} className="bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-1.5 py-1 text-[12px] text-[var(--color-text)]">
                   {(["all", "none", "approved", "fix"] as const).map((r) => <option key={r} value={r}>{t(`review.filter_${r}`, { n: r === "all" ? blocks.length : blocks.filter((b) => (r === "none" ? !b.review : b.review === r)).length })}</option>)}
                 </select>
               </label>
@@ -955,7 +964,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
             const shown = c.blocks.filter((b) => shownIds.has(b.id));
             if (!shown.length) return null;
             return (
-            <SortableContext key={c.id} items={c.blocks.map((b) => b.id)} strategy={verticalListSortingStrategy}>
+            <SortableContext key={c.id} items={c.blocks.filter((b) => shownIds.has(b.id)).map((b) => b.id)} strategy={verticalListSortingStrategy}>
             <section className="max-w-4xl mx-auto">
               {project.chapters.length > 1 && <h2 className="mt-4 mb-2 text-[13px] font-semibold text-[var(--color-muted)]">{c.title || t("speech.chapter")}</h2>}
               <ol className="space-y-0.5">
