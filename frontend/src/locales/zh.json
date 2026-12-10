@@ -304,7 +304,13 @@
     "boostySub": "Boosty 订阅",
     "copy": "复制地址",
     "madeBy": "作者",
-    "founder": "创始人"
+    "founder": "创始人",
+    "donateAnyCountry": "任何国家",
+    "donateAnyCountryMeta": "单次或每月 · 卢布 · 美元 · 欧元",
+    "donateAnyCountryMethods": "银行卡、Apple Pay、Google Pay 等",
+    "donateRussiaCis": "俄罗斯与独联体",
+    "donateRussiaCisMeta": "单次或每月",
+    "donateRussiaCisMethods": "俄罗斯银行卡、SBP、SberPay 等"
   },
   "common": {
     "undo": "撤销",
@@ -2391,7 +2397,8 @@
     "local": "本机",
     "cloud": "云端",
     "anyLang": "无列表",
-    "modelLangs": "取决于模型"
+    "modelLangs": "取决于模型",
+    "download": "下载"
   },
   "simple": {
     "title": "简易模式",

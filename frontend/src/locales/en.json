@@ -304,7 +304,13 @@
     "boostySub": "Boosty subscription",
     "copy": "Copy address",
     "madeBy": "Built by",
-    "founder": "founder of"
+    "founder": "founder of",
+    "donateAnyCountry": "Any country",
+    "donateAnyCountryMeta": "One-time or monthly · RUB · USD · EUR",
+    "donateAnyCountryMethods": "Bank cards, Apple Pay, Google Pay and more",
+    "donateRussiaCis": "Russia & CIS",
+    "donateRussiaCisMeta": "One-time or monthly",
+    "donateRussiaCisMethods": "Russian cards, SBP, SberPay and more"
   },
   "common": {
     "undo": "Undo",
@@ -2391,7 +2397,8 @@
     "local": "on this computer",
     "cloud": "cloud",
     "anyLang": "no list",
-    "modelLangs": "per model"
+    "modelLangs": "per model",
+    "download": "Download"
   },
   "simple": {
     "title": "Simple mode",

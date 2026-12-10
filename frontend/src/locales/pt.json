@@ -304,7 +304,13 @@
     "boostySub": "Assinatura Boosty",
     "copy": "Copiar endereço",
     "madeBy": "Feito por",
-    "founder": "fundador da"
+    "founder": "fundador da",
+    "donateAnyCountry": "Qualquer país",
+    "donateAnyCountryMeta": "Único ou mensal · RUB · USD · EUR",
+    "donateAnyCountryMethods": "Cartões bancários, Apple Pay, Google Pay e mais",
+    "donateRussiaCis": "Rússia e CEI",
+    "donateRussiaCisMeta": "Único ou mensal",
+    "donateRussiaCisMethods": "Cartões russos, SBP, SberPay e mais"
   },
   "common": {
     "undo": "Desfazer",
@@ -2391,7 +2397,8 @@
     "local": "neste computador",
     "cloud": "nuvem",
     "anyLang": "sem lista",
-    "modelLangs": "conforme o modelo"
+    "modelLangs": "conforme o modelo",
+    "download": "Baixar"
   },
   "simple": {
     "title": "Modo simples",

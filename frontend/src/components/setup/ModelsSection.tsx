@@ -340,7 +340,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
       {tab === "engines" && (
         <div className="space-y-3">
           <p className="text-[11px] leading-relaxed text-[var(--color-muted)]">{t("engineTable.hint")}</p>
-          <EngineTable />
+          <EngineTable onDownload={() => setTab("models")} />
           <div>
             <div className="text-[11px] uppercase tracking-[0.14em] text-[var(--color-muted)] mb-1.5">{t("engineTable.engineComponents")}</div>
             <div className="space-y-1.5">

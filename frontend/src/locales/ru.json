@@ -304,7 +304,13 @@
     "boostySub": "Подписка Boosty",
     "copy": "Скопировать адрес",
     "madeBy": "Собрал",
-    "founder": "основатель"
+    "founder": "основатель",
+    "donateAnyCountry": "Любая страна",
+    "donateAnyCountryMeta": "Разово или ежемесячно · рубли · доллары · евро",
+    "donateAnyCountryMethods": "Банковские карты, Apple Pay, Google Pay и другие",
+    "donateRussiaCis": "Россия и СНГ",
+    "donateRussiaCisMeta": "Разово или ежемесячно",
+    "donateRussiaCisMethods": "Российские карты, СБП, СберPay и другие"
   },
   "common": {
     "undo": "Отменить",
@@ -2391,7 +2397,8 @@
     "local": "на компьютере",
     "cloud": "облако",
     "anyLang": "без списка",
-    "modelLangs": "у модели"
+    "modelLangs": "у модели",
+    "download": "Скачать"
   },
   "simple": {
     "title": "Простой режим",
