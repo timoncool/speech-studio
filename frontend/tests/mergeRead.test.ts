@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+﻿import { describe, expect, it } from "vitest";
 import { mergeRead } from "../src/lib/mergeRead";
 
 const take = (n: number, cut: [number, number] | null = null) => ({ n, file: `t${n}.flac`, cut, text: "фраза" });
@@ -56,4 +56,23 @@ describe("a read merged into a locally edited document", () => {
     expect(merged.lines.map((l) => l.id)).toEqual(["l1", "l2"]);
     expect(merged.made).toBe("done");
   });
+  it("keeps a locally split block between the blocks it was split from", () => {
+    const before = project("Книга", [{ id: "c1", blocks: [block("a", "Раз."), block("b", "Два.")] }]);
+    const cur = structuredClone(before);
+    cur.chapters[0].blocks = [block("a", "Раз."), block("tail", "Ещё."), block("b", "Два.")];
+    const read = project("Книга", [{ id: "c1", blocks: [block("a", "Раз."), block("b", "Два.")] }]);
+    const merged = mergeRead(before, cur, read);
+    expect(merged.chapters[0].blocks.map((b) => b.id)).toEqual(["a", "tail", "b"]);
+  });
+
+  it("keeps a local block order and takes the server's additions", () => {
+    const before = project("Книга", [{ id: "c1", blocks: [block("a", "Раз."), block("b", "Два."), block("c", "Три.")] }]);
+    const cur = structuredClone(before);
+    cur.chapters[0].blocks = [cur.chapters[0].blocks[2], cur.chapters[0].blocks[0], cur.chapters[0].blocks[1]];
+    const read = project("Книга", [{ id: "c1", blocks: [block("a", "Раз."), block("b", "Два."), block("c", "Три."), block("d", "Четыре.")] }]);
+    const merged = mergeRead(before, cur, read);
+    expect(merged.chapters[0].blocks.map((b) => b.id)).toEqual(["c", "d", "a", "b"]);
+  });
 });
+
+

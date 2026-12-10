@@ -164,6 +164,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
         const { job_id } = await speechApi.extend(pid, minutes, text);
         const { lines } = (await followJob(job_id, "write")) as { lines: { speaker: string; text: string; direction: string }[] };
         edit((p) => {
+          // a whole-text replacement by another window may have cleared every chapter while this job ran: the lines the
+          // director wrote still belong in the project, in a chapter of their own
+          if (!p.chapters.length) p.chapters.push({ id: newId(), title: "", blocks: [] });
           const last = p.chapters[p.chapters.length - 1];
           for (const l of lines) last.blocks.push({ id: newId(), speaker: l.speaker, voice: null, text: l.text, direction: l.direction, pause_ms: null, hidden: false, takes: [], active: null, pinned: null, error: null, note: "", marker: "", start: null, end: null });
           return p;

@@ -2,8 +2,9 @@
  * A three-way merge for a document the window edits locally while the studio (a job, an agent, another window) writes
  * it: `before` is the state a read started from, `cur` the state after the local edits, `read` the answer of that read.
  * A value left as `before` takes the server's newer `read`; a value changed locally is kept. Arrays of objects with an
- * `id` (or a take's `n`) are merged element by element, so a job's new take, block or transcript line and a local edit
- * both survive; an element dropped locally stays dropped. Primitives changed on both sides are local.
+ * `id` (or a take's `n`) are merged element by element, keeping the local order and insertion places (a split block, a
+ * drag) while the server's additions go after the read element they follow and its removals of untouched elements are
+ * taken; a local destruction of an element it changed stays. Primitives changed on both sides are local.
  */
 export function mergeRead<T>(before: T, cur: T, read: T): T {
   return mergeValue(before, cur, read) as T;
@@ -29,37 +30,47 @@ function indexByIdentity(values: readonly unknown[]): Map<string, unknown> | nul
   return out;
 }
 
+function mergeArray(before: readonly unknown[], cur: readonly unknown[], read: readonly unknown[]): unknown[] {
+  const old = indexByIdentity(before);
+  const local = indexByIdentity(cur);
+  const server = indexByIdentity(read);
+  if (!old || !local || !server) return cur.slice();
+  // the local order first: a block split there or dragged keeps its place, and each element known before takes the
+  // server's newer value
+  const out: unknown[] = [];
+  for (const [key, localItem] of local) {
+    if (!server.has(key)) {
+      // the server dropped it: an untouched element goes with the server, one changed locally stays
+      if (!old.has(key) || !same(localItem, old.get(key))) out.push(localItem);
+      continue;
+    }
+    const serverItem = server.get(key);
+    out.push(old.has(key) ? mergeValue(old.get(key), localItem, serverItem) : serverItem);
+  }
+  // the server's additions go after the read element they follow, so a job's lines keep their place
+  const place = () => new Map(out.map((item, at) => [keyOf(item) ?? `${at}`, at]));
+  for (const item of read) {
+    const key = keyOf(item);
+    if (!key || old.has(key) || local.has(key)) continue;
+    const positions = place();
+    let after = -1;
+    for (let at = read.indexOf(item) - 1; at >= 0; at--) {
+      const previous = keyOf(read[at]);
+      if (previous !== null && positions.has(previous)) {
+        after = positions.get(previous)!;
+        break;
+      }
+    }
+    out.splice(after + 1, 0, item);
+  }
+  return out;
+}
+
 function mergeValue(before: unknown, cur: unknown, read: unknown): unknown {
   // nothing local changed since the read started: the server's value is the newer one
   if (same(cur, before)) return read;
   if (same(cur, read)) return cur;
-  if (Array.isArray(cur) && Array.isArray(read) && Array.isArray(before)) {
-    const old = indexByIdentity(before);
-    const local = indexByIdentity(cur);
-    const server = indexByIdentity(read);
-    if (old && local && server) {
-      const out: unknown[] = [];
-      for (const item of read) {
-        const key = keyOf(item);
-        if (!key) return cur;
-        const localItem = local.get(key);
-        if (localItem === undefined) {
-          // known before but gone locally: the person removed it; not known before: the server's addition
-          if (!old.has(key)) out.push(item);
-          continue;
-        }
-        if (!old.has(key)) {
-          out.push(item); // new on the server and not known locally: the job's, take it
-          continue;
-        }
-        out.push(mergeValue(old.get(key), localItem, item));
-      }
-      // a local addition the server has not seen is kept after the server's elements
-      for (const [key, item] of local) if (!old.has(key) && !server.has(key)) out.push(item);
-      return out;
-    }
-    return cur;
-  }
+  if (Array.isArray(cur) && Array.isArray(read) && Array.isArray(before)) return mergeArray(before, cur, read);
   if (cur !== null && read !== null && before !== null && typeof cur === "object" && typeof read === "object" && typeof before === "object" && !Array.isArray(cur) && !Array.isArray(read) && !Array.isArray(before)) {
     const beforeRecord = before as Record<string, unknown>;
     const curRecord = cur as Record<string, unknown>;
