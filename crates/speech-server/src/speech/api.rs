@@ -244,12 +244,19 @@ pub async fn get(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Res
 /// PUT /projects/{pid} — проект Speech целиком (окно, undo, агент). Состояние, снятое до чужого сохранения, — 409.
 pub async fn put(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(body): Json<Value>) -> Response {
     let p = paths(&st);
+    let parsed: SpeechProject = match serde_json::from_value(body) {
+        Ok(project) => project,
+        Err(e) => return refuse(StatusCode::BAD_REQUEST, "bad_project", e.to_string()),
+    };
     let res = joined(tokio::task::spawn_blocking(crate::app::carry(move || -> Result<Value, String> {
-        let mut project: SpeechProject = serde_json::from_value(body).map_err(|e| e.to_string())?;
-        crate::speech::load(&p.workspace, &pid)?;
-        project.kind = sp::KIND.into();
-        crate::speech::save(&p.workspace, &pid, &project)?;
-        Ok(shown(&p, &project))
+        // The same read-modify-write lock as a background job and the text replacement: a PUT that read the project
+        // before another save must not write its old chapters back over it.
+        crate::speech::edit(&p.workspace, &pid, |was| {
+            let mut project = parsed;
+            project.kind = sp::KIND.into();
+            *was = project;
+            shown(&p, was)
+        })
     }))
     .await);
     match res {
@@ -1631,6 +1638,42 @@ mod route_tests {
                 "{body}: the unlabelled prose is the narrator's, not the first dialogue speaker's"
             );
         }
+    }
+
+    /// The whole-project save takes the same read-modify-write lock as a background job and the text replacement: a PUT
+    /// that read the project before another save must not write its old chapters back after it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_project_save_waits_for_the_shared_project_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let pid = saved_project(root.path());
+        let ws = root.path().join("workspace");
+        let project = crate::speech::load(&ws, &pid).unwrap();
+        let body = serde_json::to_value(&project).unwrap();
+        let app = crate::build_router(crate::AppState::new(root.path()));
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel();
+        let edit_ws = ws.clone();
+        let edit_pid = pid.clone();
+        // a background edit holds the project inside speech::edit until released
+        let background = std::thread::spawn(move || {
+            crate::speech::edit(&edit_ws, &edit_pid, |_project| {
+                started_tx.send(()).unwrap();
+                go_rx.recv().unwrap();
+            })
+            .unwrap();
+        });
+        started_rx.recv().unwrap();
+        let save = {
+            let app = app.clone();
+            let pid = pid.clone();
+            tokio::spawn(async move { send(&app, request("PUT", &format!("/projects/{pid}"), body)).await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        assert!(!save.is_finished(), "the whole-project PUT waits for the project's read-modify-write lock");
+        go_tx.send(()).unwrap();
+        let (status, _) = save.await.unwrap();
+        background.join().unwrap();
+        assert_eq!(status, StatusCode::OK);
     }
 
     #[tokio::test(flavor = "multi_thread")]

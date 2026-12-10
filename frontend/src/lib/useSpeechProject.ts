@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import i18n from "./i18n";
-import { ApiError } from "./api";
+import { ApiError, projectRev } from "./api";
 import { speechApi, type SpeechProject } from "./speech";
 import { listenApi, type ListenProject } from "./listen";
 import { PROJECT_CHANGED, isMine, useChanged } from "./mcpBridge";
@@ -11,7 +11,8 @@ const HISTORY = 100;
 
 type Doc<T> = {
   get: (pid: string) => Promise<T>;
-  put: (pid: string, project: T) => Promise<T>;
+  /** `base` is the revision the state was read at: the studio refuses the save when someone else saved after it. */
+  put: (pid: string, project: T, base?: number) => Promise<T>;
   /** What of the saved answer the window takes while newer local edits wait to be saved. */
   keep: (cur: T, saved: T) => T;
 };
@@ -54,20 +55,32 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   /** A save failed without the studio's answer: its state is still unsaved, so a read of the project must not replace
    * it and hide the failure; the deferred reload waits for a save that succeeds. */
   const failed = useRef(false);
+  /** The revision the local state was read at: a save names it, so a save the window has not read yet is refused, not
+   * written over it. */
+  const baseRev = useRef<number | undefined>(projectRev(pid));
+  /** A read that a newer read, an install or a local edit has made obsolete: its answer is not installed. */
+  const read = useRef(0);
+  /** The failure the last save chain ended with, for an action that must not go on after a failed save. */
+  const failure = useRef<string | null>(null);
   const [history, setHistory] = useState({ undo: 0, redo: 0 });
   const counted = () => setHistory({ undo: past.current.length, redo: future.current.length });
 
   const load = useCallback(() => {
     const at = epoch.current;
+    const seen = latest.current;
+    const started = ++read.current;
     doc.get(pid).then(
       (p) => {
-        // a replacement installed while this read was on its way is newer than the read: its project is the one to keep
-        if (at !== epoch.current) return;
+        // a replacement or a newer read has answered since this one started: its project is the one to keep
+        if (at !== epoch.current || started !== read.current) return;
+        // an edit made while the read was on its way is newer than the read: it, not the server copy, is what to save
+        if (latest.current !== seen) return;
         latest.current = p;
         setProject(p);
         setError(null);
+        baseRev.current = projectRev(pid);
       },
-      (e: unknown) => { if (at === epoch.current) setError(errorText(e)); },
+      (e: unknown) => { if (at === epoch.current && started === read.current) setError(errorText(e)); },
     );
   }, [pid, doc]);
   useEffect(() => { past.current = []; future.current = []; load(); }, [load]);
@@ -89,22 +102,28 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
         // the very save it lost to.
         if (generation !== epoch.current) return;
         if (!snapshot) return;
+        // the revision is read when the save starts: an earlier save of this chain may have raised it since the snapshot
+        const base = baseRev.current;
         setSaving(true);
         try {
-          const saved = await doc.put(pid, snapshot);
+          const saved = await doc.put(pid, snapshot, base);
           if (latest.current === snapshot) { latest.current = saved; setProject(saved); }
           else setProject((cur) => (cur ? doc.keep(cur, saved) : cur));
+          baseRev.current = projectRev(pid);
           failed.current = false;
+          failure.current = null;
           setError(null);
         } catch (e) {
           if (e instanceof ApiError && e.code === "project_changed") {
             epoch.current += 1;
             failed.current = false;
-            setError(i18n.t("speech.changedElsewhere"));
+            failure.current = i18n.t("speech.changedElsewhere");
+            setError(failure.current);
             load();
           } else {
             failed.current = true;
-            setError(errorText(e));
+            failure.current = errorText(e);
+            setError(failure.current);
           }
         } finally { setSaving(false); }
       } finally {
@@ -119,6 +138,13 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     return queued;
   }, [pid, load, doc]);
 
+  /** Save what waits now and wait for the chain; a failed save rejects with its cause, so an action that destroys state
+   * does not go on over an unsaved project (the failure is shown in the editor as well). */
+  const flushStrict = useCallback(async (): Promise<void> => {
+    await save();
+    if (failure.current) throw new Error(failure.current);
+  }, [save]);
+
   const schedule = useCallback(() => {
     if (timer.current) window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => { void save(); }, SAVE_DELAY);
@@ -128,6 +154,8 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   const edit = useCallback((change: (p: T) => T) => {
     const cur = latest.current;
     if (!cur) return;
+    // the state this edit is made on: a save of it names this revision, so a background save it has not read refuses it
+    baseRev.current = projectRev(pid);
     const next = change(structuredClone(cur));
     past.current = [...past.current, cur].slice(-HISTORY);
     future.current = [];
@@ -135,19 +163,20 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     setProject(next);
     counted();
     schedule();
-  }, [schedule]);
+  }, [pid, schedule]);
 
   const step = useCallback((from: React.MutableRefObject<T[]>, to: React.MutableRefObject<T[]>) => {
     const cur = latest.current;
     const target = from.current[from.current.length - 1];
     if (!cur || !target) return;
+    baseRev.current = projectRev(pid);
     from.current = from.current.slice(0, -1);
     to.current = [...to.current, cur].slice(-HISTORY);
     latest.current = target;
     setProject(target);
     counted();
     void save();
-  }, [save]);
+  }, [pid, save]);
   const undo = useCallback(() => step(past, future), [step]);
   const redo = useCallback(() => step(future, past), [step]);
   /** The project was replaced as a whole: the old snapshots would bring the removed chapters back through Undo/Redo. */
@@ -161,11 +190,13 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   const install = useCallback((fresh: T) => {
     epoch.current += 1;
     failed.current = false;
+    failure.current = null;
     clearHistory();
     latest.current = fresh;
     setProject(fresh);
     setError(null);
-  }, [clearHistory]);
+    baseRev.current = projectRev(pid);
+  }, [pid, clearHistory]);
 
   useChanged(PROJECT_CHANGED, (n) => {
     if (n.pid !== pid) return;
@@ -187,5 +218,5 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     load();
   });
 
-  return { project, error, saving, edit, undo, redo, canUndo: history.undo > 0, canRedo: history.redo > 0, reload: load, clearHistory, install, flush: save };
+  return { project, error, saving, edit, undo, redo, canUndo: history.undo > 0, canRedo: history.redo > 0, reload: load, clearHistory, install, flush: save, flushStrict };
 }

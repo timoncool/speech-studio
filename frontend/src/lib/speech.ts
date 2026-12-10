@@ -194,10 +194,10 @@ export const speechApi = {
   extend: (pid: string, minutes: number, direction: string) => postCoded<{ job_id: string }>(`/projects/${pid}/extend`, { minutes, direction }),
   create: (body: { name?: string; text: string; corpus?: "ru_hard"; voice?: string | null; lang?: string; split?: "paragraphs" | "lines" | "blank"; files?: { name: string; text: string }[]; engine?: string; key?: string }) => postCoded<{ project_id: string; project: SpeechProject }>("/projects", body),
   get: (pid: string) => getCoded<SpeechProject>(`/projects/${pid}`),
-  put: (pid: string, project: SpeechProject) => {
+  put: (pid: string, project: SpeechProject, base?: number) => {
     const { status: _status, ...body } = project;
     void _status;
-    return sendCoded<SpeechProject>("PUT", `/projects/${pid}`, body);
+    return sendCoded<SpeechProject>("PUT", `/projects/${pid}`, body, base === undefined ? undefined : { "x-project-rev": String(base) });
   },
   /** Replaces all the text of a project (or clears it with an empty text); the project's name, settings and cast stay. */
   replaceText: (pid: string, body: { text: string; split?: "paragraphs" | "lines" | "blank" }) => postCoded<SpeechProject>(`/projects/${pid}/text`, body),

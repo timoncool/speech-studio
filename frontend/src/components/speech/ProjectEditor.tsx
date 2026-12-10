@@ -84,7 +84,7 @@ function pausedBeforeStart(e: unknown): boolean {
 
 export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: () => void }) {
   const { t } = useTranslation();
-  const { project, error, saving, edit, undo, redo, canUndo, canRedo, flush, reload, install } = useSpeechProject(pid);
+  const { project, error, saving, edit, undo, redo, canUndo, canRedo, flush, flushStrict, reload, install } = useSpeechProject(pid);
   const [job, setJob] = useState<{ id: string; ids: string[] | null } | null>(null);
   const latestProject = useRef(project);
   const latestJob = useRef(job);
@@ -735,7 +735,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
         </div>
         <EditorMore className="ml-auto md:ml-0" items={[
           { icon: Settings2, label: t("speech.projectSettings"), act: () => setSettings(true), narrowOnly: true },
-          { icon: FileText, label: t("speech.textReplace"), act: () => void flush().then(() => setTextDialog(true)) },
+          { icon: FileText, label: t("speech.textReplace"), act: () => void flushStrict().then(() => setTextDialog(true), (e: unknown) => setJobError(errorText(e))) },
           { icon: Search, label: t("search.open"), act: () => setSearching((v) => !v), narrowOnly: true },
           { icon: ChartGantt, label: t("timeline.open"), act: () => setTimelineOpen((v) => !v), narrowOnly: !simple },
           { icon: BookOpen, label: t("speech.dictionary"), act: () => setDictionary(true), narrowOnly: !simple },
