@@ -615,7 +615,7 @@ pub async fn own_ref(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(Str
         let (p2, pid2, bid2) = (p_after.clone(), pid_after.clone(), bid_after.clone());
         let job: jobs::JobFn = Box::new(move |_progress| {
             let n = keep_recording(&p2, &pid2, &bid2, &file, &text, whole, &samples, sr, &expected, &expected_key)?;
-            let failed = speech_jobs::check_takes(&p2, &pid2, &std::collections::BTreeMap::from([(bid2.clone(), vec![n])]), true, &|_| {})?;
+            let failed = speech_jobs::check_takes(&p2, &pid2, &std::collections::BTreeMap::from([(bid2.clone(), vec![n])]), true, true, &|_| {})?;
             speech_jobs::mark_checked(&p2, &pid2, &[bid2.clone()], &failed)?;
             Ok(json!({ "kept": n }))
         });
