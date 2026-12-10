@@ -244,10 +244,14 @@ pub async fn put(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(b
     let p = paths(&st);
     let res = joined(tokio::task::spawn_blocking(crate::app::carry(move || -> Result<Value, String> {
         let mut project: SpeechProject = serde_json::from_value(body).map_err(|e| e.to_string())?;
-        crate::speech::load(&p.workspace, &pid)?;
         project.kind = sp::KIND.into();
-        crate::speech::save(&p.workspace, &pid, &project)?;
-        Ok(shown(&p, &project))
+        // the window's save takes the same writer lock as every job's edit: a save that arrives while a take is encoded
+        // waits for the job's transaction instead of rewriting the project between its load and its save
+        let saved = crate::speech::edit(&p.workspace, &pid, |current| {
+            *current = project;
+            current.clone()
+        })?;
+        Ok(shown(&p, &saved))
     }))
     .await);
     match res {
@@ -1290,7 +1294,6 @@ pub async fn from_book(State(st): State<AppState>, Json(req): Json<FromBook>) ->
             let narrator = t!("speech-narrator");
             let lines = t!("speech-lines");
             if let Some(pid) = &req.into {
-                let old = crate::speech::load(&p.workspace, pid)?;
                 let chapters: Vec<crate::speech::book_rebuild::NewChapter> = req
                     .chapters
                     .iter()
@@ -1299,22 +1302,30 @@ pub async fn from_book(State(st): State<AppState>, Json(req): Json<FromBook>) ->
                         Some(crate::speech::book_rebuild::NewChapter { title: choice.title.clone().unwrap_or_else(|| c.title.clone()), text: choice.text.clone().unwrap_or_else(|| c.text.clone()) })
                     })
                     .collect();
-                let (mut project, stats) = crate::speech::book_rebuild::rebuild(&old, &chapters, &narrator, req.dialogue.then_some(lines.as_str()));
                 if req.dry_run {
+                    let old = crate::speech::load(&p.workspace, pid)?;
+                    let (_, stats) = crate::speech::book_rebuild::rebuild(&old, &chapters, &narrator, req.dialogue.then_some(lines.as_str()));
                     return Ok((pid.clone(), json!({ "stats": stats })));
                 }
-                let backups = p.workspace.join(pid).join("backups");
-                std::fs::create_dir_all(&backups).map_err(|e| format!("{}: {e}", backups.display()))?;
-                let backup = backups.join(format!("project-{}.json", sp::now()));
-                std::fs::write(&backup, serde_json::to_vec_pretty(&old).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", backup.display()))?;
-                for name in req.names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
-                    if !project.dictionary.iter().any(|e| e.find == name) {
-                        project.dictionary.push(crate::text::pron_dict::Entry { id: crate::text::pron_dict::new_id(), find: name.to_string(), say: name.to_string(), note: t!("book-name-note"), source: "book".into(), ..Default::default() });
+                // the rebuild is a whole read-modify-write: it takes the same writer lock as every take transaction, so a
+                // project saved while a take is encoded is neither lost nor overwritten by the pre-encode snapshot
+                let answer = crate::speech::edit(&p.workspace, pid, |old| -> Result<Value, String> {
+                    let backups = p.workspace.join(pid).join("backups");
+                    std::fs::create_dir_all(&backups).map_err(|e| format!("{}: {e}", backups.display()))?;
+                    let backup = backups.join(format!("project-{}.json", sp::now()));
+                    std::fs::write(&backup, serde_json::to_vec_pretty(old).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", backup.display()))?;
+                    let (mut project, stats) = crate::speech::book_rebuild::rebuild(old, &chapters, &narrator, req.dialogue.then_some(lines.as_str()));
+                    for name in req.names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
+                        if !project.dictionary.iter().any(|e| e.find == name) {
+                            project.dictionary.push(crate::text::pron_dict::Entry { id: crate::text::pron_dict::new_id(), find: name.to_string(), say: name.to_string(), note: t!("book-name-note"), source: "book".into(), ..Default::default() });
+                        }
                     }
-                }
-                crate::speech::save(&p.workspace, pid, &project)?;
+                    let project_answer = shown(&p, &project);
+                    *old = project;
+                    Ok(json!({ "stats": stats, "backup": backup.to_string_lossy(), "project": project_answer }))
+                })??;
                 let _ = std::fs::remove_dir_all(&src);
-                return Ok((pid.clone(), json!({ "stats": stats, "backup": backup.to_string_lossy(), "project": shown(&p, &project) })));
+                return Ok((pid.clone(), answer));
             }
             let mut project = sp::SpeechProject { name: req.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| book.title.clone()), created: sp::now(), ..Default::default() };
             project.settings.voice = req.voice.clone();

@@ -1039,6 +1039,9 @@ fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, re
         progress(json!({ "type": "progress", "stage": "speech_qc", "msg": t!("speech-qc-block", n = (i + 1) as i64, total = made.len() as i64), "pct": (i * 100 / made.len().max(1)) as i64 }));
         let project = crate::speech::load(&p.workspace, pid)?;
         let Some(b) = project.blocks().find(|b| &b.id == id).cloned() else { continue };
+        // the script and key this check is computed for: a block edited while the audio is checked gets no verdict from it
+        let checked_text = b.text.clone();
+        let checked_key = keys(p, &project).remove(id).unwrap_or_default();
         let lang = take_language(&project, &b);
         let strictness = project.settings.qc.strictness.clone();
         let voice = project.voice_of(&b).filter(|v| preset_of(project.engine_of(&b), Some(v)).is_none());
@@ -1132,7 +1135,11 @@ fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, re
         }
         let rank = |c: &crate::audio::qc::Check| (!c.ok(), c.wer, -c.similarity.unwrap_or(0.0));
         let bad = crate::speech::edit(&p.workspace, pid, |fresh| {
+            let current_key = keys(p, fresh).remove(id).unwrap_or_default();
             let block = fresh.block_mut(id)?;
+            if block.text != checked_text || current_key != checked_key {
+                return None;
+            }
             for (n, c) in &checks {
                 if let Some(t) = block.takes.iter_mut().find(|t| t.n == *n) {
                     t.qc = marked(Some(c.clone()), &t.flawed);
