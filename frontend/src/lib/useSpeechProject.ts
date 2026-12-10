@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import i18n from "./i18n";
 import { ApiError, projectRev } from "./api";
 import { speechApi, type SpeechProject } from "./speech";
@@ -9,16 +9,18 @@ import { errorText } from "./voices";
 const SAVE_DELAY = 500;
 const HISTORY = 100;
 
+type Saved<T> = { project: T; rev?: number };
+
 type Doc<T> = {
-  get: (pid: string) => Promise<T>;
+  get: (pid: string) => Promise<Saved<T>>;
   /** `base` is the revision the state was read at: the studio refuses the save when someone else saved after it. */
-  put: (pid: string, project: T, base?: number) => Promise<T>;
+  put: (pid: string, project: T, base?: number) => Promise<Saved<T>>;
   /** What of the saved answer the window takes while newer local edits wait to be saved. */
   keep: (cur: T, saved: T) => T;
 };
 
-const SPEECH: Doc<SpeechProject> = { get: speechApi.get, put: speechApi.put, keep: (cur, saved) => ({ ...cur, status: saved.status }) };
-const LISTEN: Doc<ListenProject> = { get: listenApi.get, put: listenApi.put, keep: (cur) => cur };
+const SPEECH: Doc<SpeechProject> = { get: speechApi.getWithRev, put: speechApi.putWithRev, keep: (cur, saved) => ({ ...cur, status: saved.status }) };
+const LISTEN: Doc<ListenProject> = { get: listenApi.getWithRev, put: listenApi.putWithRev, keep: (cur) => cur };
 
 /**
  * One speech project in the window: read, edited locally, saved after a short pause (a PUT with the revision the
@@ -52,13 +54,13 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     const started = ++read.current;
     const seen = latest.current;
     doc.get(pid).then(
-      (p) => {
+      ({ project: p, rev }) => {
         // a newer read has answered, or an edit was made while this one was on its way: it is newer than this answer
         if (started !== read.current || latest.current !== seen) return;
         latest.current = p;
         setProject(p);
         setError(null);
-        baseRev.current = projectRev(pid);
+        baseRev.current = rev;
       },
       (e: unknown) => { if (started === read.current) setError(errorText(e)); },
     );
@@ -78,10 +80,10 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     if (!p) return;
     setSaving(true);
     try {
-      const saved = await doc.put(pid, p, baseRev.current);
+      const { project: saved, rev } = await doc.put(pid, p, baseRev.current);
       if (latest.current === p) { latest.current = saved; setProject(saved); }
       else setProject((cur) => (cur ? doc.keep(cur, saved) : cur));
-      baseRev.current = projectRev(pid);
+      baseRev.current = rev;
       setError(null);
     } catch (e) {
       if (e instanceof ApiError && e.code === "project_changed") { setError(i18n.t("speech.changedElsewhere")); load(); }

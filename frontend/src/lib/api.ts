@@ -1,4 +1,4 @@
-﻿import i18n from "./i18n";
+import i18n from "./i18n";
 import type en from "../locales/en.json";
 // Speech Studio API client. dev: Vite (5173) -> speech-server (8797, SPEECH_STUDIO_PORT). desktop/portable: the
 // server serves the SPA itself, so calls are same-origin (""). VITE_API overrides both.
@@ -18,6 +18,9 @@ const PROJECT_ROUTE = /^\/projects\/([A-Za-z0-9]+)(\/|$)/;
 export function projectRev(pid: string): number | undefined {
   return revisions.get(pid);
 }
+
+/** The revision an answer named, captured with its own response: the shared cache may already be at a newer one. */
+const responseRevisions = new WeakMap<Response, number>();
 
 /**
  * Every request of this module goes through here instead of the global fetch: it carries the window's mark,
@@ -42,6 +45,7 @@ function fetch(input: string, init: RequestInit = {}): Promise<Response> {
     const rev = r.headers.get(REV_HEADER);
     if (pid === undefined || !r.ok || rev === null) return r;
     const revision = Number(rev);
+    responseRevisions.set(r, revision);
     const mutation = init.method !== undefined && init.method !== "GET" && known !== undefined;
     if (dictionary) {
       // a read that was already superseded may answer after the newer one: revisions only grow, so the newer answer keeps
@@ -363,6 +367,23 @@ export const sendCoded = <T>(method: "POST" | "PUT" | "DELETE", path: string, bo
     ? { method, ...(headers ? { headers } : {}) }
     : { method, headers: { ...JSON_HEADERS, ...headers }, body: JSON.stringify(body) }).then(coded<T>);
 export const getCoded = <T>(path: string): Promise<T> => fetch(`${BASE}${path}`).then(coded<T>);
+/** The revision the answer named, if it named one: read with the response before a newer one can replace the cache. */
+export const revisionOf = (response: Response): number | undefined => responseRevisions.get(response);
+/** A write that also tells the revision its own answer named, so a caller can keep it with the snapshot it saved. */
+export const sendCodedWithRev = async <T>(method: "POST" | "PUT" | "DELETE", path: string, body?: unknown, headers?: Record<string, string>): Promise<{ body: T; rev: number | undefined }> => {
+  const response = await fetch(
+    `${BASE}${path}`,
+    body === undefined
+      ? { method, ...(headers ? { headers } : {}) }
+      : { method, headers: { ...JSON_HEADERS, ...headers }, body: JSON.stringify(body) },
+  );
+  return { body: await coded<T>(response), rev: revisionOf(response) };
+};
+/** A read that also tells the revision its own answer named. */
+export const getCodedWithRev = async <T>(path: string): Promise<{ body: T; rev: number | undefined }> => {
+  const response = await fetch(`${BASE}${path}`);
+  return { body: await coded<T>(response), rev: revisionOf(response) };
+};
 /** `getCoded` for a read the window makes by itself (see `POLLED`). */
 export const getCodedPolled = <T>(path: string): Promise<T> => fetch(`${BASE}${path}`, { headers: POLLED }).then(coded<T>);
 export const postCoded = <T>(path: string, body: unknown): Promise<T> =>
@@ -673,4 +694,5 @@ export type LaunchDefaults = {
 };
 export type LaunchDefaultsState = { defaults: LaunchDefaults; saved: boolean };
 export type AppPaths = { data_dir: string; projects_dir: string; models_dir: string };
+
 

@@ -251,21 +251,33 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
 
   const importFile = async (f: File) => {
     setError(null);
+    // the tab the import was started on is where its rules belong, whatever tab is shown when it answers
+    const target = tab;
     const task = (async () => {
       try {
         const r = await speechApi.importDictionary(f);
         // a foreign change may have started a reload: add to the list the reload accepts, never to an empty stand-in
-        for (let waited = 0; projectEntriesNow.current === null && waited < 600; waited += 1) {
+        const current = () => (target === "project" ? projectEntriesNow.current : globalNow.current);
+        for (let waited = 0; current() === null && waited < 600; waited += 1) {
           await new Promise<void>((resolve) => { window.setTimeout(resolve, 50); });
         }
-        const list = projectEntriesNow.current;
+        const list = current();
         if (list === null) {
           // the error stays visible; the imported entries were never added, so the file can be imported again
           setError(t("dict.changedElsewhere"));
           return;
         }
-        setProjectEntries([...list, ...r.entries]);
-        dirtyProject.current = true;
+        // the current list is updated at once, so a second import that answers before the next render keeps both files' rules
+        const next = [...list, ...r.entries];
+        if (target === "project") {
+          projectEntriesNow.current = next;
+          setProjectEntries(next);
+          dirtyProject.current = true;
+        } else {
+          globalNow.current = next;
+          setGlobal(next);
+          dirtyGlobal.current = true;
+        }
       } catch (e) { setError(errorText(e)); }
     })();
     importing.current.add(task);

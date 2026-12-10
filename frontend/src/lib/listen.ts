@@ -1,4 +1,4 @@
-import { BASE, coded, getCoded, getCodedPolled, postCoded, sendCoded } from "./api";
+import { BASE, coded, getCoded, getCodedWithRev, getCodedPolled, postCoded, sendCoded, sendCodedWithRev } from "./api";
 
 export type HallucinationFlag = "wordless" | "numeric" | "bracketed" | "credit" | "subtitle_word" | "shouted" | "known_phrase";
 export type ListenWord = { text: string; start: number; end: number; cut: boolean };
@@ -79,7 +79,15 @@ export const listenApi = {
   recordLive: () => getCodedPolled<{ running: boolean; lines: { start: number; end: number; text: string }[]; partial: { start: number; text: string } | null; error: string | null }>("/listen/record/live"),
   recordStop: () => postCoded<{ pid: string; project: ListenProject }>("/listen/record/stop", {}),
   get: (pid: string) => getCoded<ListenProject>(`/listen/${pid}`),
+  getWithRev: async (pid: string) => {
+    const { body, rev } = await getCodedWithRev<ListenProject>(`/listen/${pid}`);
+    return { project: body, rev };
+  },
   put: (pid: string, project: ListenProject) => sendCoded<ListenProject>("PUT", `/listen/${pid}`, project),
+  putWithRev: async (pid: string, project: ListenProject, base?: number) => {
+    const { body: saved, rev } = await sendCodedWithRev<ListenProject>("PUT", `/listen/${pid}`, project, base === undefined ? undefined : { "x-project-rev": String(base) });
+    return { project: saved, rev };
+  },
   audioUrl: (pid: string) => `${BASE}/listen/${pid}/audio`,
   aligned: (pid: string, reference: string) => postCoded<{ lines: ListenLine[] }>(`/listen/${pid}/aligned`, { reference }),
   transcribe: (pid: string) => postCoded<{ job_id: string }>(`/listen/${pid}/transcribe`, {}),
@@ -193,3 +201,4 @@ export async function prepare(pid: string, project: ListenProject, start: Start)
   if (project.made || (project.settings.engine === start.engine && project.settings.lang === start.lang)) return;
   await listenApi.put(pid, { ...project, settings: { ...project.settings, engine: start.engine, lang: start.lang } });
 }
+
