@@ -125,12 +125,44 @@ pub(super) fn redact(value: Value) -> Value {
     }
 }
 
+/// Сколько места в ответе может занять одна страница списка: ответ длиннее `LIMIT` режется, и тогда в нём нет ни
+/// структурированной части, ни указания, где читать дальше.
+const PAGE_BYTES: usize = 40_000;
+
+/// Список, который агент сохраняет целиком, читается страницами: страница называет, сколько всего элементов и с какого
+/// продолжать. `from` — номер первого элемента страницы, `limit` — сколько их взять не больше.
+pub(super) fn paged(args: &Value, value: &Value, field: &str) -> Value {
+    let items = value.get(field).and_then(Value::as_array).cloned().unwrap_or_default();
+    let from = args.get("from").and_then(Value::as_u64).unwrap_or(0).min(items.len() as u64) as usize;
+    let limit = match args.get("limit").and_then(Value::as_u64) {
+        None => usize::MAX,
+        Some(0) => return json!({ "error": "'limit' must be 1 or more: it is how many entries one page takes at most" }),
+        Some(limit) => usize::try_from(limit).unwrap_or(usize::MAX),
+    };
+    let mut page = Vec::new();
+    let mut used = 0usize;
+    for item in items.iter().skip(from).take(limit) {
+        let text = serde_json::to_string_pretty(item).expect("a JSON value is serialisable");
+        // в ответе элемент стоит на входе вложенного массива: строка добавляет два пробела, сам элемент — пару байт
+        let size = text.len() + text.lines().count() * 2 + 2;
+        if !page.is_empty() && used + size > PAGE_BYTES {
+            break;
+        }
+        used += size;
+        page.push(item.clone());
+    }
+    let next = from + page.len();
+    json!({ field: page, "total": items.len(), "from": from, "next": next, "more": next < items.len() })
+}
+
 /// What an agent is answered: the parts it acts on, unless it asked for
 /// every field with response_format detailed.
 pub(super) fn shape(name: &str, args: &Value, value: Value) -> Value {
     let detailed = args.get("response_format").and_then(Value::as_str) == Some("detailed");
     match name {
         "url_probe" => compact_probe(value),
+        // A dictionary is read and saved whole: a page names the rest, and a whole list cut by `LIMIT` would lose both.
+        "dictionary_get" | "project_dictionary_get" => paged(args, &value, "entries"),
         _ if detailed => value,
         "jobs_list" => match job_rows(&value) {
             Ok(rows) => {

@@ -195,13 +195,13 @@ pub(super) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "dictionary_get",
-            description: "The global pronunciation dictionary: entries (word, regex or phonemes) with what to find, what to say and where they apply.",
-            schema: super::nothing,
+            description: "The global pronunciation dictionary: entries (word, regex or phonemes) with what to find, what to say and where they apply. A large dictionary comes in pages: total is how many entries there are, next where the following page starts (from) and more whether there is one - read every page before saving, since dictionary_set replaces the whole list.",
+            schema: || object(json!({ "from": { "type": "integer", "minimum": 0, "description": "the entry to start the page at: next of the previous page, 0 for the first" }, "limit": { "type": "integer", "minimum": 1, "description": "how many entries the page takes at most (it also stops at about 40 KB)" } }), &[]),
             call: |_| get("/dictionary".into()),
         },
         Tool {
             name: "dictionary_set",
-            description: "Save the global pronunciation dictionary whole (entries as dictionary_get gives them; each finds `find` and says `say`, kind word, regex or phonemes, with whole_word, case_sensitive, lang, voice, engine, enabled and review: approved when checked by ear, fix, or empty). A project's own entries are read and saved with project_dictionary_get and project_dictionary_set.",
+            description: "Save the global pronunciation dictionary whole (every page of dictionary_get, as it gives them; each finds `find` and says `say`, kind word, regex or phonemes, with whole_word, case_sensitive, lang, voice, engine, enabled and review: approved when checked by ear, fix, or empty). A project's own entries are read and saved with project_dictionary_get and project_dictionary_set.",
             schema: || object(json!({ "entries": { "type": "array", "items": { "type": "object" } } }), &["entries"]),
             call: |args| send(Method::PUT, "/dictionary".into(), json!({ "entries": args.get("entries").cloned().unwrap_or(Value::Array(Vec::new())) })),
         },

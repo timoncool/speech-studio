@@ -301,3 +301,42 @@ fn a_journal_line_names_what_the_agent_named() {
     assert_eq!(journal_target(&json!({ "pid": "abc" })), "abc");
     assert_eq!(journal_target(&json!({})), "");
 }
+
+#[test]
+fn a_dictionary_read_comes_in_pages_and_names_where_the_next_starts() {
+    let entries: Vec<Value> = (0..500)
+        .map(|n| json!({ "id": format!("e{n}"), "find": format!("слово{n}"), "say": "x", "kind": "word" }))
+        .collect();
+    let value = json!({ "entries": entries });
+    let mut seen = Vec::new();
+    let mut from = 0u64;
+    loop {
+        let page = super::summaries::paged(&json!({ "from": from }), &value, "entries");
+        let shown = page["entries"].as_array().unwrap();
+        assert!(!shown.is_empty() && shown.len() < 500, "a page stops before the whole dictionary");
+        assert!(
+            serde_json::to_string_pretty(&page).unwrap().len() < LIMIT,
+            "a page is below the cut that would drop its structured part"
+        );
+        assert_eq!((page["total"].as_u64(), page["from"].as_u64()), (Some(500), Some(from)));
+        seen.extend(shown.iter().map(|entry| entry["id"].as_str().unwrap().to_string()));
+        let next = page["next"].as_u64().unwrap();
+        assert_eq!(next, from + shown.len() as u64);
+        if page["more"].as_bool() != Some(true) {
+            break;
+        }
+        from = next;
+    }
+    assert_eq!(seen.len(), 500, "every entry is read once over the pages");
+    assert_eq!((seen[0].as_str(), seen[499].as_str()), ("e0", "e499"));
+
+    let some = super::summaries::paged(&json!({ "from": 5, "limit": 2 }), &value, "entries");
+    let ids: Vec<&str> = some["entries"].as_array().unwrap().iter().map(|entry| entry["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["e5", "e6"]);
+    assert_eq!((some["next"].as_u64(), some["more"].as_bool()), (Some(7), Some(true)));
+    assert!(super::summaries::paged(&json!({ "limit": 0 }), &value, "entries")["error"].as_str().unwrap().contains("limit"));
+
+    let shaped = super::summaries::shape("project_dictionary_get", &json!({}), value.clone());
+    assert_eq!((shaped["total"].as_u64(), shaped["more"].as_bool()), (Some(500), Some(true)));
+    assert_eq!(shaped["entries"].as_array().unwrap().len(), shaped["next"].as_u64().unwrap() as usize);
+}

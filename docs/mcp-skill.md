@@ -200,7 +200,8 @@ connected and the address to paste.
   dialogue dash, quotations) apart from the author's words, `dictionary_get` / `dictionary_set` /
   `dictionary_import` (Balabolka .dic, .rex, .bxd), `dictionary_try` + `dictionary_try_file` (hear a rule before saving
   it), `project_dictionary_get` / `project_dictionary_set` (the rules of one project: a project is read without them, so
-  change them with these, not with `project_update`), `project_dictionary_counts` (how often each rule fires in a
+  change them with these, not with `project_update`; both read whole and save whole, and a large dictionary is read in
+  pages - `total`, `next` and `more` say where to continue, and the set takes every page's entries at once), `project_dictionary_counts` (how often each rule fires in a
   project), `project_unknown_words` (the words no dictionary knows).
 - **Director model**: `podcast_write` (topic and speakers with their manner -> a new project), inside a project
   `project_extend` (what comes next in its script for the speakers it has; the result is lines to add) and

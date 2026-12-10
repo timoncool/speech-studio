@@ -141,15 +141,22 @@ pub struct Compiled {
     wild: Vec<(String, usize)>,
 }
 
+/// Слова текста по тем же границам, что у `compile()`: `\p{L}`/`\p{N}` — не то же, что `char::is_alphanumeric()`
+/// (тот считает буквой комбинирующие знаки вроде ивритских огласовок через `Other_Alphabetic`), а индекс обязан резать
+/// текст тем же словом, какое видит выражение, иначе правило с границей слова до него не дойдёт.
+fn word_runs(text: &str) -> impl Iterator<Item = &str> {
+    static WORD: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    WORD.get_or_init(|| regex::Regex::new(r"[\p{L}\p{N}]+").expect("the word class is a valid expression"))
+        .find_iter(text)
+        .map(|found| found.as_str())
+}
+
 impl Compiled {
     /// Места записей, которые могут сработать в тексте: чьё слово в нём встретилось, и все записи без подсказки.
     pub fn candidates(&self, lowered: &str) -> Vec<usize> {
         let mut found = self.others.clone();
         if !self.by_word.is_empty() || !self.wild.is_empty() {
-            for word in lowered.split(|c: char| !c.is_alphanumeric()) {
-                if word.is_empty() {
-                    continue;
-                }
+            for word in word_runs(lowered) {
                 let key = fold_key(word);
                 if let Some(list) = self.by_word.get(key.as_ref()) {
                     found.extend_from_slice(list);
@@ -246,8 +253,8 @@ fn first_word(e: &Entry) -> Option<String> {
     if e.kind == "regex" || e.find.is_empty() || !e.whole_word {
         return None;
     }
-    let word: String = e.find.chars().take_while(|c| c.is_alphanumeric()).collect();
-    (!word.is_empty()).then(|| fold_key(&word).into_owned())
+    let word = word_runs(&e.find).next().filter(|word| e.find.starts_with(*word))?;
+    Some(fold_key(word).into_owned())
 }
 
 /// Подстановка REX: `$N` и `\N` — группы, `\U…\E`, `\L…\E` — регистр до конца или до `\E`, `\u`, `\l` — следующая буква.
@@ -725,6 +732,17 @@ mod tests {
         let entries = [e("word", "σοφιας", "софиас")];
         assert_eq!(apply("ΣΟΦΙΑΣ", &entries, &ANY, false).text, "софиас");
         assert_eq!(counts("ΣΟΦΙΑΣ", &entries), [("σοφιας".to_string(), 1)]);
+    }
+
+    #[test]
+    fn a_word_boundary_is_the_unicode_class_the_expression_uses() {
+        // Ивритская огласовка — комбинирующий знак: для `compile()` она не буква и не цифра, поэтому граница слова у `ב`
+        // в `בָ` есть, а `char::is_alphanumeric()` считает её буквой (Other_Alphabetic). Индекс слов обязан резать текст
+        // по классам выражения, иначе правило с границей слова не попадёт в кандидаты и не сработает.
+        let entries = [e("word", "ב", "бет")];
+        assert_eq!(apply("בָ", &entries, &ANY, false).text, "бет\u{05b8}");
+        assert_eq!(counts("בָ", &entries), [("ב".to_string(), 1)]);
+        assert_eq!(first_word(&entries[0]), Some("ב".to_string()), "the hint is the same word the expression matches");
     }
 
     #[test]
