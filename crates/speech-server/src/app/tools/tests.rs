@@ -106,6 +106,21 @@ const NOT_TOOLS: &[(&str, &str, &str)] = &[
         "rolling back the signed component catalogue changes the studio's pinned engine and model downloads, so it is not an agent action",
     ),
     (
+        "PUT",
+        "/settings/hf-mirror",
+        "choosing the Hugging Face download mirror is a network setting changed by the user in Settings",
+    ),
+    (
+        "GET",
+        "/setup/storage",
+        "inspecting the models folder relocation state is a Settings -> Storage UI view",
+    ),
+    (
+        "POST",
+        "/setup/storage/move",
+        "moving the models folder across disks changes local storage layout and is only started by the user in Settings",
+    ),
+    (
         "POST",
         "/record/start",
         "the microphone is turned on only by the person, with their button in the window",

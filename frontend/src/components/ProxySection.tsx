@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, Eye, EyeOff, X } from "lucide-react";
-import { api, ApiError, type ProxyKind, type ProxyMode, type ProxyProbe, type ProxySettings } from "../lib/api";
+import { api, ApiError, type HfMirror, type ProxyKind, type ProxyMode, type ProxyProbe, type ProxySettings } from "../lib/api";
 
 const KINDS: { id: ProxyKind; label: string }[] = [
   { id: "http", label: "HTTP" },
@@ -34,6 +34,9 @@ const buttonCls = "px-3 py-1 rounded-md bg-[var(--color-surface)] border border-
 export default function ProxySection() {
   const { t } = useTranslation();
   const [loaded, setLoaded] = useState(false);
+  const [hfMirror, setHfMirrorState] = useState<HfMirror>("official");
+  const [hfBusy, setHfBusy] = useState(false);
+  const [hfMsg, setHfMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [mode, setMode] = useState<ProxyMode>("system");
   const [kind, setKind] = useState<ProxyKind>("http");
   const [url, setUrl] = useState("");
@@ -50,7 +53,19 @@ export default function ProxySection() {
   const detail = (e: unknown) => (e instanceof ApiError ? e.detail || e.code : e instanceof Error ? e.message : String(e));
   useEffect(() => {
     api.proxySettings().then(apply).catch((e: unknown) => setMsg({ ok: false, text: t("secrets.loadFailed", { detail: detail(e) }) }));
+    api.hfMirror().then((s) => setHfMirrorState(s.hf_mirror)).catch(() => { /* the toggle stays on its default */ });
   }, [t]);
+
+  const pickHfMirror = async (next: HfMirror) => {
+    if (next === hfMirror || hfBusy) return;
+    setHfBusy(true); setHfMsg(null);
+    try {
+      const s = await api.setHfMirror(next);
+      setHfMirrorState(s.hf_mirror);
+      setHfMsg({ ok: true, text: s.applied ? t("secrets.hfMirrorSaved") : t("secrets.hfMirrorSavedEnv") });
+    } catch (e) { setHfMsg({ ok: false, text: t("secrets.hfMirrorSaveFailed", { detail: detail(e) }) }); }
+    setHfBusy(false);
+  };
 
   const failure = (e: unknown) => {
     if (e instanceof ApiError && e.code === "proxy_password_without_user") return t("secrets.proxyPasswordNeedsUser");
@@ -112,6 +127,15 @@ export default function ProxySection() {
       </div>
       <div className="mono text-[10px] text-[var(--color-muted)] leading-snug">
         {mode === "system" ? t("secrets.proxyModeSystemHint") : mode === "off" ? t("secrets.proxyModeOffHint") : t("secrets.proxyModeCustomHint")}
+      </div>
+      <div className="space-y-1 border-t border-[var(--color-border)] pt-2">
+        <div className="text-[11px] text-[var(--color-muted)]">{t("secrets.hfMirrorTitle")}</div>
+        <div className="flex gap-1">
+          <button disabled={!loaded || hfBusy} onClick={() => void pickHfMirror("official")} className={tabCls(hfMirror === "official")}>{t("secrets.hfMirrorOfficial")}</button>
+          <button disabled={!loaded || hfBusy} onClick={() => void pickHfMirror("mirror")} className={tabCls(hfMirror === "mirror")}>{t("secrets.hfMirrorMirror")}</button>
+        </div>
+        <div className="mono text-[10px] text-[var(--color-muted)] leading-snug">{t("secrets.hfMirrorHint")}</div>
+        {hfMsg && <div className={`text-[11px] ${hfMsg.ok ? "text-[var(--color-accent)]" : "text-[var(--color-warn)]"}`}>{hfMsg.text}</div>}
       </div>
       {mode === "custom" && (
         <>

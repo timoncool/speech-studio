@@ -272,6 +272,16 @@ const VOICES_DATASET: &str = "nerualdreming/russia_voices";
 const VOICES_REVISION: &str = "343e91b68909798d799133dadd00a016b2c0cd5d";
 /// Корень API Hugging Face; в тестах подставляется адрес поддельного сервера.
 const HF_API: &str = "https://huggingface.co";
+
+/// The API root actually used: hf-mirror.com when the mirror is on, else huggingface.co. Pinned commits, sizes and
+/// SHA-256 are unchanged, so only the host differs.
+fn hf_api() -> &'static str {
+    if crate::setup::hf_mirror_on() {
+        crate::setup::HF_MIRROR_HOST
+    } else {
+        HF_API
+    }
+}
 /// Больше этого голос датасета не бывает (самый крупный ~10 МБ).
 const VOICE_FILE_LIMIT: u64 = 64 * 1024 * 1024;
 
@@ -531,7 +541,7 @@ fn catalog_with_revision() -> Result<(serde_json::Value, String), String> {
         return Ok((cached.voices, cached.revision));
     }
     let client = hf_client()?;
-    let (v, revision) = fetch_catalog(&client, HF_API)?;
+    let (v, revision) = fetch_catalog(&client, hf_api())?;
     *catalog_cache().lock().unwrap_or_else(|e| e.into_inner()) = Some(CachedCatalog { voices: v.clone(), revision: revision.clone() });
     Ok((v, revision))
 }
@@ -657,7 +667,7 @@ pub fn fetch_voice(dir: &std::path::Path, name: &str) -> Result<(), String> {
     }
     let (catalog, revision) = catalog_with_revision()?;
     let client = hf_client()?;
-    fetch_voice_at(dir, name, &catalog, &revision, &client, HF_API)
+    fetch_voice_at(dir, name, &catalog, &revision, &client, hf_api())
 }
 
 fn fetch_voice_at(dir: &std::path::Path, name: &str, catalog: &serde_json::Value, revision: &str, client: &reqwest::blocking::Client, api: &str) -> Result<(), String> {
@@ -706,7 +716,7 @@ pub fn download_pack(dir: &std::path::Path, cb: &dyn Fn(serde_json::Value)) -> R
         .map_err(|e| format!("http: {e}"))?;
     let zip_path = dir.join("_voice-pack.zip");
     let last = std::sync::Mutex::new(0u64);
-    fetch_checked(&client, VOICE_PACK_URL, &zip_path, VOICE_PACK_SIZE, Some(VOICE_PACK_SHA256), &|got| {
+    fetch_checked(&client, &crate::setup::mirror_url(VOICE_PACK_URL), &zip_path, VOICE_PACK_SIZE, Some(VOICE_PACK_SHA256), &|got| {
         let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
         if got - *last >= 1 << 20 || got == VOICE_PACK_SIZE {
             *last = got;

@@ -25,6 +25,75 @@ import { takenFromLabel } from "../../lib/programs";
 // Модели и компоненты в настройках: список из /setup/status с кнопками скачки/докачки и прогрессом.
 // part="cloud" — раздел «Облако» (ключ OpenRouter и потоки) на том же состоянии выбора.
 
+function StorageMoveCard({ disabled, onDone }: { disabled: boolean; onDone: () => void }) {
+  const { t } = useTranslation();
+  const [info, setInfo] = useState<{ path: string; default_path: string; moved: boolean; job: { running: boolean; copied_bytes: number; total_bytes: number; error: string | null } } | null>(null);
+  const [target, setTarget] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const load = () => {
+    fetch("/setup/storage").then((r) => r.ok ? r.json() : Promise.reject(new Error(String(r.status)))).then((d) => {
+      setInfo(d);
+      if (d?.job?.error) setErr(d.job.error);
+    }).catch(() => {});
+  };
+  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    if (!info?.job?.running) return;
+    const id = window.setInterval(() => {
+      fetch("/setup/storage").then((r) => r.ok ? r.json() : null).then((d) => {
+        if (!d) return;
+        setInfo(d);
+        if (!d.job?.running) {
+          setBusy(false);
+          if (d.job?.error) setErr(d.job.error);
+          else onDone();
+        }
+      }).catch(() => {});
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [info?.job?.running, onDone]);
+  const startMove = async (dest: string | null) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const r = await fetch("/setup/storage/move", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target: dest }) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.detail || d.error || String(r.status));
+      setTarget("");
+      load();
+    } catch (e) {
+      setBusy(false);
+      setErr(e instanceof Error ? e.message : String(e));
+    }
+  };
+  if (!info) return null;
+  const moving = busy || info.job.running;
+  const pct = info.job.total_bytes > 0 ? Math.min(100, Math.round((info.job.copied_bytes / info.job.total_bytes) * 100)) : 0;
+  return (
+    <div className="px-3 py-2.5 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)] space-y-2">
+      <div className="text-[12px] font-medium">{t("setup.storageMoveTitle")}</div>
+      <div className="text-[11px] text-[var(--color-muted)]">{t("setup.storageMoveHint")}</div>
+      <div className="flex items-center gap-2">
+        <input type="text" value={target} onChange={(e) => setTarget(e.target.value)} disabled={disabled || moving}
+          placeholder={t("setup.storageMovePlaceholder")}
+          className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md bg-[var(--color-surface)] border border-[var(--color-border)] text-[12px] mono focus:outline-none focus:border-[var(--color-accent)] disabled:opacity-40" />
+        <button type="button" onClick={() => { void startMove(target.trim()); }} disabled={disabled || moving || !target.trim()}
+          className="shrink-0 px-2.5 py-1.5 rounded-md border border-[var(--color-border)] text-[12px] text-[var(--color-accent-2)] hover:border-[var(--color-accent)] disabled:opacity-40">
+          {moving ? `${pct}%` : t("setup.storageMoveBtn")}
+        </button>
+      </div>
+      {info.moved && (
+        <button type="button" onClick={() => { void startMove(null); }} disabled={disabled || moving}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[11px] text-[var(--color-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-text)] disabled:opacity-40">
+          <Undo2 size={12} />{t("setup.storageMoveBack")}
+        </button>
+      )}
+      {err && <div className="text-[11px] text-[var(--color-danger,#ef4444)] break-words">{err}</div>}
+    </div>
+  );
+}
+
 export default function ModelsSection({ part = "models", focus }: { part?: "models" | "cloud"; focus?: string }) {
   const { t } = useTranslation();
   const errText = useDownloadErrorText();
@@ -359,6 +428,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
       {tab === "storage" && (
         <div className="space-y-3">
           <ModelsFolder status={status} />
+          <StorageMoveCard disabled={!!prog} onDone={() => { void refreshStatus(); }} />
           <button onClick={browse} disabled={!!prog}
             className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-dashed border-[var(--color-border)] text-[12px] text-[var(--color-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-text)] transition-colors disabled:opacity-40">
             <FolderDown size={14} />{t("settings.browseFolder")}

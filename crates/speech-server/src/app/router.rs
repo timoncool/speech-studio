@@ -36,6 +36,7 @@ pub fn build_router(state: AppState) -> Router {
     let api = Router::new()
         .route("/health", get(service::health))
         .route("/engine/capabilities", get(capabilities))
+        .route("/settings/hf-mirror", axum::routing::put(set_hf_mirror_source))
         .route(
             "/engine/server/key",
             get(secrets_api::server_key_settings)
@@ -80,6 +81,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/setup/browse", post(setup_browse))
         .route("/pick-folder", post(pick_folder))
         .route("/setup/import", post(setup_import))
+        .route("/setup/storage", get(setup_storage))
+        .route("/setup/storage/move", post(setup_storage_move))
         .route("/hw/snapshot", get(hw_snapshot))
         .route("/record/devices", get(record_devices))
         .route("/record/level", get(record_level))
