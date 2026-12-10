@@ -329,7 +329,10 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const countText = (n: number) => n.toLocaleString(i18n.language);
   const jumpMatch = (step: 1 | -1) => {
     if (!shownBlocks.length) return;
-    const next = (matchAt + step + shownBlocks.length) % shownBlocks.length;
+    // The cursor follows the matches as filtered results shrink: a block becoming ready can take the last match away
+    // while the cursor still points past it, and the step must wrap from the last match the list has.
+    const at = Math.min(matchAt, shownBlocks.length - 1);
+    const next = (at + step + shownBlocks.length) % shownBlocks.length;
     setMatchAt(next);
     showBlockRow(shownBlocks[next].id, { smooth: true });
   };

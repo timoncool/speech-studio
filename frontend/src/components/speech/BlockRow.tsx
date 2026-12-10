@@ -436,7 +436,16 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         // Focus moving inside the portaled panel has not left this block: the panel is drawn in `side`, outside the
         // row's own subtree, so its controls are checked against the panel itself.
         if (to && (e.currentTarget.contains(to) || panelRef.current?.contains(to))) return;
-        a.release();
+        // A pointer click elsewhere takes the focus before the click lands: released now, a status filter would drop this
+        // row on blur and the click would hit the row that moved under the pointer. The row leaves after that click (or
+        // shortly after a keyboard move), its text already committed by the blur itself.
+        const release = () => {
+          window.clearTimeout(timer);
+          document.removeEventListener("click", release, true);
+          a.release();
+        };
+        const timer = window.setTimeout(release, 400);
+        document.addEventListener("click", release, true);
       }}
       onClick={(e) => {
         // A click on the row's own empty space selects it; Ctrl or Cmd adds or drops it from the selection, Shift
