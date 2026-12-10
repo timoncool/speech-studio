@@ -120,7 +120,7 @@ fn model_receives_normalized_dictionary_text_and_adaptation_runs_last() {
                 note("слово", "model"),
             ],
         })
-    })
+    }, false)
     .unwrap();
     assert_eq!(p.text, "иск+усственный интеллект [pause 200ms] пять книг, ёлка и з+амок.");
     assert_eq!(p.engine_text, "иску\u{301}сственный интеллект пять книг, ёлка и за\u{301}мок.");
@@ -156,7 +156,7 @@ fn skipped_stress_never_invokes_inference() {
             stress: enabled,
             ..basic_opts(root.path())
         };
-        let p = prepare_with(text, &o, |_| panic!("inference must stay lazy")).unwrap();
+        let p = prepare_with(text, &o, |_| panic!("inference must stay lazy"), false).unwrap();
         assert_eq!(p.text, text);
     }
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
@@ -170,7 +170,7 @@ fn inference_errors_reach_the_caller_without_a_partial_result_or_fallback() {
         ..basic_opts(root.path())
     };
     assert_eq!(
-        prepare_with("Привет", &o, |_| Err("model failed with cause".into())).unwrap_err(),
+        prepare_with("Привет", &o, |_| Err("model failed with cause".into()), false).unwrap_err(),
         "model failed with cause"
     );
     let expected = stress_engine::shared(root.path()).err().expect("missing model must fail");
@@ -189,7 +189,7 @@ fn ignored_stress_keeps_the_original_manual_mark_policy() {
             text: "з+амок".into(),
             words: vec![note("з+амок", "model")],
         })
-    })
+    }, false)
     .unwrap();
     assert_eq!(automatic.engine_text, "замок");
     assert!(!automatic.ignored.stress);
@@ -198,7 +198,7 @@ fn ignored_stress_keeps_the_original_manual_mark_policy() {
             text: "з+амок".into(),
             words: Vec::new(),
         })
-    })
+    }, false)
     .unwrap();
     assert!(manual.ignored.stress);
     let entries = [pron_dict::Entry {

@@ -117,6 +117,8 @@ pub struct WrittenPause {
     pub inserted_s: f64,
     /// Вставленная тишина между фразами: её одну несёт оставленная при обрезке часть дубля.
     pub inserted_inner_s: f64,
+    /// Размеченная тишина после последнего сказанного слова: пауза в конце — не хвост, который срезает починка.
+    pub trailing_s: f64,
 }
 
 /// Сторона паузы что-то говорит, только если в ней есть слово: кавычки, тире и запятые у края паузу внутрь не делают.
@@ -138,7 +140,8 @@ pub fn written_pause(text: &str) -> WrittenPause {
     for (k, piece) in piece_list.iter().enumerate() {
         if let Piece::Pause(ms) = piece {
             let says = |s: &[Piece]| s.iter().any(|p| matches!(p, Piece::Say(_)));
-            let edge = !says(&piece_list[..k]) || !says(&piece_list[k + 1..]);
+            let (before, after) = (says(&piece_list[..k]), says(&piece_list[k + 1..]));
+            let edge = !before || !after;
             let secs = *ms as f64 / 1000.0;
             out.max_s = out.max_s.max(secs);
             out.total_s += secs;
@@ -146,6 +149,9 @@ pub fn written_pause(text: &str) -> WrittenPause {
             if !edge {
                 out.inner_s += secs;
                 out.inserted_inner_s += secs;
+            }
+            if before && !after {
+                out.trailing_s += secs;
             }
         }
     }
@@ -508,9 +514,9 @@ mod projection_tests {
         assert_eq!((p.max_s, p.total_s, p.inner_s), (0.8, 0.8, 0.0));
         assert_eq!(written_pause("Ну."), WrittenPause::default());
         let p = written_pause("Ну [pause 2s]");
-        assert_eq!((p.max_s, p.total_s, p.inner_s, p.inserted_s), (2.0, 2.0, 0.0, 2.0), "a trailing tagged pause");
+        assert_eq!((p.max_s, p.total_s, p.inner_s, p.inserted_s, p.trailing_s), (2.0, 2.0, 0.0, 2.0, 2.0), "a trailing tagged pause");
         let p = written_pause("Ну [pause 500ms] и...");
-        assert_eq!((p.max_s, p.total_s, p.inner_s, p.inserted_s), (0.8, 1.3, 0.5, 0.5), "the tag is between the phrases, the ellipsis ends the text");
+        assert_eq!((p.max_s, p.total_s, p.inner_s, p.inserted_s, p.trailing_s), (0.8, 1.3, 0.5, 0.5, 0.0), "the tag is between the phrases, the ellipsis ends the text");
         let p = written_pause("«…Ну, здравствуйте»");
         assert_eq!((p.max_s, p.total_s, p.inner_s), (0.8, 0.8, 0.0), "a quote before the ellipsis is not a word, so the pause is at the edge");
         let p = written_pause("«Ну…»");
@@ -524,12 +530,20 @@ mod projection_tests {
     #[test]
     fn every_written_pause_counts_for_the_silence_the_text_asks_for() {
         let p = written_pause("Раз [pause 1s] два [pause 2s] три");
-        assert_eq!((p.max_s, p.total_s, p.inner_s, p.inserted_s, p.inserted_inner_s), (2.0, 3.0, 3.0, 3.0, 3.0), "the longest is for a long pause, all of them are for the words");
+        assert_eq!(
+            (p.max_s, p.total_s, p.inner_s, p.inserted_s, p.inserted_inner_s, p.trailing_s),
+            (2.0, 3.0, 3.0, 3.0, 3.0, 0.0),
+            "the longest is for a long pause, all of them are for the words"
+        );
         let p = written_pause("[pause 1s] Раз [pause 2s] два [pause 3s]");
-        assert_eq!((p.max_s, p.total_s, p.inner_s, p.inserted_s, p.inserted_inner_s), (3.0, 6.0, 2.0, 6.0, 2.0), "the edge pauses are already outside the trimmed sound");
+        assert_eq!(
+            (p.max_s, p.total_s, p.inner_s, p.inserted_s, p.inserted_inner_s, p.trailing_s),
+            (3.0, 6.0, 2.0, 6.0, 2.0, 3.0),
+            "the edge pauses are already outside the trimmed sound, and the one after the last word is the tail's"
+        );
         let p = written_pause("Раз... два... три");
-        assert_eq!((p.max_s, p.total_s, p.inner_s, p.inserted_s), (0.8, 1.6, 1.6, 0.0), "two ellipses are two pauses inside the sound, and neither inserts silence");
+        assert_eq!((p.max_s, p.total_s, p.inner_s, p.inserted_s, p.trailing_s), (0.8, 1.6, 1.6, 0.0, 0.0), "two ellipses are two pauses inside the sound, and neither inserts silence");
         let p = written_pause("Раз... два...");
-        assert_eq!((p.max_s, p.total_s, p.inner_s, p.inserted_s), (0.8, 1.6, 0.8, 0.0), "the last ellipsis ends the text");
+        assert_eq!((p.max_s, p.total_s, p.inner_s, p.inserted_s, p.trailing_s), (0.8, 1.6, 0.8, 0.0, 0.0), "the last ellipsis ends the text");
     }
 }

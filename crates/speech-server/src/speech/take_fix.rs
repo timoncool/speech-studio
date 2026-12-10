@@ -105,23 +105,24 @@ fn align(e: &[(String, usize)], h: &[Heard]) -> Vec<(Option<usize>, Option<usize
     out
 }
 
-/// What to do with a take of `text` that failed `check`; `pause` is the longest pause the text asks for, seconds.
-pub fn plan(text: &str, lang: &str, check: &Check, duration: f64, pause: f64) -> Plan {
-    plan_from(text, text, lang, check, duration, pause)
+/// What to do with a take of `text` that failed `check`; `pause` is the longest pause the text asks for inside it and
+/// `tail_pause` the one it asks for after its last words, seconds.
+pub fn plan(text: &str, lang: &str, check: &Check, duration: f64, pause: f64, tail_pause: f64) -> Plan {
+    plan_from(text, text, lang, check, duration, pause, tail_pause)
 }
 
 /// The same, with the words the check compared against separate from the written text: `alignment` is the engine's
 /// projection (markup, cues and stresses off), while `source` keeps the written sentences a damaged one is voiced again
 /// from, so the synthesis prepares a sentence once rather than over a twice-prepared one.
-pub fn plan_from(alignment: &str, source: &str, lang: &str, check: &Check, duration: f64, pause: f64) -> Plan {
+pub fn plan_from(alignment: &str, source: &str, lang: &str, check: &Check, duration: f64, pause: f64, tail_pause: f64) -> Plan {
     let alignment_sentences: Vec<String> = crate::speech::text::sentences(alignment).into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
-    plan_projected(source, &alignment_sentences, lang, check, duration, pause)
+    plan_projected(source, &alignment_sentences, lang, check, duration, pause, tail_pause)
 }
 
 /// The same, with the projection cut per source sentence: one entry for each source sentence, exactly the words the
 /// engine was given for it. A cue dropped from one sentence cannot shift the next, and a damaged sentence is voiced
 /// again from its own written sentence.
-pub fn plan_projected(source: &str, alignment: &[String], lang: &str, check: &Check, duration: f64, pause: f64) -> Plan {
+pub fn plan_projected(source: &str, alignment: &[String], lang: &str, check: &Check, duration: f64, pause: f64, tail_pause: f64) -> Plan {
     let sentences: Vec<String> = crate::speech::text::sentences(source).into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
     let mut plan = Plan { sentences, ..Default::default() };
     // a different sentence count means the mapping is wrong: redo the whole take rather than patch another sentence
@@ -188,8 +189,9 @@ pub fn plan_projected(source: &str, alignment: &[String], lang: &str, check: &Ch
         }
     }
     if let Some(l) = h.last() {
-        // a written pause at the end is silence the text asks for, not a tail to cut
-        if duration - l.end > crate::audio::qc::TAIL_SECS + pause && !revoiced(l.end) {
+        // only silence written after the last word is the pause the text asks for; a pause earlier in the block is no
+        // reason to keep a tail
+        if duration - l.end > crate::audio::qc::TAIL_SECS + tail_pause && !revoiced(l.end) {
             cuts.push(Edit::Cut { from: l.end + KEEP, to: duration });
         }
     }
@@ -253,7 +255,7 @@ mod tests {
             false,
             &[],
         );
-        let p = plan(text, "vi", &c, 1.6, 0.0);
+        let p = plan(text, "vi", &c, 1.6, 0.0, 0.0);
         assert!(!p.whole, "only the second sentence was heard wrong: {:?}", p.edits);
         assert_eq!(p.edits.len(), 1, "{:?}", p.edits);
     }
@@ -262,7 +264,7 @@ mod tests {
     fn the_sentence_with_a_wrong_word_is_voiced_again_in_its_place() {
         let text = "Утро было тихим. Анна пила чай. Потом пришёл Олег.";
         let c = check(&[("утро", 0.0, 0.4), ("было", 0.4, 0.7), ("тихим.", 0.7, 1.2), ("анна", 1.6, 1.9), ("пила", 1.9, 2.2), ("кофе.", 2.2, 2.7), ("потом", 3.1, 3.4), ("пришёл", 3.4, 3.8), ("олег.", 3.8, 4.2)], false, &[]);
-        let p = plan(text, "ru", &c, 4.5, 0.0);
+        let p = plan(text, "ru", &c, 4.5, 0.0, 0.0);
         assert!(!p.whole);
         assert_eq!(p.sentences.len(), 3);
         match p.edits.as_slice() {
@@ -275,7 +277,7 @@ mod tests {
     fn numbers_heard_in_digits_and_a_long_tail_and_gap() {
         let text = "Мне 25 лет. Это было давно.";
         let c = check(&[("мне", 0.0, 0.3), ("25", 0.3, 1.0), ("лет.", 1.0, 1.3), ("это", 3.5, 3.7), ("было", 3.7, 4.0), ("давно.", 4.0, 4.5)], true, &["gap", "tail"]);
-        let p = plan(text, "ru", &c, 6.0, 0.0);
+        let p = plan(text, "ru", &c, 6.0, 0.0, 0.0);
         assert!(!p.whole);
         assert_eq!(p.edits, vec![Edit::Cut { from: 1.425, to: 3.375 }, Edit::Cut { from: 4.75, to: 6.0 }]);
     }
@@ -285,7 +287,7 @@ mod tests {
         // the engine says Maria where the written text says Alice: the plan must align the projection and keep the
         // written sentence for the re-voicing
         let c = check(&[("hello", 0.0, 0.4), ("maria", 0.4, 0.9), ("good", 1.2, 1.5), ("night.", 1.5, 2.0)], true, &[]);
-        let p = plan_from("Hello Maria. Good night.", "Hello Alice. Good night.", "en", &c, 2.2, 0.0);
+        let p = plan_from("Hello Maria. Good night.", "Hello Alice. Good night.", "en", &c, 2.2, 0.0, 0.0);
         assert!(!p.whole);
         assert!(p.edits.is_empty(), "{:?}", p.edits);
         assert_eq!(p.sentences[0], "Hello Alice.");
@@ -294,9 +296,32 @@ mod tests {
     #[test]
     fn a_defect_of_the_whole_sound_or_a_single_sentence_is_voiced_again_whole() {
         let c = check(&[("привет.", 0.0, 0.5)], true, &["clipping"]);
-        assert!(plan("Привет. Как дела?", "ru", &c, 1.0, 0.0).whole);
+        assert!(plan("Привет. Как дела?", "ru", &c, 1.0, 0.0, 0.0).whole);
         let c = check(&[("превет.", 0.0, 0.5)], false, &[]);
-        assert!(plan("Привет.", "ru", &c, 1.0, 0.0).whole);
+        assert!(plan("Привет.", "ru", &c, 1.0, 0.0, 0.0).whole);
+    }
+
+    #[test]
+    fn a_pause_inside_the_block_does_not_exempt_a_tail() {
+        // [pause 3s] is written between the sentences, not after the last word: the two seconds after "bye." are a tail
+        let text = "Hello big cat. Good night my dear friend [pause 3s] and bye.";
+        let aligned: Vec<String> = ["Hello big cat.", "Good night my dear friend and bye."].iter().map(|s| s.to_string()).collect();
+        let c = check(
+            &[
+                ("hello", 0.0, 0.3), ("dog", 0.3, 0.6), ("cat.", 0.6, 0.9),
+                ("good", 1.2, 1.5), ("night", 1.5, 1.9), ("my", 1.9, 2.1), ("dear", 2.1, 2.4), ("friend", 2.4, 2.7),
+                ("and", 5.7, 5.9), ("bye.", 5.9, 6.2),
+            ],
+            false,
+            &[],
+        );
+        let p = plan_projected(text, &aligned, "en", &c, 8.2, 3.0, 0.0);
+        let (want_from, want_to) = (6.2 + KEEP, 8.2);
+        assert!(
+            p.edits.iter().any(|e| matches!(e, Edit::Cut { from, to } if (*from - want_from).abs() < 1e-9 && (*to - want_to).abs() < 1e-9)),
+            "the tail after the last word is cut even if the block writes a pause earlier: {:?}",
+            p.edits
+        );
     }
 
     #[test]
@@ -307,7 +332,7 @@ mod tests {
             false,
             &[],
         );
-        let p = plan(text, "en", &c, 7.7, 5.0);
+        let p = plan(text, "en", &c, 7.7, 5.0, 5.0);
         // the five seconds after the last word are the pause the text asks for, not a tail the repair may cut
         assert!(p.edits.iter().all(|e| !matches!(e, Edit::Cut { .. })), "{:?}", p.edits);
         match p.edits.as_slice() {

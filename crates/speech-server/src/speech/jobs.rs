@@ -985,7 +985,16 @@ fn sentence_projections_add_up(projected: &[String], whole: &str) -> bool {
 fn engine_text_of(p: &SpeechPaths, project: &SpeechProject, b: &Block, text: &str) -> Result<String, String> {
     // the verdict compares words, where the stress mark and ё are levelled; the check must not fail on a machine where
     // RUAccent was removed since the take was voiced, so it prepares the text without the stress model
-    prepared_text_of(p, project, b, text, false).map(|prepared| prepared.engine_text)
+    checked_text_of(p, project, b, text, false)
+}
+
+/// The words the check compares the sound against: the engine's projection, but a stress mark the engine would read as an
+/// acute is dropped instead of written as one — recognition never hears it, whatever language the block names.
+fn checked_text_of(p: &SpeechPaths, project: &SpeechProject, b: &Block, text: &str, stress: bool) -> Result<String, String> {
+    let entries = dictionary(p, project);
+    preparation::prepare_for_check(text, &prep_opts(p, project, project.lang_of(b), project.engine_of(b), project.voice_of(b).as_deref(), &entries, stress))
+        .map(|prepared| prepared.engine_text)
+        .map_err(|e| t!("stress-failed", detail = e))
 }
 
 /// A take voiced from a text that has changed since is stale: its key is not the block's current one.
@@ -1690,17 +1699,19 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
         return Ok(json!({ "mode": "none", "take": old.n, "passed": true }));
     }
     let lang = crate::text::prep::block_lang(&b.text, project.lang_of(&b));
-    let pause = stx::written_pause(&b.text).max_s;
+    let pauses = stx::written_pause(&b.text);
     // the check compared the engine's projection of each written sentence: a cue the adapter drops must not mark its
     // sentence damaged, and the sentence voiced again is the written one, prepared once by the synthesis
     let source: Vec<String> = crate::speech::text::sentences(&b.text).into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
     let stress_of = |text: &str| project.settings.auto_stress && crate::engines::stress::is_russian(text, project.lang_of(&b));
-    let whole = prepared_text_of(p, &project, &b, &b.text, stress_of(&b.text))?.engine_text;
+    let whole = checked_text_of(p, &project, &b, &b.text, stress_of(&b.text))?;
     let mut projected = Vec::with_capacity(source.len());
     for sentence in &source {
-        projected.push(prepared_text_of(p, &project, &b, sentence, stress_of(sentence))?.engine_text);
+        projected.push(checked_text_of(p, &project, &b, sentence, stress_of(sentence))?);
     }
-    let mut plan = crate::speech::take_fix::plan_projected(&b.text, &projected, &lang, &qc, old.duration, pause);
+    // the longest written pause excuses a gap inside the take, but only the pause written after the last words excuses a
+    // tail: a pause between the sentences is no reason to keep the silence after the end
+    let mut plan = crate::speech::take_fix::plan_projected(&b.text, &projected, &lang, &qc, old.duration, pauses.max_s, pauses.trailing_s);
     // the check judged the sound against the block's own projection: a sentence prepared alone may be given words the
     // block was not (a rule anchored to the block's start, a label only a line's start has), and voicing it alone would
     // say words the checked take never did — such a repair is the whole block voiced again
@@ -2879,7 +2890,8 @@ mod tests {
         };
         // сверка сравнивала слова движка, а озвучивается заново написанное предложение — с его паузой и без второй
         // подготовки: иначе словарь сработал бы на уже заменённом тексте
-        let plan = crate::speech::take_fix::plan_from(&prepared.engine_text, text, "ru", &check, 2.0, stx::written_pause(text).max_s);
+        let pauses = stx::written_pause(text);
+        let plan = crate::speech::take_fix::plan_from(&prepared.engine_text, text, "ru", &check, 2.0, pauses.max_s, pauses.trailing_s);
         match plan.edits.as_slice() {
             [crate::speech::take_fix::Edit::Revoice { sentence: 0, .. }] => {}
             other => panic!("{other:?}"),
@@ -2905,7 +2917,7 @@ mod tests {
             timed: vec![("hello".into(), 0.0, 0.4), ("maria".into(), 0.4, 0.9), ("good".into(), 1.2, 1.5), ("night.".into(), 1.5, 2.0)],
             ..Default::default()
         };
-        let plan = crate::speech::take_fix::plan_projected(&b.text, &projected, "en", &check, 2.2, 0.0);
+        let plan = crate::speech::take_fix::plan_projected(&b.text, &projected, "en", &check, 2.2, 0.0, 0.0);
         assert!(!plan.whole);
         assert!(plan.edits.is_empty(), "the heard rule's word is not a defect: {:?}", plan.edits);
     }
@@ -2941,6 +2953,23 @@ mod tests {
         project.settings.auto_stress = true;
         let b = Block { id: "b".into(), text: "Привет, мир.".into(), ..Default::default() };
         assert_eq!(engine_text_of(&p, &project, &b, &b.text).unwrap(), "Привет, мир.", "the words are read without the stress model");
+    }
+
+    #[test]
+    fn an_english_block_under_auto_is_checked_without_its_engine_stress_mark() {
+        // Supertonic reads `c+at` as `cát`: the check projection drops the mark the engine would be given, and recognition
+        // saying `cat` is then no substitution — under «auto» there is no language that could make the mark a letter
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let mut project = SpeechProject::default();
+        project.settings.lang = "auto".into();
+        project.settings.auto_stress = false;
+        project.settings.engine = crate::engines::supertonic::ENGINE.into();
+        let b = Block { id: "b".into(), text: "c+at the cat".into(), ..Default::default() };
+        let expected = engine_text_of(&p, &project, &b, &b.text).unwrap();
+        assert_eq!(expected, "cat the cat", "the checked words carry no acute the engine alone would take");
+        let checked = crate::audio::qc::check(&expected, "cat the cat", "normal", "auto");
+        assert!(checked.passed && checked.wer == 0.0, "{checked:?}");
     }
 
     #[test]

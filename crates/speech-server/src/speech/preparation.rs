@@ -61,17 +61,25 @@ pub(super) fn opts<'a>(
 }
 
 pub(super) fn prepare(text: &str, o: &Opts) -> Result<prep::Prepared, String> {
-    prepare_with(text, o, |text| stress_engine::shared(o.models_root)?.annotate(text))
+    prepare_with(text, o, |text| stress_engine::shared(o.models_root)?.annotate(text), false)
 }
 
-fn prepare_with(text: &str, o: &Opts, annotate: impl FnOnce(&str) -> Result<stress::Stressed, String>) -> Result<prep::Prepared, String> {
+/// The projection a recognition verdict compares against: the engine's own, except that a stress mark the engine would
+/// read as an acute is dropped instead of written as U+0301 — the mark is an annotation recognition never hears, and the
+/// words compared must be the words said (see `text::check_adapter`).
+pub(super) fn prepare_for_check(text: &str, o: &Opts) -> Result<prep::Prepared, String> {
+    prepare_with(text, o, |text| stress_engine::shared(o.models_root)?.annotate(text), true)
+}
+
+fn prepare_with(text: &str, o: &Opts, annotate: impl FnOnce(&str) -> Result<stress::Stressed, String>, check: bool) -> Result<prep::Prepared, String> {
     let mut draft = prep::prepare(text, &o.rules());
     if draft.lang == "ru" && o.stress {
         let stressed = annotate(&draft.prepared.text)?;
         draft.apply_stress(stressed);
     }
     let manual_stress = draft.manual_stress;
-    let mut prepared = draft.finish(super::text::adapter(o.engine));
+    let adapter = if check { super::text::check_adapter(o.engine) } else { super::text::adapter(o.engine) };
+    let mut prepared = draft.finish(adapter);
     prepared.ignored.stress = manual_stress && !crate::engines::get(o.engine).is_some_and(|e| e.reads.stress);
     Ok(prepared)
 }

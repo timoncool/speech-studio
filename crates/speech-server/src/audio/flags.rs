@@ -405,7 +405,7 @@ mod tests {
     /// The pauses the text asks for, as `written_pause` gives them: the flags judge the notes of the checks, the inserted
     /// silence itself is the same as the whole asked part here.
     fn written(max_s: f64, total_s: f64, inner_s: f64) -> WrittenPause {
-        WrittenPause { max_s, total_s, inner_s, inserted_s: total_s, inserted_inner_s: inner_s }
+        WrittenPause { max_s, total_s, inner_s, inserted_s: total_s, inserted_inner_s: inner_s, ..Default::default() }
     }
 
     #[test]
