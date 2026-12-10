@@ -3,6 +3,7 @@
 //! and Supertonic 3 voicing, with the models on disk now. The same server and
 //! layout as Dub Studio's, so a model of one program serves the other.
 
+use base64::Engine as _;
 use acpp_server::asset::Build;
 use acpp_server::{AcppError, Backend, Flow, ModelEntry, Server, ServerConfig, SpeechRequest, VoiceRef};
 use serde_json::{Map, Value};
@@ -52,14 +53,15 @@ pub fn higgs_gguf(models_root: &Path) -> PathBuf {
     dir.join(format!("{quant}.gguf"))
 }
 
-/// Whether the speech in `wav` (16 kHz mono, the phrase's last seconds up to its end) sounds like a finished turn, by
+/// Whether the speech in `piece` (16 kHz mono, the phrase's last seconds up to its end) sounds like a finished turn, by
 /// Smart Turn v3.2 on the server the voicing engines use (the same build, no second copy for a 32 MB model): the
-/// model's probability, finished when it is over `threshold`.
-pub fn turn_finished(repo_root: &Path, models_root: &Path, wav: &Path, threshold: f64) -> Result<(bool, f64), String> {
+/// model's probability, finished when it is over `threshold`. The audio goes inline as Base64 WAV, no file on disk.
+pub fn turn_finished(repo_root: &Path, models_root: &Path, piece: &[f32], threshold: f64) -> Result<(bool, f64), String> {
     let build = build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
     let server = server(repo_root, models_root, build, SMART_TURN)?;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(crate::audio::wavio::encode_wav(piece, 16_000, 1));
     let answer = server
-        .run_task(SMART_TURN, serde_json::json!({ "audio": wav, "options": { "threshold": threshold.to_string() } }), &AtomicBool::new(false))
+        .run_task(SMART_TURN, serde_json::json!({ "audio_base64": encoded, "options": { "threshold": threshold.to_string() } }), &AtomicBool::new(false))
         .map_err(|e| localize(&e))?;
     let data = answer.get("custom_schema_output").or_else(|| answer.get("result").and_then(|r| r.get("custom_schema_output"))).and_then(|o| o.get("data"));
     let p = data.and_then(|d| d.get("probability")).and_then(Value::as_f64).ok_or_else(|| format!("Smart Turn answered without a probability: {answer}"))?;
@@ -477,10 +479,9 @@ mod tests {
         let mut ms = Vec::new();
         let mut finished = 0;
         for (k, end) in (8 * 16_000..x.len()).step_by(4 * 16_000).take(25).enumerate() {
-            let clip = work.path().join(format!("{k}.wav"));
-            crate::audio::wavio::write_mono_f32(&clip, &x[end - 8 * 16_000..end], 16_000).unwrap();
+            let clip = &x[end - 8 * 16_000..end];
             let started = std::time::Instant::now();
-            let (done, _) = super::turn_finished(&root, &models, &clip, 0.5).unwrap();
+            let (done, _) = super::turn_finished(&root, &models, clip, 0.5).unwrap();
             if k > 0 {
                 ms.push(started.elapsed().as_secs_f64() * 1000.0);
             }
