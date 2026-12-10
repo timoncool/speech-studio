@@ -235,12 +235,14 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
       if (!unclaimedDelete(e) || !selected.length || typingIn(e.target) || modalOpen()) return;
-      // A block deleted elsewhere stays selected: only the selected blocks the project still holds count here.
-      const present = project ? selected.filter((id) => blockList(project).some((b) => b.id === id)) : [];
-      if (!present.length) return;
+      // A block deleted elsewhere stays selected: only the selected blocks the project still holds count here. The
+      // lookup is built once, so a Delete with most of a long book selected does not walk the block list per id.
+      const held = project ? new Set(blockList(project).map((b) => b.id)) : null;
+      const present = held ? selected.filter((id) => held.has(id)) : [];
+      if (!held || !present.length) return;
       e.preventDefault();
       // the last block stays, as in the menu and the row: a selection that would empty the project keeps itself
-      if (!project || blockList(project).length <= present.length) return;
+      if (held.size <= present.length) return;
       edit((p) => { removeBlocks(p, present); return p; });
       setSelected([]);
     };
