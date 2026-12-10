@@ -5,6 +5,11 @@ pub(crate) use crate::text::adapter::Ignored;
 pub(crate) use crate::text::markup::{has_stress, markup_problems, phrases, pieces, sentences, visible, written_pause, Piece, WORD_GAP_MS};
 
 pub(super) fn adapter(engine: &str) -> Adapter {
+    // a cloud provider has no expression markup of its own: the tags of the local engines are not sent to it, as the
+    // old `visible` projection did not send them either
+    if crate::engines::is_cloud(engine) {
+        return Adapter::Plain { acute: false, own: &[] };
+    }
     match engine {
         crate::engines::models::DRAMA_TTS => Adapter::Drama,
         crate::engines::supertonic::ENGINE => Adapter::Plain {

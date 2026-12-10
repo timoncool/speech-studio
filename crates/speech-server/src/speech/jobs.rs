@@ -1077,10 +1077,10 @@ fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, re
                 let heard = heard_all.remove(&file).ok_or_else(|| format!("{}: not recognised", file.display()))??;
                 let expected = engine_text_of(p, &project, &b, &b.text)?;
                 let (expected, heard_said) = crate::audio::qc::said_alike(&expected, &heard.text, &crate::text::prep::block_lang(&b.text, &lang))?;
-                let mut c = crate::audio::qc::check(&expected, &heard_said, &strictness);
+                let mut c = crate::audio::qc::check(&expected, &heard_said, &strictness, &lang);
                 c.heard = heard.text.clone();
                 c.issues = crate::audio::qc::timing_issues(&heard.words, used_sound_end(take, sound.as_ref().map(|(_, (f, _))| f)), stx::written_pause(&b.text).max_s);
-                if crate::audio::qc::repeated(&crate::audio::qc::normalize(&expected), &crate::audio::qc::normalize(&heard_said)) {
+                if crate::audio::qc::repeated(&crate::audio::qc::normalize_in(&expected, &lang), &crate::audio::qc::normalize_in(&heard_said, &lang)) {
                     c.issues.push("repeat".to_string());
                 }
                 if non_speech(p, &file)? {
@@ -2947,12 +2947,14 @@ mod tests {
     fn a_cloud_request_says_what_the_recognition_verdict_expects() {
         // a direction note is not speech: the adapter drops it from the request and from the expected words alike
         assert_eq!(cloud_say("[speaking softly] Hello.", "en", "openrouter"), "Hello.");
+        // a local engine's expression tag is not sent to a provider that has no tags of its own
+        assert_eq!(cloud_say("<|emotion:awe|>Hello.", "en", "google"), "Hello.");
         let root = tempfile::tempdir().unwrap();
         let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
         let mut project = SpeechProject::default();
         project.settings.auto_stress = false;
         project.settings.engine = "openrouter".into();
-        let text = "[speaking softly] Hello there. [pause 1s] Dog barked.";
+        let text = "[speaking softly] <|emotion:awe|>Hello there. [pause 1s] Dog barked.";
         let b = Block { id: "b".into(), text: text.into(), ..Default::default() };
         let prepared = prepared_text_of(&p, &project, &b, text, false).unwrap();
         let lang = crate::text::prep::block_lang(&b.text, project.lang_of(&b));

@@ -65,7 +65,7 @@ fn expected(sentences: &[String], lang: &str) -> Vec<(String, usize)> {
     let mut out = Vec::new();
     for (k, s) in sentences.iter().enumerate() {
         let said = if lang == "ru" { crate::text::normalize_ru::normalize(s).text } else { s.clone() };
-        out.extend(crate::audio::qc::normalize(&said).into_iter().map(|w| (w, k)));
+        out.extend(crate::audio::qc::normalize_in(&said, lang).into_iter().map(|w| (w, k)));
     }
     out
 }
@@ -188,7 +188,8 @@ pub fn plan_projected(source: &str, alignment: &[String], lang: &str, check: &Ch
         }
     }
     if let Some(l) = h.last() {
-        if duration - l.end > crate::audio::qc::TAIL_SECS && !revoiced(l.end) {
+        // a written pause at the end is silence the text asks for, not a tail to cut
+        if duration - l.end > crate::audio::qc::TAIL_SECS + pause && !revoiced(l.end) {
             cuts.push(Edit::Cut { from: l.end + KEEP, to: duration });
         }
     }
@@ -281,6 +282,23 @@ mod tests {
         assert!(plan("Привет. Как дела?", "ru", &c, 1.0, 0.0).whole);
         let c = check(&[("превет.", 0.0, 0.5)], false, &[]);
         assert!(plan("Привет.", "ru", &c, 1.0, 0.0).whole);
+    }
+
+    #[test]
+    fn a_written_pause_at_the_end_is_not_a_tail_to_cut() {
+        let text = "Hello small cat. Good night my dear friend [pause 5s]";
+        let c = check(
+            &[("hello", 0.0, 0.3), ("big", 0.3, 0.6), ("cat.", 0.6, 0.9), ("good", 1.2, 1.5), ("night", 1.5, 1.9), ("my", 1.9, 2.1), ("dear", 2.1, 2.4), ("friend", 2.4, 2.7)],
+            false,
+            &[],
+        );
+        let p = plan(text, "en", &c, 7.7, 5.0);
+        // the five seconds after the last word are the pause the text asks for, not a tail the repair may cut
+        assert!(p.edits.iter().all(|e| !matches!(e, Edit::Cut { .. })), "{:?}", p.edits);
+        match p.edits.as_slice() {
+            [Edit::Revoice { sentence: 0, .. }] => {}
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

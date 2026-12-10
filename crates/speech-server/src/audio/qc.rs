@@ -64,14 +64,26 @@ fn is_combining(c: char) -> bool {
     ('\u{0300}'..='\u{036f}').contains(&c)
 }
 
+/// The words of a text for counting: the stress mark the engine was given is left out.
 pub fn normalize(text: &str) -> Vec<String> {
+    words(text, true)
+}
+
+/// The words two texts are compared by; `lang` is how they are read. U+0301 is the stress mark the engine was given for
+/// Russian, and recognition does not hear it; in a script that writes a lexical acute apart from its letter (Vietnamese
+/// `bán` in decomposed form) the mark is part of the word, and dropping it would make different words look alike.
+pub fn normalize_in(text: &str, lang: &str) -> Vec<String> {
+    words(text, lang == "ru")
+}
+
+fn words(text: &str, drop_stress: bool) -> Vec<String> {
     let visible = crate::text::markup::visible(text).to_lowercase().replace('ё', "е");
     let mut words = Vec::new();
     let mut word = String::new();
     for c in visible.chars() {
         // Ударение, которое движок получил (U+0301 после гласной), — не часть слова: распознавание его не слышит. Прочие
         // диакритики (вьетнамские, разложенные) остаются в слове: сняв их, сверка потеряла бы разницу между словами.
-        if c == '\u{0301}' {
+        if c == '\u{0301}' && drop_stress {
             continue;
         }
         if crate::audio::flags::is_cjk(c) {
@@ -236,9 +248,9 @@ pub fn said_alike(expected: &str, heard: &str, lang: &str) -> Result<(String, St
     }
 }
 
-pub fn check(expected: &str, heard: &str, strictness: &str) -> Check {
-    let e = normalize(expected);
-    let h = normalize(heard);
+pub fn check(expected: &str, heard: &str, strictness: &str, lang: &str) -> Check {
+    let e = normalize_in(expected, lang);
+    let h = normalize_in(heard, lang);
     let off: Vec<WordOp> = word_diff(&e, &h).into_iter().filter(|o| o.op != "same").collect();
     let (inserted, deleted, substituted) = word_ops(&e, &h);
     let wer = if e.is_empty() { if h.is_empty() { 0.0 } else { 1.0 } } else { (inserted + deleted + substituted) as f64 / e.len() as f64 };
@@ -253,12 +265,12 @@ mod tests {
     fn the_verdict_is_built_from_the_words_that_are_said_not_from_the_notes_beside_them() {
         let written = "[speaking very slowly, softly, with heartfelt gratitude, with standard Russian pronunciation] Он поблагодарил Обезьянку. [pause 3s] [09. 12. 2026 20:11] [speaking very slowly, softly, warmly and thoughtfully, with standard Russian pronunciation] В жизни нам предстоит пройти много дорог.";
         let said = "Он поблагодарил Обезьянку. В жизни нам предстоит пройти много дорог.";
-        let from_written = check(written, said, "normal");
+        let from_written = check(written, said, "normal", "ru");
         assert!(!from_written.passed && from_written.deleted >= 20, "the written form counts the notes as words: {from_written:?}");
         let opts = crate::text::prep::Opts { lang: "ru", voice: None, engine: "higgs", entries: &[], normalize: true, normalize_off: &[] };
         let spoken = crate::text::prep::prepare(written, &opts).finish(crate::text::adapter::Adapter::Higgs).engine_text;
         assert!(!spoken.contains("speaking"), "even a long direction is not spoken: {spoken}");
-        let from_spoken = check(&spoken, said, "normal");
+        let from_spoken = check(&spoken, said, "normal", "ru");
         assert!(from_spoken.passed && from_spoken.deleted == 0 && from_spoken.wer == 0.0, "the engine says {spoken:?}: {from_spoken:?}");
     }
 
@@ -275,7 +287,7 @@ mod tests {
     fn numbers_match_however_recognition_writes_them() {
         let said = crate::text::itn::digits("Deal. Let's meet at the entrance on October 18 at 10:30.", "en").unwrap();
         for heard in ["Deal. Let's meet at the entrance on october eighteenth, at ten thirty.", "Deal. Let's meet at the entrance on October 18th at 1030."] {
-            let c = check(&said, &crate::text::itn::digits(heard, "en").unwrap(), "normal");
+            let c = check(&said, &crate::text::itn::digits(heard, "en").unwrap(), "normal", "en");
             assert_eq!(c.wer, 0.0, "{heard} -> {:?}", c.off);
         }
         assert_eq!(normalize("le 1er mai à 10 h 30"), ["le", "1", "mai", "à", "10", "h", "30"]);
@@ -283,7 +295,7 @@ mod tests {
 
     #[test]
     fn chinese_is_compared_character_by_character() {
-        let c = check("床前明月光，疑是地上霜。", "床 前 明 月 光, 仪 式 地 上 霜", "normal");
+        let c = check("床前明月光，疑是地上霜。", "床 前 明 月 光, 仪 式 地 上 霜", "normal", "zh");
         assert_eq!((c.words, c.substituted, c.inserted, c.deleted), (10, 2, 0, 0));
         assert!((c.wer - 0.2).abs() < 1e-9);
         assert_eq!(normalize("Qwen3 说：你好"), ["qwen3", "说", "你", "好"]);
@@ -330,7 +342,7 @@ mod tests {
 
     #[test]
     fn the_same_words_pass_whatever_the_case_punctuation_and_yo() {
-        let c = check("Ёлка, ЗЕЛЁНАЯ! <|emotion:awe|> [pause 300ms] стоит.", "елка зеленая стоит", "normal");
+        let c = check("Ёлка, ЗЕЛЁНАЯ! <|emotion:awe|> [pause 300ms] стоит.", "елка зеленая стоит", "normal", "ru");
         assert_eq!((c.wer, c.passed), (0.0, true));
         let loud = vec![0.3f32; 512 * 20];
         assert!(non_speech(&loud, &[0.1; 20], 512), "loud and not speech");
@@ -341,7 +353,7 @@ mod tests {
     #[test]
     fn markup_is_not_counted_as_words_in_recognition_checks() {
         let text = "М+ама [rate:0,8] **мыла** sil<[200]> [[раму]] <|emotion:awe|> [pause 300ms]";
-        let checked = check(text, "Мама мыла раму", "strict");
+        let checked = check(text, "Мама мыла раму", "strict", "ru");
         assert_eq!(normalize(text), ["мама", "мыла", "раму"]);
         assert!(checked.passed);
         assert_eq!((checked.wer, checked.inserted, checked.deleted, checked.substituted), (0.0, 0, 0, 0));
@@ -357,6 +369,16 @@ mod tests {
     }
 
     #[test]
+    fn a_lexical_acute_is_not_the_engine_stress_mark() {
+        // Vietnamese bán written decomposed: the acute is the tone of the word, not the studio's Russian stress annotation
+        assert_eq!(normalize_in("ba\u{301}n", "vi"), ["ba\u{301}n"]);
+        assert_eq!(check("ba\u{301}n", "ban", "normal", "vi").wer, 1.0, "different words are a difference");
+        // the same mark on Russian text is the stress the engine was given, and recognition does not hear it
+        assert_eq!(normalize_in("за\u{301}мок", "ru"), ["замок"]);
+        assert_eq!(check("за\u{301}мок", "замок", "normal", "ru").wer, 0.0);
+    }
+
+    #[test]
     fn insertions_deletions_and_substitutions_are_counted_apart() {
         assert_eq!(word_ops(&w("раз два три четыре"), &w("раз два пять четыре шесть")), (1, 0, 1));
         assert_eq!(word_ops(&w("раз два три"), &w("раз три")), (0, 1, 0));
@@ -364,16 +386,16 @@ mod tests {
 
     #[test]
     fn a_short_block_allows_a_word_and_a_long_one_a_share() {
-        assert!(check("Да, конечно.", "да конечно нет", "normal").passed, "one extra word in two is within slack");
+        assert!(check("Да, конечно.", "да конечно нет", "normal", "ru").passed, "one extra word in two is within slack");
         let long = "раз два три четыре пять шесть семь восемь девять десять";
-        assert!(!check(long, "раз два три четыре пять", "normal").passed);
-        assert!(check(long, "раз два три четыре пять шесть семь восемь девять", "normal").passed);
-        assert!(!check(long, "раз два три четыре пять шесть семь восемь", "strict").passed);
+        assert!(!check(long, "раз два три четыре пять", "normal", "ru").passed);
+        assert!(check(long, "раз два три четыре пять шесть семь восемь девять", "normal", "ru").passed);
+        assert!(!check(long, "раз два три четыре пять шесть семь восемь", "strict", "ru").passed);
     }
 
     #[test]
     fn nothing_heard_from_a_text_fails() {
-        let c = check("Привет всем.", "", "lenient");
+        let c = check("Привет всем.", "", "lenient", "ru");
         assert!(!c.passed && c.deleted == 2);
     }
 
@@ -388,3 +410,4 @@ mod tests {
         assert!(timing_issues(&[w("да", 0.0, 0.8)], 0.8, 0.0).is_empty(), "тишина в файле — не хвост");
     }
 }
+

@@ -172,7 +172,7 @@ fn asr(repo_root: &Path, models_root: &Path, rounds: usize) -> Result<Value, Str
                 continue;
             }
             let (expected, said) = crate::audio::qc::said_alike(&s.text, &heard, lang)?;
-            let (expected, said) = (crate::audio::qc::normalize(&expected), crate::audio::qc::normalize(&said));
+            let (expected, said) = (crate::audio::qc::normalize_in(&expected, lang), crate::audio::qc::normalize_in(&said, lang));
             let (inserted, deleted, substituted) = crate::audio::qc::word_ops(&expected, &said);
             errors += inserted + deleted + substituted;
             words += expected.len();
