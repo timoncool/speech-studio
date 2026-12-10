@@ -413,6 +413,12 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
   );
   return (
     <li id={`block-${block.id}`} ref={setNodeRef} onFocus={a.focus}
+      onMouseDown={(e) => {
+        // A Shift-click takes a range of rows: without this the browser selects the text from the previous click to
+        // this one first, and that selection would swallow the range gesture before the click handler sees it.
+        const target = e.target as HTMLElement;
+        if (e.shiftKey && !target.closest("input, textarea, button, a, select, [contenteditable='true']")) e.preventDefault();
+      }}
       onBlur={(e) => { const to = e.relatedTarget as Node | null; if (!to || !e.currentTarget.contains(to)) a.release(); }}
       onClick={(e) => {
         // A click on the row's own empty space selects it; Ctrl or Cmd adds or drops it from the selection, Shift

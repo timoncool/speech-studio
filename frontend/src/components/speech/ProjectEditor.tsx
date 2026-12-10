@@ -726,8 +726,20 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const actions = (b: Block): BlockActions => ({
     menu: (x, y) => openMenu(b.id, x, y),
     select: (range, toggle) => selectBlock(b.id, range, toggle),
-    panel: (open) => setPanel(open ? b.id : null),
-    focus: () => { keepRow(b.id); if (wide && panel && panel !== b.id) setPanel(b.id); },
+    panel: (open) => {
+      // The panel's close button is a portal child of the row, so its click keeps the row like any click in it does:
+      // closing the panel is what ends that use, and the row must leave a filter that excludes it again.
+      if (open) keepRow(b.id);
+      else releaseRow(b.id);
+      setPanel(open ? b.id : null);
+    },
+    focus: () => {
+      keepRow(b.id);
+      if (wide && panel && panel !== b.id) {
+        releaseRow(panel);
+        setPanel(b.id);
+      }
+    },
     release: () => releaseRow(b.id),
     ownRef: async (file, whole) => { await flush(); await speechApi.setOwnRef(pid, b.id, file, whole).catch((e: unknown) => { throw new Error(errorText(e)); }); reload(); },
     setText: (text) => edit((p) => { const at = locate(p, b.id); if (at) p.chapters[at[0]].blocks[at[1]].text = text; return p; }),
