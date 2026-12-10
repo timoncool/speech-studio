@@ -2202,6 +2202,7 @@
     "fromStart": "Listen from the start",
     "fromSelected": "Listen from the selected block",
     "position": "Position in the block",
+    "gap": "Pause between blocks",
     "rate": "Speed",
     "idle": "Voiced {{voiced}} of {{total}} blocks · {{length}}",
     "edit": "Edit the line: pause and select the sentence being read in its block",

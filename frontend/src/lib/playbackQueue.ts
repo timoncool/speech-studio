@@ -27,14 +27,23 @@ export function dropSkipped(heads: readonly string[], skipped: (id: string) => b
   return at === 0 ? heads : heads.slice(at);
 }
 
+/** A pause between two blocks being waited: its whole length and the moment its wait began. */
+export type PauseWait = { pause: number; began: number };
+
+/** Starts the clock of a pause between two blocks. */
+export function startPause(pause: number): PauseWait {
+  return { pause: Math.max(0, Math.round(pause)), began: Date.now() };
+}
+
 /**
- * The waits a pause between two blocks is timed in: the parts add up to exactly the pause, so the heard silence keeps
- * the length the displayed scale shows, and a pause held and resumed keeps what is left of it.
+ * What is left of a pause that began at `beganAt`: measured from the time already waited, not from a slice taken off
+ * before its timer ran, so a hold keeps exactly the silence the scale still owes and a late timer adds no drift.
  */
-export function gapSlices(ms: number, slice: number): number[] {
-  const whole = Math.max(0, Math.round(ms));
-  const step = Math.max(1, Math.floor(slice));
-  const parts: number[] = [];
-  for (let left = whole; left > 0; left -= step) parts.push(Math.min(left, step));
-  return parts;
+export function pauseRemaining(ms: number, beganAt: number, now: number): number {
+  return Math.max(0, Math.round(ms) - Math.max(0, now - beganAt));
+}
+
+/** The pause still owed now, for the hold or the timer that asks for it. */
+export function pauseLeftNow(wait: PauseWait): number {
+  return pauseRemaining(wait.pause, wait.began, Date.now());
 }

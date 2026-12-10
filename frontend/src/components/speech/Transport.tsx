@@ -20,7 +20,7 @@ function clock(s: number): string {
 }
 
 /** The editor's player bar: what plays, where in it, and the controls to move through the project. */
-export default function Transport({ blocks, audio, playing, paused, waiting, rate, start, tint, continuous, timeline, duration, onContinuous, onSeekProject,
+export default function Transport({ blocks, audio, playing, paused, waiting, waitAt, rate, start, tint, continuous, timeline, duration, onContinuous, onSeekProject,
   onPlay, onPause, onResume, onStop, onSkip, onRate, onShow, onEdit }: {
   /** Every block in reading order; duration is null for a block without a take. */
   blocks: TransportBlock[];
@@ -29,6 +29,8 @@ export default function Transport({ blocks, audio, playing, paused, waiting, rat
   paused: boolean;
   /** A listen is between two blocks, its pause running: the session is on with nothing sounding. */
   waiting: boolean;
+  /** Where the project's own scale stands during that pause: the continuous controls follow it too. */
+  waitAt: number | null;
   rate: number;
   /** Where ▶ starts when nothing plays: the selected block or the first. */
   start: string | null;
@@ -92,6 +94,8 @@ export default function Transport({ blocks, audio, playing, paused, waiting, rat
   const index = playing ? blocks.findIndex((b) => b.id === playing) : -1;
   const current = index >= 0 ? blocks[index] : null;
   const entry = continuous && playing ? timeline.find((e) => e.id === playing) ?? null : null;
+  // A listen between two blocks keeps the continuous clock and slider: they follow the pause the queue is waiting.
+  const gapAt = !current && continuous && waiting && waitAt != null ? Math.min(Math.max(0, waitAt), duration) : null;
   // The audio element plays the take's file: a take whose edges were moved starts at its cut, so the project's position
   // is the block's start plus the time heard since that cut.
   const from = current?.from ?? 0;
@@ -137,6 +141,13 @@ export default function Transport({ blocks, audio, playing, paused, waiting, rat
                 className="flex-1 min-w-0 accent-[var(--color-accent)] max-sm:hidden" />
             </>
           )}
+        </>
+      ) : gapAt != null ? (
+        <>
+          <span className="min-w-0 flex-1 text-[12px] text-[var(--color-muted)] truncate">{t("transport.gap")}</span>
+          <span className="mono text-[11px] tabnum text-[var(--color-muted)] shrink-0 max-sm:hidden">{clock(gapAt)} / {clock(duration)}</span>
+          <input type="range" min={0} max={duration || 1} step={0.05} value={gapAt} onChange={(e) => onSeekProject(Number(e.target.value))} aria-label={t("transport.position")}
+            className="flex-1 min-w-0 accent-[var(--color-accent)] max-sm:hidden" />
         </>
       ) : (
         <span className="min-w-0 flex-1 text-[12px] text-[var(--color-muted)] truncate tabnum">{t("transport.idle", { voiced, total: blocks.length, length: clock(continuous ? duration : total) })}</span>

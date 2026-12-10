@@ -30,6 +30,12 @@ export function timelineOf(blocks: TransportBlock[], pauses: PauseSettings, cont
   return { entries, total: at };
 }
 
+/** Where the player's own clock stands while the pause before `entry` runs: the block comes as close as the pause
+ * drains, so the project's slider keeps moving between two blocks. */
+export function pausePosition(entry: TimedBlock, leftMs: number): number {
+  return Math.max(0, entry.start - Math.max(0, leftMs) / 1000);
+}
+
 /** Where a seek to a moment of the project lands: the block, how far into it, and how much of the pause after it is
  * left when the moment fell into that pause (0 inside the block itself). */
 export type SeekHit = { id: string; offset: number; pauseLeft: number };

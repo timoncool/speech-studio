@@ -2202,6 +2202,7 @@
     "fromStart": "Escuchar desde el inicio",
     "fromSelected": "Escuchar desde el bloque seleccionado",
     "position": "Posición en el bloque",
+    "gap": "Pausa entre bloques",
     "rate": "Velocidad",
     "idle": "Bloques con voz: {{voiced}} de {{total}} · {{length}}",
     "edit": "Editar la frase: pausa y selecciona la oración que suena en su bloque",

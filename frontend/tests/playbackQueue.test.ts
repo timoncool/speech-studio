@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dropSkipped, gapSlices, queueMove } from "../src/lib/playbackQueue";
+import { dropSkipped, pauseRemaining, queueMove } from "../src/lib/playbackQueue";
 import type { BlockState } from "../src/lib/speech";
 
 const pending: BlockState = "pending";
@@ -39,21 +39,20 @@ describe("the hidden heads of a queue", () => {
   });
 });
 
-describe("the slices of a pause between two blocks", () => {
-  const sum = (parts: number[]) => parts.reduce((s, x) => s + x, 0);
-
-  it("adds up to the whole pause, so the heard gap is as long as the scale says", () => {
-    expect(gapSlices(300, 250)).toEqual([250, 50]);
-    expect(sum(gapSlices(300, 250))).toBe(300);
-    expect(gapSlices(100, 250)).toEqual([100]);
-    expect(sum(gapSlices(100, 250))).toBe(100);
-    expect(sum(gapSlices(1000, 250))).toBe(1000);
-    expect(sum(gapSlices(999, 250))).toBe(999);
+describe("what is left of a pause between two blocks", () => {
+  it("takes the remainder from the time already waited, not from a slice counted before its timer ran", () => {
+    // Regression: a 300 ms pause paused 50 ms in kept 50 ms (the first 250 ms slice was taken off at once), so the
+    // resumed listen heard only 100 ms of the 300 ms the scale shows.
+    expect(pauseRemaining(300, 1000, 1000)).toBe(300);
+    expect(pauseRemaining(300, 1000, 1050)).toBe(250);
+    expect(pauseRemaining(300, 1000, 1250)).toBe(50);
+    expect(pauseRemaining(300, 1000, 1300)).toBe(0);
   });
 
-  it("keeps each slice no longer than the slice length, and has none for no pause", () => {
-    expect(gapSlices(1000, 250).every((part) => part > 0 && part <= 250)).toBe(true);
-    expect(gapSlices(0, 250)).toEqual([]);
-    expect(gapSlices(-10, 250)).toEqual([]);
+  it("never owes silence after the pause has passed, and none for no pause", () => {
+    expect(pauseRemaining(300, 1000, 5000)).toBe(0);
+    expect(pauseRemaining(0, 1000, 1000)).toBe(0);
+    expect(pauseRemaining(-100, 1000, 1000)).toBe(0);
+    expect(pauseRemaining(100, 1000, 900)).toBe(100);
   });
 });

@@ -2202,6 +2202,7 @@
     "fromStart": "Écouter depuis le début",
     "fromSelected": "Écouter depuis le bloc sélectionné",
     "position": "Position dans le bloc",
+    "gap": "Pause entre les blocs",
     "rate": "Vitesse",
     "idle": "Blocs doublés : {{voiced}} sur {{total}} · {{length}}",
     "edit": "Modifier la phrase : pause et sélection de la phrase lue dans son bloc",

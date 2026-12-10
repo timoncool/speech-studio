@@ -43,8 +43,8 @@ import LazyBlock from "./LazyBlock";
 /** Where the settings mend what keeps voicing from starting, by the studio's code for it. */
 const NOT_READY_SETTINGS: Record<string, string> = { no_key: "cloud:key", model_missing: "models", no_device: "models" };
 import { LAZY_FROM, showBlockRow } from "./blockRows";
-import { timelineOf, seekProject } from "../../lib/transportTimeline";
-import { QUEUE_POLL_MS, dropSkipped, gapSlices, queueMove } from "../../lib/playbackQueue";
+import { timelineOf, pausePosition, seekProject } from "../../lib/transportTimeline";
+import { QUEUE_POLL_MS, dropSkipped, pauseLeftNow, queueMove, startPause, type PauseWait } from "../../lib/playbackQueue";
 import { readContinuous, writeContinuous } from "../../lib/continuousPlayback";
 import { STATUS_FILTERS, visibleBlocks, type ReviewFilter, type StatusFilter } from "../../lib/blockFilter";
 import { duplicateBlocks, insertBlock, removeBlocks } from "../../lib/blockEdits";
@@ -205,9 +205,15 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const seekTimer = useRef<number | null>(null);
   const seekWanted = useRef<number | null>(null);
   // How much of the pause between two blocks a seek landed in is still to be waited: the queue waits that instead of
-  // the whole pause after the block that played. The pause is timed in slices, and a held pause keeps what is left.
+  // the whole pause after the block that played. The pause is timed from the moment its wait began, and a held pause
+  // keeps what is left.
   const pauseLeft = useRef<number | null>(null);
   const gapLeft = useRef<number | null>(null);
+  // The pause being waited now and when it began: what is left of it is measured from the clock, never from a slice
+  // counted before its timer ran.
+  const gapWait = useRef<PauseWait | null>(null);
+  /** Where the project's own scale stands during a pause between blocks: the transport draws its slider from it. */
+  const [waitAt, setWaitAt] = useState<number | null>(null);
 
   const [synthQueue, setQueueList] = useState<QueuedSynth[]>([]);
   const [queueOpen, setQueueOpen] = useState(false);
@@ -342,7 +348,16 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   // the wait, or a covering layer that paused the sound, must keep it paused.
   const pausedNow = useRef(paused);
   const playingNow = useRef(playing);
-  useEffect(() => { pausedNow.current = paused; playingNow.current = playing; });
+  const queueNow = useRef(queue);
+  // The pause between two blocks is timed on the project's own scale, and a seek that runs later needs that scale as it
+  // is now: reading it from the effect's dependencies would restart the pause on every edit.
+  const timelineNow = useRef(timeline);
+  useEffect(() => {
+    pausedNow.current = paused;
+    playingNow.current = playing;
+    queueNow.current = queue;
+    timelineNow.current = timeline;
+  });
   /** Jumps to a moment of the continuous player's scale: the block that holds it plays from its offset on. A drag sends
    * many moments, so the take restarts for the latest one rather than for every step of the slider. A seek while paused
    * loads that block where the moment says and leaves the player paused; a moment inside the pause between two blocks
@@ -355,19 +370,32 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       const goal = seekWanted.current;
       seekWanted.current = null;
       if (goal === null) return;
-      const hit = seekProject(timeline.entries, goal);
+      const hit = seekProject(timelineNow.current.entries, goal);
       if (!hit) { stopAudio(); return; }
       const order = blocks.map((b) => b.id);
       const from = order.indexOf(hit.id);
       if (from < 0) return;
       const block = blocks[from];
-      const hold = pausedNow.current && !!playingNow.current;
       const take = activeTake(block);
       if (!take) {
         const next = blocks.slice(from).find((b) => activeTake(b));
-        if (next) playBlock(next, order.slice(order.indexOf(next.id) + 1), undefined, 0, hold);
+        if (next) playBlock(next, order.slice(order.indexOf(next.id) + 1), undefined, 0, pausedNow.current);
         return;
       }
+      // A seek into the pause after this block waits there instead of sounding the end of the block: the queue sets out
+      // from the block after it, and the held listen stays held.
+      if (continuous && hit.pauseLeft > 0) {
+        audio.current?.pause();
+        setPlaying(null);
+        setPaused(pausedNow.current);
+        gapWait.current = null;
+        gapLeft.current = hit.pauseLeft * 1000;
+        pauseLeft.current = null;
+        setWaitAt(goal);
+        setQueue(order.slice(from + 1));
+        return;
+      }
+      const hold = pausedNow.current && (!!playingNow.current || queueNow.current.length > 0);
       // The seek's offset is kept time; the player takes file time, so a moved edge adds its cut start.
       playBlock(block, order.slice(from + 1), undefined, (take.cut ? take.cut[0] : 0) + hit.offset, hold);
       pauseLeft.current = hit.pauseLeft > 0 ? hit.pauseLeft : null;
@@ -528,6 +556,8 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     lastPlayedId.current = null;
     pauseLeft.current = null;
     gapLeft.current = null;
+    gapWait.current = null;
+    setWaitAt(null);
     if (seekTimer.current !== null) window.clearTimeout(seekTimer.current);
     seekTimer.current = null;
     seekWanted.current = null;
@@ -536,6 +566,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const pauseAudio = () => {
     if (playing) audio.current?.pause();
     else if (!queue.length) return;
+    else if (gapWait.current) gapLeft.current = pauseLeftNow(gapWait.current);
     setPaused(true);
   };
   const pauseLatest = useRef(pauseAudio);
@@ -597,6 +628,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     setPlayingTake(take.n);
     setPaused(hold);
     pauseLeft.current = null;
+    gapWait.current = null;
+    gapLeft.current = null;
+    setWaitAt(null);
     lastPlayedId.current = b.id;
     setQueue(rest);
     a.onended = () => setPlaying(null);
@@ -643,6 +677,14 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     // the head has no timer of its own otherwise, and the queue would stall until something else moved it.
     const pause = continuous ? Math.max(0, gapLeft.current ?? continuousPause()) : 0;
     gapLeft.current = pause;
+    // The pause is timed from the moment its wait began; a slice only says when to look at the clock again, so the
+    // heard silence is exactly the pause the scale shows, a late timer does not stretch it, and a hold keeps the rest.
+    const wait = startPause(pause);
+    gapWait.current = wait;
+    // The transport draws its own slider through the pause: where the next block starts less what the pause still owes.
+    const nextEntry = timelineNow.current.entries.find((e) => e.id === queue[0]) ?? null;
+    const show = (left: number) => setWaitAt(continuous && nextEntry ? pausePosition(nextEntry, left) : null);
+    show(pause);
     let timer = 0;
     const move = () => {
       // The pause has been waited out: what a seek kept of it is spent.
@@ -657,19 +699,22 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       else if (queued === "stop") setQueue([]);
       else timer = window.setTimeout(move, QUEUE_POLL_MS);
     };
-    // The pause is waited in slices, so a hold keeps what is left of it: a single timer cannot say how much passed. The
-    // slices add up to the whole pause, so the heard gap is as long as the displayed scale says.
-    const steps = gapSlices(pause, GAP_SLICE_MS);
-    let next = 0;
-    let left = pause;
     const slice = () => {
-      if (next >= steps.length) { gapLeft.current = null; move(); return; }
-      const step = steps[next++];
-      left -= step;
+      const cur = gapWait.current;
+      if (!cur) return;
+      const left = pauseLeftNow(cur);
+      if (left <= 0) {
+        gapWait.current = null;
+        gapLeft.current = null;
+        setWaitAt(null);
+        move();
+        return;
+      }
       gapLeft.current = left;
-      timer = window.setTimeout(slice, step);
+      show(left);
+      timer = window.setTimeout(slice, Math.min(GAP_SLICE_MS, left));
     };
-    timer = window.setTimeout(slice, 0);
+    timer = window.setTimeout(slice, Math.min(GAP_SLICE_MS, pause));
     return () => window.clearTimeout(timer);
   }, [playing, queue, playBlock, continuous, continuousPause, paused]);
 
@@ -1366,7 +1411,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
             return p;
           })} />
       )}
-      <Transport blocks={transportBlocks} audio={audio} playing={playing} paused={paused} waiting={waiting} rate={speed} start={selected[0] ?? blocks[0]?.id ?? null} tint={tintOf}
+      <Transport blocks={transportBlocks} audio={audio} playing={playing} paused={paused} waiting={waiting} waitAt={waitAt} rate={speed} start={selected[0] ?? blocks[0]?.id ?? null} tint={tintOf}
         continuous={continuous} onContinuous={toggleContinuous} timeline={timeline.entries} duration={timeline.total} onSeekProject={seekToProject}
         onPlay={listenFrom} onPause={pauseAudio} onResume={resumeAudio} onStop={stopAudio} onSkip={skip} onRate={changeRate} onShow={showBlock} onEdit={editSpoken} />
       {asking && <DirectorAsk mode={asking.mode} count={selected.length} busy={enriching} error={asking.error} onRun={(text, minutes) => void direct(text, minutes)} onClose={() => setAsking(null)} />}

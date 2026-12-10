@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { seekProject, timelineOf } from "../src/lib/transportTimeline";
+import { pausePosition, seekProject, timelineOf } from "../src/lib/transportTimeline";
 import type { TransportBlock } from "../src/lib/transportTimeline";
 
 const block = (id: string, speaker: string, duration: number | null, pauseAfter: number | null = null): TransportBlock =>
@@ -61,6 +61,15 @@ describe("the project on a continuous player's scale", () => {
     expect(hit?.id).toBe("a");
     expect(hit?.offset).toBe(2);
     expect(hit?.pauseLeft ?? 0).toBeCloseTo(0.3);
+  });
+
+  it("tracks the player's own position through the pause before the next block", () => {
+    // The transport keeps its clock and slider between two blocks: the paused moment moves toward b as the pause drains.
+    const { entries } = timelineOf([block("a", "Анна", 2), block("b", "Анна", 3)], pauses, true);
+    expect(pausePosition(entries[1], 300)).toBeCloseTo(2);
+    expect(pausePosition(entries[1], 150)).toBeCloseTo(2.15);
+    expect(pausePosition(entries[1], 0)).toBe(2.3);
+    expect(pausePosition(entries[1], -20)).toBe(2.3);
   });
 
   it("lands past the end on the last block that sounds, not on a hidden trailing one", () => {

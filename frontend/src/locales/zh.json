@@ -2202,6 +2202,7 @@
     "fromStart": "从头试听",
     "fromSelected": "从选中的段落试听",
     "position": "段落内的位置",
+    "gap": "段落之间的停顿",
     "rate": "速度",
     "idle": "已配音段落：{{voiced}} / {{total}} · {{length}}",
     "edit": "修改这句：暂停并在所在块中选中正在朗读的句子",
