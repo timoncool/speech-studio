@@ -235,10 +235,13 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
       if (!unclaimedDelete(e) || !selected.length || typingIn(e.target) || modalOpen()) return;
+      // A block deleted elsewhere stays selected: only the selected blocks the project still holds count here.
+      const present = project ? selected.filter((id) => blockList(project).some((b) => b.id === id)) : [];
+      if (!present.length) return;
       e.preventDefault();
       // the last block stays, as in the menu and the row: a selection that would empty the project keeps itself
-      if (!project || blockList(project).length <= selected.length) return;
-      edit((p) => { removeBlocks(p, selected); return p; });
+      if (!project || blockList(project).length <= present.length) return;
+      edit((p) => { removeBlocks(p, present); return p; });
       setSelected([]);
     };
     window.addEventListener("keydown", h);
@@ -731,8 +734,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     edit((p) => { made = duplicateBlocks(p, ids, newId); return p; });
     setSelected(made);
     // The copies have no status of their own, so a status or review filter can hide them: the batch is revealed through
-    // the filters rather than kept as a set of stray exemptions that no focus would release.
-    if (made[0]) revealBlock(made[0], { focus: true });
+    // the filters rather than kept as a set of stray exemptions that no focus would release. The first copy is the range
+    // anchor, as with an inserted block, since it is what the selection was replaced with.
+    if (made[0]) { setAnchor(made[0]); revealBlock(made[0], { focus: true }); }
   };
   const addNear = (target: string, where: "above" | "below") => {
     let id: string | null = null;
@@ -740,8 +744,11 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     if (id) { keepRow(id); setSelected([id]); setAnchor(id); showBlockRow(id, { focus: true }); }
   };
   const deleteChosen = (ids: string[]) => {
-    if (!ids.length) return;
-    edit((p) => { if (blockList(p).length > ids.length) removeBlocks(p, ids); return p; });
+    // Deleted elsewhere but still selected: only the blocks the project holds are deleted, so the count of what would be
+    // taken away is the count of those.
+    const present = ids.filter((id) => blockIndex.has(id));
+    if (!present.length) return;
+    edit((p) => { if (blockList(p).length > present.length) removeBlocks(p, present); return p; });
     setSelected([]);
   };
   const markReview = (ids: string[], review: "approved" | "fix") => edit((p) => {
@@ -1157,6 +1164,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       {exporting && <ExportDialog pid={pid} project={project} onChange={edit} flush={flush} onClose={() => setExporting(false)} onVoiceMissing={(ids) => { setExporting(false); void runSynth({ ids, force: true }); }} onDone={(file) => { setExported(true); pushActivity(t("speech.exported", { file }), "done"); }} />}
       {menu && (() => {
         const ids = menuIds();
+        const present = ids.filter((id) => blockIndex.has(id));
         const target = blocks.find((b) => b.id === menu.id);
         const item = "w-full inline-flex items-center gap-2 px-2 py-1.5 rounded-md hover:bg-[var(--color-surface-2)] text-left";
         return (
@@ -1191,9 +1199,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
               <button role="menuitem" className={item} onClick={() => { setMenu(null); markReview(ids, "fix"); }}>
                 <Wrench size={13} />{t("speech.menuFix")}
               </button>
-              <button role="menuitem" className={`${item} text-[var(--color-warn)]`} disabled={blocks.length <= ids.length}
-                onClick={() => { setMenu(null); deleteChosen(ids); }}>
-                <Trash2 size={13} />{t("speech.deleteChosen", { n: countText(ids.length) })}
+              <button role="menuitem" className={`${item} text-[var(--color-warn)]`} disabled={blocks.length <= present.length}
+                onClick={() => { setMenu(null); deleteChosen(present); }}>
+                <Trash2 size={13} />{t("speech.deleteChosen", { n: countText(present.length) })}
               </button>
             </div>
           </>
