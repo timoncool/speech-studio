@@ -305,6 +305,7 @@ fn synth_block_cloud(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Bl
         direction: b.direction.clone(),
         // the pauses this synthesis inserted between the phrases: its sound carries them, and the check subtracts them
         inserted_silence: Some(stx::written_pause(&b.text).inserted_s),
+        inserted_silence_inner: Some(stx::written_pause(&b.text).inserted_inner_s),
         voice: voice.clone(),
         engine: format!("{provider}:{model}"),
         fit_stretch: fitted.stretch,
@@ -562,6 +563,7 @@ fn synth_block_with(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Blo
         text: b.text.clone(),
         direction: b.direction.clone(),
         inserted_silence: Some(stx::written_pause(&b.text).inserted_s),
+        inserted_silence_inner: Some(stx::written_pause(&b.text).inserted_inner_s),
         top_k: params.top_k,
         top_p: params.top_p,
         max_tokens: params.max_tokens,
@@ -929,8 +931,8 @@ fn measures_sound(want: &[String], asr_on: bool) -> bool {
 fn retained_pause(take: &Take, pauses: crate::text::markup::WrittenPause) -> f64 {
     match take.inserted_silence {
         Some(recorded) if take.cut.is_none() => recorded.max(0.0),
-        Some(recorded) => recorded.max(0.0).min(pauses.inserted_inner_s),
-        None if take.cut.is_some() => pauses.inserted_inner_s,
+        Some(recorded) => recorded.max(0.0).min(take.inserted_silence_inner.unwrap_or(pauses.inserted_inner_s)),
+        None if take.cut.is_some() => take.inserted_silence_inner.unwrap_or(pauses.inserted_inner_s),
         None => pauses.inserted_s,
     }
 }
@@ -940,17 +942,21 @@ fn retained_pause(take: &Take, pauses: crate::text::markup::WrittenPause) -> f64
 fn checked_pauses(take: &Take, text: &str) -> crate::text::markup::WrittenPause {
     let mut pauses = stx::written_pause(text);
     if let Some(recorded) = take.inserted_silence {
-        pauses.inserted_s = pauses.inserted_s.min(recorded);
-        pauses.inserted_inner_s = pauses.inserted_inner_s.min(recorded);
+        pauses.inserted_s = pauses.inserted_s.min(recorded.max(0.0));
+        // the inner count is its own record: a surviving edge pause is not silence between the phrases
+        pauses.inserted_inner_s = pauses.inserted_inner_s.min(take.inserted_silence_inner.unwrap_or(recorded).max(0.0));
+    } else if let Some(inner) = take.inserted_silence_inner {
+        pauses.inserted_inner_s = pauses.inserted_inner_s.min(inner.max(0.0));
     }
     pauses
 }
 
-/// The inserted silence a repaired take's audio still carries: a cut takes silence where it cuts, but only the written
-/// pauses it reaches are lost - a tail cut takes the end pause (a small kept margin stays), a gap cut takes a pause
-/// between phrases, at most the longest written one, and never a pause elsewhere. A sentence voiced again keeps the
-/// pauses of its own text (the trailing pause is put back by the repair), so only the cuts change the count.
-fn surviving_inserted(before: &Take, pauses: crate::text::markup::WrittenPause, edits: &[crate::speech::take_fix::Edit]) -> f64 {
+/// What a repair leaves of the inserted silence, seconds: the whole carried and the part between the phrases. A cut takes
+/// silence where it cuts, but only the written pauses it reaches are lost - a tail cut takes the end pause (a small kept
+/// margin stays), a gap cut takes a pause between phrases, at most the longest written one, and never one elsewhere. A
+/// sentence voiced again restores the pauses of its own text (their inner seconds in `revived`), and a predecessor's
+/// record stands: a pause an earlier repair removed is not brought back by a later one.
+fn surviving_inserted(before: &Take, pauses: crate::text::markup::WrittenPause, edits: &[crate::speech::take_fix::Edit], revived: &[f64]) -> (f64, f64) {
     let mut gap = 0.0;
     let mut tail = false;
     for edit in edits {
@@ -963,26 +969,30 @@ fn surviving_inserted(before: &Take, pauses: crate::text::markup::WrittenPause, 
             }
         }
     }
+    let restored: f64 = revived.iter().sum();
     let base = retained_pause(before, pauses);
     if before.cut.is_none() {
         if let Some(recorded) = before.inserted_silence {
-            // the predecessor already recorded what its sound carries: this repair can only take from it, never restore a
-            // pause an earlier repair removed
+            // the predecessor already recorded what its sound carries: this repair can only take from it or restore what a
+            // sentence voiced again puts back, never a pause an earlier repair removed
             let recorded = recorded.max(0.0);
             let trailing_before = pauses.trailing_s.max(0.0).min(recorded);
             let kept_trailing = if tail { trailing_before.min(crate::speech::take_fix::KEEP) } else { trailing_before };
             let taken_gap = gap.min((recorded - trailing_before).max(0.0));
-            return (recorded - trailing_before - taken_gap + kept_trailing).max(0.0);
+            let total = (recorded - trailing_before - taken_gap + kept_trailing + restored).max(0.0);
+            let inner_before = before.inserted_silence_inner.unwrap_or(recorded).max(0.0);
+            let inner = (inner_before - gap.min(inner_before) + restored).max(0.0);
+            return (total, inner);
         }
     }
     if before.cut.is_some() {
-        return (base - gap.min(base)).max(0.0);
+        return ((base - gap.min(base)).max(0.0), (base - gap.min(base)).max(0.0));
     }
     let trailing = if tail { pauses.trailing_s.max(0.0).min(crate::speech::take_fix::KEEP) } else { pauses.trailing_s.max(0.0) };
     let inner = (pauses.inserted_inner_s.max(0.0) - gap).max(0.0);
     // pauses at the edges of the take are part of the count but neither inner nor trailing
     let edges = (base - pauses.inserted_inner_s.max(0.0) - pauses.trailing_s.max(0.0)).max(0.0);
-    inner + trailing + edges
+    (inner + trailing + edges, inner)
 }
 
 /// The take's sound measured and the flags of `want` it raises (Dub Studio's synthesis defect first), over the part of
@@ -1819,8 +1829,17 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
         crate::audio::media::extract_audio(&takes_dir(p, pid).join(&old.file), &wav, SR, 1)?;
         let (x, sr) = crate::audio::wavio::read_mono_f32(&wav)?;
         let out = crate::speech::take_fix::splice(&x, sr, &plan.edits, &pieces);
-        // the patch's sound carries the predecessor's inserted silence less what its cuts took away
-        let surviving = surviving_inserted(&old, pauses, &plan.edits);
+        // the patch's sound carries the predecessor's inserted silence less what its cuts took away, plus what a
+        // sentence voiced again puts back
+        let revived: Vec<f64> = plan
+            .edits
+            .iter()
+            .filter_map(|edit| match edit {
+                crate::speech::take_fix::Edit::Revoice { sentence, .. } => Some(stx::written_pause(&plan.sentences[*sentence]).inserted_inner_s.max(0.0)),
+                crate::speech::take_fix::Edit::Cut { .. } => None,
+            })
+            .collect();
+        let (surviving, surviving_inner) = surviving_inserted(&old, pauses, &plan.edits, &revived);
         crate::speech::edit(&p.workspace, pid, |fresh| -> Result<u32, String> {
             let key = keys(p, fresh).remove(id).unwrap_or_default();
             let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
@@ -1839,6 +1858,7 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
             take.qc = None;
             take.cut = None;
             take.inserted_silence = Some(surviving);
+            take.inserted_silence_inner = Some(surviving_inner);
             take.tidy = None;
             take.text = b.text.clone();
             block.takes.push(take);
@@ -3097,23 +3117,26 @@ mod tests {
         let old = Take { n: 1, duration: 10.0, text: "Привет [pause 5s]".into(), ..Default::default() };
         // a tail cut takes the written end pause down to the margin it keeps
         let cut = [crate::speech::take_fix::Edit::Cut { from: 7.0, to: 10.0 }];
-        assert!((surviving_inserted(&old, pauses, &cut) - crate::speech::take_fix::KEEP).abs() < 1e-9);
+        let (total, inner) = surviving_inserted(&old, pauses, &cut, &[]);
+        assert!((total - crate::speech::take_fix::KEEP).abs() < 1e-9);
+        assert_eq!(inner, 0.0, "the end pause is not silence between the phrases");
         // a sentence voiced again keeps the pauses of its own text, the trailing pause included
         let revoice = [crate::speech::take_fix::Edit::Revoice { sentence: 0, from: 0.0, to: 10.0 }];
-        assert!((surviving_inserted(&old, pauses, &revoice) - 5.0).abs() < 1e-9);
+        assert_eq!(surviving_inserted(&old, pauses, &revoice, &[]), (5.0, 0.0));
         // a tail cut takes no pause elsewhere in the take
         let internal = stx::written_pause("Раз [pause 3s] два");
         let short = Take { n: 2, duration: 8.0, text: "Раз [pause 3s] два".into(), ..Default::default() };
         let tail = [crate::speech::take_fix::Edit::Cut { from: 7.0, to: 8.0 }];
-        assert!((surviving_inserted(&short, internal, &tail) - 3.0).abs() < 1e-9);
+        assert_eq!(surviving_inserted(&short, internal, &tail, &[]), (3.0, 3.0));
         // a gap cut takes the pause in the gap it joins
         let gap = [crate::speech::take_fix::Edit::Cut { from: 1.0, to: 5.5 }];
-        assert_eq!(surviving_inserted(&short, internal, &gap), 0.0);
+        assert_eq!(surviving_inserted(&short, internal, &gap, &[]), (0.0, 0.0));
         // a later repair keeps the predecessor's deductions for the regions it does not touch
-        let repaired = Take { n: 5, duration: 8.0, text: "Раз [pause 3s] два".into(), inserted_silence: Some(0.0), ..Default::default() };
+        let repaired = Take { n: 5, duration: 8.0, text: "Раз [pause 3s] два".into(), inserted_silence: Some(0.0), inserted_silence_inner: Some(0.0), ..Default::default() };
         let voiced_again = [crate::speech::take_fix::Edit::Revoice { sentence: 0, from: 0.0, to: 3.0 }];
-        assert_eq!(surviving_inserted(&repaired, internal, &voiced_again), 0.0);
-        assert_eq!(surviving_inserted(&repaired, internal, &tail), 0.0);
+        // but the sentence voiced again puts back the pause it contains
+        assert_eq!(surviving_inserted(&repaired, internal, &voiced_again, &[3.0]), (3.0, 3.0));
+        assert_eq!(surviving_inserted(&repaired, internal, &tail, &[]), (0.0, 0.0));
         // a take that recorded its own inserted silence tells the check that, not what its text asks for
         let recorded = Take { n: 3, cut: None, inserted_silence: Some(0.5), ..Default::default() };
         assert_eq!(retained_pause(&recorded, pauses), 0.5);
@@ -3123,12 +3146,21 @@ mod tests {
     }
 
     #[test]
+    fn a_surviving_edge_pause_is_not_an_inner_allowance() {
+        // the patch recorded three seconds of a surviving leading pause but none between its phrases: the length check must
+        // not subtract that edge silence from the trimmed sound
+        let take = Take { text: "Раз [pause 3s] два".into(), inserted_silence: Some(3.0), inserted_silence_inner: Some(0.0), ..Default::default() };
+        let pauses = checked_pauses(&take, &take.text);
+        assert_eq!((pauses.inserted_s, pauses.inserted_inner_s), (3.0, 0.0));
+    }
+
+    #[test]
     fn an_ellipsis_asks_for_no_inserted_silence_to_subtract() {
         // an ellipsis asks for a pause in the timing checks but writes no silence: a take's own count is zero
         let pauses = stx::written_pause("Было... тихо... было... тихо.");
         assert_eq!(pauses.inserted_s, 0.0);
         let old = Take { n: 1, text: "Было... тихо... было... тихо.".into(), ..Default::default() };
-        assert_eq!(surviving_inserted(&old, pauses, &[]), 0.0);
+        assert_eq!(surviving_inserted(&old, pauses, &[], &[]), (0.0, 0.0));
         assert_eq!(retained_pause(&old, pauses), 0.0);
     }
 
@@ -3218,3 +3250,5 @@ mod tests {
         assert!(b.takes[0].qc.is_some(), "the stale take keeps the verdict it got");
     }
 }
+
+

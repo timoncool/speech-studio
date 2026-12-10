@@ -77,6 +77,10 @@ pub struct Take {
     /// cut away or replaced, and the check must subtract only what its audio still has. Absent - count from its text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inserted_silence: Option<f64>,
+    /// The part of that silence inside the take's speech (between its phrases), seconds: the length checks subtract it from
+    /// the measured sound, so a surviving edge pause must not stand in for it. Absent - count from its text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inserted_silence_inner: Option<f64>,
     /// Размер файла дубля при записи; 0 — не записан (дубли старых проектов), файл тогда не сверяется.
     #[serde(skip_serializing_if = "is_zero")]
     pub bytes: u64,

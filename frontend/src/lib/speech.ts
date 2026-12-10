@@ -8,6 +8,8 @@ export type Take = {
   cut?: [number, number] | null;
   /** The inserted silence the take's sound really carries, seconds (a repaired take's own count); empty - from its text. */
   inserted_silence?: number | null;
+  /** The part of that silence between the phrases: the length checks subtract only it from the measured sound. */
+  inserted_silence_inner?: number | null;
 };
 export type QcCheck = { text_checked: boolean; wer: number; words: number; inserted: number; deleted: number; substituted: number; heard: string; passed: boolean; similarity: number | null; similar: boolean | null; issues: QcIssue[];
   /** What does not redo the take: loudness off the voice, noise in pauses, `listen`, suspects recognition cleared. */
