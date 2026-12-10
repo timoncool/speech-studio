@@ -230,13 +230,25 @@ pub fn span(text: &str, check: &Check, duration: f64, from: usize, to: usize) ->
         token_matched[h[j].token] = true;
     }
     let signature = |t: usize| h.iter().filter(|x| x.token == t).map(|x| x.word.as_str()).collect::<Vec<_>>().join(" ");
+    let expected_numeric = |i: usize| e[i].0.chars().all(|c| c.is_ascii_digit());
+    let numeric = |t: usize| h.iter().filter(|x| x.token == t).all(|x| x.wild || x.word.chars().all(|c| c.is_ascii_digit()));
     let mut first_token = h[first].token;
-    while first_token > 0 && !token_matched[first_token - 1] && signature(first_token - 1) == signature(h[first].token) {
-        first_token -= 1;
+    while first_token > 0 && !token_matched[first_token - 1] {
+        let prev = first_token - 1;
+        let expands = signature(prev) == signature(h[first].token) || !first_said || (expected_numeric(first_expected) && numeric(prev));
+        if !expands {
+            break;
+        }
+        first_token = prev;
     }
     let mut last_token = h[last].token;
-    while last_token + 1 < token_matched.len() && !token_matched[last_token + 1] && signature(last_token + 1) == signature(h[last].token) {
-        last_token += 1;
+    while last_token + 1 < token_matched.len() && !token_matched[last_token + 1] {
+        let next = last_token + 1;
+        let expands = signature(next) == signature(h[last].token) || !last_said || (expected_numeric(last_expected) && numeric(next));
+        if !expands {
+            break;
+        }
+        last_token = next;
     }
     let prev_end = matched.iter().filter(|(i, _, _)| *i < first_selected).map(|(_, j, _)| tokens[h[*j].token].1).fold(0.0, f64::max);
     // after a word heard exactly, the next sounds are the neighbour's, its expansion included; after a word read as
@@ -264,10 +276,8 @@ pub fn span(text: &str, check: &Check, duration: f64, from: usize, to: usize) ->
         0.0
     } else if first_unheard {
         prev_end.max(0.0)
-    } else if first_said {
-        (first_start - MARGIN).max(prev_end).max(0.0)
     } else {
-        prev_end.max(0.0)
+        (first_start - MARGIN).max(prev_end).max(0.0)
     };
     let to_s = if reaches_end {
         duration
@@ -372,7 +382,7 @@ pub fn splice(x: &[f32], sr: u32, edits: &[Edit], pieces: &std::collections::BTr
             Edit::Cut { from, to } => (at(*from), at(*to), Vec::new()),
             Edit::Revoice { sentence, from, to } => {
                 let mut p = pieces.get(sentence).cloned().unwrap_or_default();
-                if let (Some(t), Some(l)) = (take_lufs, crate::audio::loudness::integrated_lufs(&p, sr)) {
+                if let (Some(t), Some(l)) = (take_lufs, crate::audio::loudness::integrated_lufs(&p, sr).or_else(|| crate::audio::loudness::short_lufs(&p, sr))) {
                     let g = 10f64.powf((t - l) / 20.0) as f32;
                     p.iter_mut().for_each(|s| *s *= g);
                 }
@@ -593,6 +603,21 @@ mod tests {
     }
 
     #[test]
+    fn a_compound_number_timed_as_digits_is_taken_whole() {
+        let c = check(&[("at", 0.0, 0.2), ("12", 0.4, 0.8), ("30", 0.9, 1.3), ("we", 1.5, 1.7), ("meet", 1.8, 2.0)], true, &[]);
+        let (a, z) = time("At 12:30 we meet", &c, 2.2, 3, 8);
+        assert!((a - 0.32).abs() < 0.02, "both digit tokens of the number go: {a}");
+        assert!((z - 1.38).abs() < 0.02, "{z}");
+    }
+
+    #[test]
+    fn an_unselected_leading_pause_stays_before_a_word_read_another_way() {
+        let c = check(&[("two", 1.1, 1.4), ("cats", 1.5, 1.9)], true, &[]);
+        let (a, _) = time("[pause 1000] 2 cats", &c, 2.0, 13, 14);
+        assert!(a >= 1.0, "the asked pause is not taken with the word: {a}");
+    }
+
+    #[test]
     fn a_repeated_heard_word_is_part_of_the_selected_words_sound() {
         // the take says the selected word twice (a stutter the script does not have): both copies are that word's sound
         let c = check(&[("the", 0.0, 0.2), ("cat", 0.3, 0.6), ("cat", 0.7, 1.0), ("sleeps", 1.1, 1.4)], true, &[]);
@@ -672,6 +697,25 @@ mod tests {
         assert!(plan("Привет. Как дела?", "ru", &c, 1.0, 0.0).whole);
         let c = check(&[("превет.", 0.0, 0.5)], false, &[]);
         assert!(plan("Привет.", "ru", &c, 1.0, 0.0).whole);
+    }
+
+    #[test]
+    fn a_short_fragment_is_level_matched_before_the_splice() {
+        // a 250 ms piece 20 dB louder than the take goes in at the take's level, not the synthesizer's
+        let sr = 24_000;
+        let sine = |amp: f32, len: usize| (0..len).map(|i| amp * ((i as f32) * 0.03).sin()).collect::<Vec<f32>>();
+        let x = sine(0.1, sr as usize);
+        let quiet = sine(0.1, (0.25 * sr as f64) as usize);
+        let loud = sine(1.0, (0.25 * sr as f64) as usize);
+        let spliced = |piece: Vec<f32>| {
+            let mut pieces = std::collections::BTreeMap::new();
+            pieces.insert(0, piece);
+            splice(&x, sr, &[Edit::Revoice { sentence: 0, from: 0.3, to: 0.55 }], &pieces)
+        };
+        let rms = |s: &[f32]| (s.iter().map(|v| (*v as f64) * (*v as f64)).sum::<f64>() / s.len() as f64).sqrt();
+        let region = |o: &[f32]| o[((0.35 * sr as f64) as usize)..((0.5 * sr as f64) as usize)].to_vec();
+        let (a, b) = (rms(&region(&spliced(quiet))), rms(&region(&spliced(loud))));
+        assert!((a - b).abs() / a.max(b) < 0.25, "the short piece is matched to the take's level: {a} vs {b}");
     }
 
     #[test]

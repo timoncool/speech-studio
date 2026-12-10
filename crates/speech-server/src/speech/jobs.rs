@@ -993,7 +993,7 @@ fn take_language(project: &SpeechProject, b: &Block) -> String {
 }
 
 /// `recognise` checks the text by recognition whatever the project's settings say.
-fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, recognise: bool, progress: &dyn Fn(Value)) -> Result<Vec<String>, String> {
+fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, recognise: bool, adopt: bool, progress: &dyn Fn(Value)) -> Result<Vec<String>, String> {
     tts_host::make_room();
     let settings = crate::speech::load(&p.workspace, pid)?.settings;
     let asr_on = recognise || settings.qc.asr_check || settings.qc.takes > 1;
@@ -1131,7 +1131,8 @@ fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, re
                 }
             }
             let best = checks.iter().min_by(|a, b| rank(&a.1).partial_cmp(&rank(&b.1)).unwrap_or(std::cmp::Ordering::Equal))?;
-            if block.pinned.is_none() {
+            // a check that only reads timings must not choose the take: a selection made meanwhile stays the window's
+            if adopt && block.pinned.is_none() {
                 block.active = Some(best.0);
             }
             Some(!best.1.ok())
@@ -1360,7 +1361,7 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
     }
     let mut qc_failed = Vec::new();
     if checking && !made.is_empty() {
-        qc_failed = check_takes(p, pid, &made, false, progress)?;
+        qc_failed = check_takes(p, pid, &made, false, true, progress)?;
         if random_seed && !qc_failed.is_empty() {
             let mut again: BTreeMap<String, Vec<u32>> = BTreeMap::new();
             for id in &qc_failed {
@@ -1369,7 +1370,7 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
                 }
             }
             if !again.is_empty() {
-                qc_failed = check_takes(p, pid, &again, false, progress)?;
+                qc_failed = check_takes(p, pid, &again, false, true, progress)?;
             }
         }
         mark_checked(p, pid, &qc_failed, &qc_failed)?;
@@ -1661,7 +1662,7 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
     let b = project.blocks().find(|b| b.id == id).cloned().ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
     let old = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n)).cloned().ok_or_else(|| t!("speech-fix-no-take"))?;
     if !old.qc.as_ref().is_some_and(|c| c.text_checked) {
-        check_takes(p, pid, &BTreeMap::from([(id.to_string(), vec![old.n])]), true, progress)?;
+        check_takes(p, pid, &BTreeMap::from([(id.to_string(), vec![old.n])]), true, false, progress)?;
     }
     let project = crate::speech::load(&p.workspace, pid)?;
     let b = project.blocks().find(|b| b.id == id).cloned().ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
@@ -1698,7 +1699,7 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
             add_take(fresh, p, pid, id, &old, &out, sr, key, "patch", b.text.clone(), None, true)
         })??
     };
-    let failed = check_takes(p, pid, &BTreeMap::from([(id.to_string(), vec![n])]), true, progress)?;
+    let failed = check_takes(p, pid, &BTreeMap::from([(id.to_string(), vec![n])]), true, false, progress)?;
     let rank = |c: &crate::audio::qc::Check| (!c.ok(), c.wer, c.issues.len());
     let kept = crate::speech::edit(&p.workspace, pid, |fresh| {
         let block = fresh.block_mut(id)?;
@@ -1761,13 +1762,14 @@ fn outgoing(text: &str, at: usize) -> (f64, String, Vec<String>) {
     (crate::text::markup::rate_at(text, at), crate::text::adapter::in_scopes("x", text, at), crate::text::adapter::sentence_tags_at(text, at))
 }
 
-/// Whether the replacement leaves the markup state after the range as it found it. With no word following the range there
-/// is nothing whose sound the state could change, so a whole-block replacement may add or remove its own controls.
+/// Whether the replacement leaves the delivery of the words after the range as it found it: the state is compared at the
+/// first retained spoken word, so a control the suffix itself sets before that word bounds a local change. With no word
+/// after the range there is nothing whose sound the state could change.
 fn outgoing_kept(text: &str, from: usize, to: usize, new_text: &str, phrase: &str) -> bool {
-    if !text.chars().skip(to).any(|c| c.is_alphanumeric()) {
-        return true;
-    }
-    outgoing(text, to) == outgoing(new_text, from + phrase.chars().count())
+    let suffix: String = text.chars().skip(to).collect();
+    let Some(rel) = suffix.chars().position(|c| c.is_alphanumeric()) else { return true };
+    let after_new = from + phrase.chars().count();
+    outgoing(text, to + rel) == outgoing(new_text, after_new + rel)
 }
 
 fn prepared_in_context(p: &SpeechPaths, project: &SpeechProject, b: &Block, from: usize, to: usize, new_text: &str) -> Result<String, String> {
@@ -1793,6 +1795,16 @@ fn prepared_in_context(p: &SpeechPaths, project: &SpeechProject, b: &Block, from
     }
     if !full.starts_with(&head) || !full.ends_with(&tail) || full.len() < head.len() + tail.len() {
         return Err(t!("speech-fragment-context"));
+    }
+    // the retained words after the range must keep the delivery the prepared block gives them: a rule may bring a control
+    // only the prepared text has
+    if let Some(rel) = tail.chars().position(|c| c.is_alphanumeric()) {
+        let tail_chars = tail.chars().count();
+        let old_at = old_full.chars().count() - tail_chars + rel;
+        let new_at = full.chars().count() - tail_chars + rel;
+        if outgoing(&old_full, old_at) != outgoing(&full, new_at) {
+            return Err(t!("speech-fragment-context"));
+        }
     }
     Ok(full[head.len()..full.len() - tail.len()].to_string())
 }
@@ -1828,7 +1840,7 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     }
     if !old.qc.as_ref().is_some_and(|c| c.text_checked) || old.qc.as_ref().is_none_or(|c| c.timed.is_empty()) {
         progress(json!({ "type": "progress", "stage": "speech_fragment", "msg": t!("speech-fragment-checking"), "pct": 10 }));
-        check_takes(p, pid, &BTreeMap::from([(id.to_string(), vec![old.n])]), true, progress)?;
+        check_takes(p, pid, &BTreeMap::from([(id.to_string(), vec![old.n])]), true, false, progress)?;
     }
     let project = crate::speech::load(&p.workspace, pid)?;
     let b = project.blocks().find(|b| b.id == id).cloned().ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
@@ -1885,11 +1897,15 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     // attempt (the take itself gets its number under the commit lock)
     let attempt = b.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
     let (samples, _, voiced) = synth_block(p, pid, &project, &one, attempt, Some(&voiced_text))?;
+    // the source take's audio may already be accelerated: the fresh phrase must sound at the same pace beside it, and only
+    // the rest of the configured cap is left to the fit below — a replacement of the whole take brings no history
+    let already = if replaced_all { 1.0 } else { old.fit_stretch.max(1.0) };
     let tmp = tempfile::Builder::new().prefix("fragment-").tempdir().map_err(|e| e.to_string())?;
     let wav = tmp.path().join("take.wav");
     crate::audio::media::extract_audio(&takes_dir(p, pid).join(&old.file), &wav, SR, 1)?;
     let (x, sr) = crate::audio::wavio::read_mono_f32(&wav)?;
     let piece = keep_edge_pauses(crate::audio::trim::trim_edges(&samples, SR).0, edge_lead, edge_tail, SR);
+    let piece = if already > 1.0 + 1e-6 { at_rate(&piece, already)? } else { piece };
     let piece_secs = piece.len() as f64 / sr as f64;
     let edits = [take_fix::Edit::Revoice { sentence: 0, from: a, to: z }];
     let out = take_fix::splice(&x, sr, &edits, &BTreeMap::from([(0usize, piece)]));
@@ -1901,9 +1917,6 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     // keeps rather than over the audio it hides
     let out_secs = out.len() as f64 / sr as f64;
     let clip = fit_cut.map_or(out_secs, |[a, z]| (z.min(out_secs) - a.max(0.0)).max(0.05));
-    // the take's audio may already be accelerated: only the rest of the configured cap is left to this fit, and the saved
-    // stretch is the accumulated one — unless the replacement leaves none of the source audio, which brings no history
-    let already = if replaced_all { 1.0 } else { old.fit_stretch.max(1.0) };
     let fitted = fit_to_cue_clip(&project, &b, out, clip, already)?;
     let stretch = fitted.stretch;
     let out = fitted.samples;
@@ -1948,7 +1961,18 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
         }
         Ok(n)
     })??;
-    check_takes(p, pid, &BTreeMap::from([(id.to_string(), vec![n])]), true, progress)?;
+    // a check that fails outright (a model cannot load, recognition errors) must not leave a pinned block with the corrected
+    // script beside the original pinned take and its key: the source text comes back when the candidate never became active
+    if let Err(e) = check_takes(p, pid, &BTreeMap::from([(id.to_string(), vec![n])]), true, false, progress) {
+        let _ = crate::speech::edit(&p.workspace, pid, |fresh| {
+            if let Some(block) = fresh.block_mut(id) {
+                if block.active != Some(n) && block.text == new_text {
+                    block.text = origin_text.clone();
+                }
+            }
+        });
+        return Err(e);
+    }
     let rank = |c: &crate::audio::qc::Check| (!c.ok(), c.wer, c.issues.len());
     // the take the block sounds with after this job: what its saved (guard-marked) check says, not the raw check
     // `check_takes` names a failed block by, so a guard flaw keeps the fragment from passing
@@ -1969,15 +1993,15 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
             if block.active != Some(n) {
                 block.text = origin_text.clone();
             }
-        } else {
+        } else if block.active == Some(old.n) {
             // a pinned take kept the block: the corrected phrase has no take of its own to carry its text
             block.text = origin_text.clone();
         }
-        // a take just made has not been approved: the block's approval was of other audio — it comes back when the old
-        // take is the one retained
+        // anything else is another window's choice of a take made while the check ran: it is left as it is
+        // a take just made has not been approved; the take retained keeps the approval it had
         if block.active == Some(n) {
             block.review.clear();
-        } else {
+        } else if block.active == Some(old.n) {
             block.review = was_review.clone();
         }
         Some((block.active, stayed_passed(block)))
@@ -2166,7 +2190,7 @@ pub fn check_ready(p: &SpeechPaths, pid: &str, ids: Option<&[String]>, progress:
             wanted.then(|| (b.id.clone(), vec![take.n]))
         })
         .collect();
-    let failed = if made.is_empty() { Vec::new() } else { check_takes(p, pid, &made, true, progress)? };
+    let failed = if made.is_empty() { Vec::new() } else { check_takes(p, pid, &made, true, true, progress)? };
     mark_checked(p, pid, &made.keys().cloned().collect::<Vec<_>>(), &failed)?;
     Ok(json!({ "checked": made.len(), "failed": failed }))
 }
@@ -2883,6 +2907,13 @@ mod tests {
         let b = anchored.chapters[0].blocks[0].clone();
         let new_text = take_fix::replace_chars(&b.text, 4, 9, "cat").expect("the characters are in the text");
         assert_eq!(prepared_in_context(&p, &anchored, &b, 4, 9, &new_text).unwrap(), "cat", "the block reads cat, where the rule on the whole text does not match");
+        // a rule that brings a rate control changes the delivery of the retained words after the replacement
+        let mut rate_rule = sp::from_text("Book", "Say normal words.", "Narrator");
+        rate_rule.settings.lang = "en".into();
+        rate_rule.dictionary.push(crate::text::pron_dict::Entry { id: "slow".into(), find: "slow".into(), say: "[rate:0.5]slow".into(), ..Default::default() });
+        let b = rate_rule.chapters[0].blocks[0].clone();
+        let new_text = take_fix::replace_chars(&b.text, 4, 10, "slow").expect("the characters are in the text");
+        assert_eq!(prepared_in_context(&p, &rate_rule, &b, 4, 10, &new_text).unwrap_err(), t!("speech-fragment-context"), "the rule would put the retained words under another rate");
     }
 
     #[test]

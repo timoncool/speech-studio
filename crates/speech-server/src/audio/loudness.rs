@@ -51,6 +51,19 @@ pub fn integrated_lufs(x: &[f32], sr: u32) -> Option<f64> {
     Some(loud(mean_rel))
 }
 
+/// The loudness of a clip too short for the gated measure above (under 400 ms): the same BS.1770 offset over its whole
+/// length, ungated. Used to match a short fragment to the take it is spliced into.
+pub fn short_lufs(x: &[f32], sr: u32) -> Option<f64> {
+    if x.is_empty() || sr == 0 {
+        return None;
+    }
+    let ms = x.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>() / x.len() as f64;
+    if ms <= 1e-12 {
+        return None;
+    }
+    Some(-0.691 + 10.0 * ms.log10())
+}
+
 /// Биквад-фильтр прямой формы I (b/a нормированы на a0), по отсчёту.
 struct Biquad {
     c: [f64; 5],
