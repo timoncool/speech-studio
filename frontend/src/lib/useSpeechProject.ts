@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+﻿import { useCallback, useEffect, useRef, useState } from "react";
 import i18n from "./i18n";
 import { ApiError, projectRev } from "./api";
 import { speechApi, type SpeechProject } from "./speech";
@@ -75,6 +75,10 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   const persist = useRef<() => void>(() => {});
   /** A merged read is on its way or its state is not saved yet: notices must not fall through to a plain read. */
   const rebase = useRef(false);
+  /** The merged read itself is on its way (not the save of its state): another notice makes it read again. */
+  const rebaseReading = useRef(false);
+  /** A rebase is needed and has no request of its own yet: a failed read leaves the dirty state for the next notice. */
+  const rebaseWanted = useRef(false);
   /** The merged read, called again when another job saved while it was on its way. */
   const reloadRef = useRef<() => void>(() => {});
   /** A whole-document request in flight (a text replaced as a whole): a save queued while it is on its way waits for its
@@ -131,13 +135,16 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
    * state and the error as they are, never a silent overwrite. */
   const reloadMerged = useCallback(() => {
     mergeMissed.current = false;
+    rebaseWanted.current = false;
     rebase.current = true;
+    rebaseReading.current = true;
     const at = epoch.current;
     const before = lastSaved.current;
     const started = ++read.current;
     doc.get(pid).then(
       (p) => {
         if (at !== epoch.current || started !== read.current) return;
+        rebaseReading.current = false;
         // an edit made while the read was on its way is newer than the read: merge against the state as it is now, or the
         // answer installs the older local state and its save writes the newer edit away
         const current = latest.current;
@@ -158,7 +165,15 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
         future.current = [];
         counted();
       },
-      (e: unknown) => { if (at === epoch.current && started === read.current) setError(errorText(e)); },
+      (e: unknown) => {
+        if (at !== epoch.current || started !== read.current) return;
+        // the dirty state stays: the next notice (or this retry) reads again instead of replacing it with the disk state
+        rebaseReading.current = false;
+        rebase.current = false;
+        rebaseWanted.current = true;
+        setError(errorText(e));
+        window.setTimeout(() => { if (rebaseWanted.current) reloadRef.current(); }, 2000);
+      },
     );
   }, [pid, doc]);
 
@@ -195,19 +210,23 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
             baseRev.current = projectRev(pid);
             lastSaved.current = saved;
             rebase.current = false;
+            rebaseWanted.current = false;
             failed.current = false;
             failure.current = null;
             setError(null);
           } else {
             // a job of this window saved while this save was on its way: its answer must not replace the displayed
-            // project, but it is still what the server acknowledged - the base a rebase merges against
+            // project, but it is still what the server acknowledged - the base a rebase merges against; the local state
+            // still needs its own merged save
             lastSaved.current = saved;
+            rebaseWanted.current = true;
           }
         } catch (e) {
           if (e instanceof ApiError && e.code === "project_changed") {
             epoch.current += 1;
             // the rebase is abandoned: the conflict reload replaces its merged state, and no request is left to clear it
             rebase.current = false;
+            rebaseWanted.current = false;
             failed.current = false;
             failure.current = i18n.t("speech.changedElsewhere");
             setError(failure.current);
@@ -245,6 +264,11 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
    * whose pause runs out), and an edit made while the last save runs can start a new timer without touching the queue:
    * the drain goes on until neither is left. */
   const settle = useCallback(async (): Promise<void> => {
+    // a merged read or the save of its state holds local edits the server has not seen: a whole-document request must wait
+    for (let waited = 0; (rebase.current || rebaseWanted.current) && waited < 200; waited += 1) {
+      await new Promise<void>((resolve) => { window.setTimeout(resolve, 50); });
+    }
+    if (rebase.current || rebaseWanted.current) throw new Error(i18n.t("speech.changedElsewhere"));
     // a failed save left an unsaved snapshot: a new attempt saves it again instead of replaying the cached failure
     if (failure.current) await save();
     for (;;) {
@@ -359,24 +383,29 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
       return;
     }
     if (isMine(n) && !n.job) return;
-    if (isMine(n) && n.job && (timer.current || busy.current > 0 || failed.current || rebase.current)) {
+    if (isMine(n) && n.job && (timer.current || busy.current > 0 || failed.current || rebase.current || rebaseWanted.current)) {
       // the job's save is newer than any save queued before it: those snapshots would write the job's take away over the
       // same author's revision, so they are dropped and the job's answer is merged into the edited state instead
       if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
       mergeMissed.current = true;
       missed.current = true;
-      // a merged read or the save of its state is already on its way: it reads the state current when it answers, and the
-      // save clears the rebase - a plain read here would install the disk state over the pending edit
-      if (rebase.current) return;
-      epoch.current += 1;
-      if (busy.current === 0) reloadMerged();
+      // the merged read itself is on its way and reads the state current when it answers: it takes this save in
+      if (rebase.current && rebaseReading.current) return;
+      if (rebase.current) {
+        // the save of the merged state is queued or on its way: it is older than this job, so queued saves are dropped
+        // and the merged state is read and built again
+        epoch.current += 1;
+        rebase.current = false;
+        rebaseWanted.current = true;
+      }
+      if (busy.current === 0) reloadRef.current();
       return;
     }
     // the project was changed by an agent or another window: the old snapshots would undo their change too - before the
     // deferred reload below, and before a pending rebase's early return, which reason is why they are dropped here
     if (!isMine(n)) { past.current = []; future.current = []; counted(); }
-    // a pending rebase keeps the local state: a foreign read must wait for it and the save of its merged state
-    if (rebase.current) { missed.current = true; return; }
+    // a pending or needed rebase keeps the local state: a read must wait for it and the save of its merged state
+    if (rebase.current || rebaseWanted.current) { missed.current = true; return; }
     // Пока сохранения ждут очереди или идут, их снимки новее прочитанного с сервера: перечитывание откладывается до
     // конца цепочки, иначе оно подменит ещё не сохранённую правку. Правка, чьё сохранение не удалось, — тоже: пока
     // удачное сохранение не сменит её, чтение стёрло бы её и спрятало причину отказа.
@@ -386,5 +415,9 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
 
   return { project, error, saving, edit, undo, redo, canUndo: history.undo > 0, canRedo: history.redo > 0, reload: load, clearHistory, install, replace, flush: save, flushStrict };
 }
+
+
+
+
 
 
