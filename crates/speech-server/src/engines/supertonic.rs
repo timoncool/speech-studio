@@ -120,7 +120,9 @@ fn is_emoji(c: char) -> bool {
 
 impl Drop for Model {
     fn drop(&mut self) {
-        crate::engines::acpp::unload(&[crate::engines::acpp::SUPERTONIC]);
+        // Supertonic is in the configuration of every build's server, but only the one it was loaded on carries its
+        // weights: unloading it everywhere would wait for another stage's gate while tts_host holds the model swap.
+        crate::engines::acpp::defer_unload(self.server.clone(), &[crate::engines::acpp::SUPERTONIC]);
     }
 }
 

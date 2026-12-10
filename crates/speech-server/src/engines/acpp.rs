@@ -320,11 +320,20 @@ fn pending_unloads() -> &'static std::sync::Mutex<Vec<std::thread::JoinHandle<()
 }
 
 pub(crate) fn defer_unload(server: Arc<Server>, ids: &'static [&'static str]) {
+    defer_unload_owned(server, ids.to_vec());
+}
+
+/// The same for one model: a recogniser let go on a Live stop knows only the id it was loaded with.
+pub(crate) fn defer_unload_one(server: Arc<Server>, id: &'static str) {
+    defer_unload_owned(server, vec![id]);
+}
+
+fn defer_unload_owned(server: Arc<Server>, ids: Vec<&'static str>) {
     let pending = pending_unloads();
     let backend = server.config().backend;
     if let Ok(handle) = std::thread::Builder::new().name("acpp-unload".into()).spawn(move || {
         let _one = one_at_a_time(backend_key(backend));
-        if let Err(e) = server.unload(ids) {
+        if let Err(e) = server.unload(&ids) {
             tracing::error!("[ERROR] audiocpp_server {} did not unload {ids:?}: {e}", server.pid());
         }
     }) {
@@ -502,7 +511,9 @@ impl Higgs {
 
 impl Drop for Higgs {
     fn drop(&mut self) {
-        unload(&[HIGGS]);
+        // Higgs is in the configuration of every build's server, but only the one it was loaded on carries its weights:
+        // unloading it everywhere would wait for another stage's gate while tts_host holds the model swap.
+        defer_unload(self.server(), &[HIGGS]);
     }
 }
 

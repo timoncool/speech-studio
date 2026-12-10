@@ -1,6 +1,7 @@
 //! ASR launch specifications and construction. Settings and preparation belong to the caller.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 /// Выбор ASR-движка для одной джобы: модель transcribe.cpp (Parakeet, Nemotron) либо Whisper (бинарь + модель + квант + девайс).
@@ -102,39 +103,53 @@ impl dub_asr::AsrEngine for Unloading {
 }
 
 /// A recogniser in the server of a job: its weights leave the card when the job lets it go, the server stays.
-struct ServerUnloading(dub_asr::acpp::AcppAsr, &'static str, &'static str, Arc<acpp_server::Server>);
+struct ServerUnloading {
+    engine: dub_asr::acpp::AcppAsr,
+    id: &'static str,
+    gate: &'static str,
+    server: Arc<acpp_server::Server>,
+    /// The stop flag of the Live conversation this recogniser hears, when it hears one.
+    stop: Option<Arc<AtomicBool>>,
+}
 
 impl Drop for ServerUnloading {
     fn drop(&mut self) {
+        if self.stop.as_ref().is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+            // Stop recording and a change of the Live recogniser join the listener that lets this recogniser go while a
+            // voicing request or an abandoned Audio8 worker may hold the gate: waiting for it here would make the stop
+            // wait for the other stage. The weights leave the server in a thread of its own, once the gate is free.
+            crate::engines::acpp::defer_unload_one(self.server.clone(), self.id);
+            return;
+        }
         // Only the server that carried this recogniser is unloaded: the same model is also in the configuration of the
         // other stage's server, and waiting for its gate would make Stop recording wait for unrelated voicing.
-        let _one = crate::engines::acpp::one_at_a_time(self.2);
-        if let Err(e) = self.3.unload(&[self.1]) {
-            tracing::error!("[ERROR] audiocpp_server {} did not unload {}: {e}", self.3.pid(), self.1);
+        let _one = crate::engines::acpp::one_at_a_time(self.gate);
+        if let Err(e) = self.server.unload(&[self.id]) {
+            tracing::error!("[ERROR] audiocpp_server {} did not unload {}: {e}", self.server.pid(), self.id);
         }
     }
 }
 
 impl dub_asr::AsrEngine for ServerUnloading {
     fn transcribe(&mut self, wav: &Path, lang: &str) -> Result<Vec<dub_asr::Segment>, dub_asr::AsrError> {
-        let _alone = crate::engines::acpp::one_at_a_time(self.2);
-        match self.0.transcribe(wav, lang) {
+        let _alone = crate::engines::acpp::one_at_a_time(self.gate);
+        match self.engine.transcribe(wav, lang) {
             // The request that makes the server load the model is answered with a dropped connection now and then; the
             // same phrase asked again finds the weights in memory. Anything the server heard and refused is not asked
             // again, so a broken file is not made slow as well.
             Err(e) if dropped(&e) => {
                 tracing::warn!("audiocpp_server dropped the recognition ({e}); asking once more");
-                self.0.transcribe(wav, lang)
+                self.engine.transcribe(wav, lang)
             }
             other => other,
         }
     }
     fn transcribe_turns(&mut self, wav: &Path, turns: &[dub_asr::Turn], lang: &str) -> Result<Vec<dub_asr::SpeakerSegment>, dub_asr::AsrError> {
-        let _alone = crate::engines::acpp::one_at_a_time(self.2);
-        match self.0.transcribe_turns(wav, turns, lang) {
+        let _alone = crate::engines::acpp::one_at_a_time(self.gate);
+        match self.engine.transcribe_turns(wav, turns, lang) {
             Err(e) if dropped(&e) => {
                 tracing::warn!("audiocpp_server dropped the recognition ({e}); asking once more");
-                self.0.transcribe_turns(wav, turns, lang)
+                self.engine.transcribe_turns(wav, turns, lang)
             }
             other => other,
         }
@@ -156,6 +171,16 @@ fn dropped(e: &dub_asr::AsrError) -> bool {
 }
 
 pub fn build_engine(choice: &AsrChoice, prompt: Option<String>) -> Result<Box<dyn dub_asr::AsrEngine>, String> {
+    build(choice, prompt, None)
+}
+
+/// The Live conversation's recogniser: `stop` is the conversation's stop flag, so a recogniser let go on Stop recording
+/// or on a change of the recogniser does not wait for the gate another stage may hold (see `ServerUnloading::drop`).
+pub fn build_engine_live(choice: &AsrChoice, stop: Arc<AtomicBool>) -> Result<Box<dyn dub_asr::AsrEngine>, String> {
+    build(choice, None, Some(stop))
+}
+
+fn build(choice: &AsrChoice, prompt: Option<String>, stop: Option<Arc<AtomicBool>>) -> Result<Box<dyn dub_asr::AsrEngine>, String> {
     tracing::info!("recognition: {} [{}]", choice.label(), choice.describe());
     let engine: Box<dyn dub_asr::AsrEngine> = match choice {
         AsrChoice::Ggml { models_root, build, model } => Box::new(Unloading(dub_asr::tcpp::TcppEngine::new(models_root, *build, model))),
@@ -169,7 +194,13 @@ pub fn build_engine(choice: &AsrChoice, prompt: Option<String>) -> Result<Box<dy
                 engine_dir: dub_asr::tcpp::engine_dir(models_root, *build),
                 langid: dub_asr::tcpp::helper_path(models_root, &dub_asr::tcpp::LANGID),
             };
-            return Ok(Box::new(LoadRetry(Box::new(ServerUnloading(dub_asr::acpp::AcppAsr::new(server, id, language).with_prompt(prompt), id, gate, unload_server)))));
+            return Ok(Box::new(LoadRetry(Box::new(ServerUnloading {
+                engine: dub_asr::acpp::AcppAsr::new(server, id, language).with_prompt(prompt),
+                id,
+                gate,
+                server: unload_server,
+                stop,
+            }))));
         }
         AsrChoice::Server { repo_root, models_root, choice, model, .. } => {
             let id = model.id;
@@ -179,7 +210,7 @@ pub fn build_engine(choice: &AsrChoice, prompt: Option<String>) -> Result<Box<dy
             let gate = crate::engines::acpp::backend_key(acpp_build.backend());
             let server = crate::engines::acpp::server(repo_root, models_root, acpp_build, id)?;
             let unload_server = server.clone();
-            Box::new(ServerUnloading(dub_asr::acpp::AcppAsr::new(server, id, language), id, gate, unload_server))
+            Box::new(ServerUnloading { engine: dub_asr::acpp::AcppAsr::new(server, id, language), id, gate, server: unload_server, stop })
         }
     };
     // The heard-language helper and the Parakeet/Nemotron engine both load transcribe.dll the first time recognition
