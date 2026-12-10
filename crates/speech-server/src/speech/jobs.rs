@@ -1076,21 +1076,20 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
         let strictness = project.settings.qc.strictness.clone();
         let voice = project.voice_of(&b).filter(|v| preset_of(project.engine_of(&b), Some(v)).is_none());
         let norm = voice_norm(&project, project.voice_of(&b).as_deref());
-        // a recording is its own reference, while a take generated for a block with an own reference is compared to that
-        // reference sound: the library voice is not what the block uses any more
-        let own_ref = b.own_ref.as_ref().filter(|r| !r.file.is_empty()).cloned();
-        let lib_reference = match (&mut embedder, voice.as_deref()) {
-            (Some(emb), Some(v)) => match refs.get(v) {
-                Some(e) => Some(e.clone()),
-                None => {
-                    let audio = crate::voices::audio_path(&p.voices_dir, v).ok_or_else(|| t!("voice-missing", name = v.to_string()))?;
-                    let e = voice_embedding(emb, &audio)?;
-                    refs.insert(v.to_string(), e.clone());
-                    Some(e)
-                }
-            },
-            _ => None,
+        // a recording is its own reference; a take generated for a block with an own reference is compared to that
+        // reference sound only when synthesis would clone from it (a preset voice speaks instead of the recording), and the
+        // library embedding is resolved only if a take actually needs it
+        let engine = crate::engines::get(project.engine_of(&b));
+        let presets: Vec<&str> = engine.as_ref().map(|m| m.presets.iter().map(|p| p.id).collect()).unwrap_or_default();
+        let clones_too = engine.as_ref().is_some_and(|m| m.clone != "none");
+        let preset = match (presets.is_empty(), project.voice_of(&b).as_deref()) {
+            (true, _) => false,
+            (false, None) => true,
+            (false, Some(v)) if presets.contains(&v) => true,
+            (false, Some(_)) => !clones_too,
         };
+        let own_ref = b.own_ref.as_ref().filter(|r| !r.file.is_empty() && !preset).cloned();
+        let mut lib_reference: Option<Option<Vec<f32>>> = None;
         let mut own_ref_emb: Option<Vec<f32>> = None;
         let entries = dictionary(p, &project);
         let mut checks: Vec<(u32, crate::audio::qc::Check)> = Vec::new();
@@ -1109,7 +1108,23 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
                     }
                     None => None,
                 },
-                (None, _) => lib_reference.clone(),
+                (None, _) => {
+                    if lib_reference.is_none() {
+                        lib_reference = Some(match (&mut embedder, voice.as_deref()) {
+                            (Some(emb), Some(v)) => match refs.get(v) {
+                                Some(e) => Some(e.clone()),
+                                None => {
+                                    let audio = crate::voices::audio_path(&p.voices_dir, v).ok_or_else(|| t!("voice-missing", name = v.to_string()))?;
+                                    let e = voice_embedding(emb, &audio)?;
+                                    refs.insert(v.to_string(), e.clone());
+                                    Some(e)
+                                }
+                            },
+                            _ => None,
+                        });
+                    }
+                    lib_reference.clone().flatten()
+                }
             };
             let mut check = if asr_on {
                 let heard = heard_all.remove(&file).ok_or_else(|| format!("{}: not recognised", file.display()))??;
@@ -2248,11 +2263,24 @@ pub fn ab_takes(p: &SpeechPaths, pid: &str, id: &str, sides: &[sp::AbSide], prog
 }
 
 pub(crate) fn mark_checked(p: &SpeechPaths, pid: &str, checked: &[String], failed: &[String]) -> Result<(), String> {
+    mark_checked_when(p, pid, checked, failed, None)
+}
+
+/// Mark a check on the blocks whose active take is still `only_active`: a take another window chose meanwhile keeps the
+/// block's status to itself, and the check and the status write are one transaction.
+pub(crate) fn mark_checked_if_active(p: &SpeechPaths, pid: &str, checked: &[String], failed: &[String], only_active: u32) -> Result<(), String> {
+    mark_checked_when(p, pid, checked, failed, Some(only_active))
+}
+
+fn mark_checked_when(p: &SpeechPaths, pid: &str, checked: &[String], failed: &[String], only_active: Option<u32>) -> Result<(), String> {
     crate::speech::edit(&p.workspace, pid, |fresh| {
         let keys = keys(p, fresh);
         for id in checked {
             let key = keys.get(id).cloned().unwrap_or_default();
             let Some(block) = fresh.block_mut(id) else { continue };
+            if only_active.is_some_and(|n| block.active != Some(n)) {
+                continue;
+            }
             if !failed.contains(id) {
                 if block.error.as_ref().is_some_and(|e| e.key == key) {
                     block.error = None;

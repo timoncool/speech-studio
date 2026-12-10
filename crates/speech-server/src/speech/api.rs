@@ -620,18 +620,15 @@ pub async fn own_ref(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(Str
                 Ok(failed) => failed,
                 Err(e) => {
                     // the mandatory check could not run: an unchecked recording must not stay the block's take
-                    if let Err(undo) = undo_keep_recording(&p2, &pid2, &bid2, n, &before, &text, &file) {
+                    if let Err(undo) = undo_keep_recording(&p2, &pid2, &bid2, n, &before, &text, &file, whole) {
                         return Err(format!("{e}; the kept recording could not be undone: {undo}"));
                     }
                     return Err(e);
                 }
             };
             // the verdict is the imported take's: when another window selected a take during the check, the block's status
-            // is that take's to decide and is left untouched
-            let current = crate::speech::load(&p2.workspace, &pid2)?;
-            if current.blocks().find(|b| b.id.as_str() == bid2).and_then(|b| b.active) == Some(n) {
-                speech_jobs::mark_checked(&p2, &pid2, &[bid2.clone()], &failed)?;
-            }
+            // is that take's to decide — the guard is inside the same transaction as the status write
+            speech_jobs::mark_checked_if_active(&p2, &pid2, &[bid2.clone()], &failed, n)?;
             Ok(json!({ "kept": n }))
         });
         let (job_id, rx) = match st.jobs.enqueue_awaitable(jobs::JobMeta::new(jobs::JobKind::Synth, Some(&pid_after)), job).await {
@@ -650,17 +647,25 @@ pub async fn own_ref(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(Str
         };
         return Json(shown(&p_after, &project)).into_response();
     }
-    match crate::speech::edit(&p_after.workspace, &pid_after, |project| {
-        for c in project.chapters.iter_mut() {
-            for b in c.blocks.iter_mut().filter(|b| b.id == bid_after) {
-                b.own_ref = Some(sp::OwnRef { file: imported.file.clone(), text: imported.text.clone(), whole });
+    // the reference write is blocking work on the writer lock like any edit: a take encoded beside it must not hold a
+    // runtime worker of this request
+    let (p3, pid3, bid3, file3, text3) = (p_after.clone(), pid_after.clone(), bid_after.clone(), imported.file.clone(), imported.text.clone());
+    let res = joined(tokio::task::spawn_blocking(crate::app::carry(move || -> Result<SpeechProject, String> {
+        crate::speech::edit(&p3.workspace, &pid3, |project| {
+            for c in project.chapters.iter_mut() {
+                for b in c.blocks.iter_mut().filter(|b| b.id == bid3) {
+                    b.own_ref = Some(sp::OwnRef { file: file3.clone(), text: text3.clone(), whole });
+                }
             }
-        }
-        project.clone()
-    }) {
-        Ok(project) => Json(shown(&p_after, &project)).into_response(),
-        Err(e) if e.starts_with(crate::app::PROJECT_CHANGED) => refuse(StatusCode::CONFLICT, crate::app::PROJECT_CHANGED, e),
-        Err(e) => refuse(StatusCode::BAD_REQUEST, "bad_ref", e),
+        })?;
+        crate::speech::load(&p3.workspace, &pid3)
+    }))
+    .await);
+    match res {
+        Ok(Ok(project)) => Json(shown(&p_after, &project)).into_response(),
+        Ok(Err(e)) if e.starts_with(crate::app::PROJECT_CHANGED) => refuse(StatusCode::CONFLICT, crate::app::PROJECT_CHANGED, e),
+        Ok(Err(e)) => refuse(StatusCode::BAD_REQUEST, "bad_ref", e),
+        Err(r) => r,
     }
 }
 
@@ -687,7 +692,7 @@ fn keep_recording(p: &SpeechPaths, pid: &str, bid: &str, file: &str, text: &str,
             return Err(t!("speech-recording-edited"));
         }
         // a recording no word was heard in would make the block silent and skipped by the export: it is refused whole
-        if crate::text::markup::visible_chars(text).iter().all(|(c, state)| *state != 0 || !c.is_alphanumeric()) {
+        if sp::says_nothing(text) {
             return Err(t!("speech-recording-no-text"));
         }
         let (voice_name, engine_name) = (project.voice_of(&found).unwrap_or_default(), project.engine_of(&found).to_string());
@@ -734,16 +739,21 @@ fn keep_recording(p: &SpeechPaths, pid: &str, bid: &str, file: &str, text: &str,
 /// Undo a kept recording whose mandatory check could not run: the block takes back the text, reference, takes and active
 /// take it had, and the take's file goes with it, so an unchecked recording never stands as the block's sound. A script,
 /// reference, selection or approval edited after the import is newer than the snapshot and stays.
-fn undo_keep_recording(p: &SpeechPaths, pid: &str, bid: &str, n: u32, before: &sp::Block, text: &str, ref_file: &str) -> Result<(), String> {
+fn undo_keep_recording(p: &SpeechPaths, pid: &str, bid: &str, n: u32, before: &sp::Block, text: &str, ref_file: &str, whole: bool) -> Result<(), String> {
     let take_file = format!("{bid}-{n}.flac");
     crate::speech::edit(&p.workspace, pid, |project| -> Result<(), String> {
         let block = project.block_mut(bid).ok_or_else(|| t!("speech-no-block", id = bid.to_string()))?;
         let untouched = block.takes.iter().any(|t| t.n == n && t.file == take_file && t.text == text)
             && block.text == text
-            && block.own_ref.as_ref().is_some_and(|r| r.file == ref_file && r.text == text)
-            && block.review.is_empty()
-            && (block.pinned.is_some() || block.active == Some(n));
+            && block.own_ref.as_ref().is_some_and(|r| r.file == ref_file && r.text == text && r.whole == whole)
+            && block.pinned == before.pinned
+            && block.active == if before.pinned.is_some() { before.active } else { Some(n) }
+            && block.review.is_empty();
         block.takes.retain(|t| t.n != n);
+        // a pin of the candidate cannot outlive it: the project would not validate with a take that is gone
+        if block.pinned == Some(n) {
+            block.pinned = None;
+        }
         if untouched {
             block.text = before.text.clone();
             block.own_ref = before.own_ref.clone();
@@ -922,7 +932,7 @@ mod take_tests {
         let n = keep_recording(&p, pid, &bid, "rec.wav", text, false, &samples, sr, &expected, &expected_key).unwrap();
         let file = format!("{bid}-{n}.flac");
         assert!(speech_jobs::takes_dir(&p, pid).join(&file).exists());
-        undo_keep_recording(&p, pid, &bid, n, &before, text, "rec.wav").unwrap();
+        undo_keep_recording(&p, pid, &bid, n, &before, text, "rec.wav", false).unwrap();
         let project = crate::speech::load(&p.workspace, pid).unwrap();
         let block = project.blocks().find(|b| b.id == bid).unwrap();
         assert_eq!(block.text, before.text, "the text comes back");
@@ -970,11 +980,54 @@ mod take_tests {
         crate::speech::edit(&p.workspace, pid, |fresh| {
             fresh.block_mut(&bid).unwrap().text = "Правка после загрузки.".into();
         }).unwrap();
-        undo_keep_recording(&p, pid, &bid, n, &before, text, "rec.wav").unwrap();
+        undo_keep_recording(&p, pid, &bid, n, &before, text, "rec.wav", false).unwrap();
         let project = crate::speech::load(&p.workspace, pid).unwrap();
         let block = project.blocks().find(|b| b.id == bid).unwrap();
         assert_eq!(block.text, "Правка после загрузки.", "the later script stays");
         assert!(block.takes.iter().all(|t| t.n != n), "the unchecked take is gone");
+    }
+
+    /// Speech written with punctuation or markup around it is still speech: only a text with no spoken character is refused.
+    #[test]
+    fn a_recording_with_punctuation_or_markup_is_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let pid = "pid";
+        let project = sp::from_text("Книга", "Старый текст.", "Рассказчик");
+        let bid = project.chapters[0].blocks[0].id.clone();
+        crate::speech::save(&p.workspace, pid, &project).unwrap();
+        let sr = 24_000;
+        let samples = quiet_speech(sr);
+        for text in ["Hello.", "-5", "[rate:0.8]Hello."] {
+            let (expected, expected_key) = expected_block(&p, pid, &bid);
+            let n = keep_recording(&p, pid, &bid, "rec.wav", text, false, &samples, sr, &expected, &expected_key).unwrap();
+            assert!(n > 0, "the recording of {text} is kept");
+        }
+    }
+
+    /// A window may pin the recording while its check runs: removing the failed take must not leave a dangling pin.
+    #[test]
+    fn an_undo_clears_a_pin_of_the_failed_take() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let pid = "pid";
+        let project = sp::from_text("Книга", "Старый текст.", "Рассказчик");
+        let bid = project.chapters[0].blocks[0].id.clone();
+        crate::speech::save(&p.workspace, pid, &project).unwrap();
+        let before = project.blocks().find(|b| b.id == bid).unwrap().clone();
+        let sr = 24_000;
+        let samples = quiet_speech(sr);
+        let text = "Новый текст записи.";
+        let (expected, expected_key) = expected_block(&p, pid, &bid);
+        let n = keep_recording(&p, pid, &bid, "rec.wav", text, false, &samples, sr, &expected, &expected_key).unwrap();
+        crate::speech::edit(&p.workspace, pid, |fresh| {
+            fresh.block_mut(&bid).unwrap().pinned = Some(n);
+        }).unwrap();
+        undo_keep_recording(&p, pid, &bid, n, &before, text, "rec.wav", false).unwrap();
+        let project = crate::speech::load(&p.workspace, pid).unwrap();
+        let block = project.blocks().find(|b| b.id == bid).unwrap();
+        assert_ne!(block.pinned, Some(n), "a pin of the removed take is cleared");
+        assert!(block.takes.iter().all(|t| t.n != n));
     }
 
     /// A recording longer than the block's cue is kept as it was made, marked as overflowing and named by the export
