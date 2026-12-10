@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { ArrowDown, ArrowUp, ChevronDown, Combine, Eye, EyeOff, GripVertical, Loader2, Pause, Pin, Play, Plus, RefreshCw, Scale, Scissors, SlidersHorizontal, SpellCheck, Trash2, X } from "lucide-react";
@@ -257,6 +257,27 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
   // The panel is portaled to `side` on a wide screen: its controls are still this row's, and its focus boundary is the
   // row's too.
   const panelRef = useRef<HTMLDivElement | null>(null);
+  // A row that leaves on a pointer click stays drawn until that click lands, and one that regains focus must not be
+  // released by an older interaction: both go through this one pending release.
+  const pointerDown = useRef(false);
+  const pendingRelease = useRef<(() => void) | null>(null);
+  const releaseTimer = useRef<number | null>(null);
+  const cancelRelease = useCallback(() => {
+    if (pendingRelease.current) window.removeEventListener("pointerup", pendingRelease.current, true);
+    pendingRelease.current = null;
+    if (releaseTimer.current !== null) { window.clearTimeout(releaseTimer.current); releaseTimer.current = null; }
+  }, []);
+  useEffect(() => {
+    const down = () => { pointerDown.current = true; cancelRelease(); };
+    const up = () => { pointerDown.current = false; };
+    window.addEventListener("pointerdown", down, true);
+    window.addEventListener("pointerup", up, true);
+    return () => {
+      window.removeEventListener("pointerdown", down, true);
+      window.removeEventListener("pointerup", up, true);
+      cancelRelease();
+    };
+  }, [cancelRelease]);
   const take = activeTake(block);
   const sounding = (playingTake != null ? block.takes.find((tk) => tk.n === playingTake) : null) ?? take;
   const reading = useSpokenWord(playhead, block.text, sounding, playing);
@@ -424,7 +445,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
     </div>
   );
   return (
-    <li id={`block-${block.id}`} ref={setNodeRef} onFocus={a.focus}
+    <li id={`block-${block.id}`} ref={setNodeRef} onFocus={() => { cancelRelease(); a.focus(); }}
       onMouseDown={(e) => {
         // A Shift-click takes a range of rows: without this the browser selects the text from the previous click to
         // this one first, and that selection would swallow the range gesture before the click handler sees it.
@@ -436,22 +457,25 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         // Focus moving inside the portaled panel has not left this block: the panel is drawn in `side`, outside the
         // row's own subtree, so its controls are checked against the panel itself.
         if (to && (e.currentTarget.contains(to) || panelRef.current?.contains(to))) return;
-        // A pointer click elsewhere takes the focus before the click lands: released now, a status filter would drop this
-        // row on blur and the click would hit the row that moved under the pointer. The row leaves after that click (or
-        // shortly after a keyboard move), its text already committed by the blur itself.
+        // A pointer press takes the focus before its click lands: the row stays until the click completes (no fixed
+        // deadline a held press can outrun), while a keyboard move has no click to protect and leaves at once.
+        cancelRelease();
+        if (!pointerDown.current) { a.release(); return; }
         const release = () => {
-          window.clearTimeout(timer);
-          document.removeEventListener("click", release, true);
-          a.release();
+          cancelRelease();
+          releaseTimer.current = window.setTimeout(() => { releaseTimer.current = null; a.release(); }, 0);
         };
-        const timer = window.setTimeout(release, 400);
-        document.addEventListener("click", release, true);
+        pendingRelease.current = release;
+        window.addEventListener("pointerup", release, true);
       }}
       onClick={(e) => {
         // A click on the row's own empty space selects it; Ctrl or Cmd adds or drops it from the selection, Shift
         // selects between it and the last clicked block. A click into a field, a button, an option of the voice list, or
         // on a text selection only moves the panel here.
         const target = e.target as HTMLElement;
+        // The open side panel is portaled out of the row's DOM but its clicks still bubble through React: a control
+        // inside it (the close button included) must not re-enter the row's focus-retention path.
+        if (panelRef.current?.contains(target)) return;
         if (target.closest(ROW_CONTROLS)) { a.focus(); return; }
         const picked = window.getSelection();
         if (picked && !picked.isCollapsed && picked.toString().trim()) { a.focus(); return; }
@@ -461,7 +485,9 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         // The app menu opens on the row's own space; a field keeps the browser's menu for cutting and pasting text,
         // and a selection of text keeps it too.
         const target = e.target as HTMLElement;
-        if (target.closest("input, textarea, select, [contenteditable]")) return;
+        // A field keeps the browser's menu, a text selection keeps it too, and the voice list's portaled options do not
+        // open the block menu over themselves.
+        if (target.closest("input, textarea, select, [contenteditable], [role='listbox'], [role='option']")) return;
         const picked = window.getSelection();
         if (picked && !picked.isCollapsed && picked.toString().trim()) return;
         e.preventDefault();

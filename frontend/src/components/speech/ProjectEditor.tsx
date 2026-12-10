@@ -70,6 +70,8 @@ function locate(p: SpeechProject, id: string): [number, number] | null {
 }
 
 const WIDE = "(min-width: 1280px)";
+/** The stored row-retention list prunes ids whose blocks were deleted (the Delete key handler runs before it is declared). */
+const FORGET_ROWS = "speech:forget-rows";
 /** Whether the window is wide enough for the block panel to stand beside the list. */
 function useWide(): boolean {
   return useSyncExternalStore((change) => {
@@ -202,7 +204,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      if (matches(e, "search")) { e.preventDefault(); setSearching(true); return; }
+      if (matches(e, "search")) { e.preventDefault(); setMenu(null); setSearching(true); return; }
       if (typingIn(e.target)) return;
       if (matches(e, "undo")) { e.preventDefault(); undo(); }
       else if (matches(e, "redo") || comboOf(e) === "Ctrl+Y") { e.preventDefault(); redo(); }
@@ -244,6 +246,8 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       // the last block stays, as in the menu and the row: a selection that would empty the project keeps itself
       if (held.size <= present.length) return;
       edit((p) => { removeBlocks(p, present); return p; });
+      // The stored retention list is pruned where it is declared: this effect runs before those declarations.
+      window.dispatchEvent(new CustomEvent(FORGET_ROWS, { detail: present }));
       setSelected([]);
     };
     window.addEventListener("keydown", h);
@@ -293,9 +297,29 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   // A row the reader is working in stays drawn whatever the filter says of its block: a status the save brings in must
   // not unmount the field that holds newer keystrokes. A row just inserted joins them until the caret leaves it.
   const [keptRows, setKeptRows] = useState<readonly string[]>([]);
-  const keepRow = useCallback((id: string) => setKeptRows((cur) => (cur.includes(id) ? cur : [...cur, id])), []);
+  // The stored list loses an id the project no longer has: a Delete leaves no blur, and an Undo must not resurrect the
+  // retention of a row that outlived its block.
+  const blockIndexRef = useRef(blockIndex);
+  useEffect(() => { blockIndexRef.current = blockIndex; }, [blockIndex]);
+  const keepRow = useCallback((id: string) => setKeptRows((cur) => {
+    const alive = cur.filter((x) => blockIndexRef.current.has(x));
+    return alive.includes(id) ? alive : [...alive, id];
+  }), []);
   const releaseRow = useCallback((id: string) => setKeptRows((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : cur)), []);
+  const forgetRows = useCallback((ids: readonly string[]) => setKeptRows((cur) => (cur.some((x) => ids.includes(x)) ? cur.filter((x) => !ids.includes(x)) : cur)), []);
+  // A row the pointer is about to leave for another row stays until the click lands, or the row it leads to can move under
+  // the pointer and lose the click. A keyboard move has no click to protect and gets a short fallback.
+  const releaseRowAfterClick = (id: string) => {
+    const release = () => { window.removeEventListener("pointerup", release, true); releaseRow(id); };
+    window.addEventListener("pointerup", release, true);
+    window.setTimeout(() => { window.removeEventListener("pointerup", release, true); releaseRow(id); }, 400);
+  };
   const keptIds = useMemo(() => new Set(keptRows.filter((id) => blockIndex.has(id))), [keptRows, blockIndex]);
+  useEffect(() => {
+    const h = (e: Event) => forgetRows((e as CustomEvent<readonly string[]>).detail);
+    window.addEventListener(FORGET_ROWS, h);
+    return () => window.removeEventListener(FORGET_ROWS, h);
+  }, [forgetRows]);
   // The filter is one walk over the blocks; the list itself then looks up the ids it shows.
   const shownBlocks = useMemo(
     () => visibleBlocks(blocks, (b) => project?.status?.[b.id]?.state ?? "pending", shownState, shownReview, filterQuery, keptIds),
@@ -764,6 +788,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     const present = ids.filter((id) => blockIndex.has(id));
     if (!present.length) return;
     edit((p) => { if (blockList(p).length > present.length) removeBlocks(p, present); return p; });
+    forgetRows(present);
     setSelected([]);
   };
   const markReview = (ids: string[], review: "approved" | "fix") => edit((p) => {
@@ -779,7 +804,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       // and gives it up on blur; the clicked row stays drawn for as long as its panel is open.
       if (wide && panel && panel !== b.id) {
         const left = document.getElementById(`block-${panel}`);
-        if (!left?.contains(document.activeElement)) releaseRow(panel);
+        if (!left?.contains(document.activeElement)) releaseRowAfterClick(panel);
         keepRow(b.id);
         setPanel(b.id);
       }
@@ -794,7 +819,8 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     focus: () => {
       keepRow(b.id);
       if (wide && panel && panel !== b.id) {
-        releaseRow(panel);
+        // The click that moves focus lands on this row: the old panel's row stays drawn until it has.
+        releaseRowAfterClick(panel);
         setPanel(b.id);
       }
     },
@@ -900,7 +926,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
         </div>
         <div className="hidden md:flex shrink-0 items-center gap-1.5 ml-auto">
           <button onClick={() => setSettings(true)} className={bar} {...named(t("speech.projectSettings"))}><Settings2 size={13} /><span className="hidden min-[1700px]:inline">{t("speech.projectSettings")}</span></button>
-          <button onClick={() => setSearching((v) => !v)} aria-pressed={searching} className={bar} {...named(t("search.title", { keys: keys.search }))}><Search size={13} /><span className="hidden min-[1700px]:inline">{t("search.open")}</span></button>
+          <button onClick={() => { setMenu(null); setSearching((v) => !v); }} aria-pressed={searching} className={bar} {...named(t("search.title", { keys: keys.search }))}><Search size={13} /><span className="hidden min-[1700px]:inline">{t("search.open")}</span></button>
           {!simple && <>
           <button onClick={() => setTimelineOpen((v) => !v)} aria-pressed={timelineOpen} className={bar} {...named(t("timeline.hint"))}><ChartGantt size={13} /><span className="hidden min-[1700px]:inline">{t("timeline.open")}</span></button>
           <button onClick={() => setDictionary(true)} className={bar} {...named(t("speech.dictionaryHint"))}><BookOpen size={13} /><span className="hidden min-[1700px]:inline">{t("speech.dictionary")}</span></button>
@@ -909,7 +935,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
         </div>
         <EditorMore className="ml-auto md:ml-0" items={[
           { icon: Settings2, label: t("speech.projectSettings"), act: () => setSettings(true), narrowOnly: true },
-          { icon: Search, label: t("search.open"), act: () => setSearching((v) => !v), narrowOnly: true },
+          { icon: Search, label: t("search.open"), act: () => { setMenu(null); setSearching((v) => !v); }, narrowOnly: true },
           { icon: ChartGantt, label: t("timeline.open"), act: () => setTimelineOpen((v) => !v), narrowOnly: !simple },
           { icon: BookOpen, label: t("speech.dictionary"), act: () => setDictionary(true), narrowOnly: !simple },
           { icon: Drama, label: t("speech.castCharacters"), act: () => void castCharacters(), disabled: casting, narrowOnly: !simple },
