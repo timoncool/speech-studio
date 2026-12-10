@@ -154,8 +154,8 @@ pub fn fingerprint(text: &str, o: &Opts, stress_model: Option<&str>) -> String {
     let mut h = blake3::Hasher::new();
     let mut any = false;
     let compiled = pron_dict::compiled(o.entries);
-    let lowered = text.to_lowercase();
-    for index in compiled.candidates(&lowered) {
+    // the words are cut out of the original text: lowercasing first moves word boundaries (`İ` becomes `i` and a dot)
+    for index in compiled.candidates(text) {
         let slot = &compiled.slots[index];
         if !slot.entry.applies(&scope) {
             continue;

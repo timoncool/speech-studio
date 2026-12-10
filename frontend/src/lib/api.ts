@@ -1,4 +1,4 @@
-import i18n from "./i18n";
+﻿import i18n from "./i18n";
 import type en from "../locales/en.json";
 // Speech Studio API client. dev: Vite (5173) -> speech-server (8797, SPEECH_STUDIO_PORT). desktop/portable: the
 // server serves the SPA itself, so calls are same-origin (""). VITE_API overrides both.
@@ -358,8 +358,10 @@ export async function coded<T>(r: Response): Promise<T> {
   }
   throw new ApiError(`http_${r.status}`, text);
 }
-export const sendCoded = <T>(method: "POST" | "PUT" | "DELETE", path: string, body?: unknown): Promise<T> =>
-  fetch(`${BASE}${path}`, body === undefined ? { method } : { method, headers: JSON_HEADERS, body: JSON.stringify(body) }).then(coded<T>);
+export const sendCoded = <T>(method: "POST" | "PUT" | "DELETE", path: string, body?: unknown, headers?: Record<string, string>): Promise<T> =>
+  fetch(`${BASE}${path}`, body === undefined
+    ? { method, ...(headers ? { headers } : {}) }
+    : { method, headers: { ...JSON_HEADERS, ...headers }, body: JSON.stringify(body) }).then(coded<T>);
 export const getCoded = <T>(path: string): Promise<T> => fetch(`${BASE}${path}`).then(coded<T>);
 /** `getCoded` for a read the window makes by itself (see `POLLED`). */
 export const getCodedPolled = <T>(path: string): Promise<T> => fetch(`${BASE}${path}`, { headers: POLLED }).then(coded<T>);
@@ -671,3 +673,4 @@ export type LaunchDefaults = {
 };
 export type LaunchDefaultsState = { defaults: LaunchDefaults; saved: boolean };
 export type AppPaths = { data_dir: string; projects_dir: string; models_dir: string };
+

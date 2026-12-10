@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+﻿import { useCallback, useEffect, useRef, useState } from "react";
 import i18n from "./i18n";
-import { ApiError } from "./api";
+import { ApiError, projectRev } from "./api";
 import { speechApi, type SpeechProject } from "./speech";
 import { listenApi, type ListenProject } from "./listen";
 import { PROJECT_CHANGED, isMine, useChanged } from "./mcpBridge";
@@ -11,7 +11,8 @@ const HISTORY = 100;
 
 type Doc<T> = {
   get: (pid: string) => Promise<T>;
-  put: (pid: string, project: T) => Promise<T>;
+  /** `base` is the revision the state was read at: the studio refuses the save when someone else saved after it. */
+  put: (pid: string, project: T, base?: number) => Promise<T>;
   /** What of the saved answer the window takes while newer local edits wait to be saved. */
   keep: (cur: T, saved: T) => T;
 };
@@ -42,6 +43,8 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   const timer = useRef<number | null>(null);
   /** A read that a newer read or a local edit has made obsolete: its answer is not installed. */
   const read = useRef(0);
+  /** The revision the installed state was read at: a save names it, so a save the window has not read is refused. */
+  const baseRev = useRef<number | undefined>(projectRev(pid));
   const [history, setHistory] = useState({ undo: 0, redo: 0 });
   const counted = () => setHistory({ undo: past.current.length, redo: future.current.length });
 
@@ -55,6 +58,7 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
         latest.current = p;
         setProject(p);
         setError(null);
+        baseRev.current = projectRev(pid);
       },
       (e: unknown) => { if (started === read.current) setError(errorText(e)); },
     );
@@ -74,9 +78,10 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     if (!p) return;
     setSaving(true);
     try {
-      const saved = await doc.put(pid, p);
+      const saved = await doc.put(pid, p, baseRev.current);
       if (latest.current === p) { latest.current = saved; setProject(saved); }
       else setProject((cur) => (cur ? doc.keep(cur, saved) : cur));
+      baseRev.current = projectRev(pid);
       setError(null);
     } catch (e) {
       if (e instanceof ApiError && e.code === "project_changed") { setError(i18n.t("speech.changedElsewhere")); load(); }
@@ -134,4 +139,5 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
 
   return { project, error, saving, edit, undo, redo, canUndo: history.undo > 0, canRedo: history.redo > 0, reload: load, refresh, flush: save };
 }
+
 
