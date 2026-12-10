@@ -111,7 +111,7 @@ function mergeBlocks(base: Block[], local: Block[], server: Block[], baseById: R
     const block = kept.get(lb.id);
     if (!block) continue;
     const found = out.findIndex((b) => b.id === lb.id);
-    if (found < 0) out.splice(at, 0, block);
+    if (found < 0) { out.splice(at, 0, block); at += 1; }
     else at = found + 1;
   }
   return out;
@@ -164,7 +164,7 @@ function mergeChapters(base: Chapter[], local: Chapter[], server: Chapter[], bas
   for (const lc of local) {
     if (!kept.has(lc.id)) continue;
     const found = order.indexOf(lc.id);
-    if (found < 0) order.splice(at, 0, lc.id);
+    if (found < 0) { order.splice(at, 0, lc.id); at += 1; }
     else at = found + 1;
   }
   return order.map((id) => kept.get(id)!);

@@ -123,6 +123,16 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
           if (!(e instanceof ApiError && e.code === "project_changed")) throw e;
         }
       }
+      // A document with no merge of its own (a Listening project) cannot resolve a conflict by rebasing: read the answer
+      // the server holds now and take it as the working copy, so the next save writes normally instead of asking for a
+      // merge that does not exist for this kind. Edits that do not reach the server before it are the price of that.
+      if (!doc.rebase) {
+        recoverNext.current = false;
+        lastSaved.current = null;
+        await load();
+        setError(i18n.t("speech.changedElsewhere"));
+        return;
+      }
       // A job or another author saved meanwhile: the edits made during the voicing go on top of that answer. The base is
       // the last answer this window knew, the one every local edit grew from. After a failed recovery it is the last
       // answer the merge itself saved: the server moved past it, so a plain PUT of the kept copy would be accepted and

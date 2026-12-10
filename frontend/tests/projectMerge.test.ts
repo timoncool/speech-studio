@@ -119,6 +119,15 @@ describe("the window's edits on top of a project a job saved meanwhile", () => {
     expect(rebaseProject(base, local, server).chapters[0].blocks.map((b) => b.id)).toEqual(["a", "c"]);
   });
 
+  it("restores kept blocks in their order when another author deleted several of them", () => {
+    // a and b were both changed here and deleted there: inserting both at one cursor would reverse the narration.
+    const base = project([block("a", "one"), block("b", "two"), block("c", "three")]);
+    const local = project([block("a", "one edited"), block("b", "two edited"), block("c", "three")]);
+    const server = project([block("c", "three")]);
+    const merged = rebaseProject(base, local, server);
+    expect(merged.chapters[0].blocks.map((b) => b.id)).toEqual(["a", "b", "c"]);
+  });
+
   it("keeps a block the window changed although the server deleted it", () => {
     const base = project([block("a", "one"), block("b", "two")]);
     const local = project([block("a", "one"), block("b", "two (kept)")]);
