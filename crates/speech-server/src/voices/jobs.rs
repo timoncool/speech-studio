@@ -75,7 +75,7 @@ pub fn transcribe_in(p: &VoicePaths, name: &str, lang: &str, progress: &dyn Fn(V
     let card = lib::read_card(&p.voices_dir, name)?;
     let shown = if card.display.is_empty() { name.to_string() } else { card.display.clone() };
     progress(json!({ "type": "progress", "stage": "voice_transcript", "msg": t!("voice-transcribing", name = shown) }));
-    crate::engines::tts_host::make_room();
+    crate::engines::tts_host::make_room(&p.models_root);
     crate::app::ensure_job_components(&p.repo_root, &p.models_root, false, false, &|ev| progress(ev))?;
     let heard = recognise_reference(p, &audio, &card.lang, lang, name, &|ev| progress(ev))?;
     let text = heard.text;
@@ -114,7 +114,7 @@ pub fn ensure_words(p: &VoicePaths, name: &str, limit: f64) -> Result<(), String
 /// Голос без музыки и шума: Roformer отделяет вокал, он заменяет звук голоса, исходник остаётся в `.originals`.
 pub fn clean(p: &VoicePaths, name: &str, progress: &dyn Fn(Value)) -> Result<Value, String> {
     let audio = lib::audio_path(&p.voices_dir, name).ok_or_else(|| t!("voice-missing", name = name.to_string()))?;
-    crate::engines::tts_host::make_room();
+    crate::engines::tts_host::make_room(&p.models_root);
     crate::app::ensure_job_components(&p.repo_root, &p.models_root, false, false, &|ev| progress(ev))?;
     crate::app::ensure_components(&p.repo_root, &crate::engines::models::sep_components(&p.models_root)?, &|ev| progress(ev))?;
     let sel = crate::engines::models::load_selection(&p.models_root);
@@ -164,7 +164,7 @@ pub fn design(p: &VoicePaths, description: &str, sample: &str, lang: &str, count
     let mut parts = vec![model];
     parts.extend(crate::engines::qwen_tts::build_components(&p.models_root)?);
     crate::app::ensure_components(&p.repo_root, &parts, &|ev| progress(ev))?;
-    crate::engines::tts_host::make_room();
+    crate::engines::tts_host::make_room(&p.models_root);
     let engine = crate::engines::tts_host::qwen_design(&p.models_root)?;
     drop_old_designs(&p.voices_dir);
     let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();

@@ -128,6 +128,30 @@ pub(super) fn tools() -> Vec<Tool> {
             call: |args| get(project_path(args, "/unknown-words")?),
         },
         Tool {
+            name: "project_block_fragment",
+            description: "Voice again only the words of a char range of one block: `text` replaces those characters of the block's text (Unicode scalar indices from its start; a range that cuts through a word takes the whole word) and is voiced in the block's voice and direction, put in place of the words it replaced in the block's active take by the word times the recognition check heard. A take not checked is checked first. The words are placed by the block's prepared reading: a word a dictionary rule or the number normalizer expands keeps the source characters it stands for, and the phrase inherits the delivery the prepared block gives that place and the source take's native engine tempo. A take voiced for another text, or a block whose text, voice or take was changed meanwhile, is refused whole. The result is a new take in the block and the corrected phrase in its text; `adopted` is false when the take in place was kept and the block's text was left as it was.",
+            schema: || object(json!({ "pid": pid(), "bid": { "type": "string", "description": "block id (project_get)" }, "from": { "type": "integer", "minimum": 0, "description": "first char to replace (Unicode scalar index)" }, "to": { "type": "integer", "minimum": 1, "description": "char after the last one to replace (Unicode scalar index)" }, "text": { "type": "string", "description": "the phrase as it should read; it replaces the chars from..to" } }), &["pid", "bid", "from", "to", "text"]),
+            call: |args| post(project_path(args, &format!("/blocks/{}/fragment", segment(&text(args, "bid")?)))?, body_without(args, &["pid", "bid"])),
+        },
+        Tool {
+            name: "project_text_replace",
+            description: "Replace all the text of a project with a given text, or clear the project with an empty text: the blocks of the old text and their statuses are gone, the project's name, settings and cast stay, and the takes of the removed blocks stay on disk. The split is the one project_create takes: paragraphs (long ones cut at sentences), blank (a paragraph between blank lines kept whole) or lines (one block per non-empty line).",
+            schema: || object(json!({ "pid": pid(), "text": { "type": "string" }, "split": { "type": "string", "enum": ["paragraphs", "blank", "lines"] }, "narrator": { "type": "string" } }), &["pid", "text"]),
+            call: |args| post(project_path(args, "/text")?, body_without(args, &["pid"])),
+        },
+        Tool {
+            name: "project_dictionary_get",
+            description: "The pronunciation dictionary of one project: its own entries in the order they apply, before the studio's global dictionary (dictionary_get). Each entry has find, say, kind (word, regex or phonemes), whole_word, case_sensitive, lang, voice, engine, enabled and review. A large dictionary comes in pages: total is how many entries there are, next where the following page starts (from) and more whether there is one - read every page before saving, since project_dictionary_set replaces the whole list.",
+            schema: || object(json!({ "pid": pid(), "from": { "type": "integer", "minimum": 0, "description": "the entry to start the page at: next of the previous page, 0 for the first" }, "limit": { "type": "integer", "minimum": 1, "description": "how many entries the page takes at most (it also stops at about 40 KB)" } }), &["pid"]),
+            call: |args| get(project_path(args, "/dictionary")?),
+        },
+        Tool {
+            name: "project_dictionary_set",
+            description: "Save a project's own pronunciation dictionary whole (every page of project_dictionary_get, as it gives them; the studio's global dictionary is dictionary_set). The window reads a project without its dictionary, so rules of a project are changed with this tool, not with project_update.",
+            schema: || object(json!({ "pid": pid(), "entries": { "type": "array", "items": { "type": "object" } } }), &["pid", "entries"]),
+            call: |args| send(Method::PUT, project_path(args, "/dictionary")?, json!({ "entries": args.get("entries").cloned().unwrap_or(Value::Array(Vec::new())) })),
+        },
+        Tool {
             name: "dictionary_try",
             description: "Hear a pronunciation rule before saving it: the phrase is voiced without and with the rule (an entry as dictionary_set takes it: find, say, kind word, regex or phonemes, whole_word, case_sensitive) in the project's engine and voice (or voice). A job: follow it with studio_wait; its result names the file, which dictionary_try_file gives.",
             schema: || object(json!({ "pid": pid(), "phrase": { "type": "string" }, "rule": { "type": "object", "properties": { "find": { "type": "string" }, "say": { "type": "string" }, "kind": { "type": "string", "enum": ["word", "regex", "phonemes"] }, "whole_word": { "type": "boolean" }, "case_sensitive": { "type": "boolean" } }, "required": ["find", "say"], "description": "one dictionary entry" }, "voice": { "type": "string" } }), &["pid", "phrase", "rule"]),
@@ -368,7 +392,7 @@ pub(super) fn tools() -> Vec<Tool> {
         Tool {
             name: "voice_listen_start",
             description: "Join the spoken conversation the person started with Live's microphone button: each phrase they end with a pause is recognised for voice_listen, and their speaking over the studio is a voice_floor event (by the setting live_interrupt: you decide, the studio stops at once, or never). Only the person turns the microphone on, with their own button in the window; no tool and no ui_* click does. When it is off this answers mic_off: ask the person to press Live, then call this again. engine changes the recogniser of the running conversation at once, the microphone recording on (the setting asr_engine is only the default for new recordings); the answer names the recogniser that hears now (asr), as mic_state does, and echo_guard: how the studio keeps from hearing itself (mode of the setting live_echo_guard, owner_gate whether the owner's voice gate takes part, problem when it cannot). Pair it with say_start: listen, answer with say_text as you write, listen again.",
-            schema: || object(json!({ "lang": { "type": "string" }, "device": { "type": "string", "description": "a microphone of voice_record_devices; none: the default one" }, "engine": { "type": "string", "enum": ["parakeet", "nemotron", "whisper"], "description": "the recogniser; none: the one in the settings" } }), &[]),
+            schema: || object(json!({ "lang": { "type": "string" }, "device": { "type": "string", "description": "a microphone of voice_record_devices; none: the default one" }, "engine": { "type": "string", "enum": ["parakeet", "nemotron", "gigaam", "whisper"], "description": "the recogniser; none: the one in the settings" } }), &[]),
             call: |args| post("/speech/listen".into(), args.clone()),
         },
         Tool {

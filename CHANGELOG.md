@@ -6,6 +6,50 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+## 0.6.0 — 2026-12-10
+
+### Added
+
+- **Chapters, chapter marks and a narrator per chapter** ([#55](https://github.com/timoncool/speech-studio/issues/55)): an imported file can be split into chapters, a chapter break is marked where you need one, and every chapter can speak in its own narrator's voice — a book of several voices no longer needs several projects.
+- **Revoice only a selected phrase of a block**: select the words inside a voiced block that came out wrong and revoice just that fragment — the rest of the block is not generated again.
+- **Keep an imported recording as a block's take**: your own recording (a line read aloud, a fragment from another studio) is taken onto a block as its take directly.
+- **One Models page for everything** — Models, Engines and Storage in tabs of a single screen: when a voice or a feature misses its model, the window opens the exact model's row; a download keeps its progress across the window's life and can be cancelled.
+- **A project's pronunciation dictionary lives beside the project** and agents have tools for it — the dictionary is edited per project and per window, is not lost when the project is saved and survives a restart of the studio.
+- **Local cross-language voice transfer in the Voice Library** — a voice is transferred into another language on your own computer, you listen to the sample before keeping anything (ported from Tomosawa).
+- **Block status filter, search and a block context menu**: a long project is filtered by what its blocks still need, searched by text, and a right click on a block gives what can be done with it.
+- **Per-block voicing controls and the whole project played as one** — a block carries its own voicing wishes, and the project plays through continuously instead of block by block.
+- **Configurable zero-padding in exported filenames** — the order of exported chapters and parts is yours to set (ported from Tomosawa).
+- **Several voices are deleted at once** ([#52](https://github.com/timoncool/speech-studio/issues/52), [#53](https://github.com/timoncool/speech-studio/issues/53)): the library takes a selection of voices and deletes it after one confirmation — the same for one voice or fifty.
+- **The engine and model catalogue updates without a new release** — engines, runtimes and model weights are pinned in a signed remote catalogue: Settings → Models and engines shows its revision and the channel state, a click fetches a minisign-verified update and the downloads follow it at once, and a rollback returns the previous revision when one exists.
+- **A new voice catalogue of 1,600+ voices** on `nerualdreming/russia_voices` — the Voice Library filters by gender, age group and language, plays a sample of a voice before anything is downloaded, and a selection of voices downloads in one batch.
+- **A user guide and agent connection instructions** ([#62](https://github.com/timoncool/speech-studio/pull/62)) — `docs/USER-GUIDE.md` tells how a book is voiced end to end, and the agent panel walks through connecting an agent to the studio.
+
+### Changed
+
+- **Qwen3-TTS runs on audio.cpp with `cuda_perf` and a voice-prompt cache** — synthesis is faster, the card keeps less memory, and a voice used again does not pay for its prompt twice (a 64-slot cache).
+- **Live listens and turns natively**: recognition streams through audio.cpp and Smart Turn works in memory — no temporary WAV files touch the disk.
+- **Edits are saved while a voicing run works, and a large project stays quick** — the window no longer waits for the run to end to keep what you typed.
+- **The voicing model stays in memory across a book** — a long voicing run does not pay the model's loading on every chapter.
+- **A take is judged by its words and its sound, not by the pause written after it**.
+- **A text is split by blank lines, Windows line endings are handled, and a project's text can be replaced** as one.
+- **Updated components**: ONNX Runtime 1.31.1, llama.cpp b13132, yt-dlp 2026.12.06, deno 2.9.9 — recognition, diarization, noise suppression, stresses and the voice gate run on ONNX Runtime 1.31.1, the assistant on llama.cpp b13132, downloads by link on yt-dlp 2026.12.06 with deno 2.9.9; the start screen offers them as a components update and removes ONNX Runtime 1.28.2. Noise suppression, speech marking and Russian numbers in words are the same code as Dub Studio's.
+- **A model server that cannot be reached is named**: when every attempt to reach a cloud or a local model server fails to connect, the error names its host and points to Settings → Network, and a provider's 409 conflict is tried again as a rate limit is.
+- **audio.cpp `server-b257ecbf` and BSRoformer `studio-0.1.2`** — the voice and recognition server updates on Windows and Linux in every variant (cpu, cuda13, cuda12, vulkan), and separation handles UTF-8 paths on Windows.
+
+### Fixed
+
+- **Engines no longer die on the first dropped phrase** ([#50](https://github.com/timoncool/speech-studio/issues/50)): a phrase dropped on an audio.cpp stream error is tried again, the first audio is waited for, the window offers an engine that can actually run, and an Audio8 voice is selected correctly.
+- **Written pauses are kept in WAV/MP3 export and a folder export saves everything** ([#40](https://github.com/timoncool/speech-studio/issues/40), [#46](https://github.com/timoncool/speech-studio/issues/46)): the export dialog scrolls, and «save all to a folder» writes every part.
+- **The cloud voice catalog reads the current revision of the dataset** ([#54](https://github.com/timoncool/speech-studio/issues/54)): its author force-pushes the history, so the commit the catalog was pinned to disappears and Hugging Face answers that list with 404 while the downloaded pack keeps working — the window showed «Не удалось загрузить список голосов» with that URL. The revision is now asked for when the catalog is first read and used for both the list and the files, and the last known commit stays the fallback when Hugging Face does not answer; a downloaded voice is checked against the same list, and the voice pack downloads again.
+- **Drama 3 no longer reads the bracketed remarks aloud** — they are stripped before synthesis, and the text-preparation preview shows what each block's engine and language will actually say.
+- **The 8-speaker limit is gone**, and cancelling a voicing no longer miscounts the cast — the full number of voices is kept (ported from Tomosawa).
+- **The microphone handle no longer leaks** when starting a recording fails on the way.
+- **A clone from a quiet voice speaks at speech level** ([#34](https://github.com/timoncool/speech-studio/issues/34)): Higgs speaks at the level of its reference, so a voice recorded far below speech level is raised to −23 dBFS before cloning (its peaks kept under full scale); the voice file itself stays as it is.
+- **An ONNX Runtime that does not load is told, not a crash of the task**: when the library cannot be loaded (a missing Visual C++ runtime, error 1114), recognition, noise suppression and stresses say which file and what to install instead of failing inside the engine.
+- **«Stop» is not an error**: stopping a voicing, the casting or the director no longer shows a red «job cancelled» banner with «Report a problem» nor marks the block it was voicing as failed; the activity log says it was cancelled, in the window's language.
+- **Dragging at an interface scale other than 100 %**: a clip on the project timeline and a floating panel follow the mouse at 90–150 % instead of running ahead of it or lagging behind.
+- **A voice whose name has brackets can be deleted**: every operation on a voice ran its name through the cleanup used for new names, so the pack voice `RU_MALE_Zadornov(koncert)` became `RU_MALE_Zadornovkoncert` and the server answered «no voice named …» — the name the library shows is the name every operation takes now (the reported pack voice that could not be deleted).
+
 ## 0.5.0 — 2026-11-10
 
 ### Added

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Archive, Check, Cloud, FileAudio, FolderInput, Loader2, Mic, Package, Pause, Play, ScanText, Sparkles, Star, Wand2, X } from "lucide-react";
+import { Archive, Check, Cloud, FileAudio, FolderInput, Languages, Loader2, Mic, Package, Pause, Play, ScanText, Sparkles, Star, Trash2, Wand2, X } from "lucide-react";
 import { api, ApiError, slot, type Selection, type VoiceEntry } from "../../lib/api";
 import { askCloneTerms } from "../../lib/cloudConsent";
 import { named } from "../../lib/a11y";
@@ -10,6 +10,7 @@ import { SETTINGS_CHANGED, useChanged } from "../../lib/mcpBridge";
 import { errorText, langName, prettyVoice, useVoices, voiceLabel } from "../../lib/voices";
 import { applyVoiceFilter, NO_FILTER, type VoiceFacts, type VoiceFilter } from "../../lib/voiceFilter";
 import VoiceFilterBar from "./VoiceFilterBar";
+import ConfirmDialog from "../ConfirmDialog";
 import { followJob } from "../../lib/followJob";
 import { useStore } from "../../store";
 import VoiceAvatar from "./VoiceAvatar";
@@ -17,13 +18,14 @@ import VoiceEditor from "./VoiceEditor";
 import VoiceRecorder from "./VoiceRecorder";
 import VoiceCatalog from "./VoiceCatalog";
 import VoiceDesigner from "./VoiceDesigner";
+import VoiceTransfer from "./VoiceTransfer";
 import Hint, { Tip } from "../Hint";
 
 const AUDIO_ACCEPT = "audio/*,.wav,.mp3,.flac,.m4a,.ogg";
 const chip = "inline-flex items-center px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wide bg-[var(--color-surface)] border border-[var(--color-border)] text-[var(--color-muted)]";
 const tool = "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] text-[var(--color-text)] hover:border-[var(--color-accent)] disabled:opacity-40 transition-colors";
 
-const SOURCES = ["pack", "file", "mic", "russia_voices", "speaker"] as const;
+const SOURCES = ["pack", "file", "mic", "russia_voices", "speaker", "transfer"] as const;
 
 
 /** The voice library: every voice of the studio as a persona card, with search, filters and every way to add voices. */
@@ -33,9 +35,11 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
   const [filter, setFilter] = useState<VoiceFilter>(NO_FILTER);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<string | null>(null);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [recording, setRecording] = useState(false);
   const [catalog, setCatalog] = useState(false);
   const [designing, setDesigning] = useState(false);
+  const [transfer, setTransfer] = useState<VoiceEntry | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [cleanBlocked, setCleanBlocked] = useState<File[] | null>(null);
@@ -50,7 +54,7 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
   useEffect(loadSel, []);
   useChanged(SETTINGS_CHANGED, loadSel);
   useEffect(() => () => { audio.current?.pause(); }, []);
-  useEscapeLayer(onClose, !editing && !recording && !catalog && !designing && !cleanBlocked);
+  useEscapeLayer(onClose, !editing && !recording && !catalog && !designing && !transfer && !cleanBlocked);
   const cleanOn = (slot(sel ?? undefined, "voice_clean") ?? "1") !== "0";
   const setCleanOn = (on: boolean) => { api.setSelection("voice_clean", on ? "1" : "0").then(setSel, (e: unknown) => setError(errorText(e))); };
 
@@ -69,6 +73,10 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
   const shown = applyVoiceFilter(voices, facts, filter).sort((a, b) => Number(b.card.favorite) - Number(a.card.favorite));
   const editingVoice = editing ? voices.find((v) => v.name === editing) ?? null : null;
   const names = useMemo(() => new Set(voices.map((v) => v.name)), [voices]);
+  // A ticked name can be renamed or deleted in the editor while it stays ticked: only names the library still lists
+  // take part in exporting and deleting, or the delete preflight would refuse the whole batch over a name no checkbox
+  // can untick.
+  const current = useMemo(() => new Set([...selected].filter((n) => names.has(n))), [selected, names]);
 
   const play = (v: VoiceEntry) => {
     audio.current?.pause();
@@ -124,7 +132,7 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
     setBusy("export");
     setError(null);
     try {
-      const blob = await api.voicesExport([...selected]);
+      const blob = await api.voicesExport([...current]);
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -132,6 +140,20 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
       a.click();
       URL.revokeObjectURL(url);
     } catch (e) { setError(errorText(e)); } finally { setBusy(null); }
+  };
+  // Delete the checked voices together: the library takes a selection, one confirmation deletes all of it.
+  const deleteSelected = async () => {
+    setBusy("deleteSelected");
+    setError(null);
+    try {
+      const targets = [...current];
+      setSelected(new Set(targets));
+      if (!targets.length) { setConfirmingDelete(false); return; }
+      const r = await api.voicesDeleteMany(targets);
+      pushActivity(t("voices.deletedMany", { n: r.deleted.length }), "done");
+      setSelected(new Set());
+      reload();
+    } catch (e) { setError(errorText(e)); } finally { setBusy(null); setConfirmingDelete(false); }
   };
   const importZip = async (f: File) => {
     setBusy("zip");
@@ -155,7 +177,12 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
             <Tip text={t("voices.designHint")}><button onClick={() => setDesigning(true)} className={tool}><Wand2 size={13} />{t("voices.design")}</button></Tip>
             <Tip text={t("hint.voicePack")}><button onClick={pack} disabled={!!busy} className={tool}>{busy === "pack" ? <Loader2 size={13} className="animate-spin" /> : <Package size={13} />}{t("voices.pack")}</button></Tip>
             <Tip text={t("hint.voiceZipIn")}><button onClick={() => zipInput.current?.click()} disabled={!!busy} className={tool}>{busy === "zip" ? <Loader2 size={13} className="animate-spin" /> : <FolderInput size={13} />}{t("voices.importZip")}</button></Tip>
-            <Tip text={t("hint.voiceZipOut")}><button onClick={exportZip} disabled={!selected.size || !!busy} className={tool}>{busy === "export" ? <Loader2 size={13} className="animate-spin" /> : <Archive size={13} />}{t("voices.exportPicked", { n: selected.size })}</button></Tip>
+            <Tip text={t("hint.voiceZipOut")}><button onClick={exportZip} disabled={!current.size || !!busy} className={tool}>{busy === "export" ? <Loader2 size={13} className="animate-spin" /> : <Archive size={13} />}{t("voices.exportPicked", { n: current.size })}</button></Tip>
+            {current.size > 0 && (
+              <button onClick={() => setConfirmingDelete(true)} disabled={!!busy} className={`${tool} text-[var(--color-warn)]`}>
+                <Trash2 size={13} />{t("voices.deleteSelected", { n: current.size })}
+              </button>
+            )}
             <button onClick={onClose} {...named(t("a11y.close"))} className="ml-1 p-1.5 text-[var(--color-muted)] hover:text-[var(--color-text)]"><X size={16} /></button>
           </div>
           <input ref={fileInput} type="file" multiple accept={AUDIO_ACCEPT} className="hidden" onChange={(e) => { const f = [...(e.target.files ?? [])]; e.target.value = ""; if (f.length) importFiles(f, cleanOn); }} />
@@ -215,7 +242,7 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
           )}
           <ul className="grid gap-2.5 [grid-template-columns:repeat(auto-fill,minmax(240px,1fr))]">
             {shown.map((v) => (
-              <li key={v.name} data-mcp-row={`voice ${voiceLabel(v)}${v.transcript ? "" : " (no reference text)"}`} className={`group relative rounded-xl border p-3 transition-colors ${selected.has(v.name) ? "border-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_7%,var(--color-surface))]" : "border-[var(--color-border)] bg-[var(--color-surface)] hover:border-[color-mix(in_oklab,var(--color-accent)_45%,var(--color-border))]"}`}>
+              <li key={v.name} data-mcp-row={`voice ${voiceLabel(v)}${v.transcript ? "" : " (no reference text)"}`} className={`group relative rounded-xl border p-3 transition-colors ${current.has(v.name) ? "border-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_7%,var(--color-surface))]" : "border-[var(--color-border)] bg-[var(--color-surface)] hover:border-[color-mix(in_oklab,var(--color-accent)_45%,var(--color-border))]"}`}>
                 <div className="flex items-start gap-2.5">
                   <button onClick={() => setEditing(v.name)} className="rounded-full" {...named(t("voices.edit"))}><VoiceAvatar voice={v} /></button>
                   <div className="min-w-0 flex-1">
@@ -231,7 +258,7 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
                     </div>
                     {v.card.description && <p className="mt-1 text-[11px] text-[var(--color-muted)] line-clamp-2" title={v.card.description}>{v.card.description}</p>}
                   </div>
-                  <input type="checkbox" checked={selected.has(v.name)} onChange={() => toggle(v.name)} aria-label={t("voices.select", { name: voiceLabel(v) })}
+                  <input type="checkbox" checked={current.has(v.name)} onChange={() => toggle(v.name)} aria-label={t("voices.select", { name: voiceLabel(v) })}
                     className="mt-0.5 w-3.5 h-3.5 accent-[var(--color-accent)] opacity-60 group-hover:opacity-100 focus:opacity-100" />
                 </div>
                 {v.card.tags.length > 0 && <div className="mt-2 text-[11px] text-[var(--color-muted)] truncate">#{v.card.tags.join(" #")}</div>}
@@ -241,6 +268,8 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
                   <span className={`text-[11px] truncate flex-1 ${v.transcript ? "text-[var(--color-muted)]" : "text-[var(--color-warn)]"}`} title={v.transcript ?? ""}>
                     {v.transcript ? <><Check size={11} className="inline mr-0.5 -mt-0.5" />{t("voices.transcriptReady")}</> : t("voices.transcriptNone")}
                   </span>
+                  <button type="button" onClick={() => { audio.current?.pause(); setPlaying(null); setTransfer(v); }} {...named(t("voices.transfer"))}
+                    className="p-1 rounded-md text-[var(--color-muted)] hover:text-[var(--color-accent)]"><Languages size={14} /></button>
                   <button onClick={() => api.voiceSetCard(v.name, { favorite: !v.card.favorite }).then((r) => patch(r.voice), (e: unknown) => setError(errorText(e)))}
                     aria-pressed={v.card.favorite} {...named(t("voices.favorite"))}
                     className={`p-1 rounded-md ${v.card.favorite ? "text-[var(--color-warn)]" : "text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}><Star size={14} fill={v.card.favorite ? "currentColor" : "none"} /></button>
@@ -256,9 +285,18 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
         <VoiceEditor key={editingVoice.name} voice={editingVoice} all={voices} onClose={() => setEditing(null)} onChanged={patch}
           onRenamed={(to) => { setEditing(to); reload(); }} onDeleted={() => { setEditing(null); reload(); }} />
       )}
+      {confirmingDelete && (
+        <div onClick={(e) => e.stopPropagation()}>
+          <ConfirmDialog title={t("voices.deleteSelectedTitle", { n: current.size })}
+            message={t("voices.deleteSelectedMessage", { n: current.size })}
+            confirmLabel={t("voices.deleteSelected", { n: current.size })} danger
+            onCancel={() => setConfirmingDelete(false)} onConfirm={deleteSelected} />
+        </div>
+      )}
       {recording && <VoiceRecorder clean={cleanOn} onClose={() => setRecording(false)} onRecorded={() => reload()} />}
       {catalog && <VoiceCatalog have={names} onClose={() => setCatalog(false)} onGot={reload} />}
       {designing && <VoiceDesigner onClose={() => setDesigning(false)} onKept={(name) => { setDesigning(false); reload(); setEditing(name); }} />}
+      {transfer && <VoiceTransfer source={transfer} onClose={() => setTransfer(null)} onKept={(name) => { setTransfer(null); reload(); setEditing(name); }} />}
     </div>
   );
 }

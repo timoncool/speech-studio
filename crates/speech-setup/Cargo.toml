@@ -1,0 +1,33 @@
+[package]
+name = "speech-setup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Component catalogue and downloader of Speech Studio: pinned models, engines and runtimes, the audio.cpp server build choice, installation records, import and removal"
+
+[dependencies]
+speech-i18n = { path = "../speech-i18n" }
+speech-sys = { path = "../speech-sys" }
+dub-tcpp = { git = "https://github.com/timoncool/dub-studio", rev = "7abecbd2af248395c2e968c978eb64ead89c3b30" }
+dub-llm = { git = "https://github.com/timoncool/dub-studio", rev = "7abecbd2af248395c2e968c978eb64ead89c3b30" }
+acpp-server = { git = "https://github.com/timoncool/dub-studio", rev = "7abecbd2af248395c2e968c978eb64ead89c3b30", features = ["langid"] }
+studio-hub-client = { git = "https://github.com/timoncool/studio-hub-client", rev = "365c2b757bfddd45fff67e7264b41f4f961a0032" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "stream"] }
+ureq = { version = "3.5", features = ["socks-proxy", "platform-verifier"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
+tar = "0.4"
+flate2 = "1"
+lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "optimization", "xz"] }
+sha2 = "0.11"
+
+[target.'cfg(not(windows))'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+dub-core = { git = "https://github.com/timoncool/dub-studio", rev = "7abecbd2af248395c2e968c978eb64ead89c3b30", features = ["ort"] }
+dub-asr = { git = "https://github.com/timoncool/dub-studio", rev = "7abecbd2af248395c2e968c978eb64ead89c3b30", features = ["cuda"] }
+tempfile = "3"
+uuid = { version = "1", features = ["v4"] }

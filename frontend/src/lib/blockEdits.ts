@@ -1,0 +1,119 @@
+import { isCloudEngine } from "./engines";
+import { engineOf, type Block, type Chapter, type SpeechProject } from "./speech";
+
+/** A copy deep enough for an edit: a project of thousands of blocks is copied on every keystroke, so a full
+ * structuredClone is too heavy вЂ” the chapters, the blocks and their takes are copied, and so are the containers an
+ * edit callback may change in place (the settings' sampling and checks, a speaker's sampling, the tracks). What a copy
+ * does not touch is shared with the last saved answer, which is the base the merge compares against. */
+export function cloneProject(project: SpeechProject): SpeechProject {
+  const settings = project.settings;
+  const copies = <T,>(map: Record<string, T> | undefined) => (map ? Object.fromEntries(Object.entries(map).map(([key, value]) => [key, { ...value }])) : map);
+  return {
+    ...project,
+    settings: {
+      ...settings,
+      params: { ...settings.params },
+      qc: { ...settings.qc, heuristics: settings.qc.heuristics ? [...settings.qc.heuristics] : settings.qc.heuristics },
+      normalize_off: [...settings.normalize_off],
+      lang_voices: settings.lang_voices ? { ...settings.lang_voices } : settings.lang_voices,
+      cloud_values: { ...settings.cloud_values },
+    },
+    cast: { ...project.cast },
+    cast_engines: project.cast_engines ? { ...project.cast_engines } : project.cast_engines,
+    cast_params: copies(project.cast_params),
+    cast_fx: project.cast_fx ? { ...project.cast_fx } : project.cast_fx,
+    characters: copies(project.characters),
+    tracks: project.tracks?.map((track) => ({ ...track, clips: track.clips.map((clip) => ({ ...clip })) })),
+    chapters: project.chapters.map((chapter) => ({
+      ...chapter,
+      blocks: chapter.blocks.map((block) => ({ ...block, takes: block.takes.map((take) => ({ ...take })) })),
+    })),
+  };
+}
+
+/** A block with nothing voiced yet: what a new empty block starts as. */
+export function emptyBlock(id: string, speaker: string, text = ""): Block {
+  return { id, speaker, voice: null, text, direction: "", pause_ms: null, hidden: false, takes: [], active: null, pinned: null, error: null, note: "", marker: "", start: null, end: null };
+}
+
+/** The list a block lives in and its place there. */
+function place(project: SpeechProject, id: string): { list: Block[]; at: number } | null {
+  for (const c of project.chapters) {
+    const at = c.blocks.findIndex((b) => b.id === id);
+    if (at >= 0) return { list: c.blocks, at };
+  }
+  return null;
+}
+
+/** Adds an empty block above or below `target`, speaking with the target's speaker: where the reader types next. */
+export function insertBlock(project: SpeechProject, target: string, where: "above" | "below", id: string): string | null {
+  const p = place(project, target);
+  if (!p) return null;
+  p.list.splice(where === "above" ? p.at : p.at + 1, 0, emptyBlock(id, p.list[p.at].speaker));
+  return id;
+}
+
+/** Copies the blocks with the given ids, each copy right after its original: text, speaker, voice and settings stay,
+ * the takes and the review do not — a copy is voiced anew. */
+export function duplicateBlocks(project: SpeechProject, ids: readonly string[], makeId: () => string): string[] {
+  const wanted = new Set(ids);
+  const made: string[] = [];
+  for (const c of project.chapters) {
+    const out: Block[] = [];
+    for (const b of c.blocks) {
+      out.push(b);
+      if (!wanted.has(b.id)) continue;
+      const copy: Block = {
+        ...b, id: makeId(), takes: [], active: null, pinned: null, error: null,
+        note: "", marker: "", start: null, end: null, ab: undefined, review: undefined, mix: undefined, cut_previous: undefined,
+      };
+      made.push(copy.id);
+      out.push(copy);
+    }
+    c.blocks = out;
+  }
+  return made;
+}
+
+/** Removes the blocks with the given ids from every chapter; answers how many were removed. */
+export function removeBlocks(project: SpeechProject, ids: readonly string[]): number {
+  const wanted = new Set(ids);
+  let removed = 0;
+  for (const c of project.chapters) {
+    c.blocks = c.blocks.filter((b) => {
+      if (!wanted.has(b.id)) return true;
+      removed++;
+      return false;
+    });
+  }
+  return removed;
+}
+
+/** The voice every block of a chapter speaks with, or null when they differ (or inherit from the cast): what the chapter
+ * picker shows. */
+export function chapterVoiceOf(chapter: Chapter): string | null {
+  const first = chapter.blocks[0]?.voice ?? null;
+  return chapter.blocks.every((b) => (b.voice ?? null) === first) ? first : null;
+}
+
+/** The engine a whole-chapter voice would apply to, or null when no single voice fits the chapter: its blocks do not all
+ * speak with one engine, or that engine takes the narrator's voice from the project's settings rather than the block
+ * (a cloud provider), so setting a block voice would change nothing while making the chapter's takes stale. */
+export function chapterVoiceEngine(project: SpeechProject, chapter: Chapter): string | null {
+  const first = chapter.blocks[0];
+  if (!first) return null;
+  const engine = engineOf(project, first);
+  if (isCloudEngine(engine)) return null;
+  return chapter.blocks.every((block) => engineOf(project, block) === engine) ? engine : null;
+}
+
+/** Sets the voice of every block of a chapter at once (null — back to the cast's voice): a whole chapter of the book
+ * spoken by another narrator, without a block-by-block edit. */
+export function setChapterVoice(chapter: Chapter, voice: string | null): number {
+  let changed = 0;
+  for (const block of chapter.blocks) {
+    if ((block.voice ?? null) !== voice) changed++;
+    block.voice = voice;
+  }
+  return changed;
+}

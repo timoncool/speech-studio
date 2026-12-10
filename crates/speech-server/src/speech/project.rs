@@ -3,7 +3,8 @@
 //! синтеза (текст для синтеза, голос и его файлы, движок, квант, параметры, язык) сравнивается с ключом выбранного
 //! дубля — совпал `ready`, нет `stale`, дублей нет `pending`, последняя ошибка на этом ключе `failed`.
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -56,6 +57,10 @@ pub struct Take {
     pub fit_stretch: f64,
     pub fit_lead: f64,
     pub fit_over: bool,
+    /// The tempo the engine wrote the take at, a multiple of its usual one: a fragment spliced into this take is
+    /// voiced at it too, so its sound does not stand beside the retained words at another pace.
+    #[serde(default = "native_speed_one", skip_serializing_if = "native_speed_is_one")]
+    pub native_speed: f64,
     /// Цена облачного дубля из ответа провайдера (USD), если он её назвал.
     pub cost: Option<f64>,
     /// Оценка цены облачного дубля до запуска (USD).
@@ -69,10 +74,18 @@ pub struct Take {
     /// Длина дубля в склейке с ровными паузами, с.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tidy: Option<f64>,
+    /// Длина дубля в склейке, когда паузы из текста сохраняются (`tidy_pauses`), с: экспорт с такой настройкой не
+    /// срезает аномальные паузы, поэтому и шкала проекта обязана считать её так же. У старых дублей её нет.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tidy_pauses: Option<f64>,
     /// The part of the take the project uses, start and end in seconds, when its edges were moved on the waveform;
     /// the take's file stays as the model made it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cut: Option<[f64; 2]>,
+    /// The inserted silence the take's sound really carries, seconds: a repaired take has had some of the written pauses
+    /// cut away or replaced, and the check must subtract only what its audio still has. Absent - count from its text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inserted_silence: Option<f64>,
     /// Размер файла дубля при записи; 0 — не записан (дубли старых проектов), файл тогда не сверяется.
     #[serde(skip_serializing_if = "is_zero")]
     pub bytes: u64,
@@ -80,6 +93,14 @@ pub struct Take {
 
 fn is_zero(n: &u64) -> bool {
     *n == 0
+}
+
+fn native_speed_one() -> f64 {
+    1.0
+}
+
+fn native_speed_is_one(n: &f64) -> bool {
+    (*n - 1.0).abs() < 1e-9
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -278,6 +299,8 @@ pub struct Settings {
     pub tidy_pauses: bool,
     /// Склейка выравнивает каждый кусок к общей громкости до громкости программы (Dub `normalize_voice`).
     pub level_pieces: bool,
+    /// Окно само включает прослушивание, когда озвучка заканчивается: озвученный блок или проект с первого блока.
+    pub autoplay: bool,
     /// The export's file name by a template (`speech_jobs::EXPORT_NAME_KEYS`); empty — the studio's own names.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub export_name: String,
@@ -301,7 +324,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { lang: "auto".into(), engine: "higgs".into(), params: Params::default(), voice: None, pause_same_ms: 300, pause_switch_ms: 600, loudness: "video".into(), qc: QcSettings::default(), auto_stress: true, normalize: true, normalize_off: Vec::new(), timeline: false, max_stretch: 1.25, lead_into_silence: true, room_tone: false, breaths: false, continuation: false, tidy_pauses: true, level_pieces: true, export_name: String::new(), clip_name: String::new(), cloud_model: String::new(), cloud_voice: String::new(), cloud_values: serde_json::Map::new(), lang_voices: BTreeMap::new(), one_voice: false }
+        Settings { lang: "auto".into(), engine: "higgs".into(), params: Params::default(), voice: None, pause_same_ms: 300, pause_switch_ms: 600, loudness: "video".into(), qc: QcSettings::default(), auto_stress: true, normalize: true, normalize_off: Vec::new(), timeline: false, max_stretch: 1.25, lead_into_silence: true, room_tone: false, breaths: false, continuation: false, tidy_pauses: true, level_pieces: true, autoplay: false, export_name: String::new(), clip_name: String::new(), cloud_model: String::new(), cloud_voice: String::new(), cloud_values: serde_json::Map::new(), lang_voices: BTreeMap::new(), one_voice: false }
     }
 }
 
@@ -633,6 +656,22 @@ pub fn visible_snippet(text: &str) -> String {
 static DIALOG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(?:\[([^\[\]\n]{1,40})\]\s+|([\p{L}][\p{L}\p{N} ._'-]{0,30}?)\s*(?::\s+|：\s*))(\S.*)$").expect("dialog"));
 static SENTENCE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^.!?…]+[.!?…]+[»”\x22)]*\s*|[^.!?…]+$").expect("sentence"));
 
+fn normalize_pasted_text(text: &str) -> Cow<'_, str> {
+    const ESCAPED_SPACE: &str = "&#x20;";
+    // An escaped blank line distinguishes copied Markdown from literal backslashes in a plain-text script.
+    if !text.lines().any(|line| line.trim().strip_suffix('\\').is_some_and(|s| s.trim_end() == ESCAPED_SPACE)) {
+        return Cow::Borrowed(text);
+    }
+    let lines = text.lines().map(|line| {
+        let line = line.trim_start().trim_start_matches(ESCAPED_SPACE).trim();
+        if line == "\\" {
+            return "";
+        }
+        line.strip_suffix(" \\").unwrap_or(line).trim_end()
+    });
+    Cow::Owned(lines.collect::<Vec<_>>().join("\n"))
+}
+
 /// Длинный абзац — по предложениям в куски не длиннее `BLOCK_CHARS`.
 fn chunk(text: &str) -> Vec<String> {
     let text = text.trim();
@@ -656,18 +695,36 @@ fn chunk(text: &str) -> Vec<String> {
     out
 }
 
-/// Текст → блоки (спикер, текст). Диалог — когда не меньше половины строк начинаются с `Имя:` или `[Имя]` и
-/// спикеров не больше восьми; иначе абзацы рассказчика, длинные — по предложениям. В диалоге строка без имени сразу
-/// под репликой — её продолжение, а после пустой строки — абзац рассказчика.
+/// Текст → блоки (спикер, текст). В диалоге строка без имени сразу под репликой — её продолжение,
+/// а после пустой строки — абзац рассказчика.
 #[cfg(test)]
 pub fn split_text(text: &str, narrator: &str) -> Vec<(String, String)> {
     split_text_lines(text, narrator, None)
 }
 
+/// Text with one kind of line ending: a book pasted on Windows (CRLF) must split like one written with LF.
+fn lf(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains('\r') {
+        std::borrow::Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
+/// A line of nothing but whitespace — spaces, tabs, a non-breaking space from a copied page — is a blank line: the
+/// paragraphs it separates stay apart, as they do on a bare empty line.
+fn blank_lines_empty(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.lines().any(|line| !line.is_empty() && line.trim().is_empty()) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    std::borrow::Cow::Owned(text.lines().map(|line| if line.trim().is_empty() { "" } else { line }).collect::<Vec<_>>().join("\n"))
+}
+
 /// `split_text`, and with `lines` the direct speech of each narrator paragraph (`direct_speech`) goes to that speaker,
 /// the author's words staying the narrator's.
 pub fn split_text_lines(text: &str, narrator: &str, lines: Option<&str>) -> Vec<(String, String)> {
-    if let Some(tags) = dialog_tags(text) {
+    let text = lf(text);
+    if let Some(tags) = dialog_tags(&text) {
         let mut out: Vec<(String, String)> = Vec::new();
         let mut after_break = true;
         for raw in text.lines() {
@@ -676,8 +733,8 @@ pub fn split_text_lines(text: &str, narrator: &str, lines: Option<&str>) -> Vec<
                 after_break = true;
                 continue;
             }
-            match tags.get(line).cloned().flatten() {
-                Some((s, t)) => out.extend(chunk(&t).into_iter().map(|c| (s.clone(), c))),
+            match tags.get(line).copied().flatten() {
+                Some((s, t)) => out.extend(chunk(t).into_iter().map(|c| (s.to_string(), c))),
                 None => match out.last_mut() {
                     Some(last) if !after_break => {
                         last.1.push(' ');
@@ -690,6 +747,7 @@ pub fn split_text_lines(text: &str, narrator: &str, lines: Option<&str>) -> Vec<
         }
         return out;
     }
+    let text = blank_lines_empty(&text);
     text.split("\n\n")
         .flat_map(|p| {
             let p = p.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -705,18 +763,22 @@ pub fn split_text_lines(text: &str, narrator: &str, lines: Option<&str>) -> Vec<
         .collect()
 }
 
-/// Строки текста с их спикером, если текст — диалог (хотя бы две строки с `Имя:` или `[Имя]` и не меньше половины
-/// непустых строк, не больше восьми спикеров): строка → `Some((спикер, реплика))` или `None` для строки без имени.
-/// Одна строка «Слово: текст» — фраза, а не диалог («Внимание: поезд прибывает»).
-fn dialog_tags(text: &str) -> Option<std::collections::HashMap<&str, Option<(String, String)>>> {
-    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    let tags: std::collections::HashMap<&str, Option<(String, String)>> = lines
-        .iter()
-        .map(|l| (*l, DIALOG.captures(l).map(|c| (c.get(1).or_else(|| c.get(2)).map(|m| m.as_str().trim().to_string()).unwrap_or_default(), c[3].trim().to_string()))))
-        .collect();
-    let tagged = lines.iter().filter(|l| tags.get(*l).is_some_and(Option::is_some)).count();
-    let speakers: std::collections::BTreeSet<&str> = tags.values().flatten().map(|(s, _)| s.as_str()).collect();
-    (tagged >= 2 && tagged * 2 >= lines.len() && speakers.len() <= 8).then_some(tags)
+/// Treat the text as dialogue when at least two lines and at least half the nonblank lines carry speaker labels.
+fn dialog_tags(text: &str) -> Option<HashMap<&str, Option<(&str, &str)>>> {
+    let mut tags = HashMap::new();
+    let mut total = 0;
+    let mut tagged = 0;
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        total += 1;
+        let tag = tags.entry(line).or_insert_with(|| {
+            let captures = DIALOG.captures(line)?;
+            let speaker = captures.get(1).or_else(|| captures.get(2))?.as_str().trim();
+            let speech = captures.get(3)?.as_str();
+            Some((speaker, speech))
+        });
+        tagged += usize::from(tag.is_some());
+    }
+    (tagged >= 2 && tagged * 2 >= total).then_some(tags)
 }
 
 /// Новый проект из текста: одна глава, блоки по `blocks_of`.
@@ -724,35 +786,148 @@ pub fn from_text(name: &str, text: &str, narrator: &str) -> SpeechProject {
     SpeechProject {
         name: name.to_string(),
         created: now(),
-        chapters: vec![Chapter { id: new_id(), title: String::new(), blocks: blocks_of(text, narrator, None) }],
+        chapters: vec![Chapter { id: new_id(), title: String::new(), blocks: blocks_of(&normalize_pasted_text(text), narrator, None) }],
         ..Default::default()
     }
+}
+
+/// The chapters a text is split into for a project whose text is replaced whole: one chapter, cut by the asked split
+/// (`paragraphs`, `blank` or `lines`); an empty text leaves no chapter at all.
+pub fn chapters_from_text(text: &str, split: &str, narrator: &str) -> Vec<Chapter> {
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    let project = match split {
+        "lines" => from_lines("", text, narrator),
+        "blank" => from_blank_lines("", text, narrator),
+        _ => from_text("", text, narrator),
+    };
+    project.chapters
+}
+
+/// Пакет: каждый абзац между пустыми строками — один блок целиком, без нарезки длинного абзаца по предложениям.
+/// Абзац, чьи строки несут метки спикеров (как в `split_text_lines`), отдаёт каждую реплику её персонажу — абзац
+/// рассказчика между репликами остаётся целым блоком.
+pub fn from_blank_lines(name: &str, text: &str, narrator: &str) -> SpeechProject {
+    let text = lf(text);
+    let text = blank_lines_empty(&text);
+    let tags = dialog_tags(&text);
+    let speaker_of = |line: &str| tags.as_ref().and_then(|t| t.get(line).copied().flatten());
+    let mut blocks: Vec<Block> = Vec::new();
+    for paragraph in text.split("\n\n") {
+        let lines: Vec<&str> = paragraph.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        if !lines.iter().any(|l| speaker_of(l).is_some()) {
+            let joined = paragraph.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !says_nothing(&joined) {
+                blocks.push(Block { id: new_id(), speaker: narrator.to_string(), text: joined, ..Default::default() });
+            }
+            continue;
+        }
+        let mut last: Option<usize> = None;
+        for line in lines {
+            match speaker_of(line) {
+                Some((speaker, said)) => {
+                    blocks.push(Block { id: new_id(), speaker: speaker.to_string(), text: said.to_string(), ..Default::default() });
+                    last = Some(blocks.len() - 1);
+                }
+                None => match last {
+                    Some(i) => {
+                        blocks[i].text.push(' ');
+                        blocks[i].text.push_str(line);
+                    }
+                    None => {
+                        blocks.push(Block { id: new_id(), speaker: narrator.to_string(), text: line.to_string(), ..Default::default() });
+                        last = Some(blocks.len() - 1);
+                    }
+                },
+            }
+        }
+    }
+    SpeechProject { name: name.to_string(), created: now(), chapters: vec![Chapter { id: new_id(), title: String::new(), blocks }], ..Default::default() }
 }
 
 /// Пакет: каждая непустая строка — отдельный клип (блок), без нарезки; в диалоге строка `Имя: …` — реплика этого
 /// спикера, как в разборе по абзацам.
 pub fn from_lines(name: &str, text: &str, narrator: &str) -> SpeechProject {
-    let tags = dialog_tags(text);
+    let text = normalize_pasted_text(text);
+    let tags = dialog_tags(&text);
     let blocks = text
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .map(|l| {
-            let (speaker, said) = tags.as_ref().and_then(|t| t.get(l).cloned().flatten()).unwrap_or_else(|| (narrator.to_string(), l.to_string()));
-            Block { id: new_id(), speaker, text: said, ..Default::default() }
+            let (speaker, said) = tags.as_ref().and_then(|t| t.get(l).copied().flatten()).unwrap_or((narrator, l));
+            Block { id: new_id(), speaker: speaker.to_string(), text: said.to_string(), ..Default::default() }
         })
         .collect();
     SpeechProject { name: name.to_string(), created: now(), chapters: vec![Chapter { id: new_id(), title: String::new(), blocks }], ..Default::default() }
 }
 
-/// Пакет из файлов: текст файла — блок, имя файла — заметка блока и имя его клипа при экспорте.
-pub fn from_files(name: &str, files: &[(String, String)], narrator: &str) -> SpeechProject {
-    let blocks = files
+/// The blocks of a text cut by the asked split mode: `paragraphs` (long ones at sentences), `blank` (a paragraph per
+/// blank-line part) or `lines` (one per non-empty line).
+fn blocks_by_split(text: &str, split: &str, narrator: &str) -> Vec<Block> {
+    let text = lf(text);
+    let project = match split {
+        "lines" => from_lines("", &text, narrator),
+        "blank" => from_blank_lines("", &text, narrator),
+        _ => from_text("", &text, narrator),
+    };
+    project.chapters.into_iter().flat_map(|c| c.blocks).collect()
+}
+
+/// A project from a text whose chapters are marked: a line starting with `#` opens a chapter named by the rest of the
+/// line, a line of `---` opens an unnamed one; the text between markers is cut into blocks as a plain text is. A text
+/// with no marker is one chapter, as `from_text` makes it; markers with no text under them open no chapter.
+pub fn from_marked_text(name: &str, text: &str, narrator: &str) -> SpeechProject {
+    let mut chapters: Vec<Chapter> = Vec::new();
+    let mut title = String::new();
+    let mut body = String::new();
+    let mut close = |title: &mut String, body: &mut String| {
+        if body.trim().is_empty() {
+            return;
+        }
+        let blocks = blocks_by_split(body, "paragraphs", narrator);
+        chapters.push(Chapter { id: new_id(), title: std::mem::take(title), blocks });
+        body.clear();
+    };
+    for line in lf(text).lines() {
+        let trimmed = line.trim();
+        let heading = trimmed.starts_with('#').then(|| trimmed.trim_start_matches('#').trim().to_string());
+        if heading.is_some() || trimmed == "---" {
+            close(&mut title, &mut body);
+            title = heading.unwrap_or_default();
+        } else {
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    close(&mut title, &mut body);
+    SpeechProject { name: name.to_string(), created: now(), chapters, ..Default::default() }
+}
+
+/// A project that opens with at least one chapter and one block to type into, whatever source it was made from: a text
+/// of markers alone opens empty instead of reading its own markers aloud.
+pub fn ensure_first_block(project: &mut SpeechProject, narrator: &str) {
+    if project.chapters.is_empty() {
+        project.chapters.push(Chapter { id: new_id(), title: String::new(), blocks: Vec::new() });
+    }
+    if project.chapters[0].blocks.is_empty() {
+        project.chapters[0].blocks.push(Block { id: new_id(), speaker: narrator.to_string(), ..Default::default() });
+    }
+}
+
+/// A project from files: each file is a chapter of its own (named by the file, its extension dropped), its text cut by
+/// `split` into blocks. An export by chapters then gives a file per source file.
+pub fn from_files_split(name: &str, files: &[(String, String)], narrator: &str, split: &str) -> SpeechProject {
+    let chapters = files
         .iter()
-        .filter(|(_, t)| !t.trim().is_empty())
-        .map(|(file, t)| Block { id: new_id(), speaker: narrator.to_string(), text: t.trim().to_string(), note: file.clone(), ..Default::default() })
+        .filter(|(_, text)| !text.trim().is_empty())
+        .map(|(file, text)| {
+            let title = std::path::Path::new(file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| file.clone());
+            Chapter { id: new_id(), title, blocks: blocks_by_split(text, split, narrator) }
+        })
         .collect();
-    SpeechProject { name: name.to_string(), created: now(), chapters: vec![Chapter { id: new_id(), title: String::new(), blocks }], ..Default::default() }
+    SpeechProject { name: name.to_string(), created: now(), chapters, ..Default::default() }
 }
 
 /// Блок, чей дубль служит рефом продолжения: ближайший видимый выше с тем же голосом и выбранным дублем.
@@ -772,6 +947,13 @@ pub fn continuation_source<'a>(project: &'a SpeechProject, b: &Block) -> Option<
 }
 
 /// Ключ синтеза блока: всё, от чего зависит звук. `engine` — движок и его модель с квантом.
+/// Whether automatic stress is part of how this text of the block is voiced: the project asks for it and the block's
+/// own language makes the text Russian. Keys and preparation must use the same effective value: a block whose language
+/// keeps stress off must not look as though stress had shaped its sound.
+pub fn stress_applies(project: &SpeechProject, b: &Block, text: &str) -> bool {
+    project.settings.auto_stress && crate::text::stress::is_russian(text, project.lang_of(b))
+}
+
 pub fn synth_key(project: &SpeechProject, b: &Block, voice_tag: &str, engine: &str, ref_limit: f64, prep: &str) -> String {
     let p = project.params_of(b);
     let seed = if p.seed_mode == "fixed" { p.seed.to_string() } else { "random".into() };
@@ -788,7 +970,7 @@ pub fn synth_key(project: &SpeechProject, b: &Block, voice_tag: &str, engine: &s
         h.update(part.as_bytes());
         h.update(b"\x1f");
     }
-    if project.settings.auto_stress && crate::text::stress::is_russian(&b.text, &project.settings.lang) {
+    if stress_applies(project, b, &b.text) {
         h.update(b"auto-stress\x1f");
     }
     if let Some(r) = &b.own_ref {
@@ -806,13 +988,40 @@ pub fn synth_key(project: &SpeechProject, b: &Block, voice_tag: &str, engine: &s
     h.finalize().to_hex()[..20].to_string()
 }
 
+/// A take whose kept edges moved is checked anew: the verdict left on it was about another part of its sound. The
+/// active block's failure goes with that verdict: trimming a repaired tail away would otherwise leave the block failed
+/// with a take no check can be asked for, so a person could not have it checked again.
+pub fn reset_moved_checks(project: &mut SpeechProject, was: &SpeechProject) {
+    let cuts: std::collections::BTreeMap<(&str, u32), Option<[f64; 2]>> =
+        was.blocks().flat_map(|b| b.takes.iter().map(move |t| ((b.id.as_str(), t.n), t.cut))).collect();
+    for chapter in &mut project.chapters {
+        for block in &mut chapter.blocks {
+            let id = block.id.clone();
+            let active = block.active;
+            let mut active_moved = false;
+            for take in &mut block.takes {
+                if cuts.get(&(id.as_str(), take.n)).copied().flatten() != take.cut {
+                    take.qc = None;
+                    if active == Some(take.n) {
+                        active_moved = true;
+                    }
+                }
+            }
+            if active_moved {
+                block.error = None;
+            }
+        }
+    }
+}
+
 pub fn status(b: &Block, key: &str) -> &'static str {
     if says_nothing(&b.text) || b.hidden {
         return "skipped";
     }
     let active = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n));
-    // a take the person listened to and approved is the block's voice whatever the check or a later attempt came to
-    if b.review == "approved" && active.is_some_and(|t| t.key == key) {
+    // A take the person listened to and approved is the block's voice: the check and the text having changed since do
+    // not take it away — the approval is the reader's decision, and that take is what they want exported.
+    if b.review == "approved" && active.is_some() {
         return "ready";
     }
     if b.error.as_ref().is_some_and(|e| e.key == key) {
@@ -898,6 +1107,43 @@ pub fn with_status(project: &SpeechProject, keys: &BTreeMap<String, String>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_paragraph_between_blank_lines_stays_one_block_when_asked() {
+        let long = format!("{} {} {}", "Первое предложение.".repeat(30), "Второе предложение.".repeat(30), "Третье.".repeat(30));
+        let text = format!("{long}\n\nКороткий второй абзац.");
+        let whole = from_blank_lines("Book", &text, "Narrator");
+        assert_eq!(whole.blocks().count(), 2, "one block per paragraph");
+        assert!(whole.blocks().next().unwrap().text.chars().count() > crate::speech::project::BLOCK_CHARS, "the long paragraph is not cut");
+        let split = from_text("Book", &text, "Narrator");
+        assert!(split.blocks().count() > 2, "the default split cuts the long paragraph");
+    }
+
+    #[test]
+    fn a_blank_line_split_still_gives_dialogue_lines_their_speakers() {
+        // a turn per paragraph, as a screenplay writes it
+        let text = "Анна: Привет.\n\nБорис: Здравствуй.\n\nАнна: Как дела?";
+        let blocks: Vec<(String, String)> = from_blank_lines("b", text, "Н").blocks().map(|b| (b.speaker.clone(), b.text.clone())).collect();
+        assert_eq!(
+            blocks,
+            vec![
+                ("Анна".to_string(), "Привет.".to_string()),
+                ("Борис".to_string(), "Здравствуй.".to_string()),
+                ("Анна".to_string(), "Как дела?".to_string()),
+            ]
+        );
+        // a prose paragraph between the turns stays one whole narrator block, and an unlabelled line continues its turn
+        let text = "Анна: Привет.\n\nОписание сцены целиком одним куском.\n\nБорис: Здравствуй.\nИ ты?";
+        let blocks: Vec<(String, String)> = from_blank_lines("b", text, "Н").blocks().map(|b| (b.speaker.clone(), b.text.clone())).collect();
+        assert_eq!(
+            blocks,
+            vec![
+                ("Анна".to_string(), "Привет.".to_string()),
+                ("Н".to_string(), "Описание сцены целиком одним куском.".to_string()),
+                ("Борис".to_string(), "Здравствуй. И ты?".to_string()),
+            ]
+        );
+    }
 
     #[test]
     fn one_voice_speaks_every_block_with_the_project_s_and_keeps_the_cast() {
@@ -1035,7 +1281,13 @@ mod tests {
         assert_eq!(status(&b, "k1"), "failed", "a take the check turned down keeps the block from export");
         b.review = "approved".into();
         assert_eq!(status(&b, "k1"), "ready", "until the person approves it by ear");
-        assert_eq!(status(&b, "k2"), "stale", "an approved block whose text changed since is voiced again");
+        assert_eq!(status(&b, "k2"), "ready", "an approved take is kept when the text changed since: the reader approved it");
+        b.error = Some(BlockError { key: "k2".into(), text: "the check heard other words".into() });
+        assert_eq!(status(&b, "k2"), "ready", "the check that turned it down does not outrank the reader either");
+        b.active = None;
+        b.error = None;
+        assert_eq!(status(&b, "k2"), "stale", "an approval without an active take does not make one");
+        b.active = Some(1);
         b.hidden = true;
         assert_eq!(status(&b, "k2"), "skipped");
     }
@@ -1101,5 +1353,66 @@ mod tests {
         let mut p = SpeechProject::default();
         p.chapters.push(Chapter { id: "c".into(), title: String::new(), blocks: vec![Block { id: "b".into(), text: "Да.".into(), mix: Mix { gain_db: 30.0, ..Mix::default() }, ..Default::default() }] });
         assert!(crate::speech::validate(&p).unwrap_err().contains("gain"));
+    }
+
+    #[test]
+    fn a_book_pasted_with_windows_line_endings_splits_the_same() {
+        let crlf = "Первый абзац.\r\n\r\nВторой абзац.";
+        assert_eq!(from_blank_lines("b", crlf, "Н").blocks().count(), 2, "two paragraphs with CRLF stay two blocks");
+        assert_eq!(from_text("b", crlf, "Н").blocks().count(), 2, "the paragraph split reads CRLF too");
+        assert_eq!(
+            split_text(crlf, "Н"),
+            vec![("Н".to_string(), "Первый абзац.".to_string()), ("Н".to_string(), "Второй абзац.".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_blank_line_of_spaces_or_a_non_breaking_space_separates_the_paragraphs() {
+        for text in ["A\n \nB", "A\n\u{a0}\nB"] {
+            let blocks: Vec<String> = from_blank_lines("b", text, "Н").blocks().map(|b| b.text.clone()).collect();
+            assert_eq!(blocks, vec!["A".to_string(), "B".to_string()], "{text:?}");
+            assert_eq!(from_text("b", text, "Н").blocks().count(), 2, "the paragraph split reads such a blank line too: {text:?}");
+        }
+    }
+
+    #[test]
+    fn a_replaced_text_is_split_by_the_asked_mode() {
+        let text = "Первый абзац.\n\nВторой абзац.";
+        assert_eq!(chapters_from_text(text, "paragraphs", "Н").first().map_or(0, |c| c.blocks.len()), 2);
+        assert_eq!(chapters_from_text(text, "blank", "Н").first().map_or(0, |c| c.blocks.len()), 2);
+        assert_eq!(chapters_from_text("Один\nДва", "lines", "Н").first().map_or(0, |c| c.blocks.len()), 2);
+        assert!(chapters_from_text("   ", "paragraphs", "Н").is_empty(), "an empty text clears the project");
+        assert_eq!(chapters_from_text(text, "paragraphs", "Н").len(), 1, "one chapter, as the replacing text gives");
+    }
+
+    #[test]
+    fn a_take_whose_edges_moved_is_checked_anew() {
+        let mut p = from_text("t", "Привет.", "Р");
+        p.chapters[0].blocks[0].takes.push(Take { n: 1, cut: None, qc: Some(Default::default()), ..Default::default() });
+        p.chapters[0].blocks[0].active = Some(1);
+        let mut next = p.clone();
+        reset_moved_checks(&mut next, &p);
+        assert!(next.chapters[0].blocks[0].takes[0].qc.is_some(), "an untouched take keeps its check");
+        // блок стоит failed с причиной проверки старого звука; срез изменил звук — причина уходит вместе с вердиктом
+        next.chapters[0].blocks[0].error = Some(BlockError { key: "k".into(), text: "the check heard other words".into() });
+        next.chapters[0].blocks[0].takes[0].cut = Some([0.1, 0.9]);
+        reset_moved_checks(&mut next, &p);
+        assert!(next.chapters[0].blocks[0].takes[0].qc.is_none(), "a moved cut drops the verdict about the old edges");
+        assert!(next.chapters[0].blocks[0].error.is_none(), "the failure about the old edges goes with the verdict: the block can be checked again");
+        // чужой дубль сдвинулся — причина провала активного не трогается
+        next.chapters[0].blocks[0].error = Some(BlockError { key: "k".into(), text: "x".into() });
+        next.chapters[0].blocks[0].active = Some(2);
+        next.chapters[0].blocks[0].takes.push(Take { n: 2, cut: None, qc: Some(Default::default()), ..Default::default() });
+        let was = next.clone();
+        next.chapters[0].blocks[0].takes[0].cut = Some([0.0, 0.5]);
+        reset_moved_checks(&mut next, &was);
+        assert!(next.chapters[0].blocks[0].error.is_some(), "a failure of the active take stays when another take moved");
+    }
+
+    #[test]
+    fn an_old_project_without_autoplay_keeps_it_off() {
+        let json = r#"{"kind":"speech","version":1,"name":"Book","created":0,"settings":{},"chapters":[]}"#;
+        let project: SpeechProject = serde_json::from_str(json).unwrap();
+        assert!(!project.settings.autoplay, "a project saved before the setting existed does not start playing");
     }
 }

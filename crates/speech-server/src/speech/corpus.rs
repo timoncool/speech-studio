@@ -71,8 +71,8 @@ mod tests {
     #[ignore]
     fn the_hard_phrases_read_as_pinned() {
         let root = PathBuf::from(std::env::var("SPEECH_STUDIO_ROOT").expect("SPEECH_STUDIO_ROOT"));
-        crate::set_ort_dylib_env(&root, &root).unwrap();
-        let s = crate::engines::stress::Stresser::load(&crate::engines::stress::dir(Path::new(&root.join("models")))).expect("RUAccent");
+        crate::set_ort_dylib_env(&root);
+        let s = crate::engines::stress::Stresser::load(&crate::engines::stress::dir(Path::new(&root.join("models"))), &crate::app::ort_session).expect("RUAccent");
         let mut wrong = Vec::new();
         for p in phrases() {
             let got = s.annotate(&crate::text::normalize_ru::normalize(p.text).text).expect("annotate").text;

@@ -128,7 +128,7 @@ pub async fn record_start(State(st): State<AppState>, headers: HeaderMap, body: 
     let live = body.get("live").and_then(Value::as_bool).unwrap_or(false);
     let lang = body.get("lang").and_then(Value::as_str).unwrap_or("auto").to_string();
     let engine = body.get("engine").and_then(Value::as_str).unwrap_or_default().to_string();
-    if !matches!(engine.as_str(), "" | "parakeet" | "nemotron" | "whisper") {
+    if !matches!(engine.as_str(), "" | "parakeet" | "nemotron" | "gigaam" | "whisper") {
         return refuse(StatusCode::BAD_REQUEST, "bad_engine", t!("listen-live-engine", engine = engine));
     }
     if live {
@@ -136,18 +136,32 @@ pub async fn record_start(State(st): State<AppState>, headers: HeaderMap, body: 
             return r;
         }
     }
+    // a request dropped while the microphone opens would leave it on with no recording to stop it: the opening runs to
+    // its end on its own task
     let pid = crate::platform::ids::new_id();
+    match tokio::spawn(open_recording(st.clone(), pid.clone(), device, live, lang, engine)).await {
+        Ok(r) => r,
+        Err(e) => {
+            release_microphone(&crate::listening::project_dir(&st.workspace, &pid).join("source.wav")).await;
+            refuse(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string())
+        }
+    }
+}
+
+
+async fn open_recording(st: AppState, pid: String, device: Option<String>, live: bool, lang: String, engine: String) -> Response {
     let dir = crate::listening::project_dir(&st.workspace, &pid);
     if let Err(e) = std::fs::create_dir_all(&dir) {
         return refuse(StatusCode::INTERNAL_SERVER_ERROR, "io", format!("{}: {e}", dir.display()));
     }
     let path = dir.join("source.wav");
-    match joined(tokio::task::spawn_blocking(move || crate::voices::record::start(&path, device)).await) {
+    let capture = path.clone();
+    match joined(tokio::task::spawn_blocking(move || crate::voices::record::start(&capture, device)).await) {
         Ok(Ok(())) => {
             if live {
                 let (root, models) = (st.repo_root.clone(), st.models_root.clone());
                 if let Err(e) = joined(tokio::task::spawn_blocking(move || crate::listening::live::start(&root, &models, &lang, &engine)).await).and_then(|r| r.map_err(|e| refuse(StatusCode::CONFLICT, "live_failed", e))) {
-                    let _ = tokio::task::spawn_blocking(crate::voices::record::stop).await;
+                    release_microphone(&path).await;
                     let _ = std::fs::remove_dir_all(&dir);
                     return e;
                 }
@@ -157,11 +171,23 @@ pub async fn record_start(State(st): State<AppState>, headers: HeaderMap, body: 
             Json(json!({ "pid": pid, "live": live })).into_response()
         }
         Ok(Err(e)) => {
+            release_microphone(&path).await;
             let _ = std::fs::remove_dir_all(&dir);
             refuse(StatusCode::CONFLICT, "record_failed", e)
         }
-        Err(r) => r,
+        Err(r) => {
+            release_microphone(&path).await;
+            let _ = std::fs::remove_dir_all(&dir);
+            r
+        }
     }
+}
+
+/// Releases a microphone handle left on by a failed open, without touching a recording already under way:
+/// RECORDING is set only once the capture has succeeded and the project exists, so it is empty on every error path.
+async fn release_microphone(path: &std::path::Path) {
+    let path = path.to_path_buf();
+    let _ = tokio::task::spawn_blocking(move || crate::voices::record::stop_only(&path)).await;
 }
 
 

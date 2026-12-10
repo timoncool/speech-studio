@@ -313,6 +313,10 @@ export default function ProjectSettings({ project, onChange, onClose }: { projec
           <span>{t("speech.levelPieces")} <Hint text={t("speech.levelPiecesHint")} /></span>
         </label>
         <label className="flex items-start gap-2 text-[13px] cursor-pointer">
+          <input type="checkbox" checked={!!s.autoplay} onChange={(e) => set((p) => { p.settings.autoplay = e.target.checked; })} className="mt-0.5 w-4 h-4 accent-[var(--color-accent)]" />
+          <span>{t("speech.autoplay")} <Hint text={t("speech.autoplayHint")} /></span>
+        </label>
+        <label className="flex items-start gap-2 text-[13px] cursor-pointer">
           <input type="checkbox" checked={s.room_tone || s.loudness === "acx"} disabled={s.loudness === "acx"} onChange={(e) => set((p) => { p.settings.room_tone = e.target.checked; })} className="mt-0.5 w-4 h-4 accent-[var(--color-accent)]" />
           <span>{t("speech.roomTone")} <Hint text={t("speech.roomToneHint")} /></span>
         </label>

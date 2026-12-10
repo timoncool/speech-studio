@@ -266,8 +266,12 @@ const VOICE_PACK_SHA256: &str = "682e73c189dbe9bc66fc35bc8fb29438641155957a917a7
 
 // Датасет доп-голосов (mp3+txt пары) закреплён коммитом: список и файлы одной ревизии. У mp3 (LFS) есть SHA-256,
 // у txt (обычные файлы git, по SHA-256 Hugging Face их не описывает) — точный размер.
+// Хозяин датасета переписывает историю force-push'ем, и закреплённый коммит пропадает — HF отвечает на него 404.
+// Поэтому ревизия спрашивается у HF при первом обращении к каталогу, а этот коммит остаётся запасным.
 const VOICES_DATASET: &str = "nerualdreming/russia_voices";
-const VOICES_REVISION: &str = "0269d8b31e7f522a3c4ff4cb2e096720ad764c44";
+const VOICES_REVISION: &str = "343e91b68909798d799133dadd00a016b2c0cd5d";
+/// Корень API Hugging Face; в тестах подставляется адрес поддельного сервера.
+const HF_API: &str = "https://huggingface.co";
 /// Больше этого голос датасета не бывает (самый крупный ~10 МБ).
 const VOICE_FILE_LIMIT: u64 = 64 * 1024 * 1024;
 
@@ -278,8 +282,22 @@ fn hf_client() -> Result<reqwest::blocking::Client, String> {
         .map_err(|e| format!("http: {e}"))
 }
 
-fn voice_file_url(path: &str) -> String {
-    format!("https://huggingface.co/datasets/{VOICES_DATASET}/resolve/{VOICES_REVISION}/{path}")
+fn revision_of(dataset: &serde_json::Value) -> Option<String> {
+    let sha = dataset.get("sha")?.as_str()?;
+    (sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())).then(|| sha.to_string())
+}
+
+/// Ревизия датасета из ответа HF: закреплённый коммит может быть переписан, поэтому ревизия спрашивается у HF.
+fn current_revision(client: &reqwest::blocking::Client, api: &str) -> Result<String, String> {
+    let url = format!("{api}/api/datasets/{VOICES_DATASET}");
+    let resp = client.get(&url).send().and_then(|r| r.error_for_status()).map_err(|e| format!("{url}: {e}"))?;
+    let v: serde_json::Value = resp.json().map_err(|e| format!("{url}: {e}"))?;
+    revision_of(&v).ok_or_else(|| format!("{url}: no commit in the answer"))
+}
+
+/// Файл датасета по ревизии, с которой собран каталог.
+fn file_url(api: &str, path: &str, revision: &str) -> String {
+    format!("{api}/datasets/{VOICES_DATASET}/resolve/{revision}/{path}")
 }
 
 /// Следующая страница списка файлов HF: заголовок `Link: <…>; rel="next"`.
@@ -312,30 +330,83 @@ fn files_of(items: &[serde_json::Value]) -> std::collections::HashMap<&str, (u64
 
 /// Голоса каталога: строки metadata.jsonl, обогащённые списком файлов датасета — размер и SHA-256 аудио (mp3 или wav)
 /// и размер txt рядом. Строка без своего аудиофайла в датасете в каталог не попадает.
-fn voices_of(items: &[serde_json::Value], meta: &[serde_json::Value]) -> Vec<serde_json::Value> {
+#[derive(Debug)]
+struct VoiceMetadata {
+    file: String,
+    name: Option<String>,
+    gender: Option<String>,
+    age_group: Option<String>,
+    language: Option<String>,
+    description: Option<String>,
+    duration_s: Option<f64>,
+    birth_year: Option<u32>,
+}
+
+impl VoiceMetadata {
+    /// Read a metadata row field by field: a value of the wrong type is absent for that field, never a reason to
+    /// drop the voice. Only the audio file name is required to be a string.
+    fn from_json(row: &serde_json::Value) -> Option<Self> {
+        let file = row.get("file")?.as_str()?.trim().to_string();
+        let text = |key: &str| row.get(key).and_then(|v| v.as_str()).map(str::to_string);
+        let number = |key: &str| match row.get(key) {
+            Some(serde_json::Value::Number(n)) => n.as_f64(),
+            Some(serde_json::Value::String(s)) => s.trim().parse::<f64>().ok(),
+            _ => None,
+        };
+        let year = number("birth_year").and_then(|n| {
+            (n.fract() == 0.0 && n >= 0.0 && n <= u32::MAX as f64).then_some(n as u32)
+        });
+        Some(Self {
+            file,
+            name: text("name"),
+            gender: text("gender"),
+            age_group: text("age_group"),
+            language: text("language"),
+            description: text("description"),
+            duration_s: number("duration_s"),
+            birth_year: year,
+        })
+    }
+}
+
+fn text_field(value: Option<&str>) -> serde_json::Value {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or(serde_json::Value::Null, |s| serde_json::Value::String(s.to_string()))
+}
+
+fn lower_field(value: Option<&str>) -> serde_json::Value {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or(serde_json::Value::Null, |s| serde_json::Value::String(s.to_ascii_lowercase()))
+}
+
+fn voices_of(items: &[serde_json::Value], meta: &[VoiceMetadata], api: &str, revision: &str) -> Vec<serde_json::Value> {
     let files = files_of(items);
     let mut voices: Vec<serde_json::Value> = meta
         .iter()
         .filter_map(|row| {
-            let file = row.get("file")?.as_str()?;
+            let file = row.file.trim();
             if file.contains('/') || file.contains('\\') || file.contains("..") {
                 return None;
             }
             let (size, sha256) = files.get(file).copied()?;
             let name = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
             let txt_size = files.get(format!("{name}.txt").as_str()).map(|(s, _)| *s);
-            let field = |k: &str| row.get(k).cloned().unwrap_or(serde_json::Value::Null);
+            let display_name = row.name.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(name);
             Some(serde_json::json!({
                 "name": name,
                 "file": file,
-                "displayName": row.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or(name),
-                "gender": field("gender"),
-                "age_group": field("age_group"),
-                "language": field("language"),
-                "description": field("description"),
-                "duration_s": field("duration_s"),
-                "birth_year": field("birth_year"),
-                "url": voice_file_url(file),
+                "displayName": display_name,
+                "gender": lower_field(row.gender.as_deref()),
+                "age_group": lower_field(row.age_group.as_deref()),
+                "language": lower_field(row.language.as_deref()),
+                "description": text_field(row.description.as_deref()),
+                "duration_s": row.duration_s.filter(|d| d.is_finite() && *d >= 0.0),
+                "birth_year": row.birth_year,
+                "url": file_url(api, file, revision),
                 "size": size,
                 "sha256": sha256,
                 "txt_size": txt_size,
@@ -348,8 +419,8 @@ fn voices_of(items: &[serde_json::Value], meta: &[serde_json::Value]) -> Vec<ser
 
 /// Строки metadata.jsonl датасета (обычный файл git): по строке на голос. Битые строки пропускаются (ревизия
 /// закреплена, но лучше отдать остальной каталог, чем уронить весь).
-fn fetch_metadata(client: &reqwest::blocking::Client) -> Result<Vec<serde_json::Value>, String> {
-    let url = voice_file_url("metadata.jsonl");
+fn fetch_metadata(client: &reqwest::blocking::Client, api: &str, revision: &str) -> Result<Vec<VoiceMetadata>, String> {
+    let url = file_url(api, "metadata.jsonl", revision);
     let text = client
         .get(&url)
         .send()
@@ -360,12 +431,12 @@ fn fetch_metadata(client: &reqwest::blocking::Client) -> Result<Vec<serde_json::
     Ok(metadata_rows(&text))
 }
 
-fn metadata_rows(text: &str) -> Vec<serde_json::Value> {
+fn metadata_rows(text: &str) -> Vec<VoiceMetadata> {
     text.lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .filter_map(|line| match serde_json::from_str::<serde_json::Value>(line) {
-            Ok(v) => Some(v),
+            Ok(v) => VoiceMetadata::from_json(&v),
             Err(e) => {
                 tracing::warn!("voices catalog: a metadata line is not JSON, skipped: {e}");
                 None
@@ -412,35 +483,64 @@ pub fn filter_catalog(voices: &[serde_json::Value], f: &CatalogFilter) -> Vec<se
         .collect()
 }
 
-fn catalog_cache() -> &'static std::sync::Mutex<Option<serde_json::Value>> {
-    static CACHE: OnceLock<std::sync::Mutex<Option<serde_json::Value>>> = OnceLock::new();
+/// Каталог и ревизия, по которой он собран: файлы скачиваются по этой же ревизии, даже если следующий запрос каталога
+/// успел увидеть новый коммит.
+#[derive(Clone)]
+struct CachedCatalog {
+    voices: serde_json::Value,
+    revision: String,
+}
+
+fn catalog_cache() -> &'static std::sync::Mutex<Option<CachedCatalog>> {
+    static CACHE: OnceLock<std::sync::Mutex<Option<CachedCatalog>>> = OnceLock::new();
     CACHE.get_or_init(|| std::sync::Mutex::new(None))
 }
 
-/// Каталог доп-голосов из HF-датасета закреплённой ревизии: по строке metadata.jsonl на голос
-/// ({name, file, displayName, gender, age_group, language, description, duration_s, birth_year, url, size, sha256,
-/// txt_size}), размер и SHA-256 аудио — из списка файлов датасета. Ревизия не меняется, поэтому удачный ответ живёт
-/// до конца процесса; неудачный не запоминается.
-pub fn catalog() -> Result<serde_json::Value, String> {
-    if let Some(v) = catalog_cache().lock().unwrap_or_else(|e| e.into_inner()).clone() {
-        return Ok(v);
-    }
-    let client = hf_client()?;
-    let mut url = Some(format!("https://huggingface.co/api/datasets/{VOICES_DATASET}/tree/{VOICES_REVISION}?recursive=1"));
+/// Каталог с `api` (HF или поддельный сервер в тестах): ревизия спрашивается у него, запасная — закреплённый коммит.
+fn fetch_catalog(client: &reqwest::blocking::Client, api: &str) -> Result<(serde_json::Value, String), String> {
+    let (revision, cause) = match current_revision(client, api) {
+        Ok(revision) => (revision, None),
+        Err(e) => {
+            tracing::warn!("voices: the dataset revision is not asked for ({e}); the pinned commit is tried");
+            (VOICES_REVISION.to_string(), Some(e))
+        }
+    };
+    // when the revision lookup failed, the cause goes back to the window with whatever failed next
+    let note = |error: String| match &cause {
+        Some(cause) => format!("{error}; the dataset revision was not read: {cause}"),
+        None => error,
+    };
+    let mut url = Some(format!("{api}/api/datasets/{VOICES_DATASET}/tree/{revision}?recursive=1"));
     let mut items: Vec<serde_json::Value> = Vec::new();
     while let Some(page) = url.take() {
-        let resp = client.get(&page).send().and_then(|r| r.error_for_status()).map_err(|e| format!("{page}: {e}"))?;
+        let resp = client.get(&page).send().and_then(|r| r.error_for_status()).map_err(|e| note(format!("{page}: {e}")))?;
         url = next_page(resp.headers());
-        let chunk: Vec<serde_json::Value> = resp.json().map_err(|e| t!("voices-not-file-list", page = page.clone(), error = e.to_string()))?;
+        let chunk: Vec<serde_json::Value> = resp.json().map_err(|e| note(t!("voices-not-file-list", page = page.clone(), error = e.to_string())))?;
         items.extend(chunk);
         if items.len() > 100_000 {
-            return Err(t!("voices-list-endless", page = page.clone()));
+            return Err(note(t!("voices-list-endless", page = page.clone())));
         }
     }
-    let meta = fetch_metadata(&client)?;
-    let v = serde_json::json!({ "voices": voices_of(&items, &meta) });
-    *catalog_cache().lock().unwrap_or_else(|e| e.into_inner()) = Some(v.clone());
-    Ok(v)
+    let meta = fetch_metadata(client, api, &revision).map_err(note)?;
+    let v = serde_json::json!({ "voices": voices_of(&items, &meta, api, &revision), "revision": revision });
+    Ok((v, revision))
+}
+
+fn catalog_with_revision() -> Result<(serde_json::Value, String), String> {
+    if let Some(cached) = catalog_cache().lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return Ok((cached.voices, cached.revision));
+    }
+    let client = hf_client()?;
+    let (v, revision) = fetch_catalog(&client, HF_API)?;
+    *catalog_cache().lock().unwrap_or_else(|e| e.into_inner()) = Some(CachedCatalog { voices: v.clone(), revision: revision.clone() });
+    Ok((v, revision))
+}
+
+/// Каталог доп-голосов из HF-датасета: по строке metadata.jsonl на голос ({name, file, displayName, gender,
+/// age_group, language, description, duration_s, birth_year, url, size, sha256, txt_size}), размер и SHA-256 аудио —
+/// из списка файлов датасета. Удачный ответ живёт до конца процесса; неудачный не запоминается.
+pub fn catalog() -> Result<serde_json::Value, String> {
+    catalog_with_revision().map(|(voices, _)| voices)
 }
 
 fn fetch_checked(
@@ -452,7 +552,17 @@ fn fetch_checked(
     progress: &dyn Fn(u64),
 ) -> Result<(), String> {
     use std::io::{Read, Write};
-    let part = dest.with_extension(format!("{}.part", dest.extension().and_then(|e| e.to_str()).unwrap_or("")));
+    // a part belongs to one dataset revision: the same transcript path in another revision is other content, and a part
+    // kept across revisions would be mixed with (or published as) the wrong one
+    let ext = dest.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let revision = url.split("/resolve/").nth(1).and_then(|rest| rest.split('/').next()).unwrap_or("pinned");
+    let part = dest.with_extension(format!("{ext}.{revision}.part"));
+    // a part of the naming from before the revision was in it belongs to no known revision: it is never resumed,
+    // so it is dropped here instead of staying as litter
+    let legacy = dest.with_extension(format!("{ext}.part"));
+    if legacy != part {
+        let _ = std::fs::remove_file(&legacy);
+    }
     // a dropped connection is taken up again where it stopped, a few times; the part stays for the next try too
     let mut tries = 0;
     loop {
@@ -522,12 +632,35 @@ fn fetch_checked(
 /// How many times a download that broke off is taken up again before it is given up.
 const FETCH_TRIES: u32 = 3;
 
-/// Скачать один голос датасета (mp3 + txt, если он есть) в каталог голосов, сверив с каталогом закреплённой ревизии.
+/// Части файлов, названные до того, как ревизия вошла в их имя, не принадлежат ни одной известной ревизии: сметаются
+/// при загрузке голосов, чтобы не оставаться мусором навсегда.
+fn sweep_legacy_parts(dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(stem) = name.strip_suffix(".part") else { continue };
+        // у текущей части после расширения идёт ревизия (коммит или "pinned"), у старой — только расширение
+        let named = stem.rsplit('.').next().is_some_and(|s| s == "pinned" || (s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())));
+        if !named {
+            if let Err(e) = std::fs::remove_file(entry.path()) {
+                tracing::warn!("{}: a part of an earlier naming is not removed: {e}", entry.path().display());
+            }
+        }
+    }
+}
+
+/// Скачать один голос датасета (mp3 + txt, если он есть) в каталог голосов, сверив с каталогом ревизии, с которой он собран.
 pub fn fetch_voice(dir: &std::path::Path, name: &str) -> Result<(), String> {
     if name.is_empty() || name.contains("..") || name.contains('/') || name.contains('\\') {
         return Err(t!("voices-bad-name"));
     }
-    let catalog = catalog()?;
+    let (catalog, revision) = catalog_with_revision()?;
+    let client = hf_client()?;
+    fetch_voice_at(dir, name, &catalog, &revision, &client, HF_API)
+}
+
+fn fetch_voice_at(dir: &std::path::Path, name: &str, catalog: &serde_json::Value, revision: &str, client: &reqwest::blocking::Client, api: &str) -> Result<(), String> {
     let entry = catalog["voices"]
         .as_array()
         .into_iter()
@@ -540,15 +673,17 @@ pub fn fetch_voice(dir: &std::path::Path, name: &str) -> Result<(), String> {
     // mp3 lives in LFS and carries a SHA-256; the few wav do too; a file without one is checked by size alone
     let sha256 = entry["sha256"].as_str();
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let client = hf_client()?;
+    sweep_legacy_parts(dir);
     let base = std::path::Path::new(name).file_name().and_then(|s| s.to_str()).unwrap_or(name);
     let ext = std::path::Path::new(file).extension().and_then(|e| e.to_str()).unwrap_or("mp3");
-    fetch_checked(&client, &voice_file_url(file), &dir.join(format!("{base}.{ext}")), size, sha256, &|_| {})?;
+    // the entry carries the URL of the revision its catalog was built from; the text file is asked for by that revision
+    let audio = entry["url"].as_str().map(str::to_string).unwrap_or_else(|| file_url(api, file, revision));
+    fetch_checked(client, &audio, &dir.join(format!("{base}.{ext}")), size, sha256, &|_| {})?;
     if let Some(txt) = entry["txt_size"].as_u64() {
         if txt > VOICE_FILE_LIMIT {
             return Err(t!("voices-bad-size", name = format!("{name}.txt")));
         }
-        fetch_checked(&client, &voice_file_url(&format!("{name}.txt")), &dir.join(format!("{base}.txt")), txt, None, &|_| {})?;
+        fetch_checked(client, &file_url(api, &format!("{name}.txt"), revision), &dir.join(format!("{base}.txt")), txt, None, &|_| {})?;
     }
     Ok(())
 }
@@ -557,6 +692,7 @@ pub fn fetch_voice(dir: &std::path::Path, name: &str) -> Result<(), String> {
 /// пары). Прогресс -> cb. Пак, который уже лежит у другой программы timoncool (Dub Studio), берётся у неё без закачки.
 pub fn download_pack(dir: &std::path::Path, cb: &dyn Fn(serde_json::Value)) -> Result<serde_json::Value, String> {
     std::fs::create_dir_all(dir).map_err(|e| t!("common-create-dir", path = dir.display().to_string(), error = e.to_string()))?;
+    sweep_legacy_parts(dir);
     if let Some(app) = take_pack_from_neighbor(dir) {
         let count = pack_files().count();
         let msg = if app.is_empty() { t!("voices-pack-done", count = count) } else { t!("voices-pack-taken", count = count, app = crate::setup::program_name(&app).to_string()) };
@@ -646,12 +782,125 @@ mod tests {
 
     #[test]
     fn voice_downloads_are_pinned_to_a_commit() {
-        for url in [VOICE_PACK_URL.to_string(), voice_file_url("RU_Female_x.mp3")] {
+        // The urls of a process that has not asked HF yet use the pinned commit: no branch name, always a commit.
+        for url in [VOICE_PACK_URL.to_string(), file_url(HF_API, "RU_Female_x.mp3", VOICES_REVISION)] {
             assert!(!url.contains("/resolve/main/"), "{url}");
             let rev = url.split("/resolve/").nth(1).and_then(|r| r.split('/').next()).unwrap_or_default();
             assert!(rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit()), "{url}");
         }
         assert_eq!(VOICE_PACK_SHA256.len(), 64);
+    }
+
+    #[test]
+    fn the_dataset_revision_is_the_commit_of_the_answer_never_the_name_of_a_branch() {
+        let answer = serde_json::json!({ "id": "nerualdreming/russia_voices", "sha": "343e91b68909798d799133dadd00a016b2c0cd5d" });
+        assert_eq!(revision_of(&answer).as_deref(), Some("343e91b68909798d799133dadd00a016b2c0cd5d"));
+        assert_eq!(revision_of(&serde_json::json!({ "sha": "main" })), None);
+        assert_eq!(revision_of(&serde_json::json!({ "sha": "343e91b" })), None);
+        assert_eq!(revision_of(&serde_json::json!({})), None);
+        // the pinned commit is the fallback when HF is not asked: it must be a commit, not a branch
+        assert!(VOICES_REVISION.len() == 40 && VOICES_REVISION.bytes().all(|b| b.is_ascii_hexdigit()), "{VOICES_REVISION}");
+        assert!(file_url(HF_API, "RU_Female_x.mp3", VOICES_REVISION).contains(VOICES_REVISION));
+    }
+
+    /// The catalog is built at the revision the API answers with, and the voice's audio and text are asked for
+    /// by that same revision — the list, metadata.jsonl and the files are of one commit.
+    #[test]
+    fn the_catalog_and_the_download_share_the_revision_the_api_answered_with() {
+        use dub_llm::test_http::{serve, Reply};
+        let rev = "c".repeat(40);
+        let info = serde_json::json!({"id": "nerualdreming/russia_voices", "sha": rev}).to_string();
+        let tree = serde_json::json!([
+            {"type":"file","size":11,"path":"RU_X.mp3"},
+            {"type":"file","size":5,"path":"RU_X.txt"},
+        ]).to_string();
+        let meta = "{\"file\":\"RU_X.mp3\",\"name\":\"X\",\"gender\":\"female\",\"language\":\"ru\"}\n";
+        let server = serve(vec![
+            Reply::json(200, &info),
+            Reply::json(200, &tree),
+            Reply::bytes(200, "text/plain", meta.as_bytes().to_vec()),
+            Reply::bytes(200, "audio/mpeg", b"voice bytes".to_vec()),
+            Reply::bytes(200, "text/plain", b"words".to_vec()),
+        ]);
+        let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
+        let base = server.base();
+        let (catalog, revision) = fetch_catalog(&client, &base).unwrap();
+        assert_eq!(revision, rev);
+        assert_eq!(catalog["revision"].as_str(), Some(rev.as_str()));
+        let voice = &catalog["voices"][0];
+        assert_eq!(voice["name"], "RU_X");
+        assert!(voice["url"].as_str().unwrap().contains(&format!("/resolve/{rev}/")), "{}", voice["url"]);
+        let dir = tempfile::tempdir().unwrap();
+        fetch_voice_at(dir.path(), "RU_X", &catalog, &revision, &client, &base).unwrap();
+        assert_eq!(std::fs::read(dir.path().join("RU_X.mp3")).unwrap(), b"voice bytes");
+        assert_eq!(std::fs::read(dir.path().join("RU_X.txt")).unwrap(), b"words");
+        for (i, tail) in [
+            (0, "/api/datasets/nerualdreming/russia_voices".to_string()),
+            (1, format!("/tree/{rev}?recursive=1")),
+            (2, format!("/resolve/{rev}/metadata.jsonl")),
+            (3, format!("/resolve/{rev}/RU_X.mp3")),
+            (4, format!("/resolve/{rev}/RU_X.txt")),
+        ] {
+            let request = server.request(i);
+            assert!(request.contains(&tail), "request {i} misses {tail}: {}", request.lines().next().unwrap_or(""));
+        }
+    }
+
+    /// When the API does not answer the revision lookup, the pinned commit is used for the list, metadata and files;
+    /// when the fallback fails too, its cause goes back with the error.
+    #[test]
+    fn the_pinned_commit_is_the_fallback_when_the_lookup_fails() {
+        use dub_llm::test_http::{serve, Reply};
+        let tree = serde_json::json!([{"type":"file","size":11,"path":"RU_Y.mp3"}]).to_string();
+        let meta = "{\"file\":\"RU_Y.mp3\",\"name\":\"Y\"}\n";
+        let server = serve(vec![
+            Reply::json(500, "{\"error\":\"down\"}"),
+            Reply::json(200, &tree),
+            Reply::bytes(200, "text/plain", meta.as_bytes().to_vec()),
+        ]);
+        let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
+        let (catalog, revision) = fetch_catalog(&client, &server.base()).unwrap();
+        assert_eq!(revision, VOICES_REVISION);
+        assert_eq!(catalog["revision"].as_str(), Some(VOICES_REVISION));
+        assert!(catalog["voices"][0]["url"].as_str().unwrap().contains(VOICES_REVISION));
+        assert!(server.request(1).contains(&format!("/tree/{VOICES_REVISION}?recursive=1")));
+        assert!(server.request(2).contains(&format!("/resolve/{VOICES_REVISION}/metadata.jsonl")));
+
+        let failing = serve(vec![Reply::json(500, "{}"), Reply::json(500, "{}")]);
+        let err = fetch_catalog(&client, &failing.base()).unwrap_err();
+        assert!(err.contains("the dataset revision was not read"), "{err}");
+    }
+
+    /// A part of the naming from before the revision was in it can never be resumed: it is dropped, not published.
+    #[test]
+    fn a_part_of_the_naming_before_revisions_is_dropped() {
+        use dub_llm::test_http::{serve, Reply};
+        let body = b"voice bytes!".to_vec();
+        let server = serve(vec![Reply::bytes(200, "audio/mpeg", body.clone())]);
+        let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("v.mp3");
+        // the old part has the file's length, so only its name keeps it from being published
+        std::fs::write(dir.path().join("v.mp3.part"), b"old naming!").unwrap();
+        fetch_checked(&client, &format!("{}/resolve/{}/v", server.base(), "b".repeat(40)), &dest, body.len() as u64, None, &|_| {}).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        assert!(!dir.path().join("v.mp3.part").exists(), "the part of the earlier naming is dropped");
+    }
+
+    /// The sweep keeps the parts of current revisions (and "pinned") and drops only the earlier naming.
+    #[test]
+    fn parts_of_an_earlier_naming_are_swept_but_current_ones_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let rev = "e".repeat(40);
+        std::fs::write(dir.path().join("a.mp3.part"), b"x").unwrap();
+        std::fs::write(dir.path().join(format!("b.mp3.{rev}.part")), b"x").unwrap();
+        std::fs::write(dir.path().join("c.mp3.pinned.part"), b"x").unwrap();
+        std::fs::write(dir.path().join("d.txt"), b"x").unwrap();
+        sweep_legacy_parts(dir.path());
+        assert!(!dir.path().join("a.mp3.part").exists());
+        assert!(dir.path().join(format!("b.mp3.{rev}.part")).exists());
+        assert!(dir.path().join("c.mp3.pinned.part").exists());
+        assert!(dir.path().join("d.txt").exists());
     }
 
     #[test]
@@ -669,7 +918,7 @@ mod tests {
             "not json, skipped\n",
             "{\"file\":\"RU_Missing.mp3\",\"name\":\"Gone\",\"gender\":\"male\"}\n",
         ));
-        let v = voices_of(&items, &meta);
+        let v = voices_of(&items, &meta, HF_API, VOICES_REVISION);
         let by = |name: &str| v.iter().find(|x| x["name"] == name).unwrap_or_else(|| panic!("{name} not in {v:?}"));
         assert_eq!(v.len(), 3, "a metadata row whose audio is not in the dataset is dropped: {v:?}");
         let a = by("RU_Female_abramova_oljga");
@@ -686,6 +935,30 @@ mod tests {
         assert_eq!(next_page(&reqwest::header::HeaderMap::new()), None);
     }
 
+    /// metadata.jsonl is read field by field: broken lines and objects without their audio file never reach the
+    /// catalog, a field of a wrong type is absent for that field alone, and the exposed fields are normalized.
+    #[test]
+    fn metadata_jsonl_is_parsed_as_voice_rows_and_normalized_for_the_catalog() {
+        let rows = metadata_rows(concat!(
+            "{\"file\":\"RU_X.mp3\",\"name\":\"  Anna  \",\"gender\":\" Female \",\"age_group\":\" Adult \",\"language\":\"RU\",\"description\":\"  calm narrator  \",\"duration_s\":25.8,\"birth_year\":1970}\n",
+            "{\"file\":\"RU_Y.mp3\",\"name\":123,\"gender\":\" Female \",\"age_group\":\" Adult \",\"language\":\"RU\",\"description\":false,\"duration_s\":\"25.8\",\"birth_year\":\"1970\"}\n",
+            "not json, skipped\n",
+            "{\"name\":\"missing file\"}\n",
+            "[\"not\",\"an\",\"object\"]\n",
+        ));
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].file.as_str(), rows[0].duration_s, rows[0].birth_year), ("RU_X.mp3", Some(25.8), Some(1970)));
+        assert_eq!((rows[1].name.is_none(), rows[1].description.is_none(), rows[1].duration_s, rows[1].birth_year), (true, true, Some(25.8), Some(1970)));
+        let items = ["RU_X.mp3", "RU_Y.mp3"].iter().map(|path| serde_json::json!({"type":"file","size":5,"lfs":{"oid":"aa","size":5},"path":path})).collect::<Vec<_>>();
+        let v = voices_of(&items, &rows, HF_API, VOICES_REVISION);
+        assert_eq!(v.len(), 2);
+        let voice = v.iter().find(|x| x["name"] == "RU_X").unwrap();
+        assert_eq!((voice["displayName"].as_str(), voice["gender"].as_str(), voice["age_group"].as_str(), voice["language"].as_str()), (Some("Anna"), Some("female"), Some("adult"), Some("ru")));
+        assert_eq!((voice["description"].as_str(), voice["duration_s"].as_f64(), voice["birth_year"].as_u64()), (Some("calm narrator"), Some(25.8), Some(1970)));
+        let tolerant = v.iter().find(|x| x["name"] == "RU_Y").unwrap();
+        assert_eq!((tolerant["displayName"].as_str(), tolerant["description"].clone(), tolerant["duration_s"].as_f64(), tolerant["birth_year"].as_u64()), (Some("RU_Y"), serde_json::Value::Null, Some(25.8), Some(1970)));
+    }
+
     #[test]
     fn the_catalog_filters_by_the_metadata_fields() {
         let meta = metadata_rows(concat!(
@@ -697,7 +970,7 @@ mod tests {
             .iter()
             .map(|n| serde_json::json!({"type":"file","size":5,"lfs":{"oid":"aa","size":5},"path":format!("{n}.mp3")}))
             .collect();
-        let all = voices_of(&items, &meta);
+        let all = voices_of(&items, &meta, HF_API, VOICES_REVISION);
         let names = |f: &CatalogFilter| filter_catalog(&all, f).iter().map(|v| v["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         assert_eq!(names(&CatalogFilter { gender: Some("female".into()), age_group: Some("child".into()), language: Some("ru".into()), ..Default::default() }), ["RU_Female_child"]);
         assert_eq!(names(&CatalogFilter { min_duration: Some(10.0), ..Default::default() }), ["EN_Male_adult", "RU_Female_adult"]);
@@ -737,8 +1010,8 @@ mod tests {
         let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("v.mp3");
-        std::fs::write(dir.path().join("v.mp3.part"), &body[..10]).unwrap();
-        fetch_checked(&client, &format!("{}/v", server.base()), &dest, body.len() as u64, None, &|_| {}).unwrap();
+        std::fs::write(dir.path().join("v.mp3.0123456789abcdef0123456789abcdef01234567.part"), &body[..10]).unwrap();
+        fetch_checked(&client, &format!("{}/resolve/0123456789abcdef0123456789abcdef01234567/v", server.base()), &dest, body.len() as u64, None, &|_| {}).unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), body);
     }
 
@@ -751,8 +1024,24 @@ mod tests {
         let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("v.mp3");
-        std::fs::write(dir.path().join("v.mp3.part"), &body).unwrap();
-        fetch_checked(&client, &format!("{}/v", server.base()), &dest, body.len() as u64, None, &|_| {}).unwrap();
+        std::fs::write(dir.path().join("v.mp3.0123456789abcdef0123456789abcdef01234567.part"), &body).unwrap();
+        fetch_checked(&client, &format!("{}/resolve/0123456789abcdef0123456789abcdef01234567/v", server.base()), &dest, body.len() as u64, None, &|_| {}).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+    }
+
+    #[test]
+    fn a_part_of_another_revision_is_not_taken_for_this_one() {
+        use dub_llm::test_http::{serve, Reply};
+        let body = b"new revision bytes".to_vec();
+        let server = serve(vec![Reply::bytes(200, "audio/mpeg", body.clone())]);
+        let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("v.mp3");
+        let old_rev = "a".repeat(40);
+        let new_rev = "b".repeat(40);
+        // the old part has the same length as the new file, so only the revision in its name keeps it from being published
+        std::fs::write(dir.path().join(format!("v.mp3.{old_rev}.part")), b"old revision bytes").unwrap();
+        fetch_checked(&client, &format!("{}/resolve/{new_rev}/v", server.base()), &dest, body.len() as u64, None, &|_| {}).unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), body);
     }
 
@@ -765,8 +1054,8 @@ mod tests {
         let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("v.mp3");
-        std::fs::write(dir.path().join("v.mp3.part"), b"an earlier and longer version of this voice").unwrap();
-        fetch_checked(&client, &format!("{}/v", server.base()), &dest, body.len() as u64, None, &|_| {}).unwrap();
+        std::fs::write(dir.path().join("v.mp3.0123456789abcdef0123456789abcdef01234567.part"), b"an earlier and longer version of this voice").unwrap();
+        fetch_checked(&client, &format!("{}/resolve/0123456789abcdef0123456789abcdef01234567/v", server.base()), &dest, body.len() as u64, None, &|_| {}).unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), body);
     }
 

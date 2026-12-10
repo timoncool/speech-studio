@@ -76,6 +76,18 @@ export default function QualitySection() {
             {IDLE_MINUTES.map((m) => <option key={m} value={m}>{m === "0" ? t("prefs.idleNever") : t("prefs.idleMinutes", { n: Number(m) })}</option>)}
           </select>
         </div>
+        <div className="mt-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)]/40">
+          <SettingSwitch icon={MemoryStick} label={t("prefs.keepTts")} hint={t("prefs.keepTtsHint")} tip={t("prefs.keepTtsHint")}
+            on={(sel?.tts_keep_loaded ?? "0") === "1"} busy={saving === "tts_keep_loaded"} disabled={!sel || saving !== null}
+            onToggle={() => {
+              if (!sel || saving) return;
+              const next = (sel.tts_keep_loaded ?? "0") === "1" ? "0" : "1";
+              setSaving("tts_keep_loaded");
+              setError(null);
+              api.setSelection("tts_keep_loaded", next).then(setSel,
+                (er: unknown) => setError(t("prefs.saveFailed", { error: er instanceof Error ? er.message : String(er) }))).finally(() => setSaving(null));
+            }} />
+        </div>
       </section>
       {group(t("prefs.diagnostics"), DIAGNOSTICS)}
       <DiagnosticsPanel />

@@ -1,0 +1,113 @@
+//! Ядро подготовки текста к движку: словарь, нормализация, ударения и адаптер разметки синтеза. Speech Studio
+//! вызывает это же ядро для `POST /text/prepare`, и компаньон готовит текст той же функцией — результат
+//! одинаков по построению.
+
+use crate::catalog;
+
+pub fn adapter(engine: &str) -> speech_text::adapter::Adapter {
+    match engine {
+        catalog::DRAMA_TTS => speech_text::adapter::Adapter::Drama,
+        crate::supertonic::ENGINE => speech_text::adapter::Adapter::Plain {
+            acute: true,
+            own: speech_text::adapter::SUPERTONIC_TAGS[0].1,
+        },
+        crate::qwen::ENGINE_STRESS => speech_text::adapter::Adapter::Plain { acute: true, own: &[] },
+        crate::qwen::ENGINE => speech_text::adapter::Adapter::Plain { acute: false, own: &[] },
+        crate::audio8::ENGINE => speech_text::adapter::Adapter::Plain { acute: false, own: &[] },
+        _ => speech_text::adapter::Adapter::Higgs,
+    }
+}
+
+pub struct Opts<'a> {
+    pub lang: &'a str,
+    pub voice: Option<&'a str>,
+    pub engine: &'a str,
+    pub entries: &'a [speech_text::pron_dict::Entry],
+    pub normalize: bool,
+    pub normalize_off: &'a [String],
+    pub stress: bool,
+}
+
+impl<'a> Opts<'a> {
+    pub fn rules(&self) -> speech_text::prep::Opts<'a> {
+        speech_text::prep::Opts {
+            lang: self.lang,
+            voice: self.voice,
+            engine: self.engine,
+            entries: self.entries,
+            normalize: self.normalize,
+            normalize_off: self.normalize_off,
+        }
+    }
+}
+
+/// Текст через словарь, нормализацию, ударения (`annotate`) и адаптер движка. `ignored.stress` говорит, дошли ли
+/// метки ударения до движка: ручные метки учитываются только движками, которые их читают (`reads.stress`).
+pub fn prepare(
+    text: &str,
+    o: &Opts,
+    annotate: impl FnOnce(&str) -> Result<speech_text::stress::Stressed, String>,
+) -> Result<speech_text::prep::Prepared, String> {
+    let mut draft = speech_text::prep::prepare(text, &o.rules());
+    if draft.lang == "ru" && o.stress {
+        let stressed = annotate(&draft.prepared.text)?;
+        draft.apply_stress(stressed);
+    }
+    let manual_stress = draft.manual_stress;
+    let mut prepared = draft.finish(adapter(o.engine));
+    prepared.ignored.stress = manual_stress && !catalog::get(o.engine).is_some_and(|e| e.reads.stress);
+    Ok(prepared)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use speech_text::adapter::Adapter;
+
+    /// Имитация рантайма: `Stressed.text` держит ручную метку «+» перед гласной (как `Rules::render`), а адаптер
+    /// движка превращает её в свой знак (или снимает её).
+    fn stressed(text: &str) -> Result<speech_text::stress::Stressed, String> {
+        Ok(speech_text::stress::Stressed { text: text.into(), words: Vec::new() })
+    }
+
+    fn opts<'a>(lang: &'a str, engine: &'a str, stress: bool) -> Opts<'a> {
+        Opts {
+            lang,
+            voice: None,
+            engine,
+            entries: &[],
+            normalize: false,
+            normalize_off: &[],
+            stress,
+        }
+    }
+
+    #[test]
+    fn the_stress_adapter_engine_reads_marks_the_rest_drops_them() {
+        let p = prepare("Он зашёл в з+амок.", &opts("ru", crate::qwen::ENGINE_STRESS, true), stressed).unwrap();
+        assert!(!p.ignored.stress, "{:?}", p.ignored);
+        assert!(p.engine_text.contains("за\u{301}мок"), "{}", p.engine_text);
+        let p = prepare("Он зашёл в з+амок.", &opts("ru", crate::qwen::ENGINE, true), stressed).unwrap();
+        assert!(p.ignored.stress, "{:?}", p.ignored);
+        assert!(p.engine_text.contains("замок") && !p.engine_text.contains('+'), "{}", p.engine_text);
+    }
+
+    #[test]
+    fn without_stress_the_annotator_is_never_called() {
+        let p = prepare(
+            "Он зашёл в з+амок.",
+            &opts("ru", crate::qwen::ENGINE_STRESS, false),
+            |_| panic!("annotate must not run with stress: false"),
+        )
+        .unwrap();
+        assert!(p.engine_text.contains("за\u{301}мок"), "{}", p.engine_text);
+    }
+
+    #[test]
+    fn each_engine_gets_its_own_adapter() {
+        assert!(matches!(adapter("supertonic"), Adapter::Plain { acute: true, .. }));
+        assert!(matches!(adapter("drama3"), Adapter::Drama));
+        assert!(matches!(adapter("unknown"), Adapter::Higgs));
+        assert!(matches!(adapter(crate::audio8::ENGINE), Adapter::Plain { acute: false, .. }));
+    }
+}

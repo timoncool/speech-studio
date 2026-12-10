@@ -1,0 +1,22 @@
+[package]
+name = "speech-text"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Text preparation for speech synthesis: markup, adapters, SSML, pronunciation dictionary, stress"
+
+[dependencies]
+speech-i18n = { path = "../speech-i18n" }
+speech-sys = { path = "../speech-sys" }
+dub-core = { git = "https://github.com/timoncool/dub-studio", rev = "c0cf76214fcc6faf36742fdbc115539dfce7e323", features = ["ort"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "tracing", "api-31", "cuda"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+regex = "1"
+fancy-regex = "0.20"
+fst = "0.4"
+tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
+flate2 = "1"
+tempfile = "3"
+uuid = { version = "1", features = ["v4"] }
+blake3 = "1"

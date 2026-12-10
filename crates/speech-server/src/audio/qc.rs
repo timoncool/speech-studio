@@ -59,17 +59,41 @@ impl Check {
     }
 }
 
+/// A combining mark: a diacritic written apart from its letter. Not a word of its own, but a letter of the word it sits on.
+fn is_combining(c: char) -> bool {
+    ('\u{0300}'..='\u{036f}').contains(&c)
+}
+
+/// The words of a text for counting: the stress mark the engine was given is left out.
 pub fn normalize(text: &str) -> Vec<String> {
-    let visible = crate::text::markup::visible(text).to_lowercase().replace('ё', "е");
+    words(text, true)
+}
+
+/// The words two texts are compared by; `lang` is how they are read. U+0301 is the stress mark the engine was given for
+/// Russian, and recognition does not hear it; in a script that writes a lexical acute apart from its letter (Vietnamese
+/// `bán` in decomposed form) the mark is part of the word, and dropping it would make different words look alike.
+pub fn normalize_in(text: &str, lang: &str) -> Vec<String> {
+    words(text, lang == "ru")
+}
+
+fn words(text: &str, drop_stress: bool) -> Vec<String> {
+    // A typographic apostrophe is the same mark an engine projection writes as an ASCII one: canonicalise both sides
+    // before splitting, so «We’re» and «We're» are one word and an inner apostrophe stays part of it.
+    let visible = crate::text::markup::visible(text).to_lowercase().replace('ё', "е").replace('\u{2019}', "'").replace('\u{2018}', "'");
     let mut words = Vec::new();
     let mut word = String::new();
     for c in visible.chars() {
+        // Ударение, которое движок получил (U+0301 после гласной), — не часть слова: распознавание его не слышит. Прочие
+        // диакритики (вьетнамские, разложенные) остаются в слове: сняв их, сверка потеряла бы разницу между словами.
+        if c == '\u{0301}' && drop_stress {
+            continue;
+        }
         if crate::audio::flags::is_cjk(c) {
             if !word.is_empty() {
                 words.push(std::mem::take(&mut word));
             }
             words.push(c.to_string());
-        } else if c.is_alphanumeric() || c == '\'' {
+        } else if c.is_alphanumeric() || c == '\'' || is_combining(c) {
             word.push(c);
         } else if !word.is_empty() {
             words.push(std::mem::take(&mut word));
@@ -78,6 +102,15 @@ pub fn normalize(text: &str) -> Vec<String> {
     if !word.is_empty() {
         words.push(word);
     }
+    // A quotation delimiter is not a word: the engine's projection turns typographic quotes into ASCII apostrophes, and
+    // recognition writes the words without them, so «'good'» and «good» must compare equal (an inner apostrophe stays).
+    let words: Vec<String> = words
+        .into_iter()
+        .filter_map(|word| {
+            let word = word.trim_matches(|c: char| matches!(c, '\'' | '\u{2019}' | '\u{2018}' | '"' | '\u{201C}' | '\u{201D}' | '«' | '»'));
+            (!word.is_empty()).then(|| word.to_string())
+        })
+        .collect();
     // A number is one word however it was written or heard: "18th" and "1er" are 18 and 1, "10:30", "10 30" and
     // "1030" are one 1030.
     let mut out: Vec<String> = Vec::with_capacity(words.len());
@@ -164,18 +197,21 @@ pub fn repeated(expected: &[String], heard: &[String]) -> bool {
     })
 }
 
-/// Дефекты дубля по таймингам слов распознавания; `pause_secs` — самая длинная пауза, заданная в тексте блока.
-pub fn timing_issues(words: &[crate::voices::ref_pick::Word], duration: f64, pause_secs: f64) -> Vec<String> {
+/// Дефекты дубля по таймингам слов распознавания; `speech_end` — где в дубле кончается звук (а не файл), `pause_secs`
+/// — самая длинная пауза, заданная в тексте блока (разметкой или многоточием).
+pub fn timing_issues(words: &[crate::voices::ref_pick::Word], speech_end: f64, pause_secs: f64) -> Vec<String> {
     let mut issues = Vec::new();
     let Some(last) = words.last() else { return issues };
-    if duration - last.end > TAIL_SECS {
+    if speech_end - last.end > TAIL_SECS {
         issues.push("tail".to_string());
     }
     // a number heard in digits stands for several spoken words, so its length says nothing of stretching
     if words.iter().filter(|w| !w.word.chars().any(|c| c.is_ascii_digit())).any(|w| {
         let letters = w.word.chars().filter(|c| c.is_alphabetic()).count().max(1) as f64;
         let d = w.end - w.start;
-        d > STRETCH_SECS && d > letters * STRETCH_PER_LETTER
+        // a pause written in the text (an ellipsis is 0.8 s, a [pause 3s] is longer) lets a word beside it sound longer:
+        // recognition gives the pause to the word before it, so the word may carry it whole
+        d > STRETCH_SECS + pause_secs.min(3.0) && d > letters * STRETCH_PER_LETTER
     }) {
         issues.push("stretched".to_string());
     }
@@ -223,9 +259,9 @@ pub fn said_alike(expected: &str, heard: &str, lang: &str) -> Result<(String, St
     }
 }
 
-pub fn check(expected: &str, heard: &str, strictness: &str) -> Check {
-    let e = normalize(expected);
-    let h = normalize(heard);
+pub fn check(expected: &str, heard: &str, strictness: &str, lang: &str) -> Check {
+    let e = normalize_in(expected, lang);
+    let h = normalize_in(heard, lang);
     let off: Vec<WordOp> = word_diff(&e, &h).into_iter().filter(|o| o.op != "same").collect();
     let (inserted, deleted, substituted) = word_ops(&e, &h);
     let wer = if e.is_empty() { if h.is_empty() { 0.0 } else { 1.0 } } else { (inserted + deleted + substituted) as f64 / e.len() as f64 };
@@ -237,10 +273,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_verdict_is_built_from_the_words_that_are_said_not_from_the_notes_beside_them() {
+        let written = "[speaking very slowly, softly, with heartfelt gratitude, with standard Russian pronunciation] Он поблагодарил Обезьянку. [pause 3s] [09. 12. 2026 20:11] [speaking very slowly, softly, warmly and thoughtfully, with standard Russian pronunciation] В жизни нам предстоит пройти много дорог.";
+        let said = "Он поблагодарил Обезьянку. В жизни нам предстоит пройти много дорог.";
+        let from_written = check(written, said, "normal", "ru");
+        assert!(!from_written.passed && from_written.deleted >= 20, "the written form counts the notes as words: {from_written:?}");
+        let opts = crate::text::prep::Opts { lang: "ru", voice: None, engine: "higgs", entries: &[], normalize: true, normalize_off: &[] };
+        let spoken = crate::text::prep::prepare(written, &opts).finish(crate::text::adapter::Adapter::Higgs).engine_text;
+        assert!(!spoken.contains("speaking"), "even a long direction is not spoken: {spoken}");
+        let from_spoken = check(&spoken, said, "normal", "ru");
+        assert!(from_spoken.passed && from_spoken.deleted == 0 && from_spoken.wer == 0.0, "the engine says {spoken:?}: {from_spoken:?}");
+    }
+
+    #[test]
+    fn a_pause_written_between_phrases_is_no_stretched_word() {
+        let word = |w: &str, a: f64, z: f64| crate::voices::ref_pick::Word { word: w.to_string(), start: a, end: z };
+        // recognition heard the 3 s pause after «конца.» as the tail of that word
+        let words = vec![word("Он", 0.0, 0.3), word("конца", 0.5, 3.8), word("В", 3.8, 4.1)];
+        assert!(!timing_issues(&words, 4.1, 3.0).contains(&"stretched".to_string()), "the written pause explains the length");
+        assert!(timing_issues(&words, 4.1, 0.0).contains(&"stretched".to_string()), "without the pause the word is stretched");
+    }
+
+    #[test]
+    fn the_stress_mark_an_engine_adds_is_not_a_word_separator() {
+        assert_eq!(normalize("Это з\u{301}амок."), vec!["это".to_string(), "замок".to_string()]);
+        let c = check("Это з\u{301}амок.", "Это замок.", "normal", "ru");
+        assert_eq!((c.wer, c.passed), (0.0, true), "{:?}", c.off);
+    }
+
+    #[test]
+    fn quotation_delimiters_are_not_words_to_hear() {
+        assert_eq!(normalize("‘Good morning.’"), vec!["good".to_string(), "morning".to_string()]);
+        let c = check("‘Good morning.’", "Good morning.", "normal", "en");
+        assert_eq!((c.wer, c.passed), (0.0, true), "{:?}", c.off);
+        // an apostrophe inside a word is part of it
+        assert_eq!(normalize("Don't stop."), vec!["don't".to_string(), "stop".to_string()]);
+        // a typographic apostrophe is the same mark on both sides of the comparison
+        assert_eq!(normalize("We\u{2019}re ready."), vec!["we're".to_string(), "ready".to_string()]);
+        let c = check("We’re ready.", "We're ready.", "normal", "en");
+        assert_eq!((c.wer, c.passed), (0.0, true), "{:?}", c.off);
+    }
+
+    #[test]
     fn numbers_match_however_recognition_writes_them() {
         let said = crate::text::itn::digits("Deal. Let's meet at the entrance on October 18 at 10:30.", "en").unwrap();
         for heard in ["Deal. Let's meet at the entrance on october eighteenth, at ten thirty.", "Deal. Let's meet at the entrance on October 18th at 1030."] {
-            let c = check(&said, &crate::text::itn::digits(heard, "en").unwrap(), "normal");
+            let c = check(&said, &crate::text::itn::digits(heard, "en").unwrap(), "normal", "en");
             assert_eq!(c.wer, 0.0, "{heard} -> {:?}", c.off);
         }
         assert_eq!(normalize("le 1er mai à 10 h 30"), ["le", "1", "mai", "à", "10", "h", "30"]);
@@ -248,7 +326,7 @@ mod tests {
 
     #[test]
     fn chinese_is_compared_character_by_character() {
-        let c = check("床前明月光，疑是地上霜。", "床 前 明 月 光, 仪 式 地 上 霜", "normal");
+        let c = check("床前明月光，疑是地上霜。", "床 前 明 月 光, 仪 式 地 上 霜", "normal", "zh");
         assert_eq!((c.words, c.substituted, c.inserted, c.deleted), (10, 2, 0, 0));
         assert!((c.wer - 0.2).abs() < 1e-9);
         assert_eq!(normalize("Qwen3 说：你好"), ["qwen3", "说", "你", "好"]);
@@ -257,13 +335,13 @@ mod tests {
     #[test]
     fn a_number_in_digits_is_not_a_stretched_word() {
         let w = |word: &str, start: f64, end: f64| crate::voices::ref_pick::Word { word: word.into(), start, end };
-        assert!(timing_issues(&[w("встреча", 0.0, 0.6), w("18.30.", 1.84, 3.12)], 3.2, 0.0).is_empty());
-        assert_eq!(timing_issues(&[w("встреча", 0.0, 0.6), w("да", 1.0, 3.0)], 3.2, 0.0), vec!["stretched".to_string()]);
+        assert!(timing_issues(&[w("встреча", 0.0, 0.6), w("18.30.", 1.84, 3.12)], 3.12, 0.0).is_empty());
+        assert_eq!(timing_issues(&[w("встреча", 0.0, 0.6), w("да", 1.0, 3.0)], 3.0, 0.0), vec!["stretched".to_string()]);
     }
 
     #[test]
     fn every_defect_has_a_name_in_every_catalogue() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
+        let root = std::path::Path::new(speech_i18n::CATALOGUES);
         for lang in crate::i18n::LANGUAGES {
             let ftl = std::fs::read_to_string(root.join(lang).join("server.ftl")).unwrap();
             for code in ISSUES {
@@ -295,7 +373,7 @@ mod tests {
 
     #[test]
     fn the_same_words_pass_whatever_the_case_punctuation_and_yo() {
-        let c = check("Ёлка, ЗЕЛЁНАЯ! <|emotion:awe|> [pause 300ms] стоит.", "елка зеленая стоит", "normal");
+        let c = check("Ёлка, ЗЕЛЁНАЯ! <|emotion:awe|> [pause 300ms] стоит.", "елка зеленая стоит", "normal", "ru");
         assert_eq!((c.wer, c.passed), (0.0, true));
         let loud = vec![0.3f32; 512 * 20];
         assert!(non_speech(&loud, &[0.1; 20], 512), "loud and not speech");
@@ -306,10 +384,29 @@ mod tests {
     #[test]
     fn markup_is_not_counted_as_words_in_recognition_checks() {
         let text = "М+ама [rate:0,8] **мыла** sil<[200]> [[раму]] <|emotion:awe|> [pause 300ms]";
-        let checked = check(text, "Мама мыла раму", "strict");
+        let checked = check(text, "Мама мыла раму", "strict", "ru");
         assert_eq!(normalize(text), ["мама", "мыла", "раму"]);
         assert!(checked.passed);
         assert_eq!((checked.wer, checked.inserted, checked.deleted, checked.substituted), (0.0, 0, 0, 0));
+    }
+
+    #[test]
+    fn only_the_engine_stress_mark_leaves_the_words() {
+        // the stress the engine was given (U+0301 after the vowel) is not heard by recognition
+        assert_eq!(normalize("за\u{301}мок"), ["замок"]);
+        // other diacritics written apart are letters of their word: dropping them would lose the difference between words
+        assert_eq!(normalize("tie\u{0302}ng"), ["tie\u{0302}ng"]);
+        assert_eq!(normalize("e\u{0300}"), ["e\u{0300}"]);
+    }
+
+    #[test]
+    fn a_lexical_acute_is_not_the_engine_stress_mark() {
+        // Vietnamese bán written decomposed: the acute is the tone of the word, not the studio's Russian stress annotation
+        assert_eq!(normalize_in("ba\u{301}n", "vi"), ["ba\u{301}n"]);
+        assert_eq!(check("ba\u{301}n", "ban", "normal", "vi").wer, 1.0, "different words are a difference");
+        // the same mark on Russian text is the stress the engine was given, and recognition does not hear it
+        assert_eq!(normalize_in("за\u{301}мок", "ru"), ["замок"]);
+        assert_eq!(check("за\u{301}мок", "замок", "normal", "ru").wer, 0.0);
     }
 
     #[test]
@@ -320,16 +417,27 @@ mod tests {
 
     #[test]
     fn a_short_block_allows_a_word_and_a_long_one_a_share() {
-        assert!(check("Да, конечно.", "да конечно нет", "normal").passed, "one extra word in two is within slack");
+        assert!(check("Да, конечно.", "да конечно нет", "normal", "ru").passed, "one extra word in two is within slack");
         let long = "раз два три четыре пять шесть семь восемь девять десять";
-        assert!(!check(long, "раз два три четыре пять", "normal").passed);
-        assert!(check(long, "раз два три четыре пять шесть семь восемь девять", "normal").passed);
-        assert!(!check(long, "раз два три четыре пять шесть семь восемь", "strict").passed);
+        assert!(!check(long, "раз два три четыре пять", "normal", "ru").passed);
+        assert!(check(long, "раз два три четыре пять шесть семь восемь девять", "normal", "ru").passed);
+        assert!(!check(long, "раз два три четыре пять шесть семь восемь", "strict", "ru").passed);
     }
 
     #[test]
     fn nothing_heard_from_a_text_fails() {
-        let c = check("Привет всем.", "", "lenient");
+        let c = check("Привет всем.", "", "lenient", "ru");
         assert!(!c.passed && c.deleted == 2);
+    }
+
+    #[test]
+    fn a_pause_the_text_asks_for_is_no_tail_and_no_stretch() {
+        let w = |word: &str, start: f64, end: f64| crate::voices::ref_pick::Word { word: word.into(), start, end };
+        // «Ну...»: движок протянул слог до 1.4 с; пауза 0.8 с заказана многоточием
+        assert!(timing_issues(&[w("ну", 0.0, 1.4)], 1.4, 0.8).is_empty(), "выразительная фраза с многоточием — не дефект");
+        // а настоящее затягивание остаётся
+        assert_eq!(timing_issues(&[w("да", 0.0, 3.0)], 3.0, 0.8), ["stretched"]);
+        // хвост считается по концу звука: тишина после слова звуком не является
+        assert!(timing_issues(&[w("да", 0.0, 0.8)], 0.8, 0.0).is_empty(), "тишина в файле — не хвост");
     }
 }

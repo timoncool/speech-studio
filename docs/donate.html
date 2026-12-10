@@ -316,19 +316,6 @@ footer p { margin: 0 0 8px; }
 .donate .dfoot .ty{font-size:26px;font-weight:800;color:var(--ink);letter-spacing:-.02em}
 .donate .dfoot p{color:var(--mut);margin:8px 0 0}
 .donate .dfoot .links{display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:16px;font-size:var(--fs-m)}
-.donate .lavaq{margin:10px 0 0;font-size:var(--fs-s);color:var(--body)}
-.donate .lavaq a{color:var(--accent-ink);text-decoration:underline;text-underline-offset:2px}
-:where(.donate) p{margin:1em 0}
-.donate #faq details{border-bottom:1px solid var(--line)}
-.donate #faq details:first-of-type{border-top:1px solid var(--line)}
-.donate #faq summary{list-style:none;cursor:pointer;padding:18px 36px 18px 0;font-weight:700;font-size:17px;position:relative;color:var(--ink)}
-.donate #faq summary::-webkit-details-marker{display:none}
-.donate #faq summary::after{content:'+';position:absolute;right:4px;top:14px;font-size:24px;color:var(--mut);font-weight:400}
-.donate #faq details[open] summary::after{content:'−'}
-.donate .answer{padding:0 0 20px;color:var(--mut);max-width:48em}
-.donate .answer p{margin:0 0 10px}
-.donate .answer b{color:var(--ink)}
-.donate .answer ul{margin:0;padding-left:18px;display:grid;gap:6px}
 .donate .hero .apps{text-align:left}
 </style>
 </head>
@@ -390,61 +377,13 @@ footer p { margin: 0 0 8px; }
 
   <div class="divider"></div>
 
-  <section>
-      <div id="community" hidden>
-      <h2 id="comm-h">You'd be in good company</h2>
-      <p class="world" id="comm-p" style="font-size:16.5px;line-height:1.6;margin:16px 0 0">Right now these apps are used by <strong>—</strong> people. Your support helps every one of them.</p>
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-top:14px">
-        <div class="cost"><span class="camt" id="c-issues" style="font-size:24px">—</span><div class="cname" id="comm-issues-l" style="margin-top:4px">issues closed</div></div>
-        <div class="cost"><span class="camt" id="c-commits" style="font-size:24px">—</span><div class="cname" id="comm-commits-l" style="margin-top:4px">commits a year</div></div>
-        <div class="cost"><span class="camt" id="c-releases" style="font-size:24px">—</span><div class="cname" id="comm-releases-l" style="margin-top:4px">releases shipped</div></div>
-      </div>
-      <p style="margin:16px 0 0"><a href="stats.html" id="comm-see" data-hub-b="to-stats">See the open stats →</a></p>
-      </div>
-  </section>
-
-  <div class="divider"></div>
-
   <section id="give">
       <h2 data-i18n="how_h">How to donate</h2>
 
-      <div class="give" id="lava">
-        <div class="ghead"><h3 data-i18n="lava_h">One-time donation — from any country, including mainland China</h3></div>
-        <p data-i18n="lava_p">lava.top is an international platform for paying creators, open in 95+ countries. Pick an amount and pay once: no account and no subscription, you only enter your email for the receipt.</p>
-        <div class="pmeth" data-i18n="lava_meth">Visa · Mastercard · Apple Pay · PayPal · JCB · Diners Club · Discover · PIX · SEPA · iDEAL / Wero · Bancontact · MB WAY · Mir · SBP</div>
-        <p class="lavaq"><span data-i18n="lava_q">Donate in:</span> <a href="https://app.lava.top/products/b2b5622d-76aa-4f3f-a551-863974877dc5/46fa7e6f-7a34-4c7c-b171-fab47d03eae0?currency=USD" target="_blank" rel="noopener" data-i18n="lava_usd">Dollars</a> · <a href="https://app.lava.top/products/b2b5622d-76aa-4f3f-a551-863974877dc5/46fa7e6f-7a34-4c7c-b171-fab47d03eae0?currency=EUR" target="_blank" rel="noopener" data-i18n="lava_eur">Euros</a> · <a href="https://app.lava.top/products/b2b5622d-76aa-4f3f-a551-863974877dc5/46fa7e6f-7a34-4c7c-b171-fab47d03eae0?currency=RUB" target="_blank" rel="noopener" data-i18n="lava_rub">Rubles</a></p>
-        <div class="act">
-          <details class="howto"><summary data-i18n="howto">Instructions</summary>
-            <ol class="dsteps">
-              <li><span data-i18n="lv_1">Pick an amount and enter your email.</span><a href="donate-img/lava-1.png" target="_blank" rel="noopener"><img src="donate-img/lava-1.png" alt="lava.top, step 1" loading="lazy"></a></li>
-              <li><span data-i18n="lv_2">Choose the currency.</span><a href="donate-img/lava-2.png" target="_blank" rel="noopener"><img src="donate-img/lava-2.png" alt="lava.top, step 2" loading="lazy"></a></li>
-              <li><span data-i18n="lv_3">Choose how to pay and press Pay.</span><a href="donate-img/lava-3.png" target="_blank" rel="noopener"><img src="donate-img/lava-3.png" alt="lava.top, step 3" loading="lazy"></a></li>
-            </ol>
-          </details>
-          <a class="btn primary" data-hub-b="b30" href="https://app.lava.top/products/b2b5622d-76aa-4f3f-a551-863974877dc5/46fa7e6f-7a34-4c7c-b171-fab47d03eae0?currency=USD" target="_blank" rel="noopener" data-i18n="lava_btn">Donate</a>
-        </div>
-      </div>
-
-      <div class="give" id="lava-sub">
-        <div class="ghead"><h3 data-i18n="lavasub_h">Monthly support — from any country, including mainland China</h3></div>
-        <p data-i18n="lavasub_p">The same lava.top. A regular donation charged automatically every month; cancel at any time. It gives no rewards: it pays for the tools and time all of this runs on, so updates come out more often.</p>
-        <div class="pmeth" data-i18n="lavasub_meth">Visa · Mastercard · PayPal · JCB · Diners Club · Discover</div>
-        <p class="lavaq"><span data-i18n="lava_subq">Tiers:</span> <a href="https://app.lava.top/products/12122ead-c4a2-4372-a156-4c8197499507/9f269d58-7ddd-4e81-9b51-2a9548c39935?currency=USD" target="_blank" rel="noopener">Friend $5</a> · <a href="https://app.lava.top/products/12122ead-c4a2-4372-a156-4c8197499507/2e916256-9b9d-4897-a813-af9f721dd046?currency=USD" target="_blank" rel="noopener">Supporter $10</a> · <a href="https://app.lava.top/products/12122ead-c4a2-4372-a156-4c8197499507/b117c160-e157-4c6a-94b3-20654acab880?currency=USD" target="_blank" rel="noopener">Champion $25</a> · <a href="https://app.lava.top/products/12122ead-c4a2-4372-a156-4c8197499507/bca5ac55-c14c-4c01-8c20-e321d910f8fd?currency=USD" target="_blank" rel="noopener">Patron $50</a></p>
-        <div class="act">
-          <details class="howto"><summary data-i18n="howto">Instructions</summary>
-            <ol class="dsteps">
-              <li><span data-i18n="ls_1">Pick a tier above, then choose how often you are charged.</span><a href="donate-img/lava-sub-1.png" target="_blank" rel="noopener"><img src="donate-img/lava-sub-1.png" alt="lava.top membership, step 1" loading="lazy"></a></li>
-              <li><span data-i18n="ls_2">Choose Card or PayPal and press Pay.</span><a href="donate-img/lava-sub-2.png" target="_blank" rel="noopener"><img src="donate-img/lava-sub-2.png" alt="lava.top membership, step 2" loading="lazy"></a></li>
-            </ol>
-          </details>
-          <a class="btn primary" data-hub-b="b31" href="https://app.lava.top/timoncool?tabId=subscriptions" target="_blank" rel="noopener" data-i18n="lavasub_btn">Subscribe</a>
-        </div>
-      </div>
-
       <div class="give">
-        <div class="ghead"><h3 data-i18n="dalink_h">One-time donation by card — Russia, Belarus, CIS</h3></div>
-        <p data-i18n="dalink_p">DaLink (by DonationAlerts) is a donation service streamers use. A plain card payment page: enter an amount and pay.</p>
-        <div class="pmeth" data-i18n="dalink_meth">Visa / Mastercard from any country (USD, EUR) · Russian cards (Mir) · SBP · SberPay</div>
+        <div class="ghead"><h3 data-i18n="dalink_h">Bank card</h3></div>
+        <p data-i18n="dalink_p">The simplest option: a regular payment page.</p>
+        <div class="pmeth" data-i18n="dalink_meth">Visa / Mastercard from any country, in USD or EUR</div>
         <div class="act">
           <details class="howto"><summary data-i18n="howto">Instructions</summary>
             <ol class="dsteps">
@@ -453,25 +392,143 @@ footer p { margin: 0 0 8px; }
               <li><span data-i18n="dl_3">Step 3</span></li>
             </ol>
           </details>
-          <a class="btn primary" data-hub-b="b1" href="https://dalink.to/nerual_dreming" target="_blank" rel="noopener" data-i18n="dalink_btn">Donate</a>
+          <a class="btn primary" data-hub-b="b1" href="https://dalink.to/nerual_dreming" target="_blank" rel="noopener" data-i18n="dalink_btn">Donate by card</a>
         </div>
       </div>
 
       <div class="give">
-        <div class="ghead"><h3 data-i18n="boosty_h">Monthly support by card — Russia, Belarus, CIS</h3></div>
-        <p data-i18n="boosty_p">Boosty is a platform for supporting creators, like Patreon. You subscribe once and the payment is charged every month; cancel at any time. A one-time donation works there too.</p>
-        <div class="pmeth" data-i18n="boosty_meth">Visa / Mastercard from any country (USD, EUR) · Russian cards (Mir) · SBP · SberPay</div>
+        <div class="ghead"><h3 data-i18n="boosty_h">Monthly subscription by card</h3></div>
+        <p data-i18n="boosty_p">A monthly subscription or a one-time donation, whichever you prefer.</p>
+        <div class="pmeth" data-i18n="boosty_meth">Visa / Mastercard from any country, in USD or EUR</div>
         <div class="act">
           <details class="howto"><summary data-i18n="howto">Instructions</summary>
             <ol class="dsteps">
-              <li><span data-i18n="bs_1">Boosty asks you to sign in first: VK, OK, Mail.ru, YouTube, Google, Twitch or a phone number.</span><a href="donate-img/boosty-login.png" target="_blank" rel="noopener"><img src="donate-img/boosty-login.png" alt="Boosty, step 1" loading="lazy"></a></li>
-              <li><span data-i18n="bs_2">One-time donation: press Donate on the page and type any amount (from 10 ₽).</span><a href="donate-img/boosty-en-don-1.png" target="_blank" rel="noopener"><img src="donate-img/boosty-en-don-1.png" data-src-en="donate-img/boosty-en-don-1.png" data-src-ru="donate-img/boosty-ru-don-1.png" alt="Boosty, step 2" loading="lazy"></a></li>
-              <li><span data-i18n="bs_3">From Russia: SBP, or a Russian card — Mir, Visa, Mastercard or SberPay.</span><a href="donate-img/boosty-en-don-2.png" target="_blank" rel="noopener"><img src="donate-img/boosty-en-don-2.png" data-src-en="donate-img/boosty-en-don-2.png" data-src-ru="donate-img/boosty-ru-don-2.png" alt="Boosty, step 3" loading="lazy"></a></li>
-              <li><span data-i18n="bs_4">From any other country: «Bank card outside of Russia», then USD or EUR. The price is in rubles; your bank charges it in your currency.</span><a href="donate-img/boosty-en-don-3.png" target="_blank" rel="noopener"><img src="donate-img/boosty-en-don-3.png" data-src-en="donate-img/boosty-en-don-3.png" data-src-ru="donate-img/boosty-ru-don-3.png" alt="Boosty, step 4" loading="lazy"></a></li>
-              <li><span data-i18n="bs_5">Monthly subscription: press Subscribe on a tier and choose 1, 3, 6 or 12 months. You pay the same way as above and can cancel at any time.</span><a href="donate-img/boosty-en-sub-1.png" target="_blank" rel="noopener"><img src="donate-img/boosty-en-sub-1.png" data-src-en="donate-img/boosty-en-sub-1.png" data-src-ru="donate-img/boosty-ru-sub-1.png" alt="Boosty, step 5" loading="lazy"></a></li>
+              <li><span data-i18n="bs_1">Step 1</span><a href="donate-img/boosty-1.png" target="_blank" rel="noopener"><img src="donate-img/boosty-1.png" alt="Boosty, step 1" loading="lazy"></a></li>
+              <li><span data-i18n="bs_2">Step 2</span><a href="donate-img/boosty-2.png" target="_blank" rel="noopener"><img src="donate-img/boosty-2.png" alt="Boosty, step 2" loading="lazy"></a></li>
+              <li><span data-i18n="bs_3">Step 3</span></li>
+              <li><span data-i18n="bs_4">Step 4</span></li>
             </ol>
           </details>
-          <a class="btn primary" data-hub-b="b2" href="https://boosty.to/neuro_art" target="_blank" rel="noopener" data-i18n="boosty_btn">Subscribe</a>
+          <a class="btn primary" data-hub-b="b2" href="https://boosty.to/neuro_art" target="_blank" rel="noopener" data-i18n="boosty_btn">Subscribe on Boosty</a>
+        </div>
+      </div>
+
+      <div class="give">
+        <div class="ghead"><h3 data-i18n="card_h">Via an exchange service: card, Apple Pay, Google Pay</h3></div>
+        <p data-i18n="card_p">Exchange services take a regular card payment, buy crypto and send it straight to my wallet.</p>
+        <p class="world" data-i18n="card_world">Works all over the world, in your own currency.</p>
+
+        <h4 class="dsub" data-i18n="flow_h">How it works</h4>
+        <ol class="flow">
+          <li data-i18n="flow_1">Copy my address below.</li>
+          <li data-i18n="flow_2">Open any service from the list.</li>
+          <li data-i18n="flow_3">Choose USDT on TRON, enter the amount, paste my address and pay.</li>
+        </ol>
+
+        <div class="wcard mine">
+          <div class="whead"><img class="wicon" src="https://cdn.jsdelivr.net/npm/cryptocurrency-icons@0.18.1/svg/color/usdt.svg" alt=""><span class="wcoin">USDT</span><span class="wnet">TRON · TRC20</span></div>
+          <div class="wlabel" data-i18n="wallet_addr">Address</div>
+          <div class="wfield"><code data-wallet="usdt"></code><button class="copy big" data-hub-b="b9" data-wallet-copy="usdt">Copy</button></div>
+          <div class="anote" data-i18n="addr_note">Only the TRON (TRC20) network.</div>
+        </div>
+
+
+        <h4 class="dsub" data-i18n="prov_h">Services, from the lowest minimum</h4>
+        <div class="ptabs" role="tablist">
+          <button class="ptab" role="tab" aria-selected="true" data-tab="transak" data-hub-b="b20">Transak<span class="tmin"><span data-i18n="from">from</span> $5</span></button>
+          <button class="ptab" role="tab" aria-selected="false" data-tab="moonpay" data-hub-b="b21">MoonPay<span class="tmin"><span data-i18n="from">from</span> $20</span></button>
+          <button class="ptab" role="tab" aria-selected="false" data-tab="changelly" data-hub-b="b23">Changelly<span class="tmin"><span data-i18n="from">from</span> $5</span></button>
+          <button class="ptab" role="tab" aria-selected="false" data-tab="paybis" data-hub-b="b24">Paybis<span class="tmin"><span data-i18n="from">from</span> $5</span></button>
+          <button class="ptab" role="tab" aria-selected="false" data-tab="swapped" data-hub-b="b25">Swapped<span class="tmin"><span data-i18n="from">from</span> $8</span></button>
+        </div>
+
+        <div class="ppanel" role="tabpanel" data-panel="transak">
+          <div class="phead">
+            <div class="pinfo">
+            <div class="pmeth">Visa / Mastercard · Apple Pay · Google Pay</div>
+            <div class="pnote" data-i18n="n_choose">Choose USDT · TRON yourself</div>
+            </div>
+            <a class="btn primary" data-hub-b="b3" href="https://global.transak.com/" target="_blank" rel="noopener"><span data-i18n="open">Open</span>Transak</a>
+          </div>
+          <details class="howto"><summary data-i18n="howto">Instructions</summary>
+            <ol class="dsteps">
+              <li><span data-i18n="tk_1">Step 1</span><a href="donate-img/transak-1.png" target="_blank" rel="noopener"><img src="donate-img/transak-1.png" alt="Transak, step 1" loading="lazy"></a></li>
+              <li><span data-i18n="tk_2">Step 2</span><a href="donate-img/transak-2.png" target="_blank" rel="noopener"><img src="donate-img/transak-2.png" alt="Transak, step 2" loading="lazy"></a></li>
+              <li><span data-i18n="tk_3">Step 3</span><a href="donate-img/transak-3.png" target="_blank" rel="noopener"><img src="donate-img/transak-3.png" alt="Transak, step 3" loading="lazy"></a></li>
+              <li><span data-i18n="tk_4">Step 4</span></li>
+            </ol>
+          </details>
+        </div>
+
+        <div class="ppanel" role="tabpanel" data-panel="moonpay" hidden>
+          <div class="phead">
+            <div class="pinfo">
+            <div class="pmeth">Visa / Mastercard · Apple Pay · Google Pay · PayPal</div>
+            <div class="pnote ok" data-i18n="n_ready">USDT · TRON is already selected</div>
+            </div>
+            <a class="btn primary" data-hub-b="b4" href="https://buy.moonpay.com?currencyCode=usdt_trx&baseCurrencyCode=usd&baseCurrencyAmount=30" target="_blank" rel="noopener"><span data-i18n="open">Open</span>MoonPay</a>
+          </div>
+          <details class="howto"><summary data-i18n="howto">Instructions</summary>
+            <ol class="dsteps">
+              <li><span data-i18n="mp_1">Step 1</span><a href="donate-img/moonpay-1.png" target="_blank" rel="noopener"><img src="donate-img/moonpay-1.png" alt="MoonPay, step 1" loading="lazy"></a></li>
+              <li><span data-i18n="mp_2">Step 2</span></li>
+              <li><span data-i18n="mp_3">Step 3</span></li>
+            </ol>
+          </details>
+        </div>
+
+        <div class="ppanel" role="tabpanel" data-panel="changelly" hidden>
+          <div class="phead">
+            <div class="pinfo">
+            <div class="pmeth">Visa / Mastercard · Apple Pay · Google Pay · PayPal</div>
+            <div class="pnote ok" data-i18n="n_ready">USDT · TRON is already selected</div>
+            </div>
+            <a class="btn primary" data-hub-b="b6" href="https://changelly.com/buy/usdtrx" target="_blank" rel="noopener"><span data-i18n="open">Open</span>Changelly</a>
+          </div>
+          <details class="howto"><summary data-i18n="howto">Instructions</summary>
+            <ol class="dsteps">
+              <li><span data-i18n="cl_1">Step 1</span><a href="donate-img/changelly-1.png" target="_blank" rel="noopener"><img src="donate-img/changelly-1.png" alt="Changelly, step 1" loading="lazy"></a></li>
+              <li><span data-i18n="cl_2">Step 2</span><a href="donate-img/changelly-2.png" target="_blank" rel="noopener"><img src="donate-img/changelly-2.png" alt="Changelly, step 2" loading="lazy"></a></li>
+              <li><span data-i18n="cl_3">Step 3</span></li>
+            </ol>
+          </details>
+        </div>
+
+        <div class="ppanel" role="tabpanel" data-panel="paybis" hidden>
+          <div class="phead">
+            <div class="pinfo">
+            <div class="pmeth">Visa / Mastercard · Apple Pay · Google Pay · Revolut · PayPal</div>
+            <div class="pnote ok"><span data-i18n="n_ready">USDT · TRON is already selected</span> · <span data-i18n="n_paybis">Up to $1000 without ID verification</span></div>
+            </div>
+            <a class="btn primary" data-hub-b="b7" href="https://paybis.com/buy-tether-trc20/" target="_blank" rel="noopener"><span data-i18n="open">Open</span>Paybis</a>
+          </div>
+          <details class="howto"><summary data-i18n="howto">Instructions</summary>
+            <ol class="dsteps">
+              <li><span data-i18n="pb_1">Step 1</span><a href="donate-img/paybis-1.png" target="_blank" rel="noopener"><img src="donate-img/paybis-1.png" alt="Paybis, step 1" loading="lazy"></a></li>
+              <li><span data-i18n="pb_2">Step 2</span><a href="donate-img/paybis-2.png" target="_blank" rel="noopener"><img src="donate-img/paybis-2.png" alt="Paybis, step 2" loading="lazy"></a></li>
+              <li><span data-i18n="pb_3">Step 3</span></li>
+            </ol>
+          </details>
+        </div>
+
+        <div class="ppanel" role="tabpanel" data-panel="swapped" hidden>
+          <div class="phead">
+            <div class="pinfo">
+            <div class="pmeth">Visa / Mastercard · Apple Pay · Google Pay · Skrill · Neteller</div>
+            <div class="pnote"><span data-i18n="n_swapped">USDT is under maintenance there, so it sends Bitcoin.</span><button class="copy" data-hub-b="b16" data-wallet-copy="btc" data-i18n="copy_btc">Copy BTC address</button></div>
+            </div>
+            <a class="btn primary" data-hub-b="b8" href="https://widget.swapped.com/?currencyCode=BTC&baseCurrencyCode=usd&baseCurrencyAmount=30" target="_blank" rel="noopener"><span data-i18n="open">Open</span>Swapped</a>
+          </div>
+          <details class="howto"><summary data-i18n="howto">Instructions</summary>
+            <ol class="dsteps">
+              <li><span data-i18n="sw_1">Step 1</span><a href="donate-img/swapped-1.png" target="_blank" rel="noopener"><img src="donate-img/swapped-1.png" alt="Swapped, step 1" loading="lazy"></a></li>
+              <li><span data-i18n="sw_2">Step 2</span></li>
+              <li><span data-i18n="sw_3">Step 3</span></li>
+            </ol>
+          </details>
+        </div>
+        <div class="pnotes">
+          <p class="fee" data-i18n="alt_coin">If a service has no USDT on TRON, buy BTC or ETH and send it to my Bitcoin or Ethereum address instead.</p>
         </div>
       </div>
 
@@ -666,8 +723,29 @@ footer p { margin: 0 0 8px; }
       addr_label:"My USDT address · TRON (TRC20)",
       from:"from",
       howto:"Instructions",
+      n_ready:"USDT · TRON is already selected",
+      n_choose:"Choose USDT · TRON yourself",
+      n_swapped:"USDT is under maintenance there right now, so it sends Bitcoin: paste my BTC address.",
+      n_paybis:"Up to $1000 without ID verification",
+      copy_btc:"Copy BTC address",
       show_qr:"Show QR code",
       qr_note:"Send only on the network shown above.",
+      cl_1:"Pick your currency, type the amount under «You send» and press Next step.",
+      cl_2:"Paste my address into «Destination address (USDT)», check that it starts with T, and press Next step.",
+      cl_3:"Enter your email, pass the provider's quick check if it asks, then choose how to pay and pay.",
+      pb_1:"Pick your currency, type the amount under «You Spend» and press Buy Tether, or pay right away with Apple Pay.",
+      pb_2:"Enter your email and confirm it with the code from the letter. The service and network fees are shown at the bottom.",
+      pb_3:"Paste my address into the wallet field, check that it starts with T, then choose how to pay and pay.",
+      tk_1:"Under «You receive», tap the coin and pick USDT with the note «Tether on tron». The network must be tron.",
+      tk_2:"Under the amount it should say «Tron Network». Type how much you want to pay in «You pay» and press Buy now.",
+      tk_3:"Sign in with your email, Google or Apple. If you're new, Transak asks for a quick ID check: that's normal and happens only once.",
+      tk_4:"When Transak asks for the wallet address, paste mine and check that it starts with T. Then choose how to pay and pay. USDT usually arrives within a few minutes.",
+      sw_1:"Adjust the amount if you like, pick the payment method and press the button below.",
+      sw_2:"Enter your email and confirm it with the one-time code.",
+      sw_3:"Paste my BTC address and pay.",
+      mp_1:"Change the amount if you like and press Continue with Tether.",
+      mp_2:"Sign in with your email. The first time, MoonPay asks for your name, address and a quick ID check.",
+      mp_3:"When asked for the wallet address, paste mine, then choose how to pay and pay.",
       send_p:"Send it from any exchange or wallet: Binance, Bybit, OKX, Trust Wallet and others.",
       send_1:"Open Withdraw or Send and choose USDT.",
       send_2:"Choose the TRON (TRC20) network. Not ERC20, not BEP20, only TRON.",
@@ -773,8 +851,29 @@ footer p { margin: 0 0 8px; }
       addr_label:"Мой адрес USDT · TRON (TRC20)",
       from:"от",
       howto:"Инструкция",
+      n_ready:"USDT · TRON уже выбран",
+      n_choose:"Выберите USDT · TRON вручную",
+      n_swapped:"USDT там сейчас на техобслуживании, поэтому этот сервис отправляет биткоин: вставьте мой BTC-адрес.",
+      n_paybis:"До $1000 без проверки личности",
+      copy_btc:"Копировать BTC-адрес",
       show_qr:"Показать QR-код",
       qr_note:"Отправляйте только в сети, указанной выше.",
+      cl_1:"Выберите свою валюту, введите сумму в «You send» и нажмите Next step.",
+      cl_2:"Вставьте мой адрес в поле «Destination address (USDT)», проверьте, что он начинается с T, и нажмите Next step.",
+      cl_3:"Введите email, пройдите быструю проверку у провайдера, если попросит, затем выберите способ оплаты и оплатите.",
+      pb_1:"Выберите свою валюту, введите сумму в «You Spend» и нажмите Buy Tether или сразу оплатите через Apple Pay.",
+      pb_2:"Введите email и подтвердите его кодом из письма. Комиссии сервиса и сети показаны внизу.",
+      pb_3:"Вставьте мой адрес в поле кошелька, проверьте, что он начинается с T, затем выберите способ оплаты и оплатите.",
+      tk_1:"В блоке «You receive» нажмите на монету и выберите USDT с подписью «Tether on tron». Сеть обязательно tron.",
+      tk_2:"Под суммой должно быть написано «Tron Network». Введите в «You pay», сколько хотите заплатить, и нажмите Buy now.",
+      tk_3:"Войдите через email, Google или Apple. Новичков Transak попросит пройти быструю проверку личности — это нормально и нужно только один раз.",
+      tk_4:"Когда Transak спросит адрес кошелька, вставьте мой и проверьте, что он начинается с T. Затем выберите способ оплаты и оплатите. USDT обычно приходят за несколько минут.",
+      sw_1:"Поправьте сумму, если хотите, выберите способ оплаты и нажмите кнопку внизу.",
+      sw_2:"Введите email и подтвердите его одноразовым кодом.",
+      sw_3:"Вставьте мой BTC-адрес и оплатите.",
+      mp_1:"Поменяйте сумму, если хотите, и нажмите Continue with Tether.",
+      mp_2:"Войдите по email. В первый раз MoonPay попросит имя, адрес и быструю проверку личности.",
+      mp_3:"Когда спросят адрес кошелька, вставьте мой, затем выберите способ оплаты и оплатите.",
       send_p:"Отправьте с любой биржи или кошелька: Binance, Bybit, OKX, Trust Wallet и других.",
       send_1:"Откройте «Вывод» или «Отправить» и выберите USDT.",
       send_2:"Выберите сеть TRON (TRC20). Не ERC20 и не BEP20 — только TRON.",
@@ -880,8 +979,29 @@ footer p { margin: 0 0 8px; }
       addr_label:"我的 USDT 地址 · TRON (TRC20)",
       from:"最低",
       howto:"操作说明",
+      n_ready:"已预选 USDT · TRON",
+      n_choose:"需手动选择 USDT · TRON",
+      n_swapped:"该服务的 USDT 目前正在维护，所以这里改为发送比特币：请粘贴我的 BTC 地址。",
+      n_paybis:"$1000 以内无需身份验证",
+      copy_btc:"复制 BTC 地址",
       show_qr:"显示二维码",
       qr_note:"请只通过上方显示的网络发送。",
+      cl_1:"选择你的货币，在“You send”中输入金额，点击“Next step”。",
+      cl_2:"把我的地址粘贴到“Destination address (USDT)”，确认它以 T 开头，然后点击“Next step”。",
+      cl_3:"输入邮箱，如果服务商要求，就完成快速验证，然后选择付款方式并付款。",
+      pb_1:"选择你的货币，在“You Spend”中输入金额，点击“Buy Tether”，或直接用 Apple Pay 付款。",
+      pb_2:"输入邮箱，并用邮件里的验证码确认。服务费和网络费显示在页面底部。",
+      pb_3:"把我的地址粘贴到钱包地址栏，确认它以 T 开头，然后选择付款方式并付款。",
+      tk_1:"在“You receive”下点击币种，选择标有“Tether on tron”的 USDT。网络必须是 tron。",
+      tk_2:"金额下方应显示“Tron Network”。在“You pay”中输入你想支付的金额，然后点击“Buy now”。",
+      tk_3:"用邮箱、Google 或 Apple 登录。如果你是新用户，Transak 会要求完成快速身份验证：这很正常，而且只需要一次。",
+      tk_4:"当 Transak 要求填写钱包地址时，粘贴我的地址，并确认它以 T 开头。然后选择付款方式并付款。USDT 通常几分钟内就会到账。",
+      sw_1:"可以调整金额，选择付款方式，然后点击下方按钮。",
+      sw_2:"输入邮箱，并用一次性验证码确认。",
+      sw_3:"粘贴我的 BTC 地址并付款。",
+      mp_1:"可以修改金额，然后点击“Continue with Tether”。",
+      mp_2:"用邮箱登录。第一次使用时，MoonPay 会要求填写姓名、住址并完成快速身份验证。",
+      mp_3:"当要求填写钱包地址时，粘贴我的地址，然后选择付款方式并付款。",
       send_p:"可以从任何交易所或钱包发送：Binance、Bybit、OKX、Trust Wallet 等。",
       send_1:"打开“提币”或“发送”，选择 USDT。",
       send_2:"选择 TRON (TRC20) 网络。不是 ERC20，也不是 BEP20，只能是 TRON。",
@@ -987,8 +1107,29 @@ footer p { margin: 0 0 8px; }
       addr_label:"私の USDT アドレス · TRON (TRC20)",
       from:"最低",
       howto:"手順",
+      n_ready:"USDT · TRON は選択済み",
+      n_choose:"USDT · TRON を自分で選択",
+      n_swapped:"このサービスでは現在 USDT がメンテナンス中のため、ビットコインを送ります。私の BTC アドレスを貼り付けてください。",
+      n_paybis:"$1000 まで本人確認不要",
+      copy_btc:"BTC アドレスをコピー",
       show_qr:"QRコードを表示",
       qr_note:"上に表示されたネットワークでのみ送ってください。",
+      cl_1:"通貨を選び、「You send」に金額を入力して「Next step」を押します。",
+      cl_2:"「Destination address (USDT)」に私のアドレスを貼り付け、T で始まっていることを確認して「Next step」を押します。",
+      cl_3:"メールアドレスを入力し、求められたら提供元の簡単なチェックを済ませます。続いて支払い方法を選んで支払います。",
+      pb_1:"通貨を選び、「You Spend」に金額を入力して「Buy Tether」を押すか、そのまま Apple Pay で支払います。",
+      pb_2:"メールアドレスを入力し、届いたメールのコードで認証します。サービス手数料とネットワーク手数料は下のほうに表示されます。",
+      pb_3:"ウォレット欄に私のアドレスを貼り付け、T で始まっていることを確認してから、支払い方法を選んで支払います。",
+      tk_1:"「You receive」の下でコインをタップし、「Tether on tron」と表示された USDT を選びます。ネットワークは必ず tron にしてください。",
+      tk_2:"金額の下に「Tron Network」と表示されているはずです。「You pay」に支払いたい金額を入力し、「Buy now」を押します。",
+      tk_3:"メール、Google、Apple のいずれかでログインします。初めての場合は、Transak から簡単な本人確認を求められます。これは通常の手続きで、1 回だけです。",
+      tk_4:"Transak にウォレットアドレスを聞かれたら、私のアドレスを貼り付け、T で始まっていることを確認します。続いて支払い方法を選んで支払います。USDT はたいてい数分で届きます。",
+      sw_1:"必要なら金額を調整し、支払い方法を選んで下のボタンを押します。",
+      sw_2:"メールアドレスを入力し、ワンタイムコードで認証します。",
+      sw_3:"私の BTC アドレスを貼り付けて支払います。",
+      mp_1:"必要なら金額を変え、「Continue with Tether」を押します。",
+      mp_2:"メールアドレスでログインします。初回は、MoonPay から氏名、住所、簡単な本人確認を求められます。",
+      mp_3:"ウォレットアドレスを聞かれたら私のアドレスを貼り付け、支払い方法を選んで支払います。",
       send_p:"どの取引所やウォレットからでも送れます：Binance、Bybit、OKX、Trust Wallet など。",
       send_1:"「出金」または「送金」を開き、USDT を選びます。",
       send_2:"ネットワークは TRON (TRC20) を選びます。ERC20 でも BEP20 でもなく、TRON だけです。",
@@ -1094,8 +1235,29 @@ footer p { margin: 0 0 8px; }
       addr_label:"제 USDT 주소 · TRON (TRC20)",
       from:"최소",
       howto:"이용 방법",
+      n_ready:"USDT · TRON 이미 선택됨",
+      n_choose:"USDT · TRON 직접 선택",
+      n_swapped:"지금 이 서비스는 USDT가 점검 중이라 비트코인을 보냅니다. 제 BTC 주소를 붙여 넣으세요.",
+      n_paybis:"$1000까지 본인 확인 없음",
+      copy_btc:"BTC 주소 복사",
       show_qr:"QR 코드 보기",
       qr_note:"위에 표시된 네트워크로만 보내세요.",
+      cl_1:"통화를 고르고 'You send'에 금액을 입력한 뒤 'Next step'을 누르세요.",
+      cl_2:"'Destination address (USDT)'에 제 주소를 붙여 넣고 T로 시작하는지 확인한 뒤 'Next step'을 누르세요.",
+      cl_3:"이메일을 입력하고, 요청이 있으면 제공업체의 간단한 확인 절차를 거친 뒤 결제 방법을 골라 결제하세요.",
+      pb_1:"통화를 고르고 'You Spend'에 금액을 입력한 뒤 'Buy Tether'를 누르거나, 바로 Apple Pay로 결제하세요.",
+      pb_2:"이메일을 입력하고 메일로 받은 코드로 인증하세요. 서비스 수수료와 네트워크 수수료는 아래쪽에 표시됩니다.",
+      pb_3:"지갑 칸에 제 주소를 붙여 넣고 T로 시작하는지 확인한 뒤, 결제 방법을 골라 결제하세요.",
+      tk_1:"'You receive' 아래에서 코인을 누르고 'Tether on tron'이라고 표시된 USDT를 선택하세요. 네트워크는 반드시 tron이어야 합니다.",
+      tk_2:"금액 아래에 'Tron Network'라고 표시되어야 합니다. 'You pay'에 결제할 금액을 입력하고 'Buy now'를 누르세요.",
+      tk_3:"이메일, Google 또는 Apple로 로그인하세요. 처음 이용한다면 Transak이 간단한 본인 확인을 요청합니다. 정상적인 절차이며 한 번만 하면 됩니다.",
+      tk_4:"Transak이 지갑 주소를 물으면 제 주소를 붙여 넣고 T로 시작하는지 확인하세요. 그다음 결제 방법을 골라 결제하세요. USDT는 보통 몇 분 안에 도착합니다.",
+      sw_1:"원하면 금액을 조정하고 결제 방법을 고른 뒤 아래 버튼을 누르세요.",
+      sw_2:"이메일을 입력하고 일회용 코드로 인증하세요.",
+      sw_3:"제 BTC 주소를 붙여 넣고 결제하세요.",
+      mp_1:"원하면 금액을 바꾸고 'Continue with Tether'를 누르세요.",
+      mp_2:"이메일로 로그인하세요. 처음에는 MoonPay가 이름과 거주지 주소, 간단한 본인 확인을 요청합니다.",
+      mp_3:"지갑 주소를 물으면 제 주소를 붙여 넣은 뒤 결제 방법을 골라 결제하세요.",
       send_p:"어느 거래소나 지갑에서든 보낼 수 있습니다: Binance, Bybit, OKX, Trust Wallet 등.",
       send_1:"'출금' 또는 '보내기'를 열고 USDT를 선택하세요.",
       send_2:"네트워크는 TRON (TRC20)을 선택하세요. ERC20도 BEP20도 아닌 TRON만 됩니다.",
@@ -1201,8 +1363,29 @@ footer p { margin: 0 0 8px; }
       addr_label:"Meu endereço USDT · TRON (TRC20)",
       from:"a partir de",
       howto:"Instruções",
+      n_ready:"USDT · TRON já selecionado",
+      n_choose:"Selecione USDT · TRON você mesmo",
+      n_swapped:"O USDT está em manutenção nesse serviço agora, então ele envia Bitcoin: cole meu endereço BTC.",
+      n_paybis:"Até US$ 1.000 sem verificação de identidade",
+      copy_btc:"Copiar endereço BTC",
       show_qr:"Mostrar QR code",
       qr_note:"Envie somente pela rede indicada acima.",
+      cl_1:"Escolha sua moeda, digite o valor em “You send” e toque em “Next step”.",
+      cl_2:"Cole meu endereço em “Destination address (USDT)”, confira se ele começa com T e toque em “Next step”.",
+      cl_3:"Digite seu e-mail, faça a verificação rápida do provedor se ela for pedida, depois escolha como pagar e pague.",
+      pb_1:"Escolha sua moeda, digite o valor em “You Spend” e toque em “Buy Tether”, ou pague direto com Apple Pay.",
+      pb_2:"Digite seu e-mail e confirme com o código enviado na mensagem. As taxas do serviço e da rede aparecem na parte de baixo.",
+      pb_3:"Cole meu endereço no campo da carteira, confira se ele começa com T, depois escolha como pagar e pague.",
+      tk_1:"Em “You receive”, toque na moeda e escolha USDT com a legenda “Tether on tron”. A rede precisa ser tron.",
+      tk_2:"Abaixo do valor deve aparecer “Tron Network”. Digite quanto quer pagar em “You pay” e toque em “Buy now”.",
+      tk_3:"Entre com seu e-mail, Google ou Apple. Se for sua primeira vez, a Transak pede uma verificação rápida de identidade: é normal e acontece só uma vez.",
+      tk_4:"Quando a Transak pedir o endereço da carteira, cole o meu e confira se ele começa com T. Depois escolha como pagar e pague. O USDT costuma chegar em poucos minutos.",
+      sw_1:"Ajuste o valor se quiser, escolha a forma de pagamento e toque no botão abaixo.",
+      sw_2:"Digite seu e-mail e confirme com o código de uso único.",
+      sw_3:"Cole meu endereço BTC e pague.",
+      mp_1:"Mude o valor se quiser e toque em “Continue with Tether”.",
+      mp_2:"Entre com seu e-mail. Na primeira vez, a MoonPay pede seu nome, endereço residencial e uma verificação rápida de identidade.",
+      mp_3:"Quando pedirem o endereço da carteira, cole o meu, depois escolha como pagar e pague.",
       send_p:"Envie de qualquer corretora ou carteira: Binance, Bybit, OKX, Trust Wallet e outras.",
       send_1:"Abra “Sacar” ou “Enviar” e escolha USDT.",
       send_2:"Escolha a rede TRON (TRC20). Nem ERC20, nem BEP20: só TRON.",
@@ -1308,8 +1491,29 @@ footer p { margin: 0 0 8px; }
       addr_label:"Mi dirección USDT · TRON (TRC20)",
       from:"desde",
       howto:"Instrucciones",
+      n_ready:"USDT · TRON ya seleccionado",
+      n_choose:"Elige USDT · TRON tú mismo",
+      n_swapped:"Ahora mismo el USDT está en mantenimiento en este servicio, así que envía Bitcoin: pega mi dirección BTC.",
+      n_paybis:"Hasta 1000 USD sin verificación de identidad",
+      copy_btc:"Copiar dirección BTC",
       show_qr:"Mostrar código QR",
       qr_note:"Envía solo por la red indicada arriba.",
+      cl_1:"Elige tu moneda, escribe la cantidad en «You send» y pulsa «Next step».",
+      cl_2:"Pega mi dirección en «Destination address (USDT)», comprueba que empiece con T y pulsa «Next step».",
+      cl_3:"Escribe tu correo, pasa la verificación rápida del proveedor si te la pide, luego elige cómo pagar y paga.",
+      pb_1:"Elige tu moneda, escribe la cantidad en «You Spend» y pulsa «Buy Tether», o paga directamente con Apple Pay.",
+      pb_2:"Escribe tu correo y confírmalo con el código que te llega por mensaje. Las comisiones del servicio y de la red aparecen abajo.",
+      pb_3:"Pega mi dirección en el campo de la cartera, comprueba que empiece con T, luego elige cómo pagar y paga.",
+      tk_1:"En «You receive», toca la moneda y elige USDT con la etiqueta «Tether on tron». La red tiene que ser tron.",
+      tk_2:"Debajo de la cantidad debe decir «Tron Network». Escribe en «You pay» cuánto quieres pagar y pulsa «Buy now».",
+      tk_3:"Inicia sesión con tu correo, Google o Apple. Si es tu primera vez, Transak te pide una verificación rápida de identidad: es normal y solo se hace una vez.",
+      tk_4:"Cuando Transak te pida la dirección de la cartera, pega la mía y comprueba que empiece con T. Luego elige cómo pagar y paga. Los USDT suelen llegar en pocos minutos.",
+      sw_1:"Ajusta la cantidad si quieres, elige el método de pago y pulsa el botón de abajo.",
+      sw_2:"Escribe tu correo y confírmalo con el código de un solo uso.",
+      sw_3:"Pega mi dirección BTC y paga.",
+      mp_1:"Cambia la cantidad si quieres y pulsa «Continue with Tether».",
+      mp_2:"Inicia sesión con tu correo. La primera vez, MoonPay te pide tu nombre, tu domicilio y una verificación rápida de identidad.",
+      mp_3:"Cuando te pida la dirección de la cartera, pega la mía, luego elige cómo pagar y paga.",
       send_p:"Envíala desde cualquier exchange o cartera: Binance, Bybit, OKX, Trust Wallet y otras.",
       send_1:"Abre «Retirar» o «Enviar» y elige USDT.",
       send_2:"Elige la red TRON (TRC20). Ni ERC20 ni BEP20, solo TRON.",
@@ -1415,8 +1619,29 @@ footer p { margin: 0 0 8px; }
       addr_label:"Mon adresse USDT · TRON (TRC20)",
       from:"dès",
       howto:"Mode d'emploi",
+      n_ready:"USDT · TRON déjà sélectionné",
+      n_choose:"Sélectionnez USDT · TRON vous-même",
+      n_swapped:"L'USDT y est en maintenance en ce moment, ce service envoie donc du Bitcoin : collez mon adresse BTC.",
+      n_paybis:"Jusqu'à 1 000 $ sans vérification d'identité",
+      copy_btc:"Copier l'adresse BTC",
       show_qr:"Afficher le QR code",
       qr_note:"Envoyez uniquement sur le réseau indiqué ci-dessus.",
+      cl_1:"Choisissez votre devise, saisissez le montant dans « You send » et appuyez sur « Next step ».",
+      cl_2:"Collez mon adresse dans « Destination address (USDT) », vérifiez qu'elle commence par T et appuyez sur « Next step ».",
+      cl_3:"Saisissez votre e-mail, passez la vérification rapide du prestataire s'il la demande, puis choisissez comment payer et payez.",
+      pb_1:"Choisissez votre devise, saisissez le montant dans « You Spend » et appuyez sur « Buy Tether », ou payez directement avec Apple Pay.",
+      pb_2:"Saisissez votre e-mail et confirmez-le avec le code reçu par message. Les frais du service et du réseau sont affichés en bas.",
+      pb_3:"Collez mon adresse dans le champ du portefeuille, vérifiez qu'elle commence par T, puis choisissez comment payer et payez.",
+      tk_1:"Sous « You receive », appuyez sur la devise et choisissez l'USDT marqué « Tether on tron ». Le réseau doit être tron.",
+      tk_2:"Sous le montant, il doit être écrit « Tron Network ». Indiquez dans « You pay » combien vous voulez payer et appuyez sur « Buy now ».",
+      tk_3:"Connectez-vous avec votre e-mail, Google ou Apple. Si c'est votre première fois, Transak vous demande une vérification d'identité rapide : c'est normal, et ça n'arrive qu'une fois.",
+      tk_4:"Quand Transak vous demande l'adresse du portefeuille, collez la mienne et vérifiez qu'elle commence par T. Choisissez ensuite comment payer, puis payez. Les USDT arrivent généralement en quelques minutes.",
+      sw_1:"Ajustez le montant si vous voulez, choisissez le moyen de paiement et appuyez sur le bouton en dessous.",
+      sw_2:"Saisissez votre e-mail et confirmez-le avec le code à usage unique.",
+      sw_3:"Collez mon adresse BTC et payez.",
+      mp_1:"Changez le montant si vous voulez et appuyez sur « Continue with Tether ».",
+      mp_2:"Connectez-vous avec votre e-mail. La première fois, MoonPay vous demande votre nom, votre adresse postale et une vérification d'identité rapide.",
+      mp_3:"Quand on vous demande l'adresse du portefeuille, collez la mienne, puis choisissez comment payer et payez.",
       send_p:"Envoyez-la depuis n'importe quelle plateforme ou portefeuille : Binance, Bybit, OKX, Trust Wallet et d'autres.",
       send_1:"Ouvrez « Retrait » ou « Envoyer » et choisissez l'USDT.",
       send_2:"Choisissez le réseau TRON (TRC20). Ni ERC20 ni BEP20, uniquement TRON.",
@@ -1478,7 +1703,6 @@ footer p { margin: 0 0 8px; }
         b.querySelector('.lname').textContent=o.textContent;
       }
     });
-    renderCommunity();
   }
 
   function fitAuthor(){
@@ -1553,46 +1777,6 @@ footer p { margin: 0 0 8px; }
       document.getElementById('stars-total').textContent='★ '+new Intl.NumberFormat(document.documentElement.lang).format(total);
     })
     .catch(function(e){ console.warn('GitHub stars were not refreshed, showing the numbers baked into the page:', e); });
-
-  // The "you'd be in good company" block: live numbers from the open stats (the same stats.json the stats page reads).
-  // Self-contained i18n so the main I18N table is untouched; the block stays hidden until the numbers load.
-  var COMM={
-    en:{h:"You'd be in good company",p:"Right now these apps are used by {people} people, in {langs} languages, from {countries} countries — and your support helps every one of them.",issues:"issues closed",commits:"commits a year",releases:"releases shipped",see:"See the open stats →"},
-    ru:{h:"Вы будете в хорошей компании",p:"Прямо сейчас этими приложениями пользуются {people} человек на {langs} языках из {countries} стран — и ваша поддержка помогает каждому из них.",issues:"ишью закрыто",commits:"коммитов за год",releases:"версий выпущено",see:"Посмотреть открытую статистику →"},
-    zh:{h:"你将与许多人同行",p:"现在这些应用有 {people} 人在用，覆盖 {langs} 种语言、{countries} 个国家——你的支持惠及其中的每一个人。",issues:"个 issue 已解决",commits:"次提交/年",releases:"个版本已发布",see:"查看公开统计 →"},
-    ja:{h:"あなたも仲間に",p:"いま、これらのアプリは {countries} か国・{langs} 言語で {people} 人が使っています。あなたの支援は、その一人ひとりに届きます。",issues:"件の課題を解決",commits:"コミット/年",releases:"リリース済み",see:"オープンな統計を見る →"},
-    ko:{h:"함께하는 사람들",p:"지금 이 앱들은 {countries}개국 {langs}개 언어로 {people}명이 사용하고 있습니다. 당신의 후원은 그들 모두에게 도움이 됩니다.",issues:"개 이슈 해결",commits:"커밋/년",releases:"개 릴리스",see:"공개 통계 보기 →"},
-    pt:{h:"Você estaria em boa companhia",p:"Agora mesmo estes aplicativos são usados por {people} pessoas, em {langs} idiomas, de {countries} países — e o seu apoio ajuda cada uma delas.",issues:"issues resolvidas",commits:"commits por ano",releases:"versões lançadas",see:"Ver as estatísticas abertas →"},
-    es:{h:"Estarías en buena compañía",p:"Ahora mismo estas aplicaciones las usan {people} personas, en {langs} idiomas, desde {countries} países — y tu apoyo ayuda a cada una de ellas.",issues:"issues cerradas",commits:"commits al año",releases:"versiones publicadas",see:"Ver las estadísticas abiertas →"},
-    fr:{h:"Vous seriez en bonne compagnie",p:"En ce moment, ces applications sont utilisées par {people} personnes, en {langs} langues, depuis {countries} pays — et votre soutien aide chacune d'elles.",issues:"tickets résolus",commits:"commits par an",releases:"versions publiées",see:"Voir les statistiques ouvertes →"}
-  };
-  function fmtN(n){try{return new Intl.NumberFormat(document.documentElement.lang).format(n);}catch(e){return String(n);}}
-  function renderCommunity(){
-    var s=window.__pubstats; if(!s) return;
-    var c=COMM[document.documentElement.lang]||COMM.en;
-    var people=(s.totals&&s.totals.people)||0;
-    var langs=(s.languages||[]).filter(function(x){return x.k!=='other';}).length;
-    var countries=(s.countries||[]).filter(function(x){return x.k!=='other';}).length;
-    document.getElementById('comm-h').textContent=c.h;
-    document.getElementById('comm-p').innerHTML=c.p
-      .replace('{people}','<strong>'+fmtN(people)+'</strong>')
-      .replace('{langs}','<strong>'+fmtN(langs)+'</strong>')
-      .replace('{countries}','<strong>'+fmtN(countries)+'</strong>');
-    document.getElementById('comm-issues-l').textContent=c.issues;
-    document.getElementById('comm-commits-l').textContent=c.commits;
-    document.getElementById('comm-releases-l').textContent=c.releases;
-    document.getElementById('comm-see').textContent=c.see;
-    var dev=s.dev||{};
-    function sv(id,v){document.getElementById(id).textContent=(v==null?'—':fmtN(v));}
-    sv('c-issues',dev.issues_closed);sv('c-commits',dev.commits!=null?dev.commits:dev.commits_month);sv('c-releases',dev.releases);
-    document.getElementById('community').hidden=false;
-  }
-  var PUBSRC=document.body.getAttribute('data-stats-src')||'https://raw.githubusercontent.com/timoncool/timoncool/main/stats.json';
-  (function loadPub(url,fb){
-    fetch(url,{credentials:'omit'}).then(function(r){ if(!r.ok) throw new Error('stats '+r.status); return r.json(); })
-      .then(function(s){ window.__pubstats=s; renderCommunity(); })
-      .catch(function(e){ if(!fb&&url!=='stats.json'){ loadPub('stats.json',true); return; } console.warn('[donate] open stats not loaded, the community block stays hidden:', e); });
-  })(PUBSRC,false);
 
   var qrm=document.getElementById('qrmodal');
   function openQr(key, net){

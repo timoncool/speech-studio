@@ -29,8 +29,10 @@ use axum::Router;
 mod tests;
 
 pub fn build_router(state: AppState) -> Router {
+    crate::components::load_downloaded(&state.repo_root);
     journal::open(&state.repo_root);
     tts_host::watch_idle(state.models_root.clone());
+    hub::note_backend();
     let api = Router::new()
         .route("/health", get(service::health))
         .route("/engine/capabilities", get(capabilities))
@@ -68,6 +70,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/engine/openrouter/catalog/refresh", post(endpoints::openrouter_catalog_refresh))
         .route("/engine/server/models", get(endpoints::server_models))
         .route("/setup/status", get(setup_status))
+        .route("/setup/catalogue", get(crate::components::catalogue_status))
+        .route("/setup/catalogue/refresh", post(crate::components::catalogue_refresh))
+        .route("/setup/catalogue/rollback", post(crate::components::catalogue_rollback))
         .route("/setup/download", post(setup_download))
         .route("/setup/cancel", post(setup_cancel))
         .route("/setup/remove", post(setup_remove))
@@ -103,6 +108,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/voices/design", post(voice_api::design))
         .route("/voices/design/sample", get(voice_api::design_sample))
         .route("/voices/design/keep", post(voice_api::design_keep))
+        .route("/voices/transfer", post(voice_api::transfer))
+        .route("/voices/transfer/sample", get(voice_api::transfer_sample))
+        .route("/voices/transfer/keep", post(voice_api::transfer_keep))
         .route("/voices/restore", post(voice_api::restore))
         .route("/voices/import", post(voice_api::import))
         .route("/voices/import-zip", post(voice_api::import_zip_route))
@@ -174,6 +182,7 @@ pub fn build_router(state: AppState) -> Router {
             get(speech_api::get).put(speech_api::put).delete(speech_api::delete),
         )
         .route("/projects/{pid}/restore", post(speech_api::restore))
+        .route("/projects/{pid}/text", post(speech_api::replace_text))
         .route("/projects/{pid}/synth", post(speech_api::synth))
         .route("/projects/{pid}/queue", get(speech_api::queue).delete(speech_api::queue_clear))
         .route("/projects/{pid}/google", get(speech_api::google_report))
@@ -204,6 +213,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/projects/{pid}/blocks/{bid}/ref", post(speech_api::own_ref))
         .route("/projects/{pid}/blocks/{bid}/ab", post(speech_api::ab))
         .route("/projects/{pid}/blocks/{bid}/fix", post(speech_api::fix))
+        .route("/projects/{pid}/blocks/{bid}/fragment", post(speech_api::fragment))
         .route("/projects/{pid}/enrich", post(director_api::enrich))
         .route("/projects/{pid}/extend", post(director_api::extend))
         .route("/projects/{pid}/package", post(speech_api::package))

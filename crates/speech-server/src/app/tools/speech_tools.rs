@@ -38,8 +38,8 @@ pub(super) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "project_create",
-            description: "A new Speech project from a text: paragraphs become blocks; lines like \"Anna: ...\" or \"[Anna] ...\" become a dialogue, each speaker with a voice of its own. split lines makes each line a block. voice is a voice name of voices_list (none: the engine's base voice); engine an id of engines_list (default higgs; drama3 needs a 6 GB card and, under 24 GB, 32 GB of RAM); lang a code or auto. corpus ru_hard instead of text makes the engine check: hard Russian phrases (homographs, «ё», stress people get wrong, numbers, dates, abbreviations), a block each, with the check by recognition on - voice it with project_synth and read project_quality for the phrases the engine says wrong.",
-            schema: || object(json!({ "name": { "type": "string" }, "text": { "type": "string" }, "corpus": { "type": "string", "enum": ["ru_hard"] }, "voice": { "type": "string" }, "lang": { "type": "string" }, "engine": { "type": "string", "enum": crate::engines::all().iter().map(|e| e.id).collect::<Vec<_>>() }, "split": { "type": "string", "enum": ["paragraphs", "lines"] } }), &[]),
+            description: "A new Speech project from a text: paragraphs become blocks; lines like \"Anna: ...\" or \"[Anna] ...\" become a dialogue, each speaker with a voice of its own. split takes paragraphs (a long paragraph cut at sentences), blank (a paragraph between blank lines kept whole, however long) or lines (each line a block). voice is a voice name of voices_list (none: the engine's base voice); engine an id of engines_list (default higgs; drama3 needs a 6 GB card and, under 24 GB, 32 GB of RAM); lang a code or auto. corpus ru_hard instead of text makes the engine check: hard Russian phrases (homographs, «ё», stress people get wrong, numbers, dates, abbreviations), a block each, with the check by recognition on - voice it with project_synth and read project_quality for the phrases the engine says wrong.",
+            schema: || object(json!({ "name": { "type": "string" }, "text": { "type": "string" }, "corpus": { "type": "string", "enum": ["ru_hard"] }, "voice": { "type": "string" }, "lang": { "type": "string" }, "engine": { "type": "string", "enum": crate::engines::all().iter().map(|e| e.id).collect::<Vec<_>>() }, "split": { "type": "string", "enum": ["paragraphs", "blank", "lines"], "description": "paragraphs (default: a long paragraph cut at sentences), blank (a paragraph between blank lines kept whole) or lines (one block per non-empty line)" } }), &[]),
             call: |args| post("/projects".into(), args.clone()),
         },
         Tool {
@@ -50,13 +50,13 @@ pub(super) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "project_get",
-            description: "A Speech project whole: settings, cast (speaker -> voice), chapters with blocks, each block with its text, speaker, voice, direction, takes (with their check: WER, similarity, issues) and status (new, stale, ready, error).",
+            description: "A Speech project whole: settings, cast (speaker -> voice), chapters with blocks, each block with its text, speaker, voice, direction, takes (with their check: WER, similarity, issues) and status (new, stale, ready, error). The project's pronunciation dictionary is not part of it: project_dictionary_get reads its rules.",
             schema: project_only,
             call: |args| get(project_path(args, "")?),
         },
         Tool {
             name: "project_update",
-            description: "Save a Speech project as edited: send the whole project as project_get gave it with your changes (texts, speakers, cast, settings, blocks added or removed). Changed blocks go stale by themselves. Refused with project_changed when the window saved it meanwhile: read it again.",
+            description: "Save a Speech project as edited: send the whole project as project_get gave it with your changes (texts, speakers, cast, settings, blocks added or removed). Changed blocks go stale by themselves. The project's pronunciation dictionary is left as stored: its rules are changed with project_dictionary_set. Refused with project_changed when the window saved it meanwhile: read it again.",
             schema: || object(json!({ "pid": pid(), "project": { "type": "object" } }), &["pid", "project"]),
             call: |args| send(Method::PUT, project_path(args, "")?, args.get("project").cloned().ok_or("'project' is required")?),
         },
@@ -195,13 +195,13 @@ pub(super) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "dictionary_get",
-            description: "The global pronunciation dictionary: entries (word, regex or phonemes) with what to find, what to say and where they apply.",
-            schema: super::nothing,
+            description: "The global pronunciation dictionary: entries (word, regex or phonemes) with what to find, what to say and where they apply. A large dictionary comes in pages: total is how many entries there are, next where the following page starts (from) and more whether there is one - read every page before saving, since dictionary_set replaces the whole list.",
+            schema: || object(json!({ "from": { "type": "integer", "minimum": 0, "description": "the entry to start the page at: next of the previous page, 0 for the first" }, "limit": { "type": "integer", "minimum": 1, "description": "how many entries the page takes at most (it also stops at about 40 KB)" } }), &[]),
             call: |_| get("/dictionary".into()),
         },
         Tool {
             name: "dictionary_set",
-            description: "Save the global pronunciation dictionary whole (entries as dictionary_get gives them; each finds `find` and says `say`, kind word, regex or phonemes, with whole_word, case_sensitive, lang, voice, engine, enabled and review: approved when checked by ear, fix, or empty). A project's own entries are part of the project (project_update).",
+            description: "Save the global pronunciation dictionary whole (every page of dictionary_get, as it gives them; each finds `find` and says `say`, kind word, regex or phonemes, with whole_word, case_sensitive, lang, voice, engine, enabled and review: approved when checked by ear, fix, or empty). A project's own entries are read and saved with project_dictionary_get and project_dictionary_set.",
             schema: || object(json!({ "entries": { "type": "array", "items": { "type": "object" } } }), &["entries"]),
             call: |args| send(Method::PUT, "/dictionary".into(), json!({ "entries": args.get("entries").cloned().unwrap_or(Value::Array(Vec::new())) })),
         },

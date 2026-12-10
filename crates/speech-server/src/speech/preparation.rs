@@ -27,15 +27,21 @@ pub(super) struct Opts<'a> {
 }
 
 impl<'a> Opts<'a> {
-    fn rules(&self) -> prep::Opts<'a> {
-        prep::Opts {
+    /// Ядро подготовки без путей: то же, что зовёт `speech_engines::prepare`.
+    fn core(&self) -> speech_engines::prepare::Opts<'a> {
+        speech_engines::prepare::Opts {
             lang: self.lang,
             voice: self.voice,
             engine: self.engine,
             entries: self.entries,
             normalize: self.normalize,
             normalize_off: self.normalize_off,
+            stress: self.stress,
         }
+    }
+
+    fn rules(&self) -> prep::Opts<'a> {
+        self.core().rules()
     }
 }
 
@@ -65,21 +71,13 @@ pub(super) fn prepare(text: &str, o: &Opts) -> Result<prep::Prepared, String> {
 }
 
 fn prepare_with(text: &str, o: &Opts, annotate: impl FnOnce(&str) -> Result<stress::Stressed, String>) -> Result<prep::Prepared, String> {
-    let mut draft = prep::prepare(text, &o.rules());
-    if draft.lang == "ru" && o.stress {
-        let stressed = annotate(&draft.prepared.text)?;
-        draft.apply_stress(stressed);
-    }
-    let manual_stress = draft.manual_stress;
-    let mut prepared = draft.finish(super::text::adapter(o.engine));
-    prepared.ignored.stress = manual_stress && !crate::engines::get(o.engine).is_some_and(|e| e.reads.stress);
-    Ok(prepared)
+    speech_engines::prepare::prepare(text, &o.core(), annotate)
 }
 
-pub(super) fn fingerprint(text: &str, o: &Opts, compiled: &[(pron_dict::Entry, fancy_regex::Regex)]) -> String {
+pub(super) fn fingerprint(text: &str, o: &Opts) -> String {
     let model = (prep::block_lang(text, o.lang) == "ru" && o.stress && crate::engines::get(o.engine).is_some_and(|e| e.reads.stress))
         .then(|| stress_engine::omograph_model(o.models_root));
-    prep::fingerprint(text, &o.rules(), compiled, model.as_deref())
+    prep::fingerprint(text, &o.rules(), model.as_deref())
 }
 
 pub(crate) struct PrepareText {
@@ -87,6 +85,8 @@ pub(crate) struct PrepareText {
     pub pid: Option<String>,
     pub block: Option<String>,
     pub lang: Option<String>,
+    /// The engine the preparation is shown for: it decides whether stress and markup reach synthesis.
+    pub engine: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -106,14 +106,22 @@ pub(crate) fn prepare_text(p: &SpeechPaths, request: PrepareText) -> Result<Text
     }
     let block = request.block.as_ref().and_then(|id| project.blocks().find(|b| &b.id == id));
     let voice = block.and_then(|b| project.voice_of(b));
+    // The engine asked about decides whether stress reaches synthesis: the asked one, else the block's, else the project's.
+    let engine = match request.engine {
+        Some(engine) => {
+            if crate::engines::get(&engine).is_none() {
+                return Err(t!("speech-engine-unknown", engine = engine.to_string()));
+            }
+            engine
+        }
+        None => block.map(|b| project.engine_of(b).to_string()).unwrap_or_else(|| project.settings.engine.clone()),
+    };
     let entries = jobs::dictionary(p, &project);
-    let russian = stress::is_russian(&request.text, &project.settings.lang);
-    let stress = project.settings.auto_stress && russian && stress_engine::installed(&p.repo_root);
+    // The block's language, not the project's: a Russian block in an English project gets placed stress.
     let lang = block.map_or(project.settings.lang.as_str(), |b| project.lang_of(b));
-    let prepared = prepare(
-        &request.text,
-        &opts(p, &project, lang, &project.settings.engine, voice.as_deref(), &entries, stress),
-    )?;
+    let russian = stress::is_russian(&request.text, lang);
+    let stress = project.settings.auto_stress && russian && stress_engine::installed(&p.repo_root);
+    let prepared = prepare(&request.text, &opts(p, &project, lang, &engine, voice.as_deref(), &entries, stress))?;
     Ok(TextPreview {
         prepared,
         stress_applied: stress,
@@ -232,6 +240,7 @@ mod tests {
                 pid: None,
                 block: None,
                 lang: None,
+                engine: None,
             },
         )
         .unwrap();
@@ -240,6 +249,78 @@ mod tests {
         assert!(preview.stress_missing);
         assert!(!p.workspace.exists());
         assert!(!p.models_root.exists());
+    }
+
+    #[test]
+    fn preview_adapts_for_the_engine_it_is_asked_about() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let ask = |engine: &str| {
+            prepare_text(
+                &p,
+                PrepareText {
+                    text: "З+амок стоял.".into(),
+                    pid: None,
+                    block: None,
+                    lang: Some("ru".into()),
+                    engine: Some(engine.into()),
+                },
+            )
+            .unwrap()
+        };
+        let higgs = ask("higgs");
+        assert_eq!(higgs.prepared.engine_text, "Замок стоял.", "Higgs places the stress itself");
+        assert!(higgs.prepared.ignored.stress, "a hand-made stress is reported as dropped");
+        let supertonic = ask("supertonic");
+        assert!(supertonic.prepared.engine_text.contains("За\u{301}мок"), "{}", supertonic.prepared.engine_text);
+        assert!(!supertonic.prepared.ignored.stress, "the engine reads the acute after the vowel");
+        let qwen = ask(crate::engines::qwen_tts::ENGINE_STRESS);
+        assert!(qwen.prepared.engine_text.contains("За\u{301}мок"), "{}", qwen.prepared.engine_text);
+        assert!(!qwen.prepared.ignored.stress);
+    }
+
+    #[test]
+    fn an_unknown_engine_asked_for_a_preview_is_an_error_not_a_fallback() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let error = match prepare_text(
+            &p,
+            PrepareText {
+                text: "Привет".into(),
+                pid: None,
+                block: None,
+                lang: Some("ru".into()),
+                engine: Some("supertonc".into()),
+            },
+        ) {
+            Ok(_) => panic!("an unknown engine must be an error"),
+            Err(error) => error,
+        };
+        assert!(error.contains("supertonc"), "the cause names the engine: {error}");
+    }
+
+    #[test]
+    fn preview_reads_the_language_of_the_block_not_of_the_project() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let mut project = sp::from_text("Lang", "Привет", "Narrator");
+        project.settings.lang = "en".into();
+        project.settings.auto_stress = true;
+        let block = &mut project.chapters[0].blocks[0];
+        block.lang = "ru".into();
+        let (block_id, pid) = (block.id.clone(), save_fixture(&p, &project));
+        let preview = prepare_text(
+            &p,
+            PrepareText {
+                text: "Привет".into(),
+                pid: Some(pid),
+                block: Some(block_id),
+                lang: None,
+                engine: Some(crate::engines::supertonic::ENGINE.into()),
+            },
+        )
+        .unwrap();
+        assert!(preview.stress_missing, "a Russian block of an English project asks for stress");
     }
 
     #[test]
@@ -270,6 +351,7 @@ mod tests {
                 pid: Some(pid.clone()),
                 block: Some(block_id),
                 lang: Some("fr".into()),
+                engine: None,
             },
         )
         .unwrap();
@@ -283,6 +365,7 @@ mod tests {
                 pid: Some(pid.clone()),
                 block: Some("absent".into()),
                 lang: None,
+                engine: None,
             },
         )
         .unwrap();

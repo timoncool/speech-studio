@@ -371,6 +371,15 @@ pub async fn text(State(st): State<AppState>, AxPath(sid): AxPath<String>, Json(
     voice(super::api::paths(&st), st.jobs.clone(), sid, phrases, direction, follows).await
 }
 
+/// The chapter the spoken phrases go into: the project's first, or one made for a session whose project was cleared
+/// whole while it spoke — the replacement leaves no chapter at all.
+fn spoken_chapter(project: &mut sp::SpeechProject) -> &mut sp::Chapter {
+    if project.chapters.is_empty() {
+        project.chapters.push(sp::Chapter { id: sp::new_id(), ..Default::default() });
+    }
+    project.chapters.first_mut().expect("a chapter was just made")
+}
+
 /// Puts the phrases into the session's project and voices them aloud; a session that follows the person's choice takes
 /// the voice chosen in Live now.
 async fn voice(paths: SpeechPaths, queue: jobs::JobQueue, sid: String, phrases: Vec<String>, direction: String, follows: bool) -> Response {
@@ -397,7 +406,7 @@ async fn voice(paths: SpeechPaths, queue: jobs::JobQueue, sid: String, phrases: 
             .map(|phrase| {
                 let id = sp::new_id();
                 crate::app::arrived(&id);
-                project.chapters[0].blocks.push(sp::Block { id: id.clone(), speaker: speaker.clone(), text: phrase.clone(), direction: direction.clone(), ..Default::default() });
+                spoken_chapter(project).blocks.push(sp::Block { id: id.clone(), speaker: speaker.clone(), text: phrase.clone(), direction: direction.clone(), ..Default::default() });
                 id
             })
             .collect::<Vec<String>>()
@@ -575,7 +584,7 @@ pub async fn listen_start(State(st): State<AppState>, headers: HeaderMap, body: 
     if let Some(pid) = crate::listening::recording().filter(|_| crate::listening::recognition::state()["running"] == true) {
         let engine = body.get("engine").and_then(Value::as_str).filter(|e| !e.is_empty()).map(str::to_string);
         if let Some(engine) = engine {
-            if !matches!(engine.as_str(), "parakeet" | "nemotron" | "whisper") {
+            if !matches!(engine.as_str(), "parakeet" | "nemotron" | "gigaam" | "whisper") {
                 return refuse(StatusCode::BAD_REQUEST, "bad_engine", t!("listen-live-engine", engine = engine));
             }
             let (root, models, asked) = (st.repo_root.clone(), st.models_root.clone(), engine.clone());
@@ -743,10 +752,12 @@ pub(super) fn person_lines(state: &Value) -> (Vec<Value>, usize) {
 }
 
 /// GET /speech/listen/next?after=N&seconds=S — the person's lines after the first N, waiting up to S seconds (at most 55)
-/// for one; `heard` is how many lines there are to get, so the next call asks after it.
+/// for one; `heard` is how many lines there are to get, so the next call asks after it. With `draft_after=K` it also
+/// answers as soon as the phrase being said gives a draft numbered above K (`draft`: what it says so far at a short pause).
 pub async fn listen_next(axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>) -> Json<Value> {
     let after: usize = q.get("after").and_then(|v| v.parse().ok()).unwrap_or(0);
     let seconds: u64 = q.get("seconds").and_then(|v| v.parse().ok()).unwrap_or(30).min(55);
+    let draft_after: Option<u64> = q.get("draft_after").and_then(|v| v.parse().ok());
     let until = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
     loop {
         let state = crate::listening::recognition::state();
@@ -766,8 +777,9 @@ pub async fn listen_next(axum::extract::Query(q): axum::extract::Query<HashMap<S
         let running = state["running"].as_bool().unwrap_or(false);
         // a recogniser that broke hears nothing more: the agent learns it now, not after the wait
         let broken = !state["error"].is_null();
-        if !fresh.is_empty() || !running || broken || std::time::Instant::now() >= until {
-            return Json(json!({ "lines": fresh, "heard": heard, "gated": gated, "partial": state["partial"], "listening": running, "error": state["error"] }));
+        let new_draft = draft_after.is_some_and(|k| state["draft"]["n"].as_u64().is_some_and(|n| n > k));
+        if !fresh.is_empty() || new_draft || !running || broken || std::time::Instant::now() >= until {
+            return Json(json!({ "lines": fresh, "heard": heard, "gated": gated, "partial": state["partial"], "draft": state["draft"], "listening": running, "error": state["error"] }));
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
@@ -862,6 +874,16 @@ mod tests {
         assert!(cut(&mut buf, false).is_empty());
         assert_eq!(cut(&mut buf, true), ["А это ещё не кончилась"]);
         assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn a_phrase_spoken_after_the_project_was_cleared_gets_a_chapter() {
+        let mut project = sp::SpeechProject::default();
+        let chapter = spoken_chapter(&mut project);
+        assert_eq!(chapter.id.len(), 10, "the made chapter is named like the others");
+        chapter.blocks.push(sp::Block { id: "b1".into(), text: "Привет.".into(), ..Default::default() });
+        assert_eq!(spoken_chapter(&mut project).blocks.len(), 1, "the next phrase goes into the same chapter");
+        assert_eq!(project.chapters.len(), 1);
     }
 
     #[test]

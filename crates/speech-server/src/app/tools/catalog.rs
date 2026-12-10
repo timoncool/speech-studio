@@ -93,13 +93,13 @@ pub(super) fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "models_select",
-                description: "Use a downloaded variant for its stage (id from models_status): a quantisation of Higgs (higgs, higgs-q6_k, higgs-q4_k_m), of Gemma (gemma, gemma-q5_0, gemma-q6_k, gemma-q8_0) or of the separator (roformer, roformer-q5, roformer-q4), or a speech recogniser (parakeet, parakeet-ultra, asr-gguf-nemotron, crisperwhisper-turbo). Applies from the next job, no restart.",
+                description: "Use a downloaded variant for its stage (id from models_status): a quantisation of Higgs (higgs, higgs-q6_k, higgs-q4_k_m), of Gemma (gemma, gemma-q5_0, gemma-q6_k, gemma-q8_0) or of the separator (roformer, roformer-q5, roformer-q4), or a speech recogniser (parakeet, parakeet-ultra, asr-gguf-nemotron, asr-gguf-gigaam-v4, asr-gguf-gigaam-multilingual, crisperwhisper-turbo). Applies from the next job, no restart.",
                 schema: || id_only("id", "component id from models_status"),
                 call: |args| post("/engine/select".into(), json!({ "id": text(args, "id")? })),
             },
             Tool {
                 name: "settings_get",
-                description: "The studio's settings and the values each takes: the model variant of each stage (tts, mt, sep, asr, asr_engine: parakeet, nemotron or whisper = CrisperWhisper 2.0 turbo), where each local stage runs (diar_backend, the diarization device (the audio.cpp engine): auto, gpu, vulkan, cpu; sep_backend, the separation device: auto, gpu, vulkan, cpu; tts_backend, the device of voicing with Higgs (the audio.cpp engine) and Qwen3-TTS, whose build changes after a restart, local_backend, the common one, and asr_backend: auto, gpu, vulkan, cpu), the voicing switches (qc_asr, qc_duration, multitake, breath_on, speech_rate_on, emo_ref_on, duck_on, auto_shorten: rewrite the translation of lines that do not fit their slot and voice them again during a render, lead_into_silence: a line that does not fit starts up to a second earlier, into the silence before it, instead of being sped up; off by default), the memory limits (llama_ubatch, higgs_ref_secs), who translates and who reads frames (llm_provider, vision_provider: local = the studio's Gemma, server = a local OpenAI-compatible server at srv_url with the models srv_llm and srv_vision, openrouter = the cloud with or_llm and or_vision), the other cloud stages through OpenRouter (or_tts_on, or_tts_model, or_tts_voice, or_tts_autocast, or_asr_on, or_asr, or_concurrency), whether the proxy is on (proxy_on; proxy_settings_set sets its address), the stage benchmark (bench), and in Live who stops the studio when the person speaks over it (live_interrupt: agent - the default, you decide through voice_floor -, always or never) and how long it waits for your word before it stops by itself (live_interrupt_ms, 200 to 10000, 1200 by default), and how Live keeps the studio from hearing itself through the speakers (live_echo_guard: duplex - the default, the microphone not heard while the studio's sound is louder than it by 18 dB, 200 ms after it too, the person speaking over it heard at once; gate - the owner's voice gate on top, which needs the owner's voice enrolled; text - only a line heard while a phrase of the studio sounded and saying it is marked echo). The OpenRouter key is never shown: or_key_set says whether there is one.",
+                description: "The studio's settings and the values each takes: the model variant of each stage (tts, mt, sep, asr, asr_engine: parakeet, nemotron, gigaam (asr: v4 or multilingual) or whisper = CrisperWhisper 2.0 turbo), where each local stage runs (diar_backend, the diarization device (the audio.cpp engine): auto, gpu, vulkan, cpu; sep_backend, the separation device: auto, gpu, vulkan, cpu; tts_backend, the device of voicing with Higgs (the audio.cpp engine) and Qwen3-TTS, whose build changes after a restart, local_backend, the common one, and asr_backend: auto, gpu, vulkan, cpu), the voicing switches (qc_asr, qc_duration, multitake, breath_on, speech_rate_on, emo_ref_on, duck_on, auto_shorten: rewrite the translation of lines that do not fit their slot and voice them again during a render, lead_into_silence: a line that does not fit starts up to a second earlier, into the silence before it, instead of being sped up; off by default), the memory limits (llama_ubatch, higgs_ref_secs), who translates and who reads frames (llm_provider, vision_provider: local = the studio's Gemma, server = a local OpenAI-compatible server at srv_url with the models srv_llm and srv_vision, openrouter = the cloud with or_llm and or_vision), the other cloud stages through OpenRouter (or_tts_on, or_tts_model, or_tts_voice, or_tts_autocast, or_asr_on, or_asr, or_concurrency), whether the proxy is on (proxy_on; proxy_settings_set sets its address), the stage benchmark (bench), and in Live who stops the studio when the person speaks over it (live_interrupt: agent - the default, you decide through voice_floor -, always or never) and how long it waits for your word before it stops by itself (live_interrupt_ms, 200 to 10000, 1200 by default), and how Live keeps the studio from hearing itself through the speakers (live_echo_guard: duplex - the default, the microphone not heard while the studio's sound is louder than it by 18 dB, 200 ms after it too, the person speaking over it heard at once; gate - the owner's voice gate on top, which needs the owner's voice enrolled; text - only a line heard while a phrase of the studio sounded and saying it is marked echo). The OpenRouter key is never shown: or_key_set says whether there is one.",
                 schema: nothing,
                 call: |_| get("/engine/capabilities".into()),
             },
@@ -426,9 +426,21 @@ pub(super) fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "voice_delete",
-                description: "Delete a voice from the library.",
-                schema: || id_only("name", "voice name from voices_list"),
-                call: |args| post("/voices/delete".into(), json!({ "name": text(args, "name")? })),
+                description: "Delete one voice from the library, or several when `names` is given; the names are exactly those of voices_list.",
+                schema: || object(json!({
+                    "name": { "type": "string" },
+                    "names": { "type": "array", "items": { "type": "string" } }
+                }), &[]),
+                call: |args| {
+                    let mut body = json!({});
+                    if let Some(names) = args.get("names") {
+                        body["names"] = names.clone();
+                    }
+                    if args.get("name").and_then(Value::as_str).is_some() {
+                        body["name"] = json!(text(args, "name")?);
+                    }
+                    post("/voices/delete".into(), body)
+                },
             },
             Tool {
                 name: "voice_card_set",
@@ -673,6 +685,7 @@ pub(crate) fn annotations(name: &str) -> Value {
         "journal_clear",
         "project_queue_clear",
         "project_queue_remove",
+        "project_text_replace",
         "window_command_drop",
     ];
     let changes = CHANGES.iter().any(|verb| name.split('_').any(|word| word == *verb));
@@ -852,4 +865,17 @@ pub(super) fn moment(text: &str, end: bool) -> Result<i64, String> {
         .earliest()
         .map(|at| at.timestamp())
         .ok_or_else(|| format!("'{text}' does not exist in this time zone."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::annotations;
+
+    #[test]
+    fn replacing_a_projects_text_is_advertised_as_destructive() {
+        // a client asks for confirmation before a tool that discards every chapter and its take associations
+        assert_eq!(annotations("project_text_replace")["destructiveHint"], true);
+        assert_eq!(annotations("project_text_replace")["readOnlyHint"], false);
+        assert_eq!(annotations("project_get")["destructiveHint"], false, "a read is not destructive");
+    }
 }

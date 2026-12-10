@@ -30,10 +30,11 @@ mod naming;
 mod storage;
 mod validation;
 pub(crate) use crate::platform::workspace::project_file as project_path;
+pub(crate) use project::KIND;
 pub(crate) use preparation::voice_tag;
 pub(crate) use live::{playback_level, rms};
 pub(crate) use say::is_echo;
-pub(crate) use storage::{edit, load, save};
+pub(crate) use storage::{attach_dictionary, edit, load, save};
 pub(crate) use validation::validate;
 
 #[cfg(test)]
@@ -48,9 +49,9 @@ pub(crate) use director::{casting_rules, podcast_rules};
 pub(crate) mod http {
     pub(crate) use super::api::{
         ab, auto_cast, book_chapter, book_preview, check, create, delete, direct_speech, engines, export, export_check, export_file,
-        export_reveal, export_save_as, exports_list, exports_to_folder, fix, from_book, from_subtitles, get, google_report, history,
+        export_reveal, export_save_as, exports_list, exports_to_folder, fix, fragment, from_book, from_subtitles, get, google_report, history,
         import_package, lint, list, media_file, media_peaks, music_studios, own_ref, package, put, quality, queue, queue_clear,
-        queue_remove, renders, restore, save_export, stress, synth, tags, take_file, take_peaks, timeline, tracks_import, tracks_music,
+        queue_remove, renders, replace_text, restore, save_export, stress, synth, tags, take_file, take_peaks, timeline, tracks_import, tracks_music,
         tracks_upload, try_file, try_rule,
     };
     pub(crate) mod director {

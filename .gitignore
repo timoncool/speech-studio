@@ -60,3 +60,12 @@ NEXT_SESSION_PROMPT.md
 
 # dev-данные локального запуска
 _devdata/
+
+# Локальные данные запуска: журнал, хаб студий, язык интерфейса, временные файлы, роли Live и
+# локальный запускатор с путями этой машины — в репозиторий не попадают
+/journal.jsonl
+/studio-hub.json
+/ui-lang.txt
+/tmp/
+/roles/
+/start-speech-studio.bat

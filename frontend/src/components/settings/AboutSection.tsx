@@ -1,8 +1,12 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Bug, Check, CodeXml, Copy, ExternalLink, FolderOpen, Scale, Tag } from "lucide-react";
+import { Bug, Check, CodeXml, Copy, ExternalLink, FolderOpen, Globe, HandHeart, Scale, Send, Star, Tag } from "lucide-react";
 import { api, type AppPaths, type GpuReport } from "../../lib/api";
 import { DONATE, LINKS, issueReportUrl } from "../../lib/links";
+
+// Handles are identical in every language and are not prose, so they are literals here, not t() keys.
+const HANDLE = { telegram: "@nerual_dreming", neuroport: "@neuroport", x: "@nerualdreming", github: "timoncool" };
+const CURRENCIES = "RUB · USD · EUR";
 
 function PathRow({ label, path }: { label: string; path: string }) {
   const { t } = useTranslation();
@@ -35,10 +39,11 @@ function PathRow({ label, path }: { label: string; path: string }) {
 
 // «О программе»: версия, ссылки на репозиторий, ишью и лицензии, где лежат данные, автор и поддержка.
 export default function AboutSection() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [paths, setPaths] = useState<AppPaths | null>(null);
   const [pathsError, setPathsError] = useState<string | null>(null);
   const [gpu, setGpu] = useState<GpuReport | null>(null);
+  const donatePage = `https://timoncool.github.io/speech-studio/donate.html?from=app&lang=${encodeURIComponent((i18n.language || "en").slice(0, 2))}`;
   useEffect(() => {
     api.setupStatus().then((status) => setGpu(status.gpu), (e: unknown) => console.error("[ERROR] the report link goes without the graphics card:", e));
   }, []);
@@ -89,11 +94,41 @@ export default function AboutSection() {
         <p className="text-[12px] leading-relaxed text-[var(--color-muted)]">
           {t("help.madeBy")} <a className="text-[var(--color-text)] hover:text-[var(--color-accent)]" href={DONATE.telegram} target="_blank" rel="noreferrer">Nerual Dreming</a> — {t("help.founder")} <a className="text-[var(--color-text)] hover:text-[var(--color-accent)]" href="https://artgeneration.me" target="_blank" rel="noreferrer">ArtGeneration.me</a>
         </p>
-        <div className="mt-2 flex flex-wrap gap-2">
-          <a href={DONATE.dalink} target="_blank" rel="noreferrer" className={link}>{t("help.card")}</a>
-          <a href={DONATE.boosty} target="_blank" rel="noreferrer" className={link}>{t("help.boostySub")}</a>
-          <a href={DONATE.telegram} target="_blank" rel="noreferrer" className={link}>Telegram</a>
-          <a href={DONATE.x} target="_blank" rel="noreferrer" className={link}>X</a>
+        <p className="mt-2 text-[12px] leading-relaxed text-[var(--color-muted)]">{t("help.supportLine")}</p>
+        <div className="mt-2.5 grid gap-2.5 sm:grid-cols-2">
+          <a href="https://app.lava.top/timoncool" target="_blank" rel="noreferrer"
+            className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] p-3 hover:border-[var(--color-accent)] transition-colors">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[13px] font-medium"><Globe size={13} className="text-[var(--color-accent)]" />{t("help.donateAnyCountry")}</span>
+              <ExternalLink size={12} className="text-[var(--color-muted)] shrink-0" />
+            </div>
+            <div className="mt-1.5 text-[11px] font-medium text-[var(--color-text)]">{t("help.donateAnyCountryMeta")}</div>
+            <div className="text-[11px] text-[var(--color-muted)]">{CURRENCIES}</div>
+            <div className="mt-1 text-[11px] leading-relaxed text-[var(--color-muted)]">{t("help.donateAnyCountryMethods")}</div>
+          </a>
+          <a href={DONATE.boosty} target="_blank" rel="noreferrer"
+            className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] p-3 hover:border-[var(--color-accent)] transition-colors">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[13px] font-medium"><HandHeart size={13} className="text-[var(--color-accent)]" />{t("help.donateRussiaCis")}</span>
+              <ExternalLink size={12} className="text-[var(--color-muted)] shrink-0" />
+            </div>
+            <div className="mt-1.5 text-[11px] font-medium text-[var(--color-text)]">{t("help.donateRussiaCisMeta")}</div>
+            <div className="mt-1 text-[11px] leading-relaxed text-[var(--color-muted)]">{t("help.donateRussiaCisMethods")}</div>
+          </a>
+        </div>
+        <div className="mt-2">
+          <a href={donatePage} target="_blank" rel="noreferrer"
+            className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--color-text)] underline decoration-[var(--color-border)] underline-offset-4 hover:text-[var(--color-accent)] transition-colors">
+            {t("help.supportPageButton")}
+            <ExternalLink size={12} aria-hidden="true" />
+          </a>
+        </div>
+        <p className="mt-1.5 text-[11px] text-[var(--color-muted)]">{t("help.supportThanks")}</p>
+        <div className="mt-2.5 flex flex-wrap gap-1.5">
+          <a href={DONATE.telegram} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-2)] text-[11px] hover:border-[var(--color-accent)] transition-colors"><Send size={11} />Telegram<span className="text-[var(--color-muted)]"> · </span><span className="mono">{HANDLE.telegram}</span></a>
+          <a href="https://t.me/neuroport" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-2)] text-[11px] hover:border-[var(--color-accent)] transition-colors"><Send size={11} />Telegram<span className="text-[var(--color-muted)]"> · </span><span className="mono">{HANDLE.neuroport}</span></a>
+          <a href={DONATE.x} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-2)] text-[11px] hover:border-[var(--color-accent)] transition-colors"><Send size={11} />X<span className="text-[var(--color-muted)]"> · </span><span className="mono">{HANDLE.x}</span></a>
+          <a href={DONATE.github} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-2)] text-[11px] hover:border-[var(--color-accent)] transition-colors"><Star size={11} />GitHub<span className="text-[var(--color-muted)]"> · </span><span className="mono">{HANDLE.github}</span></a>
         </div>
       </section>
     </div>

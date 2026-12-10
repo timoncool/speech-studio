@@ -25,7 +25,9 @@ struct LlmPaths {
 
 fn llm(p: &LlmPaths, progress: &dyn Fn(Value)) -> Result<crate::app::llm::LlmProvider, String> {
     crate::app::ensure_llm_components(&p.repo_root, &p.models_root, &|ev| progress(ev))?;
-    if crate::engines::models::llm_backend(&p.models_root, "llm") == crate::engines::models::LlmBackend::Local {
+    if crate::engines::models::llm_backend(&p.models_root, "llm") == crate::engines::models::LlmBackend::Local
+        && !crate::engines::tts_host::keep_loaded(&p.models_root)
+    {
         crate::engines::tts_host::unload();
     }
     let (mt_model, mmproj) = crate::engines::models::resolve_mt(&p.models_root, &crate::engines::models::load_selection(&p.models_root));

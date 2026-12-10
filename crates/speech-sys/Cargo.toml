@@ -1,0 +1,19 @@
+[package]
+name = "speech-sys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Hardware of the computer (NVIDIA card, CUDA build, memory) and the process group of Speech Studio"
+
+[dependencies]
+nvml-wrapper = "0.13"
+sysinfo = "0.40"
+dub-core = { git = "https://github.com/timoncool/dub-studio", rev = "c0cf76214fcc6faf36742fdbc115539dfce7e323" }
+serde = { workspace = true }
+tracing = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+[target.'cfg(not(windows))'.dependencies]
+libc = "0.2"

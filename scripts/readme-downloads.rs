@@ -238,6 +238,8 @@ fn name_of(id: &str) -> Option<&'static str> {
         "transcribe-engine-cpu" => "transcribe.cpp engine (CPU)",
         "transcribe-engine-vulkan" => "transcribe.cpp engine (Vulkan)",
         "asr-gguf-nemotron" => "Nemotron 3.5 ASR 0.6B Q8_0 (NVIDIA)",
+        "asr-gguf-gigaam-v4" => "GigaAM v4 Q6_K (Russian, Sber)",
+        "asr-gguf-gigaam-multilingual" => "GigaAM Multilingual v2 Q4_K_M (21 languages, Sber)",
         "wespeaker" => "WeSpeaker ResNet34-LM (voice similarity)",
         "silero-vad" => "Silero VAD v6.2",
         "langid" => "VoxLingua107 language identification Q8_0",

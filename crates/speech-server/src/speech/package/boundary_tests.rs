@@ -87,3 +87,23 @@ fn audio_packages_round_trip_take_bytes_keys_and_active_selection() {
     assert_eq!(crate::speech::load(&dest.workspace, &copied).unwrap(), before);
     assert_eq!(std::fs::read(dest.workspace.join(copied).join("takes/old.flac")).unwrap(), audio);
 }
+
+#[test]
+fn a_project_package_carries_the_dictionary_and_restores_it() {
+    let root = tempfile::tempdir().unwrap();
+    let p = paths(root.path());
+    let mut project = crate::speech::project::from_text("Book", "Hello", "Narrator");
+    project.dictionary = vec![crate::text::pron_dict::Entry {
+        id: "e1".into(),
+        find: "замок".into(),
+        say: "з+амок".into(),
+        ..Default::default()
+    }];
+    let pid = crate::speech::project::new_id();
+    crate::speech::save(&p.workspace, &pid, &project).unwrap();
+    let (name, _) = pack(&p, &pid, false).unwrap();
+    let bytes = std::fs::read(p.workspace.join(&pid).join("exports").join(name)).unwrap();
+    let (restored, _) = unpack(&p, &bytes).unwrap();
+    let loaded = crate::speech::load(&p.workspace, &restored).unwrap();
+    assert_eq!(loaded.dictionary.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["e1"]);
+}

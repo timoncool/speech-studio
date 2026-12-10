@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { ArrowDown, ArrowUp, ChevronDown, Combine, Eye, EyeOff, GripVertical, Loader2, Pause, Pin, Play, Plus, RefreshCw, Scale, Scissors, SlidersHorizontal, SpellCheck, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, AudioLines, ChevronDown, Combine, Eye, EyeOff, GripVertical, Loader2, Pause, Pin, Play, Plus, RefreshCw, Scale, Scissors, SlidersHorizontal, SpellCheck, Square, Trash2, X } from "lucide-react";
 import { activeTake, cueTime, MARKERS, speechApi, VOICE_FX, withCase, type Block, type BlockState, type Marker, type QcCheck, type SpeechParams, type StressWord, type Take } from "../../lib/speech";
 import { askCloneTerms } from "../../lib/cloudConsent";
 import { named } from "../../lib/a11y";
@@ -19,6 +19,11 @@ import HeardDiff from "./HeardDiff";
 import { cues, spans, withoutCue, type Cue } from "../../lib/prosody";
 import { wordAt, wordTimes } from "../../lib/readAlong";
 import Hint, { Tip } from "../Hint";
+
+/** A click that lands on one of these belongs to the control, not to the row's empty space: the row only moves its
+ * panel to it. The voice list's options are divs portaled out of the row, so the roles carry them like the tag name does
+ * the row's own controls. */
+const ROW_CONTROLS = "input, textarea, button, a, select, summary, label, [contenteditable='true'], [role='option'], [role='listbox']";
 
 const STATE_DOT: Record<BlockState | "rendering", string> = {
   pending: "bg-[var(--color-muted)]",
@@ -38,21 +43,30 @@ export type BlockActions = {
   move: (dir: -1 | 1) => void;
   remove: () => void;
   synth: (force: boolean) => void;
+  /** Stops the voicing run this block is part of: the button that starts it becomes the stop button while it runs. */
+  cancel: () => void;
   play: () => void;
   /** Plays take n, or switches between it and the active take from the same moment while this block plays. */
   ab: (n: number) => void;
   playFrom: () => void;
-  select: (range: boolean) => void;
+  /** Selects this block; `range` keeps what lies between it and the last clicked block, `toggle` adds or drops it. */
+  select: (range: boolean, toggle: boolean) => void;
   stress: () => void;
   pick: (w: StressWord, value: string) => void;
   /** Opens or closes this block's panel; only one is open at a time. */
   panel: (open: boolean) => void;
   /** The user is in this block: an open side panel moves to it. */
   focus: () => void;
-  /** Uploads a clip as this block's own reference; its text is recognised. */
-  ownRef: (file: File, whole: boolean) => Promise<void>;
+  /** The user left this block: its row may leave the filter's view again. */
+  release: () => void;
+  /** Uploads a clip as this block's own reference; its text is recognised, and with `keep` the clip itself becomes the block's take. */
+  ownRef: (file: File, whole: boolean, keep: boolean) => Promise<void>;
   /** Opens the blind comparison of two engines on this block. */
   compare: () => void;
+  /** Voices again only the phrase selected in the block's text. */
+  fragment: () => void;
+  /** Opens this block's actions menu at the pointer. */
+  menu: (x: number, y: number) => void;
 };
 
 /** A/B of two takes: the button switches between the active take and the chosen one from the same moment. */
@@ -113,11 +127,15 @@ function AutoText({ value, onCommit, label, inputRef, stale, locked, reading, fo
     watch.observe(el);
     return () => watch.disconnect();
   }, [draft, inputRef]);
+  // The row is redrawn while a listen plays, and the commit callback changes with every draw: the debounce reads the
+  // newest one through a ref, or a redraw would keep moving the commit past the typing it is waiting for.
+  const commit = useRef(onCommit);
+  useEffect(() => { commit.current = onCommit; });
   useEffect(() => {
     if (draft === value) return;
-    const timer = window.setTimeout(() => onCommit(draft), 700);
+    const timer = window.setTimeout(() => commit.current(draft), 700);
     return () => window.clearTimeout(timer);
-  }, [draft, value, onCommit]);
+  }, [draft, value]);
   const marks = useMemo(() => [
     ...cues(draft),
     ...(reading && draft === value ? [{ kind: "read" as const, from: reading[0], to: reading[1] }] : []),
@@ -240,6 +258,30 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id: block.id });
   const [howRead, setHowRead] = useState(false);
   const text = useRef<HTMLTextAreaElement>(null);
+  // The panel is portaled to `side` on a wide screen: its controls are still this row's, and its focus boundary is the
+  // row's too.
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  // A row that leaves on a pointer click stays drawn until that click lands, and one that regains focus must not be
+  // released by an older interaction: both go through this one pending release.
+  const pointerDown = useRef(false);
+  const pendingRelease = useRef<(() => void) | null>(null);
+  const releaseTimer = useRef<number | null>(null);
+  const cancelRelease = useCallback(() => {
+    if (pendingRelease.current) window.removeEventListener("pointerup", pendingRelease.current, true);
+    pendingRelease.current = null;
+    if (releaseTimer.current !== null) { window.clearTimeout(releaseTimer.current); releaseTimer.current = null; }
+  }, []);
+  useEffect(() => {
+    const down = () => { pointerDown.current = true; cancelRelease(); };
+    const up = () => { pointerDown.current = false; };
+    window.addEventListener("pointerdown", down, true);
+    window.addEventListener("pointerup", up, true);
+    return () => {
+      window.removeEventListener("pointerdown", down, true);
+      window.removeEventListener("pointerup", up, true);
+      cancelRelease();
+    };
+  }, [cancelRelease]);
   const take = activeTake(block);
   const sounding = (playingTake != null ? block.takes.find((tk) => tk.n === playingTake) : null) ?? take;
   const reading = useSpokenWord(playhead, block.text, sounding, playing);
@@ -269,7 +311,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
   const shown: BlockState | "rendering" = rendering ? "rendering" : state;
   const icon = "p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-30";
   const panel = (
-    <div data-mcp-row={side ? `panel of block ${index + 1} ${block.speaker || "-"}` : undefined} className={`@container space-y-2 ${side ? "p-3" : "mx-2 mb-2 sm:ml-[10.25rem] rounded-lg bg-[var(--color-surface-2)]/60 border border-[var(--color-border)] p-2.5"}`}>
+    <div ref={panelRef} data-mcp-row={side ? `panel of block ${index + 1} ${block.speaker || "-"}` : undefined} className={`@container space-y-2 ${side ? "p-3" : "mx-2 mb-2 sm:ml-[10.25rem] rounded-lg bg-[var(--color-surface-2)]/60 border border-[var(--color-border)] p-2.5"}`}>
       {side && (
         <div className="flex items-center gap-2 pb-1 border-b border-[var(--color-border)]">
           <span className="text-[12px] tabnum text-[var(--color-muted)]">{t("speech.blockN", { n: index + 1 })}</span>
@@ -384,7 +426,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
       )}
       <details open={howRead} onToggle={(e) => setHowRead(e.currentTarget.open)} className="rounded-md border border-[var(--color-border)] px-2 py-1.5">
         <summary className="cursor-pointer text-[11px] text-[var(--color-muted)]">{t("speech.howRead")} <Hint text={t("hint.howRead")} /></summary>
-        {howRead && <div className="mt-2"><PrepareView pid={pid} block={block.id} text={block.text} /></div>}
+        {howRead && <div className="mt-2"><PrepareView pid={pid} block={block.id} text={block.text} engine={engine} /></div>}
       </details>
       <details className="rounded-md border border-[var(--color-border)] px-2 py-1.5">
         <summary className="cursor-pointer text-[11px] text-[var(--color-muted)]">{t("speech.tagsTitle")} <Hint text={t("hint.tags")} /></summary>
@@ -407,13 +449,61 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
     </div>
   );
   return (
-    <li id={`block-${block.id}`} ref={setNodeRef} onFocus={a.focus} onClick={a.focus} data-mcp-row={`block ${index + 1} ${block.speaker || "-"} ${shown}${take ? ` ${take.duration.toFixed(1)}s` : ""}${block.hidden ? " hidden" : ""}: ${block.text.slice(0, 60)}`} style={{ transform: CSS.Transform.toString(transform), transition }}
+    <li id={`block-${block.id}`} ref={setNodeRef} onFocus={() => { cancelRelease(); a.focus(); }}
+      onMouseDown={(e) => {
+        // A Shift-click takes a range of rows: without this the browser selects the text from the previous click to
+        // this one first, and that selection would swallow the range gesture before the click handler sees it.
+        const target = e.target as HTMLElement;
+        if (e.shiftKey && !target.closest(ROW_CONTROLS)) e.preventDefault();
+      }}
+      onBlur={(e) => {
+        const to = e.relatedTarget as Node | null;
+        // Focus moving inside the portaled panel has not left this block: the panel is drawn in `side`, outside the
+        // row's own subtree, so its controls are checked against the panel itself.
+        if (to && (e.currentTarget.contains(to) || panelRef.current?.contains(to))) return;
+        // A pointer press takes the focus before its click lands: the row stays until the click completes (no fixed
+        // deadline a held press can outrun), while a keyboard move has no click to protect and leaves at once.
+        cancelRelease();
+        if (!pointerDown.current) { a.release(); return; }
+        const release = () => {
+          cancelRelease();
+          releaseTimer.current = window.setTimeout(() => { releaseTimer.current = null; a.release(); }, 0);
+        };
+        pendingRelease.current = release;
+        window.addEventListener("pointerup", release, true);
+      }}
+      onClick={(e) => {
+        // A click on the row's own empty space selects it; Ctrl or Cmd adds or drops it from the selection, Shift
+        // selects between it and the last clicked block. A click into a field, a button, an option of the voice list, or
+        // on a text selection only moves the panel here.
+        const target = e.target as HTMLElement;
+        // The open side panel is portaled out of the row's DOM but its clicks still bubble through React: a control
+        // inside it (the close button included) must not re-enter the row's focus-retention path.
+        if (panelRef.current?.contains(target)) return;
+        if (target.closest(ROW_CONTROLS)) { a.focus(); return; }
+        const picked = window.getSelection();
+        if (picked && !picked.isCollapsed && picked.toString().trim()) { a.focus(); return; }
+        a.select(e.shiftKey, e.ctrlKey || e.metaKey);
+      }}
+      onContextMenu={(e) => {
+        // The app menu opens on the row's own space; a field keeps the browser's menu for cutting and pasting text,
+        // and a selection of text keeps it too.
+        const target = e.target as HTMLElement;
+        // A field keeps the browser's menu, a text selection keeps it too, and the voice list's portaled options do not
+        // open the block menu over themselves.
+        if (target.closest("input, textarea, select, [contenteditable], [role='listbox'], [role='option']")) return;
+        const picked = window.getSelection();
+        if (picked && !picked.isCollapsed && picked.toString().trim()) return;
+        e.preventDefault();
+        a.menu(e.clientX, e.clientY);
+      }}
+      data-mcp-row={`block ${index + 1} ${block.speaker || "-"} ${shown}${take ? ` ${take.duration.toFixed(1)}s` : ""}${block.hidden ? " hidden" : ""}: ${block.text.slice(0, 60)}`} style={{ transform: CSS.Transform.toString(transform), transition }}
       className={`group rounded-xl border transition-colors ${playing ? "border-[var(--color-accent)]" : selected ? "border-[var(--color-accent)]/60 bg-[color-mix(in_oklab,var(--color-accent)_6%,transparent)]" : "border-transparent hover:border-[var(--color-border)]"} ${block.hidden ? "opacity-50" : ""} ${isDragging ? "relative z-10 bg-[var(--color-surface)] shadow-lg" : ""}`}>
       <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] gap-x-3 gap-y-1 px-2 py-2 sm:flex sm:gap-3">
         <div className="flex flex-col items-center gap-1 pt-1 -mr-1">
           <button type="button" ref={setActivatorNodeRef} {...attributes} {...listeners} aria-label={t("speech.drag")} title={t("speech.drag")}
             className="cursor-grab touch-none rounded text-[var(--color-muted)] pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 focus-visible:opacity-100"><GripVertical size={13} /></button>
-          <input type="checkbox" checked={selected} onChange={() => undefined} onClick={(e) => a.select(e.shiftKey)} {...named(t("speech.selectBlock"))}
+          <input type="checkbox" checked={selected} onChange={() => undefined} onClick={(e) => a.select(e.shiftKey, true)} {...named(t("speech.selectBlock"))}
             className={`w-3.5 h-3.5 accent-[var(--color-accent)] ${selecting || selected ? "" : "pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 focus-visible:opacity-100"}`} />
         </div>
         <div className="min-w-0 pt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 sm:block sm:w-36 sm:shrink-0 sm:space-y-1">
@@ -506,8 +596,11 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         </div>
         <div className="flex items-start gap-0.5 shrink-0 opacity-70 group-hover:opacity-100 focus-within:opacity-100">
           <button onClick={a.play} disabled={!take} className={icon} {...named(playing ? t("speech.stopPlaying") : t("speech.play"))}>{playing ? <Pause size={14} /> : <Play size={14} />}</button>
-          <button onClick={() => a.synth(state === "ready")} disabled={rendering || state === "skipped"} className={icon} {...named(state === "ready" ? t("speech.newTake") : t("speech.voiceBlock"))}>
-            {rendering ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+          {take && (state === "ready" || state === "failed") && <button onClick={a.fragment} disabled={rendering} className={icon} {...named(t("speech.fragmentRevoice"))}><AudioLines size={14} /></button>}
+          <button onClick={() => (rendering ? a.cancel() : a.synth(state === "ready"))} disabled={!rendering && state === "skipped"}
+            className={`${icon} ${rendering ? "text-[var(--color-warn)]" : ""}`}
+            {...named(rendering ? t("speech.stopVoice") : state === "ready" ? t("speech.newTake") : t("speech.voiceBlock"))}>
+            {rendering ? <Square size={14} /> : <RefreshCw size={14} />}
           </button>
           <button onClick={() => a.panel(!open)} aria-expanded={open} className={icon} {...named(t("speech.blockPanel"))}>{open ? <ChevronDown size={14} className="rotate-180" /> : <SlidersHorizontal size={14} />}</button>
         </div>
@@ -523,6 +616,7 @@ function OwnRefField({ block, a }: { block: Block; a: BlockActions }) {
   const { t } = useTranslation();
   const input = useRef<HTMLInputElement>(null);
   const [whole, setWhole] = useState(false);
+  const [keep, setKeep] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const r = block.own_ref;
@@ -530,13 +624,13 @@ function OwnRefField({ block, a }: { block: Block; a: BlockActions }) {
     if (!(await askCloneTerms())) return;
     setBusy(true);
     setError(null);
-    try { await a.ownRef(f, whole); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
+    try { await a.ownRef(f, whole, keep); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
   };
   const field = "mt-1 w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]";
   return (
     <fieldset className="rounded-md border border-[var(--color-border)] px-2 py-1.5 space-y-1.5">
       <legend className="px-1 text-[11px] text-[var(--color-muted)]">{t("speech.ownRef")} <Hint text={t("speech.ownRefHint")} /></legend>
-      {r ? (
+      {r && (
         <>
           <div className="flex items-center gap-2 text-[12px]">
             <span className="mono truncate flex-1" title={r.file}>{r.file}</span>
@@ -549,17 +643,19 @@ function OwnRefField({ block, a }: { block: Block; a: BlockActions }) {
             <input type="checkbox" checked={r.whole} onChange={(e) => a.patch({ own_ref: { ...r, whole: e.target.checked } })} className="accent-[var(--color-accent)]" />{t("speech.ownRefWhole")} <Hint text={t("hint.ownRefWhole")} />
           </label>
         </>
-      ) : (
-        <div className="flex flex-wrap items-center gap-2">
-          <button onClick={() => input.current?.click()} disabled={busy} className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--color-border)] text-[11px] hover:border-[var(--color-accent)] disabled:opacity-40">
-            {busy ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}{t("speech.ownRefUpload")}
-          </button>
-          <label className="flex items-center gap-1.5 text-[11px]">
-            <input type="checkbox" checked={whole} onChange={(e) => setWhole(e.target.checked)} className="accent-[var(--color-accent)]" />{t("speech.ownRefWhole")} <Hint text={t("hint.ownRefWhole")} />
-          </label>
-          <input ref={input} type="file" accept="audio/*,video/*" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void upload(f); }} />
-        </div>
       )}
+      <div className="flex flex-wrap items-center gap-2">
+        <button onClick={() => input.current?.click()} disabled={busy} className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--color-border)] text-[11px] hover:border-[var(--color-accent)] disabled:opacity-40">
+          {busy ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}{t("speech.ownRefUpload")}
+        </button>
+        <label className="flex items-center gap-1.5 text-[11px]">
+          <input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} className="accent-[var(--color-accent)]" />{t("speech.ownRefKeep")} <Hint text={t("hint.ownRefKeepHint")} />
+        </label>
+        <label className="flex items-center gap-1.5 text-[11px]">
+          <input type="checkbox" checked={whole} onChange={(e) => setWhole(e.target.checked)} className="accent-[var(--color-accent)]" />{t("speech.ownRefWhole")} <Hint text={t("hint.ownRefWhole")} />
+        </label>
+        <input ref={input} type="file" accept="audio/*,video/*" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void upload(f); }} />
+      </div>
       {error && <p role="alert" className="text-[11px] text-[var(--color-warn)] break-words">{error}</p>}
     </fieldset>
   );

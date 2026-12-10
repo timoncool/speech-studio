@@ -85,7 +85,7 @@ fn engine_for(p: &ListenPaths, project: &ListenProject, lang: &str) -> Result<En
             if !crate::engines::tcpp_asr::knows(model, lang) {
                 return Err(t!("listen-gguf-lang", engine = model.name, lang = lang.to_string()));
             }
-            Ok(Engine::Local(choice.clone(), if model.id == "nemotron" { "nemotron" } else { "parakeet" }))
+            Ok(Engine::Local(choice.clone(), if model.id == "nemotron" { "nemotron" } else if model.id.starts_with("gigaam") { "gigaam" } else { "parakeet" }))
         }
         crate::engines::models::AsrChoice::Server { model, .. } => {
             if !dub_asr::tcpp::model_path(&p.models_root, model).is_file() {
@@ -94,7 +94,7 @@ fn engine_for(p: &ListenPaths, project: &ListenProject, lang: &str) -> Result<En
             if !crate::engines::tcpp_asr::knows(model, lang) {
                 return Err(t!("listen-gguf-lang", engine = model.name, lang = lang.to_string()));
             }
-            Ok(Engine::Local(choice.clone(), if model.id == "nemotron" { "nemotron" } else { "parakeet" }))
+            Ok(Engine::Local(choice.clone(), if model.id == "nemotron" { "nemotron" } else if model.id.starts_with("gigaam") { "gigaam" } else { "parakeet" }))
         }
     }
 }
@@ -205,7 +205,7 @@ fn join_words(words: &[Word]) -> String {
 
 /// Отделённый голос записи в 16 кГц (Roformer); ошибка — явная, без тихого перехода на сырую запись.
 fn separate(p: &ListenPaths, src: &Path, work: &Path) -> Result<PathBuf, String> {
-    crate::engines::tts_host::make_room();
+    crate::engines::tts_host::make_room(&p.models_root);
     let sel = crate::engines::models::load_selection(&p.models_root);
     let cli = crate::engines::models::sep_cli(&p.repo_root, &p.models_root)?;
     let model = crate::engines::models::resolve_sep(&p.models_root, &sel);
@@ -225,7 +225,7 @@ fn separate(p: &ListenPaths, src: &Path, work: &Path) -> Result<PathBuf, String>
 
 /// Голос и остальное файла отдельно (Roformer) — FLAC в `out`: vocals.flac и instrumental.flac.
 pub fn separate_to(repo_root: &Path, models_root: &Path, src: &Path, out: &Path, progress: &dyn Fn(Value)) -> Result<Value, String> {
-    crate::engines::tts_host::make_room();
+    crate::engines::tts_host::make_room(models_root);
     crate::app::ensure_job_components(repo_root, models_root, false, false, &|ev| progress(ev))?;
     crate::app::ensure_components(repo_root, &crate::engines::models::sep_components(models_root)?, &|ev| progress(ev))?;
     let sel = crate::engines::models::load_selection(models_root);
@@ -281,7 +281,7 @@ fn recognise_by_pauses(p: &ListenPaths, choice: &crate::engines::models::AsrChoi
     }
     let probs = crate::engines::vad::probabilities(&p.models_root, &samples)?;
     let spans = crate::engines::vad::speech(&probs, samples.len(), vad);
-    let windows = crate::engines::vad::windows(&spans, &probs, crate::engines::vad::MAX_WINDOW_SECS);
+    let windows = crate::engines::vad::windows(&spans, &probs, &[], crate::engines::vad::MAX_WINDOW_SECS);
     if windows.is_empty() {
         return Err(t!("listen-no-speech", threshold = format!("{:.2}", vad.threshold)));
     }
@@ -371,7 +371,7 @@ fn recognise(p: &ListenPaths, engine: &Engine, wav: &Path, work: &Path, s: &lp::
 
 /// Распознать запись проекта заново (прежний транскрипт заменяется; имена спикеров по ключам сохраняются).
 pub fn transcribe(p: &ListenPaths, pid: &str, progress: &dyn Fn(Value)) -> Result<Value, String> {
-    crate::engines::tts_host::make_room();
+    crate::engines::tts_host::make_room(&p.models_root);
     let mut project = crate::listening::load(&p.workspace, pid)?;
     let src = crate::listening::source_path(&p.workspace, pid, &project)?;
     let mut s = project.settings.clone();

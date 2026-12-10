@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState } from "react";
-import { ASR_VARIANT_I18N, activeVariantId, type VariantI18n } from "../../lib/modelVariants";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ASR_VARIANT_I18N, GIGAAM_VARIANT_I18N, activeVariantId, type VariantI18n } from "../../lib/modelVariants";
 import { useTranslation } from "react-i18next";
-import { Download, FolderDown, RefreshCw, X } from "lucide-react";
+import { Download, FolderDown, LoaderCircle, RefreshCw, Undo2, X } from "lucide-react";
 import { api, llmProviderOf, SELECTION_CHANGED, slot, SetupError, type Capabilities, type SetupComponent } from "../../lib/api";
-import { openSettings } from "../../lib/settingsNav";
+import { OPEN_SETTINGS_EVENT, openSettings } from "../../lib/settingsNav";
 import { SETTINGS_CHANGED, useChanged } from "../../lib/mcpBridge";
-import { useSetupStatus } from "../../lib/useSetupStatus";
+import { useSetupStatus, cachedStatus } from "../../lib/useSetupStatus";
 import { useDownloadErrorText, useGpuReasonText } from "../../lib/setupText";
 import { fmtBytes } from "../../lib/format";
 import OpenRouterKey from "../OpenRouterKey";
@@ -15,6 +15,7 @@ import LlmProviders from "../LlmProviders";
 import YtDlpTool from "../YtDlpTool";
 import ModelsFolder from "../ModelsFolder";
 import GpuNotice from "../GpuNotice";
+import EngineTable from "../shell/EngineTable";
 import DownloadProgress from "../DownloadProgress";
 import RemoveComponent from "../RemoveComponent";
 import ConfirmDialog from "../ConfirmDialog";
@@ -24,16 +25,29 @@ import { takenFromLabel } from "../../lib/programs";
 // Модели и компоненты в настройках: список из /setup/status с кнопками скачки/докачки и прогрессом.
 // part="cloud" — раздел «Облако» (ключ OpenRouter и потоки) на том же состоянии выбора.
 
-export default function ModelsSection({ part = "models" }: { part?: "models" | "cloud" }) {
+export default function ModelsSection({ part = "models", focus }: { part?: "models" | "cloud"; focus?: string }) {
   const { t } = useTranslation();
   const errText = useDownloadErrorText();
   const gpuReasonText = useGpuReasonText();
-  // Выбор ASR-движка (parakeet | nemotron | whisper = CrisperWhisper) — из capabilities.selection.
+  // Выбор ASR-движка (parakeet | nemotron | gigaam | whisper = CrisperWhisper) — из capabilities.selection.
   const [cap, setCap] = useState<Capabilities | null>(null);
   const [asrEngine, setAsrEngine] = useState<string>("parakeet");
   const [dramaVram, setDramaVram] = useState<string>("0");
   // Сохранения по очереди: при быстрой смене (стрелками) последним на сервер приходит последнее значение.
   const dramaSaves = useRef<Promise<unknown>>(Promise.resolve());
+  // Единая страница «Модели и движки»: вкладки «Модели по задачам», «Движки», «Хранилище».
+  const [tab, setTab] = useState<"models" | "engines" | "storage">("models");
+  const [focusId, setFocusId] = useState(focus || "");
+  useEffect(() => {
+    const open = (e: Event) => {
+      const [section, part] = String((e as CustomEvent<string>).detail ?? "").split(":");
+      if (section === "models") { setFocusId(part || ""); setTab("models"); }
+    };
+    window.addEventListener(OPEN_SETTINGS_EVENT, open);
+    return () => window.removeEventListener(OPEN_SETTINGS_EVENT, open);
+  }, []);
+  const modelPanel = useRef<HTMLDivElement>(null);
+  const scrolledFor = useRef<string | null>(null);
   // Выбор варианта в дропдаунах поднят СЮДА (а не в локальный useState VariantPicker) — иначе ре-рендер
   // секции ремаунтил пикер и сбрасывал выбор на дефолт. Ключ = ids[0] группы.
   const [picks, setPicks] = useState<Record<string, string>>({});
@@ -49,12 +63,24 @@ export default function ModelsSection({ part = "models" }: { part?: "models" | "
   }).catch(() => {});
   // Статус компонентов + фоновая закачка (опрос, пока она идёт). Скачанный вариант становится активным на
   // бэке — после закачки перечитываем выбор.
-  const { status, error: statusErr, refresh: refreshStatus, adopt, downloading } = useSetupStatus(() => { loadCap(); });
+  const { status, error: statusErr, refresh: refreshStatus, adopt, downloading, catalogue, catalogueErr, catalogueBusy, refreshCatalogue, rollbackCatalogue } = useSetupStatus(() => { loadCap(); }, cachedStatus());
   const prog = downloading ? status?.active ?? null : null;
   const partPct = (id: string) => {
     const p = prog?.parts.find((x) => x.id === id);
     return p && p.total > 0 ? (p.done / p.total) * 100 : prog?.ids.includes(id) ? 0 : null;
   };
+  useEffect(() => {
+    if (!focusId) scrolledFor.current = null;
+  }, [focusId]);
+  useLayoutEffect(() => {
+    if (part !== "models" || !focusId || tab !== "models") return;
+    if (scrolledFor.current === focusId) return;
+    const target = modelPanel.current?.querySelector<HTMLElement>(`[data-model="${focusId}"]`);
+    if (!target) return;
+    target.scrollIntoView({ block: "nearest" });
+    scrolledFor.current = focusId;
+  });
+
   useEffect(() => { loadCap(); }, []);
   const selv = (k: string) => slot(cap?.selection, k) ?? "";
   const hasOrKey = cap?.selection?.or_key_set === true;
@@ -140,7 +166,7 @@ export default function ModelsSection({ part = "models" }: { part?: "models" | "
     const pct = partPct(c.id);
     const active = pct != null;
     return (
-      <div key={c.id} className="flex items-center gap-2.5 px-2.5 py-2 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)]">
+      <div key={c.id} data-model={c.id} className={`flex items-center gap-2.5 px-2.5 py-2 rounded-lg border ${focusId === c.id ? "border-[var(--color-accent)]" : "border-[var(--color-border)]"} bg-[var(--color-surface-2)]`}>
         <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${c.installed ? "bg-[var(--color-accent)]" : "bg-[var(--color-muted)]"}`} />
         <div className="min-w-0 flex-1">
           <div className="text-[12px] font-medium truncate">{c.name} {c.purpose && <Hint text={c.purpose} />}</div>
@@ -183,7 +209,7 @@ export default function ModelsSection({ part = "models" }: { part?: "models" | "
     const pct = partPct(c.id);
     const active = pct != null;
     return (
-      <div className="px-2.5 py-2 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)]">
+      <div data-model={c.id} className={`px-2.5 py-2 rounded-lg border bg-[var(--color-surface-2)] ${focusId === c.id ? "border-[var(--color-accent)]" : "border-[var(--color-border)]"}`}>
         <div className="flex items-center gap-2.5">
           <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${variants.some((v) => v.installed) ? "bg-[var(--color-accent)]" : "bg-[var(--color-muted)]"}`} />
           <div className="min-w-0 flex-1">
@@ -225,12 +251,6 @@ export default function ModelsSection({ part = "models" }: { part?: "models" | "
   );
 
   const rowOf = (id: string) => { const c = get(id); return c ? rowView(c) : null; };
-  // the build of an engine the voicing device runs; the device «auto» picks is the component itself
-  const voicingBuild = (component: string, prefix: string) => {
-    const device = selv("tts_backend");
-    const build = device === "cpu" ? `${prefix}-cpu` : device === "vulkan" ? `${prefix}-vulkan` : null;
-    return build && get(build) ? build : component;
-  };
 
   // Тумблер движка «локально | OpenRouter» — тот же вид, что переключатель Parakeet|Whisper в группе ASR.
   const orRowCls = "px-2.5 py-2 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)]";
@@ -271,8 +291,82 @@ export default function ModelsSection({ part = "models" }: { part?: "models" | "
   return (
     <div>
       {confirmDownload()}
+      {/* The signed catalogue channel: its revision and state, an update check and a rollback when one exists. */}
+      <div className="mb-3 px-2.5 py-2 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)]">
+        <div className="flex items-center gap-2.5">
+          <span className="w-1.5 h-1.5 rounded-full shrink-0 bg-[var(--color-accent)]" />
+          <div className="min-w-0 flex-1">
+            <div className="text-[12px] font-medium truncate">
+              {t("setup.catalogTitle")} <Hint text={t("setup.catalogHint")} />
+            </div>
+            <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+              {catalogue ? (
+                <>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--color-accent)]/20 text-[var(--color-accent)] mono">v{catalogue.revision}</span>
+                  <span className={`text-[10px] px-1.5 py-0.5 rounded uppercase tracking-wider ${catalogue.status === "error" ? "bg-[var(--color-warn)]/15 text-[var(--color-warn)]" : "bg-[var(--color-accent)]/15 text-[var(--color-accent)]"}`}>
+                    {catalogue.status === "updated" ? t("setup.catalogUpdated") : catalogue.status === "error" ? t("setup.catalogOffline") : t("setup.catalogUpToDate")}
+                  </span>
+                </>
+              ) : (
+                <span className="text-[10px] text-[var(--color-muted)]">{t("setup.catalogUnavailable")}</span>
+              )}
+            </div>
+          </div>
+          <button onClick={() => { void refreshCatalogue(); }} disabled={!!catalogueBusy} title={t("setup.catalogCheckHint")}
+            className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] border border-[var(--color-border)] text-[var(--color-accent-2)] hover:border-[var(--color-accent)] disabled:opacity-40">
+            {catalogueBusy === "refresh" ? <LoaderCircle size={12} className="animate-spin" /> : <RefreshCw size={12} />}
+            {t("setup.catalogCheck")}
+          </button>
+          {catalogue?.can_rollback && (
+            <button onClick={() => { void rollbackCatalogue(); }} disabled={!!catalogueBusy} title={t("setup.catalogRollbackHint")}
+              className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] border border-[var(--color-border)] text-[var(--color-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-text)] disabled:opacity-40">
+              {catalogueBusy === "rollback" ? <LoaderCircle size={12} className="animate-spin" /> : <Undo2 size={12} />}
+              {t("setup.catalogRollback")}
+            </button>
+          )}
+        </div>
+        {catalogueErr && (
+          <div className="mt-1.5 text-[11px] text-[var(--color-danger,#ef4444)] break-words">
+            {t(catalogueErr.op === "rollback" ? "setup.catalogRollbackError" : catalogueErr.op === "refresh" ? "setup.catalogCheckError" : "setup.catalogError")}: {catalogueErr.message}
+          </div>
+        )}
+      </div>
+      <div role="tablist" aria-label={t("engineTable.pageTitle")} className="flex gap-1 mb-3">
+        {([["models", t("engineTable.modelsByTask")], ["engines", t("engineTable.engines")], ["storage", t("engineTable.storage")]] as const).map(([id, label]) => (
+          <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
+            className={`flex-1 px-2 py-1.5 rounded-md text-[12px] font-medium border transition-colors ${tab === id ? "border-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_14%,transparent)] text-[var(--color-text)]" : "border-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}>{label}</button>
+        ))}
+      </div>
+      {tab === "engines" && (
+        <div className="space-y-3">
+          <p className="text-[11px] leading-relaxed text-[var(--color-muted)]">{t("engineTable.hint")}</p>
+          <EngineTable onDownload={() => setTab("models")} />
+          <div>
+            <div className="text-[11px] uppercase tracking-[0.14em] text-[var(--color-muted)] mb-1.5">{t("engineTable.engineComponents")}</div>
+            <div className="space-y-1.5">
+              {["higgs-engine", "audiocpp-cuda13", "audiocpp-cuda12", "audiocpp-vulkan", "audiocpp-cpu", "qwen3-tts-engine", "qwen3-tts-vulkan", "qwen3-tts-cuda", "transcribe-engine", "transcribe-engine-vulkan", "transcribe-engine-cpu", "bsroformer-engine", "bsroformer-engine-cpu", "bsroformer-engine-vulkan", "bsroformer-engine-cuda12", "llama"].filter((id) => get(id)).map((id) => rowOf(id))}
+            </div>
+          </div>
+          <div>
+            <div className="text-[11px] uppercase tracking-[0.14em] text-[var(--color-muted)] mb-1.5">{t("engineTable.runtimeLibraries")}</div>
+            <div className="space-y-1.5">
+              {["onnxruntime", "onnxruntime-gpu", "cudnn", "ffmpeg", "cuda-runtime", "cuda12-runtime", "vcruntime"].filter((id) => get(id)).map((id) => rowOf(id))}
+              <YtDlpTool installed={!!get("ytdlp")?.installed} row={rowOf("ytdlp")} />
+            </div>
+          </div>
+        </div>
+      )}
+      {tab === "storage" && (
+        <div className="space-y-3">
+          <ModelsFolder status={status} />
+          <button onClick={browse} disabled={!!prog}
+            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-dashed border-[var(--color-border)] text-[12px] text-[var(--color-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-text)] transition-colors disabled:opacity-40">
+            <FolderDown size={14} />{t("settings.browseFolder")}
+          </button>
+        </div>
+      )}
+      {tab === "models" && (<div ref={modelPanel}>
       <div className="mb-3 space-y-2">
-        <ModelsFolder status={status} />
         <GpuNotice gpu={status.gpu} driverUrl={driverUrl} />
         {(status.gpu.cards.length > 1 || status.gpu.reason === "gpu_missing") && (
           <label className="block px-2.5 py-2 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)] text-[12px]">
@@ -289,10 +383,6 @@ export default function ModelsSection({ part = "models" }: { part?: "models" | "
           <DownloadProgress job={status.active} onPause={pause} onResume={(ids) => { void startDownload(ids); }} />
         )}
       </div>
-      <button onClick={browse} disabled={!!prog}
-        className="mb-3 w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-dashed border-[var(--color-border)] text-[12px] text-[var(--color-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-text)] transition-colors disabled:opacity-40">
-        <FolderDown size={14} />{t("settings.browseFolder")}
-      </button>
       {err && (
         <div className="mb-3 flex items-start gap-2 px-2.5 py-2 rounded-lg border border-[var(--color-danger,#ef4444)]/40 bg-[color-mix(in_oklab,#ef4444_10%,transparent)] text-[11px]">
           <span className="mono text-[var(--color-danger,#ef4444)] break-words flex-1">{err}</span>
@@ -327,7 +417,6 @@ export default function ModelsSection({ part = "models" }: { part?: "models" | "
           <>
             {backendTabs("tts_backend")}
             {variantPicker("Higgs Audio v3", ["higgs", "higgs-q6_k", "higgs-q4_k_m"])}
-            {rowOf(voicingBuild("higgs-engine", "audiocpp"))}
             {rowOf("drama3")}
             {get("drama3") && <>
               <p className="text-[11px] text-[var(--color-muted)] px-1">{t("settings.dramaNote")}</p>
@@ -347,18 +436,6 @@ export default function ModelsSection({ part = "models" }: { part?: "models" | "
             {rowOf("supertonic3")}
             {rowOf("audio8")}
             {variantPicker("Qwen3-TTS 1.7B", ["qwen3-tts", "qwen3-tts-q8_0"])}
-            {rowOf("qwen3-tts-engine")}
-            {(() => {
-              // Qwen's library and its GPU backend module are two components (audio.cpp builds are whole engines):
-              // the backend of the voicing device goes beside the engine. CPU needs none.
-              const device = selv("tts_backend");
-              const id = device === "cpu" ? null
-                : device === "vulkan" ? "qwen3-tts-vulkan"
-                : get("qwen3-tts-cuda") ? "qwen3-tts-cuda"
-                : status.gpu.cards.length > 0 ? "qwen3-tts-vulkan"
-                : null;
-              return id && get(id) ? rowOf(id) : null;
-            })()}
             {rowOf("qwen3-tts-ru-stress")}
             {rowOf(selv("qwen_tts_quant") === "Q8_0" ? "qwen3-tts-design-q8_0" : "qwen3-tts-design")}
           </>
@@ -368,7 +445,7 @@ export default function ModelsSection({ part = "models" }: { part?: "models" | "
       {group(t("settings.roleAsr"), <>
         {/* Модель ASR — одна кнопка на модель: Parakeet-TDT и Nemotron 3.5 на transcribe.cpp, CrisperWhisper в audiocpp_server, OpenRouter (облако). */}
         <div className="flex gap-1 mb-1.5">
-          {[{ id: "parakeet", label: "Parakeet-TDT", cloud: false }, { id: "nemotron", label: "Nemotron 3.5", cloud: false }, { id: "whisper", label: "CrisperWhisper", cloud: false }, { id: "openrouter", label: "OpenRouter", cloud: true }].map((e) => {
+          {[{ id: "parakeet", label: "Parakeet-TDT", cloud: false }, { id: "nemotron", label: "Nemotron 3.5", cloud: false }, { id: "gigaam", label: "GigaAM", cloud: false }, { id: "whisper", label: "CrisperWhisper", cloud: false }, { id: "openrouter", label: "OpenRouter", cloud: true }].map((e) => {
             const asrCloud = selv("or_asr_on") === "1";
             const active = e.cloud ? asrCloud : (!asrCloud && asrEngine === e.id);
             const dis = e.cloud && !hasOrKey;
@@ -396,6 +473,11 @@ export default function ModelsSection({ part = "models" }: { part?: "models" | "
           <>
             {rowOf(["transcribe-engine", "transcribe-engine-vulkan", "transcribe-engine-cpu"].find((x) => get(x)?.requirement === "required") ?? "transcribe-engine")}
             {rowOf("asr-gguf-nemotron")}
+          </>
+        ) : asrEngine === "gigaam" ? (
+          <>
+            {rowOf(["transcribe-engine", "transcribe-engine-vulkan", "transcribe-engine-cpu"].find((x) => get(x)?.requirement === "required") ?? "transcribe-engine")}
+            {variantPicker("GigaAM", ["asr-gguf-gigaam-v4", "asr-gguf-gigaam-multilingual"], GIGAAM_VARIANT_I18N)}
           </>
         ) : (
           <>
@@ -428,8 +510,6 @@ export default function ModelsSection({ part = "models" }: { part?: "models" | "
         {backendTabs("diar_backend")}
         {rowOf("sortformer")}
       </>)}
-      {group(t("settings.roleRuntime"), <>{rowOf("onnxruntime")}{selv("asr_backend") === "gpu" && rowOf("onnxruntime-gpu")}{selv("asr_backend") === "gpu" && rowOf("cudnn")}{rowOf("ffmpeg")}{rowOf("cuda-runtime")}{rowOf("cuda12-runtime")}{rowOf("vcruntime")}</>)}
-      <YtDlpTool installed={!!get("ytdlp")?.installed} row={rowOf("ytdlp")} />
       {/* Производительность / экономия RAM — ВИДИМЫЕ контролы (не авто-магия): против OOM на слабой памяти. */}
       {group(t("settings.perfTitle"), <>
         {[
@@ -453,6 +533,7 @@ export default function ModelsSection({ part = "models" }: { part?: "models" | "
           );
         })}
       </>)}
+      </div>)}
     </div>
   );
 }

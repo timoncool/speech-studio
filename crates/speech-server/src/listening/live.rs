@@ -22,6 +22,8 @@ const LONGEST_SECS: f64 = 20.0;
 const EDGE_SECS: f64 = 0.15;
 /// While a phrase goes on, what it says so far is recognised again this often.
 const INTERIM_SECS: f64 = 1.5;
+/// A pause this long after speech gives what the phrase says so far as a draft, before the pause that ends it.
+const DRAFT_SECS: f64 = 0.3;
 /// Under Auto, the language of the first speech is heard once it is this long (16 kHz samples), unless the phrase
 /// ends sooner.
 const HEAR_LANGUAGE_SAMPLES: usize = 2 * 16_000;
@@ -34,8 +36,13 @@ pub type HeardWord = (String, f64, f64);
 
 struct Live {
     lines: Vec<Heard>,
-    /// The phrase being said: where it started and what it says so far, until a pause ends it.
-    partial: Option<(f64, String)>,
+    /// The phrase being said: where it started, what it says so far, and the speech segments the streaming model
+    /// closed (recording seconds), until a pause ends it.
+    partial: Option<(f64, String, Vec<(f64, f64)>)>,
+    /// What the phrase says so far once its speech paused for `DRAFT_SECS`, where it started, and how many drafts the
+    /// conversation gave: an answer may be prepared on it before the phrase ends.
+    draft: Option<(f64, String)>,
+    drafts: u64,
     error: Option<String>,
     /// The person turned the microphone off for a while: what it hears is taken as silence, the session goes on.
     muted: bool,
@@ -80,6 +87,8 @@ pub fn start(repo_root: &Path, models_root: &Path, lang: &str, engine: &str) -> 
     *live().lock().unwrap_or_else(|p| p.into_inner()) = Some(Live {
         lines: Vec::new(),
         partial: None,
+        draft: None,
+        drafts: 0,
         error: None,
         muted: false,
         typed: Default::default(),
@@ -112,6 +121,7 @@ pub fn switch(repo_root: &Path, models_root: &Path, engine: &str) -> Result<Stri
     with(|l| {
         l.stop = stop.clone();
         l.partial = None;
+        l.draft = None;
         l.engine = label.clone();
     });
     run(choice, repo_root, models_root, &lang, stop, at);
@@ -146,16 +156,6 @@ fn heard_as(mut chunk: Vec<f32>) -> Vec<f32> {
         chunk.fill(0.0);
     }
     chunk
-}
-
-/// 16 kHz mono samples as a PCM16 WAV.
-fn write_16k(path: &Path, samples: &[f32]) -> Result<(), String> {
-    let spec = hound::WavSpec { channels: 1, sample_rate: 16_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
-    let mut w = hound::WavWriter::create(path, spec).map_err(|e| format!("{}: {e}", path.display()))?;
-    for s in samples {
-        w.write_sample((s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).map_err(|e| e.to_string())?;
-    }
-    w.finalize().map_err(|e| e.to_string())
 }
 
 /// While the studio speaks, the microphone is heard only when it is louder than the studio's own sound coming back
@@ -272,7 +272,7 @@ impl Intake {
 
 /// After the pause that ends a phrase, Smart Turn may still hear it unfinished; it is then given this much more silence
 /// before it is ended anyway.
-const TURN_EXTRA_SECS: f64 = 1.5;
+const TURN_EXTRA_SECS: f64 = 0.8;
 /// The seconds before a phrase's end Smart Turn hears.
 const TURN_HEARS_SECS: f64 = 8.0;
 /// Smart Turn's probability over which a phrase is finished.
@@ -350,13 +350,14 @@ fn state_of(words: bool) -> Value {
                 }
                 line
             }).collect::<Vec<_>>(),
-            "partial": l.partial.as_ref().map(|(a, text)| json!({ "start": a, "text": text })),
+            "partial": l.partial.as_ref().map(|(a, text, segs)| json!({ "start": a, "text": text, "segments": segs.iter().map(|(s, z)| json!({ "start": s, "end": z })).collect::<Vec<_>>() })),
+            "draft": l.draft.as_ref().map(|(a, text)| json!({ "start": a, "text": text, "n": l.drafts })),
             "error": l.error,
             "muted": l.muted,
             "duplex_secs": (l.duplex_secs * 10.0).round() / 10.0,
             "turn_error": l.turn_error,
         }),
-        None => json!({ "running": false, "lines": [], "partial": null, "error": null, "muted": false }),
+        None => json!({ "running": false, "lines": [], "partial": null, "draft": null, "error": null, "muted": false }),
     }
 }
 
@@ -380,7 +381,7 @@ pub static TEST_SLOT: Mutex<()> = Mutex::new(());
 /// A conversation that heard `lines` (start, end, text, typed, the owner's voice), its second 0 being `zero`, for tests.
 #[cfg(test)]
 pub fn conversation_for_test(zero: std::time::Instant, lines: &[(f64, f64, &str, bool, bool)]) {
-    let mut l = Live { lines: Vec::new(), partial: None, error: None, muted: false, typed: Default::default(), foreign: Default::default(), echo: Default::default(), words: Default::default(), duplex_secs: 0.0, turn_error: None, zero, engine: String::new(), lang: "ru".into(), stop: Arc::new(AtomicBool::new(false)), worker: None };
+    let mut l = Live { lines: Vec::new(), partial: None, draft: None, drafts: 0, error: None, muted: false, typed: Default::default(), foreign: Default::default(), echo: Default::default(), words: Default::default(), duplex_secs: 0.0, turn_error: None, zero, engine: String::new(), lang: "ru".into(), stop: Arc::new(AtomicBool::new(false)), worker: None };
     for (n, (a, z, text, typed, owner)) in lines.iter().enumerate() {
         if *typed {
             l.typed.insert(n);
@@ -424,24 +425,89 @@ pub fn finish() -> Result<Vec<Heard>, String> {
     }
 }
 
+/// The recogniser of a streaming model: Nemotron's stream in transcribe.cpp, or GigaAM recognising live on the
+/// audio.cpp server (`/v1/audio/transcriptions/live/details`), one request a phrase, opened at its first sound and
+/// ended with it.
+enum PhraseStream {
+    Tcpp(dub_asr::tcpp::TcppStream),
+    Server { server: Arc<acpp_server::Server>, model: &'static str, lang: String, live: Option<acpp_server::LiveAsr>, alone: Option<std::sync::MutexGuard<'static, ()>> },
+}
+
+impl PhraseStream {
+    /// Gives the phrase's next samples (16 kHz); answers what it says so far and the speech segments closed so far
+    /// (seconds from the start of the phrase, empty for Nemotron in transcribe.cpp).
+    fn feed(&mut self, pcm: &[f32]) -> Result<(String, Vec<(f64, f64)>), String> {
+        match self {
+            PhraseStream::Tcpp(s) => s.feed(pcm).map(|text| (text, Vec::new())),
+            PhraseStream::Server { server, model, lang, live, alone } => {
+                if live.is_none() {
+                    *alone = Some(crate::engines::acpp::one_at_a_time(crate::engines::acpp::backend_key(server.config().backend)));
+                    match server.live_asr(model, lang, None) {
+                        Ok(opened) => *live = Some(opened),
+                        Err(e) => {
+                            *alone = None;
+                            return Err(crate::engines::acpp::localize(&e));
+                        }
+                    }
+                }
+                let Some(l) = live.as_mut() else { unreachable!("opened above") };
+                l.feed(pcm).map(|h| (h.text, h.segments)).map_err(|e| crate::engines::acpp::localize(&e))
+            }
+        }
+    }
+
+    /// Ends the phrase: its whole text, and the stream ready for the next one.
+    fn finish(&mut self) -> Result<String, String> {
+        match self {
+            PhraseStream::Tcpp(s) => s.finish(),
+            PhraseStream::Server { live, alone, .. } => {
+                let finished = match live.take() {
+                    Some(l) => l.finish().map_err(|e| crate::engines::acpp::localize(&e)),
+                    None => Ok(String::new()),
+                };
+                *alone = None;
+                finished
+            }
+        }
+    }
+}
+
+impl Drop for PhraseStream {
+    fn drop(&mut self) {
+        if let PhraseStream::Server { server, model, .. } = self {
+            // The stream's own gate can still be held here: dropping the recogniser must not stop the listener on itself.
+            crate::engines::acpp::defer_unload_one(server.clone(), model);
+        }
+    }
+}
+
 fn listen(
     choice: crate::engines::models::AsrChoice,
     repo_root: &Path,
-    models_root: &Path, lang: &str, from: Receiver<Vec<f32>>, stop: &AtomicBool, rate: &dyn Fn() -> u32, at: f64) -> Result<(), String> {
+    models_root: &Path, lang: &str, from: Receiver<Vec<f32>>, stop: &Arc<AtomicBool>, rate: &dyn Fn() -> u32, at: f64) -> Result<(), String> {
     let label = choice.label();
     let lang = if lang == "auto" { "" } else { lang };
-    // Nemotron 3.5 is a streaming model: a phrase is recognised as it is spoken instead of again from its start
+    // Nemotron 3.5 (transcribe.cpp) and GigaAM v4 and Multilingual (live on the audio.cpp server) are streaming
+    // models: a phrase is recognised as it is spoken instead of again from its start
     let streaming = match &choice {
         crate::engines::models::AsrChoice::Ggml { models_root, build, model } | crate::engines::models::AsrChoice::Server { models_root, build, model, .. }
-            if model.id == "nemotron" =>
+            if model.id == "nemotron" || crate::engines::acpp::live_id(model.id).is_some() =>
         {
             Some((models_root.clone(), *build, *model))
         }
         _ => None,
     };
-    let open_stream = |told: &str| -> Result<dub_asr::tcpp::TcppStream, String> {
+    let open_stream = |told: &str| -> Result<PhraseStream, String> {
         let (root, build, model) = streaming.as_ref().expect("a stream is opened for a streaming model");
-        dub_asr::tcpp::TcppStream::new(&dub_asr::tcpp::engine_dir(root, *build), &dub_asr::tcpp::model_path(root, model), told)
+        match (&choice, crate::engines::acpp::live_id(model.id)) {
+            (crate::engines::models::AsrChoice::Server { repo_root, choice: device, .. }, Some(id)) => {
+                let server = crate::engines::acpp::server(repo_root, root, crate::engines::acpp::build_for(device)?, id)?;
+                // GigaAM v4 hears Russian only and is told nothing, as for a file
+                let lang = if model.id == crate::engines::acpp::GIGAAM_MULTILINGUAL { told.to_string() } else { String::new() };
+                Ok(PhraseStream::Server { server, model: id, lang, live: None, alone: None })
+            }
+            _ => dub_asr::tcpp::TcppStream::new(&dub_asr::tcpp::engine_dir(root, *build), &dub_asr::tcpp::model_path(root, model), told).map(PhraseStream::Tcpp),
+        }
     };
     // under Auto the stream opens once the language of the first speech is heard (Nemotron told none loses its first
     // word); until then nothing is shown of the phrase
@@ -451,14 +517,21 @@ fn listen(
     };
     // samples of `audio` the stream already has
     let mut streamed = 0usize;
-    let mut asr = crate::engines::asr::build_engine(&choice, None)?;
-    let work = tempfile::Builder::new().prefix("live-").tempdir().map_err(|e| e.to_string())?;
+    let mut asr = crate::engines::asr::build_engine_live(&choice, stop.clone())?;
     let mut pending: Vec<f32> = Vec::new();
     let mut offset = at;
     let mut ended = false;
     let mut interim_at = 0.0f64;
-    let wav = work.path().join("utterance.wav");
+    // the end of speech the last draft was given at
+    let mut drafted: Option<f64> = None;
+    // a recogniser that times its words needs a WAV file; a streaming model never does, and its folder is made only
+    // when Auto hears the language of the first speech too late for the stream
+    let work = std::cell::RefCell::new(None::<tempfile::TempDir>);
     let mut hear = |piece: &[f32]| -> Result<(String, Vec<HeardWord>), String> {
+        if work.borrow().is_none() {
+            *work.borrow_mut() = Some(tempfile::Builder::new().prefix("live-").tempdir().map_err(|e| e.to_string())?);
+        }
+        let wav = work.borrow().as_ref().unwrap().path().join("utterance.wav");
         let spec = hound::WavSpec { channels: 1, sample_rate: 16_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
         let mut w = hound::WavWriter::create(&wav, spec).map_err(|e| e.to_string())?;
         for s in piece {
@@ -538,9 +611,7 @@ fn listen(
             let hear = || -> Result<bool, String> {
                 let z = ((last + EDGE_SECS).min(secs) * 16_000.0) as usize;
                 let piece = &audio[z.saturating_sub((TURN_HEARS_SECS * 16_000.0) as usize)..z.min(audio.len())];
-                let wav = work.path().join("turn.wav");
-                write_16k(&wav, piece)?;
-                crate::engines::acpp::turn_finished(repo_root, models_root, &wav, TURN_THRESHOLD).map(|(finished, _)| finished)
+                crate::engines::acpp::turn_finished(repo_root, models_root, piece, TURN_THRESHOLD, stop).map(|(finished, _)| finished)
             };
             let ends = turn_end.ends(secs, last, hear, &mut failed);
             if let Some(e) = failed {
@@ -574,15 +645,28 @@ fn listen(
             }
         }
         let Some(z) = cut else {
-            // the phrase goes on: show what it says so far
+            // the phrase goes on: show what it says so far, and once its speech paused for a moment give it as a draft
+            let draft = secs - last >= DRAFT_SECS && drafted != Some(last);
+            let show = |so_far: String, segments: Vec<(f64, f64)>| {
+                with(|l| {
+                    if draft {
+                        l.drafts += 1;
+                        l.draft = Some((offset + a, so_far.clone()));
+                    }
+                    l.partial = Some((offset + a, so_far, segments.iter().map(|(s, z)| (offset + a + s, offset + a + z)).collect()));
+                })
+            };
             if let Some(s) = stream.as_mut() {
-                let so_far = s.feed(&audio[streamed.max(from_a).min(audio.len())..])?;
+                let (so_far, segments) = s.feed(&audio[streamed.max(from_a).min(audio.len())..])?;
                 streamed = audio.len();
-                with(|l| l.partial = Some((offset + a, so_far)));
-            } else if secs - interim_at >= INTERIM_SECS && last - first >= INTERIM_SECS {
+                show(so_far, segments);
+            } else if draft || (secs - interim_at >= INTERIM_SECS && last - first >= INTERIM_SECS) {
                 interim_at = secs;
                 let (so_far, _) = hear(&audio[from_a..])?;
-                with(|l| l.partial = Some((offset + a, so_far)));
+                show(so_far, Vec::new());
+            }
+            if draft {
+                drafted = Some(last);
             }
             continue;
         };
@@ -597,8 +681,12 @@ fn listen(
             }
             None => hear(&audio[from_a..to_z])?,
         };
-        with(|l| l.partial = None);
+        with(|l| {
+            l.partial = None;
+            l.draft = None;
+        });
         interim_at = 0.0;
+        drafted = None;
         let recognise_ms = recognising.elapsed().as_millis() as u64;
         // from the end of the person's speech to the text: the pause that ends a phrase, then recognising it
         let after_speech_ms = ((secs - last).max(0.0) * 1000.0) as u64 + recognise_ms;
@@ -655,13 +743,13 @@ mod tests {
             }
         }
         let _servers = StopServers;
-        crate::set_ort_dylib_env(&root, &root).unwrap();
+        crate::set_ort_dylib_env(&root);
         let (x, sr) = crate::audio::wavio::read_mono_f32(Path::new(&std::env::var("LIVE_WAV").expect("LIVE_WAV"))).unwrap();
         let lang = std::env::var("LIVE_LANG").unwrap_or_else(|_| "ru".into());
         let choice = crate::app::recognition::choice(&root, &models, &lang, "test").unwrap();
-        let streams = matches!(&choice, crate::engines::models::AsrChoice::Ggml { model, .. } | crate::engines::models::AsrChoice::Server { model, .. } if model.id == "nemotron");
+        let streams = matches!(&choice, crate::engines::models::AsrChoice::Ggml { model, .. } | crate::engines::models::AsrChoice::Server { model, .. } if model.id == "nemotron" || crate::engines::acpp::live_id(model.id).is_some());
         std::env::set_var("DUB_ASR_BACKEND", crate::engines::models::stage_backend(&models, "asr_backend"));
-        *live().lock().unwrap() = Some(Live { lines: Vec::new(), partial: None, error: None, muted: false, typed: Default::default(), foreign: Default::default(), echo: Default::default(), words: Default::default(), duplex_secs: 0.0, turn_error: None, zero: std::time::Instant::now(), engine: String::new(), lang: lang.clone(), stop: Arc::new(AtomicBool::new(false)), worker: None });
+        *live().lock().unwrap() = Some(Live { lines: Vec::new(), partial: None, draft: None, drafts: 0, error: None, muted: false, typed: Default::default(), foreign: Default::default(), echo: Default::default(), words: Default::default(), duplex_secs: 0.0, turn_error: None, zero: std::time::Instant::now(), engine: String::new(), lang: lang.clone(), stop: Arc::new(AtomicBool::new(false)), worker: None });
         let (to, from) = channel::<Vec<f32>>();
         // LIVE_SPEED: how many times faster than it was recorded the recording is fed (1 when not set)
         let speed: f64 = std::env::var("LIVE_SPEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0);
@@ -683,7 +771,7 @@ mod tests {
             }
             seen
         });
-        let stop = AtomicBool::new(false);
+        let stop = Arc::new(AtomicBool::new(false));
         listen(choice, &root, &models, &lang, from, &stop, &move || sr, 0.0).unwrap();
         feeder.join().unwrap();
         let seen = partials.join().unwrap();
@@ -792,7 +880,7 @@ mod tests {
         let asked = std::cell::Cell::new(0);
         let unfinished = || { asked.set(asked.get() + 1); Ok(false) };
         assert!(!turn.ends(5.8, 5.0, unfinished, &mut failed), "heard unfinished: the phrase waits");
-        assert!(!turn.ends(6.5, 5.0, || { asked.set(asked.get() + 1); Ok(false) }, &mut failed), "the answer is kept for this end of speech");
+        assert!(!turn.ends(6.3, 5.0, || { asked.set(asked.get() + 1); Ok(false) }, &mut failed), "the answer is kept for this end of speech");
         assert_eq!(asked.get(), 1);
         assert!(turn.ends(5.0 + PAUSE_SECS + TURN_EXTRA_SECS, 5.0, || unreachable!(), &mut failed), "a long enough silence ends it anyway");
         assert!(turn.ends(9.8, 9.0, || Ok(true), &mut failed), "heard finished: ends at the pause");

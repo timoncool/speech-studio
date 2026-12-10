@@ -75,6 +75,19 @@ export function matches(e: KeyboardEvent, id: ShortcutId): boolean {
   return comboOf(e) === binding(id);
 }
 
+/** Whether a modal window lies over the page: its own keys, not the page's, are the ones to work. */
+export function modalOpen(): boolean {
+  return document.querySelector('[aria-modal="true"]') !== null;
+}
+
+/**
+ * Whether the keys are the plain Delete that no action claims: deletion of a block may take them only then. Another
+ * action bound to Delete, or a handler that already answered the key, keeps the block.
+ */
+export function unclaimedDelete(e: KeyboardEvent): boolean {
+  return comboOf(e) === "Delete" && !e.defaultPrevented && SHORTCUT_IDS.every((id) => binding(id) !== "Delete");
+}
+
 /** The current keys of every action, kept fresh when they change. */
 export function useShortcuts(): Record<ShortcutId, string> {
   const read = () => Object.fromEntries(SHORTCUT_IDS.map((id) => [id, binding(id)])) as Record<ShortcutId, string>;

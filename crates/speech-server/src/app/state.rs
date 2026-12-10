@@ -40,6 +40,7 @@ pub struct AppState {
 }
 impl AppState {
     pub fn new(repo_root: impl AsRef<Path>) -> Self {
+        crate::components::register_manifest_transform();
         let repo_root = repo_root.as_ref().to_path_buf();
         let workspace = repo_root.join("workspace");
         let _ = std::fs::create_dir_all(&workspace);
@@ -59,7 +60,7 @@ impl AppState {
         }
         let web_root = spa::find_web_root(&repo_root);
         let mroot = models_root(&repo_root);
-        setup::remove_retired(&mroot);
+        setup::remove_retired(&repo_root, &mroot);
         setup::remove_retired_whisper(&repo_root);
         match app::credential_migration::migrate_legacy_selection(&mroot) {
             Ok(moved) if moved.openrouter_key || moved.proxy_password => {

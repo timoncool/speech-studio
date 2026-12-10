@@ -24,9 +24,9 @@ pub struct JobError {
 }
 
 impl JobError {
-    /// Код по сообщению тела джобы. Префикс ENGINE_STUCK ставит render::voice_clone_guarded.
+    /// Код по сообщению тела джобы.
     pub fn from_message(msg: &str) -> Self {
-        let code = if msg.starts_with("ENGINE_STUCK") { "engine_stuck" } else { "failed" };
+        let code = if msg.starts_with(super::ENGINE_STUCK) { "engine_stuck" } else { "failed" };
         JobError { code: code.into(), text: msg.to_string() }
     }
 }

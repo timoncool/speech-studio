@@ -7,8 +7,10 @@ export const BASE = (import.meta.env.VITE_API as string | undefined) ?? (import.
 /** This window's mark: the studio tells the changes the window made itself apart from an agent's or another window's. */
 export const WINDOW_ID = crypto.randomUUID();
 
-// Ревизия копии проекта в окне: её называет заголовок ответов, которые и есть проект (GET, PATCH, PUT).
+// Ревизия копии проекта в окне и ревизия словаря проекта — разные снимки: ответ словаря не может поднять ревизию
+// проекта, чей снимок ещё старый, иначе PUT проекта обойдёт проверку и затрёт чужое сохранение.
 const revisions = new Map<string, number>();
+const dictionaryRevisions = new Map<string, number>();
 const REV_HEADER = "x-project-rev";
 const PROJECT_ROUTE = /^\/projects\/([A-Za-z0-9]+)(\/|$)/;
 
@@ -21,7 +23,7 @@ export function projectRev(pid: string): number | undefined {
  * Every request of this module goes through here instead of the global fetch: it carries the window's mark,
  * a whole-project PUT carries the revision its state was taken at - the one it names itself, or the latest the
  * window knows (the studio refuses it when someone else saved the project after that revision) - and the
- * revision an answer shows is remembered.
+ * revision an answer shows is remembered, per snapshot: the project's copy and the dictionary's copy apart.
  */
 export function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
   return fetch(input, init);
@@ -31,11 +33,25 @@ function fetch(input: string, init: RequestInit = {}): Promise<Response> {
   headers.set("x-speech-window", WINDOW_ID);
   const path = new URL(input, window.location.href).pathname;
   const pid = PROJECT_ROUTE.exec(path)?.[1];
-  const known = pid === undefined ? undefined : revisions.get(pid);
-  if (pid !== undefined && known !== undefined && init.method === "PUT" && path === `/projects/${pid}` && !headers.has(REV_HEADER)) headers.set(REV_HEADER, String(known));
+  const dictionary = pid !== undefined && path === `/projects/${pid}/dictionary`;
+  const known = pid === undefined ? undefined : (dictionary ? dictionaryRevisions : revisions).get(pid);
+  // the whole project and its dictionary are replaced as a whole: each carries the revision its own state was read at
+  const replacing = init.method === "PUT" && pid !== undefined && (path === `/projects/${pid}` || dictionary);
+  if (replacing && known !== undefined && !headers.has(REV_HEADER)) headers.set(REV_HEADER, String(known));
   return globalThis.fetch(input, { ...init, headers }).then((r) => {
     const rev = r.headers.get(REV_HEADER);
-    if (pid !== undefined && r.ok && rev !== null) revisions.set(pid, Number(rev));
+    if (pid === undefined || !r.ok || rev === null) return r;
+    const revision = Number(rev);
+    const mutation = init.method !== undefined && init.method !== "GET" && known !== undefined;
+    if (dictionary) {
+      dictionaryRevisions.set(pid, revision);
+      // the dictionary save writes the whole project too: a project copy that was at the save's base is at this revision
+      if (mutation && revisions.get(pid) === known) revisions.set(pid, revision);
+    } else if (path === `/projects/${pid}` || path === `/projects/${pid}/text`) {
+      revisions.set(pid, revision);
+      // an edit of the project does not change the dictionary: a dictionary copy at the base is still the current one
+      if (mutation && dictionaryRevisions.get(pid) === known) dictionaryRevisions.set(pid, revision);
+    }
     return r;
   });
 }
@@ -169,7 +185,7 @@ export const slot = (sel: Selection | undefined, key: string): string | undefine
 export type Capabilities = {
   device: string; tts_quant: string; asr_model: string; asr_label: string; ffmpeg: boolean;
   languages: string[]; voice_modes: string[]; models?: ModelStack; llm_provider?: LlmProviderKind; tts_provider?: "local" | "openrouter" | "google";
-  // Выбор ASR-движка (active.json): parakeet | nemotron | whisper (CrisperWhisper).
+  // Выбор ASR-движка (active.json): parakeet | nemotron | gigaam | whisper (CrisperWhisper).
   selection?: Selection;
   asr_engines?: string[];
   // Видимые лимиты RAM (настройки): prefill-батч Gemma + длина реф-клипа клона.
@@ -336,8 +352,10 @@ export async function coded<T>(r: Response): Promise<T> {
   }
   throw new ApiError(`http_${r.status}`, text);
 }
-export const sendCoded = <T>(method: "POST" | "PUT" | "DELETE", path: string, body?: unknown): Promise<T> =>
-  fetch(`${BASE}${path}`, body === undefined ? { method } : { method, headers: JSON_HEADERS, body: JSON.stringify(body) }).then(coded<T>);
+export const sendCoded = <T>(method: "POST" | "PUT" | "DELETE", path: string, body?: unknown, headers?: Record<string, string>): Promise<T> =>
+  fetch(`${BASE}${path}`, body === undefined
+    ? { method, ...(headers ? { headers } : {}) }
+    : { method, headers: { ...JSON_HEADERS, ...headers }, body: JSON.stringify(body) }).then(coded<T>);
 export const getCoded = <T>(path: string): Promise<T> => fetch(`${BASE}${path}`).then(coded<T>);
 /** `getCoded` for a read the window makes by itself (see `POLLED`). */
 export const getCodedPolled = <T>(path: string): Promise<T> => fetch(`${BASE}${path}`, { headers: POLLED }).then(coded<T>);
@@ -485,6 +503,7 @@ export const api = {
   voicePhotoUrl: (name: string, rev: number) => `${BASE}/voices/photo?name=${encodeURIComponent(name)}&rev=${rev}`,
   voicesRename: (from: string, to: string) => postCoded<VoiceListing>("/voices/rename", { from, to }),
   voicesDelete: (name: string) => postCoded<VoiceListing>("/voices/delete", { name }),
+  voicesDeleteMany: (names: string[]) => postCoded<VoiceListing & { deleted: string[] }>("/voices/delete", { names }),
   voiceSetCard: (name: string, card: Partial<VoiceCard>) => postCoded<{ voice: VoiceEntry }>("/voices/card", { name, card }),
   voiceSetTranscript: (name: string, text: string) => postCoded<{ voice: VoiceEntry }>("/voices/transcript", { name, text }),
   voiceTranscribe: (name: string) => postCoded<{ job_id: string }>("/voices/transcribe", { name }),
@@ -493,6 +512,9 @@ export const api = {
   voiceDesign: (description: string, sample: string, lang: string, count: number) => postCoded<{ job_id: string }>("/voices/design", { description, sample, lang, count }),
   voiceDesignSampleUrl: (id: string, k: number) => `${BASE}/voices/design/sample?id=${encodeURIComponent(id)}&k=${k}`,
   voiceDesignKeep: (body: { id: string; k: number; name: string; description: string; sample: string; lang: string }) => postCoded<{ voice: VoiceEntry }>("/voices/design/keep", body),
+  voiceTransfer: (source: string, lang: string, text: string) => postCoded<{ job_id: string }>("/voices/transfer", { source, lang, text }),
+  voiceTransferSampleUrl: (id: string) => `${BASE}/voices/transfer/sample?id=${encodeURIComponent(id)}`,
+  voiceTransferKeep: (id: string, name: string) => postCoded<{ voice: VoiceEntry }>("/voices/transfer/keep", { id, name }),
   voiceRestore: (name: string) => postCoded<{ voice: VoiceEntry }>("/voices/restore", { name }),
   /** The reference's loudness; `measure` only measures it, otherwise it is brought to -20 LUFS (the original kept). */
   voiceLevel: (name: string, measure: boolean) => postCoded<{ name: string; lufs: number; quiet: boolean }>("/voices/level", { name, measure }),
@@ -594,7 +616,7 @@ export const api = {
   job: (jobId: string) => getJson<JobSnapshot>(`/jobs/${jobId}`),
   // Long-poll: снапшот при завершении джобы или через `secs` (≤55); null — джобы уже нет в истории.
   waitJob: (jobId: string, secs: number) => fetch(`${BASE}/jobs/${jobId}?wait=${secs}`).then((r) => (r.status === 404 ? null : j<JobSnapshot>(r))),
-  cancelJob: (jobId: string) => fetch(`${BASE}/jobs/${jobId}/cancel`, { method: "POST" }).then(j<{ id: string; status: string }>),
+  cancelJob: (jobId: string) => fetch(`${BASE}/jobs/${jobId}/cancel`, { method: "POST", signal: AbortSignal.timeout(10_000) }).then(coded<{ id: string; status: "cancelling" | "cancelled" }>),
   resumeProject: (pid: string) => fetch(`${BASE}/projects/${pid}/resume`, { method: "POST" }).then(j<{ job_id: string; kind: string; project_id: string }>),
   // MCP-сервер студии: адрес для подключения агента и его статус для раздела настроек «Агент (MCP)».
   mcpUrl: () => `${BASE || window.location.origin}/mcp`,
@@ -605,31 +627,65 @@ export const api = {
     new Promise<unknown>((resolve, reject) => {
       if (signal?.aborted) { reject(new DOMException("aborted", "AbortError")); return; }
       const es = new EventSource(`${BASE}/jobs/${jobId}/events`);
-      signal?.addEventListener("abort", () => { es.close(); reject(new DOMException("aborted", "AbortError")); }, { once: true });
+      const poll = new AbortController();
+      let lastEvent = Date.now();
+      let checking = false;
+      let failures = 0;
+      const finish = (settle: () => void) => {
+        if (poll.signal.aborted) return;
+        es.close();
+        poll.abort();
+        window.clearInterval(timer);
+        signal?.removeEventListener("abort", abort);
+        settle();
+      };
+      const abort = () => finish(() => reject(new DOMException("aborted", "AbortError")));
+      const receive = (event: JobEvent) => {
+        if (poll.signal.aborted) return;
+        try { onEvent(event); } catch (e) {
+          finish(() => reject(e instanceof Error ? e : new Error(String(e))));
+          return;
+        }
+        if (event.type === "done") finish(() => resolve(event.result));
+        else if (event.type === "error") finish(() => reject(new Error(event.error ?? i18n.t("common.streamLost"))));
+        else if (event.type === "cancelled") finish(() => reject(new JobCancelledError()));
+      };
+      const checkStatus = async () => {
+        if (checking || poll.signal.aborted) return;
+        checking = true;
+        try {
+          const r = await fetch(`${BASE}/jobs/${jobId}`, { signal: AbortSignal.any([poll.signal, AbortSignal.timeout(5_000)]) });
+          if (poll.signal.aborted) return;
+          if (r.status === 404) {
+            finish(() => reject(new Error(i18n.t("common.streamLost"))));
+            return;
+          }
+          const snap = await j<JobSnapshot>(r);
+          if (poll.signal.aborted) return;
+          failures = 0;
+          if (snap.status === "done" || snap.status === "cancelled" || snap.status === "error") {
+            receive({ type: snap.status, result: snap.result, error: snap.error });
+          }
+        } catch (e) {
+          if (!poll.signal.aborted && ++failures >= 3) {
+            finish(() => reject(new Error(`${i18n.t("common.streamLost")}: ${e instanceof Error ? e.message : String(e)}`)));
+          }
+        } finally {
+          checking = false;
+        }
+      };
+      const timer = window.setInterval(() => {
+        if (Date.now() - lastEvent >= 5_000) void checkStatus();
+      }, 5_000);
+      signal?.addEventListener("abort", abort, { once: true });
       es.onmessage = (m) => {
         try {
-          const e: JobEvent = JSON.parse(m.data);
-          onEvent(e);                                  // a consumer throw must not leak the stream open either
-          if (e.type === "done") { es.close(); resolve(e.result); }
-          else if (e.type === "error") { es.close(); reject(new Error(e.error)); }
-          else if (e.type === "cancelled") { es.close(); reject(new JobCancelledError()); }
-        } catch (err) { es.close(); reject(err instanceof Error ? err : new Error(String(err))); }
+          lastEvent = Date.now();
+          failures = 0;
+          receive(JSON.parse(m.data) as JobEvent);
+        } catch (err) { finish(() => reject(err instanceof Error ? err : new Error(String(err)))); }
       };
-      // EventSource fires onerror on transient drops too (it auto-reconnects); once it is CLOSED the job itself is
-      // asked how it ended, since a closed stream says nothing about the job
-      es.onerror = () => {
-        if (es.readyState !== EventSource.CLOSED) return;
-        void (async () => {
-          for (;;) {
-            if (signal?.aborted) return;
-            const snap = await fetch(`${BASE}/jobs/${jobId}?wait=50`).then((r) => (r.status === 404 ? null : j<JobSnapshot>(r)));
-            if (!snap) throw new Error(i18n.t("common.streamLost"));
-            if (snap.status === "done") { resolve(snap.result); return; }
-            if (snap.status === "cancelled") { reject(new JobCancelledError()); return; }
-            if (snap.status === "error") { reject(new Error(snap.error ?? i18n.t("common.streamLost"))); return; }
-          }
-        })().catch((e: unknown) => reject(e instanceof Error ? e : new Error(String(e))));
-      };
+      es.onerror = () => { void checkStatus(); };
     }),
 };
 

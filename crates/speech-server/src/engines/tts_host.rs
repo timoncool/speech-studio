@@ -11,9 +11,13 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::jobs::ENGINE_STUCK;
 
 const GUARD_GRACE_SECS: u64 = 20;
-pub const ENGINE_STUCK: &str = "ENGINE_STUCK";
+const GUARD_POLL: Duration = Duration::from_millis(200);
+/// The first phrase of an engine in a process pays for its weights being read into memory, which the guard cannot tell
+/// from slow speech: it waits this much longer than the phrase is worth.
+const WEIGHTS_LOAD_SECS: u64 = 120;
 /// Higgs v3 in audio.cpp counts `max_tokens` in codec frames of 40 ms (model_specs/higgs_audio_tts.json).
 const FRAMES_PER_SEC: f64 = 25.0;
 /// Frames the delay of the codebooks adds after the last sound.
@@ -32,12 +36,13 @@ pub enum Tts {
 }
 
 impl Tts {
-    /// A Supertonic phrase is a few graph runs of well under a second and has no stop of its own: the guard waits it out.
+    /// Stops an engine whose request can be cancelled: the guard waits for the call to return, and a phrase waiting for
+    /// the audio.cpp gate must not sit there until the guard gives up on it.
     fn cancel(&self) {
         match self {
             Tts::Higgs(e) => e.cancel(),
             Tts::Drama(e) => e.cancel(),
-            Tts::Supertonic(_) => {}
+            Tts::Supertonic(e) => e.cancel(),
             Tts::Qwen(e) => e.cancel(),
             Tts::Audio8(e) => e.cancel(),
         }
@@ -78,8 +83,18 @@ fn touch() {
     *LAST_USE.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
 }
 
-/// Room for another heavy model (recognition, separation, similarity): on a card under 12 GB the voicing model goes.
-pub fn make_room() {
+/// Whether the voicing model stays while another stage (recognition, separation, the director) asks for its room: the
+/// setting `tts_keep_loaded`. Off by default — a card under `SHARED_VRAM` gives the room away.
+pub fn keep_loaded(models_root: &Path) -> bool {
+    crate::engines::models::load_selection(models_root).get("tts_keep_loaded").and_then(|v| v.as_str()) == Some("1")
+}
+
+/// Room for another heavy model (recognition, separation, similarity): on a card under 12 GB the voicing model goes,
+/// unless the settings keep it in memory.
+pub fn make_room(models_root: &Path) {
+    if keep_loaded(models_root) {
+        return;
+    }
     if crate::engines::hw::total_vram() < SHARED_VRAM {
         unload();
     }
@@ -120,6 +135,7 @@ pub fn watch_idle(models_root: PathBuf) {
 
 /// Higgs на сервере audio.cpp в выбранном кванте; другой квант или другая модель озвучки выгружаются.
 pub fn higgs(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
+    crate::engines::acpp::wait_pending_unloads();
     let key = format!("{}:{}", crate::engines::acpp::HIGGS, crate::engines::acpp::higgs_gguf(models_root).display());
     let mut slot = host();
     if let Some((k, Tts::Higgs(e))) = slot.as_ref() {
@@ -149,6 +165,7 @@ pub fn higgs(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
 const DRAMA_MAX_LEN: u32 = 2048;
 
 pub fn drama(models_root: &Path) -> Result<Tts, String> {
+    crate::engines::acpp::wait_pending_unloads();
     let limit = crate::engines::models::drama_vram_limit_mb(models_root);
     let want = format!("{}:{limit}", crate::engines::models::DRAMA_TTS);
     let mut slot = host();
@@ -205,6 +222,7 @@ fn drama_load_error(error: &str, limit_mb: u32) -> String {
 
 /// Supertonic 3 на сервере audio.cpp, на сборке устройства озвучки (`tts_backend`); другое устройство — перезагрузка.
 pub fn supertonic(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
+    crate::engines::acpp::wait_pending_unloads();
     let build = crate::engines::acpp::build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
     let key = format!("{}:{}", crate::engines::supertonic::ENGINE, crate::engines::models::build_name(build));
     let mut slot = host();
@@ -228,6 +246,7 @@ pub fn supertonic(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
 
 /// Audio8 TTS на сервере audio.cpp, на сборке устройства озвучки (`tts_backend`); другая модель озвучки выгружается.
 pub fn audio8(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
+    crate::engines::acpp::wait_pending_unloads();
     let build = crate::engines::acpp::build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
     let key = format!("{}:{}", crate::engines::audio8::ENGINE, crate::engines::models::build_name(build));
     let mut slot = host();
@@ -253,6 +272,7 @@ pub fn audio8(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
 /// адаптером русских ударений (`stress`); другой квант, другой чекпоинт или другой движок выгружаются. На сборке
 /// устройства озвучки; другое устройство — после перезапуска, с причиной.
 pub fn qwen(models_root: &Path, clone: bool, stress: bool) -> Result<Tts, String> {
+    crate::engines::acpp::wait_pending_unloads();
     let quant = crate::engines::models::qwen_quant(models_root);
     let talker = match (clone, stress) {
         (_, true) => "base+ru-stress",
@@ -309,6 +329,7 @@ fn cuda13_ready() -> Result<(), String> {
 
 /// Qwen3-TTS VoiceDesign: голос по описанию, одна модель на процесс вместо прочих.
 pub fn qwen_design(models_root: &Path) -> Result<Tts, String> {
+    crate::engines::acpp::wait_pending_unloads();
     let quant = crate::engines::models::qwen_quant(models_root);
     let device = crate::engines::qwen_tts::build(models_root)?;
     let key = format!("{}:design:{quant}:{device:?}", crate::engines::qwen_tts::ENGINE);
@@ -516,18 +537,20 @@ pub fn pace_of(speed: f64) -> f64 {
 
 /// Дефект синтеза по сэмплам: разнос, обрыв, тишина, гул (пороги Dub, подобраны на 149 клипах QC-прогона),
 /// клиппинг и щелчок в конце (open-tts-eval). `pace` — во сколько раз заказанный темп растягивает речь (1 — обычный
-/// темп, 2 — вдвое медленнее, 0,5 — вдвое быстрее): пределы обрыва и разноса идут за ним.
-pub fn defect(samples: &[f32], sr: i32, chars: usize, lang: &str, pace: f64) -> Option<&'static str> {
+/// темп, 2 — вдвое медленнее, 0,5 — вдвое быстрее): пределы обрыва и разноса идут за ним. `pause_secs` — тишина,
+/// которую текст задаёт внутри дубля (`[pause 5s]`): она не разнос и не обрыв модели, судят только слова.
+pub fn defect(samples: &[f32], sr: i32, chars: usize, lang: &str, pace: f64, pause_secs: f64) -> Option<&'static str> {
     if sr <= 0 || samples.is_empty() {
         return Some("silence");
     }
     let srn = sr as usize;
     let dur = samples.len() as f64 / srn as f64;
+    let speech_dur = (dur - pause_secs.max(0.0)).max(0.0);
     let pace = if pace.is_finite() && pace > 0.0 { pace } else { 1.0 };
-    if chars >= 1 && dur > runaway_secs(chars, lang) * pace.max(1.0) {
+    if chars >= 1 && speech_dur > runaway_secs(chars, lang) * pace.max(1.0) {
         return Some("runaway");
     }
-    if chars >= 4 && dur < chars as f64 * CUTOFF_PER_CHAR * pace.min(1.0) {
+    if chars >= 4 && speech_dur < chars as f64 * CUTOFF_PER_CHAR * pace.min(1.0) {
         return Some("cutoff");
     }
     let clipped = samples.iter().filter(|v| v.abs() >= CLIP_LEVEL).count() as f64 / samples.len() as f64;
@@ -627,7 +650,15 @@ struct Call {
     seed: u64,
 }
 
+/// Whether a block's pieces are played aloud as they come (an agent speaking) rather than only rendered into the
+/// project: a project render passes its phrase too, so `live` being there says nothing of how the block is heard.
+fn played_aloud(live: &Option<Arc<crate::speech::stream::Phrase>>) -> bool {
+    live.as_ref().is_some_and(|phrase| phrase.is_aloud())
+}
+
 fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<crate::speech::stream::Phrase>>) -> Result<(Vec<f32>, i32), String> {
+    crate::jobs::check_cancelled()?;
+    let started = Instant::now();
     let (tx, rx) = mpsc::channel();
     let eng = engine.clone();
     std::thread::spawn(move || {
@@ -642,6 +673,12 @@ fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<cra
                     e.speak(&t, rw.as_deref(), rt.as_deref(), opts, &mut |piece| {
                         if let Some(phrase) = &live {
                             phrase.chunk(piece, sr);
+                        }
+                    }, played_aloud(&live), &|| {
+                        // The phrase stream has no block-local rewind in this tree: restarting it takes back the pieces
+                        // of the dropped take before it is asked again.
+                        if let Some(phrase) = &live {
+                            phrase.restart();
                         }
                     })
                     .map(|samples| (samples, sr as i32))
@@ -711,30 +748,47 @@ fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<cra
         }
         let _ = tx.send(r);
     });
-    let ctl = crate::jobs::current();
-    let deadline = Instant::now() + timeout;
-    let cancelled = loop {
+    let deadline = started + timeout;
+    loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        match rx.recv_timeout(left.min(Duration::from_millis(200))) {
-            Ok(r) => return r,
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(t!("render-synth-thread-ended")),
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                let cancelled = ctl.as_ref().is_some_and(|c| c.is_cancelled());
-                if cancelled || left.is_zero() {
-                    break cancelled;
-                }
-            }
+        if crate::jobs::cancelled() || left.is_zero() {
+            break;
         }
-    };
-    engine.cancel();
-    match rx.recv_timeout(Duration::from_secs(GUARD_GRACE_SECS)) {
-        Ok(_) if cancelled => Err(crate::jobs::CANCELLED.to_string()),
-        Ok(_) => Err(t!("render-synth-timeout", engine = engine.name(), seconds = timeout.as_secs())),
-        Err(_) => {
-            unload();
-            Err(format!("{ENGINE_STUCK}: {}", t!("render-engine-stuck", engine = engine.name(), seconds = timeout.as_secs() + GUARD_GRACE_SECS)))
+        match rx.recv_timeout(left.min(GUARD_POLL)) {
+            Ok(r) => {
+                crate::jobs::check_cancelled()?;
+                return r;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(t!("render-synth-thread-ended")),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
     }
+    let reason = if crate::jobs::cancelled() { "stop requested" } else { "phrase timed out" };
+    tracing::warn!("voicing guard: asking {} to stop after {:.1}s ({reason})", engine.name(), started.elapsed().as_secs_f64());
+    let stop_deadline = Instant::now() + Duration::from_secs(GUARD_GRACE_SECS);
+    loop {
+        let left = stop_deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        // Native engines can clear their stop flag as a call starts, including after the guard's first request.
+        engine.cancel();
+        match rx.recv_timeout(left.min(GUARD_POLL)) {
+            Ok(_) => {
+                crate::jobs::check_cancelled()?;
+                return Err(t!("render-synth-timeout", engine = engine.name(), seconds = timeout.as_secs()));
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                crate::jobs::check_cancelled()?;
+                return Err(t!("render-synth-thread-ended"));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+    let error = t!("render-engine-stuck", engine = engine.name(), seconds = started.elapsed().as_secs());
+    tracing::error!("voicing guard: {error}");
+    unload();
+    Err(format!("{ENGINE_STUCK}: {error}"))
 }
 
 
@@ -817,7 +871,7 @@ pub fn synth(engine: &Tts, req: &Request) -> Result<Synth, String> {
     let chars = req.text.chars().filter(|c| c.is_alphanumeric()).count();
     let cap = if req.params.max_tokens > 0 { req.params.max_tokens as usize } else { token_cap(chars, pace_lang(req.text, req.lang)) as usize };
     let fixed = req.params.seed_mode != "random";
-    let aloud = req.live.as_ref().is_some_and(|l| l.is_aloud());
+    let aloud = played_aloud(&req.live);
     let tries = if fixed || aloud { 1 } else { 3 };
     let mut defects = Vec::new();
     let mut kept: Option<(u8, Synth)> = None;
@@ -854,7 +908,10 @@ pub fn synth(engine: &Tts, req: &Request) -> Result<Synth, String> {
                 live.restart();
             }
         }
-        let timeout = guard_timeout(engine.name(), expected);
+        // The first phrase of an engine in this process pays for its weights: the guard waits longer for that one, as a
+        // cold start is not a hung engine.
+        let first_phrase = PACE.lock().unwrap_or_else(|p| p.into_inner()).iter().all(|(e, _)| e != engine.name());
+        let timeout = guard_timeout(engine.name(), expected) + if first_phrase { Duration::from_secs(WEIGHTS_LOAD_SECS) } else { Duration::ZERO };
         let started = Instant::now();
         let ran = run_guarded(engine, call, timeout, req.live.clone());
         if ran.is_ok() || started.elapsed() >= timeout {
@@ -876,7 +933,7 @@ pub fn synth(engine: &Tts, req: &Request) -> Result<Synth, String> {
         if aloud {
             return Ok(Synth { samples, sr, seed, temperature, defects, seconds, flawed: None });
         }
-        match defect(&samples, sr, chars, pace_lang(req.text, req.lang), req.pace) {
+        match defect(&samples, sr, chars, pace_lang(req.text, req.lang), req.pace, 0.0) {
             None => return Ok(Synth { samples, sr, seed, temperature, defects, seconds, flawed: None }),
             Some(kind) => {
                 // each rejected take is named in the log with what it was measured by: a guard that turns takes away
@@ -913,6 +970,15 @@ pub fn synth(engine: &Tts, req: &Request) -> Result<Synth, String> {
 mod tests {
     use super::*;
 
+    /// A project render passes its phrase as the stream consumer, but that is no live player: the Higgs retry after a
+    /// dropped stream must stay on for it. Only a block an agent says aloud is heard as it comes.
+    #[test]
+    fn a_project_render_s_phrase_is_not_played_aloud() {
+        assert!(!played_aloud(&None), "nothing hears it");
+        let phrase = Some(Arc::new(crate::speech::stream::Phrase::begin("fix56: a project only rendered", "block")));
+        assert!(!played_aloud(&phrase), "the render's own consumer is not the live player");
+    }
+
     fn speech(secs: f64, sr: i32) -> Vec<f32> {
         let n = (secs * sr as f64) as usize;
         (0..n).map(|i| if (i / (sr as usize / 5)) % 2 == 0 { 0.3 * ((i as f32) * 0.05).sin() } else { 0.0 }).collect()
@@ -921,12 +987,25 @@ mod tests {
     #[test]
     fn a_runaway_a_cut_off_and_silence_are_defects_and_speech_is_not() {
         let sr = 24_000;
-        assert_eq!(defect(&speech(30.0, sr), sr, 10, "ru", 1.0), Some("runaway"));
-        assert_eq!(defect(&speech(4.8, sr), sr, 10, "ru", 1.0), None, "0.2 s a char + 3 s is still speech");
-        assert_eq!(defect(&speech(5.5, sr), sr, 10, "ru", 1.0), Some("runaway"));
-        assert_eq!(defect(&speech(0.2, sr), sr, 40, "ru", 1.0), Some("cutoff"));
-        assert_eq!(defect(&vec![0.001; sr as usize * 2], sr, 20, "ru", 1.0), Some("silence"));
-        assert_eq!(defect(&speech(2.0, sr), sr, 25, "ru", 1.0), None);
+        assert_eq!(defect(&speech(30.0, sr), sr, 10, "ru", 1.0, 0.0), Some("runaway"));
+        assert_eq!(defect(&speech(4.8, sr), sr, 10, "ru", 1.0, 0.0), None, "0.2 s a char + 3 s is still speech");
+        assert_eq!(defect(&speech(5.5, sr), sr, 10, "ru", 1.0, 0.0), Some("runaway"));
+        assert_eq!(defect(&speech(0.2, sr), sr, 40, "ru", 1.0, 0.0), Some("cutoff"));
+        assert_eq!(defect(&vec![0.001; sr as usize * 2], sr, 20, "ru", 1.0, 0.0), Some("silence"));
+        assert_eq!(defect(&speech(2.0, sr), sr, 25, "ru", 1.0, 0.0), None);
+    }
+
+    #[test]
+    fn a_written_pause_is_no_runaway_and_no_cutoff_of_the_model() {
+        let sr = 24_000;
+        // «Спокойной ночи.» and a written [pause 5s]: the words take 1.4 s, the take 6.4 s
+        let mut take = speech(1.4, sr);
+        take.extend(std::iter::repeat_n(0.0, sr as usize * 5));
+        assert_eq!(defect(&take, sr, 16, "ru", 1.0, 0.0), Some("runaway"), "without the written pause the take is too long");
+        assert_eq!(defect(&take, sr, 16, "ru", 1.0, 5.0), None, "the written pause explains the length, so the words are judged alone");
+        // 60 characters need at least 2.7 s: the 6.4 s file hides it, the 1.4 s of words do not
+        assert_eq!(defect(&take, sr, 60, "ru", 1.0, 0.0), None, "without the pause the file is long enough");
+        assert_eq!(defect(&take, sr, 60, "ru", 1.0, 5.0), Some("cutoff"), "the written pause leaves 1.4 s for 60 characters");
     }
 
     /// A Chinese phrase in a project of language «auto» is paced as Chinese: 40 ideographs read in 9 s were a «runaway»
@@ -942,9 +1021,9 @@ mod tests {
         assert_eq!(pace_lang("오늘 날씨가 좋네요", "auto"), "ko");
         assert_eq!(pace_lang("Сегодня в восемь вечера", "auto"), "ru");
         assert_eq!(pace_lang(zh, "en"), "en", "a language set by hand stands");
-        assert_eq!(defect(&speech(9.0, sr), sr, chars, pace_lang(zh, "auto"), 1.0), None);
-        assert_eq!(defect(&speech(12.0, sr), sr, chars, pace_lang(zh, "auto"), 1.0), None);
-        assert_eq!(defect(&speech(12.0, sr), sr, chars, "ru", 1.0), Some("runaway"));
+        assert_eq!(defect(&speech(9.0, sr), sr, chars, pace_lang(zh, "auto"), 1.0, 0.0), None);
+        assert_eq!(defect(&speech(12.0, sr), sr, chars, pace_lang(zh, "auto"), 1.0, 0.0), None);
+        assert_eq!(defect(&speech(12.0, sr), sr, chars, "ru", 1.0, 0.0), Some("runaway"));
         assert!(expected_secs(zh, "auto") > 6.0);
     }
 
@@ -953,9 +1032,9 @@ mod tests {
         let sr = 24_000;
         let line = "床前明月光，疑是地上霜。举头望明月，低头思故乡。";
         let chars = line.chars().filter(|c| c.is_alphanumeric()).count();
-        assert_eq!(defect(&speech(8.0, sr), sr, chars, "zh", 1.0), None, "20 syllables in 8 s is a calm reading");
-        assert_eq!(defect(&speech(8.0, sr), sr, chars, "ru", 1.0), Some("runaway"), "20 Russian letters in 8 s are not");
-        assert_eq!(defect(&speech(30.0, sr), sr, chars, "zh", 1.0), Some("runaway"));
+        assert_eq!(defect(&speech(8.0, sr), sr, chars, "zh", 1.0, 0.0), None, "20 syllables in 8 s is a calm reading");
+        assert_eq!(defect(&speech(8.0, sr), sr, chars, "ru", 1.0, 0.0), Some("runaway"), "20 Russian letters in 8 s are not");
+        assert_eq!(defect(&speech(30.0, sr), sr, chars, "zh", 1.0, 0.0), Some("runaway"));
     }
 
     #[test]
@@ -966,8 +1045,8 @@ mod tests {
         let spoken = crate::text::prep::prepare(raw, &opts).prepared.text;
         let count = |t: &str| t.chars().filter(|c| c.is_alphanumeric()).count();
         let take = speech(count(raw) as f64 * RUNAWAY_PER_CHAR + RUNAWAY_SLACK + 1.0, sr);
-        assert_eq!(defect(&take, sr, count(raw), "ru", 1.0), Some("runaway"), "the written digits are too short a yardstick");
-        assert_eq!(defect(&take, sr, count(&spoken), "ru", 1.0), None, "{spoken}");
+        assert_eq!(defect(&take, sr, count(raw), "ru", 1.0, 0.0), Some("runaway"), "the written digits are too short a yardstick");
+        assert_eq!(defect(&take, sr, count(&spoken), "ru", 1.0, 0.0), None, "{spoken}");
     }
 
     #[test]
@@ -977,10 +1056,10 @@ mod tests {
         for v in loud.iter_mut().step_by(50) {
             *v = 1.0;
         }
-        assert_eq!(defect(&loud, sr, 25, "ru", 1.0), Some("clipping"));
+        assert_eq!(defect(&loud, sr, 25, "ru", 1.0, 0.0), Some("clipping"));
         let mut touched = speech(2.0, sr);
         touched[100..110].iter_mut().for_each(|v| *v = 1.0);
-        assert_eq!(defect(&touched, sr, 25, "ru", 1.0), None, "a few samples at full scale are not heard");
+        assert_eq!(defect(&touched, sr, 25, "ru", 1.0, 0.0), None, "a few samples at full scale are not heard");
     }
 
     /// A click at the end of a take is faded out and the take is kept, at any sample rate; a take that ends clean is
@@ -1002,7 +1081,7 @@ mod tests {
             assert!(tail_click(&take, sr as usize).1 < 0.3, "the step is taken down with the fade, {sr} Hz");
             assert_eq!(take[n - 1], 0.0);
             assert_eq!(take[..n - sr as usize * 30 / 1000], clean[..n - sr as usize * 30 / 1000], "the speech before the last 30 ms is untouched");
-            assert_eq!(defect(&take, sr, 25, "ru", 1.0), None);
+            assert_eq!(defect(&take, sr, 25, "ru", 1.0, 0.0), None);
             let mut untouched = clean.clone();
             assert!(!soften_tail_click(&mut untouched, sr as usize));
             assert_eq!(untouched, clean);
@@ -1013,10 +1092,10 @@ mod tests {
     #[test]
     fn the_asked_pace_moves_the_limits() {
         let sr = 24_000;
-        assert_eq!(defect(&speech(1.5, sr), sr, 40, "ru", 1.0), Some("cutoff"));
-        assert_eq!(defect(&speech(1.5, sr), sr, 40, "ru", 0.5), None, "twice as fast: 40 chars in 1.5 s is the asked pace");
-        assert_eq!(defect(&speech(14.0, sr), sr, 40, "ru", 1.0), Some("runaway"));
-        assert_eq!(defect(&speech(14.0, sr), sr, 40, "ru", 2.0), None, "twice as slow");
+        assert_eq!(defect(&speech(1.5, sr), sr, 40, "ru", 1.0, 0.0), Some("cutoff"));
+        assert_eq!(defect(&speech(1.5, sr), sr, 40, "ru", 0.5, 0.0), None, "twice as fast: 40 chars in 1.5 s is the asked pace");
+        assert_eq!(defect(&speech(14.0, sr), sr, 40, "ru", 1.0, 0.0), Some("runaway"));
+        assert_eq!(defect(&speech(14.0, sr), sr, 40, "ru", 2.0, 0.0), None, "twice as slow");
         assert_eq!(pace_of(crate::engines::supertonic::DEFAULT_SPEED), 1.0);
     }
 
@@ -1024,7 +1103,7 @@ mod tests {
     fn a_steady_hum_is_a_defect() {
         let sr = 24_000;
         let hum: Vec<f32> = (0..sr as usize * 3).map(|i| 0.2 * ((i as f32) * 0.03).sin()).collect();
-        assert_eq!(defect(&hum, sr, 30, "ru", 1.0), Some("hum"));
+        assert_eq!(defect(&hum, sr, 30, "ru", 1.0, 0.0), Some("hum"));
     }
 
     #[test]
@@ -1071,5 +1150,15 @@ mod tests {
         assert_eq!((p.temperature, p.top_k, p.top_p), (0.8, 30, 0.8));
         p.engine_defaults(&crate::engines::qwen());
         assert_eq!((p.temperature, p.top_k, p.top_p), (0.9, 50, 1.0));
+    }
+
+    #[test]
+    fn the_setting_keeps_the_voicing_model_when_it_is_asked() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(!keep_loaded(root.path()), "the voicing model gives its room away by default");
+        std::fs::write(root.path().join("active.json"), r#"{"tts_keep_loaded":"1"}"#).unwrap();
+        assert!(keep_loaded(root.path()), "the setting keeps it");
+        std::fs::write(root.path().join("active.json"), r#"{"tts_keep_loaded":"0"}"#).unwrap();
+        assert!(!keep_loaded(root.path()), "turned off, it gives the room again");
     }
 }
