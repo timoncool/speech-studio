@@ -255,8 +255,9 @@ pub fn flags(f: &Features, want: &[String], text: &str, norm: Norm, pauses: crat
     let silence = pauses.total_s.max(0.0);
     let audible = (f.raw_s - silence).max(0.0);
     let speech_frac = if audible > 0.0 { (f.speech_frac * f.raw_s) / audible } else { 1.0 };
-    // the edge silence is already outside the trimmed sound, so only the pauses between the phrases are taken off
-    let words_secs = (f.trimmed_s - pauses.inner_s.max(0.0)).max(0.1);
+    // the edge silence is already outside the trimmed sound, so only the pauses between the phrases are taken off; an
+    // ellipsis asks for a pause in the checks but its allowance is not silence in the sound, so only inserted silence counts
+    let words_secs = (f.trimmed_s - pauses.inserted_inner_s.max(0.0)).max(0.1);
     let syl = syllables(text);
     if on("clipping") && f.clip_share >= CLIP_SHARE {
         out.push("clipping".into());
@@ -445,6 +446,17 @@ mod tests {
 
     fn all() -> Vec<String> {
         KINDS.iter().map(|k| k.to_string()).collect()
+    }
+
+    #[test]
+    fn an_ellipsis_allowance_is_not_taken_from_the_measured_speech() {
+        // an ellipsis asks for a pause in the timing checks but writes no silence: subtracting 0.8 s each made a
+        // two-second, eight-syllable take look 0.1 s long against a 0.25 s per syllable voice and flagged it too short
+        let features = Features { trimmed_s: 2.0, ..Default::default() };
+        let norm = Norm { secs_per_syllable: Some(0.25), ..Default::default() };
+        let pauses = WrittenPause { max_s: 0.8, total_s: 2.4, inner_s: 2.4, ..Default::default() };
+        let raised = flags(&features, &["length".into()], "Было... тихо... было... тихо.", norm, pauses);
+        assert!(!raised.contains(&"too_short".to_string()), "{raised:?}");
     }
 
     #[test]

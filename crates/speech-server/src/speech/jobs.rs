@@ -303,6 +303,8 @@ fn synth_block_cloud(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Bl
         tidy: Some(crate::audio::trim::tidy(&fitted.samples, SR).samples.len() as f64 / SR as f64),
         text: b.text.clone(),
         direction: b.direction.clone(),
+        // the pauses this synthesis inserted between the phrases: its sound carries them, and the check subtracts them
+        inserted_silence: Some(stx::written_pause(&b.text).inserted_s),
         voice: voice.clone(),
         engine: format!("{provider}:{model}"),
         fit_stretch: fitted.stretch,
@@ -559,6 +561,7 @@ fn synth_block_with(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Blo
         tidy: Some(crate::audio::trim::tidy(&out, SR).samples.len() as f64 / SR as f64),
         text: b.text.clone(),
         direction: b.direction.clone(),
+        inserted_silence: Some(stx::written_pause(&b.text).inserted_s),
         top_k: params.top_k,
         top_p: params.top_p,
         max_tokens: params.max_tokens,
@@ -919,9 +922,33 @@ fn measures_sound(want: &[String], asr_on: bool) -> bool {
 }
 
 /// The written silence the retained part of a take can carry, seconds: a trimmed take keeps only the inserted pauses
-/// between its phrases, since the pauses at its edges were cut away with them.
+/// between its phrases, since the pauses at its edges were cut away with them. A take that recorded the inserted silence
+/// its sound really has tells that instead: after a repair some of it is cut or replaced.
 fn retained_pause(take: &Take, pauses: crate::text::markup::WrittenPause) -> f64 {
-    if take.cut.is_some() { pauses.inserted_inner_s } else { pauses.inserted_s }
+    match (take.cut, take.inserted_silence) {
+        (None, Some(recorded)) => recorded.max(0.0),
+        _ => {
+            if take.cut.is_some() {
+                pauses.inserted_inner_s
+            } else {
+                pauses.inserted_s
+            }
+        }
+    }
+}
+
+/// The inserted silence a repaired take's audio still carries: what its predecessor carried, less the silence the plan cuts
+/// away. A sentence voiced again keeps the pauses of its own text (the trailing pause is put back by the repair), so only
+/// the cuts change it.
+fn surviving_inserted(before: &Take, pauses: crate::text::markup::WrittenPause, edits: &[crate::speech::take_fix::Edit]) -> f64 {
+    let removed: f64 = edits
+        .iter()
+        .map(|edit| match edit {
+            crate::speech::take_fix::Edit::Cut { from, to } => (to - from).max(0.0),
+            crate::speech::take_fix::Edit::Revoice { .. } => 0.0,
+        })
+        .sum();
+    (retained_pause(before, pauses) - removed).max(0.0)
 }
 
 /// The take's sound measured and the flags of `want` it raises (Dub Studio's synthesis defect first), over the part of
@@ -1756,6 +1783,8 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
         crate::audio::media::extract_audio(&takes_dir(p, pid).join(&old.file), &wav, SR, 1)?;
         let (x, sr) = crate::audio::wavio::read_mono_f32(&wav)?;
         let out = crate::speech::take_fix::splice(&x, sr, &plan.edits, &pieces);
+        // the patch's sound carries the predecessor's inserted silence less what its cuts took away
+        let surviving = surviving_inserted(&old, pauses, &plan.edits);
         crate::speech::edit(&p.workspace, pid, |fresh| -> Result<u32, String> {
             let key = keys(p, fresh).remove(id).unwrap_or_default();
             let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
@@ -1773,6 +1802,7 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
             take.created = sp::now();
             take.qc = None;
             take.cut = None;
+            take.inserted_silence = Some(surviving);
             take.tidy = None;
             take.text = b.text.clone();
             block.takes.push(take);
@@ -3024,6 +3054,31 @@ mod tests {
             .filter(|say| !say.trim().is_empty())
             .collect();
         assert_eq!(sent.join(" "), prepared.engine_text, "the request and the check are built through the same adapter");
+    }
+
+    #[test]
+    fn a_repair_records_the_inserted_silence_its_patch_still_carries() {
+        let pauses = stx::written_pause("Привет [pause 5s]");
+        let old = Take { n: 1, text: "Привет [pause 5s]".into(), ..Default::default() };
+        // a cut takes the requested 5 s away, only the kept margin around it stays
+        let cut = [crate::speech::take_fix::Edit::Cut { from: 2.0, to: 6.5 }];
+        assert!((surviving_inserted(&old, pauses, &cut) - 0.5).abs() < 1e-9);
+        // a sentence voiced again keeps the pauses of its own text, the trailing pause included
+        let revoice = [crate::speech::take_fix::Edit::Revoice { sentence: 0, from: 0.0, to: 6.5 }];
+        assert!((surviving_inserted(&old, pauses, &revoice) - 5.0).abs() < 1e-9);
+        // a take that recorded its own inserted silence tells the check that, not what its text asks for
+        let recorded = Take { n: 2, cut: None, inserted_silence: Some(0.5), ..Default::default() };
+        assert_eq!(retained_pause(&recorded, pauses), 0.5);
+    }
+
+    #[test]
+    fn an_ellipsis_asks_for_no_inserted_silence_to_subtract() {
+        // an ellipsis asks for a pause in the timing checks but writes no silence: a take's own count is zero
+        let pauses = stx::written_pause("Было... тихо... было... тихо.");
+        assert_eq!(pauses.inserted_s, 0.0);
+        let old = Take { n: 1, text: "Было... тихо... было... тихо.".into(), ..Default::default() };
+        assert_eq!(surviving_inserted(&old, pauses, &[]), 0.0);
+        assert_eq!(retained_pause(&old, pauses), 0.0);
     }
 
     #[test]

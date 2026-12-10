@@ -73,6 +73,10 @@ pub struct Take {
     /// the take's file stays as the model made it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cut: Option<[f64; 2]>,
+    /// The inserted silence the take's sound really carries, seconds: a repaired take has had some of the written pauses
+    /// cut away or replaced, and the check must subtract only what its audio still has. Absent - count from its text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inserted_silence: Option<f64>,
     /// Размер файла дубля при записи; 0 — не записан (дубли старых проектов), файл тогда не сверяется.
     #[serde(skip_serializing_if = "is_zero")]
     pub bytes: u64,
