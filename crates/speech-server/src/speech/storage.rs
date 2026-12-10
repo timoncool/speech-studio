@@ -132,12 +132,14 @@ pub fn save(workspace: &Path, pid: &str, project: &SpeechProject) -> Result<(), 
     super::validation::validate(project)?;
     let dir = workspace.join(pid);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    write_dictionary(&dir, &project.dictionary)?;
     // в проект.json словарь не пишется: он уже в отдельном файле, а пустой массив оставляет поле для старых версий
     let mut thin = project.clone();
     thin.dictionary = Vec::new();
     let text = serde_json::to_string_pretty(&thin).map_err(|e| e.to_string())?;
     crate::app::save_with_revision(&dir, || {
+        // словарь пишется только тогда, когда ревизия сохранение принимает: иначе отвергнутое (409) сохранение
+        // заменило бы его, а проект.json остался бы прежним
+        write_dictionary(&dir, &project.dictionary)?;
         let tmp = dir.join("project.json.tmp");
         std::fs::write(&tmp, text.as_bytes()).map_err(|e| format!("{}: {e}", tmp.display()))?;
         std::fs::rename(&tmp, dir.join("project.json")).map_err(|e| format!("{}: {e}", dir.display()))
@@ -230,5 +232,25 @@ mod tests {
         v["dictionary"] = serde_json::to_value(&project.dictionary).unwrap();
         std::fs::write(path(ws, "p4"), serde_json::to_vec_pretty(&v).unwrap()).unwrap();
         assert_eq!(load(ws, "p4").unwrap().dictionary.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["inline"]);
+    }
+
+    #[tokio::test]
+    async fn a_refused_save_leaves_the_dictionary_file_as_it_was() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path();
+        let pid = format!("refused{}", crate::platform::ids::new_id());
+        let mut project = sp::from_text("P", "Hello", "Narrator");
+        project.dictionary = vec![entry("kept")];
+        save(ws, &pid, &project).unwrap();
+        let file = dictionary_file(&ws.join(&pid));
+        let before = std::fs::read(&file).unwrap();
+        // окно сохраняет состояние до собственного сохранения студии: ревизия его отклоняет (409)
+        let mut changed = project.clone();
+        changed.dictionary = vec![entry("lost")];
+        let stale = crate::app::RequestContext::new("window:stale".into(), Some(0));
+        let refused = stale.run(async { save(ws, &pid, &changed) }).await;
+        assert!(refused.unwrap_err().starts_with(crate::app::PROJECT_CHANGED));
+        assert_eq!(std::fs::read(&file).unwrap(), before, "отвергнутое сохранение не трогает словарь");
+        assert_eq!(load(ws, &pid).unwrap().dictionary.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["kept"]);
     }
 }
