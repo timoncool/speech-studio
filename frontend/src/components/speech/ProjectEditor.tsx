@@ -389,6 +389,12 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     () => timelineOf(transportBlocks, { pause_same_ms: playbackProject?.settings.pause_same_ms ?? 300, pause_switch_ms: playbackProject?.settings.pause_switch_ms ?? 600 }, continuous),
     [transportBlocks, playbackProject?.settings.pause_same_ms, playbackProject?.settings.pause_switch_ms, continuous],
   );
+  // The take actually sounding: an A/B audition can make it different from the block's active take, and the player's clock
+  // and the project slider then follow that recording, not the one the scale was built from.
+  const soundingTake = playing ? blocks.find((b) => b.id === playing)?.takes.find((tk) => tk.n === playingTake) ?? null : null;
+  const sounding = soundingTake
+    ? { from: soundingTake.cut ? soundingTake.cut[0] : 0, span: soundingTake.cut ? Math.max(0, soundingTake.cut[1] - soundingTake.cut[0]) : soundingTake.duration }
+    : null;
   const toggleContinuous = () => {
     pauseLeft.current = null;
     const next = !continuous;
@@ -1285,7 +1291,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
         setPanel(b.id);
       }
     },
-    release: () => releaseRow(b.id),
+    // The row is released when the reader leaves it, unless its side panel is open: the panel is a window of its own and
+    // keeps the row drawn while it is open, whatever filter the block then falls out of.
+    release: () => { if (panel !== b.id) releaseRow(b.id); },
     ownRef: async (file, whole) => { await flush(); await speechApi.setOwnRef(pid, b.id, file, whole).catch((e: unknown) => { throw new Error(errorText(e)); }); reload(); },
     setText: (text) => edit((p) => { const at = locate(p, b.id); if (at) p.chapters[at[0]].blocks[at[1]].text = text; return p; }),
     // A take choice, a trim or a pin on a block the autoplay queue still plays takes the window's edit: its live copy
@@ -1654,7 +1662,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
             return p;
           })} />
       )}
-      <Transport blocks={transportBlocks} audio={audio} playing={playing} paused={paused} waiting={waiting} waitAt={waitAt} rate={speed} start={selected[0] ?? blocks[0]?.id ?? null} tint={tintOf}
+      <Transport blocks={transportBlocks} audio={audio} playing={playing} paused={paused} waiting={waiting} waitAt={waitAt} sounding={sounding} rate={speed} start={selected[0] ?? blocks[0]?.id ?? null} tint={tintOf}
         continuous={continuous} audition={auditioning} onContinuous={toggleContinuous} timeline={timeline.entries} duration={timeline.total} onSeekProject={seekToProject}
         onPlay={listenFrom} onPause={pauseAudio} onResume={resumeAudio} onStop={stopAudio} onSkip={skip} onRate={changeRate} onShow={showBlock} onEdit={editSpoken} />
       {asking && <DirectorAsk mode={asking.mode} count={selected.length} busy={enriching} error={asking.error} onRun={(text, minutes) => void direct(text, minutes)} onClose={() => setAsking(null)} />}

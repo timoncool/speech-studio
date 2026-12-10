@@ -20,7 +20,7 @@ function clock(s: number): string {
 }
 
 /** The editor's player bar: what plays, where in it, and the controls to move through the project. */
-export default function Transport({ blocks, audio, playing, paused, waiting, waitAt, rate, start, tint, continuous, timeline, duration, audition, onContinuous, onSeekProject,
+export default function Transport({ blocks, audio, playing, paused, waiting, waitAt, rate, start, tint, continuous, sounding, audition, timeline, duration, onContinuous, onSeekProject,
   onPlay, onPause, onResume, onStop, onSkip, onRate, onShow, onEdit }: {
   /** Every block in reading order; duration is null for a block without a take. */
   blocks: TransportBlock[];
@@ -38,6 +38,9 @@ export default function Transport({ blocks, audio, playing, paused, waiting, wai
   continuous: boolean;
   /** An A/B audition or an older take sounds although the block has a ready take: it has no place on the project scale. */
   audition: boolean;
+  /** The take actually sounding — an auditioned one may not be the block's active take: where in its file the block keeps
+   * its part starts, and how long that part is. */
+  sounding: { from: number; span: number } | null;
   onContinuous: () => void;
   /** The project's own scale: where each block starts and how long it sounds; `duration` is its end. */
   timeline: TimedBlock[];
@@ -99,9 +102,11 @@ export default function Transport({ blocks, audio, playing, paused, waiting, wai
   // A listen between two blocks keeps the continuous clock and slider: they follow the pause the queue is waiting.
   const gapAt = !current && continuous && waiting && waitAt != null ? Math.min(Math.max(0, waitAt), duration) : null;
   // The audio element plays the take's file: a take whose edges were moved starts at its cut, so the project's position
-  // is the block's start plus the time heard since that cut.
-  const from = current?.from ?? 0;
-  const projectAt = entry ? Math.min(entry.start + Math.max(0, time.at - from), duration) : 0;
+  // is the block's start plus the time heard since that cut. The sounding take is the one the player's clock follows,
+  // which for an A/B audition is not the block's active take.
+  const from = sounding?.from ?? current?.from ?? 0;
+  const span = sounding?.span ?? entry?.duration ?? 0;
+  const projectAt = entry ? Math.min(entry.start + Math.max(0, time.at - from), entry.start + span, duration) : 0;
   const total = blocks.reduce((s, b) => s + (b.duration ?? 0), 0);
   const voiced = blocks.filter((b) => b.duration != null).length;
   // Continuous mode reads the project's scale only for ready takes; a stale or failed take the row still lets the reader
