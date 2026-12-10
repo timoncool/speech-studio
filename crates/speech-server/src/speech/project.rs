@@ -748,9 +748,10 @@ pub fn from_lines(name: &str, text: &str, narrator: &str) -> SpeechProject {
 /// The blocks of a text cut by the asked split mode: `paragraphs` (long ones at sentences) or `lines` (one per
 /// non-empty line).
 fn blocks_by_split(text: &str, split: &str, narrator: &str) -> Vec<Block> {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let project = match split {
-        "lines" => from_lines("", text, narrator),
-        _ => from_text("", text, narrator),
+        "lines" => from_lines("", &text, narrator),
+        _ => from_text("", &text, narrator),
     };
     project.chapters.into_iter().flat_map(|c| c.blocks).collect()
 }
@@ -1211,6 +1212,9 @@ mod tests {
         let lines = from_files_split("Книга", &files, "Рассказчик", "lines");
         assert_eq!(lines.chapters[0].blocks.len(), 1, "lines mode: a single line is one block");
         assert_eq!(lines.chapters[1].blocks.len(), 2, "lines mode: one block per non-empty line");
+        let crlf = vec![("глава-3.txt".to_string(), "Первый абзац.\r\n\r\nВторой абзац.".to_string())];
+        let windows = from_files_split("Книга", &crlf, "Рассказчик", "paragraphs");
+        assert_eq!(windows.chapters[0].blocks.len(), 2, "Windows line endings split paragraphs too");
         let empty = vec![("пусто.txt".to_string(), " \r\n ".to_string())];
         let mut none = from_files_split("Книга", &empty, "Рассказчик", "paragraphs");
         assert!(none.chapters.is_empty(), "an empty file makes no chapter");
