@@ -905,7 +905,7 @@
     "stop": "Arrêter",
     "pickedN": "Choisies : {{n}}",
     "downloadAllShown": "Télécharger toutes celles affichées",
-    "downloadPicked": "Télécharger les choisies",
+    "downloadPicked": "Télécharger les choisies ({{n}})",
     "transcribeAll": "Reconnaître les textes ({{n}})",
     "transcribeAllHint": "Reconnaître le texte de référence de toutes les voix qui n’en ont pas : elles se clonent mieux avec.",
     "pieces": "Meilleur extrait de la référence",

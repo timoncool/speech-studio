@@ -905,7 +905,7 @@
     "stop": "停止",
     "pickedN": "已选：{{n}}",
     "downloadAllShown": "下载全部显示的声音",
-    "downloadPicked": "下载所选",
+    "downloadPicked": "下载所选（{{n}}）",
     "transcribeAll": "识别文本（{{n}}）",
     "transcribeAllHint": "为所有没有参考文本的声音识别参考文本：有了它声音克隆得更准确。",
     "pieces": "参考音频的最佳片段",

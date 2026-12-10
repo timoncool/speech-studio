@@ -302,7 +302,7 @@ pub(super) async fn voices_catalog(State(st): State<AppState>, Query(q): Query<s
                 max_duration: q.get("max_duration").and_then(|s| s.parse().ok()),
             };
             let filtered = record::filter_catalog(&voices, &filter);
-            Json(json!({ "voices": filtered, "total": voices.len(), "shown": filtered.len() })).into_response()
+            Json(json!({ "voices": filtered, "total": voices.len(), "shown": filtered.len(), "revision": v["revision"].clone() })).into_response()
         }
         Ok(Err(e)) => (
             StatusCode::BAD_GATEWAY,

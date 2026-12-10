@@ -905,7 +905,7 @@
     "stop": "Stop",
     "pickedN": "Picked: {{n}}",
     "downloadAllShown": "Download all shown",
-    "downloadPicked": "Download picked",
+    "downloadPicked": "Download picked ({{n}})",
     "transcribeAll": "Recognise texts ({{n}})",
     "transcribeAllHint": "Recognise the reference text of every voice that has none: the voices clone better with it.",
     "pieces": "Best piece of the reference",

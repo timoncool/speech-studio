@@ -905,7 +905,7 @@
     "stop": "Parar",
     "pickedN": "Escolhidas: {{n}}",
     "downloadAllShown": "Baixar todas as mostradas",
-    "downloadPicked": "Baixar as escolhidas",
+    "downloadPicked": "Baixar as escolhidas ({{n}})",
     "transcribeAll": "Reconhecer textos ({{n}})",
     "transcribeAllHint": "Reconhecer o texto de referência de todas as vozes que não o têm: com ele elas são clonadas melhor.",
     "pieces": "Melhor trecho da referência",

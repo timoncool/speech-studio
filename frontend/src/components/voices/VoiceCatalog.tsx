@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, Download, Loader2, Pause, Play, X } from "lucide-react";
 import { api } from "../../lib/api";
@@ -13,7 +13,7 @@ type Entry = {
   name: string;
   file?: string;
   displayName?: string;
-  gender: string;
+  gender?: string | null;
   age_group?: string | null;
   language?: string | null;
   description?: string | null;
@@ -22,6 +22,11 @@ type Entry = {
   url: string;
   txt_size?: number | null;
 };
+
+const metaValue = (value: string | null | undefined) => value?.trim().toLowerCase() ?? "";
+const genderOf = (v: Entry) => metaValue(v.gender);
+const ageOf = (v: Entry) => metaValue(v.age_group);
+const langOf = (v: Entry) => metaValue(v.language);
 
 
 /** The cloud voice catalogue (nerualdreming/russia_voices): load the list with its metadata, filter and search,
@@ -47,12 +52,16 @@ export default function VoiceCatalog({ have, onClose, onGot }: { have: Set<strin
 
   const languages = useMemo(() => {
     const codes = new Set<string>();
-    for (const v of all ?? []) if (v.language) codes.add(v.language);
+    for (const v of all ?? []) {
+      const lang = langOf(v);
+      if (lang) codes.add(lang);
+    }
     return [...codes].sort((a, b) => langName(a).localeCompare(langName(b)));
   }, [all]);
 
   const owned = (n: string) => have.has(n) || have.has(n.split("/").pop() || n);
   const name = (v: Entry) => v.displayName || prettyVoice(v.name);
+  const genderLabel = useCallback((gender: string) => t(gender === "female" ? "voices.gender_female" : gender === "male" ? "voices.gender_male" : "voices.gender_unknown"), [t]);
   const play = (v: Entry) => {
     audio.current?.pause();
     if (playing === v.name) { setPlaying(null); return; }
@@ -66,14 +75,14 @@ export default function VoiceCatalog({ have, onClose, onGot }: { have: Set<strin
   const filtered = useMemo(() => {
     const label = (v: Entry) => v.displayName || prettyVoice(v.name);
     const facts = (v: Entry): VoiceFacts => ({
-    label: label(v), gender: v.gender, age: v.age_group ?? "", lang: v.language ?? "", description: v.description ?? "",
+    label: label(v), gender: genderOf(v), age: ageOf(v), lang: langOf(v), description: v.description ?? "",
     tags: [v.name], source: "", favorite: false, duration: v.duration_s ?? null, born: v.birth_year ?? null,
-    search: [label(v), v.description ?? "", v.name, v.language ?? "", langName(v.language ?? ""),
-      v.gender ? t(`voices.gender_${v.gender as "female" | "male"}`) : "", v.age_group ? t(`voices.age_${v.age_group as "adult" | "child"}`) : "",
+    search: [label(v), v.description ?? "", v.name, langOf(v), langName(langOf(v)),
+      genderOf(v) ? genderLabel(genderOf(v)) : "", ageOf(v) ? t(`voices.age_${ageOf(v) as "adult" | "child"}`) : "",
       v.birth_year ? String(v.birth_year) : ""].filter(Boolean).join(" "),
     });
     return applyVoiceFilter(all ?? [], facts, filter);
-  }, [all, filter, t]);
+  }, [all, filter, t, genderLabel]);
 
   const toggle = (n: string) => setPicked((p) => { const s = new Set(p); if (s.has(n)) s.delete(n); else s.add(n); return s; });
 
@@ -117,16 +126,18 @@ export default function VoiceCatalog({ have, onClose, onGot }: { have: Set<strin
           {all === null ? <div className="grid place-items-center py-10"><Loader2 size={18} className="animate-spin text-[var(--color-muted)]" /></div> :
             filtered.slice(0, 400).map((v) => {
               const has = owned(v.name);
+              const gender = genderOf(v);
+              const lang = langOf(v);
               return (
                 <label key={v.name} className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border ${picked.has(v.name) ? "border-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_8%,transparent)]" : "border-[var(--color-border)] bg-[var(--color-surface-2)]"} ${has ? "" : "cursor-pointer"}`}>
                   {has ? <Check size={14} className="text-[var(--color-accent)] shrink-0" aria-label={t("voices.have")} /> :
                     <input type="checkbox" checked={picked.has(v.name)} onChange={() => toggle(v.name)} disabled={!!getting} className="w-3.5 h-3.5 accent-[var(--color-accent)] shrink-0" />}
-                  <span className="text-[11px] text-[var(--color-muted)] w-4 shrink-0" aria-label={t(`voices.gender_${v.gender === "female" ? "female" : "male"}`)}>{v.gender === "female" ? "♀" : "♂"}</span>
+                  <span className="text-[11px] text-[var(--color-muted)] w-4 shrink-0" aria-label={genderLabel(gender)}>{gender === "female" ? "♀" : gender === "male" ? "♂" : "·"}</span>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
                       <span className="text-[13px] truncate">{name(v)}</span>
-                      {v.language && <span className="mono text-[10px] text-[var(--color-muted)] shrink-0">{v.language.toUpperCase()}</span>}
-                      {v.age_group === "child" && <span className="text-[10px] text-[var(--color-accent-2)] shrink-0">{t("voices.age_child")}</span>}
+                      {lang && <span className="mono text-[10px] text-[var(--color-muted)] shrink-0">{lang.toUpperCase()}</span>}
+                      {ageOf(v) === "child" && <span className="text-[10px] text-[var(--color-accent-2)] shrink-0">{t("voices.age_child")}</span>}
                       {typeof v.duration_s === "number" && <span className="mono text-[10px] text-[var(--color-muted)] shrink-0">{t("voices.seconds", { s: Math.round(v.duration_s) })}</span>}
                       {typeof v.birth_year === "number" && <span className="mono text-[10px] text-[var(--color-muted)] shrink-0">{t("voices.born", { year: v.birth_year })}</span>}
                     </div>
@@ -158,7 +169,7 @@ export default function VoiceCatalog({ have, onClose, onGot }: { have: Set<strin
               <button onClick={() => download(filtered.map((v) => v.name))} disabled={!filtered.length}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40"><Download size={13} />{t("voices.downloadAllShown")}</button>
               <button onClick={() => download([...picked])} disabled={!picked.size}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[12px] font-semibold disabled:opacity-40"><Download size={13} />{t("voices.downloadPicked")}</button>
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[12px] font-semibold disabled:opacity-40"><Download size={13} />{t("voices.downloadPicked", { n: picked.size })}</button>
             </>
           )}
         </div>

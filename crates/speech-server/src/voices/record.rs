@@ -330,29 +330,82 @@ fn files_of(items: &[serde_json::Value]) -> std::collections::HashMap<&str, (u64
 
 /// Голоса каталога: строки metadata.jsonl, обогащённые списком файлов датасета — размер и SHA-256 аудио (mp3 или wav)
 /// и размер txt рядом. Строка без своего аудиофайла в датасете в каталог не попадает.
-fn voices_of(items: &[serde_json::Value], meta: &[serde_json::Value], api: &str, revision: &str) -> Vec<serde_json::Value> {
+#[derive(Debug)]
+struct VoiceMetadata {
+    file: String,
+    name: Option<String>,
+    gender: Option<String>,
+    age_group: Option<String>,
+    language: Option<String>,
+    description: Option<String>,
+    duration_s: Option<f64>,
+    birth_year: Option<u32>,
+}
+
+impl VoiceMetadata {
+    /// Read a metadata row field by field: a value of the wrong type is absent for that field, never a reason to
+    /// drop the voice. Only the audio file name is required to be a string.
+    fn from_json(row: &serde_json::Value) -> Option<Self> {
+        let file = row.get("file")?.as_str()?.trim().to_string();
+        let text = |key: &str| row.get(key).and_then(|v| v.as_str()).map(str::to_string);
+        let number = |key: &str| match row.get(key) {
+            Some(serde_json::Value::Number(n)) => n.as_f64(),
+            Some(serde_json::Value::String(s)) => s.trim().parse::<f64>().ok(),
+            _ => None,
+        };
+        let year = number("birth_year").and_then(|n| {
+            (n.fract() == 0.0 && n >= 0.0 && n <= u32::MAX as f64).then_some(n as u32)
+        });
+        Some(Self {
+            file,
+            name: text("name"),
+            gender: text("gender"),
+            age_group: text("age_group"),
+            language: text("language"),
+            description: text("description"),
+            duration_s: number("duration_s"),
+            birth_year: year,
+        })
+    }
+}
+
+fn text_field(value: Option<&str>) -> serde_json::Value {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or(serde_json::Value::Null, |s| serde_json::Value::String(s.to_string()))
+}
+
+fn lower_field(value: Option<&str>) -> serde_json::Value {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or(serde_json::Value::Null, |s| serde_json::Value::String(s.to_ascii_lowercase()))
+}
+
+fn voices_of(items: &[serde_json::Value], meta: &[VoiceMetadata], api: &str, revision: &str) -> Vec<serde_json::Value> {
     let files = files_of(items);
     let mut voices: Vec<serde_json::Value> = meta
         .iter()
         .filter_map(|row| {
-            let file = row.get("file")?.as_str()?;
+            let file = row.file.trim();
             if file.contains('/') || file.contains('\\') || file.contains("..") {
                 return None;
             }
             let (size, sha256) = files.get(file).copied()?;
             let name = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
             let txt_size = files.get(format!("{name}.txt").as_str()).map(|(s, _)| *s);
-            let field = |k: &str| row.get(k).cloned().unwrap_or(serde_json::Value::Null);
+            let display_name = row.name.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(name);
             Some(serde_json::json!({
                 "name": name,
                 "file": file,
-                "displayName": row.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or(name),
-                "gender": field("gender"),
-                "age_group": field("age_group"),
-                "language": field("language"),
-                "description": field("description"),
-                "duration_s": field("duration_s"),
-                "birth_year": field("birth_year"),
+                "displayName": display_name,
+                "gender": lower_field(row.gender.as_deref()),
+                "age_group": lower_field(row.age_group.as_deref()),
+                "language": lower_field(row.language.as_deref()),
+                "description": text_field(row.description.as_deref()),
+                "duration_s": row.duration_s.filter(|d| d.is_finite() && *d >= 0.0),
+                "birth_year": row.birth_year,
                 "url": file_url(api, file, revision),
                 "size": size,
                 "sha256": sha256,
@@ -366,7 +419,7 @@ fn voices_of(items: &[serde_json::Value], meta: &[serde_json::Value], api: &str,
 
 /// Строки metadata.jsonl датасета (обычный файл git): по строке на голос. Битые строки пропускаются (ревизия
 /// закреплена, но лучше отдать остальной каталог, чем уронить весь).
-fn fetch_metadata(client: &reqwest::blocking::Client, api: &str, revision: &str) -> Result<Vec<serde_json::Value>, String> {
+fn fetch_metadata(client: &reqwest::blocking::Client, api: &str, revision: &str) -> Result<Vec<VoiceMetadata>, String> {
     let url = file_url(api, "metadata.jsonl", revision);
     let text = client
         .get(&url)
@@ -378,12 +431,12 @@ fn fetch_metadata(client: &reqwest::blocking::Client, api: &str, revision: &str)
     Ok(metadata_rows(&text))
 }
 
-fn metadata_rows(text: &str) -> Vec<serde_json::Value> {
+fn metadata_rows(text: &str) -> Vec<VoiceMetadata> {
     text.lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .filter_map(|line| match serde_json::from_str::<serde_json::Value>(line) {
-            Ok(v) => Some(v),
+            Ok(v) => VoiceMetadata::from_json(&v),
             Err(e) => {
                 tracing::warn!("voices catalog: a metadata line is not JSON, skipped: {e}");
                 None
@@ -469,7 +522,7 @@ fn fetch_catalog(client: &reqwest::blocking::Client, api: &str) -> Result<(serde
         }
     }
     let meta = fetch_metadata(client, api, &revision).map_err(note)?;
-    let v = serde_json::json!({ "voices": voices_of(&items, &meta, api, &revision) });
+    let v = serde_json::json!({ "voices": voices_of(&items, &meta, api, &revision), "revision": revision });
     Ok((v, revision))
 }
 
@@ -773,6 +826,7 @@ mod tests {
         let base = server.base();
         let (catalog, revision) = fetch_catalog(&client, &base).unwrap();
         assert_eq!(revision, rev);
+        assert_eq!(catalog["revision"].as_str(), Some(rev.as_str()));
         let voice = &catalog["voices"][0];
         assert_eq!(voice["name"], "RU_X");
         assert!(voice["url"].as_str().unwrap().contains(&format!("/resolve/{rev}/")), "{}", voice["url"]);
@@ -807,6 +861,7 @@ mod tests {
         let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
         let (catalog, revision) = fetch_catalog(&client, &server.base()).unwrap();
         assert_eq!(revision, VOICES_REVISION);
+        assert_eq!(catalog["revision"].as_str(), Some(VOICES_REVISION));
         assert!(catalog["voices"][0]["url"].as_str().unwrap().contains(VOICES_REVISION));
         assert!(server.request(1).contains(&format!("/tree/{VOICES_REVISION}?recursive=1")));
         assert!(server.request(2).contains(&format!("/resolve/{VOICES_REVISION}/metadata.jsonl")));
@@ -878,6 +933,30 @@ mod tests {
         h.insert("link", "<https://huggingface.co/api/datasets/nerualdreming/russia_voices/tree/x?recursive=1&cursor=abc>; rel=\"next\"".parse().unwrap());
         assert_eq!(next_page(&h).as_deref(), Some("https://huggingface.co/api/datasets/nerualdreming/russia_voices/tree/x?recursive=1&cursor=abc"));
         assert_eq!(next_page(&reqwest::header::HeaderMap::new()), None);
+    }
+
+    /// metadata.jsonl is read field by field: broken lines and objects without their audio file never reach the
+    /// catalog, a field of a wrong type is absent for that field alone, and the exposed fields are normalized.
+    #[test]
+    fn metadata_jsonl_is_parsed_as_voice_rows_and_normalized_for_the_catalog() {
+        let rows = metadata_rows(concat!(
+            "{\"file\":\"RU_X.mp3\",\"name\":\"  Anna  \",\"gender\":\" Female \",\"age_group\":\" Adult \",\"language\":\"RU\",\"description\":\"  calm narrator  \",\"duration_s\":25.8,\"birth_year\":1970}\n",
+            "{\"file\":\"RU_Y.mp3\",\"name\":123,\"gender\":\" Female \",\"age_group\":\" Adult \",\"language\":\"RU\",\"description\":false,\"duration_s\":\"25.8\",\"birth_year\":\"1970\"}\n",
+            "not json, skipped\n",
+            "{\"name\":\"missing file\"}\n",
+            "[\"not\",\"an\",\"object\"]\n",
+        ));
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].file.as_str(), rows[0].duration_s, rows[0].birth_year), ("RU_X.mp3", Some(25.8), Some(1970)));
+        assert_eq!((rows[1].name.is_none(), rows[1].description.is_none(), rows[1].duration_s, rows[1].birth_year), (true, true, Some(25.8), Some(1970)));
+        let items = ["RU_X.mp3", "RU_Y.mp3"].iter().map(|path| serde_json::json!({"type":"file","size":5,"lfs":{"oid":"aa","size":5},"path":path})).collect::<Vec<_>>();
+        let v = voices_of(&items, &rows, HF_API, VOICES_REVISION);
+        assert_eq!(v.len(), 2);
+        let voice = v.iter().find(|x| x["name"] == "RU_X").unwrap();
+        assert_eq!((voice["displayName"].as_str(), voice["gender"].as_str(), voice["age_group"].as_str(), voice["language"].as_str()), (Some("Anna"), Some("female"), Some("adult"), Some("ru")));
+        assert_eq!((voice["description"].as_str(), voice["duration_s"].as_f64(), voice["birth_year"].as_u64()), (Some("calm narrator"), Some(25.8), Some(1970)));
+        let tolerant = v.iter().find(|x| x["name"] == "RU_Y").unwrap();
+        assert_eq!((tolerant["displayName"].as_str(), tolerant["description"].clone(), tolerant["duration_s"].as_f64(), tolerant["birth_year"].as_u64()), (Some("RU_Y"), serde_json::Value::Null, Some(25.8), Some(1970)));
     }
 
     #[test]
