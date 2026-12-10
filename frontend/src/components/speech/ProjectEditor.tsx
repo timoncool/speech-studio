@@ -84,7 +84,7 @@ function pausedBeforeStart(e: unknown): boolean {
 
 export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: () => void }) {
   const { t } = useTranslation();
-  const { project, error, saving, edit, undo, redo, canUndo, canRedo, flush, flushStrict, reload, install } = useSpeechProject(pid);
+  const { project, error, saving, edit, undo, redo, canUndo, canRedo, flush, flushStrict, reload, replace } = useSpeechProject(pid);
   const [job, setJob] = useState<{ id: string; ids: string[] | null } | null>(null);
   const latestProject = useRef(project);
   const latestJob = useRef(job);
@@ -973,8 +973,8 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
           onClose={() => setRecast(null)} />
       )}
       {settings && <ProjectSettings project={project} onChange={edit} onClose={() => setSettings(false)} />}
-      {textDialog && <ProjectTextDialog pid={pid} hasBlocks={blocks.length > 0} onClose={() => setTextDialog(false)}
-        onReplaced={(replaced) => { setTextDialog(false); setSelected([]); install(replaced); }} />}
+      {textDialog && <ProjectTextDialog hasBlocks={blocks.length > 0} onClose={() => setTextDialog(false)}
+        onReplace={async (body) => { await replace(() => speechApi.replaceText(pid, body)); setTextDialog(false); setSelected([]); }} />}
       {comparing && blockList(project).some((b) => b.id === comparing) && (
         <EngineAB pid={pid} project={project} block={blockList(project).find((b) => b.id === comparing)!} onClose={() => setComparing(null)} onReload={reload}
           onPick={(change) => edit((p) => { const at = locate(p, comparing); if (at) Object.assign(p.chapters[at[0]].blocks[at[1]], change); return p; })} />

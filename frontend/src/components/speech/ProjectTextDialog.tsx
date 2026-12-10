@@ -1,17 +1,16 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { FileText, Loader2, Trash2 } from "lucide-react";
-import { speechApi, type SpeechProject } from "../../lib/speech";
 import { errorText } from "../../lib/voices";
 import ConfirmDialog from "../ConfirmDialog";
 
 /** The text of a whole project replaced by a pasted one (split as at creation), or the project cleared: its name,
  * settings and cast stay. The takes of the removed blocks stay on disk. */
-export default function ProjectTextDialog({ pid, hasBlocks, onClose, onReplaced }: {
-  pid: string;
+export default function ProjectTextDialog({ hasBlocks, onClose, onReplace }: {
   hasBlocks: boolean;
   onClose: () => void;
-  onReplaced: (project: SpeechProject) => void;
+  /** Replaces the project's text as a whole; the editor saves what waits first and drops the saves of the old text. */
+  onReplace: (body: { text: string; split: "paragraphs" | "blank" | "lines" }) => Promise<void>;
 }) {
   const { t } = useTranslation();
   const [text, setText] = useState("");
@@ -25,7 +24,7 @@ export default function ProjectTextDialog({ pid, hasBlocks, onClose, onReplaced 
   const run = async (clear: boolean) => {
     setBusy(true);
     try {
-      onReplaced(await speechApi.replaceText(pid, { text: clear ? "" : text, split }));
+      await onReplace({ text: clear ? "" : text, split });
       setConfirming(null);
     } catch (e) {
       throw new Error(errorText(e), { cause: e });

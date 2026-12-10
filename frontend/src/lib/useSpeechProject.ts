@@ -62,6 +62,9 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   const read = useRef(0);
   /** The failure the last save chain ended with, for an action that must not go on after a failed save. */
   const failure = useRef<string | null>(null);
+  /** A whole-document request in flight (a text replaced as a whole): a save queued while it is on its way waits for its
+   * answer, and the install of the answer drops it - it carries the state that request replaced. */
+  const replacing = useRef<Promise<void> | null>(null);
   const [history, setHistory] = useState({ undo: 0, redo: 0 });
   const counted = () => setHistory({ undo: past.current.length, redo: future.current.length });
 
@@ -97,6 +100,10 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     // поэтому замена текста не может обогнать уже начатое сохранение и быть им перезаписанной.
     const queued = pending.current.then(async () => {
       try {
+        // a whole-text request in flight answers with the project that replaces this snapshot: wait for it, and let the
+        // generation below drop the save if its answer was installed
+        const request = replacing.current;
+        if (request) await request;
         // a conflict or a replacement since this save was queued: its snapshot is a state the server no longer has, and
         // the read that followed the conflict has put the new revision in the window's cache: sending it would overwrite
         // the very save it lost to.
@@ -142,6 +149,14 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
    * does not go on over an unsaved project (the failure is shown in the editor as well). */
   const flushStrict = useCallback(async (): Promise<void> => {
     await save();
+    if (failure.current) throw new Error(failure.current);
+  }, [save]);
+
+  /** Wait for every save of this window, starting the one the pause has not started yet: no save of the old state may be
+   * in flight when that state is replaced. */
+  const settle = useCallback(async (): Promise<void> => {
+    if (timer.current) await save();
+    else await pending.current;
     if (failure.current) throw new Error(failure.current);
   }, [save]);
 
@@ -197,6 +212,23 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     baseRev.current = projectRev(pid);
   }, [pid, clearHistory]);
 
+  /** Replace the whole document (a project's text): what waits is saved first, so no save of the replaced state is left
+   * running, and the saves queued while the request is on its way wait for its answer and are dropped by the install -
+   * otherwise one of them would write the replaced text back after it. */
+  const replace = useCallback(async (request: () => Promise<T>): Promise<T> => {
+    await settle();
+    let release!: () => void;
+    replacing.current = new Promise<void>((resolve) => { release = resolve; });
+    try {
+      const fresh = await request();
+      install(fresh);
+      return fresh;
+    } finally {
+      replacing.current = null;
+      release();
+    }
+  }, [settle, install]);
+
   useChanged(PROJECT_CHANGED, (n) => {
     if (n.pid !== pid) return;
     if (n.deleted) {
@@ -217,5 +249,5 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     load();
   });
 
-  return { project, error, saving, edit, undo, redo, canUndo: history.undo > 0, canRedo: history.redo > 0, reload: load, clearHistory, install, flush: save, flushStrict };
+  return { project, error, saving, edit, undo, redo, canUndo: history.undo > 0, canRedo: history.redo > 0, reload: load, clearHistory, install, replace, flush: save, flushStrict };
 }
