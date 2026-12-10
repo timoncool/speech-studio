@@ -430,7 +430,7 @@ pub fn finish() -> Result<Vec<Heard>, String> {
 /// ended with it.
 enum PhraseStream {
     Tcpp(dub_asr::tcpp::TcppStream),
-    Server { server: Arc<acpp_server::Server>, model: &'static str, lang: String, live: Option<acpp_server::LiveAsr> },
+    Server { server: Arc<acpp_server::Server>, model: &'static str, lang: String, live: Option<acpp_server::LiveAsr>, alone: Option<std::sync::MutexGuard<'static, ()>> },
 }
 
 impl PhraseStream {
@@ -439,9 +439,16 @@ impl PhraseStream {
     fn feed(&mut self, pcm: &[f32]) -> Result<(String, Vec<(f64, f64)>), String> {
         match self {
             PhraseStream::Tcpp(s) => s.feed(pcm).map(|text| (text, Vec::new())),
-            PhraseStream::Server { server, model, lang, live } => {
+            PhraseStream::Server { server, model, lang, live, alone } => {
                 if live.is_none() {
-                    *live = Some(server.live_asr(model, lang, None).map_err(|e| crate::engines::acpp::localize(&e))?);
+                    *alone = Some(crate::engines::acpp::one_at_a_time(crate::engines::acpp::backend_key(server.config().backend)));
+                    match server.live_asr(model, lang, None) {
+                        Ok(opened) => *live = Some(opened),
+                        Err(e) => {
+                            *alone = None;
+                            return Err(crate::engines::acpp::localize(&e));
+                        }
+                    }
                 }
                 let Some(l) = live.as_mut() else { unreachable!("opened above") };
                 l.feed(pcm).map(|h| (h.text, h.segments)).map_err(|e| crate::engines::acpp::localize(&e))
@@ -453,18 +460,23 @@ impl PhraseStream {
     fn finish(&mut self) -> Result<String, String> {
         match self {
             PhraseStream::Tcpp(s) => s.finish(),
-            PhraseStream::Server { live, .. } => match live.take() {
-                Some(l) => l.finish().map_err(|e| crate::engines::acpp::localize(&e)),
-                None => Ok(String::new()),
-            },
+            PhraseStream::Server { live, alone, .. } => {
+                let finished = match live.take() {
+                    Some(l) => l.finish().map_err(|e| crate::engines::acpp::localize(&e)),
+                    None => Ok(String::new()),
+                };
+                *alone = None;
+                finished
+            }
         }
     }
 }
 
 impl Drop for PhraseStream {
     fn drop(&mut self) {
-        if let PhraseStream::Server { model, .. } = self {
-            crate::engines::acpp::unload(&[model]);
+        if let PhraseStream::Server { server, model, .. } = self {
+            // The stream's own gate can still be held here: dropping the recogniser must not stop the listener on itself.
+            crate::engines::acpp::defer_unload_one(server.clone(), model);
         }
     }
 }
@@ -472,7 +484,7 @@ impl Drop for PhraseStream {
 fn listen(
     choice: crate::engines::models::AsrChoice,
     repo_root: &Path,
-    models_root: &Path, lang: &str, from: Receiver<Vec<f32>>, stop: &AtomicBool, rate: &dyn Fn() -> u32, at: f64) -> Result<(), String> {
+    models_root: &Path, lang: &str, from: Receiver<Vec<f32>>, stop: &Arc<AtomicBool>, rate: &dyn Fn() -> u32, at: f64) -> Result<(), String> {
     let label = choice.label();
     let lang = if lang == "auto" { "" } else { lang };
     // Nemotron 3.5 (transcribe.cpp) and GigaAM v4 and Multilingual (live on the audio.cpp server) are streaming
@@ -492,7 +504,7 @@ fn listen(
                 let server = crate::engines::acpp::server(repo_root, root, crate::engines::acpp::build_for(device)?, id)?;
                 // GigaAM v4 hears Russian only and is told nothing, as for a file
                 let lang = if model.id == crate::engines::acpp::GIGAAM_MULTILINGUAL { told.to_string() } else { String::new() };
-                Ok(PhraseStream::Server { server, model: id, lang, live: None })
+                Ok(PhraseStream::Server { server, model: id, lang, live: None, alone: None })
             }
             _ => dub_asr::tcpp::TcppStream::new(&dub_asr::tcpp::engine_dir(root, *build), &dub_asr::tcpp::model_path(root, model), told).map(PhraseStream::Tcpp),
         }
@@ -505,7 +517,7 @@ fn listen(
     };
     // samples of `audio` the stream already has
     let mut streamed = 0usize;
-    let mut asr = crate::engines::asr::build_engine(&choice, None)?;
+    let mut asr = crate::engines::asr::build_engine_live(&choice, stop.clone())?;
     let mut pending: Vec<f32> = Vec::new();
     let mut offset = at;
     let mut ended = false;
@@ -599,7 +611,7 @@ fn listen(
             let hear = || -> Result<bool, String> {
                 let z = ((last + EDGE_SECS).min(secs) * 16_000.0) as usize;
                 let piece = &audio[z.saturating_sub((TURN_HEARS_SECS * 16_000.0) as usize)..z.min(audio.len())];
-                crate::engines::acpp::turn_finished(repo_root, models_root, piece, TURN_THRESHOLD).map(|(finished, _)| finished)
+                crate::engines::acpp::turn_finished(repo_root, models_root, piece, TURN_THRESHOLD, stop).map(|(finished, _)| finished)
             };
             let ends = turn_end.ends(secs, last, hear, &mut failed);
             if let Some(e) = failed {
@@ -759,7 +771,7 @@ mod tests {
             }
             seen
         });
-        let stop = AtomicBool::new(false);
+        let stop = Arc::new(AtomicBool::new(false));
         listen(choice, &root, &models, &lang, from, &stop, &move || sr, 0.0).unwrap();
         feeder.join().unwrap();
         let seen = partials.join().unwrap();

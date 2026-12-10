@@ -15,6 +15,9 @@ use crate::jobs::ENGINE_STUCK;
 
 const GUARD_GRACE_SECS: u64 = 20;
 const GUARD_POLL: Duration = Duration::from_millis(200);
+/// The first phrase of an engine in a process pays for its weights being read into memory, which the guard cannot tell
+/// from slow speech: it waits this much longer than the phrase is worth.
+const WEIGHTS_LOAD_SECS: u64 = 120;
 /// Higgs v3 in audio.cpp counts `max_tokens` in codec frames of 40 ms (model_specs/higgs_audio_tts.json).
 const FRAMES_PER_SEC: f64 = 25.0;
 /// Frames the delay of the codebooks adds after the last sound.
@@ -33,12 +36,13 @@ pub enum Tts {
 }
 
 impl Tts {
-    /// A Supertonic phrase is a few graph runs of well under a second and has no stop of its own: the guard waits it out.
+    /// Stops an engine whose request can be cancelled: the guard waits for the call to return, and a phrase waiting for
+    /// the audio.cpp gate must not sit there until the guard gives up on it.
     fn cancel(&self) {
         match self {
             Tts::Higgs(e) => e.cancel(),
             Tts::Drama(e) => e.cancel(),
-            Tts::Supertonic(_) => {}
+            Tts::Supertonic(e) => e.cancel(),
             Tts::Qwen(e) => e.cancel(),
             Tts::Audio8(e) => e.cancel(),
         }
@@ -121,6 +125,7 @@ pub fn watch_idle(models_root: PathBuf) {
 
 /// Higgs на сервере audio.cpp в выбранном кванте; другой квант или другая модель озвучки выгружаются.
 pub fn higgs(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
+    crate::engines::acpp::wait_pending_unloads();
     let key = format!("{}:{}", crate::engines::acpp::HIGGS, crate::engines::acpp::higgs_gguf(models_root).display());
     let mut slot = host();
     if let Some((k, Tts::Higgs(e))) = slot.as_ref() {
@@ -150,6 +155,7 @@ pub fn higgs(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
 const DRAMA_MAX_LEN: u32 = 2048;
 
 pub fn drama(models_root: &Path) -> Result<Tts, String> {
+    crate::engines::acpp::wait_pending_unloads();
     let limit = crate::engines::models::drama_vram_limit_mb(models_root);
     let want = format!("{}:{limit}", crate::engines::models::DRAMA_TTS);
     let mut slot = host();
@@ -206,6 +212,7 @@ fn drama_load_error(error: &str, limit_mb: u32) -> String {
 
 /// Supertonic 3 на сервере audio.cpp, на сборке устройства озвучки (`tts_backend`); другое устройство — перезагрузка.
 pub fn supertonic(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
+    crate::engines::acpp::wait_pending_unloads();
     let build = crate::engines::acpp::build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
     let key = format!("{}:{}", crate::engines::supertonic::ENGINE, crate::engines::models::build_name(build));
     let mut slot = host();
@@ -229,6 +236,7 @@ pub fn supertonic(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
 
 /// Audio8 TTS на сервере audio.cpp, на сборке устройства озвучки (`tts_backend`); другая модель озвучки выгружается.
 pub fn audio8(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
+    crate::engines::acpp::wait_pending_unloads();
     let build = crate::engines::acpp::build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
     let key = format!("{}:{}", crate::engines::audio8::ENGINE, crate::engines::models::build_name(build));
     let mut slot = host();
@@ -254,6 +262,7 @@ pub fn audio8(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
 /// адаптером русских ударений (`stress`); другой квант, другой чекпоинт или другой движок выгружаются. На сборке
 /// устройства озвучки; другое устройство — после перезапуска, с причиной.
 pub fn qwen(models_root: &Path, clone: bool, stress: bool) -> Result<Tts, String> {
+    crate::engines::acpp::wait_pending_unloads();
     let quant = crate::engines::models::qwen_quant(models_root);
     let talker = match (clone, stress) {
         (_, true) => "base+ru-stress",
@@ -310,6 +319,7 @@ fn cuda13_ready() -> Result<(), String> {
 
 /// Qwen3-TTS VoiceDesign: голос по описанию, одна модель на процесс вместо прочих.
 pub fn qwen_design(models_root: &Path) -> Result<Tts, String> {
+    crate::engines::acpp::wait_pending_unloads();
     let quant = crate::engines::models::qwen_quant(models_root);
     let device = crate::engines::qwen_tts::build(models_root)?;
     let key = format!("{}:design:{quant}:{device:?}", crate::engines::qwen_tts::ENGINE);
@@ -628,6 +638,12 @@ struct Call {
     seed: u64,
 }
 
+/// Whether a block's pieces are played aloud as they come (an agent speaking) rather than only rendered into the
+/// project: a project render passes its phrase too, so `live` being there says nothing of how the block is heard.
+fn played_aloud(live: &Option<Arc<crate::speech::stream::Phrase>>) -> bool {
+    live.as_ref().is_some_and(|phrase| phrase.is_aloud())
+}
+
 fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<crate::speech::stream::Phrase>>) -> Result<(Vec<f32>, i32), String> {
     crate::jobs::check_cancelled()?;
     let started = Instant::now();
@@ -645,6 +661,12 @@ fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<cra
                     e.speak(&t, rw.as_deref(), rt.as_deref(), opts, &mut |piece| {
                         if let Some(phrase) = &live {
                             phrase.chunk(piece, sr);
+                        }
+                    }, played_aloud(&live), &|| {
+                        // The phrase stream has no block-local rewind in this tree: restarting it takes back the pieces
+                        // of the dropped take before it is asked again.
+                        if let Some(phrase) = &live {
+                            phrase.restart();
                         }
                     })
                     .map(|samples| (samples, sr as i32))
@@ -837,7 +859,7 @@ pub fn synth(engine: &Tts, req: &Request) -> Result<Synth, String> {
     let chars = req.text.chars().filter(|c| c.is_alphanumeric()).count();
     let cap = if req.params.max_tokens > 0 { req.params.max_tokens as usize } else { token_cap(chars, pace_lang(req.text, req.lang)) as usize };
     let fixed = req.params.seed_mode != "random";
-    let aloud = req.live.as_ref().is_some_and(|l| l.is_aloud());
+    let aloud = played_aloud(&req.live);
     let tries = if fixed || aloud { 1 } else { 3 };
     let mut defects = Vec::new();
     let mut kept: Option<(u8, Synth)> = None;
@@ -874,7 +896,10 @@ pub fn synth(engine: &Tts, req: &Request) -> Result<Synth, String> {
                 live.restart();
             }
         }
-        let timeout = guard_timeout(engine.name(), expected);
+        // The first phrase of an engine in this process pays for its weights: the guard waits longer for that one, as a
+        // cold start is not a hung engine.
+        let first_phrase = PACE.lock().unwrap_or_else(|p| p.into_inner()).iter().all(|(e, _)| e != engine.name());
+        let timeout = guard_timeout(engine.name(), expected) + if first_phrase { Duration::from_secs(WEIGHTS_LOAD_SECS) } else { Duration::ZERO };
         let started = Instant::now();
         let ran = run_guarded(engine, call, timeout, req.live.clone());
         if ran.is_ok() || started.elapsed() >= timeout {
@@ -932,6 +957,15 @@ pub fn synth(engine: &Tts, req: &Request) -> Result<Synth, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A project render passes its phrase as the stream consumer, but that is no live player: the Higgs retry after a
+    /// dropped stream must stay on for it. Only a block an agent says aloud is heard as it comes.
+    #[test]
+    fn a_project_render_s_phrase_is_not_played_aloud() {
+        assert!(!played_aloud(&None), "nothing hears it");
+        let phrase = Some(Arc::new(crate::speech::stream::Phrase::begin("fix56: a project only rendered", "block")));
+        assert!(!played_aloud(&phrase), "the render's own consumer is not the live player");
+    }
 
     fn speech(secs: f64, sr: i32) -> Vec<f32> {
         let n = (secs * sr as f64) as usize;

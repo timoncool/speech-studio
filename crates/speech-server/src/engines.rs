@@ -3,6 +3,23 @@
 
 pub use speech_engines::catalog::*;
 
+/// The Realistic-Air package of this engine build cannot speak in its own voice: a phrase without a reference is
+/// dropped before its first piece, so the studio presents Audio8 as needing a library voice like Drama 3 does.
+fn audio8_voice_requirement(mut engine: Engine) -> Engine {
+    if engine.id == audio8::ENGINE {
+        engine.needs_voice = true;
+    }
+    engine
+}
+
+pub fn get(id: &str) -> Option<Engine> {
+    speech_engines::catalog::get(id).map(audio8_voice_requirement)
+}
+
+pub fn all() -> Vec<Engine> {
+    speech_engines::catalog::all().into_iter().map(audio8_voice_requirement).collect()
+}
+
 pub(crate) mod acpp;
 pub(crate) mod asr;
 pub(crate) mod audio8;
@@ -62,5 +79,11 @@ mod tests {
         let h = higgs();
         assert_eq!(h.languages.len(), 100);
         assert!(supports(&h, "ru") && supports(&h, "auto") && !supports(&h, "ja"));
+    }
+
+    #[test]
+    fn audio8_needs_a_library_voice_in_this_engine_build() {
+        assert!(get(audio8::ENGINE).expect("audio8 is in the catalogue").needs_voice);
+        assert!(all().iter().find(|e| e.id == audio8::ENGINE).expect("audio8 is in all()").needs_voice);
     }
 }

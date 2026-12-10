@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type DownloadJob, type SetupStatus } from "./api";
+import { refreshEngines } from "./engines";
 import { useStore } from "../store";
 
 // The last status this window saw (components, gpu and the active download): a reopened Models tab seeds from it,
@@ -31,7 +32,11 @@ export function useSetupStatus(onSettled?: (job: DownloadJob, status: SetupStatu
     } else if (wasRunning.current) {
       useStore.getState().setProgress("", "", null);
     }
-    if (wasRunning.current && !running && s.active) settled.current?.(s.active, s);
+    // A finished download can make an engine available: pickers that are already open read the list again.
+    if (wasRunning.current && !running && s.active) {
+      refreshEngines();
+      settled.current?.(s.active, s);
+    }
     wasRunning.current = running;
     return s;
   }, []);
@@ -53,6 +58,8 @@ export function useSetupStatus(onSettled?: (job: DownloadJob, status: SetupStatu
     setStatus(s);
     lastStatus = s;
     wasRunning.current = s.active?.status === "downloading";
+    // A component that was just removed or imported changes which engines are available.
+    refreshEngines();
   }, []);
 
   return { status, error, refresh, adopt, downloading };

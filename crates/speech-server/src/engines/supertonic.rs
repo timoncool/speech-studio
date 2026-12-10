@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use acpp_server::asset::Build;
 use acpp_server::{Backend, Server, SpeechRequest};
 use serde_json::{json, Map, Value};
 
@@ -19,6 +20,7 @@ const SPEECH_STALL: Duration = Duration::from_secs(120);
 pub struct Model {
     server: Arc<Server>,
     rate: u32,
+    build: Build,
     cancel: AtomicBool,
 }
 
@@ -39,7 +41,7 @@ impl Model {
         let build = crate::engines::acpp::build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
         let server = crate::engines::acpp::server(repo_root, models_root, build, crate::engines::acpp::SUPERTONIC)?;
         let rate = server.speech_rate(crate::engines::acpp::SUPERTONIC).map_err(|e| crate::engines::acpp::localize(&e))?;
-        Ok(Model { server, rate, cancel: AtomicBool::new(false) })
+        Ok(Model { server, rate, build, cancel: AtomicBool::new(false) })
     }
 
     pub fn backend(&self) -> Backend {
@@ -50,12 +52,19 @@ impl Model {
         self.rate
     }
 
+    /// Stops the phrase being spoken at its next piece.
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+
     /// Speaks one phrase (up to `MAX_CHARS`) in a preset voice; the same `seed` gives the same take.
     pub fn speak(&self, text: &str, lang: &str, voice: &str, steps: u32, speed: f64, seed: u64) -> Result<Vec<f32>, String> {
         if !VOICES.contains(&voice) {
             return Err(format!("supertonic: no voice {voice}; the voices are {}", VOICES.join(", ")));
         }
+        // A cancel that arrives while the gate is held by another request must not be thrown away when the gate opens.
         self.cancel.store(false, Ordering::SeqCst);
+        let _speaking = crate::engines::acpp::one_at_a_time_or_cancel(crate::engines::acpp::backend_key(self.build.backend()), &self.cancel)?;
         let req = SpeechRequest {
             model: crate::engines::acpp::SUPERTONIC.to_string(),
             input: text.chars().filter(|c| !is_emoji(*c)).collect(),
@@ -76,7 +85,9 @@ fn is_emoji(c: char) -> bool {
 
 impl Drop for Model {
     fn drop(&mut self) {
-        crate::engines::acpp::unload(&[crate::engines::acpp::SUPERTONIC]);
+        // Supertonic is in the configuration of every build's server, but only the one it was loaded on carries its
+        // weights: unloading it everywhere would wait for another stage's gate while tts_host holds the model swap.
+        crate::engines::acpp::defer_unload(self.server.clone(), &[crate::engines::acpp::SUPERTONIC]);
     }
 }
 

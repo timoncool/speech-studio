@@ -7,23 +7,54 @@ export const CLOUD_ENGINES: readonly string[] = ["openrouter", "google", "fal", 
 
 let cache: EngineCaps[] | null = null;
 let loading: Promise<EngineCaps[]> | null = null;
+let generation = 0;
+const listeners = new Set<() => void>();
 
 function load(): Promise<EngineCaps[]> {
-  loading ??= speechApi.engines().then(
-    (r) => { cache = r.engines; loading = null; return r.engines; },
-    (e: unknown) => { loading = null; throw e; },
+  if (loading) return loading;
+  const started = generation;
+  const promise = speechApi.engines().then(
+    (r) => {
+      if (started === generation) cache = r.engines;
+      if (loading === promise) loading = null;
+      return r.engines;
+    },
+    (e: unknown) => {
+      if (loading === promise) loading = null;
+      throw e;
+    },
   );
-  return loading;
+  loading = promise;
+  return promise;
+}
+
+/** A picker that is already open follows the list: a download in Models can make an engine available. */
+export function subscribeEngines(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+/** Forget the answer and tell the open pickers to read it again — when a setup download settles or an engine is removed. */
+export function refreshEngines(): void {
+  cache = null;
+  loading = null;
+  generation += 1;
+  for (const listener of listeners) listener();
 }
 
 /** The engines' manifests (languages, parameters, own voices, why one is unavailable): the last answer at once, read
- * again whenever a picker opens, since a download in Models can make an engine available. */
+ * again whenever a picker opens and whenever a download in Models changes what is installed. */
 export function useEngines(): EngineCaps[] | null {
   const [engines, setEngines] = useState<EngineCaps[] | null>(cache);
   useEffect(() => {
     let mounted = true;
-    load().then((e) => { if (mounted) setEngines(e); }, () => undefined);
-    return () => { mounted = false; };
+    const read = () => {
+      const started = generation;
+      load().then((e) => { if (mounted && started === generation) setEngines(e); }, () => undefined);
+    };
+    read();
+    const stop = subscribeEngines(read);
+    return () => { mounted = false; stop(); };
   }, []);
   return engines;
 }
