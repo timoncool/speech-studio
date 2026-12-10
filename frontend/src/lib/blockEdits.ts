@@ -1,5 +1,35 @@
 import type { Block, SpeechProject } from "./speech";
 
+/** A copy deep enough for an edit: a project of thousands of blocks is copied on every keystroke, so a full
+ * structuredClone is too heavy вЂ” the chapters, the blocks and their takes are copied, and so are the containers an
+ * edit callback may change in place (the settings' sampling and checks, a speaker's sampling, the tracks). What a copy
+ * does not touch is shared with the last saved answer, which is the base the merge compares against. */
+export function cloneProject(project: SpeechProject): SpeechProject {
+  const settings = project.settings;
+  const copies = <T,>(map: Record<string, T> | undefined) => (map ? Object.fromEntries(Object.entries(map).map(([key, value]) => [key, { ...value }])) : map);
+  return {
+    ...project,
+    settings: {
+      ...settings,
+      params: { ...settings.params },
+      qc: { ...settings.qc, heuristics: settings.qc.heuristics ? [...settings.qc.heuristics] : settings.qc.heuristics },
+      normalize_off: [...settings.normalize_off],
+      lang_voices: settings.lang_voices ? { ...settings.lang_voices } : settings.lang_voices,
+      cloud_values: { ...settings.cloud_values },
+    },
+    cast: { ...project.cast },
+    cast_engines: project.cast_engines ? { ...project.cast_engines } : project.cast_engines,
+    cast_params: copies(project.cast_params),
+    cast_fx: project.cast_fx ? { ...project.cast_fx } : project.cast_fx,
+    characters: copies(project.characters),
+    tracks: project.tracks?.map((track) => ({ ...track, clips: track.clips.map((clip) => ({ ...clip })) })),
+    chapters: project.chapters.map((chapter) => ({
+      ...chapter,
+      blocks: chapter.blocks.map((block) => ({ ...block, takes: block.takes.map((take) => ({ ...take })) })),
+    })),
+  };
+}
+
 /** A block with nothing voiced yet: what a new empty block starts as. */
 export function emptyBlock(id: string, speaker: string, text = ""): Block {
   return { id, speaker, voice: null, text, direction: "", pause_ms: null, hidden: false, takes: [], active: null, pinned: null, error: null, note: "", marker: "", start: null, end: null };

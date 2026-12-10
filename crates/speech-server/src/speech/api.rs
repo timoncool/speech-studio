@@ -35,7 +35,7 @@ pub fn paths(st: &AppState) -> SpeechPaths {
 /// Окно получает проект без словаря: он бывает в сотню тысяч записей и грузится отдельно, когда открыт. Ключи блоков
 /// при этом считаются по полному словарю, иначе готовые дубли выглядели бы устаревшими.
 fn shown(p: &SpeechPaths, project: &SpeechProject) -> Value {
-    let keys = speech_jobs::keys(p, project);
+    let keys = speech_jobs::keys_cached(p, project);
     let mut thin = project.clone();
     thin.dictionary = Vec::new();
     sp::with_status(&thin, &keys)
@@ -57,7 +57,7 @@ fn summary(p: &SpeechPaths, dir: &Path) -> Option<Value> {
         if let Err(e) = crate::speech::attach_dictionary(&p.workspace, &pid, &mut project) {
             card["dictionary_error"] = json!(e);
         }
-        let keys = speech_jobs::keys(p, &project);
+        let keys = speech_jobs::keys_cached(p, &project);
         let total = project.blocks().filter(|b| !b.hidden && !sp::says_nothing(&b.text)).count();
         let ready = project.blocks().filter(|b| sp::status(b, keys.get(&b.id).map(String::as_str).unwrap_or("")) == "ready").count();
         card["name"] = json!(project.name);

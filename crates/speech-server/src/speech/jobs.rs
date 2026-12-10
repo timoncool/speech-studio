@@ -120,6 +120,90 @@ fn adapter_revision(engine: &str) -> &'static str {
     }
 }
 
+struct KeyCache {
+    settings: String,
+    entries: String,
+    blocks: std::collections::HashMap<String, (String, String)>,
+}
+
+/// How many projects keep their keys: the window walks a handful of books in a row.
+const KEYS_CACHE_PROJECTS: usize = 4;
+
+fn keys_cache() -> &'static std::sync::Mutex<Vec<(String, KeyCache)>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Vec<(String, KeyCache)>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+/// Keeps the answer just read and forgets the one read longest ago. The newest answer must stay: a fifth project that
+/// pushed itself out at once would walk all its blocks on every read again.
+fn remember_keys(cache: &mut Vec<(String, KeyCache)>, id: String, entry: KeyCache) {
+    cache.push((id, entry));
+    while cache.len() > KEYS_CACHE_PROJECTS {
+        cache.remove(0);
+    }
+}
+
+/// Keys for the reads of the window: a book of thousands of blocks changes a phrase at a time, so the keys of blocks whose
+/// sound inputs did not change come from the last answer (a full walk is about a third of a second on 4500 blocks). A
+/// change of the settings, the model choice or the dictionary changes the inputs; a project that continues each block
+/// from the previous take keeps no cache.
+pub fn keys_cached(p: &SpeechPaths, project: &SpeechProject) -> BTreeMap<String, String> {
+    if project.settings.continuation {
+        return keys(p, project);
+    }
+    let limit = ref_limit(&p.models_root);
+    let entries = dictionary(p, project);
+    let selection = serde_json::to_string(&crate::engines::models::load_selection(&p.models_root)).unwrap_or_default();
+    // RUAccent picks tiny2 or big_poetry by what is installed, not by active.json: that choice is in the preparation
+    // fingerprint of a Russian block, so a download or a removal has to invalidate the cached keys too.
+    let stress_model = crate::engines::stress::omograph_model(&p.models_root);
+    let settings_sig = format!("{selection}\u{1f}{stress_model}\u{1f}{}", serde_json::to_string(&project.settings).unwrap_or_default());
+    let entries_sig = serde_json::to_string(&entries).unwrap_or_default();
+    let id = format!("{}|{}|{}|{}", p.workspace.display(), project.kind, project.created, project.name);
+    let mut cache = keys_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let known = cache
+        .iter()
+        .position(|(key, _)| *key == id)
+        .map(|at| cache.remove(at))
+        .filter(|(_, entry)| entry.settings == settings_sig && entry.entries == entries_sig)
+        .map(|(_, entry)| entry.blocks)
+        .unwrap_or_default();
+    let mut tags: BTreeMap<(String, Option<String>), String> = BTreeMap::new();
+    let mut engines: BTreeMap<String, String> = BTreeMap::new();
+    let mut out = BTreeMap::new();
+    let mut stored = std::collections::HashMap::with_capacity(project.blocks().count());
+    for b in project.blocks() {
+        let voice = project.voice_of(b);
+        let own = project.engine_of(b);
+        let engine = engines.entry(own.to_string()).or_insert_with(|| engine_tag(p, project, own)).clone();
+        let tag = tags
+            .entry((own.to_string(), voice.clone()))
+            .or_insert_with(|| match preset_of(own, voice.as_deref()) {
+                Some(preset) => format!("preset:{preset}"),
+                None => crate::speech::voice_tag(&p.voices_dir, voice.as_deref()),
+            })
+            .clone();
+        // The key without what preparation adds: cheap, and it says whether the block's sound inputs changed at all.
+        // The raw text joins it: preparation matches the dictionary rules against the untrimmed text, so a leading space
+        // can change what is spoken while the trimmed text the key hashes stays the same.
+        let inputs = format!("{}\u{1f}{}", sp::synth_key(project, b, &tag, &engine, limit, ""), b.text);
+        let key = match known.get(&b.id) {
+            Some((before, key)) if *before == inputs => key.clone(),
+            _ => {
+                let prep = preparation::fingerprint(&b.text, &prep_opts(p, project, project.lang_of(b), own, voice.as_deref(), &entries, project.settings.auto_stress));
+                // движок дообрабатывает фразу адаптером после подготовки: ревизия адаптера тоже меняет звук
+                let adapter = adapter_revision(own);
+                let prep = if adapter.is_empty() { prep } else { format!("{prep}|{adapter}") };
+                sp::synth_key(project, b, &tag, &engine, limit, &prep)
+            }
+        };
+        stored.insert(b.id.clone(), (inputs, key.clone()));
+        out.insert(b.id.clone(), key);
+    }
+    remember_keys(&mut cache, id, KeyCache { settings: settings_sig, entries: entries_sig, blocks: stored });
+    out
+}
+
 /// Renames a library voice (`rename` moves its files) and the Speech projects that speak with it follow: they name
 /// the new voice, and a take made with the old name stays the block's voiced take, the voice being the same sound.
 pub fn rename_voice(p: &SpeechPaths, from: &str, to: &str, rename: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
@@ -2918,6 +3002,75 @@ mod tests {
         assert_eq!(export_check(&p, "pid", &project)[0]["state"], "stale", "a changed text would be voiced again");
         project.chapters[0].blocks[0].review = "approved".into();
         assert!(export_check(&p, "pid", &project).is_empty(), "the take the person approved is exported whatever the text became");
+    }
+
+    #[test]
+    fn a_saved_project_reuses_the_keys_of_the_blocks_that_did_not_change() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let mut project = sp::from_text("t", "First paragraph.\n\nSecond paragraph.", "Narrator");
+        let first = project.chapters[0].blocks[0].id.clone();
+        let second = project.chapters[0].blocks[1].id.clone();
+        let before = keys_cached(&p, &project);
+        project.chapters[0].blocks[1].text = "Second paragraph, changed.".into();
+        let after = keys_cached(&p, &project);
+        assert_eq!(after[&first], before[&first], "an untouched block keeps its key");
+        assert_ne!(after[&second], before[&second], "the changed block is counted anew");
+        project.settings.params.temperature = 0.7;
+        let settings_changed = keys_cached(&p, &project);
+        assert_ne!(settings_changed[&first], before[&first], "a changed setting reaches every block");
+        project.dictionary.push(crate::text::pron_dict::Entry { find: "First".into(), say: "First!".into(), ..Default::default() });
+        let dict_changed = keys_cached(&p, &project);
+        assert_ne!(dict_changed[&first], settings_changed[&first], "a changed dictionary reaches the blocks it speaks in");
+    }
+
+    #[test]
+    fn a_leading_space_counts_again_though_the_trimmed_text_does_not() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let mut project = sp::from_text("t", "cot", "Narrator");
+        project.dictionary.push(crate::text::pron_dict::Entry { kind: "regex".into(), find: "^cot$".into(), say: "cat".into(), ..Default::default() });
+        let block = project.chapters[0].blocks[0].id.clone();
+        let before = keys_cached(&p, &project);
+        // Preparation anchors the rule to the raw text, where the leading space breaks the match; the key alone hashes
+        // the trimmed text and would reuse the prepared take of the block without the space.
+        project.chapters[0].blocks[0].text = " cot".into();
+        assert_eq!(project.chapters[0].blocks[0].text.trim(), "cot", "the key sees no change in the trimmed text");
+        let after = keys_cached(&p, &project);
+        assert_ne!(after[&block], before[&block], "the raw text preparation reads is part of the cache comparison");
+    }
+
+    #[test]
+    fn the_key_cache_follows_the_installed_stress_model() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let mut project = sp::from_text("t", "Привет, замок.", "Narrator");
+        project.settings.lang = "ru".into();
+        project.settings.engine = crate::engines::qwen_tts::ENGINE_STRESS.into();
+        let block = project.chapters[0].blocks[0].id.clone();
+        let tiny = keys_cached(&p, &project);
+        // RUAccent switches to big_poetry once it is installed; active.json does not change, the prepared text does.
+        let big = p.models_root.join("ruaccent/nn/nn_omograph/big_poetry");
+        std::fs::create_dir_all(&big).unwrap();
+        std::fs::write(big.join("model.onnx"), b"").unwrap();
+        std::fs::write(big.join("tokenizer.json"), b"").unwrap();
+        let big_poetry = keys_cached(&p, &project);
+        assert_ne!(big_poetry[&block], tiny[&block], "the stress model that preparation used is part of the key");
+    }
+
+    #[test]
+    fn the_key_cache_forgets_the_project_read_longest_ago_not_the_one_just_read() {
+        fn ids(cache: &[(String, KeyCache)]) -> Vec<&str> {
+            cache.iter().map(|(id, _)| id.as_str()).collect()
+        }
+        let entry = || KeyCache { settings: String::new(), entries: String::new(), blocks: std::collections::HashMap::new() };
+        let mut cache: Vec<(String, KeyCache)> = Vec::new();
+        for n in 0..5 {
+            remember_keys(&mut cache, format!("book-{n}"), entry());
+        }
+        assert_eq!(ids(&cache), ["book-1", "book-2", "book-3", "book-4"], "the fifth project pushes out the one read first, and keeps its own keys");
+        remember_keys(&mut cache, "book-1".into(), entry());
+        assert_eq!(ids(&cache), ["book-2", "book-3", "book-4", "book-1"], "a project read again becomes the newest answer");
     }
 
     #[test]
