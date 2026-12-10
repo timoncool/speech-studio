@@ -101,6 +101,8 @@ function mergeBlocks(
   chapterId: string,
   baseChapterOf: ReadonlyMap<string, string>,
   localChapterOf: ReadonlyMap<string, string>,
+  serverChapterOf: ReadonlyMap<string, string>,
+  droppedByWindow: ReadonlySet<string>,
   placed: ReadonlySet<string>,
 ): Block[] {
   const here = new Set(server.map((b) => b.id));
@@ -108,8 +110,11 @@ function mergeBlocks(
   for (const lb of local) {
     const bb = baseById.get(lb.id);
     const sb = serverById.get(lb.id);
+    // The server moved the block into a chapter the window deleted: the window never deleted the block, so it stays
+    // where the window has it — following the move would drop it with the chapter it moved into.
+    const intoDeletedChapter = serverChapterOf.get(lb.id) !== undefined && serverChapterOf.get(lb.id) !== chapterId && droppedByWindow.has(serverChapterOf.get(lb.id)!);
     if (sb && here.has(lb.id)) kept.set(lb.id, bb ? mergeBlock(bb, lb, sb) : lb);
-    else if (sb && baseChapterOf.get(lb.id) !== undefined && baseChapterOf.get(lb.id) !== chapterId) {
+    else if (sb && (intoDeletedChapter || (baseChapterOf.get(lb.id) !== undefined && baseChapterOf.get(lb.id) !== chapterId))) {
       // The window moved the block into this chapter: its move wins, and the server's take changes ride along.
       kept.set(lb.id, bb ? mergeBlock(bb, lb, sb) : lb);
     } else if (!sb && (!bb || !same(lb, bb))) kept.set(lb.id, lb);
@@ -189,9 +194,11 @@ function mergeChapter(
   serverById: ReadonlyMap<string, Block>,
   baseChapterOf: ReadonlyMap<string, string>,
   localChapterOf: ReadonlyMap<string, string>,
+  serverChapterOf: ReadonlyMap<string, string>,
+  droppedByWindow: ReadonlySet<string>,
   placed: ReadonlySet<string>,
 ): Chapter {
-  const blocks = mergeBlocks(base?.blocks ?? [], local.blocks, server.blocks, baseById, localById, serverById, server.id, baseChapterOf, localChapterOf, placed);
+  const blocks = mergeBlocks(base?.blocks ?? [], local.blocks, server.blocks, baseById, localById, serverById, server.id, baseChapterOf, localChapterOf, serverChapterOf, droppedByWindow, placed);
   const title = base && !same(local.title, base.title) ? local.title : server.title;
   return { ...server, title, blocks };
 }
@@ -211,6 +218,11 @@ function mergeChapters(base: Chapter[], local: Chapter[], server: Chapter[], bas
   for (const c of local) for (const b of c.blocks) localChapterOf.set(b.id, c.id);
   const serverChapterOf = new Map<string, string>();
   for (const c of server) for (const b of c.blocks) serverChapterOf.set(b.id, c.id);
+  // The chapters the window removed from its copy: a block the server moved into one of them must not follow the move
+  // away from the chapter the window still has it in, or it would vanish with a chapter nobody keeps.
+  const localChapterIds = new Set(local.map((c) => c.id));
+  const droppedByWindow = new Set<string>();
+  for (const c of base) if (!localChapterIds.has(c.id)) droppedByWindow.add(c.id);
   const placed = new Set<string>();
   const markPlaced = (chapter: Chapter) => { for (const b of chapter.blocks) placed.add(b.id); };
   // A block can be kept by a retained chapter and added by the server's destination for it; the first chapter in the
@@ -243,7 +255,7 @@ function mergeChapters(base: Chapter[], local: Chapter[], server: Chapter[], bas
     const bc = baseChapters.get(lc.id);
     const sc = serverChapters.get(lc.id);
     if (sc) {
-      const merged = mergeChapter(bc, lc, sc, baseById, localById, serverById, baseChapterOf, localChapterOf, placed);
+      const merged = mergeChapter(bc, lc, sc, baseById, localById, serverById, baseChapterOf, localChapterOf, serverChapterOf, droppedByWindow, placed);
       kept.set(lc.id, merged);
       markPlaced(merged);
     } else if (!bc || !same(lc, bc)) {
@@ -262,6 +274,9 @@ function mergeChapters(base: Chapter[], local: Chapter[], server: Chapter[], bas
         blocks.push(bb ? mergeBlock(bb, lb, sb ?? lb) : lb);
       }
       const merged = { ...lc, blocks };
+      // A chapter the server deleted, whose blocks all followed the server's moves away or were dropped with it, is
+      // gone: there is nothing left to keep, and an empty chapter would only come back into the book's count.
+      if (bc && !blocks.length && same(lc.title, bc.title)) continue;
       kept.set(lc.id, merged);
       markPlaced(merged);
     }
@@ -309,10 +324,18 @@ function mergeChapters(base: Chapter[], local: Chapter[], server: Chapter[], bas
   return dedupe(order.map((id) => kept.get(id)!));
 }
 
+/** A plain object (not an array): the records inside the settings — the QC options, the sampling — merge field by field,
+ * so one changed option does not replace the options another author changed in the same record. */
+const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+
 function mergeRecord<T extends object>(base: T, local: T, server: T): T {
   const out = { ...server } as Record<string, unknown>;
   for (const key of Object.keys(local) as (keyof T)[]) {
-    if (!same(local[key], base[key])) out[key as string] = local[key];
+    const mine = local[key] as unknown;
+    const was = base[key] as unknown;
+    if (same(mine, was)) continue;
+    const theirs = server[key] as unknown;
+    (out as Record<keyof T, unknown>)[key] = isRecord(mine) && isRecord(was) && isRecord(theirs) ? mergeRecord(was, mine, theirs) : mine;
   }
   return out as T;
 }
