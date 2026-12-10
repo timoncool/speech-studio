@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cloneProject, duplicateBlocks, emptyBlock, insertBlock, removeBlocks } from "../src/lib/blockEdits";
+import { chapterVoiceEngine, chapterVoiceOf, cloneProject, duplicateBlocks, emptyBlock, insertBlock, removeBlocks, setChapterVoice } from "../src/lib/blockEdits";
 import type { Block, SpeechProject } from "../src/lib/speech";
 
 const project = (blocks: Block[]): SpeechProject => ({
@@ -68,5 +68,45 @@ describe("editing the blocks of a project", () => {
     expect(ids(p)).toEqual(["a", "n1", "b", "c", "n2"]);
     expect(removeBlocks(p, ["b", "n2"])).toBe(2);
     expect(ids(p)).toEqual(["a", "n1", "c"]);
+  });
+});
+
+describe("editing the voice of a chapter", () => {
+  it("sets a voice on a whole chapter, and back to the cast's", () => {
+    const chapter = { id: "c", title: "", blocks: [emptyBlock("a", "Анна", "Раз"), emptyBlock("b", "Анна", "Два")] };
+    expect(chapterVoiceOf(chapter)).toBeNull();
+    expect(setChapterVoice(chapter, "Пётр")).toBe(2);
+    expect(chapter.blocks.map((b) => b.voice)).toEqual(["Пётр", "Пётр"]);
+    expect(chapterVoiceOf(chapter)).toBe("Пётр");
+    chapter.blocks[1].voice = "Анна";
+    expect(chapterVoiceOf(chapter)).toBeNull();
+    expect(setChapterVoice(chapter, null)).toBe(2);
+    expect(chapter.blocks.map((b) => b.voice)).toEqual([null, null]);
+  });
+
+  it("is offered only when every block of the chapter speaks with one local engine", () => {
+    const p = project([]);
+    const chapter = { id: "c", title: "", blocks: [emptyBlock("a", "Анна", "Раз"), emptyBlock("b", "Пётр", "Два")] };
+    expect(chapterVoiceEngine(p, chapter)).toBe("higgs");
+    chapter.blocks[0].engine = "supertonic";
+    expect(chapterVoiceEngine(p, chapter)).toBeNull();
+    chapter.blocks[1].engine = "supertonic";
+    expect(chapterVoiceEngine(p, chapter)).toBe("supertonic");
+  });
+
+  it("follows a speaker's engine and is not offered for a cloud-rendered or empty chapter", () => {
+    const p = project([]);
+    p.cast_engines = { Анна: "supertonic" };
+    const chapter = { id: "c", title: "", blocks: [emptyBlock("a", "Анна", "Раз"), emptyBlock("b", "Анна", "Два")] };
+    expect(chapterVoiceEngine(p, chapter)).toBe("supertonic");
+    chapter.blocks[0].engine = "higgs";
+    expect(chapterVoiceEngine(p, chapter)).toBeNull();
+    for (const engine of ["openrouter", "google", "fal", "runware"]) {
+      p.settings.engine = engine;
+      p.cast_engines = {};
+      chapter.blocks[0].engine = undefined;
+      expect(chapterVoiceEngine(p, chapter), engine).toBeNull();
+    }
+    expect(chapterVoiceEngine(p, { id: "empty", title: "", blocks: [] })).toBeNull();
   });
 });

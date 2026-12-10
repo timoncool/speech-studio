@@ -147,6 +147,48 @@ pub const DRAMA_TAGS: [(&str, &[&str]); 2] = [
     ("scope", &["whisper", "slow", "emphasis"]),
 ];
 
+/// The Higgs sentence tags in force at char `from` of `text`: a tag at the start of its sentence colours the whole
+/// sentence, so a phrase voiced on its own inside that sentence would lose it. Tags of another sentence are not carried.
+pub fn sentence_tags_at(text: &str, from: usize) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let at = from.min(chars.len());
+    // the block's own sentence segmentation: abbreviations and decimal points do not end a sentence
+    let start = crate::markup::sentence_start(text, at);
+    let lead: String = chars[start..at].iter().collect();
+    ANGLE
+        .find_iter(&lead)
+        .filter_map(|m| {
+            let tag = m.as_str();
+            let h = HIGGS_TAG.captures(tag)?;
+            let category = h.get(1)?.as_str();
+            let value = h.get(2)?.as_str();
+            (HIGGS_SENTENCE_TAGS.contains(&category) || HIGGS_SENTENCE_TAGS.contains(&value)).then(|| tag.to_string())
+        })
+        .collect()
+}
+
+/// `phrase` wrapped in the Drama delivery scopes (`<whisper>…</whisper>`, `<slow>…</slow>`) open around the char `from`
+/// of `text`, outermost first: a phrase voiced on its own inside them would otherwise lose the delivery the block asks.
+pub fn in_scopes(phrase: &str, text: &str, from: usize) -> String {
+    let mut open: Vec<String> = Vec::new();
+    for m in DRAMA_SCOPE.find_iter(text) {
+        if text[..m.start()].chars().count() >= from {
+            break;
+        }
+        let tag = m.as_str();
+        match tag.strip_prefix("</") {
+            Some(name) => {
+                let name = name.trim_end_matches('>');
+                if let Some(i) = open.iter().rposition(|t| t == name) {
+                    open.truncate(i);
+                }
+            }
+            None => open.push(tag.trim_matches(['<', '>']).to_string()),
+        }
+    }
+    open.iter().rev().fold(phrase.to_string(), |out, tag| format!("<{tag}>{out}</{tag}>"))
+}
+
 /// Фраза для Drama 3: ударения, фонемы и теги Higgs снимаются (что снято — в `Ignored`), точечные теги остаются.
 pub fn for_drama(say: &str, lang: &str) -> (String, Ignored) {
     let mut ignored = Ignored::default();

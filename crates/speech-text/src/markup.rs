@@ -25,6 +25,85 @@ pub fn visible(text: &str) -> String {
     t.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// The chars `visible` keeps of `text`, each with the char index it has in the source, and a space where a markup span
+/// stands for one in it: a word read from this never runs through a tag, and a range widened to its words still names
+/// the chars of the block the person selected.
+pub fn visible_chars(text: &str) -> Vec<(char, usize)> {
+    // what `visible` does to each source char: 0 — heard, 1 — dropped, 2 — dropped as the space it puts there
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut state = vec![0u8; chars.len()];
+    let at = |m: &std::ops::Range<usize>| {
+        let start = chars.partition_point(|(b, _)| *b < m.start);
+        let end = chars.partition_point(|(b, _)| *b < m.end);
+        start..end
+    };
+    for m in PAUSE.find_iter(text) {
+        for i in at(&m.range()) {
+            state[i] = 2;
+        }
+    }
+    for c in ACCENT.captures_iter(text) {
+        let keep = c.get(1).map(|g| at(&g.range()));
+        for i in at(&c.get(0).expect("whole match").range()) {
+            if !keep.as_ref().is_some_and(|k| k.contains(&i)) && state[i] == 0 {
+                state[i] = 1;
+            }
+        }
+    }
+    for m in ACCENT_MARK.find_iter(text) {
+        for i in at(&m.range()) {
+            if state[i] == 0 {
+                state[i] = 1;
+            }
+        }
+    }
+    for c in PHONEMES.captures_iter(text) {
+        let keep = c.get(1).map(|g| at(&g.range()));
+        for i in at(&c.get(0).expect("whole match").range()) {
+            if !keep.as_ref().is_some_and(|k| k.contains(&i)) && state[i] == 0 {
+                state[i] = 1;
+            }
+        }
+    }
+    for c in STRESS.captures_iter(text) {
+        let keep = c.get(1).map(|g| at(&g.range()));
+        for i in at(&c.get(0).expect("whole match").range()) {
+            if !keep.as_ref().is_some_and(|k| k.contains(&i)) && state[i] == 0 {
+                state[i] = 1;
+            }
+        }
+    }
+    for m in ANGLE.find_iter(text) {
+        for i in at(&m.range()) {
+            if state[i] == 0 {
+                state[i] = 2;
+            }
+        }
+    }
+    chars
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (_, c))| match state[i] {
+            1 => None,
+            2 => Some((' ', i)),
+            _ => Some((*c, i)),
+        })
+        .collect()
+}
+
+/// The tempo `[rate:x]` in force at char `at` of the text: 1 where no tag set one before it.
+pub fn rate_at(text: &str, at: usize) -> f64 {
+    let mut rate = 1.0;
+    for c in PAUSE.captures_iter(text) {
+        let Some(r) = c.get(5) else { continue };
+        let end = text[..c.get(0).expect("whole match").end()].chars().count();
+        if end <= at {
+            rate = r.as_str().replace(',', ".").parse::<f64>().unwrap_or(1.0).clamp(RATE_RANGE.0, RATE_RANGE.1);
+        }
+    }
+    rate
+}
+
 /// Пауза из разметки — не длиннее 10 с; SpeechKit ограничивает `sil` 7 с, наш тег — 10.
 pub const MAX_PAUSE_MS: u32 = 10_000;
 
@@ -97,6 +176,20 @@ pub fn pieces(text: &str) -> Vec<Piece> {
     }
     push_say(&mut out, &text[last..]);
     out
+}
+
+/// The char index where the sentence holding the char `at` of `text` starts, by the same segmentation `sentences` uses
+/// (abbreviations and decimal points do not end a sentence).
+pub(crate) fn sentence_start(text: &str, at: usize) -> usize {
+    let mut start = 0usize;
+    for sentence in sentences(text) {
+        let end = start + sentence.chars().count();
+        if at < end {
+            return start;
+        }
+        start = end;
+    }
+    start
 }
 /// Пауза, которую текст задаёт многоточием без тега: фраза с «…» или «...» кончается паузой, а не тянется.
 pub const ELLIPSIS_PAUSE_MS: u32 = 800;

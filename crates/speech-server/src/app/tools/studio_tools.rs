@@ -128,6 +128,12 @@ pub(super) fn tools() -> Vec<Tool> {
             call: |args| get(project_path(args, "/unknown-words")?),
         },
         Tool {
+            name: "project_block_fragment",
+            description: "Voice again only the words of a char range of one block: `text` replaces those characters of the block's text (Unicode scalar indices from its start; a range that cuts through a word takes the whole word) and is voiced in the block's voice and direction, put in place of the words it replaced in the block's active take by the word times the recognition check heard. A take not checked is checked first. The words are placed by the block's prepared reading: a word a dictionary rule or the number normalizer expands keeps the source characters it stands for, and the phrase inherits the delivery the prepared block gives that place and the source take's native engine tempo. A take voiced for another text, or a block whose text, voice or take was changed meanwhile, is refused whole. The result is a new take in the block and the corrected phrase in its text; `adopted` is false when the take in place was kept and the block's text was left as it was.",
+            schema: || object(json!({ "pid": pid(), "bid": { "type": "string", "description": "block id (project_get)" }, "from": { "type": "integer", "minimum": 0, "description": "first char to replace (Unicode scalar index)" }, "to": { "type": "integer", "minimum": 1, "description": "char after the last one to replace (Unicode scalar index)" }, "text": { "type": "string", "description": "the phrase as it should read; it replaces the chars from..to" } }), &["pid", "bid", "from", "to", "text"]),
+            call: |args| post(project_path(args, &format!("/blocks/{}/fragment", segment(&text(args, "bid")?)))?, body_without(args, &["pid", "bid"])),
+        },
+        Tool {
             name: "project_text_replace",
             description: "Replace all the text of a project with a given text, or clear the project with an empty text: the blocks of the old text and their statuses are gone, the project's name, settings and cast stay, and the takes of the removed blocks stay on disk. The split is the one project_create takes: paragraphs (long ones cut at sentences), blank (a paragraph between blank lines kept whole) or lines (one block per non-empty line).",
             schema: || object(json!({ "pid": pid(), "text": { "type": "string" }, "split": { "type": "string", "enum": ["paragraphs", "blank", "lines"] }, "narrator": { "type": "string" } }), &["pid", "text"]),

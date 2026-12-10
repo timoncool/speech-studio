@@ -5,6 +5,9 @@ import { libraryVoiceName } from "./voices";
 /** Engines that voice through a provider's servers: languages and voices are the chosen model's. */
 export const CLOUD_ENGINES: readonly string[] = ["openrouter", "google", "fal", "runware"];
 
+/** Whether an engine id (a take's tag such as `qwen3-tts:Q4_K_M` too) voices through a provider's servers. */
+export const isCloudEngine = (id: string) => CLOUD_ENGINES.includes(id.split(":")[0]);
+
 let cache: EngineCaps[] | null = null;
 let loading: Promise<EngineCaps[]> | null = null;
 let generation = 0;

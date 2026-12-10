@@ -57,6 +57,10 @@ pub struct Take {
     pub fit_stretch: f64,
     pub fit_lead: f64,
     pub fit_over: bool,
+    /// The tempo the engine wrote the take at, a multiple of its usual one: a fragment spliced into this take is
+    /// voiced at it too, so its sound does not stand beside the retained words at another pace.
+    #[serde(default = "native_speed_one", skip_serializing_if = "native_speed_is_one")]
+    pub native_speed: f64,
     /// Цена облачного дубля из ответа провайдера (USD), если он её назвал.
     pub cost: Option<f64>,
     /// Оценка цены облачного дубля до запуска (USD).
@@ -89,6 +93,14 @@ pub struct Take {
 
 fn is_zero(n: &u64) -> bool {
     *n == 0
+}
+
+fn native_speed_one() -> f64 {
+    1.0
+}
+
+fn native_speed_is_one(n: &f64) -> bool {
+    (*n - 1.0).abs() < 1e-9
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -851,14 +863,71 @@ pub fn from_lines(name: &str, text: &str, narrator: &str) -> SpeechProject {
     SpeechProject { name: name.to_string(), created: now(), chapters: vec![Chapter { id: new_id(), title: String::new(), blocks }], ..Default::default() }
 }
 
-/// Пакет из файлов: текст файла — блок, имя файла — заметка блока и имя его клипа при экспорте.
-pub fn from_files(name: &str, files: &[(String, String)], narrator: &str) -> SpeechProject {
-    let blocks = files
+/// The blocks of a text cut by the asked split mode: `paragraphs` (long ones at sentences), `blank` (a paragraph per
+/// blank-line part) or `lines` (one per non-empty line).
+fn blocks_by_split(text: &str, split: &str, narrator: &str) -> Vec<Block> {
+    let text = lf(text);
+    let project = match split {
+        "lines" => from_lines("", &text, narrator),
+        "blank" => from_blank_lines("", &text, narrator),
+        _ => from_text("", &text, narrator),
+    };
+    project.chapters.into_iter().flat_map(|c| c.blocks).collect()
+}
+
+/// A project from a text whose chapters are marked: a line starting with `#` opens a chapter named by the rest of the
+/// line, a line of `---` opens an unnamed one; the text between markers is cut into blocks as a plain text is. A text
+/// with no marker is one chapter, as `from_text` makes it; markers with no text under them open no chapter.
+pub fn from_marked_text(name: &str, text: &str, narrator: &str) -> SpeechProject {
+    let mut chapters: Vec<Chapter> = Vec::new();
+    let mut title = String::new();
+    let mut body = String::new();
+    let mut close = |title: &mut String, body: &mut String| {
+        if body.trim().is_empty() {
+            return;
+        }
+        let blocks = blocks_by_split(body, "paragraphs", narrator);
+        chapters.push(Chapter { id: new_id(), title: std::mem::take(title), blocks });
+        body.clear();
+    };
+    for line in lf(text).lines() {
+        let trimmed = line.trim();
+        let heading = trimmed.starts_with('#').then(|| trimmed.trim_start_matches('#').trim().to_string());
+        if heading.is_some() || trimmed == "---" {
+            close(&mut title, &mut body);
+            title = heading.unwrap_or_default();
+        } else {
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    close(&mut title, &mut body);
+    SpeechProject { name: name.to_string(), created: now(), chapters, ..Default::default() }
+}
+
+/// A project that opens with at least one chapter and one block to type into, whatever source it was made from: a text
+/// of markers alone opens empty instead of reading its own markers aloud.
+pub fn ensure_first_block(project: &mut SpeechProject, narrator: &str) {
+    if project.chapters.is_empty() {
+        project.chapters.push(Chapter { id: new_id(), title: String::new(), blocks: Vec::new() });
+    }
+    if project.chapters[0].blocks.is_empty() {
+        project.chapters[0].blocks.push(Block { id: new_id(), speaker: narrator.to_string(), ..Default::default() });
+    }
+}
+
+/// A project from files: each file is a chapter of its own (named by the file, its extension dropped), its text cut by
+/// `split` into blocks. An export by chapters then gives a file per source file.
+pub fn from_files_split(name: &str, files: &[(String, String)], narrator: &str, split: &str) -> SpeechProject {
+    let chapters = files
         .iter()
-        .filter(|(_, t)| !t.trim().is_empty())
-        .map(|(file, t)| Block { id: new_id(), speaker: narrator.to_string(), text: t.trim().to_string(), note: file.clone(), ..Default::default() })
+        .filter(|(_, text)| !text.trim().is_empty())
+        .map(|(file, text)| {
+            let title = std::path::Path::new(file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| file.clone());
+            Chapter { id: new_id(), title, blocks: blocks_by_split(text, split, narrator) }
+        })
         .collect();
-    SpeechProject { name: name.to_string(), created: now(), chapters: vec![Chapter { id: new_id(), title: String::new(), blocks }], ..Default::default() }
+    SpeechProject { name: name.to_string(), created: now(), chapters, ..Default::default() }
 }
 
 /// Блок, чей дубль служит рефом продолжения: ближайший видимый выше с тем же голосом и выбранным дублем.
@@ -878,6 +947,13 @@ pub fn continuation_source<'a>(project: &'a SpeechProject, b: &Block) -> Option<
 }
 
 /// Ключ синтеза блока: всё, от чего зависит звук. `engine` — движок и его модель с квантом.
+/// Whether automatic stress is part of how this text of the block is voiced: the project asks for it and the block's
+/// own language makes the text Russian. Keys and preparation must use the same effective value: a block whose language
+/// keeps stress off must not look as though stress had shaped its sound.
+pub fn stress_applies(project: &SpeechProject, b: &Block, text: &str) -> bool {
+    project.settings.auto_stress && crate::text::stress::is_russian(text, project.lang_of(b))
+}
+
 pub fn synth_key(project: &SpeechProject, b: &Block, voice_tag: &str, engine: &str, ref_limit: f64, prep: &str) -> String {
     let p = project.params_of(b);
     let seed = if p.seed_mode == "fixed" { p.seed.to_string() } else { "random".into() };
@@ -894,7 +970,7 @@ pub fn synth_key(project: &SpeechProject, b: &Block, voice_tag: &str, engine: &s
         h.update(part.as_bytes());
         h.update(b"\x1f");
     }
-    if project.settings.auto_stress && crate::text::stress::is_russian(&b.text, &project.settings.lang) {
+    if stress_applies(project, b, &b.text) {
         h.update(b"auto-stress\x1f");
     }
     if let Some(r) = &b.own_ref {

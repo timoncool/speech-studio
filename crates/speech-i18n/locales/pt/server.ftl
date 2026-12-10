@@ -1252,3 +1252,16 @@ role-bad-id = «{ $id }» não pode ser o identificador de um papel: até 40 let
 role-unknown = Não há nenhum papel «{ $id }» na pasta de papéis.
 role-none = Nenhum papel foi escolhido: escolha um primeiro no Live.
 role-review-no-lines = Neste papel ainda não se ouviu nada da pessoa: tenha primeiro a conversa e depois peça a análise.
+
+speech-recording-edited = O bloco mudou noutra janela durante a importação da gravação: nada foi guardado. Tente novamente.
+speech-recording-no-text = Não foi possível reconhecer nenhuma palavra na gravação e o bloco ficaria sem texto: nada foi guardado. Grave com mais clareza ou escreva o texto antes.
+speech-fragment-no-take = O bloco não tem tomada onde pôr a frase: narre o bloco primeiro.
+speech-fragment-checking = Verificando a tomada de ouvido para achar as palavras…
+speech-fragment-voicing = Narrando a frase…
+speech-fragment-no-words = A tomada não tem tempos de palavra para colocar a frase: verifique-a de ouvido primeiro e narre a frase de novo.
+speech-fragment-shared-word = A verificação ouviu os caracteres selecionados como uma só palavra: selecione a palavra inteira.
+speech-fragment-context = A leitura da frase depende do texto à sua volta: narre o bloco inteiro novamente.
+speech-fragment-empty = A frase está vazia.
+speech-fragment-bad-range = Selecione uma frase no texto do bloco.
+speech-fragment-stale = A tomada foi narrada para outro texto: narre o bloco de novo primeiro.
+speech-fragment-edited = O bloco mudou noutra janela enquanto a frase era narrada: nada foi alterado. Narre a frase de novo.

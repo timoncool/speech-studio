@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { ArrowDown, ArrowUp, ChevronDown, Combine, Eye, EyeOff, GripVertical, Loader2, Pause, Pin, Play, Plus, RefreshCw, Scale, Scissors, SlidersHorizontal, SpellCheck, Square, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, AudioLines, ChevronDown, Combine, Eye, EyeOff, GripVertical, Loader2, Pause, Pin, Play, Plus, RefreshCw, Scale, Scissors, SlidersHorizontal, SpellCheck, Square, Trash2, X } from "lucide-react";
 import { activeTake, cueTime, MARKERS, speechApi, VOICE_FX, withCase, type Block, type BlockState, type Marker, type QcCheck, type SpeechParams, type StressWord, type Take } from "../../lib/speech";
 import { askCloneTerms } from "../../lib/cloudConsent";
 import { named } from "../../lib/a11y";
@@ -59,10 +59,12 @@ export type BlockActions = {
   focus: () => void;
   /** The user left this block: its row may leave the filter's view again. */
   release: () => void;
-  /** Uploads a clip as this block's own reference; its text is recognised. */
-  ownRef: (file: File, whole: boolean) => Promise<void>;
+  /** Uploads a clip as this block's own reference; its text is recognised, and with `keep` the clip itself becomes the block's take. */
+  ownRef: (file: File, whole: boolean, keep: boolean) => Promise<void>;
   /** Opens the blind comparison of two engines on this block. */
   compare: () => void;
+  /** Voices again only the phrase selected in the block's text. */
+  fragment: () => void;
   /** Opens this block's actions menu at the pointer. */
   menu: (x: number, y: number) => void;
 };
@@ -594,6 +596,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         </div>
         <div className="flex items-start gap-0.5 shrink-0 opacity-70 group-hover:opacity-100 focus-within:opacity-100">
           <button onClick={a.play} disabled={!take} className={icon} {...named(playing ? t("speech.stopPlaying") : t("speech.play"))}>{playing ? <Pause size={14} /> : <Play size={14} />}</button>
+          {take && (state === "ready" || state === "failed") && <button onClick={a.fragment} disabled={rendering} className={icon} {...named(t("speech.fragmentRevoice"))}><AudioLines size={14} /></button>}
           <button onClick={() => (rendering ? a.cancel() : a.synth(state === "ready"))} disabled={!rendering && state === "skipped"}
             className={`${icon} ${rendering ? "text-[var(--color-warn)]" : ""}`}
             {...named(rendering ? t("speech.stopVoice") : state === "ready" ? t("speech.newTake") : t("speech.voiceBlock"))}>
@@ -613,6 +616,7 @@ function OwnRefField({ block, a }: { block: Block; a: BlockActions }) {
   const { t } = useTranslation();
   const input = useRef<HTMLInputElement>(null);
   const [whole, setWhole] = useState(false);
+  const [keep, setKeep] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const r = block.own_ref;
@@ -620,13 +624,13 @@ function OwnRefField({ block, a }: { block: Block; a: BlockActions }) {
     if (!(await askCloneTerms())) return;
     setBusy(true);
     setError(null);
-    try { await a.ownRef(f, whole); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
+    try { await a.ownRef(f, whole, keep); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
   };
   const field = "mt-1 w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]";
   return (
     <fieldset className="rounded-md border border-[var(--color-border)] px-2 py-1.5 space-y-1.5">
       <legend className="px-1 text-[11px] text-[var(--color-muted)]">{t("speech.ownRef")} <Hint text={t("speech.ownRefHint")} /></legend>
-      {r ? (
+      {r && (
         <>
           <div className="flex items-center gap-2 text-[12px]">
             <span className="mono truncate flex-1" title={r.file}>{r.file}</span>
@@ -639,17 +643,19 @@ function OwnRefField({ block, a }: { block: Block; a: BlockActions }) {
             <input type="checkbox" checked={r.whole} onChange={(e) => a.patch({ own_ref: { ...r, whole: e.target.checked } })} className="accent-[var(--color-accent)]" />{t("speech.ownRefWhole")} <Hint text={t("hint.ownRefWhole")} />
           </label>
         </>
-      ) : (
-        <div className="flex flex-wrap items-center gap-2">
-          <button onClick={() => input.current?.click()} disabled={busy} className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--color-border)] text-[11px] hover:border-[var(--color-accent)] disabled:opacity-40">
-            {busy ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}{t("speech.ownRefUpload")}
-          </button>
-          <label className="flex items-center gap-1.5 text-[11px]">
-            <input type="checkbox" checked={whole} onChange={(e) => setWhole(e.target.checked)} className="accent-[var(--color-accent)]" />{t("speech.ownRefWhole")} <Hint text={t("hint.ownRefWhole")} />
-          </label>
-          <input ref={input} type="file" accept="audio/*,video/*" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void upload(f); }} />
-        </div>
       )}
+      <div className="flex flex-wrap items-center gap-2">
+        <button onClick={() => input.current?.click()} disabled={busy} className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--color-border)] text-[11px] hover:border-[var(--color-accent)] disabled:opacity-40">
+          {busy ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}{t("speech.ownRefUpload")}
+        </button>
+        <label className="flex items-center gap-1.5 text-[11px]">
+          <input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} className="accent-[var(--color-accent)]" />{t("speech.ownRefKeep")} <Hint text={t("hint.ownRefKeepHint")} />
+        </label>
+        <label className="flex items-center gap-1.5 text-[11px]">
+          <input type="checkbox" checked={whole} onChange={(e) => setWhole(e.target.checked)} className="accent-[var(--color-accent)]" />{t("speech.ownRefWhole")} <Hint text={t("hint.ownRefWhole")} />
+        </label>
+        <input ref={input} type="file" accept="audio/*,video/*" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void upload(f); }} />
+      </div>
       {error && <p role="alert" className="text-[11px] text-[var(--color-warn)] break-words">{error}</p>}
     </fieldset>
   );

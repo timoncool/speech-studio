@@ -39,22 +39,26 @@ pub struct Plan {
     pub whole: bool,
 }
 
+#[derive(Clone)]
 struct Heard {
     word: String,
     /// Written in digits: the text reads it out, so any word of it may match.
     wild: bool,
     start: f64,
     end: f64,
+    /// The recogniser's timed token this word came from: one token normalizing to several words (`你好`, `well-known`)
+    /// shares one interval, and the take cannot be cut between them.
+    token: usize,
 }
 
 fn heard(timed: &[(String, f64, f64)], lang: &str) -> Vec<Heard> {
     let mut out = Vec::new();
-    for (w, a, z) in timed {
+    for (token, (w, a, z)) in timed.iter().enumerate() {
         if w.chars().any(|c| c.is_ascii_digit()) {
-            out.push(Heard { word: w.clone(), wild: true, start: *a, end: *z });
+            out.push(Heard { word: w.clone(), wild: true, start: *a, end: *z, token });
         } else {
             for t in crate::audio::qc::normalize_in(w, lang) {
-                out.push(Heard { word: t, wild: false, start: *a, end: *z });
+                out.push(Heard { word: t, wild: false, start: *a, end: *z, token });
             }
         }
     }
@@ -104,6 +108,249 @@ fn align(e: &[(String, usize)], h: &[Heard]) -> Vec<(Option<usize>, Option<usize
     }
     out.reverse();
     out
+}
+
+/// The words of `text` with the place each covers in it as `(token, start, end)` char indices, tokenized as the check
+/// normalizes them: a run of CJK characters is a word each, a number written apart (`12:00`, `10 30`) is one word, and a
+/// number followed only by letters is its digits (`18th` is 18). Synthesis markup is no word of its own, as the check's
+/// projection drops it; the spans stay the indices of the chars in the block as written.
+fn expected_spans(text: &str) -> Vec<(String, usize, usize)> {
+    let mut out: Vec<(String, usize, usize)> = Vec::new();
+    let mut word = String::new();
+    let mut start = 0usize;
+    let flush = |out: &mut Vec<(String, usize, usize)>, word: &mut String, start: usize, end: usize| {
+        if word.is_empty() {
+            return;
+        }
+        let lower = word.to_lowercase().replace('ё', "е").replace('\u{2019}', "'").replace('\u{2018}', "'");
+        let lead: String = lower.chars().take_while(char::is_ascii_digit).collect();
+        let rest = &lower[lead.len()..];
+        let token = if !lead.is_empty() && rest.chars().all(char::is_alphabetic) { lead } else { lower };
+        match out.last_mut() {
+            Some(last) if last.0.chars().all(|c| c.is_ascii_digit()) && token.chars().all(|c| c.is_ascii_digit()) => {
+                last.0.push_str(&token);
+                last.2 = end;
+            }
+            _ => out.push((token, start, end)),
+        }
+        word.clear();
+    };
+    for (c, at) in crate::text::markup::visible_chars(text) {
+        if crate::audio::flags::is_cjk(c) {
+            flush(&mut out, &mut word, start, at);
+            out.push((c.to_lowercase().to_string(), at, at + 1));
+        } else if c.is_alphanumeric() || c == '\'' || ('\u{0300}'..='\u{036f}').contains(&c) {
+            if word.is_empty() {
+                start = at;
+            }
+            // a Russian stress mark written by the engine is not part of the heard word
+            if c != '\u{0301}' {
+                word.push(c);
+            }
+        } else {
+            flush(&mut out, &mut word, start, at);
+        }
+    }
+    flush(&mut out, &mut word, start, text.chars().count());
+    // the stress marker before a vowel is pronunciation of the word, not a word of its own: it is inside the marked
+    // word: the range and the phrase placed over it must keep it
+    let chars: Vec<char> = text.chars().collect();
+    let vowel = |c: char| matches!(c, 'А' | 'а' | 'Е' | 'е' | 'Ё' | 'ё' | 'И' | 'и' | 'О' | 'о' | 'У' | 'у' | 'Ы' | 'ы' | 'Э' | 'э' | 'Ю' | 'ю' | 'Я' | 'я' | 'A' | 'a' | 'E' | 'e' | 'I' | 'i' | 'O' | 'o' | 'U' | 'u' | 'Y' | 'y');
+    for w in &mut out {
+        if w.1 > 0 && chars[w.1 - 1] == '+' && chars.get(w.1).is_some_and(|c| vowel(*c)) {
+            w.1 -= 1;
+        }
+    }
+    out
+}
+
+/// Where the selected words sound in the take and how, or why they cannot be placed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Span {
+    /// Seconds from the take's start, the margin around the words included.
+    Time(f64, f64),
+    /// The check gave no word times to place the words by.
+    NoWords,
+    /// A word of the selection shares its time with words outside it (a CJK word or a hyphenated token the recogniser
+    /// timed as one): the take cannot be cut between them.
+    Shared,
+}
+
+/// A word the prepared text asks for, with the chars of the source text it stands for: a pronunciation rule or the
+/// number normalizer gives one source word several prepared words, and all of them keep that source word's range.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreparedWord {
+    pub word: String,
+    /// The chars of the source text this prepared word stands for.
+    pub start: usize,
+    pub end: usize,
+    /// Where the word starts in the prepared text, chars.
+    pub at: usize,
+}
+
+/// The prepared words of `prepared` (the text the check compares the take with) with the source chars each stands for:
+/// aligned in order with the words of `source`. A prepared word a rule or the normalizer added takes the range of the
+/// source word it expands, so a selection maps to the whole sound of the word it replaces.
+pub fn prepared_words(prepared: &str, source: &str) -> Vec<PreparedWord> {
+    let p = expected_spans(prepared);
+    let s = expected_spans(source);
+    let words: Vec<(String, usize)> = p.iter().map(|(w, _, _)| (w.clone(), 0)).collect();
+    let heard_source: Vec<Heard> = s.iter().enumerate().map(|(k, (w, a, z))| Heard { word: w.clone(), wild: false, start: *a as f64, end: *z as f64, token: k }).collect();
+    // read from the end: a tie between reading an added word before or after a word two rules could name goes to the
+    // reading that keeps the first words in order, so a literal `new` stays before the expansion of the word after it
+    let words_rev: Vec<(String, usize)> = words.iter().rev().cloned().collect();
+    let source_rev: Vec<Heard> = heard_source.iter().rev().cloned().collect();
+    let steps = align(&words_rev, &source_rev);
+    let mut source_of: Vec<Option<usize>> = vec![None; p.len()];
+    for &(i, j, _) in &steps {
+        if let (Some(i), Some(j)) = (i, j) {
+            source_of[words.len() - 1 - i] = Some(heard_source.len() - 1 - j);
+        }
+    }
+    // an added word belongs to the source word its expansion came from: a run before a word read as another belongs to
+    // that word, a run after an exactly matched word to the matched word before it
+    let mut ok_of: Vec<Option<bool>> = vec![None; p.len()];
+    for &(i, _, ok) in &steps {
+        if let Some(i) = i {
+            ok_of[i] = Some(ok);
+        }
+    }
+    let mut k = 0;
+    while k < p.len() {
+        if source_of[k].is_some() {
+            k += 1;
+            continue;
+        }
+        let run = k;
+        while k < p.len() && source_of[k].is_none() {
+            k += 1;
+        }
+        let prev = (0..run).rev().find_map(|x| source_of[x].map(|s| (s, ok_of[x] == Some(false))));
+        let next = (k..p.len()).find_map(|x| source_of[x].map(|s| (s, ok_of[x] == Some(false))));
+        let span = match (prev, next) {
+            (Some((_, true)), _) => prev.map(|(s, _)| s),
+            (_, Some((_, true))) => next.map(|(s, _)| s),
+            (Some((s, _)), _) => Some(s),
+            (_, Some((s, _))) => Some(s),
+            _ => None,
+        };
+        for x in run..k {
+            source_of[x] = span;
+        }
+    }
+    p.into_iter().enumerate().map(|(k, (word, at, _))| {
+        let (start, end) = source_of[k].and_then(|j| s.get(j)).map(|(_, a, z)| (*a, *z)).unwrap_or((at, at + word.chars().count()));
+        PreparedWord { word, start, end, at }
+    }).collect()
+}
+
+/// Where in the take of `text` the words of the char range `from..to` sound: `(start, end)` seconds, with the margin
+/// around the words and clamped by the neighbouring sounds. `NoWords` when the check gave no word times; `Shared` when
+/// the selection cuts words the recogniser timed as one spoken token, which one take interval cannot split. `prepared`
+/// is the block's prepared projection: alignment on the prepared words the check compares with keeps an expansion (`NYC`
+/// read as `New York City`) together with the chars of the word it expands, so the selection maps to the sound it replaces.
+pub fn span(text: &str, prepared: &[PreparedWord], check: &Check, duration: f64, from: usize, to: usize) -> Span {
+    if check.timed.is_empty() || to <= from {
+        return Span::NoWords;
+    }
+    let h = heard(&check.timed, "");
+    let words: Vec<(String, usize)> = prepared.iter().map(|w| (w.word.clone(), 0)).collect();
+    let steps = align(&words, &h);
+    // the prepared word, the heard word it is read as, and whether they are the same word
+    let matched: Vec<(usize, usize, bool)> = steps.iter().filter_map(|&(i, j, ok)| Some((i?, j?, ok))).collect();
+    let inside = |k: usize| prepared[k].end > from && prepared[k].start < to;
+    let selected: Vec<usize> = (0..prepared.len()).filter(|k| inside(*k)).collect();
+    // the words one timed token normalized to share its interval: the selection must take all of them or none
+    let mut prepared_of: Vec<Option<usize>> = vec![None; h.len()];
+    for &(k, j, _) in &matched {
+        prepared_of[j] = Some(k);
+    }
+    for &(k, j, _) in &matched {
+        if !inside(k) {
+            continue;
+        }
+        let token = h[j].token;
+        let whole = h.iter().enumerate().all(|(x, w)| w.token != token || prepared_of[x].is_some_and(|p| inside(p)));
+        if !whole {
+            return Span::Shared;
+        }
+    }
+    // the interval of each timed token, in the recogniser's order
+    let tokens: Vec<(f64, f64)> = (0..check.timed.len())
+        .map(|t| h.iter().filter(|x| x.token == t).fold((duration, 0.0f64), |(s, z), x| (s.min(x.start), z.max(x.end))))
+        .collect();
+    let mut mine: Vec<(usize, usize, bool)> = matched.iter().copied().filter(|(k, _, _)| inside(*k)).collect();
+    if mine.is_empty() {
+        // The selection falls on words the check did not hear: keep it between the sounds around it.
+        let before = matched.iter().filter(|(k, _, _)| prepared[*k].end <= from).map(|(_, j, _)| tokens[h[*j].token].1).fold(0.0, f64::max);
+        let after = matched.iter().filter(|(k, _, _)| prepared[*k].start >= to).map(|(_, j, _)| tokens[h[*j].token].0).fold(duration, f64::min);
+        if after - before < 0.05 {
+            return Span::NoWords;
+        }
+        return Span::Time(before.max(0.0), after.min(duration));
+    }
+    mine.sort_by_key(|(k, j, _)| (prepared[*k].at, *j));
+    let (first_expected, first, _) = mine[0];
+    let (last_expected, last, last_said) = *mine.last().expect("not empty");
+    let first_selected = *selected.first().expect("not empty");
+    let last_selected = *selected.last().expect("not empty");
+    // a selected edge word the check did not hear has no times of its own: the splice takes it up to the heard neighbour
+    let first_unheard = first_expected != first_selected;
+    let last_unheard = last_expected != last_selected;
+    // a sound beside the selected words that no prepared word claims is part of that prepared word's sound when it says
+    // the same word again (a repetition the script does not have) or is another token of the same number one token of the
+    // text was heard as
+    let mut token_matched = vec![false; tokens.len()];
+    for &(_, j, _) in &matched {
+        token_matched[h[j].token] = true;
+    }
+    let token_words = |t: usize| h.iter().filter(|x| x.token == t).map(|x| x.word.clone()).collect::<Vec<_>>().join(" ");
+    let token_numeric = |t: usize| h.iter().filter(|x| x.token == t).all(|x| x.wild || x.word.chars().all(|c| c.is_ascii_digit()));
+    let numeric = |k: usize| prepared[k].word.chars().all(|c| c.is_ascii_digit());
+    let mut first_h = h[first].token;
+    let first_words = token_words(first_h);
+    while first_h > 0 && !token_matched[first_h - 1] && (token_words(first_h - 1) == first_words || (numeric(first_expected) && token_numeric(first_h - 1))) {
+        first_h -= 1;
+    }
+    let mut last_h = h[last].token;
+    let last_words = token_words(last_h);
+    while last_h + 1 < tokens.len() && !token_matched[last_h + 1] && (token_words(last_h + 1) == last_words || (numeric(last_expected) && token_numeric(last_h + 1))) {
+        last_h += 1;
+    }
+    let prev_end = tokens.iter().take(first_h).map(|(_, z)| *z).fold(0.0, f64::max);
+    let next_start = tokens.iter().skip(last_h + 1).map(|(s, _)| *s).fold(duration, f64::min);
+    // the selection takes the last spoken word: the tail of the take after it goes too, terminal punctuation or not - but
+    // the sounds the unselected text after the selection still asks for stay: a pause, an engine sound, a word
+    let suffix: String = text.chars().skip(to).collect();
+    let silent_suffix = !suffix.chars().any(|c| c.is_alphanumeric() || matches!(c, '<' | '[' | '*' | '+'));
+    let reaches_end = last_selected == prepared.len() - 1 && silent_suffix;
+    // the selection takes the first spoken word: the lead before it goes too, terminal punctuation or not - but the sounds
+    // the unselected text before the selection still asks for stay: a pause, an engine sound, a word
+    let prefix: String = text.chars().take(from).collect();
+    let silent_prefix = !prefix.chars().any(|c| c.is_alphanumeric() || matches!(c, '<' | '[' | '*' | '+'));
+    let starts_at_zero = first_selected == 0 && silent_prefix;
+    let (first_start, _) = tokens[first_h];
+    let (_, last_end) = tokens[last_h];
+    let from_s = if starts_at_zero {
+        0.0
+    } else if first_unheard {
+        prev_end.max(0.0)
+    } else {
+        (first_start - MARGIN).max(prev_end).max(0.0)
+    };
+    let to_s = if reaches_end {
+        duration
+    } else if last_unheard {
+        next_start.min(duration)
+    } else if last_said {
+        (last_end + MARGIN).min(next_start).min(duration)
+    } else {
+        next_start.min(duration)
+    };
+    if to_s - from_s < 0.05 {
+        return Span::NoWords;
+    }
+    Span::Time(from_s, to_s)
 }
 
 /// What to do with a take of `text` that failed `check`; `pause` is the longest pause the text asks for inside it and
@@ -216,7 +463,7 @@ pub fn splice(x: &[f32], sr: u32, edits: &[Edit], pieces: &std::collections::BTr
             Edit::Cut { from, to } => (at(*from), at(*to), Vec::new()),
             Edit::Revoice { sentence, from, to } => {
                 let mut p = pieces.get(sentence).cloned().unwrap_or_default();
-                if let (Some(t), Some(l)) = (take_lufs, crate::audio::loudness::integrated_lufs(&p, sr)) {
+                if let (Some(t), Some(l)) = (take_lufs, crate::audio::loudness::integrated_lufs(&p, sr).or_else(|| short_lufs(&p, sr))) {
                     let g = 10f64.powf((t - l) / 20.0) as f32;
                     p.iter_mut().for_each(|s| *s *= g);
                 }
@@ -232,6 +479,129 @@ pub fn splice(x: &[f32], sr: u32, edits: &[Edit], pieces: &std::collections::BTr
         cur = out;
     }
     cur
+}
+
+/// The loudness of a clip too short for the gated BS.1770 measure (under 400 ms): the same K-weighting and offset over
+/// its whole length, ungated. Kept here because a fragment's pieces are often shorter than the integrated gate.
+fn short_lufs(x: &[f32], sr: u32) -> Option<f64> {
+    if x.is_empty() || sr == 0 {
+        return None;
+    }
+    let hs = short_high_shelf(1681.9744509555319, 0.7071752369554196, 4.0, sr as f64);
+    let hp = short_high_pass(38.13547087613982, 0.5003270373253953, sr as f64);
+    let (mut shelf, mut pass) = (ShortBiquad::new(&hs), ShortBiquad::new(&hp));
+    let ms = x
+        .iter()
+        .map(|&v| {
+            let y = pass.next(shelf.next(v)) as f64;
+            y * y
+        })
+        .sum::<f64>()
+        / x.len() as f64;
+    if ms <= 1e-12 {
+        return None;
+    }
+    Some(-0.691 + 10.0 * ms.log10())
+}
+
+struct ShortBiquad {
+    c: [f64; 5],
+    x1: f64,
+    x2: f64,
+    y1: f64,
+    y2: f64,
+}
+
+impl ShortBiquad {
+    fn new(c: &[f64; 5]) -> Self {
+        ShortBiquad { c: *c, x1: 0.0, x2: 0.0, y1: 0.0, y2: 0.0 }
+    }
+
+    fn next(&mut self, xn: f32) -> f32 {
+        let [b0, b1, b2, a1, a2] = self.c;
+        let xn = xn as f64;
+        let yn = b0 * xn + b1 * self.x1 + b2 * self.x2 - a1 * self.y1 - a2 * self.y2;
+        self.x2 = self.x1;
+        self.x1 = xn;
+        self.y2 = self.y1;
+        self.y1 = yn;
+        yn as f32
+    }
+}
+
+fn short_high_shelf(fc: f64, q: f64, gain_db: f64, sr: f64) -> [f64; 5] {
+    let a = 10f64.powf(gain_db / 40.0);
+    let w0 = 2.0 * std::f64::consts::PI * fc / sr;
+    let (cw, sw) = (w0.cos(), w0.sin());
+    let alpha = sw / (2.0 * q);
+    let am = a - 1.0;
+    let ap = a + 1.0;
+    let sa = 2.0 * a.sqrt() * alpha;
+    let b0 = a * (ap + am * cw + sa);
+    let b1 = -2.0 * a * (am + ap * cw);
+    let b2 = a * (ap + am * cw - sa);
+    let a0 = ap - am * cw + sa;
+    let a1 = 2.0 * (am - ap * cw);
+    let a2 = ap - am * cw - sa;
+    [b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0]
+}
+
+fn short_high_pass(fc: f64, q: f64, sr: f64) -> [f64; 5] {
+    let w0 = 2.0 * std::f64::consts::PI * fc / sr;
+    let (cw, sw) = (w0.cos(), w0.sin());
+    let alpha = sw / (2.0 * q);
+    let b0 = (1.0 + cw) / 2.0;
+    let b1 = -(1.0 + cw);
+    let b2 = (1.0 + cw) / 2.0;
+    let a0 = 1.0 + alpha;
+    let a1 = -2.0 * cw;
+    let a2 = 1.0 - alpha;
+    [b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0]
+}
+
+/// `text` with the chars `from..to` (Unicode scalar indices) replaced by `phrase`; `None` when the range is not in it.
+pub fn replace_chars(text: &str, from: usize, to: usize, phrase: &str) -> Option<String> {
+    let count = text.chars().count();
+    if from > to || to > count {
+        return None;
+    }
+    let mut out: String = text.chars().take(from).collect();
+    out.push_str(phrase);
+    out.extend(text.chars().skip(to));
+    Some(out)
+}
+
+/// The asked char range `from..to` and the phrase that replaces it, widened to the whole words whose interval the range
+/// only cuts through: the take's audio is replaced word by word, so the phrase must say whole words too (`at` in `cat`
+/// replaced by `ot` gives the phrase `cot`, and the take's `cat` interval is what goes).
+pub fn whole_selection(text: &str, from: usize, to: usize, phrase: &str) -> (usize, usize, String) {
+    let chars: Vec<char> = text.chars().collect();
+    let len = chars.len();
+    let (asked_from, asked_to) = (from.min(len), to.min(len));
+    let (mut start, mut end) = (asked_from, asked_to);
+    if asked_from < asked_to {
+        let spans = expected_spans(text);
+        let inside = |t: usize| spans.iter().find(|(_, s, e)| *s < t && t < *e).map(|(_, s, e)| (*s, *e));
+        if let Some((s, _)) = inside(asked_from) {
+            start = s;
+        }
+        if let Some((_, e)) = inside(asked_to) {
+            end = e;
+        }
+    }
+    let mut wide: String = chars[start..asked_from].iter().collect();
+    wide.push_str(phrase);
+    wide.extend(chars[asked_to..end].iter());
+    (start, end, wide)
+}
+
+/// The part of a take the project keeps (`cut`) after the seconds `from..to` of it were replaced by `piece` seconds and
+/// the take's length changed by `delta`: the ends the edit did not touch keep their place, the ends inside it go to its
+/// edges.
+pub fn cut_after_splice(cut: Option<[f64; 2]>, from: f64, to: f64, piece: f64, delta: f64) -> Option<[f64; 2]> {
+    let [a, z] = cut?;
+    let kept = |t: f64, inside: f64| if t <= from { t } else if t >= to { t + delta } else { inside };
+    Some([kept(a, from), kept(z, from + piece)])
 }
 
 #[cfg(test)]

@@ -1252,3 +1252,16 @@ role-bad-id = « { $id } » ne peut pas être l'identifiant d'un rôle : jusqu'�
 role-unknown = Il n'y a pas de rôle « { $id } » dans le dossier des rôles.
 role-none = Aucun rôle n'est choisi : choisissez-en un d'abord dans Live.
 role-review-no-lines = Rien n'a encore été entendu de la personne dans ce rôle : tenez d'abord la conversation, puis demandez son bilan.
+
+speech-recording-edited = Le bloc a changé dans une autre fenêtre pendant l'import de l'enregistrement : rien n'a été conservé. Réessayez.
+speech-recording-no-text = Aucun mot n'a pu être reconnu dans l'enregistrement et le bloc resterait sans texte : rien n'a été conservé. Enregistrez plus clairement ou saisissez le texte au préalable.
+speech-fragment-no-take = Le bloc n'a pas de prise où mettre la phrase : doublez-le d'abord.
+speech-fragment-checking = Vérification de la prise à l'oreille pour retrouver ses mots…
+speech-fragment-voicing = Doublage de la phrase…
+speech-fragment-no-words = La prise n'a pas de temps de mots pour y placer la phrase : vérifiez-la à l'oreille, puis doublez la phrase.
+speech-fragment-shared-word = Le contrôle a entendu les caractères sélectionnés comme un seul mot : sélectionnez le mot entier.
+speech-fragment-context = La lecture de la phrase dépend du texte qui l'entoure : redoublez le bloc entier.
+speech-fragment-empty = La phrase est vide.
+speech-fragment-bad-range = Sélectionnez une phrase dans le texte du bloc.
+speech-fragment-stale = La prise a été doublée pour un autre texte : redoublez d'abord le bloc.
+speech-fragment-edited = Le bloc a changé dans une autre fenêtre pendant que la phrase était doublée : rien n'a été modifié. Doublez à nouveau la phrase.

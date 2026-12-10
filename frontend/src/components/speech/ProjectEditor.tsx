@@ -44,12 +44,13 @@ import LazyBlock from "./LazyBlock";
 const NOT_READY_SETTINGS: Record<string, string> = { no_key: "cloud:key", model_missing: "models", no_device: "models" };
 import { LAZY_FROM, showBlockRow } from "./blockRows";
 import { STATUS_FILTERS, visibleBlocks, type ReviewFilter, type StatusFilter } from "../../lib/blockFilter";
-import { duplicateBlocks, insertBlock, removeBlocks } from "../../lib/blockEdits";
+import { chapterVoiceEngine, chapterVoiceOf, duplicateBlocks, insertBlock, removeBlocks, setChapterVoice } from "../../lib/blockEdits";
 import { timelineOf, pauseAfter, pausePosition, seekProject } from "../../lib/transportTimeline";
 import { runCovers, playbackModel, skipTarget, QUEUE_POLL_MS, dropSkipped, pauseLeftNow, queueMove, startPause, type PauseWait } from "../../lib/playbackQueue";
 import { changedBlocks, withLiveBlocks, readContinuous, writeContinuous } from "../../lib/continuousPlayback";
 import VoicePicker from "./VoicePicker";
 import ProjectSettings from "./ProjectSettings";
+import FragmentRevoice from "./FragmentRevoice";
 import ProjectTextDialog from "./ProjectTextDialog";
 import ExportDialog from "./ExportDialog";
 import DictionaryDialog from "./DictionaryDialog";
@@ -232,6 +233,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const selected = selectedIds.filter((id) => liveBlockIds.has(id));
   const [recast, setRecast] = useState<{ speaker: string; to: string | null } | null>(null);
   const [anchor, setAnchor] = useState<string | null>(null);
+  const [fragment, setFragment] = useState<string | null>(null);
   const [textDialog, setTextDialog] = useState(false);
   const [menu, setMenu] = useState<{ left: number; top: number; id: string } | null>(null);
   // The player runs the book as one when asked: blocks with the project pauses between them, on one scale.
@@ -1329,8 +1331,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       }
     },
     release: () => releaseRow(b.id),
-    ownRef: async (file, whole) => { await flush(); await speechApi.setOwnRef(pid, b.id, file, whole).catch((e: unknown) => { throw new Error(errorText(e)); }); reload(); },
+    ownRef: async (file, whole, keep) => { await flush(); await speechApi.setOwnRef(pid, b.id, file, whole, keep).catch((e: unknown) => { throw new Error(errorText(e)); }); reload(); },
     setText: (text) => edit((p) => { const at = locate(p, b.id); if (at) p.chapters[at[0]].blocks[at[1]].text = text; return p; }),
+    fragment: () => void flush().then(() => setFragment(b.id)),
     // A take choice, a trim or a pin on a block the autoplay queue still plays takes the window's edit: its live copy
     // stands in for the snapshot's for that block, and the fresh takes of the blocks it did not touch stay.
     patch: (change) => {
@@ -1617,10 +1620,25 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
           {project.chapters.map((c) => {
             const shown = c.blocks.filter((b) => shownIds.has(b.id));
             if (!shown.length) return null;
+            const first = c.blocks[0];
+            const chapterVoice = chapterVoiceEngine(project, c);
             return (
             <SortableContext key={c.id} items={chapterItemIds.get(c.id) ?? []} strategy={verticalListSortingStrategy}>
             <section className="max-w-4xl mx-auto">
-              {project.chapters.length > 1 && <h2 className="mt-4 mb-2 text-[13px] font-semibold text-[var(--color-muted)]">{c.title || t("speech.chapter")}</h2>}
+              {project.chapters.length > 1 && (
+                <div className="mt-4 mb-2 flex flex-wrap items-center gap-2">
+                  <h2 className="text-[13px] font-semibold text-[var(--color-muted)]">{c.title || t("speech.chapter")}</h2>
+                  {first && !project.settings.one_voice && chapterVoice && (
+                    <>
+                      <span className="text-[11px] text-[var(--color-muted)]">{t("speech.chapterVoice")} <Hint text={t("speech.chapterVoiceHint")} /></span>
+                      <VoicePicker engine={chapterVoice} value={chapterVoiceOf(c)}
+                        onChange={(v) => edit((p) => { const chapter = p.chapters.find((x) => x.id === c.id); if (chapter) setChapterVoice(chapter, v); return p; })}
+                        inherit={t("speech.voiceAsCast")} label={t("speech.chapterVoice")}
+                        className="w-52 bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1 text-[11px]" />
+                    </>
+                  )}
+                </div>
+              )}
               <ol className="space-y-0.5">
                 {shown.map((b) => {
                   const index = blockIndex.get(b.id) ?? 0;
@@ -1731,6 +1749,11 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
           onClose={() => setRecast(null)} />
       )}
       {settings && <ProjectSettings project={project} onChange={edit} onClose={() => setSettings(false)} />}
+      {(() => {
+        const target = fragment ? blocks.find((b) => b.id === fragment) : null;
+        return target ? <FragmentRevoice pid={pid} block={target} engine={engineOf(project, target)} follow={(jobId) => followJob(jobId, "synth")}
+          onClose={() => setFragment(null)} onDone={() => { setFragment(null); reload(); }} onWarn={(message) => setJobError(message)} /> : null;
+      })()}
       {textDialog && <ProjectTextDialog hasBlocks={blocks.length > 0} onClose={() => setTextDialog(false)}
         onReplace={async (body) => { await replace(() => speechApi.replaceText(pid, body)); setTextDialog(false); setSelected([]); }} />}
       {comparing && blockList(project).some((b) => b.id === comparing) && (
