@@ -417,9 +417,11 @@ pub async fn fix(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(String,
     }
 }
 
-/// POST /projects/{pid}/blocks/{bid}/fragment {from, to, text} — `text` replaces the chars `from..to` (Unicode scalar
-/// indices) of the block's text and is voiced again in the block's voice and direction, put in place of the words it
-/// replaced in the active take by the word times the check heard; a job.
+/// POST /projects/{pid}/blocks/{bid}/fragment {from, to, text, expect_text?, expect_take?} — `text` replaces the chars
+/// `from..to` (Unicode scalar indices) of the block's text and is voiced again in the block's voice and direction, put in
+/// place of the words it replaced in the active take by the word times the check heard; a job. `expect_text`/`expect_take`
+/// name the text and active take the window measured the range on: a block changed while the job waited in the queue is
+/// refused. An agent that reads the block it passes the range for sends neither.
 pub async fn fragment(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(String, String)>, Json(body): Json<Value>) -> Response {
     if let Err(e) = crate::speech::load(&st.workspace, &pid) {
         return refuse(StatusCode::NOT_FOUND, "no_project", e);
@@ -427,6 +429,10 @@ pub async fn fragment(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(St
     let from = body.get("from").and_then(Value::as_u64).unwrap_or(0) as usize;
     let to = body.get("to").and_then(Value::as_u64).unwrap_or(0) as usize;
     let phrase = body.get("text").and_then(Value::as_str).unwrap_or("").to_string();
+    let source = body.get("expect_text").and_then(Value::as_str).map(|text| speech_jobs::FragmentSource {
+        text: text.to_string(),
+        take: body.get("expect_take").and_then(Value::as_u64).map(|n| n as u32),
+    });
     if to <= from || phrase.trim().is_empty() {
         return refuse(StatusCode::BAD_REQUEST, "bad_request", t!("speech-fragment-bad-range"));
     }
@@ -435,7 +441,7 @@ pub async fn fragment(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(St
     let bid2 = bid.clone();
     let job: jobs::JobFn = Box::new(move |progress: jobs::ProgressFn| {
         let cb = |ev: Value| progress(ev);
-        speech_jobs::revoice_range(&p, &pid2, &bid2, from, to, &phrase, &cb)
+        speech_jobs::revoice_range(&p, &pid2, &bid2, from, to, &phrase, source.as_ref(), &cb)
     });
     match st.jobs.enqueue(jobs::JobMeta::new(jobs::JobKind::Synth, Some(&pid)), job).await {
         Ok(job_id) => Json(json!({ "job_id": job_id })).into_response(),

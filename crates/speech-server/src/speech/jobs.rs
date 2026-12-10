@@ -1678,15 +1678,28 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
     Err(t!("speech-no-block", id = id.to_string()))
 }
 
+/// The block state the window measured the phrase range on: the chars name the selected words only while the block's
+/// text and active take are still these. An agent that reads the block it passes the range for sends `None`.
+#[derive(Clone, Debug)]
+pub struct FragmentSource {
+    pub text: String,
+    /// The active take when the range was selected; `None` when the block had none.
+    pub take: Option<u32>,
+}
+
 /// Re-voices only the words of the char range `from..to` (Unicode scalar indices into the block's text) of block `id`:
 /// `phrase` replaces those words of the text and is voiced in the block's voice and direction, then put in place of the
 /// words it replaced in the active take, by the word times recognition heard. A range that cuts a word takes the whole
 /// word. A take without those times is checked first; a take voiced for another text is refused; a better take becomes
 /// the active one, otherwise the take in place keeps its text as well. A text or take changed meanwhile (another window,
 /// an agent) is refused whole instead of overwritten.
-pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usize, phrase: &str, progress: &dyn Fn(Value)) -> Result<Value, String> {
+pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usize, phrase: &str, source: Option<&FragmentSource>, progress: &dyn Fn(Value)) -> Result<Value, String> {
     let project = crate::speech::load(&p.workspace, pid)?;
     let b = project.blocks().find(|b| b.id == id).cloned().ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
+    // the job may have waited in the queue: a text or take changed since its window measured the range moves the chars
+    if source.is_some_and(|s| s.text != b.text || s.take != b.active) {
+        return Err(t!("speech-fragment-edited"));
+    }
     if take_fix::replace_chars(&b.text, from, to, phrase).is_none() {
         return Err(t!("speech-fragment-bad-range"));
     }
@@ -2619,6 +2632,22 @@ mod tests {
         block.text = "Привет мир".into();
         block.active = Some(3);
         assert!(!fragment_on_same_take(&block, "k", "Привет мир", &old), "another take made active");
+    }
+
+    #[test]
+    fn a_fragment_whose_block_changed_while_it_waited_for_the_worker_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let pid = "pid";
+        let project = sp::from_text("Книга", "The cat sleeps.", "A");
+        let bid = project.chapters[0].blocks[0].id.clone();
+        crate::speech::save(&p.workspace, pid, &project).unwrap();
+        let same = FragmentSource { text: "The cat sleeps.".into(), take: None };
+        assert_ne!(revoice_range(&p, pid, &bid, 4, 7, "dog", Some(&same), &|_| {}).unwrap_err(), t!("speech-fragment-edited"), "the same block is not refused as edited");
+        let moved = FragmentSource { text: "One cat sleeps.".into(), take: None };
+        assert_eq!(revoice_range(&p, pid, &bid, 4, 7, "dog", Some(&moved), &|_| {}).unwrap_err(), t!("speech-fragment-edited"), "a text changed while the job waited");
+        let other_take = FragmentSource { text: "The cat sleeps.".into(), take: Some(1) };
+        assert_eq!(revoice_range(&p, pid, &bid, 4, 7, "dog", Some(&other_take), &|_| {}).unwrap_err(), t!("speech-fragment-edited"), "a take changed while the job waited");
     }
 
     #[test]

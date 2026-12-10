@@ -62,7 +62,7 @@ export default function FragmentRevoice({ pid, block, engine, follow, onClose, o
     try {
       const provider = CLOUD_ENGINE_NAMES[engine.split(":")[0]];
       if (provider && !(await askCloud("speech", provider))) return;
-      const { job_id } = await speechApi.fragmentVoice(pid, block.id, { from: charOffset(block.text, range[0]), to: charOffset(block.text, range[1]), text: phrase });
+      const { job_id } = await speechApi.fragmentVoice(pid, block.id, { from: charOffset(origin.text, range[0]), to: charOffset(origin.text, range[1]), text: phrase, expect_text: origin.text, expect_take: origin.active });
       const result = (await follow(job_id)) as { take?: number; active?: number | null; adopted?: boolean; passed?: boolean } | null;
       if (result?.adopted === false) {
         setError(t("speech.fragmentRevoiceKept"));
