@@ -384,7 +384,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
       )}
       <details open={howRead} onToggle={(e) => setHowRead(e.currentTarget.open)} className="rounded-md border border-[var(--color-border)] px-2 py-1.5">
         <summary className="cursor-pointer text-[11px] text-[var(--color-muted)]">{t("speech.howRead")} <Hint text={t("hint.howRead")} /></summary>
-        {howRead && <div className="mt-2"><PrepareView pid={pid} block={block.id} text={block.text} /></div>}
+        {howRead && <div className="mt-2"><PrepareView pid={pid} block={block.id} text={block.text} engine={engine} /></div>}
       </details>
       <details className="rounded-md border border-[var(--color-border)] px-2 py-1.5">
         <summary className="cursor-pointer text-[11px] text-[var(--color-muted)]">{t("speech.tagsTitle")} <Hint text={t("hint.tags")} /></summary>

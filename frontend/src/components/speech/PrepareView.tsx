@@ -13,7 +13,7 @@ const LAYER_TINT: Record<PrepLayer, string> = {
 };
 
 /** What synthesis will say for a block: the text the engine gets and every change of each layer, live as the text changes. */
-export default function PrepareView({ pid, block, text }: { pid: string; block: string; text: string }) {
+export default function PrepareView({ pid, block, text, engine }: { pid: string; block: string; text: string; engine?: string }) {
   const { t } = useTranslation();
   const [result, setResult] = useState<{ prepared: Prepared; stress_missing: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -22,13 +22,13 @@ export default function PrepareView({ pid, block, text }: { pid: string; block: 
     let live = true;
     const timer = window.setTimeout(() => {
       setBusy(true);
-      speechApi.prepare(text, pid, block).then(
+      speechApi.prepare(text, pid, block, engine).then(
         (r) => { if (live) { setResult(r); setError(null); } },
         (e: unknown) => { if (live) setError(errorText(e)); },
       ).finally(() => { if (live) setBusy(false); });
     }, 400);
     return () => { live = false; window.clearTimeout(timer); };
-  }, [pid, block, text]);
+  }, [pid, block, text, engine]);
 
   if (error) return <p role="alert" className="text-[11px] text-[var(--color-warn)]">{error}</p>;
   if (!result) return <Loader2 size={13} className="animate-spin text-[var(--color-muted)]" />;
