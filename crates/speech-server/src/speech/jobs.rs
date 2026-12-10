@@ -1725,6 +1725,13 @@ fn effective_voice(p: &SpeechPaths, project: &SpeechProject, b: &Block) -> Resul
 /// preparation or the block's own preparation of the retained part changed: a safe refusal instead of voicing a reading
 /// the saved text does not ask for. The phrase is always returned prepared, even when the block's preparation changes
 /// nothing, so the isolated phrase is never prepared again — a rule anchored to the whole text would match it alone.
+/// The markup state in force after the char `at`: the tempo and the delivery (Drama scopes, Higgs sentence tags) of the
+/// words that follow. A replacement must leave it as it found it, or the audio kept after the range would sound other than
+/// its text asks.
+fn outgoing(text: &str, at: usize) -> (f64, String, Vec<String>) {
+    (crate::text::markup::rate_at(text, at), crate::text::adapter::in_scopes("x", text, at), crate::text::adapter::sentence_tags_at(text, at))
+}
+
 fn prepared_in_context(p: &SpeechPaths, project: &SpeechProject, b: &Block, from: usize, to: usize, new_text: &str) -> Result<String, String> {
     let lang = project.lang_of(b);
     let stress = project.settings.auto_stress && crate::engines::stress::is_russian(&b.text, lang);
@@ -1824,6 +1831,12 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     let spoken = scene(phrase.trim());
     one.text = if (rate - 1.0).abs() > 1e-3 { format!("[rate:{rate}]{spoken}") } else { spoken };
     let new_text = take_fix::replace_chars(&b.text, from, to, &phrase).ok_or_else(|| t!("speech-fragment-bad-range"))?;
+    // the replacement must leave the markup in force after it as it found it: a rate or delivery tag it brings would make
+    // the retained suffix sound other than its text asks
+    let after_new = from + phrase.chars().count();
+    if outgoing(&b.text, to) != outgoing(&new_text, after_new) {
+        return Err(t!("speech-fragment-context"));
+    }
     // the phrase is voiced with the reading the corrected block gives it, its surrounding text included
     let middle = prepared_in_context(p, &project, &b, from, to, &new_text)?;
     let scoped = scene(&middle);
@@ -1849,8 +1862,8 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     let out_secs = out.len() as f64 / sr as f64;
     let clip = fit_cut.map_or(out_secs, |[a, z]| (z.min(out_secs) - a.max(0.0)).max(0.05));
     // the take's audio may already be accelerated: only the rest of the configured cap is left to this fit, and the saved
-    // stretch is the accumulated one
-    let already = old.fit_stretch.max(1.0);
+    // stretch is the accumulated one — unless the replacement leaves none of the source audio, which brings no history
+    let already = if replaced_all { 1.0 } else { old.fit_stretch.max(1.0) };
     let fitted = fit_to_cue_clip(&project, &b, out, clip, already)?;
     let stretch = fitted.stretch;
     let out = fitted.samples;
@@ -1909,6 +1922,10 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
         } else {
             // a pinned take kept the block: the corrected phrase has no take of its own to carry its text
             block.text = origin_text.clone();
+        }
+        // a take just made has not been approved: the block's approval was of other audio
+        if block.active == Some(n) {
+            block.review.clear();
         }
         Some((block.active, stayed_passed(block)))
     })?;
@@ -2870,6 +2887,13 @@ mod tests {
         let more = fit_to_cue_clip(&project, &block, long, 1.8, 1.25).unwrap();
         assert_eq!(more.stretch, 1.0, "1.25 of the 1.2 cap is spent already");
         assert!(more.over, "the cue cannot take another unit without passing the cap");
+    }
+
+    #[test]
+    fn a_replacement_must_leave_the_markup_state_after_it_as_it_found_it() {
+        assert_eq!(outgoing("The cat sleeps.", 7), outgoing("The dog sleeps.", 7), "same tempo and delivery after the words");
+        assert_ne!(outgoing("The cat sleeps.", 7), outgoing("The dog [rate:0.5] sleeps.", 18), "a rate tag in the phrase changes the rest");
+        assert_ne!(outgoing("Hi. The cat sleeps.", 11), outgoing("Hi. The cat <|style:whispering|> sleeps.", 32), "a sentence tag in the phrase changes the rest");
     }
 
     #[test]
