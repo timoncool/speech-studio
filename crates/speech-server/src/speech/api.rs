@@ -150,12 +150,7 @@ pub async fn create(State(st): State<AppState>, Json(body): Json<Value>) -> Resp
         } else {
             sp::from_text(&name, &text, &narrator)
         };
-        if project.chapters.is_empty() {
-            project.chapters.push(sp::Chapter { id: sp::new_id(), title: String::new(), blocks: vec![sp::Block { id: sp::new_id(), speaker: t!("speech-narrator"), ..Default::default() }] });
-        }
-        if project.chapters[0].blocks.is_empty() {
-            project.chapters[0].blocks.push(sp::Block { id: sp::new_id(), speaker: t!("speech-narrator"), ..Default::default() });
-        }
+        sp::ensure_first_block(&mut project, &narrator);
         project.settings.voice = voice;
         if let Some(l) = lang {
             project.settings.lang = l;

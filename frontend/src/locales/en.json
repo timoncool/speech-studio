@@ -1210,7 +1210,7 @@
     "splitMarkersHint": "A line starting with # opens a chapter named by the rest of the line; a line of --- opens an unnamed chapter. An export by chapters gives a file per chapter.",
     "splitLines": "Each line is a clip",
     "fromFiles": ".txt files",
-    "fromFilesHint": "A batch from text files: each file becomes a block named after it",
+    "fromFilesHint": "A batch from text files: each file becomes a chapter of its own; an export by chapters gives a file per source file",
     "perBlock": "Each block as a separate file (a batch)",
     "clipsDone": "Files made: {{n}}",
     "clipsToFolder": "Save all to a folder…",

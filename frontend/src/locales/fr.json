@@ -1210,7 +1210,7 @@
     "splitMarkersHint": "Une ligne commençant par # ouvre un chapitre nommé par le reste de la ligne ; une ligne --- ouvre un chapitre sans nom. L'export par chapitres donne un fichier par chapitre.",
     "splitLines": "Chaque ligne est un clip",
     "fromFiles": "Fichiers .txt",
-    "fromFilesHint": "Un lot de fichiers texte : chaque fichier devient un bloc à son nom",
+    "fromFilesHint": "Un lot de fichiers texte : chaque fichier devient un chapitre ; l'export par chapitres donne un fichier par fichier source",
     "perBlock": "Chaque bloc dans un fichier à part (lot)",
     "clipsDone": "Fichiers prêts : {{n}}",
     "clipsToFolder": "Tout enregistrer dans un dossier…",

@@ -1210,7 +1210,7 @@
     "splitMarkersHint": "Uma linha que começa com # abre um capítulo com o resto da linha como título; uma linha --- abre um capítulo sem título. A exportação por capítulos dá um arquivo por capítulo.",
     "splitLines": "Cada linha é um clipe",
     "fromFiles": "Arquivos .txt",
-    "fromFilesHint": "Um lote de arquivos de texto: cada arquivo vira um bloco com o seu nome",
+    "fromFilesHint": "Um lote de arquivos de texto: cada arquivo vira um capítulo; a exportação por capítulos dá um arquivo por arquivo de origem",
     "perBlock": "Cada bloco em um arquivo separado (lote)",
     "clipsDone": "Arquivos prontos: {{n}}",
     "clipsToFolder": "Salvar tudo em uma pasta…",
