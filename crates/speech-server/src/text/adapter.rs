@@ -125,6 +125,25 @@ pub const DRAMA_TAGS: [(&str, &[&str]); 2] = [
     ("scope", &["whisper", "slow", "emphasis"]),
 ];
 
+/// The Higgs sentence tags in force at char `from` of `text`: a tag at the start of its sentence colours the whole
+/// sentence, so a phrase voiced on its own inside that sentence would lose it. Tags of another sentence are not carried.
+pub fn sentence_tags_at(text: &str, from: usize) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let at = from.min(chars.len());
+    let start = chars[..at].iter().rposition(|c| matches!(c, '.' | '!' | '?' | '…' | '\n')).map_or(0, |i| i + 1);
+    let lead: String = chars[start..at].iter().collect();
+    ANGLE
+        .find_iter(&lead)
+        .filter_map(|m| {
+            let tag = m.as_str();
+            let h = HIGGS_TAG.captures(tag)?;
+            let category = h.get(1)?.as_str();
+            let value = h.get(2)?.as_str();
+            (HIGGS_SENTENCE_TAGS.contains(&category) || HIGGS_SENTENCE_TAGS.contains(&value)).then(|| tag.to_string())
+        })
+        .collect()
+}
+
 /// `phrase` wrapped in the Drama delivery scopes (`<whisper>…</whisper>`, `<slow>…</slow>`) open around the char `from`
 /// of `text`, outermost first: a phrase voiced on its own inside them would otherwise lose the delivery the block asks.
 pub fn in_scopes(phrase: &str, text: &str, from: usize) -> String {
@@ -296,6 +315,18 @@ mod tests {
         assert_eq!(in_scopes("dog", text, 19), "<slow><whisper>dog</whisper></slow>", "the scopes open around the phrase wrap it outermost first");
         assert_eq!(in_scopes("dog", "The cat sleeps", 4), "dog", "no scope, no wrapping");
         assert_eq!(in_scopes("dog", "<whisper>a</whisper> b", 21), "dog", "a scope closed before the phrase is not carried");
+    }
+
+    #[test]
+    fn the_higgs_sentence_tags_before_a_phrase_are_carried() {
+        let text = "<|style:whispering|>The cat sleeps. <|emotion:awe|>A dog.";
+        let at = |needle: &str| text[..text.find(needle).expect("the needle")].chars().count();
+        assert_eq!(sentence_tags_at(text, at("cat")), vec!["<|style:whispering|>".to_string()]);
+        assert_eq!(sentence_tags_at(text, at("dog")), vec!["<|emotion:awe|>".to_string()], "a tag of the previous sentence is not carried");
+        // a sound tag by place is no sentence tag, and text without tags carries none
+        let plain = "<|sfx:laughter|>Ha";
+        assert!(sentence_tags_at(plain, plain.find('H').expect("the word")).is_empty());
+        assert!(sentence_tags_at("The cat", 4).is_empty());
     }
 
     #[test]
