@@ -108,6 +108,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   // editor's own copy may still be behind the takes the run wrote.
   const autoplayFresh = useRef<SpeechProject | null>(null);
   useEffect(() => { latestProject.current = project; latestJob.current = job; savingNow.current = saving; }, [project, job, saving]);
+  // The read snapshot serves the autoplay queue only until the editor's own copy changes: a change notice, a save answer
+  // or an edit brings newer playback data (a chosen active take among it), and the queue must follow that, not the read.
+  useEffect(() => { autoplayFresh.current = null; }, [project]);
   // The player's setting is read before the editor's error state: a window whose storage refuses the read says why in
   // that state, and the setting then lasts for the session rather than being quietly off.
   const [storedContinuous] = useState(() => readContinuous(() => window.localStorage));
