@@ -25,10 +25,24 @@ describe("a row's deferred release", () => {
     expect(released).toEqual(["a"]);
   });
 
-  it("gives the row up at once when no press is in flight", () => {
+  it("gives the row up after the task its click asked from, unless a new press starts first", async () => {
     const released: string[] = [];
     rows.scheduleRowRelease("b", () => released.push("b"));
+    expect(released, "the click that asked for it is still being committed").toEqual([]);
+    await tick();
     expect(released).toEqual(["b"]);
+  });
+
+  it("suspends a release asked for outside a press when a new press starts", async () => {
+    const released: string[] = [];
+    rows.scheduleRowRelease("a", () => released.push("a"));
+    // The press starts before the deferred flush runs: the row must not leave under the held pointer.
+    pointer("pointerdown");
+    await tick();
+    expect(released).toEqual([]);
+    pointer("pointerup");
+    await tick();
+    expect(released).toEqual(["a"]);
   });
 
   it("keeps a release owed by an unfocused row through another press, and cancels it only explicitly", async () => {

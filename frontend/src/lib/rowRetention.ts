@@ -12,6 +12,18 @@ let pressed = false;
 let flushTimer: number | null = null;
 let watching = false;
 
+function armFlush() {
+  if (flushTimer !== null) return;
+  // The click of a press is dispatched after its pointerup, and a release asked for with no press waits for the commit
+  // its own click causes: the rows leave once the task that scheduled them has landed.
+  flushTimer = window.setTimeout(() => {
+    flushTimer = null;
+    const releases = [...pending.values()];
+    pending.clear();
+    for (const release of releases) release();
+  }, 0);
+}
+
 function onDown() {
   // A new press does not discard a release owed to a row that lost the focus meanwhile: that row cannot regain it by this
   // press's completion, and the row's own focus/keep path is what cancels a release the reader returned to. An armed
@@ -24,13 +36,8 @@ function onUp() {
   pressed = false;
   if (!pending.size) return;
   if (flushTimer !== null) window.clearTimeout(flushTimer);
-  // The click of this press is dispatched after its pointerup: the rows leave once it has landed.
-  flushTimer = window.setTimeout(() => {
-    flushTimer = null;
-    const releases = [...pending.values()];
-    pending.clear();
-    for (const release of releases) release();
-  }, 0);
+  flushTimer = null;
+  armFlush();
 }
 
 function watch() {
@@ -46,13 +53,13 @@ export function watchRowRelease() {
   watch();
 }
 
-/** Releases `id` when the pointer that moved the focus away completes; with no press in flight this is now. */
+/** Releases `id` when the pointer that moved the focus away completes; with no press in flight it waits for the task the
+ * request was made in, so the code that asked for it (and its focus check) sees the committed DOM and a press that starts
+ * before the flush suspends it. */
 export function scheduleRowRelease(id: string, release: () => void) {
   watch();
   pending.set(id, release);
-  if (pressed) return;
-  pending.delete(id);
-  release();
+  if (!pressed) armFlush();
 }
 
 export function cancelRowRelease(id: string) {

@@ -5,7 +5,7 @@ import { ArrowDown, ArrowUp, ChevronDown, Combine, Eye, EyeOff, GripVertical, Lo
 import { activeTake, cueTime, MARKERS, speechApi, VOICE_FX, withCase, type Block, type BlockState, type Marker, type QcCheck, type SpeechParams, type StressWord, type Take } from "../../lib/speech";
 import { askCloneTerms } from "../../lib/cloudConsent";
 import { named } from "../../lib/a11y";
-import { cancelRowRelease, registerRowPanel, rowHoldsFocus } from "../../lib/rowRetention";
+import { cancelRowRelease, registerRowPanel, rowHoldsFocus, scheduleRowRelease } from "../../lib/rowRetention";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import VoicePicker from "./VoicePicker";
@@ -286,7 +286,9 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
     return () => {
       window.removeEventListener("pointerdown", down, true);
       window.removeEventListener("pointerup", up, true);
-      cancelRelease();
+      // A row that unmounts because its block moved between chapters keeps its editor-level release: the replacement row
+      // is a new instance, and only the release still owed by the editor lets its block leave a filter that excludes it.
+      dropLocalRelease();
     };
   }, [cancelRelease, dropLocalRelease]);
   const take = activeTake(block);
@@ -491,12 +493,13 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
           a.focus();
           // A control that removes itself on its click — a cue or a word note taken off, a stress choice that settles
           // its word — takes the row's focus with it and its unmount emits no blur: the row would stay retained with
-          // nothing focused in it. Once the click has committed, the row gives its retention up unless the focus
-          // survives in the row, in its portaled panel, or the panel is open.
-          window.setTimeout(() => {
+          // nothing focused in it. The release goes through the shared pointer-completion lifecycle, so a new press
+          // suspends it instead of unmounting the row before that press's click lands; once the click has committed, the
+          // row gives its retention up unless the focus survives in the row, in its portaled panel, or the panel is open.
+          scheduleRowRelease(block.id, () => {
             if (panelEl.current || rowHoldsFocus(block.id)) return;
             a.release();
-          }, 0);
+          });
           return;
         }
         const picked = window.getSelection();
