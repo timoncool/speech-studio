@@ -13,6 +13,7 @@ mod engines;
 mod integrations;
 mod jobs;
 mod listening;
+mod model_storage;
 mod mcp;
 mod platform;
 mod setup;

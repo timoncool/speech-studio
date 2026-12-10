@@ -1,5 +1,5 @@
 use super::files::open_folder;
-use crate::{app, setup, AppState};
+use crate::{app, model_storage, setup, AppState};
 use crate::integrations::ytdlp;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -178,4 +178,15 @@ pub(super) async fn setup_import(State(st): State<AppState>, Json(body): Json<Va
         Err(e) => return internal_error(e),
     };
     Json(json!({ "imported": report.imported, "files": report.files, "errors": report.errors, "status": status })).into_response()
+}
+
+/// GET /setup/storage — where the models folder is now, free space, used bytes, and a move in progress.
+pub(super) async fn setup_storage(State(st): State<AppState>) -> Response {
+    model_storage::storage_status(State(st)).await
+}
+
+/// POST /setup/storage/move {target} — move the models folder (junction/symlink left behind), or {target:null}
+/// to bring it back into the studio folder. Refused while a download or a studio job is running.
+pub(super) async fn setup_storage_move(State(st): State<AppState>, Json(body): Json<model_storage::MoveRequest>) -> Response {
+    model_storage::storage_move(State(st), Json(body)).await
 }
