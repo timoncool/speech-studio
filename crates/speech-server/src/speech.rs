@@ -29,12 +29,14 @@ pub(crate) use preparation::{dictionary_counts, prepare_text, unknown_words, Pre
 mod naming;
 mod storage;
 mod validation;
+#[cfg(test)]
+mod dictionary_lifecycle_tests;
 pub(crate) use crate::platform::workspace::project_file as project_path;
 pub(crate) use project::KIND;
 pub(crate) use preparation::voice_tag;
 pub(crate) use live::{playback_level, rms};
 pub(crate) use say::is_echo;
-pub(crate) use storage::{attach_dictionary, edit, load, save};
+pub(crate) use storage::{attach_dictionary, edit, load, load_with_revision, save};
 pub(crate) use validation::validate;
 
 #[cfg(test)]

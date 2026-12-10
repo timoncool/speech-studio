@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, ArrowDown, ArrowUp, BookOpen, CheckCircle2, ChevronDown, Circle, Ear, FileUp, Loader2, Plus, SearchCheck, Trash2, X } from "lucide-react";
 import { newEntry, speechApi, type DictEntry, type DictKind, type SpeechProject, type UnknownWord } from "../../lib/speech";
@@ -103,6 +103,10 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
   const globalSave = useRef(deferredSave(600));
   const latestSaved = useRef(onSaved);
   useEffect(() => { latestSaved.current = onSaved; }, [onSaved]);
+  // Перевод нужен и ответу, пришедшему после смены языка: он берётся отсюда, чтобы сам запрос списка не зависел от
+  // личности переводчика и не перечитывался, заменяя несохранённую правку.
+  const translate = useRef(t);
+  useEffect(() => { translate.current = t; }, [t]);
   // словарь проекта приходит отдельным запросом: он бывает в сотню тысяч записей и не едет вместе с проектом
   const [projectEntries, setProjectEntries] = useState<DictEntry[] | null>(null);
   const dirtyProject = useRef(false);
@@ -131,13 +135,13 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
       // the list and the revision it was read at are accepted together: an answer older than the installed list is stale
       if (rev !== undefined && !acceptDictionaryRevision(pid, rev)) {
         if (attempt < 2) { await read(attempt + 1); return; }
-        setError(t("dict.changedElsewhere"));
+        setError(translate.current("dict.changedElsewhere"));
         return;
       }
       setProjectEntries(entries);
     };
     read(0).catch((e: unknown) => { if (request === listRequest.current) setError(errorText(e)); });
-  }, [pid, t]);
+  }, [pid]);
 
   useEffect(() => {
     speechApi.dictionary().then((r) => setGlobal(r.entries), (e: unknown) => setError(errorText(e)));
@@ -150,6 +154,9 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
     saveAttempt.current += 1;
     projectSave.current.cancel();
     dirtyProject.current = false;
+    // the live reference is dropped with the state, not after the next render: an import that answers before the render
+    // must see that the list is being replaced, not append to the one it replaces
+    projectEntriesNow.current = null;
     setProjectEntries(null);
     loadProjectDictionary();
   }, [loadProjectDictionary]);

@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import i18n from "./i18n";
 import { ApiError, projectRev } from "./api";
 import { speechApi, type SpeechProject } from "./speech";
@@ -77,7 +77,12 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
             // a queued edit is newer than the completed save: keep the read deferred until that edit is saved (refresh
             // checks the pending edit and never replaces it)
             if (timer.current) { refreshMissed.current = true; return; }
-            window.setTimeout(() => { if (!busy.current && !failed.current) loadRef.current(); }, 0);
+            window.setTimeout(() => {
+              // an edit can start waiting between this answer and the retry: the retry must not read over it
+              if (busy.current || failed.current) return;
+              if (timer.current) { refreshMissed.current = true; return; }
+              loadRef.current();
+            }, 0);
           }
           return;
         }
@@ -107,13 +112,19 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     setSaving(true);
     try {
       const { project: saved, rev } = await doc.put(pid, p, baseRev.current);
-      if (latest.current === p) { latest.current = saved; setProject(saved); }
-      else setProject((cur) => (cur ? doc.keep(cur, saved) : cur));
+      // only the save of the newest snapshot proves the newest edit persisted: an older save's success must not clear a
+      // newer edit's failure, or a read makes that unsaved edit look saved and replaces it
+      if (latest.current === p) {
+        latest.current = saved;
+        setProject(saved);
+        failed.current = false;
+        setError(null);
+      } else {
+        setProject((cur) => (cur ? doc.keep(cur, saved) : cur));
+      }
       // a read installed after this save started may already name a newer revision: the save's own answer cannot lower it
       if (rev !== undefined) baseRev.current = Math.max(baseRev.current ?? 0, rev);
-      failed.current = false;
       savedSeq.current += 1;
-      setError(null);
     } catch (e) {
       if (e instanceof ApiError && e.code === "project_changed") { failed.current = false; setError(i18n.t("speech.changedElsewhere")); load(); }
       else { failed.current = true; setError(errorText(e)); }

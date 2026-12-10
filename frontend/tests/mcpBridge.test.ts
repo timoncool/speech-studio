@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { WINDOW_ID } from "../src/lib/api";
+import { WINDOW_ID, acceptDictionaryRevision } from "../src/lib/api";
 import { PROJECT_CHANGED, SETTINGS_CHANGED, maskSecret, readPage, showChosenOptions, startBridge, takeArgs } from "../src/lib/mcpBridge";
 
 /** The stream the studio opens to the page, driven by the test. */
@@ -191,5 +191,22 @@ describe("what the agent reads of the page", () => {
   it("refuses unknown arguments by name", () => {
     expect(() => takeArgs("editor_seek", { secs: 3 }, ["seconds", "segment_id"])).toThrow("editor_seek does not take secs; it takes seconds, segment_id.");
     expect(takeArgs("editor_seek", { seconds: 3 }, ["seconds"])).toEqual({ seconds: 3 });
+  });
+});
+
+describe("the window meeting a restarted service", () => {
+  it("forgets the dictionary revisions the old service sequence named", async () => {
+    expect(acceptDictionaryRevision("p-restart", 7)).toBe(true);
+    // the service restarts: the open stream closes and the page subscribes again
+    const before = FakeStream.last!;
+    vi.useFakeTimers();
+    before.onerror?.();
+    await vi.advanceTimersByTimeAsync(2000);
+    vi.useRealTimers();
+    const reconnected = FakeStream.last!;
+    expect(reconnected).not.toBe(before);
+    await reconnected.send({ window: 7 });
+    // the new service begins its revisions at zero, and the window accepts a list read from it
+    expect(acceptDictionaryRevision("p-restart", 0)).toBe(true);
   });
 });

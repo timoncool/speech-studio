@@ -1,4 +1,4 @@
-﻿//! Speech project persistence; keeps the existing writer and revision ordering.
+//! Speech project persistence; keeps the existing writer and revision ordering.
 
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -35,6 +35,11 @@ static PUBLISH: std::sync::Mutex<()> = std::sync::Mutex::new(());
 fn read_dictionary(dir: &Path) -> Result<Option<Vec<Entry>>, String> {
     // wait for a save that is publishing its project and dictionary together: its rules are not current until it commits
     let _publishing = PUBLISH.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    read_dictionary_locked(dir)
+}
+
+/// The dictionary read by a caller that already holds `PUBLISH`: the rules are then the committed ones of that instant.
+fn read_dictionary_locked(dir: &Path) -> Result<Option<Vec<Entry>>, String> {
     const KEPT: usize = 4;
 
     let file = dictionary_file(dir);
@@ -132,7 +137,7 @@ fn remember_dictionary(file: &Path, digest: u64) {
     });
 }
 
-pub fn load(workspace: &Path, pid: &str) -> Result<SpeechProject, String> {
+fn load_unlocked(workspace: &Path, pid: &str) -> Result<SpeechProject, String> {
     if !is_pid(pid) {
         return Err(format!("bad project id {pid}"));
     }
@@ -148,9 +153,27 @@ pub fn load(workspace: &Path, pid: &str) -> Result<SpeechProject, String> {
     if v.get("kind").and_then(Value::as_str) != Some(KIND) {
         return Err(format!("project {pid} is not a speech project"));
     }
-    let mut project: SpeechProject = serde_json::from_value(v).map_err(|e| format!("{}: {e}", p.display()))?;
+    serde_json::from_value(v).map_err(|e| format!("{}: {e}", p.display()))
+}
+
+pub fn load(workspace: &Path, pid: &str) -> Result<SpeechProject, String> {
+    let mut project = load_unlocked(workspace, pid)?;
     attach_dictionary(workspace, pid, &mut project)?;
     Ok(project)
+}
+
+/// The project with the revision both it and its dictionary were read at, as one snapshot: a save publishing meanwhile is
+/// waited for, so an answer cannot pair a list with a revision that names a different content. The whole-project and
+/// dictionary GET routes use it for the revision they answer with.
+pub fn load_with_revision(workspace: &Path, pid: &str) -> Result<(SpeechProject, u64), String> {
+    let _publishing = PUBLISH.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut project = load_unlocked(workspace, pid)?;
+    if project.dictionary.is_empty() {
+        if let Some(entries) = read_dictionary_locked(&workspace.join(pid))? {
+            project.dictionary = entries;
+        }
+    }
+    Ok((project, crate::app::revision(pid)))
 }
 
 /// Дописать словарь проекта из отдельного файла в уже разобранный проект. Непустой словарь внутри проекта.json —

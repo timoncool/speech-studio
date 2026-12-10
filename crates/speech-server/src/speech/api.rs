@@ -226,10 +226,11 @@ pub async fn create(State(st): State<AppState>, Json(body): Json<Value>) -> Resp
     }
 }
 
-/// GET /projects/{pid} — проект Speech со статусами блоков (Listening — как записан).
+/// GET /projects/{pid} — проект Speech со статусами блоков (Listening — как записан). A Speech answer names the revision
+/// its project and its side dictionary were read at, as one snapshot.
 pub async fn get(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Response {
     let p = paths(&st);
-    let res = joined(tokio::task::spawn_blocking(move || -> Result<Value, (StatusCode, String)> {
+    let res = joined(tokio::task::spawn_blocking(move || -> Result<(Value, Option<u64>), (StatusCode, String)> {
         if !sp::is_pid(&pid) {
             return Err((StatusCode::BAD_REQUEST, format!("bad project id {pid}")));
         }
@@ -237,16 +238,23 @@ pub async fn get(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Res
         let text = std::fs::read_to_string(&file).map_err(|_| (StatusCode::NOT_FOUND, t!("speech-no-project", pid = pid.clone())))?;
         let v: Value = serde_json::from_str(&text).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{}: {e}", file.display())))?;
         if v.get("kind").and_then(Value::as_str) == Some(sp::KIND) {
-            let mut project: SpeechProject = serde_json::from_value(v).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-            crate::speech::attach_dictionary(&p.workspace, &pid, &mut project)
+            // the revision and both files are read under one publication guard: an answer cannot pair the rules and the
+            // revision of two different saves
+            let (project, rev) = crate::speech::load_with_revision(&p.workspace, &pid)
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-            return Ok(shown(&p, &project));
+            return Ok((shown(&p, &project), Some(rev)));
         }
-        Ok(v)
+        Ok((v, None))
     })
     .await);
     match res {
-        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Ok((v, rev))) => {
+            let mut response = Json(v).into_response();
+            if let Some(rev) = rev {
+                response.headers_mut().insert(crate::app::REV_HEADER, axum::http::HeaderValue::from(rev));
+            }
+            response
+        }
         Ok(Err((status, e))) => refuse(status, "no_project", e),
         Err(r) => r,
     }

@@ -1,4 +1,4 @@
-﻿//! The studio's window as an agent's second way in, next to the tools that call routes: the agent
+//! The studio's window as an agent's second way in, next to the tools that call routes: the agent
 //! works in the window the user watches. The page subscribes to a stream of commands (GET
 //! /mcp/window), executes each and posts its answer back by the command's id (POST
 //! /mcp/window/result); the window the person turned to last is the one asked (POST
@@ -293,8 +293,10 @@ pub(crate) async fn track(request: Request<Body>, next: Next) -> Response {
     }
     if (whole_project || dictionary) && response.status().is_success() {
         let shown = if method == Method::GET { before } else { outcome.saved_revision() };
+        // a read answers with the revision it read the project or its dictionary at, captured with the content as one
+        // snapshot; only an answer that names none is given the revision seen before the request
         if let Some(rev) = shown {
-            response.headers_mut().insert(REV_HEADER, HeaderValue::from(rev));
+            response.headers_mut().entry(REV_HEADER).or_insert(HeaderValue::from(rev));
         }
     }
     if method == Method::GET || method == Method::HEAD || method == Method::OPTIONS || !response.status().is_success() {

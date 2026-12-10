@@ -90,18 +90,25 @@ struct EntriesBody {
 }
 
 /// GET /projects/{pid}/dictionary — записи словаря проекта сверху вниз. Проект приходит окну без словаря, и он
-/// спрашивает его отдельно, когда окно словаря открыто: словарь бывает в сотню тысяч записей.
+/// спрашивает его отдельно, когда окно словаря открыто: словарь бывает в сотню тысяч записей. The answer names the
+/// revision both the rules and the project were read at, as one snapshot.
 async fn get_project_dictionary(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Response {
     let ws = st.workspace.clone();
     let done = joined(
-        tokio::task::spawn_blocking(move || -> Result<Vec<Entry>, (StatusCode, String)> {
+        tokio::task::spawn_blocking(move || -> Result<(Vec<Entry>, u64), (StatusCode, String)> {
             project_exists(&ws, &pid)?;
-            crate::speech::load(&ws, &pid).map(|project| project.dictionary).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))
+            let (project, rev) =
+                crate::speech::load_with_revision(&ws, &pid).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            Ok((project.dictionary, rev))
         })
         .await,
     );
     match done {
-        Ok(Ok(entries)) => Json(EntriesResponse { entries }).into_response(),
+        Ok(Ok((entries, rev))) => {
+            let mut response = Json(EntriesResponse { entries }).into_response();
+            response.headers_mut().insert(crate::app::REV_HEADER, axum::http::HeaderValue::from(rev));
+            response
+        }
         Ok(Err((status, e))) => dictionary_failure(status, e),
         Err(r) => r,
     }
@@ -543,6 +550,77 @@ mod tests {
         let (status, saved) = send(&app, local("PUT", "/projects/dict2/dictionary", Some(fresh), json!({ "entries": [{ "id": "e2", "find": "cat", "say": "kitten" }] }))).await;
         assert_eq!((status, saved["entries"][0]["id"].as_str()), (StatusCode::OK, Some("e2")));
         assert_eq!(crate::speech::load(&ws, "dict2").unwrap().dictionary[0].id, "e2");
+    }
+
+    #[tokio::test]
+    async fn a_project_dictionary_page_is_bound_to_the_revision_it_was_read_at() {
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new(root.path());
+        let ws = state.workspace.clone();
+        let mut project = crate::speech::from_text("P", "Hello", "Narrator");
+        project.dictionary = vec![Entry { id: "first".into(), find: "hello".into(), say: "hi".into(), ..Default::default() }];
+        crate::speech::save(&ws, "pages1", &project).unwrap();
+        let app = crate::build_router(state);
+        let window = |method: &str, uri: &str, rev: Option<u64>, body: Value| {
+            let mut made = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::HOST, "127.0.0.1:8797")
+                .header("x-speech-window", "window-pages")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            if let Some(rev) = rev {
+                made.headers_mut().insert("x-project-rev", rev.to_string().parse().unwrap());
+            }
+            made
+        };
+        // the page names the revision it was read at, so the next page and the save carry it back
+        let read = app.clone().oneshot(window("GET", "/projects/pages1/dictionary?rev=1", None, json!({}))).await.unwrap();
+        assert_eq!((read.status(), read.headers()["x-project-rev"].to_str().unwrap()), (StatusCode::OK, "1"));
+        // another window saves the list between pages: the page read at the old revision is refused, not paged anew
+        crate::speech::edit(&ws, "pages1", |project| {
+            project.dictionary = vec![
+                Entry { id: "second".into(), find: "cat".into(), say: "kitten".into(), ..Default::default() },
+                Entry { id: "third".into(), find: "dog".into(), say: "puppy".into(), ..Default::default() },
+            ];
+        })
+        .unwrap();
+        let stale_page = app.clone().oneshot(window("GET", "/projects/pages1/dictionary?rev=1", None, json!({}))).await.unwrap();
+        assert_eq!(stale_page.status(), StatusCode::CONFLICT);
+        let fresh_page = app.clone().oneshot(window("GET", "/projects/pages1/dictionary?rev=2", None, json!({}))).await.unwrap();
+        assert_eq!(fresh_page.status(), StatusCode::OK, "the page read at the current revision is served");
+        assert_eq!(fresh_page.headers()["x-project-rev"].to_str().unwrap(), "2");
+        // the project and its dictionary name the same revision, the one both were read at
+        let project_read = app.clone().oneshot(window("GET", "/projects/pages1", None, json!({}))).await.unwrap();
+        assert_eq!((project_read.status(), project_read.headers()["x-project-rev"].to_str().unwrap()), (StatusCode::OK, "2"));
+        let shown: Value = serde_json::from_slice(&to_bytes(project_read.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(shown["dictionary"], json!([]), "the project answer still carries no dictionary");
+        // a list assembled from the old page cannot replace the new one even with the same window's mark
+        let stale_save = app
+            .clone()
+            .oneshot(window(
+                "PUT",
+                "/projects/pages1/dictionary?rev=1",
+                None,
+                json!({ "entries": [{ "id": "assembled", "find": "x", "say": "x" }] }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(stale_save.status(), StatusCode::CONFLICT);
+        assert_eq!(crate::speech::load(&ws, "pages1").unwrap().dictionary.len(), 2, "the refused page does not change the rules");
+        let accepted = app
+            .clone()
+            .oneshot(window(
+                "PUT",
+                "/projects/pages1/dictionary?rev=2",
+                None,
+                json!({ "entries": [{ "id": "assembled", "find": "x", "say": "x" }] }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(accepted.status(), StatusCode::OK);
+        assert_eq!(crate::speech::load(&ws, "pages1").unwrap().dictionary[0].id, "assembled");
     }
 
     #[tokio::test]

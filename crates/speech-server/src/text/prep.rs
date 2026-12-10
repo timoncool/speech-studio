@@ -236,4 +236,19 @@ mod tests {
         assert_ne!(fingerprint("Привет, 5 мир", &opts(&entries), None), "");
         assert_ne!(fingerprint("Привет, мир", &opts(&entries), Some("tiny2")), "");
     }
+
+    #[test]
+    fn the_fingerprint_notices_a_rule_written_with_a_folding_mark() {
+        // the word is cut out of the original text, and the rule's hint folds the mark into the letter it matches: a
+        // changed answer for such a rule must invalidate an existing take's synthesis key
+        let rule = |say: &str| [Entry {
+            id: "e1".into(),
+            find: "\u{3b1}\u{345}".into(),
+            say: say.into(),
+            ..Default::default()
+        }];
+        let first = fingerprint("\u{3b1}\u{3b9}", &opts(&rule("альфа-йота")), None);
+        assert!(!first.is_empty(), "the rule fires in this text");
+        assert_ne!(first, fingerprint("\u{3b1}\u{3b9}", &opts(&rule("иота")), None));
+    }
 }

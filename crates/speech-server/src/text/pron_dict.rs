@@ -1,4 +1,4 @@
-﻿//! Словарь произношения: замены, которые меняют только текст для синтеза. Записи глобальные (файл студии) и
+//! Словарь произношения: замены, которые меняют только текст для синтеза. Записи глобальные (файл студии) и
 //! проекта; у каждой — скоуп (язык, голос, движок), тип (`word` — слово или фраза с `*` по краям, как DIC
 //! Balabolka; `regex` — регулярное выражение с `$N` и операторами регистра `\U \L \E \u \l`, как REX; `phonemes` —
 //! фонемы, где движок их принимает), учёт регистра и границ слова. Порядок явный: запись выше срабатывает первой,
@@ -151,6 +151,16 @@ fn word_runs(text: &str) -> impl Iterator<Item = &str> {
         .map(|found| found.as_str())
 }
 
+/// Слово вместе с комбинирующими знаками: знак, который сворачивается в букву (`α` + U+0345 — это `αι` для `(?i)`),
+/// продолжает слово, которое видит выражение, а `word_runs` обрезал бы его на знаке.
+fn marked_word_runs(text: &str) -> impl Iterator<Item = &str> {
+    static MARKED: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    MARKED
+        .get_or_init(|| regex::Regex::new(r"[\p{L}\p{N}][\p{L}\p{N}\p{M}]*").expect("the word-with-marks class is a valid expression"))
+        .find_iter(text)
+        .map(|found| found.as_str())
+}
+
 impl Compiled {
     /// Места записей, которые могут сработать в тексте: чьё слово в нём встретилось, и все записи без подсказки. Текст
     /// режется по словам до сворачивания регистра: нижний регистр `İ` — это `i` и точка, и границы слов стали бы не те,
@@ -158,10 +168,6 @@ impl Compiled {
     pub fn candidates(&self, text: &str) -> Vec<usize> {
         let mut found = self.others.clone();
         if !self.by_word.is_empty() || !self.wild.is_empty() {
-            // Г¤\u{301} or О± О±П…: a combined mark can fold into a letter, so the word the expression sees reaches past the plain
-            // word run; both the plain tokens and the run with its marks are looked up, never only one of them
-            static EXTENDED: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-            let extended = EXTENDED.get_or_init(|| regex::Regex::new(r"[\p{L}\p{N}][\p{L}\p{N}\p{M}]*").expect("the word-with-marks class is a valid expression"));
             let mut lookup = |word: &str| {
                 let folded = fold_key(word).into_owned();
                 // a mark that keeps its own identity in folding is a boundary for the expression: the same word without it
@@ -179,11 +185,11 @@ impl Compiled {
                     }
                 }
             };
-            for run in extended.find_iter(text) {
-                for word in word_runs(run.as_str()) {
+            for run in marked_word_runs(text) {
+                for word in word_runs(run) {
                     lookup(word);
                 }
-                lookup(run.as_str());
+                lookup(run);
             }
         }
         found.sort_unstable();
@@ -293,7 +299,9 @@ fn first_word(e: &Entry) -> Option<String> {
     if e.kind == "regex" || e.find.is_empty() || !e.whole_word {
         return None;
     }
-    let word = word_runs(&e.find).next().filter(|word| e.find.starts_with(*word))?;
+    // the word the expression starts with, marks included: a mark that folds into a letter is part of it (`α` + U+0345 is
+    // `αι` to the case-insensitive expression), and a hint cut at the mark would never be looked up for the folded text
+    let word = marked_word_runs(&e.find).next().filter(|word| e.find.starts_with(*word))?;
     // a hint is only safe when its letters fold one to one: an uppercase letter that expands to two (`ᾀ` -> `ἈΙ`) keeps a
     // different hint than the lowercase while the expression matches both, and the rule would never be looked up
     if !word.chars().all(simple_case) {
@@ -824,6 +832,20 @@ mod tests {
         // and the plain tokens of a run with marks are still looked up: a rule for `e` matches `e` + U+0301 as before
         let plain = e("word", "e", "е");
         assert_eq!(apply("e\u{301}", std::slice::from_ref(&plain), &ANY, false).text, "е\u{301}");
+    }
+
+    #[test]
+    fn a_rule_written_with_a_folding_mark_is_found_through_its_folded_hint() {
+        // `α` + U+0345 COMBINING GREEK YPOGEGRAMMENI and `αι` are one word to the case-insensitive expression: the mark
+        // folds to iota. The hint stored for the index must be that folded word, not the plain run that stops at the mark,
+        // or the rule is excluded from candidates before its expression runs.
+        let entry = e("word", "\u{3b1}\u{345}", "альфа-йота");
+        assert_eq!(apply("\u{3b1}\u{3b9}", std::slice::from_ref(&entry), &ANY, false).text, "альфа-йота");
+        assert_eq!(counts("\u{3b1}\u{3b9}", std::slice::from_ref(&entry)), [("\u{3b1}\u{345}".to_string(), 1)]);
+        // the written form still matches, and both forms select the same rule
+        assert_eq!(apply("\u{3b1}\u{345}", std::slice::from_ref(&entry), &ANY, false).text, "альфа-йота");
+        // the index hint is the folded word too: the plain run would end at the mark and never be looked up
+        assert_eq!(first_word(&entry), Some("\u{3b1}\u{3b9}".to_string()));
     }
 
     #[test]

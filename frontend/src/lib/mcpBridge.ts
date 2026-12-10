@@ -11,7 +11,7 @@
  */
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { domToJpeg } from "modern-screenshot";
-import { BASE, WINDOW_ID } from "./api";
+import { BASE, WINDOW_ID, resetDictionaryRevisions } from "./api";
 
 export type BridgeArgs = Record<string, unknown>;
 type Handler = (args: BridgeArgs) => unknown;
@@ -601,7 +601,12 @@ export function startBridge(): void {
         current = ours;
         reportFocus();
         // what changed while the stream was down is read now
-        if (reconnecting) changed({ changed: "everything" });
+        if (reconnecting) {
+          // the service restarted and begins its revisions again: a dictionary list accepted from the old sequence no
+          // longer names the new one, whether or not the dictionary panel is open to hear the notice itself
+          resetDictionaryRevisions();
+          changed({ changed: "everything" });
+        }
         return;
       }
       if (data.window !== ours || !data.command) return;
