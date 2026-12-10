@@ -966,6 +966,7 @@ fn take_language(project: &SpeechProject, b: &Block) -> String {
 /// The block's text prepared for its engine: `engine_text` is the words it is given, with the pauses and tempo the text
 /// asks for still in `text` (a sentence voiced again alone is prepared from its own written text). `stress` says whether
 /// the Russian stress model is applied: the voicing does it, a check must not need the model to judge audio it has.
+#[cfg(test)]
 fn prepared_text_of(p: &SpeechPaths, project: &SpeechProject, b: &Block, text: &str, stress: bool) -> Result<crate::text::prep::Prepared, String> {
     let entries = dictionary(p, project);
     preparation::prepare(text, &prep_opts(p, project, project.lang_of(b), project.engine_of(b), project.voice_of(b).as_deref(), &entries, stress))

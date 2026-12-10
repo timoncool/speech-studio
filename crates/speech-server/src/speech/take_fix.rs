@@ -107,6 +107,7 @@ fn align(e: &[(String, usize)], h: &[Heard]) -> Vec<(Option<usize>, Option<usize
 
 /// What to do with a take of `text` that failed `check`; `pause` is the longest pause the text asks for inside it and
 /// `tail_pause` the one it asks for after its last words, seconds.
+#[cfg(test)]
 pub fn plan(text: &str, lang: &str, check: &Check, duration: f64, pause: f64, tail_pause: f64) -> Plan {
     plan_from(text, text, lang, check, duration, pause, tail_pause)
 }
@@ -114,6 +115,7 @@ pub fn plan(text: &str, lang: &str, check: &Check, duration: f64, pause: f64, ta
 /// The same, with the words the check compared against separate from the written text: `alignment` is the engine's
 /// projection (markup, cues and stresses off), while `source` keeps the written sentences a damaged one is voiced again
 /// from, so the synthesis prepares a sentence once rather than over a twice-prepared one.
+#[cfg(test)]
 pub fn plan_from(alignment: &str, source: &str, lang: &str, check: &Check, duration: f64, pause: f64, tail_pause: f64) -> Plan {
     let alignment_sentences: Vec<String> = crate::speech::text::sentences(alignment).into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
     plan_projected(source, &alignment_sentences, lang, check, duration, pause, tail_pause)
