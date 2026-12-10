@@ -705,7 +705,10 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   // The actions of a block's right-click menu: what it does to the clicked block or to the whole selection.
   const menuIds = (): string[] => (menu ? (selected.includes(menu.id) ? selected : [menu.id]) : []);
   const openMenu = (id: string, x: number, y: number) => {
+    // The menu makes its block the selection, so the range a later Shift-click spans starts from it, not from the block
+    // selected before the menu opened.
     setSelected((cur) => (cur.includes(id) ? cur : [id]));
+    setAnchor(id);
     setMenu({ id, ...menuPlacement(x, y, window.innerWidth, window.innerHeight, currentUiZoom()) });
   };
   const cloneChosen = (ids: string[]) => {
