@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+﻿import { describe, expect, it } from "vitest";
 import { mergeRead } from "../src/lib/mergeRead";
 
 const take = (n: number, cut: [number, number] | null = null) => ({ n, file: `t${n}.flac`, cut, text: "фраза" });
@@ -159,6 +159,27 @@ describe("a read merged into a locally edited document", () => {
     expect(merged.cast_fx).toEqual({ Анна: "radio" });
   });
 
+  it("keeps a block the person changed while the server dropped it", () => {
+    const before = project("Книга", [{ id: "c1", blocks: [block("a", "Раз.", [take(1)])] }]);
+    const cur = structuredClone(before);
+    cur.chapters[0].blocks[0].text = "Раз, правка.";
+    const read = project("Книга", [{ id: "c1", blocks: [] }]);
+    const merged = mergeRead(before, cur, read);
+    expect(merged.chapters[0].blocks.map((b) => b.id)).toEqual(["a"]);
+    expect(merged.chapters[0].blocks[0].text).toBe("Раз, правка.");
+  });
+
+  it("merges a local edit of a block the server moved into a chapter the person did not touch", () => {
+    const before = project("Книга", [{ id: "c1", blocks: [block("a", "Раз.", [take(1)])] }, { id: "c2", blocks: [block("b", "Два.")] }]);
+    const cur = structuredClone(before);
+    cur.chapters[0].blocks[0].takes[0].cut = [0.1, 0.5];
+    const read = project("Книга", [{ id: "c1", blocks: [] }, { id: "c2", blocks: [block("b", "Два."), block("a", "Раз.", [take(1)])] }]);
+    const merged = mergeRead(before, cur, read);
+    expect(merged.chapters[0].blocks.map((b) => b.id)).toEqual([]);
+    expect(merged.chapters[1].blocks.map((b) => b.id)).toEqual(["b", "a"]);
+    expect(merged.chapters[1].blocks[1].takes[0].cut).toEqual([0.1, 0.5]);
+  });
+
   it("rebases a save queued before a job's take over the job's answer", () => {
     const before = project("Книга", [{ id: "c1", blocks: [block("a", "Раз.", [take(1)])] }]);
     const cur = { ...structuredClone(before), name: "Новая книга" };
@@ -168,5 +189,6 @@ describe("a read merged into a locally edited document", () => {
     expect(merged.chapters[0].blocks[0].takes.map((t) => t.n)).toEqual([1, 2]);
   });
 });
+
 
 

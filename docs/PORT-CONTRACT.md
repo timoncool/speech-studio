@@ -1,4 +1,4 @@
-# Port contract
+﻿# Port contract
 
 The HTTP surface of the studio: the routes the window and the local agents call. The map is not the code: the router
 is `build_router` in `crates/speech-server/src/app/router.rs`, re-exported as `speech_server::build_router`; it merges
@@ -213,11 +213,11 @@ so the window must read it again before saving.
 | GET | /projects/{pid}/auto-cast | router.rs |
 | POST | /projects/{pid}/blocks/{bid}/ab | router.rs |
 | POST | /projects/{pid}/blocks/{bid}/fix | router.rs |
-| POST | /projects/{pid}/blocks/{bid}/fragment | router.rs |
+| POST | /projects/{pid}/blocks/{bid}/fragment | router.rs (not in this branch yet: arrives with the block-fix branch) |
 | POST | /projects/{pid}/blocks/{bid}/ref | router.rs |
 | POST | /projects/{pid}/cast | router.rs |
 | POST | /projects/{pid}/check | router.rs |
-| GET, PUT | /projects/{pid}/dictionary | text_api.rs |
+| GET, PUT | /projects/{pid}/dictionary | text_api.rs (not in this branch yet: arrives with the paged-dictionary branch) |
 | POST | /projects/{pid}/dictionary/try | router.rs |
 | GET | /projects/{pid}/dictionary-counts | text_api.rs |
 | POST | /projects/{pid}/enrich | router.rs |
@@ -408,3 +408,4 @@ the unlabelled prose and defaults to the studio's narrator, never to the first d
 | GET | /voices/sample | router.rs |
 | POST | /voices/transcribe | router.rs |
 | POST | /voices/transcript | router.rs |
+

@@ -81,6 +81,8 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   const rebaseWanted = useRef(false);
   /** The merged read, called again when another job saved while it was on its way. */
   const reloadRef = useRef<() => void>(() => {});
+  /** The retry of a failed merged read: cancelled when the editor is gone, so it cannot save the old state afterwards. */
+  const rebaseTimer = useRef<number | null>(null);
   /** A whole-document request in flight (a text replaced as a whole): a save queued while it is on its way waits for its
    * answer, and the install of the answer drops it - it carries the state that request replaced. */
   const replacing = useRef<Promise<void> | null>(null);
@@ -92,6 +94,8 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   const counted = () => setHistory({ undo: past.current.length, redo: future.current.length });
 
   const load = useCallback(() => {
+    // an edit waits in a merged rebase: a plain read would install the disk state and drop it
+    if (rebase.current || rebaseWanted.current) { missed.current = true; return; }
     const at = epoch.current;
     const seen = latest.current;
     const started = ++read.current;
@@ -110,7 +114,8 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
             // the response carries the revision the merged document is now based on, so the next edit's save is taken;
             // the older undo/redo snapshots do not contain the server's part and would bring the old document back
             baseRev.current = projectRev(pid);
-            lastSaved.current = merged;
+            // the acknowledged base is what the server answered; the merged local part is not saved yet
+            lastSaved.current = p;
             past.current = [];
             future.current = [];
             counted();
@@ -127,7 +132,11 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     );
   }, [pid, doc]);
   useEffect(() => { past.current = []; future.current = []; load(); }, [load]);
-  useEffect(() => () => { past.current = []; future.current = []; }, []);
+  useEffect(() => () => {
+    past.current = [];
+    future.current = [];
+    if (rebaseTimer.current) { window.clearTimeout(rebaseTimer.current); rebaseTimer.current = null; }
+  }, []);
 
   /** Read the project again after this window's job saved while saves were queued: the job's take is in the answer, the
    * local edits are in the current state, and the queued snapshots (older than the job) would write it away - so the two
@@ -158,7 +167,8 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
         setProject(merged);
         setError(null);
         baseRev.current = projectRev(pid);
-        lastSaved.current = merged;
+        // the acknowledged base is what the server answered; the merged local part is not saved yet
+        lastSaved.current = p;
         // the server's part is in the merged state; the local edits may not be on the server yet
         if (current) persist.current();
         past.current = [];
@@ -172,7 +182,8 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
         rebase.current = false;
         rebaseWanted.current = true;
         setError(errorText(e));
-        window.setTimeout(() => { if (rebaseWanted.current) reloadRef.current(); }, 2000);
+        if (rebaseTimer.current) window.clearTimeout(rebaseTimer.current);
+        rebaseTimer.current = window.setTimeout(() => { if (rebaseWanted.current) reloadRef.current(); }, 2000);
       },
     );
   }, [pid, doc]);
@@ -220,6 +231,8 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
             // still needs its own merged save
             lastSaved.current = saved;
             rebaseWanted.current = true;
+            failed.current = false;
+            failure.current = null;
           }
         } catch (e) {
           if (e instanceof ApiError && e.code === "project_changed") {
@@ -264,21 +277,27 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
    * whose pause runs out), and an edit made while the last save runs can start a new timer without touching the queue:
    * the drain goes on until neither is left. */
   const settle = useCallback(async (): Promise<void> => {
-    // a merged read or the save of its state holds local edits the server has not seen: a whole-document request must wait
-    for (let waited = 0; (rebase.current || rebaseWanted.current) && waited < 200; waited += 1) {
-      await new Promise<void>((resolve) => { window.setTimeout(resolve, 50); });
-    }
-    if (rebase.current || rebaseWanted.current) throw new Error(i18n.t("speech.changedElsewhere"));
     // a failed save left an unsaved snapshot: a new attempt saves it again instead of replaying the cached failure
     if (failure.current) await save();
+    let spins = 0;
     for (;;) {
       if (timer.current) {
         await save();
-      } else {
-        const waited = pending.current;
-        await waited;
-        if (waited === pending.current && !timer.current) break;
+        continue;
       }
+      const waited = pending.current;
+      await waited;
+      if (waited !== pending.current || timer.current) continue;
+      // a merged read or the save of its state holds edits the server has not seen: a whole-document request must wait for
+      // it (the check runs after the drain, because a queued save may start the rebase while it completes)
+      if (rebase.current || rebaseWanted.current) {
+        spins += 1;
+        if (spins > 200) throw new Error(i18n.t("speech.changedElsewhere"));
+        if (!rebase.current && rebaseWanted.current) reloadRef.current();
+        await new Promise<void>((resolve) => { window.setTimeout(resolve, 50); });
+        continue;
+      }
+      break;
     }
     if (failure.current) throw new Error(failure.current);
   }, [save]);
@@ -378,6 +397,8 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
       if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
       latest.current = null;
       rebase.current = false;
+      rebaseWanted.current = false;
+      if (rebaseTimer.current) { window.clearTimeout(rebaseTimer.current); rebaseTimer.current = null; }
       setProject(null);
       setError(i18n.t("speech.projectGone"));
       return;
@@ -391,10 +412,10 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
       missed.current = true;
       // the merged read itself is on its way and reads the state current when it answers: it takes this save in
       if (rebase.current && rebaseReading.current) return;
+      // every queued save is older than this job now: its snapshot would write the job's take away over the same author's
+      // revision, so the queue and a merged save in it are dropped and the merged state is read and built again
+      epoch.current += 1;
       if (rebase.current) {
-        // the save of the merged state is queued or on its way: it is older than this job, so queued saves are dropped
-        // and the merged state is read and built again
-        epoch.current += 1;
         rebase.current = false;
         rebaseWanted.current = true;
       }
@@ -415,6 +436,9 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
 
   return { project, error, saving, edit, undo, redo, canUndo: history.undo > 0, canRedo: history.redo > 0, reload: load, clearHistory, install, replace, flush: save, flushStrict };
 }
+
+
+
 
 
 

@@ -1,4 +1,4 @@
-/**
+﻿/**
  * A three-way merge for a document the window edits locally while the studio (a job, an agent, another window) writes
  * it: `before` is the state a read started from, `cur` the state after the local edits, `read` the answer of that read.
  * A value left as `before` takes the server's newer `read`; a value changed locally is kept. Arrays of objects with an
@@ -172,6 +172,17 @@ function mergeArray(before: readonly unknown[], cur: readonly unknown[], read: r
     const value = image === undefined ? item : mergeValue(id ? context.before.get(id) : undefined, item, image, context);
     out.splice(afterNeighbour(cur, item) + 1, 0, value);
   }
+  // a block the person changed while the server dropped it: the correction is newer than the deletion, keep it rather than
+  // dropping it silently just because the server order did not visit it
+  for (const [key, item] of local) {
+    if (!old.has(key) || server.has(key)) continue;
+    // a whole chapter the server dropped goes with it; only a block the person changed is kept
+    if (objectLike(item) && Array.isArray(item.blocks)) continue;
+    if (same(item, old.get(key))) continue;
+    if (out.some((present) => keyOf(present) === key)) continue;
+    if (!belongsHere(idOf(item))) continue;
+    out.splice(afterNeighbour(cur, item) + 1, 0, item);
+  }
   // additions only the server made go after the read element they follow
   for (const item of read) {
     const key = keyOf(item);
@@ -192,8 +203,14 @@ function mergeValue(before: unknown, cur: unknown, read: unknown, context: Merge
     before = context.before.get(id) ?? before;
     read = context.read.get(id) ?? read;
   }
-  // nothing local changed since the read started: the server's value is the newer one
-  if (same(cur, before)) return read;
+  // nothing local changed since the read started: the server's value is the newer one - but a chapter copied as it is may
+  // hold a block the server moved into it that the person edited, so its blocks are merged before the copy
+  if (same(cur, before)) {
+    if (id && objectLike(cur) && Array.isArray(cur.blocks) && objectLike(read) && Array.isArray(read.blocks)) {
+      return { ...read, blocks: mergeArray(cur.blocks, cur.blocks, read.blocks, context, id) };
+    }
+    return read;
+  }
   if (same(cur, read)) return cur;
   if (Array.isArray(cur) && Array.isArray(read) && (before === undefined || Array.isArray(before))) {
     return mergeArray((before ?? []) as readonly unknown[], cur, read, context, owner);
@@ -219,3 +236,5 @@ function mergeValue(before: unknown, cur: unknown, read: unknown, context: Merge
   }
   return cur;
 }
+
+
