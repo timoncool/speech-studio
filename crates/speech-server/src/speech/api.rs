@@ -700,6 +700,8 @@ fn keep_recording(p: &SpeechPaths, pid: &str, bid: &str, file: &str, text: &str,
         let block = project.block_mut(bid).ok_or_else(|| t!("speech-no-block", id = bid.to_string()))?;
         block.text = text.to_string();
         block.own_ref = Some(reference);
+        // the kept recording is new audio of a new text: an approval of the block was of other words and other sound
+        block.review.clear();
         block.takes.push(take);
         if block.pinned.is_none() {
             block.active = Some(n);
@@ -826,6 +828,7 @@ mod take_tests {
         let pid = "pid";
         let mut project = sp::from_text("Книга", "Старый текст.", "Рассказчик");
         project.chapters[0].blocks[0].direction = "whisper".into();
+        project.chapters[0].blocks[0].review = "approved".into();
         let bid = project.chapters[0].blocks[0].id.clone();
         crate::speech::save(&p.workspace, pid, &project).unwrap();
         let sr = 24_000;
@@ -841,6 +844,7 @@ mod take_tests {
         assert_eq!(take.source, "own");
         assert_eq!(take.text, text);
         assert_eq!(take.direction, "whisper", "the take keeps the direction its key names");
+        assert!(block.review.is_empty(), "the kept recording of a new text is not approved");
         assert_eq!(take.key, speech_jobs::keys(&p, &project)[&bid], "the key names the text the block now has");
         assert_eq!(take.bytes, std::fs::metadata(speech_jobs::takes_dir(&p, pid).join(&take.file)).unwrap().len());
         assert_eq!(sp::status(block, &take.key), "ready", "a kept recording is not stale");
