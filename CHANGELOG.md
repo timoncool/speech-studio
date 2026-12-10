@@ -24,7 +24,6 @@ release notes on GitHub are taken from the release's section.
 - **Configurable zero-padding in exported filenames** — the order of exported chapters and parts is yours to set (ported from Tomosawa).
 - **Several voices are deleted at once** ([#52](https://github.com/timoncool/speech-studio/issues/52), [#53](https://github.com/timoncool/speech-studio/issues/53)): the library takes a selection of voices and deletes it after one confirmation — the same for one voice or fifty.
 - **The engine and model catalogue updates without a new release** — engines, runtimes and model weights are pinned in a signed remote catalogue: Settings → Models and engines shows its revision and the channel state, a click fetches a minisign-verified update and the downloads follow it at once, and a rollback returns the previous revision when one exists.
-- **A new voice catalogue of 1,600+ voices** on `nerualdreming/russia_voices` — the Voice Library filters by gender, age group and language, plays a sample of a voice before anything is downloaded, and a selection of voices downloads in one batch.
 - **A user guide and agent connection instructions** ([#62](https://github.com/timoncool/speech-studio/pull/62)) — `docs/USER-GUIDE.md` tells how a book is voiced end to end, and the agent panel walks through connecting an agent to the studio.
 
 ### Changed
