@@ -1088,7 +1088,7 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
             (false, Some(v)) if presets.contains(&v) => true,
             (false, Some(_)) => !clones_too,
         };
-        let own_ref = b.own_ref.as_ref().filter(|r| !r.file.is_empty() && !preset).cloned();
+        let own_ref = b.own_ref.as_ref().filter(|r| !r.file.is_empty() && !preset && !crate::engines::is_cloud(project.engine_of(&b))).cloned();
         let mut lib_reference: Option<Option<Vec<f32>>> = None;
         let mut own_ref_emb: Option<Vec<f32>> = None;
         let entries = dictionary(p, &project);
@@ -2266,19 +2266,20 @@ pub(crate) fn mark_checked(p: &SpeechPaths, pid: &str, checked: &[String], faile
     mark_checked_when(p, pid, checked, failed, None)
 }
 
-/// Mark a check on the blocks whose active take is still `only_active`: a take another window chose meanwhile keeps the
-/// block's status to itself, and the check and the status write are one transaction.
-pub(crate) fn mark_checked_if_active(p: &SpeechPaths, pid: &str, checked: &[String], failed: &[String], only_active: u32) -> Result<(), String> {
-    mark_checked_when(p, pid, checked, failed, Some(only_active))
+/// Mark a check on the blocks whose active take, text and synthesis key are still the checked ones: a take another window
+/// chose or a script it changed meanwhile keeps the block's status to itself, and the check and the status write are one
+/// transaction.
+pub(crate) fn mark_checked_if_active(p: &SpeechPaths, pid: &str, checked: &[String], failed: &[String], only_active: u32, checked_text: &str, checked_key: &str) -> Result<(), String> {
+    mark_checked_when(p, pid, checked, failed, Some((only_active, checked_text.to_string(), checked_key.to_string())))
 }
 
-fn mark_checked_when(p: &SpeechPaths, pid: &str, checked: &[String], failed: &[String], only_active: Option<u32>) -> Result<(), String> {
+fn mark_checked_when(p: &SpeechPaths, pid: &str, checked: &[String], failed: &[String], only: Option<(u32, String, String)>) -> Result<(), String> {
     crate::speech::edit(&p.workspace, pid, |fresh| {
         let keys = keys(p, fresh);
         for id in checked {
             let key = keys.get(id).cloned().unwrap_or_default();
             let Some(block) = fresh.block_mut(id) else { continue };
-            if only_active.is_some_and(|n| block.active != Some(n)) {
+            if only.as_ref().is_some_and(|(n, text, checked_key)| block.active != Some(*n) || block.text != *text || key != *checked_key) {
                 continue;
             }
             if !failed.contains(id) {

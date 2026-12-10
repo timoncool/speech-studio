@@ -278,10 +278,11 @@ answers `speech-fragment-edited` instead of saving a take fitted for other audio
 
 #### Block recording
 
-`POST /projects/{pid}/blocks/{bid}/ref` is a multipart form: the `file` field is the clip, `text` its transcript (empty —
-recognised), `whole` keeps the clip's speech as the whole text of the block, and `keep` puts the clip itself into the
-block as a take of the text it brings: the take's key names the block's new text, and a phrase voiced later goes over the
-kept recording. The extraction and recognition take a while and the editor stays writable: a block whose text, active take
+`POST /projects/{pid}/blocks/{bid}/ref` is a multipart form: the `file` field is the clip and `text` its transcript (empty —
+recognised). `whole` uses the entire clip as the synthesis context (without it only its beginning, up to the reference
+length limit, is used); it does not change the block's script. `keep` puts the clip itself into the block as a take of the
+text it brings: the take's key names the block's new text, that transcript becomes the block's text, and a phrase voiced
+later goes over the kept recording. The extraction and recognition take a while and the editor stays writable: a block whose text, active take
 or key changed meanwhile is refused with `speech-recording-edited` instead of overwritten. The kept take is written and
 recognised in the global job worker, which owns the models, so an upload beside a running synthesis cannot unload its
 engine; the POST answers when that job is done, and a failed keep answers `bad_ref` with the job's error.
