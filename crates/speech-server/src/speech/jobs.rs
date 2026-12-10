@@ -863,8 +863,10 @@ fn voice_norm(project: &SpeechProject, voice: Option<&str>) -> crate::audio::fla
         }) {
             if let Some(s) = q.speech_secs.filter(|_| syl >= 6) {
                 // the recorded speech length counted the pauses the text wrote inside the take, while the syllables of
-                // the baseline are the words alone: the pace of the voice is the words' own
-                let s = (s - pauses.inner_s).max(0.1);
+                // the baseline are the words alone: the pace of the voice is the words' own. Only silence the synthesis
+                // inserts is in the audio: an ellipsis asks for a pause without writing one, and subtracting its timing
+                // allowance would teach a faster voice than the take has.
+                let s = (s - pauses.inserted_inner_s).max(0.1);
                 rate_all.push(s / syl as f64);
                 if same {
                     rate_v.push(s / syl as f64);
@@ -978,6 +980,13 @@ fn prepared_text_of(p: &SpeechPaths, project: &SpeechProject, b: &Block, text: &
 /// and a repair by sentence would then voice words the checked take never said.
 fn sentence_projections_add_up(projected: &[String], whole: &str) -> bool {
     projected.join(" ") == whole
+}
+
+/// Whether a projection mismatch must abandon a sentence repair: only a plan that voices a sentence again depends on the
+/// sentence words, while a plan that only cuts the existing sound does not.
+fn projection_mismatch_needs_whole(projected: &[String], whole: &str, edits: &[crate::speech::take_fix::Edit]) -> bool {
+    !sentence_projections_add_up(projected, whole)
+        && edits.iter().any(|e| matches!(e, crate::speech::take_fix::Edit::Revoice { .. }))
 }
 
 /// The text the engine is given for a block (`text` is the block's text or the text a take was made from): markup, the
@@ -1716,8 +1725,9 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
     let mut plan = crate::speech::take_fix::plan_projected(&b.text, &projected, &lang, &qc, old.duration, pauses.max_s, pauses.trailing_s);
     // the check judged the sound against the block's own projection: a sentence prepared alone may be given words the
     // block was not (a rule anchored to the block's start, a label only a line's start has), and voicing it alone would
-    // say words the checked take never did — such a repair is the whole block voiced again
-    if !sentence_projections_add_up(&projected, &whole) {
+    // say words the checked take never did — such a repair is the whole block voiced again. A plan that only cuts the
+    // existing sound does not depend on those sentence words and is kept.
+    if projection_mismatch_needs_whole(&projected, &whole, &plan.edits) {
         plan.whole = true;
         plan.edits.clear();
     }
@@ -1732,7 +1742,13 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
                 let mut one = b.clone();
                 one.text = plan.sentences[*sentence].clone();
                 let (samples, _, _) = synth_block(p, pid, &project, &one, old.n)?;
-                pieces.insert(*sentence, crate::audio::trim::trim_edges(&samples, SR).0);
+                let (mut piece, _) = crate::audio::trim::trim_edges(&samples, SR);
+                // the written pause after the last words belongs to the take's text: replacing the last sentence through
+                // the end of the take must keep it, or the recheck subtracts silence the spliced audio no longer carries
+                if *sentence + 1 == plan.sentences.len() && pauses.trailing_s > 0.0 {
+                    piece.extend(std::iter::repeat_n(0.0, (SR as f64 * pauses.trailing_s) as usize));
+                }
+                pieces.insert(*sentence, piece);
             }
         }
         let tmp = tempfile::Builder::new().prefix("fix-").tempdir().map_err(|e| e.to_string())?;
@@ -2943,6 +2959,16 @@ mod tests {
             !sentence_projections_add_up(&projected, &whole),
             "the sentence words are not the block's: a repair by sentence would say words the checked take never did"
         );
+        // only a plan that voices a sentence again depends on those words: a cut of the existing sound is kept
+        assert!(
+            !projection_mismatch_needs_whole(&projected, &whole, &[crate::speech::take_fix::Edit::Cut { from: 1.0, to: 2.0 }]),
+            "a cut-only plan does not depend on the sentence projection"
+        );
+        assert!(projection_mismatch_needs_whole(
+            &projected,
+            &whole,
+            &[crate::speech::take_fix::Edit::Revoice { sentence: 1, from: 1.0, to: 2.0 }]
+        ));
     }
 
     #[test]
@@ -3025,6 +3051,22 @@ mod tests {
         project.chapters = vec![sp::Chapter { id: "c".into(), title: String::new(), blocks: vec![b] }];
         let rate = voice_norm(&project, None).secs_per_syllable.expect("the voice has a pace");
         assert!((rate - 0.25).abs() < 1e-9, "the written 3 s of silence is not part of the words' pace: {rate}");
+    }
+
+    #[test]
+    fn the_voice_pace_baseline_does_not_subtract_an_ellipsis_allowance() {
+        // an ellipsis asks for a pause in the checks but writes no silence in the sound: subtracting its 0.8 s allowance
+        // from five takes with three ellipses each would teach a ten-times faster voice
+        let text = "Ну... да... и... всё.";
+        let mut project = SpeechProject::default();
+        project.settings.auto_stress = false;
+        let mut b = Block { id: "b".into(), text: text.into(), ..Default::default() };
+        for n in 1..=5 {
+            b.takes.push(Take { n, text: text.into(), qc: Some(crate::audio::qc::Check { speech_secs: Some(2.0), syllables: Some(8), ..Default::default() }), ..Default::default() });
+        }
+        project.chapters = vec![sp::Chapter { id: "c".into(), title: String::new(), blocks: vec![b] }];
+        let rate = voice_norm(&project, None).secs_per_syllable.expect("the voice has a pace");
+        assert!((rate - 0.25).abs() < 1e-9, "an ellipsis writes no silence to subtract: {rate}");
     }
 
     #[test]
