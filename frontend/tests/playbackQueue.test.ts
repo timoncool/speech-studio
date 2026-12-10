@@ -1,0 +1,30 @@
+import { describe, expect, it } from "vitest";
+import { queueMove } from "../src/lib/playbackQueue";
+import type { BlockState } from "../src/lib/speech";
+
+const pending: BlockState = "pending";
+const ready: BlockState = "ready";
+
+describe("what the queue does with its head when nothing sounds", () => {
+  it("waits while a voicing run may still give the head its take, instead of leaving the queue with no timer", () => {
+    // Regression: the queue used to look once and, with the block not voiced yet, neither move nor reschedule — a run
+    // that finished a moment later never started the next block.
+    expect(queueMove({ state: pending, hasTake: false }, true)).toBe("wait");
+    expect(queueMove({ state: "stale", hasTake: true }, true)).toBe("wait");
+    // The run voices that block: the next look plays it.
+    expect(queueMove({ state: ready, hasTake: true }, true)).toBe("play");
+  });
+
+  it("plays a ready block and drops one that is gone or skipped", () => {
+    expect(queueMove({ state: ready, hasTake: true }, false)).toBe("play");
+    expect(queueMove(null, false)).toBe("skip");
+    expect(queueMove({ state: "skipped", hasTake: false }, true)).toBe("skip");
+  });
+
+  it("stops when the head has no take and nothing is voicing it", () => {
+    expect(queueMove({ state: pending, hasTake: false }, false)).toBe("stop");
+    expect(queueMove({ state: "failed", hasTake: false }, false)).toBe("stop");
+    expect(queueMove({ state: ready, hasTake: false }, false)).toBe("stop");
+    expect(queueMove({ state: ready, hasTake: false }, true)).toBe("wait");
+  });
+});

@@ -44,6 +44,7 @@ import LazyBlock from "./LazyBlock";
 const NOT_READY_SETTINGS: Record<string, string> = { no_key: "cloud:key", model_missing: "models", no_device: "models" };
 import { LAZY_FROM, showBlockRow } from "./blockRows";
 import { timelineOf, seekProject } from "../../lib/transportTimeline";
+import { QUEUE_POLL_MS, queueMove } from "../../lib/playbackQueue";
 import { STATUS_FILTERS, visibleBlocks, type ReviewFilter, type StatusFilter } from "../../lib/blockFilter";
 import { duplicateBlocks, insertBlock, removeBlocks } from "../../lib/blockEdits";
 import VoicePicker from "./VoicePicker";
@@ -70,6 +71,9 @@ function locate(p: SpeechProject, id: string): [number, number] | null {
   return null;
 }
 
+/** A slider drag sends many moments: a seek restarts the take it lands in, so the player follows the latest one only. */
+const SEEK_THROTTLE_MS = 120;
+
 const WIDE = "(min-width: 1280px)";
 /** The stored row-retention list prunes ids whose blocks were deleted (the Delete key handler runs before it is declared). */
 const FORGET_ROWS = "speech:forget-rows";
@@ -89,11 +93,12 @@ function pausedBeforeStart(e: unknown): boolean {
 
 export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: () => void }) {
   const { t, i18n } = useTranslation();
-  const { project, error, saving, edit, undo, redo, canUndo, canRedo, flush, reload } = useSpeechProject(pid);
+  const { project, error, saving, edit, undo, redo, canUndo, canRedo, flush, reload, pending } = useSpeechProject(pid);
   const [job, setJob] = useState<{ id: string; ids: string[] | null } | null>(null);
   const latestProject = useRef(project);
   const latestJob = useRef(job);
-  useEffect(() => { latestProject.current = project; latestJob.current = job; }, [project, job]);
+  const savingNow = useRef(saving);
+  useEffect(() => { latestProject.current = project; latestJob.current = job; savingNow.current = saving; }, [project, job, saving]);
   const [jobError, setJobError] = useState<string | null>(null);
   const [playing, setPlaying] = useState<string | null>(null);
   const [playingTake, setPlayingTake] = useState<number | null>(null);
@@ -188,6 +193,8 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   // The player runs the book as one when asked: blocks with the project pauses between them, on one scale.
   const [continuous, setContinuous] = useState(() => { try { return window.localStorage.getItem("speech.continuous") === "1"; } catch { return false; } });
   const lastPlayed = useRef<Block | null>(null);
+  const seekTimer = useRef<number | null>(null);
+  const seekWanted = useRef<number | null>(null);
 
   const [synthQueue, setQueueList] = useState<QueuedSynth[]>([]);
   const [queueOpen, setQueueOpen] = useState(false);
@@ -295,7 +302,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const stateOf = (b: Block): BlockState => project?.status?.[b.id]?.state ?? "pending";
   const transportBlocks = useMemo<TransportBlock[]>(() => blocks.map((b) => {
     const take = project?.status?.[b.id]?.state === "ready" ? activeTake(b) : null;
-    return { id: b.id, speaker: b.speaker, text: b.text, duration: take ? take.duration : null, pauseAfter: b.pause_ms };
+    // The player sounds the part of the take the block keeps: a take whose edges were moved counts from its cut.
+    const duration = take ? (take.cut ? Math.max(0, take.cut[1] - take.cut[0]) : take.duration) : null;
+    return { id: b.id, speaker: b.speaker, text: b.text, duration, pauseAfter: b.pause_ms };
   }), [blocks, project]);
   const timeline = useMemo(
     () => timelineOf(transportBlocks, { pause_same_ms: project?.settings.pause_same_ms ?? 300, pause_switch_ms: project?.settings.pause_switch_ms ?? 600 }, continuous),
@@ -306,21 +315,31 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     try { window.localStorage.setItem("speech.continuous", next ? "1" : "0"); } catch { /* a window without storage keeps it for the session */ }
     return next;
   });
-  /** Jumps to a moment of the continuous player's scale: the block that holds it plays from its offset on. */
+  /** Jumps to a moment of the continuous player's scale: the block that holds it plays from its offset on. A drag sends
+   * many moments, so the take restarts for the latest one rather than for every step of the slider. */
   const seekToProject = (at: number) => {
-    const hit = seekProject(timeline.entries, Math.max(0, at));
-    if (!hit) return;
-    const order = blocks.map((b) => b.id);
-    const from = order.indexOf(hit.id);
-    if (from < 0) return;
-    const block = blocks[from];
-    if (!activeTake(block)) {
-      const next = blocks.slice(from).find((b) => activeTake(b));
-      if (next) playBlock(next, order.slice(order.indexOf(next.id) + 1));
-      return;
-    }
-    playBlock(block, order.slice(from + 1), undefined, hit.offset);
+    seekWanted.current = Math.max(0, at);
+    if (seekTimer.current !== null) return;
+    seekTimer.current = window.setTimeout(() => {
+      seekTimer.current = null;
+      const goal = seekWanted.current;
+      seekWanted.current = null;
+      if (goal === null) return;
+      const hit = seekProject(timeline.entries, goal);
+      if (!hit) return;
+      const order = blocks.map((b) => b.id);
+      const from = order.indexOf(hit.id);
+      if (from < 0) return;
+      const block = blocks[from];
+      if (!activeTake(block)) {
+        const next = blocks.slice(from).find((b) => activeTake(b));
+        if (next) playBlock(next, order.slice(order.indexOf(next.id) + 1));
+        return;
+      }
+      playBlock(block, order.slice(from + 1), undefined, hit.offset);
+    }, SEEK_THROTTLE_MS);
   };
+  useEffect(() => () => { if (seekTimer.current !== null) window.clearTimeout(seekTimer.current); }, []);
 
   const counts = blocks.reduce<Record<string, number>>((acc, b) => { const s = stateOf(b); acc[s] = (acc[s] ?? 0) + 1; return acc; }, {});
   // A row the reader is working in stays drawn whatever the filter says of its block: a status the save brings in must
@@ -465,7 +484,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     },
   });
 
-  const stopAudio = useCallback(() => { audio.current?.pause(); setPlaying(null); setPaused(false); setQueue([]); }, []);
+  // A stop ends the run of blocks: a new listen starts with no pause, not with the pause after the block that played
+  // in the previous one.
+  const stopAudio = useCallback(() => { audio.current?.pause(); setPlaying(null); setPaused(false); setQueue([]); lastPlayed.current = null; }, []);
   const pauseAudio = () => { if (!playing) return; audio.current?.pause(); setPaused(true); };
   const pauseLatest = useRef(pauseAudio);
   useEffect(() => { pauseLatest.current = pauseAudio; });
@@ -541,19 +562,23 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   }, [queue]);
   useEffect(() => {
     if (playing || !queue.length) return;
-    // The next block plays at once, or after the pause the project gives between these two when the player is continuous.
-    const delay = continuous ? Math.max(0, continuousPause()) : 0;
-    const advance = () => {
+    // The next block plays once the pause the project gives between the two has passed when the player is continuous.
+    // While a voicing run may still give that block its take the queue looks at its head again instead of stopping:
+    // the head has no timer of its own otherwise, and the queue would stall until something else moved it.
+    const pause = continuous ? Math.max(0, continuousPause()) : 0;
+    let timer = 0;
+    const tick = () => {
       const p = latestProject.current;
       if (!p) return;
       const [next, ...rest] = queue;
       const b = blockList(p).find((x) => x.id === next);
-      const state = b ? p.status?.[b.id]?.state : undefined;
-      if (b && state === "ready" && activeTake(b)) playBlock(b, rest);
-      else if (!b || state === "skipped") setQueue(rest);
-      else if (!latestJob.current) setQueue([]);
+      const move = queueMove(b ? { state: p.status?.[b.id]?.state ?? "pending", hasTake: !!activeTake(b) } : null, !!latestJob.current);
+      if (move === "play" && b) playBlock(b, rest);
+      else if (move === "skip") setQueue(rest);
+      else if (move === "stop") setQueue([]);
+      else timer = window.setTimeout(tick, QUEUE_POLL_MS);
     };
-    const timer = delay > 0 ? window.setTimeout(advance, delay) : (window.setTimeout(advance, 0) as number);
+    timer = window.setTimeout(tick, pause);
     return () => window.clearTimeout(timer);
   }, [playing, queue, playBlock, continuous, continuousPause]);
 
@@ -574,7 +599,11 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       await followJob(job_id, "synth");
       // The project can ask for the result to sound once the run ends: the block it voiced, or the whole book from the
       // first block that got a take. Nothing is started when nothing was voiced.
-      const p = latestProject.current;
+      // The window follows the run through change notices whose last one may still be on its way: read the project the
+      // server holds now, so the blocks the run voiced are ready here too. A save waiting to be made keeps the
+      // window's copy — reloading would drop that typing — and the decision then uses what the window already has.
+      const fresh = !savingNow.current && !pending() ? await reload() : null;
+      const p = fresh ?? latestProject.current;
       if (p?.settings.autoplay) {
         const order = blockList(p).map((b) => b.id);
         if (scope.ids?.length === 1) {
@@ -1262,7 +1291,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       )}
       {settings && <ProjectSettings project={project} onChange={edit} onClose={() => setSettings(false)} />}
       {comparing && blockList(project).some((b) => b.id === comparing) && (
-        <EngineAB pid={pid} project={project} block={blockList(project).find((b) => b.id === comparing)!} onClose={() => setComparing(null)} onReload={reload}
+        <EngineAB pid={pid} project={project} block={blockList(project).find((b) => b.id === comparing)!} onClose={() => setComparing(null)} onReload={() => void reload()}
           onPick={(change) => edit((p) => { const at = locate(p, comparing); if (at) Object.assign(p.chapters[at[0]].blocks[at[1]], change); return p; })} />
       )}
       {quality && <QualityReport pid={pid} blocks={blocks} onClose={() => setQuality(false)} onChanged={reload} onJump={(id) => { setSelected([id]); revealBlock(id); }} />}

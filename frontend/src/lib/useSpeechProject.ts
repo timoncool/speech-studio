@@ -43,9 +43,11 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   const [history, setHistory] = useState({ undo: 0, redo: 0 });
   const counted = () => setHistory({ undo: past.current.length, redo: future.current.length });
 
-  const load = useCallback(() => {
-    doc.get(pid).then((p) => { latest.current = p; setProject(p); setError(null); }, (e: unknown) => setError(errorText(e)));
-  }, [pid, doc]);
+  // Answers the project it read: a caller that needs it after an awaited job can wait for the read.
+  const load = useCallback(() => doc.get(pid).then(
+    (p) => { latest.current = p; setProject(p); setError(null); return p; },
+    (e: unknown) => { setError(errorText(e)); },
+  ), [pid, doc]);
   useEffect(() => { past.current = []; future.current = []; load(); }, [load]);
   useEffect(() => () => { past.current = []; future.current = []; }, []);
 
@@ -113,5 +115,5 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     load();
   });
 
-  return { project, error, saving, edit, undo, redo, canUndo: history.undo > 0, canRedo: history.redo > 0, reload: load, flush: save };
+  return { project, error, saving, edit, undo, redo, canUndo: history.undo > 0, canRedo: history.redo > 0, reload: load, flush: save, pending: () => timer.current !== null };
 }
