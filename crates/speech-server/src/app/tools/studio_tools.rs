@@ -128,6 +128,12 @@ pub(super) fn tools() -> Vec<Tool> {
             call: |args| get(project_path(args, "/unknown-words")?),
         },
         Tool {
+            name: "project_text_replace",
+            description: "Replace all the text of a project with a given text, or clear the project with an empty text: the blocks of the old text and their statuses are gone, the project's name, settings and cast stay, and the takes of the removed blocks stay on disk. The split is the one project_create takes: paragraphs (long ones cut at sentences), blank (a paragraph between blank lines kept whole) or lines (one block per non-empty line).",
+            schema: || object(json!({ "pid": pid(), "text": { "type": "string" }, "split": { "type": "string", "enum": ["paragraphs", "blank", "lines"] }, "narrator": { "type": "string" } }), &["pid", "text"]),
+            call: |args| post(project_path(args, "/text")?, body_without(args, &["pid"])),
+        },
+        Tool {
             name: "project_dictionary_get",
             description: "The pronunciation dictionary of one project: its own entries in the order they apply, before the studio's global dictionary (dictionary_get). Each entry has find, say, kind (word, regex or phonemes), whole_word, case_sensitive, lang, voice, engine, enabled and review. A large dictionary comes in pages: total is how many entries there are, next where the following page starts (from) and more whether there is one - read every page before saving, since project_dictionary_set replaces the whole list.",
             schema: || object(json!({ "pid": pid(), "from": { "type": "integer", "minimum": 0, "description": "the entry to start the page at: next of the previous page, 0 for the first" }, "limit": { "type": "integer", "minimum": 1, "description": "how many entries the page takes at most (it also stops at about 40 KB)" } }), &["pid"]),

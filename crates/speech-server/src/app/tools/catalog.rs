@@ -685,6 +685,7 @@ pub(crate) fn annotations(name: &str) -> Value {
         "journal_clear",
         "project_queue_clear",
         "project_queue_remove",
+        "project_text_replace",
         "window_command_drop",
     ];
     let changes = CHANGES.iter().any(|verb| name.split('_').any(|word| word == *verb));
@@ -864,4 +865,17 @@ pub(super) fn moment(text: &str, end: bool) -> Result<i64, String> {
         .earliest()
         .map(|at| at.timestamp())
         .ok_or_else(|| format!("'{text}' does not exist in this time zone."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::annotations;
+
+    #[test]
+    fn replacing_a_projects_text_is_advertised_as_destructive() {
+        // a client asks for confirmation before a tool that discards every chapter and its take associations
+        assert_eq!(annotations("project_text_replace")["destructiveHint"], true);
+        assert_eq!(annotations("project_text_replace")["readOnlyHint"], false);
+        assert_eq!(annotations("project_get")["destructiveHint"], false, "a read is not destructive");
+    }
 }

@@ -39,7 +39,7 @@ export default function ConfirmDialog({ title, message, confirmLabel, danger = f
   useEscapeLayer(() => { if (!busy) onCancel(); });
 
   return (
-    <div className="fixed inset-0 z-[70] grid place-items-center glass-scrim anim-fade" onClick={() => { if (!busy) onCancel(); }}>
+    <div className="fixed inset-0 z-[70] grid place-items-center glass-scrim anim-fade" onClick={(e) => { e.stopPropagation(); if (!busy) onCancel(); }}>
       <div role="alertdialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={messageId}
         className="w-[min(92vw,420px)] rounded-xl glass-panel anim-pop p-5" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-start gap-3">

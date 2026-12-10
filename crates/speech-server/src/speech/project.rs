@@ -684,10 +684,29 @@ pub fn split_text(text: &str, narrator: &str) -> Vec<(String, String)> {
     split_text_lines(text, narrator, None)
 }
 
+/// Text with one kind of line ending: a book pasted on Windows (CRLF) must split like one written with LF.
+fn lf(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains('\r') {
+        std::borrow::Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
+/// A line of nothing but whitespace — spaces, tabs, a non-breaking space from a copied page — is a blank line: the
+/// paragraphs it separates stay apart, as they do on a bare empty line.
+fn blank_lines_empty(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.lines().any(|line| !line.is_empty() && line.trim().is_empty()) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    std::borrow::Cow::Owned(text.lines().map(|line| if line.trim().is_empty() { "" } else { line }).collect::<Vec<_>>().join("\n"))
+}
+
 /// `split_text`, and with `lines` the direct speech of each narrator paragraph (`direct_speech`) goes to that speaker,
 /// the author's words staying the narrator's.
 pub fn split_text_lines(text: &str, narrator: &str, lines: Option<&str>) -> Vec<(String, String)> {
-    if let Some(tags) = dialog_tags(text) {
+    let text = lf(text);
+    if let Some(tags) = dialog_tags(&text) {
         let mut out: Vec<(String, String)> = Vec::new();
         let mut after_break = true;
         for raw in text.lines() {
@@ -710,6 +729,7 @@ pub fn split_text_lines(text: &str, narrator: &str, lines: Option<&str>) -> Vec<
         }
         return out;
     }
+    let text = blank_lines_empty(&text);
     text.split("\n\n")
         .flat_map(|p| {
             let p = p.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -751,6 +771,61 @@ pub fn from_text(name: &str, text: &str, narrator: &str) -> SpeechProject {
         chapters: vec![Chapter { id: new_id(), title: String::new(), blocks: blocks_of(&normalize_pasted_text(text), narrator, None) }],
         ..Default::default()
     }
+}
+
+/// The chapters a text is split into for a project whose text is replaced whole: one chapter, cut by the asked split
+/// (`paragraphs`, `blank` or `lines`); an empty text leaves no chapter at all.
+pub fn chapters_from_text(text: &str, split: &str, narrator: &str) -> Vec<Chapter> {
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    let project = match split {
+        "lines" => from_lines("", text, narrator),
+        "blank" => from_blank_lines("", text, narrator),
+        _ => from_text("", text, narrator),
+    };
+    project.chapters
+}
+
+/// Пакет: каждый абзац между пустыми строками — один блок целиком, без нарезки длинного абзаца по предложениям.
+/// Абзац, чьи строки несут метки спикеров (как в `split_text_lines`), отдаёт каждую реплику её персонажу — абзац
+/// рассказчика между репликами остаётся целым блоком.
+pub fn from_blank_lines(name: &str, text: &str, narrator: &str) -> SpeechProject {
+    let text = lf(text);
+    let text = blank_lines_empty(&text);
+    let tags = dialog_tags(&text);
+    let speaker_of = |line: &str| tags.as_ref().and_then(|t| t.get(line).copied().flatten());
+    let mut blocks: Vec<Block> = Vec::new();
+    for paragraph in text.split("\n\n") {
+        let lines: Vec<&str> = paragraph.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        if !lines.iter().any(|l| speaker_of(l).is_some()) {
+            let joined = paragraph.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !says_nothing(&joined) {
+                blocks.push(Block { id: new_id(), speaker: narrator.to_string(), text: joined, ..Default::default() });
+            }
+            continue;
+        }
+        let mut last: Option<usize> = None;
+        for line in lines {
+            match speaker_of(line) {
+                Some((speaker, said)) => {
+                    blocks.push(Block { id: new_id(), speaker: speaker.to_string(), text: said.to_string(), ..Default::default() });
+                    last = Some(blocks.len() - 1);
+                }
+                None => match last {
+                    Some(i) => {
+                        blocks[i].text.push(' ');
+                        blocks[i].text.push_str(line);
+                    }
+                    None => {
+                        blocks.push(Block { id: new_id(), speaker: narrator.to_string(), text: line.to_string(), ..Default::default() });
+                        last = Some(blocks.len() - 1);
+                    }
+                },
+            }
+        }
+    }
+    SpeechProject { name: name.to_string(), created: now(), chapters: vec![Chapter { id: new_id(), title: String::new(), blocks }], ..Default::default() }
 }
 
 /// Пакет: каждая непустая строка — отдельный клип (блок), без нарезки; в диалоге строка `Имя: …` — реплика этого
@@ -923,6 +998,43 @@ pub fn with_status(project: &SpeechProject, keys: &BTreeMap<String, String>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_paragraph_between_blank_lines_stays_one_block_when_asked() {
+        let long = format!("{} {} {}", "Первое предложение.".repeat(30), "Второе предложение.".repeat(30), "Третье.".repeat(30));
+        let text = format!("{long}\n\nКороткий второй абзац.");
+        let whole = from_blank_lines("Book", &text, "Narrator");
+        assert_eq!(whole.blocks().count(), 2, "one block per paragraph");
+        assert!(whole.blocks().next().unwrap().text.chars().count() > crate::speech::project::BLOCK_CHARS, "the long paragraph is not cut");
+        let split = from_text("Book", &text, "Narrator");
+        assert!(split.blocks().count() > 2, "the default split cuts the long paragraph");
+    }
+
+    #[test]
+    fn a_blank_line_split_still_gives_dialogue_lines_their_speakers() {
+        // a turn per paragraph, as a screenplay writes it
+        let text = "Анна: Привет.\n\nБорис: Здравствуй.\n\nАнна: Как дела?";
+        let blocks: Vec<(String, String)> = from_blank_lines("b", text, "Н").blocks().map(|b| (b.speaker.clone(), b.text.clone())).collect();
+        assert_eq!(
+            blocks,
+            vec![
+                ("Анна".to_string(), "Привет.".to_string()),
+                ("Борис".to_string(), "Здравствуй.".to_string()),
+                ("Анна".to_string(), "Как дела?".to_string()),
+            ]
+        );
+        // a prose paragraph between the turns stays one whole narrator block, and an unlabelled line continues its turn
+        let text = "Анна: Привет.\n\nОписание сцены целиком одним куском.\n\nБорис: Здравствуй.\nИ ты?";
+        let blocks: Vec<(String, String)> = from_blank_lines("b", text, "Н").blocks().map(|b| (b.speaker.clone(), b.text.clone())).collect();
+        assert_eq!(
+            blocks,
+            vec![
+                ("Анна".to_string(), "Привет.".to_string()),
+                ("Н".to_string(), "Описание сцены целиком одним куском.".to_string()),
+                ("Борис".to_string(), "Здравствуй. И ты?".to_string()),
+            ]
+        );
+    }
 
     #[test]
     fn one_voice_speaks_every_block_with_the_project_s_and_keeps_the_cast() {
@@ -1126,5 +1238,35 @@ mod tests {
         let mut p = SpeechProject::default();
         p.chapters.push(Chapter { id: "c".into(), title: String::new(), blocks: vec![Block { id: "b".into(), text: "Да.".into(), mix: Mix { gain_db: 30.0, ..Mix::default() }, ..Default::default() }] });
         assert!(crate::speech::validate(&p).unwrap_err().contains("gain"));
+    }
+
+    #[test]
+    fn a_book_pasted_with_windows_line_endings_splits_the_same() {
+        let crlf = "Первый абзац.\r\n\r\nВторой абзац.";
+        assert_eq!(from_blank_lines("b", crlf, "Н").blocks().count(), 2, "two paragraphs with CRLF stay two blocks");
+        assert_eq!(from_text("b", crlf, "Н").blocks().count(), 2, "the paragraph split reads CRLF too");
+        assert_eq!(
+            split_text(crlf, "Н"),
+            vec![("Н".to_string(), "Первый абзац.".to_string()), ("Н".to_string(), "Второй абзац.".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_blank_line_of_spaces_or_a_non_breaking_space_separates_the_paragraphs() {
+        for text in ["A\n \nB", "A\n\u{a0}\nB"] {
+            let blocks: Vec<String> = from_blank_lines("b", text, "Н").blocks().map(|b| b.text.clone()).collect();
+            assert_eq!(blocks, vec!["A".to_string(), "B".to_string()], "{text:?}");
+            assert_eq!(from_text("b", text, "Н").blocks().count(), 2, "the paragraph split reads such a blank line too: {text:?}");
+        }
+    }
+
+    #[test]
+    fn a_replaced_text_is_split_by_the_asked_mode() {
+        let text = "Первый абзац.\n\nВторой абзац.";
+        assert_eq!(chapters_from_text(text, "paragraphs", "Н").first().map_or(0, |c| c.blocks.len()), 2);
+        assert_eq!(chapters_from_text(text, "blank", "Н").first().map_or(0, |c| c.blocks.len()), 2);
+        assert_eq!(chapters_from_text("Один\nДва", "lines", "Н").first().map_or(0, |c| c.blocks.len()), 2);
+        assert!(chapters_from_text("   ", "paragraphs", "Н").is_empty(), "an empty text clears the project");
+        assert_eq!(chapters_from_text(text, "paragraphs", "Н").len(), 1, "one chapter, as the replacing text gives");
     }
 }

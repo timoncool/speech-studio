@@ -47,7 +47,7 @@ function fetch(input: string, init: RequestInit = {}): Promise<Response> {
       dictionaryRevisions.set(pid, revision);
       // the dictionary save writes the whole project too: a project copy that was at the save's base is at this revision
       if (mutation && revisions.get(pid) === known) revisions.set(pid, revision);
-    } else if (path === `/projects/${pid}`) {
+    } else if (path === `/projects/${pid}` || path === `/projects/${pid}/text`) {
       revisions.set(pid, revision);
       // an edit of the project does not change the dictionary: a dictionary copy at the base is still the current one
       if (mutation && dictionaryRevisions.get(pid) === known) dictionaryRevisions.set(pid, revision);
@@ -352,8 +352,10 @@ export async function coded<T>(r: Response): Promise<T> {
   }
   throw new ApiError(`http_${r.status}`, text);
 }
-export const sendCoded = <T>(method: "POST" | "PUT" | "DELETE", path: string, body?: unknown): Promise<T> =>
-  fetch(`${BASE}${path}`, body === undefined ? { method } : { method, headers: JSON_HEADERS, body: JSON.stringify(body) }).then(coded<T>);
+export const sendCoded = <T>(method: "POST" | "PUT" | "DELETE", path: string, body?: unknown, headers?: Record<string, string>): Promise<T> =>
+  fetch(`${BASE}${path}`, body === undefined
+    ? { method, ...(headers ? { headers } : {}) }
+    : { method, headers: { ...JSON_HEADERS, ...headers }, body: JSON.stringify(body) }).then(coded<T>);
 export const getCoded = <T>(path: string): Promise<T> => fetch(`${BASE}${path}`).then(coded<T>);
 /** `getCoded` for a read the window makes by itself (see `POLLED`). */
 export const getCodedPolled = <T>(path: string): Promise<T> => fetch(`${BASE}${path}`, { headers: POLLED }).then(coded<T>);

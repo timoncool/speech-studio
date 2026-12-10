@@ -156,6 +156,8 @@ pub async fn create(State(st): State<AppState>, Json(body): Json<Value>) -> Resp
             sp::from_files(&name, &files, &narrator)
         } else if split == "lines" {
             sp::from_lines(&name, &text, &narrator)
+        } else if split == "blank" {
+            sp::from_blank_lines(&name, &text, &narrator)
         } else {
             sp::from_text(&name, &text, &narrator)
         };
@@ -278,6 +280,40 @@ pub async fn put(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(b
     match res {
         Ok(Ok(v)) => Json(v).into_response(),
         Ok(Err(e)) if e.starts_with(crate::app::PROJECT_CHANGED) => refuse(StatusCode::CONFLICT, crate::app::PROJECT_CHANGED, e),
+        Ok(Err(e)) => refuse(StatusCode::BAD_REQUEST, "bad_project", e),
+        Err(r) => r,
+    }
+}
+
+/// POST /projects/{pid}/text {text, split?, narrator?} — заменить весь текст проекта (пустой текст очищает проект): блоки
+/// старого текста убираются, имя, настройки, роли и метаданные книги остаются; дубли убранных блоков остаются на диске.
+pub async fn replace_text(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(body): Json<Value>) -> Response {
+    if !sp::is_pid(&pid) {
+        return refuse(StatusCode::BAD_REQUEST, "bad_request", format!("bad project id {pid}"));
+    }
+    let Some(text) = body.get("text").and_then(Value::as_str) else {
+        return refuse(StatusCode::BAD_REQUEST, "bad_project", t!("speech-text-required"));
+    };
+    let text = text.to_string();
+    let split = body.get("split").and_then(Value::as_str).unwrap_or("paragraphs").to_string();
+    if !["paragraphs", "blank", "lines"].contains(&split.as_str()) {
+        return refuse(StatusCode::BAD_REQUEST, "bad_project", t!("speech-split-unknown", split = split.clone()));
+    }
+    let given_narrator = body.get("narrator").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
+    let p = paths(&st);
+    let res = joined(tokio::task::spawn_blocking(crate::app::carry(move || -> Result<Value, String> {
+        // Замена идёт под общим замком правок проекта: иначе фоновая задача успела бы сохранить свой старый снимок
+        // поверх нового текста. Имя рассказчика — названное вызывающим или студийное: первый говорящий в диалоге —
+        // персонаж, а не рассказчик.
+        crate::speech::edit(&p.workspace, &pid, |project| {
+            let narrator = given_narrator.clone().unwrap_or_else(|| t!("speech-narrator"));
+            project.chapters = sp::chapters_from_text(&text, &split, &narrator);
+            shown(&p, project)
+        })
+    }))
+    .await);
+    match res {
+        Ok(Ok(v)) => Json(v).into_response(),
         Ok(Err(e)) => refuse(StatusCode::BAD_REQUEST, "bad_project", e),
         Err(r) => r,
     }
@@ -1567,4 +1603,229 @@ pub async fn exports_to_folder(State(st): State<AppState>, AxPath(pid): AxPath<S
         copied += 1;
     }
     Json(json!({ "folder": folder.to_string_lossy(), "copied": copied })).into_response()
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+    use axum::body::{to_bytes, Body};
+    use axum::http::{header, Request};
+    use axum::Router;
+    use tower::ServiceExt;
+
+    fn request(method: &str, uri: &str, body: Value) -> Request<Body> {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, "127.0.0.1:8797")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    }
+
+    async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    /// A project as the window saved it: a name, settings, a cast, characters and a block whose take is on disk.
+    fn saved_project(root: &Path) -> String {
+        let pid = sp::new_id();
+        let dir = root.join("workspace").join(&pid);
+        std::fs::create_dir_all(dir.join("takes")).unwrap();
+        std::fs::write(dir.join("takes/saved.wav"), b"RIFF").unwrap();
+        let mut project = SpeechProject { name: "Книга".into(), ..Default::default() };
+        project.settings.lang = "ru".into();
+        project.settings.voice = Some("Рассказчик".into());
+        project.cast.insert("Автор".into(), "Ливанов".into());
+        project.characters.insert("Анна".into(), sp::Character { gender: "female".into(), age: "adult".into() });
+        project.book = Some(sp::BookMeta { title: "Книга".into(), author: "Кто-то".into(), cover: None });
+        project.chapters = vec![sp::Chapter {
+            id: sp::new_id(),
+            title: "Глава".into(),
+            blocks: vec![sp::Block {
+                id: sp::new_id(),
+                speaker: "Автор".into(),
+                text: "Старый текст.".into(),
+                takes: vec![sp::Take { n: 1, file: "saved.wav".into(), duration: 1.5, ..Default::default() }],
+                active: Some(1),
+                ..Default::default()
+            }],
+        }];
+        crate::speech::save(&root.join("workspace"), &pid, &project).unwrap();
+        pid
+    }
+
+    /// The (speaker, text) of every block in the project the route answered with.
+    fn blocks(project: &Value) -> Vec<(String, String)> {
+        project["chapters"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|chapter| chapter["blocks"].as_array().into_iter().flatten())
+            .map(|block| (block["speaker"].as_str().unwrap_or_default().to_string(), block["text"].as_str().unwrap_or_default().to_string()))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn replacing_the_text_keeps_the_project_and_the_takes_of_the_removed_blocks() {
+        let _language = crate::i18n::test_language("ru");
+        let root = tempfile::tempdir().unwrap();
+        let pid = saved_project(root.path());
+        let app = crate::build_router(crate::AppState::new(root.path()));
+        let (status, replaced) = send(&app, request("POST", &format!("/projects/{pid}/text"), json!({ "text": "Первый абзац.\n\nВторой абзац.", "split": "blank" }))).await;
+        assert_eq!(status, StatusCode::OK, "{replaced}");
+        assert_eq!((replaced["name"].as_str(), replaced["settings"]["lang"].as_str()), (Some("Книга"), Some("ru")));
+        assert_eq!((replaced["settings"]["voice"].as_str(), replaced["cast"]["Автор"].as_str()), (Some("Рассказчик"), Some("Ливанов")));
+        assert_eq!(replaced["characters"]["Анна"]["age"].as_str(), Some("adult"));
+        assert_eq!(replaced["book"]["title"].as_str(), Some("Книга"), "the book metadata stays");
+        assert_eq!(
+            blocks(&replaced),
+            vec![
+                (t!("speech-narrator"), "Первый абзац.".to_string()),
+                (t!("speech-narrator"), "Второй абзац.".to_string())
+            ],
+            "unlabelled prose goes to the studio's narrator, not to a character of the old text"
+        );
+        assert!(root.path().join("workspace").join(&pid).join("takes/saved.wav").is_file(), "the take of a removed block stays on disk");
+        let (status, read) = send(&app, request("GET", &format!("/projects/{pid}"), Value::Null)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(blocks(&read), blocks(&replaced), "the project file holds the replaced text");
+    }
+
+    #[tokio::test]
+    async fn an_empty_text_clears_the_project_and_it_still_loads() {
+        let root = tempfile::tempdir().unwrap();
+        let pid = saved_project(root.path());
+        let app = crate::build_router(crate::AppState::new(root.path()));
+        let (status, cleared) = send(&app, request("POST", &format!("/projects/{pid}/text"), json!({ "text": "", "split": "paragraphs" }))).await;
+        assert_eq!(status, StatusCode::OK, "{cleared}");
+        assert_eq!(cleared["chapters"], json!([]), "no chapter is left");
+        assert_eq!(cleared["cast"]["Автор"].as_str(), Some("Ливанов"), "the cast stays");
+        let (status, read) = send(&app, request("GET", &format!("/projects/{pid}"), Value::Null)).await;
+        assert_eq!(status, StatusCode::OK, "a cleared project still loads: {read}");
+        assert_eq!(read["chapters"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn the_replace_route_refuses_no_text_and_an_unknown_split() {
+        let root = tempfile::tempdir().unwrap();
+        let pid = saved_project(root.path());
+        let app = crate::build_router(crate::AppState::new(root.path()));
+        for (body, key) in [
+            (json!({ "split": "blank" }), "speech-text-required"),
+            (json!({ "text": "Новый текст.", "split": "sentences" }), "speech-split-unknown"),
+        ] {
+            let (status, error) = send(&app, request("POST", &format!("/projects/{pid}/text"), body.clone())).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {error}");
+            assert_eq!(error["error"].as_str(), Some("bad_project"));
+            let detail = error["detail"].as_str().unwrap_or_default();
+            assert!(!detail.is_empty() && detail != key, "the message comes from the catalogues: {error}");
+        }
+        let (status, read) = send(&app, request("GET", &format!("/projects/{pid}"), Value::Null)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(blocks(&read), vec![("Автор".to_string(), "Старый текст.".to_string())], "a refused replace leaves the project as it was");
+    }
+
+    #[tokio::test]
+    async fn a_dialogue_first_project_keeps_the_character_as_the_speaker_and_replaces_text_with_the_narrator() {
+        let _language = crate::i18n::test_language("ru");
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path().join("workspace");
+        let narrator = t!("speech-narrator");
+        let pid = sp::new_id();
+        // первый блок — реплика персонажа, проза рассказчика идёт дальше
+        let project = sp::from_lines("Книга", "Анна: Ты опоздал.\nОлег: Автобус.\nОна вздохнула.", &narrator);
+        assert_eq!(project.blocks().next().map(|b| b.speaker.as_str()), Some("Анна"), "the first block is a character's line");
+        crate::speech::save(&ws, &pid, &project).unwrap();
+        let app = crate::build_router(crate::AppState::new(root.path()));
+        for body in [
+            json!({ "text": "Новый текст.", "split": "blank" }),
+            json!({ "text": "Новый текст.", "split": "blank", "narrator": "Рассказчик" }),
+        ] {
+            let (status, replaced) = send(&app, request("POST", &format!("/projects/{pid}/text"), body.clone())).await;
+            assert_eq!(status, StatusCode::OK, "{body}: {replaced}");
+            let expected = body["narrator"].as_str().map(str::to_string).unwrap_or_else(|| narrator.clone());
+            assert_eq!(
+                blocks(&replaced),
+                vec![(expected, "Новый текст.".to_string())],
+                "{body}: the unlabelled prose is the narrator's, not the first dialogue speaker's"
+            );
+        }
+    }
+
+    /// The whole-project save takes the same read-modify-write lock as a background job and the text replacement: a PUT
+    /// that read the project before another save must not write its old chapters back after it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_project_save_waits_for_the_shared_project_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let pid = saved_project(root.path());
+        let ws = root.path().join("workspace");
+        let project = crate::speech::load(&ws, &pid).unwrap();
+        let body = serde_json::to_value(&project).unwrap();
+        let app = crate::build_router(crate::AppState::new(root.path()));
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel();
+        let edit_ws = ws.clone();
+        let edit_pid = pid.clone();
+        // a background edit holds the project inside speech::edit until released
+        let background = std::thread::spawn(move || {
+            crate::speech::edit(&edit_ws, &edit_pid, |_project| {
+                started_tx.send(()).unwrap();
+                go_rx.recv().unwrap();
+            })
+            .unwrap();
+        });
+        started_rx.recv().unwrap();
+        let save = {
+            let app = app.clone();
+            let pid = pid.clone();
+            tokio::spawn(async move { send(&app, request("PUT", &format!("/projects/{pid}"), body)).await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        assert!(!save.is_finished(), "the whole-project PUT waits for the project's read-modify-write lock");
+        go_tx.send(()).unwrap();
+        let (status, _) = save.await.unwrap();
+        background.join().unwrap();
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_replacement_waits_for_another_edit_and_does_not_lose_its_change() {
+        let _language = crate::i18n::test_language("ru");
+        let root = tempfile::tempdir().unwrap();
+        let pid = saved_project(root.path());
+        let ws = root.path().join("workspace");
+        let app = crate::build_router(crate::AppState::new(root.path()));
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel();
+        let edit_ws = ws.clone();
+        let edit_pid = pid.clone();
+        // фоновая правка (движок, задача) держит проект внутри speech::edit, пока не отпустят
+        let background = std::thread::spawn(move || {
+            crate::speech::edit(&edit_ws, &edit_pid, |project| {
+                project.name = "Новое имя".into();
+                started_tx.send(()).unwrap();
+                go_rx.recv().unwrap();
+            })
+            .unwrap();
+        });
+        started_rx.recv().unwrap();
+        let replacement = {
+            let app = app.clone();
+            let pid = pid.clone();
+            tokio::spawn(async move { send(&app, request("POST", &format!("/projects/{pid}/text"), json!({ "text": "Новый текст.", "split": "blank" }))).await })
+        };
+        // замена не может сохранить проект, пока замок правки занят: даём ей дойти до замка и отпускаем
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        go_tx.send(()).unwrap();
+        let (status, replaced) = replacement.await.unwrap();
+        background.join().unwrap();
+        assert_eq!(status, StatusCode::OK, "{replaced}");
+        let (_, read) = send(&app, request("GET", &format!("/projects/{pid}"), Value::Null)).await;
+        assert_eq!(read["name"].as_str(), Some("Новое имя"), "the replacement keeps the change the other edit made");
+        assert_eq!(blocks(&read), vec![(t!("speech-narrator"), "Новый текст.".to_string())], "the replacement is the one saved");
+    }
 }
