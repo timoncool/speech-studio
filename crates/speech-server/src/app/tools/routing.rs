@@ -14,6 +14,10 @@ pub(super) struct Reply {
     pub(super) status: StatusCode,
     pub(super) mime: String,
     pub(super) bytes: axum::body::Bytes,
+    /// The revision the answer named as the project's or its dictionary's: a paged read carries it to its next page.
+    pub(super) project_rev: Option<u64>,
+    /// The token of the global dictionary the answer gave: a paged read carries it to its next page and to the save.
+    pub(super) dictionary_rev: Option<String>,
 }
 
 /// Builds the route's request and calls it inside the process. A page instead of an answer means the route is not
@@ -75,10 +79,16 @@ pub(super) fn mime_of(response: &Response) -> String {
 pub(super) async fn reply_of(response: Response) -> Result<Reply, String> {
     let status = response.status();
     let mime = mime_of(&response);
+    let project_rev = response
+        .headers()
+        .get(REV_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok());
+    let dictionary_rev = response.headers().get("x-dictionary-rev").and_then(|value| value.to_str().ok()).map(str::to_string);
     let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024 * 1024)
         .await
         .map_err(|error| error.to_string())?;
-    Ok(Reply { status, mime, bytes })
+    Ok(Reply { status, mime, bytes, project_rev, dictionary_rev })
 }
 
 /// Calls a route inside the process and returns what it answered.

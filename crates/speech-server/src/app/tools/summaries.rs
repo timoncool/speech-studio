@@ -130,8 +130,10 @@ pub(super) fn redact(value: Value) -> Value {
 const PAGE_BYTES: usize = 40_000;
 
 /// Список, который агент сохраняет целиком, читается страницами: страница называет, сколько всего элементов и с какого
-/// продолжать. `from` — номер первого элемента страницы, `limit` — сколько их взять не больше.
-pub(super) fn paged(args: &Value, value: &Value, field: &str) -> Value {
+/// продолжать, и несёт `rev` — ревизию проекта или токен глобального словаря, с которыми её прочитали: следующая страница
+/// и сохранение называют их обратно, и правка, сделанная между страницами, отклоняется. `from` — номер первого элемента
+/// страницы, `limit` — сколько их взять не больше.
+pub(super) fn paged(args: &Value, value: &Value, field: &str, rev: Option<Value>) -> Value {
     let items = value.get(field).and_then(Value::as_array).cloned().unwrap_or_default();
     let from = args.get("from").and_then(Value::as_u64).unwrap_or(0).min(items.len() as u64) as usize;
     let limit = match args.get("limit").and_then(Value::as_u64) {
@@ -152,17 +154,23 @@ pub(super) fn paged(args: &Value, value: &Value, field: &str) -> Value {
         page.push(item.clone());
     }
     let next = from + page.len();
-    json!({ field: page, "total": items.len(), "from": from, "next": next, "more": next < items.len() })
+    let mut answer = json!({ field: page, "total": items.len(), "from": from, "next": next, "more": next < items.len() });
+    if let Some(rev) = rev {
+        answer["rev"] = rev;
+    }
+    answer
 }
 
 /// What an agent is answered: the parts it acts on, unless it asked for
-/// every field with response_format detailed.
-pub(super) fn shape(name: &str, args: &Value, value: Value) -> Value {
+/// every field with response_format detailed. `project_rev` and `dictionary_rev` are the revisions the answer named: a
+/// page carries them to its next page, and they bind the save of a list read page by page to the content it came from.
+pub(super) fn shape(name: &str, args: &Value, value: Value, project_rev: Option<u64>, dictionary_rev: Option<String>) -> Value {
     let detailed = args.get("response_format").and_then(Value::as_str) == Some("detailed");
     match name {
         "url_probe" => compact_probe(value),
         // A dictionary is read and saved whole: a page names the rest, and a whole list cut by `LIMIT` would lose both.
-        "dictionary_get" | "project_dictionary_get" => paged(args, &value, "entries"),
+        "dictionary_get" => paged(args, &value, "entries", dictionary_rev.map(Value::String)),
+        "project_dictionary_get" => paged(args, &value, "entries", project_rev.map(|rev| json!(rev))),
         _ if detailed => value,
         "jobs_list" => match job_rows(&value) {
             Ok(rows) => {

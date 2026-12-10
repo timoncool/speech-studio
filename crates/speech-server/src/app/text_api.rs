@@ -1,8 +1,8 @@
 //! Маршруты подготовки текста: глобальный словарь произношения, импорт словарей Balabolka, предпросмотр подготовки
 //! блока с трассировкой слоёв, счётчики срабатываний словаря и слова проекта, которых нет ни в одном словаре.
 
-use axum::extract::{Multipart, Path as AxPath, State};
-use axum::http::StatusCode;
+use axum::extract::{Multipart, Path as AxPath, Query, State};
+use axum::http::{HeaderName, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -47,9 +47,26 @@ struct EntriesResponse {
     entries: Vec<Entry>,
 }
 
-/// GET /dictionary — глобальные записи сверху вниз.
-async fn get_global(State(st): State<AppState>) -> Json<EntriesResponse> {
-    Json(EntriesResponse { entries: pron_dict::load_global(&st.repo_root) })
+/// Заголовок с токеном содержимого глобального словаря: страница, прочитанная с ним, сохраняется, только пока файл тот же.
+const DICTIONARY_REV_HEADER: &str = "x-dictionary-rev";
+
+fn global_answer(token: String, body: EntriesResponse) -> Response {
+    ([(HeaderName::from_static(DICTIONARY_REV_HEADER), token)], Json(body)).into_response()
+}
+
+/// GET /dictionary[?rev=] — глобальные записи сверху вниз; `rev` — токен, с которым прочитана предыдущая страница: страница,
+/// прочитанная после чужой правки, им отклоняется.
+async fn get_global(State(st): State<AppState>, Query(q): Query<std::collections::HashMap<String, String>>) -> Response {
+    let entries = pron_dict::load_global(&st.repo_root);
+    let token = pron_dict::revision(&entries);
+    if let Some(wanted) = q.get("rev").filter(|wanted| **wanted != token) {
+        return refuse(
+            StatusCode::CONFLICT,
+            crate::app::PROJECT_CHANGED,
+            format!("the global dictionary was saved after revision {wanted} (it is at {token}): read its pages again"),
+        );
+    }
+    global_answer(token, EntriesResponse { entries })
 }
 
 #[derive(Deserialize)]
@@ -129,10 +146,19 @@ fn dictionary_failure(status: StatusCode, detail: String) -> Response {
     refuse(status, code, detail)
 }
 
-/// PUT /dictionary — заменить глобальный словарь целиком (порядок записей — порядок срабатывания).
-async fn put_global(State(st): State<AppState>, Json(body): Json<EntriesBody>) -> Response {
+/// PUT /dictionary[?rev=] — заменить глобальный словарь целиком (порядок записей — порядок срабатывания); с `rev` — только
+/// если список прочитан на этом же содержимом.
+async fn put_global(State(st): State<AppState>, Query(q): Query<std::collections::HashMap<String, String>>, Json(body): Json<EntriesBody>) -> Response {
+    let current = pron_dict::revision(&pron_dict::load_global(&st.repo_root));
+    if let Some(wanted) = q.get("rev").filter(|wanted| **wanted != current) {
+        return refuse(
+            StatusCode::CONFLICT,
+            crate::app::PROJECT_CHANGED,
+            format!("the global dictionary was saved after revision {wanted} (it is at {current}): read its pages again"),
+        );
+    }
     match pron_dict::save_global(&st.repo_root, &body.entries) {
-        Ok(()) => Json(EntriesResponse { entries: body.entries }).into_response(),
+        Ok(()) => global_answer(pron_dict::revision(&body.entries), EntriesResponse { entries: body.entries }),
         Err(e) => refuse(StatusCode::BAD_REQUEST, "dict-invalid", e),
     }
 }
@@ -509,5 +535,29 @@ mod tests {
             let (status, error) = send(&app, request(method, uri, body)).await;
             assert_eq!((status, error["error"].as_str().unwrap_or_default()), expected, "{method} {uri}: {error}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_global_dictionary_page_names_its_token_and_a_stale_save_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let entries = vec![Entry { id: "g1".into(), find: "кот".into(), say: "кот".into(), ..Default::default() }];
+        pron_dict::save_global(root.path(), &entries).unwrap();
+        let app = router().with_state(AppState::new(root.path()));
+        let read = app.clone().oneshot(request("GET", "/dictionary", Value::Null)).await.unwrap();
+        assert_eq!(read.status(), StatusCode::OK);
+        let token = read.headers().get("x-dictionary-rev").expect("the page names the content it was read from").to_str().unwrap().to_string();
+        let first: Value = serde_json::from_slice(&to_bytes(read.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(first["entries"][0]["id"], "g1");
+
+        let stale = request("PUT", "/dictionary?rev=not-this-token", json!({ "entries": entries.clone() }));
+        let refused = app.clone().oneshot(stale).await.unwrap();
+        assert_eq!(refused.status(), StatusCode::CONFLICT);
+        let body: Value = serde_json::from_slice(&to_bytes(refused.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(body["error"], crate::app::PROJECT_CHANGED, "a list read from another content cannot replace this one");
+
+        let fresh = request("PUT", &format!("/dictionary?rev={token}"), json!({ "entries": [{ "id": "g2", "find": "пёс", "say": "пёс" }] }));
+        assert_eq!(app.clone().oneshot(fresh).await.unwrap().status(), StatusCode::OK);
+        let after = pron_dict::load_global(root.path());
+        assert_eq!(after.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["g2"]);
     }
 }

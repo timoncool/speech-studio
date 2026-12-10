@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use axum::http::Method;
 use serde_json::{json, Value};
 
-use super::{body_without, composite, file_name, get, given, id_only, nothing, object, pid, post, project_only, project_path, query, segment, send, text, Call, Payload, Tool};
+use super::{body_without, composite, file_name, get, given, id_only, nothing, object, pid, post, project_only, project_path, query, segment, send, text, with_rev, Call, Payload, Tool};
 
 /// A file on this computer an agent names, checked before it is sent.
 fn local_file(args: &Value, name: &str) -> Result<PathBuf, String> {
@@ -129,15 +129,15 @@ pub(super) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "project_dictionary_get",
-            description: "The pronunciation dictionary of one project: its own entries in the order they apply, before the studio's global dictionary (dictionary_get). Each entry has find, say, kind (word, regex or phonemes), whole_word, case_sensitive, lang, voice, engine, enabled and review. A large dictionary comes in pages: total is how many entries there are, next where the following page starts (from) and more whether there is one - read every page before saving, since project_dictionary_set replaces the whole list.",
-            schema: || object(json!({ "pid": pid(), "from": { "type": "integer", "minimum": 0, "description": "the entry to start the page at: next of the previous page, 0 for the first" }, "limit": { "type": "integer", "minimum": 1, "description": "how many entries the page takes at most (it also stops at about 40 KB)" } }), &["pid"]),
-            call: |args| get(project_path(args, "/dictionary")?),
+            description: "The pronunciation dictionary of one project: its own entries in the order they apply, before the studio's global dictionary (dictionary_get). Each entry has find, say, kind (word, regex or phonemes), whole_word, case_sensitive, lang, voice, engine, enabled and review. A large dictionary comes in pages: total is how many entries there are, rev is the project revision the page was read at, next where the following page starts (from) and more whether there is one - read every page, passing the rev of the first page to the next, before saving, since project_dictionary_set replaces the whole list.",
+            schema: || object(json!({ "pid": pid(), "from": { "type": "integer", "minimum": 0, "description": "the entry to start the page at: next of the previous page, 0 for the first" }, "limit": { "type": "integer", "minimum": 1, "description": "how many entries the page takes at most (it also stops at about 40 KB)" }, "rev": { "type": "integer", "minimum": 0, "description": "the project revision the previous page was read at (its rev): pass it to the next page and to project_dictionary_set, so pages read after another change are refused" } }), &["pid"]),
+            call: |args| get(with_rev(project_path(args, "/dictionary")?, args)),
         },
         Tool {
             name: "project_dictionary_set",
-            description: "Save a project's own pronunciation dictionary whole (every page of project_dictionary_get, as it gives them; the studio's global dictionary is dictionary_set). The window reads a project without its dictionary, so rules of a project are changed with this tool, not with project_update.",
-            schema: || object(json!({ "pid": pid(), "entries": { "type": "array", "items": { "type": "object" } } }), &["pid", "entries"]),
-            call: |args| send(Method::PUT, project_path(args, "/dictionary")?, json!({ "entries": args.get("entries").cloned().unwrap_or(Value::Array(Vec::new())) })),
+            description: "Save a project's own pronunciation dictionary whole (every page of project_dictionary_get, as it gives them; the studio's global dictionary is dictionary_set). The window reads a project without its dictionary, so rules of a project are changed with this tool, not with project_update. Pass the rev the pages were read at: the studio refuses the save with project_changed when the dictionary was saved since, instead of replacing what it does not contain.",
+            schema: || object(json!({ "pid": pid(), "entries": { "type": "array", "items": { "type": "object" } }, "rev": { "type": "integer", "minimum": 0, "description": "the project revision the pages were read at (the rev of project_dictionary_get): the studio refuses the save when the dictionary was saved since" } }), &["pid", "entries"]),
+            call: |args| send(Method::PUT, with_rev(project_path(args, "/dictionary")?, args), body_without(args, &["pid", "rev"])),
         },
         Tool {
             name: "dictionary_try",

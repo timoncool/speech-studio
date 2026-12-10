@@ -479,6 +479,21 @@ pub fn save_global(repo_root: &Path, entries: &[Entry]) -> Result<(), String> {
     crate::platform::fs::write_atomic(&path, text.as_bytes())
 }
 
+/// Токен содержимого словаря: все поля всех записей по порядку. Список, прочитанный по страницам, сохраняется, только
+/// пока файл, из которого его читали, — тот же самый список; сравниваются токены, а не записи по одной.
+pub fn revision(entries: &[Entry]) -> String {
+    let mut h = blake3::Hasher::new();
+    for e in entries {
+        for part in [&e.id, &e.kind, &e.find, &e.say, &e.lang, &e.voice, &e.engine, &e.note, &e.source, &e.review] {
+            h.update(part.as_bytes());
+            h.update(b"\x1f");
+        }
+        h.update(&[e.enabled as u8, e.case_sensitive as u8, e.whole_word as u8]);
+        h.update(b"\x1e");
+    }
+    h.finalize().to_hex()[..16].to_string()
+}
+
 /// Записи без пустого `find`, известного типа, с собирающимся шаблоном и уникальным id.
 pub fn validate(entries: &[Entry]) -> Result<(), String> {
     let mut ids = std::collections::HashSet::new();

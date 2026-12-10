@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+﻿import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowLeft, BookOpen, BookUp, ChartGantt, Download, Drama, History, ListOrdered, Loader2, MessagesSquare, PenLine, Redo2, Search, Settings2, Sparkles, SpellCheck, Square, Undo2, Users, Wand2, X, ListChecks } from "lucide-react";
 import { api, ApiError } from "../../lib/api";
@@ -83,7 +83,7 @@ function pausedBeforeStart(e: unknown): boolean {
 
 export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: () => void }) {
   const { t } = useTranslation();
-  const { project, error, saving, edit, undo, redo, canUndo, canRedo, flush, reload } = useSpeechProject(pid);
+  const { project, error, saving, edit, undo, redo, canUndo, canRedo, flush, reload, refresh } = useSpeechProject(pid);
   const [job, setJob] = useState<{ id: string; ids: string[] | null } | null>(null);
   const latestProject = useRef(project);
   const latestJob = useRef(job);
@@ -99,7 +99,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const [found, setFound] = useState<{ re: RegExp | null; current: string | null }>({ re: null, current: null });
   const onFound = useCallback((re: RegExp | null, current: string | null) => setFound({ re, current }), []);
   // стабильная ссылка для окна словаря: новый колбэк на каждый рендер — лишняя зависимость его эффектов
-  const onDictionarySaved = useCallback(() => { void flush(); }, [flush]);
+  const onDictionarySaved = useCallback(() => { refresh(); }, [refresh]);
   const [timelineOpen, setTimelineOpen] = useState(false);
   const [musicOpen, setMusicOpen] = useState(false);
   const [history, setHistory] = useState(false);
@@ -982,3 +982,4 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     </main>
   );
 }
+

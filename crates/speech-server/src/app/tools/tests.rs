@@ -1,4 +1,4 @@
-use super::*;
+﻿use super::*;
 
 #[tokio::test]
 async fn chat_batches_keep_the_same_tool_restrictions_and_stop_policy() {
@@ -311,7 +311,7 @@ fn a_dictionary_read_comes_in_pages_and_names_where_the_next_starts() {
     let mut seen = Vec::new();
     let mut from = 0u64;
     loop {
-        let page = super::summaries::paged(&json!({ "from": from }), &value, "entries");
+        let page = super::summaries::paged(&json!({ "from": from }), &value, "entries", None);
         let shown = page["entries"].as_array().unwrap();
         assert!(!shown.is_empty() && shown.len() < 500, "a page stops before the whole dictionary");
         assert!(
@@ -330,13 +330,34 @@ fn a_dictionary_read_comes_in_pages_and_names_where_the_next_starts() {
     assert_eq!(seen.len(), 500, "every entry is read once over the pages");
     assert_eq!((seen[0].as_str(), seen[499].as_str()), ("e0", "e499"));
 
-    let some = super::summaries::paged(&json!({ "from": 5, "limit": 2 }), &value, "entries");
+    let some = super::summaries::paged(&json!({ "from": 5, "limit": 2 }), &value, "entries", None);
     let ids: Vec<&str> = some["entries"].as_array().unwrap().iter().map(|entry| entry["id"].as_str().unwrap()).collect();
     assert_eq!(ids, ["e5", "e6"]);
     assert_eq!((some["next"].as_u64(), some["more"].as_bool()), (Some(7), Some(true)));
-    assert!(super::summaries::paged(&json!({ "limit": 0 }), &value, "entries")["error"].as_str().unwrap().contains("limit"));
+    assert!(super::summaries::paged(&json!({ "limit": 0 }), &value, "entries", None)["error"].as_str().unwrap().contains("limit"));
 
-    let shaped = super::summaries::shape("project_dictionary_get", &json!({}), value.clone());
+    let shaped = super::summaries::shape("project_dictionary_get", &json!({}), value.clone(), Some(7), None);
     assert_eq!((shaped["total"].as_u64(), shaped["more"].as_bool()), (Some(500), Some(true)));
     assert_eq!(shaped["entries"].as_array().unwrap().len(), shaped["next"].as_u64().unwrap() as usize);
 }
+
+
+#[test]
+fn a_dictionary_page_names_its_revision_and_the_save_carries_it_back() {
+    // a page names the revision it was read at; reading on and saving name it back to the route, where a mismatch is refused
+    let page = super::summaries::shape("project_dictionary_get", &json!({ "pid": "p1" }), json!({ "entries": [] }), Some(7), None);
+    assert_eq!(page["rev"].as_u64(), Some(7));
+    let global = super::summaries::shape("dictionary_get", &json!({}), json!({ "entries": [] }), None, Some("abc".into()));
+    assert_eq!(global["rev"].as_str(), Some("abc"));
+    let tool = |name: &str| super::tools().iter().find(|tool| tool.name == name).unwrap();
+    let read = (tool("project_dictionary_get").call)(&json!({ "pid": "p1", "rev": 7 })).unwrap();
+    assert_eq!(read.path, "/projects/p1/dictionary?rev=7");
+    let save = (tool("project_dictionary_set").call)(&json!({ "pid": "p1", "entries": [], "rev": 7 })).unwrap();
+    assert_eq!((save.method, save.path.as_str()), (Method::PUT, "/projects/p1/dictionary?rev=7"));
+    assert_eq!(super::tools().iter().find(|tool| tool.name == "dictionary_get").unwrap().call, super::tools().iter().find(|tool| tool.name == "dictionary_get").unwrap().call);
+    let global_read = (tool("dictionary_get").call)(&json!({ "rev": "abc" })).unwrap();
+    assert_eq!(global_read.path, "/dictionary?rev=abc");
+    let global_save = (tool("dictionary_set").call)(&json!({ "entries": [], "rev": "abc" })).unwrap();
+    assert_eq!(global_save.path, "/dictionary?rev=abc");
+}
+

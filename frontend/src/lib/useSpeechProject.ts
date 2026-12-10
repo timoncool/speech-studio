@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+﻿import { useCallback, useEffect, useRef, useState } from "react";
 import i18n from "./i18n";
 import { ApiError } from "./api";
 import { speechApi, type SpeechProject } from "./speech";
@@ -46,6 +46,12 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   const load = useCallback(() => {
     doc.get(pid).then((p) => { latest.current = p; setProject(p); setError(null); }, (e: unknown) => setError(errorText(e)));
   }, [pid, doc]);
+  /** Read the project again for a change made behind this window (its dictionary changed the blocks' statuses): a status
+   * refresh needs no save, and it waits while an edit's own save has not started, so it cannot replace that edit. */
+  const refresh = useCallback(() => {
+    if (timer.current) return;
+    load();
+  }, [load]);
   useEffect(() => { past.current = []; future.current = []; load(); }, [load]);
   useEffect(() => () => { past.current = []; future.current = []; }, []);
 
@@ -113,5 +119,6 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     load();
   });
 
-  return { project, error, saving, edit, undo, redo, canUndo: history.undo > 0, canRedo: history.redo > 0, reload: load, flush: save };
+  return { project, error, saving, edit, undo, redo, canUndo: history.undo > 0, canRedo: history.redo > 0, reload: load, refresh, flush: save };
 }
+

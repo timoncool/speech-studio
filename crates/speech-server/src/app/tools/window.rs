@@ -245,12 +245,34 @@ pub(crate) async fn track(request: Request<Body>, next: Next) -> Response {
     let whole_project = pid.is_some() && depth == 2;
     // the project's dictionary is read and replaced whole too: its answers name the revision they were read at
     let dictionary = pid.is_some() && depth == 3 && path.trim_end_matches('/').ends_with("/dictionary");
+    // the revision an answer is asked to be based on: the header a window sends, or the `rev` of a paged read
+    let asked = request
+        .headers()
+        .get(REV_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .or_else(|| {
+            request
+                .uri()
+                .query()
+                .and_then(|query| query.split('&').find_map(|pair| pair.strip_prefix("rev=")))
+                .and_then(|rev| rev.trim().parse::<u64>().ok())
+        });
     let expected = match (&method, whole_project, dictionary) {
-        // only an answer that replaces the state carries the revision it is based on
-        (&Method::PUT, true, _) | (&Method::PUT, _, true) => request.headers().get(REV_HEADER).and_then(|value| value.to_str().ok()).and_then(|value| value.trim().parse::<u64>().ok()),
+        // an answer that replaces the state, and a page read, carries the revision it is based on
+        (&Method::PUT, true, _) | (&Method::PUT, _, true) | (&Method::GET, true, _) | (&Method::GET, _, true) => asked,
         _ => None,
     };
     let before = pid.as_deref().map(revision);
+    if method == Method::GET {
+        // a page read after someone else saved would page the new list from the old offset: read the list again
+        if let (Some(expected), Some(before)) = (expected, before) {
+            if expected != before {
+                let detail = format!("the project was saved by someone else after revision {expected} (it is at {before}): read it again");
+                return (StatusCode::CONFLICT, Json(json!({ "error": PROJECT_CHANGED, "detail": detail }))).into_response();
+            }
+        }
+    }
     let context = RequestContext::new(actor.clone(), expected);
     let outcome = context.outcome();
     let mut response = context.run(next.run(request)).await;
@@ -698,6 +720,22 @@ mod tests {
         send(&router, Method::PATCH, "/projects/revtest4", &[(WINDOW_HEADER, "tab-1")]).await;
         let read = send(&router, Method::GET, "/projects/revtest4/dictionary", &[]).await;
         assert_eq!(read.headers()[REV_HEADER], "1", "a dictionary read tells the window the revision its next save is based on");
+    }
+
+    #[tokio::test]
+    async fn a_dictionary_page_read_after_a_save_is_refused() {
+        let folder = tempfile::tempdir().unwrap();
+        let router = tracked(folder.path().to_path_buf());
+        // two saves: the pages a reader holds are of revision 1, the project is at 2
+        send(&router, Method::PATCH, "/projects/revtest5", &[(WINDOW_HEADER, "tab-1")]).await;
+        send(&router, Method::PATCH, "/projects/revtest5", &[(WINDOW_HEADER, "tab-1")]).await;
+        let stale = send(&router, Method::GET, "/projects/revtest5/dictionary?rev=1", &[]).await;
+        assert_eq!(stale.status(), StatusCode::CONFLICT, "a page of an older revision cannot be read from the new list");
+        let page: Value = serde_json::from_slice(&axum::body::to_bytes(stale.into_body(), 1 << 16).await.unwrap()).unwrap();
+        assert_eq!(page["error"], PROJECT_CHANGED);
+        let current = send(&router, Method::GET, "/projects/revtest5/dictionary?rev=2", &[]).await;
+        assert_eq!(current.status(), StatusCode::OK);
+        assert_eq!(current.headers()[REV_HEADER], "2", "the page names the revision its next page and its save are based on");
     }
 
     #[tokio::test]
