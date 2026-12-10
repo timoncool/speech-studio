@@ -1001,6 +1001,7 @@ speech-ab-two = 盲测比较需要正好两个引擎。
 speech-ab-engine = 引擎 { $engine } 无法比较：需要已知的本地引擎（云端引擎需要付费）。
 speech-ab-side = 正在配音第 { $n } 个版本（共 2 个）…
 speech-fix-no-take = 该块没有可修复的配音：请先配音。
+speech-fix-changed = 准备修复期间文本块发生了变化：这条配音保持原样，请重新执行修复。
 speech-fix-sentence = 正在重新配音第 { $n } 句…
 speech-restore-gone = 回收站中没有该项目：回收站已清空，或项目是在别处删除的。
 speech-restore-finder = 在 macOS 上，已删除的项目需在访达的废纸篓中找回：选中它并选择“放回原处”。

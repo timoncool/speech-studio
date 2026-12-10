@@ -108,7 +108,6 @@ struct RepairRow {
     alignment: Vec<&'static str>,
     check: Option<Check>,
     duration: f64,
-    pause: f64,
     tail: f64,
     plan: PlanKind,
     /// Whether the per-sentence projections add up to the block's own projection.
@@ -369,7 +368,7 @@ fn judged(row: &Row) -> Judged {
     if let Some(repair) = &row.repair {
         let alignment: Vec<String> = repair.alignment.iter().map(|s| (*s).to_string()).collect();
         let check = repair.check.clone().unwrap_or_default();
-        let made = crate::speech::take_fix::plan_projected(&block.text, &alignment, &lang, &check, repair.duration, repair.pause, repair.tail);
+        let made = crate::speech::take_fix::plan_projected(&block.text, &alignment, &lang, &check, repair.duration, repair.tail);
         projection_adds = Some(sentence_projections_add_up(&alignment, &projection));
         record = Some(patch_record(&row.samples, SR, &take, &block.text, &made));
         plan = Some(made);
@@ -459,6 +458,15 @@ fn rows() -> Vec<Row> {
             .samples(speech(1.2))
             .heard(&[("привет", 0.0, 0.6), ("мир", 0.6, 1.2)])
             .expect(Expect { notes: vec!["too_short"], ..ok() }),
+    );
+
+    out.push(
+        Row::new("a trimmed take is judged for little speech by the silence it keeps", "Спокойной ночи. [pause 5s]")
+            .want(&["little_speech"])
+            .samples([speech(0.6), silence(2.4), speech(0.3), silence(2.7)].concat())
+            .cut(Some([0.2, 6.2]))
+            .record(Some((5.0, 0.0)))
+            .expect(Expect { inserted: Some((5.0, 0.0)), kept: Some(2.7), notes: vec!["little_speech"], ..ok() }),
     );
 
     // -- written pauses -------------------------------------------------------------------------------------------
@@ -606,7 +614,6 @@ fn rows() -> Vec<Row> {
                     &[],
                 )),
                 duration: 5.6,
-                pause: 3.0,
                 tail: 0.0,
                 plan: PlanKind::Revoice(vec![1]),
                 projection_adds: None,
@@ -622,7 +629,6 @@ fn rows() -> Vec<Row> {
                 alignment: vec!["Привет [pause 3s] мир"],
                 check: Some(check(&[("привет", 0.0, 0.6), ("мир", 7.2, 7.8)], true, &["gap"])),
                 duration: 8.0,
-                pause: 3.0,
                 tail: 0.0,
                 plan: PlanKind::Cuts(1),
                 projection_adds: None,
@@ -638,7 +644,6 @@ fn rows() -> Vec<Row> {
                 alignment: vec!["Раз [pause 3s] два три."],
                 check: Some(check(&[("раз", 0.0, 0.3), ("два", 4.3, 4.6), ("три", 9.3, 9.6)], true, &["gap"])),
                 duration: 10.0,
-                pause: 3.0,
                 tail: 0.0,
                 plan: PlanKind::Cuts(1),
                 projection_adds: None,
@@ -654,7 +659,6 @@ fn rows() -> Vec<Row> {
                 alignment: vec!["Раз [pause 3s] два [pause 3s]"],
                 check: Some(check(&[("раз", 0.0, 0.3), ("два", 8.3, 8.6)], true, &["gap"])),
                 duration: 9.0,
-                pause: 3.0,
                 tail: 3.0,
                 plan: PlanKind::Cuts(1),
                 projection_adds: None,
@@ -677,7 +681,6 @@ fn rows() -> Vec<Row> {
                     &[],
                 )),
                 duration: 6.0,
-                pause: 3.0,
                 tail: 0.0,
                 plan: PlanKind::Revoice(vec![2]),
                 projection_adds: None,
@@ -700,7 +703,6 @@ fn rows() -> Vec<Row> {
                     &[],
                 )),
                 duration: 6.2,
-                pause: 5.0,
                 tail: 5.0,
                 plan: PlanKind::Revoice(vec![2]),
                 projection_adds: None,
@@ -719,7 +721,6 @@ fn rows() -> Vec<Row> {
                     &[],
                 )),
                 duration: 3.0,
-                pause: 0.0,
                 tail: 0.0,
                 plan: PlanKind::Revoice(vec![3]),
                 projection_adds: Some(false),
@@ -738,7 +739,6 @@ fn rows() -> Vec<Row> {
                     &["tail"],
                 )),
                 duration: 4.0,
-                pause: 0.0,
                 tail: 0.0,
                 plan: PlanKind::Cuts(1),
                 projection_adds: Some(false),
@@ -755,7 +755,6 @@ fn rows() -> Vec<Row> {
                 alignment: vec!["Спокойной ночи.", "[pause 5s]"],
                 check: Some(check(&[("спокойной", 0.0, 0.6), ("ночи", 0.6, 1.2)], true, &[])),
                 duration: 6.3,
-                pause: 5.0,
                 tail: 5.0,
                 plan: PlanKind::NoEdits,
                 projection_adds: None,
@@ -770,7 +769,6 @@ fn rows() -> Vec<Row> {
                 alignment: vec!["Hello there."],
                 check: Some(check(&[("hello", 0.0, 0.3), ("there", 0.3, 0.6)], true, &[])),
                 duration: 1.5,
-                pause: 0.0,
                 tail: 0.0,
                 plan: PlanKind::Whole,
                 projection_adds: None,
@@ -785,6 +783,7 @@ fn rows() -> Vec<Row> {
 
 #[test]
 fn the_take_check_scenario_matrix() {
+    let _lang = crate::i18n::test_language("en");
     let mut bad = Vec::new();
     for row in rows() {
         let j = judged(&row);

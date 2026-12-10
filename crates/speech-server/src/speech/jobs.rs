@@ -1077,6 +1077,86 @@ fn patch_record(x: &[f32], sr: u32, old: &Take, text: &str, plan: &crate::speech
     surviving_inserted(old, pauses, &plan.edits, &revived)
 }
 
+/// What a patch was planned from: the block's words and synthesis key, the take it repairs, and that take's kept edges and
+/// silence record. The plan and the spliced sound are made from these, so they must still be the project's at the commit.
+#[derive(Clone)]
+struct PatchSource {
+    text: String,
+    key: String,
+    take: u32,
+    file: String,
+    cut: Option<[f64; 2]>,
+    inserted_silence: Option<f64>,
+    inserted_silence_inner: Option<f64>,
+}
+
+fn patch_source(block: &Block, key: &str, take: &Take) -> PatchSource {
+    PatchSource {
+        text: block.text.clone(),
+        key: key.to_string(),
+        take: take.n,
+        file: take.file.clone(),
+        cut: take.cut,
+        inserted_silence: take.inserted_silence,
+        inserted_silence_inner: take.inserted_silence_inner,
+    }
+}
+
+/// Why a patch can no longer be put over the project: the words or the voice changed since the plan was made, or the
+/// repaired take is gone, is no longer the active one, or its kept edges moved. A patch over the new take would carry
+/// words the check never compared and a silence record that says nothing of the sound it is spliced from.
+fn patch_drift(source: &PatchSource, block: &Block, key: &str) -> Option<&'static str> {
+    if block.text != source.text {
+        return Some("text");
+    }
+    if key != source.key {
+        return Some("key");
+    }
+    if block.active != Some(source.take) {
+        return Some("take");
+    }
+    let Some(take) = block.takes.iter().find(|t| t.n == source.take) else { return Some("take") };
+    (take.file != source.file || take.cut != source.cut || take.inserted_silence != source.inserted_silence || take.inserted_silence_inner != source.inserted_silence_inner)
+        .then_some("take")
+}
+
+/// The patch spliced from the take whose sound it was planned over: written beside the block's takes and made the active
+/// take. Refused when the project no longer is the one the plan was made from - the person voices the block again then,
+/// rather than keeping a patch keyed to words and a take the check never judged.
+fn commit_patch(p: &SpeechPaths, pid: &str, id: &str, source: &PatchSource, out: &[f32], surviving: f64, surviving_inner: f64) -> Result<u32, String> {
+    crate::speech::edit(&p.workspace, pid, |fresh| -> Result<u32, String> {
+        let key = keys(p, fresh).remove(id).unwrap_or_default();
+        let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
+        if patch_drift(source, block, &key).is_some() {
+            return Err(t!("speech-fix-changed"));
+        }
+        let n = block.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
+        let file = format!("{id}-{n}.flac");
+        let path = takes_dir(p, pid).join(&file);
+        write_flac(out, &path)?;
+        let base = block.takes.iter().find(|t| t.n == source.take).cloned().ok_or_else(|| t!("speech-fix-no-take"))?;
+        let mut take = base;
+        take.n = n;
+        take.file = file;
+        take.duration = out.len() as f64 / SR as f64;
+        take.bytes = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
+        take.key = key;
+        take.source = "patch".into();
+        take.created = sp::now();
+        take.qc = None;
+        take.cut = None;
+        take.inserted_silence = Some(surviving);
+        take.inserted_silence_inner = Some(surviving_inner);
+        take.tidy = None;
+        take.text = source.text.clone();
+        block.takes.push(take);
+        if block.pinned.is_none() {
+            block.active = Some(n);
+        }
+        Ok(n)
+    })?
+}
+
 /// The take's sound measured and the flags of `want` it raises (Dub Studio's synthesis defect first), over the part of
 /// the take the project uses; its expected length is counted on `spoken`, the take's text as the engine was given it,
 /// at the `pace` it was asked at (`asked_pace`), as the voicing guard counts it.
@@ -1104,12 +1184,16 @@ fn sound_verdict(take: &Take, spoken: &str, lang: &str, pace: f64, samples: &[f3
     let features = crate::audio::flags::measure(samples, SR, on("whistle"), on("audio_repeat"));
     // a written pause ([pause 5s] or an ellipsis) is silence the take is meant to carry: it is neither little speech,
     // nor a pause to mend, nor length to measure the words by, nor a runaway or cutoff of the model
-    let pause = checked_pauses(take, &take.text);
+    let mut pause = checked_pauses(take, &take.text);
+    let written_silence = kept_silence(take, pause, &features);
+    if take.cut.is_some() {
+        // the density of speech is judged on the kept samples: a pause the cut took away is not silence they carry
+        pause.total_s = pause.total_s.min(written_silence);
+    }
     let mut raised = crate::audio::flags::flags(&features, want, spoken, norm, pause);
     if on("defect") {
         let chars = stx::visible(spoken).chars().filter(|c| c.is_alphanumeric()).count();
         // the samples are the take's kept part: only the written pause they still carry is not a defect of the model
-        let written_silence = kept_silence(take, pause, &features);
         if let Some(d) = tts_host::defect(samples, SR as i32, chars, lang, pace, written_silence) {
             raised.insert(0, d.to_string());
         }
@@ -1897,6 +1981,10 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
     }
     let lang = crate::text::prep::block_lang(&b.text, project.lang_of(&b));
     let pauses = stx::written_pause(&b.text);
+    // what the plan is made from, checked again when the patch is committed: a concurrent edit between the planning and the
+    // commit must not key a patch to words or a take the check and the spliced sound never came from
+    let key = keys(p, &project).remove(id).unwrap_or_default();
+    let planned = patch_source(&b, &key, &old);
     // the check compared the engine's projection of each written sentence: a cue the adapter drops must not mark its
     // sentence damaged, and the sentence voiced again is the written one, prepared once by the synthesis
     let source: Vec<String> = crate::speech::text::sentences(&b.text).into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
@@ -1907,9 +1995,9 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
     for sentence in &source {
         projected.push(checked_text_of(p, &project, &b, sentence, false)?);
     }
-    // the longest written pause excuses a gap inside the take, but only the pause written after the last words excuses a
-    // tail: a pause between the sentences is no reason to keep the silence after the end
-    let mut plan = crate::speech::take_fix::plan_projected(&b.text, &projected, &lang, &qc, old.duration, pauses.max_s, pauses.trailing_s);
+    // only the pause written after the last words excuses a tail: a pause between the sentences is no reason to keep the
+    // silence after the end, and a gap is judged by the pause written at its own boundary
+    let mut plan = crate::speech::take_fix::plan_projected(&b.text, &projected, &lang, &qc, old.duration, pauses.trailing_s);
     // the check judged the sound against the block's own projection: a sentence prepared alone may be given words the
     // block was not (a rule anchored to the block's start, a label only a line's start has), and voicing it alone would
     // say words the checked take never did — such a repair is the whole block voiced again. A plan that only cuts the
@@ -1946,33 +2034,7 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
         // the patch's sound carries the predecessor's inserted silence less what its cuts took away, plus what a
         // sentence voiced again puts back
         let (surviving, surviving_inner) = patch_record(&x, sr, &old, &b.text, &plan);
-        crate::speech::edit(&p.workspace, pid, |fresh| -> Result<u32, String> {
-            let key = keys(p, fresh).remove(id).unwrap_or_default();
-            let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
-            let n = block.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
-            let file = format!("{id}-{n}.flac");
-            let path = takes_dir(p, pid).join(&file);
-            write_flac(&out, &path)?;
-            let mut take = old.clone();
-            take.n = n;
-            take.file = file;
-            take.duration = out.len() as f64 / sr as f64;
-            take.bytes = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
-            take.key = key;
-            take.source = "patch".into();
-            take.created = sp::now();
-            take.qc = None;
-            take.cut = None;
-            take.inserted_silence = Some(surviving);
-            take.inserted_silence_inner = Some(surviving_inner);
-            take.tidy = None;
-            take.text = b.text.clone();
-            block.takes.push(take);
-            if block.pinned.is_none() {
-                block.active = Some(n);
-            }
-            Ok(n)
-        })??
+        commit_patch(&p, pid, id, &planned, &out, surviving, surviving_inner)?
     };
     let failed = check_takes(p, pid, &BTreeMap::from([(id.to_string(), vec![n])]), true, progress)?;
     let rank = |c: &crate::audio::qc::Check| (!c.ok(), c.wer, c.issues.len());
@@ -3096,7 +3158,7 @@ mod tests {
         // сверка сравнивала слова движка, а озвучивается заново написанное предложение — с его паузой и без второй
         // подготовки: иначе словарь сработал бы на уже заменённом тексте
         let pauses = stx::written_pause(text);
-        let plan = crate::speech::take_fix::plan_from(&prepared.engine_text, text, "ru", &check, 2.0, pauses.max_s, pauses.trailing_s);
+        let plan = crate::speech::take_fix::plan_from(&prepared.engine_text, text, "ru", &check, 2.0, pauses.trailing_s);
         match plan.edits.as_slice() {
             [crate::speech::take_fix::Edit::Revoice { sentence: 0, .. }] => {}
             other => panic!("{other:?}"),
@@ -3122,7 +3184,7 @@ mod tests {
             timed: vec![("hello".into(), 0.0, 0.4), ("maria".into(), 0.4, 0.9), ("good".into(), 1.2, 1.5), ("night.".into(), 1.5, 2.0)],
             ..Default::default()
         };
-        let plan = crate::speech::take_fix::plan_projected(&b.text, &projected, "en", &check, 2.2, 0.0, 0.0);
+        let plan = crate::speech::take_fix::plan_projected(&b.text, &projected, "en", &check, 2.2, 0.0);
         assert!(!plan.whole);
         assert!(plan.edits.is_empty(), "the heard rule's word is not a defect: {:?}", plan.edits);
     }
@@ -3372,5 +3434,92 @@ mod tests {
         let judged: Vec<u32> = judged_takes(&b, &[1, 2], "new").map(|t| t.n).collect();
         assert_eq!(judged, [2], "only the take voiced from the current text is judged");
         assert!(b.takes[0].qc.is_some(), "the stale take keeps the verdict it got");
+    }
+
+    /// A patch is made from one project snapshot. The edit the window saves while a fix runs is interleaved here: when it
+    /// changes the words, the voice, the take the plan repairs, its kept edges or the active take, the patch is refused -
+    /// it must not be keyed to words the check never compared or spliced from a take the plan was not made over.
+    #[test]
+    fn a_patch_planned_from_another_snapshot_is_refused() {
+        let _lang = crate::i18n::test_language("en");
+        let attempt = |change: &dyn Fn(&SpeechPaths, &str), expected_takes: usize| -> Result<u32, String> {
+            let root = tempfile::tempdir().unwrap();
+            let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+            let pid = "0123456789";
+            let text = "Привет [pause 3s] мир. Потом ушли.";
+            let mut project = SpeechProject { name: "t".into(), ..Default::default() };
+            project.settings.auto_stress = false;
+            project.chapters = vec![sp::Chapter { id: "c".into(), title: String::new(), blocks: vec![Block { id: "b".into(), text: text.into(), ..Default::default() }] }];
+            crate::speech::save(&p.workspace, pid, &project).unwrap();
+            std::fs::create_dir_all(takes_dir(&p, pid)).unwrap();
+            let key = keys(&p, &project).remove("b").unwrap();
+            let take = Take {
+                n: 1,
+                file: "b-1.flac".into(),
+                duration: 5.6,
+                key: key.clone(),
+                cut: Some([0.0, 5.6]),
+                inserted_silence: Some(3.0),
+                inserted_silence_inner: Some(3.0),
+                ..Default::default()
+            };
+            crate::speech::edit(&p.workspace, pid, |fresh| {
+                let block = fresh.block_mut("b").unwrap();
+                block.takes.push(take);
+                block.active = Some(1);
+            })
+            .unwrap();
+            let project = crate::speech::load(&p.workspace, pid).unwrap();
+            let block = &project.chapters[0].blocks[0];
+            let source = patch_source(block, &key, &block.takes[0]);
+            change(&p, pid);
+            let made = commit_patch(&p, pid, "b", &source, &vec![0.2; SR as usize], 3.0, 3.0);
+            let after = crate::speech::load(&p.workspace, pid).unwrap();
+            let block = &after.chapters[0].blocks[0];
+            assert_eq!(block.takes.len(), expected_takes, "only a committed patch writes a take");
+            if made.is_ok() {
+                let new = block.takes.iter().find(|t| t.n == 2).expect("the patch is a take of the block");
+                assert_eq!((new.text.as_str(), new.cut, new.inserted_silence, new.inserted_silence_inner, new.source.as_str()), (text, None, Some(3.0), Some(3.0), "patch"));
+                assert_eq!(block.active, Some(2), "the patch becomes the active take");
+            }
+            made
+        };
+        // no edit between planning and commit: the patch goes in
+        assert_eq!(attempt(&|_, _| {}, 2), Ok(2));
+        // the words changed
+        assert_eq!(
+            attempt(&|p, pid| crate::speech::edit(&p.workspace, pid, |fresh| fresh.chapters[0].blocks[0].text.push('!')).unwrap(), 1),
+            Err(t!("speech-fix-changed"))
+        );
+        // the voice (and so the synthesis key) changed
+        assert_eq!(
+            attempt(&|p, pid| crate::speech::edit(&p.workspace, pid, |fresh| fresh.settings.engine = crate::engines::supertonic::ENGINE.into()).unwrap(), 1),
+            Err(t!("speech-fix-changed"))
+        );
+        // the repaired take's kept edges moved
+        assert_eq!(
+            attempt(&|p, pid| crate::speech::edit(&p.workspace, pid, |fresh| fresh.chapters[0].blocks[0].takes[0].cut = Some([0.1, 5.5])).unwrap(), 1),
+            Err(t!("speech-fix-changed"))
+        );
+        // the repaired take was voiced again (another file, same number) under the plan
+        assert_eq!(
+            attempt(&|p, pid| crate::speech::edit(&p.workspace, pid, |fresh| fresh.chapters[0].blocks[0].takes[0].file = "b-2.flac".into()).unwrap(), 1),
+            Err(t!("speech-fix-changed"))
+        );
+        // another take became the active one
+        assert_eq!(
+            attempt(
+                &|p, pid| crate::speech::edit(&p.workspace, pid, |fresh| {
+                    let block = fresh.block_mut("b").unwrap();
+                    block.takes.push(Take { n: 2, file: "b-2.flac".into(), ..Default::default() });
+                    block.active = Some(2);
+                })
+                .unwrap(),
+                2
+            ),
+            Err(t!("speech-fix-changed"))
+        );
+        // no active take at all
+        assert_eq!(attempt(&|p, pid| crate::speech::edit(&p.workspace, pid, |fresh| fresh.chapters[0].blocks[0].active = None).unwrap(), 1), Err(t!("speech-fix-changed")));
     }
 }

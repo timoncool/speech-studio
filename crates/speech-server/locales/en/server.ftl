@@ -1208,6 +1208,7 @@ speech-ab-two = A blind comparison takes exactly two engines.
 speech-ab-engine = Engine { $engine } cannot be compared: it takes a known local engine (cloud ones cost money).
 speech-ab-side = Voicing variant { $n } of 2…
 speech-fix-no-take = The block has no take to mend: voice it first.
+speech-fix-changed = The block changed while the fix was planned: the take was left as it was, run the fix again.
 speech-fix-sentence = Voicing sentence { $n } again…
 speech-restore-gone = The project is not in the recycle bin: it was emptied or the project was deleted elsewhere.
 speech-restore-finder = On macOS a deleted project is taken back from the Bin in Finder: select it there and choose Put Back.

@@ -1202,6 +1202,7 @@ speech-ab-two = Una comparación a ciegas necesita exactamente dos motores.
 speech-ab-engine = El motor { $engine } no sirve para comparar: hace falta un motor local conocido (los de la nube cuestan dinero).
 speech-ab-side = Locutando la variante { $n } de 2…
 speech-fix-no-take = El bloque no tiene una toma que reparar: locútelo primero.
+speech-fix-changed = El bloque cambió mientras se preparaba la reparación: la toma quedó como estaba, vuelve a repararla.
 speech-fix-sentence = Volviendo a locutar la frase { $n }…
 speech-restore-gone = El proyecto no está en la papelera: se vació o el proyecto se borró en otro sitio.
 speech-restore-finder = En macOS el proyecto borrado se recupera desde la Papelera en Finder: selecciónalo allí y elige «Devolver».

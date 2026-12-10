@@ -1202,6 +1202,7 @@ speech-ab-two = Une comparaison à l’aveugle demande exactement deux moteurs.
 speech-ab-engine = Le moteur { $engine } ne peut pas être comparé : il faut un moteur local connu (ceux du cloud sont payants).
 speech-ab-side = Doublage de la variante { $n } sur 2…
 speech-fix-no-take = Le bloc n’a pas de prise à réparer : doublez-le d’abord.
+speech-fix-changed = Le bloc a changé pendant la préparation de la réparation : la prise est restée telle quelle, relancez la réparation.
 speech-fix-sentence = Nouveau doublage de la phrase { $n }…
 speech-restore-gone = Le projet n’est pas dans la corbeille : elle a été vidée ou le projet a été supprimé ailleurs.
 speech-restore-finder = Sur macOS, un projet supprimé se récupère depuis la Corbeille dans le Finder : sélectionnez-le et choisissez « Remettre ».
