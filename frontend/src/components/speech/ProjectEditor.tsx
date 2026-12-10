@@ -9,7 +9,7 @@ import { useSpeechProject } from "../../lib/useSpeechProject";
 import BookImport from "./BookImport";
 import { sentenceAt, wordAt, wordTimes } from "../../lib/readAlong";
 import { useLivePlayback } from "../../lib/livePlayback";
-import { LAYER_OPENED } from "../../lib/escape";
+import { LAYER_OPENED, useEscapeLayer } from "../../lib/escape";
 import { useEngines } from "../../lib/engines";
 import { followJob } from "../../lib/followJob";
 import { errorText } from "../../lib/voices";
@@ -22,7 +22,8 @@ import QualityReport, { QualityButton } from "./QualityReport";
 import OwnParams from "./OwnParams";
 import { useSimpleMode } from "../../lib/simpleMode";
 import { useVoices } from "../../lib/voices";
-import { comboOf, matches, modalOpen, typingIn, useShortcuts } from "../../lib/shortcuts";
+import { comboOf, matches, modalOpen, typingIn, unclaimedDelete, useShortcuts } from "../../lib/shortcuts";
+import { currentUiZoom, menuPlacement } from "../../lib/uiScale";
 import DirectorAsk from "./DirectorAsk";
 import EnrichDialog, { type EnrichChange, type EnrichMode } from "./EnrichDialog";
 import { cloudApi } from "../../lib/cloud";
@@ -180,7 +181,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const [selected, setSelected] = useState<string[]>([]);
   const [recast, setRecast] = useState<{ speaker: string; to: string | null } | null>(null);
   const [anchor, setAnchor] = useState<string | null>(null);
-  const [menu, setMenu] = useState<{ x: number; y: number; id: string } | null>(null);
+  const [menu, setMenu] = useState<{ left: number; top: number; id: string } | null>(null);
 
   const [synthQueue, setQueueList] = useState<QueuedSynth[]>([]);
   const [queueOpen, setQueueOpen] = useState(false);
@@ -207,20 +208,18 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
   }, [undo, redo]);
+  // The menu is the newest window: Escape dismisses it before the bar or the dialog opened earlier, without pausing
+  // the player a covering window would pause.
+  useEscapeLayer(() => setMenu(null), menu !== null, false);
   useEffect(() => {
     if (!menu) return;
-    const escape = (e: KeyboardEvent) => { if (e.key === "Escape") setMenu(null); };
     const scrolled = () => setMenu(null);
-    window.addEventListener("keydown", escape);
     window.addEventListener("scroll", scrolled, true);
-    return () => {
-      window.removeEventListener("keydown", escape);
-      window.removeEventListener("scroll", scrolled, true);
-    };
+    return () => window.removeEventListener("scroll", scrolled, true);
   }, [menu]);
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      if (e.key !== "Delete" || !selected.length || typingIn(e.target) || modalOpen()) return;
+      if (!unclaimedDelete(e) || !selected.length || typingIn(e.target) || modalOpen()) return;
       e.preventDefault();
       // the last block stays, as in the menu and the row: a selection that would empty the project keeps itself
       if (!project || blockList(project).length <= selected.length) return;
@@ -283,6 +282,26 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     [blocks, project, shownState, shownReview, filterQuery, keptIds],
   );
   const shownIds = useMemo(() => new Set(shownBlocks.map((b) => b.id)), [shownBlocks]);
+  // A jump asked for from outside the list — the search bar, the quality report, the timeline, another window — must
+  // reach a block the filter hides: the filters that hide it are cleared, and the row is shown once the list has it.
+  const [revealNonce, setRevealNonce] = useState(0);
+  const revealWant = useRef<{ id: string; focus?: boolean } | null>(null);
+  const revealBlock = useCallback((id: string, how: { focus?: boolean } = {}) => {
+    if (!shownIds.has(id)) {
+      setShownState("all");
+      setShownReview("all");
+      setFilterQuery("");
+      setMatchAt(0);
+    }
+    revealWant.current = { id, focus: how.focus };
+    setRevealNonce((n) => n + 1);
+  }, [shownIds]);
+  useEffect(() => {
+    const want = revealWant.current;
+    if (!want || !shownIds.has(want.id)) return;
+    revealWant.current = null;
+    showBlockRow(want.id, { smooth: true, focus: want.focus });
+  }, [revealNonce, shownIds]);
   const countOf = (f: StatusFilter) => f === "all" ? blocks.length
     : f === "problem" ? (counts.pending ?? 0) + (counts.stale ?? 0) + (counts.failed ?? 0)
     : counts[f] ?? 0;
@@ -331,7 +350,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       if (!blocks.some((b) => b.id === id)) return false;
       setSelected([id]);
       setAnchor(id);
-      showBlockRow(id, { smooth: true });
+      revealBlock(id);
       return true;
     },
     player: {
@@ -500,7 +519,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const showBlock = (id: string) => {
     setSelected([id]);
     setAnchor(id);
-    showBlockRow(id, { smooth: true });
+    revealBlock(id);
   };
 
   const listenFrom = (id: string) => {
@@ -683,7 +702,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const menuIds = (): string[] => (menu ? (selected.includes(menu.id) ? selected : [menu.id]) : []);
   const openMenu = (id: string, x: number, y: number) => {
     setSelected((cur) => (cur.includes(id) ? cur : [id]));
-    setMenu({ x, y, id });
+    setMenu({ id, ...menuPlacement(x, y, window.innerWidth, window.innerHeight, currentUiZoom()) });
   };
   const cloneChosen = (ids: string[]) => {
     let made: string[] = [];
@@ -840,7 +859,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       </div>
       {simple && (
         <StepBar steps={[
-          { id: "text", done: blocks.some((b) => b.text.trim()), run: () => { const first = blocks[0]; if (first) showBlockRow(first.id, { focus: true }); } },
+          { id: "text", done: blocks.some((b) => b.text.trim()), run: () => { const first = blocks[0]; if (first) revealBlock(first.id, { focus: true }); } },
           { id: "voices", done: blocks.length > 0 && blocks.every((b) => voiceOf(project, b) !== null || engines?.find((e) => e.id === engineOf(project, b))?.needs_voice === false), run: () => { setCastOpen(true); document.getElementById("speech-cast")?.scrollIntoView({ block: "nearest" }); } },
           { id: "voice", done: (counts.ready ?? 0) > 0 && (counts.ready ?? 0) >= blocks.length - (counts.skipped ?? 0), run: () => { if (!job) void runSynth({}); } },
           { id: "export", done: exported, run: () => setExporting(true) },
@@ -869,7 +888,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       {musicOpen && <MusicDialog pid={pid} tracks={(project.tracks ?? []).map((tr) => ({ id: tr.id, name: tr.name }))} flush={flush} onClose={() => setMusicOpen(false)} onDone={() => { setMusicOpen(false); reload(); }} />}
       {searching && (
         <SearchReplace blocks={blocks} onClose={() => { setSearching(false); setFound({ re: null, current: null }); }} onFound={onFound}
-          onJump={(id) => showBlockRow(id, { smooth: true })}
+          onJump={(id) => revealBlock(id)}
           onReplace={(changes) => edit((p) => { for (const b of blockList(p)) if (changes[b.id] !== undefined) b.text = changes[b.id]; return p; })} />
       )}
       <div className="relative flex-1 min-h-0 flex">
@@ -953,7 +972,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
                   <button onClick={() => jumpMatch(1)} aria-label={t("speech.filterNext")} className="px-1.5 py-0.5 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]">›</button>
                 </div>
               ) : (
-                <button onClick={() => { setShownState("all"); setFilterQuery(""); setMatchAt(0); }} className="px-2 py-1 rounded-md border border-[var(--color-border)] text-[var(--color-muted)] hover:border-[var(--color-accent)]">{t("speech.filterReset")}</button>
+                <button onClick={() => { setShownState("all"); setShownReview("all"); setFilterQuery(""); setMatchAt(0); }} className="px-2 py-1 rounded-md border border-[var(--color-border)] text-[var(--color-muted)] hover:border-[var(--color-accent)]">{t("speech.filterReset")}</button>
               )}
             </div>
           )}
@@ -1051,7 +1070,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
             }
             return p;
           })}
-          onJump={(id) => showBlockRow(id, { smooth: true })}
+          onJump={(id) => revealBlock(id)}
           onChoose={(id, previous, choice: OverlapChoice) => edit((p) => {
             const at = locate(p, id);
             const before = locate(p, previous);
@@ -1085,8 +1104,8 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
         <EngineAB pid={pid} project={project} block={blockList(project).find((b) => b.id === comparing)!} onClose={() => setComparing(null)} onReload={reload}
           onPick={(change) => edit((p) => { const at = locate(p, comparing); if (at) Object.assign(p.chapters[at[0]].blocks[at[1]], change); return p; })} />
       )}
-      {quality && <QualityReport pid={pid} blocks={blocks} onClose={() => setQuality(false)} onChanged={reload} onJump={(id) => { setSelected([id]); showBlockRow(id, { smooth: true }); }} />}
-      {linting && <LintDialog pid={pid} blocks={blocks} onClose={() => setLinting(false)} onJump={(id) => { setSelected([id]); showBlockRow(id, { smooth: true }); }} />}
+      {quality && <QualityReport pid={pid} blocks={blocks} onClose={() => setQuality(false)} onChanged={reload} onJump={(id) => { setSelected([id]); revealBlock(id); }} />}
+      {linting && <LintDialog pid={pid} blocks={blocks} onClose={() => setLinting(false)} onJump={(id) => { setSelected([id]); revealBlock(id); }} />}
       {exporting && <ExportDialog pid={pid} project={project} onChange={edit} flush={flush} onClose={() => setExporting(false)} onVoiceMissing={(ids) => { setExporting(false); void runSynth({ ids, force: true }); }} onDone={(file) => { setExported(true); pushActivity(t("speech.exported", { file }), "done"); }} />}
       {menu && (() => {
         const ids = menuIds();
@@ -1097,7 +1116,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
             <div className="fixed inset-0 z-[75]" onMouseDown={() => setMenu(null)}
               onContextMenu={(e) => { e.preventDefault(); setMenu(null); }} />
             <div role="menu" aria-label={t("speech.blockMenu")}
-              style={{ left: Math.min(menu.x, Math.max(0, window.innerWidth - 240)), top: Math.min(menu.y, Math.max(0, window.innerHeight - 320)) }}
+              style={{ left: menu.left, top: menu.top }}
               className="fixed z-[76] w-56 rounded-lg glass-panel border border-[var(--color-border)] p-1 space-y-0.5 text-[12px] shadow-xl">
               {target && (
                 <button role="menuitem" className={item} onClick={() => { setMenu(null); actions(target).play(); }}>
