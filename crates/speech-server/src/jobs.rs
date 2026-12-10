@@ -40,6 +40,7 @@ pub const WAIT_LONGEST_SECS: u64 = 55;
 
 /// Текст ошибки, которым тело джобы выходит по отмене.
 pub const CANCELLED: &str = "job cancelled";
+pub const ENGINE_STUCK: &str = "ENGINE_STUCK";
 
 /// Короткий (12 симв.) идентификатор джобы из UUIDv4.
 fn new_job_id() -> String {
@@ -626,7 +627,7 @@ impl JobQueue {
                 })
                 .await
                 .unwrap_or_else(|e| Err(format!("job panicked: {e}")));
-                let cancelled = ctl.is_cancelled() && res.is_err();
+                let cancelled = ctl.is_cancelled() && res.as_ref().is_err_and(|e| !e.starts_with(ENGINE_STUCK));
 
                 let (completion, sender) = {
                     let mut g = worker_inner.lock().await;

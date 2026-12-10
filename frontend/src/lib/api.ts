@@ -595,7 +595,7 @@ export const api = {
   job: (jobId: string) => getJson<JobSnapshot>(`/jobs/${jobId}`),
   // Long-poll: снапшот при завершении джобы или через `secs` (≤55); null — джобы уже нет в истории.
   waitJob: (jobId: string, secs: number) => fetch(`${BASE}/jobs/${jobId}?wait=${secs}`).then((r) => (r.status === 404 ? null : j<JobSnapshot>(r))),
-  cancelJob: (jobId: string) => fetch(`${BASE}/jobs/${jobId}/cancel`, { method: "POST" }).then(j<{ id: string; status: string }>),
+  cancelJob: (jobId: string) => fetch(`${BASE}/jobs/${jobId}/cancel`, { method: "POST", signal: AbortSignal.timeout(10_000) }).then(coded<{ id: string; status: "cancelling" | "cancelled" }>),
   resumeProject: (pid: string) => fetch(`${BASE}/projects/${pid}/resume`, { method: "POST" }).then(j<{ job_id: string; kind: string; project_id: string }>),
   // MCP-сервер студии: адрес для подключения агента и его статус для раздела настроек «Агент (MCP)».
   mcpUrl: () => `${BASE || window.location.origin}/mcp`,
@@ -606,31 +606,65 @@ export const api = {
     new Promise<unknown>((resolve, reject) => {
       if (signal?.aborted) { reject(new DOMException("aborted", "AbortError")); return; }
       const es = new EventSource(`${BASE}/jobs/${jobId}/events`);
-      signal?.addEventListener("abort", () => { es.close(); reject(new DOMException("aborted", "AbortError")); }, { once: true });
+      const poll = new AbortController();
+      let lastEvent = Date.now();
+      let checking = false;
+      let failures = 0;
+      const finish = (settle: () => void) => {
+        if (poll.signal.aborted) return;
+        es.close();
+        poll.abort();
+        window.clearInterval(timer);
+        signal?.removeEventListener("abort", abort);
+        settle();
+      };
+      const abort = () => finish(() => reject(new DOMException("aborted", "AbortError")));
+      const receive = (event: JobEvent) => {
+        if (poll.signal.aborted) return;
+        try { onEvent(event); } catch (e) {
+          finish(() => reject(e instanceof Error ? e : new Error(String(e))));
+          return;
+        }
+        if (event.type === "done") finish(() => resolve(event.result));
+        else if (event.type === "error") finish(() => reject(new Error(event.error ?? i18n.t("common.streamLost"))));
+        else if (event.type === "cancelled") finish(() => reject(new JobCancelledError()));
+      };
+      const checkStatus = async () => {
+        if (checking || poll.signal.aborted) return;
+        checking = true;
+        try {
+          const r = await fetch(`${BASE}/jobs/${jobId}`, { signal: AbortSignal.any([poll.signal, AbortSignal.timeout(5_000)]) });
+          if (poll.signal.aborted) return;
+          if (r.status === 404) {
+            finish(() => reject(new Error(i18n.t("common.streamLost"))));
+            return;
+          }
+          const snap = await j<JobSnapshot>(r);
+          if (poll.signal.aborted) return;
+          failures = 0;
+          if (snap.status === "done" || snap.status === "cancelled" || snap.status === "error") {
+            receive({ type: snap.status, result: snap.result, error: snap.error });
+          }
+        } catch (e) {
+          if (!poll.signal.aborted && ++failures >= 3) {
+            finish(() => reject(new Error(`${i18n.t("common.streamLost")}: ${e instanceof Error ? e.message : String(e)}`)));
+          }
+        } finally {
+          checking = false;
+        }
+      };
+      const timer = window.setInterval(() => {
+        if (Date.now() - lastEvent >= 5_000) void checkStatus();
+      }, 5_000);
+      signal?.addEventListener("abort", abort, { once: true });
       es.onmessage = (m) => {
         try {
-          const e: JobEvent = JSON.parse(m.data);
-          onEvent(e);                                  // a consumer throw must not leak the stream open either
-          if (e.type === "done") { es.close(); resolve(e.result); }
-          else if (e.type === "error") { es.close(); reject(new Error(e.error)); }
-          else if (e.type === "cancelled") { es.close(); reject(new JobCancelledError()); }
-        } catch (err) { es.close(); reject(err instanceof Error ? err : new Error(String(err))); }
+          lastEvent = Date.now();
+          failures = 0;
+          receive(JSON.parse(m.data) as JobEvent);
+        } catch (err) { finish(() => reject(err instanceof Error ? err : new Error(String(err)))); }
       };
-      // EventSource fires onerror on transient drops too (it auto-reconnects); once it is CLOSED the job itself is
-      // asked how it ended, since a closed stream says nothing about the job
-      es.onerror = () => {
-        if (es.readyState !== EventSource.CLOSED) return;
-        void (async () => {
-          for (;;) {
-            if (signal?.aborted) return;
-            const snap = await fetch(`${BASE}/jobs/${jobId}?wait=50`).then((r) => (r.status === 404 ? null : j<JobSnapshot>(r)));
-            if (!snap) throw new Error(i18n.t("common.streamLost"));
-            if (snap.status === "done") { resolve(snap.result); return; }
-            if (snap.status === "cancelled") { reject(new JobCancelledError()); return; }
-            if (snap.status === "error") { reject(new Error(snap.error ?? i18n.t("common.streamLost"))); return; }
-          }
-        })().catch((e: unknown) => reject(e instanceof Error ? e : new Error(String(e))));
-      };
+      es.onerror = () => { void checkStatus(); };
     }),
 };
 

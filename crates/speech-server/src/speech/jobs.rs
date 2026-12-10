@@ -425,6 +425,7 @@ fn synth_block_with(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Blo
             None => t!("render-drama-no-ref-text"),
         });
     }
+    crate::jobs::check_cancelled()?;
     let engine = if drama {
         tts_host::drama(&p.models_root)?
     } else if own == crate::engines::supertonic::ENGINE {
@@ -436,6 +437,7 @@ fn synth_block_with(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Blo
     } else {
         tts_host::higgs(&p.repo_root, &p.models_root)?
     };
+    crate::jobs::check_cancelled()?;
     let lang = match project.lang_of(b) {
         "auto" => "",
         own => own,
@@ -830,14 +832,13 @@ thread_local! {
 fn voice_block(p: &SpeechPaths, pid: &str, id: &str, count: u32, source: &str, progress: &dyn Fn(Value)) -> Result<Vec<u32>, String> {
     let mut made = Vec::new();
     for _ in 0..count {
-        if crate::jobs::current().is_some_and(|c| c.is_cancelled()) {
-            return Err(crate::jobs::CANCELLED.to_string());
-        }
+        crate::jobs::check_cancelled()?;
         let project = crate::speech::load(&p.workspace, pid)?;
         let Some(b) = project.blocks().find(|b| b.id == id).cloned() else { return Ok(made) };
         let key = keys(p, &project).remove(id).unwrap_or_default();
         let n = b.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
         let result = synth_block(p, pid, &project, &b, n).and_then(|(samples, ignored, mut take)| {
+            crate::jobs::check_cancelled()?;
             let file = format!("{}-{n}.flac", b.id);
             let path = takes_dir(p, pid).join(&file);
             write_flac(&samples, &path)?;
@@ -847,6 +848,9 @@ fn voice_block(p: &SpeechPaths, pid: &str, id: &str, count: u32, source: &str, p
             take.source = source.into();
             Ok((take, ignored))
         });
+        if result.as_ref().is_err_and(|e| e == crate::jobs::CANCELLED) {
+            return Err(crate::jobs::CANCELLED.to_string());
+        }
         let kept = crate::speech::edit(&p.workspace, pid, |fresh| {
             let block = fresh.block_mut(id)?;
             Some(match result {
@@ -1000,6 +1004,7 @@ fn cloud_visible(prepared: &crate::text::prep::Prepared) -> String {
 
 /// `recognise` checks the text by recognition whatever the project's settings say.
 fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, recognise: bool, progress: &dyn Fn(Value)) -> Result<Vec<String>, String> {
+    crate::jobs::check_cancelled()?;
     tts_host::make_room();
     let settings = crate::speech::load(&p.workspace, pid)?.settings;
     let asr_on = recognise || settings.qc.asr_check || settings.qc.takes > 1;
@@ -1027,6 +1032,8 @@ fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, re
                 files.push((takes_dir(p, pid).join(&take.file), take_language(&project, b), b.id.clone()));
             }
         }
+        crate::jobs::check_cancelled()?;
+        progress(json!({ "type": "progress", "stage": "speech_qc", "msg": t!("render-qc-start", count = files.len() as i64) }));
         crate::app::recognition::transcribe_many(&p.repo_root, &p.models_root, &files)?
     } else {
         Default::default()
@@ -1034,6 +1041,7 @@ fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, re
     let mut refs: BTreeMap<String, Vec<f32>> = BTreeMap::new();
     let mut failed = Vec::new();
     for (i, (id, takes)) in made.iter().enumerate() {
+        crate::jobs::check_cancelled()?;
         progress(json!({ "type": "progress", "stage": "speech_qc", "msg": t!("speech-qc-block", n = (i + 1) as i64, total = made.len() as i64), "pct": (i * 100 / made.len().max(1)) as i64 }));
         let project = crate::speech::load(&p.workspace, pid)?;
         let Some(b) = project.blocks().find(|b| &b.id == id).cloned() else { continue };
@@ -1265,6 +1273,7 @@ pub(crate) fn not_ready(p: &SpeechPaths, project: &SpeechProject, wanted: &[Stri
 }
 
 fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Value)) -> Result<Value, String> {
+    crate::jobs::check_cancelled()?;
     REPEAT_SEED.with(|s| s.set(scope.seed));
     let project = crate::speech::load(&p.workspace, pid)?;
     let qc = project.settings.qc.clone();
@@ -1347,6 +1356,7 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
     let mut made: BTreeMap<String, Vec<u32>> = BTreeMap::new();
     let total = wanted.len();
     for (i, id) in wanted.iter().enumerate() {
+        crate::jobs::check_cancelled()?;
         let project = crate::speech::load(&p.workspace, pid)?;
         let Some(b) = project.blocks().find(|b| &b.id == id).cloned() else { continue };
         let key = keys(p, &project).remove(id).unwrap_or_default();
@@ -1362,10 +1372,11 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
                 done += 1;
                 made.insert(id.clone(), ns);
             }
-            Err(e) if e.starts_with(tts_host::ENGINE_STUCK) || e == crate::jobs::CANCELLED => return Err(e),
+            Err(e) if e.starts_with(crate::jobs::ENGINE_STUCK) || e == crate::jobs::CANCELLED => return Err(e),
             Err(e) => failed.push(json!({ "block": id, "error": e })),
         }
     }
+    crate::jobs::check_cancelled()?;
     if let Err(e) = report_speed(p, pid, &made) {
         tracing::warn!("hub: the voicing speed of project {pid} was not reported: {e}");
     }
@@ -1375,8 +1386,10 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
         if random_seed && !qc_failed.is_empty() {
             let mut again: BTreeMap<String, Vec<u32>> = BTreeMap::new();
             for id in &qc_failed {
-                if let Ok(ns) = voice_block(p, pid, id, 1, "retry", progress) {
-                    again.insert(id.clone(), ns);
+                match voice_block(p, pid, id, 1, "retry", progress) {
+                    Ok(ns) => { again.insert(id.clone(), ns); }
+                    Err(e) if e.starts_with(crate::jobs::ENGINE_STUCK) || e == crate::jobs::CANCELLED => return Err(e),
+                    Err(e) => tracing::warn!("voicing retry for block {id} failed: {e}"),
                 }
             }
             if !again.is_empty() {
@@ -1385,6 +1398,7 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
         }
         mark_checked(p, pid, &qc_failed, &qc_failed)?;
     }
+    crate::jobs::check_cancelled()?;
     if done == 0 && !failed.is_empty() {
         return Err(t!("speech-synth-all-failed", error = failed[0]["error"].as_str().unwrap_or("").to_string()));
     }

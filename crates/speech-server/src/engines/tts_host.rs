@@ -11,9 +11,10 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::jobs::ENGINE_STUCK;
 
 const GUARD_GRACE_SECS: u64 = 20;
-pub const ENGINE_STUCK: &str = "ENGINE_STUCK";
+const GUARD_POLL: Duration = Duration::from_millis(200);
 /// Higgs v3 in audio.cpp counts `max_tokens` in codec frames of 40 ms (model_specs/higgs_audio_tts.json).
 const FRAMES_PER_SEC: f64 = 25.0;
 /// Frames the delay of the codebooks adds after the last sound.
@@ -628,6 +629,8 @@ struct Call {
 }
 
 fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<crate::speech::stream::Phrase>>) -> Result<(Vec<f32>, i32), String> {
+    crate::jobs::check_cancelled()?;
+    let started = Instant::now();
     let (tx, rx) = mpsc::channel();
     let eng = engine.clone();
     std::thread::spawn(move || {
@@ -711,30 +714,47 @@ fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<cra
         }
         let _ = tx.send(r);
     });
-    let ctl = crate::jobs::current();
-    let deadline = Instant::now() + timeout;
-    let cancelled = loop {
+    let deadline = started + timeout;
+    loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        match rx.recv_timeout(left.min(Duration::from_millis(200))) {
-            Ok(r) => return r,
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(t!("render-synth-thread-ended")),
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                let cancelled = ctl.as_ref().is_some_and(|c| c.is_cancelled());
-                if cancelled || left.is_zero() {
-                    break cancelled;
-                }
-            }
+        if crate::jobs::cancelled() || left.is_zero() {
+            break;
         }
-    };
-    engine.cancel();
-    match rx.recv_timeout(Duration::from_secs(GUARD_GRACE_SECS)) {
-        Ok(_) if cancelled => Err(crate::jobs::CANCELLED.to_string()),
-        Ok(_) => Err(t!("render-synth-timeout", engine = engine.name(), seconds = timeout.as_secs())),
-        Err(_) => {
-            unload();
-            Err(format!("{ENGINE_STUCK}: {}", t!("render-engine-stuck", engine = engine.name(), seconds = timeout.as_secs() + GUARD_GRACE_SECS)))
+        match rx.recv_timeout(left.min(GUARD_POLL)) {
+            Ok(r) => {
+                crate::jobs::check_cancelled()?;
+                return r;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(t!("render-synth-thread-ended")),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
     }
+    let reason = if crate::jobs::cancelled() { "stop requested" } else { "phrase timed out" };
+    tracing::warn!("voicing guard: asking {} to stop after {:.1}s ({reason})", engine.name(), started.elapsed().as_secs_f64());
+    let stop_deadline = Instant::now() + Duration::from_secs(GUARD_GRACE_SECS);
+    loop {
+        let left = stop_deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        // Native engines can clear their stop flag as a call starts, including after the guard's first request.
+        engine.cancel();
+        match rx.recv_timeout(left.min(GUARD_POLL)) {
+            Ok(_) => {
+                crate::jobs::check_cancelled()?;
+                return Err(t!("render-synth-timeout", engine = engine.name(), seconds = timeout.as_secs()));
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                crate::jobs::check_cancelled()?;
+                return Err(t!("render-synth-thread-ended"));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+    let error = t!("render-engine-stuck", engine = engine.name(), seconds = started.elapsed().as_secs());
+    tracing::error!("voicing guard: {error}");
+    unload();
+    Err(format!("{ENGINE_STUCK}: {error}"))
 }
 
 

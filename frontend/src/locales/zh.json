@@ -1080,6 +1080,7 @@
     "voiceAll": "全部重新配音",
     "export": "导出",
     "cast": "角色表",
+    "castWithCount": "角色表（{{n, number}}）",
     "projectVoice": "项目声音",
     "voiceAsProject": "与项目相同",
     "voiceFor": "{{speaker}} 的声音",

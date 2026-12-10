@@ -1080,6 +1080,7 @@
     "voiceAll": "Озвучить всё заново",
     "export": "Экспорт",
     "cast": "Состав",
+    "castWithCount": "Состав ({{n, number}})",
     "projectVoice": "Голос проекта",
     "voiceAsProject": "как у проекта",
     "voiceFor": "Голос: {{speaker}}",

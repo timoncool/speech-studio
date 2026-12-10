@@ -85,6 +85,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const { t } = useTranslation();
   const { project, error, saving, edit, undo, redo, canUndo, canRedo, flush, reload } = useSpeechProject(pid);
   const [job, setJob] = useState<{ id: string; ids: string[] | null } | null>(null);
+  const [stoppingJob, setStoppingJob] = useState<string | null>(null);
   const latestProject = useRef(project);
   const latestJob = useRef(job);
   useEffect(() => { latestProject.current = project; latestJob.current = job; }, [project, job]);
@@ -407,6 +408,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
 
   const runSynth = async (scope: { ids?: string[]; from?: string; force?: boolean; seed?: number }) => {
     setJobError(null);
+    let startedJob: string | undefined;
     try {
       const provider = project ? CLOUD_ENGINE_NAMES[project.settings.engine] : undefined;
       if (provider && !(await askCloud("speech", provider))) return;
@@ -417,9 +419,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
         setQueueList((await speechApi.queue(pid)).queue);
         return;
       }
-      const job_id = r.job_id;
-      setJob({ id: job_id, ids: scope.ids ?? null });
-      await followJob(job_id, "synth");
+      startedJob = r.job_id;
+      setJob({ id: startedJob, ids: scope.ids ?? null });
+      await followJob(startedJob, "synth");
     } catch (e) {
       if (e instanceof JobCancelledError) return;
       setJobError(errorText(e));
@@ -430,14 +432,24 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       const mend = e instanceof ApiError ? NOT_READY_SETTINGS[e.code] : undefined;
       if (mend) openSettings(mend);
       if (e instanceof ApiError && e.code === "no_model") setSettings(true);
-    } finally { setJob(null); }
+    } finally {
+      if (startedJob) {
+        setJob((current) => current?.id === startedJob ? null : current);
+        setStoppingJob((current) => current === startedJob ? null : current);
+      }
+    }
   };
   /** A voicing of this project started elsewhere (the agent, another window) is followed here as if started here. */
   const adoptJob = useCallback((id: string) => {
     void speechApi.queue(pid).then((r) => setQueueList(r.queue), () => undefined);
     if (latestJob.current?.id === id) return;
     setJob({ id, ids: null });
-    void api.watchJob(id, () => undefined).catch(() => undefined).finally(() => setJob((j) => (j?.id === id ? null : j)));
+    void api.watchJob(id, () => undefined).catch((e: unknown) => {
+      if (!(e instanceof JobCancelledError)) setJobError(errorText(e));
+    }).finally(() => {
+      setJob((current) => current?.id === id ? null : current);
+      setStoppingJob((current) => current === id ? null : current);
+    });
   }, [pid]);
   useChanged(JOBS_CHANGED, (n) => {
     if (n.pid !== pid || n.kind !== "synth" || isMine(n) || !n.job_id) return;
@@ -450,8 +462,17 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     }, () => undefined);
   }, [pid, adoptJob]);
   const stopSynth = async () => {
-    if (!job) return;
-    try { await api.cancelJob(job.id); } catch (e) { setJobError(errorText(e)); }
+    if (!job || stoppingJob === job.id) return;
+    const id = job.id;
+    setStoppingJob(id);
+    setJobError(null);
+    try {
+      await api.cancelJob(id);
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "job_finished") return;
+      if (latestJob.current?.id === id) setJobError(errorText(e));
+      setStoppingJob((current) => current === id ? null : current);
+    }
   };
   /** A queued voicing taken back for editing: off the queue, its blocks selected to change and queue again. */
   const editQueued = async (q: QueuedSynth) => {
@@ -742,7 +763,10 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
             </div>
           )}
           {job ? (
-            <button onClick={stopSynth} className={`${bar} flex-1 md:flex-none justify-center border-[var(--color-warn)] text-[var(--color-warn)]`}><Square size={13} />{t("speech.stop")}</button>
+            <button onClick={stopSynth} disabled={stoppingJob === job.id} className={`${bar} flex-1 md:flex-none justify-center border-[var(--color-warn)] text-[var(--color-warn)]`}>
+              {stoppingJob === job.id ? <Loader2 size={13} className="animate-spin" /> : <Square size={13} />}
+              {t(stoppingJob === job.id ? "jobs.cancelling" : "speech.stop")}
+            </button>
           ) : (
             <button onClick={() => void runSynth({})} disabled={!dirty} className={`${bar} flex-1 md:flex-none justify-center whitespace-nowrap bg-[var(--color-accent)] text-[var(--color-on-accent)] border-transparent`}><Sparkles size={13} />{t("speech.voiceDirty", { n: dirty })}{cost?.usd != null && <span className="tabnum font-normal opacity-80">{cost.exact ? "" : "≈ "}${cost.usd < 0.01 ? cost.usd.toFixed(4) : cost.usd.toFixed(2)}</span>}</button>
           )}
@@ -812,23 +836,27 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
           onReplace={(changes) => edit((p) => { for (const b of blockList(p)) if (changes[b.id] !== undefined) b.text = changes[b.id]; return p; })} />
       )}
       <div className="relative flex-1 min-h-0 flex">
-        <aside id="speech-cast" aria-label={t("speech.cast")} className={`${castOpen ? "absolute inset-y-0 left-0 z-20 block bg-[var(--color-surface)] shadow-xl" : "hidden"} lg:static lg:block lg:shadow-none w-64 shrink-0 border-r border-[var(--color-border)] overflow-y-auto p-4 space-y-3`}>
-          <h2 className="text-[11px] uppercase tracking-[0.14em] text-[var(--color-muted)] flex items-center gap-1.5"><Users size={12} />{t("speech.cast")}</h2>
-          <label className="block text-[11px] text-[var(--color-muted)]">{t("speech.projectVoice")} <Hint text={t("hint.projectVoice")} />
-            <VoicePicker engine={project.settings.engine} value={project.settings.voice} onChange={(v) => edit((p) => { p.settings.voice = v; return p; })} label={t("speech.projectVoice")}
-              className="mt-1 w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1.5 text-[12px]" />
-          </label>
-          <label className="flex items-start gap-2 text-[12px] cursor-pointer">
-            <input type="checkbox" checked={!!project.settings.one_voice} onChange={(e) => edit((p) => { p.settings.one_voice = e.target.checked; return p; })} className="mt-0.5 w-3.5 h-3.5 accent-[var(--color-accent)]" />
-            <span>{t("speech.oneVoice")} <Hint text={t("speech.oneVoiceHint")} /></span>
-          </label>
-          <Tip text={t("speech.autoCastHint")} className="flex">
-            <button onClick={() => void autoCast()} disabled={picking || !speakers.length || !!project.settings.one_voice}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40">
-              {picking ? <Loader2 size={13} className="animate-spin" /> : <Wand2 size={13} />}{t("speech.autoCast")}
-            </button>
-          </Tip>
-          {speakers.map((s) => (
+        <aside id="speech-cast" aria-labelledby="speech-cast-title"
+          className={`${castOpen ? "absolute inset-y-0 left-0 z-20 flex bg-[var(--color-surface)] shadow-xl" : "hidden"} lg:static lg:flex lg:shadow-none w-64 min-h-0 shrink-0 flex-col border-r border-[var(--color-border)]`}>
+          <h2 id="speech-cast-title" className="flex shrink-0 items-center gap-1.5 border-b border-[var(--color-border)] px-4 py-3 text-[11px] uppercase tracking-[0.14em] text-[var(--color-muted)]">
+            <Users size={12} aria-hidden="true" />{t("speech.castWithCount", { n: speakers.length })}
+          </h2>
+          <div role="group" aria-labelledby="speech-cast-title" tabIndex={0} className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] p-4 space-y-3">
+            <label className="block text-[11px] text-[var(--color-muted)]">{t("speech.projectVoice")} <Hint text={t("hint.projectVoice")} />
+              <VoicePicker engine={project.settings.engine} value={project.settings.voice} onChange={(v) => edit((p) => { p.settings.voice = v; return p; })} label={t("speech.projectVoice")}
+                className="mt-1 w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1.5 text-[12px]" />
+            </label>
+            <label className="flex items-start gap-2 text-[12px] cursor-pointer">
+              <input type="checkbox" checked={!!project.settings.one_voice} onChange={(e) => edit((p) => { p.settings.one_voice = e.target.checked; return p; })} className="mt-0.5 w-3.5 h-3.5 accent-[var(--color-accent)]" />
+              <span>{t("speech.oneVoice")} <Hint text={t("speech.oneVoiceHint")} /></span>
+            </label>
+            <Tip text={t("speech.autoCastHint")} className="flex">
+              <button onClick={() => void autoCast()} disabled={picking || !speakers.length || !!project.settings.one_voice}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40">
+                {picking ? <Loader2 size={13} className="animate-spin" /> : <Wand2 size={13} />}{t("speech.autoCast")}
+              </button>
+            </Tip>
+            {speakers.map((s) => (
             <label key={s} className={`block text-[11px] ${project.settings.one_voice ? "opacity-50" : ""}`}>
               <span className="flex items-baseline gap-1.5"><span className="font-semibold" style={{ color: tintOf(s) }}>{s}</span><span className="text-[10px] tabnum text-[var(--color-muted)]">{t("speech.castBlocks", { n: blocks.filter((b) => b.speaker === s && !b.hidden).length })}</span><Hint text={t("hint.castCard")} /></span>
               <VoicePicker engine={project.cast_engines?.[s] || project.settings.engine} value={project.cast[s] ?? null} onChange={(v) => castVoice(s, v)} inherit={t("speech.voiceAsProject")} label={t("speech.voiceFor", { speaker: s })}
@@ -857,7 +885,8 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
                 </select>
               </div>
             </label>
-          ))}
+            ))}
+          </div>
         </aside>
         <div data-block-scroll className="flex-1 min-w-0 overflow-y-auto px-4 py-4">
           {error && <ErrorNote text={error} />}

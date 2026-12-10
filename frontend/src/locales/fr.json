@@ -1080,6 +1080,7 @@
     "voiceAll": "Tout remettre en voix",
     "export": "Exporter",
     "cast": "Distribution",
+    "castWithCount": "Distribution ({{n, number}})",
     "projectVoice": "Voix du projet",
     "voiceAsProject": "celle du projet",
     "voiceFor": "Voix de {{speaker}}",
