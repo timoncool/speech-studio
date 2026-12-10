@@ -44,6 +44,85 @@ single-page UI (`frontend/`).
   `es`, `fr`, `pt`. The translations are real translations, never a copy of the English text.
 - Dates and numbers are formatted with the interface language, not a fixed locale.
 
+## Code Review Rules
+
+### Comprehensive review policy
+
+- Perform a comprehensive review of the entire PR diff and affected execution paths.
+- Do not stop after finding the first defect or a sufficient number of defects.
+- Do not limit the review to the most obvious or highest-priority findings.
+- Report all independently actionable and substantiated defects discovered during review,
+  including P0, P1, P2 and actionable P3 issues.
+- Complete the investigation before submitting review findings.
+
+### Multi-pass review
+
+Perform distinct review passes before reporting:
+
+1. Functional correctness and logical errors.
+2. Edge cases, boundary conditions and invalid input.
+3. Concurrency, race conditions and shared state.
+4. Error handling, rollback and atomicity.
+5. Data integrity, persistence and cache consistency.
+6. API contracts and backward compatibility.
+7. Security, resource management and performance.
+8. Test coverage and untested failure paths.
+
+After completing these passes, perform a final cross-check for interactions between findings and
+affected components.
+
+### Finding aggregation
+
+- Collect findings from all passes.
+- Deduplicate findings that share a root cause.
+- Report all confirmed findings in a single review submission.
+- Do not defer lower-priority defects to a later review round merely because higher-priority
+  defects have already been found.
+- When a defect indicates a systemic problem, inspect analogous code paths and report all affected
+  locations.
+
+### Re-review policy
+
+- Read previous review findings and their fixes.
+- Distinguish newly introduced regressions from previously existing but unreported defects.
+- Check whether fixes address the root cause, rather than only the reported manifestation.
+- Do not repeat resolved findings.
+- Inspect related execution paths for analogous defects before submitting another review.
+
+### Reporting quality
+
+Each finding must include severity and affected file/line, root cause, a concrete failure scenario,
+expected and actual behavior, and a suggested correction. Do not report speculative defects,
+cosmetic preferences or insignificant style issues. Never invent findings to satisfy a quota.
+
+### PR stacking and review cost
+
+- Review an independent PR against `main`.
+- Review a stacked PR against the immediate parent branch (name the parent PR and its head) where
+  possible; review only the commits added after that parent, not the whole inherited stack.
+- Before publishing fixes, perform our own multi-pass audit of the complete diff and the affected
+  paths. After pushing, ask Codex for an exhaustive review (see the review instruction block used
+  in PR comments), not a bare `@codex review`.
+- A review request must state the base/parent commit, the multi-pass scope and the requirement to
+  report every substantiated finding in one submission.
+
+### Speech processing invariants
+
+- Every asynchronous operation must validate its source snapshot before committing changes.
+  Inspect every mutation and rollback path.
+- Text, audio, take metadata, synthesis keys, QC status and approval state must remain consistent
+  after success, failure, cancellation and concurrent modifications.
+- Verify fragment replacement against: partial-word selections; Unicode character offsets; CRLF
+  and LF line endings; expanded pronunciation tokens; repeated and missing ASR words; leading and
+  trailing pauses; stress and delivery markers; sound effect tags; short audio fragments;
+  whole-take replacements; concurrent trim changes; cue duration constraints.
+- Check all operations sharing the same resources for equivalent race conditions, not only the
+  first affected function.
+- A fix to one boundary condition must be checked against its symmetric boundary and analogous
+  processing paths.
+- Do not treat successful recognition or passing tests as proof of audio correctness. Verify the
+  relevant behavioral invariants.
+
 ## Build and check
 
 ```bash
