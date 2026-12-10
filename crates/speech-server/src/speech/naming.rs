@@ -10,14 +10,22 @@ pub const EXPORT_NAME_KEYS: [&str; 4] = ["project", "chapter", "n", "date"];
 /// note), `{block}` (its id).
 pub const CLIP_NAME_KEYS: [&str; 7] = ["project", "chapter", "n", "date", "speaker", "text", "block"];
 
-/// The `{key}`s of a file name template; a key outside `allowed` or a brace left open is refused.
+pub(crate) fn sequence_width(key: &str) -> Option<usize> {
+    let digits = key.strip_prefix('n')?;
+    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok().filter(|width| (1..=20).contains(width))
+}
+
+/// The keys of a file name template. Allowing `n` also allows explicit widths such as `n3`.
 pub fn name_keys<'a>(template: &'a str, allowed: &[&str]) -> Result<Vec<&'a str>, String> {
     let mut keys = Vec::new();
     let mut rest = template;
     while let Some(open) = rest.find('{') {
         let close = rest[open..].find('}').ok_or_else(|| format!("{template}: a {{ is not closed"))? + open;
         let key = &rest[open + 1..close];
-        if !allowed.contains(&key) {
+        if !allowed.contains(&key) && !(allowed.contains(&"n") && sequence_width(key).is_some()) {
             return Err(format!(
                 "{template}: no {{{key}}}; a name may use {}",
                 allowed.iter().map(|k| format!("{{{k}}}")).collect::<Vec<_>>().join(", ")

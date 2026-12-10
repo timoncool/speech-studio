@@ -3,7 +3,7 @@
 //! FLAC в `takes/`. Экспорт склеивает выбранные дубли с паузами (отрицательная — перекрытие), ставит громкость
 //! пресета в два прохода и кодирует в нужный формат; блоки без звука или устаревшие экспорт не пропускает.
 
-use super::naming::{name_keys, EXPORT_NAME_KEYS};
+use super::naming::{name_keys, sequence_width, EXPORT_NAME_KEYS};
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -2262,7 +2262,8 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     if bounds.len() > 1 && !project.settings.export_name.is_empty() {
         let keys = name_keys(&project.settings.export_name, &EXPORT_NAME_KEYS)?;
-        if !keys.contains(&"n") && !(opts.per_chapter && keys.contains(&"chapter")) {
+        let numbered = keys.iter().any(|key| *key == "n" || sequence_width(key).is_some());
+        if !numbered && !(opts.per_chapter && keys.contains(&"chapter")) {
             return Err(t!("speech-name-template-same", template = project.settings.export_name.clone(), count = bounds.len() as i64));
         }
     }
@@ -2570,7 +2571,25 @@ const SUBTITLE_OVERLAP_TRIM: f64 = 0.5;
 
 /// A file name by a template: each `{key}` takes its value, the result made safe for file systems as `file_stem`.
 pub fn fill_name(template: &str, values: &[(&str, &str)]) -> String {
-    let filled = values.iter().fold(template.to_string(), |name, (key, value)| name.replace(&format!("{{{key}}}"), value));
+    let sequence = values.iter().find(|(key, _)| *key == "n")
+        .and_then(|(_, value)| value.parse::<usize>().ok());
+    let mut filled = String::new();
+    let mut rest = template;
+    while let Some((head, tail)) = rest.split_once('{') {
+        let Some((key, next)) = tail.split_once('}') else { break };
+        filled.push_str(head);
+        if let Some((_, value)) = values.iter().find(|(name, _)| *name == key) {
+            filled.push_str(value);
+        } else if let Some((width, number)) = sequence_width(key).zip(sequence) {
+            filled.push_str(&format!("{number:0width$}"));
+        } else {
+            filled.push('{');
+            filled.push_str(key);
+            filled.push('}');
+        }
+        rest = next;
+    }
+    filled.push_str(rest);
     file_stem(&filled, None)
 }
 
