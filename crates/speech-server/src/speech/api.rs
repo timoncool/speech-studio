@@ -50,7 +50,10 @@ fn summary(p: &SpeechPaths, dir: &Path) -> Option<Value> {
     let kind = v.get("kind").and_then(Value::as_str).unwrap_or("").to_string();
     let mut card = json!({ "pid": pid, "kind": kind, "mtime": mtime });
     if kind == sp::KIND {
-        let project: SpeechProject = serde_json::from_value(v).ok()?;
+        let mut project: SpeechProject = serde_json::from_value(v).ok()?;
+        // словарь проекта лежит рядом отдельным файлом: без него ключ дубля не совпадёт и готовый блок выглядел бы
+        // устаревшим
+        crate::speech::attach_dictionary(&p.workspace, &pid, &mut project).ok()?;
         let keys = speech_jobs::keys(p, &project);
         let total = project.blocks().filter(|b| !b.hidden && !sp::says_nothing(&b.text)).count();
         let ready = project.blocks().filter(|b| sp::status(b, keys.get(&b.id).map(String::as_str).unwrap_or("")) == "ready").count();
@@ -670,6 +673,34 @@ mod take_tests {
         let flat = sp::Mix { gain_db: 0.0, fade_in: 0.0, fade_out: 0.0 };
         let played = take_as_played(vec![0.0; 24_000], 24_000, None, &flat, None, Some((-14.0, -1.0, true))).unwrap();
         assert!(played.iter().all(|v| *v == 0.0));
+    }
+}
+
+/// Карточка проекта в списке: словарь лежит отдельным файлом, но готовность блоков считается по нему.
+#[cfg(test)]
+mod summary_tests {
+    use super::*;
+    use crate::text::pron_dict::Entry;
+
+    #[tokio::test]
+    async fn a_project_card_counts_ready_blocks_by_the_side_dictionary() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::AppState::new(root.path());
+        let p = paths(&state);
+        let mut project = sp::from_text("P", "Замок стоял.", "Narrator");
+        project.settings.lang = "ru".into();
+        let block = project.chapters[0].blocks[0].clone();
+        project.dictionary = vec![Entry { id: "e1".into(), find: "замок".into(), say: "з+амок".into(), ..Default::default() }];
+        let key = speech_jobs::keys(&p, &project)[&block.id].clone();
+        let mut thin = project.clone();
+        thin.dictionary.clear();
+        assert_ne!(speech_jobs::keys(&p, &thin)[&block.id], key, "правило меняет ключ дубля");
+        project.chapters[0].blocks[0].active = Some(1);
+        project.chapters[0].blocks[0].takes.push(sp::Take { n: 1, file: "take.flac".into(), duration: 1.0, created: 1, key, ..Default::default() });
+        let pid = "card1";
+        crate::speech::save(&p.workspace, pid, &project).unwrap();
+        let card = summary(&p, &p.workspace.join(pid)).unwrap();
+        assert_eq!((card["blocks"].clone(), card["ready"].clone()), (json!(1), json!(1)));
     }
 }
 
