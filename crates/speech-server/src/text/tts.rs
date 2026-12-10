@@ -156,11 +156,14 @@ fn without_notes(text: &str) -> String {
     let t = ASTERISK.replace_all(&t, |c: &regex::Captures| {
         if is_sound_tag(&c[1]) { " ".to_string() } else { c[1].to_string() }
     });
+    let speaker_label_at_start = SPEAKER.find(&t).is_some_and(|m| m.start() == 0);
     let t = SPEAKER.replace_all(&t, |c: &regex::Captures| match c.get(1) {
         Some(label) if label.as_str().chars().filter(|ch| ch.is_alphabetic()).count() < 3 => c[0].to_string(),
         _ => String::new(),
     });
-    let t = if chat_prefix { LEADING_LABEL.replace(&t, "") } else { t };
+    // the author label pasted with a timestamp is one: when the speaker rule has already taken it, a colon after it is
+    // the speech's own (`[09.12.2026 20:11] JOHN: Look: here`)
+    let t = if chat_prefix && !speaker_label_at_start { LEADING_LABEL.replace(&t, "") } else { t };
     t.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -226,6 +229,11 @@ mod tests {
         );
         assert_eq!(clean("[speaking softly] Look: here").text, "Look: here", "a direction is no chat timestamp: the words after it stay");
         assert_eq!(clean("[whispers] He said: run").text, "He said: run", "only a timestamp in front makes the next label an author's");
+        assert_eq!(
+            clean("[09.12.2026 20:11] JOHN: Look: here").text,
+            "Look: here",
+            "one author label is taken off, not a colon in the speech"
+        );
         assert_eq!(tts_text("— Куда?\\N— Сюда.", "", "ru", &[]).text, "Куда? Сюда.");
         assert_eq!(clean("<i>Hello</i> {\\an8}world").text, "Hello world");
         assert_eq!(clean("Look: here").text, "Look: here", "a colon in speech stays");

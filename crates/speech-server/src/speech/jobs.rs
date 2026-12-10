@@ -1704,11 +1704,12 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
     // the check compared the engine's projection of each written sentence: a cue the adapter drops must not mark its
     // sentence damaged, and the sentence voiced again is the written one, prepared once by the synthesis
     let source: Vec<String> = crate::speech::text::sentences(&b.text).into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
-    let stress_of = |text: &str| project.settings.auto_stress && crate::engines::stress::is_russian(text, project.lang_of(&b));
-    let whole = checked_text_of(p, &project, &b, &b.text, stress_of(&b.text))?;
+    // planning only needs the words, not the stress marks a machine without RUAccent cannot make: a repair that only cuts
+    // the take works without the model, and the sentences it does voice again are prepared by the synthesis itself
+    let whole = checked_text_of(p, &project, &b, &b.text, false)?;
     let mut projected = Vec::with_capacity(source.len());
     for sentence in &source {
-        projected.push(checked_text_of(p, &project, &b, sentence, stress_of(sentence))?);
+        projected.push(checked_text_of(p, &project, &b, sentence, false)?);
     }
     // the longest written pause excuses a gap inside the take, but only the pause written after the last words excuses a
     // tail: a pause between the sentences is no reason to keep the silence after the end
