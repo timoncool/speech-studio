@@ -101,10 +101,8 @@ pub fn ensure_words(p: &VoicePaths, name: &str, limit: f64) -> Result<(), String
         return Ok(());
     }
     let card = lib::read_card(&p.voices_dir, name)?;
-    // распознавание рядом с целой моделью озвучки не входит в 12 ГБ; настройка tts_keep_loaded оставляет модель
-    if !crate::engines::tts_host::keep_loaded(&p.models_root) {
-        crate::engines::tts_host::unload();
-    }
+    // распознавание рядом с целой моделью озвучки не входит и в 24 ГБ
+    crate::engines::tts_host::unload();
     crate::app::ensure_job_components(&p.repo_root, &p.models_root, false, false, &|_| {})?;
     let heard = recognise_reference(p, &audio, &card.lang, "", name, &|_| {})?;
     if heard.words.is_empty() {
