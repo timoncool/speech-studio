@@ -43,7 +43,8 @@ import LazyBlock from "./LazyBlock";
 /** Where the settings mend what keeps voicing from starting, by the studio's code for it. */
 const NOT_READY_SETTINGS: Record<string, string> = { no_key: "cloud:key", model_missing: "models", no_device: "models" };
 import { LAZY_FROM, showBlockRow } from "./blockRows";
-import { timelineOf, pausePosition, seekProject } from "../../lib/transportTimeline";
+import { timelineOf, pauseAfter, pausePosition, seekProject } from "../../lib/transportTimeline";
+import { runCovers } from "../../lib/synthRun";
 import { QUEUE_POLL_MS, dropSkipped, pauseLeftNow, queueMove, startPause, type PauseWait } from "../../lib/playbackQueue";
 import { readContinuous, writeContinuous } from "../../lib/continuousPlayback";
 import { STATUS_FILTERS, visibleBlocks, type ReviewFilter, type StatusFilter } from "../../lib/blockFilter";
@@ -65,14 +66,14 @@ function blockList(p: SpeechProject): Block[] {
 
 /** The blocks as the player sees them: the kept part of the take each block sounds, and whether it sounds at all. */
 function transportOf(p: SpeechProject): TransportBlock[] {
-  return blockList(p).map((b) => {
+  return p.chapters.flatMap((c) => c.blocks.map((b) => {
     const take = p.status?.[b.id]?.state === "ready" ? activeTake(b) : null;
     // The player sounds the part of the take the block keeps: a take whose edges were moved counts from its cut.
     const duration = take ? (take.cut ? Math.max(0, take.cut[1] - take.cut[0]) : take.duration) : null;
     // A hidden block never sounds: the player drops it from the queue, so the scale leaves it out too.
     const skipped = (p.status?.[b.id]?.state ?? "pending") === "skipped";
-    return { id: b.id, speaker: b.speaker, text: b.text, duration, pauseAfter: b.pause_ms, from: take?.cut ? take.cut[0] : null, skipped };
-  });
+    return { id: b.id, speaker: b.speaker, text: b.text, duration, pauseAfter: b.pause_ms, from: take?.cut ? take.cut[0] : null, skipped, chapter: c.id };
+  }));
 }
 
 /** Where a block sits: its chapter and index, for edits that move or cut blocks. */
@@ -109,7 +110,7 @@ function pausedBeforeStart(e: unknown): boolean {
 export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: () => void }) {
   const { t, i18n } = useTranslation();
   const { project, error, saving, edit, undo, redo, canUndo, canRedo, flush, reload } = useSpeechProject(pid);
-  const [job, setJob] = useState<{ id: string; ids: string[] | null } | null>(null);
+  const [job, setJob] = useState<{ id: string; ids: string[] | null; forced?: boolean } | null>(null);
   const latestProject = useRef(project);
   const latestJob = useRef(job);
   // A run asked for here whose job has not reached setJob yet: the queue must wait for it instead of reading its
@@ -712,11 +713,13 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     if (left !== null) return left * 1000;
     const p = latestProject.current;
     if (!p) return 0;
-    const before = lastPlayedId.current ? blockList(p).find((b) => b.id === lastPlayedId.current) ?? null : null;
+    // The scale is the transport's own: chapters are carried with the blocks, so a chapter boundary waits the same minimum
+    // silence the export places there.
+    const scaled = transportOf(p);
+    const before = lastPlayedId.current ? scaled.find((b) => b.id === lastPlayedId.current) ?? null : null;
     if (!before) return 0;
-    const next = queue.length ? blockList(p).find((b) => b.id === queue[0]) : null;
-    const ms = before.pause_ms ?? (next && next.speaker !== before.speaker ? p.settings.pause_switch_ms : p.settings.pause_same_ms);
-    return Number(ms) || 0;
+    const next = queue.length ? scaled.find((b) => b.id === queue[0]) ?? null : null;
+    return pauseAfter(before, next, { pause_same_ms: p.settings.pause_same_ms, pause_switch_ms: p.settings.pause_switch_ms });
   }, [queue]);
   useEffect(() => {
     if (playing) return;
@@ -803,7 +806,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
         return;
       }
       const job_id = r.job_id;
-      setJob({ id: job_id, ids: scope.ids ?? null });
+      setJob({ id: job_id, ids: scope.ids ?? null, forced: !!scope.force });
       await followJob(job_id, "synth");
       // The project can ask for the result to sound once the run ends: the block it voiced, or the whole book from the
       // first block that got a take. Nothing is started when nothing was voiced, and a run started to voice what a
@@ -1426,7 +1429,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
               <ol className="space-y-0.5">
                 {shown.map((b) => {
                   const index = blockIndex.get(b.id) ?? 0;
-                  const rendering = !!job && (job.ids === null ? ["pending", "stale", "failed"].includes(stateOf(b)) : job.ids.includes(b.id));
+                  const rendering = !!job && runCovers(job, b.id, stateOf(b));
                   const note = notes[b.id];
                   const row = () => <BlockRow key={b.id} pid={pid} engine={engineOf(project, b)} projectEngine={project.settings.engine} projectLang={project.settings.lang} speakerEngine={project.cast_engines?.[b.speaker] || null} voice={voiceOf(project, b)} block={b} index={index} state={stateOf(b)} fit={project.status?.[b.id]?.fit} rendering={rendering} playing={playing === b.id} playingTake={playing === b.id ? playingTake : null} playhead={playing === b.id ? audio : undefined} simple={simple} variants={variantsFor(b)} inheritedParams={(project.settings.one_voice ? undefined : project.cast_params?.[b.speaker]) ?? project.settings.params} tint={tintOf(b.speaker)}
                     stressing={!!stressing?.includes(b.id)} doubts={note && note.text === b.text ? note.words : []}

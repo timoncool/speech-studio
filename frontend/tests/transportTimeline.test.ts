@@ -14,6 +14,20 @@ describe("the project on a continuous player's scale", () => {
     expect(total).toBeCloseTo(6.9);
   });
 
+  it("keeps the export's chapter pause minimum between chapters, without adding it to a written pause", () => {
+    // Same speaker, default same-speaker pause 300 ms: across a chapter boundary the export places 2000 ms, not 300.
+    const ch1 = { ...block("a", "Анна", 2), chapter: "c1" };
+    const ch2 = { ...block("b", "Анна", 2), chapter: "c2" };
+    const plain = timelineOf([ch1, ch2], pauses, true);
+    expect(plain.entries.map((e) => [e.start, e.pause])).toEqual([[0, 2], [4, 0]]);
+    // A written pause shorter than the minimum still waits the minimum…
+    const short = timelineOf([{ ...block("a", "Анна", 2, 500), chapter: "c1" }, ch2], pauses, true);
+    expect(short.entries[0].pause).toBe(2);
+    // …and a written pause longer than it stays as written: the minimum replaces, it does not add.
+    const long = timelineOf([{ ...block("a", "Анна", 2, 5000), chapter: "c1" }, ch2], pauses, true);
+    expect(long.entries[0].pause).toBe(5);
+  });
+
   it("lets a block's own pause win and starts the next block over a negative one", () => {
     const { entries } = timelineOf([block("a", "Анна", 2, 1500), block("b", "Анна", 2, -200), block("c", "Анна", 2)], pauses, true);
     expect(entries.map((e) => e.start)).toEqual([0, 3.5, 5.5]);
