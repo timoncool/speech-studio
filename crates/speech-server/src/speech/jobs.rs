@@ -934,11 +934,21 @@ fn retained_pause(take: &Take, pauses: crate::text::markup::WrittenPause) -> f64
     }
 }
 
+/// The pauses a check may charge a take for: its text's, bounded by the inserted silence its sound really carries (a
+/// repaired patch keeps its source text but not the pauses its cuts removed).
+fn checked_pauses(take: &Take, text: &str) -> crate::text::markup::WrittenPause {
+    let mut pauses = stx::written_pause(text);
+    if let Some(recorded) = take.inserted_silence {
+        pauses.inserted_s = pauses.inserted_s.min(recorded);
+        pauses.inserted_inner_s = pauses.inserted_inner_s.min(recorded);
+    }
+    pauses
+}
+
 /// The inserted silence a repaired take's audio still carries: what its predecessor carried, less the silence the plan cuts
 /// away. A sentence voiced again keeps the pauses of its own text (the trailing pause is put back by the repair), so only
 /// the cuts change it.
-fn surviving_inserted(before: &Take, pauses: crate::text::markup::WrittenPause, edits: &[crate::speech::take_fix::Edit]) -> f64 {
-    let removed: f64 = edits
+fn surviving_inserted(before: &Take, pauses: crate::text::markup::WrittenPause, edits: &[crate::speech::take_fix::Edit]) -> f64 {    let removed: f64 = edits
         .iter()
         .map(|edit| match edit {
             crate::speech::take_fix::Edit::Cut { from, to } => (to - from).max(0.0),
@@ -968,7 +978,7 @@ fn sound_flags(take: &Take, spoken: &str, lang: &str, pace: f64, file: &Path, wa
     let features = crate::audio::flags::measure(&samples, SR, on("whistle"), on("audio_repeat"));
     // a written pause ([pause 5s] or an ellipsis) is silence the take is meant to carry: it is neither little speech,
     // nor a pause to mend, nor length to measure the words by, nor a runaway or cutoff of the model
-    let pause = stx::written_pause(&take.text);
+    let pause = checked_pauses(take, &take.text);
     let mut raised = crate::audio::flags::flags(&features, want, spoken, norm, pause);
     if on("defect") {
         let chars = stx::visible(spoken).chars().filter(|c| c.is_alphanumeric()).count();
@@ -3080,6 +3090,18 @@ mod tests {
         let old = Take { n: 1, text: "Было... тихо... было... тихо.".into(), ..Default::default() };
         assert_eq!(surviving_inserted(&old, pauses, &[]), 0.0);
         assert_eq!(retained_pause(&old, pauses), 0.0);
+    }
+
+    #[test]
+    fn a_repaired_take_is_not_charged_for_pauses_its_audio_lost() {
+        // the text still asks for the pause, the patch's record says its audio does not carry it
+        let patch = Take { text: "Раз [pause 3s] два".into(), inserted_silence: Some(0.0), ..Default::default() };
+        let pauses = checked_pauses(&patch, &patch.text);
+        assert_eq!((pauses.inserted_s, pauses.inserted_inner_s), (0.0, 0.0));
+        assert_eq!(retained_pause(&patch, stx::written_pause(&patch.text)), 0.0);
+        // an untouched take keeps its text's pauses
+        let untouched = Take { text: "Раз [pause 3s] два".into(), inserted_silence: Some(3.0), ..Default::default() };
+        assert_eq!(checked_pauses(&untouched, &untouched.text).inserted_inner_s, 3.0);
     }
 
     #[test]
