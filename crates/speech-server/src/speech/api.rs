@@ -260,32 +260,32 @@ pub async fn put(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(b
     }
 }
 
-/// POST /projects/{pid}/text {text, split?} — заменить весь текст проекта (пустой текст очищает проект): блоки старого
-/// текста убираются, имя, настройки и роли остаются; дубли убранных блоков остаются на диске.
+/// POST /projects/{pid}/text {text, split?, narrator?} — заменить весь текст проекта (пустой текст очищает проект): блоки
+/// старого текста убираются, имя, настройки, роли и метаданные книги остаются; дубли убранных блоков остаются на диске.
 pub async fn replace_text(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(body): Json<Value>) -> Response {
-    let p = paths(&st);
-    let text = body.get("text").and_then(Value::as_str).unwrap_or("").to_string();
+    let Some(text) = body.get("text").and_then(Value::as_str) else {
+        return refuse(StatusCode::BAD_REQUEST, "bad_project", t!("speech-text-required"));
+    };
+    let text = text.to_string();
     let split = body.get("split").and_then(Value::as_str).unwrap_or("paragraphs").to_string();
-    let narrator = body
-        .get("narrator")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| t!("speech-narrator"));
-    let inner_pid = pid.clone();
+    if !["paragraphs", "blank", "lines"].contains(&split.as_str()) {
+        return refuse(StatusCode::BAD_REQUEST, "bad_project", t!("speech-split-unknown", split = split.clone()));
+    }
+    let given_narrator = body.get("narrator").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
+    let p = paths(&st);
     let res = joined(tokio::task::spawn_blocking(crate::app::carry(move || -> Result<Value, String> {
-        let mut project = crate::speech::load(&p.workspace, &inner_pid)?;
-        project.chapters = sp::chapters_from_text(&text, &split, &narrator, "");
-        crate::speech::save(&p.workspace, &inner_pid, &project)?;
+        let mut project = crate::speech::load(&p.workspace, &pid)?;
+        // a replaced text keeps the project's narrator, so the cast and its voices stay as they were
+        let narrator = given_narrator
+            .or_else(|| project.blocks().next().map(|b| b.speaker.clone()).filter(|s| !s.is_empty()))
+            .unwrap_or_else(|| t!("speech-narrator"));
+        project.chapters = sp::chapters_from_text(&text, &split, &narrator);
+        crate::speech::save(&p.workspace, &pid, &project)?;
         Ok(shown(&p, &project))
     }))
     .await);
     match res {
-        Ok(Ok(v)) => {
-            crate::app::publish(json!({ "changed": "project", "pid": pid }));
-            Json(v).into_response()
-        }
+        Ok(Ok(v)) => Json(v).into_response(),
         Ok(Err(e)) => refuse(StatusCode::BAD_REQUEST, "bad_project", e),
         Err(r) => r,
     }
@@ -1482,4 +1482,125 @@ pub async fn exports_to_folder(State(st): State<AppState>, AxPath(pid): AxPath<S
         copied += 1;
     }
     Json(json!({ "folder": folder.to_string_lossy(), "copied": copied })).into_response()
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+    use axum::body::{to_bytes, Body};
+    use axum::http::{header, Request};
+    use axum::Router;
+    use tower::ServiceExt;
+
+    fn request(method: &str, uri: &str, body: Value) -> Request<Body> {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, "127.0.0.1:8797")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    }
+
+    async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    /// A project as the window saved it: a name, settings, a cast, characters and a block whose take is on disk.
+    fn saved_project(root: &Path) -> String {
+        let pid = sp::new_id();
+        let dir = root.join("workspace").join(&pid);
+        std::fs::create_dir_all(dir.join("takes")).unwrap();
+        std::fs::write(dir.join("takes/saved.wav"), b"RIFF").unwrap();
+        let mut project = SpeechProject { name: "Книга".into(), ..Default::default() };
+        project.settings.lang = "ru".into();
+        project.settings.voice = Some("Рассказчик".into());
+        project.cast.insert("Автор".into(), "Ливанов".into());
+        project.characters.insert("Анна".into(), sp::Character { gender: "female".into(), age: "adult".into() });
+        project.book = Some(sp::BookMeta { title: "Книга".into(), author: "Кто-то".into(), cover: None });
+        project.chapters = vec![sp::Chapter {
+            id: sp::new_id(),
+            title: "Глава".into(),
+            blocks: vec![sp::Block {
+                id: sp::new_id(),
+                speaker: "Автор".into(),
+                text: "Старый текст.".into(),
+                takes: vec![sp::Take { n: 1, file: "saved.wav".into(), duration: 1.5, ..Default::default() }],
+                active: Some(1),
+                ..Default::default()
+            }],
+        }];
+        crate::speech::save(&root.join("workspace"), &pid, &project).unwrap();
+        pid
+    }
+
+    /// The (speaker, text) of every block in the project the route answered with.
+    fn blocks(project: &Value) -> Vec<(String, String)> {
+        project["chapters"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|chapter| chapter["blocks"].as_array().into_iter().flatten())
+            .map(|block| (block["speaker"].as_str().unwrap_or_default().to_string(), block["text"].as_str().unwrap_or_default().to_string()))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn replacing_the_text_keeps_the_project_and_the_takes_of_the_removed_blocks() {
+        let root = tempfile::tempdir().unwrap();
+        let pid = saved_project(root.path());
+        let app = crate::build_router(crate::AppState::new(root.path()));
+        let (status, replaced) = send(&app, request("POST", &format!("/projects/{pid}/text"), json!({ "text": "Первый абзац.\n\nВторой абзац.", "split": "blank" }))).await;
+        assert_eq!(status, StatusCode::OK, "{replaced}");
+        assert_eq!((replaced["name"].as_str(), replaced["settings"]["lang"].as_str()), (Some("Книга"), Some("ru")));
+        assert_eq!((replaced["settings"]["voice"].as_str(), replaced["cast"]["Автор"].as_str()), (Some("Рассказчик"), Some("Ливанов")));
+        assert_eq!(replaced["characters"]["Анна"]["age"].as_str(), Some("adult"));
+        assert_eq!(replaced["book"]["title"].as_str(), Some("Книга"), "the book metadata stays");
+        assert_eq!(
+            blocks(&replaced),
+            vec![("Автор".to_string(), "Первый абзац.".to_string()), ("Автор".to_string(), "Второй абзац.".to_string())],
+            "the blocks are the new text in the project's narrator's voice"
+        );
+        assert!(root.path().join("workspace").join(&pid).join("takes/saved.wav").is_file(), "the take of a removed block stays on disk");
+        let (status, read) = send(&app, request("GET", &format!("/projects/{pid}"), Value::Null)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(blocks(&read), blocks(&replaced), "the project file holds the replaced text");
+    }
+
+    #[tokio::test]
+    async fn an_empty_text_clears_the_project_and_it_still_loads() {
+        let root = tempfile::tempdir().unwrap();
+        let pid = saved_project(root.path());
+        let app = crate::build_router(crate::AppState::new(root.path()));
+        let (status, cleared) = send(&app, request("POST", &format!("/projects/{pid}/text"), json!({ "text": "", "split": "paragraphs" }))).await;
+        assert_eq!(status, StatusCode::OK, "{cleared}");
+        assert_eq!(cleared["chapters"], json!([]), "no chapter is left");
+        assert_eq!(cleared["cast"]["Автор"].as_str(), Some("Ливанов"), "the cast stays");
+        let (status, read) = send(&app, request("GET", &format!("/projects/{pid}"), Value::Null)).await;
+        assert_eq!(status, StatusCode::OK, "a cleared project still loads: {read}");
+        assert_eq!(read["chapters"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn the_replace_route_refuses_no_text_and_an_unknown_split() {
+        let root = tempfile::tempdir().unwrap();
+        let pid = saved_project(root.path());
+        let app = crate::build_router(crate::AppState::new(root.path()));
+        for (body, key) in [
+            (json!({ "split": "blank" }), "speech-text-required"),
+            (json!({ "text": "Новый текст.", "split": "sentences" }), "speech-split-unknown"),
+        ] {
+            let (status, error) = send(&app, request("POST", &format!("/projects/{pid}/text"), body.clone())).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {error}");
+            assert_eq!(error["error"].as_str(), Some("bad_project"));
+            let detail = error["detail"].as_str().unwrap_or_default();
+            assert!(!detail.is_empty() && detail != key, "the message comes from the catalogues: {error}");
+        }
+        let (status, read) = send(&app, request("GET", &format!("/projects/{pid}"), Value::Null)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(blocks(&read), vec![("Автор".to_string(), "Старый текст.".to_string())], "a refused replace leaves the project as it was");
+    }
 }

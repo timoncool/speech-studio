@@ -664,8 +664,6 @@ pub fn split_text(text: &str, narrator: &str) -> Vec<(String, String)> {
     split_text_lines(text, narrator, None)
 }
 
-/// `split_text`, and with `lines` the direct speech of each narrator paragraph (`direct_speech`) goes to that speaker,
-/// the author's words staying the narrator's.
 /// Text with one kind of line ending: a book pasted on Windows (CRLF) must split like one written with LF.
 fn lf(text: &str) -> std::borrow::Cow<'_, str> {
     if text.contains('\r') {
@@ -675,6 +673,17 @@ fn lf(text: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// A line of nothing but whitespace — spaces, tabs, a non-breaking space from a copied page — is a blank line: the
+/// paragraphs it separates stay apart, as they do on a bare empty line.
+fn blank_lines_empty(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.lines().any(|line| !line.is_empty() && line.trim().is_empty()) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    std::borrow::Cow::Owned(text.lines().map(|line| if line.trim().is_empty() { "" } else { line }).collect::<Vec<_>>().join("\n"))
+}
+
+/// `split_text`, and with `lines` the direct speech of each narrator paragraph (`direct_speech`) goes to that speaker,
+/// the author's words staying the narrator's.
 pub fn split_text_lines(text: &str, narrator: &str, lines: Option<&str>) -> Vec<(String, String)> {
     let text = lf(text);
     if let Some(tags) = dialog_tags(&text) {
@@ -700,6 +709,7 @@ pub fn split_text_lines(text: &str, narrator: &str, lines: Option<&str>) -> Vec<
         }
         return out;
     }
+    let text = blank_lines_empty(&text);
     text.split("\n\n")
         .flat_map(|p| {
             let p = p.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -739,9 +749,9 @@ pub fn from_text(name: &str, text: &str, narrator: &str) -> SpeechProject {
     }
 }
 
-/// The chapters a text is split into for a project whose text is replaced whole: one chapter, named by the caller, cut
-/// by the asked split (`paragraphs`, `blank` or `lines`); an empty text leaves no chapter at all.
-pub fn chapters_from_text(text: &str, split: &str, narrator: &str, title: &str) -> Vec<Chapter> {
+/// The chapters a text is split into for a project whose text is replaced whole: one chapter, cut by the asked split
+/// (`paragraphs`, `blank` or `lines`); an empty text leaves no chapter at all.
+pub fn chapters_from_text(text: &str, split: &str, narrator: &str) -> Vec<Chapter> {
     if text.trim().is_empty() {
         return Vec::new();
     }
@@ -750,12 +760,13 @@ pub fn chapters_from_text(text: &str, split: &str, narrator: &str, title: &str) 
         "blank" => from_blank_lines("", text, narrator),
         _ => from_text("", text, narrator),
     };
-    project.chapters.into_iter().map(|mut chapter| { chapter.title = title.to_string(); chapter }).collect()
+    project.chapters
 }
 
 /// Пакет: каждый абзац между пустыми строками — один блок целиком, без нарезки длинного абзаца по предложениям.
 pub fn from_blank_lines(name: &str, text: &str, narrator: &str) -> SpeechProject {
     let text = lf(text);
+    let text = blank_lines_empty(&text);
     let blocks = text
         .split("\n\n")
         .map(|p| p.split_whitespace().collect::<Vec<_>>().join(" "))
@@ -1161,12 +1172,21 @@ mod tests {
     }
 
     #[test]
+    fn a_blank_line_of_spaces_or_a_non_breaking_space_separates_the_paragraphs() {
+        for text in ["A\n \nB", "A\n\u{a0}\nB"] {
+            let blocks: Vec<String> = from_blank_lines("b", text, "Н").blocks().map(|b| b.text.clone()).collect();
+            assert_eq!(blocks, vec!["A".to_string(), "B".to_string()], "{text:?}");
+            assert_eq!(from_text("b", text, "Н").blocks().count(), 2, "the paragraph split reads such a blank line too: {text:?}");
+        }
+    }
+
+    #[test]
     fn a_replaced_text_is_split_by_the_asked_mode() {
         let text = "Первый абзац.\n\nВторой абзац.";
-        assert_eq!(chapters_from_text(text, "paragraphs", "Н", "").first().map_or(0, |c| c.blocks.len()), 2);
-        assert_eq!(chapters_from_text(text, "blank", "Н", "").first().map_or(0, |c| c.blocks.len()), 2);
-        assert_eq!(chapters_from_text("Один\nДва", "lines", "Н", "").first().map_or(0, |c| c.blocks.len()), 2);
-        assert!(chapters_from_text("   ", "paragraphs", "Н", "").is_empty(), "an empty text clears the project");
-        assert_eq!(chapters_from_text(text, "paragraphs", "Н", "").len(), 1, "one chapter, as the replacing text gives");
+        assert_eq!(chapters_from_text(text, "paragraphs", "Н").first().map_or(0, |c| c.blocks.len()), 2);
+        assert_eq!(chapters_from_text(text, "blank", "Н").first().map_or(0, |c| c.blocks.len()), 2);
+        assert_eq!(chapters_from_text("Один\nДва", "lines", "Н").first().map_or(0, |c| c.blocks.len()), 2);
+        assert!(chapters_from_text("   ", "paragraphs", "Н").is_empty(), "an empty text clears the project");
+        assert_eq!(chapters_from_text(text, "paragraphs", "Н").len(), 1, "one chapter, as the replacing text gives");
     }
 }
