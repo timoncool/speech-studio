@@ -9,7 +9,7 @@ import { useSpeechProject } from "../../lib/useSpeechProject";
 import BookImport from "./BookImport";
 import { sentenceAt, wordAt, wordTimes } from "../../lib/readAlong";
 import { useLivePlayback } from "../../lib/livePlayback";
-import { LAYER_OPENED, useEscapeLayer } from "../../lib/escape";
+import { LAYER_OPENED, coveringLayerOpen, useEscapeLayer } from "../../lib/escape";
 import { useEngines } from "../../lib/engines";
 import { followJob } from "../../lib/followJob";
 import { errorText } from "../../lib/voices";
@@ -44,7 +44,7 @@ import LazyBlock from "./LazyBlock";
 const NOT_READY_SETTINGS: Record<string, string> = { no_key: "cloud:key", model_missing: "models", no_device: "models" };
 import { LAZY_FROM, showBlockRow } from "./blockRows";
 import { timelineOf, seekProject } from "../../lib/transportTimeline";
-import { QUEUE_POLL_MS, dropSkipped, queueMove } from "../../lib/playbackQueue";
+import { QUEUE_POLL_MS, dropSkipped, gapSlices, queueMove } from "../../lib/playbackQueue";
 import { readContinuous, writeContinuous } from "../../lib/continuousPlayback";
 import { STATUS_FILTERS, visibleBlocks, type ReviewFilter, type StatusFilter } from "../../lib/blockFilter";
 import { duplicateBlocks, insertBlock, removeBlocks } from "../../lib/blockEdits";
@@ -280,7 +280,10 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   useEffect(() => () => { audio.current?.pause(); }, []);
   // A voicing run followed after the editor went away must not start a sound no transport can stop.
   const mounted = useRef(true);
-  useEffect(() => () => { mounted.current = false; }, []);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   useLivePlayback(pid);
   const setSpeechEngine = useStore((s) => s.setSpeechEngine);
   const engines = useEngines();
@@ -654,15 +657,19 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       else if (queued === "stop") setQueue([]);
       else timer = window.setTimeout(move, QUEUE_POLL_MS);
     };
-    // The pause is waited in slices, so a hold keeps what is left of it: a single timer cannot say how much passed.
+    // The pause is waited in slices, so a hold keeps what is left of it: a single timer cannot say how much passed. The
+    // slices add up to the whole pause, so the heard gap is as long as the displayed scale says.
+    const steps = gapSlices(pause, GAP_SLICE_MS);
+    let next = 0;
+    let left = pause;
     const slice = () => {
-      const left = gapLeft.current ?? 0;
-      if (left <= 0) { gapLeft.current = null; move(); return; }
-      const step = Math.min(left, GAP_SLICE_MS);
-      gapLeft.current = left - step;
+      if (next >= steps.length) { gapLeft.current = null; move(); return; }
+      const step = steps[next++];
+      left -= step;
+      gapLeft.current = left;
       timer = window.setTimeout(slice, step);
     };
-    timer = window.setTimeout(slice, Math.min(pause, GAP_SLICE_MS));
+    timer = window.setTimeout(slice, 0);
     return () => window.clearTimeout(timer);
   }, [playing, queue, playBlock, continuous, continuousPause, paused]);
 
@@ -689,7 +696,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       // window's copy — reloading would drop that typing — and the decision then uses what the window already has.
       const fresh = !savingNow.current && !pending() ? await reload() : null;
       const p = fresh ?? latestProject.current;
-      if (p?.settings.autoplay && scope.from === undefined && mounted.current) {
+      if (p?.settings.autoplay && scope.from === undefined && mounted.current && !coveringLayerOpen()) {
         const order = blockList(p).map((b) => b.id);
         if (scope.ids?.length === 1) {
           const b = blockList(p).find((x) => x.id === scope.ids![0]);

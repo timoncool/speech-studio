@@ -26,3 +26,15 @@ export function dropSkipped(heads: readonly string[], skipped: (id: string) => b
   while (at < heads.length && skipped(heads[at])) at++;
   return at === 0 ? heads : heads.slice(at);
 }
+
+/**
+ * The waits a pause between two blocks is timed in: the parts add up to exactly the pause, so the heard silence keeps
+ * the length the displayed scale shows, and a pause held and resumed keeps what is left of it.
+ */
+export function gapSlices(ms: number, slice: number): number[] {
+  const whole = Math.max(0, Math.round(ms));
+  const step = Math.max(1, Math.floor(slice));
+  const parts: number[] = [];
+  for (let left = whole; left > 0; left -= step) parts.push(Math.min(left, step));
+  return parts;
+}

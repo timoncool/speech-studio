@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dropSkipped, queueMove } from "../src/lib/playbackQueue";
+import { dropSkipped, gapSlices, queueMove } from "../src/lib/playbackQueue";
 import type { BlockState } from "../src/lib/speech";
 
 const pending: BlockState = "pending";
@@ -36,5 +36,24 @@ describe("the hidden heads of a queue", () => {
     expect(dropSkipped(["hidden", "gone", "c"], skipped)).toEqual(["c"]);
     expect(dropSkipped(["hidden", "gone"], skipped)).toEqual([]);
     expect(dropSkipped([], skipped)).toEqual([]);
+  });
+});
+
+describe("the slices of a pause between two blocks", () => {
+  const sum = (parts: number[]) => parts.reduce((s, x) => s + x, 0);
+
+  it("adds up to the whole pause, so the heard gap is as long as the scale says", () => {
+    expect(gapSlices(300, 250)).toEqual([250, 50]);
+    expect(sum(gapSlices(300, 250))).toBe(300);
+    expect(gapSlices(100, 250)).toEqual([100]);
+    expect(sum(gapSlices(100, 250))).toBe(100);
+    expect(sum(gapSlices(1000, 250))).toBe(1000);
+    expect(sum(gapSlices(999, 250))).toBe(999);
+  });
+
+  it("keeps each slice no longer than the slice length, and has none for no pause", () => {
+    expect(gapSlices(1000, 250).every((part) => part > 0 && part <= 250)).toBe(true);
+    expect(gapSlices(0, 250)).toEqual([]);
+    expect(gapSlices(-10, 250)).toEqual([]);
   });
 });
