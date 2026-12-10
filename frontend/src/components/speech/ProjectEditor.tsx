@@ -868,14 +868,18 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
             return (
             <SortableContext key={c.id} items={c.blocks.map((b) => b.id)} strategy={verticalListSortingStrategy}>
             <section className="max-w-4xl mx-auto">
-              {project.chapters.length > 1 && first && !project.settings.one_voice && (
+              {project.chapters.length > 1 && (
                 <div className="mt-4 mb-2 flex flex-wrap items-center gap-2">
                   <h2 className="text-[13px] font-semibold text-[var(--color-muted)]">{c.title || t("speech.chapter")}</h2>
-                  <span className="text-[11px] text-[var(--color-muted)]">{t("speech.chapterVoice")} <Hint text={t("speech.chapterVoiceHint")} /></span>
-                  <VoicePicker engine={engineOf(project, first)} value={chapterVoiceOf(c)}
-                    onChange={(v) => edit((p) => { const chapter = p.chapters.find((x) => x.id === c.id); if (chapter) setChapterVoice(chapter, v); return p; })}
-                    inherit={t("speech.voiceAsCast")} label={t("speech.chapterVoice")}
-                    className="w-52 bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1 text-[11px]" />
+                  {first && !project.settings.one_voice && (
+                    <>
+                      <span className="text-[11px] text-[var(--color-muted)]">{t("speech.chapterVoice")} <Hint text={t("speech.chapterVoiceHint")} /></span>
+                      <VoicePicker engine={engineOf(project, first)} value={chapterVoiceOf(c)}
+                        onChange={(v) => edit((p) => { const chapter = p.chapters.find((x) => x.id === c.id); if (chapter) setChapterVoice(chapter, v); return p; })}
+                        inherit={t("speech.voiceAsCast")} label={t("speech.chapterVoice")}
+                        className="w-52 bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1 text-[11px]" />
+                    </>
+                  )}
                 </div>
               )}
               <ol className="space-y-0.5">
