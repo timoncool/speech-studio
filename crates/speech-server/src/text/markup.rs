@@ -114,6 +114,11 @@ pub struct WrittenPause {
     pub inner_s: f64,
 }
 
+/// Сторона паузы что-то говорит, только если в ней есть слово: кавычки, тире и запятые у края паузу внутрь не делают.
+fn says_word(side: &str) -> bool {
+    side.chars().any(char::is_alphanumeric)
+}
+
 /// Паузы, которые просит текст (см. [`WrittenPause`]).
 pub fn written_pause(text: &str) -> WrittenPause {
     let without_pauses = |s: &str| PAUSE.replace_all(s, " ").into_owned();
@@ -129,7 +134,7 @@ pub fn written_pause(text: &str) -> WrittenPause {
     for m in ELLIPSIS.find_iter(text) {
         let head = without_pauses(&text[..m.start()]);
         let tail = ELLIPSIS.replace_all(&without_pauses(&text[m.end()..]), " ").into_owned();
-        found.push((ELLIPSIS_PAUSE_MS as f64 / 1000.0, head.trim().is_empty() || tail.trim().is_empty()));
+        found.push((ELLIPSIS_PAUSE_MS as f64 / 1000.0, !says_word(&head) || !says_word(&tail)));
     }
     let mut out = WrittenPause::default();
     for (secs, edge) in found {
@@ -490,6 +495,12 @@ mod projection_tests {
         assert_eq!((p.max_s, p.total_s, p.inner_s), (2.0, 2.0, 0.0), "a trailing tagged pause");
         let p = written_pause("Ну [pause 500ms] и...");
         assert_eq!((p.max_s, p.total_s, p.inner_s), (0.8, 1.3, 0.5), "the tag is between the phrases, the ellipsis ends the text");
+        let p = written_pause("«…Ну, здравствуйте»");
+        assert_eq!((p.max_s, p.total_s, p.inner_s), (0.8, 0.8, 0.0), "a quote before the ellipsis is not a word, so the pause is at the edge");
+        let p = written_pause("«Ну…»");
+        assert_eq!((p.max_s, p.total_s, p.inner_s), (0.8, 0.8, 0.0), "a closing quote after the ellipsis is not a word either");
+        let p = written_pause("…»");
+        assert_eq!((p.max_s, p.total_s, p.inner_s), (0.8, 0.8, 0.0), "punctuation alone says no word");
     }
 
     #[test]

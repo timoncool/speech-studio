@@ -898,6 +898,12 @@ fn used_sound_end(take: &Take, features: Option<&crate::audio::flags::Features>)
     features.map_or(end, |f| (f.speech_end_s + start).min(end))
 }
 
+/// Whether a take's sound is measured: the flags of `want` are read from it, and recognition judges the tail by where
+/// the sound ends, so the words need it even when no flag is asked for.
+fn measures_sound(want: &[String], asr_on: bool) -> bool {
+    asr_on || !want.is_empty()
+}
+
 /// The take's sound measured and the flags of `want` it raises (Dub Studio's synthesis defect first), over the part of
 /// the take the project uses; its expected length is counted on `spoken`, the take's text as the engine was given it,
 /// at the `pace` it was asked at (`asked_pace`), as the voicing guard counts it.
@@ -1031,12 +1037,12 @@ fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, re
             let file = takes_dir(p, pid).join(&take.file);
             // The sound is measured before the recognition verdict, so the tail is judged by where the sound ends and
             // not by where the engine file ends; the flags themselves are applied after the check.
-            let sound = if want.is_empty() {
-                None
-            } else {
+            let sound = if measures_sound(&want, asr_on) {
                 let spoken = engine_text_of(p, &project, &b, &take.text)?;
                 let flags = sound_flags(take, &spoken, &lang, asked_pace(&project, &b), &file, &want, norm)?;
                 Some((spoken, flags))
+            } else {
+                None
             };
             let mut check = if asr_on {
                 let heard = heard_all.remove(&file).ok_or_else(|| format!("{}: not recognised", file.display()))??;
@@ -2795,6 +2801,19 @@ mod tests {
         let whole = Take { cut: None, ..take.clone() };
         assert!(crate::audio::qc::timing_issues(&words, used_sound_end(&whole, Some(&kept)), 0.0).is_empty(), "тишина после последнего слова — не звук");
         assert_eq!(crate::audio::qc::timing_issues(&words, whole.duration, 0.0), ["tail".to_string()], "старый вызов по длине файла дал бы ложный хвост");
+    }
+
+    #[test]
+    fn an_empty_want_still_measures_the_sound_when_the_tail_is_judged() {
+        let none: Vec<String> = Vec::new();
+        assert!(!measures_sound(&none, false), "no flag and no words read the sound");
+        assert!(measures_sound(&none, true), "recognition judges the tail by where the sound ends, not by the file end");
+        assert!(measures_sound(&["little_speech".into()], false), "a flag is read from the sound");
+        let take = Take { duration: 4.0, ..Default::default() };
+        let words = [crate::voices::ref_pick::Word { word: "да".into(), start: 0.0, end: 1.1 }];
+        let measured = crate::audio::flags::Features { speech_end_s: 1.2, ..Default::default() };
+        assert!(crate::audio::qc::timing_issues(&words, used_sound_end(&take, Some(&measured)), 0.0).is_empty(), "the measured sound ends after the last word");
+        assert_eq!(crate::audio::qc::timing_issues(&words, used_sound_end(&take, None), 0.0), ["tail".to_string()], "the file end of an unmeasured take is the false tail");
     }
 
     #[test]
