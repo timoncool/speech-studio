@@ -566,7 +566,11 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const pauseAudio = () => {
     if (playing) audio.current?.pause();
     else if (!queue.length) return;
-    else if (gapWait.current) gapLeft.current = pauseLeftNow(gapWait.current);
+    else if (gapWait.current) {
+      // What has not run of the pause waits with the held listen; the wait is over, so a second hold cannot shrink it.
+      gapLeft.current = pauseLeftNow(gapWait.current);
+      gapWait.current = null;
+    }
     setPaused(true);
   };
   const pauseLatest = useRef(pauseAudio);
@@ -753,10 +757,14 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
           const b = blockList(p).find((x) => x.id === scope.ids![0]);
           if (b && activeTake(b)) playBlock(b, []);
         } else {
+          // The head starts from the fresh block itself: only ids would be resolved against the window's copy, which the
+          // change notice that brings this run's takes may not have refreshed yet, and the queue would drop them as
+          // pending after the job flag clears.
           const first = order.find((id) => p.status?.[id]?.state === "ready");
-          if (first) {
+          const head = first ? blockList(p).find((b) => b.id === first) : null;
+          if (head) {
             stopAudio();
-            setQueue(order.slice(order.indexOf(first)));
+            playBlock(head, order.slice(order.indexOf(head.id) + 1));
           }
         }
       }
