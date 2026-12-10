@@ -30,7 +30,8 @@ impl Edit {
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Plan {
-    /// The block's sentences as the engine is given them, markup kept (a written pause stays in the sentence voiced again).
+    /// The block's written sentences, markup kept (a written pause stays in the sentence voiced again): the synthesis
+    /// prepares each of them once, so they are not the words the check compared against.
     pub sentences: Vec<String>,
     pub edits: Vec<Edit>,
     /// Nothing to mend in place: the block is voiced again whole.
@@ -106,9 +107,25 @@ fn align(e: &[(String, usize)], h: &[Heard]) -> Vec<(Option<usize>, Option<usize
 
 /// What to do with a take of `text` that failed `check`; `pause` is the longest pause the text asks for, seconds.
 pub fn plan(text: &str, lang: &str, check: &Check, duration: f64, pause: f64) -> Plan {
-    let sentences: Vec<String> = crate::speech::text::sentences(text).into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    plan_from(text, text, lang, check, duration, pause)
+}
+
+/// The same, with the words the check compared against separate from the written text: `alignment` is the engine's
+/// projection (markup, cues and stresses off), while `source` keeps the written sentences a damaged one is voiced again
+/// from, so the synthesis prepares a sentence once rather than over a twice-prepared one.
+pub fn plan_from(alignment: &str, source: &str, lang: &str, check: &Check, duration: f64, pause: f64) -> Plan {
+    let alignment_sentences: Vec<String> = crate::speech::text::sentences(alignment).into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    plan_projected(source, &alignment_sentences, lang, check, duration, pause)
+}
+
+/// The same, with the projection cut per source sentence: one entry for each source sentence, exactly the words the
+/// engine was given for it. A cue dropped from one sentence cannot shift the next, and a damaged sentence is voiced
+/// again from its own written sentence.
+pub fn plan_projected(source: &str, alignment: &[String], lang: &str, check: &Check, duration: f64, pause: f64) -> Plan {
+    let sentences: Vec<String> = crate::speech::text::sentences(source).into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
     let mut plan = Plan { sentences, ..Default::default() };
-    if check.similar == Some(false) || check.issues.iter().any(|i| WHOLE.contains(&i.as_str())) || check.timed.is_empty() {
+    // a different sentence count means the mapping is wrong: redo the whole take rather than patch another sentence
+    if check.similar == Some(false) || check.issues.iter().any(|i| WHOLE.contains(&i.as_str())) || check.timed.is_empty() || alignment.len() != plan.sentences.len() {
         plan.whole = true;
         return plan;
     }

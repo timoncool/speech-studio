@@ -806,17 +806,27 @@ pub fn synth_key(project: &SpeechProject, b: &Block, voice_tag: &str, engine: &s
     h.finalize().to_hex()[..20].to_string()
 }
 
-/// A take whose kept edges moved is checked anew: the verdict left on it was about another part of its sound.
+/// A take whose kept edges moved is checked anew: the verdict left on it was about another part of its sound. The
+/// active block's failure goes with that verdict: trimming a repaired tail away would otherwise leave the block failed
+/// with a take no check can be asked for, so a person could not have it checked again.
 pub fn reset_moved_checks(project: &mut SpeechProject, was: &SpeechProject) {
     let cuts: std::collections::BTreeMap<(&str, u32), Option<[f64; 2]>> =
         was.blocks().flat_map(|b| b.takes.iter().map(move |t| ((b.id.as_str(), t.n), t.cut))).collect();
     for chapter in &mut project.chapters {
         for block in &mut chapter.blocks {
             let id = block.id.clone();
+            let active = block.active;
+            let mut active_moved = false;
             for take in &mut block.takes {
                 if cuts.get(&(id.as_str(), take.n)).copied().flatten() != take.cut {
                     take.qc = None;
+                    if active == Some(take.n) {
+                        active_moved = true;
+                    }
                 }
+            }
+            if active_moved {
+                block.error = None;
             }
         }
     }
@@ -1123,12 +1133,24 @@ mod tests {
     fn a_take_whose_edges_moved_is_checked_anew() {
         let mut p = from_text("t", "Привет.", "Р");
         p.chapters[0].blocks[0].takes.push(Take { n: 1, cut: None, qc: Some(Default::default()), ..Default::default() });
+        p.chapters[0].blocks[0].active = Some(1);
         let mut next = p.clone();
         reset_moved_checks(&mut next, &p);
         assert!(next.chapters[0].blocks[0].takes[0].qc.is_some(), "an untouched take keeps its check");
+        // блок стоит failed с причиной проверки старого звука; срез изменил звук — причина уходит вместе с вердиктом
+        next.chapters[0].blocks[0].error = Some(BlockError { key: "k".into(), text: "the check heard other words".into() });
         next.chapters[0].blocks[0].takes[0].cut = Some([0.1, 0.9]);
         reset_moved_checks(&mut next, &p);
         assert!(next.chapters[0].blocks[0].takes[0].qc.is_none(), "a moved cut drops the verdict about the old edges");
+        assert!(next.chapters[0].blocks[0].error.is_none(), "the failure about the old edges goes with the verdict: the block can be checked again");
+        // чужой дубль сдвинулся — причина провала активного не трогается
+        next.chapters[0].blocks[0].error = Some(BlockError { key: "k".into(), text: "x".into() });
+        next.chapters[0].blocks[0].active = Some(2);
+        next.chapters[0].blocks[0].takes.push(Take { n: 2, cut: None, qc: Some(Default::default()), ..Default::default() });
+        let was = next.clone();
+        next.chapters[0].blocks[0].takes[0].cut = Some([0.0, 0.5]);
+        reset_moved_checks(&mut next, &was);
+        assert!(next.chapters[0].blocks[0].error.is_some(), "a failure of the active take stays when another take moved");
     }
 
 }

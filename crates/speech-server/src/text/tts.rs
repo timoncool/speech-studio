@@ -131,10 +131,19 @@ static LEADING_LABEL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*[\p{L}\p{N}][\p{L}\p{N}_.'#-]{0,20}(?:\s+[\p{L}\p{N}_.'#-]{0,20})?\s*:\s+").expect("leading label")
 });
 
+/// Вставка в начале реплики — метка переписки (`[09.12.2026 20:11]`), а не режиссура: только после неё снимается
+/// метка автора. Режиссёрская вставка метки автора не доказывает: `[speaking softly] Look: here` — это речь.
+fn is_chat_timestamp(note: &str) -> bool {
+    let inner = note.trim_start_matches(['[', '【']).trim_end_matches([']', '】']);
+    let digit = inner.chars().any(|c| c.is_ascii_digit());
+    digit && inner.chars().all(|c| c.is_ascii_digit() || c.is_whitespace() || ".:,/-—".contains(c))
+}
+
 /// Текст без того, что движок не прочтёт: разметки HTML/ASS, квадратных вставок (режиссура, таймкоды и метки,
 /// вставленные из переписки), тегов неречевых звуков и меток говорящего. Речь и её порядок остаются.
 fn without_notes(text: &str) -> String {
-    let leading_note = text.trim_start().starts_with('[');
+    let leading = text.trim_start();
+    let chat_prefix = SQUARE.find(leading).is_some_and(|m| m.start() == 0 && is_chat_timestamp(m.as_str()));
     let t = ASS_OVERRIDE.replace_all(text, "");
     let t = ASS_BREAK.replace_all(&t, "\n").replace("\\h", " ");
     let t = HTML_TAG.replace_all(&t, "");
@@ -151,7 +160,7 @@ fn without_notes(text: &str) -> String {
         Some(label) if label.as_str().chars().filter(|ch| ch.is_alphabetic()).count() < 3 => c[0].to_string(),
         _ => String::new(),
     });
-    let t = if leading_note { LEADING_LABEL.replace(&t, "") } else { t };
+    let t = if chat_prefix { LEADING_LABEL.replace(&t, "") } else { t };
     t.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -215,6 +224,8 @@ mod tests {
             "He went on.",
             "a timestamp and the author's label pasted with it are not speech either"
         );
+        assert_eq!(clean("[speaking softly] Look: here").text, "Look: here", "a direction is no chat timestamp: the words after it stay");
+        assert_eq!(clean("[whispers] He said: run").text, "He said: run", "only a timestamp in front makes the next label an author's");
         assert_eq!(tts_text("— Куда?\\N— Сюда.", "", "ru", &[]).text, "Куда? Сюда.");
         assert_eq!(clean("<i>Hello</i> {\\an8}world").text, "Hello world");
         assert_eq!(clean("Look: here").text, "Look: here", "a colon in speech stays");
