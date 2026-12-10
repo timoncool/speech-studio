@@ -75,6 +75,9 @@ describe("the autoplay run's snapshot against the window's edits", () => {
     const before = project([block("a", [take(1)]), block("b", [take(1)]), block("c", [take(1)])]);
     const trimmed = project([block("a", [take(1)]), block("b", [take(1, [1, 2])], { pause_ms: 120 }), block("c", [take(1)])]);
     expect([...changedBlocks(before, trimmed)]).toEqual(["b"]);
+    // A cue-timed move changes the block's endpoints, which take part in the synthesis key, so the block can go stale.
+    const shifted = project([block("a", [take(1)]), block("b", [take(1)], { start: 5, end: 7 }), block("c", [take(1)])]);
+    expect([...changedBlocks(before, shifted)]).toEqual(["b"]);
     // A language change makes the block stale: the run must not keep sounding its snapshot take.
     const relanged = project([block("a", [take(1)]), block("b", [take(1)], { lang: "en" }), block("c", [take(1)])]);
     expect([...changedBlocks(before, relanged)]).toEqual(["b"]);

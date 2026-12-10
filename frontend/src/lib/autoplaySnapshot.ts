@@ -53,19 +53,39 @@ export function withLiveBlocks(snapshot: SpeechProject, live: SpeechProject, ids
 
 /** The block fields whose change can change what the run sounds or whether the block is still eligible for it: an edit or
  * a history step is the run's local data change only when one of these differs, while a note or a marker does not. */
-export const RUN_FIELDS = [
-  "active", "pinned", "hidden", "pause_ms", "voice", "fx", "mix", "takes", "cut_previous",
+const RUN_FIELDS = [
+  "active", "pinned", "hidden", "pause_ms", "voice", "fx", "mix", "takes", "cut_previous", "start", "end",
   "lang", "speaker", "engine", "params", "direction", "own_ref", "review",
 ] as const;
 
-/** What of a block the run reads: two copies with the same shape sound and qualify the same. */
-function runShape(block: Block): string {
-  return JSON.stringify(RUN_FIELDS.map((field) => block[field] ?? null));
+/** The takes a local edit can reshape: a trim moves the kept edges, a take choice or a new take changes the list. */
+function sameTakes(before: Block["takes"], after: Block["takes"]): boolean {
+  if (before.length !== after.length) return false;
+  for (let i = 0; i < before.length; i++) {
+    const x = before[i];
+    const y = after[i];
+    const cut = (t: { cut?: [number, number] | null }) => (t.cut ? `${t.cut[0]},${t.cut[1]}` : "");
+    if (x.n !== y.n || x.file !== y.file || cut(x) !== cut(y)) return false;
+  }
+  return true;
 }
 
-/** The blocks whose run-relevant data differs between two copies of the project: a local history step (Undo/Redo) made
- * them, never a job reload — those never pass through the local history. A block that appeared or disappeared meanwhile
- * has no take the snapshot could sound from it. */
+/** Whether two copies of a block sound and qualify the same way: the check walks the run's fields, and the book's blocks
+ * that the edit did not touch usually differ in no scalar at all. */
+function sameRunData(before: Block, after: Block): boolean {
+  for (const field of RUN_FIELDS) {
+    if (field === "takes") {
+      if (!sameTakes(before.takes, after.takes)) return false;
+    } else if (field === "mix" || field === "params" || field === "own_ref") {
+      if (JSON.stringify(before[field] ?? null) !== JSON.stringify(after[field] ?? null)) return false;
+    } else if ((before[field] ?? null) !== (after[field] ?? null)) return false;
+  }
+  return true;
+}
+
+/** The blocks whose run-relevant data differs between two copies of the project: a local edit, or Undo/Redo, made them —
+ * never a job reload, which does not pass through the local edit path. A block that appeared or disappeared meanwhile has
+ * no take the snapshot could sound from it. */
 export function changedBlocks(before: SpeechProject, after: SpeechProject): ReadonlySet<string> {
   const afterById = new Map<string, Block>();
   for (const chapter of after.chapters) for (const block of chapter.blocks) afterById.set(block.id, block);
@@ -73,7 +93,7 @@ export function changedBlocks(before: SpeechProject, after: SpeechProject): Read
   for (const chapter of before.chapters) {
     for (const block of chapter.blocks) {
       const mine = afterById.get(block.id);
-      if (mine && runShape(block) !== runShape(mine)) ids.add(block.id);
+      if (mine && !sameRunData(block, mine)) ids.add(block.id);
     }
   }
   return ids;

@@ -22,11 +22,11 @@ const LISTEN: Doc<ListenProject> = { get: listenApi.get, put: listenApi.put, kee
 /**
  * One speech project in the window: read, edited locally, saved after a short pause (a PUT with the revision the
  * window knows), undone and redone, and read again whenever a job, an agent or another window saved it.
- * `onHistoryStep` sees the local project before and after an Undo/Redo, which changes the project without an edit call and
- * must still be told apart from a job's reload.
+ * `onLocalChange` sees the local project before and after every edit and Undo/Redo: a local change is what a run may
+ * have to ride along, while a job's reload never passes through here.
  */
-export function useSpeechProject(pid: string, onHistoryStep?: (before: SpeechProject, after: SpeechProject) => void) {
-  return useEditedProject(pid, SPEECH, onHistoryStep);
+export function useSpeechProject(pid: string, onLocalChange?: (before: SpeechProject, after: SpeechProject) => void) {
+  return useEditedProject(pid, SPEECH, onLocalChange);
 }
 
 /** The same for a Listening project. */
@@ -34,7 +34,7 @@ export function useListenProject(pid: string) {
   return useEditedProject(pid, LISTEN);
 }
 
-function useEditedProject<T>(pid: string, doc: Doc<T>, onHistoryStep?: (before: T, after: T) => void) {
+function useEditedProject<T>(pid: string, doc: Doc<T>, onLocalChange?: (before: T, after: T) => void) {
   const [project, setProject] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -83,9 +83,10 @@ function useEditedProject<T>(pid: string, doc: Doc<T>, onHistoryStep?: (before: 
     future.current = [];
     latest.current = next;
     setProject(next);
+    onLocalChange?.(cur, next);
     counted();
     schedule();
-  }, [schedule]);
+  }, [schedule, onLocalChange]);
 
   const step = useCallback((from: React.MutableRefObject<T[]>, to: React.MutableRefObject<T[]>) => {
     const cur = latest.current;
@@ -95,10 +96,10 @@ function useEditedProject<T>(pid: string, doc: Doc<T>, onHistoryStep?: (before: 
     to.current = [...to.current, cur].slice(-HISTORY);
     latest.current = target;
     setProject(target);
-    onHistoryStep?.(cur, target);
+    onLocalChange?.(cur, target);
     counted();
     void save();
-  }, [save, onHistoryStep]);
+  }, [save, onLocalChange]);
   const undo = useCallback(() => step(past, future), [step]);
   const redo = useCallback(() => step(future, past), [step]);
 

@@ -46,7 +46,7 @@ import { LAZY_FROM, showBlockRow } from "./blockRows";
 import { timelineOf, pauseAfter, pausePosition, seekProject } from "../../lib/transportTimeline";
 import { runCovers } from "../../lib/synthRun";
 import { playbackModel, stepTarget } from "../../lib/playbackSession";
-import { RUN_FIELDS, changedBlocks, editsAfter, withLiveBlocks } from "../../lib/autoplaySnapshot";
+import { changedBlocks, editsAfter, withLiveBlocks } from "../../lib/autoplaySnapshot";
 import { QUEUE_POLL_MS, audibleHead, dropSkipped, pauseLeftNow, queueMove, startPause, type PauseWait } from "../../lib/playbackQueue";
 import { readContinuous, writeContinuous } from "../../lib/continuousPlayback";
 import { STATUS_FILTERS, visibleBlocks, type ReviewFilter, type StatusFilter } from "../../lib/blockFilter";
@@ -111,11 +111,12 @@ function pausedBeforeStart(e: unknown): boolean {
 
 export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: () => void }) {
   const { t, i18n } = useTranslation();
-  // Undo/Redo replaces the project without an edit callback, so the step is reported through a ref that the editor fills
-  // once its tracking state is declared: a history step is a local change the run must see, a job reload is not.
-  const historyStep = useRef<((before: SpeechProject, after: SpeechProject) => void) | null>(null);
-  const onHistoryStep = useCallback((before: SpeechProject, after: SpeechProject) => { historyStep.current?.(before, after); }, []);
-  const { project, error, saving, edit, undo, redo, canUndo, canRedo, flush, reload } = useSpeechProject(pid, onHistoryStep);
+  // Undo/Redo and every direct edit replace the project without a block action, so the before/after pair is reported
+  // through a ref that the editor fills once its tracking state is declared: a local change the run must see, while a
+  // job's reload never passes through the local edit path.
+  const localChange = useRef<((before: SpeechProject, after: SpeechProject) => void) | null>(null);
+  const onLocalChange = useCallback((before: SpeechProject, after: SpeechProject) => { localChange.current?.(before, after); }, []);
+  const { project, error, saving, edit, undo, redo, canUndo, canRedo, flush, reload } = useSpeechProject(pid, onLocalChange);
   const [job, setJob] = useState<{ id: string; ids: string[] | null; suffix?: string[] | null; forced?: boolean } | null>(null);
   const latestProject = useRef(project);
   const latestJob = useRef(job);
@@ -136,9 +137,13 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const editedIdsRef = useRef(editedIds);
   useEffect(() => { editedIdsRef.current = editedIds; }, [editedIds]);
   // The local edits the reader makes, numbered so a voicing run can tell the edits it must ride along from the takes its
-  // own reloads bring: only a local edit is numbered here. Undo/Redo reports its step separately (see `historyStep`).
+  // own reloads bring: only a local edit is numbered here. The before/after pair comes from the shared edit/history path,
+  // so an edit made through any dialog or bulk action is numbered too.
   const localEditSeq = useRef(0);
   const localEdits = useRef(new Map<string, number>());
+  // Whether the numbering is needed now: a run in flight or the snapshot it installed. Ordinary editing before a run is
+  // flushed before the completion read, so it does not have to walk the book for every change.
+  const trackLocalEdits = useRef(false);
   useEffect(() => { latestProject.current = project; latestJob.current = job; savingNow.current = saving; }, [project, job, saving]);
   // The player's setting is read before the editor's error state: a window whose storage refuses the read says why in
   // that state, and the setting then lasts for the session rather than being quietly off.
@@ -873,6 +878,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     // reaches the window through the job's own reloads and is never numbered here, so an intermediate take cannot be
     // mistaken for the reader's edit of the final one.
     const editsFrom = localEditSeq.current;
+    trackLocalEdits.current = true;
     setJobError(null);
     try {
       const provider = project ? CLOUD_ENGINE_NAMES[project.settings.engine] : undefined;
@@ -951,7 +957,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       const mend = e instanceof ApiError ? NOT_READY_SETTINGS[e.code] : undefined;
       if (mend) openSettings(mend);
       if (e instanceof ApiError && e.code === "no_model") setSettings(true);
-    } finally { runPending.current = false; setJob(null); }
+    } finally { runPending.current = false; trackLocalEdits.current = false; setJob(null); }
   };
   /** A voicing of this project started elsewhere (the agent, another window) is followed here as if started here. */
   const adoptJob = useCallback((id: string) => {
@@ -1269,22 +1275,19 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       return new Set([...cur, ...missing]);
     });
   };
-  // A history step (Undo/Redo) changes the project without an edit callback: its blocks are numbered here, so a run's read
-  // and its queue see the local change while a job's reload never does.
+  // A history step (Undo/Redo) and every direct edit change the project without a block action: the blocks whose run data
+  // changed are numbered here, so a run's read and its queue see the local change while a job's reload never does.
   useEffect(() => {
-    historyStep.current = (before, after) => {
+    localChange.current = (before, after) => {
+      if (!trackLocalEdits.current && !autoplayFresh.current) return;
       const ids = [...changedBlocks(before, after)];
       if (ids.length) noteLocalEdit(...ids);
     };
   });
-  const markReview = (ids: string[], review: "approved" | "fix") => {
-    const changed = blocks.filter((b) => ids.includes(b.id) && b.review !== review).map((b) => b.id);
-    if (changed.length) noteLocalEdit(...changed);
-    edit((p) => {
-      for (const b of blockList(p)) if (ids.includes(b.id)) b.review = review;
-      return p;
-    });
-  };
+  const markReview = (ids: string[], review: "approved" | "fix") => edit((p) => {
+    for (const b of blockList(p)) if (ids.includes(b.id)) b.review = review;
+    return p;
+  });
   const actions = (b: Block): BlockActions => ({    menu: (x, y) => openMenu(b.id, x, y),
     select: (range, toggle) => {
       selectBlock(b.id, range, toggle);
@@ -1322,11 +1325,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     release: () => releaseRow(b.id),
     ownRef: async (file, whole) => { await flush(); await speechApi.setOwnRef(pid, b.id, file, whole).catch((e: unknown) => { throw new Error(errorText(e)); }); reload(); },
     setText: (text) => edit((p) => { const at = locate(p, b.id); if (at) p.chapters[at[0]].blocks[at[1]].text = text; return p; }),
-    // A take choice, a trim, a pin, a hide, a voice change or a change that makes the block stale or ready (its text or
-    // synthesis settings) on any block the run can revisit takes the window's edit: its live copy stands in for the
-    // snapshot's for that block, and the fresh takes of the blocks it did not touch stay.
+    // A take choice, a trim, a pin, a hide or a change that makes the block stale or ready: the shared local-edit path
+    // numbers the block for the run, whose snapshot then takes the window's live copy for it.
     patch: (change) => {
-      if (RUN_FIELDS.some((field) => field in change)) noteLocalEdit(b.id);
       edit((p) => { const at = locate(p, b.id); if (at) Object.assign(p.chapters[at[0]].blocks[at[1]], change); return p; });
     },
     compare: () => void flush().then(() => setComparing(b.id)),
@@ -1481,22 +1482,10 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
               {emotions.map((v) => <option key={v} value={v}>{t(`tags.${v}` as "tags.anger", { defaultValue: v })}</option>)}
             </select>
           )}
-          <button onClick={() => {
-            const changed = blocks.filter((b) => selected.includes(b.id) && b.review !== "approved").map((b) => b.id);
-            if (changed.length) noteLocalEdit(...changed);
-            edit((p) => { for (const b of blockList(p)) if (selected.includes(b.id)) b.review = "approved"; return p; });
-          }} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]">{t("review.approveSelected")}</button>
+          <button onClick={() => edit((p) => { for (const b of blockList(p)) if (selected.includes(b.id)) b.review = "approved"; return p; })} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]">{t("review.approveSelected")}</button>
           <button onClick={() => void runSynth({ ids: selected, force: true })} disabled={!!job} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[12px] font-medium disabled:opacity-40"><Sparkles size={12} />{t("speech.voiceSelected")}</button>
           <button onClick={() => void stressBlocks(selected)} className="px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]">{t("speech.stressBlock")}</button>
-          <button onClick={() => {
-            // The selection toolbar sets the whole batch to the one value it decides from the first row: only the rows whose
-            // visibility really changes are the run's local edit.
-            const all = blocks.filter((b) => selected.includes(b.id));
-            const hide = all.some((b) => !b.hidden);
-            const changed = all.filter((b) => b.hidden !== hide).map((b) => b.id);
-            if (changed.length) noteLocalEdit(...changed);
-            edit((p) => { const batch = blockList(p).filter((b) => selected.includes(b.id)); batch.forEach((b) => { b.hidden = hide; }); return p; });
-          }} className="px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]">{t("speech.hideShow")}</button>
+          <button onClick={() => edit((p) => { const all = blockList(p).filter((b) => selected.includes(b.id)); const hide = all.some((b) => !b.hidden); all.forEach((b) => { b.hidden = hide; }); return p; })} className="px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]">{t("speech.hideShow")}</button>
           <button onClick={() => { edit((p) => { for (const c of p.chapters) c.blocks = c.blocks.filter((b) => !selected.includes(b.id)); if (!blockList(p).length) p.chapters[0].blocks.push({ id: newId(), speaker: t("speech.narrator"), voice: null, text: "", direction: "", pause_ms: null, hidden: false, takes: [], active: null, pinned: null, error: null, note: "", marker: "", start: null, end: null }); return p; }); setSelected([]); }} className="px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-warn)] hover:text-[var(--color-warn)]">{t("speech.deleteSelected")}</button>
           <button onClick={() => setSelected(blocks.map((b) => b.id))} className="px-2.5 py-1 rounded-md text-[12px] text-[var(--color-muted)] hover:text-[var(--color-text)]">{t("speech.selectAll")}</button>
           <button onClick={() => setSelected([])} className="ml-auto p-1 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("speech.selectNone"))}><X size={14} /></button>
@@ -1669,10 +1658,6 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
           }}
           onPlay={(id) => { const b = blocks.find((x) => x.id === id); if (b) playBlock(b, []); }}
           onMontage={(id, change: Montage) => {
-            // Only the data this block's own change touches is numbered: a move on the non-cue timeline sends the pause of
-            // the preceding block alone and leaves the dragged block's take for the run to keep.
-            if (change.mix || change.cut !== undefined) noteLocalEdit(id);
-            if (change.pause) noteLocalEdit(change.pause.prev);
             edit((p) => {
               const at = locate(p, id);
               if (!at) return p;
@@ -1694,21 +1679,14 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
             });
           }}
           onJump={(id) => revealBlock(id)}
-          onChoose={(id, previous, choice: OverlapChoice) => {
-            // The choice changes this block's entry timing; only joining also changes the preceding block's pause.
-            const chosen = blocks.find((b) => b.id === id);
-            const before = blocks.find((b) => b.id === previous);
-            if (chosen && (chosen.cut_previous ?? false) !== (choice === "cut")) noteLocalEdit(id);
-            if (choice === "join" && before && before.pause_ms !== 0) noteLocalEdit(previous);
-            edit((p) => {
-              const at = locate(p, id);
-              const before = locate(p, previous);
-              if (!at || !before) return p;
-              p.chapters[at[0]].blocks[at[1]].cut_previous = choice === "cut";
-              if (choice === "join") p.chapters[before[0]].blocks[before[1]].pause_ms = 0;
-              return p;
-            });
-          }} />
+          onChoose={(id, previous, choice: OverlapChoice) => edit((p) => {
+            const at = locate(p, id);
+            const before = locate(p, previous);
+            if (!at || !before) return p;
+            p.chapters[at[0]].blocks[at[1]].cut_previous = choice === "cut";
+            if (choice === "join") p.chapters[before[0]].blocks[before[1]].pause_ms = 0;
+            return p;
+          })} />
       )}
       <Transport blocks={transportBlocks} audio={audio} playing={playing} paused={paused} waiting={waiting} waitAt={waitAt} rate={speed} start={selected[0] ?? blocks[0]?.id ?? null} tint={tintOf}
         continuous={continuous} audition={auditioning} onContinuous={toggleContinuous} timeline={timeline.entries} duration={timeline.total} onSeekProject={seekToProject}
@@ -1733,11 +1711,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       {settings && <ProjectSettings project={project} onChange={edit} onClose={() => setSettings(false)} />}
       {comparing && blockList(project).some((b) => b.id === comparing) && (
         <EngineAB pid={pid} project={project} block={blockList(project).find((b) => b.id === comparing)!} onClose={() => setComparing(null)} onReload={() => void reload()}
-          onPick={(change) => {
-            // The blind comparison's vote alone is not the run's data: only the chosen take's engine/voice/active are.
-            if (RUN_FIELDS.some((field) => field in change)) noteLocalEdit(comparing);
-            edit((p) => { const at = locate(p, comparing); if (at) Object.assign(p.chapters[at[0]].blocks[at[1]], change); return p; });
-          }} />
+          onPick={(change) => { edit((p) => { const at = locate(p, comparing); if (at) Object.assign(p.chapters[at[0]].blocks[at[1]], change); return p; }); }} />
       )}
       {quality && <QualityReport pid={pid} blocks={blocks} onClose={() => setQuality(false)} onChanged={reload} onJump={(id) => { setSelected([id]); revealBlock(id); }} />}
       {linting && <LintDialog pid={pid} blocks={blocks} onClose={() => setLinting(false)} onJump={(id) => { setSelected([id]); revealBlock(id); }} />}
