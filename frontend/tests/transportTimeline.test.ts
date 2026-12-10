@@ -26,11 +26,36 @@ describe("the project on a continuous player's scale", () => {
 
   it("finds the block a moment belongs to and how far into it", () => {
     const { entries } = timelineOf([block("a", "Анна", 2), block("b", "Анна", 3)], pauses, true);
-    expect(seekProject(entries, 0.5)).toEqual({ id: "a", offset: 0.5 });
-    expect(seekProject(entries, 2.2)).toEqual({ id: "a", offset: 2 });
+    expect(seekProject(entries, 0.5)).toEqual({ id: "a", offset: 0.5, pauseLeft: 0 });
+    const inPause = seekProject(entries, 2.2);
+    expect(inPause?.id).toBe("a");
+    expect(inPause?.offset).toBe(2);
+    expect(inPause?.pauseLeft ?? 0).toBeCloseTo(0.1);
     const inB = seekProject(entries, 2.5);
     expect(inB?.id).toBe("b");
     expect(inB?.offset ?? 0).toBeCloseTo(0.2);
+    expect(inB?.pauseLeft).toBe(0);
     expect(seekProject([], 1)).toBeNull();
+  });
+
+  it("carries what is left of the pause between two blocks into a seek that lands in it", () => {
+    // Blocks a (2 s, Анна) and b (1 s, Пётр) are 600 ms apart: a seek to 2.3 s is 300 ms before b, not a full pause.
+    const { entries } = timelineOf([block("a", "Анна", 2), block("b", "Пётр", 1)], pauses, true);
+    const hit = seekProject(entries, 2.3);
+    expect(hit?.id).toBe("a");
+    expect(hit?.offset).toBe(2);
+    expect(hit?.pauseLeft ?? 0).toBeCloseTo(0.3);
+  });
+
+  it("lands past the end on the last block that sounds, not on a hidden trailing one", () => {
+    // The project ends with a hidden block: it has no take, so the slider's maximum must not seek to it.
+    const { entries, total } = timelineOf([block("a", "Анна", 2), block("b", "Анна", null)], pauses, true);
+    expect(total).toBeCloseTo(2.3);
+    expect(seekProject(entries, total)).toEqual({ id: "a", offset: 2, pauseLeft: 0 });
+  });
+
+  it("has nothing to land on when no block sounds", () => {
+    expect(seekProject(timelineOf([block("a", "Анна", null)], pauses, true).entries, 0)).toBeNull();
+    expect(seekProject([], 3)).toBeNull();
   });
 });

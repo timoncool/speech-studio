@@ -16,3 +16,13 @@ export function queueMove(head: { state: BlockState; hasTake: boolean } | null, 
   if (head.state === "ready" && head.hasTake) return "play";
   return jobRunning ? "wait" : "stop";
 }
+
+/**
+ * The queue without the heads that take no time: a skipped block, or one gone elsewhere, leaves before the pause to the
+ * next audible block is measured, so that pause is waited once and not again for every hidden block in between.
+ */
+export function dropSkipped(heads: readonly string[], skipped: (id: string) => boolean): readonly string[] {
+  let at = 0;
+  while (at < heads.length && skipped(heads[at])) at++;
+  return at === 0 ? heads : heads.slice(at);
+}

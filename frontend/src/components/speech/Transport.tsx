@@ -56,10 +56,22 @@ export default function Transport({ blocks, audio, playing, paused, rate, start,
     let frame = 0;
     const tick = () => {
       const a = audio.current;
-      if (a) setTime({ at: a.currentTime, of: Number.isFinite(a.duration) ? a.duration : 0 });
-      if (!paused) frame = requestAnimationFrame(tick);
+      if (!a) return;
+      setTime((cur) => {
+        const at = a.currentTime;
+        const of = Number.isFinite(a.duration) ? a.duration : 0;
+        return cur.at === at && cur.of === of ? cur : { at, of };
+      });
     };
     tick();
+    if (paused) {
+      // A seek while paused loads and positions the take without playing, so the bars have to follow the player now and
+      // then instead of waiting for the sound to start again.
+      const timer = window.setInterval(tick, 100);
+      return () => window.clearInterval(timer);
+    }
+    const loop = () => { tick(); frame = requestAnimationFrame(loop); };
+    frame = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(frame);
   }, [playing, paused, audio]);
 

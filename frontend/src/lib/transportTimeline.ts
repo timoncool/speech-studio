@@ -26,11 +26,24 @@ export function timelineOf(blocks: TransportBlock[], pauses: PauseSettings, cont
   return { entries, total: at };
 }
 
-/** The block a moment of the project falls in, and how far into that block it is; a moment past the end gives null. */
-export function seekProject(entries: TimedBlock[], at: number): { id: string; offset: number } | null {
+/** Where a seek to a moment of the project lands: the block, how far into it, and how much of the pause after it is
+ * left when the moment fell into that pause (0 inside the block itself). */
+export type SeekHit = { id: string; offset: number; pauseLeft: number };
+
+/** The block a moment of the project falls in; a moment in the pause after a block keeps what is left of that pause, so
+ * the next block starts where the sought position says instead of after the whole pause again. A moment past the end
+ * lands at the end of the last block that sounds — a hidden trailing block has no take and is not the project's end —
+ * and null means there is nothing at all to land on. */
+export function seekProject(entries: TimedBlock[], moment: number): SeekHit | null {
+  const at = Math.max(0, Number(moment) || 0);
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i];
-    if (at >= e.start && at < e.start + e.duration + e.pause) return { id: e.id, offset: Math.min(at - e.start, e.duration) };
+    if (at < e.start || at >= e.start + e.duration + e.pause) continue;
+    if (at < e.start + e.duration) return { id: e.id, offset: at - e.start, pauseLeft: 0 };
+    return { id: e.id, offset: e.duration, pauseLeft: e.start + e.duration + e.pause - at };
   }
-  return entries.length ? { id: entries[entries.length - 1].id, offset: entries[entries.length - 1].duration } : null;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (entries[i].duration > 0) return { id: entries[i].id, offset: entries[i].duration, pauseLeft: 0 };
+  }
+  return null;
 }

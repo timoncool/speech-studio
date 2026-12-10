@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { queueMove } from "../src/lib/playbackQueue";
+import { dropSkipped, queueMove } from "../src/lib/playbackQueue";
 import type { BlockState } from "../src/lib/speech";
 
 const pending: BlockState = "pending";
@@ -26,5 +26,15 @@ describe("what the queue does with its head when nothing sounds", () => {
     expect(queueMove({ state: "failed", hasTake: false }, false)).toBe("stop");
     expect(queueMove({ state: ready, hasTake: false }, false)).toBe("stop");
     expect(queueMove({ state: ready, hasTake: false }, true)).toBe("wait");
+  });
+});
+
+describe("the hidden heads of a queue", () => {
+  it("leaves the skipped heads out before the pause to the next audible block is measured", () => {
+    const skipped = (id: string) => id === "hidden" || id === "gone";
+    expect(dropSkipped(["a", "hidden", "c"], skipped)).toEqual(["a", "hidden", "c"]);
+    expect(dropSkipped(["hidden", "gone", "c"], skipped)).toEqual(["c"]);
+    expect(dropSkipped(["hidden", "gone"], skipped)).toEqual([]);
+    expect(dropSkipped([], skipped)).toEqual([]);
   });
 });

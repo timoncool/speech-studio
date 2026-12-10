@@ -44,7 +44,7 @@ import LazyBlock from "./LazyBlock";
 const NOT_READY_SETTINGS: Record<string, string> = { no_key: "cloud:key", model_missing: "models", no_device: "models" };
 import { LAZY_FROM, showBlockRow } from "./blockRows";
 import { timelineOf, seekProject } from "../../lib/transportTimeline";
-import { QUEUE_POLL_MS, queueMove } from "../../lib/playbackQueue";
+import { QUEUE_POLL_MS, dropSkipped, queueMove } from "../../lib/playbackQueue";
 import { STATUS_FILTERS, visibleBlocks, type ReviewFilter, type StatusFilter } from "../../lib/blockFilter";
 import { duplicateBlocks, insertBlock, removeBlocks } from "../../lib/blockEdits";
 import VoicePicker from "./VoicePicker";
@@ -198,6 +198,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const lastPlayed = useRef<Block | null>(null);
   const seekTimer = useRef<number | null>(null);
   const seekWanted = useRef<number | null>(null);
+  // How much of the pause between two blocks a seek landed in is still to be waited: the queue waits that instead of
+  // the whole pause after the block that played.
+  const pauseLeft = useRef<number | null>(null);
 
   const [synthQueue, setQueueList] = useState<QueuedSynth[]>([]);
   const [queueOpen, setQueueOpen] = useState(false);
@@ -313,13 +316,18 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     () => timelineOf(transportBlocks, { pause_same_ms: project?.settings.pause_same_ms ?? 300, pause_switch_ms: project?.settings.pause_switch_ms ?? 600 }, continuous),
     [transportBlocks, project?.settings.pause_same_ms, project?.settings.pause_switch_ms, continuous],
   );
-  const toggleContinuous = () => setContinuous((was) => {
-    const next = !was;
-    try { window.localStorage.setItem("speech.continuous", next ? "1" : "0"); } catch { /* a window without storage keeps it for the session */ }
-    return next;
-  });
+  const toggleContinuous = () => {
+    pauseLeft.current = null;
+    setContinuous((was) => {
+      const next = !was;
+      try { window.localStorage.setItem("speech.continuous", next ? "1" : "0"); } catch { /* a window without storage keeps it for the session */ }
+      return next;
+    });
+  };
   /** Jumps to a moment of the continuous player's scale: the block that holds it plays from its offset on. A drag sends
-   * many moments, so the take restarts for the latest one rather than for every step of the slider. */
+   * many moments, so the take restarts for the latest one rather than for every step of the slider. A seek while paused
+   * loads that block where the moment says and leaves the player paused; a moment inside the pause between two blocks
+   * waits what is left of that pause before the next one starts. */
   const seekToProject = (at: number) => {
     seekWanted.current = Math.max(0, at);
     if (seekTimer.current !== null) return;
@@ -329,19 +337,21 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       seekWanted.current = null;
       if (goal === null) return;
       const hit = seekProject(timeline.entries, goal);
-      if (!hit) return;
+      if (!hit) { stopAudio(); return; }
       const order = blocks.map((b) => b.id);
       const from = order.indexOf(hit.id);
       if (from < 0) return;
       const block = blocks[from];
+      const hold = paused && !!playing;
       const take = activeTake(block);
       if (!take) {
         const next = blocks.slice(from).find((b) => activeTake(b));
-        if (next) playBlock(next, order.slice(order.indexOf(next.id) + 1));
+        if (next) playBlock(next, order.slice(order.indexOf(next.id) + 1), undefined, 0, hold);
         return;
       }
       // The seek's offset is kept time; the player takes file time, so a moved edge adds its cut start.
-      playBlock(block, order.slice(from + 1), undefined, (take.cut ? take.cut[0] : 0) + hit.offset);
+      playBlock(block, order.slice(from + 1), undefined, (take.cut ? take.cut[0] : 0) + hit.offset, hold);
+      pauseLeft.current = hit.pauseLeft > 0 ? hit.pauseLeft : null;
     }, SEEK_THROTTLE_MS);
   };
   useEffect(() => () => { if (seekTimer.current !== null) window.clearTimeout(seekTimer.current); }, []);
@@ -526,7 +536,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     open(12);
   };
   const changeRate = (r: number) => { rate.current = r; setSpeed(r); if (audio.current) audio.current.playbackRate = r; };
-  const playBlock = useCallback((b: Block, rest: string[], n?: number, at = 0) => {
+  const playBlock = useCallback((b: Block, rest: string[], n?: number, at = 0, hold = false) => {
     const take = (n == null ? null : b.takes.find((tk) => tk.n === n)) ?? activeTake(b);
     if (!take) return;
     audio.current?.pause();
@@ -542,10 +552,13 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     audio.current = a;
     setPlaying(b.id);
     setPlayingTake(take.n);
-    setPaused(false);
+    setPaused(hold);
+    pauseLeft.current = null;
     lastPlayed.current = b;
     setQueue(rest);
     a.onended = () => setPlaying(null);
+    // A seek made while paused loads and positions the take; the sound starts only when the reader resumes.
+    if (hold) return;
     a.play().catch((e: unknown) => { if (pausedBeforeStart(e)) return; setPlaying(null); setJobError(errorText(e)); });
   }, [pid]);
 
@@ -556,8 +569,13 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     return () => window.clearInterval(timer);
   }, [job, pid]);
   /** The pause the project gives between the block that played and the next of the queue, ms: a block's own pause
-   * after it wins; at the very start there is none. */
+   * after it wins; at the very start there is none. A seek into the pause carries what is left of it. */
   const continuousPause = useCallback(() => {
+    const left = pauseLeft.current;
+    if (left !== null) {
+      pauseLeft.current = null;
+      return left * 1000;
+    }
     const p = latestProject.current;
     const before = lastPlayed.current;
     if (!p || !before) return 0;
@@ -567,6 +585,15 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   }, [queue]);
   useEffect(() => {
     if (playing || !queue.length) return;
+    const p = latestProject.current;
+    if (!p) return;
+    // A skipped block, or one gone elsewhere, takes no time: it leaves the queue before the pause to the next audible
+    // block is measured, so the pause after the block that played is waited once, not again for every hidden block.
+    const audible = dropSkipped(queue, (id) => {
+      const b = blockList(p).find((x) => x.id === id);
+      return !b || (p.status?.[id]?.state ?? "pending") === "skipped";
+    });
+    if (audible.length !== queue.length) { setQueue([...audible]); return; }
     // The next block plays once the pause the project gives between the two has passed when the player is continuous.
     // While a voicing run may still give that block its take the queue looks at its head again instead of stopping:
     // the head has no timer of its own otherwise, and the queue would stall until something else moved it.
