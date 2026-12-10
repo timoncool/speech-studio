@@ -105,6 +105,21 @@ const NOT_TOOLS: &[(&str, &str, &str)] = &[
         "/listen/record/start",
         "the microphone is turned on only by the person, with their button in the window",
     ),
+    (
+        "POST",
+        "/voices/transfer",
+        "a voice transfer is an interactive window flow: the person picks the voices and listens before keeping anything",
+    ),
+    (
+        "GET",
+        "/voices/transfer/sample",
+        "the transfer sample is audio for the person's ears in the window, not a result an agent can judge",
+    ),
+    (
+        "POST",
+        "/voices/transfer/keep",
+        "keeping a transferred voice is the person's decision in the window after they have listened",
+    ),
 ];
 
 /// Arguments for every property of a tool, and one set more for each other choice of an enum.

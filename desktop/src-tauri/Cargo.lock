@@ -6690,6 +6690,7 @@ dependencies = [
  "serde",
  "serde_json",
  "speech-i18n",
+ "speech-sys",
  "tempfile",
  "tokenizers",
  "uuid",

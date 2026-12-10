@@ -1929,7 +1929,8 @@ fn cut_tail(mix: &mut [f32], prev_at: usize, prev: &[f32], cut: usize) {
 /// Шкала проекта для окна: каждый блок, что войдёт в экспорт, с началом и концом в секундах (по дублю или, пока его
 /// нет, по оценке длины текста) и перекрытием с тем из прежних, что звучит дольше всех; перебивание, что обрывает
 /// предыдущую реплику, укорачивает её.
-pub fn timeline(project: &SpeechProject) -> Vec<Value> {
+#[cfg(test)]
+fn timeline(project: &SpeechProject) -> Vec<Value> {
     timeline_with(project, None)
 }
 
