@@ -1177,6 +1177,7 @@ media-bad-bits = разрядность { $bits } бит не подходит �
 media-bad-kbps = битрейт { $kbps } кбит/с не подходит для { $format } (MP3, OGG, M4A: от 64 до 320)
 speech-own-ref-missing = нет файла своего рефа { $file } в папке refs проекта — загрузите реф заново
 speech-own-ref-no-file = не пришёл файл рефа
+speech-recording-edited = Блок изменился в другом окне, пока запись загружалась: ничего не сохранено. Попробуйте ещё раз.
 speech-no-block = в проекте нет блока { $id }
 director-no-tags = у движка { $engine } нет тегов экспрессии — расставлять нечего
 director-enriching = Режиссёр расставляет теги: часть { $n } из { $total }

@@ -1150,6 +1150,7 @@ media-bad-bits = { $bits } bits não serve para { $format } (WAV: 16, 24, 32; FL
 media-bad-kbps = { $kbps } kbps não serve para { $format } (MP3, OGG, M4A: de 64 a 320)
 speech-own-ref-missing = falta o arquivo de referência próprio { $file } na pasta refs do projeto: envie-o de novo
 speech-own-ref-no-file = o arquivo de referência não chegou
+speech-recording-edited = O bloco mudou noutra janela durante a importação da gravação: nada foi guardado. Tente novamente.
 speech-no-block = o projeto não tem o bloco { $id }
 director-no-tags = { $engine } não lê tags de expressão: não há nada a inserir
 director-enriching = O diretor insere tags: parte { $n } de { $total }

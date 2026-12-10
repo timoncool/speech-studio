@@ -573,6 +573,15 @@ pub async fn own_ref(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(Str
         if !project.blocks().any(|b| b.id == bid) {
             return Err(t!("speech-no-block", id = bid.clone()));
         }
+        // extraction and recognition take a while and the editor stays writable: the block the recording is kept for is
+        // taken before them and checked again under the commit lock, so an edit made meanwhile is not overwritten
+        let expected = if keep {
+            let found = project.blocks().find(|b| b.id == bid).cloned().ok_or_else(|| t!("speech-no-block", id = bid.clone()))?;
+            let key = speech_jobs::keys(&p, &project).remove(&bid).unwrap_or_default();
+            Some((found, key))
+        } else {
+            None
+        };
         let refs = p.workspace.join(&pid).join("refs");
         std::fs::create_dir_all(&refs).map_err(|e| format!("{}: {e}", refs.display()))?;
         let ext = Path::new(&name).extension().and_then(|e| e.to_str()).unwrap_or("wav").to_ascii_lowercase();
@@ -585,8 +594,9 @@ pub async fn own_ref(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(Str
         made?;
         let text = if text.trim().is_empty() { crate::app::recognition::transcribe(&p.repo_root, &p.models_root, &wav, &project.settings.lang, &name)?.text } else { text.trim().to_string() };
         if keep {
+            let (expected, expected_key) = expected.ok_or_else(|| t!("speech-no-block", id = bid.clone()))?;
             let (samples, sr) = crate::audio::wavio::read_mono_f32(&wav)?;
-            let n = keep_recording(&p, &pid, &bid, &file, &text, whole, &samples, sr)?;
+            let n = keep_recording(&p, &pid, &bid, &file, &text, whole, &samples, sr, &expected, &expected_key)?;
             let failed = speech_jobs::check_takes(&p, &pid, &std::collections::BTreeMap::from([(bid.clone(), vec![n])]), true, &|_| {})?;
             speech_jobs::mark_checked(&p, &pid, &[bid.clone()], &failed)?;
             let project = crate::speech::load(&p.workspace, &pid)?;
@@ -614,10 +624,16 @@ pub async fn own_ref(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(Str
 /// The imported recording kept as the block's own take: the recording's text becomes the block's text and the file is
 /// written as the take whose key names that text, made active unless the block is pinned. The key is taken for the text and
 /// reference the block will carry before it holds them, and the block is changed only after the take is written, so a failed
-/// write leaves it as it was.
-fn keep_recording(p: &SpeechPaths, pid: &str, bid: &str, file: &str, text: &str, whole: bool, samples: &[f32], sr: u32) -> Result<u32, String> {
+/// write leaves it as it was. `expected` and `expected_key` are the block and its key from before the import: a block
+/// edited or voiced meanwhile is refused instead of overwritten.
+fn keep_recording(p: &SpeechPaths, pid: &str, bid: &str, file: &str, text: &str, whole: bool, samples: &[f32], sr: u32, expected: &sp::Block, expected_key: &str) -> Result<u32, String> {
     crate::speech::edit(&p.workspace, pid, |project| -> Result<u32, String> {
         let found = project.blocks().find(|b| b.id == bid).cloned().ok_or_else(|| t!("speech-no-block", id = bid.to_string()))?;
+        let current_key = speech_jobs::keys(p, project).remove(bid).unwrap_or_default();
+        // the import took a while: a text, take or voice changed since it started is not this upload's to overwrite
+        if found.text != expected.text || found.active != expected.active || current_key != expected_key {
+            return Err(t!("speech-recording-edited"));
+        }
         let (voice_name, engine_name) = (project.voice_of(&found).unwrap_or_default(), project.engine_of(&found).to_string());
         let reference = sp::OwnRef { file: file.to_string(), text: text.to_string(), whole };
         let mut probe = found.clone();
@@ -728,6 +744,13 @@ mod take_tests {
             .collect()
     }
 
+    /// The block and its key from before a kept recording's import, as `own_ref` takes them.
+    fn expected_block(p: &SpeechPaths, pid: &str, bid: &str) -> (sp::Block, String) {
+        let project = crate::speech::load(&p.workspace, pid).unwrap();
+        let block = project.blocks().find(|b| b.id == bid).unwrap().clone();
+        (block, speech_jobs::keys(&p, &project).remove(bid).unwrap_or_default())
+    }
+
     /// A quiet take plays in the window as loud as the project's preset makes its export, and the model's own samples
     /// are what plays when no preset is asked for.
     #[test]
@@ -768,7 +791,8 @@ mod take_tests {
         let sr = 24_000;
         let samples = quiet_speech(sr);
         let text = "Новый текст записи.";
-        let n = keep_recording(&p, pid, &bid, "rec.wav", text, false, &samples, sr).unwrap();
+        let (expected, expected_key) = expected_block(&p, pid, &bid);
+        let n = keep_recording(&p, pid, &bid, "rec.wav", text, false, &samples, sr, &expected, &expected_key).unwrap();
         project = crate::speech::load(&p.workspace, pid).unwrap();
         let block = project.blocks().find(|b| b.id == bid).unwrap();
         let take = block.takes.iter().find(|t| t.n == n).unwrap();
@@ -807,13 +831,41 @@ mod take_tests {
         crate::speech::save(&p.workspace, pid, &project).unwrap();
         let sr = 24_000;
         let samples = quiet_speech(sr);
-        let n = keep_recording(&p, pid, &bid, "rec.wav", "Новый текст записи.", false, &samples, sr).unwrap();
+        let (expected, expected_key) = expected_block(&p, pid, &bid);
+        let n = keep_recording(&p, pid, &bid, "rec.wav", "Новый текст записи.", false, &samples, sr, &expected, &expected_key).unwrap();
         let project = crate::speech::load(&p.workspace, pid).unwrap();
         let block = project.blocks().find(|b| b.id == bid).unwrap();
         let take = block.takes.iter().find(|t| t.n == n).unwrap();
         assert!(take.fit_over, "three seconds do not fit a two second cue: {:?}", take.fit_lead);
         assert_eq!(take.duration, samples.len() as f64 / sr as f64, "the recording stays as it was made");
         assert!(speech_jobs::export_check(&p, pid, &project).iter().any(|x| x["block"] == bid.as_str() && x["state"] == "duration"), "the export names the overflowing recording");
+    }
+
+    /// The editor stays writable while a clip is extracted and recognised: an edit made meanwhile is not overwritten by the
+    /// kept take, and the upload says so.
+    #[test]
+    fn a_kept_recording_refuses_a_block_edited_while_it_was_imported() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let pid = "pid";
+        let project = sp::from_text("Book", "The cat sleeps.", "A");
+        let bid = project.chapters[0].blocks[0].id.clone();
+        crate::speech::save(&p.workspace, pid, &project).unwrap();
+        let (expected, expected_key) = expected_block(&p, pid, &bid);
+        // another window edits the block while the clip is being extracted and recognised
+        crate::speech::edit(&p.workspace, pid, |project| {
+            project.block_mut(&bid).unwrap().text = "The dog sleeps.".into();
+        })
+        .unwrap();
+        let sr = 24_000;
+        let samples = quiet_speech(sr);
+        let err = keep_recording(&p, pid, &bid, "rec.wav", "The cat sleeps.", false, &samples, sr, &expected, &expected_key).unwrap_err();
+        assert_eq!(err, t!("speech-recording-edited"));
+        let project = crate::speech::load(&p.workspace, pid).unwrap();
+        let block = project.blocks().find(|b| b.id == bid).unwrap();
+        assert_eq!(block.text, "The dog sleeps.", "the edit stays");
+        assert!(block.takes.is_empty(), "no take was added");
+        assert!(block.own_ref.is_none(), "no reference was stored");
     }
 }
 

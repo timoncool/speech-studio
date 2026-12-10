@@ -281,7 +281,8 @@ answers `speech-fragment-edited` instead of saving a take fitted for other audio
 `POST /projects/{pid}/blocks/{bid}/ref` is a multipart form: the `file` field is the clip, `text` its transcript (empty —
 recognised), `whole` keeps the clip's speech as the whole text of the block, and `keep` puts the clip itself into the
 block as a take of the text it brings: the take's key names the block's new text, and a phrase voiced later goes over the
-kept recording.
+kept recording. The extraction and recognition take a while and the editor stays writable: a block whose text, active take
+or key changed meanwhile is refused with `speech-recording-edited` instead of overwritten.
 
 ### record
 
