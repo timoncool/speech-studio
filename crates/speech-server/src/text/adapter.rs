@@ -122,8 +122,9 @@ static DRAMA_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[([\p{L}][\p{
 /// Тег Drama 3 на отрезок: `<whisper>…</whisper>` задаёт подачу только обёрнутых слов.
 static DRAMA_SCOPE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"</?[a-z][a-z -]{0,30}>").expect("drama scope"));
 /// Ремарка Drama 3 в скобках: `(с усмешкой)` или `（тихо）` — это указание, а не речь, и модель на нём срывается
-/// в реф. Снимается только фраза с буквами: «(2020)» — это речь о числе.
-static DRAMA_REMARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s*\(([^()]{1,60})\)|\s*（([^（）]{1,60})）").expect("drama remark"));
+/// в реф. Снимается только фраза с буквами: «(2020)» — это речь о числе. Перед ремаркой съедается только
+/// горизонтальный пробел: перевод строки нужен правилу спикера `tts::tts_text`, которое привязано к `^`.
+static DRAMA_REMARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ \t]*\(([^()]{1,60})\)|[ \t]*（([^（）]{1,60})）").expect("drama remark"));
 /// Пробел перед знаком препинания, оставшийся от снятой ремарки: `Ну , давай` → `Ну, давай`.
 static SPACE_BEFORE_PUNCT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+([,.;:!?，。！？；：、])").expect("space before punctuation"));
 /// Метки вокруг скобок, чьё число нормализатор развернул в слова: Drama должна оставить их речью.
@@ -352,5 +353,17 @@ mod tests {
         // a remark between two words leaves the separator, not a joined word
         let (boundary, _) = for_drama("Hello (whispering)world.", "en");
         assert_eq!(boundary, "Hello world.");
+    }
+
+    #[test]
+    fn a_remark_before_a_cue_on_the_next_line_keeps_the_speaker_label_on_a_line_start() {
+        // `tts::tts_text` strips a speaker label with a multiline-anchored rule: joining the cue
+        // line with the previous one would leave "JOHN:" mid-line and the engine would voice it.
+        let (text, ig) = for_drama("Hello.\n(whispering) JOHN: Go.", "en");
+        assert_eq!(text, "Hello. Go.");
+        assert_eq!(ig.remarks, vec!["(whispering)".to_string()]);
+        // a remark inside a line still leaves one space, and the single-line phrase is unchanged
+        let (inline, _) = for_drama("Hello. (whispering) there.", "en");
+        assert_eq!(inline, "Hello. there.");
     }
 }
