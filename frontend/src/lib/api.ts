@@ -32,7 +32,9 @@ function fetch(input: string, init: RequestInit = {}): Promise<Response> {
   const path = new URL(input, window.location.href).pathname;
   const pid = PROJECT_ROUTE.exec(path)?.[1];
   const known = pid === undefined ? undefined : revisions.get(pid);
-  if (pid !== undefined && known !== undefined && init.method === "PUT" && path === `/projects/${pid}` && !headers.has(REV_HEADER)) headers.set(REV_HEADER, String(known));
+  // the whole project and its dictionary are replaced as a whole: each carries the revision its state was read at
+  const replacing = init.method === "PUT" && pid !== undefined && (path === `/projects/${pid}` || path === `/projects/${pid}/dictionary`);
+  if (replacing && known !== undefined && !headers.has(REV_HEADER)) headers.set(REV_HEADER, String(known));
   return globalThis.fetch(input, { ...init, headers }).then((r) => {
     const rev = r.headers.get(REV_HEADER);
     if (pid !== undefined && r.ok && rev !== null) revisions.set(pid, Number(rev));

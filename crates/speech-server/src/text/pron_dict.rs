@@ -334,8 +334,18 @@ pub fn apply(text: &str, entries: &[Entry], scope: &Scope, phonemes_ok: bool) ->
     // каким он стал: это дешевле, чем перебирать словарь в сотню тысяч слов после каждой замены.
     let mut from = 0;
     loop {
-        let lowered: String = segs.iter().map(|(seg, _)| seg.to_lowercase()).collect();
-        let Some(index) = compiled.candidates(&lowered).into_iter().find(|index| *index >= from) else { break };
+        // Кандидаты ищутся по каждому свободному куску отдельно: замена может убрать разделитель, и тогда соседние
+        // куски слились бы в слово, которого в тексте нет, а выражение следующей записи проверяет куски по границам,
+        // которые у него действительно есть.
+        let mut candidates = Vec::new();
+        for (seg, free) in &segs {
+            if *free {
+                candidates.extend(compiled.candidates(&seg.to_lowercase()));
+            }
+        }
+        candidates.sort_unstable();
+        candidates.dedup();
+        let Some(index) = candidates.into_iter().find(|index| *index >= from) else { break };
         from = index + 1;
         let slot = &compiled.slots[index];
         let e = &slot.entry;
@@ -654,6 +664,12 @@ mod tests {
         assert_eq!(b.len(), 2);
         assert_eq!((b[0].kind.as_str(), b[1].kind.as_str(), b[1].say.as_str()), ("word", "regex", "$2"));
         assert_eq!(import_balabolka("a.dic", &[0xCA, 0xCE, 0xD2, b'=', 0xEA, 0xEE, 0xF2]).unwrap()[0].find, "КОТ");
+    }
+
+    #[test]
+    fn a_removed_separator_keeps_the_free_segments_a_later_rule_checks() {
+        let r = apply("foo-bar", &[e("regex", "-", ""), e("word", "bar", "BAZ")], &ANY, false);
+        assert_eq!(r.text, "fooBAZ");
     }
 
     #[test]

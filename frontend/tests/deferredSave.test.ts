@@ -34,4 +34,56 @@ describe("a save put off until the changes stop", () => {
     const save = deferredSave(600);
     await expect(save.flush()).resolves.toBeUndefined();
   });
+
+  it("flush waits for the save already running", async () => {
+    const save = deferredSave(600);
+    const done: string[] = [];
+    let release!: () => void;
+    save.schedule(async () => {
+      done.push("started");
+      await new Promise<void>((resolve) => { release = resolve; });
+      done.push("finished");
+    });
+    await vi.advanceTimersByTimeAsync(600);
+    expect(done).toEqual(["started"]);
+    const flushing = save.flush();
+    release();
+    await flushing;
+    expect(done).toEqual(["started", "finished"]);
+  });
+
+  it("saves one at a time: the next wait does not run over the running save", async () => {
+    const save = deferredSave(100);
+    const order: string[] = [];
+    let release!: () => void;
+    save.schedule(async () => {
+      order.push("first started");
+      await new Promise<void>((resolve) => { release = resolve; });
+      order.push("first finished");
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    save.schedule(async () => { order.push("second"); });
+    const flushing = save.flush();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(order).toEqual(["first started"]);
+    release();
+    await flushing;
+    expect(order).toEqual(["first started", "first finished", "second"]);
+  });
+
+  it("cancel forgets a wait that has not started", async () => {
+    const save = deferredSave(600);
+    const done: string[] = [];
+    save.schedule(async () => { done.push("dropped"); });
+    save.cancel();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(done).toEqual([]);
+    await expect(save.flush()).resolves.toBeUndefined();
+  });
+
+  it("flush passes a failed save to its caller", async () => {
+    const save = deferredSave(600);
+    save.schedule(async () => { throw new Error("disk full"); });
+    await expect(save.flush()).rejects.toThrow("disk full");
+  });
 });

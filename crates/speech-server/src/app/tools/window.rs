@@ -243,8 +243,10 @@ pub(crate) async fn track(request: Request<Body>, next: Next) -> Response {
     let depth = path.trim_matches('/').split('/').count();
     // the answers that are the project itself: read, edited, replaced
     let whole_project = pid.is_some() && depth == 2;
-    let expected = match (&method, whole_project) {
-        (&Method::PUT, true) => request.headers().get(REV_HEADER).and_then(|value| value.to_str().ok()).and_then(|value| value.trim().parse::<u64>().ok()),
+    // the project's dictionary is replaced whole too: its PUT carries the revision it was read at
+    let dictionary_put = method == Method::PUT && pid.is_some() && depth == 3 && path.trim_end_matches('/').ends_with("/dictionary");
+    let expected = match (&method, whole_project, dictionary_put) {
+        (&Method::PUT, true, _) | (&Method::PUT, _, true) => request.headers().get(REV_HEADER).and_then(|value| value.to_str().ok()).and_then(|value| value.trim().parse::<u64>().ok()),
         _ => None,
     };
     let before = pid.as_deref().map(revision);
@@ -255,7 +257,7 @@ pub(crate) async fn track(request: Request<Body>, next: Next) -> Response {
         let detail = format!("the project was saved by someone else after the state this change was made on (it is at revision {}): read it again", pid.as_deref().map(revision).unwrap_or_default());
         return (StatusCode::CONFLICT, Json(json!({ "error": PROJECT_CHANGED, "detail": detail }))).into_response();
     }
-    if whole_project && response.status().is_success() {
+    if (whole_project || dictionary_put) && response.status().is_success() {
         let shown = if method == Method::GET { before } else { outcome.saved_revision() };
         if let Some(rev) = shown {
             response.headers_mut().insert(REV_HEADER, HeaderValue::from(rev));

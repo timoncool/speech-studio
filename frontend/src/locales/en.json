@@ -1525,7 +1525,8 @@
     "reviewShow_fix": "to fix ({{n}})",
     "review_none": "Not checked by ear: press once you have listened",
     "review_approved": "Checked by ear: sounds right",
-    "review_fix": "To fix: does not sound right"
+    "review_fix": "To fix: does not sound right",
+    "changedElsewhere": "The dictionary was changed elsewhere: your unsaved edits were replaced with its current rules"
   },
   "prep": {
     "layer_dictionary": "dictionary",

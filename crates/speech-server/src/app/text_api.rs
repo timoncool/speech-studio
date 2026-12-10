@@ -84,11 +84,11 @@ async fn put_project_dictionary(State(st): State<AppState>, AxPath(pid): AxPath<
     let saved = entries.clone();
     let ws = st.workspace.clone();
     let done = joined(
-        tokio::task::spawn_blocking(move || -> Result<(), (StatusCode, String)> {
+        tokio::task::spawn_blocking(crate::app::carry(move || -> Result<(), (StatusCode, String)> {
             project_exists(&ws, &pid)?;
             crate::speech::edit(&ws, &pid, |project| project.dictionary = entries)
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))
-        })
+        }))
         .await,
     );
     match done {
@@ -423,6 +423,65 @@ mod tests {
         let (_, listed) = send(&app, local("GET", "/projects/proj1/dictionary", json!({}))).await;
         assert_eq!(listed["entries"].as_array().unwrap().len(), 1, "проект без словаря не стирает сохранённый словарь");
         assert_eq!(listed["entries"][0]["id"], "e2");
+    }
+
+    #[tokio::test]
+    async fn a_window_saves_the_project_dictionary_as_the_window() {
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new(root.path());
+        let ws = state.workspace.clone();
+        crate::speech::save(&ws, "dict1", &crate::speech::from_text("P", "Hello", "Narrator")).unwrap();
+        let mut events = crate::app::events::subscribe();
+        let app = crate::build_router(state);
+        let request = Request::builder()
+            .method("PUT")
+            .uri("/projects/dict1/dictionary")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::HOST, "127.0.0.1:8797")
+            .header("x-speech-window", "window-one")
+            .body(Body::from(json!({ "entries": [{ "id": "e1", "find": "cat", "say": "kitten" }] }).to_string()))
+            .unwrap();
+        let (status, saved) = send(&app, request).await;
+        assert_eq!((status, saved["entries"][0]["id"].as_str()), (StatusCode::OK, Some("e1")));
+        // сохранение словаря принадлежит окну, а не студии: иначе окно считает собственную правку чужой
+        let notice: Value = serde_json::from_str(&events.try_recv().expect("a project change was published")).unwrap();
+        assert_eq!((notice["changed"].as_str(), notice["pid"].as_str(), notice["by"].as_str()), (Some("project"), Some("dict1"), Some("window:window-one")));
+    }
+
+    #[tokio::test]
+    async fn a_stale_dictionary_save_is_refused_and_a_fresh_one_is_taken() {
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new(root.path());
+        let ws = state.workspace.clone();
+        crate::speech::save(&ws, "dict2", &crate::speech::from_text("P", "Hello", "Narrator")).unwrap();
+        let app = crate::build_router(state);
+        let local = |method: &str, uri: &str, rev: Option<u64>, body: Value| {
+            let mut made = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::HOST, "127.0.0.1:8797")
+                .header("x-speech-window", "window-dict")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            if let Some(rev) = rev {
+                made.headers_mut().insert("x-project-rev", rev.to_string().parse().unwrap());
+            }
+            made
+        };
+        let read = app.clone().oneshot(local("GET", "/projects/dict2", None, json!({}))).await.unwrap();
+        let rev: u64 = read.headers().get("x-project-rev").expect("a whole project answer names its revision").to_str().unwrap().parse().unwrap();
+        // пока окно правит словарь, проект сохраняет кто-то другой
+        crate::speech::save(&ws, "dict2", &crate::speech::from_text("P", "Another", "Narrator")).unwrap();
+        let (status, error) = send(&app, local("PUT", "/projects/dict2/dictionary", Some(rev), json!({ "entries": [] }))).await;
+        assert_eq!((status, error["error"].as_str()), (StatusCode::CONFLICT, Some("project_changed")));
+        assert!(crate::speech::load(&ws, "dict2").unwrap().dictionary.is_empty(), "отвергнутая правка не записалась");
+        // перечитанное состояние словарь заменить можно
+        let read = app.clone().oneshot(local("GET", "/projects/dict2", None, json!({}))).await.unwrap();
+        let fresh: u64 = read.headers().get("x-project-rev").unwrap().to_str().unwrap().parse().unwrap();
+        let (status, saved) = send(&app, local("PUT", "/projects/dict2/dictionary", Some(fresh), json!({ "entries": [{ "id": "e2", "find": "cat", "say": "kitten" }] }))).await;
+        assert_eq!((status, saved["entries"][0]["id"].as_str()), (StatusCode::OK, Some("e2")));
+        assert_eq!(crate::speech::load(&ws, "dict2").unwrap().dictionary[0].id, "e2");
     }
 
     #[tokio::test]

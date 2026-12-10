@@ -50,6 +50,22 @@ fn read_dictionary(dir: &Path) -> Result<Option<Vec<Entry>>, String> {
     Ok(Some(entries))
 }
 
+/// Отпечаток всего, что попадает в `dictionary.json`: правка заметки, проверки или источника — тоже запись файла, а
+/// отпечаток собранных правил (`pron_dict::content_key`) им безразличен, потому что на произношение они не влияют.
+fn persistence_key(entries: &[Entry]) -> u64 {
+    let mut h = blake3::Hasher::new();
+    for e in entries {
+        for part in [&e.id, &e.kind, &e.find, &e.say, &e.lang, &e.voice, &e.engine, &e.note, &e.source, &e.review] {
+            h.update(part.as_bytes());
+            h.update(b"\x1f");
+        }
+        h.update(&[e.enabled as u8, e.case_sensitive as u8, e.whole_word as u8]);
+        h.update(b"\x1e");
+    }
+    let digest = h.finalize();
+    u64::from_le_bytes(digest.as_bytes()[..8].try_into().unwrap_or([0; 8]))
+}
+
 /// Записать словарь, если он отличается от лежащего на диске. Пустой словарь у проекта, где файла ещё нет, не
 /// создаётся: проект без словаря остаётся одной папкой с одним файлом. Отличие определяется отпечатком содержимого, а
 /// не сравнением 26 МБ: сохранение проекта идёт после каждой правки текста.
@@ -71,7 +87,7 @@ fn write_dictionary(dir: &Path, entries: &[Entry]) -> Result<(), String> {
         Some(meta) => (meta.modified().ok(), meta.len()),
         None => (None, 0),
     };
-    let digest = crate::text::pron_dict::content_key(entries);
+    let digest = persistence_key(entries);
     {
         let written = WRITTEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if written.iter().any(|hit| hit.file == file && hit.modified == modified && hit.len == len && hit.digest == digest) {
@@ -232,6 +248,24 @@ mod tests {
         v["dictionary"] = serde_json::to_value(&project.dictionary).unwrap();
         std::fs::write(path(ws, "p4"), serde_json::to_vec_pretty(&v).unwrap()).unwrap();
         assert_eq!(load(ws, "p4").unwrap().dictionary.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["inline"]);
+    }
+
+    #[test]
+    fn a_change_to_note_review_or_source_alone_reaches_the_file() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path();
+        let mut project = sp::from_text("P", "Hello", "Narrator");
+        project.dictionary = vec![entry("e1")];
+        save(ws, "p6", &project).unwrap();
+        project.dictionary[0].note = "проверено".into();
+        project.dictionary[0].review = "approved".into();
+        project.dictionary[0].source = "imported.dic".into();
+        save(ws, "p6", &project).unwrap();
+        let side: Vec<Entry> = serde_json::from_slice(&std::fs::read(dictionary_file(&ws.join("p6"))).unwrap()).unwrap();
+        assert_eq!(
+            (side[0].note.as_str(), side[0].review.as_str(), side[0].source.as_str()),
+            ("проверено", "approved", "imported.dic")
+        );
     }
 
     #[tokio::test]

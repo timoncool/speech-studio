@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, ArrowDown, ArrowUp, BookOpen, CheckCircle2, ChevronDown, Circle, Ear, FileUp, Loader2, Plus, SearchCheck, Trash2, X } from "lucide-react";
 import { newEntry, speechApi, type DictEntry, type DictKind, type SpeechProject, type UnknownWord } from "../../lib/speech";
+import { ApiError } from "../../lib/api";
 import { errorText } from "../../lib/voices";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
 import { deferredSave } from "../../lib/deferredSave";
+import { PROJECT_CHANGED, isMine, useChanged } from "../../lib/mcpBridge";
 import VoicePicker from "./VoicePicker";
 import { LANG_CHOICES } from "./langs";
 import { followJob } from "../../lib/followJob";
@@ -83,7 +85,6 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  useEscapeLayer(onClose);
   const [tab, setTab] = useState<Tab>("project");
   const [global, setGlobal] = useState<DictEntry[] | null>(null);
   const [counts, setCounts] = useState<Record<string, number>>({});
@@ -102,16 +103,31 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
   const globalSave = useRef(deferredSave(600));
   const latestSaved = useRef(onSaved);
   useEffect(() => { latestSaved.current = onSaved; }, [onSaved]);
+  // словарь проекта приходит отдельным запросом: он бывает в сотню тысяч записей и не едет вместе с проектом
+  const [projectEntries, setProjectEntries] = useState<DictEntry[] | null>(null);
+  const dirtyProject = useRef(false);
+  const closing = useRef(false);
 
   useEffect(() => {
     speechApi.dictionary().then((r) => setGlobal(r.entries), (e: unknown) => setError(errorText(e)));
   }, []);
-  // словарь проекта приходит отдельным запросом: он бывает в сотню тысяч записей и не едет вместе с проектом
-  const [projectEntries, setProjectEntries] = useState<DictEntry[] | null>(null);
-  const dirtyProject = useRef(false);
   useEffect(() => {
     speechApi.projectDictionary(pid).then((r) => setProjectEntries(r.entries), (e: unknown) => setError(errorText(e)));
   }, [pid]);
+  // Чужое сохранение: список окна устарел, а PUT словаря заменяет его целиком. Перед перечитыванием отменяем
+  // отложенную запись, иначе она вернула бы устаревший список поверх чужой правки.
+  const reloadProject = useCallback(() => {
+    projectSave.current.cancel();
+    speechApi.projectDictionary(pid).then(
+      (r) => { dirtyProject.current = false; setProjectEntries(r.entries); },
+      (e: unknown) => setError(errorText(e)),
+    );
+  }, [pid]);
+  useChanged(PROJECT_CHANGED, (notice) => {
+    if (notice.pid !== pid || notice.deleted || isMine(notice)) return;
+    if (dirtyProject.current) setError(t("dict.changedElsewhere"));
+    reloadProject();
+  });
   useEffect(() => {
     if (!dirtyProject.current || !projectEntries) return;
     projectSave.current.schedule(async () => {
@@ -121,9 +137,13 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
         dirtyProject.current = false;
         setError(null);
         latestSaved.current();
-      } catch (e) { setError(errorText(e)); } finally { setSaving(false); }
+      } catch (e) {
+        setError(errorText(e));
+        if (e instanceof ApiError && e.code === "project_changed") reloadProject();
+        throw e;
+      } finally { setSaving(false); }
     });
-  }, [pid, projectEntries]);
+  }, [pid, projectEntries, reloadProject]);
   useEffect(() => {
     const timer = window.setTimeout(() => {
       speechApi.dictionaryCounts(pid).then((r) => setCounts(r.counts), () => undefined);
@@ -138,10 +158,28 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
         await speechApi.saveDictionary(global);
         dirtyGlobal.current = false;
         setError(null);
-      } catch (e) { setError(errorText(e)); } finally { setSaving(false); }
+      } catch (e) { setError(errorText(e)); throw e; } finally { setSaving(false); }
     });
   }, [global]);
-  useEffect(() => () => { void projectSave.current.flush(); void globalSave.current.flush(); }, []);
+  useEffect(() => () => {
+    void projectSave.current.flush().catch(() => undefined);
+    void globalSave.current.flush().catch(() => undefined);
+  }, []);
+  // Закрытие сохраняет ожидающее и дожидается идущего сохранения; ошибка остаётся видимой в открытом окне.
+  const close = async () => {
+    if (closing.current) return;
+    closing.current = true;
+    try {
+      await projectSave.current.flush();
+      await globalSave.current.flush();
+      onClose();
+    } catch (e) {
+      setError(errorText(e));
+    } finally { closing.current = false; }
+  };
+  useEscapeLayer(() => void close());
+  const ready = tab === "project" ? projectEntries !== null : global !== null;
+
 
   const entries = useMemo(() => (tab === "project" ? projectEntries ?? [] : global ?? []), [tab, projectEntries, global]);
   const setEntries = (f: (list: DictEntry[]) => DictEntry[], target: Tab = tab) => {
@@ -189,7 +227,7 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
     </button>
   );
   return (
-    <div className="fixed inset-0 z-[60] grid place-items-center glass-scrim anim-fade" onClick={onClose}>
+    <div className="fixed inset-0 z-[60] grid place-items-center glass-scrim anim-fade" onClick={() => void close()}>
       <div role="dialog" aria-modal="true" aria-labelledby="dict-title" className="w-[min(96vw,1000px)] h-[min(90vh,760px)] flex flex-col rounded-xl glass-panel anim-pop" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-3 px-5 pt-4 pb-3 border-b border-[var(--color-border)]">
           <BookOpen size={16} className="text-[var(--color-accent)]" />
@@ -199,11 +237,11 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
             {tabBtn("global", t("dict.global"), global?.length ?? 0)}
           </div>
           {saving && <Loader2 size={13} className="animate-spin text-[var(--color-muted)]" />}
-          <button onClick={onClose} {...named(t("a11y.close"))} className="ml-auto text-[var(--color-muted)] hover:text-[var(--color-text)]"><X size={16} /></button>
+          <button onClick={() => void close()} {...named(t("a11y.close"))} className="ml-auto text-[var(--color-muted)] hover:text-[var(--color-text)]"><X size={16} /></button>
         </div>
         <div className="flex flex-wrap items-center gap-2 px-5 py-2.5">
-          <button onClick={() => add()} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[12px] font-medium"><Plus size={13} />{t("dict.add")}</button>
-          <Tip text={t("dict.importHint")}><button onClick={() => file.current?.click()} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]"><FileUp size={13} />{t("dict.import")}</button></Tip>
+          <button onClick={() => add()} disabled={!ready} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[12px] font-medium disabled:opacity-40"><Plus size={13} />{t("dict.add")}</button>
+          <Tip text={t("dict.importHint")}><button onClick={() => file.current?.click()} disabled={!ready} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40"><FileUp size={13} />{t("dict.import")}</button></Tip>
           <input ref={file} type="file" accept=".dic,.rex,.bxd" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void importFile(f); }} />
           <Tip text={t("dict.unknownHint")}><button onClick={() => void findUnknown()} disabled={looking} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40" title={t("dict.unknownHint")}>
             {looking ? <Loader2 size={13} className="animate-spin" /> : <SearchCheck size={13} />}{t("dict.unknown")}
@@ -217,8 +255,8 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
         <div className="flex-1 min-h-0 flex">
           <div className="flex-1 min-w-0 overflow-y-auto px-5 pb-4">
             <p className="text-[11px] text-[var(--color-muted)] mb-2">{t(tab === "project" ? "dict.projectHint" : "dict.globalHint")}</p>
-            {tab === "project" && projectEntries === null && <p className="py-10 text-center text-[13px] text-[var(--color-muted)]"><Loader2 size={14} className="animate-spin inline mr-1" />{t("dict.loading")}</p>}
-            {!(tab === "project" && projectEntries === null) && !shown.length && <p className="py-10 text-center text-[13px] text-[var(--color-muted)]">{filter ? t("dict.nothingFound") : t("dict.empty")}</p>}
+            {((tab === "project" && projectEntries === null) || (tab === "global" && global === null)) && <p className="py-10 text-center text-[13px] text-[var(--color-muted)]"><Loader2 size={14} className="animate-spin inline mr-1" />{t("dict.loading")}</p>}
+            {ready && !shown.length && <p className="py-10 text-center text-[13px] text-[var(--color-muted)]">{filter ? t("dict.nothingFound") : t("dict.empty")}</p>}
             <ol className="space-y-1">
               {shown.map((e, i) => {
                 const n = counts[e.id] ?? 0;
@@ -279,7 +317,7 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
                   <li key={w.word} className="group flex items-center gap-1.5 text-[12px]">
                     <span className="flex-1 min-w-0 truncate" title={t(`dict.why_${w.why}`)}>{w.word}</span>
                     <span className="tabnum text-[10px] text-[var(--color-muted)]">{w.count}</span>
-                    <button onClick={() => add(w.word, w.word, "project")} className="p-0.5 rounded text-[var(--color-muted)] hover:text-[var(--color-accent)]" {...named(t("dict.addWord", { word: w.word }))}><Plus size={12} /></button>
+                    <button onClick={() => add(w.word, w.word, "project")} disabled={projectEntries === null} className="p-0.5 rounded text-[var(--color-muted)] hover:text-[var(--color-accent)] disabled:opacity-40" {...named(t("dict.addWord", { word: w.word }))}><Plus size={12} /></button>
                   </li>
                 ))}
               </ul>

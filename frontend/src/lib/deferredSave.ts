@@ -1,19 +1,38 @@
 /**
- * A save put off until the changes stop: `schedule` starts the wait over, `flush` saves what waits now — a panel that
- * closes must not drop the last edit together with its timer.
+ * A save put off until the changes stop: `schedule` starts the wait over, `flush` saves what waits now and waits for
+ * the save already running — a panel that closes must not drop the last edit together with its timer, nor take a save
+ * it has not seen finish for a saved one.
  */
 export function deferredSave(delay: number) {
   let timer: number | null = null;
   let waiting: (() => Promise<void>) | null = null;
+  /** The save this saver started and has not seen finish, if any: a saver runs its saves one at a time. */
+  let running: Promise<void> | null = null;
 
-  const flush = async (): Promise<void> => {
+  const run = async (): Promise<void> => {
+    if (running) await running;
     if (timer !== null) {
       window.clearTimeout(timer);
       timer = null;
     }
     const task = waiting;
     waiting = null;
-    if (task) await task();
+    if (!task) return;
+    const attempt = task();
+    running = attempt;
+    try {
+      await attempt;
+    } finally {
+      if (running === attempt) running = null;
+    }
+  };
+
+  const flush = async (): Promise<void> => {
+    if (timer !== null) {
+      window.clearTimeout(timer);
+      timer = null;
+    }
+    while (running || waiting) await run();
   };
 
   return {
@@ -21,9 +40,18 @@ export function deferredSave(delay: number) {
     schedule(task: () => Promise<void>) {
       waiting = task;
       if (timer !== null) window.clearTimeout(timer);
-      timer = window.setTimeout(() => { void flush(); }, delay);
+      // the wait may end while an earlier save is still running: `run` makes it wait for that one
+      timer = window.setTimeout(() => { void run().catch(() => undefined); }, delay);
     },
-    /** Save what waits now, if anything. */
+    /** Save what waits now and wait for the save in flight; a failed save rejects. */
     flush,
+    /** Forget a wait that has not started: the state it would save is no longer the one to save. */
+    cancel() {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+      waiting = null;
+    },
   };
 }
