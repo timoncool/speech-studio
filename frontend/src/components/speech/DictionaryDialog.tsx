@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, ArrowDown, ArrowUp, BookOpen, CheckCircle2, ChevronDown, Circle, Ear, FileUp, Loader2, Plus, SearchCheck, Trash2, X } from "lucide-react";
 import { newEntry, speechApi, type DictEntry, type DictKind, type SpeechProject, type UnknownWord } from "../../lib/speech";
@@ -221,14 +221,17 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
     if (closing.current) return;
     closing.current = true;
     try {
-      // an import can be started while closing: wait until no import is left, not only for the ones seen now
-      while (importing.current.size) {
-        // the imported entries reach the save only after the import answers: wait for them and for the save it schedules
-        await Promise.all([...importing.current]);
-        await new Promise<void>((resolve) => { window.setTimeout(resolve, 0); });
+      // an import can be started between the awaits of closing: every phase is rechecked until nothing is left
+      for (;;) {
+        while (importing.current.size) {
+          // the imported entries reach the save only after the import answers: wait for them and for the save it schedules
+          await Promise.all([...importing.current]);
+          await new Promise<void>((resolve) => { window.setTimeout(resolve, 0); });
+        }
+        await projectSave.current.flush();
+        await globalSave.current.flush();
+        if (!importing.current.size) break;
       }
-      await projectSave.current.flush();
-      await globalSave.current.flush();
       onClose();
     } catch (e) {
       setError(errorText(e));
@@ -265,6 +268,8 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
   }, [entries, filter, reviewShown]);
 
   const importFile = async (f: File) => {
+    // once closing began the window may unmount before a new import could be saved: its rules would be lost
+    if (closing.current) { setError(t("dict.changedElsewhere")); return; }
     setError(null);
     // the tab the import was started on is where its rules belong, whatever tab is shown when it answers
     const target = tab;

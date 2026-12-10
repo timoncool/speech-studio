@@ -29,7 +29,12 @@ struct Cached {
 /// timestamp cannot keep serving the rules it replaced.
 static CACHE: std::sync::Mutex<Vec<Cached>> = std::sync::Mutex::new(Vec::new());
 
+/// One publication at a time: a dictionary read must not see the staged rules of a project save that has not committed.
+static PUBLISH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn read_dictionary(dir: &Path) -> Result<Option<Vec<Entry>>, String> {
+    // wait for a save that is publishing its project and dictionary together: its rules are not current until it commits
+    let _publishing = PUBLISH.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     const KEPT: usize = 4;
 
     let file = dictionary_file(dir);
@@ -163,6 +168,8 @@ pub fn attach_dictionary(workspace: &Path, pid: &str, project: &mut SpeechProjec
 /// Записать проект через ревизии (кто сохранил — окно, агент, задача — узнают все окна).
 pub fn save(workspace: &Path, pid: &str, project: &SpeechProject) -> Result<(), String> {
     super::validation::validate(project)?;
+    // reads wait for the whole publication, rollback included: a dictionary GET must not see rules the project rejected
+    let _publishing = PUBLISH.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let dir = workspace.join(pid);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     // в проект.json словарь не пишется: он уже в отдельном файле, а пустой массив оставляет поле для старых версий
@@ -378,4 +385,5 @@ mod tests {
         assert_eq!(std::fs::read(&file).unwrap(), before, "правки, которые не сохранились, вернулись");
     }
 }
+
 

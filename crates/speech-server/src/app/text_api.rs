@@ -61,17 +61,27 @@ fn global_answer(token: String, body: EntriesResponse) -> Response {
 /// GET /dictionary[?rev=] — глобальные записи сверху вниз; `rev` — токен, с которым прочитана предыдущая страница: страница,
 /// прочитанная после чужой правки, им отклоняется.
 async fn get_global(State(st): State<AppState>, Query(q): Query<std::collections::HashMap<String, String>>) -> Response {
-    let _writing = GLOBAL_DICTIONARY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let entries = pron_dict::load_global(&st.repo_root);
-    let token = pron_dict::revision(&entries);
-    if let Some(wanted) = q.get("rev").filter(|wanted| **wanted != token) {
-        return refuse(
-            StatusCode::CONFLICT,
-            crate::app::PROJECT_CHANGED,
-            format!("the global dictionary was saved after revision {wanted} (it is at {token}): read its pages again"),
-        );
+    let root = st.repo_root.clone();
+    // the load and the token are one critical section, off the async workers: a large dictionary must not block a reactor
+    let done = joined(tokio::task::spawn_blocking(crate::app::carry(move || -> Result<Response, String> {
+        let _writing = GLOBAL_DICTIONARY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let entries = pron_dict::load_global(&root);
+        let token = pron_dict::revision(&entries);
+        if let Some(wanted) = q.get("rev").filter(|wanted| **wanted != token) {
+            return Err(format!(
+                "{}: the global dictionary was saved after revision {wanted} (it is at {token}): read its pages again",
+                crate::app::PROJECT_CHANGED
+            ));
+        }
+        Ok(global_answer(token, EntriesResponse { entries }))
+    }))
+    .await);
+    match done {
+        Ok(Ok(answer)) => answer,
+        Ok(Err(e)) if e.starts_with(crate::app::PROJECT_CHANGED) => refuse(StatusCode::CONFLICT, crate::app::PROJECT_CHANGED, e),
+        Ok(Err(e)) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "dictionary_failed", e),
+        Err(r) => r,
     }
-    global_answer(token, EntriesResponse { entries })
 }
 
 #[derive(Deserialize)]
@@ -154,18 +164,32 @@ fn dictionary_failure(status: StatusCode, detail: String) -> Response {
 /// PUT /dictionary[?rev=] — заменить глобальный словарь целиком (порядок записей — порядок срабатывания); с `rev` — только
 /// если список прочитан на этом же содержимом.
 async fn put_global(State(st): State<AppState>, Query(q): Query<std::collections::HashMap<String, String>>, Json(body): Json<EntriesBody>) -> Response {
-    let _writing = GLOBAL_DICTIONARY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let current = pron_dict::revision(&pron_dict::load_global(&st.repo_root));
-    if let Some(wanted) = q.get("rev").filter(|wanted| **wanted != current) {
-        return refuse(
-            StatusCode::CONFLICT,
-            crate::app::PROJECT_CHANGED,
-            format!("the global dictionary was saved after revision {wanted} (it is at {current}): read its pages again"),
-        );
-    }
-    match pron_dict::save_global(&st.repo_root, &body.entries) {
-        Ok(()) => global_answer(pron_dict::revision(&body.entries), EntriesResponse { entries: body.entries }),
-        Err(e) => refuse(StatusCode::BAD_REQUEST, "dict-invalid", e),
+    let root = st.repo_root.clone();
+    // the whole check-and-save is one critical section on a blocking worker: bulk validation and persistence stay off the
+    // async workers that serve every other request and event stream
+    let done = joined(tokio::task::spawn_blocking(crate::app::carry(move || -> Result<Response, (StatusCode, String)> {
+        let _writing = GLOBAL_DICTIONARY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let current = pron_dict::revision(&pron_dict::load_global(&root));
+        if let Some(wanted) = q.get("rev").filter(|wanted| **wanted != current) {
+            return Err((
+                StatusCode::CONFLICT,
+                format!(
+                    "{}: the global dictionary was saved after revision {wanted} (it is at {current}): read its pages again",
+                    crate::app::PROJECT_CHANGED
+                ),
+            ));
+        }
+        match pron_dict::save_global(&root, &body.entries) {
+            Ok(()) => Ok(global_answer(pron_dict::revision(&body.entries), EntriesResponse { entries: body.entries })),
+            Err(e) => Err((StatusCode::BAD_REQUEST, e)),
+        }
+    }))
+    .await);
+    match done {
+        Ok(Ok(answer)) => answer,
+        Ok(Err((status, e))) if status == StatusCode::CONFLICT => refuse(StatusCode::CONFLICT, crate::app::PROJECT_CHANGED, e),
+        Ok(Err((_, e))) => refuse(StatusCode::BAD_REQUEST, "dict-invalid", e),
+        Err(r) => r,
     }
 }
 

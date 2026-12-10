@@ -1,4 +1,4 @@
-//! Словарь произношения: замены, которые меняют только текст для синтеза. Записи глобальные (файл студии) и
+﻿//! Словарь произношения: замены, которые меняют только текст для синтеза. Записи глобальные (файл студии) и
 //! проекта; у каждой — скоуп (язык, голос, движок), тип (`word` — слово или фраза с `*` по краям, как DIC
 //! Balabolka; `regex` — регулярное выражение с `$N` и операторами регистра `\U \L \E \u \l`, как REX; `phonemes` —
 //! фонемы, где движок их принимает), учёт регистра и границ слова. Порядок явный: запись выше срабатывает первой,
@@ -163,13 +163,18 @@ impl Compiled {
             static EXTENDED: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
             let extended = EXTENDED.get_or_init(|| regex::Regex::new(r"[\p{L}\p{N}][\p{L}\p{N}\p{M}]*").expect("the word-with-marks class is a valid expression"));
             let mut lookup = |word: &str| {
-                let key = fold_key(word);
-                if let Some(list) = self.by_word.get(key.as_ref()) {
-                    found.extend_from_slice(list);
-                }
-                for (prefix, index) in &self.wild {
-                    if key.starts_with(prefix.as_str()) {
-                        found.push(*index);
+                let folded = fold_key(word).into_owned();
+                // a mark that keeps its own identity in folding is a boundary for the expression: the same word without it
+                // is the key it matches (a folded iota followed by a combining acute is `αι`, not `αι` + acute)
+                let plain = folded_without_plain_marks(word);
+                for key in [folded, plain] {
+                    if let Some(list) = self.by_word.get(key.as_str()) {
+                        found.extend_from_slice(list);
+                    }
+                    for (prefix, index) in &self.wild {
+                        if key.starts_with(prefix.as_str()) {
+                            found.push(*index);
+                        }
                     }
                 }
             };
@@ -256,6 +261,20 @@ fn fold_char(c: char) -> char {
         (Some(first), None) => first.to_lowercase().next().unwrap_or(first),
         _ => c,
     }
+}
+
+/// The word folded, without combining marks that keep their own identity in folding: such a mark is a boundary for the
+/// expression, so the word it matches ends before it (a folded iota followed by U+0301 matches `αι`, not `αι` + acute).
+fn folded_without_plain_marks(word: &str) -> String {
+    let mut out = String::new();
+    for ch in word.chars() {
+        let folded = fold_char(ch);
+        if folded == ch && !ch.is_alphanumeric() {
+            continue;
+        }
+        out.push(folded);
+    }
+    out
 }
 
 /// Первое слово записи в свёрнутом регистре — то, с чего начинается её поиск; `None`, если поиск начинается не с
@@ -788,6 +807,9 @@ mod tests {
         let entry = e("word", "αι", "альфа-йота");
         assert_eq!(apply("\u{3b1}\u{345}", std::slice::from_ref(&entry), &ANY, false).text, "альфа-йота");
         assert_eq!(counts("\u{3b1}\u{345}", std::slice::from_ref(&entry)), [("αι".to_string(), 1)]);
+        // a plain combining mark after the folded one is a boundary for the expression, not part of the word
+        // the expression matches the folded word; the combining acute after it is outside the match
+        assert!(apply("\u{3b1}\u{345}\u{301}", std::slice::from_ref(&entry), &ANY, false).text.starts_with("альфа-йота"));
         // and the plain tokens of a run with marks are still looked up: a rule for `e` matches `e` + U+0301 as before
         let plain = e("word", "e", "е");
         assert_eq!(apply("e\u{301}", std::slice::from_ref(&plain), &ANY, false).text, "е\u{301}");
@@ -832,6 +854,8 @@ mod tests {
         assert_ne!(content_key(std::slice::from_ref(&inside)), content_key(std::slice::from_ref(&bounded)));
     }
 }
+
+
 
 
 

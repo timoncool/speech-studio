@@ -1,4 +1,4 @@
-﻿import i18n from "./i18n";
+import i18n from "./i18n";
 import type en from "../locales/en.json";
 // Speech Studio API client. dev: Vite (5173) -> speech-server (8797, SPEECH_STUDIO_PORT). desktop/portable: the
 // server serves the SPA itself, so calls are same-origin (""). VITE_API overrides both.
@@ -51,13 +51,15 @@ function fetch(input: string, init: RequestInit = {}): Promise<Response> {
       // a read is installed by whoever accepts its list, together with this revision (the dialog accepts them in one step);
       // a save is accepted as it succeeds and names the revision it wrote
       if (!mutation) return r;
-      dictionaryRevisions.set(pid, revision);
+      // a save's own answer cannot lower the accepted list's revision: a foreign reload may already be newer
+      const current = dictionaryRevisions.get(pid);
+      if (current === undefined || revision >= current) dictionaryRevisions.set(pid, revision);
       // the dictionary save writes the whole project too: a project copy that was at the save's base is at this revision
       if (known !== undefined && revisions.get(pid) === known) revisions.set(pid, revision);
     } else if (path === `/projects/${pid}`) {
       revisions.set(pid, revision);
-      // an edit of the project does not change the dictionary: a dictionary copy at the base is still the current one
-      if (known !== undefined && dictionaryRevisions.get(pid) === known) dictionaryRevisions.set(pid, revision);
+      // only a project save preserves the dictionary under the new revision: a read leaves the dictionary's own revision
+      if (mutation && known !== undefined && dictionaryRevisions.get(pid) === known) dictionaryRevisions.set(pid, revision);
     }
     return r;
   });

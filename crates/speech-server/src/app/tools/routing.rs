@@ -1,4 +1,4 @@
-//! In-process REST calls and streamed multipart uploads for application tools.
+﻿//! In-process REST calls and streamed multipart uploads for application tools.
 
 use super::*;
 
@@ -85,7 +85,8 @@ pub(super) async fn reply_of(response: Response) -> Result<Reply, String> {
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.trim().parse::<u64>().ok());
     let dictionary_rev = response.headers().get("x-dictionary-rev").and_then(|value| value.to_str().ok()).map(str::to_string);
-    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024 * 1024)
+    // a dictionary read is aggregated whole and paged afterwards by the tool summariser: keep room for a large dictionary
+    let bytes = axum::body::to_bytes(response.into_body(), 256 * 1024 * 1024)
         .await
         .map_err(|error| error.to_string())?;
     Ok(Reply { status, mime, bytes, project_rev, dictionary_rev })
@@ -151,3 +152,4 @@ pub(super) fn streamed(parts: Vec<Part>) -> impl futures_util::Stream<Item = std
         }
     })
 }
+
