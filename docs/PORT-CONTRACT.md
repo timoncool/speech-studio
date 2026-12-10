@@ -276,6 +276,13 @@ was written at, a multiple of the normal one) together with its `fit_stretch`, s
 audio retained beside it; a whole-take replacement starts its own fit budget. A trim moved while the phrase was voiced
 answers `speech-fragment-edited` instead of saving a take fitted for other audio.
 
+#### Block recording
+
+`POST /projects/{pid}/blocks/{bid}/ref` is a multipart form: the `file` field is the clip, `text` its transcript (empty —
+recognised), `whole` keeps the clip's speech as the whole text of the block, and `keep` puts the clip itself into the
+block as a take of the text it brings: the take's key names the block's new text, and a phrase voiced later goes over the
+kept recording.
+
 ### record
 
 | Method | Path | Declared in |
