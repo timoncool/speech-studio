@@ -401,31 +401,31 @@ mod platform {
     // a ggml-cpu per instruction level and the device's backend module. CUDA 13 sm 75-90 and 120a, CUDA 12.9 sm 52-90
     // and 120a, no PTX, cuBLAS from cuda-runtime / cuda12-runtime; Vulkan; the processor alone.
     pub const BSROFORMER: Parts = Parts {
-        size: 119_367_905,
+        size: 119_910_622,
         files: &[
-            FileSpec { url: "https://github.com/timoncool/BSRoformer.cpp/releases/download/studio-0.1.1/BSRoformer-windows-cuda13-x64.zip", dest_rel: "tools/bsroformer/_engine.zip", size: 119_367_905, sha256: "c89128404d29c52ac0efed1a1072a76b277ccf13a33247611032746932e8d032", extract: Extract::Flat },
+            FileSpec { url: "https://github.com/timoncool/BSRoformer.cpp/releases/download/studio-0.1.2/BSRoformer-windows-cuda13-x64.zip", dest_rel: "tools/bsroformer/_engine.zip", size: 119_910_622, sha256: "151d8d38a2159107c17c9b528261a0be89d5f85a73110594056e938697b64d1b", extract: Extract::Flat },
         ],
         markers: &[Marker { rel: "tools/bsroformer/bs_roformer-cli.exe", expect: 0 }],
     };
     pub const BSROFORMER_CUDA12: Parts = Parts {
-        size: 173_177_321,
+        size: 173_175_311,
         files: &[
-            FileSpec { url: "https://github.com/timoncool/BSRoformer.cpp/releases/download/studio-0.1.1/BSRoformer-windows-cuda12-x64.zip", dest_rel: "tools/bsroformer-cuda12/_engine.zip", size: 173_177_321, sha256: "72211af3451d9d4266406da8039a3ecdd9eabde1373cd235ff408711af8f7400", extract: Extract::Flat },
+            FileSpec { url: "https://github.com/timoncool/BSRoformer.cpp/releases/download/studio-0.1.2/BSRoformer-windows-cuda12-x64.zip", dest_rel: "tools/bsroformer-cuda12/_engine.zip", size: 173_175_311, sha256: "a7df43938ce9aebe6106768214076b4194af40d0ca9dfa98ea70252903ebecc2", extract: Extract::Flat },
         ],
         markers: &[Marker { rel: "tools/bsroformer-cuda12/bs_roformer-cli.exe", expect: 0 }],
     };
     pub const BSROFORMER_VULKAN: Parts = Parts {
-        size: 25_661_617,
+        size: 25_702_070,
         files: &[
-            FileSpec { url: "https://github.com/timoncool/BSRoformer.cpp/releases/download/studio-0.1.1/BSRoformer-windows-vulkan-x64.zip", dest_rel: "tools/bsroformer-vulkan/_engine.zip", size: 25_661_617, sha256: "fc82682b4071d065e2e3e84998817877a4d936da7fbb3e580799904c54a6a4ab", extract: Extract::Flat },
+            FileSpec { url: "https://github.com/timoncool/BSRoformer.cpp/releases/download/studio-0.1.2/BSRoformer-windows-vulkan-x64.zip", dest_rel: "tools/bsroformer-vulkan/_engine.zip", size: 25_702_070, sha256: "12ca40c094e1feb69b4c9de512c694681ed7bed55260c6d86bd1e6755ae58755", extract: Extract::Flat },
         ],
         markers: &[Marker { rel: "tools/bsroformer-vulkan/bs_roformer-cli.exe", expect: 0 }],
     };
 
     pub const BSROFORMER_CPU: Parts = Parts {
-        size: 3_006_666,
+        size: 3_047_972,
         files: &[
-            FileSpec { url: "https://github.com/timoncool/BSRoformer.cpp/releases/download/studio-0.1.1/BSRoformer-windows-cpu-x64.zip", dest_rel: "tools/bsroformer-cpu/_engine.zip", size: 3_006_666, sha256: "0b212654ea598503992119328daec051bbce5f14b73808c5cc588f278817f908", extract: Extract::Flat },
+            FileSpec { url: "https://github.com/timoncool/BSRoformer.cpp/releases/download/studio-0.1.2/BSRoformer-windows-cpu-x64.zip", dest_rel: "tools/bsroformer-cpu/_engine.zip", size: 3_047_972, sha256: "d2fa6bbfd7174edb23114f1774aa9039c59207e8163f2af1adb1a0e573e1c2cf", extract: Extract::Flat },
         ],
         markers: &[Marker { rel: "tools/bsroformer-cpu/bs_roformer-cli.exe", expect: 0 }],
     };
