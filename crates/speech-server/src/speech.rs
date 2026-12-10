@@ -78,7 +78,7 @@ pub(crate) mod floor_settings {
 }
 
 pub(crate) mod stream {
-    pub(crate) use super::live::{events, Phrase};
+    pub(crate) use super::live::{events, Mark, Phrase};
     #[cfg(test)]
     pub(crate) use super::live::said_aloud_for_test;
 }

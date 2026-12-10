@@ -83,6 +83,20 @@ describe("live playback", () => {
     expect(fake.nodes[2].startedAt).toBeCloseTo(10.05);
   });
 
+  it("takes back only the dropped attempt's pieces, keeping the block's earlier phrases", () => {
+    const fake = fakeContext();
+    const player = new LivePlayer("p1", () => fake.ctx);
+    player.handle({ kind: "chunk", project: "p1", block: "b1", sr: 4, data: piece([0.1, 0.2]) });
+    player.handle({ kind: "chunk", project: "p1", block: "b1", sr: 4, data: piece([0.3, 0.3]) });
+    expect(fake.nodes).toHaveLength(2);
+    player.handle({ kind: "rewind", project: "p1", block: "b1", from: 2 });
+    expect(fake.nodes[0].stopped).toBe(false);
+    expect(fake.nodes[1].stopped).toBe(true);
+    expect(player.speaking).toBe(true);
+    player.handle({ kind: "chunk", project: "p1", block: "b1", sr: 4, data: piece([0.4]) });
+    expect(fake.nodes[2].startedAt).toBeCloseTo(fake.nodes[1].startedAt ?? -1);
+  });
+
   it("plays a quiet voice's piece up by the gain the studio measured for it", () => {
     const fake = fakeContext();
     const player = new LivePlayer("p1", () => fake.ctx);

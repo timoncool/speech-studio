@@ -643,7 +643,7 @@ fn played_aloud(live: &Option<Arc<crate::speech::stream::Phrase>>) -> bool {
     live.as_ref().is_some_and(|phrase| phrase.is_aloud())
 }
 
-fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<crate::speech::stream::Phrase>>) -> Result<(Vec<f32>, i32), String> {
+fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<crate::speech::stream::Phrase>>, mark: Option<crate::speech::stream::Mark>) -> Result<(Vec<f32>, i32), String> {
     let (tx, rx) = mpsc::channel();
     let eng = engine.clone();
     std::thread::spawn(move || {
@@ -660,8 +660,8 @@ fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<cra
                             phrase.chunk(piece, sr);
                         }
                     }, played_aloud(&live), &|| {
-                        if let Some(phrase) = &live {
-                            phrase.restart();
+                        if let (Some(phrase), Some(mark)) = (&live, mark) {
+                            phrase.rewind(mark);
                         }
                     })
                     .map(|samples| (samples, sr as i32))
@@ -841,6 +841,9 @@ pub fn synth(engine: &Tts, req: &Request) -> Result<Synth, String> {
     let tries = if fixed || aloud { 1 } else { 3 };
     let mut defects = Vec::new();
     let mut kept: Option<(u8, Synth)> = None;
+    // where this phrase starts: a dropped attempt is taken back to it, not the whole block's phrase, which may have the
+    // sentences before this one already playing
+    let mark = req.live.as_ref().map(|phrase| phrase.mark());
     for attempt in 0..tries {
         let seed = if fixed { req.params.seed } else { req.fresh_seed.wrapping_add(attempt as u64 * 7919) } % SEED_RANGE;
         // the first attempt keeps the asked sampling; a retry falls back to the engine's recommended sampling (#18).
@@ -870,8 +873,8 @@ pub fn synth(engine: &Tts, req: &Request) -> Result<Synth, String> {
             seed,
         };
         if attempt > 0 {
-            if let Some(live) = &req.live {
-                live.restart();
+            if let (Some(live), Some(mark)) = (&req.live, mark) {
+                live.rewind(mark);
             }
         }
         // The first phrase of an engine in this process pays for its weights: the guard waits longer for that one, as a
@@ -879,7 +882,7 @@ pub fn synth(engine: &Tts, req: &Request) -> Result<Synth, String> {
         let first_phrase = PACE.lock().unwrap_or_else(|p| p.into_inner()).iter().all(|(e, _)| e != engine.name());
         let timeout = guard_timeout(engine.name(), expected) + if first_phrase { Duration::from_secs(WEIGHTS_LOAD_SECS) } else { Duration::ZERO };
         let started = Instant::now();
-        let ran = run_guarded(engine, call, timeout, req.live.clone());
+        let ran = run_guarded(engine, call, timeout, req.live.clone(), mark);
         if ran.is_ok() || started.elapsed() >= timeout {
             note_pace(engine.name(), expected, started.elapsed(), ran.is_ok());
         }

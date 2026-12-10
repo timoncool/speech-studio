@@ -1125,6 +1125,12 @@ pub(crate) fn wanted(project: &SpeechProject, scope: &Scope) -> Vec<String> {
     order[start..].iter().filter(|id| scope.ids.as_ref().is_none_or(|ids| ids.contains(id))).cloned().collect()
 }
 
+/// Whether the block is voiced by its own block-local reference — the sound and its text uploaded for the block, which
+/// `synth_block_with` takes before any library voice — rather than by a library voice.
+fn speaks_own_ref(project: &SpeechProject, b: &Block) -> bool {
+    b.own_ref.as_ref().is_some_and(|r| !r.file.is_empty()) && crate::engines::get(project.engine_of(b)).is_some_and(|e| e.clone != "none")
+}
+
 /// Why the `wanted` blocks cannot be voiced for want of a voice: those whose engine speaks only a library voice and
 /// who have none, by number and text; and what to do when the library has no voice to give them. None when every one
 /// has a voice.
@@ -1132,7 +1138,7 @@ pub(crate) fn no_voice(p: &SpeechPaths, project: &SpeechProject, wanted: &[Strin
     let silent: Vec<String> = project
         .blocks()
         .enumerate()
-        .filter(|(_, b)| wanted.contains(&b.id) && !b.hidden && !sp::says_nothing(&b.text) && project.voice_of(b).is_none())
+        .filter(|(_, b)| wanted.contains(&b.id) && !b.hidden && !sp::says_nothing(&b.text) && project.voice_of(b).is_none() && !speaks_own_ref(project, b))
         .filter(|(_, b)| crate::engines::get(project.engine_of(b)).is_some_and(|e| e.needs_voice))
         .map(|(n, b)| format!("{} «{}»", n + 1, sp::visible_snippet(&b.text)))
         .collect();
@@ -1791,7 +1797,7 @@ pub fn lint(p: &SpeechPaths, project: &SpeechProject) -> Vec<Value> {
         let voice = project.voice_of(b);
         let preset = voice.as_deref().is_some_and(|v| engine.presets.iter().any(|x| x.id == v));
         match voice.as_deref().filter(|_| !preset) {
-            None if engine.needs_voice => issue(&b.id, "error", "no_voice", json!({ "engine": engine.name })),
+            None if engine.needs_voice && !speaks_own_ref(project, b) => issue(&b.id, "error", "no_voice", json!({ "engine": engine.name })),
             Some(v) if engine.clone != "none" => match library.iter().find(|x| x.name == v) {
                 None => issue(&b.id, "error", "voice_missing", json!({ "voice": v })),
                 Some(x) if engine.ref_text_required && x.transcript.as_deref().is_none_or(|t| t.trim().is_empty()) => issue(&b.id, "error", "ref_text", json!({ "engine": engine.name, "voice": v })),
@@ -2577,6 +2583,24 @@ mod tests {
         assert_ne!(some, empty, "with a voice in the library the step is to choose it, not to add one");
         project.settings.voice = Some("Vera".into());
         assert_eq!(no_voice(&p, &project, &all), None);
+    }
+
+    /// A block's own uploaded reference is a voice for an engine that speaks only by reference: the readiness check must
+    /// not stop the Audio8 synthesis `synth_block_with` can do, while a reference-free block is still named.
+    #[test]
+    fn a_block_local_reference_is_a_voice_the_readiness_check_accepts() {
+        let work = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: work.path().into(), workspace: work.path().join("ws"), voices_dir: work.path().join("voices"), models_root: work.path().join("models") };
+        std::fs::create_dir_all(&p.voices_dir).unwrap();
+        let mut project = sp::from_text("Книга", "Первая фраза.", "n");
+        project.settings.engine = crate::engines::audio8::ENGINE.into();
+        let all = wanted(&project, &Scope::default());
+        assert!(no_voice(&p, &project, &all).is_some(), "Audio8 with no reference and no library voice cannot speak");
+        project.chapters[0].blocks[0].own_ref = Some(sp::OwnRef { file: "ref.wav".into(), text: "Первая фраза.".into(), whole: true });
+        assert_eq!(no_voice(&p, &project, &all), None, "the block's own reference is the cloning input");
+        project.chapters[0].blocks[0].own_ref = Some(sp::OwnRef::default());
+        assert!(no_voice(&p, &project, &all).is_some(), "an empty reference is no voice");
+        assert!(lint(&p, &project).iter().any(|i| i["kind"] == "no_voice"), "and the same block is told it before voicing");
     }
 
     /// An engine not downloaded is told before voicing starts, as the window greys it; a block of pauses alone is
