@@ -240,9 +240,11 @@ pub(crate) async fn track(request: Request<Body>, next: Next) -> Response {
     let path = request.uri().path().to_string();
     let actor = actor_of(request.headers());
     let pid = project_of(&path);
-    let depth = path.trim_matches('/').split('/').count();
-    // the answers that are the project itself: read, edited, replaced
-    let whole_project = pid.is_some() && depth == 2;
+    let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let depth = parts.len();
+    // the answers that are the project itself: read, edited, replaced — a whole-text replacement answers with the project
+    // it made, so the window learns the revision its next save must carry
+    let whole_project = pid.is_some() && (depth == 2 || (method == Method::POST && matches!(parts.as_slice(), ["projects", _, "text"])));
     let expected = match (&method, whole_project) {
         (&Method::PUT, true) => request.headers().get(REV_HEADER).and_then(|value| value.to_str().ok()).and_then(|value| value.trim().parse::<u64>().ok()),
         _ => None,
@@ -629,7 +631,7 @@ mod tests {
                 Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error).into_response(),
             }
         };
-        let (put_save, patch_save) = (save.clone(), save);
+        let (put_save, patch_save, text_save) = (save.clone(), save.clone(), save);
         Router::new()
             .route(
                 "/projects/{pid}",
@@ -637,6 +639,7 @@ mod tests {
                     .patch(move |Segment(pid): Segment<String>| std::future::ready(patch_save(pid)))
                     .put(move |Segment(pid): Segment<String>| std::future::ready(put_save(pid))),
             )
+            .route("/projects/{pid}/text", post(move |Segment(pid): Segment<String>| std::future::ready(text_save(pid))))
             .route("/projects/{pid}/synth", post(|| async { Json(json!({ "job_id": "j9" })) }))
             .route("/projects/{pid}/files", get(|| async { Json(json!({ "dir": "x" })) }))
             .route("/voices/rename", post(|| async { Json(json!({ "voices": [] })) }))
@@ -682,6 +685,15 @@ mod tests {
         let unmarked = send(&router, Method::PUT, "/projects/revtest1", &[]).await;
         assert_eq!(unmarked.status(), StatusCode::OK, "a PUT without a revision is taken as it is");
         assert_eq!(next_about(&mut page, pid).await["by"], "api");
+    }
+
+    #[tokio::test]
+    async fn a_whole_text_replacement_answers_with_the_revision_it_saved() {
+        let folder = tempfile::tempdir().unwrap();
+        let router = tracked(folder.path().to_path_buf());
+        let replaced = send(&router, Method::POST, "/projects/revtest3/text", &[(WINDOW_HEADER, "tab-1")]).await;
+        assert_eq!(replaced.status(), StatusCode::OK);
+        assert_eq!(replaced.headers()[REV_HEADER], "1", "the answer is the project: the window's next save carries this revision");
     }
 
     #[tokio::test]

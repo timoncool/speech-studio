@@ -46,6 +46,11 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   const busy = useRef(0);
   /** A change notice that came while the saves were busy: the project is read again once the chain is done. */
   const missed = useRef(false);
+  /**
+   * The save generation: a revision conflict drops the saves still queued for a state the server no longer has, and a
+   * whole-text replacement drops the ones queued for the old text.
+   */
+  const epoch = useRef(0);
   const [history, setHistory] = useState({ undo: 0, redo: 0 });
   const counted = () => setHistory({ undo: past.current.length, redo: future.current.length });
 
@@ -60,11 +65,16 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     // Правка, ради которой зовут save, снимается сейчас: пока сохранение ждёт очереди, фоновое перечитывание не
     // должно подменить latest.current более старым снимком и увести в PUT не ту правку.
     const snapshot = latest.current;
+    const generation = epoch.current;
     busy.current += 1;
     // Сохранения этого окна идут по одному: следующее начинается, когда ответило предыдущее. Flush ждёт всю очередь,
     // поэтому замена текста не может обогнать уже начатое сохранение и быть им перезаписанной.
     const queued = pending.current.then(async () => {
       try {
+        // a conflict or a replacement since this save was queued: its snapshot is a state the server no longer has, and
+        // the read that followed the conflict has put the new revision in the window's cache: sending it would overwrite
+        // the very save it lost to.
+        if (generation !== epoch.current) return;
         if (!snapshot) return;
         setSaving(true);
         try {
@@ -73,8 +83,11 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
           else setProject((cur) => (cur ? doc.keep(cur, saved) : cur));
           setError(null);
         } catch (e) {
-          if (e instanceof ApiError && e.code === "project_changed") { setError(i18n.t("speech.changedElsewhere")); load(); }
-          else setError(errorText(e));
+          if (e instanceof ApiError && e.code === "project_changed") {
+            epoch.current += 1;
+            setError(i18n.t("speech.changedElsewhere"));
+            load();
+          } else setError(errorText(e));
         } finally { setSaving(false); }
       } finally {
         busy.current -= 1;
@@ -125,6 +138,15 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     future.current = [];
     setHistory({ undo: 0, redo: 0 });
   }, []);
+  /** The server answered with the project as it stands now (a whole-text replacement): install it, so the old chapters
+   * cannot be edited and saved back while a read of the new ones is pending, and drop the saves of the old text. */
+  const install = useCallback((fresh: T) => {
+    epoch.current += 1;
+    clearHistory();
+    latest.current = fresh;
+    setProject(fresh);
+    setError(null);
+  }, [clearHistory]);
 
   useChanged(PROJECT_CHANGED, (n) => {
     if (n.pid !== pid) return;
@@ -136,13 +158,14 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
       return;
     }
     if (isMine(n) && !n.job) return;
+    // the project was changed by an agent or another window: the old snapshots would undo their change too — before the
+    // deferred reload below, which is why they are dropped here and not after it
+    if (!isMine(n)) { past.current = []; future.current = []; counted(); }
     // Пока сохранения ждут очереди или идут, их снимки новее прочитанного с сервера: перечитывание откладывается до
     // конца цепочки, иначе оно подменит ещё не сохранённую правку.
     if (timer.current || busy.current > 0) { missed.current = true; return; }
-    // the project was changed by an agent or another window: the old snapshots would undo their change too
-    if (!isMine(n)) { past.current = []; future.current = []; counted(); }
     load();
   });
 
-  return { project, error, saving, edit, undo, redo, canUndo: history.undo > 0, canRedo: history.redo > 0, reload: load, clearHistory, flush: save };
+  return { project, error, saving, edit, undo, redo, canUndo: history.undo > 0, canRedo: history.redo > 0, reload: load, clearHistory, install, flush: save };
 }
