@@ -99,6 +99,12 @@ pub fn pieces(text: &str) -> Vec<Piece> {
     out
 }
 
+/// Пауза, заданная в тексте явно: `[pause 2s]`, `sil<[300]>`, `**[pause]**` или пустая строка между абзацами.
+/// Экспорт такие дубли не причёсывает: сокращать заказанную паузу нельзя.
+pub fn has_explicit_pause(text: &str) -> bool {
+    pieces(text).iter().any(|p| matches!(p, Piece::Pause(ms) if *ms > 0))
+}
+
 /// Есть ли в тексте ручные ударения `+`.
 pub fn has_stress(text: &str) -> bool {
     STRESS.is_match(text)
@@ -385,7 +391,7 @@ mod tests {
 
 #[cfg(test)]
 mod projection_tests {
-    use super::visible;
+    use super::{has_explicit_pause, visible};
 
     #[test]
     fn pauses_and_rates_of_every_supported_spelling_leave_only_words() {
@@ -434,5 +440,12 @@ mod projection_tests {
         for text in ["", " \t\n", "[pause 500ms] [rate:0.8] sil<[200]> <[accented]> <|sfx:laughter|>"] {
             assert!(visible(text).is_empty(), "{text}");
         }
+    }
+
+    #[test]
+    fn a_pause_written_in_the_text_is_seen() {
+        assert!(has_explicit_pause("Test [pause 2s] text"));
+        assert!(has_explicit_pause("Test sil<[300]> text"));
+        assert!(!has_explicit_pause("Test text"));
     }
 }

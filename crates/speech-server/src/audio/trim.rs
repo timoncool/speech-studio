@@ -116,6 +116,13 @@ pub fn tidy(x: &[f32], sr: u32) -> Tidied {
     cuts.extend(pauses.into_iter().map(|(p, r)| (p + lead, r)));
     Tidied { samples, cuts, sr }
 }
+/// Дубль, в котором паузы расставлены в самом тексте: снимаются только края, а тишина внутри остаётся как записана.
+/// Иначе заказанная `[pause 2s]` доезжает до слушателя половиной секунды, потому что `tidy` считает её сбоем движка.
+pub fn tidy_keeping_pauses(x: &[f32], sr: u32) -> Tidied {
+    let lead = edge_bounds(x, sr).map_or(0, |(a, _)| a);
+    let (samples, _) = trim_edges(x, sr);
+    Tidied { samples, cuts: vec![(0, lead)], sr }
+}
 
 /// What `tidy` does to a finished take, done to a take heard as it is made: a pause inside it keeps at most
 /// `CAPPED_PAUSE_FRAMES`, its other quiet frames are not sent on.
@@ -281,5 +288,20 @@ mod tests {
         let (y, cut) = trim_edges(&x, SR);
         assert_eq!(y.len(), secs(1.12));
         assert_eq!(cut, secs(0.88));
+    }
+
+    #[test]
+    fn a_pause_written_in_the_text_is_not_shortened_by_the_export_trim() {
+        let mut clip = vec![0.5f32; secs(0.5)];
+        clip.extend(std::iter::repeat_n(0.0f32, secs(2.0)));
+        clip.extend_from_slice(&vec![0.5f32; secs(0.5)]);
+        let shortened = tidy(&clip, SR);
+        let kept = tidy_keeping_pauses(&clip, SR);
+        assert!(
+            kept.samples.len() > shortened.samples.len() + secs(1.0),
+            "a written 2 s pause keeps a second more than the tidied one: {} vs {}",
+            kept.samples.len(),
+            shortened.samples.len()
+        );
     }
 }

@@ -287,13 +287,22 @@ fn synth_block_cloud(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Bl
         return Err(t!("speech-block-silent"));
     }
     let fitted = fit_to_cue(project, b, out)?;
+    let tidy = crate::audio::trim::tidy(&fitted.samples, SR).samples.len() as f64 / SR as f64;
+    let tidy_pauses = project.settings.tidy_pauses.then(|| {
+        if crate::text::markup::has_explicit_pause(&b.text) {
+            crate::audio::trim::tidy_keeping_pauses(&fitted.samples, SR).samples.len() as f64 / SR as f64
+        } else {
+            tidy
+        }
+    });
     let take = Take {
         n,
         created: sp::now(),
         source: "cloud".into(),
         synth_secs: started.elapsed().as_secs_f64(),
         duration: fitted.samples.len() as f64 / SR as f64,
-        tidy: Some(crate::audio::trim::tidy(&fitted.samples, SR).samples.len() as f64 / SR as f64),
+        tidy: Some(tidy),
+        tidy_pauses,
         text: b.text.clone(),
         direction: b.direction.clone(),
         voice: voice.clone(),
@@ -539,6 +548,14 @@ fn synth_block_with(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Blo
     }
     ignored.stress = stx::has_stress(&b.text) && !manifest.as_ref().is_some_and(|m| m.reads.stress);
     let out = fitted.samples;
+    let tidy = crate::audio::trim::tidy(&out, SR).samples.len() as f64 / SR as f64;
+    let tidy_pauses = project.settings.tidy_pauses.then(|| {
+        if crate::text::markup::has_explicit_pause(&b.text) {
+            crate::audio::trim::tidy_keeping_pauses(&out, SR).samples.len() as f64 / SR as f64
+        } else {
+            tidy
+        }
+    });
     let take = Take {
         n,
         seed,
@@ -548,7 +565,8 @@ fn synth_block_with(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Blo
         synth_secs: secs,
         retried,
         duration: out.len() as f64 / SR as f64,
-        tidy: Some(crate::audio::trim::tidy(&out, SR).samples.len() as f64 / SR as f64),
+        tidy: Some(tidy),
+        tidy_pauses,
         text: b.text.clone(),
         direction: b.direction.clone(),
         top_k: params.top_k,
@@ -1461,6 +1479,72 @@ fn cut_tail(mix: &mut [f32], prev_at: usize, prev: &[f32], cut: usize) {
 /// нет, по оценке длины текста) и перекрытием с тем из прежних, что звучит дольше всех; перебивание, что обрывает
 /// предыдущую реплику, укорачивает её.
 pub fn timeline(project: &SpeechProject) -> Vec<Value> {
+    timeline_with(project, None)
+}
+
+/// The same, with the takes' audio at hand: a take made before `tidy_pauses` is measured as the pause-preserving export
+/// will trim it, instead of estimating the written pauses of the text, so the window and the export agree exactly. A take
+/// the measurement needs but cannot read is an error, not a silent estimate: the window shows why its timeline changed.
+pub fn timeline_for(p: &SpeechPaths, pid: &str, project: &SpeechProject) -> Result<Vec<Value>, String> {
+    let mut measured = BTreeMap::new();
+    if project.settings.tidy_pauses {
+        for b in project.blocks().filter(|b| !b.hidden && !sp::says_nothing(&b.text)) {
+            let Some(take) = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n)) else { continue };
+            if take.cut.is_some() || take.tidy_pauses.is_some() || take.tidy.is_none() || !crate::text::markup::has_explicit_pause(&b.text) {
+                continue;
+            }
+            let path = takes_dir(p, pid).join(&take.file);
+            measured.insert(b.id.clone(), legacy_take_secs(&path).map_err(|e| format!("{}: {e}", path.display()))?);
+        }
+    }
+    Ok(timeline_with(project, Some(&measured)))
+}
+
+/// The audio a take's length was measured from: its file and the metadata that change when the file is rewritten.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct TakeAudio {
+    path: PathBuf,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+fn take_audio(path: &Path) -> Result<TakeAudio, String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    Ok(TakeAudio { path: path.to_path_buf(), len: meta.len(), modified: meta.modified().ok() })
+}
+
+/// The lengths measured for legacy takes during this server's run: the timeline is asked for on every edit, and a take
+/// is decoded through FFmpeg to be measured, so an unchanged audio is measured once. A take that cannot be measured is
+/// an error, never a length kept here.
+fn measured_legacy_takes() -> &'static std::sync::Mutex<std::collections::HashMap<TakeAudio, f64>> {
+    static MEASURED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<TakeAudio, f64>>> =
+        std::sync::OnceLock::new();
+    MEASURED.get_or_init(Default::default)
+}
+
+/// The length the pause-preserving export gives the take in `path`, from the measurement kept for its audio if it has
+/// one.
+fn legacy_take_secs(path: &Path) -> Result<f64, String> {
+    let audio = take_audio(path)?;
+    if let Some(secs) = measured_legacy_takes().lock().unwrap_or_else(|p| p.into_inner()).get(&audio).copied() {
+        return Ok(secs);
+    }
+    let secs = pause_preserving_take_secs(path)?;
+    measured_legacy_takes().lock().unwrap_or_else(|p| p.into_inner()).insert(audio, secs);
+    Ok(secs)
+}
+
+/// The length the pause-preserving export gives a take. Takes are stored as FLAC, which `read_mono_f32` cannot read,
+/// so the take is decoded to a WAV first, as the export does, and measured on the decoded samples.
+fn pause_preserving_take_secs(path: &Path) -> Result<f64, String> {
+    let dir = tempfile::Builder::new().prefix("timeline-").tempdir().map_err(|e| e.to_string())?;
+    let wav = dir.path().join("take.wav");
+    crate::audio::media::extract_audio(path, &wav, SR, 1)?;
+    let (samples, sr) = crate::audio::wavio::read_mono_f32(&wav)?;
+    Ok(crate::audio::trim::tidy_keeping_pauses(&samples, sr).samples.len() as f64 / sr as f64)
+}
+
+fn timeline_with(project: &SpeechProject, measured: Option<&BTreeMap<String, f64>>) -> Vec<Value> {
     const RATE: u32 = 1000;
     let mut placer = Placer::new(project, RATE);
     let mut furthest: Option<(&str, f64)> = None;
@@ -1470,7 +1554,43 @@ pub fn timeline(project: &SpeechProject) -> Vec<Value> {
         let lang = match project.lang_of(b) { "auto" => if crate::engines::stress::is_russian(&b.text, "auto") { "ru" } else { "en" }, own => own };
         let secs = take.map(|t| match t.cut {
             Some([a, z]) => z - a,
-            None if project.settings.tidy_pauses => t.tidy.unwrap_or(t.duration),
+            None if project.settings.tidy_pauses => t.tidy_pauses.unwrap_or_else(|| {
+                // An old take stored only the plain tidy length, which shortens a pause over 1.2 s to 0.6 s while the
+                // export with written pauses keeps it as recorded: put back only what the text asked for beyond that.
+                // A repaired take has no tidy of its own and its raw duration already carries the whole pause.
+                let Some(tidy) = t.tidy else { return t.duration };
+                if let Some(measured) = measured {
+                    // export keeps the written pauses only when the text asks for one; otherwise it uses the plain tidy
+                    if !crate::text::markup::has_explicit_pause(&b.text) {
+                        return tidy;
+                    }
+                    if let Some(secs) = measured.get(&b.id) {
+                        return *secs;
+                    }
+                }
+                // The written pause is in the unfitted timeline: the take was fitted to its cue, and a fitted pause is the
+                // written one divided by the speed the whole waveform was played at, both for the 1.2 s threshold and for
+                // the amount the tidy removed down to 0.6 s.
+                let pace = if t.fit_stretch.is_finite() && t.fit_stretch > 0.0 { t.fit_stretch } else { 1.0 };
+                // Only an interior pause is shortened by the tidy; a leading or trailing one is edge silence, which both
+                // trimmers cut to the edge margin alike, so it must not be put back.
+                let pieces = stx::pieces(&b.text);
+                let first = pieces.iter().position(|piece| matches!(piece, Piece::Say(_)));
+                let last = pieces.iter().rposition(|piece| matches!(piece, Piece::Say(_)));
+                let written: f64 = pieces
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| first.is_some_and(|f| *i > f) && last.is_some_and(|l| *i < l))
+                    .filter_map(|(_, piece)| match piece {
+                        Piece::Pause(ms) => {
+                            let secs = *ms as f64 / 1000.0 / pace;
+                            (secs > 1.2).then_some(secs - 0.6)
+                        }
+                        _ => None,
+                    })
+                    .sum();
+                tidy + written
+            }),
             None => t.duration,
         }).unwrap_or_else(|| dub_core::fit::estimate(&crate::speech::text::visible(&b.text), dub_core::fit::table_cps(lang)));
         let start = placer.place(b, take.map(|t| t.fit_lead).unwrap_or(0.0), (secs * RATE as f64) as usize) as f64 / RATE as f64;
@@ -1647,6 +1767,7 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
             take.qc = None;
             take.cut = None;
             take.tidy = None;
+            take.tidy_pauses = None;
             take.text = b.text.clone();
             block.takes.push(take);
             if block.pinned.is_none() {
@@ -1919,7 +2040,13 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
             }
             None => samples,
         };
-        let tidied = project.settings.tidy_pauses.then(|| crate::audio::trim::tidy(&samples, SR));
+        let tidied = project.settings.tidy_pauses.then(|| {
+            if crate::text::markup::has_explicit_pause(&b.text) {
+                crate::audio::trim::tidy_keeping_pauses(&samples, SR)
+            } else {
+                crate::audio::trim::tidy(&samples, SR)
+            }
+        });
         let place = |secs: f64| tidied.as_ref().map_or(secs, |t| t.at(secs));
         let samples = match &tidied { Some(t) => t.samples.clone(), None => samples };
         let mut samples = match project.fx_of(b) {
@@ -2276,7 +2403,15 @@ fn export_clips(p: &SpeechPaths, pid: &str, project: &SpeechProject, blocks: &[&
         let wav = work.join(format!("{i}.wav"));
         crate::audio::media::extract_audio(&takes_dir(p, pid).join(&take.file), &wav, SR, 1)?;
         let (samples, _) = crate::audio::wavio::read_mono_f32(&wav)?;
-        let samples = if project.settings.tidy_pauses { crate::audio::trim::tidy(&samples, SR).samples } else { samples };
+        let samples = if project.settings.tidy_pauses {
+            if crate::text::markup::has_explicit_pause(&b.text) {
+                crate::audio::trim::tidy_keeping_pauses(&samples, SR).samples
+            } else {
+                crate::audio::trim::tidy(&samples, SR).samples
+            }
+        } else {
+            samples
+        };
         let mut samples = match project.fx_of(b) {
             Some(fx) => crate::voices::fx::apply(&samples, SR, fx)?,
             None => samples,
@@ -2702,6 +2837,109 @@ mod tests {
         assert_eq!((mix[999], mix[1000]), (1.0, 1.0));
         assert!(mix[1000 + fade / 2] > 0.4 && mix[1000 + fade / 2] < 0.6);
         assert!(mix[1000 + fade..].iter().all(|v| v.abs() < 1e-6));
+    }
+
+    #[test]
+    fn a_written_pause_lengthens_the_timeline_as_it_lengthens_the_export() {
+        let mut project = SpeechProject::default();
+        project.chapters = vec![sp::Chapter {
+            id: "c".into(),
+            title: String::new(),
+            blocks: vec![Block {
+                id: "a".into(),
+                speaker: "A".into(),
+                text: "Да. [pause 2s] Нет.".into(),
+                takes: vec![Take { n: 1, duration: 1.6, tidy: Some(1.6), ..Default::default() }],
+                active: Some(1),
+                ..Default::default()
+            }],
+        }];
+        let end = |project: &SpeechProject| timeline(project)[0]["end"].as_f64().unwrap();
+        // an old take stored only the plain tidy length: its abnormal pause was shortened to 0.6 s, the export keeps 2 s
+        assert_eq!(end(&project), 3.0);
+        // a repaired take has no tidy of its own and its duration already includes the whole pause: nothing is added
+        project.chapters[0].blocks[0].takes[0].tidy = None;
+        project.chapters[0].blocks[0].takes[0].duration = 3.0;
+        assert_eq!(end(&project), 3.0);
+        // a pause under the 1.2 s the tidy treats as abnormal was never shortened, so it adds nothing
+        project.chapters[0].blocks[0].takes[0].tidy = Some(1.6);
+        project.chapters[0].blocks[0].text = "Да. [pause 1s] Нет.".into();
+        assert_eq!(end(&project), 1.6);
+        // a pause at the edge is edge silence, which both trimmers cut alike: nothing is put back for it either
+        project.chapters[0].blocks[0].text = "[pause 2s] Да.".into();
+        assert_eq!(end(&project), 1.6);
+        // a take fitted to its cue measures the pause after its speed: 2 s at 1.25× is 1.6 s, of which the tidy kept 0.6
+        project.chapters[0].blocks[0].text = "Да. [pause 2s] Нет.".into();
+        project.chapters[0].blocks[0].takes[0].tidy = Some(1.4);
+        project.chapters[0].blocks[0].takes[0].fit_stretch = 1.25;
+        assert_eq!(end(&project), 2.4);
+        // a take made with the preserving policy carries the length the export uses
+        project.chapters[0].blocks[0].takes[0].tidy_pauses = Some(2.3);
+        assert_eq!(end(&project), 2.3);
+    }
+
+    /// A take is stored as FLAC, which the WAV reader cannot read: the timeline decodes it as the export does instead of
+    /// failing; a take that cannot be decoded is still an error, not a silent estimate.
+    #[test]
+    fn a_legacy_flac_take_is_decoded_before_it_is_measured() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let pid = "0123456789";
+        let take = takes_dir(&p, pid).join("a-1.flac");
+        let samples: Vec<f32> = (0..SR as usize * 5 / 2).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
+        write_flac(&samples, &take).unwrap();
+        let mut project = SpeechProject::default();
+        project.chapters = vec![sp::Chapter {
+            id: "c".into(),
+            title: String::new(),
+            blocks: vec![Block {
+                id: "a".into(),
+                speaker: "A".into(),
+                text: "Да. [pause 2s] Нет.".into(),
+                takes: vec![Take { n: 1, file: "a-1.flac".into(), duration: 1.6, tidy: Some(1.6), ..Default::default() }],
+                active: Some(1),
+                ..Default::default()
+            }],
+        }];
+        let rows = timeline_for(&p, pid, &project).expect("a FLAC take is decoded, not read as WAV");
+        let end = rows[0]["end"].as_f64().unwrap();
+        assert!((end - 2.5).abs() < 0.05, "the decoded take is 2.5 s, not the 3.0 s the written pauses estimate: {end}");
+        std::fs::write(&take, b"not audio").unwrap();
+        let e = timeline_for(&p, pid, &project).unwrap_err();
+        assert!(e.contains("a-1.flac"), "a take that cannot be decoded is timeline_failed: {e}");
+    }
+
+    /// The timeline is asked for on every edit, so a legacy take is decoded once: its measurement is kept by the audio
+    /// it was made from, and a rewritten file is a different audio and is measured again.
+    #[test]
+    fn a_legacy_take_is_measured_once_while_its_audio_is_unchanged() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let pid = "0123456789";
+        let take = takes_dir(&p, pid).join("a-1.flac");
+        let samples = |secs: f64| -> Vec<f32> { (0..(SR as f64 * secs) as usize).map(|i| (i as f32 * 0.05).sin() * 0.3).collect() };
+        write_flac(&samples(2.5), &take).unwrap();
+        let mut project = SpeechProject::default();
+        project.chapters = vec![sp::Chapter {
+            id: "c".into(),
+            title: String::new(),
+            blocks: vec![Block {
+                id: "a".into(),
+                speaker: "A".into(),
+                text: "Да. [pause 2s] Нет.".into(),
+                takes: vec![Take { n: 1, file: "a-1.flac".into(), duration: 1.6, tidy: Some(1.6), ..Default::default() }],
+                active: Some(1),
+                ..Default::default()
+            }],
+        }];
+        let end = |project: &SpeechProject| timeline_for(&p, pid, project).unwrap()[0]["end"].as_f64().unwrap();
+        assert!((end(&project) - 2.5).abs() < 0.05, "the take is decoded and measured");
+        // a different length answers for the audio, so only a kept measurement can be its source
+        measured_legacy_takes().lock().unwrap_or_else(|e| e.into_inner()).insert(take_audio(&take).unwrap(), 7.25);
+        assert_eq!(end(&project), 7.25, "the unchanged take's kept measurement is used, not decoded again");
+        // the same path with new audio is not the audio the kept measurement belongs to
+        write_flac(&samples(1.25), &take).unwrap();
+        assert!((end(&project) - 1.25).abs() < 0.05, "a rewritten take is measured again");
     }
 
     #[test]

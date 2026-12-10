@@ -382,10 +382,14 @@ pub async fn history(State(st): State<AppState>, axum::extract::Query(q): axum::
 
 /// GET /projects/{pid}/timeline — блоки проекта на общей шкале экспорта с перекрытиями.
 pub async fn timeline(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Response {
-    let ws = st.workspace.clone();
-    match joined(tokio::task::spawn_blocking(move || crate::speech::load(&ws, &pid).map(|project| speech_jobs::timeline(&project))).await) {
+    let p = paths(&st);
+    let ws = p.workspace.clone();
+    match joined(tokio::task::spawn_blocking(move || {
+        let project = crate::speech::load(&ws, &pid).map_err(|e| (StatusCode::NOT_FOUND, "no_project", e))?;
+        speech_jobs::timeline_for(&p, &pid, &project).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "timeline_failed", e))
+    }).await) {
         Ok(Ok(rows)) => Json(json!({ "blocks": rows })).into_response(),
-        Ok(Err(e)) => refuse(StatusCode::NOT_FOUND, "no_project", e),
+        Ok(Err((code, kind, e))) => refuse(code, kind, e),
         Err(r) => r,
     }
 }
