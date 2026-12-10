@@ -116,6 +116,8 @@
     "theme_light": "Claro",
     "vram": "Memória de vídeo",
     "idleUnload": "Descarregar o modelo de locução após inatividade",
+    "keepTts": "Manter o modelo de voz na memória",
+    "keepTtsHint": "Não descarregar o modelo de voz quando o reconhecimento, a separação ou o diretor precisa do seu espaço na VRAM: um livro longo é dublado mais rápido, mas numa placa pequena essas etapas podem esperar ou falhar.",
     "idleUnloadHint": "Libera a placa de vídeo para outros programas; a próxima locução carrega o modelo de novo (alguns segundos).",
     "idleNever": "Nunca",
     "idleMinutes": "{{n}} min"

@@ -1004,7 +1004,7 @@ fn cloud_visible(prepared: &crate::text::prep::Prepared) -> String {
 /// `recognise` checks the text by recognition whatever the project's settings say.
 fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, recognise: bool, progress: &dyn Fn(Value)) -> Result<Vec<String>, String> {
     crate::jobs::check_cancelled()?;
-    tts_host::make_room();
+    tts_host::make_room(&p.models_root);
     let settings = crate::speech::load(&p.workspace, pid)?.settings;
     let asr_on = recognise || settings.qc.asr_check || settings.qc.takes > 1;
     let sim_on = settings.qc.similarity;

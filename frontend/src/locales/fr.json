@@ -116,6 +116,8 @@
     "theme_light": "Clair",
     "vram": "Mémoire vidéo",
     "idleUnload": "Décharger le modèle de voix après inactivité",
+    "keepTts": "Garder le modèle de doublage en mémoire",
+    "keepTtsHint": "Ne pas décharger le modèle de doublage quand la reconnaissance, la séparation ou le directeur a besoin de sa place en VRAM : un long livre est doublé plus vite, mais sur une petite carte ces étapes peuvent attendre ou échouer.",
     "idleUnloadHint": "Libère la carte graphique pour d’autres programmes ; la voix suivante recharge le modèle (quelques secondes).",
     "idleNever": "Jamais",
     "idleMinutes": "{{n}} min"

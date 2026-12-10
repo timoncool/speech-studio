@@ -116,6 +116,8 @@
     "theme_light": "Light",
     "vram": "Video memory",
     "idleUnload": "Unload the voicing model after idle",
+    "keepTts": "Keep the voicing model in memory",
+    "keepTtsHint": "Do not unload the voicing model when recognition, separation or the director needs its place in VRAM: a long book voices faster, but on a small card those stages may wait or fail.",
     "idleUnloadHint": "Frees the graphics card for other programs; the next voicing loads the model again (a few seconds).",
     "idleNever": "Never",
     "idleMinutes": "{{n}} min"

@@ -83,8 +83,18 @@ fn touch() {
     *LAST_USE.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
 }
 
-/// Room for another heavy model (recognition, separation, similarity): on a card under 12 GB the voicing model goes.
-pub fn make_room() {
+/// Whether the voicing model stays while another stage (recognition, separation, the director) asks for its room: the
+/// setting `tts_keep_loaded`. Off by default — a card under `SHARED_VRAM` gives the room away.
+pub fn keep_loaded(models_root: &Path) -> bool {
+    crate::engines::models::load_selection(models_root).get("tts_keep_loaded").and_then(|v| v.as_str()) == Some("1")
+}
+
+/// Room for another heavy model (recognition, separation, similarity): on a card under 12 GB the voicing model goes,
+/// unless the settings keep it in memory.
+pub fn make_room(models_root: &Path) {
+    if keep_loaded(models_root) {
+        return;
+    }
     if crate::engines::hw::total_vram() < SHARED_VRAM {
         unload();
     }
@@ -1125,5 +1135,15 @@ mod tests {
         assert_eq!((p.temperature, p.top_k, p.top_p), (0.8, 30, 0.8));
         p.engine_defaults(&crate::engines::qwen());
         assert_eq!((p.temperature, p.top_k, p.top_p), (0.9, 50, 1.0));
+    }
+
+    #[test]
+    fn the_setting_keeps_the_voicing_model_when_it_is_asked() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(!keep_loaded(root.path()), "the voicing model gives its room away by default");
+        std::fs::write(root.path().join("active.json"), r#"{"tts_keep_loaded":"1"}"#).unwrap();
+        assert!(keep_loaded(root.path()), "the setting keeps it");
+        std::fs::write(root.path().join("active.json"), r#"{"tts_keep_loaded":"0"}"#).unwrap();
+        assert!(!keep_loaded(root.path()), "turned off, it gives the room again");
     }
 }

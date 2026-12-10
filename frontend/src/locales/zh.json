@@ -116,6 +116,8 @@
     "theme_light": "浅色",
     "vram": "显存",
     "idleUnload": "空闲后卸载配音模型",
+    "keepTts": "将配音模型保留在内存中",
+    "keepTtsHint": "当识别、分离或导演需要显存空间时不要卸载配音模型：长书配音更快，但在小显卡上这些阶段可能等待或失败。",
     "idleUnloadHint": "为其他程序释放显卡；下次配音会重新加载模型（几秒钟）。",
     "idleNever": "从不",
     "idleMinutes": "{{n}} 分钟"
