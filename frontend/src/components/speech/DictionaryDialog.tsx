@@ -117,6 +117,8 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
   const globalNow = useRef<DictEntry[] | null>(null);
   useEffect(() => { projectEntriesNow.current = projectEntries; }, [projectEntries]);
   useEffect(() => { globalNow.current = global; }, [global]);
+  // Номер попытки сохранения: 409 устаревшей попытки не должен отменять правки, сделанные после перечитывания.
+  const saveAttempt = useRef(0);
 
   const loadProjectDictionary = useCallback(() => {
     const request = ++listRequest.current;
@@ -134,6 +136,7 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
   // отложенную запись, иначе она вернула бы устаревший список поверх чужой правки; и до ответа список закрыт, чтобы
   // правка, начатая под старый список, не попала в PUT.
   const reloadProject = useCallback(() => {
+    saveAttempt.current += 1;
     projectSave.current.cancel();
     dirtyProject.current = false;
     setProjectEntries(null);
@@ -147,6 +150,7 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
   useEffect(() => {
     if (!dirtyProject.current || !projectEntries) return;
     const saved = projectEntries;
+    const attempt = ++saveAttempt.current;
     projectSave.current.schedule(async () => {
       setSaving(true);
       try {
@@ -160,8 +164,12 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
         setCountsEpoch((n) => n + 1);
         latestSaved.current();
       } catch (e) {
-        setError(errorText(e));
-        if (e instanceof ApiError && e.code === "project_changed") reloadProject();
+        // a save a newer attempt has already superseded cannot reload over it: its 409 is about the state that attempt
+        // replaced
+        if (attempt === saveAttempt.current) {
+          setError(errorText(e));
+          if (e instanceof ApiError && e.code === "project_changed") reloadProject();
+        }
         throw e;
       } finally { setSaving(false); }
     });
