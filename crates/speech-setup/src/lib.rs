@@ -15,8 +15,8 @@
 //! Классы источников:
 //!   • модели — прямые файлы HF (higgs-q8_0/*, gemma-4 + mmproj, parakeet-tdt int8, nemotron 3
 //!     diarization, roformer voc_fv6-Q8_0);
-//!   • сайдкары/движки — zip-релизы GitHub (BSRoformer.cpp v0.1.0, llama.cpp b12248 win-cuda-13.5,
-//!     onnxruntime 1.31.1, ffmpeg BtbN, deno 2.9.8) + audiocpp_engine.dll (своя сборка с sm_75, GitHub timoncool/Higgs-Ultimate) + yt-dlp.exe 2026.10.26;
+//!   • сайдкары/движки — zip-релизы GitHub (BSRoformer.cpp v0.1.0, llama.cpp b13132 win-cuda-13.5,
+//!     onnxruntime 1.31.1, ffmpeg BtbN, deno v2.9.9) + audiocpp_engine.dll (своя сборка с sm_75, GitHub timoncool/Higgs-Ultimate) + yt-dlp.exe 2026.12.06;
 //!   • CUDA-runtime — PyPI-wheel'ы NVIDIA (cudart 13.4.92 / cublas 13.8.0.4 / cuDNN 9.27.0.42) + redist cuFFT
 //!     12.4.0.43, распаковка *.dll плоско;
 //!   • VC++ runtime + OCR-модели — БАНДЛ (кладутся в релиз рядом с exe, как VC++ в Higgs); не качаются,
@@ -169,8 +169,8 @@ pub struct Parts {
     pub markers: &'static [Marker],
 }
 
-// Сборка llama.cpp одна на обе платформы (билд b12248).
-pub const GH_LLAMA_BUILD: &str = "b12248";
+// Сборка llama.cpp одна на обе платформы (билд b13132).
+pub const GH_LLAMA_BUILD: &str = "b13132";
 
 /// The llama.cpp build of this computer's card, as YuE2 picks it: CUDA 13, CUDA 12, Vulkan on another card, the
 /// processor without one (the build «auto» of the engines, `acpp::build`).
@@ -184,7 +184,7 @@ pub fn llama_parts(build: acpp_server::asset::Build) -> &'static Parts {
     }
 }
 
-/// The oldest glibc the upstream llama.cpp CUDA builds for Linux start on (b12248 needs GLIBC_2.38 and GLIBCXX_3.4.32).
+/// The oldest glibc the upstream llama.cpp CUDA builds for Linux start on (b13132 needs GLIBC_2.38 and GLIBCXX_3.4.32).
 const LLAMA_CUDA_GLIBC: (u32, u32) = (2, 38);
 
 /// The llama.cpp build the assistant runs on: the card's build, except a CUDA one on a Linux whose glibc is older than
@@ -258,10 +258,10 @@ const fn tcpp_file(build: dub_tcpp::Build, dest_rel: &'static str) -> FileSpec {
 mod platform {
     use super::{Extract, FileSpec, Marker, Parts};
 
-    // GitHub: llama.cpp win-cuda-13.5 (ggml-org/llama.cpp, билд b12248).
+    // GitHub: llama.cpp win-cuda-13.5 (ggml-org/llama.cpp, билд b13132).
     // ggml-cuda.dll импортирует cublas64_13.dll (ставит cuda-runtime), cudart слинкован статически.
     const GH_LLAMA: &str =
-        "https://github.com/ggml-org/llama.cpp/releases/download/b12248/llama-b12248-bin-win-cuda-13.5-x64.zip";
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13132/llama-b13132-bin-win-cuda-13.5-x64.zip";
     // GitHub: onnxruntime 1.31.1 win-x64 (microsoft/onnxruntime) — строго 1.31.x (ort rc.15 api-31; иначе дедлок).
     const GH_ORT: &str =
         "https://github.com/microsoft/onnxruntime/releases/download/v1.31.1/onnxruntime-win-x64-1.31.1.zip";
@@ -286,12 +286,12 @@ mod platform {
     // onnxruntime_providers_cuda.dll (сборка cuda13) грузит именно cufft64_12.dll — без него CUDA-EP не
     // грузится («CUDA not enabled»). cuFFT сохраняет soname 12 даже в CUDA 13. Извлекается как *.dll плоско.
     const REDIST_CUFFT: &str = "https://developer.download.nvidia.com/compute/cuda/redist/libcufft/windows-x86_64/libcufft-windows-x86_64-12.4.0.43-archive.zip";
-    // GitHub: yt-dlp 2026.10.26 (yt-dlp/yt-dlp, SHA-256 из SHA2-256SUMS релиза) — загрузка видео по ссылке. Это опора:
+    // GitHub: yt-dlp 2026.12.06 (yt-dlp/yt-dlp, SHA-256 из SHA2-256SUMS релиза) — загрузка видео по ссылке. Это опора:
     // более свежие версии ставит рядом ytdlp::update, при их провале работает эта.
-    const GH_YTDLP: &str = "https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.26/yt-dlp.exe";
-    // GitHub: deno 2.9.8 (denoland/deno) — JS-рантайм, без которого yt-dlp не решает задачи YouTube (yt-dlp-ejs уже внутри
+    const GH_YTDLP: &str = "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp.exe";
+    // GitHub: deno v2.9.9 (denoland/deno) — JS-рантайм, без которого yt-dlp не решает задачи YouTube (yt-dlp-ejs уже внутри
     // yt-dlp.exe; вики yt-dlp EJS: deno не ниже 2.3.0).
-    const GH_DENO: &str = "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-pc-windows-msvc.zip";
+    const GH_DENO: &str = "https://github.com/denoland/deno/releases/download/v2.9.9/deno-x86_64-pc-windows-msvc.zip";
     // audiocpp_server (timoncool/audio.cpp, branch studio; acpp_server::asset): Higgs, CrisperWhisper and Nemotron. One
     // archive a build: the program with the VC++ runtime and vcomp140; the CUDA builds take cuBLAS and cuFFT from
     // cuda-runtime (CUDA 13) or cuda12-runtime (CUDA 12.9).
@@ -431,26 +431,26 @@ mod platform {
     };
 
     pub const LLAMA: Parts = Parts {
-        size: 170_994_198,
+        size: 235_704_026,
         files: &[
-            FileSpec { url: GH_LLAMA, dest_rel: "tools/llama/_llama.zip", size: 170_994_198, sha256: "ae0a1e064a94db82f3352c843ffa96eb190254fefafc29ce0213798c549a2799", extract: Extract::Flat },
+            FileSpec { url: GH_LLAMA, dest_rel: "tools/llama/_llama.zip", size: 235_704_026, sha256: "3b15a668b8babfc45914ff85b1a5e8ec9fc3927dced4fd530be07074913a7e18", extract: Extract::Flat },
         ],
         markers: &[Marker { rel: "tools/llama/llama-server.exe", expect: 0 }],
     };
     // the same release's other builds: CUDA 12.4 (cudart and cuBLAS 12 from cuda12-runtime), Vulkan and the processor
     pub const LLAMA_CUDA12: Parts = Parts {
-        size: 288_964_573,
-        files: &[FileSpec { url: "https://github.com/ggml-org/llama.cpp/releases/download/b12248/llama-b12248-bin-win-cuda-12.4-x64.zip", dest_rel: "tools/llama-cuda12/_llama.zip", size: 288_964_573, sha256: "3f8a8f15b50f2f1e34ad2975d8679a009ec83a83e6f440322cb22f28d8068d60", extract: Extract::Flat }],
+        size: 377_353_485,
+        files: &[FileSpec { url: "https://github.com/ggml-org/llama.cpp/releases/download/b13132/llama-b13132-bin-win-cuda-12.4-x64.zip", dest_rel: "tools/llama-cuda12/_llama.zip", size: 377_353_485, sha256: "5f65acd7c7f9c00be902b79d7fc40d405203c2bd3447672f331f5b237d99aeb9", extract: Extract::Flat }],
         markers: &[Marker { rel: "tools/llama-cuda12/llama-server.exe", expect: 0 }],
     };
     pub const LLAMA_VULKAN: Parts = Parts {
-        size: 37_891_595,
-        files: &[FileSpec { url: "https://github.com/ggml-org/llama.cpp/releases/download/b12248/llama-b12248-bin-win-vulkan-x64.zip", dest_rel: "tools/llama-vulkan/_llama.zip", size: 37_891_595, sha256: "3745e446c88e18cf20fd52f9df62867beb60d12fd0208c130fb4663117425826", extract: Extract::Flat }],
+        size: 38_756_552,
+        files: &[FileSpec { url: "https://github.com/ggml-org/llama.cpp/releases/download/b13132/llama-b13132-bin-win-vulkan-x64.zip", dest_rel: "tools/llama-vulkan/_llama.zip", size: 38_756_552, sha256: "19059082b3e4d7bc300a0283c15238fb0e3050d366195a4d1248df429b3c33fa", extract: Extract::Flat }],
         markers: &[Marker { rel: "tools/llama-vulkan/llama-server.exe", expect: 0 }],
     };
     pub const LLAMA_CPU: Parts = Parts {
-        size: 24_930_550,
-        files: &[FileSpec { url: "https://github.com/ggml-org/llama.cpp/releases/download/b12248/llama-b12248-bin-win-cpu-x64.zip", dest_rel: "tools/llama-cpu/_llama.zip", size: 24_930_550, sha256: "bb306bfd390f8782c0acaba490505d12f07392791b48f1dd039387a5bacf1181", extract: Extract::Flat }],
+        size: 25_646_806,
+        files: &[FileSpec { url: "https://github.com/ggml-org/llama.cpp/releases/download/b13132/llama-b13132-bin-win-cpu-x64.zip", dest_rel: "tools/llama-cpu/_llama.zip", size: 25_646_806, sha256: "a6e7c6fc3473e09dd2af53cb6a1ee5db97278afa27e8e423d88098e698819938", extract: Extract::Flat }],
         markers: &[Marker { rel: "tools/llama-cpu/llama-server.exe", expect: 0 }],
     };
 
@@ -480,14 +480,14 @@ mod platform {
     };
 
     pub const YTDLP: Parts = Parts {
-        size: 66_493_216,
+        size: 67_994_779,
         files: &[
-            FileSpec { url: GH_YTDLP, dest_rel: "tools/yt-dlp/yt-dlp.exe", size: 23_575_744, sha256: "f5389d3698ecde4ef06f4e6b1ce0294fe9ac1396228c8990b8d3416d6d177a7d", extract: Extract::None },
-            FileSpec { url: GH_DENO, dest_rel: "tools/yt-dlp/_deno.zip", size: 42_917_472, sha256: "cba84b26e0df5ae7f74fc66b86a95b866872a86292ebd84fa1e959927edd93bf", extract: Extract::Flat },
+            FileSpec { url: GH_YTDLP, dest_rel: "tools/yt-dlp/yt-dlp.exe", size: 23_634_477, sha256: "ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5", extract: Extract::None },
+            FileSpec { url: GH_DENO, dest_rel: "tools/yt-dlp/_deno.zip", size: 44_360_302, sha256: "efdeb5d780faba02b4af2dddaaae6b360c188f97f0e43774df56e0240b7aeade", extract: Extract::Flat },
         ],
         markers: &[
-            Marker { rel: "tools/yt-dlp/yt-dlp.exe", expect: 23_575_744 },
-            Marker { rel: "tools/yt-dlp/deno.exe", expect: 98_081_568 },
+            Marker { rel: "tools/yt-dlp/yt-dlp.exe", expect: 23_634_477 },
+            Marker { rel: "tools/yt-dlp/deno.exe", expect: 0 },
         ],
     };
 
@@ -659,29 +659,29 @@ mod platform {
         markers: &[Marker { rel: "tools/bsroformer-cpu/bs_roformer-cli", expect: 0 }],
     };
 
-    // llama.cpp b12248 ubuntu-cuda-13.5: RUNPATH $ORIGIN для своих библиотек, cudart/cuBLAS 13 — из cuda-runtime,
+    // llama.cpp b13132 ubuntu-cuda-13.5: RUNPATH $ORIGIN для своих библиотек, cudart/cuBLAS 13 — из cuda-runtime,
     // libssl.so.3 — системная.
     pub const LLAMA: Parts = Parts {
-        size: 169_885_605,
+        size: 234_641_537,
         files: &[
-            FileSpec { url: "https://github.com/ggml-org/llama.cpp/releases/download/b12248/llama-b12248-bin-ubuntu-cuda-13.5-x64.tar.gz", dest_rel: "tools/llama/_llama.tar.gz", size: 169_885_605, sha256: "ac18e01410e0114e1d5f2f0f3bdcd9a98d83000b5179f543342c8c51c33143b7", extract: Extract::Flat },
+            FileSpec { url: "https://github.com/ggml-org/llama.cpp/releases/download/b13132/llama-b13132-bin-ubuntu-cuda-13.5-x64.tar.gz", dest_rel: "tools/llama/_llama.tar.gz", size: 234_641_537, sha256: "d5036be2ef712a47d37339cd78d438a90d2e1d31a03fe4f14041e950eec86612", extract: Extract::Flat },
         ],
         markers: &[Marker { rel: "tools/llama/llama-server", expect: 0 }],
     };
     // the same release's other builds: CUDA 12.8 (cudart and cuBLAS 12 from cuda12-runtime), Vulkan and the processor
     pub const LLAMA_CUDA12: Parts = Parts {
-        size: 188_303_941,
-        files: &[FileSpec { url: "https://github.com/ggml-org/llama.cpp/releases/download/b12248/llama-b12248-bin-ubuntu-cuda-12.8-x64.tar.gz", dest_rel: "tools/llama-cuda12/_llama.tar.gz", size: 188_303_941, sha256: "508214544c8e36c2a2a614254231524a10a0857a8a025f7e4be1f437defae0ef", extract: Extract::Flat }],
+        size: 230_758_890,
+        files: &[FileSpec { url: "https://github.com/ggml-org/llama.cpp/releases/download/b13132/llama-b13132-bin-ubuntu-cuda-12.8-x64.tar.gz", dest_rel: "tools/llama-cuda12/_llama.tar.gz", size: 230_758_890, sha256: "bacf304de36f0c606f18c9d68a211365c3c9f238f2ff157c1c8adaf57e27a330", extract: Extract::Flat }],
         markers: &[Marker { rel: "tools/llama-cuda12/llama-server", expect: 0 }],
     };
     pub const LLAMA_VULKAN: Parts = Parts {
-        size: 35_975_646,
-        files: &[FileSpec { url: "https://github.com/ggml-org/llama.cpp/releases/download/b12248/llama-b12248-bin-ubuntu-vulkan-x64.tar.gz", dest_rel: "tools/llama-vulkan/_llama.tar.gz", size: 35_975_646, sha256: "092d7097cf90c1d1a22d0bba5147500f2420bdb9630db8734230f35bcb664bed", extract: Extract::Flat }],
+        size: 36_699_547,
+        files: &[FileSpec { url: "https://github.com/ggml-org/llama.cpp/releases/download/b13132/llama-b13132-bin-ubuntu-vulkan-x64.tar.gz", dest_rel: "tools/llama-vulkan/_llama.tar.gz", size: 36_699_547, sha256: "96e875d4870a1d0607132b4447a19ef01ea1551f51c25515e97ff4fbf6ad5b2f", extract: Extract::Flat }],
         markers: &[Marker { rel: "tools/llama-vulkan/llama-server", expect: 0 }],
     };
     pub const LLAMA_CPU: Parts = Parts {
-        size: 23_157_778,
-        files: &[FileSpec { url: "https://github.com/ggml-org/llama.cpp/releases/download/b12248/llama-b12248-bin-ubuntu-x64.tar.gz", dest_rel: "tools/llama-cpu/_llama.tar.gz", size: 23_157_778, sha256: "6b3a530b44f6b0a4ae4872d3b3c8d1edc2ac6bba7d8bd211329a4ba644c0dc65", extract: Extract::Flat }],
+        size: 23_861_853,
+        files: &[FileSpec { url: "https://github.com/ggml-org/llama.cpp/releases/download/b13132/llama-b13132-bin-ubuntu-x64.tar.gz", dest_rel: "tools/llama-cpu/_llama.tar.gz", size: 23_861_853, sha256: "881768c96a88784bfd9e90e68855612ab3929a03c2e58c80b5492fa396588529", extract: Extract::Flat }],
         markers: &[Marker { rel: "tools/llama-cpu/llama-server", expect: 0 }],
     };
 
@@ -713,14 +713,14 @@ mod platform {
     };
 
     pub const YTDLP: Parts = Parts {
-        size: 83_130_032,
+        size: 84_280_979,
         files: &[
-            FileSpec { url: "https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.26/yt-dlp_linux", dest_rel: "tools/yt-dlp/yt-dlp", size: 41_166_968, sha256: "767ba9dce7052aa196f8b12652f433d76de128ba168966fa84b6394d5e6c6795", extract: Extract::None },
-            FileSpec { url: "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip", dest_rel: "tools/yt-dlp/_deno.zip", size: 41_963_064, sha256: "e890975bc2549807bbcc0b584ffafda72cc7c93349dd99c80483dd784f6c4609", extract: Extract::Flat },
+            FileSpec { url: "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_linux", dest_rel: "tools/yt-dlp/yt-dlp", size: 41_146_552, sha256: "babeaad74de6d6457ea026b3934fff8de57e0d65a353d93895957af07c427046", extract: Extract::None },
+            FileSpec { url: "https://github.com/denoland/deno/releases/download/v2.9.9/deno-x86_64-unknown-linux-gnu.zip", dest_rel: "tools/yt-dlp/_deno.zip", size: 43_134_427, sha256: "96d071a7efe3104f3aab665ea4cfd7be8268a9b0e1ecdb4648b0108da91dd909", extract: Extract::Flat },
         ],
         markers: &[
-            Marker { rel: "tools/yt-dlp/yt-dlp", expect: 41_166_968 },
-            Marker { rel: "tools/yt-dlp/deno", expect: 96_055_992 },
+            Marker { rel: "tools/yt-dlp/yt-dlp", expect: 41_146_552 },
+            Marker { rel: "tools/yt-dlp/deno", expect: 0 },
         ],
     };
 
@@ -827,13 +827,13 @@ mod platform {
         markers: &[Marker { rel: "tools/bsroformer-cpu/bs_roformer-cli", expect: 0 }],
     };
 
-    // llama.cpp b12248 macos-arm64: Metal and the processor, rpath @loader_path.
+    // llama.cpp b13132 macos-arm64: Metal and the processor, rpath @loader_path.
     pub const LLAMA: Parts = NONE;
     pub const LLAMA_CUDA12: Parts = NONE;
     pub const LLAMA_VULKAN: Parts = NONE;
     pub const LLAMA_CPU: Parts = Parts {
-        size: 16_742_946,
-        files: &[FileSpec { url: "https://github.com/ggml-org/llama.cpp/releases/download/b12248/llama-b12248-bin-macos-arm64.tar.gz", dest_rel: "tools/llama-cpu/_llama.tar.gz", size: 16_742_946, sha256: "7f643b4d35803ccc69270302f3368d9e8a40f56f74ef5a266e6f686d9dc7d3c6", extract: Extract::Flat }],
+        size: 17_266_103,
+        files: &[FileSpec { url: "https://github.com/ggml-org/llama.cpp/releases/download/b13132/llama-b13132-bin-macos-arm64.tar.gz", dest_rel: "tools/llama-cpu/_llama.tar.gz", size: 17_266_103, sha256: "32af61fb235f2cced4a291977c425926884e6f2dc59bdd72017fa8285cabe7db", extract: Extract::Flat }],
         markers: &[Marker { rel: "tools/llama-cpu/llama-server", expect: 0 }],
     };
 
@@ -857,14 +857,14 @@ mod platform {
     };
 
     pub const YTDLP: Parts = Parts {
-        size: 76_237_099,
+        size: 77_251_359,
         files: &[
-            FileSpec { url: "https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.26/yt-dlp_macos", dest_rel: "tools/yt-dlp/yt-dlp", size: 37_466_304, sha256: "0f922c15ccc0b83eefa1c8bc9104e434318c4bf16e408e1ee93b7745a6efe0aa", extract: Extract::None },
-            FileSpec { url: "https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-apple-darwin.zip", dest_rel: "tools/yt-dlp/_deno.zip", size: 38_770_795, sha256: "9f0bf660393da2eaff044cdc7444cb08c73f235849b61d224d825a194ce7c98e", extract: Extract::Flat },
+            FileSpec { url: "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_macos", dest_rel: "tools/yt-dlp/yt-dlp", size: 37_491_008, sha256: "4cc85940e10e5d7f8705d1461dba87fda6d9f703fc3ea3de978349c4492c1417", extract: Extract::None },
+            FileSpec { url: "https://github.com/denoland/deno/releases/download/v2.9.9/deno-aarch64-apple-darwin.zip", dest_rel: "tools/yt-dlp/_deno.zip", size: 39_730_351, sha256: "09a92f9c78ae8f6215631156dd5585f038aa81f9e20d185d76f8a7dcfe925e17f", extract: Extract::Flat },
         ],
         markers: &[
-            Marker { rel: "tools/yt-dlp/yt-dlp", expect: 37_466_304 },
-            Marker { rel: "tools/yt-dlp/deno", expect: 81_512_928 },
+            Marker { rel: "tools/yt-dlp/yt-dlp", expect: 37_491_008 },
+            Marker { rel: "tools/yt-dlp/deno", expect: 0 },
         ],
     };
 }
