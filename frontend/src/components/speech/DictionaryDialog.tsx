@@ -107,13 +107,24 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
   const [projectEntries, setProjectEntries] = useState<DictEntry[] | null>(null);
   const dirtyProject = useRef(false);
   const closing = useRef(false);
+  // Каждый запрос списка получает номер: ответ, пришедший после более нового запроса (чужая правка при загрузке),
+  // устарел и список не подменяет.
+  const listRequest = useRef(0);
+  // Сохранение меняет встреченность правил: счётчики надо перечитать, хотя список окна тот же.
+  const [countsEpoch, setCountsEpoch] = useState(0);
+
+  const loadProjectDictionary = useCallback(() => {
+    const request = ++listRequest.current;
+    speechApi.projectDictionary(pid).then(
+      (r) => { if (request === listRequest.current) setProjectEntries(r.entries); },
+      (e: unknown) => { if (request === listRequest.current) setError(errorText(e)); },
+    );
+  }, [pid]);
 
   useEffect(() => {
     speechApi.dictionary().then((r) => setGlobal(r.entries), (e: unknown) => setError(errorText(e)));
   }, []);
-  useEffect(() => {
-    speechApi.projectDictionary(pid).then((r) => setProjectEntries(r.entries), (e: unknown) => setError(errorText(e)));
-  }, [pid]);
+  useEffect(() => { loadProjectDictionary(); }, [loadProjectDictionary]);
   // Чужое сохранение: список окна устарел, а PUT словаря заменяет его целиком. Перед перечитыванием отменяем
   // отложенную запись, иначе она вернула бы устаревший список поверх чужой правки; и до ответа список закрыт, чтобы
   // правка, начатая под старый список, не попала в PUT.
@@ -121,11 +132,8 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
     projectSave.current.cancel();
     dirtyProject.current = false;
     setProjectEntries(null);
-    speechApi.projectDictionary(pid).then(
-      (r) => setProjectEntries(r.entries),
-      (e: unknown) => setError(errorText(e)),
-    );
-  }, [pid]);
+    loadProjectDictionary();
+  }, [loadProjectDictionary]);
   useChanged(PROJECT_CHANGED, (notice) => {
     if (notice.pid !== pid || notice.deleted || isMine(notice)) return;
     if (dirtyProject.current) setError(t("dict.changedElsewhere"));
@@ -139,6 +147,7 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
         await speechApi.saveProjectDictionary(pid, projectEntries);
         dirtyProject.current = false;
         setError(null);
+        setCountsEpoch((n) => n + 1);
         latestSaved.current();
       } catch (e) {
         setError(errorText(e));
@@ -152,7 +161,7 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
       speechApi.dictionaryCounts(pid).then((r) => setCounts(r.counts), () => undefined);
     }, 400);
     return () => window.clearTimeout(timer);
-  }, [pid, projectEntries, global]);
+  }, [pid, projectEntries, global, countsEpoch]);
   useEffect(() => {
     if (!global || !dirtyGlobal.current) return;
     globalSave.current.schedule(async () => {
@@ -161,6 +170,7 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
         await speechApi.saveDictionary(global);
         dirtyGlobal.current = false;
         setError(null);
+        setCountsEpoch((n) => n + 1);
       } catch (e) { setError(errorText(e)); throw e; } finally { setSaving(false); }
     });
   }, [global]);

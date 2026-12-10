@@ -12,7 +12,16 @@ export function deferredSave(delay: number) {
   let generation = 0;
 
   const run = async (): Promise<void> => {
-    if (running) await running;
+    if (running) {
+      try {
+        await running;
+      } catch (e) {
+        // A newer wait (an edit made while the failed save ran) is not lost with that failure: the failed save reports
+        // it to its own caller, and this run goes on to save what waits now. With nothing waiting, the failure is this
+        // run's answer too, so a closing flush still keeps the panel open.
+        if (!waiting) throw e;
+      }
+    }
     if (timer !== null) {
       window.clearTimeout(timer);
       timer = null;

@@ -127,4 +127,23 @@ describe("a save put off until the changes stop", () => {
     expect(failed).toBeInstanceOf(Error);
     expect(attempts, "the canceled snapshot is not sent again").toBe(1);
   });
+
+  it("runs a newer wait when the save it waited for fails", async () => {
+    const save = deferredSave(100);
+    const done: string[] = [];
+    let release!: () => void;
+    save.schedule(async () => {
+      done.push("first started");
+      await new Promise<void>((resolve) => { release = resolve; });
+      throw new Error("disk full");
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    // an edit made while the failed save runs gets its own save: it must not be dropped with the failure it waited on
+    save.schedule(async () => { done.push("second"); });
+    const flushing = save.flush();
+    await vi.advanceTimersByTimeAsync(100);
+    release();
+    await flushing;
+    expect(done).toEqual(["first started", "second"]);
+  });
 });

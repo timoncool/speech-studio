@@ -66,21 +66,30 @@ fn persistence_key(entries: &[Entry]) -> u64 {
     u64::from_le_bytes(digest.as_bytes()[..8].try_into().unwrap_or([0; 8]))
 }
 
-/// Записать словарь, если он отличается от лежащего на диске. Пустой словарь у проекта, где файла ещё нет, не
-/// создаётся: проект без словаря остаётся одной папкой с одним файлом. Отличие определяется отпечатком содержимого, а
-/// не сравнением 26 МБ: сохранение проекта идёт после каждой правки текста.
-fn write_dictionary(dir: &Path, entries: &[Entry]) -> Result<(), String> {
-    struct Written {
-        file: PathBuf,
-        modified: Option<std::time::SystemTime>,
-        len: u64,
-        digest: u64,
-    }
-    static WRITTEN: std::sync::Mutex<Vec<Written>> = std::sync::Mutex::new(Vec::new());
+/// A dictionary whose content is already written to its temp file, waiting to be put in place.
+struct StagedDictionary {
+    tmp: PathBuf,
+    digest: u64,
+}
 
+/// What the writer last put in `dictionary.json`, so a dictionary that did not change is not written again.
+struct Written {
+    file: PathBuf,
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+    digest: u64,
+}
+
+static WRITTEN: LazyLock<std::sync::Mutex<Vec<Written>>> = LazyLock::new(Default::default);
+
+/// Записать словарь, если он отличается от лежащего на диске, во временный файл рядом; в своё имя его ставит сохранение
+/// проекта, когда убедилось, что проект пишется. Пустой словарь у проекта, где файла ещё нет, не создаётся: проект без
+/// словаря остаётся одной папкой с одним файлом. Отличие определяется отпечатком содержимого, а не сравнением 26 МБ:
+/// сохранение проекта идёт после каждой правки текста.
+fn stage_dictionary(dir: &Path, entries: &[Entry]) -> Result<Option<StagedDictionary>, String> {
     let file = dictionary_file(dir);
     if entries.is_empty() && !file.exists() {
-        return Ok(());
+        return Ok(None);
     }
     let meta = std::fs::metadata(&file).ok();
     let (modified, len) = match &meta {
@@ -91,23 +100,26 @@ fn write_dictionary(dir: &Path, entries: &[Entry]) -> Result<(), String> {
     {
         let written = WRITTEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if written.iter().any(|hit| hit.file == file && hit.modified == modified && hit.len == len && hit.digest == digest) {
-            return Ok(());
+            return Ok(None);
         }
     }
     let text = serde_json::to_string(entries).map_err(|e| e.to_string())?;
     let tmp = file.with_extension("json.tmp");
     std::fs::write(&tmp, text.as_bytes()).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let meta = std::fs::metadata(&file).ok();
+    Ok(Some(StagedDictionary { tmp, digest }))
+}
+
+/// Remember the dictionary now in place, so the next save of the same rules does not stage it again.
+fn remember_dictionary(file: &Path, digest: u64) {
+    let meta = std::fs::metadata(file).ok();
     let mut written = WRITTEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     written.retain(|hit| hit.file != file);
     written.push(Written {
-        file,
+        file: file.to_path_buf(),
         modified: meta.as_ref().and_then(|meta| meta.modified().ok()),
         len: meta.as_ref().map_or(0, std::fs::Metadata::len),
         digest,
     });
-    Ok(())
 }
 
 pub fn load(workspace: &Path, pid: &str) -> Result<SpeechProject, String> {
@@ -153,12 +165,53 @@ pub fn save(workspace: &Path, pid: &str, project: &SpeechProject) -> Result<(), 
     thin.dictionary = Vec::new();
     let text = serde_json::to_string_pretty(&thin).map_err(|e| e.to_string())?;
     crate::app::save_with_revision(&dir, || {
-        // словарь пишется только тогда, когда ревизия сохранение принимает: иначе отвергнутое (409) сохранение
-        // заменило бы его, а проект.json остался бы прежним
-        write_dictionary(&dir, &project.dictionary)?;
-        let tmp = dir.join("project.json.tmp");
-        std::fs::write(&tmp, text.as_bytes()).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, dir.join("project.json")).map_err(|e| format!("{}: {e}", dir.display()))
+        // Both files are written under their temp names first: a project that cannot be written must not leave the new
+        // rules behind. The dictionary then waits for the project to take its name and is put back if it does not, so a
+        // rejected save cannot change the rules under the revision it did not advance.
+        let project_tmp = dir.join("project.json.tmp");
+        std::fs::write(&project_tmp, text.as_bytes()).map_err(|e| format!("{}: {e}", project_tmp.display()))?;
+        let dictionary = dictionary_file(&dir);
+        let backup = dictionary.with_extension("json.bak");
+        let staged = stage_dictionary(&dir, &project.dictionary)?;
+        let mut backup_made = false;
+        if staged.is_some() {
+            // a rename keeps the rules to put back without copying 26 MB
+            if dictionary.exists() {
+                let _ = std::fs::remove_file(&backup);
+                std::fs::rename(&dictionary, &backup).map_err(|e| format!("{}: {e}", backup.display()))?;
+                backup_made = true;
+            }
+            let tmp = staged.as_ref().map(|staged| staged.tmp.clone()).expect("staged");
+            if let Err(error) = std::fs::rename(&tmp, &dictionary) {
+                if backup_made {
+                    let _ = std::fs::rename(&backup, &dictionary);
+                }
+                return Err(format!("{}: {error}", dictionary.display()));
+            }
+        }
+        match std::fs::rename(&project_tmp, dir.join("project.json")) {
+            Ok(()) => {
+                if backup_made {
+                    let _ = std::fs::remove_file(&backup);
+                }
+                if let Some(staged) = staged {
+                    remember_dictionary(&dictionary, staged.digest);
+                }
+                Ok(())
+            }
+            Err(error) => {
+                let mut restore = String::new();
+                if staged.is_some() {
+                    let _ = std::fs::remove_file(&dictionary);
+                    if backup_made {
+                        if let Err(e) = std::fs::rename(&backup, &dictionary) {
+                            restore = format!("; the dictionary was not put back either: {e}");
+                        }
+                    }
+                }
+                Err(format!("{}: {error}{restore}", dir.display()))
+            }
+        }
     })
 }
 
@@ -286,5 +339,40 @@ mod tests {
         assert!(refused.unwrap_err().starts_with(crate::app::PROJECT_CHANGED));
         assert_eq!(std::fs::read(&file).unwrap(), before, "отвергнутое сохранение не трогает словарь");
         assert_eq!(load(ws, &pid).unwrap().dictionary.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["kept"]);
+    }
+
+    #[test]
+    fn a_project_that_cannot_be_written_leaves_the_dictionary_as_it_was() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path();
+        let mut project = sp::from_text("P", "Hello", "Narrator");
+        project.dictionary = vec![entry("kept")];
+        save(ws, "p7", &project).unwrap();
+        let file = dictionary_file(&ws.join("p7"));
+        let before = std::fs::read(&file).unwrap();
+        // проект не пишется: на месте его временного файла стоит папка
+        std::fs::create_dir(ws.join("p7").join("project.json.tmp")).unwrap();
+        project.dictionary = vec![entry("lost")];
+        assert!(save(ws, "p7", &project).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), before, "отвергнутое сохранение не меняет правила");
+        assert_eq!(load(ws, "p7").unwrap().dictionary.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["kept"]);
+    }
+
+    #[test]
+    fn a_project_that_cannot_take_its_name_puts_the_dictionary_back() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path();
+        let mut project = sp::from_text("P", "Hello", "Narrator");
+        project.dictionary = vec![entry("kept")];
+        save(ws, "p8", &project).unwrap();
+        let file = dictionary_file(&ws.join("p8"));
+        let before = std::fs::read(&file).unwrap();
+        // имя проекта занято папкой: словарь к этому времени уже сменён, и его надо вернуть
+        let project_file = path(ws, "p8");
+        std::fs::remove_file(&project_file).unwrap();
+        std::fs::create_dir(&project_file).unwrap();
+        project.dictionary = vec![entry("lost")];
+        assert!(save(ws, "p8", &project).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), before, "правки, которые не сохранились, вернулись");
     }
 }
