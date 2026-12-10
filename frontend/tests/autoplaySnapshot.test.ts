@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { editsAfter, nextPlayable, playable, withLiveBlocks } from "../src/lib/autoplaySnapshot";
+import { changedBlocks, editsAfter, nextPlayable, playable, withLiveBlocks } from "../src/lib/autoplaySnapshot";
 import { seekProject, timelineOf } from "../src/lib/transportTimeline";
 import type { TransportBlock } from "../src/lib/transportTimeline";
 import type { Block, SpeechProject, Take } from "../src/lib/speech";
@@ -68,6 +68,21 @@ describe("the autoplay run's snapshot against the window's edits", () => {
     expect(reconciled.chapters[0].blocks[0].takes.map((t) => t.n)).toEqual([1, 2]);
     // The untouched block still sounds with the job's take 2, not with the editor's older take 1.
     expect(reconciled.chapters[0].blocks[0].active).toBe(2);
+  });
+
+  it("finds the blocks whose run data a history step changed, and leaves a note alone", () => {
+    // Undo/Redo bypasses the block actions: the run still has to see the trim and the pause it made.
+    const before = project([block("a", [take(1)]), block("b", [take(1)]), block("c", [take(1)])]);
+    const trimmed = project([block("a", [take(1)]), block("b", [take(1, [1, 2])], { pause_ms: 120 }), block("c", [take(1)])]);
+    expect([...changedBlocks(before, trimmed)]).toEqual(["b"]);
+    // A language change makes the block stale: the run must not keep sounding its snapshot take.
+    const relanged = project([block("a", [take(1)]), block("b", [take(1)], { lang: "en" }), block("c", [take(1)])]);
+    expect([...changedBlocks(before, relanged)]).toEqual(["b"]);
+    // A note is not the run's data, and a block that disappeared has no take the snapshot could sound.
+    const annotated = project([block("a", [take(1)]), block("b", [take(1)], { note: "read slower" }), block("c", [take(1)])]);
+    expect(changedBlocks(before, annotated).size).toBe(0);
+    expect(changedBlocks(before, project([block("a", [take(1)]), block("c", [take(1)])])).size).toBe(0);
+    expect(changedBlocks(before, before).size).toBe(0);
   });
 
   it("numbers the reader's edits so a take the run reloaded is not mistaken for one", () => {

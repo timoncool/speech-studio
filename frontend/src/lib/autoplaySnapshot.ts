@@ -51,6 +51,34 @@ export function withLiveBlocks(snapshot: SpeechProject, live: SpeechProject, ids
   };
 }
 
+/** The block fields whose change can change what the run sounds or whether the block is still eligible for it: an edit or
+ * a history step is the run's local data change only when one of these differs, while a note or a marker does not. */
+export const RUN_FIELDS = [
+  "active", "pinned", "hidden", "pause_ms", "voice", "fx", "mix", "takes", "cut_previous",
+  "lang", "speaker", "engine", "params", "direction", "own_ref", "review",
+] as const;
+
+/** What of a block the run reads: two copies with the same shape sound and qualify the same. */
+function runShape(block: Block): string {
+  return JSON.stringify(RUN_FIELDS.map((field) => block[field] ?? null));
+}
+
+/** The blocks whose run-relevant data differs between two copies of the project: a local history step (Undo/Redo) made
+ * them, never a job reload — those never pass through the local history. A block that appeared or disappeared meanwhile
+ * has no take the snapshot could sound from it. */
+export function changedBlocks(before: SpeechProject, after: SpeechProject): ReadonlySet<string> {
+  const afterById = new Map<string, Block>();
+  for (const chapter of after.chapters) for (const block of chapter.blocks) afterById.set(block.id, block);
+  const ids = new Set<string>();
+  for (const chapter of before.chapters) {
+    for (const block of chapter.blocks) {
+      const mine = afterById.get(block.id);
+      if (mine && runShape(block) !== runShape(mine)) ids.add(block.id);
+    }
+  }
+  return ids;
+}
+
 /** The blocks whose local playback edit is numbered after `since`: the reader's edits made since a voicing run began.
  * A take the run writes reaches the window through the job's own reloads and is never numbered, so it cannot be mistaken
  * for one of these. */
