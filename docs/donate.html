@@ -437,7 +437,6 @@ footer p { margin: 0 0 8px; }
         <div class="ptabs" role="tablist">
           <button class="ptab" role="tab" aria-selected="true" data-tab="transak" data-hub-b="b20">Transak<span class="tmin"><span data-i18n="from">from</span> $5</span></button>
           <button class="ptab" role="tab" aria-selected="false" data-tab="moonpay" data-hub-b="b21">MoonPay<span class="tmin"><span data-i18n="from">from</span> $20</span></button>
-          <button class="ptab" role="tab" aria-selected="false" data-tab="guardarian" data-hub-b="b22">Guardarian<span class="tmin"><span data-i18n="from">from</span> $20</span></button>
           <button class="ptab" role="tab" aria-selected="false" data-tab="changelly" data-hub-b="b23">Changelly<span class="tmin"><span data-i18n="from">from</span> $5</span></button>
           <button class="ptab" role="tab" aria-selected="false" data-tab="paybis" data-hub-b="b24">Paybis<span class="tmin"><span data-i18n="from">from</span> $5</span></button>
           <button class="ptab" role="tab" aria-selected="false" data-tab="swapped" data-hub-b="b25">Swapped<span class="tmin"><span data-i18n="from">from</span> $8</span></button>
@@ -474,23 +473,6 @@ footer p { margin: 0 0 8px; }
               <li><span data-i18n="mp_1">Step 1</span><a href="donate-img/moonpay-1.png" target="_blank" rel="noopener"><img src="donate-img/moonpay-1.png" alt="MoonPay, step 1" loading="lazy"></a></li>
               <li><span data-i18n="mp_2">Step 2</span></li>
               <li><span data-i18n="mp_3">Step 3</span></li>
-            </ol>
-          </details>
-        </div>
-
-        <div class="ppanel" role="tabpanel" data-panel="guardarian" hidden>
-          <div class="phead">
-            <div class="pinfo">
-            <div class="pmeth">Visa / Mastercard · Revolut Pay · Neteller · Apple Pay · Google Pay · SEPA</div>
-            <div class="pnote"><span data-i18n="n_choose">Choose USDT · TRON yourself</span> · <span data-i18n="n_guardarian">Only an email is needed</span></div>
-            </div>
-            <a class="btn primary" data-hub-b="b5" href="https://guardarian.com/buy-usdt" target="_blank" rel="noopener"><span data-i18n="open">Open</span>Guardarian</a>
-          </div>
-          <details class="howto"><summary data-i18n="howto">Instructions</summary>
-            <ol class="dsteps">
-              <li><span data-i18n="gd_1">Step 1</span><a href="donate-img/guardarian-1.png" target="_blank" rel="noopener"><img src="donate-img/guardarian-1.png" alt="Guardarian, step 1" loading="lazy"></a></li>
-              <li><span data-i18n="gd_2">Step 2</span><a href="donate-img/guardarian-2.png" target="_blank" rel="noopener"><img src="donate-img/guardarian-2.png" alt="Guardarian, step 2" loading="lazy"></a></li>
-              <li><span data-i18n="gd_3">Step 3</span><a href="donate-img/guardarian-3.png" target="_blank" rel="noopener"><img src="donate-img/guardarian-3.png" alt="Guardarian, step 3" loading="lazy"></a></li>
             </ol>
           </details>
         </div>
@@ -734,7 +716,6 @@ footer p { margin: 0 0 8px; }
       n_choose:"Choose USDT · TRON yourself",
       n_swapped:"USDT is under maintenance there right now, so it sends Bitcoin: paste my BTC address.",
       n_paybis:"Up to $1000 without ID verification",
-      n_guardarian:"Only an email is needed",
       copy_btc:"Copy BTC address",
       show_qr:"Show QR code",
       qr_note:"Send only on the network shown above.",
@@ -751,9 +732,6 @@ footer p { margin: 0 0 8px; }
       sw_1:"Adjust the amount if you like, pick the payment method and press the button below.",
       sw_2:"Enter your email and confirm it with the one-time code.",
       sw_3:"Paste my BTC address and pay.",
-      gd_1:"Type the amount under «You send» and check that USDT has the TRX badge: that's TRON. Press Buy.",
-      gd_2:"Choose how to pay. Each option shows how much USDT will arrive.",
-      gd_3:"Paste my address into the «Your USDT TRX wallet address» field, tick the checkbox and press Continue. Then confirm your email and pay.",
       mp_1:"Change the amount if you like and press Continue with Tether.",
       mp_2:"Sign in with your email. The first time, MoonPay asks for your name, address and a quick ID check.",
       mp_3:"When asked for the wallet address, paste mine, then choose how to pay and pay.",
@@ -859,7 +837,6 @@ footer p { margin: 0 0 8px; }
       n_choose:"Выберите USDT · TRON вручную",
       n_swapped:"USDT там сейчас на техобслуживании, поэтому этот сервис отправляет биткоин: вставьте мой BTC-адрес.",
       n_paybis:"До $1000 без проверки личности",
-      n_guardarian:"Нужен только email",
       copy_btc:"Копировать BTC-адрес",
       show_qr:"Показать QR-код",
       qr_note:"Отправляйте только в сети, указанной выше.",
@@ -876,9 +853,6 @@ footer p { margin: 0 0 8px; }
       sw_1:"Поправьте сумму, если хотите, выберите способ оплаты и нажмите кнопку внизу.",
       sw_2:"Введите email и подтвердите его одноразовым кодом.",
       sw_3:"Вставьте мой BTC-адрес и оплатите.",
-      gd_1:"Введите сумму в «You send» и проверьте, что под USDT стоит значок TRX — это TRON. Нажмите Buy.",
-      gd_2:"Выберите способ оплаты — у каждого видно, сколько USDT дойдёт.",
-      gd_3:"Вставьте мой адрес в поле «Your USDT TRX wallet address», поставьте галочку и нажмите Continue. Затем подтвердите email и оплатите.",
       mp_1:"Поменяйте сумму, если хотите, и нажмите Continue with Tether.",
       mp_2:"Войдите по email. В первый раз MoonPay попросит имя, адрес и быструю проверку личности.",
       mp_3:"Когда спросят адрес кошелька, вставьте мой, затем выберите способ оплаты и оплатите.",
@@ -984,7 +958,6 @@ footer p { margin: 0 0 8px; }
       n_choose:"需手动选择 USDT · TRON",
       n_swapped:"该服务的 USDT 目前正在维护，所以这里改为发送比特币：请粘贴我的 BTC 地址。",
       n_paybis:"$1000 以内无需身份验证",
-      n_guardarian:"只需要邮箱",
       copy_btc:"复制 BTC 地址",
       show_qr:"显示二维码",
       qr_note:"请只通过上方显示的网络发送。",
@@ -1001,9 +974,6 @@ footer p { margin: 0 0 8px; }
       sw_1:"可以调整金额，选择付款方式，然后点击下方按钮。",
       sw_2:"输入邮箱，并用一次性验证码确认。",
       sw_3:"粘贴我的 BTC 地址并付款。",
-      gd_1:"在“You send”中输入金额，确认 USDT 带有 TRX 标签（即 TRON），然后点击“Buy”。",
-      gd_2:"选择付款方式，每种方式都会显示到账的 USDT 数量。",
-      gd_3:"把我的地址粘贴到“Your USDT TRX wallet address”栏，勾选复选框，点击“Continue”。然后验证邮箱并付款。",
       mp_1:"可以修改金额，然后点击“Continue with Tether”。",
       mp_2:"用邮箱登录。第一次使用时，MoonPay 会要求填写姓名、住址并完成快速身份验证。",
       mp_3:"当要求填写钱包地址时，粘贴我的地址，然后选择付款方式并付款。",
@@ -1109,7 +1079,6 @@ footer p { margin: 0 0 8px; }
       n_choose:"USDT · TRON を自分で選択",
       n_swapped:"このサービスでは現在 USDT がメンテナンス中のため、ビットコインを送ります。私の BTC アドレスを貼り付けてください。",
       n_paybis:"$1000 まで本人確認不要",
-      n_guardarian:"必要なのはメールアドレスだけ",
       copy_btc:"BTC アドレスをコピー",
       show_qr:"QRコードを表示",
       qr_note:"上に表示されたネットワークでのみ送ってください。",
@@ -1126,9 +1095,6 @@ footer p { margin: 0 0 8px; }
       sw_1:"必要なら金額を調整し、支払い方法を選んで下のボタンを押します。",
       sw_2:"メールアドレスを入力し、ワンタイムコードで認証します。",
       sw_3:"私の BTC アドレスを貼り付けて支払います。",
-      gd_1:"「You send」に金額を入力し、USDT に TRX のバッジが付いていることを確認します（これが TRON です）。「Buy」を押します。",
-      gd_2:"支払い方法を選びます。それぞれ届く USDT の額が表示されます。",
-      gd_3:"「Your USDT TRX wallet address」欄に私のアドレスを貼り付け、チェックボックスにチェックを入れて「Continue」を押します。続いてメールアドレスを認証して支払います。",
       mp_1:"必要なら金額を変え、「Continue with Tether」を押します。",
       mp_2:"メールアドレスでログインします。初回は、MoonPay から氏名、住所、簡単な本人確認を求められます。",
       mp_3:"ウォレットアドレスを聞かれたら私のアドレスを貼り付け、支払い方法を選んで支払います。",
@@ -1234,7 +1200,6 @@ footer p { margin: 0 0 8px; }
       n_choose:"USDT · TRON 직접 선택",
       n_swapped:"지금 이 서비스는 USDT가 점검 중이라 비트코인을 보냅니다. 제 BTC 주소를 붙여 넣으세요.",
       n_paybis:"$1000까지 본인 확인 없음",
-      n_guardarian:"이메일만 있으면 됩니다",
       copy_btc:"BTC 주소 복사",
       show_qr:"QR 코드 보기",
       qr_note:"위에 표시된 네트워크로만 보내세요.",
@@ -1251,9 +1216,6 @@ footer p { margin: 0 0 8px; }
       sw_1:"원하면 금액을 조정하고 결제 방법을 고른 뒤 아래 버튼을 누르세요.",
       sw_2:"이메일을 입력하고 일회용 코드로 인증하세요.",
       sw_3:"제 BTC 주소를 붙여 넣고 결제하세요.",
-      gd_1:"'You send'에 금액을 입력하고 USDT에 TRX 배지(TRON)가 붙어 있는지 확인한 뒤 'Buy'를 누르세요.",
-      gd_2:"결제 방법을 고르세요. 방법마다 도착할 USDT 금액이 표시됩니다.",
-      gd_3:"'Your USDT TRX wallet address' 칸에 제 주소를 붙여 넣고 체크박스에 표시한 뒤 'Continue'를 누르세요. 그다음 이메일을 인증하고 결제하세요.",
       mp_1:"원하면 금액을 바꾸고 'Continue with Tether'를 누르세요.",
       mp_2:"이메일로 로그인하세요. 처음에는 MoonPay가 이름과 거주지 주소, 간단한 본인 확인을 요청합니다.",
       mp_3:"지갑 주소를 물으면 제 주소를 붙여 넣은 뒤 결제 방법을 골라 결제하세요.",
@@ -1359,7 +1321,6 @@ footer p { margin: 0 0 8px; }
       n_choose:"Selecione USDT · TRON você mesmo",
       n_swapped:"O USDT está em manutenção nesse serviço agora, então ele envia Bitcoin: cole meu endereço BTC.",
       n_paybis:"Até US$ 1.000 sem verificação de identidade",
-      n_guardarian:"Só é preciso um e-mail",
       copy_btc:"Copiar endereço BTC",
       show_qr:"Mostrar QR code",
       qr_note:"Envie somente pela rede indicada acima.",
@@ -1376,9 +1337,6 @@ footer p { margin: 0 0 8px; }
       sw_1:"Ajuste o valor se quiser, escolha a forma de pagamento e toque no botão abaixo.",
       sw_2:"Digite seu e-mail e confirme com o código de uso único.",
       sw_3:"Cole meu endereço BTC e pague.",
-      gd_1:"Digite o valor em “You send” e confira se o USDT tem o selo TRX: essa é a rede TRON. Toque em “Buy”.",
-      gd_2:"Escolha como pagar. Cada opção mostra quanto USDT vai chegar.",
-      gd_3:"Cole meu endereço no campo “Your USDT TRX wallet address”, marque a caixa de seleção e toque em “Continue”. Depois confirme seu e-mail e pague.",
       mp_1:"Mude o valor se quiser e toque em “Continue with Tether”.",
       mp_2:"Entre com seu e-mail. Na primeira vez, a MoonPay pede seu nome, endereço residencial e uma verificação rápida de identidade.",
       mp_3:"Quando pedirem o endereço da carteira, cole o meu, depois escolha como pagar e pague.",
@@ -1484,7 +1442,6 @@ footer p { margin: 0 0 8px; }
       n_choose:"Elige USDT · TRON tú mismo",
       n_swapped:"Ahora mismo el USDT está en mantenimiento en este servicio, así que envía Bitcoin: pega mi dirección BTC.",
       n_paybis:"Hasta 1000 USD sin verificación de identidad",
-      n_guardarian:"Solo hace falta el correo",
       copy_btc:"Copiar dirección BTC",
       show_qr:"Mostrar código QR",
       qr_note:"Envía solo por la red indicada arriba.",
@@ -1501,9 +1458,6 @@ footer p { margin: 0 0 8px; }
       sw_1:"Ajusta la cantidad si quieres, elige el método de pago y pulsa el botón de abajo.",
       sw_2:"Escribe tu correo y confírmalo con el código de un solo uso.",
       sw_3:"Pega mi dirección BTC y paga.",
-      gd_1:"Escribe la cantidad en «You send» y comprueba que USDT tenga la etiqueta TRX (es TRON). Pulsa «Buy».",
-      gd_2:"Elige cómo pagar. Cada opción muestra cuánto USDT llegará.",
-      gd_3:"Pega mi dirección en el campo «Your USDT TRX wallet address», marca la casilla y pulsa «Continue». Luego confirma tu correo y paga.",
       mp_1:"Cambia la cantidad si quieres y pulsa «Continue with Tether».",
       mp_2:"Inicia sesión con tu correo. La primera vez, MoonPay te pide tu nombre, tu domicilio y una verificación rápida de identidad.",
       mp_3:"Cuando te pida la dirección de la cartera, pega la mía, luego elige cómo pagar y paga.",
@@ -1609,7 +1563,6 @@ footer p { margin: 0 0 8px; }
       n_choose:"Sélectionnez USDT · TRON vous-même",
       n_swapped:"L'USDT y est en maintenance en ce moment, ce service envoie donc du Bitcoin : collez mon adresse BTC.",
       n_paybis:"Jusqu'à 1 000 $ sans vérification d'identité",
-      n_guardarian:"Seul un e-mail est nécessaire",
       copy_btc:"Copier l'adresse BTC",
       show_qr:"Afficher le QR code",
       qr_note:"Envoyez uniquement sur le réseau indiqué ci-dessus.",
@@ -1626,9 +1579,6 @@ footer p { margin: 0 0 8px; }
       sw_1:"Ajustez le montant si vous voulez, choisissez le moyen de paiement et appuyez sur le bouton en dessous.",
       sw_2:"Saisissez votre e-mail et confirmez-le avec le code à usage unique.",
       sw_3:"Collez mon adresse BTC et payez.",
-      gd_1:"Saisissez le montant dans « You send » et vérifiez que l'USDT porte le badge TRX : c'est TRON. Appuyez sur « Buy ».",
-      gd_2:"Choisissez comment payer. Chaque option indique le montant en USDT qui arrivera.",
-      gd_3:"Collez mon adresse dans le champ « Your USDT TRX wallet address », cochez la case et appuyez sur « Continue ». Ensuite, confirmez votre e-mail et payez.",
       mp_1:"Changez le montant si vous voulez et appuyez sur « Continue with Tether ».",
       mp_2:"Connectez-vous avec votre e-mail. La première fois, MoonPay vous demande votre nom, votre adresse postale et une vérification d'identité rapide.",
       mp_3:"Quand on vous demande l'adresse du portefeuille, collez la mienne, puis choisissez comment payer et payez.",
