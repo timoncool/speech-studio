@@ -200,12 +200,12 @@ pub fn smart_turn_gguf(models_root: &Path) -> PathBuf {
 /// Whether the speech in `wav` (16 kHz mono, the phrase's last seconds up to its end) sounds like a finished turn, by
 /// Smart Turn v3.2 on the server the voicing engines use (the same build, no second copy for a 32 MB model): the
 /// model's probability, finished when it is over `threshold`.
-pub fn turn_finished(repo_root: &Path, models_root: &Path, wav: &Path, threshold: f64) -> Result<(bool, f64), String> {
+pub fn turn_finished(repo_root: &Path, models_root: &Path, wav: &Path, threshold: f64, stop: &AtomicBool) -> Result<(bool, f64), String> {
     let build = build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
     let server = server(repo_root, models_root, build, SMART_TURN)?;
-    let _alone = one_at_a_time(backend_key(build.backend()));
+    let _alone = one_at_a_time_or_cancel(backend_key(build.backend()), stop)?;
     let answer = server
-        .run_task(SMART_TURN, serde_json::json!({ "audio": wav, "options": { "threshold": threshold.to_string() } }), &AtomicBool::new(false))
+        .run_task(SMART_TURN, serde_json::json!({ "audio": wav, "options": { "threshold": threshold.to_string() } }), stop)
         .map_err(|e| localize(&e))?;
     let data = answer.get("custom_schema_output").or_else(|| answer.get("result").and_then(|r| r.get("custom_schema_output"))).and_then(|o| o.get("data"));
     let p = data.and_then(|d| d.get("probability")).and_then(Value::as_f64).ok_or_else(|| format!("Smart Turn answered without a probability: {answer}"))?;
@@ -319,9 +319,15 @@ fn pending_unloads() -> &'static std::sync::Mutex<Vec<std::thread::JoinHandle<()
     PENDING_UNLOADS.get_or_init(|| std::sync::Mutex::new(Vec::new()))
 }
 
-pub(crate) fn defer_unload(ids: &'static [&'static str]) {
+pub(crate) fn defer_unload(server: Arc<Server>, ids: &'static [&'static str]) {
     let pending = pending_unloads();
-    if let Ok(handle) = std::thread::Builder::new().name("acpp-unload".into()).spawn(move || unload(ids)) {
+    let backend = server.config().backend;
+    if let Ok(handle) = std::thread::Builder::new().name("acpp-unload".into()).spawn(move || {
+        let _one = one_at_a_time(backend_key(backend));
+        if let Err(e) = server.unload(ids) {
+            tracing::error!("[ERROR] audiocpp_server {} did not unload {ids:?}: {e}", server.pid());
+        }
+    }) {
         pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(handle);
     }
 }
@@ -654,7 +660,7 @@ mod tests {
             let clip = work.path().join(format!("{k}.wav"));
             crate::audio::wavio::write_mono_f32(&clip, &x[end - 8 * 16_000..end], 16_000).unwrap();
             let started = std::time::Instant::now();
-            let (done, _) = super::turn_finished(&root, &models, &clip, 0.5).unwrap();
+            let (done, _) = super::turn_finished(&root, &models, &clip, 0.5, &std::sync::atomic::AtomicBool::new(false)).unwrap();
             if k > 0 {
                 ms.push(started.elapsed().as_secs_f64() * 1000.0);
             }

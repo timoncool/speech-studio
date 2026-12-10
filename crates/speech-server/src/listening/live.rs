@@ -540,7 +540,7 @@ fn listen(
                 let piece = &audio[z.saturating_sub((TURN_HEARS_SECS * 16_000.0) as usize)..z.min(audio.len())];
                 let wav = work.path().join("turn.wav");
                 write_16k(&wav, piece)?;
-                crate::engines::acpp::turn_finished(repo_root, models_root, &wav, TURN_THRESHOLD).map(|(finished, _)| finished)
+                crate::engines::acpp::turn_finished(repo_root, models_root, &wav, TURN_THRESHOLD, stop).map(|(finished, _)| finished)
             };
             let ends = turn_end.ends(secs, last, hear, &mut failed);
             if let Some(e) = failed {
