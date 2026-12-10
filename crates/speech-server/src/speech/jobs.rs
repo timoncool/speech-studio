@@ -1484,6 +1484,7 @@ pub fn timeline(project: &SpeechProject) -> Vec<Value> {
 /// will trim it, instead of estimating the written pauses of the text, so the window and the export agree exactly. A take
 /// the measurement needs but cannot read is an error, not a silent estimate: the window shows why its timeline changed.
 pub fn timeline_for(p: &SpeechPaths, pid: &str, project: &SpeechProject) -> Result<Vec<Value>, String> {
+    let mut measured = BTreeMap::new();
     if project.settings.tidy_pauses {
         for b in project.blocks().filter(|b| !b.hidden && !sp::says_nothing(&b.text)) {
             let Some(take) = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n)) else { continue };
@@ -1491,13 +1492,23 @@ pub fn timeline_for(p: &SpeechPaths, pid: &str, project: &SpeechProject) -> Resu
                 continue;
             }
             let path = takes_dir(p, pid).join(&take.file);
-            crate::audio::wavio::read_mono_f32(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            measured.insert(b.id.clone(), pause_preserving_take_secs(p, pid, take).map_err(|e| format!("{}: {e}", path.display()))?);
         }
     }
-    Ok(timeline_with(project, Some((p, pid))))
+    Ok(timeline_with(project, Some(&measured)))
 }
 
-fn timeline_with(project: &SpeechProject, audio: Option<(&SpeechPaths, &str)>) -> Vec<Value> {
+/// The length the pause-preserving export gives a take. Takes are stored as FLAC, which `read_mono_f32` cannot read,
+/// so the take is decoded to a WAV first, as the export does, and measured on the decoded samples.
+fn pause_preserving_take_secs(p: &SpeechPaths, pid: &str, take: &Take) -> Result<f64, String> {
+    let dir = tempfile::Builder::new().prefix("timeline-").tempdir().map_err(|e| e.to_string())?;
+    let wav = dir.path().join("take.wav");
+    crate::audio::media::extract_audio(&takes_dir(p, pid).join(&take.file), &wav, SR, 1)?;
+    let (samples, sr) = crate::audio::wavio::read_mono_f32(&wav)?;
+    Ok(crate::audio::trim::tidy_keeping_pauses(&samples, sr).samples.len() as f64 / sr as f64)
+}
+
+fn timeline_with(project: &SpeechProject, measured: Option<&BTreeMap<String, f64>>) -> Vec<Value> {
     const RATE: u32 = 1000;
     let mut placer = Placer::new(project, RATE);
     let mut furthest: Option<(&str, f64)> = None;
@@ -1512,14 +1523,13 @@ fn timeline_with(project: &SpeechProject, audio: Option<(&SpeechPaths, &str)>) -
                 // export with written pauses keeps it as recorded: put back only what the text asked for beyond that.
                 // A repaired take has no tidy of its own and its raw duration already carries the whole pause.
                 let Some(tidy) = t.tidy else { return t.duration };
-                if let Some((p, pid)) = audio {
+                if let Some(measured) = measured {
                     // export keeps the written pauses only when the text asks for one; otherwise it uses the plain tidy
                     if !crate::text::markup::has_explicit_pause(&b.text) {
                         return tidy;
                     }
-                    let path = takes_dir(p, pid).join(&t.file);
-                    if let Ok((samples, sr)) = crate::audio::wavio::read_mono_f32(&path) {
-                        return crate::audio::trim::tidy_keeping_pauses(&samples, sr).samples.len() as f64 / sr as f64;
+                    if let Some(secs) = measured.get(&b.id) {
+                        return *secs;
                     }
                 }
                 // The written pause is in the unfitted timeline: the take was fitted to its cue, and a fitted pause is the
@@ -2830,6 +2840,37 @@ mod tests {
         // a take made with the preserving policy carries the length the export uses
         project.chapters[0].blocks[0].takes[0].tidy_pauses = Some(2.3);
         assert_eq!(end(&project), 2.3);
+    }
+
+    /// A take is stored as FLAC, which the WAV reader cannot read: the timeline decodes it as the export does instead of
+    /// failing; a take that cannot be decoded is still an error, not a silent estimate.
+    #[test]
+    fn a_legacy_flac_take_is_decoded_before_it_is_measured() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let pid = "0123456789";
+        let take = takes_dir(&p, pid).join("a-1.flac");
+        let samples: Vec<f32> = (0..SR as usize * 5 / 2).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
+        write_flac(&samples, &take).unwrap();
+        let mut project = SpeechProject::default();
+        project.chapters = vec![sp::Chapter {
+            id: "c".into(),
+            title: String::new(),
+            blocks: vec![Block {
+                id: "a".into(),
+                speaker: "A".into(),
+                text: "Да. [pause 2s] Нет.".into(),
+                takes: vec![Take { n: 1, file: "a-1.flac".into(), duration: 1.6, tidy: Some(1.6), ..Default::default() }],
+                active: Some(1),
+                ..Default::default()
+            }],
+        }];
+        let rows = timeline_for(&p, pid, &project).expect("a FLAC take is decoded, not read as WAV");
+        let end = rows[0]["end"].as_f64().unwrap();
+        assert!((end - 2.5).abs() < 0.05, "the decoded take is 2.5 s, not the 3.0 s the written pauses estimate: {end}");
+        std::fs::write(&take, b"not audio").unwrap();
+        let e = timeline_for(&p, pid, &project).unwrap_err();
+        assert!(e.contains("a-1.flac"), "a take that cannot be decoded is timeline_failed: {e}");
     }
 
     #[test]
