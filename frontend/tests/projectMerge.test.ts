@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { rebaseProject } from "../src/lib/projectMerge";
 import { cloneProject } from "../src/lib/blockEdits";
-import type { Block, QcSettings, SpeechParams, SpeechProject, SpeechSettings, Take, Track, TrackClip } from "../src/lib/speech";
+import type { Block, DictEntry, QcSettings, SpeechParams, SpeechProject, SpeechSettings, Take, Track, TrackClip } from "../src/lib/speech";
 
 const take = (n: number): Take => ({
   n, file: `take-${n}.flac`, duration: 2, seed: n, temperature: 1, key: `k${n}`, created: 0, source: "synth",
@@ -151,6 +151,27 @@ describe("the window's edits on top of a project a job saved meanwhile", () => {
     const merged = rebaseProject(base, local, server);
     expect(merged.settings.engine).toBe("qwen3-tts");
     expect(merged.settings.voice).toBe("vivian");
+  });
+
+  it("merges project dictionary rules by identity", () => {
+    // The window edited rule r1 while another author added r2: the edit wins and the addition survives instead of the whole
+    // local list replacing the server's.
+    const rule = (id: string, say: string): DictEntry => ({ id, enabled: true, kind: "word", find: id, say, case_sensitive: false, whole_word: true, lang: "", voice: "", engine: "", note: "", source: "" });
+    const base = project([block("a", "one")], { dictionary: [rule("r1", "cat")] });
+    const local = project([block("a", "one")], { dictionary: [rule("r1", "kot")] });
+    const server = project([block("a", "one")], { dictionary: [rule("r1", "cat"), rule("r2", "dog")] });
+    const merged = rebaseProject(base, local, server);
+    expect(merged.dictionary.map((e) => [e.id, e.say])).toEqual([["r1", "kot"], ["r2", "dog"]]);
+  });
+
+  it("keeps a block voice with the effective engine it was chosen under", () => {
+    // The window picked a voice for a block that inherited the project's Supertonic engine while another author switched the
+    // project to Qwen: the inherited voice cannot be saved under the new engine.
+    const base = project([block("a", "one")], { settings: settings({ engine: "supertonic" }) });
+    const local = project([{ ...block("a", "one"), voice: "M2" }], { settings: settings({ engine: "supertonic" }) });
+    const server = project([{ ...block("a", "one"), voice: "vivian" }], { settings: settings({ engine: "qwen3-tts" }) });
+    const merged = rebaseProject(base, local, server).chapters[0].blocks[0];
+    expect(merged.voice).toBe("vivian");
   });
 
   it("keeps a voice with the engine it belongs to when another author changed the engine", () => {

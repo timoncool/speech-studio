@@ -1,4 +1,5 @@
-import type { Block, Chapter, SpeechProject, Take, Track, TrackClip } from "./speech";
+import type { Block, Chapter, DictEntry, SpeechProject, Take, Track, TrackClip } from "./speech";
+import { engineOf } from "./speech";
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -272,6 +273,30 @@ function mergeTracks(base: Track[], local: Track[], server: Track[]): Track[] {
   return out;
 }
 
+/** The project dictionary after a merge: the window's edited rule wins, the server's new rules keep their places, and a
+ * rule the server deleted stays only when the window changed it meanwhile. */
+function mergeDictionary(base: DictEntry[], local: DictEntry[], server: DictEntry[]): DictEntry[] {
+  const baseById = new Map(base.map((e) => [e.id, e]));
+  const kept = new Map<string, DictEntry>();
+  for (const le of local) {
+    const be = baseById.get(le.id);
+    const se = server.find((e) => e.id === le.id);
+    if (se) kept.set(le.id, be ? mergeFields(be, le, se, new Set()) : le);
+    else if (!be || !same(le, be)) kept.set(le.id, le);
+  }
+  const out: DictEntry[] = [];
+  for (const se of server) {
+    const merged = kept.get(se.id);
+    if (merged) out.push(merged);
+    else if (!baseById.has(se.id)) out.push(se);
+  }
+  for (const le of local) {
+    const merged = kept.get(le.id);
+    if (merged && !out.some((e) => e.id === merged.id)) out.push(merged);
+  }
+  return out;
+}
+
 /**
  * The window's edits put on top of a project another author saved meanwhile (a voicing job, an agent, another window):
  * the work goes on while the project is voiced, and the answer that comes back carries the job's takes.
@@ -325,7 +350,19 @@ export function rebaseProject(base: SpeechProject, local: SpeechProject, server:
   if (!same(local.settings.voice ?? null, base.settings.voice ?? null) && !same(out.settings.engine, local.settings.engine)) {
     out.settings.voice = server.settings.voice ?? null;
   }
+  // A block voice belongs to the engine it is voiced with: when the merged project carries the block onto another effective
+  // engine (the project's, the speaker's or the block's changed elsewhere), a voice this window changed cannot go with it.
+  const localBlocks = new Map(local.chapters.flatMap((c) => c.blocks).map((b) => [b.id, b]));
+  for (const block of out.chapters.flatMap((c) => c.blocks)) {
+    const baseBlock = baseBlocks.get(block.id);
+    const serverBlock = serverBlocks.get(block.id);
+    const localBlock = localBlocks.get(block.id);
+    if (!baseBlock || !serverBlock || !localBlock) continue;
+    if (!same(localBlock.voice ?? null, baseBlock.voice ?? null) && engineOf(out, block) !== engineOf(base, baseBlock)) {
+      block.voice = serverBlock.voice ?? null;
+    }
+  }
   out.status = server.status;
-  out.dictionary = same(local.dictionary, base.dictionary) ? server.dictionary : local.dictionary;
+  out.dictionary = mergeDictionary(base.dictionary, local.dictionary, server.dictionary);
   return out;
 }
