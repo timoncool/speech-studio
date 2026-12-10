@@ -74,8 +74,8 @@ export function raise(samples: Float32Array, db: number): void {
   for (let i = 0; i < samples.length; i++) samples[i] *= k;
 }
 
-/** A piece of a block queued into the window's one timeline. */
-type Queued = { node: AudioBufferSourceNode; block: string; from: number; startAt: number };
+/** A piece of one take of a block queued into the window's one timeline. */
+type Queued = { node: AudioBufferSourceNode; block: string; take: number; from: number; startAt: number };
 
 /** Plays pieces back to back as they arrive: one project's blocks (`pid`), or with `null` whatever is voiced aloud on
  * any screen (an agent speaking through the studio); a restarted take or a stop drops what was queued. */
@@ -89,6 +89,8 @@ export class LivePlayer {
   private playing: Queued[] = [];
   /** How far each block's sound has been queued, in samples: a rewind names where a dropped attempt began. */
   private blockSamples = new Map<string, number>();
+  /** Which take of each block is being voiced now: pieces of the block's earlier takes stay its others'. */
+  private blockTakes = new Map<string, number>();
   private readonly pid: string | null;
   private readonly makeContext: () => AudioContext;
 
@@ -179,6 +181,7 @@ export class LivePlayer {
     if (ev.kind === "duck") { if (this.pid === null) this.setDuck(ev.db); return; }
     if (ev.kind === "lagged" || ev.kind === "voice" || ev.kind === "chosen" || ev.kind === "asr" || !this.accepts(ev)) return;
     if (ev.kind === "restart" || ev.kind === "stop") { this.stop(); return; }
+    if (ev.kind === "start") { this.begin(ev.block); return; }
     if (ev.kind === "rewind") { this.rewind(ev.block, ev.from); return; }
     if (ev.kind === "end") { this.blockSamples.delete(ev.block); return; }
     if (ev.kind !== "chunk") return;
@@ -199,22 +202,31 @@ export class LivePlayer {
     const node = this.ctx.createBufferSource();
     node.buffer = buffer;
     node.connect(this.out);
+    const take = this.blockTakes.get(ev.block) ?? 0;
     const from = this.blockSamples.get(ev.block) ?? 0;
     const at = Math.max(this.ctx.currentTime + 0.05, this.cursor);
     node.start(at);
     this.cursor = at + buffer.duration;
-    this.playing.push({ node, block: ev.block, from, startAt: at });
+    this.playing.push({ node, block: ev.block, take, from, startAt: at });
     this.blockSamples.set(ev.block, from + samples.length);
     node.onended = () => { this.playing = this.playing.filter((s) => s.node !== node); };
   }
 
-  /** A dropped attempt is said again: the block's sound queued from `from` samples on is taken back, while what came
-   * before it — the block's earlier phrases — keeps playing. */
+  /** A take of `block` starts: its sound queues from the block's beginning again, and a rewind from here on takes back
+   * this take's pieces, not those of the take before it. */
+  private begin(block: string): void {
+    this.blockTakes.set(block, (this.blockTakes.get(block) ?? 0) + 1);
+    this.blockSamples.set(block, 0);
+  }
+
+  /** A dropped attempt is said again: the current take's sound queued from `from` samples on is taken back, while what
+   * came before it — the block's earlier takes and phrases — keeps playing. */
   private rewind(block: string, from: number): void {
+    const take = this.blockTakes.get(block) ?? 0;
     const queued = this.blockSamples.get(block) ?? 0;
     // a window that joined after the block began has nothing of it queued before `from`: all of it goes
     const cut = queued >= from ? from : 0;
-    const dropped = this.playing.filter((q) => q.block === block && q.from >= cut);
+    const dropped = this.playing.filter((q) => q.block === block && q.take === take && q.from >= cut);
     this.blockSamples.set(block, from);
     if (!dropped.length) return;
     for (const q of dropped) q.node.stop();

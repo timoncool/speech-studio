@@ -754,7 +754,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       {simple && (
         <StepBar steps={[
           { id: "text", done: blocks.some((b) => b.text.trim()), run: () => { const first = blocks[0]; if (first) showBlockRow(first.id, { focus: true }); } },
-          { id: "voices", done: blocks.length > 0 && blocks.every((b) => voiceOf(project, b) !== null || engines?.find((e) => e.id === engineOf(project, b))?.needs_voice === false), run: () => { setCastOpen(true); document.getElementById("speech-cast")?.scrollIntoView({ block: "nearest" }); } },
+          { id: "voices", done: blocks.length > 0 && blocks.every((b) => voiceOf(project, b) !== null || !!b.own_ref?.file || engines?.find((e) => e.id === engineOf(project, b))?.needs_voice === false), run: () => { setCastOpen(true); document.getElementById("speech-cast")?.scrollIntoView({ block: "nearest" }); } },
           { id: "voice", done: (counts.ready ?? 0) > 0 && (counts.ready ?? 0) >= blocks.length - (counts.skipped ?? 0), run: () => { if (!job) void runSynth({}); } },
           { id: "export", done: exported, run: () => setExporting(true) },
         ]} />
