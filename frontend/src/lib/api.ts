@@ -45,9 +45,12 @@ function fetch(input: string, init: RequestInit = {}): Promise<Response> {
     const mutation = init.method !== undefined && init.method !== "GET" && known !== undefined;
     if (dictionary) {
       // a read that was already superseded may answer after the newer one: revisions only grow, so the newer answer keeps
-      // its revision instead of being replaced by the older one, whose list is not the one the dialog shows
+      // its revision instead of being replaced by the older one, whose list is not the one the dialog shows. A restarted
+      // service begins its revisions again from zero, though: when even the project copy is at or below this answer, the
+      // lower revision is the fresh sequence and must replace the old one.
       const current = dictionaryRevisions.get(pid);
-      if (current === undefined || revision >= current) dictionaryRevisions.set(pid, revision);
+      const project = revisions.get(pid);
+      if (current === undefined || revision >= current || project === undefined || project <= revision) dictionaryRevisions.set(pid, revision);
       // the dictionary save writes the whole project too: a project copy that was at the save's base is at this revision
       if (mutation && revisions.get(pid) === known) revisions.set(pid, revision);
     } else if (path === `/projects/${pid}`) {
