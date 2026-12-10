@@ -1,4 +1,4 @@
-﻿//! Задачи Speech: синтез блоков и экспорт. Синтез перечитывает проект перед каждым блоком и пишет дубль сразу —
+//! Задачи Speech: синтез блоков и экспорт. Синтез перечитывает проект перед каждым блоком и пишет дубль сразу —
 //! правки окна и агента во время озвучки не теряются, а окно видит блоки готовыми по одному. Сырой выход модели —
 //! FLAC в `takes/`. Экспорт склеивает выбранные дубли с паузами (отрицательная — перекрытие), ставит громкость
 //! пресета в два прохода и кодирует в нужный формат; блоки без звука или устаревшие экспорт не пропускает.
@@ -1076,17 +1076,24 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
         let strictness = project.settings.qc.strictness.clone();
         let voice = project.voice_of(&b).filter(|v| preset_of(project.engine_of(&b), Some(v)).is_none());
         let norm = voice_norm(&project, project.voice_of(&b).as_deref());
-        let reference = match (&mut embedder, voice.as_deref()) {
-            (Some(emb), Some(v)) => match refs.get(v) {
-                Some(e) => Some(e.clone()),
-                None => {
-                    let audio = crate::voices::audio_path(&p.voices_dir, v).ok_or_else(|| t!("voice-missing", name = v.to_string()))?;
-                    let e = voice_embedding(emb, &audio)?;
-                    refs.insert(v.to_string(), e.clone());
-                    Some(e)
-                }
-            },
-            _ => None,
+        // a kept recording is its own reference: comparing it to the block's library voice would fail the take for being
+        // another speaker, though it is the sound the block now uses
+        let own_ref = b.own_ref.as_ref().is_some_and(|r| !r.file.is_empty());
+        let reference = if own_ref {
+            None
+        } else {
+            match (&mut embedder, voice.as_deref()) {
+                (Some(emb), Some(v)) => match refs.get(v) {
+                    Some(e) => Some(e.clone()),
+                    None => {
+                        let audio = crate::voices::audio_path(&p.voices_dir, v).ok_or_else(|| t!("voice-missing", name = v.to_string()))?;
+                        let e = voice_embedding(emb, &audio)?;
+                        refs.insert(v.to_string(), e.clone());
+                        Some(e)
+                    }
+                },
+                _ => None,
+            }
         };
         let entries = dictionary(p, &project);
         let mut checks: Vec<(u32, crate::audio::qc::Check)> = Vec::new();

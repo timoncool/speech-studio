@@ -616,7 +616,7 @@ pub async fn own_ref(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(Str
         let job: jobs::JobFn = Box::new(move |_progress| {
             let before = crate::speech::load(&p2.workspace, &pid2)?.blocks().find(|b| b.id == bid2).cloned().ok_or_else(|| t!("speech-no-block", id = bid2.to_string()))?;
             let n = keep_recording(&p2, &pid2, &bid2, &file, &text, whole, &samples, sr, &expected, &expected_key)?;
-            let failed = match speech_jobs::check_takes(&p2, &pid2, &std::collections::BTreeMap::from([(bid2.clone(), vec![n])]), true, true, &|_| {}) {
+            let failed = match speech_jobs::check_takes(&p2, &pid2, &std::collections::BTreeMap::from([(bid2.clone(), vec![n])]), true, false, &|_| {}) {
                 Ok(failed) => failed,
                 Err(e) => {
                     // the mandatory check could not run: an unchecked recording must not stay the block's take
