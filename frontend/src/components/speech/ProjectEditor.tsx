@@ -104,6 +104,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   // unvoiced head as the end of the queue.
   const runPending = useRef(false);
   const savingNow = useRef(saving);
+  // The revision-neutral snapshot the completion autoplay read: the queue plays its remaining blocks from it while the
+  // editor's own copy may still be behind the takes the run wrote.
+  const autoplayFresh = useRef<SpeechProject | null>(null);
   useEffect(() => { latestProject.current = project; latestJob.current = job; savingNow.current = saving; }, [project, job, saving]);
   // The player's setting is read before the editor's error state: a window whose storage refuses the read says why in
   // that state, and the setting then lasts for the session rather than being quietly off.
@@ -561,6 +564,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     pauseLeft.current = null;
     gapLeft.current = null;
     gapWait.current = null;
+    autoplayFresh.current = null;
     setWaitAt(null);
     if (seekTimer.current !== null) window.clearTimeout(seekTimer.current);
     seekTimer.current = null;
@@ -668,7 +672,8 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     return Number(ms) || 0;
   }, [queue]);
   useEffect(() => {
-    if (playing || !queue.length) return;
+    if (playing) return;
+    if (!queue.length) { autoplayFresh.current = null; return; }
     const p = latestProject.current;
     if (!p) return;
     // A skipped block, or one gone elsewhere, takes no time: it leaves the queue before the pause to the next audible
@@ -700,8 +705,11 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       const p = latestProject.current;
       if (!p) return;
       const [next, ...rest] = queue;
-      const b = blockList(p).find((x) => x.id === next);
-      const queued = queueMove(b ? { state: p.status?.[b.id]?.state ?? "pending", hasTake: !!activeTake(b) } : null, !!latestJob.current || runPending.current);
+      // The autoplay snapshot stands in for the editor's copy while the queue it started plays out: the read knows the
+      // takes the run wrote even where a deferred change notice has not refreshed the window yet.
+      const src = autoplayFresh.current ?? p;
+      const b = blockList(src).find((x) => x.id === next);
+      const queued = queueMove(b ? { state: src.status?.[b.id]?.state ?? "pending", hasTake: !!activeTake(b) } : null, !!latestJob.current || runPending.current);
       if (queued === "play" && b) playBlock(b, rest);
       else if (queued === "skip") setQueue(rest);
       else if (queued === "stop") setQueue([]);
@@ -759,6 +767,8 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       // The reader may have turned autoplay off while the read was in flight: the choice is the local project's now, not
       // the snapshot the read answered with.
       if (p && latestProject.current?.settings.autoplay && scope.from === undefined && mounted.current && !coveringLayerOpen()) {
+        // The queue of the remaining blocks plays from the read snapshot, whose takes the editor may not have yet.
+        autoplayFresh.current = fresh;
         // The live preview may still have chunks queued: the saved take must not sound over it.
         stopLivePlayback();
         const order = blockList(p).map((b) => b.id);
