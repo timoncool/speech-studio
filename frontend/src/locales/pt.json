@@ -1622,7 +1622,9 @@
   },
   "listen": {
     "live": "Ao vivo",
-    "retranscribed": "A gravação foi reconhecida novamente: as suas alterações nas linhas antigas são mantidas e o próximo salvamento mostrará o conflito em vez de as misturar com o novo texto.",
+    "retranscribed": "A transcrição mudou sob as suas alterações (novo reconhecimento ou outra janela): a sua versão é mantida e a gravação está em pausa. Escolha que transcrição manter.",
+    "conflictTakeServer": "Usar a transcrição do estúdio",
+    "conflictKeepMine": "Manter a minha",
     "liveHint": "O texto aparece frase a frase enquanto você grava. As palavras exatas e os falantes vêm do reconhecimento normal depois de parar.",
     "liveWaiting": "Fale — a frase aparece após uma pausa…",
     "quickTitle": "Reconhecimento rápido",

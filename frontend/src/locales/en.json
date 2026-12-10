@@ -1622,7 +1622,9 @@
   },
   "listen": {
     "live": "Live",
-    "retranscribed": "The recording was recognised again: your edits to the old lines are kept, and the next save shows the conflict instead of mixing them with the new text.",
+    "retranscribed": "The transcript changed under your edits (a new recognition or another window): your version is kept and saving is paused. Choose which transcript to keep.",
+    "conflictTakeServer": "Use the studio's transcript",
+    "conflictKeepMine": "Keep mine",
     "liveHint": "Text appears sentence by sentence while you record. Exact words and speakers come from the usual recognition after you stop.",
     "liveWaiting": "Speak — a phrase shows after a pause…",
     "quickTitle": "Quick recognition",

@@ -1,4 +1,4 @@
-﻿import { BASE, coded, getCoded, getCodedPolled, postCoded, sendCoded } from "./api";
+import { BASE, coded, getCoded, getCodedPolled, postCoded, sendCoded } from "./api";
 import { mergeRead } from "./mergeRead";
 
 export type HallucinationFlag = "wordless" | "numeric" | "bracketed" | "credit" | "subtitle_word" | "shouted" | "known_phrase";
@@ -198,8 +198,10 @@ export async function prepare(pid: string, project: ListenProject, start: Start)
 }
 
 /** What a merged Listening read gives: the project to install and, when the two cannot be proven to describe the same
- * recognition, the conflict to show instead of mixing the old lines with the new text. */
-export type ListenMerge = { project: ListenProject; conflict?: string };
+ * recognition, the conflict to show instead of mixing the old lines with the new text. `accept` is the studio's own
+ * transcript with the local independent edits merged (one way out of the conflict); `keep` is the local transcript made
+ * acceptable to the studio - only when the recognition itself did not change, so the local lines name the same run. */
+export type ListenMerge = { project: ListenProject; conflict?: string; accept?: ListenProject; keep?: ListenProject };
 
 /** Lines are known by ids a recognition run assigns afresh (`l0`, `l1`, ...): a read from another run is not the same
  * lines, so the local edits cannot be merged into it. Without local line edits the new recognition is taken; with them the
@@ -219,11 +221,17 @@ export function mergeListenRead(before: ListenProject, cur: ListenProject, read:
     reference: mergeRead(base.reference, cur.reference, read.reference),
   });
   if (generation(before) !== generation(read)) {
-    return lineEdits ? { project: cur, conflict: replaced } : { project: metadata(before) };
+    // the local lines name a recognition the studio no longer has: they stay on screen, and the only way out that keeps
+    // the new transcript is the studio's own (the local lines cannot be saved as the new run's)
+    const accepted = metadata(before);
+    return lineEdits ? { project: cur, conflict: replaced, accept: accepted } : { project: accepted };
   }
   // the same recognition with a changed server transcript (a split, a corrected line, new word times) cannot be merged
   // word by word under recycled ids; an unchanged server transcript leaves the local split/join safe to merge
-  if (serverLines && lineEdits) return { project: cur, conflict: replaced };
+  if (serverLines && lineEdits) {
+    const accepted = metadata(before);
+    return { project: cur, conflict: replaced, accept: accepted, keep: { ...accepted, lines: cur.lines } };
+  }
   return { project: mergeRead(before, cur, read) };
 }
 

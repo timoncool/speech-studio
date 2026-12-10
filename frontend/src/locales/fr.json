@@ -1622,7 +1622,9 @@
   },
   "listen": {
     "live": "En direct",
-    "retranscribed": "L’enregistrement a été reconnu à nouveau : vos modifications des anciennes lignes sont conservées et l’enregistrement suivant signalera le conflit au lieu de les mélanger au nouveau texte.",
+    "retranscribed": "La transcription a changé sous vos modifications (nouvelle reconnaissance ou autre fenêtre) : votre version est conservée et l'enregistrement est suspendu. Choisissez la transcription à garder.",
+    "conflictTakeServer": "Utiliser la transcription du studio",
+    "conflictKeepMine": "Garder la mienne",
     "liveHint": "Le texte apparaît phrase par phrase pendant l’enregistrement. Les mots exacts et les locuteurs viennent de la reconnaissance habituelle après l’arrêt.",
     "liveWaiting": "Parlez — la phrase apparaît après une pause…",
     "quickTitle": "Reconnaissance rapide",

@@ -1,4 +1,4 @@
-﻿import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { mergeRead } from "../src/lib/mergeRead";
 
 const take = (n: number, cut: [number, number] | null = null) => ({ n, file: `t${n}.flac`, cut, text: "фраза" });
@@ -187,6 +187,18 @@ describe("a read merged into a locally edited document", () => {
     const merged = mergeRead(before, cur, read);
     expect(merged.name).toBe("Новая книга");
     expect(merged.chapters[0].blocks[0].takes.map((t) => t.n)).toEqual([1, 2]);
+  });
+
+  it("merges a retained block inside a chapter the server added anew", () => {
+    // a rebuilt book keeps the block's id but gives its chapter a new id: the local trim of that block must survive
+    const before = project("Книга", [{ id: "c1", blocks: [block("a", "Раз.", [take(1)])] }]);
+    const cur = structuredClone(before);
+    cur.chapters[0].blocks[0].takes[0].cut = [0.1, 0.5];
+    const read = project("Книга", [{ id: "c2", blocks: [block("a", "Раз.", [take(1)])] }]);
+    const merged = mergeRead(before, cur, read);
+    expect(merged.chapters.map((c) => c.id)).toEqual(["c2"]);
+    expect(merged.chapters[0].blocks.map((b) => b.id)).toEqual(["a"]);
+    expect(merged.chapters[0].blocks[0].takes[0].cut).toEqual([0.1, 0.5]);
   });
 });
 
