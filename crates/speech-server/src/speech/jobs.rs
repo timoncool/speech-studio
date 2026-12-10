@@ -1096,34 +1096,38 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
         for n in takes {
             let Some(take) = b.takes.iter().find(|t| t.n == *n) else { continue };
             let file = takes_dir(p, pid).join(&take.file);
-            let reference = match (own_ref.as_ref(), take.source.as_str()) {
-                (Some(_), "own") => None,
-                (Some(r), _) => match embedder.as_mut() {
-                    Some(emb) => {
-                        if own_ref_emb.is_none() {
-                            let audio = p.workspace.join(pid).join("refs").join(&r.file);
-                            own_ref_emb = Some(voice_embedding(emb, &audio)?);
+            // the imported recording is its own reference whatever engine would voice the block next
+            let reference = if take.source == "own" {
+                None
+            } else {
+                match own_ref.as_ref() {
+                    Some(r) => match embedder.as_mut() {
+                        Some(emb) => {
+                            if own_ref_emb.is_none() {
+                                let audio = p.workspace.join(pid).join("refs").join(&r.file);
+                                own_ref_emb = Some(voice_embedding(emb, &audio)?);
+                            }
+                            own_ref_emb.clone()
                         }
-                        own_ref_emb.clone()
+                        None => None,
+                    },
+                    None => {
+                        if lib_reference.is_none() {
+                            lib_reference = Some(match (&mut embedder, voice.as_deref()) {
+                                (Some(emb), Some(v)) => match refs.get(v) {
+                                    Some(e) => Some(e.clone()),
+                                    None => {
+                                        let audio = crate::voices::audio_path(&p.voices_dir, v).ok_or_else(|| t!("voice-missing", name = v.to_string()))?;
+                                        let e = voice_embedding(emb, &audio)?;
+                                        refs.insert(v.to_string(), e.clone());
+                                        Some(e)
+                                    }
+                                },
+                                _ => None,
+                            });
+                        }
+                        lib_reference.clone().flatten()
                     }
-                    None => None,
-                },
-                (None, _) => {
-                    if lib_reference.is_none() {
-                        lib_reference = Some(match (&mut embedder, voice.as_deref()) {
-                            (Some(emb), Some(v)) => match refs.get(v) {
-                                Some(e) => Some(e.clone()),
-                                None => {
-                                    let audio = crate::voices::audio_path(&p.voices_dir, v).ok_or_else(|| t!("voice-missing", name = v.to_string()))?;
-                                    let e = voice_embedding(emb, &audio)?;
-                                    refs.insert(v.to_string(), e.clone());
-                                    Some(e)
-                                }
-                            },
-                            _ => None,
-                        });
-                    }
-                    lib_reference.clone().flatten()
                 }
             };
             let mut check = if asr_on {

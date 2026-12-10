@@ -615,8 +615,8 @@ pub async fn own_ref(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(Str
         let (p2, pid2, bid2) = (p_after.clone(), pid_after.clone(), bid_after.clone());
         let job: jobs::JobFn = Box::new(move |_progress| {
             let (n, before, kept_key) = keep_recording(&p2, &pid2, &bid2, &file, &text, whole, &samples, sr, &expected, &expected_key)?;
-            let failed = match speech_jobs::check_takes(&p2, &pid2, &std::collections::BTreeMap::from([(bid2.clone(), vec![n])]), true, false, &|_| {}) {
-                Ok(failed) => failed,
+            let checked = match speech_jobs::check_takes(&p2, &pid2, &std::collections::BTreeMap::from([(bid2.clone(), vec![n])]), true, false, &|_| {}) {
+                Ok(checked) => checked,
                 Err(e) => {
                     // the mandatory check could not run: an unchecked recording must not stay the block's take
                     if let Err(undo) = undo_keep_recording(&p2, &pid2, &bid2, n, &before, &text, &file, whole) {
@@ -625,9 +625,17 @@ pub async fn own_ref(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(Str
                     return Err(e);
                 }
             };
+            // the check read another script than the block has now: its verdict is no verdict on this recording
+            if checked.skipped.iter().any(|id| id == &bid2) {
+                let e = t!("speech-recording-edited");
+                if let Err(undo) = undo_keep_recording(&p2, &pid2, &bid2, n, &before, &text, &file, whole) {
+                    return Err(format!("{e}; the kept recording could not be undone: {undo}"));
+                }
+                return Err(e);
+            }
             // the verdict is the imported take's: when another window selected a take during the check, the block's status
             // is that take's to decide — the guard is inside the same transaction as the status write
-            speech_jobs::mark_checked_if_active(&p2, &pid2, &[bid2.clone()], &failed, n, &text, &kept_key)?;
+            speech_jobs::mark_checked_if_active(&p2, &pid2, &[bid2.clone()], &checked.failed, n, &text, &kept_key)?;
             Ok(json!({ "kept": n }))
         });
         let (job_id, rx) = match st.jobs.enqueue_awaitable(jobs::JobMeta::new(jobs::JobKind::Synth, Some(&pid_after)), job).await {
@@ -760,11 +768,14 @@ fn undo_keep_recording(p: &SpeechPaths, pid: &str, bid: &str, n: u32, before: &s
             block.own_ref = before.own_ref.clone();
             // a take the old state named may have been pruned while the recording was checked: the active take stays one that
             // exists, or the project would not validate and the unchecked recording would remain
-            block.active = before.active.filter(|old| block.takes.iter().any(|t| t.n == *old)).or_else(|| block.takes.last().map(|t| t.n));
-            block.review = before.review.clone();
+            let restored = before.active.filter(|old| block.takes.iter().any(|t| t.n == *old));
+            block.active = restored.or_else(|| block.takes.last().map(|t| t.n));
+            // the approval goes back only to the take it was given to: another surviving take is not approved by it
+            block.review = if block.active == before.active { before.review.clone() } else { String::new() };
         } else if block.active == Some(n) {
             let fallback = before.active.filter(|old| block.takes.iter().any(|t| t.n == *old)).or_else(|| block.takes.last().map(|t| t.n));
             block.active = fallback;
+            block.review.clear();
         }
         Ok(())
     })??;
