@@ -84,8 +84,11 @@ pub(crate) fn one_at_a_time_or_cancel(key: &str, cancel: &AtomicBool) -> Result<
         if cancel.load(Ordering::SeqCst) {
             return Err(crate::jobs::CANCELLED.to_string());
         }
-        if let Ok(guard) = gate.try_lock() {
-            return Ok(guard);
+        match gate.try_lock() {
+            Ok(guard) => return Ok(guard),
+            // a panic while another call held the gate poisoned it: the mutex itself is free, take it as `lock` does
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => return Ok(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => {}
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
