@@ -169,17 +169,48 @@ function mergeRecord<T extends object>(base: T, local: T, server: T): T {
 }
 
 /**
+ * A speaker-keyed record after a merge: a speaker the window changed since `base` wins, a speaker it dropped stays
+ * dropped, and every speaker it did not touch keeps the server's answer — another author's casting survives.
+ */
+function mergeKeyed<T>(base: Record<string, T>, local: Record<string, T>, server: Record<string, T>): Record<string, T> {
+  const out: Record<string, T> = { ...server };
+  for (const key of new Set([...Object.keys(local), ...Object.keys(base)])) {
+    const mine = local[key];
+    if (same(mine ?? null, base[key] ?? null)) continue;
+    if (mine === undefined) delete out[key];
+    else out[key] = mine;
+  }
+  return out;
+}
+
+/** The project's records keyed by speaker: one speaker's change must not replace another speaker's assignment. */
+const KEYED_BY_SPEAKER = ["cast", "cast_engines", "cast_params", "characters", "cast_fx"] as const;
+
+/**
  * The window's edits put on top of a project another author saved meanwhile (a voicing job, an agent, another window):
  * the work goes on while the project is voiced, and the answer that comes back carries the job's takes.
  * A field this window did not touch comes from the server; one it changed wins. `status` is always the server's, as the
  * job above changed what is ready; a chapter or block the server deleted is not brought back unless the window changed
  * it, and the server's order and its additions keep the places the server gave them where the window did not reorder.
+ * The casting records are merged speaker by speaker, so another author's assignment to some other speaker survives.
  */
 export function rebaseProject(base: SpeechProject, local: SpeechProject, server: SpeechProject): SpeechProject {
   const out: SpeechProject = { ...server };
   for (const key of Object.keys(local) as (keyof SpeechProject)[]) {
     if (key === "chapters" || key === "settings" || key === "status" || key === "dictionary") continue;
+    if ((KEYED_BY_SPEAKER as readonly string[]).includes(key)) continue;
     if (!same(local[key], base[key])) (out as Record<string, unknown>)[key] = local[key];
+  }
+  out.cast = mergeKeyed(base.cast, local.cast, server.cast);
+  const keyed = out as Record<string, unknown>;
+  for (const key of ["cast_engines", "cast_params", "characters", "cast_fx"] as const) {
+    const merged = mergeKeyed(
+      (base[key] ?? {}) as Record<string, unknown>,
+      (local[key] ?? {}) as Record<string, unknown>,
+      (server[key] ?? {}) as Record<string, unknown>,
+    );
+    if (Object.keys(merged).length) keyed[key] = merged;
+    else delete keyed[key];
   }
   // Block identities are project-wide: a block dragged into another chapter is still the same block to the job's take.
   const baseBlocks = new Map(base.chapters.flatMap((c) => c.blocks).map((b) => [b.id, b]));

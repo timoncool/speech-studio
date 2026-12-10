@@ -193,6 +193,23 @@ describe("the window's edits on top of a project a job saved meanwhile", () => {
     expect(base.settings.qc.takes).toBe(1);
   });
 
+  it("merges the casting speaker by speaker, keeping another author's assignments", () => {
+    const base = project([block("a", "one")], { cast: { Anna: "voice-1" }, cast_engines: { Anna: "higgs" } });
+    const local = project([block("a", "one")], { cast: { Anna: "voice-2" }, cast_engines: { Anna: "qwen" } });
+    const server = project([block("a", "one")], { cast: { Anna: "voice-1", Boris: "voice-3" }, cast_engines: { Anna: "higgs", Boris: "higgs" } });
+    const merged = rebaseProject(base, local, server);
+    expect(merged.cast).toEqual({ Anna: "voice-2", Boris: "voice-3" });
+    expect(merged.cast_engines).toEqual({ Anna: "qwen", Boris: "higgs" });
+  });
+
+  it("drops a speaker this window uncast without dropping another author's casting", () => {
+    const base = project([block("a", "one")], { cast: { Anna: "voice-1" } });
+    const local = project([block("a", "one")], { cast: {} });
+    const server = project([block("a", "one")], { cast: { Anna: "voice-1", Boris: "voice-3" } });
+    const merged = rebaseProject(base, local, server);
+    expect(merged.cast).toEqual({ Boris: "voice-3" });
+  });
+
   it("leaves a project it did not change exactly as the server has it", () => {
     const base = project([block("a", "one")]);
     const server = project([block("a", "one", [take(1)])], { name: "renamed", status: { a: { state: "ready", key: "k1" } } });

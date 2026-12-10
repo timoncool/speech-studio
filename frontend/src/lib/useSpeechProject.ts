@@ -82,15 +82,25 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   /** A change notice that arrived while this window's save was in flight: the project is read again after it. */
   const noticeWhileSaving = useRef(false);
   const timer = useRef<number | null>(null);
+  /** Edits made in the window: a read whose answer comes back after one must not replace it. */
+  const edits = useRef(0);
   /** Queues the next save: a merge that met keystrokes made meanwhile saves their result once more. */
   const saveAfter = useRef<() => void>(() => {});
   const [history, setHistory] = useState({ undo: 0, redo: 0 });
   const counted = () => setHistory({ undo: past.current.length, redo: future.current.length });
-  // Answers the project it read: a caller that needs it after an awaited job can wait for the read.
-  const load = useCallback(() => doc.get(pid).then(
-    (p) => { latest.current = p; lastSaved.current = p; setProject(p); setError(null); return p; },
-    (e: unknown) => { setError(errorText(e)); },
-  ), [pid, doc]);
+  // Answers the project it read: a caller that needs it after an awaited job can wait for the read. Typing that arrives
+  // while the answer is on its way is not replaced by it — the read would drop the keystrokes and the autosave then
+  // write the older text back; the window keeps its copy and the next save merges it onto the answer.
+  const load = useCallback(() => {
+    const at = edits.current;
+    return doc.get(pid).then(
+      (p) => {
+        if (edits.current !== at && latest.current) return latest.current;
+        latest.current = p; lastSaved.current = p; setProject(p); setError(null); return p;
+      },
+      (e: unknown) => { setError(errorText(e)); },
+    );
+  }, [pid, doc]);
   useEffect(() => { past.current = []; future.current = []; load(); }, [load]);
   useEffect(() => () => { past.current = []; future.current = []; }, []);
 
@@ -206,6 +216,7 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
       future.current = [];
     }
     const next = change(doc.clone ? doc.clone(cur) : structuredClone(cur));
+    edits.current += 1;
     latest.current = next;
     setProject(next);
     counted();
@@ -218,6 +229,7 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     if (!cur || !target) return;
     from.current = from.current.slice(0, -1);
     to.current = [...to.current, structuredClone(cur)].slice(-HISTORY);
+    edits.current += 1;
     latest.current = target;
     setProject(target);
     counted();

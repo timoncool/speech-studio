@@ -174,6 +174,23 @@ describe("saves of the window", () => {
     expect(api!.canUndo).toBe(false);
   });
 
+  it("keeps typing that arrived while a read was on its way", async () => {
+    const base = project([block("a", "one", [take(1)])]);
+    speech.get.mockResolvedValue(base);
+    speech.put.mockImplementation(async (_pid: string, p: SpeechProject) => p);
+    await render();
+    // The read of the server starts; the reader types before its answer comes back.
+    const answer = deferred<SpeechProject>();
+    speech.get.mockImplementationOnce(() => answer.promise);
+    let reading!: Promise<SpeechProject | void>;
+    await act(async () => { reading = api!.reload(); });
+    await act(async () => { api!.edit((p) => ({ ...p, chapters: [{ id: "c", title: "", blocks: [block("a", "two", [take(1)])] }] })); });
+    await act(async () => { answer.resolve(project([block("a", "one", [take(1)])])); await reading; });
+    await tick();
+    // The pre-edit answer does not replace the typing, and the pending save writes the typed text.
+    expect(firstText(api!.project!)).toBe("two");
+  });
+
   it("puts the kept copy on the answer a partial recovery saved before it failed", async () => {
     const base = project([block("a", "one", [take(1)])]);
     // A job voiced take 2 while the window changed the text of the block.
