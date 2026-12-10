@@ -1656,8 +1656,9 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
 
 /// Re-voices only the words of the char range `from..to` (Unicode scalar indices into the block's text) of block `id`:
 /// `phrase` replaces those words of the text and is voiced in the block's voice and direction, then put in place of the
-/// words it replaced in the active take, by the word times recognition heard. A take without those times is checked
-/// first; a take voiced for another text is refused; a better take becomes the active one.
+/// words it replaced in the active take, by the word times recognition heard. A range that cuts a word takes the whole
+/// word. A take without those times is checked first; a take voiced for another text is refused; a better take becomes
+/// the active one, otherwise the take in place keeps its text as well.
 pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usize, phrase: &str, progress: &dyn Fn(Value)) -> Result<Value, String> {
     let project = crate::speech::load(&p.workspace, pid)?;
     let b = project.blocks().find(|b| b.id == id).cloned().ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
@@ -1667,6 +1668,8 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     if phrase.trim().is_empty() {
         return Err(t!("speech-fragment-empty"));
     }
+    // the take's audio goes word by word: a phrase that cuts through a word replaces the whole word
+    let (from, to, phrase) = take_fix::whole_selection(&b.text, from, to, phrase);
     let old = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n)).cloned().ok_or_else(|| t!("speech-fragment-no-take"))?;
     if old.key != keys(p, &project).remove(id).unwrap_or_default() {
         return Err(t!("speech-fragment-stale"));
@@ -1689,14 +1692,32 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     crate::audio::media::extract_audio(&takes_dir(p, pid).join(&old.file), &wav, SR, 1)?;
     let (x, sr) = crate::audio::wavio::read_mono_f32(&wav)?;
     let piece = crate::audio::trim::trim_edges(&samples, SR).0;
+    let piece_secs = piece.len() as f64 / sr as f64;
     let edits = [take_fix::Edit::Revoice { sentence: 0, from: a, to: z }];
     let out = take_fix::splice(&x, sr, &edits, &BTreeMap::from([(0usize, piece)]));
+    // a take trimmed at its edges keeps that trim: its ends move with the splice's length change
+    let cut = take_fix::cut_after_splice(old.cut, a, z, piece_secs, out.len() as f64 / sr as f64 - x.len() as f64 / sr as f64);
+    // a longer phrase can take the take out of the block's cue: fit the take that comes out, not the phrase alone
+    let fitted = fit_to_cue(&project, &b, out)?;
+    let stretch = fitted.stretch;
+    let cut = cut.map(|[a, z]| [a / stretch, z / stretch]);
+    let out = fitted.samples;
+    let new_text = take_fix::replace_chars(&b.text, from, to, &phrase).ok_or_else(|| t!("speech-fragment-bad-range"))?;
     let n = crate::speech::edit(&p.workspace, pid, |fresh| -> Result<u32, String> {
-        let new_text = take_fix::replace_chars(&b.text, from, to, phrase).ok_or_else(|| t!("speech-fragment-bad-range"))?;
-        fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?.text = new_text.clone();
+        {
+            let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
+            block.text = new_text.clone();
+        }
         // the key names the text: it is taken from the project after the corrected phrase is in it
         let key = keys(p, fresh).remove(id).unwrap_or_default();
-        add_take(fresh, p, pid, id, &old, &out, sr, key, "fragment", new_text)
+        let n = add_take(fresh, p, pid, id, &old, &out, sr, key, "fragment", new_text.clone())?;
+        if let Some(take) = fresh.block_mut(id).and_then(|block| block.takes.iter_mut().find(|t| t.n == n)) {
+            take.cut = cut;
+            take.fit_stretch = fitted.stretch;
+            take.fit_lead = fitted.lead;
+            take.fit_over = fitted.over;
+        }
+        Ok(n)
     })??;
     let failed = check_takes(p, pid, &BTreeMap::from([(id.to_string(), vec![n])]), true, progress)?;
     let rank = |c: &crate::audio::qc::Check| (!c.ok(), c.wer, c.issues.len());
@@ -1706,12 +1727,19 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
         if block.pinned.is_none() && rank(&new) > rank(&qc) {
             block.active = Some(old.n);
         }
+        // the take in place keeps the text it was voiced for: a phrase whose take lost leaves no stale key behind
+        if block.active != Some(n) {
+            block.text = b.text.clone();
+        }
         Some(block.active)
     })?;
     if let Some(kept) = kept {
         let still = still_failed(kept, n, &failed, id, &qc);
         mark_checked(p, pid, &[id.to_string()], &still)?;
-        return Ok(json!({ "mode": "fragment", "take": n, "active": kept, "passed": kept_passed(kept, n, &failed, &qc), "from": a, "to": z }));
+        return Ok(json!({
+            "mode": "fragment", "take": n, "active": kept, "adopted": kept == Some(n),
+            "passed": kept_passed(kept, n, &failed, &qc), "from": a, "to": z,
+        }));
     }
     Err(t!("speech-no-block", id = id.to_string()))
 }

@@ -993,8 +993,8 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       {settings && <ProjectSettings project={project} onChange={edit} onClose={() => setSettings(false)} />}
       {(() => {
         const target = fragment ? blocks.find((b) => b.id === fragment) : null;
-        return target ? <FragmentRevoice pid={pid} block={target} follow={(jobId) => followJob(jobId, "synth")}
-          onClose={() => setFragment(null)} onDone={() => { setFragment(null); reload(); }} /> : null;
+        return target ? <FragmentRevoice pid={pid} block={target} engine={engineOf(project, target)} follow={(jobId) => followJob(jobId, "synth")}
+          onClose={() => setFragment(null)} onDone={() => { setFragment(null); reload(); }} onWarn={(message) => setJobError(message)} /> : null;
       })()}
       {comparing && blockList(project).some((b) => b.id === comparing) && (
         <EngineAB pid={pid} project={project} block={blockList(project).find((b) => b.id === comparing)!} onClose={() => setComparing(null)} onReload={reload}

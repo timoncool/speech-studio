@@ -1211,6 +1211,8 @@
     "fragmentRevoiceSelect": "Nenhuma frase selecionada ainda: selecione-a no texto.",
     "fragmentRevoiceChosen": "Substituindo: {{words}}",
     "fragmentRevoiceRun": "Narrar a frase",
+    "fragmentRevoiceKept": "A frase foi narrada, mas a nova tomada ficou pior na verificação do que a que estava: o bloco mantém a tomada e o texto anteriores.",
+    "fragmentRevoiceFailed": "A frase foi narrada, mas a tomada não passou na verificação: ouça-a antes de a manter.",
     "splitParagraphs": "Por parágrafos",
     "splitMarkers": "Por marcas de capítulo",
     "splitMarkersHint": "Uma linha que começa com # abre um capítulo com o resto da linha como título; uma linha --- abre um capítulo sem título. A exportação por capítulos dá um arquivo por capítulo.",

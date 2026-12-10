@@ -2,18 +2,24 @@ import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AudioLines, Loader2 } from "lucide-react";
 import { charOffset, speechApi, type Block } from "../../lib/speech";
+import { CLOUD_ENGINE_NAMES, askCloud } from "../../lib/cloudConsent";
 import { errorText } from "../../lib/voices";
 import { useEscapeLayer } from "../../lib/escape";
 
 /** Voice again only the words selected in a block's text, the phrase corrected first when it reads wrong: the corrected
  * phrase replaces those words of the block's text and is voiced in the block's voice and direction, put in place of them
- * in the active take. The rest of the text is read-only, so no edit outside the phrase can be lost. */
-export default function FragmentRevoice({ pid, block, follow, onClose, onDone }: {
+ * in the active take. The rest of the text is read-only, so no edit outside the phrase can be lost. The phrase goes to a
+ * cloud engine only with the speech stage's consent, and a take that lost the check is told, not silently kept. */
+export default function FragmentRevoice({ pid, block, engine, follow, onClose, onDone, onWarn }: {
   pid: string;
   block: Block;
+  /** The engine the block is voiced with: a cloud one asks the speech-stage consent before the phrase leaves the computer. */
+  engine: string;
   follow: (jobId: string) => Promise<unknown>;
   onClose: () => void;
   onDone: () => void;
+  /** A take that was kept but failed the check, or a phrase whose take lost it, for the window to tell. */
+  onWarn: (message: string) => void;
 }) {
   const { t } = useTranslation();
   const [range, setRange] = useState<[number, number] | null>(null);
@@ -44,8 +50,15 @@ export default function FragmentRevoice({ pid, block, follow, onClose, onDone }:
     setBusy(true);
     setError(null);
     try {
+      const provider = CLOUD_ENGINE_NAMES[engine.split(":")[0]];
+      if (provider && !(await askCloud("speech", provider))) return;
       const { job_id } = await speechApi.fragmentVoice(pid, block.id, { from: charOffset(block.text, range[0]), to: charOffset(block.text, range[1]), text: phrase });
-      await follow(job_id);
+      const result = (await follow(job_id)) as { take?: number; active?: number | null; adopted?: boolean; passed?: boolean } | null;
+      if (result?.adopted === false) {
+        setError(t("speech.fragmentRevoiceKept"));
+        return;
+      }
+      if (result?.passed === false) onWarn(t("speech.fragmentRevoiceFailed"));
       onDone();
     } catch (e) {
       setError(errorText(e));

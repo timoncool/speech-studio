@@ -310,6 +310,39 @@ pub fn replace_chars(text: &str, from: usize, to: usize, phrase: &str) -> Option
     Some(out)
 }
 
+/// The asked char range `from..to` and the phrase that replaces it, widened to the whole words whose interval the range
+/// only cuts through: the take's audio is replaced word by word, so the phrase must say whole words too (`at` in `cat`
+/// replaced by `ot` gives the phrase `cot`, and the take's `cat` interval is what goes).
+pub fn whole_selection(text: &str, from: usize, to: usize, phrase: &str) -> (usize, usize, String) {
+    let chars: Vec<char> = text.chars().collect();
+    let len = chars.len();
+    let (asked_from, asked_to) = (from.min(len), to.min(len));
+    let (mut start, mut end) = (asked_from, asked_to);
+    if asked_from < asked_to {
+        let spans = expected_spans(text);
+        let inside = |t: usize| spans.iter().find(|(_, s, e)| *s < t && t < *e).map(|(_, s, e)| (*s, *e));
+        if let Some((s, _)) = inside(asked_from) {
+            start = s;
+        }
+        if let Some((_, e)) = inside(asked_to) {
+            end = e;
+        }
+    }
+    let mut wide: String = chars[start..asked_from].iter().collect();
+    wide.push_str(phrase);
+    wide.extend(chars[asked_to..end].iter());
+    (start, end, wide)
+}
+
+/// The part of a take the project keeps (`cut`) after the seconds `from..to` of it were replaced by `piece` seconds and
+/// the take's length changed by `delta`: the ends the edit did not touch keep their place, the ends inside it go to its
+/// edges.
+pub fn cut_after_splice(cut: Option<[f64; 2]>, from: f64, to: f64, piece: f64, delta: f64) -> Option<[f64; 2]> {
+    let [a, z] = cut?;
+    let kept = |t: f64, inside: f64| if t <= from { t } else if t >= to { t + delta } else { inside };
+    Some([kept(a, from), kept(z, from + piece)])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,6 +407,33 @@ mod tests {
         assert_eq!(replace_chars("Привет", 3, 3, "!").as_deref(), Some("При!вет"));
         assert!(replace_chars("Привет", 3, 99, "х").is_none(), "a range outside the text is refused");
         assert!(replace_chars("Привет", 4, 2, "х").is_none(), "a range that ends before it starts is refused");
+    }
+
+    #[test]
+    fn a_selection_through_a_word_is_widened_to_the_whole_word() {
+        let text = "The cat sleeps";
+        // "at" in "cat": the audio replaces the whole word, so the phrase says the whole word too
+        let (from, to, phrase) = whole_selection(text, 5, 7, "ot");
+        assert_eq!((from, to), (4, 7));
+        assert_eq!(phrase, "cot", "the chars of the word around the selection stay");
+        assert_eq!(replace_chars(text, from, to, &phrase).as_deref(), Some("The cot sleeps"));
+        // whole words and the space between them are left as asked
+        assert_eq!(whole_selection(text, 4, 7, "cot"), (4, 7, "cot".to_string()));
+        assert_eq!(whole_selection(text, 3, 4, " "), (3, 4, " ".to_string()));
+        // a number written with punctuation is one word, and one Han character is a word of its own
+        let (from, to, phrase) = whole_selection("В 12:00 и 18th", 2, 4, "13");
+        assert_eq!((from, to), (2, 7), "the whole 12:00 goes");
+        assert_eq!(phrase, "13:00");
+        assert_eq!(whole_selection("你好", 0, 1, "您"), (0, 1, "您".to_string()));
+    }
+
+    #[test]
+    fn a_trimmed_take_keeps_its_trim_across_the_splice() {
+        // an edit in the middle moves the far end by the length change
+        assert_eq!(cut_after_splice(Some([0.5, 4.5]), 1.0, 2.0, 1.5, 0.5), Some([0.5, 5.0]));
+        // an end the edit reached goes to its edge
+        assert_eq!(cut_after_splice(Some([0.5, 1.5]), 1.0, 2.0, 1.5, 0.5), Some([0.5, 2.5]));
+        assert_eq!(cut_after_splice(None, 1.0, 2.0, 1.5, 0.5), None, "no trim, no cut");
     }
 
     #[test]
