@@ -326,6 +326,11 @@ pub(crate) async fn refresh(root: &Path) -> Result<ChannelState> {
             let json = fetch(&client, url.to_owned()).await?;
             let signature = fetch(&client, format!("{url}.sig")).await?;
             let catalogue = verify(&json, &signature)?;
+            let active = STORE.current();
+            if catalogue.revision == active.catalogue.revision {
+                *STORE.refresh_error.lock().expect("component refresh error") = None;
+                return Ok(active.catalogue.revision);
+            }
             STORE.publish(root, &json, &signature, catalogue)
         };
         match tokio::time::timeout(REFRESH_TIMEOUT, attempt).await {
