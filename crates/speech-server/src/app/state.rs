@@ -40,6 +40,7 @@ pub struct AppState {
 }
 impl AppState {
     pub fn new(repo_root: impl AsRef<Path>) -> Self {
+        crate::components::register_manifest_transform();
         let repo_root = repo_root.as_ref().to_path_buf();
         let workspace = repo_root.join("workspace");
         let _ = std::fs::create_dir_all(&workspace);

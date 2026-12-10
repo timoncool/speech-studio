@@ -135,7 +135,13 @@ impl CatalogueStore {
         let _publication = self.publication.lock().expect("component catalogue publication");
         let dir = cache_dir(root);
         let path = dir.join(PREVIOUS_SNAPSHOT);
-        let bytes = std::fs::read(&path).context("there is no previous verified component catalogue")?;
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                bail!("there is no previous verified component catalogue")
+            }
+            Err(error) => return Err(anyhow::Error::new(error).context("the previous component catalogue cannot be read")),
+        };
         let (json, signature) = snapshot_parts(&bytes)?;
         let catalogue = verify(json, signature).context("the previous component catalogue does not verify")?;
         let active = self.current();
@@ -447,6 +453,7 @@ fn replacement_files(catalogue: &Catalogue, component: &Component) -> Option<Vec
     different.then_some(files)
 }
 
+#[cfg(test)]
 fn apply_to_manifest(catalogue: &Catalogue, mut manifest: Vec<Component>) -> Vec<Component> {
     for component in &mut manifest {
         if let Some(files) = replacement_files(catalogue, component) {
@@ -457,9 +464,9 @@ fn apply_to_manifest(catalogue: &Catalogue, mut manifest: Vec<Component>) -> Vec
     manifest
 }
 
-fn cached_files(catalogue: &Catalogue, component: &Component) -> &'static [FileSpec] {
+fn cached_files(catalogue: &Catalogue, catalogue_key: u64, component: &Component) -> &'static [FileSpec] {
     static CACHE: std::sync::OnceLock<Mutex<BTreeMap<(u64, usize, usize, usize), &'static [FileSpec]>>> = std::sync::OnceLock::new();
-    let key = (catalogue.revision, component.id.as_ptr() as usize, component.files.as_ptr() as usize, component.files.len());
+    let key = (catalogue_key, component.id.as_ptr() as usize, component.files.as_ptr() as usize, component.files.len());
     let cache = CACHE.get_or_init(Default::default);
     if let Some(files) = cache.lock().expect("component override cache").get(&key) {
         return files;
@@ -472,13 +479,27 @@ fn cached_files(catalogue: &Catalogue, component: &Component) -> &'static [FileS
     files
 }
 
+/// Register the catalogue as speech-setup's manifest transform once: every manifest() caller inside
+/// speech-setup then already sees the overrides, and nothing is applied twice.
+pub(crate) fn register_manifest_transform() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| speech_setup::set_manifest_transform(apply_manifest));
+}
+
 /// Apply the active verified catalogue over the built-in setup manifest. Replacement file tables are
 /// leaked once per catalogue revision and built-in file table, not once per status request.
 pub(crate) fn apply_manifest(mut manifest: Vec<Component>) -> Vec<Component> {
     let loaded = current();
+    // The cache key is the content of the catalogue, not its bare revision: a rollback followed by a
+    // re-publication of the same revision number must not be served the older bytes' tables.
+    let catalogue_key = {
+        use sha2::Digest;
+        let digest = sha2::Sha256::digest(&loaded.json);
+        u64::from_le_bytes(digest[..8].try_into().expect("sha256 is 32 bytes"))
+    };
     for component in &mut manifest {
         let before = component.files.as_ptr();
-        let files = cached_files(&loaded.catalogue, component);
+        let files = cached_files(&loaded.catalogue, catalogue_key, component);
         if before != files.as_ptr() {
             component.size = files.iter().map(|file| file.size).sum();
             component.files = files;

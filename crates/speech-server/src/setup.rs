@@ -1,8 +1,10 @@
 pub use speech_setup::*;
 
 /// The setup manifest with the active verified remote catalogue applied over the built-in pins.
+/// The transform is registered into speech-setup itself, so this is manifest() exactly once, not twice.
 pub fn manifest() -> Vec<Component> {
-    crate::components::apply_manifest(speech_setup::manifest())
+    crate::components::register_manifest_transform();
+    speech_setup::manifest()
 }
 
 #[cfg(test)]

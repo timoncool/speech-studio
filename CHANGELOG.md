@@ -8,6 +8,7 @@ release notes on GitHub are taken from the release's section.
 
 ### Added
 
+- **The signed engine and model catalogue is checked and rolled back from the Models page**: the page shows the catalogue revision and the channel state (up to date, updated or offline), a click fetches a signed update of the component list and the downloads follow it at once, and a rollback returns the previous revision when one exists.
 - **Several voices are deleted at once**: the library takes a selection of voices and deletes it after one confirmation — the same for one voice or fifty, which closes the request of #52 and #53.
 
 ### Changed

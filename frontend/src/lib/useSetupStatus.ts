@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type DownloadJob, type SetupStatus } from "./api";
+import { api, getCodedPolled, postCoded, type DownloadJob, type SetupStatus } from "./api";
 import { refreshEngines } from "./engines";
 import { useStore } from "../store";
 
@@ -11,11 +11,32 @@ export function cachedStatus(): SetupStatus | null {
   return lastStatus;
 }
 
+// The signed component catalogue channel as `GET /setup/catalogue` reports it: which revision the downloads
+// follow, whether a check or a rollback can run and why the last refresh failed when it did.
+export type SetupCatalogue = {
+  revision: number;
+  updated_at: string;
+  source: string;
+  can_rollback: boolean;
+  status: string;
+  overrides_count: number;
+  built_in_revision: number;
+  checked_at: number | null;
+  checked_url: string | null;
+  refresh_error: string | null;
+};
+
+// Which catalogue operation an error belongs to — a failed rollback is not a failed update check.
+export type CatalogueError = { op: "load" | "refresh" | "rollback"; message: string };
+
 // Статус «Первого запуска» с фоновой закачкой: пока закачка идёт, опрашиваем /setup/status раз в секунду
 // (прогресс, скорость, ожидание сервера); onSettled — когда идущая закачка завершилась, встала на паузу или упала.
 export function useSetupStatus(onSettled?: (job: DownloadJob, status: SetupStatus) => void, seed?: SetupStatus | null) {
   const [status, setStatus] = useState<SetupStatus | null>(() => seed ?? cachedStatus());
   const [error, setError] = useState<string | null>(null);
+  const [catalogue, setCatalogue] = useState<SetupCatalogue | null>(null);
+  const [catalogueErr, setCatalogueErr] = useState<CatalogueError | null>(null);
+  const [catalogueBusy, setCatalogueBusy] = useState<"refresh" | "rollback" | null>(null);
   const wasRunning = useRef(false);
   const settled = useRef(onSettled);
   useEffect(() => { settled.current = onSettled; }, [onSettled]);
@@ -44,6 +65,28 @@ export function useSetupStatus(onSettled?: (job: DownloadJob, status: SetupStatu
   // Ошибка запроса и показывается (error), и отдаётся вызывающему.
   const refresh = useCallback(() => api.setupStatus().then(apply, (e: unknown) => { fail(e); throw e; }), [apply, fail]);
 
+  // The catalogue revision is read once when the section opens; a failure is shown, not retried in a loop.
+  const loadCatalogue = useCallback(() => {
+    getCodedPolled<SetupCatalogue>("/setup/catalogue").then(
+      (c) => { setCatalogue(c); setCatalogueErr(null); },
+      (e: unknown) => setCatalogueErr({ op: "load", message: e instanceof Error ? e.message : String(e) }),
+    );
+  }, []);
+  useEffect(() => { loadCatalogue(); }, [loadCatalogue]);
+
+  // A refresh or a rollback changes which component versions the downloads follow, so the setup status is
+  // re-read right after — the update marks below light up at once.
+  const runCatalogue = useCallback((op: "refresh" | "rollback") => {
+    setCatalogueBusy(op);
+    setCatalogueErr(null);
+    return postCoded<SetupCatalogue>(`/setup/catalogue/${op}`, {})
+      .then((c) => { setCatalogue(c); return refresh(); })
+      .catch((e: unknown) => setCatalogueErr({ op, message: e instanceof Error ? e.message : String(e) }))
+      .finally(() => setCatalogueBusy(null));
+  }, [refresh]);
+  const refreshCatalogue = useCallback(() => runCatalogue("refresh"), [runCatalogue]);
+  const rollbackCatalogue = useCallback(() => runCatalogue("rollback"), [runCatalogue]);
+
   const downloading = status?.active?.status === "downloading";
   useEffect(() => {
     const load = () => { api.setupStatus().then(apply, fail); };
@@ -62,5 +105,5 @@ export function useSetupStatus(onSettled?: (job: DownloadJob, status: SetupStatu
     refreshEngines();
   }, []);
 
-  return { status, error, refresh, adopt, downloading };
+  return { status, error, refresh, adopt, downloading, catalogue, catalogueErr, catalogueBusy, refreshCatalogue, rollbackCatalogue };
 }

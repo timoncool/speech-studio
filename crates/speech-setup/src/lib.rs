@@ -45,7 +45,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -977,6 +977,15 @@ const SUPERTONIC3_MARKERS: &[Marker] = &[
 ];
 
 
+/// The host program's transform of the built-in manifest (the signed remote catalogue's overrides),
+/// applied once here so every internal caller — fetch_components, check_space, windows_downloads —
+/// sees the same pins without a copy of the loader.
+static MANIFEST_TRANSFORM: RwLock<Option<fn(Vec<Component>) -> Vec<Component>>> = RwLock::new(None);
+
+pub fn set_manifest_transform(f: fn(Vec<Component>) -> Vec<Component>) {
+    *MANIFEST_TRANSFORM.write().expect("manifest transform lock") = Some(f);
+}
+
 /// Полный список компонентов. Порядок = порядок показа в панели «Первый запуск».
 pub fn manifest() -> Vec<Component> {
     let mut all = vec![
@@ -1781,7 +1790,10 @@ pub fn manifest() -> Vec<Component> {
     if cfg!(target_os = "macos") {
         all.retain(|c| !matches!(c.id, "nvidia-driver" | "drama3") && (c.delivery != Delivery::Download || !c.files.is_empty()));
     }
-    all
+    match *MANIFEST_TRANSFORM.read().expect("manifest transform lock") {
+        Some(f) => f(all),
+        None => all,
+    }
 }
 
 /// A component as the README tables name it: its id, how much it is needed and its files.
