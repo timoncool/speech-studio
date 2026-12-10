@@ -106,7 +106,8 @@ function indexByIdentity(values: readonly unknown[]): Map<string, unknown> | nul
 
 /** The order of the identities both lists share: equal means the person did not reorder the array. */
 function sameOrder(before: readonly string[], cur: readonly string[]): boolean {
-  const common = new Set(before.filter((key) => cur.includes(key)));
+  const present = new Set(cur);
+  const common = new Set(before.filter((key) => present.has(key)));
   const beforeCommon = before.filter((key) => common.has(key));
   const curCommon = cur.filter((key) => common.has(key));
   return beforeCommon.length === curCommon.length && beforeCommon.every((key, at) => key === curCommon[at]);
@@ -188,6 +189,19 @@ function mergeArray(before: readonly unknown[], cur: readonly unknown[], read: r
     const key = keyOf(item);
     if (!key || old.has(key) || local.has(key) || out.some((present) => keyOf(present) === key)) continue;
     if (!belongsHere(idOf(item))) continue;
+    // a chapter the server added anew may keep the blocks of a chapter it replaced (a rebuilt book): their identities
+    // still name the locally edited blocks, so they are merged before the chapter is copied
+    if (objectLike(item) && Array.isArray(item.blocks) && idOf(item)) {
+      const chapter = idOf(item)!;
+      const blocks = item.blocks.map((block) => {
+        const id = idOf(block);
+        const localBlock = id ? context.cur.get(id) : undefined;
+        if (!id || localBlock === undefined || context.destination.get(id) !== chapter) return block;
+        return mergeValue(context.before.get(id), localBlock, block, context);
+      });
+      out.splice(afterNeighbour(read, item) + 1, 0, { ...item, blocks });
+      continue;
+    }
     out.splice(afterNeighbour(read, item) + 1, 0, item);
   }
   return out;
@@ -236,5 +250,6 @@ function mergeValue(before: unknown, cur: unknown, read: unknown, context: Merge
   }
   return cur;
 }
+
 
 

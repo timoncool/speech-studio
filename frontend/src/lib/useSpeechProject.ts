@@ -253,7 +253,12 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
         // a conflicted transcript cannot be written over the newer one: reload is the way out, not another PUT
         if (writeBlocked.current) return;
         // a save created while this window's own job save waits to be merged carries the pre-job state too
-        if (mergeMissed.current || rebaseWanted.current) { mergeMissed.current = true; missed.current = true; return; }
+        // a save made while the merged read is on its way cannot see its result: keep it behind the read phase
+        if (mergeMissed.current || rebaseWanted.current || (rebase.current && rebaseReading.current)) {
+            mergeMissed.current = true;
+            missed.current = true;
+            return;
+        }
         // the revision is read when the save starts: an earlier save of this chain may have raised it since the snapshot
         const base = baseRev.current;
         setSaving(true);
@@ -301,10 +306,15 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
         } finally { setSaving(false); }
       } finally {
         busy.current -= 1;
-        if (busy.current === 0 && missed.current && timer.current === null && !failed.current) {
+        // a failed PUT must not block the merged read that preserves its dirty state: only a plain read has to wait for a
+        // successful save
+        if (busy.current === 0 && timer.current === null && (mergeMissed.current || (missed.current && !failed.current))) {
           missed.current = false;
-          if (mergeMissed.current) reloadMerged();
-          else load();
+          if (mergeMissed.current) {
+            failed.current = false;
+            failure.current = null;
+            reloadMerged();
+          } else load();
         }
       }
     });
@@ -356,9 +366,18 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     timer.current = window.setTimeout(() => { void save(); }, SAVE_DELAY);
   }, [save]);
   useEffect(() => () => {
-    // the last edit still waits for its debounce: it is saved on leaving, as this window always did
+    // the last edit still waits for its debounce, or a merged read that would reconcile it cannot finish after leaving:
+    // the edited state is saved on leaving, as this window always did
     finalFlush.current = true;
-    if (timer.current) { window.clearTimeout(timer.current); void save(); }
+    if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
+    if (rebase.current || rebaseWanted.current) {
+      rebase.current = false;
+      rebaseReading.current = false;
+      rebaseWanted.current = false;
+      mergeMissed.current = false;
+      if (rebaseTimer.current) { window.clearTimeout(rebaseTimer.current); rebaseTimer.current = null; }
+    }
+    if (latest.current) void save();
   }, [save]);
 
   const edit = useCallback((change: (p: T) => T) => {
@@ -492,6 +511,7 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
 
   return { project, error, saving, edit, undo, redo, canUndo: history.undo > 0, canRedo: history.redo > 0, reload: load, clearHistory, install, replace, flush: save, flushStrict };
 }
+
 
 
 

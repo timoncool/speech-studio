@@ -214,6 +214,9 @@ export function mergeListenRead(before: ListenProject, cur: ListenProject, read:
     name: mergeRead(base.name, cur.name, read.name),
     settings: mergeRead(base.settings, cur.settings, read.settings),
     speakers: mergeRead(base.speakers, cur.speakers, read.speakers),
+    // correction rules and the reference text do not belong to one recognition: local edits of them survive a new run
+    fixes: mergeRead(base.fixes, cur.fixes, read.fixes),
+    reference: mergeRead(base.reference, cur.reference, read.reference),
   });
   if (generation(before) !== generation(read)) {
     return lineEdits ? { project: cur, conflict: replaced } : { project: metadata(before) };
@@ -223,6 +226,7 @@ export function mergeListenRead(before: ListenProject, cur: ListenProject, read:
   if (serverLines && lineEdits) return { project: cur, conflict: replaced };
   return { project: mergeRead(before, cur, read) };
 }
+
 
 
 

@@ -274,7 +274,14 @@ pub async fn replace_text(State(st): State<AppState>, AxPath(pid): AxPath<String
         return refuse(StatusCode::BAD_REQUEST, "bad_project", t!("speech-text-required"));
     };
     let text = text.to_string();
-    let split = body.get("split").and_then(Value::as_str).unwrap_or("paragraphs").to_string();
+    // the default split is for an omitted option only: a supplied value of another type is refused, not silently replaced
+    let split = match body.get("split") {
+        None => "paragraphs".to_string(),
+        Some(Value::String(split)) => split.clone(),
+        Some(other) => {
+            return refuse(StatusCode::BAD_REQUEST, "bad_project", t!("speech-split-unknown", split = other.to_string()))
+        }
+    };
     if !["paragraphs", "blank", "lines"].contains(&split.as_str()) {
         return refuse(StatusCode::BAD_REQUEST, "bad_project", t!("speech-split-unknown", split = split.clone()));
     }
