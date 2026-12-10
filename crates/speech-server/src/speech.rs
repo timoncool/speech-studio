@@ -30,6 +30,7 @@ mod naming;
 mod storage;
 mod validation;
 pub(crate) use crate::platform::workspace::project_file as project_path;
+pub(crate) use project::KIND;
 pub(crate) use preparation::voice_tag;
 pub(crate) use live::{playback_level, rms};
 pub(crate) use say::is_echo;

@@ -61,10 +61,16 @@ struct EntriesBody {
 /// спрашивает его отдельно, когда окно словаря открыто: словарь бывает в сотню тысяч записей.
 async fn get_project_dictionary(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Response {
     let ws = st.workspace.clone();
-    let done = joined(tokio::task::spawn_blocking(move || crate::speech::load(&ws, &pid).map(|project| project.dictionary)).await);
+    let done = joined(
+        tokio::task::spawn_blocking(move || -> Result<Vec<Entry>, (StatusCode, String)> {
+            project_exists(&ws, &pid)?;
+            crate::speech::load(&ws, &pid).map(|project| project.dictionary).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))
+        })
+        .await,
+    );
     match done {
         Ok(Ok(entries)) => Json(EntriesResponse { entries }).into_response(),
-        Ok(Err(e)) => refuse(StatusCode::NOT_FOUND, "no_project", e),
+        Ok(Err((status, e))) => dictionary_failure(status, e),
         Err(r) => r,
     }
 }
@@ -77,12 +83,45 @@ async fn put_project_dictionary(State(st): State<AppState>, AxPath(pid): AxPath<
     let entries = body.entries;
     let saved = entries.clone();
     let ws = st.workspace.clone();
-    let done = joined(tokio::task::spawn_blocking(move || crate::speech::edit(&ws, &pid, |project| project.dictionary = entries)).await);
+    let done = joined(
+        tokio::task::spawn_blocking(move || -> Result<(), (StatusCode, String)> {
+            project_exists(&ws, &pid)?;
+            crate::speech::edit(&ws, &pid, |project| project.dictionary = entries)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))
+        })
+        .await,
+    );
     match done {
         Ok(Ok(())) => Json(EntriesResponse { entries: saved }).into_response(),
-        Ok(Err(e)) => refuse(StatusCode::NOT_FOUND, "no_project", e),
+        Ok(Err((status, e))) => dictionary_failure(status, e),
         Err(r) => r,
     }
+}
+
+/// Проект, о котором спрашивает маршрут словаря: id, не называющий проект, — 404 `no_project`, а проект или его
+/// отдельный словарь, который не читается, — 500.
+fn project_exists(workspace: &std::path::Path, pid: &str) -> Result<(), (StatusCode, String)> {
+    let missing = || (StatusCode::NOT_FOUND, t!("speech-no-project", pid = pid.to_string()));
+    if !crate::platform::workspace::is_pid(pid) {
+        return Err(missing());
+    }
+    let file = crate::speech::project_path(workspace, pid);
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(missing()),
+        Err(e) => return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("{}: {e}", file.display()))),
+    };
+    let project: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{}: {e}", file.display())))?;
+    if project.get("kind").and_then(serde_json::Value::as_str) != Some(crate::speech::KIND) {
+        return Err(missing());
+    }
+    Ok(())
+}
+
+fn dictionary_failure(status: StatusCode, detail: String) -> Response {
+    let code = if status == StatusCode::NOT_FOUND { "no_project" } else { "dictionary_failed" };
+    refuse(status, code, detail)
 }
 
 /// PUT /dictionary — заменить глобальный словарь целиком (порядок записей — порядок срабатывания).
@@ -384,5 +423,27 @@ mod tests {
         let (_, listed) = send(&app, local("GET", "/projects/proj1/dictionary", json!({}))).await;
         assert_eq!(listed["entries"].as_array().unwrap().len(), 1, "проект без словаря не стирает сохранённый словарь");
         assert_eq!(listed["entries"][0]["id"], "e2");
+    }
+
+    #[tokio::test]
+    async fn dictionary_routes_tell_a_missing_project_from_a_broken_dictionary() {
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new(root.path());
+        let ws = state.workspace.clone();
+        let mut project = crate::speech::from_text("P", "Hello", "Narrator");
+        project.dictionary.clear();
+        std::fs::create_dir_all(ws.join("broken1")).unwrap();
+        std::fs::write(crate::speech::project_path(&ws, "broken1"), serde_json::to_vec(&project).unwrap()).unwrap();
+        std::fs::write(ws.join("broken1").join("dictionary.json"), "{ not json").unwrap();
+        let app = router().with_state(state);
+        for (method, uri, body, expected) in [
+            ("GET", "/projects/absent1/dictionary", Value::Null, (StatusCode::NOT_FOUND, "no_project")),
+            ("PUT", "/projects/absent1/dictionary", json!({ "entries": [] }), (StatusCode::NOT_FOUND, "no_project")),
+            ("GET", "/projects/broken1/dictionary", Value::Null, (StatusCode::INTERNAL_SERVER_ERROR, "dictionary_failed")),
+            ("PUT", "/projects/broken1/dictionary", json!({ "entries": [] }), (StatusCode::INTERNAL_SERVER_ERROR, "dictionary_failed")),
+        ] {
+            let (status, error) = send(&app, request(method, uri, body)).await;
+            assert_eq!((status, error["error"].as_str().unwrap_or_default()), expected, "{method} {uri}: {error}");
+        }
     }
 }
