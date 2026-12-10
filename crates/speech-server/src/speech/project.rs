@@ -46,7 +46,8 @@ pub struct Take {
     /// Текст блока, по которому озвучен дубль: к нему можно вернуться вместе с дублем.
     pub text: String,
     /// Что в дубле слышно: `text` после подготовки и проекции движка, без разметки — транскрипт рефа продолжения, чтобы
-    /// смена движка блока не перечитывала уже озвученное.
+    /// смена движка блока не перечитывала уже озвученное. Пусто у дублей старых проектов: такой дубль продолжением не
+    /// служит, ведь собрать его транскрипт по нынешним правилам нельзя.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub spoken: String,
     pub direction: String,
@@ -759,7 +760,9 @@ pub fn from_files(name: &str, files: &[(String, String)], narrator: &str) -> Spe
     SpeechProject { name: name.to_string(), created: now(), chapters: vec![Chapter { id: new_id(), title: String::new(), blocks }], ..Default::default() }
 }
 
-/// Блок, чей дубль служит рефом продолжения: ближайший видимый выше с тем же голосом и выбранным дублем.
+/// Блок, чей дубль служит рефом продолжения: ближайший видимый выше с тем же голосом и выбранным дублем, что записал
+/// слова, сказанные в дубле. Дубль без этой записи (озвученный до её появления) рефом не служит: транскрипт пришлось
+/// бы собрать по нынешним правилам текста, а они могли смениться с тех пор, как дубль озвучен.
 pub fn continuation_source<'a>(project: &'a SpeechProject, b: &Block) -> Option<(&'a Block, &'a Take)> {
     if !project.settings.continuation {
         return None;
@@ -767,12 +770,13 @@ pub fn continuation_source<'a>(project: &'a SpeechProject, b: &Block) -> Option<
     let voice = project.voice_of(b);
     let blocks: Vec<&Block> = project.blocks().collect();
     let at = blocks.iter().position(|x| x.id == b.id)?;
-    blocks[..at]
+    let src = blocks[..at]
         .iter()
         .rev()
         .filter(|x| !x.hidden && !says_nothing(&x.text))
-        .find(|x| project.voice_of(x) == voice)
-        .and_then(|x| x.active.and_then(|n| x.takes.iter().find(|t| t.n == n)).map(|t| (*x, t)))
+        .find(|x| project.voice_of(x) == voice)?;
+    let take = src.active.and_then(|n| src.takes.iter().find(|t| t.n == n))?;
+    (!take.spoken.trim().is_empty()).then_some((*src, take))
 }
 
 /// Ключ синтеза блока: всё, от чего зависит звук. `engine` — движок и его модель с квантом.

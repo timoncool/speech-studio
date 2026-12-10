@@ -396,7 +396,7 @@ fn synth_block_with(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Blo
     }
     let reference = match (own_ref, continued, voice.as_deref().filter(|_| clones)) {
         (Some(r), _, _) => Some(own_reference(&p.workspace.join(pid), r, limit)?),
-        (None, Some((src, take)), _) => Some(continuation_ref(&takes_dir(p, pid), take, &take_transcript(p, project, src, take, entries)?)?),
+        (None, Some((_, take)), _) => Some(continuation_ref(&takes_dir(p, pid), take, take.spoken.trim())?),
         (None, None, Some(v)) => Some(crate::voices::prepare_reference(&p.voices_dir, v, limit, n)?),
         (None, None, None) => None,
     };
@@ -660,30 +660,6 @@ fn continuation_ref(takes: &Path, take: &sp::Take, transcript: &str) -> Result<(
     }
     let said = transcript.trim().to_string();
     Ok((wav, (!said.is_empty()).then_some(said)))
-}
-
-/// What a take's audio says: the words recorded on the take when it was voiced, so a block whose engine or voice changed
-/// since does not read the take's audio as what its new engine would make of the text.
-fn take_transcript(p: &SpeechPaths, project: &SpeechProject, b: &Block, take: &Take, entries: &[crate::text::pron_dict::Entry]) -> Result<String, String> {
-    if !take.spoken.trim().is_empty() {
-        return Ok(take.spoken.clone());
-    }
-    // a take older than the record: project it with the engine it names — the visible words for a cloud provider, the
-    // adapter output for a local engine — the way that engine read the text it was given
-    let lang = project.lang_of(b);
-    let engine = take_engine(project, b, take);
-    let voice = project.voice_of(b);
-    let stress = project.settings.auto_stress && crate::engines::stress::is_russian(&take.text, lang);
-    let prepared = preparation::prepare(&take.text, &prep_opts(p, project, lang, engine, voice.as_deref(), entries, stress)).map_err(|e| t!("stress-failed", detail = e))?;
-    let spoken = if crate::engines::is_cloud(engine) { cloud_visible(&prepared) } else { prepared.engine_text };
-    Ok(stx::visible(&spoken))
-}
-
-/// The engine a take was voiced with, from the tag recorded on it (`higgs:q8_0`, `google:gemini-2.5-flash:Zephyr`); a
-/// take that names no engine the app has is read with the block's engine.
-fn take_engine<'a>(project: &'a SpeechProject, b: &'a Block, take: &'a Take) -> &'a str {
-    let named = take.engine.split(':').next().unwrap_or_default();
-    if crate::engines::get(named).is_some() { named } else { project.engine_of(b) }
 }
 
 /// Фраза в темпе `rate` (atempo ffmpeg, как подгонка длины в Dub): высота голоса не меняется.
@@ -2791,41 +2767,27 @@ mod tests {
         assert_eq!(loudness("off"), None);
     }
 
-    /// A take's audio is read as the words it was voiced from, not as what the block's engine says today: a Higgs take
-    /// in a block switched to Drama keeps the remark its audio speaks.
+    /// A continuation reads the words recorded on the take when it was voiced, never its text projected under today's
+    /// rules: a dictionary rule added since would put into the transcript words the audio does not say. A take voiced
+    /// before the record says nothing of what its audio spoke and does not continue the block.
     #[test]
-    fn a_continuation_transcript_uses_the_engine_the_take_was_voiced_with() {
-        let work = tempfile::tempdir().unwrap();
-        let p = SpeechPaths { repo_root: work.path().into(), workspace: work.path().join("ws"), voices_dir: work.path().join("voices"), models_root: work.path().join("models") };
-        let mut project = sp::from_text("Книга", "He said (with a smirk) it was fine.", "n");
+    fn a_continuation_reads_the_words_recorded_on_the_take() {
+        let block = |id: &str, text: &str| Block { id: id.into(), speaker: "A".into(), text: text.into(), ..Default::default() };
+        let mut project = SpeechProject::default();
         project.settings.lang = "en".into();
-        project.settings.engine = crate::engines::models::DRAMA_TTS.into();
-        let b = project.chapters[0].blocks[0].clone();
-        let entries = dictionary(&p, &project);
-        let said = "He said (with a smirk) it was fine.";
-        let take = Take { n: 1, text: b.text.clone(), engine: "higgs:q8_0".into(), spoken: said.into(), ..Default::default() };
-        assert_eq!(take_transcript(&p, &project, &b, &take, &entries).unwrap(), said);
-        // a take older than the record is projected with the engine it names, not with the block's new one
-        let old = Take { n: 1, text: b.text.clone(), engine: "higgs:q8_0".into(), ..Default::default() };
-        assert_eq!(take_transcript(&p, &project, &b, &old, &entries).unwrap(), said);
-    }
-
-    /// A Drama take is voiced without the remark in brackets; its recorded words leave the remark out, and an old Drama
-    /// take is projected as Drama even when its block now speaks with an engine that would keep the remark.
-    #[test]
-    fn a_continuation_transcript_leaves_out_a_remark_the_drama_take_does_not_say() {
-        let work = tempfile::tempdir().unwrap();
-        let p = SpeechPaths { repo_root: work.path().into(), workspace: work.path().join("ws"), voices_dir: work.path().join("voices"), models_root: work.path().join("models") };
-        let mut project = sp::from_text("Книга", "He said (with a smirk) it was fine.", "n");
-        project.settings.lang = "en".into();
-        let b = project.chapters[0].blocks[0].clone();
-        let entries = dictionary(&p, &project);
-        let take = Take { n: 1, text: b.text.clone(), engine: crate::engines::models::DRAMA_TTS.into(), spoken: "He said it was fine.".into(), ..Default::default() };
-        let said = take_transcript(&p, &project, &b, &take, &entries).unwrap();
-        assert_eq!(said, "He said it was fine.");
-        assert!(!said.contains("(with a smirk)"), "the cue is not in the take's audio: {said}");
-        let old = Take { n: 1, text: b.text.clone(), engine: crate::engines::models::DRAMA_TTS.into(), ..Default::default() };
-        assert_eq!(take_transcript(&p, &project, &b, &old, &entries).unwrap(), "He said it was fine.");
+        project.settings.continuation = true;
+        project.dictionary.push(crate::text::pron_dict::Entry { id: "rule".into(), enabled: true, find: "Alice".into(), say: "Maria".into(), ..Default::default() });
+        project.chapters = vec![sp::Chapter { id: "c".into(), title: String::new(), blocks: vec![block("a", "Hello Alice."), block("b", "Good night.")] }];
+        let second = project.chapters[0].blocks[1].clone();
+        // a take voiced before the app kept what its audio says: today's `Alice → Maria` rule would make a transcript its
+        // audio never spoke
+        project.chapters[0].blocks[0].takes.push(Take { n: 1, text: "Hello Alice.".into(), ..Default::default() });
+        project.chapters[0].blocks[0].active = Some(1);
+        assert_eq!(sp::continuation_source(&project, &second), None, "a take with no recorded words cannot continue");
+        // with its words recorded the take continues the block with exactly them
+        project.chapters[0].blocks[0].takes[0].spoken = "Hello Alice.".into();
+        let (src, take) = sp::continuation_source(&project, &second).expect("the recorded take continues the block");
+        assert_eq!((src.id.as_str(), take.spoken.as_str()), ("a", "Hello Alice."));
     }
 
     /// A Drama take voiced before the adapter revision no longer matches its block's key: the remark the adapter now

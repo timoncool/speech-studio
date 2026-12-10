@@ -119,7 +119,8 @@ pub fn plan_from(alignment: &str, source: &str, lang: &str, check: &Check, durat
 
 /// The same, with the projection already cut per source sentence: one entry for each source sentence, exactly the words
 /// the engine was given for it. A cue removed from the start of one sentence therefore does not shift the next one, and a
-/// damaged sentence is revoiced from its own written sentence.
+/// damaged sentence is revoiced from its own written sentence. A sentence whose projection has nothing to say — a remark
+/// in brackets alone, say — is only cut: voicing it again would give an empty piece, not a mended take.
 pub fn plan_projected(source: &str, alignment: &[String], lang: &str, check: &Check, duration: f64, pause: f64) -> Plan {
     let sentences: Vec<String> = crate::speech::text::sentences(source).into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
     let mut plan = Plan { sentences, ..Default::default() };
@@ -160,10 +161,23 @@ pub fn plan_projected(source: &str, alignment: &[String], lang: &str, check: &Ch
         plan.whole = true;
         return plan;
     }
+    // a sentence the engine is given nothing for cannot be voiced again: what was heard where it says nothing is cut out
+    let silent = |k: usize| !alignment[k].chars().any(char::is_alphanumeric);
+    let mut revoiced = 0usize;
     for k in (0..count).filter(|&k| bad[k]) {
         let mine: Vec<usize> = (0..h.len()).filter(|&j| owner[j] == Some(k)).collect();
         let before = h.iter().enumerate().filter(|(j, _)| owner[*j].is_some_and(|o| o < k)).map(|(_, w)| w.end).fold(0.0, f64::max);
         let after = h.iter().enumerate().filter(|(j, _)| owner[*j].is_some_and(|o| o > k)).map(|(_, w)| w.start).fold(duration, f64::min);
+        if silent(k) {
+            if let (Some(&f), Some(&l)) = (mine.first(), mine.last()) {
+                let from = (h[f].start - MARGIN).max(before).max(0.0);
+                let to = (h[l].end + MARGIN).min(after).min(duration);
+                if to > from {
+                    plan.edits.push(Edit::Cut { from, to });
+                }
+            }
+            continue;
+        }
         let (a, z) = match (mine.first(), mine.last()) {
             (Some(&f), Some(&l)) => (h[f].start, h[l].end),
             _ => (before, before),
@@ -171,8 +185,9 @@ pub fn plan_projected(source: &str, alignment: &[String], lang: &str, check: &Ch
         let from = (a - MARGIN).max(before).max(0.0);
         let to = if k + 1 == count { duration } else { (z + MARGIN).min(after).min(duration) };
         plan.edits.push(Edit::Revoice { sentence: k, from, to });
+        revoiced += 1;
     }
-    if plan.edits.len() == count {
+    if revoiced == count {
         plan.edits.clear();
         plan.whole = true;
         return plan;
@@ -268,6 +283,28 @@ mod tests {
         assert!(plan("Привет. Как дела?", "ru", &c, 1.0, 0.0).whole);
         let c = check(&[("превет.", 0.0, 0.5)], false, &[]);
         assert!(plan("Привет.", "ru", &c, 1.0, 0.0).whole);
+    }
+
+    #[test]
+    fn a_sentence_with_nothing_to_say_is_cut_out_and_not_voiced_again() {
+        // Drama takes the remark in brackets off, so the first sentence's projection is empty; recognition heard words
+        // in the take where it says nothing (a hallucinated introduction)
+        let source = "(with a smirk). Hello there. Good night.";
+        let projection = ["".to_string(), "Hello there.".to_string(), "Good night.".to_string()];
+        let c = check(
+            &[("with", 0.0, 0.2), ("a", 0.2, 0.3), ("smirk.", 0.3, 0.6), ("hello", 0.8, 1.1), ("there.", 1.1, 1.4), ("good", 1.6, 1.9), ("night.", 1.9, 2.2)],
+            false,
+            &[],
+        );
+        let p = plan_projected(source, &projection, "en", &c, 2.2, 0.0);
+        assert!(!p.whole);
+        match p.edits.as_slice() {
+            [Edit::Cut { from, to }] => {
+                assert_eq!(*from, 0.0);
+                assert!((to - 0.68).abs() < 1e-9, "{to}");
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
