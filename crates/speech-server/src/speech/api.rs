@@ -271,7 +271,8 @@ pub async fn delete(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> 
     if !dir.join("project.json").is_file() {
         return refuse(StatusCode::NOT_FOUND, "no_project", t!("speech-no-project", pid = pid));
     }
-    match joined(tokio::task::spawn_blocking(move || trash::delete(&dir).map_err(|e| e.to_string())).await) {
+    let (pid2, dir2) = (pid.clone(), dir.clone());
+    match joined(tokio::task::spawn_blocking(move || crate::speech::with_writer(&pid2, || trash::delete(&dir2).map_err(|e| e.to_string()))).await) {
         Ok(Ok(())) => {
             let by = crate::app::current_actor();
             crate::app::publish(json!({ "changed": "project", "pid": pid, "deleted": true, "by": by }));
@@ -291,7 +292,8 @@ pub async fn restore(State(st): State<AppState>, AxPath(pid): AxPath<String>) ->
     if dir.join("project.json").is_file() {
         return refuse(StatusCode::CONFLICT, "project_exists", t!("speech-restore-exists"));
     }
-    let res = joined(tokio::task::spawn_blocking(move || restore_from_bin(&dir)).await);
+    let (pid2, dir2) = (pid.clone(), dir.clone());
+    let res = joined(tokio::task::spawn_blocking(move || crate::speech::with_writer(&pid2, || restore_from_bin(&dir2))).await);
     match res {
         Ok(Ok(())) => {
             let by = crate::app::current_actor();

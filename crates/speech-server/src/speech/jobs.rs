@@ -1000,8 +1000,17 @@ fn take_language(project: &SpeechProject, b: &Block) -> String {
     Some(crate::text::prep::block_lang(&b.text, project.lang_of(b))).filter(|l| !l.is_empty()).unwrap_or_else(|| "auto".into())
 }
 
+/// What a check did: the blocks whose checked take failed, and those whose script or key changed while the audio was
+/// checked, so their verdict was discarded instead of being saved on another script.
+pub(crate) struct CheckOutcome {
+    pub failed: Vec<String>,
+    /// Blocks whose script changed while the audio was checked: the kept-recording job on top of this branch reads it.
+    #[allow(dead_code)]
+    pub skipped: Vec<String>,
+}
+
 /// `recognise` checks the text by recognition whatever the project's settings say.
-fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, recognise: bool, adopt: bool, progress: &dyn Fn(Value)) -> Result<Vec<String>, String> {
+fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, recognise: bool, adopt: bool, progress: &dyn Fn(Value)) -> Result<CheckOutcome, String> {
     tts_host::make_room();
     let settings = crate::speech::load(&p.workspace, pid)?.settings;
     let asr_on = recognise || settings.qc.asr_check || settings.qc.takes > 1;
@@ -1035,13 +1044,15 @@ fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, re
     };
     let mut refs: BTreeMap<String, Vec<f32>> = BTreeMap::new();
     let mut failed = Vec::new();
+    let mut skipped = Vec::new();
     for (i, (id, takes)) in made.iter().enumerate() {
         progress(json!({ "type": "progress", "stage": "speech_qc", "msg": t!("speech-qc-block", n = (i + 1) as i64, total = made.len() as i64), "pct": (i * 100 / made.len().max(1)) as i64 }));
         let project = crate::speech::load(&p.workspace, pid)?;
         let Some(b) = project.blocks().find(|b| &b.id == id).cloned() else { continue };
-        // the script and key this check is computed for: a block edited while the audio is checked gets no verdict from it
+        // the script and key this check is computed for: a block edited while the audio is checked gets no verdict from it,
+        // and its failure is not reported as a verdict on the script that replaced it
         let checked_text = b.text.clone();
-        let checked_key = keys(p, &project).remove(id).unwrap_or_default();
+        let checked_key = key_for_text(p, &project, &b, &b.text);
         let lang = take_language(&project, &b);
         let strictness = project.settings.qc.strictness.clone();
         let voice = project.voice_of(&b).filter(|v| preset_of(project.engine_of(&b), Some(v)).is_none());
@@ -1134,11 +1145,11 @@ fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, re
             checks.push((*n, check));
         }
         let rank = |c: &crate::audio::qc::Check| (!c.ok(), c.wer, -c.similarity.unwrap_or(0.0));
-        let bad = crate::speech::edit(&p.workspace, pid, |fresh| {
-            let current_key = keys(p, fresh).remove(id).unwrap_or_default();
+        let outcome = crate::speech::edit(&p.workspace, pid, |fresh| {
+            let current_key = fresh.blocks().find(|b| b.id.as_str() == id.as_str()).map(|b| key_for_text(p, fresh, b, &b.text)).unwrap_or_default();
             let block = fresh.block_mut(id)?;
             if block.text != checked_text || current_key != checked_key {
-                return None;
+                return Some((false, true));
             }
             for (n, c) in &checks {
                 if let Some(t) = block.takes.iter_mut().find(|t| t.n == *n) {
@@ -1150,13 +1161,15 @@ fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, re
             if adopt && block.pinned.is_none() {
                 block.active = Some(best.0);
             }
-            Some(!best.1.ok())
+            Some((!best.1.ok(), false))
         })?;
-        if bad == Some(true) {
-            failed.push(id.clone());
+        match outcome {
+            Some((true, _)) => failed.push(id.clone()),
+            Some((_, true)) => skipped.push(id.clone()),
+            _ => {}
         }
     }
-    Ok(failed)
+    Ok(CheckOutcome { failed, skipped })
 }
 
 /// Задача озвучки проекта: свой запрос, затем всё, что встало в очередь, пока она шла.
@@ -1376,7 +1389,7 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
     }
     let mut qc_failed = Vec::new();
     if checking && !made.is_empty() {
-        qc_failed = check_takes(p, pid, &made, false, true, progress)?;
+        qc_failed = check_takes(p, pid, &made, false, true, progress)?.failed;
         if random_seed && !qc_failed.is_empty() {
             let mut again: BTreeMap<String, Vec<u32>> = BTreeMap::new();
             for id in &qc_failed {
@@ -1385,7 +1398,7 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
                 }
             }
             if !again.is_empty() {
-                qc_failed = check_takes(p, pid, &again, false, true, progress)?;
+                qc_failed = check_takes(p, pid, &again, false, true, progress)?.failed;
             }
         }
         mark_checked(p, pid, &qc_failed, &qc_failed)?;
@@ -1714,7 +1727,7 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
             add_take(fresh, p, pid, id, &old, &out, sr, key, "patch", b.text.clone(), None, true)
         })??
     };
-    let failed = check_takes(p, pid, &BTreeMap::from([(id.to_string(), vec![n])]), true, false, progress)?;
+    let failed = check_takes(p, pid, &BTreeMap::from([(id.to_string(), vec![n])]), true, false, progress)?.failed;
     let rank = |c: &crate::audio::qc::Check| (!c.ok(), c.wer, c.issues.len());
     let kept = crate::speech::edit(&p.workspace, pid, |fresh| {
         let block = fresh.block_mut(id)?;
@@ -2230,7 +2243,7 @@ pub fn check_ready(p: &SpeechPaths, pid: &str, ids: Option<&[String]>, progress:
             wanted.then(|| (b.id.clone(), vec![take.n]))
         })
         .collect();
-    let failed = if made.is_empty() { Vec::new() } else { check_takes(p, pid, &made, true, true, progress)? };
+    let failed = if made.is_empty() { Vec::new() } else { check_takes(p, pid, &made, true, true, progress)?.failed };
     mark_checked(p, pid, &made.keys().cloned().collect::<Vec<_>>(), &failed)?;
     Ok(json!({ "checked": made.len(), "failed": failed }))
 }

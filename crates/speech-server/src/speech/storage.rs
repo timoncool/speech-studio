@@ -41,17 +41,29 @@ pub fn save(workspace: &Path, pid: &str, project: &SpeechProject) -> Result<(), 
 
 /// Only callers of `edit` share this read-modify-write lock; direct saves do not take it.
 pub fn edit<R>(workspace: &Path, pid: &str, change: impl FnOnce(&mut SpeechProject) -> R) -> Result<R, String> {
-    static WRITERS: LazyLock<std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::Mutex<()>>>>> =
-        LazyLock::new(Default::default);
-    let lock = WRITERS
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .entry(pid.to_string())
-        .or_default()
-        .clone();
+    let lock = writer_lock(pid);
     let _turn = lock.lock().unwrap_or_else(|p| p.into_inner());
     let mut project = load(workspace, pid)?;
     let out = change(&mut project);
     save(workspace, pid, &project)?;
     Ok(out)
+}
+
+/// Run `work` under the same per-project writer lock as `edit`: a project moved away (deleted, restored) cannot be recreated
+/// by a save whose transaction loaded it before the move, and the move waits for a running transaction to finish.
+pub fn with_writer<T>(pid: &str, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let lock = writer_lock(pid);
+    let _turn = lock.lock().unwrap_or_else(|p| p.into_inner());
+    work()
+}
+
+fn writer_lock(pid: &str) -> std::sync::Arc<std::sync::Mutex<()>> {
+    static WRITERS: LazyLock<std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::Mutex<()>>>>> =
+        LazyLock::new(Default::default);
+    WRITERS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .entry(pid.to_string())
+        .or_default()
+        .clone()
 }
