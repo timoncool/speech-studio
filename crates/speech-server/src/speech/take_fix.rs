@@ -146,6 +146,15 @@ fn expected_spans(text: &str) -> Vec<(String, usize, usize)> {
         }
     }
     flush(&mut out, &mut word, start, text.chars().count());
+    // a stress marker attached to a word is no word of its own, but it is part of the pronunciation instruction of that
+    // word: the range and the phrase placed over it must carry the marker too
+    let chars: Vec<char> = text.chars().collect();
+    let vowel = |c: char| matches!(c, 'А' | 'а' | 'Е' | 'е' | 'Ё' | 'ё' | 'И' | 'и' | 'О' | 'о' | 'У' | 'у' | 'Ы' | 'ы' | 'Э' | 'э' | 'Ю' | 'ю' | 'Я' | 'я' | 'A' | 'a' | 'E' | 'e' | 'I' | 'i' | 'O' | 'o' | 'U' | 'u' | 'Y' | 'y');
+    for w in &mut out {
+        if w.1 > 0 && chars[w.1 - 1] == '+' && chars.get(w.1).is_some_and(|c| vowel(*c)) {
+            w.1 -= 1;
+        }
+    }
     out
 }
 
@@ -230,9 +239,16 @@ pub fn span(text: &str, check: &Check, duration: f64, from: usize, to: usize) ->
     let suffix: String = text.chars().skip(to).collect();
     let silent_suffix = !suffix.chars().any(|c| c.is_alphanumeric() || matches!(c, '<' | '[' | '*' | '+'));
     let reaches_end = selected.contains(&(e.len() - 1)) && silent_suffix;
+    // the selection takes the first spoken word: the lead before it goes too, terminal punctuation or not — but the
+    // sounds the unselected text before the selection still asks for stay: a pause, an engine sound, a word
+    let prefix: String = text.chars().take(from).collect();
+    let silent_prefix = !prefix.chars().any(|c| c.is_alphanumeric() || matches!(c, '<' | '[' | '*' | '+'));
+    let starts_at_zero = selected.contains(&0) && silent_prefix;
     let (first_start, _) = tokens[h[first].token];
     let (_, last_end) = tokens[h[last].token];
-    let from_s = if first_unheard {
+    let from_s = if starts_at_zero {
+        0.0
+    } else if first_unheard {
         prev_end.max(0.0)
     } else if first_said {
         (first_start - MARGIN).max(prev_end).max(0.0)
@@ -497,7 +513,8 @@ mod tests {
         let c = check(&[("你好", 0.1, 0.7), ("世界", 0.8, 1.4)], true, &[]);
         assert_eq!(span("你好世界", &c, 1.6, 0, 1), Span::Shared, "half the word has no time of its own");
         let (a, z) = time("你好世界", &c, 1.6, 0, 2);
-        assert!((a - 0.02).abs() < 1e-9 && (z - 0.78).abs() < 1e-9, "the whole word takes the whole interval: {a} {z}");
+        assert_eq!(a, 0.0, "the lead before the first selected word goes too");
+        assert!((z - 0.78).abs() < 1e-9, "the whole word takes the whole interval: {a} {z}");
         // a hyphenated token the recogniser wrote as one word is the same
         let c = check(&[("well-known", 0.0, 0.5), ("word", 0.6, 0.9)], true, &[]);
         assert_eq!(span("well-known word", &c, 1.0, 0, 4), Span::Shared);
@@ -537,6 +554,28 @@ mod tests {
         let c = check(&[("hello", 0.1, 0.6)], true, &[]);
         let (_, z) = time("Hello <|sfx:laughter|>", &c, 2.0, 0, 5);
         assert!((z - 0.68).abs() < 0.01, "the unselected laugh keeps its sound: {z}");
+    }
+
+    #[test]
+    fn a_selection_that_takes_the_first_word_replaces_the_leading_sound() {
+        let c = check(&[("hello", 0.9, 1.4)], true, &[]);
+        let text = "<|sfx:laughter|>Hello";
+        let (a, z) = time(text, &c, 1.5, 0, text.chars().count());
+        assert_eq!(a, 0.0, "the selected leading laugh goes, its tag is removed from the text: {a}");
+        assert_eq!(z, 1.5, "the selected tail goes: {z}");
+        // a pause the unselected prefix asks for stays
+        let c = check(&[("hi", 0.9, 1.4)], true, &[]);
+        let prefix = "[pause 500] ";
+        let (a, _) = time("[pause 500] Hi.", &c, 2.5, prefix.chars().count(), prefix.chars().count() + 2);
+        assert!((a - 0.82).abs() < 0.01, "the pause before the selected word keeps its sound: {a}");
+    }
+
+    #[test]
+    fn a_stress_marker_belongs_to_the_word_it_marks() {
+        assert_eq!(expected_spans("Это +орган."), vec![("это".into(), 0, 3), ("орган".into(), 4, 10)]);
+        let (from, to, phrase) = whole_selection("Это +орган.", 5, 10, "орган");
+        assert_eq!((from, to), (4, 10), "the marker goes with the word it marks");
+        assert_eq!(phrase, "+орган", "the phrase keeps the pronunciation instruction");
     }
 
     #[test]

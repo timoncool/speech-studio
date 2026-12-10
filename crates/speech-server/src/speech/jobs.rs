@@ -1732,6 +1732,15 @@ fn outgoing(text: &str, at: usize) -> (f64, String, Vec<String>) {
     (crate::text::markup::rate_at(text, at), crate::text::adapter::in_scopes("x", text, at), crate::text::adapter::sentence_tags_at(text, at))
 }
 
+/// Whether the replacement leaves the markup state after the range as it found it. With no word following the range there
+/// is nothing whose sound the state could change, so a whole-block replacement may add or remove its own controls.
+fn outgoing_kept(text: &str, from: usize, to: usize, new_text: &str, phrase: &str) -> bool {
+    if !text.chars().skip(to).any(|c| c.is_alphanumeric()) {
+        return true;
+    }
+    outgoing(text, to) == outgoing(new_text, from + phrase.chars().count())
+}
+
 fn prepared_in_context(p: &SpeechPaths, project: &SpeechProject, b: &Block, from: usize, to: usize, new_text: &str) -> Result<String, String> {
     let lang = project.lang_of(b);
     let stress = project.settings.auto_stress && crate::engines::stress::is_russian(&b.text, lang);
@@ -1782,6 +1791,7 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     let (from, to, phrase) = take_fix::whole_selection(&b.text, from, to, phrase);
     // the chars the offsets were measured on and the take they are put into: both must still be these at the commit
     let origin_text = b.text.clone();
+    let was_review = b.review.clone();
     let old = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n)).cloned().ok_or_else(|| t!("speech-fragment-no-take"))?;
     let old_key = old.key.clone();
     if old_key != keys(p, &project).remove(id).unwrap_or_default() {
@@ -1831,10 +1841,9 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     let spoken = scene(phrase.trim());
     one.text = if (rate - 1.0).abs() > 1e-3 { format!("[rate:{rate}]{spoken}") } else { spoken };
     let new_text = take_fix::replace_chars(&b.text, from, to, &phrase).ok_or_else(|| t!("speech-fragment-bad-range"))?;
-    // the replacement must leave the markup in force after it as it found it: a rate or delivery tag it brings would make
-    // the retained suffix sound other than its text asks
-    let after_new = from + phrase.chars().count();
-    if outgoing(&b.text, to) != outgoing(&new_text, after_new) {
+    // the replacement must leave the markup in force after it as it found it, where words follow it: a rate or delivery
+    // tag it brings would make the retained suffix sound other than its text asks
+    if !outgoing_kept(&b.text, from, to, &new_text, &phrase) {
         return Err(t!("speech-fragment-context"));
     }
     // the phrase is voiced with the reading the corrected block gives it, its surrounding text included
@@ -1881,9 +1890,14 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
         // the key names the text: it is taken for the corrected phrase before the block holds it, so a take write that
         // fails leaves the block with the text and take it had
         let key = key_for_text(p, fresh, &probe, &new_text);
-        // the trim the block has now: another window may have moved the take's edges while the phrase was voiced
+        // the trim the block has now: another window may have moved the take's edges while the phrase was voiced. The fit
+        // above was measured over the trim the take had then, so a trim changed meanwhile is refused rather than saved
+        // unfitted for the part the project now keeps
         let current_cut = probe.takes.iter().find(|t| t.n == old.n).and_then(|t| t.cut);
-        let cut = take_fix::cut_after_splice(current_cut, a, z, piece_secs, delta).map(|[a, z]| [a / stretch, z / stretch]);
+        if current_cut != old.cut {
+            return Err(t!("speech-fragment-edited"));
+        }
+        let cut = fit_cut.map(|[a, z]| [a / stretch, z / stretch]);
         let n = add_take(fresh, p, pid, id, &old, &out, sr, key, "fragment", new_text.clone(), Some(&voiced.flawed), !replaced_all)?;
         let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
         block.text = new_text.clone();
@@ -1895,6 +1909,11 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
             if replaced_all {
                 fresh_synthesis(take, &voiced);
             }
+        }
+        // the candidate is active from this transaction: an approval of the old audio does not cover it, even when the
+        // check that follows fails and the job ends in an error
+        if block.active == Some(n) {
+            block.review.clear();
         }
         Ok(n)
     })??;
@@ -1923,9 +1942,12 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
             // a pinned take kept the block: the corrected phrase has no take of its own to carry its text
             block.text = origin_text.clone();
         }
-        // a take just made has not been approved: the block's approval was of other audio
+        // a take just made has not been approved: the block's approval was of other audio — it comes back when the old
+        // take is the one retained
         if block.active == Some(n) {
             block.review.clear();
+        } else {
+            block.review = was_review.clone();
         }
         Some((block.active, stayed_passed(block)))
     })?;
@@ -2894,6 +2916,10 @@ mod tests {
         assert_eq!(outgoing("The cat sleeps.", 7), outgoing("The dog sleeps.", 7), "same tempo and delivery after the words");
         assert_ne!(outgoing("The cat sleeps.", 7), outgoing("The dog [rate:0.5] sleeps.", 18), "a rate tag in the phrase changes the rest");
         assert_ne!(outgoing("Hi. The cat sleeps.", 11), outgoing("Hi. The cat <|style:whispering|> sleeps.", 32), "a sentence tag in the phrase changes the rest");
+        // words after the range must keep their state; with no word after it a whole-block replacement may change it
+        assert!(outgoing_kept("The cat sleeps.", 4, 7, "The dog sleeps.", "dog"));
+        assert!(!outgoing_kept("The cat sleeps.", 4, 7, "The dog [rate:0.5] sleeps.", "dog [rate:0.5]"));
+        assert!(outgoing_kept("[rate:0.5]Hello", 0, "[rate:0.5]Hello".chars().count(), "Bye", "Bye"), "nothing follows the whole selection");
     }
 
     #[test]
