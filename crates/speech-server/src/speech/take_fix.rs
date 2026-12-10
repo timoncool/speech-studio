@@ -46,13 +46,13 @@ struct Heard {
     end: f64,
 }
 
-fn heard(timed: &[(String, f64, f64)]) -> Vec<Heard> {
+fn heard(timed: &[(String, f64, f64)], lang: &str) -> Vec<Heard> {
     let mut out = Vec::new();
     for (w, a, z) in timed {
         if w.chars().any(|c| c.is_ascii_digit()) {
             out.push(Heard { word: w.clone(), wild: true, start: *a, end: *z });
         } else {
-            for t in crate::audio::qc::normalize(w) {
+            for t in crate::audio::qc::normalize_in(w, lang) {
                 out.push(Heard { word: t, wild: false, start: *a, end: *z });
             }
         }
@@ -130,7 +130,7 @@ pub fn plan_projected(source: &str, alignment: &[String], lang: &str, check: &Ch
         return plan;
     }
     let e = expected(alignment, lang);
-    let h = heard(&check.timed);
+    let h = heard(&check.timed, lang);
     let steps = align(&e, &h);
     let count = plan.sentences.len();
     let mut bad = vec![false; count];
@@ -241,6 +241,21 @@ mod tests {
             timed: timed.iter().map(|(w, a, z)| (w.to_string(), *a, *z)).collect(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_lexical_acute_is_aligned_like_the_expected_words() {
+        // Vietnamese written decomposed: the acute is the tone of the word, so both sides must keep it and a right word
+        // is not a substitution that makes the whole block be voiced again
+        let text = "Ba\u{301}n ha\u{300}ng. Cho\u{301} ngu\u{0309}.";
+        let c = check(
+            &[("ba\u{301}n", 0.0, 0.3), ("ha\u{300}ng.", 0.3, 0.6), ("cho\u{301}", 0.9, 1.2), ("ngu", 1.2, 1.5)],
+            false,
+            &[],
+        );
+        let p = plan(text, "vi", &c, 1.6, 0.0);
+        assert!(!p.whole, "only the second sentence was heard wrong: {:?}", p.edits);
+        assert_eq!(p.edits.len(), 1, "{:?}", p.edits);
     }
 
     #[test]
