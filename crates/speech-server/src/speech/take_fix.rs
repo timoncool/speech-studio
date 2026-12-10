@@ -1,4 +1,4 @@
-﻿//! Where a failed take went wrong and how to mend it without voicing the whole block again. The words of the block,
+//! Where a failed take went wrong and how to mend it without voicing the whole block again. The words of the block,
 //! sentence by sentence, are aligned with the words recognition heard and their times: a sentence with words missed,
 //! extra, wrong or stretched is voiced again alone and put in its place; a tail after the last word is cut, a gap
 //! inside is shortened. A defect of the whole sound, or a block of one sentence, is voiced again whole.
@@ -810,5 +810,73 @@ mod tests {
         pieces.insert(0, vec![0.25f32; 500]);
         let out = splice(&x, sr, &[Edit::Revoice { sentence: 0, from: 1.0, to: 2.0 }], &pieces);
         assert!((out.len() as i64 - 2500).abs() <= 60);
+    }
+
+    /// The fragment boundary matrix: a selection is placed at once by its position in the take, the kind of token it
+    /// selects, and the sound beside it, and the trim is remapped. Every case asserts the source text that survives left
+    /// and right of the replacement and the exact audio interval the replacement covers.
+    #[test]
+    fn the_fragment_boundary_matrix_places_selections_and_remaps_trim() {
+        let span_of = |text: &str, prepared: &[PreparedWord], check: &Check, duration: f64, from: usize, to: usize| match span(text, prepared, check, duration, from, to) {
+            Span::Time(a, z) => (a, z),
+            other => panic!("expected the words to be timed, got {other:?}"),
+        };
+        // (text, timed words, duration, from, to, expected interval, surviving left, surviving right) — position across a
+        // plain-word block: start, middle, end, whole
+        let plain: Vec<(&str, &[(&str, f64, f64)], f64, usize, usize, (f64, f64), &str, &str)> = vec![
+            ("The cat sleeps.", &[("the", 0.0, 0.3), ("cat", 0.4, 0.7), ("sleeps", 0.8, 1.2)], 1.4, 0, 3, (0.0, 0.38), "", " cat sleeps."),
+            ("The cat sleeps.", &[("the", 0.0, 0.3), ("cat", 0.4, 0.7), ("sleeps", 0.8, 1.2)], 1.4, 4, 7, (0.32, 0.78), "The ", " sleeps."),
+            ("The cat sleeps.", &[("the", 0.0, 0.3), ("cat", 0.4, 0.7), ("sleeps", 0.8, 1.2)], 1.4, 8, 14, (0.72, 1.4), "The cat ", "."),
+            ("The cat sleeps.", &[("the", 0.0, 0.3), ("cat", 0.4, 0.7), ("sleeps", 0.8, 1.2)], 1.4, 0, 15, (0.0, 1.4), "", ""),
+        ];
+        for (text, timed, duration, from, to, want, left, right) in &plain {
+            let c = check(timed, true, &[]);
+            let prepared = prepared_words(text, text);
+            let (a, z) = span_of(text, &prepared, &c, *duration, *from, *to);
+            assert!((a - want.0).abs() < 0.02 && (z - want.1).abs() < 0.02, "{text}[{from}..{to}]: {a} {z} vs {want:?}");
+            assert_eq!(text.chars().take(*from).collect::<String>(), *left, "the text left of {text}[{from}..{to}]");
+            assert_eq!(text.chars().skip(*to).collect::<String>(), *right, "the text right of {text}[{from}..{to}]");
+        }
+        // token: a number read as several words keeps its whole spoken expansion
+        let c = check(&[("visit", 0.0, 0.4), ("new", 0.4, 0.6), ("york", 0.6, 0.8), ("city", 0.8, 1.0), ("today", 1.1, 1.4)], true, &[]);
+        let prepared = prepared_words("Visit New York City today.", "Visit NYC today.");
+        let (a, z) = span_of("Visit NYC today.", &prepared, &c, 1.6, 6, 9);
+        assert!((a - 0.4).abs() < 0.02 && (z - 1.08).abs() < 0.02, "NYC takes its whole spoken expansion: {a} {z}");
+        assert_eq!("Visit NYC today.".chars().take(6).collect::<String>(), "Visit ");
+        assert_eq!("Visit NYC today.".chars().skip(9).collect::<String>(), " today.");
+        // token: a partial-word selection is widened to the whole word, so the replacement says whole words
+        let (from, to, phrase) = whole_selection("The cat sleeps", 5, 7, "ot");
+        assert_eq!((from, to), (4, 7));
+        assert_eq!(phrase, "cot");
+        assert_eq!(replace_chars("The cat sleeps", from, to, &phrase).as_deref(), Some("The cot sleeps"));
+        // surrounding material: a written pause immediately left of the selection stays
+        let c = check(&[("hi", 0.9, 1.4)], true, &[]);
+        let text = "[pause 500] Hi.";
+        let prefix = "[pause 500] ";
+        let (a, _) = span_of(text, &prepared_words(text, text), &c, 2.0, prefix.chars().count(), prefix.chars().count() + 2);
+        assert!((a - 0.82).abs() < 0.02, "the pause before the selected word keeps its sound: {a}");
+        assert_eq!(text.chars().take(prefix.chars().count()).collect::<String>(), prefix);
+        assert_eq!(text.chars().skip(prefix.chars().count() + 2).collect::<String>(), ".");
+        // surrounding material: a written pause immediately right of the selection stays
+        let c = check(&[("hi", 0.1, 0.6)], true, &[]);
+        let text = "Hi. [pause 500]";
+        let (_, z) = span_of(text, &prepared_words(text, text), &c, 2.0, 0, 3);
+        assert!((z - 0.68).abs() < 0.02, "the pause after the selected word keeps its sound: {z}");
+        assert_eq!(text.chars().skip(3).collect::<String>(), " [pause 500]");
+        // surrounding material: a sound-effect tag immediately left, selected, goes with the selection
+        let c = check(&[("hello", 0.9, 1.4)], true, &[]);
+        let text = "<|sfx:laughter|>Hello";
+        let (a, z) = span_of(text, &prepared_words(text, text), &c, 1.5, 0, text.chars().count());
+        assert_eq!((a, z), (0.0, 1.5), "the selected leading sound is replaced with the selection");
+        // surrounding material: a sound-effect tag immediately right, unselected, stays
+        let c = check(&[("hello", 0.1, 0.6)], true, &[]);
+        let text = "Hello <|sfx:laughter|>";
+        let (_, z) = span_of(text, &prepared_words(text, text), &c, 2.0, 0, 5);
+        assert!((z - 0.68).abs() < 0.02, "the unselected trailing sound keeps its audio: {z}");
+        assert_eq!(text.chars().skip(5).collect::<String>(), " <|sfx:laughter|>");
+        // trim: a take trimmed at its edges keeps that trim across the splice, its ends moved by the length change
+        assert_eq!(cut_after_splice(Some([0.5, 4.5]), 1.0, 2.0, 1.5, 0.5), Some([0.5, 5.0]), "the far end moves by the length change");
+        assert_eq!(cut_after_splice(Some([0.5, 1.5]), 1.0, 2.0, 1.5, 0.5), Some([0.5, 2.5]), "an end the edit reached goes to its edge");
+        assert_eq!(cut_after_splice(None, 1.0, 2.0, 1.5, 0.5), None, "no trim, no cut");
     }
 }

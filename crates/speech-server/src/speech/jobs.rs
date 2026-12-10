@@ -1988,8 +1988,7 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
         // the trim the block has now: another window may have moved the take's edges while the phrase was voiced. The fit
         // above was measured over the trim the take had then, so a trim changed meanwhile is refused rather than saved
         // unfitted for the part the project now keeps
-        let current_cut = probe.takes.iter().find(|t| t.n == old.n).and_then(|t| t.cut);
-        if current_cut != old.cut {
+        if !trim_unchanged(&probe, &old) {
             return Err(t!("speech-fragment-edited"));
         }
         let cut = fit_cut.map(|[a, z]| [a / stretch, z / stretch]);
@@ -2072,6 +2071,13 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
 /// take, and a key computed from the voice, direction, engine and params now in the project that names that take.
 fn fragment_on_same_take(block: &Block, current_key: &str, origin_text: &str, old: &Take) -> bool {
     block.text == origin_text && block.active == Some(old.n) && old.key == current_key
+}
+
+/// Whether the take's trim is still the one the fragment was cut from: another window may move the waveform edges while
+/// the phrase is voiced, and the fit was measured over the earlier trim, so a changed trim is refused rather than saved
+/// unfitted for the part the project now keeps.
+fn trim_unchanged(block: &Block, old: &Take) -> bool {
+    block.takes.iter().find(|t| t.n == old.n).and_then(|t| t.cut) == old.cut
 }
 
 /// Whether the take the block sounds with passed its saved check — the guard-marked one `check_takes` writes, so a
@@ -2903,6 +2909,17 @@ mod tests {
         block.text = "Привет мир".into();
         block.active = Some(3);
         assert!(!fragment_on_same_take(&block, "k", "Привет мир", &old), "another take made active");
+    }
+
+    #[test]
+    fn a_concurrent_trim_change_is_refused_at_the_fragment_commit() {
+        let old = Take { n: 2, key: "k".into(), cut: Some([0.5, 4.5]), ..Default::default() };
+        let mut block = Block { id: "b".into(), text: "Привет мир".into(), active: Some(2), takes: vec![old.clone()], ..Default::default() };
+        assert!(trim_unchanged(&block, &old), "the trim the fragment was fit for is the one the block keeps");
+        block.takes[0].cut = Some([0.5, 5.0]);
+        assert!(!trim_unchanged(&block, &old), "another window moved the edge: the fit no longer matches the kept part");
+        block.takes[0].cut = None;
+        assert!(!trim_unchanged(&block, &old), "a trim removed meanwhile is a change too");
     }
 
     #[test]
