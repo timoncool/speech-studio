@@ -129,8 +129,8 @@ pub(super) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "project_block_fragment",
-            description: "Voice again only the words of a char range of one block (the selected phrase, corrected or not): the fragment is voiced in the block's voice and direction and put in place of those words of its active take, whose word times come from the recognition check (a take not checked is checked first). The result is a new take in the block.",
-            schema: || object(json!({ "pid": pid(), "bid": { "type": "string", "description": "block id (project_get)" }, "from": { "type": "integer", "minimum": 0 }, "to": { "type": "integer", "minimum": 1 }, "text": { "type": "string" } }), &["pid", "bid", "from", "to", "text"]),
+            description: "Voice again only the words of a char range of one block: `text` replaces those characters of the block's text (Unicode scalar indices from its start) and is voiced in the block's voice and direction, put in place of the words it replaced in the block's active take by the word times the recognition check heard (a take not checked is checked first). A take voiced for another text is refused. The result is a new take in the block and the corrected phrase in its text.",
+            schema: || object(json!({ "pid": pid(), "bid": { "type": "string", "description": "block id (project_get)" }, "from": { "type": "integer", "minimum": 0, "description": "first char to replace (Unicode scalar index)" }, "to": { "type": "integer", "minimum": 1, "description": "char after the last one to replace (Unicode scalar index)" }, "text": { "type": "string", "description": "the phrase as it should read; it replaces the chars from..to" } }), &["pid", "bid", "from", "to", "text"]),
             call: |args| post(project_path(args, &format!("/blocks/{}/fragment", segment(&text(args, "bid")?)))?, body_without(args, &["pid", "bid"])),
         },
         Tool {

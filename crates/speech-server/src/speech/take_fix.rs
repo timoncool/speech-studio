@@ -104,44 +104,53 @@ fn align(e: &[(String, usize)], h: &[Heard]) -> Vec<(Option<usize>, Option<usize
     out
 }
 
-/// The words of `text` with the place each takes in it (char indices from the start), as the check compares them: a word
-/// written in digits stays one word and covers the whole run.
+/// The words of `text` with the place each covers in it as `(token, start, end)` char indices, tokenized as the check
+/// normalizes them: a run of CJK characters is a word each, a number written apart (`12:00`, `10 30`) is one word, and a
+/// number followed only by letters is its digits (`18th` is 18).
 fn expected_spans(text: &str) -> Vec<(String, usize, usize)> {
-    let mut out = Vec::new();
+    let mut out: Vec<(String, usize, usize)> = Vec::new();
     let mut word = String::new();
     let mut start = 0usize;
     let mut chars = 0usize;
+    let flush = |out: &mut Vec<(String, usize, usize)>, word: &mut String, start: usize, end: usize| {
+        if word.is_empty() {
+            return;
+        }
+        let lower = word.to_lowercase().replace('ё', "е");
+        let lead: String = lower.chars().take_while(char::is_ascii_digit).collect();
+        let rest = &lower[lead.len()..];
+        let token = if !lead.is_empty() && rest.chars().all(char::is_alphabetic) { lead } else { lower };
+        match out.last_mut() {
+            Some(last) if last.0.chars().all(|c| c.is_ascii_digit()) && token.chars().all(|c| c.is_ascii_digit()) => {
+                last.0.push_str(&token);
+                last.2 = end;
+            }
+            _ => out.push((token, start, end)),
+        }
+        word.clear();
+    };
     for c in text.chars() {
-        chars += 1;
-        if c.is_alphanumeric() {
+        if crate::audio::flags::is_cjk(c) {
+            flush(&mut out, &mut word, start, chars);
+            out.push((c.to_string(), chars, chars + 1));
+        } else if c.is_alphanumeric() || c == '\'' {
             if word.is_empty() {
-                start = chars - 1;
+                start = chars;
             }
             word.push(c);
-        } else if !word.is_empty() {
-            push_spans(&mut out, &word, start, chars - 1);
-            word.clear();
+        } else {
+            flush(&mut out, &mut word, start, chars);
         }
+        chars += 1;
     }
-    if !word.is_empty() {
-        push_spans(&mut out, &word, start, chars);
-    }
+    flush(&mut out, &mut word, start, chars);
     out
-}
-
-fn push_spans(out: &mut Vec<(String, usize, usize)>, word: &str, start: usize, end: usize) {
-    let tokens = crate::audio::qc::normalize(word);
-    if tokens.is_empty() {
-        out.push((word.to_lowercase(), start, end));
-    } else {
-        for token in tokens {
-            out.push((token, start, end));
-        }
-    }
 }
 
 /// Where in the take of `text` the words of the char range `from..to` sound: `(start, end)` seconds, with the margin
 /// around the words and clamped by the neighbouring words. `None` when the check gave no word times to place them by.
+/// The words are read from the text as written, while the check compares its prepared projection (dictionary rules,
+/// Russian numbers and dates read out): around such a word the span is clamped by the words the check heard beside it.
 pub fn span(text: &str, check: &Check, duration: f64, from: usize, to: usize) -> Option<(f64, f64)> {
     if check.timed.is_empty() || to <= from {
         return None;
@@ -289,29 +298,18 @@ pub fn splice(x: &[f32], sr: u32, edits: &[Edit], pieces: &std::collections::BTr
     cur
 }
 
-    #[test]
-    fn a_range_of_words_maps_to_their_time_in_the_take() {
-        let check = crate::audio::qc::Check {
-            text_checked: true,
-            timed: vec![
-                ("привет".into(), 0.1, 0.4),
-                ("мир".into(), 0.5, 0.8),
-                ("как".into(), 0.9, 1.1),
-                ("дела".into(), 1.2, 1.6),
-            ],
-            ..Default::default()
-        };
-        let text = "Привет мир как дела";
-        let from = 7usize; // "мир" starts at char 7
-        let to = 14usize; // and "как" ends at char 14
-        assert_eq!(text.chars().skip(from).take(to - from).collect::<String>(), "мир как");
-        let (a, z) = span(text, &check, 2.0, from, to).expect("the words of the range are timed");
-        assert!((a - 0.42).abs() < 0.02, "start before the first word, clamped by the margin: {a}");
-        assert!((z - 1.18).abs() < 0.02, "end after the last word with the margin: {z}");
-        let (_, z) = span(text, &check, 2.0, 15, text.chars().count()).expect("the last words are timed");
-        assert_eq!(z, 2.0, "the end of the block is the end of the take");
-        assert!(span(text, &crate::audio::qc::Check::default(), 2.0, from, to).is_none(), "no word times, no span");
+/// `text` with the chars `from..to` (Unicode scalar indices) replaced by `phrase`; `None` when the range is not in it.
+pub fn replace_chars(text: &str, from: usize, to: usize, phrase: &str) -> Option<String> {
+    let count = text.chars().count();
+    if from > to || to > count {
+        return None;
     }
+    let mut out: String = text.chars().take(from).collect();
+    out.push_str(phrase);
+    out.extend(text.chars().skip(to));
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -324,6 +322,58 @@ mod tests {
             timed: timed.iter().map(|(w, a, z)| (w.to_string(), *a, *z)).collect(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_range_of_words_maps_to_their_time_in_the_take() {
+        let check = check(&[("привет", 0.1, 0.4), ("мир", 0.5, 0.8), ("как", 0.9, 1.1), ("дела", 1.2, 1.6)], true, &[]);
+        let text = "Привет мир как дела";
+        let from = 7usize; // "мир" starts at char 7
+        let to = 14usize; // and "как" ends at char 14
+        assert_eq!(text.chars().skip(from).take(to - from).collect::<String>(), "мир как");
+        let (a, z) = span(text, &check, 2.0, from, to).expect("the words of the range are timed");
+        assert!((a - 0.42).abs() < 0.02, "start before the first word, clamped by the margin: {a}");
+        assert!((z - 1.18).abs() < 0.02, "end after the last word with the margin: {z}");
+        let (_, z) = span(text, &check, 2.0, 15, text.chars().count()).expect("the last words are timed");
+        assert_eq!(z, 2.0, "the end of the block is the end of the take");
+        assert!(span(text, &crate::audio::qc::Check::default(), 2.0, from, to).is_none(), "no word times, no span");
+    }
+
+    #[test]
+    fn a_span_is_clamped_by_the_words_heard_beside_it() {
+        let check = check(&[("раз", 0.0, 0.3), ("два", 0.31, 0.6), ("три", 0.61, 0.9)], true, &[]);
+        let (a, z) = span("Раз два три", &check, 1.0, 4, 7).expect("the middle word is timed");
+        assert!((a - 0.3).abs() < 1e-9, "the margin stops at the word before: {a}");
+        assert!((z - 0.61).abs() < 1e-9, "the margin stops at the word after: {z}");
+    }
+
+    #[test]
+    fn a_selection_the_check_did_not_hear_falls_between_the_sounds_around_it() {
+        let check = check(&[("привет", 0.1, 0.4), ("дела", 1.2, 1.6)], true, &[]);
+        let (a, z) = span("Привет мир как дела", &check, 2.0, 7, 14).expect("the selection lies between heard words");
+        assert!((a - 0.4).abs() < 1e-9, "the end of the last heard word before it: {a}");
+        assert!((z - 1.2).abs() < 1e-9, "the start of the first heard word after it: {z}");
+    }
+
+    #[test]
+    fn the_expected_words_carry_the_chars_they_cover() {
+        assert_eq!(
+            expected_spans("В 12:00 и 18th"),
+            vec![("в".into(), 0, 1), ("1200".into(), 2, 7), ("и".into(), 8, 9), ("18".into(), 10, 14)]
+        );
+        assert_eq!(expected_spans("你好"), vec![("你".into(), 0, 1), ("好".into(), 1, 2)]);
+        // the check compares the prepared text, where a Russian date is read out as words: here it stays one number
+        assert_eq!(expected_spans("12:00"), vec![("1200".into(), 0, 5)]);
+    }
+
+    #[test]
+    fn a_corrected_phrase_replaces_its_chars_and_keeps_the_rest() {
+        assert_eq!(replace_chars("Привет мир как дела", 7, 10, "свет").as_deref(), Some("Привет свет как дела"));
+        assert_eq!(replace_chars("Привет", 0, 6, "Пока, мир").as_deref(), Some("Пока, мир"));
+        assert_eq!(replace_chars("ёжик", 1, 3, "ж").as_deref(), Some("ёжк"), "chars, not bytes, are counted");
+        assert_eq!(replace_chars("Привет", 3, 3, "!").as_deref(), Some("При!вет"));
+        assert!(replace_chars("Привет", 3, 99, "х").is_none(), "a range outside the text is refused");
+        assert!(replace_chars("Привет", 4, 2, "х").is_none(), "a range that ends before it starts is refused");
     }
 
     #[test]

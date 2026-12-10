@@ -1271,3 +1271,4 @@ speech-fragment-voicing = Озвучиваю фразу…
 speech-fragment-no-words = В дубле нет времён слов, чтобы поставить по ним фразу: сначала проверьте дубль на слух, потом озвучьте фразу.
 speech-fragment-empty = Фраза пуста.
 speech-fragment-bad-range = Выделите фразу в тексте блока.
+speech-fragment-stale = Дубль озвучен для другого текста: сначала озвучьте блок заново.

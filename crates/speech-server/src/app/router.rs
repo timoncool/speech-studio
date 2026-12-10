@@ -204,7 +204,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/projects/{pid}/blocks/{bid}/ref", post(speech_api::own_ref))
         .route("/projects/{pid}/blocks/{bid}/ab", post(speech_api::ab))
         .route("/projects/{pid}/blocks/{bid}/fix", post(speech_api::fix))
-    .route("/projects/{pid}/blocks/{bid}/fragment", post(speech_api::fragment))
+        .route("/projects/{pid}/blocks/{bid}/fragment", post(speech_api::fragment))
         .route("/projects/{pid}/enrich", post(director_api::enrich))
         .route("/projects/{pid}/extend", post(director_api::extend))
         .route("/projects/{pid}/package", post(speech_api::package))

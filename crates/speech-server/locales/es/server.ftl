@@ -1244,3 +1244,4 @@ speech-fragment-voicing = Locutando la frase…
 speech-fragment-no-words = La toma no tiene tiempos de palabra para colocar la frase: revísala de oído primero y vuelve a locutar la frase.
 speech-fragment-empty = La frase está vacía.
 speech-fragment-bad-range = Selecciona una frase en el texto del bloque.
+speech-fragment-stale = La toma se locutó para otro texto: vuelve a locutar el bloque primero.

@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use crate::speech::{project as sp, text as stx};
 use crate::speech::project::{Block, SpeechProject, Take};
 use crate::speech::text::Piece;
+use crate::speech::take_fix;
 use crate::engines::tts_host;
 use super::preparation::{self, opts as prep_opts};
 
@@ -1629,28 +1630,7 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
         let out = crate::speech::take_fix::splice(&x, sr, &plan.edits, &pieces);
         crate::speech::edit(&p.workspace, pid, |fresh| -> Result<u32, String> {
             let key = keys(p, fresh).remove(id).unwrap_or_default();
-            let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
-            let n = block.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
-            let file = format!("{id}-{n}.flac");
-            let path = takes_dir(p, pid).join(&file);
-            write_flac(&out, &path)?;
-            let mut take = old.clone();
-            take.n = n;
-            take.file = file;
-            take.duration = out.len() as f64 / sr as f64;
-            take.bytes = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
-            take.key = key;
-            take.source = "patch".into();
-            take.created = sp::now();
-            take.qc = None;
-            take.cut = None;
-            take.tidy = None;
-            take.text = b.text.clone();
-            block.takes.push(take);
-            if block.pinned.is_none() {
-                block.active = Some(n);
-            }
-            Ok(n)
+            add_take(fresh, p, pid, id, &old, &out, sr, key, "patch", b.text.clone())
         })??
     };
     let failed = check_takes(p, pid, &BTreeMap::from([(id.to_string(), vec![n])]), true, progress)?;
@@ -1664,23 +1644,33 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
         Some(block.active)
     })?;
     if let Some(kept) = kept {
-        let still = if kept == Some(n) { failed.clone() } else { vec![id.to_string()] };
+        let still = still_failed(kept, n, &failed, id, &qc);
         mark_checked(p, pid, &[id.to_string()], &still)?;
         let mode = if plan.whole || plan.edits.is_empty() { "whole" } else { "patch" };
         let sentences: Vec<usize> = plan.edits.iter().filter_map(|e| if let crate::speech::take_fix::Edit::Revoice { sentence, .. } = e { Some(sentence + 1) } else { None }).collect();
         let cuts = plan.edits.iter().filter(|e| matches!(e, crate::speech::take_fix::Edit::Cut { .. })).count();
-        return Ok(json!({ "mode": mode, "take": n, "active": kept, "passed": failed.is_empty(), "sentences": sentences, "cuts": cuts }));
+        return Ok(json!({ "mode": mode, "take": n, "active": kept, "passed": kept_passed(kept, n, &failed, &qc), "sentences": sentences, "cuts": cuts }));
     }
     Err(t!("speech-no-block", id = id.to_string()))
 }
 
-/// Re-voices only the words of the char range `from..to` of block `id`: the fragment `text` (the selected words, possibly
-/// corrected) is voiced in the block's voice and direction and put in place of those words of the active take by the word
-/// times recognition heard. A take without those times is checked first; a better take becomes the active one.
-pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usize, text: &str, progress: &dyn Fn(Value)) -> Result<Value, String> {
+/// Re-voices only the words of the char range `from..to` (Unicode scalar indices into the block's text) of block `id`:
+/// `phrase` replaces those words of the text and is voiced in the block's voice and direction, then put in place of the
+/// words it replaced in the active take, by the word times recognition heard. A take without those times is checked
+/// first; a take voiced for another text is refused; a better take becomes the active one.
+pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usize, phrase: &str, progress: &dyn Fn(Value)) -> Result<Value, String> {
     let project = crate::speech::load(&p.workspace, pid)?;
     let b = project.blocks().find(|b| b.id == id).cloned().ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
+    if take_fix::replace_chars(&b.text, from, to, phrase).is_none() {
+        return Err(t!("speech-fragment-bad-range"));
+    }
+    if phrase.trim().is_empty() {
+        return Err(t!("speech-fragment-empty"));
+    }
     let old = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n)).cloned().ok_or_else(|| t!("speech-fragment-no-take"))?;
+    if old.key != keys(p, &project).remove(id).unwrap_or_default() {
+        return Err(t!("speech-fragment-stale"));
+    }
     if !old.qc.as_ref().is_some_and(|c| c.text_checked) || old.qc.as_ref().is_none_or(|c| c.timed.is_empty()) {
         progress(json!({ "type": "progress", "stage": "speech_fragment", "msg": t!("speech-fragment-checking"), "pct": 10 }));
         check_takes(p, pid, &BTreeMap::from([(id.to_string(), vec![old.n])]), true, progress)?;
@@ -1689,46 +1679,24 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     let b = project.blocks().find(|b| b.id == id).cloned().ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
     let old = b.takes.iter().find(|t| t.n == old.n).cloned().ok_or_else(|| t!("speech-fragment-no-take"))?;
     let qc = old.qc.clone().unwrap_or_default();
-    let (a, z) = crate::speech::take_fix::span(&b.text, &qc, old.duration, from, to).ok_or_else(|| t!("speech-fragment-no-words"))?;
-    let words = text.trim();
-    if words.is_empty() {
-        return Err(t!("speech-fragment-empty"));
-    }
+    let (a, z) = take_fix::span(&b.text, &qc, old.duration, from, to).ok_or_else(|| t!("speech-fragment-no-words"))?;
     progress(json!({ "type": "progress", "stage": "speech_fragment", "msg": t!("speech-fragment-voicing"), "pct": 20 }));
     let mut one = b.clone();
-    one.text = words.to_string();
+    one.text = phrase.trim().to_string();
     let (samples, _, _) = synth_block(p, pid, &project, &one, old.n)?;
     let tmp = tempfile::Builder::new().prefix("fragment-").tempdir().map_err(|e| e.to_string())?;
     let wav = tmp.path().join("take.wav");
     crate::audio::media::extract_audio(&takes_dir(p, pid).join(&old.file), &wav, SR, 1)?;
     let (x, sr) = crate::audio::wavio::read_mono_f32(&wav)?;
     let piece = crate::audio::trim::trim_edges(&samples, SR).0;
-    let edits = [crate::speech::take_fix::Edit::Revoice { sentence: 0, from: a, to: z }];
-    let out = crate::speech::take_fix::splice(&x, sr, &edits, &BTreeMap::from([(0usize, piece)]));
+    let edits = [take_fix::Edit::Revoice { sentence: 0, from: a, to: z }];
+    let out = take_fix::splice(&x, sr, &edits, &BTreeMap::from([(0usize, piece)]));
     let n = crate::speech::edit(&p.workspace, pid, |fresh| -> Result<u32, String> {
+        let new_text = take_fix::replace_chars(&b.text, from, to, phrase).ok_or_else(|| t!("speech-fragment-bad-range"))?;
+        fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?.text = new_text.clone();
+        // the key names the text: it is taken from the project after the corrected phrase is in it
         let key = keys(p, fresh).remove(id).unwrap_or_default();
-        let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
-        let n = block.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
-        let file = format!("{id}-{n}.flac");
-        let path = takes_dir(p, pid).join(&file);
-        write_flac(&out, &path)?;
-        let mut take = old.clone();
-        take.n = n;
-        take.file = file;
-        take.duration = out.len() as f64 / sr as f64;
-        take.bytes = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
-        take.key = key;
-        take.source = "fragment".into();
-        take.created = sp::now();
-        take.qc = None;
-        take.cut = None;
-        take.tidy = None;
-        take.text = b.text.clone();
-        block.takes.push(take);
-        if block.pinned.is_none() {
-            block.active = Some(n);
-        }
-        Ok(n)
+        add_take(fresh, p, pid, id, &old, &out, sr, key, "fragment", new_text)
     })??;
     let failed = check_takes(p, pid, &BTreeMap::from([(id.to_string(), vec![n])]), true, progress)?;
     let rank = |c: &crate::audio::qc::Check| (!c.ok(), c.wer, c.issues.len());
@@ -1741,11 +1709,60 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
         Some(block.active)
     })?;
     if let Some(kept) = kept {
-        let still = if kept == Some(n) { failed.clone() } else { vec![id.to_string()] };
+        let still = still_failed(kept, n, &failed, id, &qc);
         mark_checked(p, pid, &[id.to_string()], &still)?;
-        return Ok(json!({ "mode": "fragment", "take": n, "active": kept, "passed": failed.is_empty(), "from": a, "to": z }));
+        return Ok(json!({ "mode": "fragment", "take": n, "active": kept, "passed": kept_passed(kept, n, &failed, &qc), "from": a, "to": z }));
     }
     Err(t!("speech-no-block", id = id.to_string()))
+}
+
+/// What `mark_checked` keeps of a block after a take was made beside its active one and checked: the failures of the new
+/// take when it became the active one, else the state of the take that stayed — reverted to a healthy take, the block is
+/// not marked failed.
+fn still_failed(kept: Option<u32>, made: u32, failed: &[String], id: &str, stayed: &crate::audio::qc::Check) -> Vec<String> {
+    if kept == Some(made) {
+        failed.to_vec()
+    } else if stayed.ok() {
+        Vec::new()
+    } else {
+        vec![id.to_string()]
+    }
+}
+
+/// Whether the take the block sounds with after that check passed it.
+fn kept_passed(kept: Option<u32>, made: u32, failed: &[String], stayed: &crate::audio::qc::Check) -> bool {
+    if kept == Some(made) {
+        failed.is_empty()
+    } else {
+        stayed.ok()
+    }
+}
+
+/// The take of the active one's sound with `out` written beside it: numbered, keyed for the text it was voiced for, made
+/// active unless the block is pinned.
+fn add_take(fresh: &mut SpeechProject, p: &SpeechPaths, pid: &str, id: &str, old: &Take, out: &[f32], sr: u32, key: String, source: &str, text: String) -> Result<u32, String> {
+    let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
+    let n = block.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
+    let file = format!("{id}-{n}.flac");
+    let path = takes_dir(p, pid).join(&file);
+    write_flac(out, &path)?;
+    let mut take = old.clone();
+    take.n = n;
+    take.file = file;
+    take.duration = out.len() as f64 / sr as f64;
+    take.bytes = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
+    take.key = key;
+    take.source = source.into();
+    take.created = sp::now();
+    take.qc = None;
+    take.cut = None;
+    take.tidy = None;
+    take.text = text;
+    block.takes.push(take);
+    if block.pinned.is_none() {
+        block.active = Some(n);
+    }
+    Ok(n)
 }
 /// A take of block `id` by each side of a blind comparison: the engine and voice set on a copy of the block, the take
 /// kept beside the others and the active one left as it was; the answer is the take of each side in order.
@@ -2563,6 +2580,20 @@ mod tests {
         assert_eq!(states, vec![("b".to_string(), "modified".to_string()), ("c".to_string(), "duration".to_string())], "a take of an old project has no size and is not compared");
         std::fs::remove_file(dir.join("a-1.flac")).unwrap();
         assert_eq!(export_check(&p, "pid", &project)[0]["state"], "missing");
+    }
+
+    #[test]
+    fn a_reverted_take_leaves_a_healthy_take_unmarked() {
+        let id = "b";
+        let healthy = crate::audio::qc::Check { passed: true, ..Default::default() };
+        let bad = crate::audio::qc::Check { passed: false, ..Default::default() };
+        let failed = vec![id.to_string()];
+        assert_eq!(still_failed(Some(2), 2, &failed, id, &healthy), failed, "the new take stayed: its failures are the block's");
+        assert!(!kept_passed(Some(2), 2, &failed, &healthy));
+        assert!(still_failed(Some(1), 2, &failed, id, &healthy).is_empty(), "the healthy old take stayed: nothing to mark");
+        assert!(kept_passed(Some(1), 2, &failed, &healthy));
+        assert_eq!(still_failed(Some(1), 2, &failed, id, &bad), failed, "the old take stayed and it failed");
+        assert!(!kept_passed(Some(1), 2, &failed, &bad));
     }
 
     /// A whole book exported as the window exports it with «skip the unvoiced»: `BOOK` — the book's file, `BOOK_WORK` —

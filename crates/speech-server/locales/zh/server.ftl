@@ -1043,3 +1043,4 @@ speech-fragment-voicing = 正在为短语配音…
 speech-fragment-no-words = 该配音没有词的时间，无法定位短语：请先听辨检查该配音，再重新为短语配音。
 speech-fragment-empty = 短语为空。
 speech-fragment-bad-range = 请在块文本中选中一个短语。
+speech-fragment-stale = 该配音是为另一段文本录制的：请先重新为该块配音。

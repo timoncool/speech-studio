@@ -325,6 +325,12 @@ export function spliceChars(text: string, start: number, end: number, insert: st
   return [...chars.slice(0, start), ...Array.from(insert), ...chars.slice(end)].join("");
 }
 
+/** The place of the UTF-16 offset `at` as a code point index: the server counts a char range in code points, a textarea
+ * selection in UTF-16 units. */
+export function charOffset(text: string, at: number): number {
+  return Array.from(text.slice(0, at)).length;
+}
+
 export const newEntry = (find = "", say = ""): DictEntry => ({
   id: newId(), enabled: true, kind: "word", find, say, case_sensitive: false, whole_word: true, lang: "", voice: "", engine: "", note: "", source: "manual",
 });

@@ -1250,3 +1250,4 @@ speech-fragment-voicing = Voicing the phrase…
 speech-fragment-no-words = The take has no word times to place the phrase by: check it by ear first, then voice the phrase again.
 speech-fragment-empty = The phrase is empty.
 speech-fragment-bad-range = Select a phrase in the block's text.
+speech-fragment-stale = The take was voiced for another text: voice the block again first.

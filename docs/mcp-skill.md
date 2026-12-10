@@ -200,8 +200,8 @@ connected and the address to paste.
   dialogue dash, quotations) apart from the author's words, `dictionary_get` / `dictionary_set` /
   `dictionary_import` (Balabolka .dic, .rex, .bxd), `dictionary_try` + `dictionary_try_file` (hear a rule before saving
   it), `project_dictionary_counts` (how often each rule fires in a project), `project_unknown_words` (the words no
-  dictionary knows), `project_block_fragment` (voice again only the selected words of one block and put them in place of
-  those in its take).
+  dictionary knows), `project_block_fragment` (correct the selected words of one block: they replace those characters of
+  its text and are voiced again in place of those words in its take).
 - **Director model**: `podcast_write` (topic and speakers with their manner -> a new project), inside a project
   `project_extend` (what comes next in its script for the speakers it has; the result is lines to add) and
   `project_enrich` with mode `rewrite` and an `instruction` (the chosen blocks worded anew; the result is before and
