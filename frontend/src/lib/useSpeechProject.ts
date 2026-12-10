@@ -198,10 +198,16 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
             failed.current = false;
             failure.current = null;
             setError(null);
+          } else {
+            // a job of this window saved while this save was on its way: its answer must not replace the displayed
+            // project, but it is still what the server acknowledged - the base a rebase merges against
+            lastSaved.current = saved;
           }
         } catch (e) {
           if (e instanceof ApiError && e.code === "project_changed") {
             epoch.current += 1;
+            // the rebase is abandoned: the conflict reload replaces its merged state, and no request is left to clear it
+            rebase.current = false;
             failed.current = false;
             failure.current = i18n.t("speech.changedElsewhere");
             setError(failure.current);
@@ -366,11 +372,11 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
       if (busy.current === 0) reloadMerged();
       return;
     }
+    // the project was changed by an agent or another window: the old snapshots would undo their change too - before the
+    // deferred reload below, and before a pending rebase's early return, which reason is why they are dropped here
+    if (!isMine(n)) { past.current = []; future.current = []; counted(); }
     // a pending rebase keeps the local state: a foreign read must wait for it and the save of its merged state
     if (rebase.current) { missed.current = true; return; }
-    // the project was changed by an agent or another window: the old snapshots would undo their change too — before the
-    // deferred reload below, which is why they are dropped here and not after it
-    if (!isMine(n)) { past.current = []; future.current = []; counted(); }
     // Пока сохранения ждут очереди или идут, их снимки новее прочитанного с сервера: перечитывание откладывается до
     // конца цепочки, иначе оно подменит ещё не сохранённую правку. Правка, чьё сохранение не удалось, — тоже: пока
     // удачное сохранение не сменит её, чтение стёрло бы её и спрятало причину отказа.
