@@ -21,10 +21,10 @@ a voice, export the result.
    book's headings (a line such as `Глава 1`) and shows them before import.
 2. **Give the project a voice.** Choose the engine in «Настройки проекта» / Project settings. The
    narrator voice is set in **Cast → Voice of the project** (the Cast panel of the open project; a
-   new project can also take a default voice when it is created), and the Cast panel is where a
-   language gets its own override voice. With a cloning engine the reference transcript matters:
-   transcribe it once («Распознать текст рефа») — the clone then reads the words of the book, not a
-   guess at them.
+   new project can also take a default voice when it is created), and **Project settings → Voices by
+   language** sets a voice for one language of a multilingual book. With a cloning engine the
+   reference transcript matters: transcribe it once («Распознать текст рефа») — the clone then reads
+   the words of the book, not a guess at them.
 3. **Listen to a block before voicing the book.** Open a block, press «Синтез» and check the engine,
    voice, pauses and rate. «Подготовка текста» shows what the engine will actually read, including
    the stress the app places and the pauses written in the text (`[pause 2s]`, `sil<[300]>`).
