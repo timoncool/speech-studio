@@ -392,7 +392,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const pauseLatest = useRef(pauseAudio);
   useEffect(() => { pauseLatest.current = pauseAudio; });
   useEffect(() => {
-    const pause = () => pauseLatest.current();
+    // A covering window that opens now is the newest window: the block menu, with its backdrop above the others, goes
+    // first, and the sound pauses with it.
+    const pause = () => { setMenu(null); pauseLatest.current(); };
     window.addEventListener(LAYER_OPENED, pause);
     return () => window.removeEventListener(LAYER_OPENED, pause);
   }, []);
@@ -707,7 +709,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const cloneChosen = (ids: string[]) => {
     let made: string[] = [];
     edit((p) => { made = duplicateBlocks(p, ids, newId); return p; });
+    for (const id of made) keepRow(id);
     setSelected(made);
+    if (made[0]) showBlockRow(made[0], { focus: true });
   };
   const addNear = (target: string, where: "above" | "below") => {
     let id: string | null = null;
@@ -725,7 +729,12 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   });
   const actions = (b: Block): BlockActions => ({
     menu: (x, y) => openMenu(b.id, x, y),
-    select: (range, toggle) => selectBlock(b.id, range, toggle),
+    select: (range, toggle) => {
+      selectBlock(b.id, range, toggle);
+      // Selecting a row is working in it: the open side panel follows the click, as it does when a control in the row is
+      // clicked. The panel's old row is released, and the clicked one stays drawn for as long as its panel is open.
+      if (wide && panel && panel !== b.id) { releaseRow(panel); keepRow(b.id); setPanel(b.id); }
+    },
     panel: (open) => {
       // The panel's close button is a portal child of the row, so its click keeps the row like any click in it does:
       // closing the panel is what ends that use, and the row must leave a filter that excludes it again.
