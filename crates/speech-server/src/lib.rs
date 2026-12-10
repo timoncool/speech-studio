@@ -8,6 +8,7 @@ pub mod i18n;
 mod alloc_meter;
 mod app;
 mod audio;
+mod components;
 mod engines;
 mod integrations;
 mod jobs;

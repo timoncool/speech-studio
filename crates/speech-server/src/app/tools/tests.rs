@@ -91,6 +91,21 @@ fn route_of(pattern: &str, path: &str) -> bool {
 /// Routes an agent is not given, and why.
 const NOT_TOOLS: &[(&str, &str, &str)] = &[
     (
+        "GET",
+        "/setup/catalogue",
+        "the component catalogue is maintained by the studio's signed update channel, not chosen by an agent",
+    ),
+    (
+        "POST",
+        "/setup/catalogue/refresh",
+        "refreshing the signed component catalogue changes the studio's pinned engine and model downloads, so it is not an agent action",
+    ),
+    (
+        "POST",
+        "/setup/catalogue/rollback",
+        "rolling back the signed component catalogue changes the studio's pinned engine and model downloads, so it is not an agent action",
+    ),
+    (
         "POST",
         "/record/start",
         "the microphone is turned on only by the person, with their button in the window",

@@ -1,5 +1,10 @@
 pub use speech_setup::*;
 
+/// The setup manifest with the active verified remote catalogue applied over the built-in pins.
+pub fn manifest() -> Vec<Component> {
+    crate::components::apply_manifest(speech_setup::manifest())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

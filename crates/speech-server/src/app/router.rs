@@ -29,6 +29,7 @@ use axum::Router;
 mod tests;
 
 pub fn build_router(state: AppState) -> Router {
+    crate::components::load_downloaded(&state.repo_root);
     journal::open(&state.repo_root);
     tts_host::watch_idle(state.models_root.clone());
     let api = Router::new()
@@ -68,6 +69,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/engine/openrouter/catalog/refresh", post(endpoints::openrouter_catalog_refresh))
         .route("/engine/server/models", get(endpoints::server_models))
         .route("/setup/status", get(setup_status))
+        .route("/setup/catalogue", get(crate::components::catalogue_status))
+        .route("/setup/catalogue/refresh", post(crate::components::catalogue_refresh))
+        .route("/setup/catalogue/rollback", post(crate::components::catalogue_rollback))
         .route("/setup/download", post(setup_download))
         .route("/setup/cancel", post(setup_cancel))
         .route("/setup/remove", post(setup_remove))

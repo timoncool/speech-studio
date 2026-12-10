@@ -73,6 +73,7 @@ rfd = "0.18"
 blake3 = "1"
 # SHA-256 скачанных моделей и движков против закреплённых хэшей (HF lfs.oid, digest GitHub, PyPI/NVIDIA).
 sha2 = "0.11"
+minisign-verify = "=0.3.0"
 # Studio Hub: anonymous statistics and the news feed (telemetry only after the first-run screen showed its choice).
 vs-providers = { git = "https://github.com/timoncool/videosos", rev = "03eabb3d4dbcaa345d81ce196e9c8b7ec7264c8a" }
 # FLAC (libFLAC) and MP3 (LAME) encoders and their tags, as the music studios write them
