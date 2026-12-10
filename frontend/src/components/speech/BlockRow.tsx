@@ -508,7 +508,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         </div>
         <div className="flex items-start gap-0.5 shrink-0 opacity-70 group-hover:opacity-100 focus-within:opacity-100">
           <button onClick={a.play} disabled={!take} className={icon} {...named(playing ? t("speech.stopPlaying") : t("speech.play"))}>{playing ? <Pause size={14} /> : <Play size={14} />}</button>
-          {take && state === "ready" && <button onClick={a.fragment} disabled={rendering} className={icon} {...named(t("speech.fragmentRevoice"))}><AudioLines size={14} /></button>}
+          {take && (state === "ready" || state === "failed") && <button onClick={a.fragment} disabled={rendering} className={icon} {...named(t("speech.fragmentRevoice"))}><AudioLines size={14} /></button>}
           <button onClick={() => a.synth(state === "ready")} disabled={rendering || state === "skipped"} className={icon} {...named(state === "ready" ? t("speech.newTake") : t("speech.voiceBlock"))}>
             {rendering ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
           </button>

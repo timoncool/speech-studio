@@ -1213,6 +1213,7 @@
     "fragmentRevoiceRun": "Locutar la frase",
     "fragmentRevoiceKept": "La frase se ha locutado, pero la nueva toma salió peor en la comprobación que la que estaba: el bloque conserva su toma y su texto anteriores.",
     "fragmentRevoiceFailed": "La frase se ha locutado, pero la toma no pasó la comprobación: escúchala antes de quedártela.",
+    "fragmentRevoiceChanged": "El texto del bloque cambió mientras tanto: vuelve a seleccionar la frase.",
     "splitParagraphs": "Por párrafos",
     "splitMarkers": "Por marcas de capítulo",
     "splitMarkersHint": "Una línea que empieza por # abre un capítulo con el resto de la línea como título; una línea --- abre un capítulo sin título. La exportación por capítulos da un archivo por capítulo.",

@@ -1213,6 +1213,7 @@
     "fragmentRevoiceRun": "为短语配音",
     "fragmentRevoiceKept": "短语已配音，但新录音的检查结果比原来那条差：块保留原来的录音和文字。",
     "fragmentRevoiceFailed": "短语已配音，但录音未通过检查：决定保留前请先试听。",
+    "fragmentRevoiceChanged": "区块文字已更改：请重新选择该短语。",
     "splitParagraphs": "按段落",
     "splitMarkers": "按章节标记",
     "splitMarkersHint": "以 # 开头的行开启一个以该行其余内容为标题的章节；单独一行 --- 开启无标题章节。按章节导出时每个章节得到一个文件。",

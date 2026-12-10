@@ -24,16 +24,22 @@ export default function FragmentRevoice({ pid, block, engine, follow, onClose, o
   const { t } = useTranslation();
   const [range, setRange] = useState<[number, number] | null>(null);
   const [phrase, setPhrase] = useState("");
+  /** The text and take the range's char offsets were measured on: another window's edit moves them. */
+  const [origin, setOrigin] = useState({ text: block.text, active: block.active });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const area = useRef<HTMLTextAreaElement | null>(null);
   const field = "w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px] focus:border-[var(--color-accent)] focus:outline-none";
   const tool = "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40";
   useEscapeLayer(() => { if (!busy) onClose(); });
+  // the block was edited meanwhile (another window, an agent): the offsets no longer mean the selected words
+  const stale = !busy && (block.text !== origin.text || block.active !== origin.active);
 
   const grab = () => {
     const el = area.current;
     if (!el) return;
+    // a selection is made on the text the block holds now, whatever changed since the dialog opened
+    setOrigin({ text: block.text, active: block.active });
     if (el.selectionEnd > el.selectionStart) {
       const next: [number, number] = [el.selectionStart, el.selectionEnd];
       setRange(next);
@@ -43,10 +49,14 @@ export default function FragmentRevoice({ pid, block, engine, follow, onClose, o
       setPhrase("");
     }
   };
-  const selected = range ? block.text.slice(range[0], range[1]) : "";
+  const selected = range ? origin.text.slice(range[0], range[1]) : "";
 
   const run = async () => {
     if (!range) return;
+    if (stale) {
+      setError(t("speech.fragmentRevoiceChanged"));
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -80,10 +90,10 @@ export default function FragmentRevoice({ pid, block, engine, follow, onClose, o
         <p className="text-[11px] text-[var(--color-muted)] break-words">
           {range ? t("speech.fragmentRevoiceChosen", { words: selected }) : t("speech.fragmentRevoiceSelect")}
         </p>
-        {error && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{error}</p>}
+        {(stale || error) && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{stale ? t("speech.fragmentRevoiceChanged") : error}</p>}
         <div className="flex items-center justify-end gap-2">
           <button onClick={onClose} disabled={busy} className={tool}>{t("a11y.close")}</button>
-          <button onClick={() => void run()} disabled={busy || !range || !phrase.trim()}
+          <button onClick={() => void run()} disabled={busy || stale || !range || !phrase.trim()}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[12px] font-semibold disabled:opacity-40">
             {busy ? <Loader2 size={13} className="animate-spin" /> : <AudioLines size={13} />}{t("speech.fragmentRevoiceRun")}
           </button>

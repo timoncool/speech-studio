@@ -1213,6 +1213,7 @@
     "fragmentRevoiceRun": "Voice the phrase",
     "fragmentRevoiceKept": "The phrase was voiced, but the new take checked worse than the one in place: the block keeps its previous take and text.",
     "fragmentRevoiceFailed": "The phrase was voiced, but the take failed the check: listen to it before keeping it.",
+    "fragmentRevoiceChanged": "The block's text changed meanwhile: select the phrase again.",
     "splitParagraphs": "By paragraphs",
     "splitMarkers": "By chapter marks",
     "splitMarkersHint": "A line starting with # opens a chapter named by the rest of the line; a line of --- opens an unnamed chapter. An export by chapters gives a file per chapter.",

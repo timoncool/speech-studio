@@ -1213,6 +1213,7 @@
     "fragmentRevoiceRun": "Doubler la phrase",
     "fragmentRevoiceKept": "La phrase a été doublée, mais la nouvelle prise a été moins bien notée que celle en place : le bloc garde sa prise et son texte précédents.",
     "fragmentRevoiceFailed": "La phrase a été doublée, mais la prise a échoué au contrôle : écoutez-la avant de la garder.",
+    "fragmentRevoiceChanged": "Le texte du bloc a changé entre-temps : sélectionnez à nouveau la phrase.",
     "splitParagraphs": "Par paragraphes",
     "splitMarkers": "Par marques de chapitre",
     "splitMarkersHint": "Une ligne commençant par # ouvre un chapitre nommé par le reste de la ligne ; une ligne --- ouvre un chapitre sans nom. L'export par chapitres donne un fichier par chapitre.",
