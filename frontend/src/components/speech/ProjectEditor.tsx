@@ -63,6 +63,18 @@ function blockList(p: SpeechProject): Block[] {
   return p.chapters.flatMap((c) => c.blocks);
 }
 
+/** The blocks as the player sees them: the kept part of the take each block sounds, and whether it sounds at all. */
+function transportOf(p: SpeechProject): TransportBlock[] {
+  return blockList(p).map((b) => {
+    const take = p.status?.[b.id]?.state === "ready" ? activeTake(b) : null;
+    // The player sounds the part of the take the block keeps: a take whose edges were moved counts from its cut.
+    const duration = take ? (take.cut ? Math.max(0, take.cut[1] - take.cut[0]) : take.duration) : null;
+    // A hidden block never sounds: the player drops it from the queue, so the scale leaves it out too.
+    const skipped = (p.status?.[b.id]?.state ?? "pending") === "skipped";
+    return { id: b.id, speaker: b.speaker, text: b.text, duration, pauseAfter: b.pause_ms, from: take?.cut ? take.cut[0] : null, skipped };
+  });
+}
+
 /** Where a block sits: its chapter and index, for edits that move or cut blocks. */
 function locate(p: SpeechProject, id: string): [number, number] | null {
   for (let c = 0; c < p.chapters.length; c++) {
@@ -107,7 +119,8 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   // The revision-neutral snapshot the completion autoplay read: the queue plays its remaining blocks from it while the
   // editor's own copy may still be behind the takes the run wrote, and the copy it was read against.
   const autoplayFresh = useRef<SpeechProject | null>(null);
-  const autoplayBase = useRef<SpeechProject | null>(null);
+  // The same snapshot as render state: the transport's own scale and the seek resolve from the data the queue plays.
+  const [autoplayView, setAutoplayView] = useState<SpeechProject | null>(null);
   useEffect(() => { latestProject.current = project; latestJob.current = job; savingNow.current = saving; }, [project, job, saving]);
   // The player's setting is read before the editor's error state: a window whose storage refuses the read says why in
   // that state, and the setting then lasts for the session rather than being quietly off.
@@ -330,17 +343,13 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const speakers = useMemo(() => [...new Set(blocks.map((b) => b.speaker).filter(Boolean))], [blocks]);
   const tintOf = (s: string) => SPEAKER_TINTS[Math.max(0, speakers.indexOf(s)) % SPEAKER_TINTS.length];
   const stateOf = (b: Block): BlockState => project?.status?.[b.id]?.state ?? "pending";
-  const transportBlocks = useMemo<TransportBlock[]>(() => blocks.map((b) => {
-    const take = project?.status?.[b.id]?.state === "ready" ? activeTake(b) : null;
-    // The player sounds the part of the take the block keeps: a take whose edges were moved counts from its cut.
-    const duration = take ? (take.cut ? Math.max(0, take.cut[1] - take.cut[0]) : take.duration) : null;
-    // A hidden block never sounds: the player drops it from the queue, so the scale leaves it out too.
-    const skipped = (project?.status?.[b.id]?.state ?? "pending") === "skipped";
-    return { id: b.id, speaker: b.speaker, text: b.text, duration, pauseAfter: b.pause_ms, from: take?.cut ? take.cut[0] : null, skipped };
-  }), [blocks, project]);
+  // While a completion run's queue plays, its read snapshot is the player's model: the editor's copy may still be behind
+  // the takes the run wrote, and the transport, its scale and seeks must all describe what is actually heard.
+  const playbackProject = autoplayView ?? project ?? null;
+  const transportBlocks = useMemo<TransportBlock[]>(() => (playbackProject ? transportOf(playbackProject) : []), [playbackProject]);
   const timeline = useMemo(
-    () => timelineOf(transportBlocks, { pause_same_ms: project?.settings.pause_same_ms ?? 300, pause_switch_ms: project?.settings.pause_switch_ms ?? 600 }, continuous),
-    [transportBlocks, project?.settings.pause_same_ms, project?.settings.pause_switch_ms, continuous],
+    () => timelineOf(transportBlocks, { pause_same_ms: playbackProject?.settings.pause_same_ms ?? 300, pause_switch_ms: playbackProject?.settings.pause_switch_ms ?? 600 }, continuous),
+    [transportBlocks, playbackProject?.settings.pause_same_ms, playbackProject?.settings.pause_switch_ms, continuous],
   );
   const toggleContinuous = () => {
     pauseLeft.current = null;
@@ -364,20 +373,8 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     queueNow.current = queue;
     timelineNow.current = timeline;
   });
-  // The read snapshot serves the autoplay queue until the window's own copy changes something it plays: a take choice for
-  // a block still in the queue retires it, while renaming the project or another unrelated edit keeps the run's takes.
-  useEffect(() => {
-    const base = autoplayBase.current;
-    if (!autoplayFresh.current || !base || !project) return;
-    const before = new Map(blockList(base).map((b) => [b.id, b]));
-    const queued = new Set(queueNow.current);
-    const chosen = blockList(project).some((b) => {
-      if (!queued.has(b.id)) return false;
-      const was = before.get(b.id);
-      return !was || (was.active ?? null) !== (b.active ?? null) || was.takes.length !== b.takes.length;
-    });
-    if (chosen) autoplayFresh.current = null;
-  }, [project]);
+  // The read snapshot stops serving the queue when the reader changes what a queued block sounds (see the block actions):
+  // from then on the window's own copy is the player's model.
   /** Jumps to a moment of the continuous player's scale: the block that holds it plays from its offset on. A drag sends
    * many moments, so the take restarts for the latest one rather than for every step of the slider. A seek while paused
    * loads that block where the moment says and leaves the player paused; a moment inside the pause between two blocks
@@ -390,11 +387,17 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       const goal = seekWanted.current;
       seekWanted.current = null;
       if (goal === null) return;
-      const hit = seekProject(timelineNow.current.entries, goal);
+      // A completion run's queue plays from its read snapshot: the seek resolves against the same data, so a take the run
+      // wrote (or a trim made to it) is found even before the editor's copy has it.
+      const snapshot = autoplayFresh.current;
+      const seekTimeline = snapshot
+        ? timelineOf(transportOf(snapshot), { pause_same_ms: snapshot.settings.pause_same_ms ?? 300, pause_switch_ms: snapshot.settings.pause_switch_ms ?? 600 }, continuous)
+        : timelineNow.current;
+      const hit = seekProject(seekTimeline.entries, goal);
       if (!hit) { stopAudio(); return; }
       // The refresh that brought this timeline may also have brought takes: resolve the order, the block and its take
       // against the project as it is when the seek runs, not the render that scheduled it.
-      const live = latestProject.current;
+      const live = snapshot ?? latestProject.current;
       const source = live ? blockList(live) : blocks;
       const order = source.map((b) => b.id);
       const from = order.indexOf(hit.id);
@@ -585,7 +588,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     gapLeft.current = null;
     gapWait.current = null;
     autoplayFresh.current = null;
-    autoplayBase.current = null;
+    setAutoplayView(null);
     setWaitAt(null);
     if (seekTimer.current !== null) window.clearTimeout(seekTimer.current);
     seekTimer.current = null;
@@ -677,7 +680,11 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     setWaitAt(null);
     lastPlayedId.current = b.id;
     setQueue(rest);
-    a.onended = () => setPlaying(null);
+    a.onended = () => {
+      setPlaying(null);
+      // The autoplay session ends with its last block: the editor's copy is the player's model again.
+      if (!rest.length) { autoplayFresh.current = null; setAutoplayView(null); }
+    };
     // A seek made while paused loads and positions the take; the sound starts only when the reader resumes.
     if (hold) return;
     a.play().catch((e: unknown) => { if (pausedBeforeStart(e)) return; setPlaying(null); setJobError(errorText(e)); });
@@ -705,7 +712,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   }, [queue]);
   useEffect(() => {
     if (playing) return;
-    if (!queue.length) { autoplayFresh.current = null; autoplayBase.current = null; return; }
+    if (!queue.length) { autoplayFresh.current = null; return; }
     const p = latestProject.current;
     if (!p) return;
     // A skipped block, or one gone elsewhere, takes no time: it leaves the queue before the pause to the next audible
@@ -745,7 +752,11 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       const queued = queueMove(b ? { state: src.status?.[b.id]?.state ?? "pending", hasTake: !!activeTake(b) } : null, !!latestJob.current || runPending.current);
       if (queued === "play" && b) playBlock(b, rest);
       else if (queued === "skip") setQueue(rest);
-      else if (queued === "stop") setQueue([]);
+      else if (queued === "stop") {
+        autoplayFresh.current = null;
+        setAutoplayView(null);
+        setQueue([]);
+      }
       else timer = window.setTimeout(move, QUEUE_POLL_MS);
     };
     const slice = () => {
@@ -817,7 +828,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
             // The snapshot belongs to the queue that starts now: stopAudio clears the previous session's refs, so it is
             // installed after the reset and serves the blocks after the head.
             autoplayFresh.current = fresh;
-            autoplayBase.current = local;
+            setAutoplayView(fresh);
             playBlock(head, order.slice(order.indexOf(head.id) + 1));
           }
         }
@@ -1122,7 +1133,15 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     release: () => releaseRow(b.id),
     ownRef: async (file, whole) => { await flush(); await speechApi.setOwnRef(pid, b.id, file, whole).catch((e: unknown) => { throw new Error(errorText(e)); }); reload(); },
     setText: (text) => edit((p) => { const at = locate(p, b.id); if (at) p.chapters[at[0]].blocks[at[1]].text = text; return p; }),
-    patch: (change) => edit((p) => { const at = locate(p, b.id); if (at) Object.assign(p.chapters[at[0]].blocks[at[1]], change); return p; }),
+    // A take choice, a trim or a pin on a block the autoplay queue still plays retires the read snapshot: from then on
+    // the window's own copy is what the reader hears.
+    patch: (change) => {
+      if (autoplayFresh.current && ("takes" in change || "active" in change || "pinned" in change) && (queue.includes(b.id) || playing === b.id)) {
+        autoplayFresh.current = null;
+        setAutoplayView(null);
+      }
+      edit((p) => { const at = locate(p, b.id); if (at) Object.assign(p.chapters[at[0]].blocks[at[1]], change); return p; });
+    },
     compare: () => void flush().then(() => setComparing(b.id)),
     split: (pos) => edit((p) => {
       const at = locate(p, b.id);
