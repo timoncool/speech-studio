@@ -271,6 +271,8 @@ pub async fn put(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(b
             if project.dictionary.is_empty() {
                 project.dictionary = std::mem::take(&mut was.dictionary);
             }
+            // A take whose edges moved is checked anew: the old verdict was about another part of its sound.
+            sp::reset_moved_checks(&mut project, was);
             project.kind = sp::KIND.into();
             *was = project;
             shown(&p, was)

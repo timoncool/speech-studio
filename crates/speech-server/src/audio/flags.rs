@@ -40,6 +40,8 @@ pub struct Features {
     pub raw_s: f64,
     /// Without silence at the edges.
     pub trimmed_s: f64,
+    /// Where the sound ends (the end of the last loud frame), seconds: silence after the last word is not sound.
+    pub speech_end_s: f64,
     /// Share of 10 ms frames no quieter than the speech peak −35 dB.
     pub speech_frac: f64,
     /// Runs of three or more samples at full scale.
@@ -102,6 +104,7 @@ pub fn measure(x: &[f32], sr: u32, whistle: bool, repeat: bool) -> Features {
             }
         }
         f.max_pause_s = longest as f64 * w as f64 / sr as f64;
+        f.speech_end_s = ((b + 1) * w) as f64 / sr as f64;
     }
     let n20 = (sr as usize / 50).min(x.len());
     let edge = |s: &[f32]| s.iter().fold(0.0f32, |m, v| m.max(v.abs())) as f64;
@@ -243,18 +246,26 @@ pub struct Norm {
 pub const CLIP_SHARE: f64 = 0.01;
 
 /// The flags of `want` the take raises, as issue names (`clipping`, `little_speech`, `long_pause`, `edge`,
-/// `pause_noise`, `too_long`, `too_short`, `loud`, `quiet`, `whistle`, `audio_repeat`).
-pub fn flags(f: &Features, want: &[String], text: &str, norm: Norm) -> Vec<String> {
+/// `pause_noise`, `too_long`, `too_short`, `loud`, `quiet`, `whistle`, `audio_repeat`). `pauses` are the pauses the text
+/// asks for inside the take (a written `[pause 5s]`): all of them are silence the take is meant to carry, and only a
+/// pause longer than the longest one asked for is a pause to mend.
+pub fn flags(f: &Features, want: &[String], text: &str, norm: Norm, pauses: crate::text::markup::WrittenPause) -> Vec<String> {
     let on = |k: &str| want.iter().any(|w| w == k);
     let mut out = Vec::new();
+    let silence = pauses.total_s.max(0.0);
+    let audible = (f.raw_s - silence).max(0.0);
+    let speech_frac = if audible > 0.0 { (f.speech_frac * f.raw_s) / audible } else { 1.0 };
+    // the edge silence is already outside the trimmed sound, so only the pauses between the phrases are taken off; an
+    // ellipsis asks for a pause in the checks but its allowance is not silence in the sound, so only inserted silence counts
+    let words_secs = (f.trimmed_s - pauses.inserted_inner_s.max(0.0)).max(0.1);
     let syl = syllables(text);
     if on("clipping") && f.clip_share >= CLIP_SHARE {
         out.push("clipping".into());
     }
-    if on("little_speech") && f.raw_s >= 3.0 && f.speech_frac < 0.3 {
+    if on("little_speech") && audible >= 3.0 && speech_frac < 0.3 {
         out.push("little_speech".into());
     }
-    if on("long_pause") && f.max_pause_s >= 1.2 {
+    if on("long_pause") && f.max_pause_s >= 1.2 && f.max_pause_s > pauses.max_s.min(pauses.inserted_inner_s.max(0.0)) + 0.3 {
         out.push("long_pause".into());
     }
     if on("edge") && f.edge_db >= -20.0 {
@@ -265,8 +276,8 @@ pub fn flags(f: &Features, want: &[String], text: &str, norm: Norm) -> Vec<Strin
     }
     if let (true, Some(rate)) = (on("length"), norm.secs_per_syllable) {
         let expected = syl.max(1) as f64 * rate + 0.3;
-        let ratio = f.trimmed_s / expected;
-        if ratio >= 1.3 && f.trimmed_s - expected >= 0.8 && syl >= 4 {
+        let ratio = words_secs / expected;
+        if ratio >= 1.3 && words_secs - expected >= 0.8 && syl >= 4 {
             out.push("too_long".into());
         } else if ratio < 0.6 && expected >= 1.5 {
             out.push("too_short".into());
@@ -383,8 +394,20 @@ pub fn median(mut v: Vec<f64>, at_least: usize) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text::markup::WrittenPause;
 
     const SR: u32 = 24_000;
+
+    /// No pause written in the text.
+    fn none() -> WrittenPause {
+        WrittenPause::default()
+    }
+
+    /// The pauses the text asks for, as `written_pause` gives them: the flags judge the notes of the checks, the inserted
+    /// silence itself is the same as the whole asked part here.
+    fn written(max_s: f64, total_s: f64, inner_s: f64) -> WrittenPause {
+        WrittenPause { max_s, total_s, inner_s, inserted_s: total_s, inserted_inner_s: inner_s, ..Default::default() }
+    }
 
     #[test]
     fn syllables_count_accented_vowels_and_one_per_ideograph() {
@@ -411,10 +434,10 @@ mod tests {
         let norm = Norm { secs_per_syllable: Some(0.2), ..Default::default() };
         let want = ["length".into(), "audio_repeat".into()];
         assert_eq!(
-            flags(&features, &want, "М+ама <|speaker:мама|> **мыла** [[раму]] [pause 300ms] [rate:0,8]", norm),
+            flags(&features, &want, "М+ама <|speaker:мама|> **мыла** [[раму]] [pause 300ms] [rate:0,8]", norm, none()),
             ["too_long", "audio_repeat"]
         );
-        assert_eq!(flags(&features, &want, "Мама [pause 300ms] **мама** [[раму]]", norm), ["too_long"]);
+        assert_eq!(flags(&features, &want, "Мама [pause 300ms] **мама** [[раму]]", norm, none()), ["too_long"]);
     }
 
     fn tone(secs: f64, amp: f32) -> Vec<f32> {
@@ -426,22 +449,89 @@ mod tests {
     }
 
     #[test]
+    fn an_ellipsis_allowance_is_not_taken_from_the_measured_speech() {
+        // an ellipsis asks for a pause in the timing checks but writes no silence: subtracting 0.8 s each made a
+        // two-second, eight-syllable take look 0.1 s long against a 0.25 s per syllable voice and flagged it too short
+        let features = Features { trimmed_s: 2.0, ..Default::default() };
+        let norm = Norm { secs_per_syllable: Some(0.25), ..Default::default() };
+        let pauses = WrittenPause { max_s: 0.8, total_s: 2.4, inner_s: 2.4, ..Default::default() };
+        let raised = flags(&features, &["length".into()], "Было... тихо... было... тихо.", norm, pauses);
+        assert!(!raised.contains(&"too_short".to_string()), "{raised:?}");
+    }
+
+    #[test]
     fn a_take_cut_mid_word_with_a_long_pause_and_little_speech_is_flagged() {
         let mut x = vec![0.0f32; SR as usize / 2];
         x.extend(tone(0.5, 0.5));
         x.extend(vec![0.0f32; SR as usize * 3]);
         x.extend(tone(0.4, 0.5));
         let f = measure(&x, SR, false, false);
-        let got = flags(&f, &all(), "Да.", Norm::default());
+        let got = flags(&f, &all(), "Да.", Norm::default(), none());
         assert!(got.contains(&"long_pause".to_string()) && got.contains(&"edge".to_string()) && got.contains(&"little_speech".to_string()), "{got:?}");
-        assert!(flags(&f, &[], "Да.", Norm::default()).is_empty(), "a kind turned off raises nothing");
+        assert!(flags(&f, &[], "Да.", Norm::default(), none()).is_empty(), "a kind turned off raises nothing");
+    }
+
+    #[test]
+    fn a_trailing_written_pause_does_not_excuse_an_internal_gap() {
+        // the measured gap is between the phrases; the written 5 s pause is after the last phrase, so it allows nothing here
+        let f = Features { raw_s: 8.0, trimmed_s: 8.0, speech_frac: 3.0 / 8.0, max_pause_s: 4.0, ..Default::default() };
+        let trailing = WrittenPause { max_s: 5.0, total_s: 5.0, inner_s: 0.0, inserted_s: 5.0, inserted_inner_s: 0.0, trailing_s: 5.0, ..Default::default() };
+        let raised = flags(&f, &["long_pause".into()], "Спокойной ночи. [pause 5s]", Norm::default(), trailing);
+        assert!(raised.contains(&"long_pause".to_string()), "{raised:?}");
+        // a pause written between the phrases allows the gap it is meant for
+        let inner = WrittenPause { max_s: 4.0, total_s: 4.0, inner_s: 4.0, inserted_s: 4.0, inserted_inner_s: 4.0, ..Default::default() };
+        let left = flags(&f, &["long_pause".into()], "Спокойной ночи. [pause 4s] Да.", Norm::default(), inner);
+        assert!(!left.contains(&"long_pause".to_string()), "{left:?}");
+    }
+
+    #[test]
+    fn a_written_pause_is_not_little_speech_and_not_too_long() {
+        // «Спокойной ночи.» in 1.4 s of words and a 5 s written pause: the take is 6.4 s, only 1.4 s of it speech
+        let f = Features { raw_s: 6.4, trimmed_s: 6.4, speech_frac: 1.4 / 6.4, max_pause_s: 5.0, ..Default::default() };
+        let norm = Norm { secs_per_syllable: Some(0.2), ..Default::default() };
+        let got = flags(&f, &all(), "Спокойной ночи.", norm, none());
+        assert!(
+            got.contains(&"little_speech".to_string()) && got.contains(&"long_pause".to_string()) && got.contains(&"too_long".to_string()),
+            "without the written pause it is: {got:?}"
+        );
+        let asked = flags(&f, &all(), "Спокойной ночи.", norm, written(5.0, 5.0, 5.0));
+        assert!(
+            !asked.contains(&"little_speech".to_string()) && !asked.contains(&"long_pause".to_string()) && !asked.contains(&"too_long".to_string()),
+            "the pause is asked for: {asked:?}"
+        );
+    }
+
+    #[test]
+    fn every_written_pause_is_left_out_and_only_the_longest_is_a_long_pause() {
+        // 1.4 s of words, a 2 s pause between the phrases and a 3 s one too: the take is 6.4 s
+        let f = Features { raw_s: 6.4, trimmed_s: 6.4, speech_frac: 1.4 / 6.4, max_pause_s: 3.0, ..Default::default() };
+        let norm = Norm { secs_per_syllable: Some(0.1), ..Default::default() };
+        let text = "Спокойной ночи, дорогие мои друзья.";
+        let asked = flags(&f, &all(), text, norm, written(3.0, 5.0, 5.0));
+        for flag in ["little_speech", "long_pause", "too_long", "too_short"] {
+            assert!(!asked.contains(&flag.to_string()), "the pauses are asked for, {flag}: {asked:?}");
+        }
+        let longest_only = flags(&f, &all(), text, norm, written(3.0, 3.0, 3.0));
+        assert!(longest_only.contains(&"too_long".to_string()), "only the longest pause leaves 3.4 s of words: {longest_only:?}");
+    }
+
+    #[test]
+    fn a_trailing_written_pause_is_not_taken_from_the_trimmed_sound_twice() {
+        // the trimmed sound is the words only, the trailing [pause 3s] is already outside it
+        let f = Features { raw_s: 4.4, trimmed_s: 1.4, speech_frac: 1.4 / 4.4, ..Default::default() };
+        let norm = Norm { secs_per_syllable: Some(0.1), ..Default::default() };
+        let text = "Спокойной ночи, дорогие мои друзья.";
+        let trailing = flags(&f, &all(), text, norm, written(3.0, 3.0, 0.0));
+        assert!(!trailing.contains(&"too_short".to_string()), "the words are as long as they should be: {trailing:?}");
+        let twice = flags(&f, &all(), text, norm, written(3.0, 3.0, 3.0));
+        assert!(twice.contains(&"too_short".to_string()), "taking the edge pause twice leaves 0.1 s: {twice:?}");
     }
 
     #[test]
     fn length_and_loudness_are_judged_against_the_voice() {
         let f = Features { trimmed_s: 6.0, lufs: Some(-10.0), ..Default::default() };
         let norm = Norm { secs_per_syllable: Some(0.15), lufs: Some(-20.0) };
-        let got = flags(&f, &all(), "Привет, как дела у тебя сегодня?", norm);
+        let got = flags(&f, &all(), "Привет, как дела у тебя сегодня?", norm, none());
         assert!(got.contains(&"too_long".to_string()) && got.contains(&"loud".to_string()), "{got:?}");
         assert_eq!(median(vec![1.0, 2.0], 5), None);
     }
@@ -469,12 +559,21 @@ mod tests {
     #[test]
     fn a_clipped_take_is_flagged_and_a_clean_one_is_not() {
         let mut x = tone(1.0, 0.5);
-        let clean = flags(&measure(&x, SR, true, true), &["clipping".to_string(), "whistle".to_string(), "audio_repeat".to_string()], "Привет всем.", Norm::default());
+        let clean = flags(&measure(&x, SR, true, true), &["clipping".to_string(), "whistle".to_string(), "audio_repeat".to_string()], "Привет всем.", Norm::default(), none());
         assert!(clean.is_empty(), "{clean:?}");
         x[100..110].iter_mut().for_each(|v| *v = 1.0);
-        assert!(flags(&measure(&x, SR, false, false), &["clipping".to_string()], "Привет.", Norm::default()).is_empty(), "ten samples at full scale in a second are not heard");
+        assert!(flags(&measure(&x, SR, false, false), &["clipping".to_string()], "Привет.", Norm::default(), none()).is_empty(), "ten samples at full scale in a second are not heard");
         let n = x.len();
         x.iter_mut().step_by(50).take(n / 50).for_each(|v| *v = 1.0);
-        assert_eq!(flags(&measure(&x, SR, false, false), &["clipping".to_string()], "Привет.", Norm::default()), vec!["clipping"]);
+        assert_eq!(flags(&measure(&x, SR, false, false), &["clipping".to_string()], "Привет.", Norm::default(), none()), vec!["clipping"]);
+    }
+
+    #[test]
+    fn a_take_that_ends_with_silence_has_its_sound_end_before_it() {
+        let mut x = tone(0.8, 0.5);
+        x.extend(std::iter::repeat_n(0.0f32, (2.5 * SR as f64) as usize));
+        let f = measure(&x, SR, false, false);
+        assert!((f.speech_end_s - 0.8).abs() < 0.1, "звук кончился в {:.2}", f.speech_end_s);
+        assert!(f.raw_s > 3.0 && f.raw_s - f.speech_end_s > 1.0, "файл длиннее своего звука");
     }
 }
