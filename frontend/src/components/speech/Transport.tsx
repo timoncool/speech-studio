@@ -20,7 +20,7 @@ function clock(s: number): string {
 }
 
 /** The editor's player bar: what plays, where in it, and the controls to move through the project. */
-export default function Transport({ blocks, audio, playing, paused, waiting, waitAt, rate, start, tint, continuous, timeline, duration, onContinuous, onSeekProject,
+export default function Transport({ blocks, audio, playing, paused, waiting, waitAt, rate, start, tint, continuous, timeline, duration, audition, onContinuous, onSeekProject,
   onPlay, onPause, onResume, onStop, onSkip, onRate, onShow, onEdit }: {
   /** Every block in reading order; duration is null for a block without a take. */
   blocks: TransportBlock[];
@@ -36,6 +36,8 @@ export default function Transport({ blocks, audio, playing, paused, waiting, wai
   start: string | null;
   /** The player runs the whole book as one: blocks in order with the project pauses, on one scale. */
   continuous: boolean;
+  /** An A/B audition or an older take sounds although the block has a ready take: it has no place on the project scale. */
+  audition: boolean;
   onContinuous: () => void;
   /** The project's own scale: where each block starts and how long it sounds; `duration` is its end. */
   timeline: TimedBlock[];
@@ -105,7 +107,7 @@ export default function Transport({ blocks, audio, playing, paused, waiting, wai
   // Continuous mode reads the project's scale only for ready takes; a stale or failed take the row still lets the reader
   // audition stays block-local, and with no ready take at all the project's transport has nothing to play.
   const anyReady = voiced > 0;
-  const standalone = !!current && current.duration == null;
+  const standalone = !!current && (current.duration == null || audition);
   const projectScale = continuous && !standalone;
   const seek = (to: number) => { const a = audio.current; if (a && playing) moveTo(a, Math.max(0, Math.min(to, time.of || to))); };
   const round = "grid place-items-center w-8 h-8 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-30";

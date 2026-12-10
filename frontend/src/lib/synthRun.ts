@@ -1,13 +1,16 @@
-import type { BlockState } from "./speech";
+import type { Block, BlockState } from "./speech";
 
 /** A voicing run the editor follows: `ids` is the explicit scope it asked for, `suffix` the blocks from a Listen-from-here
  * boundary on, and `forced` re-voices blocks that are already ready instead of only those still to voice. */
 export type SynthRun = { ids?: readonly string[] | null; suffix?: readonly string[] | null; forced?: boolean };
 
-/** Whether `id` is part of the run: the scope the run asked for, narrowed to the blocks still to voice unless it is forced. */
-export function runCovers(run: SynthRun, id: string, state: BlockState): boolean {
+/** Whether `block` is part of the run: the scope the run asked for, narrowed to the blocks still to voice unless it is
+ * forced. A forced run still leaves an approved block alone — the backend protects the approved take — so its row must not
+ * offer to cancel a job that does not voice it. */
+export function runCovers(run: SynthRun, block: Pick<Block, "id" | "review">, state: BlockState): boolean {
   const unvoiced = state === "pending" || state === "stale" || state === "failed";
-  if (run.ids != null) return run.ids.includes(id);
-  if (run.suffix != null) return run.suffix.includes(id) && (run.forced || unvoiced);
-  return run.forced ? true : unvoiced;
+  const approved = block.review === "approved";
+  if (run.ids != null) return run.ids.includes(block.id);
+  if (run.suffix != null) return run.suffix.includes(block.id) && (run.forced ? !approved : unvoiced);
+  return run.forced ? !approved : unvoiced;
 }
