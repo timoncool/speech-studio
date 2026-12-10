@@ -92,6 +92,12 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
             const merged = seen ? doc.merge(seen, latest.current, p) : latest.current;
             latest.current = merged;
             setProject(merged);
+            // the response carries the revision the merged document is now based on, so the next edit's save is taken;
+            // the older undo/redo snapshots do not contain the server's part and would bring the old document back
+            baseRev.current = projectRev(pid);
+            past.current = [];
+            future.current = [];
+            counted();
           }
           return;
         }
