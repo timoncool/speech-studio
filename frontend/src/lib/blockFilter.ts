@@ -26,7 +26,8 @@ export function blockPasses(block: Block, state: BlockState, status: StatusFilte
   return block.text.toLowerCase().includes(wanted) || block.speaker.toLowerCase().includes(wanted);
 }
 
-/** The blocks a filter shows, in the project's order: a project of thousands keeps one walk over its blocks. */
-export function visibleBlocks(blocks: Block[], stateOf: (b: Block) => BlockState, status: StatusFilter, review: ReviewFilter, query: string): Block[] {
-  return blocks.filter((b) => blockPasses(b, stateOf(b), status, review, query));
+/** The blocks a filter shows, in the project's order: a project of thousands keeps one walk over its blocks. `keep`
+ * holds rows the reader is working in: a status the save brought in must not unmount the row being typed in. */
+export function visibleBlocks(blocks: Block[], stateOf: (b: Block) => BlockState, status: StatusFilter, review: ReviewFilter, query: string, keep?: ReadonlySet<string>): Block[] {
+  return blocks.filter((b) => keep?.has(b.id) || blockPasses(b, stateOf(b), status, review, query));
 }

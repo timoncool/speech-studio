@@ -50,6 +50,8 @@ export type BlockActions = {
   panel: (open: boolean) => void;
   /** The user is in this block: an open side panel moves to it. */
   focus: () => void;
+  /** The user left this block: its row may leave the filter's view again. */
+  release: () => void;
   /** Uploads a clip as this block's own reference; its text is recognised. */
   ownRef: (file: File, whole: boolean) => Promise<void>;
   /** Opens the blind comparison of two engines on this block. */
@@ -411,6 +413,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
   );
   return (
     <li id={`block-${block.id}`} ref={setNodeRef} onFocus={a.focus}
+      onBlur={(e) => { const to = e.relatedTarget as Node | null; if (!to || !e.currentTarget.contains(to)) a.release(); }}
       onClick={(e) => {
         // A click on the row's own empty space selects it; Ctrl or Cmd adds or drops it from the selection, Shift
         // selects between it and the last clicked block. A click into a field or a button, or on a text selection,

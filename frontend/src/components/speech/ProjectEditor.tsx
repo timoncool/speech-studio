@@ -271,10 +271,16 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     return { id: b.id, speaker: b.speaker, text: b.text, duration: take ? take.duration : null };
   }), [blocks, project]);
   const counts = blocks.reduce<Record<string, number>>((acc, b) => { const s = stateOf(b); acc[s] = (acc[s] ?? 0) + 1; return acc; }, {});
+  // A row the reader is working in stays drawn whatever the filter says of its block: a status the save brings in must
+  // not unmount the field that holds newer keystrokes. A row just inserted joins them until the caret leaves it.
+  const [keptRows, setKeptRows] = useState<readonly string[]>([]);
+  const keepRow = useCallback((id: string) => setKeptRows((cur) => (cur.includes(id) ? cur : [...cur, id])), []);
+  const releaseRow = useCallback((id: string) => setKeptRows((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : cur)), []);
+  const keptIds = useMemo(() => new Set(keptRows.filter((id) => blockIndex.has(id))), [keptRows, blockIndex]);
   // The filter is one walk over the blocks; the list itself then looks up the ids it shows.
   const shownBlocks = useMemo(
-    () => visibleBlocks(blocks, (b) => project?.status?.[b.id]?.state ?? "pending", shownState, shownReview, filterQuery),
-    [blocks, project, shownState, shownReview, filterQuery],
+    () => visibleBlocks(blocks, (b) => project?.status?.[b.id]?.state ?? "pending", shownState, shownReview, filterQuery, keptIds),
+    [blocks, project, shownState, shownReview, filterQuery, keptIds],
   );
   const shownIds = useMemo(() => new Set(shownBlocks.map((b) => b.id)), [shownBlocks]);
   const countOf = (f: StatusFilter) => f === "all" ? blocks.length
@@ -687,7 +693,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const addNear = (target: string, where: "above" | "below") => {
     let id: string | null = null;
     edit((p) => { id = insertBlock(p, target, where, newId()); return p; });
-    if (id) { setSelected([id]); showBlockRow(id, { focus: true }); }
+    if (id) { keepRow(id); setSelected([id]); showBlockRow(id, { focus: true }); }
   };
   const deleteChosen = (ids: string[]) => {
     if (!ids.length) return;
@@ -702,7 +708,8 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     menu: (x, y) => openMenu(b.id, x, y),
     select: (range, toggle) => selectBlock(b.id, range, toggle),
     panel: (open) => setPanel(open ? b.id : null),
-    focus: () => { if (wide && panel && panel !== b.id) setPanel(b.id); },
+    focus: () => { keepRow(b.id); if (wide && panel && panel !== b.id) setPanel(b.id); },
+    release: () => releaseRow(b.id),
     ownRef: async (file, whole) => { await flush(); await speechApi.setOwnRef(pid, b.id, file, whole).catch((e: unknown) => { throw new Error(errorText(e)); }); reload(); },
     setText: (text) => edit((p) => { const at = locate(p, b.id); if (at) p.chapters[at[0]].blocks[at[1]].text = text; return p; }),
     patch: (change) => edit((p) => { const at = locate(p, b.id); if (at) Object.assign(p.chapters[at[0]].blocks[at[1]], change); return p; }),
@@ -728,11 +735,11 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       list.splice(at[1] + 1, 1);
       return p;
     }),
-    insertAfter: () => edit((p) => {
-      const at = locate(p, b.id);
-      if (at) p.chapters[at[0]].blocks.splice(at[1] + 1, 0, { id: newId(), speaker: b.speaker, voice: null, text: "", direction: "", pause_ms: null, hidden: false, takes: [], active: null, pinned: null, error: null, note: "", marker: "", start: null, end: null });
-      return p;
-    }),
+    insertAfter: () => {
+      let id: string | null = null;
+      edit((p) => { id = insertBlock(p, b.id, "below", newId()); return p; });
+      if (id) { keepRow(id); setSelected([id]); showBlockRow(id, { focus: true }); }
+    },
     move: (dir) => edit((p) => {
       const at = locate(p, b.id);
       if (!at) return p;
@@ -979,7 +986,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
                     selected={selected.includes(b.id)} selecting={selected.length > 0} open={panel === b.id} side={wide ? side : null} a={actions(b)}
                     found={found.re} foundHere={found.current === b.id} />;
                   if (blocks.length < LAZY_FROM) return row();
-                  return <LazyBlock key={b.id} id={b.id} chars={b.text.length} keep={panel === b.id || playing === b.id || found.current === b.id} label={t("speech.blockN", { n: index + 1 })}>{row}</LazyBlock>;
+                  return <LazyBlock key={b.id} id={b.id} chars={b.text.length} keep={panel === b.id || playing === b.id || found.current === b.id || keptIds.has(b.id)} label={t("speech.blockN", { n: index + 1 })}>{row}</LazyBlock>;
                 })}
               </ol>
             </section>
