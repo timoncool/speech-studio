@@ -5,6 +5,7 @@ import { newEntry, speechApi, type DictEntry, type DictKind, type SpeechProject,
 import { errorText } from "../../lib/voices";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
+import { deferredSave } from "../../lib/deferredSave";
 import VoicePicker from "./VoicePicker";
 import { LANG_CHOICES } from "./langs";
 import { followJob } from "../../lib/followJob";
@@ -95,6 +96,12 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
   const [looking, setLooking] = useState(false);
   const file = useRef<HTMLInputElement>(null);
   const dirtyGlobal = useRef(false);
+  // Отложенное сохранение: правка запускает ожидание заново, а закрытие окна сохраняет то, что ждёт, вместо того
+  // чтобы бросить последнюю правку вместе с таймером.
+  const projectSave = useRef(deferredSave(600));
+  const globalSave = useRef(deferredSave(600));
+  const latestSaved = useRef(onSaved);
+  useEffect(() => { latestSaved.current = onSaved; }, [onSaved]);
 
   useEffect(() => {
     speechApi.dictionary().then((r) => setGlobal(r.entries), (e: unknown) => setError(errorText(e)));
@@ -107,15 +114,16 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
   }, [pid]);
   useEffect(() => {
     if (!dirtyProject.current || !projectEntries) return;
-    const timer = window.setTimeout(() => {
+    projectSave.current.schedule(async () => {
       setSaving(true);
-      speechApi.saveProjectDictionary(pid, projectEntries).then(
-        () => { dirtyProject.current = false; setError(null); onSaved(); },
-        (e: unknown) => setError(errorText(e)),
-      ).finally(() => setSaving(false));
-    }, 600);
-    return () => window.clearTimeout(timer);
-  }, [pid, projectEntries, onSaved]);
+      try {
+        await speechApi.saveProjectDictionary(pid, projectEntries);
+        dirtyProject.current = false;
+        setError(null);
+        latestSaved.current();
+      } catch (e) { setError(errorText(e)); } finally { setSaving(false); }
+    });
+  }, [pid, projectEntries]);
   useEffect(() => {
     const timer = window.setTimeout(() => {
       speechApi.dictionaryCounts(pid).then((r) => setCounts(r.counts), () => undefined);
@@ -124,12 +132,16 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
   }, [pid, projectEntries, global]);
   useEffect(() => {
     if (!global || !dirtyGlobal.current) return;
-    const timer = window.setTimeout(() => {
+    globalSave.current.schedule(async () => {
       setSaving(true);
-      speechApi.saveDictionary(global).then(() => { dirtyGlobal.current = false; setError(null); }, (e: unknown) => setError(errorText(e))).finally(() => setSaving(false));
-    }, 600);
-    return () => window.clearTimeout(timer);
+      try {
+        await speechApi.saveDictionary(global);
+        dirtyGlobal.current = false;
+        setError(null);
+      } catch (e) { setError(errorText(e)); } finally { setSaving(false); }
+    });
   }, [global]);
+  useEffect(() => () => { void projectSave.current.flush(); void globalSave.current.flush(); }, []);
 
   const entries = useMemo(() => (tab === "project" ? projectEntries ?? [] : global ?? []), [tab, projectEntries, global]);
   const setEntries = (f: (list: DictEntry[]) => DictEntry[], target: Tab = tab) => {

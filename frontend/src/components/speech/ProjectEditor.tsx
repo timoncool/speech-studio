@@ -98,6 +98,8 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const [searching, setSearching] = useState(false);
   const [found, setFound] = useState<{ re: RegExp | null; current: string | null }>({ re: null, current: null });
   const onFound = useCallback((re: RegExp | null, current: string | null) => setFound({ re, current }), []);
+  // стабильная ссылка для окна словаря: новый колбэк на каждый рендер — лишняя зависимость его эффектов
+  const onDictionarySaved = useCallback(() => { void flush(); }, [flush]);
   const [timelineOpen, setTimelineOpen] = useState(false);
   const [musicOpen, setMusicOpen] = useState(false);
   const [history, setHistory] = useState(false);
@@ -958,7 +960,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
           onApply={(kept) => { edit((p) => { for (const b of blockList(p)) { const c = kept.find((x) => x.id === b.id); if (c && b.text === c.before) b.text = c.after; } return p; }); setEnriched(null); }} />
       )}
       {history && <HistoryDialog pid={pid} level={project.settings.loudness} onClose={() => setHistory(false)} onRepeat={(block, seed) => { setHistory(false); void runSynth({ ids: [block], force: true, seed }); }} />}
-      {dictionary && <DictionaryDialog pid={pid} project={project} onSaved={() => { void flush(); }} onClose={() => setDictionary(false)} />}
+      {dictionary && <DictionaryDialog pid={pid} project={project} onSaved={onDictionarySaved} onClose={() => setDictionary(false)} />}
       {recast && (
         <RecastDialog speaker={recast.speaker} from={project.cast[recast.speaker] ?? null} to={recast.to} blocks={castBlocks(recast.speaker)} engine={project.settings.engine}
           onApply={(revoice) => {
