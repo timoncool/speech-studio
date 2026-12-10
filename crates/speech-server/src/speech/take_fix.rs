@@ -1,4 +1,4 @@
-//! Where a failed take went wrong and how to mend it without voicing the whole block again. The words of the block,
+﻿//! Where a failed take went wrong and how to mend it without voicing the whole block again. The words of the block,
 //! sentence by sentence, are aligned with the words recognition heard and their times: a sentence with words missed,
 //! extra, wrong or stretched is voiced again alone and put in its place; a tail after the last word is cut, a gap
 //! inside is shortened. A defect of the whole sound, or a block of one sentence, is voiced again whole.
@@ -15,8 +15,9 @@ pub const KEEP: f64 = 0.25;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Edit {
-    /// Take out `from..to` seconds.
-    Cut { from: f64, to: f64 },
+    /// Take out `from..to` seconds. `asked` is the inserted silence the text asks for at this boundary: it is what the
+    /// repair may take from the take's inserted-silence record (zero for an unannotated gap).
+    Cut { from: f64, to: f64, asked: f64 },
     /// Voice sentence `sentence` alone and put it over `from..to`.
     Revoice { sentence: usize, from: f64, to: f64 },
 }
@@ -29,6 +30,66 @@ impl Edit {
     }
 }
 
+
+/// Where each expected word appears in the written source, in order, for the pauses between them. A normalized word (a
+/// number spelled out, a stress mark) is not found literally: its boundary is then unknown and no silence is claimed.
+fn source_positions(source: &str, words: &[(String, usize)]) -> Vec<Option<(usize, usize)>> {
+    let mut out = Vec::with_capacity(words.len());
+    let mut cursor = 0usize;
+    for (word, _) in words {
+        let word = word.trim();
+        if word.is_empty() {
+            out.push(None);
+            continue;
+        }
+        match find_word_ci(source, cursor, word) {
+            Some((start, end)) => {
+                out.push(Some((start, end)));
+                cursor = end;
+            }
+            None => out.push(None),
+        }
+    }
+    out
+}
+
+
+/// Find a written word in the source from `cursor`, ignoring case (the expected words are normalized to lower case): its
+/// start and end byte offsets, so the markup between two words can be read.
+fn find_word_ci(source: &str, cursor: usize, word: &str) -> Option<(usize, usize)> {
+    let wanted = word.to_lowercase();
+    let mut at = cursor;
+    while at < source.len() {
+        let rest = &source[at..];
+        let mut ends = rest.char_indices();
+        let mut end = None;
+        for _ in 0..word.chars().count() {
+            match ends.next() {
+                Some((offset, ch)) => end = Some(offset + ch.len_utf8()),
+                None => break,
+            }
+        }
+        if let Some(end) = end {
+            if rest[..end].to_lowercase() == wanted {
+                return Some((at, at + end));
+            }
+        }
+        at += rest.chars().next()?.len_utf8();
+    }
+    None
+}
+/// The inserted silence the written text asks for between two adjacent expected words: the markup between them is read as
+/// a small two-sided phrase, so an inserted `[pause 3s]` counts and text without a pause asks for nothing.
+fn asked_between(source: &str, positions: &[Option<(usize, usize)>], a: usize, b: usize) -> f64 {
+    let (Some((_, end)), Some((start, _))) = (positions.get(a).copied().flatten(), positions.get(b).copied().flatten()) else {
+        return 0.0;
+    };
+    if start < end {
+        return 0.0;
+    }
+    let between = &source[end..start];
+    crate::text::markup::written_pause(&format!("a {between} b")).inserted_inner_s.max(0.0)
+}
 #[derive(Debug, Default, PartialEq)]
 pub struct Plan {
     /// The block's written sentences, markup kept (a written pause stays in the sentence voiced again): the synthesis
@@ -136,6 +197,13 @@ pub fn plan_projected(source: &str, alignment: &[String], lang: &str, check: &Ch
     let e = expected(alignment, lang);
     let h = heard(&check.timed, lang);
     let steps = align(&e, &h);
+    let positions = source_positions(source, &e);
+    let mut heard_expected: Vec<Option<usize>> = vec![None; h.len()];
+    for &(i, j, _) in &steps {
+        if let (Some(i), Some(j)) = (i, j) {
+            heard_expected[j] = Some(i);
+        }
+    }
     let count = plan.sentences.len();
     let mut bad = vec![false; count];
     let mut owner: Vec<Option<usize>> = vec![None; h.len()];
@@ -185,17 +253,22 @@ pub fn plan_projected(source: &str, alignment: &[String], lang: &str, check: &Ch
     }
     let revoiced = |t: f64| plan.edits.iter().any(|e| matches!(e, Edit::Revoice { from, to, .. } if t >= *from && t <= *to));
     let mut cuts = Vec::new();
-    for w in h.windows(2) {
+    for (j, w) in h.windows(2).enumerate() {
         let (a, b) = (w[0].end, w[1].start);
         if b - a > crate::audio::qc::GAP_SECS + pause && !revoiced(a) && !revoiced(b) {
-            cuts.push(Edit::Cut { from: a + KEEP / 2.0, to: b - KEEP / 2.0 });
+            // a cut takes silence; only the pause the text asks for at this boundary is silence the take record counts
+            let asked = match (heard_expected.get(j).copied().flatten(), heard_expected.get(j + 1).copied().flatten()) {
+                (Some(i0), Some(i1)) if i1 > i0 => asked_between(source, &positions, i0, i1),
+                _ => 0.0,
+            };
+            cuts.push(Edit::Cut { from: a + KEEP / 2.0, to: b - KEEP / 2.0, asked });
         }
     }
     if let Some(l) = h.last() {
         // only silence written after the last word is the pause the text asks for; a pause earlier in the block is no
         // reason to keep a tail
         if duration - l.end > crate::audio::qc::TAIL_SECS + tail_pause && !revoiced(l.end) {
-            cuts.push(Edit::Cut { from: l.end + KEEP, to: duration });
+            cuts.push(Edit::Cut { from: l.end + KEEP, to: duration, asked: 0.0 });
         }
     }
     plan.edits.extend(cuts);
@@ -213,7 +286,7 @@ pub fn splice(x: &[f32], sr: u32, edits: &[Edit], pieces: &std::collections::BTr
     order.sort_by(|a, b| b.from().total_cmp(&a.from()));
     for edit in order {
         let (from, to, piece) = match edit {
-            Edit::Cut { from, to } => (at(*from), at(*to), Vec::new()),
+            Edit::Cut { from, to, .. } => (at(*from), at(*to), Vec::new()),
             Edit::Revoice { sentence, from, to } => {
                 let mut p = pieces.get(sentence).cloned().unwrap_or_default();
                 if let (Some(t), Some(l)) = (take_lufs, crate::audio::loudness::integrated_lufs(&p, sr)) {
@@ -276,13 +349,32 @@ mod tests {
         }
     }
 
+    
+    #[test]
+    fn a_gap_cut_carries_the_pause_the_text_asks_for_at_its_boundary() {
+        // the text writes a 3 s pause between the words: the cut may take it from the take''s inserted-silence record
+        let text = "Один. [pause 3s] Два.";
+        let c = check(&[("один.", 0.0, 0.3), ("два.", 5.3, 5.6)], true, &["gap"]);
+        let p = plan(text, "ru", &c, 6.0, 3.0, 0.0);
+        match p.edits.as_slice() {
+            [Edit::Cut { asked, .. }] => assert!((*asked - 3.0).abs() < 1e-9, "the written pause is carried: {asked}"),
+            other => panic!("{other:?}"),
+        }
+        // without a written pause the boundary asks for nothing
+        let c = check(&[("один.", 0.0, 0.3), ("два.", 5.3, 5.6)], true, &["gap"]);
+        let p = plan("Один. Два.", "ru", &c, 6.0, 0.0, 0.0);
+        match p.edits.as_slice() {
+            [Edit::Cut { asked, .. }] => assert_eq!(*asked, 0.0, "an unannotated gap asks for no silence"),
+            other => panic!("{other:?}"),
+        }
+    }
     #[test]
     fn numbers_heard_in_digits_and_a_long_tail_and_gap() {
         let text = "Мне 25 лет. Это было давно.";
         let c = check(&[("мне", 0.0, 0.3), ("25", 0.3, 1.0), ("лет.", 1.0, 1.3), ("это", 3.5, 3.7), ("было", 3.7, 4.0), ("давно.", 4.0, 4.5)], true, &["gap", "tail"]);
         let p = plan(text, "ru", &c, 6.0, 0.0, 0.0);
         assert!(!p.whole);
-        assert_eq!(p.edits, vec![Edit::Cut { from: 1.425, to: 3.375 }, Edit::Cut { from: 4.75, to: 6.0 }]);
+        assert_eq!(p.edits, vec![Edit::Cut { from: 1.425, to: 3.375, asked: 0.0 }, Edit::Cut { from: 4.75, to: 6.0, asked: 0.0 }]);
     }
 
     #[test]
@@ -321,7 +413,7 @@ mod tests {
         let p = plan_projected(text, &aligned, "en", &c, 8.2, 3.0, 0.0);
         let (want_from, want_to) = (6.2 + KEEP, 8.2);
         assert!(
-            p.edits.iter().any(|e| matches!(e, Edit::Cut { from, to } if (*from - want_from).abs() < 1e-9 && (*to - want_to).abs() < 1e-9)),
+            p.edits.iter().any(|e| matches!(e, Edit::Cut { from, to, .. } if (*from - want_from).abs() < 1e-9 && (*to - want_to).abs() < 1e-9)),
             "the tail after the last word is cut even if the block writes a pause earlier: {:?}",
             p.edits
         );
@@ -348,7 +440,7 @@ mod tests {
     fn a_cut_joins_its_sides_and_a_piece_goes_in_its_place() {
         let sr = 1000;
         let x: Vec<f32> = (0..3000).map(|i| if (1000..2000).contains(&i) { 0.0 } else { 0.5 }).collect();
-        let out = splice(&x, sr, &[Edit::Cut { from: 1.0, to: 2.0 }], &Default::default());
+        let out = splice(&x, sr, &[Edit::Cut { from: 1.0, to: 2.0, asked: 0.0 }], &Default::default());
         assert!((out.len() as i64 - 2000).abs() <= 30);
         let mut pieces = std::collections::BTreeMap::new();
         pieces.insert(0, vec![0.25f32; 500]);
@@ -356,3 +448,9 @@ mod tests {
         assert!((out.len() as i64 - 2500).abs() <= 60);
     }
 }
+
+
+
+
+
+

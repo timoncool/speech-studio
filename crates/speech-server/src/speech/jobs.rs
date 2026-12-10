@@ -962,12 +962,12 @@ fn surviving_inserted(before: &Take, pauses: crate::text::markup::WrittenPause, 
     let mut gap = 0.0;
     let mut tail = false;
     for edit in edits {
-        if let crate::speech::take_fix::Edit::Cut { from, to } = edit {
+        if let crate::speech::take_fix::Edit::Cut { from, to, asked } = edit {
             if *to >= before.duration - 1e-6 {
                 tail = true;
             } else {
                 // a gap cut joins the phrases of one written pause: it can take no more than the longest pause the text asks
-                gap += (to - from).max(0.0).min(pauses.max_s.max(0.0));
+                gap += (to - from).max(0.0).min(asked.max(0.0));
             }
         }
     }
@@ -3061,7 +3061,7 @@ mod tests {
         assert!(sentence_projections_add_up(&["Hello there.".into(), "Good night.".into(), String::new()], "Hello there. Good night."));
         // only a plan that voices a sentence again depends on those words: a cut of the existing sound is kept
         assert!(
-            !projection_mismatch_needs_whole(&projected, &whole, &[crate::speech::take_fix::Edit::Cut { from: 1.0, to: 2.0 }]),
+            !projection_mismatch_needs_whole(&projected, &whole, &[crate::speech::take_fix::Edit::Cut { from: 1.0, to: 2.0, asked: 0.0 }]),
             "a cut-only plan does not depend on the sentence projection"
         );
         assert!(projection_mismatch_needs_whole(
@@ -3131,7 +3131,7 @@ mod tests {
         let pauses = stx::written_pause("Привет [pause 5s]");
         let old = Take { n: 1, duration: 10.0, text: "Привет [pause 5s]".into(), ..Default::default() };
         // a tail cut takes the written end pause down to the margin it keeps
-        let cut = [crate::speech::take_fix::Edit::Cut { from: 7.0, to: 10.0 }];
+        let cut = [crate::speech::take_fix::Edit::Cut { from: 7.0, to: 10.0, asked: 0.0 }];
         let (total, inner) = surviving_inserted(&old, pauses, &cut, &[]);
         assert!((total - crate::speech::take_fix::KEEP).abs() < 1e-9);
         assert_eq!(inner, 0.0, "the end pause is not silence between the phrases");
@@ -3141,10 +3141,10 @@ mod tests {
         // a tail cut takes no pause elsewhere in the take
         let internal = stx::written_pause("Раз [pause 3s] два");
         let short = Take { n: 2, duration: 8.0, text: "Раз [pause 3s] два".into(), ..Default::default() };
-        let tail = [crate::speech::take_fix::Edit::Cut { from: 7.0, to: 8.0 }];
+        let tail = [crate::speech::take_fix::Edit::Cut { from: 7.0, to: 8.0, asked: 0.0 }];
         assert_eq!(surviving_inserted(&short, internal, &tail, &[]), (3.0, 3.0));
         // a gap cut takes the pause in the gap it joins
-        let gap = [crate::speech::take_fix::Edit::Cut { from: 1.0, to: 5.5 }];
+        let gap = [crate::speech::take_fix::Edit::Cut { from: 1.0, to: 5.5, asked: 3.0 }];
         assert_eq!(surviving_inserted(&short, internal, &gap, &[]), (0.0, 0.0));
         // a later repair keeps the predecessor's deductions for the regions it does not touch
         let repaired = Take { n: 5, duration: 8.0, text: "Раз [pause 3s] два".into(), inserted_silence: Some(0.0), inserted_silence_inner: Some(0.0), ..Default::default() };
@@ -3160,6 +3160,22 @@ mod tests {
         assert_eq!(retained_pause(&trimmed_patch, pauses), 0.0);
     }
 
+
+    #[test]
+    fn a_cut_takes_only_the_pause_its_text_asks_for_at_that_boundary() {
+        let take = Take { n: 9, duration: 8.0, text: "Раз [pause 3s] два".into(), inserted_silence: Some(3.0), inserted_silence_inner: Some(3.0), ..Default::default() };
+        let pauses = stx::written_pause(&take.text);
+        // a cut at an unannotated gap removes no inserted silence: the written pause elsewhere stays in the record
+        let unannotated = [crate::speech::take_fix::Edit::Cut { from: 1.0, to: 6.0, asked: 0.0 }];
+        assert_eq!(surviving_inserted(&take, pauses, &unannotated, &[]), (3.0, 3.0));
+        // the same span at the annotated pause takes it
+        let annotated = [crate::speech::take_fix::Edit::Cut { from: 1.0, to: 6.0, asked: 3.0 }];
+        assert_eq!(surviving_inserted(&take, pauses, &annotated, &[]), (0.0, 0.0));
+        // a mixed repair takes only the annotated part
+        let mixed_take = Take { duration: 10.0, ..take.clone() };
+        let mixed = [crate::speech::take_fix::Edit::Cut { from: 1.0, to: 6.0, asked: 1.5 }, crate::speech::take_fix::Edit::Cut { from: 7.0, to: 9.0, asked: 0.0 }];
+        assert_eq!(surviving_inserted(&mixed_take, pauses, &mixed, &[]), (1.5, 1.5));
+    }
     #[test]
     fn a_surviving_edge_pause_is_not_an_inner_allowance() {
         // the patch recorded three seconds of a surviving leading pause but none between its phrases: the length check must
@@ -3265,6 +3281,8 @@ mod tests {
         assert!(b.takes[0].qc.is_some(), "the stale take keeps the verdict it got");
     }
 }
+
+
 
 
 
