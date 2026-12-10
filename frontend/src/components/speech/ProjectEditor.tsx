@@ -96,7 +96,7 @@ function pausedBeforeStart(e: unknown): boolean {
 
 export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: () => void }) {
   const { t, i18n } = useTranslation();
-  const { project, error, saving, edit, undo, redo, canUndo, canRedo, flush, reload, pending } = useSpeechProject(pid);
+  const { project, error, saving, edit, undo, redo, canUndo, canRedo, flush, reload } = useSpeechProject(pid);
   const [job, setJob] = useState<{ id: string; ids: string[] | null } | null>(null);
   const latestProject = useRef(project);
   const latestJob = useRef(job);
@@ -372,13 +372,17 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       if (goal === null) return;
       const hit = seekProject(timelineNow.current.entries, goal);
       if (!hit) { stopAudio(); return; }
-      const order = blocks.map((b) => b.id);
+      // The refresh that brought this timeline may also have brought takes: resolve the order, the block and its take
+      // against the project as it is when the seek runs, not the render that scheduled it.
+      const live = latestProject.current;
+      const source = live ? blockList(live) : blocks;
+      const order = source.map((b) => b.id);
       const from = order.indexOf(hit.id);
       if (from < 0) return;
-      const block = blocks[from];
+      const block = source[from];
       const take = activeTake(block);
       if (!take) {
-        const next = blocks.slice(from).find((b) => activeTake(b));
+        const next = source.slice(from).find((b) => activeTake(b));
         if (next) playBlock(next, order.slice(order.indexOf(next.id) + 1), undefined, 0, pausedNow.current);
         return;
       }
@@ -745,9 +749,10 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       // The window follows the run through change notices whose last one may still be on its way: the decision reads the
       // project the server holds now, so the blocks the run voiced are ready here too. The read only looks at that copy —
       // it does not become the window's and does not advance the revision its copy is at, so an answer that comes back
-      // after newer typing cannot replace the typing, and the next save still meets the merge path if the job saved.
+      // after newer typing cannot replace the typing, the next save still meets the merge path if the job saved, and it
+      // is safe while a save waits to be made.
       const local = latestProject.current;
-      const fresh = local?.settings.autoplay && !savingNow.current && !pending()
+      const fresh = local?.settings.autoplay
         ? await speechApi.peek(pid).catch((e: unknown) => { setJobError(errorText(e)); return null; })
         : null;
       const p = fresh ?? local;
