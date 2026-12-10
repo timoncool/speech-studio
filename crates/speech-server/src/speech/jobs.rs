@@ -2995,6 +2995,46 @@ mod tests {
     }
 
     #[test]
+    fn a_verdict_is_not_attached_to_a_take_the_window_changed() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let pid = "pid";
+        let mut project = sp::from_text("Книга", "Старый текст.", "Рассказчик");
+        project.settings.lang = "ru".into();
+        project.settings.auto_stress = false;
+        let bid = project.chapters[0].blocks[0].id.clone();
+        crate::speech::save(&p.workspace, pid, &project).unwrap();
+        let (checked_text, checked_key) = {
+            let loaded = crate::speech::load(&p.workspace, pid).unwrap();
+            let b = loaded.blocks().find(|b| b.id == bid).unwrap();
+            (b.text.clone(), keys(&p, &loaded).remove(&bid).unwrap_or_default())
+        };
+        // a take the check ran on, and a healthy block to wrongly mark if the verdict were attached to the new choice
+        crate::speech::edit(&p.workspace, pid, |fresh| {
+            let b = fresh.block_mut(&bid).unwrap();
+            b.takes.push(Take { n: 1, key: checked_key.clone(), ..Default::default() });
+            b.active = Some(1);
+        }).unwrap();
+        // another window selects a different take while the check runs
+        crate::speech::edit(&p.workspace, pid, |fresh| {
+            let b = fresh.block_mut(&bid).unwrap();
+            b.takes.push(Take { n: 2, key: checked_key.clone(), ..Default::default() });
+            b.active = Some(2);
+        }).unwrap();
+        mark_checked_if_active(&p, pid, &[bid.clone()], &[bid.clone()], 1, &checked_text, &checked_key).unwrap();
+        let project = crate::speech::load(&p.workspace, pid).unwrap();
+        let block = project.blocks().find(|b| b.id == bid).unwrap();
+        assert_eq!(block.active, Some(2), "the window's choice stays");
+        assert!(block.error.is_none(), "the failed verdict of take 1 is not attached to take 2");
+        // the same check still lands when the block really is the checked one
+        crate::speech::edit(&p.workspace, pid, |fresh| { fresh.block_mut(&bid).unwrap().active = Some(1); }).unwrap();
+        mark_checked_if_active(&p, pid, &[bid.clone()], &[bid.clone()], 1, &checked_text, &checked_key).unwrap();
+        let project = crate::speech::load(&p.workspace, pid).unwrap();
+        let block = project.blocks().find(|b| b.id == bid).unwrap();
+        assert!(block.error.is_some(), "the verdict lands on the take it was computed for");
+    }
+
+    #[test]
     fn a_fragment_whose_block_changed_while_it_waited_for_the_worker_is_refused() {
         let root = tempfile::tempdir().unwrap();
         let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
