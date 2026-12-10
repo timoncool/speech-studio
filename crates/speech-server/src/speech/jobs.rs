@@ -108,6 +108,24 @@ pub fn keys(p: &SpeechPaths, project: &SpeechProject) -> BTreeMap<String, String
         .collect()
 }
 
+/// The key `keys` gives block `b` if its text were `text`: the voice, direction, engine, params and preparation of the
+/// project as they are. A take written before the corrected text is in the project can carry the key naming that text.
+pub(crate) fn key_for_text(p: &SpeechPaths, project: &SpeechProject, b: &Block, text: &str) -> String {
+    let mut probe = b.clone();
+    probe.text = text.to_string();
+    let voice = project.voice_of(&probe);
+    let own = project.engine_of(&probe);
+    let tag = match preset_of(own, voice.as_deref()) {
+        Some(preset) => format!("preset:{preset}"),
+        None => crate::speech::voice_tag(&p.voices_dir, voice.as_deref()),
+    };
+    let engine = engine_tag(p, project, own);
+    let entries = dictionary(p, project);
+    let compiled = crate::text::prep::compile_all(&entries);
+    let prep = preparation::fingerprint(&probe.text, &prep_opts(p, project, project.lang_of(&probe), own, voice.as_deref(), &entries, project.settings.auto_stress), &compiled);
+    sp::synth_key(project, &probe, &tag, &engine, ref_limit(&p.models_root), &prep)
+}
+
 /// Renames a library voice (`rename` moves its files) and the Speech projects that speak with it follow: they name
 /// the new voice, and a take made with the old name stays the block's voiced take, the voice being the same sound.
 pub fn rename_voice(p: &SpeechPaths, from: &str, to: &str, rename: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
@@ -614,8 +632,14 @@ fn tempo_ahead(project: &SpeechProject, b: &Block) -> Option<f64> {
 /// В проекте по таймкодам — уложить клип в его реплику (механизм подгонки Dub): до начала следующей реплики;
 /// не влезает — начать раньше, в тишину перед репликой; ещё не влезает — ускорить до предела; дальше — пометить.
 fn fit_to_cue(project: &SpeechProject, b: &Block, samples: Vec<f32>) -> Result<Fitted, String> {
-    let Some((slot, free, rules)) = cue_slot(project, b) else { return Ok(Fitted { samples, stretch: 1.0, lead: 0.0, over: false, needed: 1.0 }) };
     let clip = samples.len() as f64 / SR as f64;
+    fit_to_cue_clip(project, b, samples, clip)
+}
+
+/// `clip` — the length of the part of `samples` the project keeps: a take trimmed at its edges drops them, and the cue is
+/// fitted to what is heard, not to the audio the trim hides.
+fn fit_to_cue_clip(project: &SpeechProject, b: &Block, samples: Vec<f32>, clip: f64) -> Result<Fitted, String> {
+    let Some((slot, free, rules)) = cue_slot(project, b) else { return Ok(Fitted { samples, stretch: 1.0, lead: 0.0, over: false, needed: 1.0 }) };
     let lead = dub_core::fit::lead(clip, &slot, free, &rules);
     let needed = dub_core::fit::needed(clip, slot.target + lead);
     if needed <= 1.0 + 1e-6 {
@@ -1630,7 +1654,7 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
         let out = crate::speech::take_fix::splice(&x, sr, &plan.edits, &pieces);
         crate::speech::edit(&p.workspace, pid, |fresh| -> Result<u32, String> {
             let key = keys(p, fresh).remove(id).unwrap_or_default();
-            add_take(fresh, p, pid, id, &old, &out, sr, key, "patch", b.text.clone())
+            add_take(fresh, p, pid, id, &old, &out, sr, key, "patch", b.text.clone(), &[])
         })??
     };
     let failed = check_takes(p, pid, &BTreeMap::from([(id.to_string(), vec![n])]), true, progress)?;
@@ -1693,8 +1717,14 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     let (a, z) = take_fix::span(&b.text, &qc, old.duration, from, to).ok_or_else(|| t!("speech-fragment-no-words"))?;
     progress(json!({ "type": "progress", "stage": "speech_fragment", "msg": t!("speech-fragment-voicing"), "pct": 20 }));
     let mut one = b.clone();
-    one.text = phrase.trim().to_string();
-    let (samples, _, _) = synth_block(p, pid, &project, &one, old.n)?;
+    // the tempo standing where the words were is no char of the phrase: voiced alone it would play at normal speed beside
+    // the slow take it is spliced into, so the piece is voiced under the rate it stood under
+    let rate = crate::text::markup::rate_at(&b.text, from);
+    one.text = if (rate - 1.0).abs() > 1e-3 { format!("[rate:{rate}]{}", phrase.trim()) } else { phrase.trim().to_string() };
+    // an engine caches its speech by the text and take number: a fresh number keeps a retry from replaying the rejected
+    // attempt (the take itself gets its number under the commit lock)
+    let attempt = b.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
+    let (samples, _, voiced) = synth_block(p, pid, &project, &one, attempt)?;
     let tmp = tempfile::Builder::new().prefix("fragment-").tempdir().map_err(|e| e.to_string())?;
     let wav = tmp.path().join("take.wav");
     crate::audio::media::extract_audio(&takes_dir(p, pid).join(&old.file), &wav, SR, 1)?;
@@ -1705,8 +1735,11 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     let out = take_fix::splice(&x, sr, &edits, &BTreeMap::from([(0usize, piece)]));
     // a take trimmed at its edges keeps that trim: its ends move with the splice's length change
     let cut = take_fix::cut_after_splice(old.cut, a, z, piece_secs, out.len() as f64 / sr as f64 - x.len() as f64 / sr as f64);
-    // a longer phrase can take the take out of the block's cue: fit the take that comes out, not the phrase alone
-    let fitted = fit_to_cue(&project, &b, out)?;
+    // a longer phrase can take the block out of its cue: fit the take that comes out, measured over the part the trim
+    // keeps rather than over the audio it hides
+    let out_secs = out.len() as f64 / sr as f64;
+    let clip = cut.map_or(out_secs, |[a, z]| (z.min(out_secs) - a.max(0.0)).max(0.05));
+    let fitted = fit_to_cue_clip(&project, &b, out, clip)?;
     let stretch = fitted.stretch;
     let cut = cut.map(|[a, z]| [a / stretch, z / stretch]);
     let out = fitted.samples;
@@ -1715,17 +1748,20 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
         // the key names the text, voice, direction, engine and params the take was voiced with: any of them changed
         // meanwhile and this fragment is not the block's to overwrite
         let current_key = keys(p, fresh).remove(id).unwrap_or_default();
-        {
+        let probe = {
             let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
             if !fragment_on_same_take(block, &current_key, &origin_text, &old) {
                 return Err(t!("speech-fragment-edited"));
             }
-            block.text = new_text.clone();
-        }
-        // the key names the text: it is taken from the project after the corrected phrase is in it
-        let key = keys(p, fresh).remove(id).unwrap_or_default();
-        let n = add_take(fresh, p, pid, id, &old, &out, sr, key, "fragment", new_text.clone())?;
-        if let Some(take) = fresh.block_mut(id).and_then(|block| block.takes.iter_mut().find(|t| t.n == n)) {
+            block.clone()
+        };
+        // the key names the text: it is taken for the corrected phrase before the block holds it, so a take write that
+        // fails leaves the block with the text and take it had
+        let key = key_for_text(p, fresh, &probe, &new_text);
+        let n = add_take(fresh, p, pid, id, &old, &out, sr, key, "fragment", new_text.clone(), &voiced.flawed)?;
+        let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
+        block.text = new_text.clone();
+        if let Some(take) = block.takes.iter_mut().find(|t| t.n == n) {
             take.cut = cut;
             take.fit_stretch = fitted.stretch;
             take.fit_lead = fitted.lead;
@@ -1737,13 +1773,23 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     let rank = |c: &crate::audio::qc::Check| (!c.ok(), c.wer, c.issues.len());
     let kept = crate::speech::edit(&p.workspace, pid, |fresh| {
         let block = fresh.block_mut(id)?;
-        let new = block.takes.iter().find(|t| t.n == n).and_then(|t| t.qc.clone()).unwrap_or_default();
-        if block.pinned.is_none() && rank(&new) > rank(&qc) {
-            block.active = Some(old.n);
+        // the block was edited after this fragment was committed (another window, an agent): its text and active take
+        // are not this job's to restore
+        if block.text != new_text || !block.takes.iter().any(|t| t.n == n) {
+            return Some(block.active);
         }
-        // the take in place keeps the text it was voiced for: a phrase whose take lost leaves no stale key behind
-        if block.active != Some(n) {
-            block.text = b.text.clone();
+        let new = block.takes.iter().find(|t| t.n == n).and_then(|t| t.qc.clone()).unwrap_or_default();
+        if block.active == Some(n) {
+            if block.pinned.is_none() && rank(&new) > rank(&qc) {
+                block.active = Some(old.n);
+            }
+            // the take in place keeps the text it was voiced for: a phrase whose take lost leaves no stale key behind
+            if block.active != Some(n) {
+                block.text = origin_text.clone();
+            }
+        } else {
+            // a pinned take kept the block: the corrected phrase has no take of its own to carry its text
+            block.text = origin_text.clone();
         }
         Some(block.active)
     })?;
@@ -1787,8 +1833,9 @@ fn kept_passed(kept: Option<u32>, made: u32, failed: &[String], stayed: &crate::
 }
 
 /// The take of the active one's sound with `out` written beside it: numbered, keyed for the text it was voiced for, made
-/// active unless the block is pinned.
-fn add_take(fresh: &mut SpeechProject, p: &SpeechPaths, pid: &str, id: &str, old: &Take, out: &[f32], sr: u32, key: String, source: &str, text: String) -> Result<u32, String> {
+/// active unless the block is pinned. The defects the voicing guard kept of the new sound are written with it, not the
+/// ones the old take carried.
+fn add_take(fresh: &mut SpeechProject, p: &SpeechPaths, pid: &str, id: &str, old: &Take, out: &[f32], sr: u32, key: String, source: &str, text: String, flawed: &[String]) -> Result<u32, String> {
     let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
     let n = block.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
     let file = format!("{id}-{n}.flac");
@@ -1805,6 +1852,10 @@ fn add_take(fresh: &mut SpeechProject, p: &SpeechPaths, pid: &str, id: &str, old
     take.qc = None;
     take.cut = None;
     take.tidy = None;
+    // the flaws name the new sound when the engine reported them, else the old take's stay with their audio
+    if !flawed.is_empty() {
+        take.flawed = flawed.to_vec();
+    }
     take.text = text;
     block.takes.push(take);
     if block.pinned.is_none() {
@@ -2557,6 +2608,39 @@ mod tests {
         block.text = "Привет мир".into();
         block.active = Some(3);
         assert!(!fragment_on_same_take(&block, "k", "Привет мир", &old), "another take made active");
+    }
+
+    #[test]
+    fn a_corrected_text_carries_the_key_the_committed_text_gets() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let mut project = sp::from_text("Книга", "Старый текст.", "Рассказчик");
+        project.settings.lang = "ru".into();
+        project.settings.auto_stress = false;
+        let b = project.chapters[0].blocks[0].clone();
+        assert_eq!(key_for_text(&p, &project, &b, &b.text), keys(&p, &project)[&b.id], "an unchanged text has its unchanged key");
+        let ahead = key_for_text(&p, &project, &b, "Новый текст.");
+        project.chapters[0].blocks[0].text = "Новый текст.".into();
+        assert_eq!(ahead, keys(&p, &project)[&b.id], "the key taken for the phrase before the project holds it is the one it gets");
+    }
+
+    #[test]
+    fn a_cue_is_fitted_over_the_part_of_a_trimmed_take_the_project_keeps() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let mut project = SpeechProject::default();
+        project.settings.timeline = true;
+        project.settings.max_stretch = 1.2;
+        project.settings.lead_into_silence = false;
+        let block = Block { id: "a".into(), speaker: "A".into(), text: "Текст.".into(), start: Some(0.0), end: Some(1.0), ..Default::default() };
+        let next = Block { id: "b".into(), speaker: "A".into(), text: "Дальше.".into(), start: Some(1.5), end: Some(2.5), ..Default::default() };
+        project.chapters = vec![sp::Chapter { id: "c".into(), title: String::new(), blocks: vec![block.clone(), next] }];
+        let samples = vec![0.0f32; 4 * SR as usize];
+        // four seconds of audio do not fit the 1.5 s slot, but the one second the trim keeps does
+        let kept = fit_to_cue_clip(&project, &block, samples, 1.0).unwrap();
+        assert_eq!(kept.stretch, 1.0, "the kept interval has room");
+        assert!(!kept.over);
+        assert!(kept.needed < 1.0, "the fit was measured over the kept one second, not the whole file: {}", kept.needed);
     }
 
     #[test]
