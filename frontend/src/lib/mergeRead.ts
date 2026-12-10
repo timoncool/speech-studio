@@ -3,28 +3,30 @@
  * it: `before` is the state a read started from, `cur` the state after the local edits, `read` the answer of that read.
  * A value left as `before` takes the server's newer `read`; a value changed locally is kept. Arrays of objects with an
  * `id` (or a take's `n`) merge element by element, and an object with an `id` is merged with its counterpart wherever it
- * sits in the document, so a block moved to another chapter still gets the server's takes. An array the person reordered
- * keeps the local order; one they did not follows the server's order, with local additions kept in their place. Primitives
- * changed on both sides are local.
+ * sits in the document, so a block moved to another chapter still gets the server's takes. Each block goes to the one
+ * chapter its resolved move names, so a block both sides dragged is never in two. An array the person reordered keeps the
+ * local order; one they did not follows the server's order. Omitted optional containers count as empty, so a local map
+ * entry and a server one are both kept. Primitives changed on both sides are local.
  */
 export function mergeRead<T>(before: T, cur: T, read: T): T {
-  const context = { before: byId(before), read: byId(read) };
+  const context: MergeContext = { before: byId(before), read: byId(read), destination: blockDestination(before, cur, read) };
   return mergeValue(before, cur, read, context) as T;
 }
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+const objectLike = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 
 function idOf(value: unknown): string | null {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
-  const id = (value as Record<string, unknown>).id;
+  if (!objectLike(value)) return null;
+  const id = value.id;
   return typeof id === "string" && id ? id : null;
 }
 
 function keyOf(value: unknown): string | null {
   const id = idOf(value);
   if (id) return `id:${id}`;
-  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
-    const n = (value as Record<string, unknown>).n;
+  if (objectLike(value)) {
+    const n = value.n;
     if (typeof n === "number") return `n:${n}`;
   }
   return null;
@@ -37,12 +39,42 @@ function byId(document: unknown): Map<string, unknown> {
       for (const item of value) walk(item);
       return;
     }
-    if (value === null || typeof value !== "object") return;
+    if (!objectLike(value)) return;
     const id = idOf(value);
     if (id && !out.has(id)) out.set(id, value);
-    for (const child of Object.values(value as Record<string, unknown>)) walk(child);
+    for (const child of Object.values(value)) walk(child);
   };
   walk(document);
+  return out;
+}
+
+type Chaptered = { chapters?: { id?: string; blocks?: { id?: string }[] }[] };
+
+/** The chapter of each block in one document, by block id. */
+function chaptersOf(document: unknown): Map<string, string> {
+  const out = new Map<string, string>();
+  const chapters = (objectLike(document) ? (document as Chaptered).chapters : undefined) ?? [];
+  for (const chapter of chapters) {
+    for (const block of chapter.blocks ?? []) {
+      if (chapter.id && block.id) out.set(block.id, chapter.id);
+    }
+  }
+  return out;
+}
+
+/** Where each block belongs after resolving both moves: the server's move is the newer, then the person's. */
+function blockDestination(before: unknown, cur: unknown, read: unknown): Map<string, string> {
+  const was = chaptersOf(before);
+  const now = chaptersOf(cur);
+  const served = chaptersOf(read);
+  const out = new Map<string, string>();
+  for (const block of new Set([...was.keys(), ...now.keys(), ...served.keys()])) {
+    const here = was.get(block);
+    const local = now.get(block);
+    const server = served.get(block);
+    const destination = server !== undefined && server !== here ? server : local !== undefined && local !== here ? local : server ?? local ?? here;
+    if (destination !== undefined) out.set(block, destination);
+  }
   return out;
 }
 
@@ -64,23 +96,26 @@ function sameOrder(before: readonly string[], cur: readonly string[]): boolean {
   return beforeCommon.length === curCommon.length && beforeCommon.every((key, at) => key === curCommon[at]);
 }
 
-function mergeArray(before: readonly unknown[], cur: readonly unknown[], read: readonly unknown[], context: MergeContext): unknown[] {
+function mergeArray(before: readonly unknown[], cur: readonly unknown[], read: readonly unknown[], context: MergeContext, owner?: string): unknown[] {
   const old = indexByIdentity(before);
   const local = indexByIdentity(cur);
   const server = indexByIdentity(read);
   if (!old || !local || !server) return cur.slice();
+  const belongsHere = (id: string | null): boolean => {
+    if (!owner || !id) return true;
+    const destination = context.destination.get(id);
+    return destination === undefined || destination === owner;
+  };
   const merged = (key: string) => {
     const localItem = local.get(key);
     if (localItem === undefined) return undefined;
+    const id = idOf(localItem);
     // a block the person moved to another chapter is gone from this array but still itself in the document: merge it with
     // its own before/read image wherever the server has it
-    const id = idOf(localItem);
+    if (!belongsHere(id)) return undefined;
     const beforeItem = old.get(key) ?? (id ? context.before.get(id) : undefined);
     const serverItem = server.get(key);
     if (serverItem === undefined) {
-      // the server moved the block to another chapter: it is gone from this array, and the destination array's read adds it
-      if (id && context.read.has(id) && old.has(key)) return undefined;
-      // the person moved it here: it is merged with its server image wherever the server has it
       const image = id ? context.read.get(id) : undefined;
       if (image !== undefined) return mergeValue(beforeItem, localItem, image, context);
       return beforeItem !== undefined && same(localItem, beforeItem) ? undefined : localItem;
@@ -101,48 +136,39 @@ function mergeArray(before: readonly unknown[], cur: readonly unknown[], read: r
       if (item !== undefined) out.push(item);
     }
   }
-  // additions only the person made keep their place after the element they follow locally; one the server has elsewhere in
-  // the document (a block moved to another chapter) is merged with its server image
   const place = () => new Map(out.map((item, at) => [keyOf(item) ?? `${at}`, at]));
+  const afterNeighbour = (list: readonly unknown[], item: unknown): number => {
+    const positions = place();
+    for (let at = list.indexOf(item) - 1; at >= 0; at--) {
+      const previous = keyOf(list[at]);
+      if (previous !== null && positions.has(previous)) return positions.get(previous)!;
+    }
+    return -1;
+  };
+  // additions only the person made keep their place after the element they follow locally
   for (const [key, item] of local) {
     if (old.has(key) || server.has(key)) continue;
     // one the read already placed here (a block the server moved in) or that the reordered branch above emitted
     if (out.some((present) => keyOf(present) === key)) continue;
     const id = idOf(item);
-    const serverItem = id ? context.read.get(id) : undefined;
-    const value = serverItem === undefined ? item : mergeValue(id ? context.before.get(id) : undefined, item, serverItem, context);
-    const positions = place();
-    let after = -1;
-    for (let at = cur.indexOf(item) - 1; at >= 0; at--) {
-      const previous = keyOf(cur[at]);
-      if (previous !== null && positions.has(previous)) {
-        after = positions.get(previous)!;
-        break;
-      }
-    }
-    out.splice(after + 1, 0, value);
+    if (!belongsHere(id)) continue;
+    const image = id ? context.read.get(id) : undefined;
+    const value = image === undefined ? item : mergeValue(id ? context.before.get(id) : undefined, item, image, context);
+    out.splice(afterNeighbour(cur, item) + 1, 0, value);
   }
   // additions only the server made go after the read element they follow
   for (const item of read) {
     const key = keyOf(item);
     if (!key || old.has(key) || local.has(key) || out.some((present) => keyOf(present) === key)) continue;
-    const positions = place();
-    let after = -1;
-    for (let at = read.indexOf(item) - 1; at >= 0; at--) {
-      const previous = keyOf(read[at]);
-      if (previous !== null && positions.has(previous)) {
-        after = positions.get(previous)!;
-        break;
-      }
-    }
-    out.splice(after + 1, 0, item);
+    if (!belongsHere(idOf(item))) continue;
+    out.splice(afterNeighbour(read, item) + 1, 0, item);
   }
   return out;
 }
 
-type MergeContext = { before: Map<string, unknown>; read: Map<string, unknown> };
+type MergeContext = { before: Map<string, unknown>; read: Map<string, unknown>; destination: Map<string, string> };
 
-function mergeValue(before: unknown, cur: unknown, read: unknown, context: MergeContext): unknown {
+function mergeValue(before: unknown, cur: unknown, read: unknown, context: MergeContext, owner?: string): unknown {
   // an object with an id is merged with its own counterpart wherever it sits: a block moved to another chapter still gets
   // the server's takes
   const id = idOf(cur);
@@ -153,19 +179,21 @@ function mergeValue(before: unknown, cur: unknown, read: unknown, context: Merge
   // nothing local changed since the read started: the server's value is the newer one
   if (same(cur, before)) return read;
   if (same(cur, read)) return cur;
-  if (Array.isArray(cur) && Array.isArray(read) && Array.isArray(before)) return mergeArray(before, cur, read, context);
-  if (cur !== null && read !== null && before !== null && typeof cur === "object" && typeof read === "object" && typeof before === "object" && !Array.isArray(cur) && !Array.isArray(read) && !Array.isArray(before)) {
-    const beforeRecord = before as Record<string, unknown>;
-    const curRecord = cur as Record<string, unknown>;
-    const readRecord = read as Record<string, unknown>;
-    const out: Record<string, unknown> = { ...readRecord };
-    for (const key of new Set([...Object.keys(curRecord), ...Object.keys(readRecord)])) {
+  if (Array.isArray(cur) && Array.isArray(read) && (before === undefined || Array.isArray(before))) {
+    return mergeArray((before ?? []) as readonly unknown[], cur, read, context, owner);
+  }
+  if (objectLike(cur) && objectLike(read) && (before === undefined || objectLike(before))) {
+    const beforeRecord = (before ?? {}) as Record<string, unknown>;
+    const out: Record<string, unknown> = { ...read };
+    for (const key of new Set([...Object.keys(cur), ...Object.keys(read)])) {
       const oldValue = beforeRecord[key];
-      const localValue = curRecord[key];
-      if (same(localValue, oldValue)) out[key] = readRecord[key];
-      else if (same(localValue, readRecord[key])) out[key] = localValue;
-      else if (key in curRecord && !(key in readRecord) && !(key in beforeRecord)) out[key] = localValue;
-      else out[key] = mergeValue(oldValue, localValue, readRecord[key], context);
+      const localValue = cur[key];
+      if (same(localValue, oldValue)) out[key] = read[key];
+      else if (same(localValue, read[key])) out[key] = localValue;
+      else if (key in cur && !(key in read) && !(key in beforeRecord)) out[key] = localValue;
+      // a chapter's blocks know their owner so a block both sides dragged is placed once
+      else if (key === "blocks" && id) out[key] = mergeValue(oldValue, localValue, read[key], context, id);
+      else out[key] = mergeValue(oldValue, localValue, read[key], context);
     }
     return out;
   }

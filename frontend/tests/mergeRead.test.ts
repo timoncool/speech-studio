@@ -115,6 +115,26 @@ describe("a read merged into a locally edited document", () => {
     expect(merged.chapters[0].blocks.map((b) => b.id)).toEqual(["b"]);
     expect(merged.chapters[1].blocks.map((b) => b.id)).toEqual(["c", "a"]);
   });
+
+  it("places a block both sides moved into one destination", () => {
+    const before = project("Книга", [{ id: "c1", blocks: [block("a", "Раз.")] }, { id: "c2", blocks: [block("b", "Два.")] }, { id: "c3", blocks: [block("c", "Три.")] }]);
+    const cur = structuredClone(before);
+    cur.chapters[0].blocks = [];
+    cur.chapters[1].blocks = [cur.chapters[1].blocks[0], block("a", "Раз.")];
+    const read = project("Книга", [{ id: "c1", blocks: [] }, { id: "c2", blocks: [block("b", "Два.")] }, { id: "c3", blocks: [block("c", "Три."), block("a", "Раз.")] }]);
+    const merged = mergeRead(before, cur, read);
+    expect(merged.chapters[0].blocks.map((b) => b.id)).toEqual([]);
+    expect(merged.chapters[1].blocks.map((b) => b.id)).toEqual(["b"]);
+    expect(merged.chapters[2].blocks.map((b) => b.id)).toEqual(["c", "a"]);
+  });
+
+  it("keeps two independent map entries the base omitted", () => {
+    const before = project("Книга", [{ id: "c1", blocks: [block("a", "Раз.")] }]) as Record<string, unknown>;
+    const cur = { ...structuredClone(before), cast_fx: { Анна: "radio" } };
+    const read = { ...structuredClone(before), cast_fx: { Олег: "phone" } };
+    const merged = mergeRead(before, cur, read) as Record<string, unknown>;
+    expect(merged.cast_fx).toEqual({ Анна: "radio", Олег: "phone" });
+  });
 });
 
 
