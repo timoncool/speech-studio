@@ -136,11 +136,18 @@ pub fn turn_finished(repo_root: &Path, models_root: &Path, piece: &[f32], thresh
 fn models(models_root: &Path) -> Vec<ModelEntry> {
     let higgs = higgs_gguf(models_root);
     let diar = diar_onnx(models_root);
-    speech_engines::acpp::server_models(
+    let mut models = speech_engines::acpp::server_models(
         models_root,
         higgs.is_file().then_some(higgs.as_path()),
         diar.is_file().then_some(diar.as_path()),
-    )
+    );
+    let quant = crate::engines::models::qwen_quant(models_root);
+    for stress in [false, true] {
+        if let Some(qwen) = speech_engines::qwen::server_model(models_root, &quant, stress) {
+            models.push(qwen);
+        }
+    }
+    models
 }
 
 fn config(repo_root: &Path, models_root: &Path, build: Build) -> ServerConfig {
@@ -475,6 +482,41 @@ impl Drop for Higgs {
 #[cfg(test)]
 mod tests {
     use super::out_of_memory;
+
+    fn touch(path: &std::path::Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::File::create(path).unwrap();
+    }
+
+    /// Qwen3-TTS enters the same server's configuration at the quantisation the settings picked: the plain Base
+    /// talker and the Russian-stress one, both on the performance preset with the voice-prompt cache.
+    #[test]
+    fn qwen_enters_the_server_configuration_with_cuda_perf_and_the_voice_cache() {
+        let root = tempfile::tempdir().unwrap();
+        let qwen = root.path().join(speech_engines::qwen::DIR);
+        touch(&qwen.join("qwen-talker-1.7b-base-Q4_K_M.gguf"));
+        touch(&qwen.join(speech_engines::qwen::CODEC));
+        touch(&qwen.join(speech_engines::qwen::STRESS_LORA));
+
+        let models = super::models(root.path());
+        assert_eq!(models.len(), 2, "{:?}", models.iter().map(|m| &m.id).collect::<Vec<_>>());
+        for id in [speech_engines::qwen::ENGINE, speech_engines::qwen::ENGINE_STRESS] {
+            let model = models.iter().find(|m| m.id == id).expect(id);
+            assert_eq!(model.family, "qwen3_tts");
+            assert_eq!(model.session_options["qwen3_tts.perf_mode"], serde_json::json!("cuda_perf"));
+            assert_eq!(model.session_options["qwen3_tts.voice_prompt_cache_slots"], serde_json::json!("64"));
+        }
+        let stress = models.iter().find(|m| m.id == speech_engines::qwen::ENGINE_STRESS).unwrap();
+        assert!(stress.session_options.contains_key("qwen3_tts.lora"));
+        let plain = models.iter().find(|m| m.id == speech_engines::qwen::ENGINE).unwrap();
+        assert!(!plain.session_options.contains_key("qwen3_tts.lora"));
+
+        std::fs::write(root.path().join("active.json"), r#"{"qwen_tts_quant":"Q8_0"}"#).unwrap();
+        touch(&qwen.join("qwen-talker-1.7b-base-Q8_0.gguf"));
+        let chosen = super::models(root.path());
+        let q8 = chosen.iter().find(|m| m.id == speech_engines::qwen::ENGINE).unwrap();
+        assert!(q8.path.ends_with("qwen-talker-1.7b-base-Q8_0.gguf"), "the chosen quantisation: {}", q8.path.display());
+    }
 
     #[test]
     fn a_graph_ggml_cannot_place_reads_as_out_of_memory() {
