@@ -85,4 +85,18 @@ describe("the autoplay run's snapshot against the window's edits", () => {
     const { entries } = timelineOf(transportOf(reconciled), { pause_same_ms: 300, pause_switch_ms: 600 }, true);
     expect(entries.map((e) => e.id)).toEqual(["a", "c"]);
   });
+
+  it("marks a hidden live block skipped whatever status the window's copy still carries", () => {
+    // The window hides a queued block before its save answers: the editor's status still says ready, the studio's own rule
+    // (speech::project::status) says skipped, and the run's model must follow the studio or the scale keeps the audio.
+    const readyStatus = { a: { state: "ready" as const, key: "ka" }, b: { state: "ready" as const, key: "kb" } };
+    const snapshot = { ...project([block("a", [take(1)]), block("b", [take(1)])]), status: readyStatus };
+    const live = { ...project([block("a", [take(1)]), block("b", [take(1)], { hidden: true })]), status: readyStatus };
+    const reconciled = withLiveBlocks(snapshot, live, new Set(["b"]));
+    expect(reconciled.status?.b.state).toBe("skipped");
+    expect(snapshot.status?.b.state).toBe("ready");
+    const { entries, total } = timelineOf(transportOf(reconciled), { pause_same_ms: 300, pause_switch_ms: 600 }, true);
+    expect(entries.map((e) => e.id)).toEqual(["a"]);
+    expect(total).toBeCloseTo(2);
+  });
 });

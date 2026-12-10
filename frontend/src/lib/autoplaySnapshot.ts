@@ -27,8 +27,12 @@ export function withLiveBlocks(snapshot: SpeechProject, live: SpeechProject, ids
     // The run's eligibility comes from the status the live copy has for the block, not from the snapshot's: a block the
     // window hid or re-voiced is no longer the ready block the run read.
     if (!status) break;
+    const mine = liveBlock(live, id);
     const entry = live.status?.[id];
-    if (entry) status[id] = entry;
+    // The studio's own rule (speech::project::status): a hidden block is skipped whatever its take. The window's copy does
+    // not carry that state until a save answers, so the reconciled model derives it here — the scale and seeks follow.
+    if (mine?.hidden) status[id] = { state: "skipped", key: entry?.key ?? "" };
+    else if (entry) status[id] = entry;
     else delete status[id];
   }
   return {
