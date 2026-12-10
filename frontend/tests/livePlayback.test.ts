@@ -116,6 +116,21 @@ describe("live playback", () => {
     expect(player.speaking).toBe(true);
   });
 
+  it("takes back a dropped attempt's pieces even when it joined the block midway", () => {
+    const fake = fakeContext();
+    const player = new LivePlayer("p1", () => fake.ctx);
+    // the window opened while the block was being voiced: the server names each piece's place on the block's timeline,
+    // so a rewind at 2 samples drops the attempt's pieces even though this player never counted the first two
+    player.handle({ kind: "chunk", project: "p1", block: "b1", sr: 4, data: piece([0.1, 0.2]), from: 2 });
+    player.handle({ kind: "chunk", project: "p1", block: "b1", sr: 4, data: piece([0.3, 0.3]), from: 4 });
+    player.handle({ kind: "rewind", project: "p1", block: "b1", from: 2 });
+    expect(fake.nodes.map((n) => n.stopped)).toEqual([true, true]);
+    expect(player.speaking).toBe(false);
+    player.handle({ kind: "chunk", project: "p1", block: "b1", sr: 4, data: piece([0.4]), from: 2 });
+    expect(fake.nodes[2].startedAt).toBeCloseTo(fake.nodes[0].startedAt ?? -1);
+    expect(player.speaking).toBe(true);
+  });
+
   it("plays a quiet voice's piece up by the gain the studio measured for it", () => {
     const fake = fakeContext();
     const player = new LivePlayer("p1", () => fake.ctx);

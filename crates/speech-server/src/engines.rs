@@ -7,6 +7,8 @@ pub(crate) mod asr;
 pub(crate) mod audio8;
 pub(crate) mod denoise;
 pub(crate) mod hw;
+#[cfg(test)]
+mod lifecycle_tests;
 pub(crate) mod models;
 pub(crate) mod presets;
 pub(crate) mod qwen_tts;

@@ -11,6 +11,8 @@ mod transcript;
 mod watch;
 
 pub(crate) use jobs::ListenPaths;
+#[cfg(test)]
+pub(crate) use live::turn_failure;
 pub(crate) use project::{summary, ListenProject, KIND};
 #[cfg(test)]
 pub(crate) use project::{Line, Word};

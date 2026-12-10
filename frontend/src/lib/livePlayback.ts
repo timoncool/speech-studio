@@ -15,7 +15,7 @@ export function setLivePlaybackEnabled(on: boolean): void {
 export type LiveEvent =
   | { kind: "start" | "restart"; project: string; block: string; aloud?: boolean; player?: number | null }
   | { kind: "rewind"; project: string; block: string; from: number; aloud?: boolean; player?: number | null }
-  | { kind: "chunk"; project: string; block: string; sr: number; data: string; gain_db?: number; aloud?: boolean; player?: number | null }
+  | { kind: "chunk"; project: string; block: string; sr: number; data: string; gain_db?: number; from?: number; aloud?: boolean; player?: number | null }
   | { kind: "end"; project: string; block: string; ok: boolean; first_ms: number | null; aloud?: boolean; player?: number | null }
   | { kind: "stop"; project: string; aloud: true }
   | { kind: "voice"; loading: string | null; aloud: true }
@@ -87,7 +87,8 @@ export class LivePlayer {
   private sink = "";
   private cursor = 0;
   private playing: Queued[] = [];
-  /** How far each block's sound has been queued, in samples: a rewind names where a dropped attempt began. */
+  /** How far each block's sound has been queued, in samples: a rewind names where a dropped attempt began. The server
+   * names where each piece starts on the block's timeline, so a subscriber that joined mid-block stays aligned. */
   private blockSamples = new Map<string, number>();
   /** Which take of each block is being voiced now: pieces of the block's earlier takes stay its others'. */
   private blockTakes = new Map<string, number>();
@@ -203,7 +204,9 @@ export class LivePlayer {
     node.buffer = buffer;
     node.connect(this.out);
     const take = this.blockTakes.get(ev.block) ?? 0;
-    const from = this.blockSamples.get(ev.block) ?? 0;
+    // where the piece starts on the block's timeline: the server names it, so a window that joined mid-block keeps the
+    // dropped attempt's own pieces apart from those it missed; a stream without the name counts from what it received.
+    const from = ev.from ?? (this.blockSamples.get(ev.block) ?? 0);
     const at = Math.max(this.ctx.currentTime + 0.05, this.cursor);
     node.start(at);
     this.cursor = at + buffer.duration;
@@ -220,13 +223,11 @@ export class LivePlayer {
   }
 
   /** A dropped attempt is said again: the current take's sound queued from `from` samples on is taken back, while what
-   * came before it — the block's earlier takes and phrases — keeps playing. */
+   * came before it — the block's earlier takes and phrases — keeps playing. `from` is on the block's timeline, as the
+   * server names it, so a subscriber that missed the start still drops every piece of the dropped attempt. */
   private rewind(block: string, from: number): void {
     const take = this.blockTakes.get(block) ?? 0;
-    const queued = this.blockSamples.get(block) ?? 0;
-    // a window that joined after the block began has nothing of it queued before `from`: all of it goes
-    const cut = queued >= from ? from : 0;
-    const dropped = this.playing.filter((q) => q.block === block && q.take === take && q.from >= cut);
+    const dropped = this.playing.filter((q) => q.block === block && q.take === take && q.from >= from);
     this.blockSamples.set(block, from);
     if (!dropped.length) return;
     for (const q of dropped) q.node.stop();

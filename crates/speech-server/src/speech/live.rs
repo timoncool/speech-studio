@@ -364,13 +364,15 @@ impl Phrase {
         if channel().receiver_count() == 0 {
             return;
         }
-        self.sent.fetch_add(samples.len() as u64, Ordering::Relaxed);
+        // where this piece starts on the window's timeline, pauses included: a subscriber that joined mid-phrase can
+        // align a rewind of a dropped attempt with what it actually received.
+        let from = self.sent.fetch_add(samples.len() as u64, Ordering::Relaxed);
         let gain_db = *self.gain_db.lock().unwrap_or_else(|p| p.into_inner());
         if self.is_aloud() && player().is_some() {
             aired(&self.project, &self.block, samples.len() as f64 / sr.max(1) as f64, rms(samples) * 10f32.powf(gain_db as f32 / 20.0));
         }
         let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
-        self.send("chunk", json!({ "sr": sr, "data": base64::engine::general_purpose::STANDARD.encode(bytes), "gain_db": gain_db }));
+        self.send("chunk", json!({ "sr": sr, "data": base64::engine::general_purpose::STANDARD.encode(bytes), "gain_db": gain_db, "from": from }));
     }
 
     /// Silence the block's text asks for between its pieces; it is not the block's first sound.
@@ -680,6 +682,37 @@ mod tests {
         assert_eq!(heard, 0.3);
         assert_eq!(phrase.mark().sent, 900);
         assert_eq!(phrase.mark().kept, 900);
+    }
+
+    /// The pieces given to the window name where they start on its timeline, and a rewind names the mark of the phrase:
+    /// a player that joined mid-phrase aligns the dropped attempt by those numbers, not by counting its own pieces.
+    #[tokio::test]
+    async fn pieces_name_where_they_start_and_a_rewind_names_the_mark() {
+        let mut rx = channel().subscribe();
+        let phrase = Phrase::begin("p-from", "b-from");
+        phrase.chunk(&[0.1; 100], 24_000);
+        phrase.chunk(&[0.2; 50], 24_000);
+        let mark = phrase.mark();
+        phrase.chunk(&[0.3; 40], 24_000);
+        phrase.rewind(mark);
+        phrase.chunk(&[0.4; 40], 24_000);
+        phrase.end(true);
+        let mut froms = Vec::new();
+        let mut rewind_from = None;
+        loop {
+            let ev = rx.try_recv().expect("an event of the phrase");
+            if ev["block"] != "b-from" {
+                continue;
+            }
+            match ev["kind"].as_str() {
+                Some("chunk") => froms.push(ev["from"].as_u64().expect("a piece names where it starts")),
+                Some("rewind") => rewind_from = ev["from"].as_u64(),
+                Some("end") => break,
+                _ => {}
+            }
+        }
+        assert_eq!(froms, [0, 100, 150, 150], "the replay starts at the mark, not at the attempt's own offset");
+        assert_eq!(rewind_from, Some(150), "the window is told where to take the dropped attempt back to");
     }
 
     /// A quiet voice's phrases measured −28 LUFS: its next phrase plays in the window 12 dB up; a loud one's (−13) as it

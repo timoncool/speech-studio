@@ -311,31 +311,111 @@ pub fn unload(ids: &[&str]) {
     }
 }
 
+/// Which memory a deferred unload frees: the processor's (a CPU server) or the card's (any GPU server). A load waits
+/// only for the unloads of its own memory, so a busy processor does not hold up the card beside it (the stages stay
+/// independent).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum UnloadClass {
+    Cpu,
+    Gpu,
+}
+
+/// The memory the server of `backend` takes.
+pub(crate) fn unload_class(backend: Backend) -> UnloadClass {
+    match backend {
+        Backend::Cpu => UnloadClass::Cpu,
+        _ => UnloadClass::Gpu,
+    }
+}
+
+/// How long a waiter sleeps between looks at work it cannot pass yet: short enough that a cancelled job stops waiting
+/// at once, long enough not to spin.
+const WAIT_POLL: Duration = Duration::from_millis(10);
+
+/// One unload thread, with the memory its model occupied.
+struct PendingUnload {
+    class: UnloadClass,
+    handle: std::thread::JoinHandle<()>,
+}
+
 /// Unloads of models let go, each in a thread of its own, so dropping a model while a detached request still holds the
-/// gate does not block the TTS host. The handles are kept: a load of another GPU model joins them before it starts, so
-/// the memory is really free before another weight is loaded.
+/// gate does not block the TTS host. The handles are kept: a load of another model of the same memory joins them before
+/// it starts, so the memory is really free before another weight is loaded. An unload that could not start is kept as a
+/// failure of its memory, so the next load reports the cause instead of allocating beside weights that stayed.
 #[derive(Default)]
-struct PendingUnloads {
-    /// The unload threads not joined yet.
-    queue: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>,
-    /// One caller drains and joins at a time. Without it a second caller would find the queue drained by the first and
-    /// load while that first one still waits for an unload to pass the gate. An enqueue takes `queue` alone, so the
-    /// thread of a model let go is never held up here by a join in progress.
-    joining: std::sync::Mutex<()>,
+pub(crate) struct PendingUnloads {
+    /// The unload threads not joined yet, with the memory each frees.
+    queue: std::sync::Mutex<Vec<PendingUnload>>,
+    /// One caller drains and joins the unloads of one memory at a time. Without it a second caller would find the queue
+    /// drained by the first and load while that first one still waits for an unload to pass the gate. An enqueue takes
+    /// `queue` alone, so the thread of a model let go is never held up here by a join in progress.
+    joining: std::sync::Mutex<std::collections::HashMap<UnloadClass, &'static std::sync::Mutex<()>>>,
+    /// Unloads that never started: their weights may still be resident, and the cause is told to the next loader.
+    failures: std::sync::Mutex<Vec<(UnloadClass, String)>>,
 }
 
 impl PendingUnloads {
-    fn enqueue(&self, handle: std::thread::JoinHandle<()>) {
-        self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(handle);
+    pub(crate) fn enqueue(&self, class: UnloadClass, handle: std::thread::JoinHandle<()>) {
+        self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(PendingUnload { class, handle });
     }
 
-    /// Waits until every unload enqueued before the call has ended.
-    fn wait(&self) {
-        let _joining = self.joining.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let handles: Vec<std::thread::JoinHandle<()>> = self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).drain(..).collect();
-        for handle in handles {
-            let _ = handle.join();
+    /// Keeps the reason an unload never started: a load needing that memory must report the cause rather than fail
+    /// later with an allocation error while the old weights are still resident.
+    pub(crate) fn failed(&self, class: UnloadClass, why: String) {
+        self.failures.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push((class, why));
+    }
+
+    fn join_slot(&self, class: UnloadClass) -> &'static std::sync::Mutex<()> {
+        let mut slots = self.joining.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        slots.entry(class).or_insert_with(|| Box::leak(Box::new(std::sync::Mutex::new(()))))
+    }
+
+    /// Waits until every unload of `class` enqueued before the call has ended, or until the job of the calling thread
+    /// is cancelled: an unload still in flight then stays tracked for the next loader of that memory. Errors when an
+    /// unload of the memory could not start.
+    pub(crate) fn wait(&self, class: UnloadClass, cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+        let failure = {
+            let mut failures = self.failures.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let (mine, others): (Vec<_>, Vec<_>) = std::mem::take(&mut *failures).into_iter().partition(|(c, _)| *c == class);
+            *failures = others;
+            (!mine.is_empty()).then(|| mine.into_iter().map(|(_, why)| why).collect::<Vec<_>>().join("; "))
+        };
+        if let Some(why) = failure {
+            return Err(why);
         }
+        let joining = self.join_slot(class);
+        let _joining = loop {
+            if cancelled() {
+                return Err(crate::jobs::CANCELLED.to_string());
+            }
+            match joining.try_lock() {
+                Ok(guard) => break guard,
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => break poisoned.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(WAIT_POLL),
+            }
+        };
+        let mut handles: Vec<PendingUnload> = {
+            let mut queue = self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let (mine, others): (Vec<_>, Vec<_>) = std::mem::take(&mut *queue).into_iter().partition(|pending| pending.class == class);
+            *queue = others;
+            mine
+        };
+        while !handles.is_empty() {
+            if cancelled() {
+                // the unload keeps running: the next loader of this memory joins it
+                for pending in handles.drain(..) {
+                    self.enqueue(pending.class, pending.handle);
+                }
+                return Err(crate::jobs::CANCELLED.to_string());
+            }
+            if !handles[0].handle.is_finished() {
+                std::thread::sleep(WAIT_POLL);
+                continue;
+            }
+            let done = handles.remove(0);
+            let _ = done.handle.join();
+        }
+        Ok(())
     }
 }
 
@@ -356,18 +436,28 @@ pub(crate) fn defer_unload_one(server: Arc<Server>, id: &'static str) {
 
 fn defer_unload_owned(server: Arc<Server>, ids: Vec<&'static str>) {
     let backend = server.config().backend;
-    if let Ok(handle) = std::thread::Builder::new().name("acpp-unload".into()).spawn(move || {
+    let class = unload_class(backend);
+    match std::thread::Builder::new().name("acpp-unload".into()).spawn(move || {
         let _one = one_at_a_time(backend_key(backend));
         if let Err(e) = server.unload(&ids) {
             tracing::error!("[ERROR] audiocpp_server {} did not unload {ids:?}: {e}", server.pid());
         }
     }) {
-        pending_unloads().enqueue(handle);
+        Ok(handle) => pending_unloads().enqueue(class, handle),
+        Err(e) => {
+            // The weights stay resident: the next load of this memory reports why, instead of allocating beside them
+            // and failing with an unrelated out-of-memory.
+            let why = t!("acpp-unload-not-started", error = e.to_string());
+            tracing::error!("[ERROR] {why}");
+            pending_unloads().failed(class, why);
+        }
     }
 }
 
-pub(crate) fn wait_pending_unloads() {
-    pending_unloads().wait();
+/// Waits until the memory is free of the models let go before this call. A cancelled job stops waiting; an unload still
+/// in flight stays tracked for the next loader.
+pub(crate) fn wait_pending_unloads(class: UnloadClass) -> Result<(), String> {
+    pending_unloads().wait(class, &crate::jobs::cancelled)
 }
 
 /// The server's error in the window's language; a cancel is the job's own cancel.
@@ -455,6 +545,54 @@ fn after_drop(heard: usize, aloud: bool) -> AfterDrop {
     }
 }
 
+/// Asks a phrase of a streaming engine until it comes whole or the attempts run out. `ask` makes one attempt, handing
+/// each piece it hears to the consumer; `again` starts the server again when it ended mid-phrase, `alive` says whether
+/// it is still there. A drop before the first piece, or after one for a consumer that can be rewound (a project
+/// render), is asked again from the start — the dropped attempt is taken back with `rewind` first, so nothing the
+/// consumer already has is sounded twice and the block's earlier pieces stay; a live player that has the prefix is not
+/// made to hear the phrase over it. `all` is the phrase as finally given.
+pub(crate) fn stream_phrase(
+    mut ask: impl FnMut(&mut dyn FnMut(&[f32])) -> Result<(), String>,
+    mut again: impl FnMut() -> Result<(), String>,
+    mut alive: impl FnMut() -> Result<(), String>,
+    aloud: bool,
+    rewind: &dyn Fn(),
+) -> Result<Vec<f32>, String> {
+    const ATTEMPTS: usize = 3;
+    let mut all: Vec<f32> = Vec::new();
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let dropped = match ask(&mut |d: &[f32]| all.extend_from_slice(d)) {
+            Ok(()) => return Ok(all),
+            Err(e) => e,
+        };
+        let heard = all.len();
+        match after_drop(heard, aloud) {
+            AfterDrop::Stop => return Err(dropped),
+            AfterDrop::Again if heard == 0 => {
+                tracing::warn!("audiocpp_server dropped the phrase before its first piece ({dropped}); attempt {attempt} of {ATTEMPTS}");
+            }
+            AfterDrop::Again => {
+                tracing::warn!("audiocpp_server dropped the phrase after {heard} samples ({dropped}); attempt {attempt} of {ATTEMPTS} from the start");
+                // the consumer's player keeps the dropped take's prefix until it is taken back, or the replay sounds twice
+                all.clear();
+                rewind();
+            }
+        }
+        match alive() {
+            // The server is gone: the next attempt needs it back, and its weights load again.
+            Err(died) if attempt >= ATTEMPTS => return Err(died),
+            Err(died) => {
+                tracing::warn!("audiocpp_server ended ({died}); started again for another try");
+                again()?;
+            }
+            Ok(()) if attempt >= ATTEMPTS => return Err(dropped),
+            Ok(()) => {}
+        }
+    }
+}
+
 impl Higgs {
     /// On the build of the voicing device chosen in the settings (`tts_backend`, else `local_backend`; В«autoВ» вЂ” see
     /// [`build_for`]).
@@ -494,7 +632,6 @@ impl Higgs {
     /// and a server that ended is started again. A phrase played aloud as it comes is given up instead once a piece of
     /// it reached a live player: it has heard that prefix, and a second take would say the phrase again over it.
     pub fn speak(&self, text: &str, reference: Option<&Path>, reference_text: Option<&str>, options: Map<String, Value>, piece: &mut dyn FnMut(&[f32]), aloud: bool, rewind: &dyn Fn()) -> Result<Vec<f32>, String> {
-        const ATTEMPTS: usize = 3;
         self.cancel.store(false, Ordering::SeqCst);
         // A cancel that arrives while the gate is held by someone else must not be thrown away when the gate opens.
         let _speaking = one_at_a_time_or_cancel(backend_key(self.backend()), &self.cancel)?;
@@ -508,48 +645,24 @@ impl Higgs {
             options,
             stall: SPEECH_STALL,
         };
-        let mut all = Vec::new();
-        let mut ask = |server: &Server, all: &mut Vec<f32>| {
-            server.speech_stream(&req, &self.cancel, &mut |d| {
-                piece(d);
-                all.extend_from_slice(d);
-                Flow::Continue
-            })
+        let cancel = &self.cancel;
+        let mut ask = |deliver: &mut dyn FnMut(&[f32])| -> Result<(), String> {
+            self.server()
+                .speech_stream(&req, cancel, &mut |d| {
+                    piece(d);
+                    deliver(d);
+                    Flow::Continue
+                })
+                .map(|_| ())
+                .map_err(|e| localize(&e))
         };
-        let mut attempt = 0;
-        loop {
-            attempt += 1;
-            let dropped = match ask(&self.server(), &mut all) {
-                Ok(_) => return Ok(all),
-                Err(e) => e,
-            };
-            let heard = all.len();
-            match after_drop(heard, aloud) {
-                AfterDrop::Stop => return Err(localize(&dropped)),
-                AfterDrop::Again if heard == 0 => {
-                    tracing::warn!("audiocpp_server dropped the phrase before its first piece ({dropped}); attempt {attempt} of {ATTEMPTS}");
-                }
-                AfterDrop::Again => {
-                    tracing::warn!("audiocpp_server dropped the phrase after {heard} samples ({dropped}); attempt {attempt} of {ATTEMPTS} from the start");
-                    // the consumer's player keeps the dropped take's prefix until it is taken back, or the replay sounds twice
-                    all.clear();
-                    rewind();
-                }
-            }
-            match self.server().check_alive() {
-                // The server is gone: the next attempt needs it back, and its weights load again.
-                Err(died) => {
-                    if attempt >= ATTEMPTS {
-                        return Err(localize(&died));
-                    }
-                    tracing::warn!("audiocpp_server ended ({died}); started again for another try");
-                    let fresh = server(&self.repo_root, &self.models_root, self.build, HIGGS)?;
-                    *self.server.lock().unwrap_or_else(|p| p.into_inner()) = fresh;
-                }
-                Ok(()) if attempt >= ATTEMPTS => return Err(localize(&dropped)),
-                Ok(()) => {}
-            }
-        }
+        let mut again = || -> Result<(), String> {
+            let fresh = server(&self.repo_root, &self.models_root, self.build, HIGGS)?;
+            *self.server.lock().unwrap_or_else(|p| p.into_inner()) = fresh;
+            Ok(())
+        };
+        let mut alive = || -> Result<(), String> { self.server().check_alive().map_err(|e| localize(&e)) };
+        stream_phrase(&mut ask, &mut again, &mut alive, aloud, rewind)
     }
 }
 
@@ -580,62 +693,6 @@ mod tests {
         assert!(matches!(super::after_drop(0, true), super::AfterDrop::Again), "nothing of it reached the live player either");
         assert!(matches!(super::after_drop(1_024, false), super::AfterDrop::Again), "a render's player is rewound and hears the phrase once");
         assert!(matches!(super::after_drop(1_024, true), super::AfterDrop::Stop), "the live player already has that prefix");
-    }
-
-    /// Two callers of the load barrier: the second must not go on to load while the first still waits for a deferred
-    /// unload to pass the gate, though the first has already drained the queue. And a model let go while that join is
-    /// in progress still enqueues its unload.
-    #[test]
-    fn a_second_waiter_waits_for_the_unload_the_first_one_is_joining() {
-        use std::sync::mpsc;
-        use std::time::{Duration, Instant};
-
-        let pending = std::sync::Arc::new(super::PendingUnloads::default());
-        let (release, released) = mpsc::channel::<()>();
-        pending.enqueue(std::thread::spawn(move || {
-            released.recv().expect("the unload is released");
-        }));
-
-        let first = {
-            let pending = pending.clone();
-            std::thread::spawn(move || pending.wait())
-        };
-        // The first caller has drained the queue, so it is joining the unload and waiting for the gate.
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            assert!(Instant::now() < deadline, "the first waiter never drained the queue");
-            let drained = pending.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_empty();
-            if drained {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        let (enqueued, now_in_queue) = mpsc::channel::<()>();
-        let enqueuer = {
-            let pending = pending.clone();
-            std::thread::spawn(move || {
-                pending.enqueue(std::thread::spawn(|| {}));
-                let _ = enqueued.send(());
-            })
-        };
-        now_in_queue.recv_timeout(Duration::from_secs(10)).expect("an enqueue waited for the join in progress");
-        enqueuer.join().expect("the enqueuing thread panicked");
-
-        let second = {
-            let pending = pending.clone();
-            std::thread::spawn(move || pending.wait())
-        };
-        std::thread::sleep(Duration::from_millis(200));
-        assert!(!second.is_finished(), "the second waiter went on while the first still joined the unload");
-        release.send(()).expect("the unload ended before it was released");
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while !(first.is_finished() && second.is_finished()) {
-            assert!(Instant::now() < deadline, "a waiter did not return after the unload ended");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        first.join().expect("the first waiter panicked");
-        second.join().expect("the second waiter panicked");
-        assert!(pending.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_empty(), "the queue keeps a joined thread");
     }
 
     /// The frame counts of Higgs's codec encoders (audio.cpp `higgs_audio_tts/codec.cpp`) for a reference of `n` samples

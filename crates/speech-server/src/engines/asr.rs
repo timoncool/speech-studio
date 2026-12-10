@@ -102,6 +102,16 @@ impl dub_asr::AsrEngine for Unloading {
     }
 }
 
+/// Waits for a recogniser's server gate, or gives up when the Live conversation that owns it was stopped (or its
+/// recogniser switched) while it waited: `live::finish` and `live::switch` join this thread and must not wait for the
+/// other stage's synthesis. None means the conversation stopped; the phrase is then not recognised.
+pub(crate) fn live_gate(gate: &'static str, stop: Option<&AtomicBool>) -> Option<std::sync::MutexGuard<'static, ()>> {
+    match stop {
+        Some(stop) => crate::engines::acpp::one_at_a_time_or_cancel(gate, stop).ok(),
+        None => Some(crate::engines::acpp::one_at_a_time(gate)),
+    }
+}
+
 /// A recogniser in the server of a job: its weights leave the card when the job lets it go, the server stays.
 struct ServerUnloading {
     engine: dub_asr::acpp::AcppAsr,
@@ -130,9 +140,18 @@ impl Drop for ServerUnloading {
     }
 }
 
+impl ServerUnloading {
+    /// The server's gate, letting go when the conversation was stopped while it was waited for.
+    fn alone(&self) -> Option<std::sync::MutexGuard<'static, ()>> {
+        live_gate(self.gate, self.stop.as_deref())
+    }
+}
+
 impl dub_asr::AsrEngine for ServerUnloading {
     fn transcribe(&mut self, wav: &Path, lang: &str) -> Result<Vec<dub_asr::Segment>, dub_asr::AsrError> {
-        let _alone = crate::engines::acpp::one_at_a_time(self.gate);
+        // A stop while the phrase waits is not a failure of the recogniser: nothing is heard of it, and the listener
+        // ends on the stop flag.
+        let Some(_alone) = self.alone() else { return Ok(Vec::new()) };
         match self.engine.transcribe(wav, lang) {
             // The request that makes the server load the model is answered with a dropped connection now and then; the
             // same phrase asked again finds the weights in memory. Anything the server heard and refused is not asked
@@ -145,7 +164,7 @@ impl dub_asr::AsrEngine for ServerUnloading {
         }
     }
     fn transcribe_turns(&mut self, wav: &Path, turns: &[dub_asr::Turn], lang: &str) -> Result<Vec<dub_asr::SpeakerSegment>, dub_asr::AsrError> {
-        let _alone = crate::engines::acpp::one_at_a_time(self.gate);
+        let Some(_alone) = self.alone() else { return Ok(Vec::new()) };
         match self.engine.transcribe_turns(wav, turns, lang) {
             Err(e) if dropped(&e) => {
                 tracing::warn!("audiocpp_server dropped the recognition ({e}); asking once more");
