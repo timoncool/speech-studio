@@ -65,6 +65,10 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   /** A whole-document request in flight (a text replaced as a whole): a save queued while it is on its way waits for its
    * answer, and the install of the answer drops it - it carries the state that request replaced. */
   const replacing = useRef<Promise<void> | null>(null);
+  /** Edits made while a whole-document request is in flight: they are not about the text it replaces, so they are applied
+   * to its answer instead of being dropped with the old state. */
+  const deferred = useRef<((p: T) => T)[]>([]);
+  const replaying = useRef(false);
   const [history, setHistory] = useState({ undo: 0, redo: 0 });
   const counted = () => setHistory({ undo: past.current.length, redo: future.current.length });
 
@@ -153,10 +157,18 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   }, [save]);
 
   /** Wait for every save of this window, starting the one the pause has not started yet: no save of the old state may be
-   * in flight when that state is replaced. */
+   * in flight when that state is replaced. A save can chain on the one being waited for while it is in flight (an edit
+   * whose pause runs out), so the queue is drained until nothing new is waiting. */
   const settle = useCallback(async (): Promise<void> => {
-    if (timer.current) await save();
-    else await pending.current;
+    for (;;) {
+      if (timer.current) {
+        await save();
+      } else {
+        const waited = pending.current;
+        await waited;
+        if (waited === pending.current) break;
+      }
+    }
     if (failure.current) throw new Error(failure.current);
   }, [save]);
 
@@ -178,6 +190,8 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     setProject(next);
     counted();
     schedule();
+    // the replacement's answer has not been made yet: this edit is not in it, so it is applied to the answer too
+    if (replacing.current && !replaying.current) deferred.current.push(change);
   }, [schedule]);
 
   const step = useCallback((from: React.MutableRefObject<T[]>, to: React.MutableRefObject<T[]>) => {
@@ -214,20 +228,37 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
 
   /** Replace the whole document (a project's text): what waits is saved first, so no save of the replaced state is left
    * running, and the saves queued while the request is on its way wait for its answer and are dropped by the install -
-   * otherwise one of them would write the replaced text back after it. */
+   * otherwise one of them would write the replaced text back after it. The edits made meanwhile are applied to the
+   * answer, which the studio made before it saw them. */
   const replace = useCallback(async (request: () => Promise<T>): Promise<T> => {
     await settle();
     let release!: () => void;
     replacing.current = new Promise<void>((resolve) => { release = resolve; });
     try {
       const fresh = await request();
+      const made = deferred.current;
+      deferred.current = [];
       install(fresh);
+      // an edit made during the request (a cast assigned, a stress pass finished) came after the project the studio read
+      // for its answer: applying it to the answer keeps it, while an edit of the replaced text finds nothing to change
+      if (made.length) {
+        replaying.current = true;
+        try {
+          edit((project) => made.reduce((project, change) => change(project), project));
+        } finally {
+          replaying.current = false;
+        }
+      }
       return fresh;
+    } catch (e) {
+      // the request made nothing: the edits are in the current state, and the saves waiting for it will write them
+      deferred.current = [];
+      throw e;
     } finally {
       replacing.current = null;
       release();
     }
-  }, [settle, install]);
+  }, [settle, install, edit]);
 
   useChanged(PROJECT_CHANGED, (n) => {
     if (n.pid !== pid) return;
