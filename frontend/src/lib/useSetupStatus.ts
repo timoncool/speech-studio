@@ -2,10 +2,18 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type DownloadJob, type SetupStatus } from "./api";
 import { useStore } from "../store";
 
+// The last status this window saw (components, gpu and the active download): a reopened Models tab seeds from it,
+// so a running download keeps its progress bar and Cancel instead of flashing a loader until the next poll.
+let lastStatus: SetupStatus | null = null;
+
+export function cachedStatus(): SetupStatus | null {
+  return lastStatus;
+}
+
 // Статус «Первого запуска» с фоновой закачкой: пока закачка идёт, опрашиваем /setup/status раз в секунду
 // (прогресс, скорость, ожидание сервера); onSettled — когда идущая закачка завершилась, встала на паузу или упала.
-export function useSetupStatus(onSettled?: (job: DownloadJob, status: SetupStatus) => void) {
-  const [status, setStatus] = useState<SetupStatus | null>(null);
+export function useSetupStatus(onSettled?: (job: DownloadJob, status: SetupStatus) => void, seed?: SetupStatus | null) {
+  const [status, setStatus] = useState<SetupStatus | null>(() => seed ?? cachedStatus());
   const [error, setError] = useState<string | null>(null);
   const wasRunning = useRef(false);
   const settled = useRef(onSettled);
@@ -13,6 +21,7 @@ export function useSetupStatus(onSettled?: (job: DownloadJob, status: SetupStatu
 
   const apply = useCallback((s: SetupStatus) => {
     setStatus(s);
+    lastStatus = s;
     setError(null);
     const running = s.active?.status === "downloading";
     // Закачка идёт мимо очереди джоб: шапка узнаёт о ней отсюда, как о шаге «download».
@@ -42,6 +51,7 @@ export function useSetupStatus(onSettled?: (job: DownloadJob, status: SetupStatu
   // Статус пришёл из ответа другого маршрута (удаление/импорт) — принимаем его без перехода закачки.
   const adopt = useCallback((s: SetupStatus) => {
     setStatus(s);
+    lastStatus = s;
     wasRunning.current = s.active?.status === "downloading";
   }, []);
 

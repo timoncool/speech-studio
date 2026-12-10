@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ASR_VARIANT_I18N, GIGAAM_VARIANT_I18N, activeVariantId, type VariantI18n } from "../../lib/modelVariants";
 import { useTranslation } from "react-i18next";
 import { Download, FolderDown, RefreshCw, X } from "lucide-react";
 import { api, llmProviderOf, SELECTION_CHANGED, slot, SetupError, type Capabilities, type SetupComponent } from "../../lib/api";
-import { openSettings } from "../../lib/settingsNav";
+import { OPEN_SETTINGS_EVENT, openSettings } from "../../lib/settingsNav";
 import { SETTINGS_CHANGED, useChanged } from "../../lib/mcpBridge";
-import { useSetupStatus } from "../../lib/useSetupStatus";
+import { useSetupStatus, cachedStatus } from "../../lib/useSetupStatus";
 import { useDownloadErrorText, useGpuReasonText } from "../../lib/setupText";
 import { fmtBytes } from "../../lib/format";
 import OpenRouterKey from "../OpenRouterKey";
@@ -25,7 +25,7 @@ import { takenFromLabel } from "../../lib/programs";
 // Модели и компоненты в настройках: список из /setup/status с кнопками скачки/докачки и прогрессом.
 // part="cloud" — раздел «Облако» (ключ OpenRouter и потоки) на том же состоянии выбора.
 
-export default function ModelsSection({ part = "models" }: { part?: "models" | "cloud" }) {
+export default function ModelsSection({ part = "models", focus }: { part?: "models" | "cloud"; focus?: string }) {
   const { t } = useTranslation();
   const errText = useDownloadErrorText();
   const gpuReasonText = useGpuReasonText();
@@ -37,6 +37,17 @@ export default function ModelsSection({ part = "models" }: { part?: "models" | "
   const dramaSaves = useRef<Promise<unknown>>(Promise.resolve());
   // Единая страница «Модели и движки»: вкладки «Модели по задачам», «Движки», «Хранилище».
   const [tab, setTab] = useState<"models" | "engines" | "storage">("models");
+  const [focusId, setFocusId] = useState(focus || "");
+  useEffect(() => {
+    const open = (e: Event) => {
+      const [section, part] = String((e as CustomEvent<string>).detail ?? "").split(":");
+      if (section === "models") { setFocusId(part || ""); setTab("models"); }
+    };
+    window.addEventListener(OPEN_SETTINGS_EVENT, open);
+    return () => window.removeEventListener(OPEN_SETTINGS_EVENT, open);
+  }, []);
+  const modelPanel = useRef<HTMLDivElement>(null);
+  const scrolledFor = useRef<string | null>(null);
   // Выбор варианта в дропдаунах поднят СЮДА (а не в локальный useState VariantPicker) — иначе ре-рендер
   // секции ремаунтил пикер и сбрасывал выбор на дефолт. Ключ = ids[0] группы.
   const [picks, setPicks] = useState<Record<string, string>>({});
@@ -52,12 +63,24 @@ export default function ModelsSection({ part = "models" }: { part?: "models" | "
   }).catch(() => {});
   // Статус компонентов + фоновая закачка (опрос, пока она идёт). Скачанный вариант становится активным на
   // бэке — после закачки перечитываем выбор.
-  const { status, error: statusErr, refresh: refreshStatus, adopt, downloading } = useSetupStatus(() => { loadCap(); });
+  const { status, error: statusErr, refresh: refreshStatus, adopt, downloading } = useSetupStatus(() => { loadCap(); }, cachedStatus());
   const prog = downloading ? status?.active ?? null : null;
   const partPct = (id: string) => {
     const p = prog?.parts.find((x) => x.id === id);
     return p && p.total > 0 ? (p.done / p.total) * 100 : prog?.ids.includes(id) ? 0 : null;
   };
+  useEffect(() => {
+    if (!focusId) scrolledFor.current = null;
+  }, [focusId]);
+  useLayoutEffect(() => {
+    if (part !== "models" || !focusId || tab !== "models") return;
+    if (scrolledFor.current === focusId) return;
+    const target = modelPanel.current?.querySelector<HTMLElement>(`[data-model="${focusId}"]`);
+    if (!target) return;
+    target.scrollIntoView({ block: "nearest" });
+    scrolledFor.current = focusId;
+  });
+
   useEffect(() => { loadCap(); }, []);
   const selv = (k: string) => slot(cap?.selection, k) ?? "";
   const hasOrKey = cap?.selection?.or_key_set === true;
@@ -143,7 +166,7 @@ export default function ModelsSection({ part = "models" }: { part?: "models" | "
     const pct = partPct(c.id);
     const active = pct != null;
     return (
-      <div key={c.id} className="flex items-center gap-2.5 px-2.5 py-2 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)]">
+      <div key={c.id} data-model={c.id} className={`flex items-center gap-2.5 px-2.5 py-2 rounded-lg border ${focusId === c.id ? "border-[var(--color-accent)]" : "border-[var(--color-border)]"} bg-[var(--color-surface-2)]`}>
         <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${c.installed ? "bg-[var(--color-accent)]" : "bg-[var(--color-muted)]"}`} />
         <div className="min-w-0 flex-1">
           <div className="text-[12px] font-medium truncate">{c.name} {c.purpose && <Hint text={c.purpose} />}</div>
@@ -186,7 +209,7 @@ export default function ModelsSection({ part = "models" }: { part?: "models" | "
     const pct = partPct(c.id);
     const active = pct != null;
     return (
-      <div className="px-2.5 py-2 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)]">
+      <div data-model={c.id} className={`px-2.5 py-2 rounded-lg border bg-[var(--color-surface-2)] ${focusId === c.id ? "border-[var(--color-accent)]" : "border-[var(--color-border)]"}`}>
         <div className="flex items-center gap-2.5">
           <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${variants.some((v) => v.installed) ? "bg-[var(--color-accent)]" : "bg-[var(--color-muted)]"}`} />
           <div className="min-w-0 flex-1">
@@ -302,7 +325,7 @@ export default function ModelsSection({ part = "models" }: { part?: "models" | "
           </button>
         </div>
       )}
-      {tab === "models" && (<>
+      {tab === "models" && (<div ref={modelPanel}>
       <div className="mb-3 space-y-2">
         <GpuNotice gpu={status.gpu} driverUrl={driverUrl} />
         {(status.gpu.cards.length > 1 || status.gpu.reason === "gpu_missing") && (
@@ -470,7 +493,7 @@ export default function ModelsSection({ part = "models" }: { part?: "models" | "
           );
         })}
       </>)}
-      </>)}
+      </div>)}
     </div>
   );
 }
