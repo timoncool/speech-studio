@@ -244,6 +244,12 @@ pub async fn get(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Res
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
             return Ok((shown(&p, &project), Some(rev)));
         }
+        if v.get("kind").and_then(Value::as_str) == Some(crate::listening::KIND) {
+            // a Listening project names the revision its body was read at too, under the listening publication guard
+            let (body, rev) = crate::listening::load_value_with_revision(&p.workspace, &pid)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            return Ok((body, Some(rev)));
+        }
         Ok((v, None))
     })
     .await);
@@ -1374,7 +1380,6 @@ pub async fn from_book(State(st): State<AppState>, Json(req): Json<FromBook>) ->
             let narrator = t!("speech-narrator");
             let lines = t!("speech-lines");
             if let Some(pid) = &req.into {
-                let old = crate::speech::load(&p.workspace, pid)?;
                 let chapters: Vec<crate::speech::book_rebuild::NewChapter> = req
                     .chapters
                     .iter()
@@ -1383,22 +1388,31 @@ pub async fn from_book(State(st): State<AppState>, Json(req): Json<FromBook>) ->
                         Some(crate::speech::book_rebuild::NewChapter { title: choice.title.clone().unwrap_or_else(|| c.title.clone()), text: choice.text.clone().unwrap_or_else(|| c.text.clone()) })
                     })
                     .collect();
-                let (mut project, stats) = crate::speech::book_rebuild::rebuild(&old, &chapters, &narrator, req.dialogue.then_some(lines.as_str()));
                 if req.dry_run {
+                    let old = crate::speech::load(&p.workspace, pid)?;
+                    let (_, stats) = crate::speech::book_rebuild::rebuild(&old, &chapters, &narrator, req.dialogue.then_some(lines.as_str()));
                     return Ok((pid.clone(), json!({ "stats": stats })));
                 }
-                let backups = p.workspace.join(pid).join("backups");
-                std::fs::create_dir_all(&backups).map_err(|e| format!("{}: {e}", backups.display()))?;
-                let backup = backups.join(format!("project-{}.json", sp::now()));
-                std::fs::write(&backup, serde_json::to_vec_pretty(&old).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", backup.display()))?;
-                for name in req.names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
-                    if !project.dictionary.iter().any(|e| e.find == name) {
-                        project.dictionary.push(crate::text::pron_dict::Entry { id: crate::text::pron_dict::new_id(), find: name.to_string(), say: name.to_string(), note: t!("book-name-note"), source: "book".into(), ..Default::default() });
+                // the rebuild reads the stored project and writes it back: one read-modify-write under the shared project
+                // lock, as the window's autosave and the dictionary route, so a save made meanwhile is not undone
+                let (backup, rebuilt, stats) = crate::speech::edit(&p.workspace, pid, |stored| -> Result<(std::path::PathBuf, SpeechProject, Value), String> {
+                    let old = stored.clone();
+                    let (mut project, stats) = crate::speech::book_rebuild::rebuild(&old, &chapters, &narrator, req.dialogue.then_some(lines.as_str()));
+                    let backups = p.workspace.join(pid).join("backups");
+                    std::fs::create_dir_all(&backups).map_err(|e| format!("{}: {e}", backups.display()))?;
+                    let backup = backups.join(format!("project-{}.json", sp::now()));
+                    std::fs::write(&backup, serde_json::to_vec_pretty(&old).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", backup.display()))?;
+                    for name in req.names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
+                        if !project.dictionary.iter().any(|e| e.find == name) {
+                            project.dictionary.push(crate::text::pron_dict::Entry { id: crate::text::pron_dict::new_id(), find: name.to_string(), say: name.to_string(), note: t!("book-name-note"), source: "book".into(), ..Default::default() });
+                        }
                     }
-                }
-                crate::speech::save(&p.workspace, pid, &project)?;
+                    *stored = project.clone();
+                    let stats = serde_json::to_value(&stats).map_err(|e| e.to_string())?;
+                    Ok((backup, project, stats))
+                })??;
                 let _ = std::fs::remove_dir_all(&src);
-                return Ok((pid.clone(), json!({ "stats": stats, "backup": backup.to_string_lossy(), "project": shown(&p, &project) })));
+                return Ok((pid.clone(), json!({ "stats": stats, "backup": backup.to_string_lossy(), "project": shown(&p, &rebuilt) })));
             }
             let mut project = sp::SpeechProject { name: req.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| book.title.clone()), created: sp::now(), ..Default::default() };
             project.settings.voice = req.voice.clone();
@@ -1571,4 +1585,105 @@ pub async fn exports_to_folder(State(st): State<AppState>, AxPath(pid): AxPath<S
         copied += 1;
     }
     Json(json!({ "folder": folder.to_string_lossy(), "copied": copied })).into_response()
+}
+
+#[cfg(test)]
+mod book_rebuild_tests {
+    use super::*;
+    use crate::text::pron_dict::Entry;
+    use axum::body::{to_bytes, Body};
+    use axum::http::{header, Request};
+    use tower::ServiceExt;
+
+    fn book_json() -> serde_json::Value {
+        json!({
+            "title": "Book", "author": "Author", "lang": "ru",
+            "chapters": [
+                { "title": "One", "text": "Первый абзац.\n\nВторой абзац." },
+                { "title": "Two", "text": "Третья глава." }
+            ]
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rebuilding_a_project_from_a_book_waits_for_the_project_lock_and_keeps_the_rules() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::AppState::new(root.path());
+        let ws = state.workspace.clone();
+        let pid = "rebuild1";
+        let mut project = crate::speech::from_text("Old", "Старый текст.", "Narrator");
+        project.dictionary = vec![Entry { id: "kept".into(), find: "старый".into(), say: "ст+арый".into(), ..Default::default() }];
+        crate::speech::save(&ws, pid, &project).unwrap();
+        let import = ws.join(".imports").join("book1");
+        std::fs::create_dir_all(&import).unwrap();
+        std::fs::write(import.join("book.json"), serde_json::to_vec(&book_json()).unwrap()).unwrap();
+        let app = crate::build_router(state);
+        // another save holds the project's read-modify-write lock: the rebuild must wait for it instead of reading the
+        // project before that save and writing it back afterwards
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel();
+        let edit_ws = ws.clone();
+        let holder = std::thread::spawn(move || {
+            crate::speech::edit(&edit_ws, pid, |project| {
+                started_tx.send(()).unwrap();
+                go_rx.recv().unwrap();
+                project.dictionary = vec![Entry { id: "agent".into(), find: "текст".into(), say: "т+екст".into(), ..Default::default() }];
+            })
+            .unwrap();
+        });
+        started_rx.recv().unwrap();
+        let body = json!({ "id": "book1", "chapters": [{ "index": 0 }, { "index": 1 }], "names": ["Имя"], "into": pid });
+        let request = Request::builder()
+            .method("POST")
+            .uri("/projects/from-book")
+            .header(header::HOST, "127.0.0.1:8797")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let mut call = tokio::spawn(async move { app.oneshot(request).await.unwrap() });
+        let early = tokio::time::timeout(std::time::Duration::from_millis(150), &mut call).await;
+        assert!(early.is_err(), "the rebuild waits for the project's read-modify-write lock");
+        go_tx.send(()).unwrap();
+        holder.join().unwrap();
+        let response = call.await.unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
+        let rebuilt = crate::speech::load(&ws, pid).unwrap();
+        assert!(rebuilt.chapters.iter().any(|c| c.title == "One"), "the book's chapters replace the old text");
+        let rules: Vec<&str> = rebuilt.dictionary.iter().map(|e| e.id.as_str()).collect();
+        assert!(rules.contains(&"agent"), "the save made while the rebuild waited is kept: {rules:?}");
+        assert!(rebuilt.dictionary.iter().any(|e| e.find == "Имя"), "the book's names are added: {rules:?}");
+        assert_eq!(std::fs::read_dir(ws.join(pid).join("backups")).unwrap().count(), 1, "the old project is kept in a backup");
+    }
+}
+
+#[cfg(test)]
+mod listening_get_tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{header, Request};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn a_listening_project_read_names_the_revision_its_body_was_read_at() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::AppState::new(root.path());
+        let ws = state.workspace.clone();
+        let project = crate::listening::ListenProject::new("Recording", "in.wav", "file");
+        crate::listening::save(&ws, "listeng1", &project).unwrap();
+        let app = crate::build_router(state);
+        let request = Request::builder()
+            .method("GET")
+            .uri("/projects/listeng1")
+            .header(header::HOST, "127.0.0.1:8797")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["x-project-rev"], "1", "a Listening answer names the revision it was read at");
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["name"], "Recording");
+    }
 }

@@ -17,7 +17,7 @@ pub(crate) use project::{Line, Word};
 pub(crate) use recording::{recording, stop_recording, stop_response as stop_recording_response};
 pub(crate) use source::{create_from_source, file_key, project_of_file, stem};
 pub(crate) use speakers::speakers_audio;
-pub(crate) use storage::{load, project_dir, save, source_path};
+pub(crate) use storage::{load, load_value_with_revision, project_dir, save, source_path};
 pub(crate) use transcript::export_transcript;
 
 pub(crate) mod http {

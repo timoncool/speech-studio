@@ -75,8 +75,25 @@ pub(super) fn mime_of(response: &Response) -> String {
         .to_string()
 }
 
-/// A route's whole answer.
-pub(super) async fn reply_of(response: Response) -> Result<Reply, String> {
+/// The largest answer a tool holds whole when the route is not a dictionary one: an answer this large is one no tool can
+/// carry, and the cap refuses it instead of holding it in memory.
+pub(super) const REPLY_LIMIT: usize = 64 * 1024 * 1024;
+/// A dictionary is read whole and paged afterwards by the tool summariser, so its routes alone may hold a very large answer.
+pub(super) const DICTIONARY_REPLY_LIMIT: usize = 256 * 1024 * 1024;
+
+/// The cap for a route's answer: only a dictionary read is aggregated whole before it is paged, so only it may hold a very
+/// large body; every other route keeps the smaller cap.
+pub(super) fn reply_limit(path: &str) -> usize {
+    let path = path.split('?').next().unwrap_or(path);
+    if path == "/dictionary" || path.ends_with("/dictionary") {
+        DICTIONARY_REPLY_LIMIT
+    } else {
+        REPLY_LIMIT
+    }
+}
+
+/// A route's whole answer; `limit` is the largest body this route may answer with.
+pub(super) async fn reply_of(response: Response, limit: usize) -> Result<Reply, String> {
     let status = response.status();
     let mime = mime_of(&response);
     let project_rev = response
@@ -85,8 +102,7 @@ pub(super) async fn reply_of(response: Response) -> Result<Reply, String> {
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.trim().parse::<u64>().ok());
     let dictionary_rev = response.headers().get("x-dictionary-rev").and_then(|value| value.to_str().ok()).map(str::to_string);
-    // a dictionary read is aggregated whole and paged afterwards by the tool summariser: keep room for a large dictionary
-    let bytes = axum::body::to_bytes(response.into_body(), 256 * 1024 * 1024)
+    let bytes = axum::body::to_bytes(response.into_body(), limit)
         .await
         .map_err(|error| error.to_string())?;
     Ok(Reply { status, mime, bytes, project_rev, dictionary_rev })
@@ -94,7 +110,8 @@ pub(super) async fn reply_of(response: Response) -> Result<Reply, String> {
 
 /// Calls a route inside the process and returns what it answered.
 pub(super) async fn call_route_raw(call: Call) -> Result<Reply, String> {
-    reply_of(respond(call).await?).await
+    let limit = reply_limit(&call.path);
+    reply_of(respond(call).await?, limit).await
 }
 
 /// A route's answer as text, cut to a size an agent reads.

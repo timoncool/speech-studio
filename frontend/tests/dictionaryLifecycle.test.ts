@@ -43,6 +43,7 @@ const seams = vi.hoisted(() => {
   const writes: { resolve: (value: unknown) => void; reject: (error: unknown) => void; promise: Promise<unknown> }[] = [];
   const api = {
     dictionary: vi.fn(),
+    dictionaryWithRev: vi.fn(),
     projectDictionary: vi.fn(),
     saveProjectDictionary: vi.fn(),
     saveDictionary: vi.fn(),
@@ -62,13 +63,19 @@ const seams = vi.hoisted(() => {
     }),
   };
   const bridge = { changed: null as null | ((notice: Record<string, unknown>) => void) };
-  const translators = new Map<string, (key: string) => string>();
+  const translators = new Map<string, (key: string, vars?: Record<string, unknown>) => string>();
   /** The translator of the current language: one identity per language, as the real one keeps it. */
   const translator = () => {
     let fn = translators.get(language.value);
     if (!fn) {
       const lang = language.value;
-      fn = (key: string) => `${lang}:${key}`;
+      fn = (key: string, vars?: Record<string, unknown>) => {
+        let text = `${lang}:${key}`;
+        const values = Object.values(vars ?? {});
+        for (const [name, value] of Object.entries(vars ?? {})) text = text.replaceAll(`{{${name}}}`, String(value));
+        // the mock key has no placeholders: keep the values so a test can see the cause a real translation shows
+        return values.length ? `${text} ${values.join(" ")}` : text;
+      };
       translators.set(lang, fn);
     }
     return fn;
@@ -284,7 +291,8 @@ beforeEach(() => {
   seams.language.value = "en";
   seams.language.listeners.clear();
   seams.translators.clear();
-  seams.api.dictionary.mockResolvedValue({ entries: [] });
+  seams.api.dictionaryWithRev.mockReset();
+  seams.api.dictionaryWithRev.mockResolvedValue({ entries: [], token: "token-0" });
   seams.api.projectDictionary.mockReset();
   seams.api.saveProjectDictionary.mockReset();
   seams.api.saveDictionary.mockReset();
@@ -613,7 +621,7 @@ describe("a dictionary panel and the server it talks to", () => {
   it("imports into the global tab's own list", async () => {
     const panel = new Panel();
     const global = seams.entry("global", "глобальный");
-    seams.api.dictionary.mockResolvedValueOnce({ entries: [global] });
+    seams.api.dictionaryWithRev.mockResolvedValueOnce({ entries: [global], token: "token-1" });
     seams.api.projectDictionary.mockResolvedValueOnce(listAnswer([seams.entry("project", "проект")], 1));
     await panel.mount();
     await act(async () => {
@@ -631,12 +639,96 @@ describe("a dictionary panel and the server it talks to", () => {
     });
     expect(seams.api.saveProjectDictionary, "an import in the global tab does not touch the project's list").not.toHaveBeenCalled();
     expect(seams.api.saveDictionary).toHaveBeenCalledTimes(1);
-    const [saved] = seams.api.saveDictionary.mock.calls[0] as [DictEntry[]];
+    const [saved, token] = seams.api.saveDictionary.mock.calls[0] as [DictEntry[], string];
     expect(saved.map((entry) => entry.find)).toEqual(["global", "imported"]);
+    expect(token, "the save names the content token the list was read at").toBe("token-1");
     await act(async () => {
-      saving.resolve({ entries: saved });
+      saving.resolve({ entries: saved, token: "token-2" });
       await saving.promise;
     });
+    await panel.unmount();
+  });
+
+  it("saves the global list with the token it was read at and takes the new one", async () => {
+    const panel = new Panel();
+    const global = seams.entry("global", "глобальный");
+    seams.api.dictionaryWithRev.mockResolvedValueOnce({ entries: [global], token: "token-a" });
+    seams.api.projectDictionary.mockResolvedValueOnce(listAnswer([], 1));
+    await panel.mount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await panel.click(panel.buttons().find((button) => (button.textContent ?? "").includes("en:dict.global"))!);
+    await panel.type(panel.findInput(), "edited");
+    const first = answer();
+    seams.api.saveDictionary.mockReturnValueOnce(first.promise);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect((seams.api.saveDictionary.mock.calls[0] as [DictEntry[], string])[1]).toBe("token-a");
+    await act(async () => {
+      first.resolve({ entries: [global], token: "token-b" });
+      await first.promise;
+    });
+    // the next edit is based on the token the save named, not on the one the list was first read at
+    await panel.type(panel.findInput(), "edited-again");
+    const second = answer();
+    seams.api.saveDictionary.mockReturnValueOnce(second.promise);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect(seams.api.saveDictionary).toHaveBeenCalledTimes(2);
+    expect((seams.api.saveDictionary.mock.calls[1] as [DictEntry[], string])[1]).toBe("token-b");
+    await act(async () => {
+      second.resolve({ entries: [global], token: "token-c" });
+      await second.promise;
+    });
+    await panel.unmount();
+  });
+
+  it("reads the accepted global list again when its save is refused", async () => {
+    const panel = new Panel();
+    seams.api.dictionaryWithRev.mockResolvedValueOnce({ entries: [seams.entry("global", "глобальный")], token: "token-1" });
+    seams.api.projectDictionary.mockResolvedValueOnce(listAnswer([], 1));
+    await panel.mount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await panel.click(panel.buttons().find((button) => (button.textContent ?? "").includes("en:dict.global"))!);
+    await panel.type(panel.findInput(), "edited");
+    const refused = answer();
+    seams.api.saveDictionary.mockReturnValueOnce(refused.promise);
+    seams.api.dictionaryWithRev.mockResolvedValueOnce({ entries: [seams.entry("foreign", "чужой")], token: "token-2" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    await act(async () => {
+      refused.reject(new ApiError("project_changed", "the global dictionary was saved meanwhile"));
+      await Promise.resolve();
+    });
+    expect(seams.api.dictionaryWithRev.mock.calls.length, "the accepted global list is read again").toBe(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(panel.findInput().value).toBe("foreign");
+    expect(panel.text()).toContain("saved meanwhile");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect(seams.api.saveDictionary, "the stale global list is not written back").toHaveBeenCalledTimes(1);
+    await panel.unmount();
+  });
+
+  it("names the cause when the rule counts cannot be read", async () => {
+    const panel = new Panel();
+    seams.api.dictionaryCounts.mockRejectedValue(new Error("the counts request failed"));
+    seams.api.projectDictionary.mockResolvedValueOnce(listAnswer([seams.entry("global", "глобальный")], 1));
+    await panel.mount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(panel.text()).toContain("en:dict.countsFailed");
+    expect(panel.text()).toContain("the counts request failed");
     await panel.unmount();
   });
 });

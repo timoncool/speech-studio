@@ -361,3 +361,15 @@ fn a_dictionary_page_names_its_revision_and_the_save_carries_it_back() {
     assert_eq!(global_save.path, "/dictionary?rev=abc");
 }
 
+
+#[test]
+fn only_a_dictionary_route_may_answer_with_a_very_large_body() {
+    // a dictionary is aggregated whole and paged afterwards, so its routes get the large cap; every other answer keeps the
+    // small one that refuses a body no tool can carry
+    for path in ["/dictionary", "/dictionary?rev=abc", "/projects/p1/dictionary", "/projects/p1/dictionary?rev=7"] {
+        assert_eq!(super::routing::reply_limit(path), super::routing::DICTIONARY_REPLY_LIMIT, "{path}");
+    }
+    for path in ["/projects/p1", "/dictionary/import", "/dictionary-counts", "/projects/p1/dictionary-counts", "/projects/p1/dictionary/try"] {
+        assert_eq!(super::routing::reply_limit(path), super::routing::REPLY_LIMIT, "{path}");
+    }
+}

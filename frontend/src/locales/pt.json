@@ -1527,7 +1527,8 @@
     "review_none": "Não conferida de ouvido: pressione depois de ouvir",
     "review_approved": "Conferida de ouvido: soa certo",
     "review_fix": "A corrigir: não soa certo",
-    "changedElsewhere": "O dicionário foi alterado em outro lugar: suas alterações não salvas foram substituídas pelas regras atuais"
+    "changedElsewhere": "O dicionário foi alterado em outro lugar: suas alterações não salvas foram substituídas pelas regras atuais",
+    "countsFailed": "Não foi possível ler as ocorrências das regras: {{cause}}"
   },
   "prep": {
     "layer_dictionary": "dicionário",

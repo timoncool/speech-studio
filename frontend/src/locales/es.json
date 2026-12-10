@@ -1527,7 +1527,8 @@
     "review_none": "Sin revisar de oído: pulsa cuando la escuches",
     "review_approved": "Revisada de oído: suena bien",
     "review_fix": "Por corregir: no suena bien",
-    "changedElsewhere": "El diccionario se cambió en otro lugar: tus cambios sin guardar se sustituyeron por sus reglas actuales"
+    "changedElsewhere": "El diccionario se cambió en otro lugar: tus cambios sin guardar se sustituyeron por sus reglas actuales",
+    "countsFailed": "No se pudieron leer las apariciones de las reglas: {{cause}}"
   },
   "prep": {
     "layer_dictionary": "diccionario",

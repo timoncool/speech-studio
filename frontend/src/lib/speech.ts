@@ -279,13 +279,23 @@ export const speechApi = {
   directSpeech: (text: string) => postCoded<{ parts: { speech: boolean; text: string }[]; speaker: string }>("/text/direct-speech", { text }),
   prepare: (text: string, pid?: string, block?: string) => postCoded<{ prepared: Prepared; stress_applied: boolean; stress_missing: boolean }>("/text/prepare", { text, pid, block }),
   dictionary: () => getCoded<{ entries: DictEntry[] }>("/dictionary"),
+  /** The global dictionary, the content token its answer named and whether the list could be read at all. */
+  dictionaryWithRev: async () => {
+    const { body, dictionaryRev } = await getCodedWithRev<{ entries: DictEntry[] }>("/dictionary");
+    return { entries: body.entries, token: dictionaryRev };
+  },
   /** The project dictionary and the revision its answer named: the dialog accepts the list with that revision. */
   projectDictionary: async (pid: string) => {
     const { body, rev } = await getCodedWithRev<{ entries: DictEntry[] }>(`/projects/${pid}/dictionary`);
     return { entries: body.entries, rev };
   },
   saveProjectDictionary: (pid: string, entries: DictEntry[]) => sendCoded<{ entries: DictEntry[] }>("PUT", `/projects/${pid}/dictionary`, { entries }),
-  saveDictionary: (entries: DictEntry[]) => sendCoded<{ entries: DictEntry[] }>("PUT", "/dictionary", { entries }),
+  /** A whole global dictionary save, bound to the content token the list was read at: the studio refuses a stale one. */
+  saveDictionary: async (entries: DictEntry[], token?: string) => {
+    const path = token === undefined ? "/dictionary" : `/dictionary?rev=${encodeURIComponent(token)}`;
+    const { body, dictionaryRev } = await sendCodedWithRev<{ entries: DictEntry[] }>("PUT", path, { entries });
+    return { entries: body.entries, token: dictionaryRev };
+  },
   importDictionary: (file: File) => {
     const form = new FormData();
     form.append("file", file, file.name);

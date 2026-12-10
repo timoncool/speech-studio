@@ -21,6 +21,8 @@ export function projectRev(pid: string): number | undefined {
 
 /** The revision an answer named, captured with its own response: the shared cache may already be at a newer one. */
 const responseRevisions = new WeakMap<Response, number>();
+/** The content token a global dictionary answer named, captured with its own response. */
+const responseDictionaryTokens = new WeakMap<Response, string>();
 
 /**
  * Every request of this module goes through here instead of the global fetch: it carries the window's mark,
@@ -42,6 +44,9 @@ function fetch(input: string, init: RequestInit = {}): Promise<Response> {
   const replacing = init.method === "PUT" && pid !== undefined && (path === `/projects/${pid}` || dictionary);
   if (replacing && known !== undefined && !headers.has(REV_HEADER)) headers.set(REV_HEADER, String(known));
   return globalThis.fetch(input, { ...init, headers }).then((r) => {
+    // the global dictionary names the content a page and its save are bound to, whichever route answered
+    const token = r.headers.get("x-dictionary-rev");
+    if (r.ok && token !== null) responseDictionaryTokens.set(r, token);
     const rev = r.headers.get(REV_HEADER);
     if (pid === undefined || !r.ok || rev === null) return r;
     const revision = Number(rev);
@@ -379,20 +384,22 @@ export const sendCoded = <T>(method: "POST" | "PUT" | "DELETE", path: string, bo
 export const getCoded = <T>(path: string): Promise<T> => fetch(`${BASE}${path}`).then(coded<T>);
 /** The revision the answer named, if it named one: read with the response before a newer one can replace the cache. */
 export const revisionOf = (response: Response): number | undefined => responseRevisions.get(response);
-/** A write that also tells the revision its own answer named, so a caller can keep it with the snapshot it saved. */
-export const sendCodedWithRev = async <T>(method: "POST" | "PUT" | "DELETE", path: string, body?: unknown, headers?: Record<string, string>): Promise<{ body: T; rev: number | undefined }> => {
+/** The global dictionary's content token the answer named, if it named one: the list and its token are accepted together. */
+export const dictionaryTokenOf = (response: Response): string | undefined => responseDictionaryTokens.get(response);
+/** A write that also tells the revision and the dictionary token its own answer named, so a caller can keep them with the snapshot it saved. */
+export const sendCodedWithRev = async <T>(method: "POST" | "PUT" | "DELETE", path: string, body?: unknown, headers?: Record<string, string>): Promise<{ body: T; rev: number | undefined; dictionaryRev: string | undefined }> => {
   const response = await fetch(
     `${BASE}${path}`,
     body === undefined
       ? { method, ...(headers ? { headers } : {}) }
       : { method, headers: { ...JSON_HEADERS, ...headers }, body: JSON.stringify(body) },
   );
-  return { body: await coded<T>(response), rev: revisionOf(response) };
+  return { body: await coded<T>(response), rev: revisionOf(response), dictionaryRev: dictionaryTokenOf(response) };
 };
-/** A read that also tells the revision its own answer named. */
-export const getCodedWithRev = async <T>(path: string): Promise<{ body: T; rev: number | undefined }> => {
+/** A read that also tells the revision and the dictionary token its own answer named. */
+export const getCodedWithRev = async <T>(path: string): Promise<{ body: T; rev: number | undefined; dictionaryRev: string | undefined }> => {
   const response = await fetch(`${BASE}${path}`);
-  return { body: await coded<T>(response), rev: revisionOf(response) };
+  return { body: await coded<T>(response), rev: revisionOf(response), dictionaryRev: dictionaryTokenOf(response) };
 };
 /** `getCoded` for a read the window makes by itself (see `POLLED`). */
 export const getCodedPolled = <T>(path: string): Promise<T> => fetch(`${BASE}${path}`, { headers: POLLED }).then(coded<T>);

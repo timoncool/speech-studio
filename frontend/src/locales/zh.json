@@ -1527,7 +1527,8 @@
     "review_none": "尚未试听确认：听过后点击",
     "review_approved": "已试听确认：听起来正确",
     "review_fix": "待修正：听起来不对",
-    "changedElsewhere": "词典已在别处被修改：未保存的修改已替换为它当前的规则"
+    "changedElsewhere": "词典已在别处被修改：未保存的修改已替换为它当前的规则",
+    "countsFailed": "无法读取规则的出现次数：{{cause}}"
   },
   "prep": {
     "layer_dictionary": "词典",

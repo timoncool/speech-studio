@@ -291,7 +291,7 @@ async fn keep_file(name: &str, asked: &str, response: Response) -> Result<Value,
 async fn read_stream(name: &str, call: Call, seconds: u64) -> Result<Value, String> {
     let response = respond(call).await?;
     if !response.status().is_success() {
-        return Err(reply_text(&reply_of(response).await?));
+        return Err(reply_text(&reply_of(response, REPLY_LIMIT).await?));
     }
     let until = tokio::time::Instant::now() + Duration::from_secs(seconds);
     let mut body = response.into_body().into_data_stream();
@@ -439,7 +439,7 @@ async fn run_tool(tool: &'static Tool, args: &Value, caller: Caller) -> Result<A
                 journal_call(name, &target, None);
                 return Ok(Answer::Json(file));
             }
-            let reply = reply_of(response).await?;
+            let reply = reply_of(response, reply_limit(&asked)).await?;
             if !reply.status.is_success() {
                 return Err(reply_text(&reply));
             }

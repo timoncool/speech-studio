@@ -1527,7 +1527,8 @@
     "review_none": "Pas vérifiée à l'oreille : appuyez une fois écoutée",
     "review_approved": "Vérifiée à l'oreille : sonne juste",
     "review_fix": "À corriger : ne sonne pas juste",
-    "changedElsewhere": "Le dictionnaire a été modifié ailleurs : vos modifications non enregistrées ont été remplacées par ses règles actuelles"
+    "changedElsewhere": "Le dictionnaire a été modifié ailleurs : vos modifications non enregistrées ont été remplacées par ses règles actuelles",
+    "countsFailed": "Impossible de lire le nombre d’occurrences des règles : {{cause}}"
   },
   "prep": {
     "layer_dictionary": "dictionnaire",
