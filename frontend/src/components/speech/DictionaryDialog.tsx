@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+﻿import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, ArrowDown, ArrowUp, BookOpen, CheckCircle2, ChevronDown, Circle, Ear, FileUp, Loader2, Plus, SearchCheck, Trash2, X } from "lucide-react";
 import { newEntry, speechApi, type DictEntry, type DictKind, type SpeechProject, type UnknownWord } from "../../lib/speech";
@@ -207,7 +207,8 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
     if (closing.current) return;
     closing.current = true;
     try {
-      if (importing.current.size) {
+      // an import can be started while closing: wait until no import is left, not only for the ones seen now
+      while (importing.current.size) {
         // the imported entries reach the save only after the import answers: wait for them and for the save it schedules
         await Promise.all([...importing.current]);
         await new Promise<void>((resolve) => { window.setTimeout(resolve, 0); });
@@ -397,3 +398,4 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
     </div>
   );
 }
+

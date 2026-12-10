@@ -1,4 +1,4 @@
-//! Speech project persistence; keeps the existing writer and revision ordering.
+﻿//! Speech project persistence; keeps the existing writer and revision ordering.
 
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -18,14 +18,18 @@ fn dictionary_file(dir: &Path) -> PathBuf {
 
 /// Словарь из отдельного файла; `None` — файла нет. Разобранный словарь помнится по пути, времени правки и размеру:
 /// проект на сто тысяч записей иначе разбирает 26 МБ на каждый показ, а показов у окна много.
+struct Cached {
+    path: PathBuf,
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+    entries: Vec<Entry>,
+}
+
+/// The dictionaries read lately, by path and timestamp: publishing a replacement drops its entry, so a coarse filesystem
+/// timestamp cannot keep serving the rules it replaced.
+static CACHE: std::sync::Mutex<Vec<Cached>> = std::sync::Mutex::new(Vec::new());
+
 fn read_dictionary(dir: &Path) -> Result<Option<Vec<Entry>>, String> {
-    struct Cached {
-        path: PathBuf,
-        modified: Option<std::time::SystemTime>,
-        len: u64,
-        entries: Vec<Entry>,
-    }
-    static CACHE: std::sync::Mutex<Vec<Cached>> = std::sync::Mutex::new(Vec::new());
     const KEPT: usize = 4;
 
     let file = dictionary_file(dir);
@@ -56,8 +60,8 @@ fn persistence_key(entries: &[Entry]) -> u64 {
     let mut h = blake3::Hasher::new();
     for e in entries {
         for part in [&e.id, &e.kind, &e.find, &e.say, &e.lang, &e.voice, &e.engine, &e.note, &e.source, &e.review] {
+            h.update(&(part.len() as u64).to_le_bytes());
             h.update(part.as_bytes());
-            h.update(b"\x1f");
         }
         h.update(&[e.enabled as u8, e.case_sensitive as u8, e.whole_word as u8]);
         h.update(b"\x1e");
@@ -111,6 +115,7 @@ fn stage_dictionary(dir: &Path, entries: &[Entry]) -> Result<Option<StagedDictio
 
 /// Remember the dictionary now in place, so the next save of the same rules does not stage it again.
 fn remember_dictionary(file: &Path, digest: u64) {
+    CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|hit| hit.path != file);
     let meta = std::fs::metadata(file).ok();
     let mut written = WRITTEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     written.retain(|hit| hit.file != file);
@@ -200,6 +205,7 @@ pub fn save(workspace: &Path, pid: &str, project: &SpeechProject) -> Result<(), 
                 let mut restore = String::new();
                 if staged.is_some() {
                     // the live path is never left absent: the backup replaces the new rules in one rename
+                    CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|hit| hit.path != dictionary);
                     let restored = if backup_made { std::fs::rename(&backup, &dictionary) } else { std::fs::remove_file(&dictionary) };
                     if let Err(e) = restored {
                         restore = format!("; the dictionary was not put back either: {e}");
@@ -372,3 +378,4 @@ mod tests {
         assert_eq!(std::fs::read(&file).unwrap(), before, "правки, которые не сохранились, вернулись");
     }
 }
+

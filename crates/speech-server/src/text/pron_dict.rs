@@ -1,4 +1,4 @@
-//! Словарь произношения: замены, которые меняют только текст для синтеза. Записи глобальные (файл студии) и
+﻿//! Словарь произношения: замены, которые меняют только текст для синтеза. Записи глобальные (файл студии) и
 //! проекта; у каждой — скоуп (язык, голос, движок), тип (`word` — слово или фраза с `*` по краям, как DIC
 //! Balabolka; `regex` — регулярное выражение с `$N` и операторами регистра `\U \L \E \u \l`, как REX; `phonemes` —
 //! фонемы, где движок их принимает), учёт регистра и границ слова. Порядок явный: запись выше срабатывает первой,
@@ -191,8 +191,8 @@ pub(crate) fn content_key(entries: &[Entry]) -> u64 {
     let mut h = blake3::Hasher::new();
     for e in entries {
         for part in [&e.id, &e.kind, &e.find, &e.say, &e.lang, &e.voice, &e.engine] {
+            h.update(&(part.len() as u64).to_le_bytes());
             h.update(part.as_bytes());
-            h.update(b"\x1f");
         }
         h.update(&[e.enabled as u8, e.case_sensitive as u8, e.whole_word as u8]);
     }
@@ -496,8 +496,8 @@ pub fn revision(entries: &[Entry]) -> String {
     let mut h = blake3::Hasher::new();
     for e in entries {
         for part in [&e.id, &e.kind, &e.find, &e.say, &e.lang, &e.voice, &e.engine, &e.note, &e.source, &e.review] {
+            h.update(&(part.len() as u64).to_le_bytes());
             h.update(part.as_bytes());
-            h.update(b"\x1f");
         }
         h.update(&[e.enabled as u8, e.case_sensitive as u8, e.whole_word as u8]);
         h.update(b"\x1e");
@@ -810,4 +810,5 @@ mod tests {
         assert_ne!(content_key(std::slice::from_ref(&inside)), content_key(std::slice::from_ref(&bounded)));
     }
 }
+
 

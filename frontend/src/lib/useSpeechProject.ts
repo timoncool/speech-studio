@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+﻿import { useCallback, useEffect, useRef, useState } from "react";
 import i18n from "./i18n";
 import { ApiError, projectRev } from "./api";
 import { speechApi, type SpeechProject } from "./speech";
@@ -99,10 +99,10 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     } finally {
       setSaving(false);
       busy.current -= 1;
-      // the read that came while this save was on its way is made now that the server has the save
-      if (busy.current === 0 && refreshMissed.current) { refreshMissed.current = false; load(); }
+      // the read that came while this save was on its way is made now that the server has the save; a queued edit waits
+      if (busy.current === 0 && refreshMissed.current) { refreshMissed.current = false; refresh(); }
     }
-  }, [pid, load, doc]);
+  }, [pid, load, doc, refresh]);
 
   const schedule = useCallback(() => {
     if (timer.current) window.clearTimeout(timer.current);
@@ -154,6 +154,7 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
 
   return { project, error, saving, edit, undo, redo, canUndo: history.undo > 0, canRedo: history.redo > 0, reload: load, refresh, flush: save };
 }
+
 
 
 

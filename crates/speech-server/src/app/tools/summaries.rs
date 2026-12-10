@@ -1,4 +1,4 @@
-//! Compact status, job waiting and result shaping for application tools.
+﻿//! Compact status, job waiting and result shaping for application tools.
 
 use super::*;
 
@@ -147,7 +147,12 @@ pub(super) fn paged(args: &Value, value: &Value, field: &str, rev: Option<Value>
         let text = serde_json::to_string_pretty(item).expect("a JSON value is serialisable");
         // в ответе элемент стоит на входе вложенного массива: строка добавляет два пробела, сам элемент — пару байт
         let size = text.len() + text.lines().count() * 2 + 2;
-        if !page.is_empty() && used + size > PAGE_BYTES {
+        if used + size > PAGE_BYTES {
+            // one entry alone can be larger than the page budget: it cannot be read page by page, and a cut answer loses
+            // the continuation: say so instead of emitting a page the response limit truncates
+            if page.is_empty() {
+                return json!({ "error": "one entry is too large to page (over 40 KB): edit its note or say to read it" });
+            }
             break;
         }
         used += size;
@@ -417,3 +422,4 @@ pub(super) async fn graphics_card_free() -> Result<(), String> {
         working.join("; ")
     ))
 }
+

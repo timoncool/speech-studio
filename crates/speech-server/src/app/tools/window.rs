@@ -1,4 +1,4 @@
-//! The studio's window as an agent's second way in, next to the tools that call routes: the agent
+﻿//! The studio's window as an agent's second way in, next to the tools that call routes: the agent
 //! works in the window the user watches. The page subscribes to a stream of commands (GET
 //! /mcp/window), executes each and posts its answer back by the command's id (POST
 //! /mcp/window/result); the window the person turned to last is the one asked (POST
@@ -277,6 +277,16 @@ pub(crate) async fn track(request: Request<Body>, next: Next) -> Response {
     let context = RequestContext::new(actor.clone(), expected).exact(if exact { expected } else { None });
     let outcome = context.outcome();
     let mut response = context.run(next.run(request)).await;
+    // a page read names the revision whose list it was read at: a save that committed while it was read makes the body and
+    // the token disagree, so the page is refused and read again rather than mixing a newer list with the older offset
+    if method == Method::GET && dictionary && exact && response.status().is_success() {
+        if let (Some(expected), Some(after)) = (expected, pid.as_deref().map(revision)) {
+            if after != expected {
+                let detail = format!("the project was saved by someone else while this page was read (it is at {after}): read it again");
+                return (StatusCode::CONFLICT, Json(json!({ "error": PROJECT_CHANGED, "detail": detail }))).into_response();
+            }
+        }
+    }
     if outcome.conflicted() {
         let detail = format!("the project was saved by someone else after the state this change was made on (it is at revision {}): read it again", pid.as_deref().map(revision).unwrap_or_default());
         return (StatusCode::CONFLICT, Json(json!({ "error": PROJECT_CHANGED, "detail": detail }))).into_response();
@@ -868,3 +878,4 @@ mod tests {
         assert_eq!(project_of("/projects/../x"), None);
     }
 }
+
