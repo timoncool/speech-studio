@@ -8,7 +8,7 @@ import { openSettings } from "../../lib/settingsNav";
 import { useSpeechProject } from "../../lib/useSpeechProject";
 import BookImport from "./BookImport";
 import { sentenceAt, wordAt, wordTimes } from "../../lib/readAlong";
-import { useLivePlayback } from "../../lib/livePlayback";
+import { stopLivePlayback, useLivePlayback } from "../../lib/livePlayback";
 import { LAYER_OPENED, coveringLayerOpen, useEscapeLayer } from "../../lib/escape";
 import { useEngines } from "../../lib/engines";
 import { followJob } from "../../lib/followJob";
@@ -736,12 +736,18 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       // The project can ask for the result to sound once the run ends: the block it voiced, or the whole book from the
       // first block that got a take. Nothing is started when nothing was voiced, and a run started to voice what a
       // listen already plays does not restart that listen: its queue goes on instead of jumping back to the first take.
-      // The window follows the run through change notices whose last one may still be on its way: read the project the
-      // server holds now, so the blocks the run voiced are ready here too. A save waiting to be made keeps the
-      // window's copy — reloading would drop that typing — and the decision then uses what the window already has.
-      const fresh = !savingNow.current && !pending() ? await reload() : null;
-      const p = fresh ?? latestProject.current;
+      // The window follows the run through change notices whose last one may still be on its way: the decision reads the
+      // project the server holds now, so the blocks the run voiced are ready here too. The read does not take that copy
+      // into the window — an answer that comes back after newer typing must not replace the typing, and a save still
+      // waiting to be made writes the window's copy — so it happens only when autoplay is on and nothing waits to save.
+      const local = latestProject.current;
+      const fresh = local?.settings.autoplay && !savingNow.current && !pending()
+        ? await speechApi.get(pid).catch((e: unknown) => { setJobError(errorText(e)); return null; })
+        : null;
+      const p = fresh ?? local;
       if (p?.settings.autoplay && scope.from === undefined && mounted.current && !coveringLayerOpen()) {
+        // The live preview may still have chunks queued: the saved take must not sound over it.
+        stopLivePlayback();
         const order = blockList(p).map((b) => b.id);
         if (scope.ids?.length === 1) {
           const b = blockList(p).find((x) => x.id === scope.ids![0]);

@@ -213,10 +213,18 @@ export class LivePlayer {
   }
 }
 
+const previews = new Set<LivePlayer>();
+
+/** Stops every live preview: a finished run must not still sound over the take it asks to play. */
+export function stopLivePlayback(): void {
+  for (const player of previews) player.stop();
+}
+
 /** Plays the blocks of project `pid` while the engine voices them, one after another, when the setting is on. */
 export function useLivePlayback(pid: string): void {
   useEffect(() => {
     const player = new LivePlayer(pid);
+    previews.add(player);
     let off: (() => void) | null = null;
     const sync = () => {
       if (livePlaybackEnabled() && !off) {
@@ -232,6 +240,7 @@ export function useLivePlayback(pid: string): void {
     return () => {
       window.removeEventListener(KEY, sync);
       off?.();
+      previews.delete(player);
       player.close();
     };
   }, [pid]);
