@@ -166,8 +166,9 @@ impl Compiled {
                 let folded = fold_key(word).into_owned();
                 // a mark that keeps its own identity in folding is a boundary for the expression: the same word without it
                 // is the key it matches (a folded iota followed by a combining acute is `αι`, not `αι` + acute)
-                let plain = folded_without_plain_marks(word);
-                for key in [folded, plain] {
+                let mut keys = vec![folded];
+                keys.extend(folded_parts(word));
+                for key in keys {
                     if let Some(list) = self.by_word.get(key.as_str()) {
                         found.extend_from_slice(list);
                     }
@@ -263,18 +264,26 @@ fn fold_char(c: char) -> char {
     }
 }
 
-/// The word folded, without combining marks that keep their own identity in folding: such a mark is a boundary for the
-/// expression, so the word it matches ends before it (a folded iota followed by U+0301 matches `αι`, not `αι` + acute).
-fn folded_without_plain_marks(word: &str) -> String {
-    let mut out = String::new();
+/// The folded word split at combining marks that keep their own identity in folding: such a mark is a boundary for the
+/// expression, so the word it matches ends before it (a folded iota followed by U+0301 matches `αι`, not `αι` + acute),
+/// and the following letters are another word.
+fn folded_parts(word: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
     for ch in word.chars() {
         let folded = fold_char(ch);
         if folded == ch && !ch.is_alphanumeric() {
+            if !current.is_empty() {
+                parts.push(std::mem::take(&mut current));
+            }
             continue;
         }
-        out.push(folded);
+        current.push(folded);
     }
-    out
+    if !current.is_empty() {
+        parts.push(current);
+    }
+    parts
 }
 
 /// Первое слово записи в свёрнутом регистре — то, с чего начинается её поиск; `None`, если поиск начинается не с
@@ -810,6 +819,8 @@ mod tests {
         // a plain combining mark after the folded one is a boundary for the expression, not part of the word
         // the expression matches the folded word; the combining acute after it is outside the match
         assert!(apply("\u{3b1}\u{345}\u{301}", std::slice::from_ref(&entry), &ANY, false).text.starts_with("альфа-йота"));
+        // the acute is a boundary, not a joiner: the following letter is another word, so the rule still applies
+        assert!(apply("\u{3b1}\u{345}\u{301}\u{3b2}", std::slice::from_ref(&entry), &ANY, false).text.starts_with("альфа-йота"));
         // and the plain tokens of a run with marks are still looked up: a rule for `e` matches `e` + U+0301 as before
         let plain = e("word", "e", "е");
         assert_eq!(apply("e\u{301}", std::slice::from_ref(&plain), &ANY, false).text, "е\u{301}");
@@ -854,6 +865,8 @@ mod tests {
         assert_ne!(content_key(std::slice::from_ref(&inside)), content_key(std::slice::from_ref(&bounded)));
     }
 }
+
+
 
 
 

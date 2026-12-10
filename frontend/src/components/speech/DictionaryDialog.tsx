@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+﻿import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, ArrowDown, ArrowUp, BookOpen, CheckCircle2, ChevronDown, Circle, Ear, FileUp, Loader2, Plus, SearchCheck, Trash2, X } from "lucide-react";
 import { newEntry, speechApi, type DictEntry, type DictKind, type SpeechProject, type UnknownWord } from "../../lib/speech";
@@ -243,6 +243,8 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
 
   const entries = useMemo(() => (tab === "project" ? projectEntries ?? [] : global ?? []), [tab, projectEntries, global]);
   const setEntries = (f: (list: DictEntry[]) => DictEntry[], target: Tab = tab) => {
+    // the window is closing and its savers may already have flushed: a rule edit now could be lost with the unmount
+    if (closing.current) return;
     if (target === "project") { dirtyProject.current = true; setProjectEntries((list) => f([...(list ?? [])])); }
     else { dirtyGlobal.current = true; setGlobal((g) => f([...(g ?? [])])); }
   };
@@ -417,6 +419,7 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
     </div>
   );
 }
+
 
 
 

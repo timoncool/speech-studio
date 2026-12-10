@@ -73,7 +73,12 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
         if (failed.current) return;
         if (latest.current !== seen) {
           // a save completed while this read was on its way: the read is still wanted, so it runs once more
-          if (savedSeq.current !== savesAt) { window.setTimeout(() => { if (!busy.current && !failed.current) loadRef.current(); }, 0); }
+          if (savedSeq.current !== savesAt) {
+            // a queued edit is newer than the completed save: keep the read deferred until that edit is saved (refresh
+            // checks the pending edit and never replaces it)
+            if (timer.current) { refreshMissed.current = true; return; }
+            window.setTimeout(() => { if (!busy.current && !failed.current) loadRef.current(); }, 0);
+          }
           return;
         }
         latest.current = p;
@@ -171,6 +176,7 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
 
   return { project, error, saving, edit, undo, redo, canUndo: history.undo > 0, canRedo: history.redo > 0, reload: load, refresh, flush: save };
 }
+
 
 
 
