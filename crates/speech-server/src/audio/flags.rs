@@ -265,7 +265,10 @@ pub fn flags(f: &Features, want: &[String], text: &str, norm: Norm, pauses: crat
     if on("little_speech") && audible >= 3.0 && speech_frac < 0.3 {
         out.push("little_speech".into());
     }
-    if on("long_pause") && f.max_pause_s >= 1.2 && f.max_pause_s > pauses.max_s.min(pauses.inserted_inner_s.max(0.0)) + 0.3 {
+    // one internal gap is compared with the longest inserted internal pause: an edge or trailing pause allows nothing here,
+    // and several shorter pauses do not add up to one long one
+    let asked_inner = if pauses.max_inner_s > 0.0 { pauses.max_inner_s } else { pauses.max_s.min(pauses.inserted_inner_s.max(0.0)) };
+    if on("long_pause") && f.max_pause_s >= 1.2 && f.max_pause_s > asked_inner + 0.3 {
         out.push("long_pause".into());
     }
     if on("edge") && f.edge_db >= -20.0 {
@@ -481,6 +484,19 @@ mod tests {
         // a pause written between the phrases allows the gap it is meant for
         let inner = WrittenPause { max_s: 4.0, total_s: 4.0, inner_s: 4.0, inserted_s: 4.0, inserted_inner_s: 4.0, ..Default::default() };
         let left = flags(&f, &["long_pause".into()], "Спокойной ночи. [pause 4s] Да.", Norm::default(), inner);
+        assert!(!left.contains(&"long_pause".to_string()), "{left:?}");
+    }
+
+    #[test]
+    fn an_internal_gap_is_compared_with_the_longest_internal_pause() {
+        // a trailing [pause 5s] allows nothing for a gap between the phrases, and two internal 1 s pauses are not a 2 s
+        // allowance: a 2 s gap is longer than either of them
+        let f = Features { raw_s: 6.0, trimmed_s: 6.0, speech_frac: 0.5, max_pause_s: 2.0, ..Default::default() };
+        let asked = WrittenPause { max_s: 5.0, total_s: 7.0, inner_s: 2.0, inserted_s: 7.0, inserted_inner_s: 2.0, max_inner_s: 1.0, trailing_s: 5.0, ..Default::default() };
+        let raised = flags(&f, &["long_pause".into()], "Good night. [pause 1s] Yes. [pause 1s] No. [pause 5s]", Norm::default(), asked);
+        assert!(raised.contains(&"long_pause".to_string()), "{raised:?}");
+        let long = WrittenPause { max_s: 2.0, total_s: 2.0, inner_s: 2.0, inserted_s: 2.0, inserted_inner_s: 2.0, max_inner_s: 2.0, ..Default::default() };
+        let left = flags(&f, &["long_pause".into()], "Good night. [pause 2s] Yes.", Norm::default(), long);
         assert!(!left.contains(&"long_pause".to_string()), "{left:?}");
     }
 

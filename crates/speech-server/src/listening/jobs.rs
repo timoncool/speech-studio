@@ -624,9 +624,10 @@ pub fn align_to_text(project: &ListenProject, reference: &str) -> Vec<Line> {
 
 pub fn check_reference(project: &ListenProject, reference: &str) -> Result<Value, String> {
     let heard = dub_asr::join_text(project.shown().map(|l| l.text.as_str()));
-    let (reference, heard) = crate::audio::qc::said_alike(reference, &heard, &crate::text::prep::block_lang(reference, &project.settings.lang))?;
-    let e = crate::audio::qc::normalize(&reference);
-    let h = crate::audio::qc::normalize(&heard);
+    let lang = crate::text::prep::block_lang(reference, &project.settings.lang);
+    let (reference, heard) = crate::audio::qc::said_alike(reference, &heard, &lang)?;
+    let e = crate::audio::qc::normalize_in(&reference, &lang);
+    let h = crate::audio::qc::normalize_in(&heard, &lang);
     let ops = crate::audio::qc::word_diff(&e, &h);
     let errors = ops.iter().filter(|o| o.op != "same").count();
     let wer = if e.is_empty() { if h.is_empty() { 0.0 } else { 1.0 } } else { errors as f64 / e.len() as f64 };

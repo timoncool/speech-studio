@@ -135,8 +135,11 @@ static LEADING_LABEL: LazyLock<Regex> = LazyLock::new(|| {
 /// метка автора. Режиссёрская вставка метки автора не доказывает: `[speaking softly] Look: here` — это речь.
 fn is_chat_timestamp(note: &str) -> bool {
     let inner = note.trim_start_matches(['[', '【']).trim_end_matches([']', '】']);
-    let digit = inner.chars().any(|c| c.is_ascii_digit());
-    digit && inner.chars().all(|c| c.is_ascii_digit() || c.is_whitespace() || ".:,/-—".contains(c))
+    // a chat insert has a clock time or a full date: a bare number like `[2026]` is prose, and the label after it must be read
+    static STAMP: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:\d{1,2}[:.]\d{2}(?:[:.]\d{2})?|\d{1,2}[./-]\d{1,2}[./-]\d{2,4})").expect("chat stamp")
+    });
+    STAMP.is_match(inner)
 }
 
 /// Текст без того, что движок не прочтёт: разметки HTML/ASS, квадратных вставок (режиссура, таймкоды и метки,
@@ -228,6 +231,7 @@ mod tests {
             "a timestamp and the author's label pasted with it are not speech either"
         );
         assert_eq!(clean("[speaking softly] Look: here").text, "Look: here", "a direction is no chat timestamp: the words after it stay");
+        assert_eq!(clean("[2026] Top speed: one hundred.").text, "Top speed: one hundred.", "a bare number is prose: its label is speech");
         assert_eq!(clean("[whispers] He said: run").text, "He said: run", "only a timestamp in front makes the next label an author's");
         assert_eq!(
             clean("[09.12.2026 20:11] JOHN: Look: here").text,

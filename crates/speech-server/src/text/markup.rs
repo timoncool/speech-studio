@@ -117,6 +117,9 @@ pub struct WrittenPause {
     pub inserted_s: f64,
     /// Вставленная тишина между фразами: её одну несёт оставленная при обрезке часть дубля.
     pub inserted_inner_s: f64,
+    /// The longest pause inserted between the phrases: one internal gap is compared with it, not with the sum of them or
+    /// with an edge pause.
+    pub max_inner_s: f64,
     /// Размеченная тишина после последнего сказанного слова: пауза в конце — не хвост, который срезает починка.
     pub trailing_s: f64,
 }
@@ -149,6 +152,7 @@ pub fn written_pause(text: &str) -> WrittenPause {
             if !edge {
                 out.inner_s += secs;
                 out.inserted_inner_s += secs;
+                out.max_inner_s = out.max_inner_s.max(secs);
             }
             if before && !after {
                 out.trailing_s += secs;
