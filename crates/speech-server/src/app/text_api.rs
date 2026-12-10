@@ -77,22 +77,27 @@ async fn get_project_dictionary(State(st): State<AppState>, AxPath(pid): AxPath<
 
 /// PUT /projects/{pid}/dictionary — заменить словарь проекта целиком (порядок записей — порядок срабатывания).
 async fn put_project_dictionary(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(body): Json<EntriesBody>) -> Response {
-    if let Err(e) = pron_dict::validate(&body.entries) {
-        return refuse(StatusCode::BAD_REQUEST, "dict-invalid", e);
-    }
     let entries = body.entries;
+    let answered = entries.clone();
     let saved = entries.clone();
     let ws = st.workspace.clone();
     let done = joined(
         tokio::task::spawn_blocking(crate::app::carry(move || -> Result<(), (StatusCode, String)> {
             project_exists(&ws, &pid)?;
+            // The save inside `speech::edit` validates the whole project, the rules included, in this blocking task: a
+            // large imported dictionary is compiled once, not on an async worker and not twice. A refused list is told
+            // apart on the error path alone, where the second compile cannot cost the service anything.
             crate::speech::edit(&ws, &pid, |project| project.dictionary = entries)
-                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))
+                .map_err(|e| match pron_dict::validate(&saved) {
+                    Err(_) => (StatusCode::BAD_REQUEST, e),
+                    Ok(()) => (StatusCode::INTERNAL_SERVER_ERROR, e),
+                })
         }))
         .await,
     );
     match done {
-        Ok(Ok(())) => Json(EntriesResponse { entries: saved }).into_response(),
+        Ok(Ok(())) => Json(EntriesResponse { entries: answered }).into_response(),
+        Ok(Err((StatusCode::BAD_REQUEST, e))) => refuse(StatusCode::BAD_REQUEST, "dict-invalid", e),
         Ok(Err((status, e))) => dictionary_failure(status, e),
         Err(r) => r,
     }

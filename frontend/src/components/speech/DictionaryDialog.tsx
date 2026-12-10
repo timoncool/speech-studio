@@ -112,6 +112,11 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
   const listRequest = useRef(0);
   // Сохранение меняет встреченность правил: счётчики надо перечитать, хотя список окна тот же.
   const [countsEpoch, setCountsEpoch] = useState(0);
+  // Текущие списки окон: успех сохранения чистит пометку «не сохранено» только у того снимка, который сохранили.
+  const projectEntriesNow = useRef<DictEntry[] | null>(null);
+  const globalNow = useRef<DictEntry[] | null>(null);
+  useEffect(() => { projectEntriesNow.current = projectEntries; }, [projectEntries]);
+  useEffect(() => { globalNow.current = global; }, [global]);
 
   const loadProjectDictionary = useCallback(() => {
     const request = ++listRequest.current;
@@ -141,12 +146,17 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
   });
   useEffect(() => {
     if (!dirtyProject.current || !projectEntries) return;
+    const saved = projectEntries;
     projectSave.current.schedule(async () => {
       setSaving(true);
       try {
-        await speechApi.saveProjectDictionary(pid, projectEntries);
-        dirtyProject.current = false;
-        setError(null);
+        await speechApi.saveProjectDictionary(pid, saved);
+        // only the snapshot that was saved is clean: an edit made while the PUT ran is still unsaved, so a foreign save
+        // before its debounce must still be reported instead of silently cancelling it
+        if (projectEntriesNow.current === saved) {
+          dirtyProject.current = false;
+          setError(null);
+        }
         setCountsEpoch((n) => n + 1);
         latestSaved.current();
       } catch (e) {
@@ -164,12 +174,15 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
   }, [pid, projectEntries, global, countsEpoch]);
   useEffect(() => {
     if (!global || !dirtyGlobal.current) return;
+    const saved = global;
     globalSave.current.schedule(async () => {
       setSaving(true);
       try {
-        await speechApi.saveDictionary(global);
-        dirtyGlobal.current = false;
-        setError(null);
+        await speechApi.saveDictionary(saved);
+        if (globalNow.current === saved) {
+          dirtyGlobal.current = false;
+          setError(null);
+        }
         setCountsEpoch((n) => n + 1);
       } catch (e) { setError(errorText(e)); throw e; } finally { setSaving(false); }
     });
