@@ -311,12 +311,38 @@ pub fn unload(ids: &[&str]) {
     }
 }
 
-/// Unloads these models in a thread of its own, so dropping a model while a detached request still holds the gate does
-/// not block the TTS host. The handles are kept: a load of another GPU model waits for the memory to be really freed.
-static PENDING_UNLOADS: std::sync::OnceLock<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>> = std::sync::OnceLock::new();
+/// Unloads of models let go, each in a thread of its own, so dropping a model while a detached request still holds the
+/// gate does not block the TTS host. The handles are kept: a load of another GPU model joins them before it starts, so
+/// the memory is really free before another weight is loaded.
+#[derive(Default)]
+struct PendingUnloads {
+    /// The unload threads not joined yet.
+    queue: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>,
+    /// One caller drains and joins at a time. Without it a second caller would find the queue drained by the first and
+    /// load while that first one still waits for an unload to pass the gate. An enqueue takes `queue` alone, so the
+    /// thread of a model let go is never held up here by a join in progress.
+    joining: std::sync::Mutex<()>,
+}
 
-fn pending_unloads() -> &'static std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> {
-    PENDING_UNLOADS.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+impl PendingUnloads {
+    fn enqueue(&self, handle: std::thread::JoinHandle<()>) {
+        self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(handle);
+    }
+
+    /// Waits until every unload enqueued before the call has ended.
+    fn wait(&self) {
+        let _joining = self.joining.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let handles: Vec<std::thread::JoinHandle<()>> = self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).drain(..).collect();
+        for handle in handles {
+            let _ = handle.join();
+        }
+    }
+}
+
+static PENDING_UNLOADS: std::sync::OnceLock<PendingUnloads> = std::sync::OnceLock::new();
+
+fn pending_unloads() -> &'static PendingUnloads {
+    PENDING_UNLOADS.get_or_init(PendingUnloads::default)
 }
 
 pub(crate) fn defer_unload(server: Arc<Server>, ids: &'static [&'static str]) {
@@ -329,7 +355,6 @@ pub(crate) fn defer_unload_one(server: Arc<Server>, id: &'static str) {
 }
 
 fn defer_unload_owned(server: Arc<Server>, ids: Vec<&'static str>) {
-    let pending = pending_unloads();
     let backend = server.config().backend;
     if let Ok(handle) = std::thread::Builder::new().name("acpp-unload".into()).spawn(move || {
         let _one = one_at_a_time(backend_key(backend));
@@ -337,14 +362,12 @@ fn defer_unload_owned(server: Arc<Server>, ids: Vec<&'static str>) {
             tracing::error!("[ERROR] audiocpp_server {} did not unload {ids:?}: {e}", server.pid());
         }
     }) {
-        pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(handle);
+        pending_unloads().enqueue(handle);
     }
 }
+
 pub(crate) fn wait_pending_unloads() {
-    let handles: Vec<std::thread::JoinHandle<()>> = pending_unloads().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).drain(..).collect();
-    for handle in handles {
-        let _ = handle.join();
-    }
+    pending_unloads().wait();
 }
 
 /// The server's error in the window's language; a cancel is the job's own cancel.
@@ -526,6 +549,62 @@ mod tests {
         assert!(out_of_memory("audiocpp_server answered 500 (internal): failed to allocate Higgs TTS AR prefill graph"));
         assert!(out_of_memory("cudaMalloc(1048576): CUDA error 2 (out of memory)"));
         assert!(!out_of_memory("audiocpp_server sent nothing for 120 s"));
+    }
+
+    /// Two callers of the load barrier: the second must not go on to load while the first still waits for a deferred
+    /// unload to pass the gate, though the first has already drained the queue. And a model let go while that join is
+    /// in progress still enqueues its unload.
+    #[test]
+    fn a_second_waiter_waits_for_the_unload_the_first_one_is_joining() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        let pending = std::sync::Arc::new(super::PendingUnloads::default());
+        let (release, released) = mpsc::channel::<()>();
+        pending.enqueue(std::thread::spawn(move || {
+            released.recv().expect("the unload is released");
+        }));
+
+        let first = {
+            let pending = pending.clone();
+            std::thread::spawn(move || pending.wait())
+        };
+        // The first caller has drained the queue, so it is joining the unload and waiting for the gate.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            assert!(Instant::now() < deadline, "the first waiter never drained the queue");
+            let drained = pending.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_empty();
+            if drained {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (enqueued, now_in_queue) = mpsc::channel::<()>();
+        let enqueuer = {
+            let pending = pending.clone();
+            std::thread::spawn(move || {
+                pending.enqueue(std::thread::spawn(|| {}));
+                let _ = enqueued.send(());
+            })
+        };
+        now_in_queue.recv_timeout(Duration::from_secs(10)).expect("an enqueue waited for the join in progress");
+        enqueuer.join().expect("the enqueuing thread panicked");
+
+        let second = {
+            let pending = pending.clone();
+            std::thread::spawn(move || pending.wait())
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!second.is_finished(), "the second waiter went on while the first still joined the unload");
+        release.send(()).expect("the unload ended before it was released");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !(first.is_finished() && second.is_finished()) {
+            assert!(Instant::now() < deadline, "a waiter did not return after the unload ended");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        first.join().expect("the first waiter panicked");
+        second.join().expect("the second waiter panicked");
+        assert!(pending.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_empty(), "the queue keeps a joined thread");
     }
 
     /// The frame counts of Higgs's codec encoders (audio.cpp `higgs_audio_tts/codec.cpp`) for a reference of `n` samples
