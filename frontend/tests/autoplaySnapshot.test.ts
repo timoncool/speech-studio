@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { nextPlayable, playable, withLiveBlocks } from "../src/lib/autoplaySnapshot";
+import { changedBlocks, nextPlayable, playable, withLiveBlocks } from "../src/lib/autoplaySnapshot";
 import { seekProject, timelineOf } from "../src/lib/transportTimeline";
 import type { TransportBlock } from "../src/lib/transportTimeline";
 import type { Block, SpeechProject, Take } from "../src/lib/speech";
@@ -68,5 +68,11 @@ describe("the autoplay run's snapshot against the window's edits", () => {
     expect(reconciled.chapters[0].blocks[0].takes.map((t) => t.n)).toEqual([1, 2]);
     // The untouched block still sounds with the job's take 2, not with the editor's older take 1.
     expect(reconciled.chapters[0].blocks[0].active).toBe(2);
+  });
+
+  it("finds the edits that landed while the run's read was in flight", () => {
+    const snapshot = project([block("a", [take(1)]), block("b", [take(1)])]);
+    const live = project([block("a", [take(1)]), block("b", [take(1, [5, 10])], { hidden: true })]);
+    expect([...changedBlocks(snapshot, live)]).toEqual(["b"]);
   });
 });

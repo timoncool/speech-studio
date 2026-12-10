@@ -16,8 +16,9 @@ describe("which blocks a voicing run covers", () => {
 
   it("leaves approved blocks out of a forced whole-project run", () => {
     // The backend protects an approved take: the job does not voice that block, so its row must not offer the stop action
-    // for a run that will never touch it.
+    // for a run that will never touch it. An approval before voicing (pending block) does not stop the forced run.
     expect(runCovers({ ids: null, forced: true }, at("b", "approved"), ready)).toBe(false);
+    expect(runCovers({ ids: null, forced: true }, at("b", "approved"), pending)).toBe(true);
     expect(runCovers({ ids: null, suffix: ["b"], forced: true }, at("b", "approved"), ready)).toBe(false);
     // An explicit selection is the window's own choice and stays in the run.
     expect(runCovers({ ids: ["b"], forced: true }, at("b", "approved"), ready)).toBe(true);

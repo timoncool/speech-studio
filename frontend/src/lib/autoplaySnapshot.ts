@@ -22,13 +22,46 @@ export function liveBlock(live: SpeechProject | null, id: string): Block | null 
  */
 export function withLiveBlocks(snapshot: SpeechProject, live: SpeechProject, ids: ReadonlySet<string>): SpeechProject {
   if (!ids.size) return snapshot;
+  const status = snapshot.status ? { ...snapshot.status } : undefined;
+  for (const id of ids) {
+    // The run's eligibility comes from the status the live copy has for the block, not from the snapshot's: a block the
+    // window hid or re-voiced is no longer the ready block the run read.
+    if (!status) break;
+    const entry = live.status?.[id];
+    if (entry) status[id] = entry;
+    else delete status[id];
+  }
   return {
     ...snapshot,
+    ...(status ? { status } : {}),
     chapters: snapshot.chapters.map((chapter) => ({
       ...chapter,
       blocks: chapter.blocks.map((block) => (ids.has(block.id) ? liveBlock(live, block.id) ?? block : block)),
     })),
   };
+}
+
+/** The blocks whose playback data differs between the run's snapshot and the window's copy: the edits that landed while
+ * the snapshot was being read, and that must ride along with it instead of being replaced by the older read. */
+export function changedBlocks(snapshot: SpeechProject, live: SpeechProject): ReadonlySet<string> {
+  const ids = new Set<string>();
+  const liveById = new Map<string, Block>();
+  for (const chapter of live.chapters) for (const block of chapter.blocks) liveById.set(block.id, block);
+  for (const chapter of snapshot.chapters) {
+    for (const block of chapter.blocks) {
+      const mine = liveById.get(block.id);
+      if (!mine) continue;
+      if (
+        JSON.stringify(block.takes) !== JSON.stringify(mine.takes) ||
+        block.active !== mine.active ||
+        block.pinned !== mine.pinned ||
+        block.hidden !== mine.hidden ||
+        block.pause_ms !== mine.pause_ms ||
+        (block.voice ?? null) !== (mine.voice ?? null)
+      ) ids.add(block.id);
+    }
+  }
+  return ids;
 }
 
 /**
@@ -37,6 +70,17 @@ export function withLiveBlocks(snapshot: SpeechProject, live: SpeechProject, ids
  */
 export function nextPlayable(order: readonly string[], from: number, live: SpeechProject | null): string | null {
   for (let i = Math.max(0, from); i < order.length; i++) {
+    const id = order[i];
+    if (!live) return id;
+    if (playable(liveBlock(live, id))) return id;
+  }
+  return null;
+}
+
+/** The block a backward step lands on: symmetric to `nextPlayable`, so Previous crosses an excluded block instead of
+ * restarting the one that sounds. */
+export function prevPlayable(order: readonly string[], from: number, live: SpeechProject | null): string | null {
+  for (let i = Math.min(from, order.length - 1); i >= 0; i--) {
     const id = order[i];
     if (!live) return id;
     if (playable(liveBlock(live, id))) return id;
