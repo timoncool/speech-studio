@@ -1658,7 +1658,8 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
 /// `phrase` replaces those words of the text and is voiced in the block's voice and direction, then put in place of the
 /// words it replaced in the active take, by the word times recognition heard. A range that cuts a word takes the whole
 /// word. A take without those times is checked first; a take voiced for another text is refused; a better take becomes
-/// the active one, otherwise the take in place keeps its text as well.
+/// the active one, otherwise the take in place keeps its text as well. A text or take changed meanwhile (another window,
+/// an agent) is refused whole instead of overwritten.
 pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usize, phrase: &str, progress: &dyn Fn(Value)) -> Result<Value, String> {
     let project = crate::speech::load(&p.workspace, pid)?;
     let b = project.blocks().find(|b| b.id == id).cloned().ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
@@ -1670,8 +1671,11 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     }
     // the take's audio goes word by word: a phrase that cuts through a word replaces the whole word
     let (from, to, phrase) = take_fix::whole_selection(&b.text, from, to, phrase);
+    // the chars the offsets were measured on and the take they are put into: both must still be these at the commit
+    let origin_text = b.text.clone();
     let old = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n)).cloned().ok_or_else(|| t!("speech-fragment-no-take"))?;
-    if old.key != keys(p, &project).remove(id).unwrap_or_default() {
+    let old_key = old.key.clone();
+    if old_key != keys(p, &project).remove(id).unwrap_or_default() {
         return Err(t!("speech-fragment-stale"));
     }
     if !old.qc.as_ref().is_some_and(|c| c.text_checked) || old.qc.as_ref().is_none_or(|c| c.timed.is_empty()) {
@@ -1681,6 +1685,10 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     let project = crate::speech::load(&p.workspace, pid)?;
     let b = project.blocks().find(|b| b.id == id).cloned().ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
     let old = b.takes.iter().find(|t| t.n == old.n).cloned().ok_or_else(|| t!("speech-fragment-no-take"))?;
+    // the re-check may have taken a moment: a text or take changed meanwhile would move the chars the phrase replaces
+    if b.text != origin_text || b.active != Some(old.n) || old.key != old_key {
+        return Err(t!("speech-fragment-edited"));
+    }
     let qc = old.qc.clone().unwrap_or_default();
     let (a, z) = take_fix::span(&b.text, &qc, old.duration, from, to).ok_or_else(|| t!("speech-fragment-no-words"))?;
     progress(json!({ "type": "progress", "stage": "speech_fragment", "msg": t!("speech-fragment-voicing"), "pct": 20 }));
@@ -1704,8 +1712,14 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     let out = fitted.samples;
     let new_text = take_fix::replace_chars(&b.text, from, to, &phrase).ok_or_else(|| t!("speech-fragment-bad-range"))?;
     let n = crate::speech::edit(&p.workspace, pid, |fresh| -> Result<u32, String> {
+        // the key names the text, voice, direction, engine and params the take was voiced with: any of them changed
+        // meanwhile and this fragment is not the block's to overwrite
+        let current_key = keys(p, fresh).remove(id).unwrap_or_default();
         {
             let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
+            if !fragment_on_same_take(block, &current_key, &origin_text, &old) {
+                return Err(t!("speech-fragment-edited"));
+            }
             block.text = new_text.clone();
         }
         // the key names the text: it is taken from the project after the corrected phrase is in it
@@ -1742,6 +1756,12 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
         }));
     }
     Err(t!("speech-no-block", id = id.to_string()))
+}
+
+/// Whether the block under the final edit lock is still the one the phrase was cut from: the same text, the same active
+/// take, and a key computed from the voice, direction, engine and params now in the project that names that take.
+fn fragment_on_same_take(block: &Block, current_key: &str, origin_text: &str, old: &Take) -> bool {
+    block.text == origin_text && block.active == Some(old.n) && old.key == current_key
 }
 
 /// What `mark_checked` keeps of a block after a take was made beside its active one and checked: the failures of the new
@@ -2525,6 +2545,19 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_fragment_is_committed_only_on_the_text_and_take_it_was_cut_from() {
+        let old = Take { n: 2, key: "k".into(), ..Default::default() };
+        let mut block = Block { id: "b".into(), text: "Привет мир".into(), active: Some(2), takes: vec![old.clone()], ..Default::default() };
+        assert!(fragment_on_same_take(&block, "k", "Привет мир", &old), "the same text, take and key");
+        assert!(!fragment_on_same_take(&block, "other", "Привет мир", &old), "a voice, engine or param change shows in the key");
+        block.text = "Пока мир".into();
+        assert!(!fragment_on_same_take(&block, "k", "Привет мир", &old), "an edit of the text");
+        block.text = "Привет мир".into();
+        block.active = Some(3);
+        assert!(!fragment_on_same_take(&block, "k", "Привет мир", &old), "another take made active");
+    }
 
     #[test]
     fn a_short_overlap_is_trimmed_and_an_interruption_stays() {

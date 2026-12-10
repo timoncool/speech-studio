@@ -1044,3 +1044,4 @@ speech-fragment-no-words = 该配音没有词的时间，无法定位短语：�
 speech-fragment-empty = 短语为空。
 speech-fragment-bad-range = 请在块文本中选中一个短语。
 speech-fragment-stale = 该配音是为另一段文本录制的：请先重新为该块配音。
+speech-fragment-edited = 短语配音期间，块在另一个窗口中被修改：未做任何更改。请重新为短语配音。

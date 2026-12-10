@@ -1245,3 +1245,4 @@ speech-fragment-no-words = La prise n'a pas de temps de mots pour y placer la ph
 speech-fragment-empty = La phrase est vide.
 speech-fragment-bad-range = Sélectionnez une phrase dans le texte du bloc.
 speech-fragment-stale = La prise a été doublée pour un autre texte : redoublez d'abord le bloc.
+speech-fragment-edited = Le bloc a changé dans une autre fenêtre pendant que la phrase était doublée : rien n'a été modifié. Doublez à nouveau la phrase.

@@ -1251,3 +1251,4 @@ speech-fragment-no-words = The take has no word times to place the phrase by: ch
 speech-fragment-empty = The phrase is empty.
 speech-fragment-bad-range = Select a phrase in the block's text.
 speech-fragment-stale = The take was voiced for another text: voice the block again first.
+speech-fragment-edited = The block changed in another window while the phrase was voiced: nothing was changed. Voice the phrase again.

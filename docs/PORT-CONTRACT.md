@@ -260,7 +260,9 @@ so the window must read it again before saving.
 those characters of the block's text, is voiced again in the block's voice and direction, and the job puts it in place
 of those words in the active take. The answer is `{"job_id": "<id>"}`; the finished job answers
 `{"mode": "fragment", "take": <n>, "active": <n|null>, "adopted": <bool>, "passed": <bool>, "from": <seconds>,
-"to": <seconds>}`, where `adopted` is false when the take in place was kept and the block's text was left as it was.
+"to": <seconds>}`, where `adopted` is false when the take in place was kept and the block's text was left as it was. A
+text, voice or take the block gained meanwhile is not overwritten: the job answers `speech-fragment-edited` and changes
+nothing.
 
 ### record
 

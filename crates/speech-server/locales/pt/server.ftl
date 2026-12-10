@@ -1245,3 +1245,4 @@ speech-fragment-no-words = A tomada não tem tempos de palavra para colocar a fr
 speech-fragment-empty = A frase está vazia.
 speech-fragment-bad-range = Selecione uma frase no texto do bloco.
 speech-fragment-stale = A tomada foi narrada para outro texto: narre o bloco de novo primeiro.
+speech-fragment-edited = O bloco mudou noutra janela enquanto a frase era narrada: nada foi alterado. Narre a frase de novo.
