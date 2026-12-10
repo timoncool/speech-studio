@@ -1492,18 +1492,52 @@ pub fn timeline_for(p: &SpeechPaths, pid: &str, project: &SpeechProject) -> Resu
                 continue;
             }
             let path = takes_dir(p, pid).join(&take.file);
-            measured.insert(b.id.clone(), pause_preserving_take_secs(p, pid, take).map_err(|e| format!("{}: {e}", path.display()))?);
+            measured.insert(b.id.clone(), legacy_take_secs(&path).map_err(|e| format!("{}: {e}", path.display()))?);
         }
     }
     Ok(timeline_with(project, Some(&measured)))
 }
 
+/// The audio a take's length was measured from: its file and the metadata that change when the file is rewritten.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct TakeAudio {
+    path: PathBuf,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+fn take_audio(path: &Path) -> Result<TakeAudio, String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    Ok(TakeAudio { path: path.to_path_buf(), len: meta.len(), modified: meta.modified().ok() })
+}
+
+/// The lengths measured for legacy takes during this server's run: the timeline is asked for on every edit, and a take
+/// is decoded through FFmpeg to be measured, so an unchanged audio is measured once. A take that cannot be measured is
+/// an error, never a length kept here.
+fn measured_legacy_takes() -> &'static std::sync::Mutex<std::collections::HashMap<TakeAudio, f64>> {
+    static MEASURED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<TakeAudio, f64>>> =
+        std::sync::OnceLock::new();
+    MEASURED.get_or_init(Default::default)
+}
+
+/// The length the pause-preserving export gives the take in `path`, from the measurement kept for its audio if it has
+/// one.
+fn legacy_take_secs(path: &Path) -> Result<f64, String> {
+    let audio = take_audio(path)?;
+    if let Some(secs) = measured_legacy_takes().lock().unwrap_or_else(|p| p.into_inner()).get(&audio).copied() {
+        return Ok(secs);
+    }
+    let secs = pause_preserving_take_secs(path)?;
+    measured_legacy_takes().lock().unwrap_or_else(|p| p.into_inner()).insert(audio, secs);
+    Ok(secs)
+}
+
 /// The length the pause-preserving export gives a take. Takes are stored as FLAC, which `read_mono_f32` cannot read,
 /// so the take is decoded to a WAV first, as the export does, and measured on the decoded samples.
-fn pause_preserving_take_secs(p: &SpeechPaths, pid: &str, take: &Take) -> Result<f64, String> {
+fn pause_preserving_take_secs(path: &Path) -> Result<f64, String> {
     let dir = tempfile::Builder::new().prefix("timeline-").tempdir().map_err(|e| e.to_string())?;
     let wav = dir.path().join("take.wav");
-    crate::audio::media::extract_audio(&takes_dir(p, pid).join(&take.file), &wav, SR, 1)?;
+    crate::audio::media::extract_audio(path, &wav, SR, 1)?;
     let (samples, sr) = crate::audio::wavio::read_mono_f32(&wav)?;
     Ok(crate::audio::trim::tidy_keeping_pauses(&samples, sr).samples.len() as f64 / sr as f64)
 }
@@ -2871,6 +2905,39 @@ mod tests {
         std::fs::write(&take, b"not audio").unwrap();
         let e = timeline_for(&p, pid, &project).unwrap_err();
         assert!(e.contains("a-1.flac"), "a take that cannot be decoded is timeline_failed: {e}");
+    }
+
+    /// The timeline is asked for on every edit, so a legacy take is decoded once: its measurement is kept by the audio
+    /// it was made from, and a rewritten file is a different audio and is measured again.
+    #[test]
+    fn a_legacy_take_is_measured_once_while_its_audio_is_unchanged() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let pid = "0123456789";
+        let take = takes_dir(&p, pid).join("a-1.flac");
+        let samples = |secs: f64| -> Vec<f32> { (0..(SR as f64 * secs) as usize).map(|i| (i as f32 * 0.05).sin() * 0.3).collect() };
+        write_flac(&samples(2.5), &take).unwrap();
+        let mut project = SpeechProject::default();
+        project.chapters = vec![sp::Chapter {
+            id: "c".into(),
+            title: String::new(),
+            blocks: vec![Block {
+                id: "a".into(),
+                speaker: "A".into(),
+                text: "Да. [pause 2s] Нет.".into(),
+                takes: vec![Take { n: 1, file: "a-1.flac".into(), duration: 1.6, tidy: Some(1.6), ..Default::default() }],
+                active: Some(1),
+                ..Default::default()
+            }],
+        }];
+        let end = |project: &SpeechProject| timeline_for(&p, pid, project).unwrap()[0]["end"].as_f64().unwrap();
+        assert!((end(&project) - 2.5).abs() < 0.05, "the take is decoded and measured");
+        // a different length answers for the audio, so only a kept measurement can be its source
+        measured_legacy_takes().lock().unwrap_or_else(|e| e.into_inner()).insert(take_audio(&take).unwrap(), 7.25);
+        assert_eq!(end(&project), 7.25, "the unchanged take's kept measurement is used, not decoded again");
+        // the same path with new audio is not the audio the kept measurement belongs to
+        write_flac(&samples(1.25), &take).unwrap();
+        assert!((end(&project) - 1.25).abs() < 0.05, "a rewritten take is measured again");
     }
 
     #[test]
