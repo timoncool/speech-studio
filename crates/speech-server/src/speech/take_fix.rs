@@ -106,12 +106,12 @@ fn align(e: &[(String, usize)], h: &[Heard]) -> Vec<(Option<usize>, Option<usize
 
 /// The words of `text` with the place each covers in it as `(token, start, end)` char indices, tokenized as the check
 /// normalizes them: a run of CJK characters is a word each, a number written apart (`12:00`, `10 30`) is one word, and a
-/// number followed only by letters is its digits (`18th` is 18).
+/// number followed only by letters is its digits (`18th` is 18). Synthesis markup is no word of its own, as the check's
+/// `normalize` drops it; the spans stay the indices of the chars in the block as written.
 fn expected_spans(text: &str) -> Vec<(String, usize, usize)> {
     let mut out: Vec<(String, usize, usize)> = Vec::new();
     let mut word = String::new();
     let mut start = 0usize;
-    let mut chars = 0usize;
     let flush = |out: &mut Vec<(String, usize, usize)>, word: &mut String, start: usize, end: usize| {
         if word.is_empty() {
             return;
@@ -129,21 +129,20 @@ fn expected_spans(text: &str) -> Vec<(String, usize, usize)> {
         }
         word.clear();
     };
-    for c in text.chars() {
+    for (c, at) in crate::text::markup::visible_chars(text) {
         if crate::audio::flags::is_cjk(c) {
-            flush(&mut out, &mut word, start, chars);
-            out.push((c.to_string(), chars, chars + 1));
+            flush(&mut out, &mut word, start, at);
+            out.push((c.to_string(), at, at + 1));
         } else if c.is_alphanumeric() || c == '\'' {
             if word.is_empty() {
-                start = chars;
+                start = at;
             }
             word.push(c);
         } else {
-            flush(&mut out, &mut word, start, chars);
+            flush(&mut out, &mut word, start, at);
         }
-        chars += 1;
     }
-    flush(&mut out, &mut word, start, chars);
+    flush(&mut out, &mut word, start, text.chars().count());
     out
 }
 
@@ -160,32 +159,32 @@ pub fn span(text: &str, check: &Check, duration: f64, from: usize, to: usize) ->
     let words: Vec<(String, usize)> = e.iter().map(|(word, _, _)| (word.clone(), 0)).collect();
     let h = heard(&check.timed);
     let steps = align(&words, &h);
-    let mut matched: Vec<(usize, usize)> = Vec::new();
-    for &(i, j, _) in &steps {
-        if let (Some(i), Some(j)) = (i, j) {
-            matched.push((i, j));
+    // the expected word, the heard word it is read as, and whether they are the same word
+    let matched: Vec<(usize, usize, bool)> = steps.iter().filter_map(|&(i, j, ok)| Some((i?, j?, ok))).collect();
+    let mut mine: Vec<(usize, usize, bool)> = matched.iter().copied().filter(|(i, _, _)| e[*i].2 > from && e[*i].1 < to).collect();
+    if mine.is_empty() {
+        // The selection falls on words the check did not hear: keep it between the sounds around it.
+        let before = matched.iter().filter(|(i, _, _)| e[*i].2 <= from).map(|(_, j, _)| h[*j].end).fold(0.0, f64::max);
+        let after = matched.iter().filter(|(i, _, _)| e[*i].1 >= to).map(|(_, j, _)| h[*j].start).fold(duration, f64::min);
+        if after - before < 0.05 {
+            return None;
         }
+        return Some((before.max(0.0), after.min(duration)));
     }
-    let mine: Vec<usize> = matched.iter().filter(|(i, _)| e[*i].2 > from && e[*i].1 < to).map(|(_, j)| *j).collect();
-    let (first, last) = match (mine.iter().min(), mine.iter().max()) {
-        (Some(&f), Some(&l)) => (f, l),
-        _ => {
-            // The selection falls on words the check did not hear: keep it between the sounds around it.
-            let before = matched.iter().filter(|(i, _)| e[*i].2 <= from).map(|(_, j)| h[*j].end).fold(0.0, f64::max);
-            let after = matched.iter().filter(|(i, _)| e[*i].1 >= to).map(|(_, j)| h[*j].start).fold(duration, f64::min);
-            if after - before < 0.05 {
-                return None;
-            }
-            return Some((before.max(0.0), after.min(duration)));
-        }
-    };
-    let first_expected = matched.iter().find(|(_, j)| *j == first).map(|(i, _)| *i).unwrap_or(0);
-    let last_expected = matched.iter().find(|(_, j)| *j == last).map(|(i, _)| *i).unwrap_or(first_expected);
-    let prev_end = matched.iter().filter(|(i, _)| *i < first_expected).map(|(_, j)| h[*j].end).fold(0.0, f64::max);
-    let next_start = matched.iter().filter(|(i, _)| *i > last_expected).map(|(_, j)| h[*j].start).fold(duration, f64::min);
+    mine.sort_by_key(|(_, j, _)| *j);
+    let (first_expected, first, first_said) = mine[0];
+    let (last_expected, last, last_said) = *mine.last().expect("not empty");
+    let prev_end = matched.iter().filter(|(i, _, _)| *i < first_expected).map(|(_, j, _)| h[*j].end).fold(0.0, f64::max);
+    let next_start = matched.iter().filter(|(i, _, _)| *i > last_expected).map(|(_, j, _)| h[*j].start).fold(duration, f64::min);
     let reaches_end = e.iter().any(|w| w.2 >= total && w.1 < to && w.2 > from);
-    let from_s = (h[first].start - MARGIN).max(prev_end).max(0.0);
-    let to_s = if reaches_end { duration } else { (h[last].end + MARGIN).min(next_start).min(duration) };
+    let from_s = if first_said { (h[first].start - MARGIN).max(prev_end).max(0.0) } else { prev_end.max(0.0) };
+    let to_s = if reaches_end {
+        duration
+    } else if last_said {
+        (h[last].end + MARGIN).min(next_start).min(duration)
+    } else {
+        next_start.min(duration)
+    };
     if to_s - from_s < 0.05 {
         return None;
     }
@@ -407,6 +406,35 @@ mod tests {
         assert_eq!(replace_chars("Привет", 3, 3, "!").as_deref(), Some("При!вет"));
         assert!(replace_chars("Привет", 3, 99, "х").is_none(), "a range outside the text is refused");
         assert!(replace_chars("Привет", 4, 2, "х").is_none(), "a range that ends before it starts is refused");
+    }
+
+    #[test]
+    fn a_source_word_read_as_several_covers_all_its_words() {
+        // a pronunciation rule `NYC -> New York City`, as the check hears it
+        let c = check(&[("visit", 0.0, 0.4), ("new", 0.4, 0.6), ("york", 0.6, 0.8), ("city", 0.8, 1.0), ("today", 1.1, 1.4)], true, &[]);
+        let (a, z) = span("Visit NYC today.", &c, 1.6, 6, 9).expect("the spoken words are timed");
+        assert!((a - 0.4).abs() < 0.02, "the first word NYC is read as: {a}");
+        assert!((z - 1.1).abs() < 0.02, "up to the unchanged word after it: {z}");
+        // a number said in words is the same case
+        let c = check(&[("мне", 0.0, 0.3), ("двадцать", 0.3, 0.7), ("пять", 0.7, 1.0), ("лет", 1.1, 1.4)], true, &[]);
+        let (a, z) = span("Мне 25 лет", &c, 1.6, 4, 6).expect("the spoken words are timed");
+        assert!((a - 0.3).abs() < 0.02 && (z - 1.1).abs() < 0.02, "the number covers twenty five: {a} {z}");
+    }
+
+    #[test]
+    fn synthesis_markup_takes_no_words_of_its_own() {
+        // the tag's own `pause` is not a word the check hears: the spoken word keeps its sound
+        let c = check(&[("say", 0.0, 0.2), ("pause", 0.3, 0.7), ("now", 1.2, 1.5)], true, &[]);
+        let text = "Say pause [pause 500] now";
+        let (a, z) = span(text, &c, 1.6, 4, 9).expect("the spoken word is timed");
+        assert!((a - 0.22).abs() < 0.02, "the margin before it stops at the word said: {a}");
+        assert!((z - 0.78).abs() < 0.02, "and after it: {z}");
+        // the words of a tag are no words of the text, while the chars of the words around it stay theirs
+        let spans = expected_spans(text);
+        let words: Vec<(&str, usize, usize)> = spans.iter().map(|(w, a, z)| (w.as_str(), *a, *z)).collect();
+        assert_eq!(words, vec![("say", 0, 3), ("pause", 4, 9), ("now", 22, 25)]);
+        // a rate tag and a hidden tag break no word and leave no word of their own
+        assert_eq!(expected_spans("[rate:0.5]cat<whisper>sleeps</whisper>"), vec![("cat".into(), 10, 13), ("sleeps".into(), 22, 28)]);
     }
 
     #[test]

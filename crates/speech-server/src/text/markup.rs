@@ -25,6 +25,85 @@ pub fn visible(text: &str) -> String {
     t.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// The chars `visible` keeps of `text`, each with the char index it has in the source, and a space where a markup span
+/// stands for one in it: a word read from this never runs through a tag, and a range widened to its words still names
+/// the chars of the block the person selected.
+pub fn visible_chars(text: &str) -> Vec<(char, usize)> {
+    // what `visible` does to each source char: 0 — heard, 1 — dropped, 2 — dropped as the space it puts there
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut state = vec![0u8; chars.len()];
+    let at = |m: &std::ops::Range<usize>| {
+        let start = chars.partition_point(|(b, _)| *b < m.start);
+        let end = chars.partition_point(|(b, _)| *b < m.end);
+        start..end
+    };
+    for m in PAUSE.find_iter(text) {
+        for i in at(&m.range()) {
+            state[i] = 2;
+        }
+    }
+    for c in ACCENT.captures_iter(text) {
+        let keep = c.get(1).map(|g| at(&g.range()));
+        for i in at(&c.get(0).expect("whole match").range()) {
+            if !keep.as_ref().is_some_and(|k| k.contains(&i)) && state[i] == 0 {
+                state[i] = 1;
+            }
+        }
+    }
+    for m in ACCENT_MARK.find_iter(text) {
+        for i in at(&m.range()) {
+            if state[i] == 0 {
+                state[i] = 1;
+            }
+        }
+    }
+    for c in PHONEMES.captures_iter(text) {
+        let keep = c.get(1).map(|g| at(&g.range()));
+        for i in at(&c.get(0).expect("whole match").range()) {
+            if !keep.as_ref().is_some_and(|k| k.contains(&i)) && state[i] == 0 {
+                state[i] = 1;
+            }
+        }
+    }
+    for c in STRESS.captures_iter(text) {
+        let keep = c.get(1).map(|g| at(&g.range()));
+        for i in at(&c.get(0).expect("whole match").range()) {
+            if !keep.as_ref().is_some_and(|k| k.contains(&i)) && state[i] == 0 {
+                state[i] = 1;
+            }
+        }
+    }
+    for m in ANGLE.find_iter(text) {
+        for i in at(&m.range()) {
+            if state[i] == 0 {
+                state[i] = 2;
+            }
+        }
+    }
+    chars
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (_, c))| match state[i] {
+            1 => None,
+            2 => Some((' ', i)),
+            _ => Some((*c, i)),
+        })
+        .collect()
+}
+
+/// The tempo `[rate:x]` in force at char `at` of the text: 1 where no tag set one before it.
+pub fn rate_at(text: &str, at: usize) -> f64 {
+    let mut rate = 1.0;
+    for c in PAUSE.captures_iter(text) {
+        let Some(r) = c.get(5) else { continue };
+        let end = text[..c.get(0).expect("whole match").end()].chars().count();
+        if end <= at {
+            rate = r.as_str().replace(',', ".").parse::<f64>().unwrap_or(1.0).clamp(RATE_RANGE.0, RATE_RANGE.1);
+        }
+    }
+    rate
+}
+
 /// Пауза из разметки — не длиннее 10 с; SpeechKit ограничивает `sil` 7 с, наш тег — 10.
 pub const MAX_PAUSE_MS: u32 = 10_000;
 
@@ -385,7 +464,39 @@ mod tests {
 
 #[cfg(test)]
 mod projection_tests {
-    use super::visible;
+    use super::{rate_at, visible, visible_chars};
+
+    #[test]
+    fn the_visible_chars_keep_the_source_indices_of_their_words() {
+        // a pause tag stands for a word break, and the words around it keep their own source chars
+        let text = "Say pause [pause 500] now";
+        let chars = visible_chars(text);
+        let word = |w: &str| chars.iter().position(|(c, _)| c.to_string() == w);
+        assert_eq!(word("S"), Some(0));
+        assert_eq!(word("p"), Some(4), "the spoken pause, not the tag");
+        assert_eq!(word("n"), Some(22), "now starts after the tag");
+        let spoken: String = chars.iter().map(|(c, _)| *c).filter(|c| !c.is_whitespace()).collect();
+        assert_eq!(spoken, "Saypausenow", "no word of the tag is heard");
+    }
+
+    #[test]
+    fn the_chars_markup_keeps_are_the_ones_visible_shows() {
+        let text = "**З+амок** [[café]] <[accented]><whisper>你好</whisper>";
+        let spoken: String = visible_chars(text).iter().map(|(c, _)| *c).collect();
+        assert_eq!(spoken.split_whitespace().collect::<Vec<_>>().join(" "), visible(text));
+        assert_eq!(visible_chars(text).iter().find(|(c, _)| *c == 'З').map(|(_, i)| *i), Some(2));
+        assert_eq!(visible_chars(text).iter().find(|(c, _)| *c == 'м').map(|(_, i)| *i), Some(5));
+    }
+
+    #[test]
+    fn the_rate_in_force_is_the_last_tag_before_the_char() {
+        let text = "[rate:0.5]The cat [rate:1.5]sleeps";
+        assert_eq!(rate_at(text, 11), 0.5, "the first word");
+        assert_eq!(rate_at(text, 15), 0.5, "a word after the first tag");
+        assert_eq!(rate_at(text, 28), 1.5, "a word after the second tag");
+        assert_eq!(rate_at("The cat", 4), 1.0, "no tag, no tempo");
+        assert_eq!(rate_at(text, 3), 1.0, "a char inside the tag is still before it ends");
+    }
 
     #[test]
     fn pauses_and_rates_of_every_supported_spelling_leave_only_words() {
