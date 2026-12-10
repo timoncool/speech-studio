@@ -17,19 +17,18 @@ export default function ProjectTextDialog({ pid, hasBlocks, onClose, onReplaced 
   const [text, setText] = useState("");
   const [split, setSplit] = useState<"paragraphs" | "blank" | "lines">("paragraphs");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<"replace" | "clear" | null>(null);
   const field = "w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px] focus:border-[var(--color-accent)] focus:outline-none";
   const tool = "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40";
 
+  // Ошибка уходит в ConfirmDialog: он показывает её и снова включает кнопки, чтобы действие можно было повторить.
   const run = async (clear: boolean) => {
     setBusy(true);
-    setError(null);
     try {
       onReplaced(await speechApi.replaceText(pid, { text: clear ? "" : text, split }));
       setConfirming(null);
     } catch (e) {
-      setError(errorText(e));
+      throw new Error(errorText(e), { cause: e });
     } finally {
       setBusy(false);
     }
@@ -51,7 +50,6 @@ export default function ProjectTextDialog({ pid, hasBlocks, onClose, onReplaced 
             </select>
           </label>
         </div>
-        {error && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{error}</p>}
         <div className="flex flex-wrap items-center justify-end gap-2">
           <button onClick={onClose} disabled={busy} className={tool}>{t("a11y.close")}</button>
           {hasBlocks && (

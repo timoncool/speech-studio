@@ -274,14 +274,14 @@ pub async fn replace_text(State(st): State<AppState>, AxPath(pid): AxPath<String
     let given_narrator = body.get("narrator").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
     let p = paths(&st);
     let res = joined(tokio::task::spawn_blocking(crate::app::carry(move || -> Result<Value, String> {
-        let mut project = crate::speech::load(&p.workspace, &pid)?;
-        // a replaced text keeps the project's narrator, so the cast and its voices stay as they were
-        let narrator = given_narrator
-            .or_else(|| project.blocks().next().map(|b| b.speaker.clone()).filter(|s| !s.is_empty()))
-            .unwrap_or_else(|| t!("speech-narrator"));
-        project.chapters = sp::chapters_from_text(&text, &split, &narrator);
-        crate::speech::save(&p.workspace, &pid, &project)?;
-        Ok(shown(&p, &project))
+        // Замена идёт под общим замком правок проекта: иначе фоновая задача успела бы сохранить свой старый снимок
+        // поверх нового текста. Имя рассказчика — названное вызывающим или студийное: первый говорящий в диалоге —
+        // персонаж, а не рассказчик.
+        crate::speech::edit(&p.workspace, &pid, |project| {
+            let narrator = given_narrator.clone().unwrap_or_else(|| t!("speech-narrator"));
+            project.chapters = sp::chapters_from_text(&text, &split, &narrator);
+            shown(&p, project)
+        })
     }))
     .await);
     match res {
@@ -1561,8 +1561,11 @@ mod route_tests {
         assert_eq!(replaced["book"]["title"].as_str(), Some("Книга"), "the book metadata stays");
         assert_eq!(
             blocks(&replaced),
-            vec![("Автор".to_string(), "Первый абзац.".to_string()), ("Автор".to_string(), "Второй абзац.".to_string())],
-            "the blocks are the new text in the project's narrator's voice"
+            vec![
+                (t!("speech-narrator"), "Первый абзац.".to_string()),
+                (t!("speech-narrator"), "Второй абзац.".to_string())
+            ],
+            "unlabelled prose goes to the studio's narrator, not to a character of the old text"
         );
         assert!(root.path().join("workspace").join(&pid).join("takes/saved.wav").is_file(), "the take of a removed block stays on disk");
         let (status, read) = send(&app, request("GET", &format!("/projects/{pid}"), Value::Null)).await;
@@ -1602,5 +1605,67 @@ mod route_tests {
         let (status, read) = send(&app, request("GET", &format!("/projects/{pid}"), Value::Null)).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(blocks(&read), vec![("Автор".to_string(), "Старый текст.".to_string())], "a refused replace leaves the project as it was");
+    }
+
+    #[tokio::test]
+    async fn a_dialogue_first_project_keeps_the_character_as_the_speaker_and_replaces_text_with_the_narrator() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path().join("workspace");
+        let narrator = t!("speech-narrator");
+        let pid = sp::new_id();
+        // первый блок — реплика персонажа, проза рассказчика идёт дальше
+        let project = sp::from_lines("Книга", "Анна: Ты опоздал.\nОлег: Автобус.\nОна вздохнула.", &narrator);
+        assert_eq!(project.blocks().next().map(|b| b.speaker.as_str()), Some("Анна"), "the first block is a character's line");
+        crate::speech::save(&ws, &pid, &project).unwrap();
+        let app = crate::build_router(crate::AppState::new(root.path()));
+        for body in [
+            json!({ "text": "Новый текст.", "split": "blank" }),
+            json!({ "text": "Новый текст.", "split": "blank", "narrator": "Рассказчик" }),
+        ] {
+            let (status, replaced) = send(&app, request("POST", &format!("/projects/{pid}/text"), body.clone())).await;
+            assert_eq!(status, StatusCode::OK, "{body}: {replaced}");
+            let expected = body["narrator"].as_str().map(str::to_string).unwrap_or_else(|| narrator.clone());
+            assert_eq!(
+                blocks(&replaced),
+                vec![(expected, "Новый текст.".to_string())],
+                "{body}: the unlabelled prose is the narrator's, not the first dialogue speaker's"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_replacement_waits_for_another_edit_and_does_not_lose_its_change() {
+        let root = tempfile::tempdir().unwrap();
+        let pid = saved_project(root.path());
+        let ws = root.path().join("workspace");
+        let app = crate::build_router(crate::AppState::new(root.path()));
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel();
+        let edit_ws = ws.clone();
+        let edit_pid = pid.clone();
+        // фоновая правка (движок, задача) держит проект внутри speech::edit, пока не отпустят
+        let background = std::thread::spawn(move || {
+            crate::speech::edit(&edit_ws, &edit_pid, |project| {
+                project.name = "Новое имя".into();
+                started_tx.send(()).unwrap();
+                go_rx.recv().unwrap();
+            })
+            .unwrap();
+        });
+        started_rx.recv().unwrap();
+        let replacement = {
+            let app = app.clone();
+            let pid = pid.clone();
+            tokio::spawn(async move { send(&app, request("POST", &format!("/projects/{pid}/text"), json!({ "text": "Новый текст.", "split": "blank" }))).await })
+        };
+        // замена не может сохранить проект, пока замок правки занят: даём ей дойти до замка и отпускаем
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        go_tx.send(()).unwrap();
+        let (status, replaced) = replacement.await.unwrap();
+        background.join().unwrap();
+        assert_eq!(status, StatusCode::OK, "{replaced}");
+        let (_, read) = send(&app, request("GET", &format!("/projects/{pid}"), Value::Null)).await;
+        assert_eq!(read["name"].as_str(), Some("Новое имя"), "the replacement keeps the change the other edit made");
+        assert_eq!(blocks(&read), vec![(t!("speech-narrator"), "Новый текст.".to_string())], "the replacement is the one saved");
     }
 }

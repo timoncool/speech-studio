@@ -40,6 +40,8 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   const future = useRef<T[]>([]);
   const latest = useRef<T | null>(null);
   const timer = useRef<number | null>(null);
+  /** The saves of this window, one after another; `flush` waits for the whole chain. */
+  const pending = useRef<Promise<void>>(Promise.resolve());
   const [history, setHistory] = useState({ undo: 0, redo: 0 });
   const counted = () => setHistory({ undo: past.current.length, redo: future.current.length });
 
@@ -49,20 +51,26 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   useEffect(() => { past.current = []; future.current = []; load(); }, [load]);
   useEffect(() => () => { past.current = []; future.current = []; }, []);
 
-  const save = useCallback(async () => {
+  const save = useCallback((): Promise<void> => {
     if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
-    const p = latest.current;
-    if (!p) return;
-    setSaving(true);
-    try {
-      const saved = await doc.put(pid, p);
-      if (latest.current === p) { latest.current = saved; setProject(saved); }
-      else setProject((cur) => (cur ? doc.keep(cur, saved) : cur));
-      setError(null);
-    } catch (e) {
-      if (e instanceof ApiError && e.code === "project_changed") { setError(i18n.t("speech.changedElsewhere")); load(); }
-      else setError(errorText(e));
-    } finally { setSaving(false); }
+    // Сохранения этого окна идут по одному: следующее начинается, когда ответило предыдущее. Flush ждёт всю очередь,
+    // поэтому замена текста не может обогнать уже начатое сохранение и быть им перезаписанной.
+    const queued = pending.current.then(async () => {
+      const p = latest.current;
+      if (!p) return;
+      setSaving(true);
+      try {
+        const saved = await doc.put(pid, p);
+        if (latest.current === p) { latest.current = saved; setProject(saved); }
+        else setProject((cur) => (cur ? doc.keep(cur, saved) : cur));
+        setError(null);
+      } catch (e) {
+        if (e instanceof ApiError && e.code === "project_changed") { setError(i18n.t("speech.changedElsewhere")); load(); }
+        else setError(errorText(e));
+      } finally { setSaving(false); }
+    });
+    pending.current = queued;
+    return queued;
   }, [pid, load, doc]);
 
   const schedule = useCallback(() => {
