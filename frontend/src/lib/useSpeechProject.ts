@@ -158,7 +158,8 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
 
   /** Wait for every save of this window, starting the one the pause has not started yet: no save of the old state may be
    * in flight when that state is replaced. A save can chain on the one being waited for while it is in flight (an edit
-   * whose pause runs out), so the queue is drained until nothing new is waiting. */
+   * whose pause runs out), and an edit made while the last save runs can start a new timer without touching the queue:
+   * the drain goes on until neither is left. */
   const settle = useCallback(async (): Promise<void> => {
     for (;;) {
       if (timer.current) {
@@ -166,7 +167,7 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
       } else {
         const waited = pending.current;
         await waited;
-        if (waited === pending.current) break;
+        if (waited === pending.current && !timer.current) break;
       }
     }
     if (failure.current) throw new Error(failure.current);

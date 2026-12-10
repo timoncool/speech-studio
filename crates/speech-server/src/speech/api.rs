@@ -1557,6 +1557,7 @@ mod route_tests {
 
     #[tokio::test]
     async fn replacing_the_text_keeps_the_project_and_the_takes_of_the_removed_blocks() {
+        let _language = crate::i18n::test_language("ru");
         let root = tempfile::tempdir().unwrap();
         let pid = saved_project(root.path());
         let app = crate::build_router(crate::AppState::new(root.path()));
@@ -1616,6 +1617,7 @@ mod route_tests {
 
     #[tokio::test]
     async fn a_dialogue_first_project_keeps_the_character_as_the_speaker_and_replaces_text_with_the_narrator() {
+        let _language = crate::i18n::test_language("ru");
         let root = tempfile::tempdir().unwrap();
         let ws = root.path().join("workspace");
         let narrator = t!("speech-narrator");
@@ -1678,6 +1680,7 @@ mod route_tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_replacement_waits_for_another_edit_and_does_not_lose_its_change() {
+        let _language = crate::i18n::test_language("ru");
         let root = tempfile::tempdir().unwrap();
         let pid = saved_project(root.path());
         let ws = root.path().join("workspace");
