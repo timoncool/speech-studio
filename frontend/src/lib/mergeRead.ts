@@ -76,8 +76,15 @@ function mergeArray(before: readonly unknown[], cur: readonly unknown[], read: r
     // its own before/read image wherever the server has it
     const id = idOf(localItem);
     const beforeItem = old.get(key) ?? (id ? context.before.get(id) : undefined);
-    const serverItem = server.get(key) ?? (id ? context.read.get(id) : undefined);
-    if (serverItem === undefined) return beforeItem !== undefined && same(localItem, beforeItem) ? undefined : localItem;
+    const serverItem = server.get(key);
+    if (serverItem === undefined) {
+      // the server moved the block to another chapter: it is gone from this array, and the destination array's read adds it
+      if (id && context.read.has(id) && old.has(key)) return undefined;
+      // the person moved it here: it is merged with its server image wherever the server has it
+      const image = id ? context.read.get(id) : undefined;
+      if (image !== undefined) return mergeValue(beforeItem, localItem, image, context);
+      return beforeItem !== undefined && same(localItem, beforeItem) ? undefined : localItem;
+    }
     return mergeValue(beforeItem, localItem, serverItem, context);
   };
   const out: unknown[] = [];
@@ -99,6 +106,8 @@ function mergeArray(before: readonly unknown[], cur: readonly unknown[], read: r
   const place = () => new Map(out.map((item, at) => [keyOf(item) ?? `${at}`, at]));
   for (const [key, item] of local) {
     if (old.has(key) || server.has(key)) continue;
+    // one the read already placed here (a block the server moved in) or that the reordered branch above emitted
+    if (out.some((present) => keyOf(present) === key)) continue;
     const id = idOf(item);
     const serverItem = id ? context.read.get(id) : undefined;
     const value = serverItem === undefined ? item : mergeValue(id ? context.before.get(id) : undefined, item, serverItem, context);

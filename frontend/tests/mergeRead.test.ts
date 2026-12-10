@@ -96,6 +96,25 @@ describe("a read merged into a locally edited document", () => {
     expect(merged.chapters[0].blocks.map((b) => b.id)).toEqual(["b", "a"]);
     expect(merged.chapters[0].blocks[1].text).toBe("Раз, правка.");
   });
+
+  it("adds a local split once when the array was also reordered", () => {
+    const before = project("Книга", [{ id: "c1", blocks: [block("a", "Раз."), block("b", "Два.")] }]);
+    const cur = structuredClone(before);
+    cur.chapters[0].blocks = [cur.chapters[0].blocks[1], cur.chapters[0].blocks[0], block("tail", "Ещё.")];
+    const read = project("Книга", [{ id: "c1", blocks: [block("a", "Раз."), block("b", "Два.")] }]);
+    const merged = mergeRead(before, cur, read);
+    expect(merged.chapters[0].blocks.map((b) => b.id)).toEqual(["b", "a", "tail"]);
+  });
+
+  it("follows a server move of a block while the person reordered the source chapter", () => {
+    const before = project("Книга", [{ id: "c1", blocks: [block("a", "Раз."), block("b", "Два.")] }, { id: "c2", blocks: [block("c", "Три.")] }]);
+    const cur = structuredClone(before);
+    cur.chapters[0].blocks = [cur.chapters[0].blocks[1], cur.chapters[0].blocks[0]];
+    const read = project("Книга", [{ id: "c1", blocks: [block("b", "Два.")] }, { id: "c2", blocks: [block("c", "Три."), block("a", "Раз.")] }]);
+    const merged = mergeRead(before, cur, read);
+    expect(merged.chapters[0].blocks.map((b) => b.id)).toEqual(["b"]);
+    expect(merged.chapters[1].blocks.map((b) => b.id)).toEqual(["c", "a"]);
+  });
 });
 
 
