@@ -240,6 +240,13 @@ pub fn player_for_test() -> impl Drop {
     Player::join()
 }
 
+/// A project heard aloud while the guard lives, for tests: no window is asked, as only the block's mode matters.
+#[cfg(test)]
+pub fn said_aloud_for_test(project: &str) -> Aloud {
+    aloud_set().lock().unwrap_or_else(|p| p.into_inner()).insert(project.to_string());
+    Aloud(project.to_string())
+}
+
 fn is_aloud(project: &str) -> bool {
     aloud_set().lock().unwrap_or_else(|p| p.into_inner()).contains(project)
 }

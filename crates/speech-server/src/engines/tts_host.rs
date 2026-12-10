@@ -637,6 +637,12 @@ struct Call {
     seed: u64,
 }
 
+/// Whether a block's pieces are played aloud as they come (an agent speaking) rather than only rendered into the
+/// project: a project render passes its phrase too, so `live` being there says nothing of how the block is heard.
+fn played_aloud(live: &Option<Arc<crate::speech::stream::Phrase>>) -> bool {
+    live.as_ref().is_some_and(|phrase| phrase.is_aloud())
+}
+
 fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<crate::speech::stream::Phrase>>) -> Result<(Vec<f32>, i32), String> {
     let (tx, rx) = mpsc::channel();
     let eng = engine.clone();
@@ -653,7 +659,11 @@ fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<cra
                         if let Some(phrase) = &live {
                             phrase.chunk(piece, sr);
                         }
-                    }, live.is_some())
+                    }, played_aloud(&live), &|| {
+                        if let Some(phrase) = &live {
+                            phrase.restart();
+                        }
+                    })
                     .map(|samples| (samples, sr as i32))
                 })
             }
@@ -827,7 +837,7 @@ pub fn synth(engine: &Tts, req: &Request) -> Result<Synth, String> {
     let chars = req.text.chars().filter(|c| c.is_alphanumeric()).count();
     let cap = if req.params.max_tokens > 0 { req.params.max_tokens as usize } else { token_cap(chars, pace_lang(req.text, req.lang)) as usize };
     let fixed = req.params.seed_mode != "random";
-    let aloud = req.live.as_ref().is_some_and(|l| l.is_aloud());
+    let aloud = played_aloud(&req.live);
     let tries = if fixed || aloud { 1 } else { 3 };
     let mut defects = Vec::new();
     let mut kept: Option<(u8, Synth)> = None;
@@ -1038,6 +1048,20 @@ mod tests {
         let sr = 24_000;
         let hum: Vec<f32> = (0..sr as usize * 3).map(|i| 0.2 * ((i as f32) * 0.03).sin()).collect();
         assert_eq!(defect(&hum, sr, 30, "ru", 1.0), Some("hum"));
+    }
+
+    /// A project render passes its phrase as the stream consumer, but that is no live player: the Higgs retry after a
+    /// dropped stream must stay on for it. Only a block an agent says aloud is heard as it comes.
+    #[test]
+    fn a_project_render_s_phrase_is_not_played_aloud() {
+        assert!(!played_aloud(&None), "nothing hears it");
+        let project = "fix56: a project only rendered";
+        let phrase = Some(Arc::new(crate::speech::stream::Phrase::begin(project, "block")));
+        assert!(!played_aloud(&phrase), "the render's own consumer is not the live player");
+        let said = crate::speech::stream::said_aloud_for_test(project);
+        assert!(played_aloud(&phrase), "a block an agent says aloud is heard as it comes");
+        drop(said);
+        assert!(!played_aloud(&phrase), "it is no longer heard once the say ends");
     }
 
     #[test]
