@@ -85,7 +85,7 @@ function pausedBeforeStart(e: unknown): boolean {
 }
 
 export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: () => void }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { project, error, saving, edit, undo, redo, canUndo, canRedo, flush, reload } = useSpeechProject(pid);
   const [job, setJob] = useState<{ id: string; ids: string[] | null } | null>(null);
   const latestProject = useRef(project);
@@ -989,7 +989,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
               {shownBlocks.length > 0 ? (
                 <div className="inline-flex items-center gap-1">
                   <button onClick={() => jumpMatch(-1)} aria-label={t("speech.filterPrev")} className="px-1.5 py-0.5 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]">‹</button>
-                  <span className="tabnum text-[var(--color-muted)]">{Math.min(matchAt + 1, shownBlocks.length)} / {shownBlocks.length}</span>
+                  <span className="tabnum text-[var(--color-muted)]">{Math.min(matchAt + 1, shownBlocks.length).toLocaleString(i18n.language)} / {shownBlocks.length.toLocaleString(i18n.language)}</span>
                   <button onClick={() => jumpMatch(1)} aria-label={t("speech.filterNext")} className="px-1.5 py-0.5 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]">›</button>
                 </div>
               ) : (
