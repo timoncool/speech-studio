@@ -82,6 +82,17 @@ pub(super) fn fingerprint(text: &str, o: &Opts, compiled: &[(pron_dict::Entry, f
     prep::fingerprint(text, &o.rules(), compiled, model.as_deref())
 }
 
+/// Ревизия того, что движок делает с фразой после подготовки: адаптер снимает разметку, которой движок не понимает.
+/// Он меняет звучание, не меняя отпечатка подготовки, поэтому ревизия входит в ключ синтеза и отменяет дубли,
+/// озвученные по прежним правилам; у движков, чей адаптер не менялся, она пуста — их ключи остаются прежними.
+pub(super) fn adapter_revision(engine: &str) -> &'static str {
+    match engine {
+        // Drama 3: ремарка в скобках — указание, а не речь; до этой ревизии она читалась как слова.
+        crate::engines::models::DRAMA_TTS => "drama3-remark-v1",
+        _ => "",
+    }
+}
+
 pub(crate) struct PrepareText {
     pub text: String,
     pub pid: Option<String>,
