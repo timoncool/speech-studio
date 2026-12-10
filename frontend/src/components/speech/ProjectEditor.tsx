@@ -305,6 +305,8 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const countOf = (f: StatusFilter) => f === "all" ? blocks.length
     : f === "problem" ? (counts.pending ?? 0) + (counts.stale ?? 0) + (counts.failed ?? 0)
     : counts[f] ?? 0;
+  // Counts shown to the reader are written in the interface language, not as bare digits.
+  const countText = (n: number) => n.toLocaleString(i18n.language);
   const jumpMatch = (step: 1 | -1) => {
     if (!shownBlocks.length) return;
     const next = (matchAt + step + shownBlocks.length) % shownBlocks.length;
@@ -709,9 +711,10 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const cloneChosen = (ids: string[]) => {
     let made: string[] = [];
     edit((p) => { made = duplicateBlocks(p, ids, newId); return p; });
-    for (const id of made) keepRow(id);
     setSelected(made);
-    if (made[0]) showBlockRow(made[0], { focus: true });
+    // The copies have no status of their own, so a status or review filter can hide them: the batch is revealed through
+    // the filters rather than kept as a set of stray exemptions that no focus would release.
+    if (made[0]) revealBlock(made[0], { focus: true });
   };
   const addNear = (target: string, where: "above" | "below") => {
     let id: string | null = null;
@@ -732,8 +735,14 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     select: (range, toggle) => {
       selectBlock(b.id, range, toggle);
       // Selecting a row is working in it: the open side panel follows the click, as it does when a control in the row is
-      // clicked. The panel's old row is released, and the clicked one stays drawn for as long as its panel is open.
-      if (wide && panel && panel !== b.id) { releaseRow(panel); keepRow(b.id); setPanel(b.id); }
+      // clicked. A row the panel leaves keeps its retention while focus is still inside it — its draft is being typed —
+      // and gives it up on blur; the clicked row stays drawn for as long as its panel is open.
+      if (wide && panel && panel !== b.id) {
+        const left = document.getElementById(`block-${panel}`);
+        if (!left?.contains(document.activeElement)) releaseRow(panel);
+        keepRow(b.id);
+        setPanel(b.id);
+      }
     },
     panel: (open) => {
       // The panel's close button is a portal child of the row, so its click keeps the row like any click in it does:
@@ -981,7 +990,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
             <div className="max-w-4xl mx-auto mb-2 flex flex-wrap items-center gap-2 text-[12px]">
               <label className="inline-flex items-center gap-1.5 text-[var(--color-muted)]">{t("speech.filterStatus")}
                 <select value={shownState} onChange={(e) => { setShownState(e.target.value as StatusFilter); setMatchAt(0); }} className="bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-1.5 py-1 text-[12px]">
-                  {STATUS_FILTERS.map((f) => <option key={f} value={f}>{t(`speech.filter_${f}`, { n: countOf(f) })}</option>)}
+                  {STATUS_FILTERS.map((f) => <option key={f} value={f}>{t(`speech.filter_${f}`, { n: countText(countOf(f)) })}</option>)}
                 </select>
               </label>
               <input value={filterQuery} onChange={(e) => { setFilterQuery(e.target.value); setMatchAt(0); }} placeholder={t("speech.filterSearch")}
@@ -1001,7 +1010,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
             <div className="max-w-4xl mx-auto mb-2 flex items-center gap-2 text-[12px]">
               <label className="inline-flex items-center gap-1.5 text-[var(--color-muted)]">{t("review.show")}
                 <select value={shownReview} onChange={(e) => { setShownReview(e.target.value as typeof shownReview); setMatchAt(0); }} className="bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-1.5 py-1 text-[12px] text-[var(--color-text)]">
-                  {(["all", "none", "approved", "fix"] as const).map((r) => <option key={r} value={r}>{t(`review.filter_${r}`, { n: r === "all" ? blocks.length : blocks.filter((b) => (r === "none" ? !b.review : b.review === r)).length })}</option>)}
+                  {(["all", "none", "approved", "fix"] as const).map((r) => <option key={r} value={r}>{t(`review.filter_${r}`, { n: countText(r === "all" ? blocks.length : blocks.filter((b) => (r === "none" ? !b.review : b.review === r)).length) })}</option>)}
                 </select>
               </label>
             </div>
@@ -1166,7 +1175,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
               </button>
               <button role="menuitem" className={`${item} text-[var(--color-warn)]`} disabled={blocks.length <= ids.length}
                 onClick={() => { setMenu(null); deleteChosen(ids); }}>
-                <Trash2 size={13} />{t("speech.deleteChosen", { n: ids.length })}
+                <Trash2 size={13} />{t("speech.deleteChosen", { n: countText(ids.length) })}
               </button>
             </div>
           </>

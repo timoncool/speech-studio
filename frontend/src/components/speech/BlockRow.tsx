@@ -23,7 +23,7 @@ import Hint, { Tip } from "../Hint";
 /** A click that lands on one of these belongs to the control, not to the row's empty space: the row only moves its
  * panel to it. The voice list's options are divs portaled out of the row, so the roles carry them like the tag name does
  * the row's own controls. */
-const ROW_CONTROLS = "input, textarea, button, a, select, summary, [contenteditable='true'], [role='option'], [role='listbox']";
+const ROW_CONTROLS = "input, textarea, button, a, select, summary, label, [contenteditable='true'], [role='option'], [role='listbox']";
 
 const STATE_DOT: Record<BlockState | "rendering", string> = {
   pending: "bg-[var(--color-muted)]",
