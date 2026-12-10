@@ -226,10 +226,10 @@ pub fn span(text: &str, check: &Check, duration: f64, from: usize, to: usize) ->
         matched.iter().filter(|(i, _, _)| *i > last_expected).map(|(_, j, _)| tokens[h[*j].token].0).fold(duration, f64::min)
     };
     // the selection takes the last spoken word: the tail of the take after it goes too, terminal punctuation or not — but
-    // a pause the unselected text after it still asks for stays
-    let after_last: String = text.chars().skip(e[e.len() - 1].2).collect();
-    let asks_pause = crate::text::markup::pieces(&after_last).iter().any(|p| matches!(p, crate::text::markup::Piece::Pause(_)));
-    let reaches_end = selected.contains(&(e.len() - 1)) && !asks_pause;
+    // the sounds the unselected text after the selection still asks for stay: a pause, an engine sound, a word
+    let suffix: String = text.chars().skip(to).collect();
+    let silent_suffix = !suffix.chars().any(|c| c.is_alphanumeric() || matches!(c, '<' | '[' | '*' | '+'));
+    let reaches_end = selected.contains(&(e.len() - 1)) && silent_suffix;
     let (first_start, _) = tokens[h[first].token];
     let (_, last_end) = tokens[h[last].token];
     let from_s = if first_unheard {
@@ -530,6 +530,13 @@ mod tests {
         // a pause the unselected text still asks for keeps its sound
         let (_, z) = time("Hi. [pause 500]", &c, 2.0, 0, 3);
         assert!((z - 0.68).abs() < 0.01, "the requested pause stays with the take: {z}");
+        // selecting the pause too replaces its sound as well
+        let (_, z) = time("Hi. [pause 500]", &c, 2.0, 0, "Hi. [pause 500]".chars().count());
+        assert_eq!(z, 2.0, "the whole selection goes, the pause included: {z}");
+        // a sound tag after the selection is heard and stays
+        let c = check(&[("hello", 0.1, 0.6)], true, &[]);
+        let (_, z) = time("Hello <|sfx:laughter|>", &c, 2.0, 0, 5);
+        assert!((z - 0.68).abs() < 0.01, "the unselected laugh keeps its sound: {z}");
     }
 
     #[test]

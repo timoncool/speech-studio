@@ -1840,18 +1840,19 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     let piece_secs = piece.len() as f64 / sr as f64;
     let edits = [take_fix::Edit::Revoice { sentence: 0, from: a, to: z }];
     let out = take_fix::splice(&x, sr, &edits, &BTreeMap::from([(0usize, piece)]));
-    // a take trimmed at its edges keeps that trim: its ends move with the splice's length change
-    let cut = take_fix::cut_after_splice(old.cut, a, z, piece_secs, out.len() as f64 / sr as f64 - x.len() as f64 / sr as f64);
+    // a take trimmed at its edges keeps that trim: its ends move with the splice's length change; the trim the block has
+    // now is taken under the commit lock, since another window may have moved the edges while the phrase was voiced
+    let delta = out.len() as f64 / sr as f64 - x.len() as f64 / sr as f64;
+    let fit_cut = take_fix::cut_after_splice(old.cut, a, z, piece_secs, delta);
     // a longer phrase can take the block out of its cue: fit the take that comes out, measured over the part the trim
     // keeps rather than over the audio it hides
     let out_secs = out.len() as f64 / sr as f64;
-    let clip = cut.map_or(out_secs, |[a, z]| (z.min(out_secs) - a.max(0.0)).max(0.05));
+    let clip = fit_cut.map_or(out_secs, |[a, z]| (z.min(out_secs) - a.max(0.0)).max(0.05));
     // the take's audio may already be accelerated: only the rest of the configured cap is left to this fit, and the saved
     // stretch is the accumulated one
     let already = old.fit_stretch.max(1.0);
     let fitted = fit_to_cue_clip(&project, &b, out, clip, already)?;
     let stretch = fitted.stretch;
-    let cut = cut.map(|[a, z]| [a / stretch, z / stretch]);
     let out = fitted.samples;
     let n = crate::speech::edit(&p.workspace, pid, |fresh| -> Result<u32, String> {
         // the key names the text, voice, direction, engine and params the take was voiced with: any of them changed
@@ -1867,6 +1868,9 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
         // the key names the text: it is taken for the corrected phrase before the block holds it, so a take write that
         // fails leaves the block with the text and take it had
         let key = key_for_text(p, fresh, &probe, &new_text);
+        // the trim the block has now: another window may have moved the take's edges while the phrase was voiced
+        let current_cut = probe.takes.iter().find(|t| t.n == old.n).and_then(|t| t.cut);
+        let cut = take_fix::cut_after_splice(current_cut, a, z, piece_secs, delta).map(|[a, z]| [a / stretch, z / stretch]);
         let n = add_take(fresh, p, pid, id, &old, &out, sr, key, "fragment", new_text.clone(), Some(&voiced.flawed), !replaced_all)?;
         let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
         block.text = new_text.clone();
@@ -1875,6 +1879,9 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
             take.fit_stretch = already * fitted.stretch;
             take.fit_lead = fitted.lead;
             take.fit_over = fitted.over;
+            if replaced_all {
+                fresh_synthesis(take, &voiced);
+            }
         }
         Ok(n)
     })??;
@@ -1990,6 +1997,20 @@ fn add_take(fresh: &mut SpeechProject, p: &SpeechPaths, pid: &str, id: &str, old
     }
     Ok(n)
 }
+/// Write the synthesis the replacement phrase was made with onto the take that replaced the whole source: history and
+/// repeat read the seed and the sampling here, and the old take's (or an imported recording's empty) values would lie.
+fn fresh_synthesis(take: &mut Take, voiced: &Take) {
+    take.seed = voiced.seed;
+    take.temperature = voiced.temperature;
+    take.top_k = voiced.top_k;
+    take.top_p = voiced.top_p;
+    take.max_tokens = voiced.max_tokens;
+    take.synth_secs = voiced.synth_secs;
+    take.retried = voiced.retried.clone();
+    take.first_ms = voiced.first_ms;
+    take.heard_ms = voiced.heard_ms;
+}
+
 /// A take of block `id` by each side of a blind comparison: the engine and voice set on a copy of the block, the take
 /// kept beside the others and the active one left as it was; the answer is the take of each side in order.
 pub fn ab_takes(p: &SpeechPaths, pid: &str, id: &str, sides: &[sp::AbSide], progress: &dyn Fn(Value)) -> Result<Value, String> {
@@ -2849,6 +2870,16 @@ mod tests {
         let more = fit_to_cue_clip(&project, &block, long, 1.8, 1.25).unwrap();
         assert_eq!(more.stretch, 1.0, "1.25 of the 1.2 cap is spent already");
         assert!(more.over, "the cue cannot take another unit without passing the cap");
+    }
+
+    #[test]
+    fn a_whole_take_replacement_carries_its_own_synthesis() {
+        let mut take = Take { n: 2, seed: 1, temperature: 0.1, top_k: 3, top_p: 0.2, max_tokens: 4, synth_secs: 5.0, retried: vec!["old".into()], first_ms: Some(7), heard_ms: Some(8), ..Default::default() };
+        let voiced = Take { seed: 11, temperature: 0.7, top_k: 30, top_p: 0.9, max_tokens: 64, synth_secs: 1.5, retried: vec!["fit".into()], first_ms: Some(70), heard_ms: Some(80), ..Default::default() };
+        fresh_synthesis(&mut take, &voiced);
+        assert_eq!((take.seed, take.temperature, take.top_k, take.top_p, take.max_tokens, take.synth_secs), (11, 0.7, 30, 0.9, 64, 1.5));
+        assert_eq!(take.retried, vec!["fit".to_string()]);
+        assert_eq!((take.first_ms, take.heard_ms), (Some(70), Some(80)));
     }
 
     #[test]
