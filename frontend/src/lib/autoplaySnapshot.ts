@@ -55,7 +55,7 @@ export function withLiveBlocks(snapshot: SpeechProject, live: SpeechProject, ids
  * a history step is the run's local data change only when one of these differs, while a note or a marker does not. */
 const RUN_FIELDS = [
   "active", "pinned", "hidden", "pause_ms", "voice", "fx", "mix", "takes", "cut_previous", "start", "end",
-  "lang", "speaker", "engine", "params", "direction", "own_ref", "review",
+  "lang", "speaker", "engine", "params", "direction", "own_ref", "review", "text",
 ] as const;
 
 /** The takes a local edit can reshape: a trim moves the kept edges, a take choice or a new take changes the list. */

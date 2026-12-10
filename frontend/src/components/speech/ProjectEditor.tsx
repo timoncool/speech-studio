@@ -138,12 +138,13 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   useEffect(() => { editedIdsRef.current = editedIds; }, [editedIds]);
   // The local edits the reader makes, numbered so a voicing run can tell the edits it must ride along from the takes its
   // own reloads bring: only a local edit is numbered here. The before/after pair comes from the shared edit/history path,
-  // so an edit made through any dialog or bulk action is numbered too.
+  // so an edit made through any dialog or bulk action is numbered too. The count is a reference: an overlapping run's
+  // early return must not switch the tracking off while another run is still awaiting its job or completion read.
   const localEditSeq = useRef(0);
   const localEdits = useRef(new Map<string, number>());
-  // Whether the numbering is needed now: a run in flight or the snapshot it installed. Ordinary editing before a run is
-  // flushed before the completion read, so it does not have to walk the book for every change.
-  const trackLocalEdits = useRef(false);
+  // How many voicing runs are outstanding: the numbering is needed while one is, or while its snapshot owns playback.
+  // Ordinary editing before a run is flushed before the completion read, so it does not have to walk the book for it.
+  const trackedRuns = useRef(0);
   useEffect(() => { latestProject.current = project; latestJob.current = job; savingNow.current = saving; }, [project, job, saving]);
   // The player's setting is read before the editor's error state: a window whose storage refuses the read says why in
   // that state, and the setting then lasts for the session rather than being quietly off.
@@ -878,7 +879,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     // reaches the window through the job's own reloads and is never numbered here, so an intermediate take cannot be
     // mistaken for the reader's edit of the final one.
     const editsFrom = localEditSeq.current;
-    trackLocalEdits.current = true;
+    trackedRuns.current += 1;
     setJobError(null);
     try {
       const provider = project ? CLOUD_ENGINE_NAMES[project.settings.engine] : undefined;
@@ -957,7 +958,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       const mend = e instanceof ApiError ? NOT_READY_SETTINGS[e.code] : undefined;
       if (mend) openSettings(mend);
       if (e instanceof ApiError && e.code === "no_model") setSettings(true);
-    } finally { runPending.current = false; trackLocalEdits.current = false; setJob(null); }
+    } finally { runPending.current = false; trackedRuns.current = Math.max(0, trackedRuns.current - 1); setJob(null); }
   };
   /** A voicing of this project started elsewhere (the agent, another window) is followed here as if started here. */
   const adoptJob = useCallback((id: string) => {
@@ -1279,7 +1280,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   // changed are numbered here, so a run's read and its queue see the local change while a job's reload never does.
   useEffect(() => {
     localChange.current = (before, after) => {
-      if (!trackLocalEdits.current && !autoplayFresh.current) return;
+      if (!trackedRuns.current && !autoplayFresh.current) return;
       const ids = [...changedBlocks(before, after)];
       if (ids.length) noteLocalEdit(...ids);
     };
