@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use crate::speech::{project as sp, text as stx};
 use crate::speech::project::{Block, SpeechProject, Take};
 use crate::speech::text::Piece;
+use crate::speech::take_fix;
 use crate::engines::tts_host;
 use super::preparation::{self, opts as prep_opts};
 
@@ -57,6 +58,8 @@ fn load(p: &SpeechPaths, engine: &str, voice: Option<&str>, lang: &str) -> Resul
         tts_host::qwen(&p.models_root, clones, engine == crate::engines::qwen_tts::ENGINE_STRESS)?;
     } else if engine == crate::engines::audio8::ENGINE {
         tts_host::audio8(&p.repo_root, &p.models_root)?;
+    } else if engine == crate::engines::voxcpm::ENGINE {
+        tts_host::voxcpm(&p.repo_root, &p.models_root)?;
     } else if engine == "higgs" {
         tts_host::higgs(&p.repo_root, &p.models_root)?;
     }
@@ -83,12 +86,50 @@ fn preset_of<'a>(engine: &str, voice: Option<&'a str>) -> Option<&'a str> {
 
 /// Ключи синтеза всех блоков проекта при нынешних голосах и настройках.
 pub fn keys(p: &SpeechPaths, project: &SpeechProject) -> BTreeMap<String, String> {
-    let limit = ref_limit(&p.models_root);
+    keys_with_voice_tag(p, project, crate::speech::voice_tag)
+}
+
+pub(super) fn keys_with_voice_tag(
+    p: &SpeechPaths,
+    project: &SpeechProject,
+    voice_tag: impl Fn(&Path, Option<&str>) -> String,
+) -> BTreeMap<String, String> {
     let entries = dictionary(p, project);
+    keys_for_blocks(p, project, project.blocks(), &entries, voice_tag)
+}
+
+pub(super) fn keys_for_listing(
+    p: &SpeechPaths,
+    project: &SpeechProject,
+    global: &[crate::text::pron_dict::Entry],
+) -> BTreeMap<String, String> {
+    let blocks = project.blocks().filter(|b| !b.hidden && b.review != "approved" && b.active.is_some());
+    if project.dictionary.is_empty() {
+        keys_for_blocks(p, project, blocks, global, crate::speech::voice_tag)
+    } else {
+        let mut entries = project.dictionary.clone();
+        entries.extend_from_slice(global);
+        keys_for_blocks(p, project, blocks, &entries, crate::speech::voice_tag)
+    }
+}
+
+fn keys_for_blocks<'a>(
+    p: &SpeechPaths,
+    project: &SpeechProject,
+    blocks: impl Iterator<Item = &'a Block>,
+    entries: &[crate::text::pron_dict::Entry],
+    voice_tag: impl Fn(&Path, Option<&str>) -> String,
+) -> BTreeMap<String, String> {
+    let mut blocks = blocks.peekable();
+    if blocks.peek().is_none() {
+        return BTreeMap::new();
+    }
+    let limit = ref_limit(&p.models_root);
+    let compiled = crate::text::pron_dict::compiled(entries);
+    let stress_model = crate::engines::stress::omograph_model(&p.models_root);
     let mut tags: BTreeMap<(String, Option<String>), String> = BTreeMap::new();
     let mut engines: BTreeMap<String, String> = BTreeMap::new();
-    project
-        .blocks()
+    blocks
         .map(|b| {
             let voice = project.voice_of(b);
             let own = project.engine_of(b);
@@ -97,54 +138,43 @@ pub fn keys(p: &SpeechPaths, project: &SpeechProject) -> BTreeMap<String, String
                 .entry((own.to_string(), voice.clone()))
                 .or_insert_with(|| match preset_of(own, voice.as_deref()) {
                     Some(preset) => format!("preset:{preset}"),
-                    None => crate::speech::voice_tag(&p.voices_dir, voice.as_deref()),
+                    None => voice_tag(&p.voices_dir, voice.as_deref()),
                 })
                 .clone();
-            let prep = preparation::fingerprint(&b.text, &prep_opts(p, project, project.lang_of(b), own, voice.as_deref(), &entries, sp::stress_applies(project, b, &b.text)));
-            // движок дообрабатывает фразу адаптером после подготовки: ревизия адаптера тоже меняет звук
-            let adapter = adapter_revision(own);
-            let prep = if adapter.is_empty() { prep } else { format!("{prep}|{adapter}") };
-            (b.id.clone(), sp::synth_key(project, b, &tag, &engine, limit, &prep))
+            let opts = prep_opts(p, project, project.lang_of(b), own, voice.as_deref(), entries, project.settings.auto_stress);
+            let prep = preparation::batch_fingerprint(&b.text, &opts, &compiled, &stress_model);
+            let current = sp::synth_key(project, b, &tag, &engine, limit, &prep);
+            let key = preserved_legacy_key(project, b, &tag, &engine, limit, &prep, &opts).unwrap_or(current);
+            (b.id.clone(), key)
         })
         .collect()
 }
 
-/// The synthesis key this block would have if its text were `text`, everything else of the project kept as it is. A
-/// fragment or an imported recording is written keyed for the corrected text before the block holds that text, so a
-/// failed write cannot leave a corrected script beside a take of the old one.
-pub(crate) fn key_for_text(p: &SpeechPaths, project: &SpeechProject, b: &Block, text: &str) -> String {
-    let mut probe = b.clone();
-    probe.text = text.to_string();
-    let limit = ref_limit(&p.models_root);
-    let entries = dictionary(p, project);
-    let voice = project.voice_of(&probe);
-    let own = project.engine_of(&probe);
-    let engine = engine_tag(p, project, own);
-    let tag = match preset_of(own, voice.as_deref()) {
-        Some(preset) => format!("preset:{preset}"),
-        None => crate::speech::voice_tag(&p.voices_dir, voice.as_deref()),
-    };
-    let prep = preparation::fingerprint(&probe.text, &prep_opts(p, project, project.lang_of(&probe), own, voice.as_deref(), &entries, sp::stress_applies(project, &probe, &probe.text)));
-    let adapter = adapter_revision(own);
-    let prep = if adapter.is_empty() { prep } else { format!("{prep}|{adapter}") };
-    sp::synth_key(project, &probe, &tag, &engine, limit, &prep)
-}
-
-/// Ревизия того, что движок делает с фразой после подготовки: адаптер снимает разметку, которой движок не понимает.
-/// Он меняет звучание, не меняя отпечатка подготовки, поэтому ревизия входит в ключ синтеза и отменяет дубли,
-/// озвученные по прежним правилам; у движков, чей адаптер не менялся, она пуста — их ключи остаются прежними.
-fn adapter_revision(engine: &str) -> &'static str {
-    match engine {
-        // Drama 3: ремарка в скобках — указание, а не речь; до этой ревизии она читалась как слова.
-        crate::engines::models::DRAMA_TTS => "drama3-remark-v1",
-        _ => "",
+fn preserved_legacy_key(
+    project: &SpeechProject,
+    block: &Block,
+    tag: &str,
+    engine: &str,
+    limit: f64,
+    prep: &str,
+    opts: &preparation::Opts<'_>,
+) -> Option<String> {
+    let take = block.active.and_then(|n| block.takes.iter().find(|take| take.n == n))?;
+    if take.spoken.trim().is_empty() {
+        return None;
     }
+    let legacy = sp::synth_key_v1(project, block, tag, engine, limit, prep);
+    if take.key != legacy {
+        return None;
+    }
+    let prepared = preparation::prepare(&block.text, opts).ok()?;
+    (stx::visible(&prepared.engine_text) == take.spoken).then_some(legacy)
 }
 
 struct KeyCache {
     settings: String,
-    entries: String,
-    blocks: std::collections::HashMap<String, (String, String)>,
+    entries: u64,
+    blocks: std::sync::Arc<std::collections::HashMap<String, (String, String)>>,
 }
 
 /// How many projects keep their keys: the window walks a handful of books in a row.
@@ -158,6 +188,7 @@ fn keys_cache() -> &'static std::sync::Mutex<Vec<(String, KeyCache)>> {
 /// Keeps the answer just read and forgets the one read longest ago. The newest answer must stay: a fifth project that
 /// pushed itself out at once would walk all its blocks on every read again.
 fn remember_keys(cache: &mut Vec<(String, KeyCache)>, id: String, entry: KeyCache) {
+    cache.retain(|(key, _)| *key != id);
     cache.push((id, entry));
     while cache.len() > KEYS_CACHE_PROJECTS {
         cache.remove(0);
@@ -179,16 +210,14 @@ pub fn keys_cached(p: &SpeechPaths, project: &SpeechProject) -> BTreeMap<String,
     // fingerprint of a Russian block, so a download or a removal has to invalidate the cached keys too.
     let stress_model = crate::engines::stress::omograph_model(&p.models_root);
     let settings_sig = format!("{selection}\u{1f}{stress_model}\u{1f}{}", serde_json::to_string(&project.settings).unwrap_or_default());
-    let entries_sig = serde_json::to_string(&entries).unwrap_or_default();
+    let compiled = crate::text::pron_dict::compiled(&entries);
+    let entries_sig = compiled.content_key();
     let id = format!("{}|{}|{}|{}", p.workspace.display(), project.kind, project.created, project.name);
-    let mut cache = keys_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let known = cache
-        .iter()
-        .position(|(key, _)| *key == id)
-        .map(|at| cache.remove(at))
-        .filter(|(_, entry)| entry.settings == settings_sig && entry.entries == entries_sig)
-        .map(|(_, entry)| entry.blocks)
-        .unwrap_or_default();
+    let known = {
+        let cache = keys_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        cache.iter().find(|(key, entry)| *key == id && entry.settings == settings_sig && entry.entries == entries_sig)
+            .map(|(_, entry)| entry.blocks.clone())
+    };
     let mut tags: BTreeMap<(String, Option<String>), String> = BTreeMap::new();
     let mut engines: BTreeMap<String, String> = BTreeMap::new();
     let mut out = BTreeMap::new();
@@ -207,22 +236,40 @@ pub fn keys_cached(p: &SpeechPaths, project: &SpeechProject) -> BTreeMap<String,
         // The key without what preparation adds: cheap, and it says whether the block's sound inputs changed at all.
         // The raw text joins it: preparation matches the dictionary rules against the untrimmed text, so a leading space
         // can change what is spoken while the trimmed text the key hashes stays the same.
-        let inputs = format!("{}\u{1f}{}", sp::synth_key(project, b, &tag, &engine, limit, ""), b.text);
-        let key = match known.get(&b.id) {
+        let active_signature = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n)).map_or_else(String::new, |take| format!("{}:{}:{}", take.n, take.key, take.spoken));
+        let inputs = format!("{}\u{1f}{}\u{1f}{active_signature}", sp::synth_key(project, b, &tag, &engine, limit, ""), b.text);
+        let key = match known.as_ref().and_then(|blocks| blocks.get(&b.id)) {
             Some((before, key)) if *before == inputs => key.clone(),
             _ => {
-                let prep = preparation::fingerprint(&b.text, &prep_opts(p, project, project.lang_of(b), own, voice.as_deref(), &entries, sp::stress_applies(project, b, &b.text)));
-                // движок дообрабатывает фразу адаптером после подготовки: ревизия адаптера тоже меняет звук
-                let adapter = adapter_revision(own);
-                let prep = if adapter.is_empty() { prep } else { format!("{prep}|{adapter}") };
-                sp::synth_key(project, b, &tag, &engine, limit, &prep)
+                let opts = prep_opts(p, project, project.lang_of(b), own, voice.as_deref(), &entries, project.settings.auto_stress);
+                let prep = preparation::batch_fingerprint(&b.text, &opts, &compiled, &stress_model);
+                let current = sp::synth_key(project, b, &tag, &engine, limit, &prep);
+                preserved_legacy_key(project, b, &tag, &engine, limit, &prep, &opts).unwrap_or(current)
             }
         };
         stored.insert(b.id.clone(), (inputs, key.clone()));
         out.insert(b.id.clone(), key);
     }
-    remember_keys(&mut cache, id, KeyCache { settings: settings_sig, entries: entries_sig, blocks: stored });
+    let mut cache = keys_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    remember_keys(&mut cache, id, KeyCache { settings: settings_sig, entries: entries_sig, blocks: stored.into() });
     out
+}
+
+/// The key `keys` gives block `b` if its text were `text`: the voice, direction, engine, params and preparation of the
+/// project as they are. A take written before the corrected text is in the project can carry the key naming that text.
+pub(crate) fn key_for_text(p: &SpeechPaths, project: &SpeechProject, b: &Block, text: &str) -> String {
+    let mut probe = b.clone();
+    probe.text = text.to_string();
+    let voice = project.voice_of(&probe);
+    let own = project.engine_of(&probe);
+    let tag = match preset_of(own, voice.as_deref()) {
+        Some(preset) => format!("preset:{preset}"),
+        None => crate::speech::voice_tag(&p.voices_dir, voice.as_deref()),
+    };
+    let engine = engine_tag(p, project, own);
+    let entries = dictionary(p, project);
+    let prep = preparation::synthesis_fingerprint(&probe.text, &prep_opts(p, project, project.lang_of(&probe), own, voice.as_deref(), &entries, project.settings.auto_stress));
+    sp::synth_key(project, &probe, &tag, &engine, ref_limit(&p.models_root), &prep)
 }
 
 /// Renames a library voice (`rename` moves its files) and the Speech projects that speak with it follow: they name
@@ -366,13 +413,16 @@ fn synth_block_cloud(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Bl
         (model, voice)
     };
     let entries = dictionary(p, project);
-    let stress = sp::stress_applies(project, b, &b.text);
-    let prepared = match spoken {
-        Some(_) => None,
-        None => Some(preparation::prepare(&b.text, &prep_opts(p, project, project.lang_of(b), project.engine_of(b), Some(voice.as_str()), &entries, stress)).map_err(|e| t!("stress-failed", detail = e))?),
-    };
-    let text = spoken.map(str::to_string).or_else(|| prepared.as_ref().map(|p| p.text.clone())).ok_or_else(|| t!("speech-block-silent"))?;
+    let stress = project.settings.auto_stress && crate::engines::stress::is_russian(&b.text, project.lang_of(b));
     let lang = crate::text::prep::block_lang(&b.text, project.lang_of(b));
+    let (text, spoken, ignored) = match spoken {
+        Some(text) => (text.to_string(), stx::visible(&cloud_say(text, &lang, project.engine_of(b))), Value::Null),
+        None => {
+            let prepared = preparation::prepare(&b.text, &prep_opts(p, project, project.lang_of(b), project.engine_of(b), Some(voice.as_str()), &entries, stress)).map_err(|e| t!("stress-failed", detail = e))?;
+            let spoken = stx::visible(&prepared.engine_text);
+            (prepared.text, spoken, json!(prepared.ignored))
+        }
+    };
     let (mut out, mut rate, started) = (Vec::new(), 1.0f64, std::time::Instant::now());
     let (mut cost, mut estimate) = (None::<f64>, None::<f64>);
     let live = crate::speech::live::Phrase::begin(pid, &b.id);
@@ -418,7 +468,7 @@ fn synth_block_cloud(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Bl
     let fitted = fit_to_cue(project, b, out)?;
     let tidy = crate::audio::trim::tidy(&fitted.samples, SR).samples.len() as f64 / SR as f64;
     let tidy_pauses = project.settings.tidy_pauses.then(|| {
-        if crate::text::markup::has_explicit_pause(&b.text) {
+        if crate::text::markup::has_explicit_pause(&text) {
             crate::audio::trim::tidy_keeping_pauses(&fitted.samples, SR).samples.len() as f64 / SR as f64
         } else {
             tidy
@@ -433,9 +483,12 @@ fn synth_block_cloud(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Bl
         tidy: Some(tidy),
         tidy_pauses,
         text: b.text.clone(),
+        spoken,
         direction: b.direction.clone(),
-        // the pauses this synthesis inserted between the phrases: its sound carries them, and the check subtracts them
-        inserted_silence: Some(stx::written_pause(&b.text).inserted_s),
+        // the pauses this synthesis inserted between the phrases: its sound carries them, and the check subtracts them -
+        // scaled with the sound when cue fitting retimed the whole waveform
+        inserted_silence: Some(inserted_pauses_after_fit(&text, fitted.stretch).0),
+        inserted_silence_inner: Some(inserted_pauses_after_fit(&text, fitted.stretch).1),
         voice: voice.clone(),
         engine: format!("{provider}:{model}"),
         fit_stretch: fitted.stretch,
@@ -450,7 +503,7 @@ fn synth_block_cloud(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Bl
     };
     time_aloud(&live, &take);
     live.end(true);
-    Ok((fitted.samples, prepared.as_ref().map(|p| serde_json::to_value(&p.ignored).unwrap_or(Value::Null)).unwrap_or(Value::Null), take))
+    Ok((fitted.samples, ignored, take))
 }
 
 /// Gemini: фразы всех блоков задачи, которые будут озвучены, заранее в кэш — обычными запросами в несколько потоков
@@ -463,17 +516,17 @@ fn google_prefetch(p: &SpeechPaths, pid: &str, ids: &[String], force: bool, take
     let mut keys = keys(p, &project);
     let mut phrases = Vec::new();
     for b in project.blocks().filter(|b| ids.contains(&b.id) && project.engine_of(b) == "google") {
-        let state = sp::status(b, &keys.remove(&b.id).unwrap_or_default());
+        let state = sp::status(&project, b, &keys.remove(&b.id).unwrap_or_default());
         if state == "skipped" || (!force && state == "ready") {
             continue;
         }
         let stress = sp::stress_applies(&project, b, &b.text);
         let prepared = preparation::prepare(&b.text, &prep_opts(p, &project, project.lang_of(b), project.engine_of(b), Some(g.voice.as_str()), &entries, stress)).map_err(|e| t!("stress-failed", detail = e))?;
-        let lang = crate::text::prep::block_lang(&b.text, project.lang_of(b));
+        let lang = crate::text::prep::block_lang(&b.text, project.lang_of(&b));
         let first = b.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
         for piece in stx::pieces(&prepared.text) {
             if let Piece::Say(text) = piece {
-                let say = cloud_say(&text, &lang, project.engine_of(b));
+                let say = cloud_say(&text, &lang, project.engine_of(&b));
                 if !say.trim().is_empty() {
                     for n in first..first + takes.max(1) {
                         phrases.push(crate::app::google::Want { text: say.clone(), style: b.direction.trim().to_string(), n });
@@ -488,35 +541,25 @@ fn google_prefetch(p: &SpeechPaths, pid: &str, ids: &[String], force: bool, take
     crate::app::google::prefetch(&p.repo_root, &p.models_root, &p.workspace.join(pid), pid, &g, &phrases, progress).map(|_| ())
 }
 
-fn synth_block(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Block, n: u32) -> Result<(Vec<f32>, Value, Take), String> {
-    synth_block_spoken(p, pid, project, b, n, None)
-}
-
 /// `spoken` — the prepared text to voice instead of the block's own preparation (a fragment's phrase prepared with its
 /// block's context); `None` prepares the block as it is.
-fn synth_block_spoken(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Block, n: u32, spoken: Option<&str>) -> Result<(Vec<f32>, Value, Take), String> {
+fn synth_block(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Block, n: u32, spoken: Option<&str>) -> Result<(Vec<f32>, Value, Take), String> {
     if crate::engines::is_cloud(project.engine_of(b)) {
         return synth_block_cloud(p, pid, project, b, n, spoken);
     }
-    synth_block_with_spoken(p, pid, project, b, n, &dictionary(p, project), spoken)
+    synth_block_with(p, pid, project, b, n, &dictionary(p, project), spoken)
 }
 
 /// A block voiced locally with these dictionary rules.
-fn synth_block_with(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Block, n: u32, entries: &[crate::text::pron_dict::Entry]) -> Result<(Vec<f32>, Value, Take), String> {
-    synth_block_with_spoken(p, pid, project, b, n, entries, None)
-}
-
-fn synth_block_with_spoken(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Block, n: u32, entries: &[crate::text::pron_dict::Entry], spoken: Option<&str>) -> Result<(Vec<f32>, Value, Take), String> {
+fn synth_block_with(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Block, n: u32, entries: &[crate::text::pron_dict::Entry], spoken: Option<&str>) -> Result<(Vec<f32>, Value, Take), String> {
     let own = project.engine_of(b);
     let drama = own == crate::engines::models::DRAMA_TTS;
     let manifest = crate::engines::get(own);
     let presets: Vec<&str> = manifest.as_ref().map(|m| m.presets.iter().map(|p| p.id).collect()).unwrap_or_default();
     let voice = project.voice_of(b);
-    if drama && voice.is_none() {
-        return Err(t!("drama-needs-voice"));
-    }
-    if own == crate::engines::qwen_tts::ENGINE_STRESS && voice.is_none() {
-        return Err(t!("render-qwen-stress-needs-voice"));
+    let own_ref_file = b.own_ref.as_ref().filter(|r| !r.file.is_empty());
+    if lacks_a_voice(own, voice.as_deref(), own_ref_file.is_some()) {
+        return Err(if own == crate::engines::models::DRAMA_TTS { t!("drama-needs-voice") } else { t!("render-qwen-stress-needs-voice") });
     }
     // an engine with its own voices speaks one of them; a library voice there is cloned when the engine clones,
     // otherwise named, not quietly swapped
@@ -531,7 +574,7 @@ fn synth_block_with_spoken(p: &SpeechPaths, pid: &str, project: &SpeechProject, 
     let limit = if own == crate::engines::qwen_tts::ENGINE_STRESS { ref_limit(&p.models_root).min(crate::engines::qwen_tts::STRESS_REF_SECS) } else { ref_limit(&p.models_root) };
     let clones = preset.is_none();
     let continues = manifest.as_ref().is_some_and(|m| m.continuation);
-    let own_ref = b.own_ref.as_ref().filter(|r| clones && !r.file.is_empty());
+    let own_ref = own_ref_file.filter(|_| clones);
     let continued = sp::continuation_source(project, b).filter(|(_, t)| own_ref.is_none() && clones && continues && t.duration > 0.5 && t.duration <= limit + 0.5);
     if let (None, None, Some(v)) = (own_ref, &continued, voice.as_deref().filter(|_| clones)) {
         let vp = crate::voices::VoicePaths { repo_root: p.repo_root.clone(), models_root: p.models_root.clone(), voices_dir: p.voices_dir.clone() };
@@ -543,7 +586,7 @@ fn synth_block_with_spoken(p: &SpeechPaths, pid: &str, project: &SpeechProject, 
     }
     let reference = match (own_ref, continued, voice.as_deref().filter(|_| clones)) {
         (Some(r), _, _) => Some(own_reference(&p.workspace.join(pid), r, limit)?),
-        (None, Some((src, take)), _) => Some(continuation_ref(&takes_dir(p, pid), take, &take_transcript(p, project, src, take, entries)?)?),
+        (None, Some((_, take)), _) => Some(continuation_ref(&takes_dir(p, pid), take, take.spoken.trim())?),
         (None, None, Some(v)) => Some(crate::voices::prepare_reference(&p.voices_dir, v, limit, n)?),
         (None, None, None) => None,
     };
@@ -581,12 +624,19 @@ fn synth_block_with_spoken(p: &SpeechPaths, pid: &str, project: &SpeechProject, 
         params.seed_mode = "fixed".into();
         params.seed = seed % tts_host::SEED_RANGE;
     }
-    let stress = sp::stress_applies(project, b, &b.text);
-    let prepared = match spoken {
-        Some(_) => None,
-        None => Some(preparation::prepare(&b.text, &prep_opts(p, project, project.lang_of(b), own, voice.as_deref(), entries, stress)).map_err(|e| t!("stress-failed", detail = e))?),
+    let stress = project.settings.auto_stress && crate::engines::stress::is_russian(&b.text, project.lang_of(b));
+    let prepared = if spoken.is_none() {
+        Some(preparation::prepare(&b.text, &prep_opts(p, project, project.lang_of(b), own, voice.as_deref(), entries, stress)).map_err(|e| t!("stress-failed", detail = e))?)
+    } else {
+        None
     };
-    let text = spoken.map(str::to_string).or_else(|| prepared.as_ref().map(|p| p.text.clone())).ok_or_else(|| t!("speech-block-silent"))?;
+    let (text, spoken) = match prepared.as_ref() {
+        Some(prepared) => (prepared.text.as_str(), stx::visible(&prepared.engine_text)),
+        None => {
+            let text = spoken.ok_or_else(|| t!("speech-block-silent"))?;
+            (text, stx::visible(&stx::for_engine(text, lang, own).0))
+        }
+    };
     let max_chars = manifest.as_ref().map_or(usize::MAX, |m| m.max_chars.max(1));
     let speeds = manifest.as_ref().is_some_and(|m| m.params.iter().any(|s| s.key == "speed"));
     if let Some(ahead) = tempo_ahead(project, b).filter(|_| speeds) {
@@ -613,7 +663,10 @@ fn synth_block_with_spoken(p: &SpeechPaths, pid: &str, project: &SpeechProject, 
                 Piece::Rate(r) => rate = r,
                 Piece::Say(text) => {
                     let retimed = (rate - 1.0).abs() > 1e-3;
-                    let (say, ig) = stx::for_engine(&text, lang, own);
+                    let (say, ig) = match prepared.as_ref() {
+                        Some(prepared) => stx::engine_say(prepared, &text, lang, own),
+                        None => stx::for_engine(&text, lang, own),
+                    };
                     ignored.accent |= ig.accent;
                     ignored.phonemes |= ig.phonemes;
                     ignored.stress |= ig.stress;
@@ -646,6 +699,9 @@ fn synth_block_with_spoken(p: &SpeechPaths, pid: &str, project: &SpeechProject, 
                             recommended: &recommended,
                             fresh_seed: fresh.wrapping_add(salt).wrapping_add(k as u64).wrapping_add((j as u64) << 32),
                             live: live.filter(|_| !retimed).cloned(),
+                            operation: "project-block-render",
+                            phrase_index: j + 1,
+                            phrase_count: cut.len(),
                         };
                         let s = tts_host::synth(&engine, &req)?;
                         if (k == 0 && j == 0) || seed == 0 {
@@ -705,7 +761,7 @@ fn synth_block_with_spoken(p: &SpeechPaths, pid: &str, project: &SpeechProject, 
     let out = fitted.samples;
     let tidy = crate::audio::trim::tidy(&out, SR).samples.len() as f64 / SR as f64;
     let tidy_pauses = project.settings.tidy_pauses.then(|| {
-        if crate::text::markup::has_explicit_pause(&b.text) {
+        if crate::text::markup::has_explicit_pause(&text) {
             crate::audio::trim::tidy_keeping_pauses(&out, SR).samples.len() as f64 / SR as f64
         } else {
             tidy
@@ -723,8 +779,11 @@ fn synth_block_with_spoken(p: &SpeechPaths, pid: &str, project: &SpeechProject, 
         tidy: Some(tidy),
         tidy_pauses,
         text: b.text.clone(),
+        spoken,
         direction: b.direction.clone(),
-        inserted_silence: Some(stx::written_pause(&b.text).inserted_s),
+        // the pauses are carried in fitted-audio seconds: cue fitting may have retimed the whole waveform
+        inserted_silence: Some(inserted_pauses_after_fit(&text, fitted.stretch).0),
+        inserted_silence_inner: Some(inserted_pauses_after_fit(&text, fitted.stretch).1),
         top_k: params.top_k,
         top_p: params.top_p,
         max_tokens: params.max_tokens,
@@ -775,6 +834,14 @@ fn cue_slot(project: &SpeechProject, b: &Block) -> Option<(dub_core::fit::Slot, 
     Some((dub_core::fit::slot(start, end, start, next_start, &rules), (start - prev_end).max(0.0), rules))
 }
 
+fn cue_boundary_snapshot(project: &SpeechProject, b: &Block) -> (bool, Option<f64>, Option<f64>, Option<f64>, Option<f64>, f64, bool) {
+    let timed: Vec<&Block> = project.blocks().filter(|x| !x.hidden && x.start.is_some()).collect();
+    let at = timed.iter().position(|x| x.id == b.id);
+    let prev_end = at.and_then(|i| i.checked_sub(1)).and_then(|i| timed.get(i)).and_then(|x| x.end);
+    let next_start = at.and_then(|i| timed.get(i + 1)).and_then(|x| x.start);
+    (project.settings.timeline, b.start, b.end, prev_end, next_start, project.settings.max_stretch, project.settings.lead_into_silence)
+}
+
 /// Темп заранее (подгонка Dub): во сколько раз быстрее говорить, чтобы текст по оценке длины влез в реплику вместе с
 /// тишиной перед ней; None — влезает и так.
 fn tempo_ahead(project: &SpeechProject, b: &Block) -> Option<f64> {
@@ -792,9 +859,9 @@ fn fit_to_cue(project: &SpeechProject, b: &Block, samples: Vec<f32>) -> Result<F
     fit_to_cue_clip(project, b, samples, clip, 1.0)
 }
 
-/// `fit_to_cue` with the clip's measured length separate from its samples (a fragment whose trim hides part of them) and
-/// the stretch the audio already carries (the take a fragment stands in). `already` limits what of the cap is left for
-/// this fit; the take's recorded `fit_stretch` is `already` times the result.
+/// `clip` — the length of the part of `samples` the project keeps: a take trimmed at its edges drops them, and the cue is
+/// fitted to what is heard, not to the audio the trim hides. `already` is how much the audio kept was accelerated before
+/// (a source take's `fit_stretch`): the configured cap is the limit of the sum, so only the rest of it is left to this fit.
 fn fit_to_cue_clip(project: &SpeechProject, b: &Block, samples: Vec<f32>, clip: f64, already: f64) -> Result<Fitted, String> {
     let Some((slot, free, rules)) = cue_slot(project, b) else { return Ok(Fitted { samples, stretch: 1.0, lead: 0.0, over: false, needed: 1.0 }) };
     let lead = dub_core::fit::lead(clip, &slot, free, &rules);
@@ -808,7 +875,7 @@ fn fit_to_cue_clip(project: &SpeechProject, b: &Block, samples: Vec<f32>, clip: 
     Ok(Fitted { samples, stretch, lead, over: dub_core::fit::over(needed, cap), needed })
 }
 
-/// The seconds of silence the text asks for before its first spoken piece and after its last one.
+/// The pauses the synthesis text asks for at its edges, seconds: the leading and trailing `[pause …]` pieces.
 fn edge_pauses(text: &str) -> (f64, f64) {
     use crate::text::markup::Piece;
     let pieces = crate::text::markup::pieces(text);
@@ -817,6 +884,17 @@ fn edge_pauses(text: &str) -> (f64, f64) {
         (Some(first), Some(last)) => (sum(&pieces[..first]), sum(&pieces[last + 1..])),
         _ => (0.0, 0.0),
     }
+}
+
+fn inserted_pauses_after_fit(text: &str, stretch: f64) -> (f64, f64) {
+    let pauses = stx::written_pause(text);
+    let stretch = stretch.max(0.01);
+    (pauses.inserted_s / stretch, pauses.inserted_inner_s / stretch)
+}
+
+fn revived_pause_record(take: &Take, restored_trailing: f64) -> (f64, f64) {
+    let inner = take.inserted_silence_inner.unwrap_or(0.0).max(0.0);
+    (inner + restored_trailing.max(0.0), inner)
 }
 
 /// `samples` with the pauses the text asked for at its edges kept: the edge trim leaves a 60 ms margin of a silent edge, the
@@ -875,26 +953,6 @@ fn continuation_ref(takes: &Path, take: &sp::Take, transcript: &str) -> Result<(
     Ok((wav, (!said.is_empty()).then_some(said)))
 }
 
-/// What a take's audio says: the words its engine was given, projected with the engine the take names — the visible
-/// words for a cloud provider, the adapter output for a local engine — the way that engine read the text it was given,
-/// so a block whose engine or voice changed does not read the take's audio as what its new engine would make of it.
-fn take_transcript(p: &SpeechPaths, project: &SpeechProject, b: &Block, take: &Take, entries: &[crate::text::pron_dict::Entry]) -> Result<String, String> {
-    let lang = project.lang_of(b);
-    let engine = take_engine(project, b, take);
-    let voice = project.voice_of(b);
-    let stress = sp::stress_applies(project, b, &take.text);
-    let prepared = preparation::prepare(&take.text, &prep_opts(p, project, lang, engine, voice.as_deref(), entries, stress)).map_err(|e| t!("stress-failed", detail = e))?;
-    let spoken = if crate::engines::is_cloud(engine) { cloud_visible(&prepared) } else { prepared.engine_text };
-    Ok(stx::visible(&spoken))
-}
-
-/// The engine a take was voiced with, from the tag recorded on it (`higgs:q8_0`, `google:gemini-2.5-flash:Zephyr`); a
-/// take that names no engine the app has is read with the block's engine.
-fn take_engine<'a>(project: &'a SpeechProject, b: &'a Block, take: &'a Take) -> &'a str {
-    let named = take.engine.split(':').next().unwrap_or_default();
-    if crate::engines::get(named).is_some() { named } else { project.engine_of(b) }
-}
-
 /// Фраза в темпе `rate` (atempo ffmpeg, как подгонка длины в Dub): высота голоса не меняется.
 fn at_rate(samples: &[f32], rate: f64) -> Result<Vec<f32>, String> {
     let dir = tempfile::Builder::new().prefix("rate-").tempdir().map_err(|e| e.to_string())?;
@@ -942,7 +1000,7 @@ pub fn try_rule(p: &SpeechPaths, pid: &str, phrase: &str, rule: crate::text::pro
         let path = dir.join(&file);
         if !path.is_file() {
             progress(json!({ "type": "progress", "stage": "speech_synth", "msg": if name == "before" { t!("dict-try-before") } else { t!("dict-try-after") } }));
-            let (samples, _, _) = synth_block_with(p, pid, &project, &b, 1, &entries)?;
+            let (samples, _, _) = synth_block_with(p, pid, &project, &b, 1, &entries, None)?;
             write_flac(&samples, &path)?;
         }
         out[name] = json!({ "file": file, "text": read });
@@ -1025,10 +1083,7 @@ fn voice_block(p: &SpeechPaths, pid: &str, id: &str, count: u32, source: &str, p
         // the number seeds and caches the synthesis; the take it makes is numbered under the commit lock, where a
         // recording imported meanwhile is numbered too
         let attempt = b.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
-        let result = synth_block(p, pid, &project, &b, attempt);
-        if result.as_ref().is_err_and(|e| e == crate::jobs::CANCELLED) {
-            return Err(crate::jobs::CANCELLED.to_string());
-        }
+        let result = synth_block(p, pid, &project, &b, attempt, None);
         let kept = crate::speech::edit(&p.workspace, pid, |fresh| -> Option<Result<(u32, Value), String>> {
             let block = fresh.block_mut(id)?;
             Some(match result {
@@ -1058,9 +1113,7 @@ fn voice_block(p: &SpeechPaths, pid: &str, id: &str, count: u32, source: &str, p
                     }
                 }
                 Err(e) => {
-                    if e != crate::jobs::CANCELLED {
-                        block.error = Some(sp::BlockError { key: key.clone(), text: e.clone() });
-                    }
+                    block.error = Some(sp::BlockError { key: key.clone(), text: e.clone() });
                     Err(e)
                 }
             })
@@ -1075,6 +1128,77 @@ fn voice_block(p: &SpeechPaths, pid: &str, id: &str, count: u32, source: &str, p
         }
     }
     Ok(made)
+}
+
+pub(super) fn director_candidate(p: &SpeechPaths, pid: &str, id: &str, check: bool, voice: Option<&str>, rate: Option<f64>, progress: &dyn Fn(Value)) -> Result<Value, String> {
+    let mut project = crate::speech::load(&p.workspace, pid)?;
+    let block = project.blocks().find(|b| b.id == id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
+    let approved = block.approved_take;
+    let reference = approved.or(block.active).ok_or_else(|| t!("director-review-no-reference"))?;
+    let key = keys(p, &project).remove(id).ok_or_else(|| t!("director-review-changed"))?;
+    let next = |b: &Block| b.takes.iter().map(|t| t.n).max().unwrap_or(0).checked_add(1).ok_or_else(|| t!("director-review-changed"));
+    let mut render = block.clone();
+    let number = next(block)?;
+    let original_text = render.text.clone();
+    if let Some(voice) = voice {
+        let voice = crate::voices::check_name(voice)?;
+        if crate::voices::audio_path(&p.voices_dir, &voice).is_none() {
+            return Err(t!("voices-not-found", name = voice));
+        }
+        let engine = project.engine_of(&render).to_string();
+        let params = project.params_of(&render).clone();
+        project.settings.one_voice = false;
+        project.settings.continuation = false;
+        render.engine = Some(engine);
+        render.params = Some(params);
+        render.voice = Some(voice);
+        render.own_ref = None;
+    }
+    if let Some(rate) = rate {
+        render.text = format!("[rate:{rate}] {}", render.text);
+    }
+    let (samples, _, mut take) = synth_block(p, pid, &project, &render, number, None)?;
+    crate::jobs::check_cancelled()?;
+    take.text = original_text;
+    take.file = format!("director-{}.flac", uuid::Uuid::new_v4().simple());
+    take.source = "director_candidate".into();
+    take.key = key.clone();
+    let path = takes_dir(p, pid).join(&take.file);
+    let file = tempfile::Builder::new().prefix("director-candidate-").tempdir_in(p.workspace.join(pid)).map_err(|e| e.to_string())?;
+    let tmp = file.path().join("take.flac");
+    write_flac(&samples, &tmp)?;
+    take.bytes = std::fs::metadata(&tmp).map_err(|e| e.to_string())?.len();
+    let mut moved = false;
+    let number = super::storage::edit_checked(&p.workspace, pid, |fresh| {
+        crate::jobs::check_cancelled()?;
+        if keys(p, fresh).get(id) != Some(&key) {
+            return Err(t!("director-review-changed"));
+        }
+        let b = fresh.block_mut(id).filter(|b| b.approved_take == approved && b.approved_take.or(b.active) == Some(reference)).ok_or_else(|| t!("director-review-changed"))?;
+        take.n = next(b)?;
+        let number = take.n;
+        std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+        moved = true;
+        b.takes.push(take);
+        Ok(number)
+    });
+    let number = match number {
+        Err(err) if moved => {
+            if let Err(cleanup) = std::fs::remove_file(&path) {
+                return Err(format!("{err}; {}: {cleanup}", path.display()));
+            }
+            return Err(err);
+        }
+        result => result?,
+    };
+    drop(file);
+    let qc_error = if check {
+        check_takes(p, pid, &BTreeMap::from([(id.to_string(), vec![number])]), true, false, progress).err()
+    } else {
+        None
+    };
+    crate::jobs::check_cancelled()?;
+    Ok(json!({"candidate_take": number, "approved_take": approved, "reference_take":reference, "rate":rate, "voice":voice, "qc_error": qc_error}))
 }
 
 /// Распознать новые дубли блоков, выбрать лучший по WER; блоки, где проверку не прошёл ни один, — в ответе.
@@ -1151,86 +1275,252 @@ fn asked_pace(project: &SpeechProject, b: &Block) -> f64 {
     if speeds { tts_host::pace_of(project.params_of(b).speed) } else { 1.0 }
 }
 
-/// Где кончается звук той части дубля, которую использует проект: последний громкий кадр, но не дальше края `cut`.
-/// Звук измерен от начала оставленной части, поэтому начало `cut` возвращается к его секундам. Без замеров звука —
-/// край `cut`: обрезанный хвост дефектом не считается.
-fn used_sound_end(take: &Take, features: Option<&crate::audio::flags::Features>) -> f64 {
-    let (start, end) = take.cut.map_or((0.0, take.duration), |c| (c[0], c[1]));
-    features.map_or(end, |f| (f.speech_end_s + start).min(end))
-}
-
 /// Whether a take's sound is measured: the flags of `want` are read from it, and recognition judges the tail by where
 /// the sound ends, so the words need it even when no flag is asked for.
 fn measures_sound(want: &[String], asr_on: bool) -> bool {
     asr_on || !want.is_empty()
 }
 
-/// The written silence the retained part of a take can carry, seconds: a trimmed take keeps only the inserted pauses
-/// between its phrases, since the pauses at its edges were cut away with them. A take that recorded the inserted silence
-/// its sound really has tells that instead: after a repair some of it is cut or replaced, and trimming it afterwards does
-/// not bring the source text's pauses back.
-fn retained_pause(take: &Take, pauses: crate::text::markup::WrittenPause) -> f64 {
-    match take.inserted_silence {
-        Some(recorded) if take.cut.is_none() => recorded.max(0.0),
-        Some(recorded) => recorded.max(0.0).min(pauses.inserted_inner_s),
-        None if take.cut.is_some() => pauses.inserted_inner_s,
-        None => pauses.inserted_s,
-    }
+/// The pause each recognised word may sound longer by in the timing checks, seconds: the written pause after the word it
+/// stands for, bounded by the take's inserted-silence record - a repaired take's audio no longer carries a pause its text
+/// still asks for. An ellipsis allowance is not inserted silence and is not bounded by the record.
+fn timing_pauses(take: &Take, text: &str, spoken: &str, lang: &str, heard: &[crate::voices::ref_pick::Word]) -> Vec<f64> {
+    let timed: Vec<(String, f64, f64)> = heard.iter().map(|w| (w.word.clone(), w.start, w.end)).collect();
+    let asked = crate::speech::take_fix::pause_after(text, spoken, lang, &timed);
+    let bound = |j: usize| -> f64 {
+        let last = j + 1 == asked.len();
+        match (take.inserted_silence, take.inserted_silence_inner) {
+            (Some(total), _) if last => total.max(0.0),
+            (Some(total), None) => total.max(0.0),
+            (Some(_), Some(inner)) => inner.max(0.0),
+            (None, Some(inner)) => inner.max(0.0),
+            (None, None) => f64::INFINITY,
+        }
+    };
+    asked.iter().enumerate().map(|(j, (inserted, timing))| inserted.min(bound(j)) + (timing - inserted).max(0.0)).collect()
 }
 
+/// The inserted silence a take's file carries, seconds: a take that recorded it tells that, a take that never recorded one
+/// (an old project) is counted from its text. The file stays whole when its edges are moved, so a cut changes what the
+/// project uses, not what the file holds: [`kept_silence`] reads the part the project keeps.
+fn retained_pause(take: &Take, pauses: crate::text::markup::WrittenPause) -> f64 {
+    take.inserted_silence.unwrap_or(pauses.inserted_s).max(0.0)
+}
+
+/// The inserted silence the kept part of a take carries, seconds: the pauses between its phrases plus the silence left
+/// before or after its speech. A cut that leaves a written pause inside the kept sound keeps charging the take for it; a
+/// cut that took the pause away must not. A take's record bounds all of it.
+fn kept_silence(take: &Take, pauses: crate::text::markup::WrittenPause, f: &crate::audio::flags::Features) -> f64 {
+    let total = retained_pause(take, pauses);
+    if take.cut.is_none() {
+        return total;
+    }
+    let inner = take.inserted_silence_inner.unwrap_or(pauses.inserted_inner_s).max(0.0).min(total);
+    let lead = (f.speech_end_s - f.trimmed_s).max(0.0);
+    let tail = (f.raw_s - f.speech_end_s).max(0.0);
+    total.min(inner + lead + tail).max(0.0)
+}
+
+
+/// How much of `from..to` is silence, seconds: the actual inserted silence a voiced-again span replaces, read from the
+/// predecessor's sound rather than guessed from the record.
+fn silence_seconds(x: &[f32], sr: u32, from: f64, to: f64) -> f64 {
+    const FRAME: f64 = 0.01;
+    let step = ((sr as f64 * FRAME) as usize).max(1);
+    let a = ((from.max(0.0) * sr as f64) as usize).min(x.len());
+    let b = ((to.max(from) * sr as f64) as usize).min(x.len());
+    if b <= a {
+        return 0.0;
+    }
+    let mut silent = 0usize;
+    for frame in x[a..b].chunks(step) {
+        let rms = (frame.iter().map(|s| (*s as f64) * (*s as f64)).sum::<f64>() / frame.len().max(1) as f64).sqrt();
+        if rms < 0.01 {
+            silent += 1;
+        }
+    }
+    silent as f64 * FRAME
+}
 /// The pauses a check may charge a take for: its text's, bounded by the inserted silence its sound really carries (a
 /// repaired patch keeps its source text but not the pauses its cuts removed).
 fn checked_pauses(take: &Take, text: &str) -> crate::text::markup::WrittenPause {
     let mut pauses = stx::written_pause(text);
     if let Some(recorded) = take.inserted_silence {
-        pauses.inserted_s = pauses.inserted_s.min(recorded);
-        pauses.inserted_inner_s = pauses.inserted_inner_s.min(recorded);
+        pauses.inserted_s = pauses.inserted_s.min(recorded.max(0.0));
+        // the density of speech is judged against the sound: a source pause that is not in the audio is no allowance
+        pauses.total_s = pauses.total_s.min(recorded.max(0.0));
+        // the inner count is its own record: a surviving edge pause is not silence between the phrases
+        pauses.inserted_inner_s = pauses.inserted_inner_s.min(take.inserted_silence_inner.unwrap_or(recorded).max(0.0));
+    } else if let Some(inner) = take.inserted_silence_inner {
+        pauses.inserted_inner_s = pauses.inserted_inner_s.min(inner.max(0.0));
     }
+    // a gap is compared with the longest pause the audio still carries between the phrases, not with the longest one the
+    // text asks for: a pause a repair removed cannot excuse an unrequested gap
+    pauses.max_inner_s = pauses.max_inner_s.min(pauses.inserted_inner_s);
     pauses
 }
 
-/// The inserted silence a repaired take's audio still carries: a cut takes silence where it cuts, but only the written
-/// pauses it reaches are lost - a tail cut takes the end pause (a small kept margin stays), a gap cut takes a pause
-/// between phrases, at most the longest written one, and never a pause elsewhere. A sentence voiced again keeps the
-/// pauses of its own text (the trailing pause is put back by the repair), so only the cuts change the count.
-fn surviving_inserted(before: &Take, pauses: crate::text::markup::WrittenPause, edits: &[crate::speech::take_fix::Edit]) -> f64 {
+/// What a repair leaves of the inserted silence, seconds: the whole carried and the part between the phrases. A cut takes
+/// silence where it cuts, but only the written pauses it reaches are lost - a tail cut takes the end pause (a small kept
+/// margin stays), a gap cut takes a pause between phrases, at most the longest written one, and never one elsewhere. A
+/// sentence voiced again restores the pauses of its own text (their inner seconds in `revived`), and a predecessor's
+/// record stands: a pause an earlier repair removed is not brought back by a later one.
+fn surviving_inserted(before: &Take, pauses: crate::text::markup::WrittenPause, edits: &[crate::speech::take_fix::Edit], revived: &[(f64, f64)]) -> (f64, f64) {
     let mut gap = 0.0;
     let mut tail = false;
     for edit in edits {
-        if let crate::speech::take_fix::Edit::Cut { from, to } = edit {
+        if let crate::speech::take_fix::Edit::Cut { from, to, asked } = edit {
             if *to >= before.duration - 1e-6 {
                 tail = true;
             } else {
                 // a gap cut joins the phrases of one written pause: it can take no more than the longest pause the text asks
-                gap += (to - from).max(0.0).min(pauses.max_s.max(0.0));
+                gap += (to - from).max(0.0).min(asked.max(0.0));
             }
         }
     }
+    let restored_total: f64 = revived.iter().map(|(total, _)| *total).sum();
+    let restored_inner: f64 = revived.iter().map(|(_, inner)| *inner).sum();
     let base = retained_pause(before, pauses);
     if before.cut.is_none() {
         if let Some(recorded) = before.inserted_silence {
-            // the predecessor already recorded what its sound carries: this repair can only take from it, never restore a
-            // pause an earlier repair removed
+            // the predecessor already recorded what its sound carries: this repair can only take from it or restore what a
+            // sentence voiced again puts back, never a pause an earlier repair removed
             let recorded = recorded.max(0.0);
-            let trailing_before = pauses.trailing_s.max(0.0).min(recorded);
+            // the trailing part of the record is what is left after the inner count: successive repairs only leave that much
+            let inner_before = before.inserted_silence_inner.unwrap_or(recorded.min(pauses.inserted_inner_s.max(0.0))).max(0.0);
+            let trailing_before = (recorded - inner_before).max(0.0).min(pauses.trailing_s.max(0.0));
             let kept_trailing = if tail { trailing_before.min(crate::speech::take_fix::KEEP) } else { trailing_before };
             let taken_gap = gap.min((recorded - trailing_before).max(0.0));
-            return (recorded - trailing_before - taken_gap + kept_trailing).max(0.0);
+            let total = (recorded - trailing_before - taken_gap + kept_trailing + restored_total).max(0.0);
+            let inner = (inner_before - gap.min(inner_before) + restored_inner).max(0.0);
+            return (total, inner);
         }
     }
     if before.cut.is_some() {
-        return (base - gap.min(base)).max(0.0);
+        // the file stays whole under a cut, and a patch is spliced from it: the repair only takes the silence its cuts reach
+        let inner_before = before.inserted_silence_inner.unwrap_or(pauses.inserted_inner_s).max(0.0);
+        let total = (base - gap.min(base)).max(0.0);
+        let inner = (inner_before - gap.min(inner_before)).max(0.0);
+        return (total, inner);
     }
     let trailing = if tail { pauses.trailing_s.max(0.0).min(crate::speech::take_fix::KEEP) } else { pauses.trailing_s.max(0.0) };
     let inner = (pauses.inserted_inner_s.max(0.0) - gap).max(0.0);
     // pauses at the edges of the take are part of the count but neither inner nor trailing
     let edges = (base - pauses.inserted_inner_s.max(0.0) - pauses.trailing_s.max(0.0)).max(0.0);
-    inner + trailing + edges
+    (inner + trailing + edges, inner)
+}
+
+/// The inserted silence, whole and between the phrases, a patched take spliced from `x` carries. A sentence voiced again
+/// replaces the silence inside its span, so only the part the predecessor no longer carried there is added back; a trimmed
+/// piece keeps no leading pause, and the trailing pause written after the block's last words is put back with the piece.
+fn patch_record(x: &[f32], sr: u32, old: &Take, text: &str, plan: &crate::speech::take_fix::Plan, revived_pauses: &BTreeMap<usize, (f64, f64)>) -> Result<(f64, f64), String> {
+    let pauses = stx::written_pause(text);
+    let mut revived = Vec::new();
+    for edit in &plan.edits {
+        if let crate::speech::take_fix::Edit::Revoice { sentence, from, to } = edit {
+            let (piece_total, inner) = revived_pauses.get(sentence).copied().ok_or_else(|| t!("speech-fix-changed"))?;
+            let old_silence = silence_seconds(x, sr, *from, *to).min(piece_total);
+            revived.push(((piece_total - old_silence).max(0.0), (inner - old_silence.min(inner)).max(0.0)));
+        }
+    }
+    Ok(surviving_inserted(old, pauses, &plan.edits, &revived))
+}
+
+/// What a patch was planned from: the block's words and synthesis key, the take it repairs, and that take's kept edges and
+/// silence record. The plan and the spliced sound are made from these, so they must still be the project's at the commit.
+#[derive(Clone)]
+struct PatchSource {
+    text: String,
+    key: String,
+    take: u32,
+    file: String,
+    cut: Option<[f64; 2]>,
+    inserted_silence: Option<f64>,
+    inserted_silence_inner: Option<f64>,
+}
+
+fn patch_source(block: &Block, key: &str, take: &Take) -> PatchSource {
+    PatchSource {
+        text: block.text.clone(),
+        key: key.to_string(),
+        take: take.n,
+        file: take.file.clone(),
+        cut: take.cut,
+        inserted_silence: take.inserted_silence,
+        inserted_silence_inner: take.inserted_silence_inner,
+    }
+}
+
+fn take_is_current_for_fix(take: &Take, key: &str) -> bool {
+    take.key == key
+}
+
+/// Why a patch can no longer be put over the project: the words or the voice changed since the plan was made, or the
+/// repaired take is gone, is no longer the active one, or its kept edges moved. A patch over the new take would carry
+/// words the check never compared and a silence record that says nothing of the sound it is spliced from.
+fn patch_drift(source: &PatchSource, block: &Block, key: &str) -> Option<&'static str> {
+    if block.text != source.text {
+        return Some("text");
+    }
+    if key != source.key {
+        return Some("key");
+    }
+    if block.active != Some(source.take) {
+        return Some("take");
+    }
+    let Some(take) = block.takes.iter().find(|t| t.n == source.take) else { return Some("take") };
+    (take.file != source.file || take.cut != source.cut || take.inserted_silence != source.inserted_silence || take.inserted_silence_inner != source.inserted_silence_inner)
+        .then_some("take")
+}
+
+/// The patch spliced from the take whose sound it was planned over: written beside the block's takes and made the active
+/// take. Refused when the project no longer is the one the plan was made from - the person voices the block again then,
+/// rather than keeping a patch keyed to words and a take the check never judged.
+fn commit_patch(p: &SpeechPaths, pid: &str, id: &str, source: &PatchSource, out: &[f32], surviving: f64, surviving_inner: f64) -> Result<u32, String> {
+    super::storage::edit_checked(&p.workspace, pid, |fresh| -> Result<u32, String> {
+        let key = keys(p, fresh).remove(id).unwrap_or_default();
+        let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
+        if patch_drift(source, block, &key).is_some() {
+            return Err(t!("speech-fix-changed"));
+        }
+        let n = block.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
+        let file = format!("{id}-{n}.flac");
+        let path = takes_dir(p, pid).join(&file);
+        write_flac(out, &path)?;
+        let base = block.takes.iter().find(|t| t.n == source.take).cloned().ok_or_else(|| t!("speech-fix-no-take"))?;
+        let mut take = base;
+        take.n = n;
+        take.file = file;
+        take.duration = out.len() as f64 / SR as f64;
+        take.bytes = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
+        take.key = key;
+        take.source = "patch".into();
+        take.created = sp::now();
+        take.qc = None;
+        take.cut = None;
+        take.inserted_silence = Some(surviving);
+        take.inserted_silence_inner = Some(surviving_inner);
+        take.tidy = None;
+        take.tidy_pauses = None;
+        take.text = source.text.clone();
+        block.takes.push(take);
+        if block.pinned.is_none() {
+            block.active = Some(n);
+        }
+        Ok(n)
+    })
 }
 
 /// The take's sound measured and the flags of `want` it raises (Dub Studio's synthesis defect first), over the part of
 /// the take the project uses; its expected length is counted on `spoken`, the take's text as the engine was given it,
 /// at the `pace` it was asked at (`asked_pace`), as the voicing guard counts it.
+/// Где кончается звук той части дубля, которую использует проект: последний громкий кадр, но не дальше края `cut`.
+/// Без замеров звука — край `cut`: обрезанный хвост дефектом не считается.
+fn used_sound_end(take: &Take, features: Option<&crate::audio::flags::Features>) -> f64 {
+    let (start, end) = take.cut.map_or((0.0, take.duration), |c| (c[0], c[1]));
+    features.map_or(end, |f| (start + f.speech_end_s).min(end))
+}
+
 fn sound_flags(take: &Take, spoken: &str, lang: &str, pace: f64, file: &Path, want: &[String], norm: crate::audio::flags::Norm) -> Result<(crate::audio::flags::Features, Vec<String>), String> {
     const SR: u32 = 24_000;
     let tmp = tempfile::Builder::new().prefix("flags-").tempdir().map_err(|e| e.to_string())?;
@@ -1244,21 +1534,32 @@ fn sound_flags(take: &Take, spoken: &str, lang: &str, pace: f64, file: &Path, wa
         }
         None => all,
     };
+    Ok(sound_verdict(take, spoken, lang, pace, &samples, want, norm))
+}
+
+/// The measured sound of a take's kept samples and the flags of `want` it raises. The take's record and text say which
+/// written silence those samples carry, so a pause the synthesis inserted is not judged as a defect of the model.
+fn sound_verdict(take: &Take, spoken: &str, lang: &str, pace: f64, samples: &[f32], want: &[String], norm: crate::audio::flags::Norm) -> (crate::audio::flags::Features, Vec<String>) {
+    const SR: u32 = 24_000;
     let on = |k: &str| want.iter().any(|w| w == k);
-    let features = crate::audio::flags::measure(&samples, SR, on("whistle"), on("audio_repeat"));
+    let features = crate::audio::flags::measure(samples, SR, on("whistle"), on("audio_repeat"));
     // a written pause ([pause 5s] or an ellipsis) is silence the take is meant to carry: it is neither little speech,
     // nor a pause to mend, nor length to measure the words by, nor a runaway or cutoff of the model
-    let pause = checked_pauses(take, &take.text);
+    let mut pause = checked_pauses(take, &take.text);
+    let written_silence = kept_silence(take, pause, &features);
+    if take.cut.is_some() {
+        // the density of speech is judged on the kept samples: a pause the cut took away is not silence they carry
+        pause.total_s = pause.total_s.min(written_silence);
+    }
     let mut raised = crate::audio::flags::flags(&features, want, spoken, norm, pause);
     if on("defect") {
         let chars = stx::visible(spoken).chars().filter(|c| c.is_alphanumeric()).count();
-        // the samples are the take's kept part: a written pause the cut removed is not silence they carry
-        let written_silence = retained_pause(take, pause);
-        if let Some(d) = tts_host::defect(&samples, SR as i32, chars, lang, pace, written_silence) {
+        // the samples are the take's kept part: only the written pause they still carry is not a defect of the model
+        if let Some(d) = tts_host::defect(samples, SR as i32, chars, lang, pace, written_silence) {
             raised.insert(0, d.to_string());
         }
     }
-    Ok((features, raised))
+    (features, raised)
 }
 
 /// The language a block's take is checked in: the block's own, or under «auto» the one its text is read in
@@ -1269,54 +1570,13 @@ fn take_language(project: &SpeechProject, b: &Block) -> String {
     Some(crate::text::prep::block_lang(&b.text, project.lang_of(b))).filter(|l| !l.is_empty()).unwrap_or_else(|| "auto".into())
 }
 
-/// The text a cloud provider is given: the visible words of every spoken piece of the prepared text, pauses left out.
-/// The dictionary rules are already applied in `prepared.text`, so the QC reference and the heuristic counts speak the
-/// same words the provider was asked for.
-fn cloud_visible(prepared: &crate::text::prep::Prepared) -> String {
-    stx::pieces(&prepared.text)
-        .into_iter()
-        .filter_map(|piece| match piece {
-            Piece::Say(text) => {
-                let say = stx::visible(&text);
-                (!say.trim().is_empty()).then_some(say)
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// `preparation::prepare` с адаптером, который выбрал вызывающий: `speech_engines::prepare` адаптер принимает
-/// только свой, а проверке нужен `check_adapter` (без знака ударения), а облаку — `adapter` (без тегов движков).
-fn prepare_with(text: &str, o: &preparation::Opts, adapter: crate::text::adapter::Adapter) -> Result<crate::text::prep::Prepared, String> {
-    let mut draft = crate::text::prep::prepare(
-        text,
-        &crate::text::prep::Opts {
-            lang: o.lang,
-            voice: o.voice,
-            engine: o.engine,
-            entries: o.entries,
-            normalize: o.normalize,
-            normalize_off: o.normalize_off,
-        },
-    );
-    if draft.lang == "ru" && o.stress {
-        let stressed = crate::engines::stress::shared(o.models_root)?.annotate(&draft.prepared.text)?;
-        draft.apply_stress(stressed);
-    }
-    let manual_stress = draft.manual_stress;
-    let mut prepared = draft.finish(adapter);
-    prepared.ignored.stress = manual_stress && !crate::engines::get(o.engine).is_some_and(|e| e.reads.stress);
-    Ok(prepared)
-}
-
 /// The block's text prepared for its engine: `engine_text` is the words it is given, with the pauses and tempo the text
 /// asks for still in `text` (a sentence voiced again alone is prepared from its own written text). `stress` says whether
 /// the Russian stress model is applied: the voicing does it, a check must not need the model to judge audio it has.
 #[cfg(test)]
 fn prepared_text_of(p: &SpeechPaths, project: &SpeechProject, b: &Block, text: &str, stress: bool) -> Result<crate::text::prep::Prepared, String> {
     let entries = dictionary(p, project);
-    prepare_with(text, &prep_opts(p, project, project.lang_of(b), project.engine_of(b), project.voice_of(b).as_deref(), &entries, stress), stx::adapter(project.engine_of(b)))
+    preparation::prepare(text, &prep_opts(p, project, project.lang_of(b), project.engine_of(b), project.voice_of(b).as_deref(), &entries, stress))
         .map_err(|e| t!("stress-failed", detail = e))
 }
 
@@ -1324,7 +1584,7 @@ fn prepared_text_of(p: &SpeechPaths, project: &SpeechProject, b: &Block, text: &
 /// given words the whole block was not (a rule anchored to the block's start, a speaker label only a line's start has),
 /// and a repair by sentence would then voice words the checked take never said. Whitespace is not a difference: a pause
 /// after the last sentence projects to an empty sentence that only adds a space.
-fn sentence_projections_add_up(projected: &[String], whole: &str) -> bool {
+pub(super) fn sentence_projections_add_up(projected: &[String], whole: &str) -> bool {
     let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     words(&projected.join(" ")) == words(whole)
 }
@@ -1340,17 +1600,20 @@ fn projection_mismatch_needs_whole(projected: &[String], whole: &str, edits: &[c
 /// direction in square brackets and speaker labels the engine does not read are not part of it. A recognition verdict
 /// compares the sound to these words, not to the written form, so notes beside the speech are not counted as missed.
 fn engine_text_of(p: &SpeechPaths, project: &SpeechProject, b: &Block, text: &str) -> Result<String, String> {
-    // the verdict compares words, where the stress mark and ё are levelled; the check must not fail on a machine where
-    // RUAccent was removed since the take was voiced, so it prepares the text without the stress model
     checked_text_of(p, project, b, text, false)
+}
+
+/// The engine projection, including the adapter that filters provider-specific text.
+pub(super) fn expected_spoken(prepared: &crate::text::prep::Prepared) -> String {
+    prepared.engine_text.clone()
 }
 
 /// The words the check compares the sound against: the engine's projection, but a stress mark the engine would read as an
 /// acute is dropped instead of written as one — recognition never hears it, whatever language the block names.
 fn checked_text_of(p: &SpeechPaths, project: &SpeechProject, b: &Block, text: &str, stress: bool) -> Result<String, String> {
     let entries = dictionary(p, project);
-    prepare_with(text, &prep_opts(p, project, project.lang_of(b), project.engine_of(b), project.voice_of(b).as_deref(), &entries, stress), stx::check_adapter(project.engine_of(b)))
-        .map(|prepared| prepared.engine_text)
+    preparation::prepare_for_check(text, &prep_opts(p, project, project.lang_of(b), project.engine_of(b), project.voice_of(b).as_deref(), &entries, stress))
+        .map(|prepared| expected_spoken(&prepared))
         .map_err(|e| t!("stress-failed", detail = e))
 }
 
@@ -1365,29 +1628,88 @@ fn judged_takes<'a>(b: &'a Block, takes: &'a [u32], current_key: &'a str) -> imp
     takes.iter().filter_map(move |n| b.takes.iter().find(|t| t.n == *n)).filter(move |t| !stale(t, current_key))
 }
 
+fn same_take_check_source(snapshot: &Take, current: &Take) -> bool {
+    snapshot.n == current.n
+        && snapshot.file == current.file
+        && snapshot.cut == current.cut
+        && snapshot.key == current.key
+        && snapshot.text == current.text
+        && snapshot.source == current.source
+        && snapshot.direction == current.direction
+        && snapshot.voice == current.voice
+        && snapshot.engine == current.engine
+        && snapshot.bytes == current.bytes
+}
+
+fn may_adopt_check_result(block: &Block, active_at_check_start: Option<u32>) -> bool {
+    block.pinned.is_none() && block.active == active_at_check_start
+}
+
+/// How the check ranks a take: one that passed beats one that did not, then fewer word errors, then the voice closer to
+/// the reference.
+fn check_rank(c: &crate::audio::qc::Check) -> (bool, f64, f64) {
+    (!c.ok(), c.wer, -c.similarity.unwrap_or(0.0))
+}
+
+/// The best of a block's checked takes, the one left active.
+fn best_checked(checks: &[(u32, crate::audio::qc::Check)]) -> Option<&(u32, crate::audio::qc::Check)> {
+    checks.iter().min_by(|a, b| check_rank(&a.1).partial_cmp(&check_rank(&b.1)).unwrap_or(std::cmp::Ordering::Equal))
+}
+
+/// Why a block stands failed: a recognition verdict that did not pass, a voice unlike the reference, or the defects the
+/// check named.
+fn check_error_text(qc: &crate::audio::qc::Check) -> String {
+    if qc.text_checked && !qc.passed {
+        t!("speech-qc-failed", heard = qc.heard.clone())
+    } else if qc.similar == Some(false) {
+        t!("speech-qc-unlike", similarity = format!("{:.2}", qc.similarity.unwrap_or(0.0)))
+    } else {
+        t!("speech-qc-defects", list = crate::audio::qc::issue_names(&qc.issues))
+    }
+}
+
+/// What a check did: the blocks whose checked take failed, those whose script or key changed while the audio was checked,
+/// and the script and key each block's verdict was computed against, so a finalizer can compare with the snapshot that was
+/// actually checked, not the one its own caller started from.
+pub(crate) struct CheckOutcome {
+    pub failed: Vec<String>,
+    /// Blocks whose script changed while the audio was checked: the kept-recording job on top of this branch reads it.
+    pub skipped: Vec<String>,
+    /// The script and key the verdict of each checked block was computed against, keyed by block id. A script changed
+    /// then restored while the audio was checked makes these differ from the caller's own snapshot, and its verdict must
+    /// be discarded rather than attached to the restored script.
+    pub checked: BTreeMap<String, (String, String)>,
+}
+
+/// Whether any take being checked needs a similarity comparison: a kept recording (`source == "own"`) is its own reference
+/// and is never compared to another voice, so a check of only recordings must not load the similarity model, whose absence
+/// would otherwise abort the recording's mandatory check.
+fn needs_similarity(project: &SpeechProject, made: &BTreeMap<String, Vec<u32>>, sim_on: bool) -> bool {
+    sim_on
+        && made.iter().any(|(id, takes)| {
+            project
+                .blocks()
+                .find(|b| &b.id == id)
+                .is_some_and(|b| b.takes.iter().filter(|t| takes.contains(&t.n)).any(|t| t.source != "own"))
+        })
+}
+
 /// `recognise` checks the text by recognition whatever the project's settings say.
-pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, recognise: bool, progress: &dyn Fn(Value)) -> Result<Vec<String>, String> {
-    crate::jobs::check_cancelled()?;
+pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, recognise: bool, adopt: bool, progress: &dyn Fn(Value)) -> Result<CheckOutcome, String> {
     tts_host::make_room(&p.models_root);
-    let project_at_check = crate::speech::load(&p.workspace, pid)?;
-    let settings = project_at_check.settings.clone();
+    let settings = crate::speech::load(&p.workspace, pid)?.settings;
     let asr_on = recognise || settings.qc.asr_check || settings.qc.takes > 1;
     let sim_on = settings.qc.similarity;
     let want = settings.qc.heuristics.clone();
-    crate::app::ensure_job_components(&p.repo_root, &p.models_root, sim_on, false, &|ev| progress(ev))?;
+    // a kept recording is its own reference: when every take being checked is one, no similarity model is loaded, so a
+    // missing WeSpeaker cannot abort a self-checked recording
+    let needs_similarity = needs_similarity(&crate::speech::load(&p.workspace, pid)?, made, sim_on);
+    crate::app::ensure_job_components(&p.repo_root, &p.models_root, needs_similarity, false, &|ev| progress(ev))?;
     if asr_on {
         crate::app::recognition::ensure(&p.repo_root, &p.models_root, "", &|ev| progress(ev))?;
         let vad = crate::engines::vad::missing(&p.models_root);
         crate::app::ensure_components(&p.repo_root, &vad.iter().map(String::as_str).collect::<Vec<_>>(), &|ev| progress(ev))?;
     }
-    // a kept recording is its own reference: a check of only recordings must not load the similarity model, whose
-    // absence would otherwise abort the recording's mandatory check
-    let needs_similarity = sim_on
-        && {
-            made.iter().any(|(id, takes)| {
-                project_at_check.blocks().find(|b| &b.id == id).is_some_and(|b| b.takes.iter().filter(|t| takes.contains(&t.n)).any(|t| t.source != "own"))
-            })
-        };
     let mut embedder = if needs_similarity {
         Some(dub_faces::VoiceEmbedder::load(&dub_faces::wespeaker_path(&p.models_root)).map_err(|e| e.to_string())?)
     } else {
@@ -1413,56 +1735,100 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
     let mut refs: BTreeMap<String, Vec<f32>> = BTreeMap::new();
     // A take voiced from a text that has since changed is stale, not broken: judging its sound against the new text would
     // mark the block failed after every text edit. Its verdict stays as it was, and voicing the block anew is the mending.
-    let current_keys = {
-        let project = crate::speech::load(&p.workspace, pid)?;
-        keys(p, &project)
-    };
     let mut failed = Vec::new();
+    let mut skipped = Vec::new();
+    let mut checked = BTreeMap::new();
     for (i, (id, takes)) in made.iter().enumerate() {
         crate::jobs::check_cancelled()?;
         progress(json!({ "type": "progress", "stage": "speech_qc", "msg": t!("speech-qc-block", n = (i + 1) as i64, total = made.len() as i64), "pct": (i * 100 / made.len().max(1)) as i64 }));
         let project = crate::speech::load(&p.workspace, pid)?;
         let Some(b) = project.blocks().find(|b| &b.id == id).cloned() else { continue };
+        // the script and key this check is computed for: a block edited while the audio is checked gets no verdict from it,
+        // and its failure is not reported as a verdict on the script that replaced it
+        let checked_text = b.text.clone();
+        let checked_key = key_for_text(p, &project, &b, &b.text);
+        checked.insert(id.clone(), (checked_text.clone(), checked_key.clone()));
         let lang = take_language(&project, &b);
         let strictness = project.settings.qc.strictness.clone();
         let voice = project.voice_of(&b).filter(|v| preset_of(project.engine_of(&b), Some(v)).is_none());
         let norm = voice_norm(&project, project.voice_of(&b).as_deref());
-        let reference = match (&mut embedder, voice.as_deref()) {
-            (Some(emb), Some(v)) => match refs.get(v) {
-                Some(e) => Some(e.clone()),
-                None => {
-                    let audio = crate::voices::audio_path(&p.voices_dir, v).ok_or_else(|| t!("voice-missing", name = v.to_string()))?;
-                    let e = voice_embedding(emb, &audio)?;
-                    refs.insert(v.to_string(), e.clone());
-                    Some(e)
-                }
-            },
-            _ => None,
+        // a recording is its own reference; a take generated for a block with an own reference is compared to that
+        // reference sound only when synthesis would clone from it (a preset voice speaks instead of the recording), and the
+        // library embedding is resolved only if a take actually needs it
+        let engine = crate::engines::get(project.engine_of(&b));
+        let presets: Vec<&str> = engine.as_ref().map(|m| m.presets.iter().map(|p| p.id).collect()).unwrap_or_default();
+        let clones_too = engine.as_ref().is_some_and(|m| m.clone != "none");
+        let preset = match (presets.is_empty(), project.voice_of(&b).as_deref()) {
+            (true, _) => false,
+            (false, None) => true,
+            (false, Some(v)) if presets.contains(&v) => true,
+            (false, Some(_)) => !clones_too,
         };
+        let own_ref = b.own_ref.as_ref().filter(|r| !r.file.is_empty() && !preset && !crate::engines::is_cloud(project.engine_of(&b))).cloned();
+        let mut lib_reference: Option<Option<Vec<f32>>> = None;
+        let mut own_ref_emb: Option<Vec<f32>> = None;
         let mut checks: Vec<(u32, crate::audio::qc::Check)> = Vec::new();
-        let current_key = current_keys.get(id).map(String::as_str).unwrap_or_default();
-        for take in judged_takes(&b, takes, current_key) {
+        for take in judged_takes(&b, takes, &checked_key) {
             let file = takes_dir(p, pid).join(&take.file);
-            // The sound is measured before the recognition verdict, so the tail is judged by where the sound ends and
-            // not by where the engine file ends; the flags themselves are applied after the check.
+            // the imported recording is its own reference whatever engine would voice the block next
+            let reference = if take.source == "own" {
+                None
+            } else {
+                match own_ref.as_ref() {
+                    Some(r) => match embedder.as_mut() {
+                        Some(emb) => {
+                            if own_ref_emb.is_none() {
+                                let audio = p.workspace.join(pid).join("refs").join(&r.file);
+                                own_ref_emb = Some(voice_embedding(emb, &audio)?);
+                            }
+                            own_ref_emb.clone()
+                        }
+                        None => None,
+                    },
+                    None => {
+                        if lib_reference.is_none() {
+                            lib_reference = Some(match (&mut embedder, voice.as_deref()) {
+                                (Some(emb), Some(v)) => match refs.get(v) {
+                                    Some(e) => Some(e.clone()),
+                                    None => {
+                                        let audio = crate::voices::audio_path(&p.voices_dir, v).ok_or_else(|| t!("voice-missing", name = v.to_string()))?;
+                                        let e = voice_embedding(emb, &audio)?;
+                                        refs.insert(v.to_string(), e.clone());
+                                        Some(e)
+                                    }
+                                },
+                                _ => None,
+                            });
+                        }
+                        lib_reference.clone().flatten()
+                    }
+                }
+            };
+            let spoken = if take.source == "own" {
+                stx::visible(&take.text)
+            } else {
+                engine_text_of(p, &project, &b, &take.text)?
+            };
             let sound = if measures_sound(&want, asr_on) {
-                let spoken = engine_text_of(p, &project, &b, &take.text)?;
                 let flags = sound_flags(take, &spoken, &lang, asked_pace(&project, &b), &file, &want, norm)?;
-                Some((spoken, flags))
+                Some((spoken.as_str(), flags))
             } else {
                 None
             };
             let mut check = if asr_on {
                 let heard = heard_all.remove(&file).ok_or_else(|| format!("{}: not recognised", file.display()))??;
-                let expected = engine_text_of(p, &project, &b, &b.text)?;
+                let expected = &spoken;
                 let (expected, heard_said) = crate::audio::qc::said_alike(&expected, &heard.text, &crate::text::prep::block_lang(&b.text, &lang))?;
                 let mut c = crate::audio::qc::check(&expected, &heard_said, &strictness, &lang);
                 c.heard = heard.text.clone();
-                c.issues = crate::audio::qc::timing_issues(&heard.words, used_sound_end(take, sound.as_ref().map(|(_, (f, _))| f)), stx::written_pause(&b.text).max_s);
+                // the written pause a word may carry is the one the text writes after that word, not the longest pause of
+                // the block: an unrelated stretched word elsewhere is still a defect
+                let pauses_after = timing_pauses(take, &b.text, &expected, &lang, &heard.words);
+                c.issues = crate::audio::qc::timing_issues(&heard.words, used_sound_end(take, sound.as_ref().map(|(_, (f, _))| f)), &pauses_after);
                 if crate::audio::qc::repeated(&crate::audio::qc::normalize_in(&expected, &lang), &crate::audio::qc::normalize_in(&heard_said, &lang)) {
                     c.issues.push("repeat".to_string());
                 }
-                if non_speech(p, &file)? {
+                if (take.source == "own" && heard.words.is_empty()) || non_speech(p, &file)? {
                     c.issues.push("noise".to_string());
                 }
                 c.timed = heard.words.iter().map(|w| (w.word.clone(), (w.start * 1000.0).round() / 1000.0, (w.end * 1000.0).round() / 1000.0)).collect();
@@ -1474,7 +1840,7 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
                 check.speech_secs = Some(features.trimmed_s);
                 check.syllables = Some(crate::audio::flags::syllables(&spoken));
                 check.lufs = features.lufs;
-                let mut suspects = Vec::new();
+                let mut suspects: Vec<String> = Vec::new();
                 for flag in raised {
                     match crate::audio::flags::role(&flag) {
                         crate::audio::flags::Role::Defect => check.issues.push(flag),
@@ -1497,7 +1863,9 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
                     // numbers are written alike on both sides before the texts are compared: a recogniser writes
                     // «18.30» and «150» where the take's text says them in words, and that is not mush
                     let said_lang = crate::text::prep::block_lang(&b.text, &lang);
-                    let written = engine_text_of(p, &project, &b, &take.text)?;
+                    // the confirmation reads the same projection, with synthesis tags and stress marks off: the flags
+                    // cleaner must not see a tag or a combining acute where the engine read plain words
+                    let written: String = stx::visible(spoken).chars().filter(|c| !('\u{0300}'..='\u{036f}').contains(c)).collect();
                     let text_said = crate::audio::qc::said_alike(&written, "", &said_lang)?.0;
                     let heard_said: Vec<String> = std::iter::once(first.as_str())
                         .chain(second.as_deref())
@@ -1521,25 +1889,47 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
             }
             checks.push((take.n, check));
         }
-        let rank = |c: &crate::audio::qc::Check| (!c.ok(), c.wer, -c.similarity.unwrap_or(0.0));
-        let bad = crate::speech::edit(&p.workspace, pid, |fresh| {
-            let block = fresh.block_mut(id)?;
+        let outcome = crate::speech::edit(&p.workspace, pid, |fresh| {
+            let current_key = fresh.blocks().find(|b| b.id.as_str() == id.as_str()).map(|b| key_for_text(p, fresh, b, &b.text)).unwrap_or_default();
+            let Some(block) = fresh.block_mut(id) else { return Some((false, true)) };
+            if block.text != checked_text || current_key != checked_key {
+                return Some((false, true));
+            }
+            let mut saved = Vec::new();
             for (n, c) in &checks {
                 if let Some(t) = block.takes.iter_mut().find(|t| t.n == *n) {
+                    if !b.takes.iter().find(|old| old.n == *n).is_some_and(|old| same_take_check_source(old, t)) {
+                        continue;
+                    }
                     t.qc = marked(Some(c.clone()), &t.flawed);
+                    if let Some(qc) = &t.qc {
+                        saved.push((*n, qc.clone()));
+                    }
                 }
             }
-            let best = checks.iter().min_by(|a, b| rank(&a.1).partial_cmp(&rank(&b.1)).unwrap_or(std::cmp::Ordering::Equal))?;
-            if block.pinned.is_none() {
+            let Some(best) = best_checked(&saved) else { return Some((false, true)) };
+            if adopt && may_adopt_check_result(block, b.active) {
                 block.active = Some(best.0);
+                if best.1.ok() {
+                    if block.error.as_ref().is_some_and(|error| error.key == checked_key) {
+                        block.error = None;
+                    }
+                } else {
+                    block.error = Some(sp::BlockError { key: checked_key.clone(), text: check_error_text(&best.1) });
+                }
             }
-            Some(!best.1.ok())
+            Some((!best.1.ok(), false))
         })?;
-        if bad == Some(true) {
-            failed.push(id.clone());
+        match outcome {
+            Some((true, _)) => failed.push(id.clone()),
+            Some((_, true)) => {
+                skipped.push(id.clone());
+                checked.remove(id);
+            }
+            _ => {}
         }
     }
-    Ok(failed)
+    Ok(CheckOutcome { failed, skipped, checked })
 }
 
 /// Задача озвучки проекта: свой запрос, затем всё, что встало в очередь, пока она шла.
@@ -1590,6 +1980,21 @@ pub(crate) fn wanted(project: &SpeechProject, scope: &Scope) -> Vec<String> {
     order[start..].iter().filter(|id| scope.ids.as_ref().is_none_or(|ids| ids.contains(id))).cloned().collect()
 }
 
+/// Whether an engine that cannot speak without a voice leaves the block unvoiceable: Drama 3 and the Russian-stress
+/// Qwen clone take the block's own reference before any library voice, so that reference is a voice for them too.
+fn lacks_a_voice(engine: &str, voice: Option<&str>, own_ref: bool) -> bool {
+    let by_reference_only = engine == crate::engines::models::DRAMA_TTS || engine == crate::engines::qwen_tts::ENGINE_STRESS;
+    by_reference_only && voice.is_none() && !own_ref
+}
+
+/// Whether the block is voiced by its own block-local reference — the sound and its text uploaded for the block, which
+/// `synth_block_with` takes before any library voice — rather than by a library voice. An engine that picks one of its
+/// own presets when the block has no library voice would not use the reference, so only a preset-less clone counts.
+fn speaks_own_ref(project: &SpeechProject, b: &Block) -> bool {
+    b.own_ref.as_ref().is_some_and(|r| !r.file.is_empty())
+        && crate::engines::get(project.engine_of(b)).is_some_and(|e| e.clone != "none" && e.presets.is_empty())
+}
+
 /// Why the `wanted` blocks cannot be voiced for want of a voice: those whose engine speaks only a library voice and
 /// who have none, by number and text; and what to do when the library has no voice to give them. None when every one
 /// has a voice.
@@ -1597,7 +2002,7 @@ pub(crate) fn no_voice(p: &SpeechPaths, project: &SpeechProject, wanted: &[Strin
     let silent: Vec<String> = project
         .blocks()
         .enumerate()
-        .filter(|(_, b)| wanted.contains(&b.id) && !b.hidden && !sp::says_nothing(&b.text) && project.voice_of(b).is_none())
+        .filter(|(_, b)| wanted.contains(&b.id) && !b.hidden && !sp::says_nothing_in(project, b) && project.voice_of(b).is_none() && !speaks_own_ref(project, b))
         .filter(|(_, b)| crate::engines::get(project.engine_of(b)).is_some_and(|e| e.needs_voice))
         .map(|(n, b)| format!("{} «{}»", n + 1, sp::visible_snippet(&b.text)))
         .collect();
@@ -1619,7 +2024,7 @@ pub(crate) fn no_voice(p: &SpeechPaths, project: &SpeechProject, wanted: &[Strin
 /// all can.
 pub(crate) fn not_ready(p: &SpeechPaths, project: &SpeechProject, wanted: &[String]) -> Option<(&'static str, String)> {
     let mut engines: Vec<&str> = Vec::new();
-    for b in project.blocks().filter(|b| wanted.contains(&b.id) && !b.hidden && !sp::says_nothing(&b.text)) {
+    for b in project.blocks().filter(|b| wanted.contains(&b.id) && !b.hidden && !sp::says_nothing_in(project, b)) {
         if !engines.contains(&project.engine_of(b)) {
             engines.push(project.engine_of(b));
         }
@@ -1740,7 +2145,7 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
         let project = crate::speech::load(&p.workspace, pid)?;
         let Some(b) = project.blocks().find(|b| &b.id == id).cloned() else { continue };
         let key = keys(p, &project).remove(id).unwrap_or_default();
-        let state = sp::status(&b, &key);
+        let state = sp::status(&project, &b, &key);
         let approved = b.review == "approved" && scope.ids.as_ref().is_none_or(|ids| !ids.contains(id));
         if state == "skipped" || (!scope.force && state == "ready") || (approved && state == "ready") {
             skipped += 1;
@@ -1762,7 +2167,7 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
     }
     let mut qc_failed = Vec::new();
     if checking && !made.is_empty() {
-        qc_failed = check_takes(p, pid, &made, false, progress)?;
+        qc_failed = check_takes(p, pid, &made, false, true, progress)?.failed;
         if random_seed && !qc_failed.is_empty() {
             let mut again: BTreeMap<String, Vec<u32>> = BTreeMap::new();
             for id in &qc_failed {
@@ -1773,7 +2178,7 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
                 }
             }
             if !again.is_empty() {
-                qc_failed = check_takes(p, pid, &again, false, progress)?;
+                qc_failed = check_takes(p, pid, &again, false, true, progress)?.failed;
             }
         }
         mark_checked(p, pid, &qc_failed, &qc_failed)?;
@@ -1910,18 +2315,76 @@ fn gain_envelope(before: &[f32], after: &[f32]) -> Vec<f32> {
         .collect()
 }
 
+pub(super) struct VoiceClip {
+    pub samples: Vec<f32>,
+    pub words: Vec<(String, f64, f64)>,
+}
+
+pub(super) fn voice_clip(project: &SpeechProject, b: &Block, take: &Take, src: &Path, wav: &Path) -> Result<VoiceClip, String> {
+    crate::audio::media::extract_audio(src, wav, SR, 1)?;
+    let (samples, _) = crate::audio::wavio::read_mono_f32(wav)?;
+    let samples = match take.cut {
+        Some([a, z]) => {
+            let a = ((a * SR as f64) as usize).min(samples.len());
+            samples[a..((z * SR as f64) as usize).clamp(a, samples.len())].to_vec()
+        }
+        None => samples,
+    };
+    let tidied = project.settings.tidy_pauses.then(|| {
+        if crate::text::markup::has_explicit_pause(&b.text) {
+            crate::audio::trim::tidy_keeping_pauses(&samples, SR)
+        } else {
+            crate::audio::trim::tidy(&samples, SR)
+        }
+    });
+    let samples = match &tidied { Some(t) => t.samples.clone(), None => samples };
+    let mut samples = match project.fx_of(b) {
+        Some(fx) => crate::voices::fx::apply(&samples, SR, fx)?,
+        None => samples,
+    };
+    if project.settings.level_pieces {
+        crate::audio::loudness::level_piece(&mut samples, SR);
+    }
+    b.mix.apply(&mut samples, SR);
+    let [from, to] = take.cut.unwrap_or([0.0, f64::INFINITY]);
+    let place = |secs: f64| tidied.as_ref().map_or(secs, |t| t.at(secs));
+    let words = take.qc.as_ref().map(|q| q.timed.iter()
+        .filter(|(_, a, z)| *a >= from && *z <= to)
+        .map(|(word, a, z)| (word.clone(), place(a - from), place(z - from)))
+        .collect()).unwrap_or_default();
+    Ok(VoiceClip { samples, words })
+}
+
+pub(super) fn planned_breath(enabled: bool, end: Option<usize>, at: usize, index: usize, samples: &[f32]) -> Option<(usize, Vec<f32>)> {
+    let end = end.filter(|_| enabled)?;
+    let gap = at.saturating_sub(end) as f64 / SR as f64;
+    if !(0.40..=1.80).contains(&gap) {
+        return None;
+    }
+    let level = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len().max(1) as f32).sqrt();
+    let mut audio = breath(SR, index, level);
+    let margin = (0.04 * SR as f64) as usize;
+    let start = at.saturating_sub(audio.len() + margin).max(end + margin);
+    audio.truncate(at.saturating_sub(start));
+    Some((start, audio))
+}
+
+pub(super) const CUT_FADE: usize = SR as usize * 30 / 1000;
+
+pub(super) fn cut_removed(into: usize) -> f32 {
+    if into < CUT_FADE { 1.0 - (1.0 - into as f32 / CUT_FADE as f32) } else { 1.0 }
+}
+
 /// Перебивание обрывает предыдущую реплику: её звук после `cut` уходит из склейки за 30 мс; перебивание, что начато
 /// раньше самой реплики, её не трогает.
-fn cut_tail(mix: &mut [f32], prev_at: usize, prev: &[f32], cut: usize) {
+pub(super) fn cut_tail(mix: &mut [f32], prev_at: usize, prev: &[f32], cut: usize) {
     if cut <= prev_at {
         return;
     }
-    let fade = (SR as usize * 30 / 1000).max(1);
     for (k, s) in prev.iter().enumerate().skip(cut.saturating_sub(prev_at)) {
         let into = prev_at + k - cut;
-        let keep = if into < fade { 1.0 - into as f32 / fade as f32 } else { 0.0 };
         if let Some(m) = mix.get_mut(prev_at + k) {
-            *m -= s * (1.0 - keep);
+            *m -= s * cut_removed(into);
         }
     }
 }
@@ -1929,8 +2392,7 @@ fn cut_tail(mix: &mut [f32], prev_at: usize, prev: &[f32], cut: usize) {
 /// Шкала проекта для окна: каждый блок, что войдёт в экспорт, с началом и концом в секундах (по дублю или, пока его
 /// нет, по оценке длины текста) и перекрытием с тем из прежних, что звучит дольше всех; перебивание, что обрывает
 /// предыдущую реплику, укорачивает её.
-#[cfg(test)]
-fn timeline(project: &SpeechProject) -> Vec<Value> {
+pub fn timeline(project: &SpeechProject) -> Vec<Value> {
     timeline_with(project, None)
 }
 
@@ -1938,21 +2400,21 @@ fn timeline(project: &SpeechProject) -> Vec<Value> {
 /// will trim it, instead of estimating the written pauses of the text, so the window and the export agree exactly. A take
 /// the measurement needs but cannot read is an error, not a silent estimate: the window shows why its timeline changed.
 pub fn timeline_for(p: &SpeechPaths, pid: &str, project: &SpeechProject) -> Result<Vec<Value>, String> {
+    if !project.settings.tidy_pauses {
+        return Ok(timeline(project));
+    }
     let mut measured = BTreeMap::new();
-    if project.settings.tidy_pauses {
-        for b in project.blocks().filter(|b| !b.hidden && !sp::says_nothing(&b.text)) {
-            let Some(take) = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n)) else { continue };
-            if take.cut.is_some() || take.tidy_pauses.is_some() || take.tidy.is_none() || !crate::text::markup::has_explicit_pause(&b.text) {
-                continue;
-            }
-            let path = takes_dir(p, pid).join(&take.file);
-            measured.insert(b.id.clone(), legacy_take_secs(&path).map_err(|e| format!("{}: {e}", path.display()))?);
+    for b in project.blocks().filter(|b| !b.hidden && !sp::says_nothing_in(project, b)) {
+        let Some(take) = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n)) else { continue };
+        if take.cut.is_some() || take.tidy_pauses.is_some() || take.tidy.is_none() || !crate::text::markup::has_explicit_pause(&b.text) {
+            continue;
         }
+        let path = takes_dir(p, pid).join(&take.file);
+        measured.insert(b.id.clone(), legacy_take_secs(&path).map_err(|e| format!("{}: {e}", path.display()))?);
     }
     Ok(timeline_with(project, Some(&measured)))
 }
 
-/// The audio a take's length was measured from: its file and the metadata that change when the file is rewritten.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct TakeAudio {
     path: PathBuf,
@@ -1965,24 +2427,24 @@ fn take_audio(path: &Path) -> Result<TakeAudio, String> {
     Ok(TakeAudio { path: path.to_path_buf(), len: meta.len(), modified: meta.modified().ok() })
 }
 
-/// The lengths measured for legacy takes during this server's run: the timeline is asked for on every edit, and a take
-/// is decoded through FFmpeg to be measured, so an unchanged audio is measured once. A take that cannot be measured is
-/// an error, never a length kept here.
 fn measured_legacy_takes() -> &'static std::sync::Mutex<std::collections::HashMap<TakeAudio, f64>> {
     static MEASURED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<TakeAudio, f64>>> =
         std::sync::OnceLock::new();
     MEASURED.get_or_init(Default::default)
 }
 
-/// The length the pause-preserving export gives the take in `path`, from the measurement kept for its audio if it has
-/// one.
 fn legacy_take_secs(path: &Path) -> Result<f64, String> {
     let audio = take_audio(path)?;
     if let Some(secs) = measured_legacy_takes().lock().unwrap_or_else(|p| p.into_inner()).get(&audio).copied() {
         return Ok(secs);
     }
     let secs = pause_preserving_take_secs(path)?;
-    measured_legacy_takes().lock().unwrap_or_else(|p| p.into_inner()).insert(audio, secs);
+    let mut measured = measured_legacy_takes().lock().unwrap_or_else(|p| p.into_inner());
+    measured.retain(|key, _| key.path != audio.path);
+    if measured.len() >= 4096 {
+        measured.clear();
+    }
+    measured.insert(audio, secs);
     Ok(secs)
 }
 
@@ -2001,7 +2463,7 @@ fn timeline_with(project: &SpeechProject, measured: Option<&BTreeMap<String, f64
     let mut placer = Placer::new(project, RATE);
     let mut furthest: Option<(&str, f64)> = None;
     let mut rows: Vec<Value> = Vec::new();
-    for b in project.blocks().filter(|b| !b.hidden && !sp::says_nothing(&b.text)) {
+    for b in project.blocks().filter(|b| !b.hidden && !sp::says_nothing_in(project, b)) {
         let take = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n));
         let lang = match project.lang_of(b) { "auto" => if crate::engines::stress::is_russian(&b.text, "auto") { "ru" } else { "en" }, own => own };
         let secs = take.map(|t| match t.cut {
@@ -2070,12 +2532,15 @@ fn round3(v: f64) -> f64 {
 /// Что мешает экспорту: блоки без звука, устаревшие, упавшие, со стёртым или изменённым после записи файлом дубля, не
 /// влезшие в реплику даже с ускорением (`duration` — единственное, что пользователь может разрешить). Пусто — можно.
 pub fn export_check(p: &SpeechPaths, pid: &str, project: &SpeechProject) -> Vec<Value> {
+    export_problems(p, pid, project, project.blocks())
+}
+
+fn export_problems<'a>(p: &SpeechPaths, pid: &str, project: &SpeechProject, blocks: impl Iterator<Item = &'a Block>) -> Vec<Value> {
     let keys = keys(p, project);
-    project
-        .blocks()
+    blocks
         .filter_map(|b| {
             let key = keys.get(&b.id).cloned().unwrap_or_default();
-            match sp::status(b, &key) {
+            match sp::status(project, b, &key) {
                 "skipped" => None,
                 "ready" => {
                     let take = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n));
@@ -2108,7 +2573,7 @@ pub fn quality(p: &SpeechPaths, project: &SpeechProject) -> Value {
     for ch in &project.chapters {
         for b in &ch.blocks {
             let key = keys.get(&b.id).cloned().unwrap_or_default();
-            let state = sp::status(b, &key);
+            let state = sp::status(project, b, &key);
             if state == "skipped" {
                 continue;
             }
@@ -2169,18 +2634,24 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
     let b = project.blocks().find(|b| b.id == id).cloned().ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
     let old = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n)).cloned().ok_or_else(|| t!("speech-fix-no-take"))?;
     if !old.qc.as_ref().is_some_and(|c| c.text_checked) {
-        check_takes(p, pid, &BTreeMap::from([(id.to_string(), vec![old.n])]), true, progress)?;
+        check_takes(p, pid, &BTreeMap::from([(id.to_string(), vec![old.n])]), true, false, progress)?;
     }
     let project = crate::speech::load(&p.workspace, pid)?;
     let b = project.blocks().find(|b| b.id == id).cloned().ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
     let old = b.takes.iter().find(|t| t.n == old.n).cloned().ok_or_else(|| t!("speech-fix-no-take"))?;
     let qc = old.qc.clone().unwrap_or_default();
-    if qc.ok() {
+    let current_key = keys(p, &project).remove(id).unwrap_or_default();
+    let stale_take = !take_is_current_for_fix(&old, &current_key);
+    if qc.ok() && !stale_take {
         mark_checked(p, pid, &[id.to_string()], &[])?;
         return Ok(json!({ "mode": "none", "take": old.n, "passed": true }));
     }
     let lang = crate::text::prep::block_lang(&b.text, project.lang_of(&b));
     let pauses = stx::written_pause(&b.text);
+    // what the plan is made from, checked again when the patch is committed: a concurrent edit between the planning and the
+    // commit must not key a patch to words or a take the check and the spliced sound never came from
+    let key = current_key;
+    let planned = patch_source(&b, &key, &old);
     // the check compared the engine's projection of each written sentence: a cue the adapter drops must not mark its
     // sentence damaged, and the sentence voiced again is the written one, prepared once by the synthesis
     let source: Vec<String> = crate::speech::text::sentences(&b.text).into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
@@ -2191,9 +2662,13 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
     for sentence in &source {
         projected.push(checked_text_of(p, &project, &b, sentence, false)?);
     }
-    // the longest written pause excuses a gap inside the take, but only the pause written after the last words excuses a
-    // tail: a pause between the sentences is no reason to keep the silence after the end
-    let mut plan = crate::speech::take_fix::plan_projected(&b.text, &projected, &lang, &qc, old.duration, pauses.max_s, pauses.trailing_s);
+    // only the pause written after the last words excuses a tail: a pause between the sentences is no reason to keep the
+    // silence after the end, and a gap is judged by the pause written at its own boundary
+    let mut plan = crate::speech::take_fix::plan_projected(&b.text, &projected, &lang, &qc, old.duration, pauses.trailing_s);
+    if stale_take {
+        plan.whole = true;
+        plan.edits.clear();
+    }
     // the check judged the sound against the block's own projection: a sentence prepared alone may be given words the
     // block was not (a rule anchored to the block's start, a label only a line's start has), and voicing it alone would
     // say words the checked take never did — such a repair is the whole block voiced again. A plan that only cuts the
@@ -2207,18 +2682,21 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
         *made.first().ok_or_else(|| t!("speech-fix-no-take"))?
     } else {
         let mut pieces = std::collections::BTreeMap::new();
+        let mut revived_pauses = BTreeMap::new();
         for e in &plan.edits {
             if let crate::speech::take_fix::Edit::Revoice { sentence, .. } = e {
                 progress(json!({ "type": "progress", "stage": "speech_fix", "msg": t!("speech-fix-sentence", n = (*sentence + 1) as i64), "pct": 20 }));
                 let mut one = b.clone();
                 one.text = plan.sentences[*sentence].clone();
-                let (samples, _, _) = synth_block(p, pid, &project, &one, old.n)?;
+                let (samples, _, synthesized) = synth_block(p, pid, &project, &one, old.n, None)?;
                 let (mut piece, _) = crate::audio::trim::trim_edges(&samples, SR);
                 // the written pause after the last words belongs to the take's text: replacing the last sentence through
                 // the end of the take must keep it, or the recheck subtracts silence the spliced audio no longer carries
-                if *sentence + 1 == plan.sentences.len() && pauses.trailing_s > 0.0 {
-                    piece.extend(std::iter::repeat_n(0.0, (SR as f64 * pauses.trailing_s) as usize));
+                let trailing = if *sentence + 1 == plan.sentences.len() { pauses.trailing_s.max(0.0) } else { 0.0 };
+                if trailing > 0.0 {
+                    piece.extend(std::iter::repeat_n(0.0, (SR as f64 * trailing) as usize));
                 }
+                revived_pauses.insert(*sentence, revived_pause_record(&synthesized, trailing));
                 pieces.insert(*sentence, piece);
             }
         }
@@ -2227,53 +2705,28 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
         crate::audio::media::extract_audio(&takes_dir(p, pid).join(&old.file), &wav, SR, 1)?;
         let (x, sr) = crate::audio::wavio::read_mono_f32(&wav)?;
         let out = crate::speech::take_fix::splice(&x, sr, &plan.edits, &pieces);
-        // the patch's sound carries the predecessor's inserted silence less what its cuts took away
-        let surviving = surviving_inserted(&old, pauses, &plan.edits);
-        crate::speech::edit(&p.workspace, pid, |fresh| -> Result<u32, String> {
-            let key = keys(p, fresh).remove(id).unwrap_or_default();
-            let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
-            let n = block.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
-            let file = format!("{id}-{n}.flac");
-            let path = takes_dir(p, pid).join(&file);
-            write_flac(&out, &path)?;
-            let mut take = old.clone();
-            take.n = n;
-            take.file = file;
-            take.duration = out.len() as f64 / sr as f64;
-            take.bytes = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
-            take.key = key;
-            take.source = "patch".into();
-            take.created = sp::now();
-            take.qc = None;
-            take.cut = None;
-            take.inserted_silence = Some(surviving);
-            take.tidy = None;
-            take.tidy_pauses = None;
-            take.text = b.text.clone();
-            block.takes.push(take);
-            if block.pinned.is_none() {
-                block.active = Some(n);
-            }
-            Ok(n)
-        })??
+        // the patch's sound carries the predecessor's inserted silence less what its cuts took away, plus what a
+        // sentence voiced again puts back
+        let (surviving, surviving_inner) = patch_record(&x, sr, &old, &b.text, &plan, &revived_pauses)?;
+        commit_patch(p, pid, id, &planned, &out, surviving, surviving_inner)?
     };
-    let failed = check_takes(p, pid, &BTreeMap::from([(id.to_string(), vec![n])]), true, progress)?;
+    let failed = check_takes(p, pid, &BTreeMap::from([(id.to_string(), vec![n])]), true, false, progress)?.failed;
     let rank = |c: &crate::audio::qc::Check| (!c.ok(), c.wer, c.issues.len());
     let kept = crate::speech::edit(&p.workspace, pid, |fresh| {
         let block = fresh.block_mut(id)?;
         let new = block.takes.iter().find(|t| t.n == n).and_then(|t| t.qc.clone()).unwrap_or_default();
-        if block.pinned.is_none() && rank(&new) > rank(&qc) {
+        if !stale_take && block.pinned.is_none() && rank(&new) > rank(&qc) {
             block.active = Some(old.n);
         }
         Some(block.active)
     })?;
     if let Some(kept) = kept {
-        let still = if kept == Some(n) { failed.clone() } else { vec![id.to_string()] };
+        let still = still_failed(kept, n, &failed, id, &qc);
         mark_checked(p, pid, &[id.to_string()], &still)?;
         let mode = if plan.whole || plan.edits.is_empty() { "whole" } else { "patch" };
         let sentences: Vec<usize> = plan.edits.iter().filter_map(|e| if let crate::speech::take_fix::Edit::Revoice { sentence, .. } = e { Some(sentence + 1) } else { None }).collect();
         let cuts = plan.edits.iter().filter(|e| matches!(e, crate::speech::take_fix::Edit::Cut { .. })).count();
-        return Ok(json!({ "mode": mode, "take": n, "active": kept, "passed": failed.is_empty(), "sentences": sentences, "cuts": cuts }));
+        return Ok(json!({ "mode": mode, "take": n, "active": kept, "passed": kept_passed(kept, n, &failed, &qc), "sentences": sentences, "cuts": cuts }));
     }
     Err(t!("speech-no-block", id = id.to_string()))
 }
@@ -2287,6 +2740,11 @@ pub struct FragmentSource {
     pub take: Option<u32>,
 }
 
+/// The prepared form of the phrase a fragment replaces, cut out of the preparation of the corrected block: a number's
+/// gender, for one, is read from the word after it (`2 стола` is `два`, `2 книги` is `две`), so the phrase voiced alone
+/// could be read otherwise than the block's text asks. `None` when preparing the block changes nothing, so the phrase
+/// reads the same alone. An error when the phrase cannot be cut out of the block's preparation: a safe refusal instead
+/// of voicing a reading the saved text does not ask for.
 /// The voice a block's text is prepared for: a cloud engine's resolved provider voice (the one `synth_block_cloud` passes
 /// to the preparation), not the library or cast name the block keeps.
 fn effective_voice(p: &SpeechPaths, project: &SpeechProject, b: &Block) -> Result<Option<String>, String> {
@@ -2302,6 +2760,12 @@ fn effective_voice(p: &SpeechPaths, project: &SpeechProject, b: &Block) -> Resul
     }
 }
 
+/// The prepared form of the phrase a fragment replaces, cut out of the preparation of the corrected block: a number's
+/// gender, for one, is read from the word after it (`2 стола` is `два`, `2 книги` is `две`), so the phrase voiced alone
+/// could be read otherwise than the block's text asks. An error when the phrase cannot be cut out of the block's
+/// preparation or the block's own preparation of the retained part changed: a safe refusal instead of voicing a reading
+/// the saved text does not ask for. The phrase is always returned prepared, even when the block's preparation changes
+/// nothing, so the isolated phrase is never prepared again — a rule anchored to the whole text would match it alone.
 /// The markup state in force after the char `at`: the tempo and the delivery (Drama scopes, Higgs sentence tags) of the
 /// words that follow. A replacement must leave it as it found it, or the audio kept after the range would sound other than
 /// its text asks.
@@ -2314,9 +2778,15 @@ fn outgoing(text: &str, at: usize) -> (f64, String, Vec<String>) {
 /// after the range there is nothing whose sound the state could change.
 fn outgoing_kept(text: &str, from: usize, to: usize, new_text: &str, phrase: &str) -> bool {
     let suffix: String = text.chars().skip(to).collect();
-    let Some(rel) = suffix.chars().position(|c| c.is_alphanumeric()) else { return true };
+    let Some(rel) = first_spoken_char(&suffix) else { return true };
     let after_new = from + phrase.chars().count();
     outgoing(text, to + rel) == outgoing(new_text, after_new + rel)
+}
+
+fn first_spoken_char(text: &str) -> Option<usize> {
+    crate::text::markup::visible_chars(text)
+        .into_iter()
+        .find_map(|(ch, source_at)| ch.is_alphanumeric().then_some(source_at))
 }
 
 /// What a fragment takes from the block's preparation: the phrase to voice as the corrected block reads it, the prepared
@@ -2325,13 +2795,14 @@ fn outgoing_kept(text: &str, from: usize, to: usize, new_text: &str, phrase: &st
 #[derive(Debug)]
 struct PreparedFragment {
     spoken: String,
-    words: Vec<crate::speech::take_fix::PreparedWord>,
+    words: Vec<take_fix::PreparedWord>,
     original: String,
     at: usize,
 }
 
 fn prepared_in_context(p: &SpeechPaths, project: &SpeechProject, b: &Block, from: usize, to: usize, new_text: &str) -> Result<PreparedFragment, String> {
-    let stress = sp::stress_applies(project, b, &b.text);
+    let lang = project.lang_of(b);
+    let stress = project.settings.auto_stress && crate::engines::stress::is_russian(&b.text, lang);
     let entries = dictionary(p, project);
     let voice = effective_voice(p, project, b)?;
     let prepare = |text: &str| {
@@ -2355,7 +2826,7 @@ fn prepared_in_context(p: &SpeechPaths, project: &SpeechProject, b: &Block, from
     }
     // the retained words after the range must keep the delivery the prepared block gives them: a rule may bring a control
     // only the prepared text has
-    if let Some(rel) = tail.chars().position(|c| c.is_alphanumeric()) {
+    if let Some(rel) = first_spoken_char(&tail) {
         let tail_chars = tail.chars().count();
         let old_at = old_full.chars().count() - tail_chars + rel;
         let new_at = full.chars().count() - tail_chars + rel;
@@ -2365,14 +2836,11 @@ fn prepared_in_context(p: &SpeechPaths, project: &SpeechProject, b: &Block, from
     }
     // the prepared projection of the block: the words the check compares the take with, each keeping the source chars it
     // stands for, so an expansion stays with the word it expands
-    let words = crate::speech::take_fix::prepared_words(&old_full, &b.text);
-    let at = words
-        .iter()
-        .find(|w| w.end > from && w.start < to)
-        .or_else(|| words.iter().find(|w| w.start >= to))
-        .map(|w| w.at)
-        .unwrap_or(0);
-    Ok(PreparedFragment { spoken: full[head.len()..full.len() - tail.len()].to_string(), words, original: old_full, at })
+    let words = take_fix::prepared_words(&old_full, &b.text);
+    // The isolated phrase inherits delivery from the corrected block at the splice point.
+    let phrase_text = &full[head.len()..full.len() - tail.len()];
+    let at = first_spoken_char(phrase_text).map(|rel| head.chars().count() + rel).unwrap_or(head.chars().count());
+    Ok(PreparedFragment { spoken: phrase_text.to_string(), words, original: full, at })
 }
 
 /// Re-voices only the words of the char range `from..to` (Unicode scalar indices into the block's text) of block `id`:
@@ -2388,17 +2856,17 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     if source.is_some_and(|s| s.text != b.text || s.take != b.active) {
         return Err(t!("speech-fragment-edited"));
     }
-    if crate::speech::take_fix::replace_chars(&b.text, from, to, phrase).is_none() {
+    if take_fix::replace_chars(&b.text, from, to, phrase).is_none() {
         return Err(t!("speech-fragment-bad-range"));
     }
     if phrase.trim().is_empty() {
         return Err(t!("speech-fragment-empty"));
     }
     // the take's audio goes word by word: a phrase that cuts through a word replaces the whole word
-    let (from, to, phrase) = crate::speech::take_fix::whole_selection(&b.text, from, to, phrase);
+    let (from, to, phrase) = take_fix::whole_selection(&b.text, from, to, phrase);
     // the chars the offsets were measured on and the take they are put into: both must still be these at the commit
     let origin_text = b.text.clone();
-    let was_review = b.review.clone();
+    let was_review = (b.review.clone(), b.approved_take, b.approved_take_inferred);
     let old = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n)).cloned().ok_or_else(|| t!("speech-fragment-no-take"))?;
     let old_key = old.key.clone();
     if old_key != keys(p, &project).remove(id).unwrap_or_default() {
@@ -2406,7 +2874,7 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     }
     if !old.qc.as_ref().is_some_and(|c| c.text_checked) || old.qc.as_ref().is_none_or(|c| c.timed.is_empty()) {
         progress(json!({ "type": "progress", "stage": "speech_fragment", "msg": t!("speech-fragment-checking"), "pct": 10 }));
-        check_takes(p, pid, &BTreeMap::from([(id.to_string(), vec![old.n])]), true, progress)?;
+        check_takes(p, pid, &BTreeMap::from([(id.to_string(), vec![old.n])]), true, false, progress)?;
     }
     let project = crate::speech::load(&p.workspace, pid)?;
     let b = project.blocks().find(|b| b.id == id).cloned().ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
@@ -2416,26 +2884,30 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
         return Err(t!("speech-fragment-edited"));
     }
     let qc = old.qc.clone().unwrap_or_default();
-    let new_text = crate::speech::take_fix::replace_chars(&b.text, from, to, &phrase).ok_or_else(|| t!("speech-fragment-bad-range"))?;
+    let new_text = take_fix::replace_chars(&b.text, from, to, &phrase).ok_or_else(|| t!("speech-fragment-bad-range"))?;
     // what the block's own preparation makes of these words: the prepared original is what the check compared the take
     // with, and the delivery in force there is what the phrase inherits
     let prepared = prepared_in_context(p, &project, &b, from, to, &new_text)?;
-    let (a, z) = match crate::speech::take_fix::span(&b.text, &prepared.words, &qc, old.duration, from, to) {
-        crate::speech::take_fix::Span::Time(a, z) => (a, z),
-        crate::speech::take_fix::Span::NoWords => return Err(t!("speech-fragment-no-words")),
-        crate::speech::take_fix::Span::Shared => return Err(t!("speech-fragment-shared-word")),
+    let (a, z) = match take_fix::span(&b.text, &prepared.words, &qc, old.duration, from, to) {
+        take_fix::Span::Time(a, z) => (a, z),
+        take_fix::Span::NoWords => return Err(t!("speech-fragment-no-words")),
+        take_fix::Span::Shared => return Err(t!("speech-fragment-shared-word")),
     };
     // a selection of the whole take leaves none of its audio: the old guard flaws describe sound that is gone
     let replaced_all = a <= 0.01 && z >= old.duration - 0.01;
-    progress(json!({ "type": "progress", "stage": "speech_fragment", "msg": t!("speech-fragment-voicing"), "pct": 35 }));
+    progress(json!({ "type": "progress", "stage": "speech_fragment", "msg": t!("speech-fragment-voicing"), "pct": 20 }));
     let mut one = b.clone();
-    one.text = new_text.clone();
-    // the fragment must sound as the block reads it: the tempo in force at its place and the delivery scopes
+    // the phrase is spliced into the take and the assembled take is fitted to the cue below: fitting this phrase alone
+    // would compress it twice and the saved take would report only the second stretch
+    one.start = None;
+    one.end = None;
+    // the tempo standing where the words were is no char of the phrase: voiced alone it would play at normal speed beside
+    // the slow take it is spliced into, so the piece is voiced under the rate it stood under; a Drama delivery scope
     // (`<whisper>…</whisper>`) around the words is the same: the phrase alone would lose the delivery the block asks for
     let rate = crate::text::markup::rate_at(&prepared.original, prepared.at);
     let engine = project.engine_of(&b);
     let drama = engine == crate::engines::models::DRAMA_TTS;
-    let higgs_tags = if engine == "higgs" { crate::text::adapter::sentence_tags_at(&prepared.original, prepared.at) } else { Vec::new() };
+    let higgs_tags = if engine == crate::engines::acpp::HIGGS { crate::text::adapter::sentence_tags_at(&prepared.original, prepared.at) } else { Vec::new() };
     let scene = |text: &str| {
         if drama {
             crate::text::adapter::in_scopes(text, &prepared.original, prepared.at)
@@ -2458,7 +2930,7 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     // an engine caches its speech by the text and take number: a fresh number keeps a retry from replaying the rejected
     // attempt (the take itself gets its number under the commit lock)
     let attempt = b.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
-    let (samples, _, voiced) = synth_block_spoken(p, pid, &project, &one, attempt, Some(&voiced_text))?;
+    let (samples, _, voiced) = synth_block(p, pid, &project, &one, attempt, Some(&voiced_text))?;
     // the source take's audio may already be accelerated: the fresh phrase must sound at the same pace beside it, and only
     // the rest of the configured cap is left to the fit below — a replacement of the whole take brings no history
     let already = if replaced_all { 1.0 } else { old.fit_stretch.max(1.0) };
@@ -2472,16 +2944,17 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     let source_pace = if replaced_all { 1.0 } else { (old.native_speed.max(1.0) * already).max(1.0) };
     let piece = if source_pace > 1.0 + 1e-6 { at_rate(&piece, source_pace)? } else { piece };
     let piece_secs = piece.len() as f64 / sr as f64;
-    let edits = [crate::speech::take_fix::Edit::Revoice { sentence: 0, from: a, to: z }];
-    let out = crate::speech::take_fix::splice(&x, sr, &edits, &BTreeMap::from([(0usize, piece)]));
+    let edits = [take_fix::Edit::Revoice { sentence: 0, from: a, to: z }];
+    let out = take_fix::splice(&x, sr, &edits, &BTreeMap::from([(0usize, piece)]));
     // a take trimmed at its edges keeps that trim: its ends move with the splice's length change; the trim the block has
     // now is taken under the commit lock, since another window may have moved the edges while the phrase was voiced
     let delta = out.len() as f64 / sr as f64 - x.len() as f64 / sr as f64;
-    let fit_cut = crate::speech::take_fix::cut_after_splice(old.cut, a, z, piece_secs, delta);
+    let fit_cut = take_fix::cut_after_splice(old.cut, a, z, piece_secs, delta);
     // a longer phrase can take the block out of its cue: fit the take that comes out, measured over the part the trim
     // keeps rather than over the audio it hides
     let out_secs = out.len() as f64 / sr as f64;
     let clip = fit_cut.map_or(out_secs, |[a, z]| (z.min(out_secs) - a.max(0.0)).max(0.05));
+    let fitted_boundaries = cue_boundary_snapshot(&project, &b);
     let fitted = fit_to_cue_clip(&project, &b, out, clip, already)?;
     let stretch = fitted.stretch;
     let out = fitted.samples;
@@ -2505,10 +2978,15 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
         if !trim_unchanged(&probe, &old) {
             return Err(t!("speech-fragment-edited"));
         }
+        if cue_boundary_snapshot(fresh, &probe) != fitted_boundaries {
+            return Err(t!("speech-fragment-edited"));
+        }
         let cut = fit_cut.map(|[a, z]| [a / stretch, z / stretch]);
-        let n = add_take(fresh, p, pid, id, &old, &out, sr, key, "fragment", new_text.clone(), Some(&voiced.flawed), !replaced_all)?;
+        let n = add_take(fresh, p, pid, id, &old, &out, sr, key.clone(), "fragment", new_text.clone(), Some(&voiced.flawed), !replaced_all)?;
         let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
-        block.text = new_text.clone();
+        if block.active == Some(n) {
+            block.text = new_text.clone();
+        }
         if let Some(take) = block.takes.iter_mut().find(|t| t.n == n) {
             take.cut = cut;
             take.fit_stretch = already * fitted.stretch;
@@ -2522,27 +3000,33 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
         // check that follows fails and the job ends in an error
         if block.active == Some(n) {
             block.review.clear();
+            block.approved_take = None;
+            block.approved_take_inferred = false;
         }
         Ok(n)
     })??;
-    // a check that fails outright (a model cannot load, recognition errors) must not leave a pinned block with the corrected
-    // script beside the original pinned take and its key: the source text comes back when the candidate never became active
-    let failed = match check_takes(p, pid, &BTreeMap::from([(id.to_string(), vec![n])]), true, progress) {
-        Ok(failed) => failed,
+    // A failed check must restore the text and active take together; for pinned blocks the old pair stayed active already.
+    let _qc_outcome = match check_takes(p, pid, &BTreeMap::from([(id.to_string(), vec![n])]), true, false, progress) {
+        Ok(outcome) if outcome.skipped.iter().any(|skipped| skipped == id) => {
+            let candidate_key = key_for_text(p, &project, &b, &new_text);
+            if let Err(undo) = rollback_fragment_candidate(p, pid, id, n, &old, &candidate_key, &new_text, &origin_text, &was_review) {
+                return Err(format!("{}; fragment rollback failed: {undo}", t!("speech-fragment-edited")));
+            }
+            return Err(t!("speech-fragment-edited"));
+        }
+        Ok(outcome) => outcome,
         Err(e) => {
-            let _ = crate::speech::edit(&p.workspace, pid, |fresh| {
-                if let Some(block) = fresh.block_mut(id) {
-                    if block.active != Some(n) && block.text == new_text {
-                        block.text = origin_text.clone();
-                    }
-                }
-            });
+            let candidate_key = key_for_text(p, &project, &b, &new_text);
+            if let Err(undo) = rollback_fragment_candidate(p, pid, id, n, &old, &candidate_key, &new_text, &origin_text, &was_review) {
+                return Err(format!("{e}; fragment rollback failed: {undo}"));
+            }
             return Err(e);
         }
     };
     let rank = |c: &crate::audio::qc::Check| (!c.ok(), c.wer, c.issues.len());
     // the take the block sounds with after this job: what its saved (guard-marked) check says, not the raw check
     // `check_takes` names a failed block by, so a guard flaw keeps the fragment from passing
+
     let kept = crate::speech::edit(&p.workspace, pid, |fresh| {
         let block = fresh.block_mut(id)?;
         // the block was edited after this fragment was committed (another window, an agent): its text and active take
@@ -2567,14 +3051,15 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
         // a take just made has not been approved; the take retained keeps the approval it had
         if block.active == Some(n) {
             block.review.clear();
+            block.approved_take = None;
+            block.approved_take_inferred = false;
         } else if block.active == Some(old.n) {
-            block.review = was_review.clone();
+            (block.review, block.approved_take, block.approved_take_inferred) = was_review.clone();
         }
         Some((block.active, stayed_passed(block)))
     })?;
     if let Some((kept, passed)) = kept {
         let still: Vec<String> = if passed { Vec::new() } else { vec![id.to_string()] };
-        let _ = failed;
         mark_checked(p, pid, &[id.to_string()], &still)?;
         return Ok(json!({
             "mode": "fragment", "take": n, "active": kept, "adopted": kept == Some(n),
@@ -2597,10 +3082,70 @@ fn trim_unchanged(block: &Block, old: &Take) -> bool {
     block.takes.iter().find(|t| t.n == old.n).and_then(|t| t.cut) == old.cut
 }
 
+fn rollback_fragment_candidate(
+    p: &SpeechPaths,
+    pid: &str,
+    id: &str,
+    made: u32,
+    old: &Take,
+    made_key: &str,
+    new_text: &str,
+    origin_text: &str,
+    review: &(String, Option<u32>, bool),
+) -> Result<(), String> {
+    crate::speech::edit(&p.workspace, pid, |fresh| {
+        let candidate_is_current = fresh.blocks().find(|block| block.id == id).is_some_and(|block| {
+            block.takes.iter().any(|take| {
+                take.n == made
+                    && take.file == format!("{id}-{made}.flac")
+                    && take.key == made_key
+                    && take.text == new_text
+                    && take.source == "fragment"
+            }) && block.takes.iter().any(|take| take.n == old.n && take.file == old.file && take.key == old.key)
+        });
+        if let Some(block) = fresh.block_mut(id) {
+            if candidate_is_current
+                && block.active == Some(made)
+                && block.text == new_text
+                && block.pinned.is_none()
+                && block.review.is_empty()
+                && block.approved_take.is_none()
+                && !block.approved_take_inferred
+            {
+                block.active = Some(old.n);
+                block.text = origin_text.to_string();
+                (block.review, block.approved_take, block.approved_take_inferred) = review.clone();
+            }
+        }
+    })
+}
+
 /// Whether the take the block sounds with passed its saved check — the guard-marked one `check_takes` writes, so a
 /// defect the voicing guard reported keeps the take from counting as clean.
 fn stayed_passed(block: &Block) -> bool {
     block.active.and_then(|k| block.takes.iter().find(|t| t.n == k)).and_then(|t| t.qc.clone()).unwrap_or_default().ok()
+}
+
+/// What `mark_checked` keeps of a block after a take was made beside its active one and checked: the failures of the new
+/// take when it became the active one, else the state of the take that stayed — reverted to a healthy take, the block is
+/// not marked failed.
+fn still_failed(kept: Option<u32>, made: u32, failed: &[String], id: &str, stayed: &crate::audio::qc::Check) -> Vec<String> {
+    if kept == Some(made) {
+        failed.to_vec()
+    } else if stayed.ok() {
+        Vec::new()
+    } else {
+        vec![id.to_string()]
+    }
+}
+
+/// Whether the take the block sounds with after that check passed it.
+fn kept_passed(kept: Option<u32>, made: u32, failed: &[String], stayed: &crate::audio::qc::Check) -> bool {
+    if kept == Some(made) {
+        failed.is_empty()
+    } else {
+        stayed.ok()
+    }
 }
 
 /// The take of the active one's sound with `out` written beside it: numbered, keyed for the text it was voiced for, made
@@ -2624,6 +3169,7 @@ fn add_take(fresh: &mut SpeechProject, p: &SpeechPaths, pid: &str, id: &str, old
     take.qc = None;
     take.cut = None;
     take.tidy = None;
+    take.tidy_pauses = None;
     take.native_speed = take.native_speed.max(1.0);
     // the take keeps the flaws of the audio it carries: the old take's samples stay beside the new phrase, whose own guard
     // defects are added to them; a replacement of the whole take carries none of the old sound
@@ -2638,13 +3184,13 @@ fn add_take(fresh: &mut SpeechProject, p: &SpeechPaths, pid: &str, id: &str, old
         }
     }
     take.text = text;
+    take.spoken.clear();
     block.takes.push(take);
     if block.pinned.is_none() {
         block.active = Some(n);
     }
     Ok(n)
 }
-
 /// Write the synthesis the replacement phrase was made with onto the take that replaced the whole source: history and
 /// repeat read the seed and the sampling here, and the old take's (or an imported recording's empty) values would lie.
 fn fresh_synthesis(take: &mut Take, voiced: &Take) {
@@ -2686,7 +3232,7 @@ pub fn ab_takes(p: &SpeechPaths, pid: &str, id: &str, sides: &[sp::AbSide], prog
         // the number seeds and caches the synthesis; the take it makes is numbered under the commit lock, where a
         // recording imported meanwhile is numbered too
         let attempt = b.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
-        let (samples, _, mut take) = synth_block(p, pid, &project, &b, attempt)?;
+        let (samples, _, mut take) = synth_block(p, pid, &project, &b, attempt, None)?;
         let n = crate::speech::edit(&p.workspace, pid, |fresh| -> Result<u32, String> {
             let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
             let n = block.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
@@ -2706,12 +3252,26 @@ pub fn ab_takes(p: &SpeechPaths, pid: &str, id: &str, sides: &[sp::AbSide], prog
     Ok(json!({ "takes": made }))
 }
 
-fn mark_checked(p: &SpeechPaths, pid: &str, checked: &[String], failed: &[String]) -> Result<(), String> {
+pub(crate) fn mark_checked(p: &SpeechPaths, pid: &str, checked: &[String], failed: &[String]) -> Result<(), String> {
+    mark_checked_when(p, pid, checked, failed, None)
+}
+
+/// Mark a check on the blocks whose active take, text and synthesis key are still the checked ones: a take another window
+/// chose or a script it changed meanwhile keeps the block's status to itself, and the check and the status write are one
+/// transaction.
+pub(crate) fn mark_checked_if_active(p: &SpeechPaths, pid: &str, checked: &[String], failed: &[String], only_active: u32, checked_text: &str, checked_key: &str) -> Result<(), String> {
+    mark_checked_when(p, pid, checked, failed, Some((only_active, checked_text.to_string(), checked_key.to_string())))
+}
+
+fn mark_checked_when(p: &SpeechPaths, pid: &str, checked: &[String], failed: &[String], only: Option<(u32, String, String)>) -> Result<(), String> {
     crate::speech::edit(&p.workspace, pid, |fresh| {
         let keys = keys(p, fresh);
         for id in checked {
             let key = keys.get(id).cloned().unwrap_or_default();
             let Some(block) = fresh.block_mut(id) else { continue };
+            if only.as_ref().is_some_and(|(n, text, checked_key)| block.active != Some(*n) || block.text != *text || key != *checked_key) {
+                continue;
+            }
             if !failed.contains(id) {
                 if block.error.as_ref().is_some_and(|e| e.key == key) {
                     block.error = None;
@@ -2719,16 +3279,23 @@ fn mark_checked(p: &SpeechPaths, pid: &str, checked: &[String], failed: &[String
                 continue;
             }
             let qc = block.active.and_then(|n| block.takes.iter().find(|t| t.n == n)).and_then(|t| t.qc.clone()).unwrap_or_default();
-            let text = if qc.text_checked && !qc.passed {
-                t!("speech-qc-failed", heard = qc.heard.clone())
-            } else if qc.similar == Some(false) {
-                t!("speech-qc-unlike", similarity = format!("{:.2}", qc.similarity.unwrap_or(0.0)))
-            } else {
-                t!("speech-qc-defects", list = crate::audio::qc::issue_names(&qc.issues))
-            };
-            block.error = Some(sp::BlockError { key, text });
+            block.error = Some(sp::BlockError { key, text: check_error_text(&qc) });
         }
     })
+}
+
+/// The block error the active take's saved check deserves: `None` for a take that passed or has no saved check, the
+/// failure message for one that did not. The rollback of a kept recording re-derives the block's status from the fallback
+/// take it selected, so a fallback that failed its check is not left ready and exportable.
+pub(crate) fn error_for_active(block: &Block, key: &str) -> Option<sp::BlockError> {
+    let Some(qc) = block.active.and_then(|n| block.takes.iter().find(|t| t.n == n)).and_then(|t| t.qc.clone()) else {
+        return None;
+    };
+    if qc.ok() {
+        None
+    } else {
+        Some(sp::BlockError { key: key.to_string(), text: check_error_text(&qc) })
+    }
 }
 
 /// The ready blocks' takes checked by recognition after the fact: those of `ids`, or every one not checked yet.
@@ -2739,7 +3306,7 @@ pub fn check_ready(p: &SpeechPaths, pid: &str, ids: Option<&[String]>, progress:
         .blocks()
         .filter_map(|b| {
             let key = keys.get(&b.id).map(String::as_str).unwrap_or_default();
-            let take = voiced(b, sp::status(b, key), key)?;
+            let take = voiced(b, sp::status(&project, b, key), key)?;
             let wanted = match ids {
                 Some(ids) => ids.contains(&b.id),
                 None => !take.qc.as_ref().is_some_and(|c| c.text_checked),
@@ -2747,9 +3314,10 @@ pub fn check_ready(p: &SpeechPaths, pid: &str, ids: Option<&[String]>, progress:
             wanted.then(|| (b.id.clone(), vec![take.n]))
         })
         .collect();
-    let failed = if made.is_empty() { Vec::new() } else { check_takes(p, pid, &made, true, progress)? };
-    mark_checked(p, pid, &made.keys().cloned().collect::<Vec<_>>(), &failed)?;
-    Ok(json!({ "checked": made.len(), "failed": failed }))
+    let outcome = if made.is_empty() { CheckOutcome { failed: Vec::new(), skipped: Vec::new(), checked: BTreeMap::new() } } else { check_takes(p, pid, &made, true, true, progress)? };
+    let accepted: Vec<String> = outcome.checked.keys().cloned().collect();
+    mark_checked(p, pid, &accepted, &outcome.failed)?;
+    Ok(json!({ "checked": accepted.len(), "failed": outcome.failed, "skipped": outcome.skipped }))
 }
 
 /// What would go wrong voicing the project, found before voicing it: block by block, an `error` stops the block from
@@ -2779,7 +3347,7 @@ pub fn lint(p: &SpeechPaths, project: &SpeechProject) -> Vec<Value> {
         let voice = project.voice_of(b);
         let preset = voice.as_deref().is_some_and(|v| engine.presets.iter().any(|x| x.id == v));
         match voice.as_deref().filter(|_| !preset) {
-            None if engine.needs_voice => issue(&b.id, "error", "no_voice", json!({ "engine": engine.name })),
+            None if engine.needs_voice && !speaks_own_ref(project, b) => issue(&b.id, "error", "no_voice", json!({ "engine": engine.name })),
             Some(v) if engine.clone != "none" => match library.iter().find(|x| x.name == v) {
                 None => issue(&b.id, "error", "voice_missing", json!({ "voice": v })),
                 Some(x) if engine.ref_text_required && x.transcript.as_deref().is_none_or(|t| t.trim().is_empty()) => issue(&b.id, "error", "ref_text", json!({ "engine": engine.name, "voice": v })),
@@ -2842,7 +3410,10 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
         return Err(t!("media-bad-format", format = opts.format.clone()));
     }
     let project = crate::speech::load(&p.workspace, pid)?;
-    let check = export_check(p, pid, &project);
+    let selected_blocks = project.chapters.iter()
+        .filter(|c| opts.chapter.as_ref().is_none_or(|id| &c.id == id))
+        .flat_map(|c| c.blocks.iter());
+    let check = export_problems(p, pid, &project, selected_blocks.clone());
     // allow_unvoiced lets the done part export: a block with no usable take (not voiced, failed, or its take file
     // gone) is left out of the file and counted; "duration" (a take that is there but too long) is allow_duration's.
     let skip_unvoiced: std::collections::HashSet<String> = if opts.allow_unvoiced {
@@ -2862,12 +3433,8 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
     if !problems.is_empty() {
         return Err(t!("speech-export-not-ready", count = problems.len() as i64));
     }
-    let blocks: Vec<&Block> = project
-        .chapters
-        .iter()
-        .filter(|c| opts.chapter.as_ref().is_none_or(|id| &c.id == id))
-        .flat_map(|c| c.blocks.iter())
-        .filter(|b| !b.hidden && !sp::says_nothing(&b.text) && !skip_unvoiced.contains(&b.id))
+    let blocks: Vec<&Block> = selected_blocks
+        .filter(|b| !b.hidden && !sp::says_nothing_in(&project, b) && !skip_unvoiced.contains(&b.id))
         .collect();
     if blocks.is_empty() {
         return Err(t!("speech-export-empty"));
@@ -2894,36 +3461,9 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
     for (i, b) in blocks.iter().enumerate() {
         progress(json!({ "type": "progress", "stage": "speech_export", "msg": t!("speech-export-block", n = (i + 1) as i64, total = blocks.len() as i64), "pct": (i * 90 / blocks.len()) as i64 }));
         let take = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n)).ok_or_else(|| t!("speech-export-not-ready", count = 1))?;
-        let src = takes_dir(p, pid).join(&take.file);
-        let wav = work.path().join(format!("{i}.wav"));
-        crate::audio::media::extract_audio(&src, &wav, SR, 1)?;
-        let (samples, _) = crate::audio::wavio::read_mono_f32(&wav)?;
-        let samples = match take.cut {
-            Some([a, z]) => {
-                let a = ((a * SR as f64) as usize).min(samples.len());
-                samples[a..((z * SR as f64) as usize).clamp(a, samples.len())].to_vec()
-            }
-            None => samples,
-        };
-        let tidied = project.settings.tidy_pauses.then(|| {
-            if crate::text::markup::has_explicit_pause(&b.text) {
-                crate::audio::trim::tidy_keeping_pauses(&samples, SR)
-            } else {
-                crate::audio::trim::tidy(&samples, SR)
-            }
-        });
-        let place = |secs: f64| tidied.as_ref().map_or(secs, |t| t.at(secs));
-        let samples = match &tidied { Some(t) => t.samples.clone(), None => samples };
-        let mut samples = match project.fx_of(b) {
-            Some(fx) => crate::voices::fx::apply(&samples, SR, fx)?,
-            None => samples,
-        };
-        if project.settings.level_pieces {
-            crate::audio::loudness::level_piece(&mut samples, SR);
-        }
-        b.mix.apply(&mut samples, SR);
+        let VoiceClip { samples, words } = voice_clip(&project, b, take, &takes_dir(p, pid).join(&take.file), &work.path().join(format!("{i}.wav")))?;
         let at = placer.place(b, take.fit_lead, samples.len());
-        if let Some((prev_at, prev)) = prev_audio.as_ref().filter(|(pa, pv)| b.cut_previous && at < pa + pv.len()) {
+        if let Some((prev_at, prev)) = prev_audio.as_ref().filter(|(pa, pv)| b.cut_previous && at > *pa && at < pa + pv.len()) {
             cut_tail(&mut mix, *prev_at, prev, at);
             if let Some(track) = stems.get_mut(&prev_speaker) {
                 cut_tail(track, *prev_at, prev, at);
@@ -2949,30 +3489,23 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
         }
         cues.push((at as f64 / SR as f64, (at + samples.len()) as f64 / SR as f64, b.speaker.clone(), crate::speech::text::visible(&b.text)));
         made.push((at as f64 / SR as f64, recipe_block(b, take)));
-        let [from, to] = take.cut.unwrap_or([0.0, f64::INFINITY]);
-        let words = take.qc.as_ref().map(|q| q.timed.iter().filter(|(_, a, z)| *a >= from && *z <= to).map(|(w, a, z)| (w.clone(), at as f64 / SR as f64 + place(a - from), at as f64 / SR as f64 + place(z - from))).collect()).unwrap_or_default();
+        let offset = at as f64 / SR as f64;
+        let words = words.into_iter().map(|(word, a, z)| (word, offset + a, offset + z)).collect();
         timed.push((at as f64 / SR as f64, (at + samples.len()) as f64 / SR as f64, b.speaker.clone(), crate::speech::text::visible(&b.text), words));
         if mix.len() < at + samples.len() {
             mix.resize(at + samples.len(), 0.0);
         }
-        if let Some(end) = prev_end.filter(|_| project.settings.breaths) {
-            let gap = at.saturating_sub(end) as f64 / SR as f64;
-            if (0.40..=1.80).contains(&gap) {
-                let level = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len().max(1) as f32).sqrt();
-                let b = breath(SR, i, level);
-                let margin = (0.04 * SR as f64) as usize;
-                let b_at = at.saturating_sub(b.len() + margin).max(end + margin);
-                for (k, s) in b.iter().enumerate().take(at.saturating_sub(b_at)) {
-                    mix[b_at + k] += *s;
+        if let Some((b_at, breath)) = planned_breath(project.settings.breaths, prev_end, at, i, &samples) {
+            for (k, s) in breath.iter().enumerate() {
+                mix[b_at + k] += *s;
+            }
+            if opts.stems {
+                let track = stems.entry(b.speaker.clone()).or_default();
+                if track.len() < at {
+                    track.resize(at, 0.0);
                 }
-                if opts.stems {
-                    let track = stems.entry(blocks[i].speaker.clone()).or_default();
-                    if track.len() < at {
-                        track.resize(at, 0.0);
-                    }
-                    for (k, s) in b.iter().enumerate().take(at.saturating_sub(b_at)) {
-                        track[b_at + k] += *s;
-                    }
+                for (k, s) in breath.iter().enumerate() {
+                    track[b_at + k] += *s;
                 }
             }
         }
@@ -3000,8 +3533,9 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
     }
     progress(json!({ "type": "progress", "stage": "speech_export", "msg": t!("speech-export-loudness"), "pct": 92 }));
     let unlevelled = opts.stems.then(|| mix.clone());
+    let dual_mono = opts.format == "mp3" || (opts.format == "flac" && opts.quality.bits != Some(16));
     let levelled = match loudness(&project.settings.loudness) {
-        Some((i, tp, _)) => Some(crate::audio::loudness::level(&mut mix, SR, i, peak_for(&opts.format, tp), project.settings.loudness != "acx")?),
+        Some((i, tp, _)) => Some(crate::audio::loudness::level(&mut mix, SR, i, peak_for(&opts.format, tp), dual_mono)?),
         None => None,
     };
     let acx = project.settings.loudness == "acx";
@@ -3066,9 +3600,10 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
         }
     }
     let mut outputs = Vec::new();
+    let mut output_names = std::collections::HashSet::new();
     let mut tag_problems: Vec<String> = Vec::new();
     for (k, (a, z)) in bounds.iter().enumerate() {
-        let chapter_title = (opts.per_chapter && bounds.len() > 1).then(|| chapters[k].2.clone());
+        let chapter_title = opts.per_chapter.then(|| chapters[k].2.clone());
         let name = match &chapter_title {
             _ if !project.settings.export_name.is_empty() => {
                 let chapter = chapter_title.clone().or_else(|| chapters.iter().find(|c| c.0 >= *a - 1e-6).map(|c| c.2.clone())).unwrap_or_default();
@@ -3088,7 +3623,7 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
             .collect();
         let from = (a * SR as f64) as usize;
         let to = ((z * SR as f64) as usize).min(mix.len());
-        let file = format!("{name}.{}", opts.format);
+        let file = unique_export_name(&format!("{name}.{}", opts.format), &mut output_names);
         let target = exports.join(&file);
         let meta = crate::audio::media::AudioMeta {
             title: match &chapter_title {
@@ -3111,7 +3646,7 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
         let encoded = (|| -> Result<(), String> {
             match opts.format.as_str() {
                 // FLAC and MP3 as the music studios write them: libFLAC 24-bit and LAME from audio-post, tags by lofty
-                "flac" | "mp3" if !(opts.format == "flac" && opts.quality.bits == Some(16)) => {
+                "flac" | "mp3" if dual_mono => {
                     let fail = |e: String| format!("{}: {e}", target.display());
                     let mut file = std::fs::File::options().read(true).write(true).create(true).truncate(true).open(&unfinished).map_err(|e| fail(e.to_string()))?;
                     if opts.format == "mp3" {
@@ -3284,7 +3819,7 @@ fn export_clips(p: &SpeechPaths, pid: &str, project: &SpeechProject, blocks: &[&
         };
         b.mix.apply(&mut samples, SR);
         if let Some((target, tp, _)) = loudness(&project.settings.loudness) {
-            crate::audio::loudness::level(&mut samples, SR, target, peak_for(&opts.format, tp), project.settings.loudness != "acx")?;
+            crate::audio::loudness::level(&mut samples, SR, target, peak_for(&opts.format, tp), false)?;
         }
         crate::audio::wavio::write_mono_f32(&wav, &samples, SR)?;
         let label = if b.note.trim().is_empty() { crate::speech::text::visible(&b.text).chars().take(40).collect::<String>() } else { b.note.trim_end_matches(".txt").to_string() };
@@ -3391,6 +3926,22 @@ pub fn fill_name(template: &str, values: &[(&str, &str)]) -> String {
     file_stem(&filled, None)
 }
 
+fn unique_export_name(name: &str, used: &mut std::collections::HashSet<String>) -> String {
+    let key = name.to_lowercase();
+    if used.insert(key) {
+        return name.to_string();
+    }
+    let (stem, extension) = name.rsplit_once('.').unwrap_or((name, ""));
+    let mut suffix = 2;
+    loop {
+        let candidate = if extension.is_empty() { format!("{stem} ({suffix})") } else { format!("{stem} ({suffix}).{extension}") };
+        if used.insert(candidate.to_lowercase()) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
 /// Имя файла экспорта по проекту и главе: без символов, которых не любят файловые системы.
 pub fn file_stem(project: &str, chapter: Option<&str>) -> String {
     let raw = match chapter.filter(|c| !c.trim().is_empty()) {
@@ -3404,7 +3955,31 @@ pub fn file_stem(project: &str, chapter: Option<&str>) -> String {
 }
 
 #[cfg(test)]
+mod take_check_matrix;
+
+#[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn a_check_cannot_commit_to_a_take_whose_transcript_changed() {
+        let snapshot = Take { n: 3, file: "b-3.flac".into(), key: "k".into(), text: "The cat.".into(), source: "own".into(), ..Default::default() };
+        let mut current = snapshot.clone();
+        current.text = "The dog.".into();
+        assert!(!same_take_check_source(&snapshot, &current));
+        current = snapshot.clone();
+        current.source = "synth".into();
+        assert!(!same_take_check_source(&snapshot, &current));
+        assert!(same_take_check_source(&snapshot, &snapshot));
+    }
+
+    #[test]
+    fn a_late_check_does_not_override_a_take_selected_while_it_ran() {
+        let mut block = Block { active: None, ..Default::default() };
+        assert!(may_adopt_check_result(&block, None), "an unchanged choice may adopt the checked take");
+        block.active = Some(7);
+        assert!(!may_adopt_check_result(&block, None), "a user selection made while QC ran wins over its late answer");
+    }
 
     #[test]
     fn a_long_book_is_cut_at_chapters_then_blocks() {
@@ -3427,7 +4002,391 @@ mod tests {
         assert_eq!(lrc(&timed), "[00:01.50]<00:01.50>Привет <00:02.10>мир\n[01:05.25]Без слов");
     }
 
-    use super::*;
+    #[test]
+    fn a_fragment_is_committed_only_on_the_text_and_take_it_was_cut_from() {
+        let old = Take { n: 2, key: "k".into(), ..Default::default() };
+        let mut block = Block { id: "b".into(), text: "Привет мир".into(), active: Some(2), takes: vec![old.clone()], ..Default::default() };
+        assert!(fragment_on_same_take(&block, "k", "Привет мир", &old), "the same text, take and key");
+        assert!(!fragment_on_same_take(&block, "other", "Привет мир", &old), "a voice, engine or param change shows in the key");
+        block.text = "Пока мир".into();
+        assert!(!fragment_on_same_take(&block, "k", "Привет мир", &old), "an edit of the text");
+        block.text = "Привет мир".into();
+        block.active = Some(3);
+        assert!(!fragment_on_same_take(&block, "k", "Привет мир", &old), "another take made active");
+    }
+
+    #[test]
+    fn a_repair_revoices_the_whole_block_when_the_active_take_key_is_stale() {
+        let take = Take { key: "old-key".into(), ..Default::default() };
+        assert!(!take_is_current_for_fix(&take, "current-key"));
+        assert!(take_is_current_for_fix(&take, "old-key"));
+    }
+
+    #[test]
+    fn a_concurrent_trim_change_is_refused_at_the_fragment_commit() {
+        let old = Take { n: 2, key: "k".into(), cut: Some([0.5, 4.5]), ..Default::default() };
+        let mut block = Block { id: "b".into(), text: "Привет мир".into(), active: Some(2), takes: vec![old.clone()], ..Default::default() };
+        assert!(trim_unchanged(&block, &old), "the trim the fragment was fit for is the one the block keeps");
+        block.takes[0].cut = Some([0.5, 5.0]);
+        assert!(!trim_unchanged(&block, &old), "another window moved the edge: the fit no longer matches the kept part");
+        block.takes[0].cut = None;
+        assert!(!trim_unchanged(&block, &old), "a trim removed meanwhile is a change too");
+    }
+
+    #[test]
+    fn a_failed_fragment_restores_its_text_and_take_only_if_still_current() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let pid = "pid";
+        let mut project = sp::from_text("Book", "The cat.", "Narrator");
+        let bid = project.chapters[0].blocks[0].id.clone();
+        let block = &mut project.chapters[0].blocks[0];
+        block.text = "The dog.".into();
+        block.active = Some(2);
+        block.takes = vec![
+            Take { n: 1, file: format!("{bid}-1.flac"), key: "old".into(), ..Default::default() },
+            Take { n: 2, file: format!("{bid}-2.flac"), key: "new".into(), text: "The dog.".into(), source: "fragment".into(), ..Default::default() },
+        ];
+        block.review.clear();
+        block.approved_take = None;
+        crate::speech::save(&p.workspace, pid, &project).unwrap();
+        rollback_fragment_candidate(&p, pid, &bid, 2, &Take { n: 1, file: format!("{bid}-1.flac"), key: "old".into(), ..Default::default() }, "new", "The dog.", "The cat.", &("approved".into(), Some(1), false)).unwrap();
+        let restored = crate::speech::load(&p.workspace, pid).unwrap();
+        let block = restored.blocks().find(|b| b.id == bid).unwrap();
+        assert_eq!((block.text.as_str(), block.active), ("The cat.", Some(1)));
+        assert_eq!((block.review.as_str(), block.approved_take), ("approved", Some(1)));
+
+        crate::speech::edit(&p.workspace, pid, |fresh| {
+            let block = fresh.block_mut(&bid).unwrap();
+            block.text = "The dog.".into();
+            block.active = Some(2);
+            block.review = "approved".into();
+            block.approved_take = Some(2);
+        }).unwrap();
+        rollback_fragment_candidate(&p, pid, &bid, 2, &Take { n: 1, file: format!("{bid}-1.flac"), key: "old".into(), ..Default::default() }, "new", "The dog.", "The cat.", &("approved".into(), Some(1), false)).unwrap();
+        let approval = crate::speech::load(&p.workspace, pid).unwrap();
+        let block = approval.blocks().find(|b| b.id == bid).unwrap();
+        assert_eq!((block.text.as_str(), block.active, block.review.as_str(), block.approved_take), ("The dog.", Some(2), "approved", Some(2)), "rollback preserves an approval made during QC");
+
+        crate::speech::edit(&p.workspace, pid, |fresh| {
+            let block = fresh.block_mut(&bid).unwrap();
+            block.text = "Concurrent edit.".into();
+        }).unwrap();
+        rollback_fragment_candidate(&p, pid, &bid, 2, &Take { n: 1, file: format!("{bid}-1.flac"), key: "old".into(), ..Default::default() }, "new", "The dog.", "The cat.", &("approved".into(), Some(1), false)).unwrap();
+        let concurrent = crate::speech::load(&p.workspace, pid).unwrap();
+        let block = concurrent.blocks().find(|b| b.id == bid).unwrap();
+        assert_eq!((block.text.as_str(), block.active), ("Concurrent edit.", Some(2)), "rollback leaves a later edit alone");
+        assert_eq!((block.review.as_str(), block.approved_take), ("approved", Some(2)), "rollback leaves a later approval alone");
+    }
+
+    #[test]
+    fn a_verdict_is_not_attached_to_a_take_the_window_changed() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let pid = "pid";
+        let mut project = sp::from_text("Книга", "Старый текст.", "Рассказчик");
+        project.settings.lang = "ru".into();
+        project.settings.auto_stress = false;
+        let bid = project.chapters[0].blocks[0].id.clone();
+        crate::speech::save(&p.workspace, pid, &project).unwrap();
+        let (checked_text, checked_key) = {
+            let loaded = crate::speech::load(&p.workspace, pid).unwrap();
+            let b = loaded.blocks().find(|b| b.id == bid).unwrap();
+            (b.text.clone(), keys(&p, &loaded).remove(&bid).unwrap_or_default())
+        };
+        // a take the check ran on, and a healthy block to wrongly mark if the verdict were attached to the new choice
+        crate::speech::edit(&p.workspace, pid, |fresh| {
+            let b = fresh.block_mut(&bid).unwrap();
+            b.takes.push(Take { n: 1, key: checked_key.clone(), ..Default::default() });
+            b.active = Some(1);
+        }).unwrap();
+        // another window selects a different take while the check runs
+        crate::speech::edit(&p.workspace, pid, |fresh| {
+            let b = fresh.block_mut(&bid).unwrap();
+            b.takes.push(Take { n: 2, key: checked_key.clone(), ..Default::default() });
+            b.active = Some(2);
+        }).unwrap();
+        mark_checked_if_active(&p, pid, &[bid.clone()], &[bid.clone()], 1, &checked_text, &checked_key).unwrap();
+        let project = crate::speech::load(&p.workspace, pid).unwrap();
+        let block = project.blocks().find(|b| b.id == bid).unwrap();
+        assert_eq!(block.active, Some(2), "the window's choice stays");
+        assert!(block.error.is_none(), "the failed verdict of take 1 is not attached to take 2");
+        // the same check still lands when the block really is the checked one
+        crate::speech::edit(&p.workspace, pid, |fresh| { fresh.block_mut(&bid).unwrap().active = Some(1); }).unwrap();
+        mark_checked_if_active(&p, pid, &[bid.clone()], &[bid.clone()], 1, &checked_text, &checked_key).unwrap();
+        let project = crate::speech::load(&p.workspace, pid).unwrap();
+        let block = project.blocks().find(|b| b.id == bid).unwrap();
+        assert!(block.error.is_some(), "the verdict lands on the take it was computed for");
+    }
+
+    #[test]
+    fn a_verdict_for_another_script_is_not_attached_when_the_script_changed_back() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let pid = "pid";
+        let mut project = sp::from_text("Книга", "Старый текст.", "Рассказчик");
+        project.settings.lang = "ru".into();
+        project.settings.auto_stress = false;
+        let bid = project.chapters[0].blocks[0].id.clone();
+        crate::speech::save(&p.workspace, pid, &project).unwrap();
+        let checked_key = key_for_text(&p, &project, &project.chapters[0].blocks[0], "Новый текст.");
+        crate::speech::edit(&p.workspace, pid, |fresh| {
+            let b = fresh.block_mut(&bid).unwrap();
+            b.takes.push(Take { n: 1, ..Default::default() });
+            b.active = Some(1);
+        }).unwrap();
+        // the checker read the new script Y; the block was then restored to the original X before the verdict was finalised
+        mark_checked_if_active(&p, pid, &[bid.clone()], &[bid.clone()], 1, "Новый текст.", &checked_key).unwrap();
+        let project = crate::speech::load(&p.workspace, pid).unwrap();
+        let block = project.blocks().find(|b| b.id == bid).unwrap();
+        assert_eq!(block.text, "Старый текст.", "the restored script stays");
+        assert!(block.error.is_none(), "Y's verdict is not attached to the restored X");
+        // when the block really reads Y, the verdict lands
+        crate::speech::edit(&p.workspace, pid, |fresh| {
+            fresh.block_mut(&bid).unwrap().text = "Новый текст.".into();
+        }).unwrap();
+        mark_checked_if_active(&p, pid, &[bid.clone()], &[bid.clone()], 1, "Новый текст.", &checked_key).unwrap();
+        let project = crate::speech::load(&p.workspace, pid).unwrap();
+        let block = project.blocks().find(|b| b.id == bid).unwrap();
+        assert!(block.error.is_some(), "the verdict lands on the script it was computed for");
+    }
+
+    #[test]
+    fn a_check_of_only_kept_recordings_needs_no_similarity_model() {
+        let mut project = sp::from_text("Книга", "Текст.", "Рассказчик");
+        let bid = project.chapters[0].blocks[0].id.clone();
+        project.chapters[0].blocks[0].takes = vec![
+            Take { n: 1, source: "own".into(), ..Default::default() },
+            Take { n: 2, source: "own".into(), ..Default::default() },
+        ];
+        let made = BTreeMap::from([(bid.clone(), vec![1, 2])]);
+        assert!(!needs_similarity(&project, &made, true), "recordings are their own reference: no similarity model");
+        project.chapters[0].blocks[0].takes[1].source = "synth".into();
+        assert!(needs_similarity(&project, &made, true), "a synthesized take needs the reference voice");
+        assert!(!needs_similarity(&project, &made, false), "the setting off needs none whatever the take");
+    }
+
+    #[test]
+    fn a_fragment_whose_block_changed_while_it_waited_for_the_worker_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let pid = "pid";
+        let project = sp::from_text("Книга", "The cat sleeps.", "A");
+        let bid = project.chapters[0].blocks[0].id.clone();
+        crate::speech::save(&p.workspace, pid, &project).unwrap();
+        let same = FragmentSource { text: "The cat sleeps.".into(), take: None };
+        assert_ne!(revoice_range(&p, pid, &bid, 4, 7, "dog", Some(&same), &|_| {}).unwrap_err(), t!("speech-fragment-edited"), "the same block is not refused as edited");
+        let moved = FragmentSource { text: "One cat sleeps.".into(), take: None };
+        assert_eq!(revoice_range(&p, pid, &bid, 4, 7, "dog", Some(&moved), &|_| {}).unwrap_err(), t!("speech-fragment-edited"), "a text changed while the job waited");
+        let other_take = FragmentSource { text: "The cat sleeps.".into(), take: Some(1) };
+        assert_eq!(revoice_range(&p, pid, &bid, 4, 7, "dog", Some(&other_take), &|_| {}).unwrap_err(), t!("speech-fragment-edited"), "a take changed while the job waited");
+    }
+
+    #[test]
+    fn a_phrase_is_prepared_with_the_reading_the_block_gives_it() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let mut project = sp::from_text("Книга", "У нас 2 стола и 2 книги.", "Рассказчик");
+        project.settings.lang = "ru".into();
+        project.settings.auto_stress = false;
+        let b = project.chapters[0].blocks[0].clone();
+        let from = b.text.chars().enumerate().filter(|(_, c)| *c == '2').nth(1).map(|(i, _)| i).expect("the second 2");
+        let new_text = take_fix::replace_chars(&b.text, from, from + 1, "2").expect("the chars are in the text");
+        let phrase = prepared_in_context(&p, &project, &b, from, from + 1, &new_text).unwrap().spoken;
+        assert_eq!(phrase.trim(), "две", "2 книги is две, not the два of 2 стола: {phrase}");
+        let mut english = sp::from_text("Book", "The cat sleeps.", "A");
+        english.settings.lang = "en".into();
+        english.settings.normalize = false;
+        let b = english.chapters[0].blocks[0].clone();
+        assert_eq!(prepared_in_context(&p, &english, &b, 4, 7, "The dog sleeps.").unwrap().spoken, "dog", "the phrase reads as the block prepares it, prepared once");
+        let mut replaced = sp::from_text("Book", "[rate:0.5]Hello", "Narrator");
+        replaced.settings.lang = "en".into();
+        replaced.settings.normalize = false;
+        let b = replaced.chapters[0].blocks[0].clone();
+        let fragment = prepared_in_context(&p, &replaced, &b, 0, b.text.chars().count(), "Bye").unwrap();
+        assert_eq!(fragment.spoken, "Bye");
+        assert!((crate::text::markup::rate_at(&fragment.original, fragment.at) - 1.0).abs() < 1e-9, "removed markup does not change the replacement's delivery");
+        // changing the noun beside a number changes the number's reading, and the number's audio is outside the range
+        let mut one_book = sp::from_text("Книга", "У нас 2 книги.", "Рассказчик");
+        one_book.settings.lang = "ru".into();
+        one_book.settings.auto_stress = false;
+        let b = one_book.chapters[0].blocks[0].clone();
+        let new_text = take_fix::replace_chars(&b.text, 8, 13, "стола").expect("the characters are in the text");
+        assert_eq!(prepared_in_context(&p, &one_book, &b, 8, 13, &new_text).unwrap_err(), t!("speech-fragment-context"), "the retained number says две while the new noun reads два");
+        // a boundary-spanning rule that stops matching leaves the retained audio saying what the corrected text no longer
+        // does, even though preparing the corrected text changes nothing
+        let mut ruled = sp::from_text("Book", "We visit New York today.", "Narrator");
+        ruled.settings.lang = "en".into();
+        ruled.dictionary.push(crate::text::pron_dict::Entry { id: "nyc".into(), find: "New York".into(), say: "NYC".into(), ..Default::default() });
+        let b = ruled.chapters[0].blocks[0].clone();
+        let new_text = take_fix::replace_chars(&b.text, 13, 17, "Jersey").expect("the characters are in the text");
+        assert_eq!(prepared_in_context(&p, &ruled, &b, 13, 17, &new_text).unwrap_err(), t!("speech-fragment-context"), "the retained New was voiced as part of NYC");
+        // an anchored rule matches the isolated phrase but not inside the block: the contextual phrase is passed as it is
+        let mut anchored = sp::from_text("Book", "The kitty sleeps.", "Narrator");
+        anchored.settings.lang = "en".into();
+        anchored.dictionary.push(crate::text::pron_dict::Entry { id: "cat".into(), kind: "regex".into(), find: "^cat$".into(), say: "dog".into(), ..Default::default() });
+        let b = anchored.chapters[0].blocks[0].clone();
+        let new_text = take_fix::replace_chars(&b.text, 4, 9, "cat").expect("the characters are in the text");
+        assert_eq!(prepared_in_context(&p, &anchored, &b, 4, 9, &new_text).unwrap().spoken, "cat", "the block reads cat, where the rule on the whole text does not match");
+        // a rule that brings a rate control changes the delivery of the retained words after the replacement
+        let mut rate_rule = sp::from_text("Book", "Say normal words.", "Narrator");
+        rate_rule.settings.lang = "en".into();
+        rate_rule.dictionary.push(crate::text::pron_dict::Entry { id: "slow".into(), find: "slow".into(), say: "[rate:0.5]slow".into(), ..Default::default() });
+        let b = rate_rule.chapters[0].blocks[0].clone();
+        let new_text = take_fix::replace_chars(&b.text, 4, 10, "slow").expect("the characters are in the text");
+        assert_eq!(prepared_in_context(&p, &rate_rule, &b, 4, 10, &new_text).unwrap_err(), t!("speech-fragment-context"), "the rule would put the retained words under another rate");
+        // a rule that reads the place slower is inherited by the phrase: it is voiced at the delivery the prepared block asks
+        let mut slow_head = sp::from_text("Book", "The cat sleeps.", "Narrator");
+        slow_head.settings.lang = "en".into();
+        slow_head.dictionary.push(crate::text::pron_dict::Entry { id: "the".into(), find: "the".into(), say: "[rate:0.5]the".into(), ..Default::default() });
+        let b = slow_head.chapters[0].blocks[0].clone();
+        let new_text = take_fix::replace_chars(&b.text, 4, 7, "dog").expect("the characters are in the text");
+        let phrase = prepared_in_context(&p, &slow_head, &b, 4, 7, &new_text).unwrap();
+        assert_eq!(phrase.spoken, "dog");
+        assert!((crate::text::markup::rate_at(&phrase.original, phrase.at) - 0.5).abs() < 1e-9, "the phrase inherits the delivery the prepared block gives the place");
+    }
+
+    #[test]
+    fn the_voice_a_phrase_is_prepared_for_is_the_one_the_block_is_voiced_with() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let mut project = sp::from_text("Book", "The cat sleeps.", "Narrator");
+        project.chapters[0].blocks[0].voice = Some("Anna".into());
+        let b = project.chapters[0].blocks[0].clone();
+        assert_eq!(effective_voice(&p, &project, &b).unwrap(), Some("Anna".to_string()), "a local block is prepared for its own voice");
+    }
+
+    #[test]
+    fn a_guard_flaw_keeps_the_take_the_block_sounds_with_from_passing() {
+        let clean = crate::audio::qc::Check { passed: true, text_checked: true, ..Default::default() };
+        let mut block = Block { id: "b".into(), active: Some(1), takes: vec![Take { n: 1, qc: Some(clean.clone()), ..Default::default() }], ..Default::default() };
+        assert!(stayed_passed(&block), "a clean saved check passes");
+        block.takes[0].qc = marked(Some(clean), &["clipped".to_string()]);
+        assert!(!stayed_passed(&block), "the guard's clipped defect is saved in the check and fails it");
+        block.active = None;
+        assert!(!stayed_passed(&block), "no take, nothing passed");
+    }
+
+    #[test]
+    fn a_corrected_text_carries_the_key_the_committed_text_gets() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let mut project = sp::from_text("Книга", "Старый текст.", "Рассказчик");
+        project.settings.lang = "ru".into();
+        project.settings.auto_stress = false;
+        let b = project.chapters[0].blocks[0].clone();
+        assert_eq!(key_for_text(&p, &project, &b, &b.text), keys(&p, &project)[&b.id], "an unchanged text has its unchanged key");
+        let ahead = key_for_text(&p, &project, &b, "Новый текст.");
+        project.chapters[0].blocks[0].text = "Новый текст.".into();
+        assert_eq!(ahead, keys(&p, &project)[&b.id], "the key taken for the phrase before the project holds it is the one it gets");
+    }
+
+    #[test]
+    fn a_cue_is_fitted_over_the_part_of_a_trimmed_take_the_project_keeps() {
+        let mut project = SpeechProject::default();
+        project.settings.timeline = true;
+        project.settings.max_stretch = 1.2;
+        project.settings.lead_into_silence = false;
+        let block = Block { id: "a".into(), speaker: "A".into(), text: "Текст.".into(), start: Some(0.0), end: Some(1.0), ..Default::default() };
+        let next = Block { id: "b".into(), speaker: "A".into(), text: "Дальше.".into(), start: Some(1.5), end: Some(2.5), ..Default::default() };
+        project.chapters = vec![sp::Chapter { id: "c".into(), title: String::new(), blocks: vec![block.clone(), next] }];
+        let samples = vec![0.0f32; 4 * SR as usize];
+        // four seconds of audio do not fit the 1.5 s slot, but the one second the trim keeps does
+        let kept = fit_to_cue_clip(&project, &block, samples, 1.0, 1.0).unwrap();
+        assert_eq!(kept.stretch, 1.0, "the kept interval has room");
+        assert!(!kept.over);
+        assert!(kept.needed < 1.0, "the fit was measured over the kept one second, not the whole file: {}", kept.needed);
+        // an already accelerated take may take no further speed inside the configured cap
+        let long = vec![0.0f32; (1.8 * SR as f64) as usize];
+        let more = fit_to_cue_clip(&project, &block, long, 1.8, 1.25).unwrap();
+        assert_eq!(more.stretch, 1.0, "1.25 of the 1.2 cap is spent already");
+        assert!(more.over, "the cue cannot take another unit without passing the cap");
+    }
+
+    #[test]
+    fn a_requested_edge_pause_survives_the_fragment_trim() {
+        assert_eq!(edge_pauses("[pause 500] Hello. [pause 300]"), (0.5, 0.3));
+        assert_eq!(edge_pauses("Hello."), (0.0, 0.0));
+        let sr = 24_000;
+        let speech = vec![0.5f32; sr as usize];
+        let tail = keep_edge_pauses(speech.clone(), 0.0, 0.3, sr);
+        assert_eq!(tail.len(), speech.len() + ((0.3 - 0.060) * sr as f64).round() as usize, "the asked pause is put back after the trim's margin");
+        let lead = keep_edge_pauses(speech.clone(), 0.5, 0.0, sr);
+        assert_eq!(lead.len(), speech.len() + ((0.5 - 0.060) * sr as f64).round() as usize, "the asked pause before the words is put back");
+    }
+
+    #[test]
+    fn a_replacement_must_leave_the_markup_state_after_it_as_it_found_it() {
+        assert_eq!(outgoing("The cat sleeps.", 7), outgoing("The dog sleeps.", 7), "same tempo and delivery after the words");
+        assert_ne!(outgoing("The cat sleeps.", 7), outgoing("The dog [rate:0.5] sleeps.", 18), "a rate tag in the phrase changes the rest");
+        assert_ne!(outgoing("Hi. The cat sleeps.", 11), outgoing("Hi. The cat <|style:whispering|> sleeps.", 32), "a sentence tag in the phrase changes the rest");
+        // words after the range must keep their state; with no word after it a whole-block replacement may change it
+        assert!(outgoing_kept("The cat sleeps.", 4, 7, "The dog sleeps.", "dog"));
+        assert!(!outgoing_kept("The cat sleeps.", 4, 7, "The dog [rate:0.5] sleeps.", "dog [rate:0.5]"));
+        assert!(outgoing_kept("[rate:0.5]Hello", 0, "[rate:0.5]Hello".chars().count(), "Bye", "Bye"), "nothing follows the whole selection");
+        assert_eq!(first_spoken_char("[rate:1]sleeps."), Some(8), "markup characters do not count as the first spoken character");
+        assert_eq!(first_spoken_char(" < 5"), Some(3), "an unmatched comparison sign is literal text");
+        assert_eq!(first_spoken_char("[rate:1 value"), Some(1), "an unmatched bracket is literal text");
+        assert!(outgoing_kept("The cat [rate:1]sleeps.", 4, 7, "The [rate:0.5]dog [rate:1]sleeps.", "[rate:0.5]dog"), "a retained suffix control takes effect before its first spoken word");
+    }
+
+    #[test]
+    fn a_neighbor_timing_change_invalidates_a_fragment_fit_snapshot() {
+        let mut project = sp::from_text("Book", "First.\nSecond.", "Narrator");
+        project.settings.timeline = true;
+        project.chapters[0].blocks.push(Block { id: "second".into(), speaker: "Narrator".into(), text: "Second.".into(), ..Default::default() });
+        let blocks = &mut project.chapters[0].blocks;
+        blocks[0].start = Some(0.0);
+        blocks[0].end = Some(2.0);
+        blocks[1].start = Some(3.0);
+        blocks[1].end = Some(5.0);
+        let target = blocks[0].clone();
+        let before = cue_boundary_snapshot(&project, &target);
+        project.chapters[0].blocks[1].start = Some(2.5);
+        assert_ne!(before, cue_boundary_snapshot(&project, &target));
+        let target = project.chapters[0].blocks[1].clone();
+        let before = cue_boundary_snapshot(&project, &target);
+        project.chapters[0].blocks[0].end = Some(2.5);
+        assert_ne!(before, cue_boundary_snapshot(&project, &target));
+    }
+
+    #[test]
+    fn a_whole_take_replacement_carries_its_own_synthesis() {
+        let mut take = Take { n: 2, seed: 1, temperature: 0.1, top_k: 3, top_p: 0.2, max_tokens: 4, synth_secs: 5.0, retried: vec!["old".into()], first_ms: Some(7), heard_ms: Some(8), ..Default::default() };
+        let voiced = Take { seed: 11, temperature: 0.7, top_k: 30, top_p: 0.9, max_tokens: 64, synth_secs: 1.5, retried: vec!["fit".into()], first_ms: Some(70), heard_ms: Some(80), ..Default::default() };
+        fresh_synthesis(&mut take, &voiced);
+        assert_eq!((take.seed, take.temperature, take.top_k, take.top_p, take.max_tokens, take.synth_secs), (11, 0.7, 30, 0.9, 64, 1.5));
+        assert_eq!(take.retried, vec!["fit".to_string()]);
+        assert_eq!((take.first_ms, take.heard_ms), (Some(70), Some(80)));
+        assert_eq!(take.native_speed, 1.0, "the native tempo is the one the fresh synthesis wrote at");
+    }
+
+    #[test]
+    fn a_take_of_an_old_project_has_a_normal_native_speed() {
+        let take: Take = serde_json::from_str("{\"n\": 1, \"fit_stretch\": 1.1}").expect("an old take");
+        assert_eq!(take.native_speed, 1.0, "a take written before the field was recorded has no engine tempo to keep");
+    }
+
+    #[test]
+    fn a_fragment_take_keeps_the_flaws_of_the_audio_it_carries() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let mut project = sp::from_text("Книга", "Старый текст.", "Рассказчик");
+        let bid = project.chapters[0].blocks[0].id.clone();
+        let old = Take { n: 1, file: "x.flac".into(), key: "k".into(), flawed: vec!["hum".into()], ..Default::default() };
+        let block = &mut project.chapters[0].blocks[0];
+        block.takes.push(old.clone());
+        block.active = Some(1);
+        let n = add_take(&mut project, &p, "pid", &bid, &old, &vec![0.0f32; 240], 24_000, "key".into(), "fragment", "Новый текст.".into(), Some(&["clipped".to_string()]), true).unwrap();
+        let take = project.blocks().find(|b| b.id == bid).unwrap().takes.iter().find(|t| t.n == n).unwrap();
+        assert_eq!(take.flawed, vec!["hum".to_string(), "clipped".to_string()], "the retained audio keeps its cause and the phrase adds its own");
+        let again = add_take(&mut project, &p, "pid", &bid, &old, &vec![0.0f32; 240], 24_000, "key".into(), "patch", "Старый текст.".into(), None, true).unwrap();
+        let take = project.blocks().find(|b| b.id == bid).unwrap().takes.iter().find(|t| t.n == again).unwrap();
+        assert_eq!(take.flawed, vec!["hum".to_string()], "a patch has no new cause and keeps the old take's");
+        let whole = add_take(&mut project, &p, "pid", &bid, &old, &vec![0.0f32; 240], 24_000, "key".into(), "fragment", "Новый текст.".into(), Some(&["clipped".to_string()]), false).unwrap();
+        let take = project.blocks().find(|b| b.id == bid).unwrap().takes.iter().find(|t| t.n == whole).unwrap();
+        assert_eq!(take.flawed, vec!["clipped".to_string()], "the whole old take is gone, so only the phrase's cause stays");
+    }
 
     #[test]
     fn a_short_overlap_is_trimmed_and_an_interruption_stays() {
@@ -3443,6 +4402,29 @@ mod tests {
         assert_eq!(file_stem("Глава: 1/2?", None), "Глава 1 2");
         assert_eq!(file_stem("Книга", Some("Пролог")), "Книга - Пролог");
         assert_eq!(file_stem("  ", None), "speech");
+    }
+
+    #[test]
+    fn export_names_are_unique_on_case_insensitive_filesystems() {
+        let mut used = std::collections::HashSet::new();
+        assert_eq!(unique_export_name("Book - Chapter.mp3", &mut used), "Book - Chapter.mp3");
+        assert_eq!(unique_export_name("book - chapter.MP3", &mut used), "book - chapter (2).MP3");
+        assert_eq!(unique_export_name("Book - Chapter.mp3", &mut used), "Book - Chapter (3).mp3");
+    }
+
+    #[test]
+    fn inserted_silence_is_measured_from_the_prepared_text_and_fitted_duration() {
+        let (prepared, _) = crate::text::ssml::to_markup(r#"<speak>Hi.<break time="3s"/>There.</speak>"#);
+        let (total, inner) = inserted_pauses_after_fit(&prepared, 1.25);
+        assert!((total - 2.4).abs() < 1e-9, "prepared SSML pause scaled by fitting: {total}");
+        assert!((inner - 2.4).abs() < 1e-9, "the between phrase pause scaled by fitting: {inner}");
+    }
+
+    #[test]
+    fn a_revoiced_sentence_records_its_fitted_pause_not_the_unstretched_request() {
+        let fitted = Take { inserted_silence: Some(2.4), inserted_silence_inner: Some(2.4), ..Default::default() };
+        assert_eq!(revived_pause_record(&fitted, 0.0), (2.4, 2.4));
+        assert_eq!(revived_pause_record(&fitted, 3.0), (5.4, 2.4), "the block's trailing pause is restored as explicitly appended");
     }
 
     #[test]
@@ -3502,114 +4484,6 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_project_reuses_the_keys_of_the_blocks_that_did_not_change() {
-        let root = tempfile::tempdir().unwrap();
-        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
-        let mut project = sp::from_text("t", "First paragraph.\n\nSecond paragraph.", "Narrator");
-        let first = project.chapters[0].blocks[0].id.clone();
-        let second = project.chapters[0].blocks[1].id.clone();
-        let before = keys_cached(&p, &project);
-        project.chapters[0].blocks[1].text = "Second paragraph, changed.".into();
-        let after = keys_cached(&p, &project);
-        assert_eq!(after[&first], before[&first], "an untouched block keeps its key");
-        assert_ne!(after[&second], before[&second], "the changed block is counted anew");
-        project.settings.params.temperature = 0.7;
-        let settings_changed = keys_cached(&p, &project);
-        assert_ne!(settings_changed[&first], before[&first], "a changed setting reaches every block");
-        project.dictionary.push(crate::text::pron_dict::Entry { find: "First".into(), say: "First!".into(), ..Default::default() });
-        let dict_changed = keys_cached(&p, &project);
-        assert_ne!(dict_changed[&first], settings_changed[&first], "a changed dictionary reaches the blocks it speaks in");
-    }
-
-    #[test]
-    fn a_leading_space_counts_again_though_the_trimmed_text_does_not() {
-        let root = tempfile::tempdir().unwrap();
-        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
-        let mut project = sp::from_text("t", "cot", "Narrator");
-        project.dictionary.push(crate::text::pron_dict::Entry { kind: "regex".into(), find: "^cot$".into(), say: "cat".into(), ..Default::default() });
-        let block = project.chapters[0].blocks[0].id.clone();
-        let before = keys_cached(&p, &project);
-        // Preparation anchors the rule to the raw text, where the leading space breaks the match; the key alone hashes
-        // the trimmed text and would reuse the prepared take of the block without the space.
-        project.chapters[0].blocks[0].text = " cot".into();
-        assert_eq!(project.chapters[0].blocks[0].text.trim(), "cot", "the key sees no change in the trimmed text");
-        let after = keys_cached(&p, &project);
-        assert_ne!(after[&block], before[&block], "the raw text preparation reads is part of the cache comparison");
-    }
-
-    #[test]
-    fn the_key_cache_follows_the_installed_stress_model() {
-        let root = tempfile::tempdir().unwrap();
-        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
-        let mut project = sp::from_text("t", "Привет, замок.", "Narrator");
-        project.settings.lang = "ru".into();
-        project.settings.engine = crate::engines::qwen_tts::ENGINE_STRESS.into();
-        let block = project.chapters[0].blocks[0].id.clone();
-        let tiny = keys_cached(&p, &project);
-        // RUAccent switches to big_poetry once it is installed; active.json does not change, the prepared text does.
-        let big = p.models_root.join("ruaccent/nn/nn_omograph/big_poetry");
-        std::fs::create_dir_all(&big).unwrap();
-        std::fs::write(big.join("model.onnx"), b"").unwrap();
-        std::fs::write(big.join("tokenizer.json"), b"").unwrap();
-        let big_poetry = keys_cached(&p, &project);
-        assert_ne!(big_poetry[&block], tiny[&block], "the stress model that preparation used is part of the key");
-    }
-
-    /// A block explicitly read in another language is not stressed even in a Russian project: automatic stress must not
-    /// enter its key, or a take voiced without stress would be invalidated as though stress had shaped it.
-    #[test]
-    fn auto_stress_in_the_key_follows_the_blocks_own_language() {
-        let root = tempfile::tempdir().unwrap();
-        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
-        let mut project = sp::from_text("t", "Привет, замок.", "Narrator");
-        project.settings.lang = "ru".into();
-        project.settings.engine = crate::engines::qwen_tts::ENGINE_STRESS.into();
-        project.settings.auto_stress = true;
-        project.chapters[0].blocks[0].lang = "en".into();
-        let block = project.chapters[0].blocks[0].id.clone();
-        let stressed = keys(&p, &project);
-        project.settings.auto_stress = false;
-        let unstressed = keys(&p, &project);
-        assert_eq!(stressed[&block], unstressed[&block], "stress is off for a block read in English");
-        project.chapters[0].blocks[0].lang.clear();
-        let russian = keys(&p, &project);
-        project.settings.auto_stress = true;
-        assert_ne!(keys(&p, &project)[&block], russian[&block], "the same text in the project's Russian is stressed");
-    }
-
-    /// The key a corrected text is written under is the key `keys` computes once the block holds that text: a kept
-    /// recording or fragment is not born stale when the correction crosses the stress boundary.
-    #[test]
-    fn a_text_key_matches_the_blocks_key_once_it_holds_that_text() {
-        let root = tempfile::tempdir().unwrap();
-        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
-        let mut project = sp::from_text("t", "Hello world.", "Narrator");
-        project.settings.lang = "auto".into();
-        project.settings.engine = crate::engines::qwen_tts::ENGINE_STRESS.into();
-        project.settings.auto_stress = true;
-        let block = project.chapters[0].blocks[0].clone();
-        let corrected = "Привет, мир.";
-        let written = key_for_text(&p, &project, &block, corrected);
-        project.chapters[0].blocks[0].text = corrected.into();
-        assert_eq!(written, keys(&p, &project)[&block.id]);
-    }
-
-    #[test]
-    fn the_key_cache_forgets_the_project_read_longest_ago_not_the_one_just_read() {
-        fn ids(cache: &[(String, KeyCache)]) -> Vec<&str> {
-            cache.iter().map(|(id, _)| id.as_str()).collect()
-        }
-        let entry = || KeyCache { settings: String::new(), entries: String::new(), blocks: std::collections::HashMap::new() };
-        let mut cache: Vec<(String, KeyCache)> = Vec::new();
-        for n in 0..5 {
-            remember_keys(&mut cache, format!("book-{n}"), entry());
-        }
-        assert_eq!(ids(&cache), ["book-1", "book-2", "book-3", "book-4"], "the fifth project pushes out the one read first, and keeps its own keys");
-        remember_keys(&mut cache, "book-1".into(), entry());
-        assert_eq!(ids(&cache), ["book-2", "book-3", "book-4", "book-1"], "a project read again becomes the newest answer");
-    }
-
-    #[test]
     fn resampling_keeps_the_length_in_time() {
         let x = vec![0.5f32; 48_000];
         assert_eq!(resample_to(x.clone(), 48_000).len(), 24_000);
@@ -3637,6 +4511,75 @@ mod tests {
         assert_eq!(states, vec![("b".to_string(), "modified".to_string()), ("c".to_string(), "duration".to_string())], "a take of an old project has no size and is not compared");
         std::fs::remove_file(dir.join("a-1.flac")).unwrap();
         assert_eq!(export_check(&p, "pid", &project)[0]["state"], "missing");
+    }
+
+    #[test]
+    fn a_ready_chapter_exports_while_another_chapter_is_pending() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let mut project = sp::from_files_split("Book", &[("Prologue.txt".into(), "Hello.".into()), ("Chapter one.txt".into(), "Good morning.".into())], "Narrator", "paragraphs");
+        project.settings.loudness = "acx".into();
+        let keys = keys(&p, &project);
+        let dir = takes_dir(&p, "pid");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = "take.wav";
+        let duration = 8;
+        let samples: Vec<_> = (0..duration * SR).map(|i| 0.2 * (i as f32 * 0.05).sin()).collect();
+        crate::audio::wavio::write_mono_f32(&dir.join(file), &samples, SR).unwrap();
+        let block = &mut project.chapters[0].blocks[0];
+        block.takes.push(Take { n: 1, file: file.into(), key: keys[&block.id].clone(), duration: f64::from(duration), ..Default::default() });
+        block.active = Some(1);
+        crate::speech::save(&p.workspace, "pid", &project).unwrap();
+        let options = ExportOpts {
+            format: "mp3".into(), chapter: Some(project.chapters[0].id.clone()), per_block: false,
+            part_minutes: None, per_chapter: false, stems: false, allow_duration: false, allow_unvoiced: false, quality: Default::default(),
+        };
+        let exported = export(&p, "pid", &options, &|_| {}).unwrap();
+        assert_eq!(exported["skipped"], 0);
+        let output = p.workspace.join("pid/exports").join(exported["file"].as_str().unwrap());
+        let decoded = root.path().join("decoded.wav");
+        crate::audio::media::extract_audio(&output, &decoded, 44_100, 2).unwrap();
+        let (channel, rate) = crate::audio::wavio::read_mono_f32(&decoded).unwrap();
+        let measured = crate::audio::loudness::integrated_lufs(&channel, rate).unwrap() + crate::audio::loudness::DUAL_MONO_DB;
+        assert!((measured + 20.0).abs() < 0.6, "exported loudness: {measured} LUFS");
+        assert_eq!(export_check(&p, "pid", &project)[0]["block"], project.chapters[1].blocks[0].id);
+    }
+
+    #[test]
+    fn a_single_chapter_export_uses_its_title_in_the_filename() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let mut project = sp::from_text("Book", "Hello.", "Narrator");
+        project.chapters[0].title = "Introduction".into();
+        project.settings.loudness = "acx".into();
+        let keys = keys(&p, &project);
+        let dir = takes_dir(&p, "pid");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = "take.wav";
+        let samples: Vec<_> = (0..8 * SR).map(|i| 0.2 * (i as f32 * 0.05).sin()).collect();
+        crate::audio::wavio::write_mono_f32(&dir.join(file), &samples, SR).unwrap();
+        let block = &mut project.chapters[0].blocks[0];
+        block.takes.push(Take { n: 1, file: file.into(), key: keys[&block.id].clone(), duration: 8.0, ..Default::default() });
+        block.active = Some(1);
+        crate::speech::save(&p.workspace, "pid", &project).unwrap();
+
+        let options = ExportOpts { format: "mp3".into(), chapter: None, per_block: false, part_minutes: None, per_chapter: true, stems: false, allow_duration: false, allow_unvoiced: false, quality: Default::default() };
+        let exported = export(&p, "pid", &options, &|_| {}).unwrap();
+        assert_eq!(exported["file"], "01 Book - Introduction.mp3");
+    }
+
+    #[test]
+    fn a_reverted_take_leaves_a_healthy_take_unmarked() {
+        let id = "b";
+        let healthy = crate::audio::qc::Check { passed: true, ..Default::default() };
+        let bad = crate::audio::qc::Check { passed: false, ..Default::default() };
+        let failed = vec![id.to_string()];
+        assert_eq!(still_failed(Some(2), 2, &failed, id, &healthy), failed, "the new take stayed: its failures are the block's");
+        assert!(!kept_passed(Some(2), 2, &failed, &healthy));
+        assert!(still_failed(Some(1), 2, &failed, id, &healthy).is_empty(), "the healthy old take stayed: nothing to mark");
+        assert!(kept_passed(Some(1), 2, &failed, &healthy));
+        assert_eq!(still_failed(Some(1), 2, &failed, id, &bad), failed, "the old take stayed and it failed");
+        assert!(!kept_passed(Some(1), 2, &failed, &bad));
     }
 
     /// A whole book exported as the window exports it with «skip the unvoiced»: `BOOK` — the book's file, `BOOK_WORK` —
@@ -3726,6 +4669,49 @@ mod tests {
         assert_eq!(no_voice(&p, &project, &all), None);
     }
 
+    /// A block's own uploaded reference is a voice for an engine that speaks only by reference: the readiness check must
+    /// not stop the Audio8 synthesis `synth_block_with` can do, while a reference-free block is still named.
+    #[test]
+    fn a_block_local_reference_is_a_voice_the_readiness_check_accepts() {
+        let work = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: work.path().into(), workspace: work.path().join("ws"), voices_dir: work.path().join("voices"), models_root: work.path().join("models") };
+        std::fs::create_dir_all(&p.voices_dir).unwrap();
+        let mut project = sp::from_text("Книга", "Первая фраза.", "n");
+        project.settings.engine = crate::engines::audio8::ENGINE.into();
+        let all = wanted(&project, &Scope::default());
+        assert!(no_voice(&p, &project, &all).is_some(), "Audio8 with no reference and no library voice cannot speak");
+        project.chapters[0].blocks[0].own_ref = Some(sp::OwnRef { file: "ref.wav".into(), text: "Первая фраза.".into(), whole: true });
+        assert_eq!(no_voice(&p, &project, &all), None, "the block's own reference is the cloning input");
+        project.chapters[0].blocks[0].own_ref = Some(sp::OwnRef::default());
+        assert!(no_voice(&p, &project, &all).is_some(), "an empty reference is no voice");
+        assert!(lint(&p, &project).iter().any(|i| i["kind"] == "no_voice"), "and the same block is told it before voicing");
+    }
+
+    /// Drama 3 and the Russian-stress Qwen clone used to stop a block with no library voice before looking at its own
+    /// reference, while the readiness check had just called it ready: both must accept the reference the same way.
+    #[test]
+    fn an_own_reference_is_a_voice_for_the_engines_that_speak_by_reference() {
+        let drama = crate::engines::models::DRAMA_TTS;
+        let stressed = crate::engines::qwen_tts::ENGINE_STRESS;
+        for engine in [drama, stressed] {
+            assert!(lacks_a_voice(engine, None, false), "{engine}: no voice and no reference cannot speak");
+            assert!(!lacks_a_voice(engine, None, true), "{engine}: its own reference is the voice");
+            assert!(!lacks_a_voice(engine, Some("Vera"), false), "{engine}: a library voice is the reference");
+        }
+        let work = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: work.path().into(), workspace: work.path().join("ws"), voices_dir: work.path().join("voices"), models_root: work.path().join("models") };
+        std::fs::create_dir_all(&p.voices_dir).unwrap();
+        for engine in [drama, stressed, crate::engines::audio8::ENGINE] {
+            let mut project = sp::from_text("Книга", "Первая фраза.", "n");
+            project.settings.engine = engine.into();
+            let all = wanted(&project, &Scope::default());
+            project.chapters[0].blocks[0].own_ref = Some(sp::OwnRef { file: "ref.wav".into(), text: "Первая фраза.".into(), whole: false });
+            assert_eq!(no_voice(&p, &project, &all), None, "{engine}: the readiness check takes the block's own reference");
+            assert!(!lint(&p, &project).iter().any(|i| i["kind"] == "no_voice"), "{engine}: nor does the lint");
+            assert!(!lacks_a_voice(engine, None, true), "{engine}: the synthesis guard takes it too");
+        }
+    }
+
     /// An engine not downloaded is told before voicing starts, as the window greys it; a block of pauses alone is
     /// nothing to voice, not an error, and not something to wait for.
     #[test]
@@ -3741,7 +4727,7 @@ mod tests {
         assert!(why.contains("Higgs"), "{why}");
         let pauses = Block { id: sp::new_id(), text: "[pause 2s] [pause 500ms]".into(), ..Default::default() };
         assert!(sp::says_nothing(&pauses.text));
-        assert_eq!(sp::status(&pauses, "k"), "skipped");
+        assert_eq!(sp::status(&project, &pauses, "k"), "skipped");
         project.chapters[0].blocks = vec![pauses];
         assert_eq!(not_ready(&p, &project, &wanted(&project, &Scope::default())), None, "nothing to voice: nothing to be ready for");
     }
@@ -3816,7 +4802,7 @@ mod tests {
         assert_eq!(after.cast["A"], "Narrator");
         let b = &after.chapters[0].blocks[0];
         assert_eq!(b.takes[0].voice, "Narrator");
-        assert_eq!(sp::status(b, &keys(&p, &after)["a"]), "ready", "the take made with the old name is still the block's voice");
+        assert_eq!(sp::status(&after, b, &keys(&p, &after)["a"]), "ready", "the take made with the old name is still the block's voice");
     }
 
     #[test]
@@ -3977,36 +4963,116 @@ mod tests {
         assert_eq!(loudness("off"), None);
     }
 
-    /// A take's audio is read as the words its engine was given, not as what the block's engine says today: a Higgs
-    /// take in a block switched to Drama is projected with Higgs, keeping the remark its audio speaks.
     #[test]
-    fn a_continuation_transcript_uses_the_engine_the_take_was_voiced_with() {
-        let work = tempfile::tempdir().unwrap();
-        let p = SpeechPaths { repo_root: work.path().into(), workspace: work.path().join("ws"), voices_dir: work.path().join("voices"), models_root: work.path().join("models") };
-        let mut project = sp::from_text("Книга", "He said (with a smirk) it was fine.", "n");
-        project.settings.lang = "en".into();
-        project.settings.engine = crate::engines::models::DRAMA_TTS.into();
-        let b = project.chapters[0].blocks[0].clone();
-        let entries = dictionary(&p, &project);
-        let said = "He said (with a smirk) it was fine.";
-        let take = Take { n: 1, text: b.text.clone(), engine: "higgs:q8_0".into(), ..Default::default() };
-        assert_eq!(take_transcript(&p, &project, &b, &take, &entries).unwrap(), said);
+    fn a_saved_project_reuses_the_keys_of_the_blocks_that_did_not_change() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let mut project = sp::from_text("t", "First paragraph.\n\nSecond paragraph.", "Narrator");
+        let first = project.chapters[0].blocks[0].id.clone();
+        let second = project.chapters[0].blocks[1].id.clone();
+        let before = keys_cached(&p, &project);
+        project.chapters[0].blocks[1].text = "Second paragraph, changed.".into();
+        let after = keys_cached(&p, &project);
+        assert_eq!(after[&first], before[&first], "an untouched block keeps its key");
+        assert_ne!(after[&second], before[&second], "the changed block is counted anew");
+        project.settings.params.temperature = 0.7;
+        let settings_changed = keys_cached(&p, &project);
+        assert_ne!(settings_changed[&first], before[&first], "a changed setting reaches every block");
+        project.dictionary.push(crate::text::pron_dict::Entry { find: "First".into(), say: "First!".into(), ..Default::default() });
+        let dict_changed = keys_cached(&p, &project);
+        assert_ne!(dict_changed[&first], settings_changed[&first], "a changed dictionary reaches the blocks it speaks in");
     }
 
-    /// A Drama take is voiced without the remark in brackets: its projection leaves the remark out even when its block
-    /// now speaks with an engine that would keep it.
     #[test]
-    fn a_continuation_transcript_leaves_out_a_remark_the_drama_take_does_not_say() {
-        let work = tempfile::tempdir().unwrap();
-        let p = SpeechPaths { repo_root: work.path().into(), workspace: work.path().join("ws"), voices_dir: work.path().join("voices"), models_root: work.path().join("models") };
-        let mut project = sp::from_text("Книга", "He said (with a smirk) it was fine.", "n");
+    fn a_legacy_take_keeps_its_key_only_when_its_recorded_words_match_the_new_projection() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let mut project = sp::from_text("Book", "Hello.", "Narrator");
         project.settings.lang = "en".into();
-        let b = project.chapters[0].blocks[0].clone();
+        project.settings.auto_stress = false;
+        let mut block = project.chapters[0].blocks[0].clone();
+        let voice = project.voice_of(&block);
+        let engine = project.engine_of(&block);
+        let tag = crate::speech::voice_tag(&p.voices_dir, voice.as_deref());
+        let engine = engine_tag(&p, &project, engine);
         let entries = dictionary(&p, &project);
-        let take = Take { n: 1, text: b.text.clone(), engine: crate::engines::models::DRAMA_TTS.into(), ..Default::default() };
-        let said = take_transcript(&p, &project, &b, &take, &entries).unwrap();
-        assert_eq!(said, "He said it was fine.");
-        assert!(!said.contains("(with a smirk)"), "the cue is not in the take's audio: {said}");
+        let (prep, legacy, spoken) = {
+            let opts = prep_opts(&p, &project, project.lang_of(&block), project.engine_of(&block), voice.as_deref(), &entries, false);
+            let compiled = crate::text::pron_dict::compiled(&entries);
+            let prep = preparation::batch_fingerprint(&block.text, &opts, &compiled, &crate::engines::stress::omograph_model(&p.models_root));
+            let legacy = sp::synth_key_v1(&project, &block, &tag, &engine, ref_limit(&p.models_root), &prep);
+            let spoken = stx::visible(&preparation::prepare(&block.text, &opts).unwrap().engine_text);
+            (prep, legacy, spoken)
+        };
+        block.takes.push(Take { n: 1, key: legacy.clone(), spoken: spoken.clone(), ..Default::default() });
+        block.active = Some(1);
+        project.chapters[0].blocks[0] = block.clone();
+
+        assert_eq!(keys(&p, &project)[&block.id], legacy, "unchanged spoken words preserve a compatible legacy take");
+        project.chapters[0].blocks[0].takes[0].spoken = "old projection said different words".into();
+        assert_ne!(keys(&p, &project)[&block.id], legacy, "a different recorded projection remains stale under v2");
+    }
+
+    /// A continuation reads the words recorded on the take when it was voiced, never its text projected under today's
+    /// rules: a dictionary rule added since would put into the transcript words the audio does not say. A take voiced
+    /// before the record says nothing of what its audio spoke and does not continue the block.
+    #[test]
+    fn a_continuation_reads_the_words_recorded_on_the_take() {
+        let block = |id: &str, text: &str| Block { id: id.into(), speaker: "A".into(), text: text.into(), ..Default::default() };
+        let mut project = SpeechProject::default();
+        project.settings.lang = "en".into();
+        project.settings.continuation = true;
+        project.dictionary.push(crate::text::pron_dict::Entry { id: "rule".into(), enabled: true, find: "Alice".into(), say: "Maria".into(), ..Default::default() });
+        project.chapters = vec![sp::Chapter { id: "c".into(), title: String::new(), blocks: vec![block("a", "Hello Alice."), block("b", "Good night.")] }];
+        let second = project.chapters[0].blocks[1].clone();
+        // a take voiced before the app kept what its audio says: today's `Alice → Maria` rule would make a transcript its
+        // audio never spoke
+        project.chapters[0].blocks[0].takes.push(Take { n: 1, text: "Hello Alice.".into(), ..Default::default() });
+        project.chapters[0].blocks[0].active = Some(1);
+        assert_eq!(sp::continuation_source(&project, &second), None, "a take with no recorded words cannot continue");
+        // with its words recorded the take continues the block with exactly them
+        project.chapters[0].blocks[0].takes[0].spoken = "Hello Alice.".into();
+        let (src, take) = sp::continuation_source(&project, &second).expect("the recorded take continues the block");
+        assert_eq!((src.id.as_str(), take.spoken.as_str()), ("a", "Hello Alice."));
+        project.chapters[0].blocks[0].takes[0].voice = "Old voice".into();
+        project.chapters[0].blocks[0].voice = Some("New voice".into());
+        project.chapters[0].blocks[1].voice = Some("New voice".into());
+        assert_eq!(sp::continuation_source(&project, &project.chapters[0].blocks[1]), None, "a matching block override cannot make an old-voice take a valid clone reference");
+    }
+
+    #[test]
+    fn a_continuation_uses_the_source_take_projection_after_the_block_engine_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let text = "He said (with a smirk) it was fine.";
+        let mut project = sp::from_text("Book", text, "Narrator");
+        project.settings.lang = "en".into();
+        project.settings.continuation = true;
+        let target = Block { id: "next".into(), text: "The next sentence.".into(), ..Default::default() };
+        project.chapters[0].blocks.push(target);
+
+        let drama = preparation::prepare(
+            text,
+            &prep_opts(&p, &project, "en", crate::engines::models::DRAMA_TTS, None, &[], false),
+        ).unwrap();
+        let drama_spoken = expected_spoken(&drama);
+        assert_eq!(drama_spoken, "He said it was fine.");
+        let higgs = preparation::prepare(text, &prep_opts(&p, &project, "en", "higgs", None, &[], false)).unwrap();
+        let higgs_spoken = expected_spoken(&higgs);
+        assert!(higgs_spoken.contains("(with a smirk)"), "the Higgs projection keeps its spoken parenthetical: {higgs_spoken}");
+
+        let source = &mut project.chapters[0].blocks[0];
+        source.active = Some(1);
+        source.takes.push(Take { n: 1, text: text.into(), engine: crate::engines::models::DRAMA_TTS.into(), spoken: drama_spoken.clone(), ..Default::default() });
+        project.settings.engine = "higgs".into();
+        let (_, take) = sp::continuation_source(&project, &project.chapters[0].blocks[1]).unwrap();
+        assert_eq!(take.spoken, drama_spoken, "continuation uses the text saved with the Drama take, not today's engine projection");
+
+        project.chapters[0].blocks[0].takes[0].engine = "higgs".into();
+        project.chapters[0].blocks[0].takes[0].spoken = higgs_spoken.clone();
+        project.settings.engine = crate::engines::models::DRAMA_TTS.into();
+        let (_, take) = sp::continuation_source(&project, &project.chapters[0].blocks[1]).unwrap();
+        assert_eq!(take.spoken, higgs_spoken, "a Higgs take keeps its spoken parenthetical even when the block now uses Drama");
     }
 
     /// A Drama take voiced before the adapter revision no longer matches its block's key: the remark the adapter now
@@ -4027,12 +5093,61 @@ mod tests {
         let mut voiced = b.clone();
         voiced.takes.push(Take { n: 1, key: old, ..Default::default() });
         voiced.active = Some(1);
-        assert_eq!(sp::status(&voiced, &key), "stale", "a take of the old text rules needs a new render");
+        assert_eq!(sp::status(&project, &voiced, &key), "stale", "a take of the old text rules needs a new render");
         // an engine whose adapter did not change keeps the key it had, and its takes stay ready
         project.settings.engine = "higgs".into();
         let b = project.chapters[0].blocks[0].clone();
         let key = keys(&p, &project).remove(&b.id).unwrap();
         assert_eq!(key, sp::synth_key(&project, &b, &crate::speech::voice_tag(&p.voices_dir, None), &engine_tag(&p, &project, "higgs"), ref_limit(&p.models_root), ""));
+    }
+
+    #[test]
+    fn a_leading_space_counts_again_though_the_trimmed_text_does_not() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let mut project = sp::from_text("t", "cot", "Narrator");
+        project.dictionary.push(crate::text::pron_dict::Entry { kind: "regex".into(), find: "^cot$".into(), say: "cat".into(), ..Default::default() });
+        let block = project.chapters[0].blocks[0].id.clone();
+        let before = keys_cached(&p, &project);
+        // Preparation anchors the rule to the raw text, where the leading space breaks the match; the key alone hashes
+        // the trimmed text and would reuse the prepared take of the block without the space.
+        project.chapters[0].blocks[0].text = " cot".into();
+        assert_eq!(project.chapters[0].blocks[0].text.trim(), "cot", "the key sees no change in the trimmed text");
+        let after = keys_cached(&p, &project);
+        assert_ne!(after[&block], before[&block], "the raw text preparation reads is part of the cache comparison");
+    }
+
+    #[test]
+    fn the_key_cache_follows_the_installed_stress_model() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let mut project = sp::from_text("t", "Привет, замок.", "Narrator");
+        project.settings.lang = "ru".into();
+        project.settings.engine = crate::engines::qwen_tts::ENGINE_STRESS.into();
+        let block = project.chapters[0].blocks[0].id.clone();
+        let tiny = keys_cached(&p, &project);
+        // RUAccent switches to big_poetry once it is installed; active.json does not change, the prepared text does.
+        let big = p.models_root.join("ruaccent/nn/nn_omograph/big_poetry");
+        std::fs::create_dir_all(&big).unwrap();
+        std::fs::write(big.join("model.onnx"), b"").unwrap();
+        std::fs::write(big.join("tokenizer.json"), b"").unwrap();
+        let big_poetry = keys_cached(&p, &project);
+        assert_ne!(big_poetry[&block], tiny[&block], "the stress model that preparation used is part of the key");
+    }
+
+    #[test]
+    fn the_key_cache_forgets_the_project_read_longest_ago_not_the_one_just_read() {
+        fn ids(cache: &[(String, KeyCache)]) -> Vec<&str> {
+            cache.iter().map(|(id, _)| id.as_str()).collect()
+        }
+        let entry = || KeyCache { settings: String::new(), entries: 0, blocks: Default::default() };
+        let mut cache: Vec<(String, KeyCache)> = Vec::new();
+        for n in 0..5 {
+            remember_keys(&mut cache, format!("book-{n}"), entry());
+        }
+        assert_eq!(ids(&cache), ["book-1", "book-2", "book-3", "book-4"], "the fifth project pushes out the one read first, and keeps its own keys");
+        remember_keys(&mut cache, "book-1".into(), entry());
+        assert_eq!(ids(&cache), ["book-2", "book-3", "book-4", "book-1"], "a project read again becomes the newest answer");
     }
 
     #[test]
@@ -4043,17 +5158,17 @@ mod tests {
         assert!((used_sound_end(&take, Some(&kept)) - 1.3).abs() < 1e-9, "the start of the cut is added to the sound end");
         let words = [crate::voices::ref_pick::Word { word: "да".into(), start: 0.0, end: 0.2 }];
         assert_eq!(
-            crate::audio::qc::timing_issues(&words, used_sound_end(&take, Some(&kept)), 0.0),
+            crate::audio::qc::timing_issues(&words, used_sound_end(&take, Some(&kept)), &[0.0]),
             ["tail".to_string()],
             "the sound goes on 1.1 s past the word"
         );
         let words = [crate::voices::ref_pick::Word { word: "да".into(), start: 0.0, end: 1.2 }];
-        assert!(crate::audio::qc::timing_issues(&words, used_sound_end(&take, Some(&kept)), 0.0).is_empty());
+        assert!(crate::audio::qc::timing_issues(&words, used_sound_end(&take, Some(&kept)), &[0.0]).is_empty());
         let long = crate::audio::flags::Features { speech_end_s: 2.8, ..Default::default() };
         assert!((used_sound_end(&take, Some(&long)) - 3.0).abs() < 1e-9, "the sound end is not past the cut");
         let whole = Take { cut: None, ..take.clone() };
-        assert!(crate::audio::qc::timing_issues(&words, used_sound_end(&whole, Some(&kept)), 0.0).is_empty(), "тишина после последнего слова — не звук");
-        assert_eq!(crate::audio::qc::timing_issues(&words, whole.duration, 0.0), ["tail".to_string()], "старый вызов по длине файла дал бы ложный хвост");
+        assert!(crate::audio::qc::timing_issues(&words, used_sound_end(&whole, Some(&kept)), &[0.0]).is_empty(), "тишина после последнего слова — не звук");
+        assert_eq!(crate::audio::qc::timing_issues(&words, whole.duration, &[0.0]), ["tail".to_string()], "старый вызов по длине файла дал бы ложный хвост");
     }
 
     #[test]
@@ -4065,8 +5180,8 @@ mod tests {
         let take = Take { duration: 4.0, ..Default::default() };
         let words = [crate::voices::ref_pick::Word { word: "да".into(), start: 0.0, end: 1.1 }];
         let measured = crate::audio::flags::Features { speech_end_s: 1.2, ..Default::default() };
-        assert!(crate::audio::qc::timing_issues(&words, used_sound_end(&take, Some(&measured)), 0.0).is_empty(), "the measured sound ends after the last word");
-        assert_eq!(crate::audio::qc::timing_issues(&words, used_sound_end(&take, None), 0.0), ["tail".to_string()], "the file end of an unmeasured take is the false tail");
+        assert!(crate::audio::qc::timing_issues(&words, used_sound_end(&take, Some(&measured)), &[0.0]).is_empty(), "the measured sound ends after the last word");
+        assert_eq!(crate::audio::qc::timing_issues(&words, used_sound_end(&take, None), &[0.0]), ["tail".to_string()], "the file end of an unmeasured take is the false tail");
     }
 
     #[test]
@@ -4088,7 +5203,7 @@ mod tests {
         // сверка сравнивала слова движка, а озвучивается заново написанное предложение — с его паузой и без второй
         // подготовки: иначе словарь сработал бы на уже заменённом тексте
         let pauses = stx::written_pause(text);
-        let plan = crate::speech::take_fix::plan_from(&prepared.engine_text, text, "ru", &check, 2.0, pauses.max_s, pauses.trailing_s);
+        let plan = crate::speech::take_fix::plan_from(&prepared.engine_text, text, "ru", &check, 2.0, pauses.trailing_s);
         match plan.edits.as_slice() {
             [crate::speech::take_fix::Edit::Revoice { sentence: 0, .. }] => {}
             other => panic!("{other:?}"),
@@ -4114,7 +5229,7 @@ mod tests {
             timed: vec![("hello".into(), 0.0, 0.4), ("maria".into(), 0.4, 0.9), ("good".into(), 1.2, 1.5), ("night.".into(), 1.5, 2.0)],
             ..Default::default()
         };
-        let plan = crate::speech::take_fix::plan_projected(&b.text, &projected, "en", &check, 2.2, 0.0, 0.0);
+        let plan = crate::speech::take_fix::plan_projected(&b.text, &projected, "en", &check, 2.2, 0.0);
         assert!(!plan.whole);
         assert!(plan.edits.is_empty(), "the heard rule's word is not a defect: {:?}", plan.edits);
     }
@@ -4139,7 +5254,7 @@ mod tests {
         assert!(sentence_projections_add_up(&["Hello there.".into(), "Good night.".into(), String::new()], "Hello there. Good night."));
         // only a plan that voices a sentence again depends on those words: a cut of the existing sound is kept
         assert!(
-            !projection_mismatch_needs_whole(&projected, &whole, &[crate::speech::take_fix::Edit::Cut { from: 1.0, to: 2.0 }]),
+            !projection_mismatch_needs_whole(&projected, &whole, &[crate::speech::take_fix::Edit::Cut { from: 1.0, to: 2.0, asked: 0.0 }]),
             "a cut-only plan does not depend on the sentence projection"
         );
         assert!(projection_mismatch_needs_whole(
@@ -4209,24 +5324,27 @@ mod tests {
         let pauses = stx::written_pause("Привет [pause 5s]");
         let old = Take { n: 1, duration: 10.0, text: "Привет [pause 5s]".into(), ..Default::default() };
         // a tail cut takes the written end pause down to the margin it keeps
-        let cut = [crate::speech::take_fix::Edit::Cut { from: 7.0, to: 10.0 }];
-        assert!((surviving_inserted(&old, pauses, &cut) - crate::speech::take_fix::KEEP).abs() < 1e-9);
+        let cut = [crate::speech::take_fix::Edit::Cut { from: 7.0, to: 10.0, asked: 0.0 }];
+        let (total, inner) = surviving_inserted(&old, pauses, &cut, &[]);
+        assert!((total - crate::speech::take_fix::KEEP).abs() < 1e-9);
+        assert_eq!(inner, 0.0, "the end pause is not silence between the phrases");
         // a sentence voiced again keeps the pauses of its own text, the trailing pause included
         let revoice = [crate::speech::take_fix::Edit::Revoice { sentence: 0, from: 0.0, to: 10.0 }];
-        assert!((surviving_inserted(&old, pauses, &revoice) - 5.0).abs() < 1e-9);
+        assert_eq!(surviving_inserted(&old, pauses, &revoice, &[]), (5.0, 0.0));
         // a tail cut takes no pause elsewhere in the take
         let internal = stx::written_pause("Раз [pause 3s] два");
         let short = Take { n: 2, duration: 8.0, text: "Раз [pause 3s] два".into(), ..Default::default() };
-        let tail = [crate::speech::take_fix::Edit::Cut { from: 7.0, to: 8.0 }];
-        assert!((surviving_inserted(&short, internal, &tail) - 3.0).abs() < 1e-9);
+        let tail = [crate::speech::take_fix::Edit::Cut { from: 7.0, to: 8.0, asked: 0.0 }];
+        assert_eq!(surviving_inserted(&short, internal, &tail, &[]), (3.0, 3.0));
         // a gap cut takes the pause in the gap it joins
-        let gap = [crate::speech::take_fix::Edit::Cut { from: 1.0, to: 5.5 }];
-        assert_eq!(surviving_inserted(&short, internal, &gap), 0.0);
+        let gap = [crate::speech::take_fix::Edit::Cut { from: 1.0, to: 5.5, asked: 3.0 }];
+        assert_eq!(surviving_inserted(&short, internal, &gap, &[]), (0.0, 0.0));
         // a later repair keeps the predecessor's deductions for the regions it does not touch
-        let repaired = Take { n: 5, duration: 8.0, text: "Раз [pause 3s] два".into(), inserted_silence: Some(0.0), ..Default::default() };
+        let repaired = Take { n: 5, duration: 8.0, text: "Раз [pause 3s] два".into(), inserted_silence: Some(0.0), inserted_silence_inner: Some(0.0), ..Default::default() };
         let voiced_again = [crate::speech::take_fix::Edit::Revoice { sentence: 0, from: 0.0, to: 3.0 }];
-        assert_eq!(surviving_inserted(&repaired, internal, &voiced_again), 0.0);
-        assert_eq!(surviving_inserted(&repaired, internal, &tail), 0.0);
+        // but the sentence voiced again puts back the pause it contains
+        assert_eq!(surviving_inserted(&repaired, internal, &voiced_again, &[(3.0, 3.0)]), (3.0, 3.0));
+        assert_eq!(surviving_inserted(&repaired, internal, &tail, &[]), (0.0, 0.0));
         // a take that recorded its own inserted silence tells the check that, not what its text asks for
         let recorded = Take { n: 3, cut: None, inserted_silence: Some(0.5), ..Default::default() };
         assert_eq!(retained_pause(&recorded, pauses), 0.5);
@@ -4235,13 +5353,38 @@ mod tests {
         assert_eq!(retained_pause(&trimmed_patch, pauses), 0.0);
     }
 
+
+    #[test]
+    fn a_cut_takes_only_the_pause_its_text_asks_for_at_that_boundary() {
+        let take = Take { n: 9, duration: 8.0, text: "Раз [pause 3s] два".into(), inserted_silence: Some(3.0), inserted_silence_inner: Some(3.0), ..Default::default() };
+        let pauses = stx::written_pause(&take.text);
+        // a cut at an unannotated gap removes no inserted silence: the written pause elsewhere stays in the record
+        let unannotated = [crate::speech::take_fix::Edit::Cut { from: 1.0, to: 6.0, asked: 0.0 }];
+        assert_eq!(surviving_inserted(&take, pauses, &unannotated, &[]), (3.0, 3.0));
+        // the same span at the annotated pause takes it
+        let annotated = [crate::speech::take_fix::Edit::Cut { from: 1.0, to: 6.0, asked: 3.0 }];
+        assert_eq!(surviving_inserted(&take, pauses, &annotated, &[]), (0.0, 0.0));
+        // a mixed repair takes only the annotated part
+        let mixed_take = Take { duration: 10.0, ..take.clone() };
+        let mixed = [crate::speech::take_fix::Edit::Cut { from: 1.0, to: 6.0, asked: 1.5 }, crate::speech::take_fix::Edit::Cut { from: 7.0, to: 9.0, asked: 0.0 }];
+        assert_eq!(surviving_inserted(&mixed_take, pauses, &mixed, &[]), (1.5, 1.5));
+    }
+    #[test]
+    fn a_surviving_edge_pause_is_not_an_inner_allowance() {
+        // the patch recorded three seconds of a surviving leading pause but none between its phrases: the length check must
+        // not subtract that edge silence from the trimmed sound
+        let take = Take { text: "Раз [pause 3s] два".into(), inserted_silence: Some(3.0), inserted_silence_inner: Some(0.0), ..Default::default() };
+        let pauses = checked_pauses(&take, &take.text);
+        assert_eq!((pauses.inserted_s, pauses.inserted_inner_s), (3.0, 0.0));
+    }
+
     #[test]
     fn an_ellipsis_asks_for_no_inserted_silence_to_subtract() {
         // an ellipsis asks for a pause in the timing checks but writes no silence: a take's own count is zero
         let pauses = stx::written_pause("Было... тихо... было... тихо.");
         assert_eq!(pauses.inserted_s, 0.0);
         let old = Take { n: 1, text: "Было... тихо... было... тихо.".into(), ..Default::default() };
-        assert_eq!(surviving_inserted(&old, pauses, &[]), 0.0);
+        assert_eq!(surviving_inserted(&old, pauses, &[], &[]), (0.0, 0.0));
         assert_eq!(retained_pause(&old, pauses), 0.0);
     }
 
@@ -4282,12 +5425,19 @@ mod tests {
     fn a_trimmed_take_is_not_charged_for_the_pause_the_cut_removed() {
         let pauses = stx::written_pause("Спокойной ночи. [pause 5s]");
         let whole = Take { n: 1, ..Default::default() };
-        assert_eq!(retained_pause(&whole, pauses), 5.0, "the whole take carries the written pause");
+        assert_eq!(retained_pause(&whole, pauses), 5.0, "the whole file carries the written pause");
+        // the file still holds the pause, but the kept part is the words alone: the cut took it away
         let trimmed = Take { n: 1, cut: Some([0.0, 1.4]), ..Default::default() };
-        assert_eq!(retained_pause(&trimmed, pauses), 0.0, "the cut took the written pause away: the kept sound is not charged for it");
+        let words_only = crate::audio::flags::Features { raw_s: 1.4, trimmed_s: 1.4, speech_end_s: 1.4, ..Default::default() };
+        assert_eq!(kept_silence(&trimmed, pauses, &words_only), 0.0, "the cut took the written pause away: the kept sound is not charged for it");
+        // a cut that leaves most of the trailing pause keeps carrying it: a correct reading is no runaway
+        let kept_tail = crate::audio::flags::Features { raw_s: 6.3, trimmed_s: 1.4, speech_end_s: 1.4, ..Default::default() };
+        let kept = kept_silence(&trimmed, pauses, &kept_tail);
+        assert!(kept > 4.8, "the trailing pause inside the kept part is silence the take carries: {kept}");
         let inner = stx::written_pause("Спокойной ночи. [pause 5s] И снова ночь.");
         let trimmed = Take { n: 1, cut: Some([0.5, 4.0]), ..Default::default() };
-        assert_eq!(retained_pause(&trimmed, inner), 5.0, "a pause between the phrases stays in the kept part");
+        let between = crate::audio::flags::Features { raw_s: 3.5, trimmed_s: 3.5, speech_end_s: 3.5, ..Default::default() };
+        assert_eq!(kept_silence(&trimmed, inner, &between), 5.0, "a pause between the phrases stays in the kept part");
     }
 
     #[test]
@@ -4329,5 +5479,96 @@ mod tests {
         let judged: Vec<u32> = judged_takes(&b, &[1, 2], "new").map(|t| t.n).collect();
         assert_eq!(judged, [2], "only the take voiced from the current text is judged");
         assert!(b.takes[0].qc.is_some(), "the stale take keeps the verdict it got");
+    }
+
+    /// A patch is made from one project snapshot. The edit the window saves while a fix runs is interleaved here: when it
+    /// changes the words, the voice, the take the plan repairs, its kept edges or the active take, the patch is refused -
+    /// it must not be keyed to words the check never compared or spliced from a take the plan was not made over.
+    #[test]
+    fn a_patch_planned_from_another_snapshot_is_refused() {
+        let _lang = crate::i18n::test_language("en");
+        let attempt = |change: &dyn Fn(&SpeechPaths, &str), expected_takes: usize| -> Result<u32, String> {
+            let root = tempfile::tempdir().unwrap();
+            let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+            let pid = "0123456789";
+            let text = "Привет [pause 3s] мир. Потом ушли.";
+            let mut project = SpeechProject { name: "t".into(), ..Default::default() };
+            project.settings.auto_stress = false;
+            project.chapters = vec![sp::Chapter { id: "c".into(), title: String::new(), blocks: vec![Block { id: "b".into(), text: text.into(), ..Default::default() }] }];
+            crate::speech::save(&p.workspace, pid, &project).unwrap();
+            std::fs::create_dir_all(takes_dir(&p, pid)).unwrap();
+            let key = keys(&p, &project).remove("b").unwrap();
+            let take = Take {
+                n: 1,
+                file: "b-1.flac".into(),
+                duration: 5.6,
+                key: key.clone(),
+                cut: Some([0.0, 5.6]),
+                inserted_silence: Some(3.0),
+                inserted_silence_inner: Some(3.0),
+                ..Default::default()
+            };
+            crate::speech::edit(&p.workspace, pid, |fresh| {
+                let block = fresh.block_mut("b").unwrap();
+                block.takes.push(take);
+                block.active = Some(1);
+            })
+            .unwrap();
+            let project = crate::speech::load(&p.workspace, pid).unwrap();
+            let block = &project.chapters[0].blocks[0];
+            let source = patch_source(block, &key, &block.takes[0]);
+            change(&p, pid);
+            let revision = crate::app::revision(pid);
+            let made = commit_patch(&p, pid, "b", &source, &vec![0.2; SR as usize], 3.0, 3.0);
+            if made.is_err() {
+                assert_eq!(crate::app::revision(pid), revision, "a rejected patch must not save or advance the project revision");
+            }
+            let after = crate::speech::load(&p.workspace, pid).unwrap();
+            let block = &after.chapters[0].blocks[0];
+            assert_eq!(block.takes.len(), expected_takes, "only a committed patch writes a take");
+            if made.is_ok() {
+                let new = block.takes.iter().find(|t| t.n == 2).expect("the patch is a take of the block");
+                assert_eq!((new.text.as_str(), new.cut, new.inserted_silence, new.inserted_silence_inner, new.source.as_str()), (text, None, Some(3.0), Some(3.0), "patch"));
+                assert_eq!(block.active, Some(2), "the patch becomes the active take");
+            }
+            made
+        };
+        // no edit between planning and commit: the patch goes in
+        assert_eq!(attempt(&|_, _| {}, 2), Ok(2));
+        // the words changed
+        assert_eq!(
+            attempt(&|p, pid| crate::speech::edit(&p.workspace, pid, |fresh| fresh.chapters[0].blocks[0].text.push('!')).unwrap(), 1),
+            Err(t!("speech-fix-changed"))
+        );
+        // the voice (and so the synthesis key) changed
+        assert_eq!(
+            attempt(&|p, pid| crate::speech::edit(&p.workspace, pid, |fresh| fresh.settings.engine = crate::engines::supertonic::ENGINE.into()).unwrap(), 1),
+            Err(t!("speech-fix-changed"))
+        );
+        // the repaired take's kept edges moved
+        assert_eq!(
+            attempt(&|p, pid| crate::speech::edit(&p.workspace, pid, |fresh| fresh.chapters[0].blocks[0].takes[0].cut = Some([0.1, 5.5])).unwrap(), 1),
+            Err(t!("speech-fix-changed"))
+        );
+        // the repaired take was voiced again (another file, same number) under the plan
+        assert_eq!(
+            attempt(&|p, pid| crate::speech::edit(&p.workspace, pid, |fresh| fresh.chapters[0].blocks[0].takes[0].file = "b-2.flac".into()).unwrap(), 1),
+            Err(t!("speech-fix-changed"))
+        );
+        // another take became the active one
+        assert_eq!(
+            attempt(
+                &|p, pid| crate::speech::edit(&p.workspace, pid, |fresh| {
+                    let block = fresh.block_mut("b").unwrap();
+                    block.takes.push(Take { n: 2, file: "b-2.flac".into(), ..Default::default() });
+                    block.active = Some(2);
+                })
+                .unwrap(),
+                2
+            ),
+            Err(t!("speech-fix-changed"))
+        );
+        // no active take at all
+        assert_eq!(attempt(&|p, pid| crate::speech::edit(&p.workspace, pid, |fresh| fresh.chapters[0].blocks[0].active = None).unwrap(), 1), Err(t!("speech-fix-changed")));
     }
 }

@@ -347,8 +347,10 @@ pub async fn reveal_report(State(st): State<AppState>, Json(body): Json<Value>) 
     if !inside {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "no_report", "detail": asked.to_string_lossy() }))).into_response();
     }
-    crate::app::reveal_in_explorer(asked.to_string_lossy().into_owned());
-    Json(json!({ "ok": true })).into_response()
+    match crate::app::reveal_in_explorer(&asked) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "io", "detail": e.to_string() }))).into_response(),
+    }
 }
 
 pub async fn reveal_logs(State(st): State<AppState>) -> Response {

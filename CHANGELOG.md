@@ -5,6 +5,14 @@ build. Every change a user can see is written here in the commit that makes it, 
 release notes on GitHub are taken from the release's section.
 
 ## Unreleased
+### Added
+
+- **Number expansion** spells out numbers in selected blocks with one-step undo.
+- **Dictionary conflict recovery** preserves local drafts and lets the user explicitly keep the draft or load the server version.
+
+### Fixed
+
+- **Voice catalog updates** use the dataset revision returned by the server, with a pinned fallback and integrity-checked downloads.
 
 ## 0.6.0 — 2026-12-10
 

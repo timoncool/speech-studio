@@ -1,10 +1,11 @@
 //! Файл проекта для переноса `.speechproj` (zip): `manifest.json` (формат, версия, нужные движки и модели, ассеты с
-//! SHA-256), `project.json`, `voices.zip` — голоса, на которые ссылается проект, и по желанию `audio/` — дубли.
+//! SHA-256), `project.json`, `voices.zip`, ресурсы проекта и по желанию `audio/` — дубли.
 //! Импорт сверяет формат, движки и хэши и отказывает с названием причины; занятые имена голосов переименовываются,
 //! ссылки проекта следуют за ними.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -63,6 +64,14 @@ pub struct Manifest {
     pub with_audio: bool,
     pub voices: Vec<String>,
     pub assets: Vec<Asset>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    take_keys: BTreeMap<String, TakeKey>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+struct TakeKey {
+    original: String,
+    portable: String,
 }
 
 fn sha(bytes: &[u8]) -> String {
@@ -71,13 +80,58 @@ fn sha(bytes: &[u8]) -> String {
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Голоса, на которые ссылается проект: голос проекта, состав и голоса блоков.
+/// Голоса, на которые ссылаются настройки проекта, языки, состав и блоки.
 pub fn voices_of(project: &SpeechProject) -> Vec<String> {
     let mut set: BTreeSet<String> = BTreeSet::new();
     set.extend(project.settings.voice.iter().cloned());
+    set.extend(project.settings.lang_voices.values().cloned());
     set.extend(project.cast.values().cloned());
     set.extend(project.blocks().filter_map(|b| b.voice.clone()));
     set.into_iter().filter(|v| !v.is_empty()).collect()
+}
+
+/// A library voice keeps the same identity when copied or renamed in another library.
+fn portable_voice_tag(voices: &Path, name: Option<&str>) -> String {
+    let audio = name.and_then(|name| crate::voices::audio_path(voices, name));
+    if let Some((name, audio)) = name.zip(audio) {
+        return match std::fs::read(audio) {
+            Ok(bytes) => {
+                let transcript = crate::voices::read_transcript(voices, name).unwrap_or_default();
+                format!("package-voice:{}:{}", blake3::hash(&bytes).to_hex(), blake3::hash(transcript.as_bytes()).to_hex())
+            }
+            Err(_) => format!("package-unreadable:{name}"),
+        };
+    }
+    crate::speech::voice_tag(voices, name)
+}
+
+fn safe_asset_name(name: &str) -> bool {
+    super::naming::safe_file(name) && name != "." && !name.contains(':')
+}
+
+/// Project-relative files used by the project, paired with their names inside the archive.
+fn project_assets(project: &SpeechProject) -> BTreeMap<String, String> {
+    let mut assets = BTreeMap::new();
+    for file in project.blocks().filter_map(|block| block.own_ref.as_ref()).map(|reference| &reference.file) {
+        assets.insert(format!("refs/{file}"), format!("refs/{file}"));
+    }
+    for file in project.tracks.iter().flat_map(|track| &track.clips).map(|clip| &clip.file) {
+        assets.insert(format!("media/{file}"), format!("media/{file}"));
+    }
+    if let Some(cover) = project.book.as_ref().and_then(|book| book.cover.as_ref()) {
+        assets.insert(format!("cover/{cover}"), cover.clone());
+    }
+    assets
+}
+
+fn check_project_asset_names(assets: &BTreeMap<String, String>) -> Result<(), String> {
+    for path in assets.keys() {
+        let (_, name) = path.split_once('/').expect("asset prefix");
+        if !safe_asset_name(name) {
+            return Err(t!("speechproj-bad-path", path = path.clone()));
+        }
+    }
+    Ok(())
 }
 
 /// Собрать `.speechproj` проекта в его папку экспорта; ответ — имя файла и размер.
@@ -85,13 +139,31 @@ pub fn pack(p: &SpeechPaths, pid: &str, with_audio: bool) -> Result<(String, u64
     let mut project = crate::speech::load(&p.workspace, pid)?;
     let voices: Vec<String> = voices_of(&project).into_iter().filter(|v| crate::voices::audio_path(&p.voices_dir, v).is_some()).collect();
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    let project_dir = p.workspace.join(pid);
+    let assets = project_assets(&project);
+    check_project_asset_names(&assets)?;
+    for (archive_path, project_path) in assets {
+        let path = project_dir.join(project_path);
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        files.push((archive_path, bytes));
+    }
     if !voices.is_empty() {
         files.push(("voices.zip".into(), crate::voices::http::export_zip(&p.voices_dir, &voices)?));
     }
+    let mut take_keys = BTreeMap::new();
     if with_audio {
-        let takes = p.workspace.join(pid).join("takes");
+        let takes = project_dir.join("takes");
+        let current = super::jobs::keys(p, &project);
+        let portable = super::jobs::keys_with_voice_tag(p, &project, portable_voice_tag);
         for b in project.blocks() {
+            let original = &current[&b.id];
+            if b.takes.iter().any(|t| t.key == *original) && *original != portable[&b.id] {
+                take_keys.insert(b.id.clone(), TakeKey { original: original.clone(), portable: portable[&b.id].clone() });
+            }
             for t in &b.takes {
+                if !safe_asset_name(&t.file) {
+                    return Err(t!("speechproj-bad-path", path = t.file.clone()));
+                }
                 let path = takes.join(&t.file);
                 let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
                 files.push((format!("audio/{}", t.file), bytes));
@@ -102,6 +174,8 @@ pub fn pack(p: &SpeechPaths, pid: &str, with_audio: bool) -> Result<(String, u64
             for b in &mut c.blocks {
                 b.takes.clear();
                 b.active = None;
+                b.approved_take = None;
+                b.approved_take_inferred = false;
                 b.pinned = None;
                 b.error = None;
             }
@@ -118,6 +192,7 @@ pub fn pack(p: &SpeechPaths, pid: &str, with_audio: bool) -> Result<(String, u64
         with_audio,
         voices,
         assets: files.iter().map(|(path, b)| Asset { path: path.clone(), size: b.len() as u64, sha256: sha(b) }).collect(),
+        take_keys,
     };
     let mut buf = std::io::Cursor::new(Vec::new());
     {
@@ -182,33 +257,48 @@ pub fn unpack(p: &SpeechPaths, bytes: &[u8]) -> Result<(String, Vec<String>), St
     let mut project: SpeechProject = serde_json::from_slice(entries.get("project.json").ok_or_else(|| t!("speechproj-asset-missing", path = "project.json".to_string()))?)
         .map_err(|e| t!("speechproj-bad-manifest", detail = e.to_string()))?;
     super::validate(&project)?;
+    let assets = project_assets(&project);
+    check_project_asset_names(&assets)?;
     let mut added = Vec::new();
     if let Some(zip) = entries.get("voices.zip") {
         let (mapped, _same) = crate::voices::http::import_zip_mapped(&p.voices_dir, zip)?;
-        let rename: BTreeMap<String, String> = mapped.into_iter().filter(|(from, to)| from != to).collect();
+        let rename: BTreeMap<_, _> = mapped.into_iter().filter(|(from, to)| from != to).collect();
         added = rename.values().cloned().collect();
-        let swap = |v: &mut Option<String>| {
-            if let Some(name) = v.as_ref().and_then(|n| rename.get(n)) {
-                *v = Some(name.clone());
-            }
-        };
-        swap(&mut project.settings.voice);
-        for v in project.cast.values_mut() {
-            if let Some(name) = rename.get(v) {
-                *v = name.clone();
-            }
+        // Collision suffixes extend the original name. Rename longer names first so they cannot be swapped twice.
+        for (from, to) in rename.iter().rev() {
+            project.rename_voice(from, to);
         }
+    }
+    if !manifest.take_keys.is_empty() {
+        let portable = super::jobs::keys_with_voice_tag(p, &project, portable_voice_tag);
+        let current = super::jobs::keys(p, &project);
         for c in &mut project.chapters {
             for b in &mut c.blocks {
-                swap(&mut b.voice);
+                let Some(key) = manifest.take_keys.get(&b.id) else { continue };
+                if portable[&b.id] == key.portable {
+                    if let Some(error) = b.error.as_mut().filter(|error| error.key == key.original) {
+                        error.key.clone_from(&current[&b.id]);
+                    }
+                    for take in b.takes.iter_mut().filter(|take| take.key == key.original) {
+                        take.key.clone_from(&current[&b.id]);
+                    }
+                }
             }
         }
     }
     let pid = sp::new_id();
-    let takes = p.workspace.join(&pid).join("takes");
+    let project_dir = p.workspace.join(&pid);
+    for (archive_path, project_path) in assets {
+        let Some(data) = entries.get(&archive_path) else { continue };
+        let target = project_dir.join(project_path);
+        let dir = target.parent().expect("project asset directory");
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        std::fs::write(&target, data).map_err(|e| format!("{}: {e}", target.display()))?;
+    }
+    let takes = project_dir.join("takes");
     for (path, data) in entries.iter().filter(|(k, _)| k.starts_with("audio/")) {
         let file = path.trim_start_matches("audio/");
-        if file.contains('/') {
+        if !safe_asset_name(file) {
             continue;
         }
         std::fs::create_dir_all(&takes).map_err(|e| format!("{}: {e}", takes.display()))?;

@@ -18,6 +18,7 @@ pub struct AppState {
     pub web_root: Option<PathBuf>,
     pub opts: Arc<EngineOpts>,
     pub jobs: JobQueue,
+    pub(crate) book_operations: crate::speech::book_operations::BookOperations,
     /// Путь к модели диаризации (Nemotron 3 Diarization .onnx). Env SPEECH_STUDIO_SORTFORMER, иначе
     /// <models_root>/nemotron-diar/nemotron3_diar_v3.onnx.
     pub sortformer_onnx: PathBuf,
@@ -91,6 +92,7 @@ impl AppState {
             web_root,
             opts: Arc::new(EngineOpts::default()),
             jobs: JobQueue::with_completion_observer(hub::job_ended),
+            book_operations: Default::default(),
             sortformer_onnx,
             llama_bin,
             bsroformer_cli,

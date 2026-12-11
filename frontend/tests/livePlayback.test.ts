@@ -83,6 +83,54 @@ describe("live playback", () => {
     expect(fake.nodes[2].startedAt).toBeCloseTo(10.05);
   });
 
+  it("takes back only the dropped attempt's pieces, keeping the block's earlier phrases", () => {
+    const fake = fakeContext();
+    const player = new LivePlayer("p1", () => fake.ctx);
+    player.handle({ kind: "chunk", project: "p1", block: "b1", sr: 4, data: piece([0.1, 0.2]) });
+    player.handle({ kind: "chunk", project: "p1", block: "b1", sr: 4, data: piece([0.3, 0.3]) });
+    expect(fake.nodes).toHaveLength(2);
+    player.handle({ kind: "rewind", project: "p1", block: "b1", from: 2 });
+    expect(fake.nodes[0].stopped).toBe(false);
+    expect(fake.nodes[1].stopped).toBe(true);
+    expect(player.speaking).toBe(true);
+    player.handle({ kind: "chunk", project: "p1", block: "b1", sr: 4, data: piece([0.4]) });
+    expect(fake.nodes[2].startedAt).toBeCloseTo(fake.nodes[1].startedAt ?? -1);
+  });
+
+  it("takes back only the current take's pieces when a block is voiced again", () => {
+    const fake = fakeContext();
+    const player = new LivePlayer("p1", () => fake.ctx);
+    player.handle({ kind: "start", project: "p1", block: "b1" });
+    player.handle({ kind: "chunk", project: "p1", block: "b1", sr: 4, data: piece([0.1, 0.2]) });
+    player.handle({ kind: "chunk", project: "p1", block: "b1", sr: 4, data: piece([0.3, 0.3]) });
+    player.handle({ kind: "end", project: "p1", block: "b1", ok: true, first_ms: null });
+    player.handle({ kind: "start", project: "p1", block: "b1" });
+    player.handle({ kind: "chunk", project: "p1", block: "b1", sr: 4, data: piece([0.4, 0.4]) });
+    player.handle({ kind: "chunk", project: "p1", block: "b1", sr: 4, data: piece([0.5]) });
+    expect(fake.nodes).toHaveLength(4);
+    player.handle({ kind: "rewind", project: "p1", block: "b1", from: 2 });
+    expect(fake.nodes.slice(0, 3).map((n) => n.stopped)).toEqual([false, false, false]);
+    expect(fake.nodes[3].stopped).toBe(true);
+    player.handle({ kind: "chunk", project: "p1", block: "b1", sr: 4, data: piece([0.6]) });
+    expect(fake.nodes[4].startedAt).toBeCloseTo(fake.nodes[3].startedAt ?? -1);
+    expect(player.speaking).toBe(true);
+  });
+
+  it("takes back a dropped attempt's pieces even when it joined the block midway", () => {
+    const fake = fakeContext();
+    const player = new LivePlayer("p1", () => fake.ctx);
+    // the window opened while the block was being voiced: the server names each piece's place on the block's timeline,
+    // so a rewind at 2 samples drops the attempt's pieces even though this player never counted the first two
+    player.handle({ kind: "chunk", project: "p1", block: "b1", sr: 4, data: piece([0.1, 0.2]), from: 2 });
+    player.handle({ kind: "chunk", project: "p1", block: "b1", sr: 4, data: piece([0.3, 0.3]), from: 4 });
+    player.handle({ kind: "rewind", project: "p1", block: "b1", from: 2 });
+    expect(fake.nodes.map((n) => n.stopped)).toEqual([true, true]);
+    expect(player.speaking).toBe(false);
+    player.handle({ kind: "chunk", project: "p1", block: "b1", sr: 4, data: piece([0.4]), from: 2 });
+    expect(fake.nodes[2].startedAt).toBeCloseTo(fake.nodes[0].startedAt ?? -1);
+    expect(player.speaking).toBe(true);
+  });
+
   it("plays a quiet voice's piece up by the gain the studio measured for it", () => {
     const fake = fakeContext();
     const player = new LivePlayer("p1", () => fake.ctx);

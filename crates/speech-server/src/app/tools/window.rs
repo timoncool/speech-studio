@@ -31,6 +31,51 @@ pub(super) const AGENT_HEADER: &str = "x-speech-agent";
 /// was taken at.
 pub(crate) const REV_HEADER: &str = "x-project-rev";
 
+fn decode_query_component(value: &str) -> Result<String, ()> {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => { decoded.push(b' '); i += 1; }
+            b'%' if i + 2 < bytes.len() => {
+                let digit = |b: u8| match b {
+                    b'0'..=b'9' => Some(b - b'0'),
+                    b'a'..=b'f' => Some(b - b'a' + 10),
+                    b'A'..=b'F' => Some(b - b'A' + 10),
+                    _ => None,
+                };
+                let hi = digit(bytes[i + 1]).ok_or(())?;
+                let lo = digit(bytes[i + 2]).ok_or(())?;
+                decoded.push(hi * 16 + lo);
+                i += 3;
+            }
+            b'%' => return Err(()),
+            byte => { decoded.push(byte); i += 1; }
+        }
+    }
+    String::from_utf8(decoded).map_err(|_| ())
+}
+
+fn query_revision(query: Option<&str>) -> Result<Option<u64>, ()> {
+    let mut found = None;
+    for pair in query.unwrap_or_default().split('&') {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if decode_query_component(key)? != "rev" {
+            continue;
+        }
+        if found.is_some() {
+            return Err(());
+        }
+        found = Some(decode_query_component(value)?.parse::<u64>().map_err(|_| ())?);
+    }
+    Ok(found)
+}
+
+fn invalid_revision() -> axum::response::Response {
+    (StatusCode::BAD_REQUEST, Json(json!({ "error": "bad_revision", "detail": "The revision must be one non-negative integer and match the revision header." }))).into_response()
+}
+
 const NO_WINDOW: &str = "The studio's window is not open, so there is nothing on screen to work in. Open Speech Studio (or its address in a browser) and call the tool again; every tool that is not ui_* works without the window.";
 
 /// Kinds of work a POST starts as a job, by the last part of its route.
@@ -242,28 +287,72 @@ pub(crate) async fn track(request: Request<Body>, next: Next) -> Response {
     let pid = project_of(&path);
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
     let depth = parts.len();
-    // the answers that are the project itself: read, edited, replaced — a whole-text replacement answers with the project
-    // it made, so the window learns the revision its next save must carry
-    let whole_project = pid.is_some() && (depth == 2 || (method == Method::POST && matches!(parts.as_slice(), ["projects", _, "text"])));
+    // the answers that are the project itself: read, edited, replaced
+    let whole_project = pid.is_some()
+        && (depth == 2
+            || (method == Method::POST && matches!(parts.as_slice(), ["projects", _, "text"])));
     // the project's dictionary is read and replaced whole too: its answers name the revision they were read at
     let dictionary = pid.is_some() && depth == 3 && path.trim_end_matches('/').ends_with("/dictionary");
+    // the revision an answer is asked to be based on: the header a window sends, or the `rev` of a paged read
+    let header_rev = match request.headers().get(REV_HEADER) {
+        Some(value) => match value.to_str().ok().and_then(|value| value.trim().parse::<u64>().ok()) {
+            Some(rev) => Some(rev),
+            None => return invalid_revision(),
+        },
+        None => None,
+    };
+    // a paged read names its revision in the query: unlike the window's own undo, that is an exact precondition
+    let query_rev = if dictionary {
+        match query_revision(request.uri().query()) {
+            Ok(revision) => revision,
+            Err(()) => return invalid_revision(),
+        }
+    } else {
+        None
+    };
+    if header_rev.zip(query_rev).is_some_and(|(header, query)| header != query) {
+        return invalid_revision();
+    }
+    let exact = query_rev.is_some();
+    let asked = header_rev.or(query_rev);
     let expected = match (&method, whole_project, dictionary) {
-        // only an answer that replaces the state carries the revision it is based on
-        (&Method::PUT, true, _) | (&Method::PUT, _, true) => request.headers().get(REV_HEADER).and_then(|value| value.to_str().ok()).and_then(|value| value.trim().parse::<u64>().ok()),
+        // an answer that replaces the state, and a page read, carries the revision it is based on
+        (&Method::PUT, true, _) | (&Method::PUT, _, true) | (&Method::GET, true, _) | (&Method::GET, _, true) => asked,
         _ => None,
     };
     let before = pid.as_deref().map(revision);
-    let context = RequestContext::new(actor.clone(), expected);
+    if method == Method::GET {
+        // a page read after someone else saved would page the new list from the old offset: read the list again
+        if let (Some(expected), Some(before)) = (expected, before) {
+            if before > 0 && expected != before {
+                let detail = format!("the project was saved by someone else after revision {expected} (it is at {before}): read it again");
+                return (StatusCode::CONFLICT, Json(json!({ "error": PROJECT_CHANGED, "detail": detail }))).into_response();
+            }
+        }
+    }
+    let context = RequestContext::new(actor.clone(), expected).exact(if exact { expected } else { None });
     let outcome = context.outcome();
     let mut response = context.run(next.run(request)).await;
+    // a page read names the revision whose list it was read at: a save that committed while it was read makes the body and
+    // the token disagree, so the page is refused and read again rather than mixing a newer list with the older offset
+    if method == Method::GET && dictionary && exact && response.status().is_success() {
+        if let (Some(expected), Some(after)) = (expected, pid.as_deref().map(revision)) {
+            if after != expected {
+                let detail = format!("the project was saved by someone else while this page was read (it is at {after}): read it again");
+                return (StatusCode::CONFLICT, Json(json!({ "error": PROJECT_CHANGED, "detail": detail }))).into_response();
+            }
+        }
+    }
     if outcome.conflicted() {
         let detail = format!("the project was saved by someone else after the state this change was made on (it is at revision {}): read it again", pid.as_deref().map(revision).unwrap_or_default());
         return (StatusCode::CONFLICT, Json(json!({ "error": PROJECT_CHANGED, "detail": detail }))).into_response();
     }
     if (whole_project || dictionary) && response.status().is_success() {
-        let shown = if method == Method::GET { before } else { outcome.saved_revision() };
+        let shown = if method == Method::GET { pid.as_deref().map(revision) } else { outcome.saved_revision() };
+        // a read answers with the revision it read the project or its dictionary at, captured with the content as one
+        // snapshot; only an answer that names none is given the revision seen before the request
         if let Some(rev) = shown {
-            response.headers_mut().insert(REV_HEADER, HeaderValue::from(rev));
+            response.headers_mut().entry(REV_HEADER).or_insert(HeaderValue::from(rev));
         }
     }
     if method == Method::GET || method == Method::HEAD || method == Method::OPTIONS || !response.status().is_success() {
@@ -701,6 +790,40 @@ mod tests {
         send(&router, Method::PATCH, "/projects/revtest4", &[(WINDOW_HEADER, "tab-1")]).await;
         let read = send(&router, Method::GET, "/projects/revtest4/dictionary", &[]).await;
         assert_eq!(read.headers()[REV_HEADER], "1", "a dictionary read tells the window the revision its next save is based on");
+    }
+
+    #[tokio::test]
+    async fn dictionary_revision_queries_are_decoded_and_invalid_values_never_disable_the_guard() {
+        let folder = tempfile::tempdir().unwrap();
+        let router = tracked(folder.path().to_path_buf());
+        send(&router, Method::PATCH, "/projects/revquery1", &[(WINDOW_HEADER, "tab-1")]).await;
+        let invalid = send(&router, Method::PUT, "/projects/revquery1/dictionary?rev=abc", &[]).await;
+        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(revision("revquery1"), 1, "a malformed revision cannot turn a guarded update into an unguarded write");
+
+        let encoded = send(&router, Method::PUT, "/projects/revquery1/dictionary?rev=%31", &[]).await;
+        assert_eq!(encoded.status(), StatusCode::OK, "the encoded revision 1 is decoded before comparison");
+        assert_eq!(revision("revquery1"), 2);
+
+        let mismatch = send(&router, Method::PUT, "/projects/revquery1/dictionary?rev=1", &[(REV_HEADER, "2")]).await;
+        assert_eq!(mismatch.status(), StatusCode::BAD_REQUEST, "header and query cannot name different snapshots");
+        assert_eq!(revision("revquery1"), 2);
+    }
+
+    #[tokio::test]
+    async fn a_dictionary_page_read_after_a_save_is_refused() {
+        let folder = tempfile::tempdir().unwrap();
+        let router = tracked(folder.path().to_path_buf());
+        // two saves: the pages a reader holds are of revision 1, the project is at 2
+        send(&router, Method::PATCH, "/projects/revtest5", &[(WINDOW_HEADER, "tab-1")]).await;
+        send(&router, Method::PATCH, "/projects/revtest5", &[(WINDOW_HEADER, "tab-1")]).await;
+        let stale = send(&router, Method::GET, "/projects/revtest5/dictionary?rev=1", &[]).await;
+        assert_eq!(stale.status(), StatusCode::CONFLICT, "a page of an older revision cannot be read from the new list");
+        let page: Value = serde_json::from_slice(&axum::body::to_bytes(stale.into_body(), 1 << 16).await.unwrap()).unwrap();
+        assert_eq!(page["error"], PROJECT_CHANGED);
+        let current = send(&router, Method::GET, "/projects/revtest5/dictionary?rev=2", &[]).await;
+        assert_eq!(current.status(), StatusCode::OK);
+        assert_eq!(current.headers()[REV_HEADER], "2", "the page names the revision its next page and its save are based on");
     }
 
     #[tokio::test]

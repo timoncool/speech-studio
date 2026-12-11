@@ -27,21 +27,15 @@ pub(super) struct Opts<'a> {
 }
 
 impl<'a> Opts<'a> {
-    /// Ядро подготовки без путей: то же, что зовёт `speech_engines::prepare`.
-    fn core(&self) -> speech_engines::prepare::Opts<'a> {
-        speech_engines::prepare::Opts {
+    fn rules(&self) -> prep::Opts<'a> {
+        prep::Opts {
             lang: self.lang,
             voice: self.voice,
             engine: self.engine,
             entries: self.entries,
             normalize: self.normalize,
             normalize_off: self.normalize_off,
-            stress: self.stress,
         }
-    }
-
-    fn rules(&self) -> prep::Opts<'a> {
-        self.core().rules()
     }
 }
 
@@ -67,11 +61,27 @@ pub(super) fn opts<'a>(
 }
 
 pub(super) fn prepare(text: &str, o: &Opts) -> Result<prep::Prepared, String> {
-    prepare_with(text, o, |text| stress_engine::shared(o.models_root)?.annotate(text))
+    prepare_with(text, o, |text| stress_engine::shared(o.models_root)?.annotate(text), false)
 }
 
-fn prepare_with(text: &str, o: &Opts, annotate: impl FnOnce(&str) -> Result<stress::Stressed, String>) -> Result<prep::Prepared, String> {
-    speech_engines::prepare::prepare(text, &o.core(), annotate)
+/// The projection a recognition verdict compares against: the engine's own, except that a stress mark the engine would
+/// read as an acute is dropped instead of written as U+0301 — the mark is an annotation recognition never hears, and the
+/// words compared must be the words said (see `text::check_adapter`).
+pub(super) fn prepare_for_check(text: &str, o: &Opts) -> Result<prep::Prepared, String> {
+    prepare_with(text, o, |text| stress_engine::shared(o.models_root)?.annotate(text), true)
+}
+
+fn prepare_with(text: &str, o: &Opts, annotate: impl FnOnce(&str) -> Result<stress::Stressed, String>, check: bool) -> Result<prep::Prepared, String> {
+    let mut draft = prep::prepare(text, &o.rules());
+    if draft.lang == "ru" && o.stress {
+        let stressed = annotate(&draft.prepared.text)?;
+        draft.apply_stress(stressed);
+    }
+    let manual_stress = draft.manual_stress;
+    let adapter = if check { super::text::check_adapter(o.engine) } else { super::text::adapter(o.engine) };
+    let mut prepared = draft.finish(adapter);
+    prepared.ignored.stress = manual_stress && !crate::engines::get(o.engine).is_some_and(|e| e.reads.stress);
+    Ok(prepared)
 }
 
 pub(super) fn fingerprint(text: &str, o: &Opts) -> String {
@@ -80,12 +90,37 @@ pub(super) fn fingerprint(text: &str, o: &Opts) -> String {
     prep::fingerprint(text, &o.rules(), model.as_deref())
 }
 
+pub(super) fn synthesis_fingerprint(text: &str, o: &Opts) -> String {
+    adapter_fingerprint(fingerprint(text, o), o.engine)
+}
+
+pub(super) fn batch_fingerprint(text: &str, o: &Opts, compiled: &pron_dict::Compiled, stress_model: &str) -> String {
+    let model = (o.stress && crate::engines::get(o.engine).is_some_and(|e| e.reads.stress)).then_some(stress_model);
+    adapter_fingerprint(prep::fingerprint_compiled(text, &o.rules(), model, compiled), o.engine)
+}
+
+fn adapter_fingerprint(fingerprint: String, engine: &str) -> String {
+    let adapter = adapter_revision(engine);
+    if adapter.is_empty() { fingerprint } else { format!("{fingerprint}|{adapter}") }
+}
+
+/// Ревизия того, что движок делает с фразой после подготовки: адаптер снимает разметку, которой движок не понимает.
+/// Он меняет звучание, не меняя отпечатка подготовки, поэтому ревизия входит в ключ синтеза и отменяет дубли,
+/// озвученные по прежним правилам; у движков, чей адаптер не менялся, она пуста — их ключи остаются прежними.
+pub(super) fn adapter_revision(engine: &str) -> &'static str {
+    match engine {
+        // Drama 3: ремарка в скобках — указание, а не речь; до этой ревизии она читалась как слова.
+        crate::engines::models::DRAMA_TTS => "drama3-remark-v1",
+        _ => "",
+    }
+}
+
 pub(crate) struct PrepareText {
     pub text: String,
     pub pid: Option<String>,
     pub block: Option<String>,
     pub lang: Option<String>,
-    /// The engine the preparation is shown for: it decides whether stress and markup reach synthesis.
+    /// Движок, для которого показывается подготовка: он решает, дойдут ли ударения и разметка до синтеза.
     pub engine: Option<String>,
 }
 
@@ -106,18 +141,19 @@ pub(crate) fn prepare_text(p: &SpeechPaths, request: PrepareText) -> Result<Text
     }
     let block = request.block.as_ref().and_then(|id| project.blocks().find(|b| &b.id == id));
     let voice = block.and_then(|b| project.voice_of(b));
-    // The engine asked about decides whether stress reaches synthesis: the asked one, else the block's, else the project's.
+    // Движок берётся тот, для которого спрашивают: запрошенный, иначе движок блока, иначе движок проекта — от него
+    // зависит, дойдут ли ударения до синтеза.
     let engine = match request.engine {
         Some(engine) => {
             if crate::engines::get(&engine).is_none() {
-                return Err(t!("speech-engine-unknown", engine = engine.to_string()));
+                return Err(t!("speech-engine-unknown", engine = engine));
             }
             engine
         }
         None => block.map(|b| project.engine_of(b).to_string()).unwrap_or_else(|| project.settings.engine.clone()),
     };
     let entries = jobs::dictionary(p, &project);
-    // The block's language, not the project's: a Russian block in an English project gets placed stress.
+    // Язык блока, а не проекта: блок может быть русским в английском проекте, и тогда ударения синтез ставит.
     let lang = block.map_or(project.settings.lang.as_str(), |b| project.lang_of(b));
     let russian = stress::is_russian(&request.text, lang);
     let stress = project.settings.auto_stress && russian && stress_engine::installed(&p.repo_root);
@@ -230,28 +266,6 @@ mod tests {
     }
 
     #[test]
-    fn standalone_preview_reports_missing_stress_and_does_not_create_a_project() {
-        let root = tempfile::tempdir().unwrap();
-        let p = paths(root.path());
-        let preview = prepare_text(
-            &p,
-            PrepareText {
-                text: "Привет".into(),
-                pid: None,
-                block: None,
-                lang: None,
-                engine: None,
-            },
-        )
-        .unwrap();
-        assert_eq!(preview.prepared.text, "Привет");
-        assert!(!preview.stress_applied);
-        assert!(preview.stress_missing);
-        assert!(!p.workspace.exists());
-        assert!(!p.models_root.exists());
-    }
-
-    #[test]
     fn preview_adapts_for_the_engine_it_is_asked_about() {
         let root = tempfile::tempdir().unwrap();
         let p = paths(root.path());
@@ -297,6 +311,28 @@ mod tests {
             Err(error) => error,
         };
         assert!(error.contains("supertonc"), "the cause names the engine: {error}");
+    }
+
+    #[test]
+    fn standalone_preview_reports_missing_stress_and_does_not_create_a_project() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let preview = prepare_text(
+            &p,
+            PrepareText {
+                text: "Привет".into(),
+                pid: None,
+                block: None,
+                lang: None,
+                engine: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(preview.prepared.text, "Привет");
+        assert!(!preview.stress_applied);
+        assert!(preview.stress_missing);
+        assert!(!p.workspace.exists());
+        assert!(!p.models_root.exists());
     }
 
     #[test]

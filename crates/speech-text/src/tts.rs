@@ -134,9 +134,26 @@ static LEADING_LABEL: LazyLock<Regex> = LazyLock::new(|| {
 /// Вставка в начале реплики — метка переписки (`[09.12.2026 20:11]`), а не режиссура: только после неё снимается
 /// метка автора. Режиссёрская вставка метки автора не доказывает: `[speaking softly] Look: here` — это речь.
 fn is_chat_timestamp(note: &str) -> bool {
-    let inner = note.trim_start_matches(['[', '【']).trim_end_matches([']', '】']);
-    let digit = inner.chars().any(|c| c.is_ascii_digit());
-    digit && inner.chars().all(|c| c.is_ascii_digit() || c.is_whitespace() || ".:,/-—".contains(c))
+    let inner = note.trim_start_matches(['[', '【']).trim_end_matches([']', '】']).trim();
+    // A chat insert is a whole clock time or date (optionally with time), not any bracketed text containing digits.
+    static CLOCK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?$").expect("chat clock"));
+    static DATE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(\d{1,2})\s*[./-]\s*(\d{1,2})\s*[./-]\s*(\d{2,4})(?:\s*,?\s+(\d{1,2}[:.]\d{2}(?:[:.]\d{2})?))?$").expect("chat date")
+    });
+    let valid_clock = |clock: &str| {
+        let parts: Vec<_> = clock.split([':', '.']).collect();
+        let parsed: Option<Vec<u32>> = parts.iter().map(|part| part.parse().ok()).collect();
+        parsed.is_some_and(|parts| parts.len() >= 2 && parts[0] <= 23 && parts[1] <= 59 && parts.get(2).is_none_or(|second| *second <= 59))
+    };
+    if let Some(c) = CLOCK.captures(inner) {
+        return valid_clock(c.get(0).unwrap().as_str());
+    }
+    DATE.captures(inner).is_some_and(|c| {
+        let a: u32 = c[1].parse().unwrap_or_default();
+        let b: u32 = c[2].parse().unwrap_or_default();
+        let date = ((1..=31).contains(&a) && (1..=12).contains(&b)) || ((1..=12).contains(&a) && (1..=31).contains(&b));
+        date && c.get(4).is_none_or(|time| valid_clock(time.as_str()))
+    })
 }
 
 /// Текст без того, что движок не прочтёт: разметки HTML/ASS, квадратных вставок (режиссура, таймкоды и метки,
@@ -156,7 +173,10 @@ fn without_notes(text: &str) -> String {
     let t = ASTERISK.replace_all(&t, |c: &regex::Captures| {
         if is_sound_tag(&c[1]) { " ".to_string() } else { c[1].to_string() }
     });
-    let speaker_label_at_start = SPEAKER.find(&t).is_some_and(|m| m.start() == 0);
+    let speaker_label_at_start = SPEAKER.captures(&t).is_some_and(|c| {
+        c.get(0).is_some_and(|m| m.start() == 0)
+            && c.get(1).is_none_or(|label| label.as_str().chars().filter(|ch| ch.is_alphabetic()).count() >= 3)
+    });
     let t = SPEAKER.replace_all(&t, |c: &regex::Captures| match c.get(1) {
         Some(label) if label.as_str().chars().filter(|ch| ch.is_alphabetic()).count() < 3 => c[0].to_string(),
         _ => String::new(),
@@ -228,12 +248,17 @@ mod tests {
             "a timestamp and the author's label pasted with it are not speech either"
         );
         assert_eq!(clean("[speaking softly] Look: here").text, "Look: here", "a direction is no chat timestamp: the words after it stay");
+        assert_eq!(clean("[2026] Top speed: one hundred.").text, "Top speed: one hundred.", "a bare number is prose: its label is speech");
+        assert_eq!(clean("[volume 0.75] Top speed: one hundred.").text, "Top speed: one hundred.", "a decimal in a direction is no clock");
         assert_eq!(clean("[whispers] He said: run").text, "He said: run", "only a timestamp in front makes the next label an author's");
         assert_eq!(
             clean("[09.12.2026 20:11] JOHN: Look: here").text,
             "Look: here",
             "one author label is taken off, not a colon in the speech"
         );
+        assert_eq!(clean("[09.12.2026 20:11] AL: Hello: again").text, "Hello: again", "a short author label is removed after a valid timestamp, while speech punctuation stays");
+        assert_eq!(clean("[32.02.2026 20:11] AL: Hello").text, "AL: Hello", "an invalid timestamp does not authorize removing the label");
+        assert_eq!(clean("[0.75] Top speed: one hundred.").text, "Top speed: one hundred.", "an impossible clock is prose");
         assert_eq!(tts_text("— Куда?\\N— Сюда.", "", "ru", &[]).text, "Куда? Сюда.");
         assert_eq!(clean("<i>Hello</i> {\\an8}world").text, "Hello world");
         assert_eq!(clean("Look: here").text, "Look: here", "a colon in speech stays");

@@ -4,22 +4,24 @@
 pub(crate) use super::naming::safe_file;
 
 use crate::app::{refuse, joined};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use axum::extract::{Path as AxPath, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
 
 use crate::speech::jobs as speech_jobs;
+use crate::speech::book_operations::{BookOperation, Cancel};
 use crate::speech::jobs::ExportOpts;
 
 use crate::speech::jobs::SpeechPaths;
 use crate::speech::project as sp;
 use crate::speech::project::SpeechProject;
 use crate::{jobs, AppState};
+use crate::text::pron_dict;
 
 
 
@@ -32,17 +34,31 @@ pub fn paths(st: &AppState) -> SpeechPaths {
     }
 }
 
+fn own_ref_lang<'a>(project: &'a SpeechProject, bid: &str) -> &'a str {
+    project.blocks().find(|block| block.id == bid).map(|block| project.lang_of(block)).unwrap_or(&project.settings.lang)
+}
+
+fn kept_take_filename(bid: &str, n: u32, samples: &[f32]) -> String {
+    let mut hash = blake3::Hasher::new();
+    for sample in samples {
+        hash.update(&sample.to_le_bytes());
+    }
+    format!("{bid}-{n}-{}.flac", &hash.finalize().to_hex()[..12])
+}
+
 /// Окно получает проект без словаря: он бывает в сотню тысяч записей и грузится отдельно, когда открыт. Ключи блоков
 /// при этом считаются по полному словарю, иначе готовые дубли выглядели бы устаревшими.
 fn shown(p: &SpeechPaths, project: &SpeechProject) -> Value {
     let keys = speech_jobs::keys_cached(p, project);
     let mut thin = project.clone();
     thin.dictionary = Vec::new();
+    thin.director_baselines.clear();
+    thin.director_annotations = Default::default();
     sp::with_status(&thin, &keys)
 }
 
 /// Карточка проекта для списка: вид, имя, время, число блоков и готовых.
-fn summary(p: &SpeechPaths, dir: &Path) -> Option<Value> {
+fn summary(p: &SpeechPaths, dir: &Path, global: &std::cell::OnceCell<Vec<pron_dict::Entry>>) -> Option<Value> {
     let pid = dir.file_name()?.to_str()?.to_string();
     let text = std::fs::read_to_string(dir.join("project.json")).ok()?;
     let v: Value = serde_json::from_str(&text).ok()?;
@@ -57,9 +73,18 @@ fn summary(p: &SpeechPaths, dir: &Path) -> Option<Value> {
         if let Err(e) = crate::speech::attach_dictionary(&p.workspace, &pid, &mut project) {
             card["dictionary_error"] = json!(e);
         }
-        let keys = speech_jobs::keys_cached(p, &project);
-        let total = project.blocks().filter(|b| !b.hidden && !sp::says_nothing(&b.text)).count();
-        let ready = project.blocks().filter(|b| sp::status(b, keys.get(&b.id).map(String::as_str).unwrap_or("")) == "ready").count();
+        let keys = if project.blocks().any(|b| !b.hidden && b.review != "approved" && b.active.is_some()) {
+            speech_jobs::keys_for_listing(p, &project, global.get_or_init(|| pron_dict::load_global(&p.repo_root)))
+        } else {
+            Default::default()
+        };
+        let (mut total, mut ready) = (0, 0);
+        for b in project.blocks().filter(|b| !b.hidden && !sp::says_nothing_in(&project, b)) {
+            total += 1;
+            if b.active.is_some() && sp::status(&project, b, keys.get(&b.id).map(String::as_str).unwrap_or("")) == "ready" {
+                ready += 1;
+            }
+        }
         card["name"] = json!(project.name);
         card["created"] = json!(project.created);
         card["blocks"] = json!(total);
@@ -79,8 +104,9 @@ fn summary(p: &SpeechPaths, dir: &Path) -> Option<Value> {
 pub async fn list(State(st): State<AppState>) -> Response {
     let p = paths(&st);
     let res = joined(tokio::task::spawn_blocking(move || {
+        let global = std::cell::OnceCell::new();
         let mut out: Vec<Value> = std::fs::read_dir(&p.workspace)
-            .map(|rd| rd.flatten().map(|e| e.path()).filter(|d| d.join("project.json").is_file()).filter_map(|d| summary(&p, &d)).collect())
+            .map(|rd| rd.flatten().map(|e| e.path()).filter(|d| d.join("project.json").is_file()).filter_map(|d| summary(&p, &d, &global)).collect())
             .unwrap_or_default();
         out.sort_by_key(|v| std::cmp::Reverse(v["mtime"].as_u64().unwrap_or(0)));
         out
@@ -228,10 +254,11 @@ pub async fn create(State(st): State<AppState>, Json(body): Json<Value>) -> Resp
     }
 }
 
-/// GET /projects/{pid} — проект Speech со статусами блоков (Listening — как записан).
+/// GET /projects/{pid} — проект Speech со статусами блоков (Listening — как записан). A Speech answer names the revision
+/// its project and its side dictionary were read at, as one snapshot.
 pub async fn get(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Response {
     let p = paths(&st);
-    let res = joined(tokio::task::spawn_blocking(move || -> Result<Value, (StatusCode, String)> {
+    let res = joined(tokio::task::spawn_blocking(move || -> Result<(Value, Option<u64>), (StatusCode, String)> {
         if !sp::is_pid(&pid) {
             return Err((StatusCode::BAD_REQUEST, format!("bad project id {pid}")));
         }
@@ -239,16 +266,29 @@ pub async fn get(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Res
         let text = std::fs::read_to_string(&file).map_err(|_| (StatusCode::NOT_FOUND, t!("speech-no-project", pid = pid.clone())))?;
         let v: Value = serde_json::from_str(&text).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{}: {e}", file.display())))?;
         if v.get("kind").and_then(Value::as_str) == Some(sp::KIND) {
-            let mut project: SpeechProject = serde_json::from_value(v).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-            crate::speech::attach_dictionary(&p.workspace, &pid, &mut project)
+            // the revision and both files are read under one publication guard: an answer cannot pair the rules and the
+            // revision of two different saves
+            let (project, rev) = crate::speech::load_with_revision(&p.workspace, &pid)
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-            return Ok(shown(&p, &project));
+            return Ok((shown(&p, &project), Some(rev)));
         }
-        Ok(v)
+        if v.get("kind").and_then(Value::as_str) == Some(crate::listening::KIND) {
+            // a Listening project names the revision its body was read at too, under the listening publication guard
+            let (body, rev) = crate::listening::load_value_with_revision(&p.workspace, &pid)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            return Ok((body, Some(rev)));
+        }
+        Ok((v, None))
     })
     .await);
     match res {
-        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Ok((v, rev))) => {
+            let mut response = Json(v).into_response();
+            if let Some(rev) = rev {
+                response.headers_mut().insert(crate::app::REV_HEADER, axum::http::HeaderValue::from(rev));
+            }
+            response
+        }
         Ok(Err((status, e))) => refuse(status, "no_project", e),
         Err(r) => r,
     }
@@ -262,20 +302,33 @@ pub async fn put(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(b
         Err(e) => return refuse(StatusCode::BAD_REQUEST, "bad_project", e.to_string()),
     };
     let res = joined(tokio::task::spawn_blocking(crate::app::carry(move || -> Result<Value, String> {
-        // То же критическое сечение, что и у правки проекта (включая PUT /projects/{pid}/dictionary): иначе
-        // автосохранение окна, прочитавшее проект до записи словаря, вернуло бы старый словарь поверх нового.
-        crate::speech::edit(&p.workspace, &pid, |was| {
-            let mut project = parsed;
-            // Окно присылает проект без словаря (он сохраняется отдельным маршрутом): пустой словарь в теле не трогает
-            // сохранённый. Непустой — запись старой версии, ей и следуем.
+        let mut project = parsed;
+        super::storage::edit_checked(&p.workspace, &pid, |was| {
+            // A take whose edges moved is checked anew: its old verdict covered different audio.
+            sp::reset_moved_checks(&mut project, was);
+            let old: HashMap<_, _> = was.blocks().map(|block| (block.id.as_str(), block)).collect();
+            for b in project.chapters.iter_mut().flat_map(|chapter| &mut chapter.blocks) {
+                if b.review == "approved" && b.approved_take.is_none() {
+                    if let Some(previous) = old.get(b.id.as_str()).filter(|old| old.review == "approved" && old.approved_take.is_some()) {
+                        b.approved_take = previous.approved_take.filter(|n| b.takes.iter().any(|take| take.n == *n));
+                        b.approved_take_inferred = b.approved_take.is_some() && previous.approved_take_inferred;
+                    } else {
+                        b.approved_take = b.active;
+                        b.approved_take_inferred = false;
+                    }
+                } else if b.review.is_empty() {
+                    b.approved_take = None;
+                    b.approved_take_inferred = false;
+                }
+            }
             if project.dictionary.is_empty() {
                 project.dictionary = std::mem::take(&mut was.dictionary);
             }
-            // A take whose edges moved is checked anew: the old verdict was about another part of its sound.
-            sp::reset_moved_checks(&mut project, was);
+            project.director_baselines = std::mem::take(&mut was.director_baselines);
+            project.director_annotations = std::mem::take(&mut was.director_annotations);
             project.kind = sp::KIND.into();
             *was = project;
-            shown(&p, was)
+            Ok(shown(&p, was))
         })
     }))
     .await);
@@ -297,7 +350,14 @@ pub async fn replace_text(State(st): State<AppState>, AxPath(pid): AxPath<String
         return refuse(StatusCode::BAD_REQUEST, "bad_project", t!("speech-text-required"));
     };
     let text = text.to_string();
-    let split = body.get("split").and_then(Value::as_str).unwrap_or("paragraphs").to_string();
+    // the default split is for an omitted option only: a supplied value of another type is refused, not silently replaced
+    let split = match body.get("split") {
+        None => "paragraphs".to_string(),
+        Some(Value::String(split)) => split.clone(),
+        Some(other) => {
+            return refuse(StatusCode::BAD_REQUEST, "bad_project", t!("speech-split-unknown", split = other.to_string()))
+        }
+    };
     if !["paragraphs", "blank", "lines"].contains(&split.as_str()) {
         return refuse(StatusCode::BAD_REQUEST, "bad_project", t!("speech-split-unknown", split = split.clone()));
     }
@@ -309,7 +369,8 @@ pub async fn replace_text(State(st): State<AppState>, AxPath(pid): AxPath<String
         // персонаж, а не рассказчик.
         crate::speech::edit(&p.workspace, &pid, |project| {
             let narrator = given_narrator.clone().unwrap_or_else(|| t!("speech-narrator"));
-            project.chapters = sp::chapters_from_text(&text, &split, &narrator);
+            let title = project.chapters.first().map(|chapter| chapter.title.clone()).unwrap_or_default();
+            project.chapters = sp::chapters_from_text(&text, &split, &narrator, &title);
             shown(&p, project)
         })
     }))
@@ -330,7 +391,8 @@ pub async fn delete(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> 
     if !dir.join("project.json").is_file() {
         return refuse(StatusCode::NOT_FOUND, "no_project", t!("speech-no-project", pid = pid));
     }
-    match joined(tokio::task::spawn_blocking(move || trash::delete(&dir).map_err(|e| e.to_string())).await) {
+    let (pid2, dir2) = (pid.clone(), dir.clone());
+    match joined(tokio::task::spawn_blocking(move || crate::speech::with_writer(dir2.parent().expect("workspace contains the project"), &pid2, || trash::delete(&dir2).map_err(|e| e.to_string()))).await) {
         Ok(Ok(())) => {
             let by = crate::app::current_actor();
             crate::app::publish(json!({ "changed": "project", "pid": pid, "deleted": true, "by": by }));
@@ -350,7 +412,8 @@ pub async fn restore(State(st): State<AppState>, AxPath(pid): AxPath<String>) ->
     if dir.join("project.json").is_file() {
         return refuse(StatusCode::CONFLICT, "project_exists", t!("speech-restore-exists"));
     }
-    let res = joined(tokio::task::spawn_blocking(move || restore_from_bin(&dir)).await);
+    let (pid2, dir2) = (pid.clone(), dir.clone());
+    let res = joined(tokio::task::spawn_blocking(move || crate::speech::with_writer(dir2.parent().expect("workspace contains the project"), &pid2, || restore_from_bin(&dir2))).await);
     match res {
         Ok(Ok(())) => {
             let by = crate::app::current_actor();
@@ -521,7 +584,6 @@ pub async fn fragment(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(St
         Err(e) => crate::app::enqueue_error(e),
     }
 }
-
 /// A blind comparison: a take of the block by each of two engines (and voices), for the window to play unnamed.
 pub async fn ab(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(String, String)>, Json(body): Json<Value>) -> Response {
     if let Err(e) = crate::speech::load(&st.workspace, &pid) {
@@ -613,19 +675,19 @@ pub async fn own_ref(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(Str
     // extraction and recognition take a while and the editor stays writable: the block and key a kept recording is for
     // are snapshotted before the body is read, so an autosave during a slow upload cannot become the baseline the kept
     // recording then overwrites
-    let expected = {
-        let project = match crate::speech::load(&p.workspace, &pid) {
-            Ok(project) => project,
-            Err(e) => return refuse(StatusCode::NOT_FOUND, "no_project", e),
-        };
-        let found = project.blocks().find(|b| b.id == bid).cloned();
-        match found {
-            Some(found) => {
-                let key = speech_jobs::key_for_text(&p, &project, &found, &found.text);
-                Some((found, key))
-            }
-            None => return refuse(StatusCode::BAD_REQUEST, "bad_ref", t!("speech-no-block", id = bid)),
-        }
+    let (snapshot_paths, snapshot_pid, snapshot_bid) = (p.clone(), pid.clone(), bid.clone());
+    let expected = match joined(tokio::task::spawn_blocking(move || {
+        let project = crate::speech::load(&snapshot_paths.workspace, &snapshot_pid)?;
+        let snapshot = project.blocks().find(|b| b.id == snapshot_bid).map(|block| {
+            let key = speech_jobs::key_for_text(&snapshot_paths, &project, block, &block.text);
+            (block.clone(), key)
+        });
+        Ok::<_, String>(snapshot)
+    }).await) {
+        Ok(Ok(Some(snapshot))) => snapshot,
+        Ok(Ok(None)) => return refuse(StatusCode::BAD_REQUEST, "bad_ref", t!("speech-no-block", id = bid)),
+        Ok(Err(e)) => return refuse(StatusCode::NOT_FOUND, "no_project", e),
+        Err(r) => return r,
     };
     let (mut bytes, mut name, mut text, mut whole, mut keep) = (Vec::new(), String::new(), String::new(), false, false);
     while let Ok(Some(field)) = multipart.next_field().await {
@@ -646,79 +708,113 @@ pub async fn own_ref(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(Str
     if bytes.is_empty() {
         return refuse(StatusCode::BAD_REQUEST, "no_file", t!("speech-own-ref-no-file"));
     }
+    // the blocking part takes the paths and strings; the handler keeps its own copies to load the project and answer
     let (p_after, pid_after, bid_after) = (p.clone(), pid.clone(), bid.clone());
+    let failed_import_file = format!("{bid}-{}.wav", &blake3::hash(&bytes).to_hex()[..8]);
     let imported = joined(tokio::task::spawn_blocking(crate::app::carry(move || -> Result<Imported, String> {
         let project = crate::speech::load(&p.workspace, &pid)?;
         let refs = p.workspace.join(&pid).join("refs");
         std::fs::create_dir_all(&refs).map_err(|e| format!("{}: {e}", refs.display()))?;
         let ext = Path::new(&name).extension().and_then(|e| e.to_str()).unwrap_or("wav").to_ascii_lowercase();
-        let raw = refs.join(format!(".upload-{bid}.{ext}"));
-        std::fs::write(&raw, &bytes).map_err(|e| format!("{}: {e}", raw.display()))?;
         let file = format!("{bid}-{}.wav", &blake3::hash(&bytes).to_hex()[..8]);
         let wav = refs.join(&file);
-        let made = crate::audio::media::extract_audio(&raw, &wav, crate::speech::jobs::SR, 1);
-        let _ = std::fs::remove_file(&raw);
-        made?;
-        let text = if text.trim().is_empty() { crate::app::recognition::transcribe(&p.repo_root, &p.models_root, &wav, &project.settings.lang, &name)?.text } else { text.trim().to_string() };
+        let mut created_ref = false;
+        if !wav.is_file() {
+            let tmp = tempfile::Builder::new().prefix(".upload-").tempdir_in(&refs).map_err(|e| e.to_string())?;
+            let raw = tmp.path().join(format!("clip.{ext}"));
+            let rendered = tmp.path().join("reference.wav");
+            std::fs::write(&raw, &bytes).map_err(|e| format!("{}: {e}", raw.display()))?;
+            crate::audio::media::extract_audio(&raw, &rendered, crate::speech::jobs::SR, 1)?;
+            if let Err(e) = std::fs::rename(&rendered, &wav) {
+                if !wav.is_file() {
+                    return Err(format!("{}: {e}", wav.display()));
+                }
+            } else {
+                created_ref = true;
+            }
+        }
+        let lang = own_ref_lang(&project, &bid);
+        let text = if text.trim().is_empty() { crate::app::recognition::transcribe(&p.repo_root, &p.models_root, &wav, lang, &name)?.text } else { text.trim().to_string() };
         let samples = if keep { Some(crate::audio::wavio::read_mono_f32(&wav)?) } else { None };
-        Ok(Imported { file, text, samples, expected: expected.filter(|_| keep) })
+        Ok(Imported { file, text, samples, expected: keep.then_some(expected), created_ref })
     }))
     .await);
     let imported = match imported {
         Ok(Ok(imported)) => imported,
-        Ok(Err(e)) if e.starts_with(crate::app::PROJECT_CHANGED) => return refuse(StatusCode::CONFLICT, crate::app::PROJECT_CHANGED, e),
-        Ok(Err(e)) => return refuse(StatusCode::BAD_REQUEST, "bad_ref", e),
+        Ok(Err(e)) if e.starts_with(crate::app::PROJECT_CHANGED) => {
+            if let Err(cleanup) = remove_unreferenced_own_ref(&p_after, &pid_after, &failed_import_file) { return refuse(StatusCode::INTERNAL_SERVER_ERROR, "cleanup_failed", format!("{e:?}; reference cleanup failed: {cleanup}")); }
+            return refuse(StatusCode::CONFLICT, crate::app::PROJECT_CHANGED, e);
+        }
+        Ok(Err(e)) => {
+            if let Err(cleanup) = remove_unreferenced_own_ref(&p_after, &pid_after, &failed_import_file) { return refuse(StatusCode::INTERNAL_SERVER_ERROR, "cleanup_failed", format!("{e:?}; reference cleanup failed: {cleanup}")); }
+            return refuse(StatusCode::BAD_REQUEST, "bad_ref", e);
+        }
         Err(r) => return r,
     };
     if keep {
-        let Imported { file, text, samples, expected } = imported;
+        let Imported { file, text, samples, expected, created_ref } = imported;
         let Some((samples, sr)) = samples else {
+            if created_ref { if let Err(cleanup) = remove_unreferenced_own_ref(&p_after, &pid_after, &file) { return refuse(StatusCode::INTERNAL_SERVER_ERROR, "cleanup_failed", cleanup); } }
             return refuse(StatusCode::BAD_REQUEST, "bad_ref", t!("speech-own-ref-no-file"));
         };
         let Some((expected, expected_key)) = expected else {
+            if created_ref { if let Err(cleanup) = remove_unreferenced_own_ref(&p_after, &pid_after, &file) { return refuse(StatusCode::INTERNAL_SERVER_ERROR, "cleanup_failed", cleanup); } }
             return refuse(StatusCode::BAD_REQUEST, "bad_ref", t!("speech-no-block", id = bid_after));
         };
-        // the mandatory recognition check runs in the global job worker, not beside an upload that can outwait it
+        // `check_takes` asks the engine host for room and unloads the voicing model: it runs in the global job worker, where
+        // a synthesis of any project is not in flight any more, never in this upload's blocking task beside one
         let (p2, pid2, bid2) = (p_after.clone(), pid_after.clone(), bid_after.clone());
+        let created_file = file.clone();
         let job: jobs::JobFn = Box::new(move |_progress| {
             let (n, before, kept_key) = keep_recording(&p2, &pid2, &bid2, &file, &text, whole, &samples, sr, &expected, &expected_key)?;
-            if let Err(e) = speech_jobs::check_takes(&p2, &pid2, &std::collections::BTreeMap::from([(bid2.clone(), vec![n])]), true, &|_| {}) {
-                if let Err(undo) = undo_keep_recording(&p2, &pid2, &bid2, n, &before, &text, &file, whole) {
-                    return Err(format!("{e}; the kept recording could not be undone: {undo}"));
-                }
-                return Err(e);
-            }
-            // a script or voice edit made while the audio was checked makes the verdict no verdict on this recording:
-            // the import is rolled back, while undo_keep_recording keeps the newer edit itself
-            let stale = match crate::speech::load(&p2.workspace, &pid2) {
-                Err(e) => return Err(e),
-                Ok(project) => match project.blocks().find(|b| b.id == bid2) {
-                    None => true,
-                    Some(block) => {
-                        let current_key = speech_jobs::keys(&p2, &project).remove(&bid2).unwrap_or_default();
-                        block.text != text || current_key != kept_key
+            let checked = match speech_jobs::check_takes(&p2, &pid2, &std::collections::BTreeMap::from([(bid2.clone(), vec![n])]), true, true, &|_| {}) {
+                Ok(checked) => checked,
+                Err(e) => {
+                    // the mandatory check could not run: an unchecked recording must not stay the block's take
+                    if let Err(undo) = undo_keep_recording(&p2, &pid2, &bid2, n, &before, &text, &file, whole) {
+                        return Err(format!("{e}; the kept recording could not be undone: {undo}"));
                     }
-                },
+                    if created_ref { remove_unreferenced_own_ref(&p2, &pid2, &file)?; }
+                    return Err(e);
+                }
             };
-            if stale {
+            // the check read another script than the block has now: its verdict is no verdict on this recording
+            if checked.skipped.iter().any(|id| id == &bid2) {
                 let e = t!("speech-recording-edited");
                 if let Err(undo) = undo_keep_recording(&p2, &pid2, &bid2, n, &before, &text, &file, whole) {
                     return Err(format!("{e}; the kept recording could not be undone: {undo}"));
                 }
+                if created_ref { remove_unreferenced_own_ref(&p2, &pid2, &file)?; }
                 return Err(e);
             }
+            // the verdict is the imported take's: when another window selected a take during the check, the block's status
+            // is that take's to decide — the guard is inside the same transaction as the status write. The snapshot
+            // validated is the one the checker actually read, so a script changed and restored while the audio was checked
+            // gets no verdict on the restored one.
+            let (checked_text, checked_key) = checked.checked.get(&bid2).cloned().unwrap_or((text.clone(), kept_key.clone()));
+            speech_jobs::mark_checked_if_active(&p2, &pid2, &[bid2.clone()], &checked.failed, n, &checked_text, &checked_key)?;
             Ok(json!({ "kept": n }))
         });
         let (job_id, rx) = match st.jobs.enqueue_awaitable(jobs::JobMeta::new(jobs::JobKind::Synth, Some(&pid_after)), job).await {
             Ok(v) => v,
-            Err(e) => return crate::app::enqueue_error(e),
+            Err(e) => {
+                if created_ref { if let Err(cleanup) = remove_unreferenced_own_ref(&p_after, &pid_after, &created_file) { return refuse(StatusCode::INTERNAL_SERVER_ERROR, "cleanup_failed", format!("{e:?}; reference cleanup failed: {cleanup}")); } }
+                return crate::app::enqueue_error(e);
+            },
         };
         match rx.await {
             Ok(Ok(_)) => {}
-            Ok(Err(e)) if e.starts_with(crate::app::PROJECT_CHANGED) => return refuse(StatusCode::CONFLICT, crate::app::PROJECT_CHANGED, e),
-            Ok(Err(e)) => return refuse(StatusCode::BAD_REQUEST, "bad_ref", e),
+            Ok(Err(e)) if e.starts_with(crate::app::PROJECT_CHANGED) => {
+                if created_ref { if let Err(cleanup) = remove_unreferenced_own_ref(&p_after, &pid_after, &created_file) { return refuse(StatusCode::INTERNAL_SERVER_ERROR, "cleanup_failed", format!("{e:?}; reference cleanup failed: {cleanup}")); } }
+                return refuse(StatusCode::CONFLICT, crate::app::PROJECT_CHANGED, e);
+            }
+            Ok(Err(e)) => {
+                if created_ref { if let Err(cleanup) = remove_unreferenced_own_ref(&p_after, &pid_after, &created_file) { return refuse(StatusCode::INTERNAL_SERVER_ERROR, "cleanup_failed", format!("{e:?}; reference cleanup failed: {cleanup}")); } }
+                return refuse(StatusCode::BAD_REQUEST, "bad_ref", e);
+            }
             Err(_) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, "internal", format!("the keep job {job_id} was lost")),
         }
+        // the answer's `shown` fingerprints every block and forecasts every cue: it is blocking work, not a runtime worker's
         let (p4, pid4) = (p_after.clone(), pid_after.clone());
         let res = joined(tokio::task::spawn_blocking(crate::app::carry(move || -> Result<Value, String> {
             let project = crate::speech::load(&p4.workspace, &pid4)?;
@@ -731,9 +827,14 @@ pub async fn own_ref(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(Str
             Err(r) => r,
         };
     }
+    // the reference write is blocking work on the writer lock like any edit: a take encoded beside it must not hold a
+    // runtime worker of this request, and neither must the answer's `shown` fingerprint and forecast
     let (p3, pid3, bid3, file3, text3) = (p_after.clone(), pid_after.clone(), bid_after.clone(), imported.file.clone(), imported.text.clone());
     let res = joined(tokio::task::spawn_blocking(crate::app::carry(move || -> Result<Value, String> {
-        crate::speech::edit(&p3.workspace, &pid3, |project| put_own_ref(project, &bid3, sp::OwnRef { file: file3.clone(), text: text3.clone(), whole }))??;
+        super::storage::edit_checked(&p3.workspace, &pid3, |project| {
+            put_own_ref(project, &bid3, sp::OwnRef { file: file3.clone(), text: text3.clone(), whole })
+                .map_err(|error| format!("{}: {error}", crate::app::PROJECT_CHANGED))
+        })?;
         let project = crate::speech::load(&p3.workspace, &pid3)?;
         Ok(shown(&p3, &project))
     }))
@@ -746,22 +847,6 @@ pub async fn own_ref(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(Str
     }
 }
 
-/// A clip reference put on its block inside the project's writer lock: a block deleted while the clip uploaded is an
-/// error, not a silent no-op answering success.
-fn put_own_ref(project: &mut SpeechProject, bid: &str, reference: sp::OwnRef) -> Result<(), String> {
-    let mut found = false;
-    for c in project.chapters.iter_mut() {
-        for b in c.blocks.iter_mut().filter(|b| b.id == bid) {
-            found = true;
-            b.own_ref = Some(reference.clone());
-        }
-    }
-    if !found {
-        return Err(t!("speech-no-block", id = bid.to_string()));
-    }
-    Ok(())
-}
-
 /// What the slow part of a clip upload left: the clip in `refs/` and its text; with `keep`, also the samples and the block
 /// and key from before the import, checked under the commit lock.
 struct Imported {
@@ -769,19 +854,51 @@ struct Imported {
     text: String,
     samples: Option<(Vec<f32>, u32)>,
     expected: Option<(sp::Block, String)>,
+    created_ref: bool,
+}
+
+fn remove_unreferenced_own_ref(p: &SpeechPaths, pid: &str, file: &str) -> Result<(), String> {
+    super::storage::with_writer(&p.workspace, pid, || {
+        let project = crate::speech::load(&p.workspace, pid)?;
+        if project.blocks().any(|block| block.own_ref.as_ref().is_some_and(|reference| reference.file == file)) {
+            return Ok(());
+        }
+        let path = p.workspace.join(pid).join("refs").join(file);
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!("{}: {error}", path.display())),
+        }
+    })
+}
+
+fn put_own_ref(project: &mut SpeechProject, bid: &str, reference: sp::OwnRef) -> Result<(), String> {
+    let Some(block) = project.block_mut(bid) else {
+        return Err(t!("speech-no-block", id = bid.to_string()));
+    };
+    block.own_ref = Some(reference);
+    Ok(())
 }
 
 /// The imported recording kept as the block's own take: the recording's text becomes the block's text and the file is
-/// written as the take whose key names that text, made active unless the block is pinned. `expected` and `expected_key`
-/// are the block and its key from before the import: a block edited or voiced meanwhile is refused instead of overwritten.
+/// written as the take whose key names that text, made active unless the block is pinned. The key is taken for the text and
+/// reference the block will carry before it holds them, and the block is changed only after the take is written, so a failed
+/// write leaves it as it was. `expected` and `expected_key` are the block and its key from before the import: a block
+/// edited or voiced meanwhile is refused instead of overwritten.
 fn keep_recording(p: &SpeechPaths, pid: &str, bid: &str, file: &str, text: &str, whole: bool, samples: &[f32], sr: u32, expected: &sp::Block, expected_key: &str) -> Result<(u32, sp::Block, String), String> {
-    crate::speech::edit(&p.workspace, pid, |project| -> Result<(u32, sp::Block, String), String> {
+    super::storage::edit_checked(&p.workspace, pid, |project| -> Result<(u32, sp::Block, String), String> {
         let found = project.blocks().find(|b| b.id == bid).cloned().ok_or_else(|| t!("speech-no-block", id = bid.to_string()))?;
         let current_key = speech_jobs::keys(p, project).remove(bid).unwrap_or_default();
+        // the import took a while: a text, take or voice changed since it started is not this upload's to overwrite
         if found.text != expected.text || found.active != expected.active || current_key != expected_key {
             return Err(t!("speech-recording-edited"));
         }
+        if found.pinned.is_some() {
+            return Err(format!("{}: {}", crate::app::PROJECT_CHANGED, t!("speech-recording-edited")));
+        }
+        // the snapshot the rollback restores is the block exactly as the transaction found it, not a load from before
         let before = found.clone();
+        // a recording no word was heard in would make the block silent and skipped by the export: it is refused whole
         if sp::says_nothing(text) {
             return Err(t!("speech-recording-no-text"));
         }
@@ -792,7 +909,7 @@ fn keep_recording(p: &SpeechPaths, pid: &str, bid: &str, file: &str, text: &str,
         probe.own_ref = Some(reference.clone());
         let key = speech_jobs::key_for_text(p, project, &probe, text);
         let n = found.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
-        let name = format!("{bid}-{n}.flac");
+        let name = kept_take_filename(bid, n, samples);
         let path = speech_jobs::takes_dir(p, pid).join(&name);
         speech_jobs::write_flac(samples, &path)?;
         let (fit_lead, fit_over) = speech_jobs::kept_fit(project, &found, samples.len() as f64 / sr as f64);
@@ -804,86 +921,97 @@ fn keep_recording(p: &SpeechPaths, pid: &str, bid: &str, file: &str, text: &str,
         take.source = "own".into();
         take.created = sp::now();
         take.text = text.to_string();
+        take.spoken = crate::text::markup::visible(text);
+        take.inserted_silence = Some(0.0);
+        take.inserted_silence_inner = Some(0.0);
+        // the key names the block's direction: bringing this take's text back must not clear it
         take.direction = found.direction.clone();
         take.voice = voice_name;
         take.engine = engine_name;
         take.bytes = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
         take.fit_lead = fit_lead;
         take.fit_over = fit_over;
+        // the recording sounds at the normal tempo: a fragment put into this take must not be slowed by another one
         take.native_speed = 1.0;
         let block = project.block_mut(bid).ok_or_else(|| t!("speech-no-block", id = bid.to_string()))?;
         block.text = text.to_string();
         block.own_ref = Some(reference);
+        // the kept recording is new audio of a new text: an approval of the block was of other words and other sound
         block.review.clear();
+        block.approved_take = None;
+        block.approved_take_inferred = false;
         block.takes.push(take);
-        if block.pinned.is_none() {
-            block.active = Some(n);
-        }
         Ok((n, before, key))
-    })?
+    })
 }
 
 /// Undo a kept recording whose mandatory check could not run: the block takes back the text, reference, takes and active
 /// take it had, and the take's file goes with it, so an unchecked recording never stands as the block's sound. A script,
 /// reference, selection or approval edited after the import is newer than the snapshot and stays.
 fn undo_keep_recording(p: &SpeechPaths, pid: &str, bid: &str, n: u32, before: &sp::Block, text: &str, ref_file: &str, whole: bool) -> Result<(), String> {
-    let take_file = format!("{bid}-{n}.flac");
-    crate::speech::edit(&p.workspace, pid, |project| -> Result<(), String> {
-        let (block_exists, ours, number_in_use) = match project.blocks().find(|b| b.id == bid) {
-            None => (false, false, false),
-            Some(block) => {
-                let current = block.takes.iter().find(|t| t.n == n);
-                let ours = current.is_some_and(|t| t.file == take_file && t.text == text && t.source == "own");
-                (true, ours, current.is_some())
-            }
+    super::storage::with_writer(&p.workspace, pid, || {
+        let mut project = crate::speech::load(&p.workspace, pid)?;
+        let take_file = project.blocks().find(|block| block.id == bid).and_then(|block| block.takes.iter().find(|take| take.n == n)).map(|take| take.file.clone()).unwrap_or_else(|| format!("{bid}-{n}.flac"));
+        // the state the rollback leaves, read immutably first so the key and the fallback's error are derived before the
+        // block is borrowed mutably
+        let (final_text, final_active, final_review, final_own_ref) = {
+            let block = project.blocks().find(|b| b.id == bid).cloned().ok_or_else(|| t!("speech-no-block", id = bid.to_string()))?;
+            let untouched = block.takes.iter().any(|t| t.n == n && t.file == take_file && t.text == text)
+                && block.text == text
+                && block.own_ref.as_ref().is_some_and(|r| r.file == ref_file && r.text == text && r.whole == whole)
+                && block.pinned == before.pinned
+                && (block.active == before.active || (before.pinned.is_none() && block.active == Some(n)))
+                && block.review.is_empty();
+            let restored = before.active.filter(|old| block.takes.iter().any(|t| t.n == *old));
+            let last = block.takes.iter().filter(|t| t.n != n).map(|t| t.n).max();
+            let final_active = if untouched || block.active == Some(n) { restored.or(last) } else { block.active };
+            let final_text = if block.text == text { before.text.clone() } else { block.text.clone() };
+            let final_review = if block.review.is_empty() {
+                if final_active == before.active { before.review.clone() } else { String::new() }
+            } else if block.active == Some(n) {
+                String::new()
+            } else {
+                block.review.clone()
+            };
+            let final_own_ref = if block.own_ref.as_ref().is_some_and(|r| r.file == ref_file && r.text == text && r.whole == whole) { before.own_ref.clone() } else { block.own_ref.clone() };
+            (final_text, final_active, final_review, final_own_ref)
         };
-        // a take that appeared after the imported one was removed is not the recording being undone, even when it
-        // received the same number and filename: neither its project entry nor its sound is touched
-        if block_exists && number_in_use && !ours {
-            return Ok(());
-        }
-        // the file goes with the project edit inside the same writer lock: after the lock is released another take may
-        // be given this number and this filename again
-        match std::fs::remove_file(speech_jobs::takes_dir(p, pid).join(&take_file)) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.to_string()),
-        }
-        if !block_exists {
-            return Err(t!("speech-no-block", id = bid.to_string()));
-        }
-        if !ours {
-            return Ok(());
-        }
+        // the key and the block error of the state the rollback leaves: a fallback take whose saved check failed is not
+        // left ready and exportable, while one that passed (or has no check) is left unmarked
+        let error = {
+            let mut probe = project.blocks().find(|b| b.id == bid).cloned().ok_or_else(|| t!("speech-no-block", id = bid.to_string()))?;
+            probe.takes.retain(|t| t.n != n);
+            probe.text = final_text.clone();
+            probe.own_ref = final_own_ref.clone();
+            probe.active = final_active;
+            let key = speech_jobs::key_for_text(p, &project, &probe, &probe.text);
+            speech_jobs::error_for_active(&probe, &key)
+        };
         let block = project.block_mut(bid).ok_or_else(|| t!("speech-no-block", id = bid.to_string()))?;
-        // undo is field by field: a new approval or rejection is a newer judgement and stays, but it must not keep the
-        // imported script and reference in the block after the imported take they belonged to is gone
-        let text_untouched = block.text == text;
-        let ref_untouched = block.own_ref.as_ref().is_some_and(|r| r.file == ref_file && r.text == text && r.whole == whole);
-        let review_untouched = block.review.is_empty();
         block.takes.retain(|t| t.n != n);
+        // a pin of the candidate cannot outlive it: the project would not validate with a take that is gone
         if block.pinned == Some(n) {
             block.pinned = None;
         }
-        if text_untouched {
-            block.text = before.text.clone();
+        block.text = final_text;
+        block.active = final_active;
+        if final_review.is_empty() {
+            block.approved_take = None;
+            block.approved_take_inferred = false;
+        } else if block.review.is_empty() && final_active == before.active {
+            block.approved_take = before.approved_take.filter(|n| block.takes.iter().any(|take| take.n == *n));
+            block.approved_take_inferred = block.approved_take.is_some() && before.approved_take_inferred;
         }
-        if ref_untouched {
-            block.own_ref = before.own_ref.clone();
+        block.review = final_review;
+        block.own_ref = final_own_ref;
+        block.error = error;
+        crate::speech::save(&p.workspace, pid, &project)?;
+        match std::fs::remove_file(speech_jobs::takes_dir(p, pid).join(&take_file)) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.to_string()),
         }
-        if review_untouched {
-            block.review = before.review.clone();
-        }
-        if text_untouched && ref_untouched {
-            block.error = before.error.clone();
-        }
-        if block.active == Some(n) {
-            let restored = before.active.filter(|old| block.takes.iter().any(|t| t.n == *old));
-            let last = block.takes.iter().map(|t| t.n).max();
-            block.active = restored.or(last);
-        }
-        Ok(())
-    })?
+    })
 }
 
 /// POST /projects/{pid}/export {format, chapter?, per_block?, part_minutes?, per_chapter?, stems?, allow_duration?, sample_rate?, bits?, kbps?} —
@@ -951,6 +1079,20 @@ fn take_as_played(samples: Vec<f32>, sr: u32, fx: Option<&str>, mix: &sp::Mix, c
 mod take_tests {
     use super::*;
 
+    #[test]
+    fn an_own_reference_cannot_be_attached_to_a_deleted_block() {
+        let mut project = sp::from_text("Book", "Old text.", "Narrator");
+        let bid = project.chapters[0].blocks[0].id.clone();
+        project.chapters[0].blocks.clear();
+        let error = put_own_ref(
+            &mut project,
+            &bid,
+            sp::OwnRef { file: "reference.wav".into(), text: "New text.".into(), whole: false },
+        )
+        .unwrap_err();
+        assert_eq!(error, t!("speech-no-block", id = bid));
+    }
+
     fn quiet_speech(sr: u32) -> Vec<f32> {
         (0..sr as usize * 3)
             .map(|i| {
@@ -959,6 +1101,48 @@ mod take_tests {
                 0.02 * env * ((t * 220.0 * std::f32::consts::TAU).sin() * 0.6 + (t * 1330.0 * std::f32::consts::TAU).sin() * 0.3)
             })
             .collect()
+    }
+
+    /// The block and its key from before a kept recording's import, as `own_ref` takes them.
+    fn expected_block(p: &SpeechPaths, pid: &str, bid: &str) -> (sp::Block, String) {
+        let project = crate::speech::load(&p.workspace, pid).unwrap();
+        let block = project.blocks().find(|b| b.id == bid).unwrap().clone();
+        (block, speech_jobs::keys(&p, &project).remove(bid).unwrap_or_default())
+    }
+
+    #[test]
+    fn recording_transcription_uses_the_block_language() {
+        let mut project = sp::from_text("Book", "Bonjour.", "Voice");
+        project.settings.lang = "en".into();
+        project.chapters[0].blocks[0].lang = "fr".into();
+        let bid = project.chapters[0].blocks[0].id.clone();
+        assert_eq!(own_ref_lang(&project, &bid), "fr");
+    }
+
+    #[test]
+    fn different_recordings_of_equal_duration_get_distinct_take_files() {
+        let first = vec![0.25f32; 24_000];
+        let second = vec![-0.25f32; 24_000];
+        assert_ne!(kept_take_filename("block", 1, &first), kept_take_filename("block", 1, &second));
+    }
+
+    #[test]
+    fn failed_import_cleanup_removes_only_unreferenced_audio() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let pid = "pid";
+        let mut project = sp::from_text("Book", "The line.", "Voice");
+        crate::speech::save(&p.workspace, pid, &project).unwrap();
+        let refs = p.workspace.join(pid).join("refs");
+        std::fs::create_dir_all(&refs).unwrap();
+        std::fs::write(refs.join("unused.wav"), b"audio").unwrap();
+        remove_unreferenced_own_ref(&p, pid, "unused.wav").unwrap();
+        assert!(!refs.join("unused.wav").exists());
+        std::fs::write(refs.join("used.wav"), b"audio").unwrap();
+        project.chapters[0].blocks[0].own_ref = Some(sp::OwnRef { file: "used.wav".into(), ..Default::default() });
+        crate::speech::save(&p.workspace, pid, &project).unwrap();
+        remove_unreferenced_own_ref(&p, pid, "used.wav").unwrap();
+        assert!(refs.join("used.wav").exists(), "cleanup must retain references still used by a block");
     }
 
     /// A quiet take plays in the window as loud as the project's preset makes its export, and the model's own samples
@@ -989,32 +1173,11 @@ mod take_tests {
         assert!(played.iter().all(|v| *v == 0.0));
     }
 
-    /// A clip whose block disappeared while it uploaded does not become a silent successful no-op.
+    /// A recording kept as a block's take is written, named for the text it now carries, and the block exports with it.
     #[test]
-    fn a_reference_for_a_deleted_block_is_refused() {
-        let mut project = sp::from_text("Книга", "Старый текст.", "Рассказчик");
-        let bid = project.chapters[0].blocks[0].id.clone();
-        project.chapters[0].blocks.clear();
-        let reference = sp::OwnRef { file: "ref.wav".into(), text: "Текст.".into(), whole: false };
-        let e = put_own_ref(&mut project, &bid, reference).unwrap_err();
-        assert_eq!(e, t!("speech-no-block", id = bid));
-    }
-
-    fn recording_paths(root: &Path) -> SpeechPaths {
-        SpeechPaths { repo_root: root.into(), workspace: root.join("ws"), voices_dir: root.join("voices"), models_root: root.join("models") }
-    }
-
-    fn expected_block(p: &SpeechPaths, pid: &str, bid: &str) -> (sp::Block, String) {
-        let project = crate::speech::load(&p.workspace, pid).unwrap();
-        let block = project.blocks().find(|b| b.id == bid).unwrap().clone();
-        (block, speech_jobs::keys(p, &project).remove(bid).unwrap_or_default())
-    }
-
-    /// A recording kept as a block's take is written, keyed for the text it carries, and made active.
-    #[test]
-    fn a_kept_recording_becomes_the_blocks_ready_take() {
+    fn a_kept_recording_stays_unexportable_until_its_check_commits() {
         let root = tempfile::tempdir().unwrap();
-        let p = recording_paths(root.path());
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
         let pid = "pid";
         let mut project = sp::from_text("Книга", "Старый текст.", "Рассказчик");
         project.chapters[0].blocks[0].direction = "whisper".into();
@@ -1026,21 +1189,77 @@ mod take_tests {
         let text = "Новый текст записи.";
         let (expected, expected_key) = expected_block(&p, pid, &bid);
         let n = keep_recording(&p, pid, &bid, "rec.wav", text, false, &samples, sr, &expected, &expected_key).unwrap().0;
-        let project = crate::speech::load(&p.workspace, pid).unwrap();
+        project = crate::speech::load(&p.workspace, pid).unwrap();
         let block = project.blocks().find(|b| b.id == bid).unwrap();
         let take = block.takes.iter().find(|t| t.n == n).unwrap();
-        assert_eq!((block.text.as_str(), block.active), (text, Some(n)));
-        assert_eq!((take.source.as_str(), take.text.as_str(), take.direction.as_str()), ("own", text, "whisper"));
-        assert!(block.review.is_empty(), "new words and new sound are not approved");
-        assert_eq!(take.key, speech_jobs::keys(&p, &project)[&bid], "the take is not stale");
-        assert!(speech_jobs::takes_dir(&p, pid).join(&take.file).is_file());
+        assert_eq!(block.text, text);
+        assert_eq!(block.own_ref.as_ref().map(|r| r.text.as_str()), Some(text));
+        assert_eq!(take.source, "own");
+        assert_eq!(take.text, text);
+        assert_eq!(take.direction, "whisper", "the take keeps the direction its key names");
+        assert!(block.review.is_empty(), "the kept recording of a new text is not approved");
+        assert_eq!(take.key, speech_jobs::keys(&p, &project)[&bid], "the key names the text the block now has");
+        assert_eq!(take.bytes, std::fs::metadata(speech_jobs::takes_dir(&p, pid).join(&take.file)).unwrap().len());
+        assert_ne!(block.active, Some(n), "the unchecked take is not made active before QC commits");
+        assert_ne!(sp::status(&project, block, &take.key), "ready", "an unchecked recording cannot become exportable after a restart");
+        assert!(!speech_jobs::export_check(&p, pid, &project).is_empty(), "the unchecked recording must block export");
     }
 
-    /// A kept recording whose mandatory check could not run is taken back with its file.
+    #[test]
+    fn a_kept_recording_is_exportable_after_a_passing_check_is_committed() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let pid = "pid";
+        let project = sp::from_text("Book", "The old text.", "Voice");
+        let bid = project.chapters[0].blocks[0].id.clone();
+        crate::speech::save(&p.workspace, pid, &project).unwrap();
+        let (expected, expected_key) = expected_block(&p, pid, &bid);
+        let text = "The recording says this.";
+        let n = keep_recording(&p, pid, &bid, "rec.wav", text, false, &quiet_speech(24_000), 24_000, &expected, &expected_key).unwrap().0;
+        let before = crate::speech::load(&p.workspace, pid).unwrap();
+        assert!(!speech_jobs::export_check(&p, pid, &before).is_empty(), "the unchecked own take cannot export");
+
+        crate::speech::edit(&p.workspace, pid, |project| {
+            let block = project.block_mut(&bid).unwrap();
+            let take = block.takes.iter_mut().find(|take| take.n == n).unwrap();
+            take.qc = Some(crate::audio::qc::Check { text_checked: true, passed: true, heard: text.into(), ..Default::default() });
+            block.active = Some(n);
+        }).unwrap();
+        let after = crate::speech::load(&p.workspace, pid).unwrap();
+        let block = after.blocks().find(|block| block.id == bid).unwrap();
+        let key = speech_jobs::keys(&p, &after)[&bid].clone();
+        assert_eq!(sp::status(&after, block, &key), "ready");
+        assert!(speech_jobs::export_check(&p, pid, &after).is_empty(), "the passing checked recording can export");
+    }
+
+    #[test]
+    fn a_kept_recording_refuses_to_replace_a_pinned_block() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let pid = "pid";
+        let mut project = sp::from_text("Book", "The old text.", "Voice");
+        let bid = project.chapters[0].blocks[0].id.clone();
+        project.chapters[0].blocks[0].takes.push(sp::Take { n: 1, key: "old".into(), ..Default::default() });
+        project.chapters[0].blocks[0].active = Some(1);
+        project.chapters[0].blocks[0].pinned = Some(1);
+        crate::speech::save(&p.workspace, pid, &project).unwrap();
+        let (expected, expected_key) = expected_block(&p, pid, &bid);
+        let error = keep_recording(&p, pid, &bid, "rec.wav", "The new text.", false, &quiet_speech(24_000), 24_000, &expected, &expected_key).unwrap_err();
+        assert!(error.starts_with(crate::app::PROJECT_CHANGED));
+        let after = crate::speech::load(&p.workspace, pid).unwrap();
+        let block = after.blocks().find(|block| block.id == bid).unwrap();
+        assert_eq!(block.text, expected.text);
+        assert_eq!(block.active, expected.active);
+        assert_eq!(block.pinned, expected.pinned);
+        assert_eq!(block.takes.len(), expected.takes.len());
+    }
+
+    /// A kept recording whose mandatory check cannot run never stands as the block's sound: its take, text and reference
+    /// go back to what the block had.
     #[test]
     fn a_kept_recording_whose_check_cannot_run_is_undone() {
         let root = tempfile::tempdir().unwrap();
-        let p = recording_paths(root.path());
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
         let pid = "pid";
         let mut project = sp::from_text("Книга", "Старый текст.", "Рассказчик");
         project.chapters[0].blocks[0].review = "approved".into();
@@ -1052,119 +1271,275 @@ mod take_tests {
         let text = "Новый текст записи.";
         let (expected, expected_key) = expected_block(&p, pid, &bid);
         let n = keep_recording(&p, pid, &bid, "rec.wav", text, false, &samples, sr, &expected, &expected_key).unwrap().0;
-        let file = format!("{bid}-{n}.flac");
+        let file = kept_take_filename(&bid, n, &samples);
         assert!(speech_jobs::takes_dir(&p, pid).join(&file).exists());
         undo_keep_recording(&p, pid, &bid, n, &before, text, "rec.wav", false).unwrap();
         let project = crate::speech::load(&p.workspace, pid).unwrap();
         let block = project.blocks().find(|b| b.id == bid).unwrap();
-        assert_eq!((block.text.as_str(), block.active, block.review.as_str()), (before.text.as_str(), before.active, "approved"));
-        assert_eq!(block.own_ref, before.own_ref);
-        assert!(block.takes.iter().all(|t| t.n != n));
-        assert!(!speech_jobs::takes_dir(&p, pid).join(&file).exists());
+        assert_eq!(block.text, before.text, "the text comes back");
+        assert_eq!(block.own_ref, before.own_ref, "and so does the reference");
+        assert_eq!(block.active, before.active);
+        assert_eq!(block.review, "approved", "the approval of the audio that stays comes back");
+        assert!(block.takes.iter().all(|t| t.n != n), "the unchecked take is gone");
+        assert!(!speech_jobs::takes_dir(&p, pid).join(&file).exists(), "and so is its file");
     }
 
-    /// A review changed while the import was checked is newer and stays, but it does not pin the imported script and
-    /// reference in place: once the imported take is removed, the block takes back the text and reference they came with.
-    #[test]
-    fn undoing_a_kept_recording_restores_its_script_even_when_review_changed() {
-        let root = tempfile::tempdir().unwrap();
-        let p = recording_paths(root.path());
-        let pid = "pid";
-        let mut project = sp::from_text("Книга", "Старый текст.", "Рассказчик");
-        project.chapters[0].blocks[0].review = "approved".into();
-        let bid = project.chapters[0].blocks[0].id.clone();
-        crate::speech::save(&p.workspace, pid, &project).unwrap();
-        let before = project.blocks().find(|b| b.id == bid).unwrap().clone();
-        let samples = quiet_speech(24_000);
-        let text = "Новый текст записи.";
-        let (expected, expected_key) = expected_block(&p, pid, &bid);
-        let n = keep_recording(&p, pid, &bid, "rec.wav", text, false, &samples, 24_000, &expected, &expected_key).unwrap().0;
-        crate::speech::edit(&p.workspace, pid, |project| {
-            project.block_mut(&bid).unwrap().review = "fix".into();
-        })
-        .unwrap();
-        undo_keep_recording(&p, pid, &bid, n, &before, text, "rec.wav", false).unwrap();
-        let project = crate::speech::load(&p.workspace, pid).unwrap();
-        let block = project.blocks().find(|b| b.id == bid).unwrap();
-        assert_eq!(block.text, before.text, "the imported script goes with the removed take");
-        assert_eq!(block.own_ref, before.own_ref, "the imported reference goes with it");
-        assert_eq!(block.review, "fix", "the newer review is not overwritten");
-        assert!(block.takes.iter().all(|t| t.n != n));
-    }
-
-    /// A block deleted while its kept recording was checked is a failed import too: the undo cannot restore the block,
-    /// but it still removes the imported take instead of leaving an orphaned file.
-    #[test]
-    fn undoing_a_kept_recording_of_a_deleted_block_removes_its_file() {
-        let root = tempfile::tempdir().unwrap();
-        let p = recording_paths(root.path());
-        let pid = "pid";
-        let project = sp::from_text("Книга", "Старый текст.", "Рассказчик");
-        let bid = project.chapters[0].blocks[0].id.clone();
-        crate::speech::save(&p.workspace, pid, &project).unwrap();
-        let before = project.blocks().find(|b| b.id == bid).unwrap().clone();
-        let samples = quiet_speech(24_000);
-        let text = "Новый текст записи.";
-        let (expected, expected_key) = expected_block(&p, pid, &bid);
-        let n = keep_recording(&p, pid, &bid, "rec.wav", text, false, &samples, 24_000, &expected, &expected_key).unwrap().0;
-        let file = format!("{bid}-{n}.flac");
-        crate::speech::edit(&p.workspace, pid, |project| {
-            project.chapters[0].blocks.retain(|b| b.id != bid);
-        })
-        .unwrap();
-        let e = undo_keep_recording(&p, pid, &bid, n, &before, text, "rec.wav", false).unwrap_err();
-        assert_eq!(e, t!("speech-no-block", id = bid.clone()));
-        assert!(!speech_jobs::takes_dir(&p, pid).join(&file).exists());
-    }
-
-    /// A take that reused the number after the imported recording was removed is a newer take, not the recording being
-    /// undone: undoing the failed import touches neither its project entry nor its file.
-    #[test]
-    fn undoing_a_kept_recording_leaves_a_reusing_take_and_its_file() {
-        let root = tempfile::tempdir().unwrap();
-        let p = recording_paths(root.path());
-        let pid = "pid";
-        let project = sp::from_text("Книга", "Старый текст.", "Рассказчик");
-        let bid = project.chapters[0].blocks[0].id.clone();
-        crate::speech::save(&p.workspace, pid, &project).unwrap();
-        let before = project.blocks().find(|b| b.id == bid).unwrap().clone();
-        let samples = quiet_speech(24_000);
-        let text = "Новый текст записи.";
-        let (expected, expected_key) = expected_block(&p, pid, &bid);
-        let n = keep_recording(&p, pid, &bid, "rec.wav", text, false, &samples, 24_000, &expected, &expected_key).unwrap().0;
-        let file = format!("{bid}-{n}.flac");
-        crate::speech::edit(&p.workspace, pid, |project| {
-            let block = project.block_mut(&bid).unwrap();
-            block.takes.clear();
-            block.takes.push(sp::Take { n, file: file.clone(), source: "ab".into(), duration: 1.0, ..Default::default() });
-            block.active = Some(n);
-        })
-        .unwrap();
-        std::fs::write(speech_jobs::takes_dir(&p, pid).join(&file), b"newer take").unwrap();
-        undo_keep_recording(&p, pid, &bid, n, &before, text, "rec.wav", false).unwrap();
-        let project = crate::speech::load(&p.workspace, pid).unwrap();
-        let block = project.blocks().find(|b| b.id == bid).unwrap();
-        assert!(block.takes.iter().any(|t| t.n == n && t.source == "ab"));
-        assert_eq!(block.active, Some(n));
-        assert_eq!(std::fs::read(speech_jobs::takes_dir(&p, pid).join(&file)).unwrap(), b"newer take");
-    }
-
-    /// A recording with no word the recogniser could read would leave the block silent: it is refused whole.
+    /// A recording with no word the recogniser could read would leave the block with no text: it is refused whole.
     #[test]
     fn a_recording_without_heard_words_is_not_kept() {
         let root = tempfile::tempdir().unwrap();
-        let p = recording_paths(root.path());
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
         let pid = "pid";
         let project = sp::from_text("Книга", "Старый текст.", "Рассказчик");
         let bid = project.chapters[0].blocks[0].id.clone();
         crate::speech::save(&p.workspace, pid, &project).unwrap();
-        let samples = quiet_speech(24_000);
+        let sr = 24_000;
+        let samples = quiet_speech(sr);
         let (expected, expected_key) = expected_block(&p, pid, &bid);
-        let e = keep_recording(&p, pid, &bid, "rec.wav", "", false, &samples, 24_000, &expected, &expected_key).unwrap_err();
-        assert_eq!(e, t!("speech-recording-no-text"));
+        let e = keep_recording(&p, pid, &bid, "rec.wav", "", false, &samples, sr, &expected, &expected_key).unwrap_err();
+        assert_eq!(e, t!("speech-recording-no-text"), "a recording no word was heard in is refused");
         let project = crate::speech::load(&p.workspace, pid).unwrap();
         let block = project.blocks().find(|b| b.id == bid).unwrap();
-        assert_eq!((block.text.as_str(), block.takes.len()), ("Старый текст.", 0));
+        assert_eq!((block.text.as_str(), block.takes.len()), ("Старый текст.", 0), "nothing was kept");
+    }
+
+    /// An undo of a failed import removes only what the import installed: a script edited after it stays.
+    #[test]
+    fn an_undo_after_a_later_edit_removes_only_the_unchecked_take() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let pid = "pid";
+        let project = sp::from_text("Книга", "Старый текст.", "Рассказчик");
+        let bid = project.chapters[0].blocks[0].id.clone();
+        crate::speech::save(&p.workspace, pid, &project).unwrap();
+        let before = project.blocks().find(|b| b.id == bid).unwrap().clone();
+        let sr = 24_000;
+        let samples = quiet_speech(sr);
+        let text = "Новый текст записи.";
+        let (expected, expected_key) = expected_block(&p, pid, &bid);
+        let n = keep_recording(&p, pid, &bid, "rec.wav", text, false, &samples, sr, &expected, &expected_key).unwrap().0;
+        crate::speech::edit(&p.workspace, pid, |fresh| {
+            fresh.block_mut(&bid).unwrap().text = "Правка после загрузки.".into();
+        }).unwrap();
+        undo_keep_recording(&p, pid, &bid, n, &before, text, "rec.wav", false).unwrap();
+        let project = crate::speech::load(&p.workspace, pid).unwrap();
+        let block = project.blocks().find(|b| b.id == bid).unwrap();
+        assert_eq!(block.text, "Правка после загрузки.", "the later script stays");
+        assert!(block.takes.iter().all(|t| t.n != n), "the unchecked take is gone");
+    }
+
+    /// Speech written with punctuation or markup around it is still speech: only a text with no spoken character is refused.
+    #[test]
+    fn a_recording_with_punctuation_or_markup_is_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let pid = "pid";
+        let project = sp::from_text("Книга", "Старый текст.", "Рассказчик");
+        let bid = project.chapters[0].blocks[0].id.clone();
+        crate::speech::save(&p.workspace, pid, &project).unwrap();
+        let sr = 24_000;
+        let samples = quiet_speech(sr);
+        for text in ["Hello.", "-5", "[rate:0.8]Hello."] {
+            let (expected, expected_key) = expected_block(&p, pid, &bid);
+            let n = keep_recording(&p, pid, &bid, "rec.wav", text, false, &samples, sr, &expected, &expected_key).unwrap().0;
+            assert!(n > 0, "the recording of {text} is kept");
+        }
+    }
+
+    /// A window may pin the recording while its check runs: removing the failed take must not leave a dangling pin.
+    #[test]
+    fn an_undo_clears_a_pin_of_the_failed_take() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let pid = "pid";
+        let project = sp::from_text("Книга", "Старый текст.", "Рассказчик");
+        let bid = project.chapters[0].blocks[0].id.clone();
+        crate::speech::save(&p.workspace, pid, &project).unwrap();
+        let before = project.blocks().find(|b| b.id == bid).unwrap().clone();
+        let sr = 24_000;
+        let samples = quiet_speech(sr);
+        let text = "Новый текст записи.";
+        let (expected, expected_key) = expected_block(&p, pid, &bid);
+        let n = keep_recording(&p, pid, &bid, "rec.wav", text, false, &samples, sr, &expected, &expected_key).unwrap().0;
+        crate::speech::edit(&p.workspace, pid, |fresh| {
+            fresh.block_mut(&bid).unwrap().pinned = Some(n);
+        }).unwrap();
+        undo_keep_recording(&p, pid, &bid, n, &before, text, "rec.wav", false).unwrap();
+        let project = crate::speech::load(&p.workspace, pid).unwrap();
+        let block = project.blocks().find(|b| b.id == bid).unwrap();
+        assert_ne!(block.pinned, Some(n), "a pin of the removed take is cleared");
+        assert!(block.takes.iter().all(|t| t.n != n));
+    }
+
+    /// A recording longer than the block's cue is kept as it was made, marked as overflowing and named by the export
+    /// instead of sliding the block after it silently.
+    #[test]
+    fn a_kept_recording_longer_than_its_cue_is_marked_as_over() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let pid = "pid";
+        let mut project = sp::from_text("Книга", "Старый текст.", "Рассказчик");
+        let mut next = project.chapters[0].blocks[0].clone();
+        next.id = sp::new_id();
+        next.text = "Дальше.".into();
+        next.start = Some(2.5);
+        next.end = Some(3.5);
+        next.takes.clear();
+        next.active = None;
+        project.chapters[0].blocks[0].start = Some(0.0);
+        project.chapters[0].blocks[0].end = Some(2.0);
+        project.chapters[0].blocks.push(next);
+        project.settings.timeline = true;
+        project.settings.max_stretch = 1.1;
+        project.settings.lead_into_silence = false;
+        let bid = project.chapters[0].blocks[0].id.clone();
+        crate::speech::save(&p.workspace, pid, &project).unwrap();
+        let sr = 24_000;
+        let samples = quiet_speech(sr);
+        let (expected, expected_key) = expected_block(&p, pid, &bid);
+        let n = keep_recording(&p, pid, &bid, "rec.wav", "Новый текст записи.", false, &samples, sr, &expected, &expected_key).unwrap().0;
+        let project = crate::speech::load(&p.workspace, pid).unwrap();
+        let block = project.blocks().find(|b| b.id == bid).unwrap();
+        let take = block.takes.iter().find(|t| t.n == n).unwrap();
+        assert!(take.fit_over, "three seconds do not fit a two second cue: {:?}", take.fit_lead);
+        assert_eq!(take.duration, samples.len() as f64 / sr as f64, "the recording stays as it was made");
+        assert_ne!(sp::status(&project, block, &take.key), "ready", "QC has not committed the recording yet");
+    }
+
+    /// The editor stays writable while a clip is extracted and recognised: an edit made meanwhile is not overwritten by the
+    /// kept take, and the upload says so.
+    #[test]
+    fn a_kept_recording_refuses_a_block_edited_while_it_was_imported() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let pid = "pid";
+        let project = sp::from_text("Book", "The cat sleeps.", "A");
+        let bid = project.chapters[0].blocks[0].id.clone();
+        crate::speech::save(&p.workspace, pid, &project).unwrap();
+        let (expected, expected_key) = expected_block(&p, pid, &bid);
+        // another window edits the block while the clip is being extracted and recognised
+        crate::speech::edit(&p.workspace, pid, |project| {
+            project.block_mut(&bid).unwrap().text = "The dog sleeps.".into();
+        })
+        .unwrap();
+        let sr = 24_000;
+        let samples = quiet_speech(sr);
+        let err = keep_recording(&p, pid, &bid, "rec.wav", "The cat sleeps.", false, &samples, sr, &expected, &expected_key).unwrap_err();
+        assert_eq!(err, t!("speech-recording-edited"));
+        let project = crate::speech::load(&p.workspace, pid).unwrap();
+        let block = project.blocks().find(|b| b.id == bid).unwrap();
+        assert_eq!(block.text, "The dog sleeps.", "the edit stays");
+        assert!(block.takes.is_empty(), "no take was added");
+        assert!(block.own_ref.is_none(), "no reference was stored");
+    }
+
+    /// Selecting another take while a clip is imported is not overwritten by the kept recording: the upload says so and
+    /// the window's choice stays.
+    #[test]
+    fn a_kept_recording_refuses_another_take_selected_while_it_was_imported() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let pid = "pid";
+        let project = sp::from_text("Book", "The cat sleeps.", "A");
+        let bid = project.chapters[0].blocks[0].id.clone();
+        crate::speech::save(&p.workspace, pid, &project).unwrap();
+        let key = speech_jobs::keys(&p, &crate::speech::load(&p.workspace, pid).unwrap()).remove(&bid).unwrap_or_default();
+        crate::speech::edit(&p.workspace, pid, |project| {
+            let b = project.block_mut(&bid).unwrap();
+            b.takes.push(sp::Take { n: 1, key: key.clone(), ..Default::default() });
+            b.takes.push(sp::Take { n: 2, key: key.clone(), ..Default::default() });
+            b.active = Some(1);
+        }).unwrap();
+        let (expected, expected_key) = expected_block(&p, pid, &bid);
+        // another window selects the other take while the clip is being extracted and recognised
+        crate::speech::edit(&p.workspace, pid, |project| {
+            project.block_mut(&bid).unwrap().active = Some(2);
+        }).unwrap();
+        let sr = 24_000;
+        let samples = quiet_speech(sr);
+        let err = keep_recording(&p, pid, &bid, "rec.wav", "The dog sleeps.", false, &samples, sr, &expected, &expected_key).unwrap_err();
+        assert_eq!(err, t!("speech-recording-edited"));
+        let project = crate::speech::load(&p.workspace, pid).unwrap();
+        let block = project.blocks().find(|b| b.id == bid).unwrap();
+        assert_eq!(block.active, Some(2), "the window's take choice stays");
+        assert_eq!(block.takes.len(), 2, "no take was added");
+        assert!(block.own_ref.is_none(), "no reference was stored");
+    }
+
+    /// A rollback whose previous active take was pruned meanwhile removes only the failed take: the pruned take is not
+    /// restored, and the block is left unvoiced rather than dangling or approved.
+    #[test]
+    fn an_undo_whose_previous_take_was_pruned_removes_only_the_failed_take() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let pid = "pid";
+        let project = sp::from_text("Book", "The cat sleeps.", "A");
+        let bid = project.chapters[0].blocks[0].id.clone();
+        crate::speech::save(&p.workspace, pid, &project).unwrap();
+        let key = speech_jobs::keys(&p, &crate::speech::load(&p.workspace, pid).unwrap()).remove(&bid).unwrap_or_default();
+        crate::speech::edit(&p.workspace, pid, |project| {
+            let b = project.block_mut(&bid).unwrap();
+            b.takes.push(sp::Take { n: 1, key: key.clone(), ..Default::default() });
+            b.active = Some(1);
+        }).unwrap();
+        let before = crate::speech::load(&p.workspace, pid).unwrap().blocks().find(|b| b.id == bid).unwrap().clone();
+        let sr = 24_000;
+        let samples = quiet_speech(sr);
+        let text = "The dog sleeps.";
+        let (expected, expected_key) = expected_block(&p, pid, &bid);
+        let n = keep_recording(&p, pid, &bid, "rec.wav", text, false, &samples, sr, &expected, &expected_key).unwrap().0;
+        // a whole-project save pruned the old, now-inactive take while the recording was checked
+        crate::speech::edit(&p.workspace, pid, |project| {
+            let block = project.block_mut(&bid).unwrap();
+            block.takes.retain(|t| t.n != 1);
+            block.active = None;
+        }).unwrap();
+        undo_keep_recording(&p, pid, &bid, n, &before, text, "rec.wav", false).unwrap();
+        let project = crate::speech::load(&p.workspace, pid).unwrap();
+        let block = project.blocks().find(|b| b.id == bid).unwrap();
+        assert_eq!(block.text, before.text, "the text comes back");
+        assert_eq!(block.own_ref, before.own_ref, "and so does the reference");
+        assert!(block.takes.iter().all(|t| t.n != n), "the unchecked take is gone");
+        assert!(block.active.is_none(), "the pruned take is not restored: the block is left unvoiced, not dangling");
+        assert!(block.review.is_empty(), "an approval of audio that is gone is not restored");
+    }
+
+    /// A fallback take selected while undoing a kept recording re-derives the block's status: a fallback whose saved check
+    /// failed is not left ready and exportable.
+    #[test]
+    fn a_fallback_take_that_failed_its_check_is_not_left_ready() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let pid = "pid";
+        let project = sp::from_text("Book", "The cat sleeps.", "A");
+        let bid = project.chapters[0].blocks[0].id.clone();
+        crate::speech::save(&p.workspace, pid, &project).unwrap();
+        let key = speech_jobs::keys(&p, &crate::speech::load(&p.workspace, pid).unwrap()).remove(&bid).unwrap_or_default();
+        // take 1 is the active one before the import; take 2 is a same-key survivor that failed its check
+        crate::speech::edit(&p.workspace, pid, |project| {
+            let b = project.block_mut(&bid).unwrap();
+            b.takes.push(sp::Take { n: 1, key: key.clone(), ..Default::default() });
+            b.takes.push(sp::Take { n: 2, key: key.clone(), qc: Some(crate::audio::qc::Check { text_checked: true, passed: false, ..Default::default() }), ..Default::default() });
+            b.active = Some(1);
+        }).unwrap();
+        let before = crate::speech::load(&p.workspace, pid).unwrap().blocks().find(|b| b.id == bid).unwrap().clone();
+        let sr = 24_000;
+        let samples = quiet_speech(sr);
+        let text = "The dog sleeps.";
+        let (expected, expected_key) = expected_block(&p, pid, &bid);
+        let n = keep_recording(&p, pid, &bid, "rec.wav", text, false, &samples, sr, &expected, &expected_key).unwrap().0;
+        // the old active take was pruned while the recording was checked
+        crate::speech::edit(&p.workspace, pid, |project| {
+            let block = project.block_mut(&bid).unwrap();
+            block.takes.retain(|t| t.n != 1);
+            block.active = Some(2);
+        }).unwrap();
+        undo_keep_recording(&p, pid, &bid, n, &before, text, "rec.wav", false).unwrap();
+        let project = crate::speech::load(&p.workspace, pid).unwrap();
+        let block = project.blocks().find(|b| b.id == bid).unwrap();
+        assert_eq!(block.active, Some(2), "the surviving take becomes the fallback");
+        assert!(block.error.is_some(), "the failed fallback is not left ready");
+        assert_eq!(sp::status(&project, block, &speech_jobs::keys(&p, &project)[&bid]), "failed", "a failed fallback reads failed, not ready or exportable");
     }
 }
 
@@ -1191,7 +1566,7 @@ mod summary_tests {
         project.chapters[0].blocks[0].takes.push(sp::Take { n: 1, file: "take.flac".into(), duration: 1.0, created: 1, key, ..Default::default() });
         let pid = "card1";
         crate::speech::save(&p.workspace, pid, &project).unwrap();
-        let card = summary(&p, &p.workspace.join(pid)).unwrap();
+        let card = summary(&p, &p.workspace.join(pid), &std::cell::OnceCell::new()).unwrap();
         assert_eq!((card["blocks"].clone(), card["ready"].clone()), (json!(1), json!(1)));
     }
 
@@ -1250,7 +1625,7 @@ mod summary_tests {
         let pid = "card2";
         crate::speech::save(&p.workspace, pid, &project).unwrap();
         std::fs::write(p.workspace.join(pid).join("dictionary.json"), b"{ not a dictionary").unwrap();
-        let card = summary(&p, &p.workspace.join(pid)).expect("the project stays in the list");
+        let card = summary(&p, &p.workspace.join(pid), &std::cell::OnceCell::new()).expect("the project stays in the list");
         assert_eq!((card["blocks"].clone(), card["name"].clone()), (json!(1), json!("P")));
         let error = card["dictionary_error"].as_str().expect("the card names the unreadable dictionary");
         assert!(error.contains("dictionary.json"), "{error}");
@@ -1743,14 +2118,52 @@ fn import_dir(st: &AppState, id: &str) -> std::path::PathBuf {
     st.workspace.join(".imports").join(id)
 }
 
+fn book_operation(st: &AppState, headers: &HeaderMap) -> Result<BookOperation, Response> {
+    let id = match headers.get("x-book-import-id") {
+        Some(value) => Some(value.to_str().ok().and_then(|s| uuid::Uuid::parse_str(s).ok())
+            .ok_or_else(|| refuse(StatusCode::BAD_REQUEST, "bad_request", "invalid x-book-import-id"))?),
+        None => None,
+    };
+    st.book_operations.start(id)
+        .ok_or_else(|| refuse(StatusCode::CONFLICT, "book-import-active", t!("book-import-active")))
+}
+
+pub async fn cancel_book_import(State(st): State<AppState>, AxPath(id): AxPath<String>) -> Response {
+    let Ok(id) = uuid::Uuid::parse_str(&id) else {
+        return refuse(StatusCode::BAD_REQUEST, "bad_request", "invalid book import id");
+    };
+    match st.book_operations.cancel(id) {
+        Cancel::Accepted => Json(json!({ "cancelled": true })).into_response(),
+        Cancel::Missing => refuse(StatusCode::NOT_FOUND, "book-import-missing", t!("book-import-missing")),
+        Cancel::Committing => refuse(StatusCode::CONFLICT, "book-import-committing", t!("book-import-committing")),
+    }
+}
+
 /// POST /books/preview (multipart `file`) — разобрать книгу и показать структуру до синтеза: главы с длиной,
 /// началом текста, оценкой длительности и пометкой «пропустить» (обложка, титул, оглавление).
-pub async fn book_preview(State(st): State<AppState>, mut multipart: axum::extract::Multipart) -> Response {
-    let mut got: Option<(String, Vec<u8>)> = None;
-    while let Ok(Some(field)) = multipart.next_field().await {
-        let name = field.file_name().unwrap_or("book.txt").to_string();
+pub async fn book_preview(State(st): State<AppState>, headers: HeaderMap, mut multipart: axum::extract::Multipart) -> Response {
+    let operation = match book_operation(&st, &headers) {
+        Ok(operation) => operation,
+        Err(response) => return response,
+    };
+    let mut got = None;
+    loop {
+        let field = match multipart.next_field().await {
+            Ok(Some(field)) => field,
+            Ok(None) => break,
+            Err(e) => return refuse(StatusCode::BAD_REQUEST, "bad_request", e.to_string()),
+        };
+        if field.name() != Some("file") {
+            continue;
+        }
+        let Some(name) = field.file_name().map(str::to_owned) else {
+            return refuse(StatusCode::BAD_REQUEST, "bad_request", "missing book filename");
+        };
+        if got.is_some() {
+            return refuse(StatusCode::BAD_REQUEST, "bad_request", "expected one book file");
+        }
         match field.bytes().await {
-            Ok(b) => got = Some((name, b.to_vec())),
+            Ok(bytes) => got = Some((name, bytes)),
             Err(e) => return refuse(StatusCode::BAD_REQUEST, "bad_request", e.to_string()),
         }
     }
@@ -1759,13 +2172,7 @@ pub async fn book_preview(State(st): State<AppState>, mut multipart: axum::extra
     let dir = import_dir(&st, &id);
     let done = joined(
         tokio::task::spawn_blocking(move || -> Result<Value, String> {
-            let book = crate::speech::book_import::parse(&name, &bytes)?;
-            std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-            if let Some((cover, mime)) = &book.cover {
-                let ext = if mime.contains("png") { "png" } else { "jpg" };
-                std::fs::write(dir.join(format!("cover.{ext}")), cover).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(dir.join("book.json"), serde_json::to_vec(&book).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            let book = crate::speech::book_import::parse_with_cancel(&name, &bytes, &|| operation.check())?;
             let lang = book.lang.split(['-', '_']).next().unwrap_or("").to_lowercase();
             let cps = dub_core::fit::table_cps(if lang.is_empty() { "ru" } else { &lang });
             let chapters: Vec<Value> = book
@@ -1778,6 +2185,14 @@ pub async fn book_preview(State(st): State<AppState>, mut multipart: axum::extra
                 })
                 .collect();
             let names: Vec<Value> = crate::speech::book_import::names(&book.chapters, 3, 40).into_iter().map(|(name, n)| json!({ "name": name, "count": n })).collect();
+            let stored = serde_json::to_vec(&book).map_err(|e| e.to_string())?;
+            operation.commit()?;
+            std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            if let Some((cover, mime)) = &book.cover {
+                let ext = if mime.contains("png") { "png" } else { "jpg" };
+                std::fs::write(dir.join(format!("cover.{ext}")), cover).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(dir.join("book.json"), stored).map_err(|e| e.to_string())?;
             Ok(json!({ "id": id, "title": book.title, "author": book.author, "lang": lang, "cover": book.cover.is_some(), "chapters": chapters, "removed": book.removed, "names": names }))
         })
         .await,
@@ -1795,11 +2210,30 @@ pub async fn book_chapter(State(st): State<AppState>, AxPath((id, index)): AxPat
         return refuse(StatusCode::BAD_REQUEST, "bad_request", id);
     }
     let path = import_dir(&st, &id).join("book.json");
-    let book: Result<crate::speech::book_import::Book, String> = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()));
-    match book.ok().and_then(|b| b.chapters.into_iter().nth(index)) {
-        Some(c) => Json(json!({ "title": c.title, "text": c.text })).into_response(),
-        None => refuse(StatusCode::NOT_FOUND, "no_chapter", format!("{id}/{index}")),
+    let chapter = joined(tokio::task::spawn_blocking(move || {
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        let book = decode_book(&path, &bytes)?;
+        Ok::<_, String>(book.chapters.into_iter().nth(index))
+    }).await);
+    match chapter {
+        Ok(Ok(Some(c))) => Json(json!({ "title": c.title, "text": c.text })).into_response(),
+        Ok(Ok(None)) => refuse(StatusCode::NOT_FOUND, "no_chapter", format!("{id}/{index}")),
+        Ok(Err(e)) => refuse(StatusCode::BAD_REQUEST, "book-refused", e),
+        Err(r) => r,
     }
+}
+
+fn read_book(path: &Path) -> Result<super::book_import::Book, String> {
+    let stored = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    decode_book(path, &stored)
+}
+
+fn decode_book(path: &Path, stored: &[u8]) -> Result<super::book_import::Book, String> {
+    serde_json::from_slice(stored).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 #[derive(serde::Deserialize)]
@@ -1821,7 +2255,8 @@ pub struct FromBook {
     chapters: Vec<BookChoice>,
     /// The book's names go into the project's dictionary as rules to check, so their stress can be set.
     #[serde(default)]
-    names: Vec<String>,    /// Direct speech (a dialogue dash, quotations) apart from the author's words, under its own speaker.
+    names: Vec<String>,
+    /// Direct speech (a dialogue dash, quotations) apart from the author's words, under its own speaker.
     #[serde(default)]
     dialogue: bool,
     /// A project to rebuild from the edited book instead of making a new one: unchanged paragraphs keep their blocks.
@@ -1830,69 +2265,120 @@ pub struct FromBook {
     /// With `into`: only count what the rebuild keeps, adds and drops.
     #[serde(default)]
     dry_run: bool,
+    #[serde(default)]
+    summary_only: bool,
+}
+
+fn selected_book_chapters(book: super::book_import::Book, chosen: Vec<BookChoice>) -> Result<Vec<super::book_rebuild::NewChapter>, String> {
+    let mut seen = HashSet::new();
+    let mut selected = Vec::with_capacity(chosen.len());
+    let mut chapters = book.chapters.into_iter().map(Some).collect::<Vec<_>>();
+    for choice in chosen {
+        if !seen.insert(choice.index) {
+            return Err(t!("book-invalid-selection"));
+        }
+        let chapter = chapters.get_mut(choice.index).and_then(Option::take)
+            .ok_or_else(|| t!("book-invalid-selection"))?;
+        selected.push(super::book_rebuild::NewChapter {
+            title: choice.title.unwrap_or(chapter.title),
+            text: choice.text.unwrap_or(chapter.text),
+        });
+    }
+    Ok(selected)
+}
+
+fn add_book_names(project: &mut SpeechProject, names: &[String]) {
+    for name in names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
+        if !project.dictionary.iter().any(|e| e.find == name) {
+            project.dictionary.push(crate::text::pron_dict::Entry { id: crate::text::pron_dict::new_id(), find: name.to_string(), say: name.to_string(), note: t!("book-name-note"), source: "book".into(), ..Default::default() });
+        }
+    }
+}
+
+fn clear_book_preview(path: &Path) {
+    if let Err(error) = std::fs::remove_dir_all(path) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!(%error, path = %path.display(), "could not remove a completed book preview");
+        }
+    }
 }
 
 /// POST /projects/from-book — проект из выбранных глав (с правками окна): глава книги — глава проекта.
-pub async fn from_book(State(st): State<AppState>, Json(req): Json<FromBook>) -> Response {
+pub async fn from_book(State(st): State<AppState>, headers: HeaderMap, Json(req): Json<FromBook>) -> Response {
     if !sp::is_pid(&req.id) || req.chapters.is_empty() {
         return refuse(StatusCode::BAD_REQUEST, "bad_request", "id and chapters are needed");
     }
     if req.into.as_deref().is_some_and(|pid| !sp::is_pid(pid)) {
         return refuse(StatusCode::BAD_REQUEST, "bad_request", "into is a project id");
     }
+    let operation = match book_operation(&st, &headers) {
+        Ok(operation) => operation,
+        Err(response) => return response,
+    };
     let src = import_dir(&st, &req.id);
     let p = paths(&st);
     let done = joined(
-        tokio::task::spawn_blocking(move || -> Result<(String, Value), String> {
-            let book: crate::speech::book_import::Book = serde_json::from_slice(&std::fs::read(src.join("book.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        tokio::task::spawn_blocking(move || -> Result<Value, String> {
+            operation.check()?;
+            let book = read_book(&src.join("book.json"))?;
+            let (title, author, lang) = (book.title.clone(), book.author.clone(), book.lang.clone());
+            let chapters = selected_book_chapters(book, req.chapters)?;
             let narrator = t!("speech-narrator");
             let lines = t!("speech-lines");
             if let Some(pid) = &req.into {
-                let chapters: Vec<crate::speech::book_rebuild::NewChapter> = req
-                    .chapters
-                    .iter()
-                    .filter_map(|choice| {
-                        let c = book.chapters.get(choice.index)?;
-                        Some(crate::speech::book_rebuild::NewChapter { title: choice.title.clone().unwrap_or_else(|| c.title.clone()), text: choice.text.clone().unwrap_or_else(|| c.text.clone()) })
-                    })
-                    .collect();
                 if req.dry_run {
                     let old = crate::speech::load(&p.workspace, pid)?;
-                    let (_, stats) = crate::speech::book_rebuild::rebuild(&old, &chapters, &narrator, req.dialogue.then_some(lines.as_str()));
-                    return Ok((pid.clone(), json!({ "stats": stats })));
+                    let (_, stats) = crate::speech::book_rebuild::rebuild_with_cancel(
+                        &old, &chapters, &narrator, req.dialogue.then_some(lines.as_str()), &|| operation.check(),
+                    )?;
+                    operation.check()?;
+                    if stats.kept + stats.added == 0 {
+                        return Err(t!("book-no-spoken-text"));
+                    }
+                    return Ok(json!({ "project_id": pid, "stats": stats }));
                 }
-                // the rebuild is a whole read-modify-write: it takes the same writer lock as every take transaction, so a
-                // project saved while a take is encoded is neither lost nor overwritten by the pre-encode snapshot
-                let answer = crate::speech::edit(&p.workspace, pid, |old| -> Result<Value, String> {
+                // the rebuild reads the stored project and writes it back: one read-modify-write under the shared project
+                // lock, as the window's autosave and the dictionary route, so a save made meanwhile is not undone
+                let (backup, rebuilt, stats) = super::storage::edit_checked(&p.workspace, pid, |stored| -> Result<(std::path::PathBuf, SpeechProject, Value), String> {
+                    let old = stored.clone();
+                    let (mut project, stats) = crate::speech::book_rebuild::rebuild_with_cancel(
+                        &old, &chapters, &narrator, req.dialogue.then_some(lines.as_str()), &|| operation.check(),
+                    )?;
+                    if stats.kept + stats.added == 0 {
+                        return Err(t!("book-no-spoken-text"));
+                    }
+                    operation.commit()?;
                     let backups = p.workspace.join(pid).join("backups");
                     std::fs::create_dir_all(&backups).map_err(|e| format!("{}: {e}", backups.display()))?;
-                    let backup = backups.join(format!("project-{}.json", sp::now()));
-                    std::fs::write(&backup, serde_json::to_vec_pretty(old).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", backup.display()))?;
-                    let (mut project, stats) = crate::speech::book_rebuild::rebuild(old, &chapters, &narrator, req.dialogue.then_some(lines.as_str()));
-                    for name in req.names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
-                        if !project.dictionary.iter().any(|e| e.find == name) {
-                            project.dictionary.push(crate::text::pron_dict::Entry { id: crate::text::pron_dict::new_id(), find: name.to_string(), say: name.to_string(), note: t!("book-name-note"), source: "book".into(), ..Default::default() });
-                        }
-                    }
-                    let project_answer = shown(&p, &project);
-                    *old = project;
-                    Ok(json!({ "stats": stats, "backup": backup.to_string_lossy(), "project": project_answer }))
-                })??;
-                let _ = std::fs::remove_dir_all(&src);
-                return Ok((pid.clone(), answer));
+                    let backup = backups.join(format!("project-{}-{}.json", sp::now(), sp::new_id()));
+                    std::fs::write(&backup, serde_json::to_vec_pretty(&old).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", backup.display()))?;
+                    add_book_names(&mut project, &req.names);
+                    *stored = project.clone();
+                    let stats = serde_json::to_value(&stats).map_err(|e| e.to_string())?;
+                    Ok((backup, project, stats))
+                })?;
+                clear_book_preview(&src);
+                let mut answer = json!({ "project_id": pid, "stats": stats, "backup": backup.to_string_lossy() });
+                if !req.summary_only {
+                    answer["project"] = shown(&p, &rebuilt);
+                }
+                return Ok(answer);
             }
-            let mut project = sp::SpeechProject { name: req.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| book.title.clone()), created: sp::now(), ..Default::default() };
+            let mut project = sp::SpeechProject { name: req.name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| title.clone()), created: sp::now(), ..Default::default() };
             project.settings.voice = req.voice.clone();
-            let lang = book.lang.split(['-', '_']).next().unwrap_or("").to_lowercase();
+            let lang = lang.split(['-', '_']).next().unwrap_or("").to_lowercase();
             if crate::engines::get(&project.settings.engine).is_some_and(|e| e.languages.contains(&lang.as_str())) {
                 project.settings.lang = lang;
             }
-            for choice in &req.chapters {
-                let Some(c) = book.chapters.get(choice.index) else { continue };
-                let text = choice.text.clone().unwrap_or_else(|| c.text.clone());
-                let blocks = sp::blocks_of(&text, &narrator, req.dialogue.then_some(lines.as_str()));
-                project.chapters.push(sp::Chapter { id: sp::new_id(), title: choice.title.clone().unwrap_or_else(|| c.title.clone()), blocks });
+            for chapter in chapters {
+                operation.check()?;
+                let blocks = sp::blocks_of(&chapter.text, &narrator, req.dialogue.then_some(lines.as_str()));
+                project.chapters.push(sp::Chapter { id: sp::new_id(), title: chapter.title, blocks });
             }
+            if project.chapters.iter().all(|c| c.blocks.is_empty()) {
+                return Err(t!("book-no-spoken-text"));
+            }
+            operation.commit()?;
             let pid = sp::new_id();
             let cover = ["cover.jpg", "cover.png"].into_iter().find(|f| src.join(f).is_file());
             if let Some(f) = cover {
@@ -1900,25 +2386,20 @@ pub async fn from_book(State(st): State<AppState>, Json(req): Json<FromBook>) ->
                 std::fs::create_dir_all(&dst).map_err(|e| e.to_string())?;
                 std::fs::copy(src.join(f), dst.join(f)).map_err(|e| e.to_string())?;
             }
-            project.book = Some(sp::BookMeta { title: book.title.clone(), author: book.author.clone(), cover: cover.map(str::to_string) });
-            for name in req.names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
-                project.dictionary.push(crate::text::pron_dict::Entry { id: crate::text::pron_dict::new_id(), find: name.to_string(), say: name.to_string(), note: t!("book-name-note"), source: "book".into(), ..Default::default() });
-            }
+            project.book = Some(sp::BookMeta { title, author, cover: cover.map(str::to_string) });
+            add_book_names(&mut project, &req.names);
             crate::speech::save(&p.workspace, &pid, &project)?;
-            let _ = std::fs::remove_dir_all(&src);
-            Ok((pid, shown(&p, &project)))
+            clear_book_preview(&src);
+            let mut answer = json!({ "project_id": pid });
+            if !req.summary_only {
+                answer["project"] = shown(&p, &project);
+            }
+            Ok(answer)
         })
         .await,
     );
     match done {
-        Ok(Ok((pid, rebuilt))) if rebuilt.get("stats").is_some() => {
-            let mut answer = json!({ "project_id": pid });
-            if let (Some(a), Some(b)) = (answer.as_object_mut(), rebuilt.as_object()) {
-                a.extend(b.clone());
-            }
-            Json(answer).into_response()
-        }
-        Ok(Ok((pid, project))) => Json(json!({ "project_id": pid, "project": project })).into_response(),
+        Ok(Ok(answer)) => Json(answer).into_response(),
         Ok(Err(e)) => refuse(StatusCode::BAD_REQUEST, "book-refused", e),
         Err(r) => r,
     }
@@ -1996,10 +2477,10 @@ pub async fn renders(State(st): State<AppState>) -> Response {
 /// POST /projects/{pid}/exports/{file}/reveal — показать файл в проводнике.
 pub async fn export_reveal(State(st): State<AppState>, AxPath((pid, file)): AxPath<(String, String)>) -> Response {
     match export_path(&st, &pid, &file) {
-        Some(p) => {
-            crate::app::reveal_in_explorer(p.to_string_lossy().into_owned());
-            Json(json!({ "ok": true })).into_response()
-        }
+        Some(p) => match crate::app::reveal_in_explorer(&p) {
+            Ok(()) => Json(json!({ "ok": true })).into_response(),
+            Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "io", format!("{}: {e}", p.display())),
+        },
         None => refuse(StatusCode::NOT_FOUND, "no_file", file),
     }
 }
@@ -2009,8 +2490,10 @@ pub async fn export_save_as(State(st): State<AppState>, AxPath((pid, file)): AxP
     let Some(src) = export_path(&st, &pid, &file) else { return refuse(StatusCode::NOT_FOUND, "no_file", file) };
     let ext = Path::new(&file).extension().and_then(|e| e.to_str()).unwrap_or("").to_string();
     let name = file.clone();
+    let start_dir = src.parent().map(Path::to_path_buf);
     let picked = tokio::task::spawn_blocking(move || {
         let mut dialog = rfd::FileDialog::new().set_title(t!("export-save-as")).set_file_name(&name);
+        if let Some(dir) = start_dir { dialog = dialog.set_directory(dir); }
         if !ext.is_empty() {
             dialog = dialog.add_filter(ext.to_uppercase(), &[ext.as_str()]);
         }
@@ -2052,6 +2535,156 @@ pub async fn exports_to_folder(State(st): State<AppState>, AxPath(pid): AxPath<S
         copied += 1;
     }
     Json(json!({ "folder": folder.to_string_lossy(), "copied": copied })).into_response()
+}
+
+#[cfg(test)]
+mod book_rebuild_tests {
+    use super::*;
+    use crate::text::pron_dict::Entry;
+    use axum::body::{to_bytes, Body};
+    use axum::http::{header, Request};
+    use tower::ServiceExt;
+
+    fn book_json() -> serde_json::Value {
+        json!({
+            "title": "Book", "author": "Author", "lang": "ru",
+            "chapters": [
+                { "title": "One", "text": "Первый абзац.\n\nВторой абзац." },
+                { "title": "Two", "text": "Третья глава." }
+            ]
+        })
+    }
+
+    #[tokio::test]
+    async fn a_summary_receipt_creates_a_complete_project() {
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new(root.path());
+        let preview = import_dir(&state, "book1");
+        std::fs::create_dir_all(&preview).unwrap();
+        std::fs::write(preview.join("book.json"), serde_json::to_vec(&book_json()).unwrap()).unwrap();
+        let body = json!({ "id": "book1", "chapters": [{ "index": 0 }], "summary_only": true });
+        let request = Request::post("/projects/from-book")
+            .header(header::HOST, "127.0.0.1")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = crate::build_router(state.clone()).oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let receipt: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(receipt.get("project").is_none());
+        let project = crate::speech::load(&state.workspace, receipt["project_id"].as_str().unwrap()).unwrap();
+        assert_eq!(project.chapters.len(), 1);
+        assert_eq!(project.blocks().count(), 2);
+    }
+
+    #[tokio::test]
+    async fn invalid_or_duplicate_indices_cannot_replace_the_existing_project() {
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new(root.path());
+        let pid = "rebuild1";
+        let project = crate::speech::from_text("Old", "Незатронутый абзац.", "Narrator");
+        crate::speech::save(&state.workspace, pid, &project).unwrap();
+        let preview = import_dir(&state, "book1");
+        std::fs::create_dir_all(&preview).unwrap();
+        std::fs::write(preview.join("book.json"), serde_json::to_vec(&book_json()).unwrap()).unwrap();
+        let app = crate::build_router(state.clone());
+        for chapters in [json!([{ "index": 99 }]), json!([{ "index": 0 }, { "index": 0 }]), json!([{ "index": 0, "text": "***" }])] {
+            let body = json!({ "id": "book1", "chapters": chapters, "into": pid });
+            let request = Request::post("/projects/from-book")
+                .header(header::HOST, "127.0.0.1")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            assert_eq!(app.clone().oneshot(request).await.unwrap().status(), StatusCode::BAD_REQUEST);
+            assert!(preview.join("book.json").is_file());
+            assert!(!state.workspace.join(pid).join("backups").exists());
+        }
+        let saved = crate::speech::load(&state.workspace, pid).unwrap();
+        assert_eq!(saved.blocks().next().unwrap().text, "Незатронутый абзац.");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rebuilding_a_project_from_a_book_waits_for_the_project_lock_and_keeps_the_rules() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::AppState::new(root.path());
+        let ws = state.workspace.clone();
+        let pid = "rebuild1";
+        let mut project = crate::speech::from_text("Old", "Старый текст.", "Narrator");
+        project.dictionary = vec![Entry { id: "kept".into(), find: "старый".into(), say: "ст+арый".into(), ..Default::default() }];
+        crate::speech::save(&ws, pid, &project).unwrap();
+        let import = ws.join(".imports").join("book1");
+        std::fs::create_dir_all(&import).unwrap();
+        std::fs::write(import.join("book.json"), serde_json::to_vec(&book_json()).unwrap()).unwrap();
+        let app = crate::build_router(state);
+        // another save holds the project's read-modify-write lock: the rebuild must wait for it instead of reading the
+        // project before that save and writing it back afterwards
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel();
+        let edit_ws = ws.clone();
+        let holder = std::thread::spawn(move || {
+            crate::speech::edit(&edit_ws, pid, |project| {
+                started_tx.send(()).unwrap();
+                go_rx.recv().unwrap();
+                project.dictionary = vec![Entry { id: "agent".into(), find: "текст".into(), say: "т+екст".into(), ..Default::default() }];
+            })
+            .unwrap();
+        });
+        started_rx.recv().unwrap();
+        let body = json!({ "id": "book1", "chapters": [{ "index": 0 }, { "index": 1 }], "names": ["Имя"], "into": pid });
+        let request = Request::builder()
+            .method("POST")
+            .uri("/projects/from-book")
+            .header(header::HOST, "127.0.0.1:8797")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let mut call = tokio::spawn(async move { app.oneshot(request).await.unwrap() });
+        let early = tokio::time::timeout(std::time::Duration::from_millis(150), &mut call).await;
+        assert!(early.is_err(), "the rebuild waits for the project's read-modify-write lock");
+        go_tx.send(()).unwrap();
+        holder.join().unwrap();
+        let response = call.await.unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
+        let rebuilt = crate::speech::load(&ws, pid).unwrap();
+        assert!(rebuilt.chapters.iter().any(|c| c.title == "One"), "the book's chapters replace the old text");
+        let rules: Vec<&str> = rebuilt.dictionary.iter().map(|e| e.id.as_str()).collect();
+        assert!(rules.contains(&"agent"), "the save made while the rebuild waited is kept: {rules:?}");
+        assert!(rebuilt.dictionary.iter().any(|e| e.find == "Имя"), "the book's names are added: {rules:?}");
+        assert_eq!(std::fs::read_dir(ws.join(pid).join("backups")).unwrap().count(), 1, "the old project is kept in a backup");
+    }
+}
+
+#[cfg(test)]
+mod listening_get_tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{header, Request};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn a_listening_project_read_names_the_revision_its_body_was_read_at() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::AppState::new(root.path());
+        let ws = state.workspace.clone();
+        let project = crate::listening::ListenProject::new("Recording", "in.wav", "file");
+        crate::listening::save(&ws, "listeng1", &project).unwrap();
+        let app = crate::build_router(state);
+        let request = Request::builder()
+            .method("GET")
+            .uri("/projects/listeng1")
+            .header(header::HOST, "127.0.0.1:8797")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["x-project-rev"], "1", "a Listening answer names the revision it was read at");
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["name"], "Recording");
+    }
 }
 
 #[cfg(test)]
@@ -2186,7 +2819,8 @@ mod route_tests {
         let narrator = t!("speech-narrator");
         let pid = sp::new_id();
         // первый блок — реплика персонажа, проза рассказчика идёт дальше
-        let project = sp::from_lines("Книга", "Анна: Ты опоздал.\nОлег: Автобус.\nОна вздохнула.", &narrator);
+        let mut project = sp::from_lines("Книга", "Анна: Ты опоздал.\nОлег: Автобус.\nОна вздохнула.", &narrator);
+        project.chapters[0].title = "Book chapter title".into();
         assert_eq!(project.blocks().next().map(|b| b.speaker.as_str()), Some("Анна"), "the first block is a character's line");
         crate::speech::save(&ws, &pid, &project).unwrap();
         let app = crate::build_router(crate::AppState::new(root.path()));
@@ -2197,6 +2831,7 @@ mod route_tests {
             let (status, replaced) = send(&app, request("POST", &format!("/projects/{pid}/text"), body.clone())).await;
             assert_eq!(status, StatusCode::OK, "{body}: {replaced}");
             let expected = body["narrator"].as_str().map(str::to_string).unwrap_or_else(|| narrator.clone());
+            assert_eq!(replaced["chapters"][0]["title"].as_str(), Some("Book chapter title"), "full replacement preserves the chapter title");
             assert_eq!(
                 blocks(&replaced),
                 vec![(expected, "Новый текст.".to_string())],
@@ -2239,6 +2874,37 @@ mod route_tests {
         let (status, _) = save.await.unwrap();
         background.join().unwrap();
         assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn deleting_a_project_waits_for_the_project_writer() {
+        let root = tempfile::tempdir().unwrap();
+        let pid = saved_project(root.path());
+        let ws = root.path().join("workspace");
+        let app = crate::build_router(crate::AppState::new(root.path()));
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel();
+        let edit_ws = ws.clone();
+        let edit_pid = pid.clone();
+        let holder = std::thread::spawn(move || {
+            crate::speech::edit(&edit_ws, &edit_pid, |project| {
+                project.name = "Saved before deletion".into();
+                started_tx.send(()).unwrap();
+                go_rx.recv().unwrap();
+            })
+            .unwrap();
+        });
+        started_rx.recv().unwrap();
+        let delete_pid = pid.clone();
+        let mut deletion = tokio::spawn(async move {
+            send(&app, request("DELETE", &format!("/projects/{delete_pid}"), Value::Null)).await
+        });
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(150), &mut deletion).await.is_err(), "delete must wait for the project writer");
+        go_tx.send(()).unwrap();
+        holder.join().unwrap();
+        let (status, _) = deletion.await.unwrap();
+        assert_eq!(status, StatusCode::OK);
+        assert!(!ws.join(&pid).join("project.json").is_file());
     }
 
     #[tokio::test(flavor = "multi_thread")]

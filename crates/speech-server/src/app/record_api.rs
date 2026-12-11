@@ -264,6 +264,9 @@ fn backfill_cards(voices_dir: &std::path::Path, catalog: &[Value]) {
             continue;
         }
         let Some(e) = catalog.iter().find(|e| e["name"] == v.name.as_str()) else { continue };
+        let Some(expected) = e["sha256"].as_str() else { continue };
+        let Some(audio) = voice_library::audio_path(voices_dir, &v.name) else { continue };
+        if !matches!(crate::setup::sha256_file(&audio, &|| false), Ok(Some(actual)) if actual == expected) { continue; }
         let mut card = v.card.clone();
         fill_card(&mut card, e, false);
         if card != v.card {
@@ -486,33 +489,25 @@ pub(super) async fn voice_gate_forget(State(st): State<AppState>) -> Response {
 }
 
 /// POST /voices/get {name} — скачать один голос (mp3+txt) из датасета в каталог голосов.
-pub(super) async fn voices_get(State(st): State<AppState>, Json(body): Json<Value>) -> Json<Value> {
+pub(super) async fn voices_get(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
     let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let revision = body.get("revision").and_then(|v| v.as_str()).map(str::to_string);
     let dir = st.voices_dir.clone();
     let fetch_name = name.clone();
-    let ok = tokio::task::spawn_blocking(move || record::fetch_voice(&dir, &fetch_name)).await;
+    let ok = tokio::task::spawn_blocking(move || record::fetch_voice(&dir, &fetch_name, revision.as_deref(), |entry| {
+        let mut card = voice_library::VoiceCard { source: "russia_voices".into(), ..voice_library::guess_card(&fetch_name) };
+        fill_card(&mut card, entry, true);
+        card.source_revision = entry["revision"].as_str().unwrap_or_default().to_string();
+        Ok(card)
+    })).await;
     match ok {
-        Ok(Ok(())) => {
-            let base = name.clone();
-            let mut card = voice_library::VoiceCard {
-                source: "russia_voices".into(),
-                ..voice_library::guess_card(&base)
-            };
-            // the dataset's metadata is surer than the guess from the file name (and gives the language, so «auto»
-            // recognition routes the reference right away)
-            if let Ok(cat) = record::catalog() {
-                if let Some(e) = cat["voices"].as_array().into_iter().flatten().find(|e| e["name"] == name.as_str()) {
-                    fill_card(&mut card, e, true);
-                }
-            }
-            if let Err(e) = voice_library::write_card(&st.voices_dir, &base, &card) {
-                return Json(json!({ "ok": false, "error": e }));
-            }
+        Ok(Ok(_entry)) => {
             app::events::publish(json!({ "changed": "voices" }));
-            Json(json!({ "ok": true, "voices": voice_api::listing(&st.voices_dir)["voices"] }))
+            Json(json!({ "ok": true, "voices": voice_api::listing(&st.voices_dir)["voices"] })).into_response()
         }
-        Ok(Err(e)) => Json(json!({ "ok": false, "error": e })),
-        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+        Ok(Err(e)) if e.starts_with("catalog_revision_changed:") => Json(json!({ "ok": false, "error": e, "refresh_catalog": true })).into_response(),
+        Ok(Err(e)) => Json(json!({ "ok": false, "error": e })).into_response(),
+        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })).into_response(),
     }
 }
 

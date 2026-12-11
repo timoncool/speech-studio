@@ -7,35 +7,45 @@ import { rebaseProject } from "./projectMerge";
 import { listenApi, type ListenProject } from "./listen";
 import { PROJECT_CHANGED, isMine, useChanged } from "./mcpBridge";
 import { errorText } from "./voices";
+import { mergeListenRead } from "./listen";
 
 const SAVE_DELAY = 500;
 const HISTORY = 100;
 
+type Snapshot<T> = { project: T; rev?: number };
+
 type Doc<T> = {
-  get: (pid: string) => Promise<T>;
+  get: (pid: string) => Promise<Snapshot<T>>;
   /** `base` is the revision the state was read at: the studio refuses the save when someone else saved after it. */
-  put: (pid: string, project: T, base?: number) => Promise<T>;
+  put: (pid: string, project: T, base?: number) => Promise<Snapshot<T>>;
+  clone?: (project: T) => T;
   /** What of the saved answer the window takes while newer local edits wait to be saved. */
   keep: (cur: T, saved: T) => T;
-  /** A copy an edit may change: cheap for a book of thousands of blocks. */
-  clone?: (project: T) => T;
-  /** The window's edits put on top of an answer another author saved meanwhile (a job voiced a block): what this
-   * window did not change comes from the server. */
-  rebase?: (base: T, local: T, server: T) => T;
   /** The server's own changes carried into a locally edited state whose read was not taken: `before` is the state the read
-   * started from, `cur` the edited state, `read` the answer. */
-  merge: (before: T, cur: T, read: T) => T;
+   * started from, `cur` the edited state, `read` the answer. `conflict` is set when the two cannot be proven to describe
+   * the same thing: the edited state is then kept and the conflict shown, never a silent mixture. `accept` is the studio's
+   * state with the independent local edits kept, and `keep` the local state in a shape the studio accepts - the two ways
+   * out of a conflict, offered only when they can be built. */
+  merge: (before: T, cur: T, read: T) => { project: T; conflict?: string; accept?: T; keep?: T };
 };
 
-const SPEECH: Doc<SpeechProject> = { get: speechApi.get, put: speechApi.put, keep: (cur, saved) => ({ ...cur, status: saved.status }), merge: mergeRead, clone: cloneProject, rebase: (base, local, server) => rebaseProject(base, local, server) };
-const LISTEN: Doc<ListenProject> = { get: listenApi.get, put: listenApi.put, keep: (cur) => cur, merge: mergeRead };
+const SPEECH: Doc<SpeechProject> = { get: speechApi.getWithRev, put: speechApi.putWithRev, clone: cloneProject, keep: (cur, saved) => ({ ...cur, status: saved.status }), merge: (before, cur, read) => ({ project: rebaseProject(before, cur, read) }) };
+const LISTEN: Doc<ListenProject> = {
+  get: listenApi.getWithRev,
+  put: listenApi.putWithRev,
+  keep: (cur) => cur,
+  merge: (before, cur, read) => {
+    const merged = mergeListenRead(before, cur, read, i18n.t("listen.retranscribed"));
+    return { project: merged.project, conflict: merged.conflict, accept: merged.accept, keep: merged.keep };
+  },
+};
 
 /**
  * One speech project in the window: read, edited locally, saved after a short pause (a PUT with the revision the
  * window knows), undone and redone, and read again whenever a job, an agent or another window saved it.
  */
-export function useSpeechProject(pid: string) {
-  return useEditedProject(pid, SPEECH);
+export function useSpeechProject(pid: string, onLocalChange?: (before: SpeechProject, after: SpeechProject) => void) {
+  return useEditedProject(pid, SPEECH, onLocalChange);
 }
 
 /** The same for a Listening project. */
@@ -43,15 +53,13 @@ export function useListenProject(pid: string) {
   return useEditedProject(pid, LISTEN);
 }
 
-function useEditedProject<T>(pid: string, doc: Doc<T>) {
+function useEditedProject<T>(pid: string, doc: Doc<T>, onLocalChange?: (before: T, after: T) => void) {
   const [project, setProject] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const past = useRef<T[]>([]);
   const future = useRef<T[]>([]);
   const latest = useRef<T | null>(null);
-  /** What the server holds as far as this window knows: the base of the merge a revision conflict recovers with. */
-  const lastSaved = useRef<T | null>(null);
   const timer = useRef<number | null>(null);
   /** The saves of this window, one after another; `flush` waits for the whole chain. */
   const pending = useRef<Promise<void>>(Promise.resolve());
@@ -59,6 +67,9 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   const busy = useRef(0);
   /** A change notice that came while the saves were busy: the project is read again once the chain is done. */
   const missed = useRef(false);
+  const manualReloadMissed = useRef(false);
+  /** A foreign change notice received during a save: its read is still required after the write is acknowledged. */
+  const externalMissed = useRef(false);
   /**
    * The save generation: a revision conflict drops the saves still queued for a state the server no longer has, and a
    * whole-text replacement drops the ones queued for the old text.
@@ -67,9 +78,6 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   /** A save failed without the studio's answer: its state is still unsaved, so a read of the project must not replace
    * it and hide the failure; the deferred reload waits for a save that succeeds. */
   const failed = useRef(false);
-  /** A recovery read the server or merged and then failed: the next save must read and merge again, never PUT the
-   * kept copy whole over the takes the other author saved. */
-  const recoverNext = useRef(false);
   /** The revision the local state was read at: a save names it, so a save the window has not read yet is refused, not
    * written over it. */
   const baseRev = useRef<number | undefined>(projectRev(pid));
@@ -77,6 +85,26 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   const read = useRef(0);
   /** The failure the last save chain ended with, for an action that must not go on after a failed save. */
   const failure = useRef<string | null>(null);
+  /** The newest queued save owns ordinary failures reported to the editor and strict flush. */
+  const saveAttempt = useRef(0);
+  /** The last state the server answered with: the base a read after a job of this window is merged against. */
+  const lastSaved = useRef<T | null>(null);
+  /** A job of this window saved while saves were queued: the queued snapshots are older than the job and must not be
+   * written over it; the answer is merged into the edited state and saved instead. */
+  const mergeMissed = useRef(false);
+  /** Starts a save of the merged state; assigned once the save chain is defined (the read that starts it is defined before). */
+  const persist = useRef<() => void>(() => {});
+  /** A merged read is on its way or its state is not saved yet: notices must not fall through to a plain read. */
+  const rebase = useRef(false);
+  /** The merged read itself is on its way (not the save of its state): another notice makes it read again. */
+  const rebaseReading = useRef(false);
+  const rebaseRead = useRef<Promise<void> | null>(null);
+  /** A rebase is needed and has no request of its own yet: a failed read leaves the dirty state for the next notice. */
+  const rebaseWanted = useRef(false);
+  /** The merged read, called again when another job saved while it was on its way. */
+  const reloadRef = useRef<() => void>(() => {});
+  /** The retry of a failed merged read: cancelled when the editor is gone, so it cannot save the old state afterwards. */
+  const rebaseTimer = useRef<number | null>(null);
   /** A whole-document request in flight (a text replaced as a whole): a save queued while it is on its way waits for its
    * answer, and the install of the answer drops it - it carries the state that request replaced. */
   const replacing = useRef<Promise<void> | null>(null);
@@ -84,29 +112,80 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
    * to its answer instead of being dropped with the old state. */
   const deferred = useRef<((p: T) => T)[]>([]);
   const replaying = useRef(false);
+  /** The editor is gone: an outstanding read or retry must not install its state or save over a newer one. */
+  const disposed = useRef(false);
+  /** The editor is closing: its intentional final saves still run, reads do not. */
+  const finalFlush = useRef(false);
+  /** A merge could not prove the two states describe the same thing: the kept local state must not be saved over it. */
+  const writeBlocked = useRef(false);
+  /** A whole-document request failed without the studio's answer: it may have been applied, so no save of the state it
+   * was meant to replace may run until a read tells which state the studio actually has. */
+  const unknown = useRef(false);
   const [history, setHistory] = useState({ undo: 0, redo: 0 });
+  /** A merge that could not prove the two states describe the same thing: what the conflict offers as its ways out. */
+  const [conflict, setConflict] = useState<{ text: string; canKeep: boolean } | null>(null);
+  const conflictAccept = useRef<T | null>(null);
+  const conflictKeep = useRef<T | null>(null);
+  const forgetConflict = useCallback(() => {
+    conflictAccept.current = null;
+    conflictKeep.current = null;
+    setConflict(null);
+  }, []);
   const counted = () => setHistory({ undo: past.current.length, redo: future.current.length });
 
-  const load = useCallback(() => {
+  const load = useCallback(async () => {
+    // StrictMode runs effect setups again after their cleanup: a load is always for a live editor
+    disposed.current = false;
+    // a conflict keeps the local state until the person chooses one of its ways out
+    if (writeBlocked.current) { missed.current = true; return; }
+    // A reload requested while a debounce or PUT is outstanding must follow that write; otherwise its older GET can
+    // become the installed base while the queued PUT is still committing a different snapshot.
+    if (timer.current !== null || busy.current > 0) { missed.current = true; return; }
+    // an edit waits in a merged rebase: a plain read would install the disk state and drop it
+    if (rebase.current || rebaseWanted.current) { missed.current = true; return; }
     const at = epoch.current;
     const seen = latest.current;
     const started = ++read.current;
-    doc.get(pid).then(
-      (p) => {
+    return doc.get(pid).then(
+      ({ project: p, rev }) => {
+        if (disposed.current) return;
         // a replacement or a newer read has answered since this one started: its project is the one to keep
         if (at !== epoch.current || started !== read.current) return;
+        if (manualReloadMissed.current) {
+          manualReloadMissed.current = false;
+          const differsFromAcknowledgedWrite = lastSaved.current !== null && JSON.stringify(p) !== JSON.stringify(lastSaved.current);
+          const olderRevision = differsFromAcknowledgedWrite && rev !== undefined && baseRev.current !== undefined && rev <= baseRev.current;
+          const unversionedStaleAnswer = differsFromAcknowledgedWrite && (rev === undefined || baseRev.current === undefined);
+          if (olderRevision || unversionedStaleAnswer) return;
+        }
         // an edit made while the read was on its way is newer than the read, but the read may carry this window's own
         // job's result (a take, a rewritten chapter, a transcript): merge it into the edited state rather than dropping
         // it, or the next save (accepted over the job's, same window) would write the old result back
         if (latest.current !== seen) {
+          missed.current = true;
           if (latest.current) {
-            const merged = seen ? doc.merge(seen, latest.current, p) : latest.current;
-            latest.current = merged;
-            lastSaved.current = p;
-            setProject(merged);
+            const outcome = seen ? doc.merge(seen, latest.current, p) : { project: latest.current };
+            latest.current = outcome.project;
+            setProject(outcome.project);
+            if (outcome.conflict) {
+              // the read and the edit cannot be proven to describe the same lines: keep the edit and show the conflict;
+              // the studio refuses the next save instead of the merge silently mixing the two
+              failed.current = true;
+              failure.current = outcome.conflict;
+              writeBlocked.current = true;
+              conflictAccept.current = outcome.accept ?? p;
+              conflictKeep.current = outcome.keep ?? null;
+              setConflict({ text: outcome.conflict, canKeep: outcome.keep !== undefined });
+              setError(outcome.conflict);
+              if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
+              return;
+            }
+            forgetConflict();
             // the response carries the revision the merged document is now based on, so the next edit's save is taken;
             // the older undo/redo snapshots do not contain the server's part and would bring the old document back
-            baseRev.current = projectRev(pid);
+            baseRev.current = rev;
+            // the acknowledged base is what the server answered; the merged local part is not saved yet
+            lastSaved.current = p;
             past.current = [];
             future.current = [];
             counted();
@@ -114,16 +193,113 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
           return;
         }
         latest.current = p;
-        lastSaved.current = p;
         setProject(p);
         setError(null);
-        baseRev.current = projectRev(pid);
+        // an acknowledged replacing read clears a failure from before: the server state is what is shown now
+        failed.current = false;
+        failure.current = null;
+        writeBlocked.current = false;
+        unknown.current = false;
+        externalMissed.current = false;
+        forgetConflict();
+        baseRev.current = rev;
+        lastSaved.current = p;
+        return p;
       },
       (e: unknown) => { if (at === epoch.current && started === read.current) setError(errorText(e)); },
     );
-  }, [pid, doc]);
+  }, [pid, doc, forgetConflict]);
   useEffect(() => { past.current = []; future.current = []; load(); }, [load]);
-  useEffect(() => () => { past.current = []; future.current = []; }, []);
+  useEffect(() => () => {
+    disposed.current = true;
+    past.current = [];
+    future.current = [];
+    if (rebaseTimer.current) { window.clearTimeout(rebaseTimer.current); rebaseTimer.current = null; }
+  }, []);
+
+  /** Read the project again after this window's job saved while saves were queued: the job's take is in the answer, the
+   * local edits are in the current state, and the queued snapshots (older than the job) would write it away - so the two
+   * are merged and the merged state is saved over the job's revision. A read that cannot be installed leaves the local
+   * state and the error as they are, never a silent overwrite. */
+  const reloadMerged = useCallback(() => {
+    // an editor that is leaving still finishes the merge: saving its dirty state without the job's save would write the
+    // job's take away over the same author's revision, and the files of that take would stay orphaned on disk
+    if (disposed.current && !finalFlush.current) return;
+    mergeMissed.current = false;
+    rebaseWanted.current = false;
+    rebase.current = true;
+    rebaseReading.current = true;
+    const at = epoch.current;
+    const before = lastSaved.current;
+    const started = ++read.current;
+    const reading = doc.get(pid).then(
+      ({ project: p, rev }) => {
+        if (disposed.current && !finalFlush.current) return;
+        if (at !== epoch.current || started !== read.current) return;
+        rebaseReading.current = false;
+        // an edit made while the read was on its way is newer than the read: merge against the state as it is now, or the
+        // answer installs the older local state and its save writes the newer edit away
+        const current = latest.current;
+        // another job of this window saved while this read was on its way: its take is not in this answer, read again
+        if (mergeMissed.current) {
+          reloadRef.current();
+          return;
+        }
+        const outcome = current && before ? doc.merge(before, current, p) : { project: p };
+        latest.current = outcome.project;
+        setProject(outcome.project);
+        if (outcome.conflict) {
+          // a new recognition replaced the lines under the same ids: the local edits are kept and the conflict shown
+          rebase.current = false;
+          rebaseWanted.current = false;
+          failed.current = true;
+          failure.current = outcome.conflict;
+          writeBlocked.current = true;
+          conflictAccept.current = outcome.accept ?? p;
+          conflictKeep.current = outcome.keep ?? null;
+          setConflict({ text: outcome.conflict, canKeep: outcome.keep !== undefined });
+          setError(outcome.conflict);
+          if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
+          past.current = [];
+          future.current = [];
+          counted();
+          return;
+        }
+        forgetConflict();
+        writeBlocked.current = false;
+        setError(null);
+        baseRev.current = rev;
+        // the acknowledged base is what the server answered; the merged local part is not saved yet
+        lastSaved.current = p;
+        // the server's part is in the merged state; the local edits may not be on the server yet
+        if (current && (!disposed.current || finalFlush.current)) persist.current();
+        past.current = [];
+        future.current = [];
+        counted();
+      },
+      (e: unknown) => {
+        if (at !== epoch.current || started !== read.current) return;
+        // the dirty state stays: the next notice (or this retry) reads again instead of replacing it with the disk state
+        rebaseReading.current = false;
+        rebase.current = false;
+        rebaseWanted.current = true;
+        failure.current = `${i18n.t("speech.changedElsewhere")}: ${errorText(e)}`;
+        failed.current = true;
+        setError(failure.current);
+        // a read that failed while the editor was leaving has no notices left to retry it: save the dirty state as the
+        // last resort rather than lose the edit silently
+        if (disposed.current) {
+          if (latest.current) persist.current();
+          return;
+        }
+        if (rebaseTimer.current) window.clearTimeout(rebaseTimer.current);
+        rebaseTimer.current = window.setTimeout(() => { if (rebaseWanted.current) reloadRef.current(); }, 2000);
+      },
+    );
+    rebaseRead.current = reading;
+    void reading.then(() => { if (rebaseRead.current === reading) rebaseRead.current = null; });
+    return reading;
+  }, [pid, doc, forgetConflict]);
 
   const save = useCallback((): Promise<void> => {
     if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
@@ -131,62 +307,12 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     // должно подменить latest.current более старым снимком и увести в PUT не ту правку.
     const snapshot = latest.current;
     const generation = epoch.current;
+    const attempt = ++saveAttempt.current;
     busy.current += 1;
     // Сохранения этого окна идут по одному: следующее начинается, когда ответило предыдущее. Flush ждёт всю очередь,
     // поэтому замена текста не может обогнать уже начатое сохранение и быть им перезаписанной.
     const queued = pending.current.then(async () => {
       try {
-      /**
-       * Saves the window's edits on top of the answer another author saved meanwhile: the server is read, the local state
-       * is rebased over it and written again, three tries at most. Typing that went on during the recovery is rebased once
-       * more over the saved answer, so no keystroke is lost either; the next save of it is scheduled then. Answers false
-       * when recovery cannot be done or keeps losing the race, and the caller falls back to rereading the project.
-       */
-      const recover = async (): Promise<"saved" | "keep" | "drop"> => {
-        const rebase = doc.rebase;
-        const base0 = lastSaved.current;
-        if (!rebase || !base0) return "drop";
-        for (let attempt = 0; attempt < 3; attempt++) {
-          const local0 = latest.current;
-          if (!local0) return "drop";
-          let server: T;
-          try {
-            server = await doc.get(pid);
-          } catch {
-            break;
-          }
-          const merged = rebase(base0, local0, server);
-          try {
-            const saved = await doc.put(pid, merged);
-            epoch.current += 1;
-            lastSaved.current = saved;
-            const cur = latest.current;
-            const final = cur && cur !== local0 ? rebase(local0, cur, saved) : saved;
-            latest.current = final;
-            setProject(final);
-            baseRev.current = projectRev(pid);
-            past.current = [];
-            future.current = [];
-            counted();
-            failed.current = false;
-            failure.current = null;
-            setError(null);
-            // Typing that went on during the recovery is unsaved: it does not wait out the typing pause, the merge
-            // itself is already saved, so the chain continues at once.
-            if (final !== saved) void save();
-            return "saved";
-          } catch (e2) {
-            if (!(e2 instanceof ApiError && e2.code === "project_changed")) break;
-          }
-        }
-        // The merge could not be written: the edits stay in the copy the window shows, and the next save reads the
-        // server and merges again instead of writing the copy whole over what the other author saved.
-        recoverNext.current = true;
-        failed.current = true;
-        failure.current = i18n.t("speech.changedElsewhere");
-        setError(failure.current);
-        return "keep";
-      };
         // a whole-text request in flight answers with the project that replaces this snapshot: wait for it, and let the
         // generation below drop the save if its answer was installed
         const request = replacing.current;
@@ -195,64 +321,132 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
         // the read that followed the conflict has put the new revision in the window's cache: sending it would overwrite
         // the very save it lost to.
         if (generation !== epoch.current) return;
+        if (disposed.current && !finalFlush.current) return;
         if (!snapshot) return;
-        // A recovery that could not write retries before any plain save: the copy it kept must never be PUT whole,
-        // or it would overwrite the takes the other author saved. A recovery that cannot merge at all falls through
-        // to the plain save, as before the merge existed.
-        if (recoverNext.current) {
-          recoverNext.current = false;
-          if ((await recover()) !== "drop") return;
+        // a conflicted transcript cannot be written over the newer one: reload is the way out, not another PUT
+        if (writeBlocked.current) return;
+        // a request whose answer was lost may have been applied: the old snapshot must not be written over it until a
+        // read tells which state the studio actually has
+        if (unknown.current) { missed.current = true; return; }
+        // a save created while this window's own job save waits to be merged carries the pre-job state too
+        // a save made while the merged read is on its way cannot see its result: keep it behind the read phase
+        if (mergeMissed.current || rebaseWanted.current || (rebase.current && rebaseReading.current)) {
+            mergeMissed.current = true;
+            missed.current = true;
+            return;
         }
         // the revision is read when the save starts: an earlier save of this chain may have raised it since the snapshot
         const base = baseRev.current;
         setSaving(true);
         try {
-          const saved = await doc.put(pid, snapshot, base);
-          lastSaved.current = saved;
-          recoverNext.current = false;
-          if (latest.current === snapshot) { latest.current = saved; setProject(saved); }
-          else setProject((cur) => (cur ? doc.keep(cur, saved) : cur));
-          baseRev.current = projectRev(pid);
-          failed.current = false;
-          failure.current = null;
-          setError(null);
-        } catch (e) {
-          if (e instanceof ApiError && e.code === "project_changed") {
-            // A voicing job (or an agent, another window) saved after the revision this state was read at: the edits
-            // are not dropped — they are rebased onto what the server holds now and saved again, the saves queued for
-            // the state before the merge dropping out with the generation bump.
-            const outcome = await recover();
-            if (outcome === "drop") {
-              epoch.current += 1;
-              failed.current = false;
-              failure.current = i18n.t("speech.changedElsewhere");
-              setError(failure.current);
-              load();
+          const { project: saved, rev } = await doc.put(pid, snapshot, base);
+          // a job of this window saved while this save was on its way: its answer is newer than this one, and installing
+          // the snapshot would hide the job's take until the merged read
+          if (generation === epoch.current) {
+            const current = latest.current;
+            if (current) {
+              const next = current === snapshot ? saved
+                : rebase.current ? doc.merge(snapshot, current, saved).project
+                : doc.keep(current, saved);
+              latest.current = next;
+              setProject(next);
             }
+            baseRev.current = rev;
+            lastSaved.current = saved;
+            rebase.current = false;
+            rebaseWanted.current = false;
+            failed.current = false;
+            failure.current = null;
+            forgetConflict();
+            setError(null);
           } else {
+            // a job of this window saved while this save was on its way: its answer must not replace the displayed
+            // project, but it is still what the server acknowledged - the base a rebase merges against; the local state
+            // still needs its own merged save
+            lastSaved.current = saved;
+            rebaseWanted.current = true;
+            failed.current = false;
+            failure.current = null;
+          }
+        } catch (e) {
+          // An edit, reload or job notice may already have started a newer save/rebase while this request was pending.
+          // Its late failure must not mark that newer state failed or prevent the queued read from reconciling it.
+          if (generation !== epoch.current) return;
+          if (e instanceof ApiError && e.code === "project_changed") {
+            epoch.current += 1;
+            // the rebase is abandoned: the conflict reload replaces its merged state, and no request is left to clear it
+            rebase.current = false;
+            rebaseWanted.current = true;
+            rebaseReading.current = false;
+            mergeMissed.current = true;
+            missed.current = true;
+          } else {
+            if (attempt !== saveAttempt.current) return;
             failed.current = true;
-            failure.current = errorText(e);
+            if (rebase.current) {
+              rebase.current = false;
+              rebaseWanted.current = true;
+              failure.current = `${i18n.t("speech.changedElsewhere")}: ${errorText(e)}`;
+            } else {
+              failure.current = errorText(e);
+            }
             setError(failure.current);
           }
         } finally { setSaving(false); }
       } finally {
         busy.current -= 1;
-        if (busy.current === 0 && missed.current && timer.current === null && !failed.current) {
-          missed.current = false;
-          load();
+        // a failed PUT must not block the merged read that preserves its dirty state: only a plain read has to wait for a
+        // successful save
+        if (busy.current === 0 && timer.current === null && (mergeMissed.current || (missed.current && !failed.current))) {
+          if (mergeMissed.current) {
+            missed.current = false;
+            failed.current = false;
+            failure.current = null;
+            reloadMerged();
+          } else {
+            missed.current = false;
+            // A manual reload or refresh requested during a save still needs its read after the save is acknowledged.
+            // Manual reloads also use the saved revision below to reject an older response.
+            load();
+          }
         }
       }
     });
     pending.current = queued;
     return queued;
-  }, [pid, load, doc]);
+  }, [pid, load, doc, reloadMerged, forgetConflict]);
+  useEffect(() => { persist.current = () => { void save(); }; }, [save]);
+  useEffect(() => { reloadRef.current = reloadMerged; }, [reloadMerged]);
+
+  const flush = useCallback(async () => {
+    let waitedSave = save();
+    let waitedRead: Promise<void> | null = null;
+    for (;;) {
+      await waitedSave;
+      if (failure.current) return;
+      const reading = rebaseRead.current;
+      if (reading && reading !== waitedRead) {
+        waitedRead = reading;
+        await reading;
+        if (failure.current) return;
+        continue;
+      }
+      const queued = pending.current;
+      if (queued !== waitedSave) {
+        waitedSave = queued;
+        continue;
+      }
+      if (rebase.current || rebaseWanted.current || mergeMissed.current) return;
+      return;
+    }
+  }, [save]);
 
   /** Save what waits now and wait for the chain; a failed save rejects with its cause, so an action that destroys state
    * does not go on over an unsaved project (the failure is shown in the editor as well). */
   const flushStrict = useCallback(async (): Promise<void> => {
-    await save();
+    await flush();
     if (failure.current) throw new Error(failure.current);
-  }, [save]);
+  }, [flush]);
 
   /** Wait for every save of this window, starting the one the pause has not started yet: no save of the old state may be
    * in flight when that state is replaced. A save can chain on the one being waited for while it is in flight (an edit
@@ -261,14 +455,25 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   const settle = useCallback(async (): Promise<void> => {
     // a failed save left an unsaved snapshot: a new attempt saves it again instead of replaying the cached failure
     if (failure.current) await save();
+    let spins = 0;
     for (;;) {
       if (timer.current) {
         await save();
-      } else {
-        const waited = pending.current;
-        await waited;
-        if (waited === pending.current && !timer.current) break;
+        continue;
       }
+      const waited = pending.current;
+      await waited;
+      if (waited !== pending.current || timer.current) continue;
+      // a merged read or the save of its state holds edits the server has not seen: a whole-document request must wait for
+      // it (the check runs after the drain, because a queued save may start the rebase while it completes)
+      if (rebase.current || rebaseWanted.current) {
+        spins += 1;
+        if (spins > 200) throw new Error(i18n.t("speech.changedElsewhere"));
+        if (!rebase.current && rebaseWanted.current) reloadRef.current();
+        await new Promise<void>((resolve) => { window.setTimeout(resolve, 50); });
+        continue;
+      }
+      break;
     }
     if (failure.current) throw new Error(failure.current);
   }, [save]);
@@ -277,39 +482,53 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
     if (timer.current) window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => { void save(); }, SAVE_DELAY);
   }, [save]);
-  useEffect(() => () => { if (timer.current) { window.clearTimeout(timer.current); void save(); } }, [save]);
+  useEffect(() => () => {
+    // the last edit still waits for its debounce, or a merged read that would reconcile it cannot finish after leaving:
+    // the edited state is saved on leaving, as this window always did
+    finalFlush.current = true;
+    if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
+    if (rebaseTimer.current) { window.clearTimeout(rebaseTimer.current); rebaseTimer.current = null; }
+    // a merge on its way or still needed finishes and saves the merged state itself: saving the dirty state straight
+    // away would write a job's save of this window away and leave its files orphaned on disk
+    if (rebase.current || rebaseWanted.current || mergeMissed.current) {
+      if (!rebase.current) reloadRef.current();
+      else if (!rebaseReading.current) persist.current();
+      return;
+    }
+    if (latest.current) void save();
+  }, [save]);
 
   const edit = useCallback((change: (p: T) => T) => {
     const cur = latest.current;
     if (!cur) return;
     // `baseRev` stays at the revision of the project actually installed here: a read this edit did not take must not
     // hand the save the revision of a state the edit has not seen
-    // Typing is one undo step: while a save of the same burst is pending, its snapshot stays the step to go back to;
-    // a full copy of the project is only taken then, not on every keystroke.
-    if (timer.current === null) {
-      past.current = [...past.current, structuredClone(cur)].slice(-HISTORY);
-      future.current = [];
-    }
     const next = change(doc.clone ? doc.clone(cur) : structuredClone(cur));
+    past.current = [...past.current, cur].slice(-HISTORY);
+    future.current = [];
     latest.current = next;
     setProject(next);
+    onLocalChange?.(cur, next);
     counted();
     schedule();
     // the replacement's answer has not been made yet: this edit is not in it, so it is applied to the answer too
     if (replacing.current && !replaying.current) deferred.current.push(change);
-  }, [schedule, doc]);
+  }, [schedule, doc, onLocalChange]);
 
   const step = useCallback((from: React.MutableRefObject<T[]>, to: React.MutableRefObject<T[]>) => {
+    // History snapshots predate the whole-document response and cannot be replayed safely onto it.
+    if (replacing.current) return;
     const cur = latest.current;
     const target = from.current[from.current.length - 1];
     if (!cur || !target) return;
     from.current = from.current.slice(0, -1);
-    to.current = [...to.current, structuredClone(cur)].slice(-HISTORY);
+    to.current = [...to.current, cur].slice(-HISTORY);
     latest.current = target;
     setProject(target);
+    onLocalChange?.(cur, target);
     counted();
     void save();
-  }, [save]);
+  }, [save, onLocalChange]);
   const undo = useCallback(() => step(past, future), [step]);
   const redo = useCallback(() => step(future, past), [step]);
   /** The project was replaced as a whole: the old snapshots would bring the removed chapters back through Undo/Redo. */
@@ -320,17 +539,61 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   }, []);
   /** The server answered with the project as it stands now (a whole-text replacement): install it, so the old chapters
    * cannot be edited and saved back while a read of the new ones is pending, and drop the saves of the old text. */
-  const install = useCallback((fresh: T) => {
+  const install = useCallback((fresh: T, rev?: number) => {
     epoch.current += 1;
     failed.current = false;
     failure.current = null;
     clearHistory();
+    forgetConflict();
     latest.current = fresh;
-    lastSaved.current = fresh;
     setProject(fresh);
     setError(null);
+    failed.current = false;
+    failure.current = null;
+    writeBlocked.current = false;
+    unknown.current = false;
+    externalMissed.current = false;
+    baseRev.current = rev ?? projectRev(pid);
+    lastSaved.current = fresh;
+  }, [pid, clearHistory, forgetConflict]);
+
+  /** The two ways out of a conflict a read could not merge: take the studio's own state (`server`), or keep the local one
+   * and save it (`mine`, offered only when it is a state the studio accepts). Nothing else may install a project while the
+   * conflict stands, so the person's state is never dropped without this choice. */
+  const resolveConflict = useCallback(async (choice: "server" | "mine"): Promise<void> => {
+    const accepted = conflictAccept.current;
+    if (!accepted) return;
+    const kept = choice === "mine" ? conflictKeep.current : null;
+    if (choice === "mine" && !kept) return;
+    epoch.current += 1;
+    failed.current = false;
+    failure.current = null;
+    writeBlocked.current = false;
+    unknown.current = false;
+    mergeMissed.current = false;
+    missed.current = false;
+    const next = kept ?? accepted;
+    latest.current = next;
+    setProject(next);
+    setError(null);
+    clearHistory();
+    forgetConflict();
+    lastSaved.current = accepted;
     baseRev.current = projectRev(pid);
-  }, [pid, clearHistory]);
+    if (kept) await save();
+  }, [pid, clearHistory, forgetConflict, save]);
+
+  /** Applies the edits made while a whole-document request was on its way to the project that request answered with; an
+   * edit of the replaced text itself finds nothing to change and keeps the answer as it is. */
+  const applyDeferred = useCallback((made: ((project: T) => T)[]) => {
+    if (!made.length) return;
+    replaying.current = true;
+    try {
+      edit((project) => made.reduce((project, change) => change(project), project));
+    } finally {
+      replaying.current = false;
+    }
+  }, [edit]);
 
   /** Replace the whole document (a project's text): what waits is saved first, so no save of the replaced state is left
    * running, and the saves queued while the request is on its way wait for its answer and are dropped by the install -
@@ -345,252 +608,109 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
       const made = deferred.current;
       deferred.current = [];
       install(fresh);
-      // an edit made during the request (a cast assigned, a stress pass finished) came after the project the studio read
-      // for its answer: applying it to the answer keeps it, while an edit of the replaced text finds nothing to change
-      if (made.length) {
-        replaying.current = true;
-        try {
-          edit((project) => made.reduce((project, change) => change(project), project));
-        } finally {
-          replaying.current = false;
-        }
-      }
+      applyDeferred(made);
       return fresh;
     } catch (e) {
-      // the request made nothing: the edits are in the current state, and the saves waiting for it will write them
+      // The request's answer was lost, so the request may have been applied: the state it was meant to replace must not
+      // be written over it. The saves queued for that state are dropped and the studio is read to learn which state it
+      // actually has; the edits made meanwhile are applied to that answer as they are to a successful one.
+      const made = deferred.current;
       deferred.current = [];
+      const cause = errorText(e);
+      epoch.current += 1;
+      unknown.current = true;
+      const at = epoch.current;
+      const started = ++read.current;
+      try {
+        const { project: fresh, rev } = await doc.get(pid);
+        if (at === epoch.current && started === read.current) {
+          install(fresh, rev);
+          applyDeferred(made);
+          unknown.current = false;
+          setError(cause);
+        }
+      } catch (readError) {
+        // the studio cannot be read now: the local state stays and no save runs until a read succeeds; one is started at
+        // once, and a later edit or notice retries it through the missed-read path rather than latching a failure
+        missed.current = true;
+        setError(errorText(readError));
+        load();
+      }
       throw e;
     } finally {
       replacing.current = null;
       release();
     }
-  }, [settle, install, edit]);
+  }, [settle, install, applyDeferred, doc, pid, load]);
 
   useChanged(PROJECT_CHANGED, (n) => {
     if (n.pid !== pid) return;
     if (n.deleted) {
       if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
       latest.current = null;
+      rebase.current = false;
+      rebaseWanted.current = false;
+      writeBlocked.current = false;
+      unknown.current = false;
+      externalMissed.current = false;
+      forgetConflict();
+      if (rebaseTimer.current) { window.clearTimeout(rebaseTimer.current); rebaseTimer.current = null; }
       setProject(null);
       setError(i18n.t("speech.projectGone"));
       return;
     }
     if (isMine(n) && !n.job) return;
-    // the project was changed by an agent or another window: the old snapshots would undo their change too — before the
-    // deferred reload below, which is why they are dropped here and not after it
+    if (isMine(n) && n.job && (timer.current || busy.current > 0 || failed.current || rebase.current || rebaseWanted.current)) {
+      // the job's save is newer than any save queued before it: those snapshots would write the job's take away over the
+      // same author's revision, so they are dropped and the job's answer is merged into the edited state instead
+      if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
+      mergeMissed.current = true;
+      missed.current = true;
+      // the merged read itself is on its way and reads the state current when it answers: it takes this save in
+      if (rebase.current && rebaseReading.current) return;
+      // every queued save is older than this job now: its snapshot would write the job's take away over the same author's
+      // revision, so the queue and a merged save in it are dropped and the merged state is read and built again
+      epoch.current += 1;
+      if (rebase.current) {
+        rebase.current = false;
+        rebaseWanted.current = true;
+      }
+      if (busy.current === 0) {
+        if (failed.current) schedule();
+        else reloadRef.current();
+      }
+      return;
+    }
+    // the project was changed by an agent or another window: the old snapshots would undo their change too - before the
+    // deferred reload below, and before a pending rebase's early return, which reason is why they are dropped here
     if (!isMine(n)) { past.current = []; future.current = []; counted(); }
+    // a pending or needed rebase keeps the local state: a read must wait for it and the save of its merged state
+    if (rebase.current || rebaseWanted.current) {
+      if (!isMine(n)) externalMissed.current = true;
+      missed.current = true;
+      return;
+    }
     // Пока сохранения ждут очереди или идут, их снимки новее прочитанного с сервера: перечитывание откладывается до
     // конца цепочки, иначе оно подменит ещё не сохранённую правку. Правка, чьё сохранение не удалось, — тоже: пока
     // удачное сохранение не сменит её, чтение стёрло бы её и спрятало причину отказа.
-    // Work kept from a failed recovery is unsaved: a read now would replace it with the server's copy. The next
-    // save reads and merges again instead, so the notice asks for that retry rather than a reload. It goes before
-    // the busy check: the recovery failure itself is what keeps the failed flag up here.
-    if (recoverNext.current && timer.current === null && busy.current === 0) { void save(); return; }
-    if (timer.current || busy.current > 0 || failed.current) { missed.current = true; return; }
+    if (timer.current || busy.current > 0 || failed.current) {
+      if (!isMine(n)) externalMissed.current = true;
+      missed.current = true;
+      return;
+    }
     load();
   });
 
-  return { project, error, saving, edit, undo, redo, canUndo: history.undo > 0, canRedo: history.redo > 0, reload: load, clearHistory, install, replace, flush: save, flushStrict };
-}
-
-/**
- * A three-way merge for a document the window edits locally while the studio (a job, an agent, another window) writes
- * it: `before` is the state a read started from, `cur` the state after the local edits, `read` the answer of that read.
- * A value left as `before` takes the server's newer `read`; a value changed locally is kept. Arrays of objects with an
- * `id` (or a take's `n`) merge element by element, and an object with an `id` is merged with its counterpart wherever it
- * sits in the document, so a block moved to another chapter still gets the server's takes. Each block goes to the one
- * chapter its resolved move names, so a block both sides dragged is never in two. An array the person reordered keeps the
- * local order; one they did not follows the server's order. Omitted optional containers count as empty, so a local map
- * entry and a server one are both kept. Primitives changed on both sides are local.
- */
-function mergeRead<T>(before: T, cur: T, read: T): T {
-  const context: MergeContext = { before: byId(before), read: byId(read), destination: blockDestination(before, cur, read) };
-  return mergeValue(before, cur, read, context) as T;
-}
-
-const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
-const objectLike = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
-
-function idOf(value: unknown): string | null {
-  if (!objectLike(value)) return null;
-  const id = value.id;
-  return typeof id === "string" && id ? id : null;
-}
-
-function keyOf(value: unknown): string | null {
-  const id = idOf(value);
-  if (id) return `id:${id}`;
-  if (objectLike(value)) {
-    const n = value.n;
-    if (typeof n === "number") return `n:${n}`;
-  }
-  return null;
-}
-
-function byId(document: unknown): Map<string, unknown> {
-  const out = new Map<string, unknown>();
-  const walk = (value: unknown) => {
-    if (Array.isArray(value)) {
-      for (const item of value) walk(item);
+  const refresh = useCallback(() => {
+    if (timer.current !== null || busy.current || failed.current || rebase.current || rebaseWanted.current) {
+      missed.current = true;
       return;
     }
-    if (!objectLike(value)) return;
-    const id = idOf(value);
-    if (id && !out.has(id)) out.set(id, value);
-    for (const child of Object.values(value)) walk(child);
-  };
-  walk(document);
-  return out;
-}
-
-type Chaptered = { chapters?: { id?: string; blocks?: { id?: string }[] }[] };
-
-/** The chapter of each block in one document, by block id. */
-function chaptersOf(document: unknown): Map<string, string> {
-  const out = new Map<string, string>();
-  const chapters = (objectLike(document) ? (document as Chaptered).chapters : undefined) ?? [];
-  for (const chapter of chapters) {
-    for (const block of chapter.blocks ?? []) {
-      if (chapter.id && block.id) out.set(block.id, chapter.id);
-    }
-  }
-  return out;
-}
-
-/** Where each block belongs after resolving both moves: the server's move is the newer, then the person's. */
-function blockDestination(before: unknown, cur: unknown, read: unknown): Map<string, string> {
-  const was = chaptersOf(before);
-  const now = chaptersOf(cur);
-  const served = chaptersOf(read);
-  const out = new Map<string, string>();
-  for (const block of new Set([...was.keys(), ...now.keys(), ...served.keys()])) {
-    const here = was.get(block);
-    const local = now.get(block);
-    const server = served.get(block);
-    const destination = server !== undefined && server !== here ? server : local !== undefined && local !== here ? local : server ?? local ?? here;
-    if (destination !== undefined) out.set(block, destination);
-  }
-  return out;
-}
-
-function indexByIdentity(values: readonly unknown[]): Map<string, unknown> | null {
-  const out = new Map<string, unknown>();
-  for (const value of values) {
-    const key = keyOf(value);
-    if (!key) return null;
-    out.set(key, value);
-  }
-  return out;
-}
-
-/** The order of the identities both lists share: equal means the person did not reorder the array. */
-function sameOrder(before: readonly string[], cur: readonly string[]): boolean {
-  const common = new Set(before.filter((key) => cur.includes(key)));
-  const beforeCommon = before.filter((key) => common.has(key));
-  const curCommon = cur.filter((key) => common.has(key));
-  return beforeCommon.length === curCommon.length && beforeCommon.every((key, at) => key === curCommon[at]);
-}
-
-function mergeArray(before: readonly unknown[], cur: readonly unknown[], read: readonly unknown[], context: MergeContext, owner?: string): unknown[] {
-  const old = indexByIdentity(before);
-  const local = indexByIdentity(cur);
-  const server = indexByIdentity(read);
-  if (!old || !local || !server) return cur.slice();
-  const belongsHere = (id: string | null): boolean => {
-    if (!owner || !id) return true;
-    const destination = context.destination.get(id);
-    return destination === undefined || destination === owner;
-  };
-  const merged = (key: string) => {
-    const localItem = local.get(key);
-    if (localItem === undefined) return undefined;
-    const id = idOf(localItem);
-    // a block the person moved to another chapter is gone from this array but still itself in the document: merge it with
-    // its own before/read image wherever the server has it
-    if (!belongsHere(id)) return undefined;
-    const beforeItem = old.get(key) ?? (id ? context.before.get(id) : undefined);
-    const serverItem = server.get(key);
-    if (serverItem === undefined) {
-      const image = id ? context.read.get(id) : undefined;
-      if (image !== undefined) return mergeValue(beforeItem, localItem, image, context);
-      return beforeItem !== undefined && same(localItem, beforeItem) ? undefined : localItem;
-    }
-    return mergeValue(beforeItem, localItem, serverItem, context);
-  };
-  const out: unknown[] = [];
-  // a reordered array keeps the local order: a drag or a split by the person is newer than the server's order
-  if (!sameOrder([...old.keys()], [...local.keys()])) {
-    for (const key of local.keys()) {
-      const item = merged(key);
-      if (item !== undefined) out.push(item);
-    }
-  } else {
-    // the person did not reorder it: the server's order wins (another window may have dragged a block)
-    for (const key of server.keys()) {
-      const item = merged(key);
-      if (item !== undefined) out.push(item);
-    }
-  }
-  const place = () => new Map(out.map((item, at) => [keyOf(item) ?? `${at}`, at]));
-  const afterNeighbour = (list: readonly unknown[], item: unknown): number => {
-    const positions = place();
-    for (let at = list.indexOf(item) - 1; at >= 0; at--) {
-      const previous = keyOf(list[at]);
-      if (previous !== null && positions.has(previous)) return positions.get(previous)!;
-    }
-    return -1;
-  };
-  // additions only the person made keep their place after the element they follow locally
-  for (const [key, item] of local) {
-    if (old.has(key) || server.has(key)) continue;
-    // one the read already placed here (a block the server moved in) or that the reordered branch above emitted
-    if (out.some((present) => keyOf(present) === key)) continue;
-    const id = idOf(item);
-    if (!belongsHere(id)) continue;
-    const image = id ? context.read.get(id) : undefined;
-    const value = image === undefined ? item : mergeValue(id ? context.before.get(id) : undefined, item, image, context);
-    out.splice(afterNeighbour(cur, item) + 1, 0, value);
-  }
-  // additions only the server made go after the read element they follow
-  for (const item of read) {
-    const key = keyOf(item);
-    if (!key || old.has(key) || local.has(key) || out.some((present) => keyOf(present) === key)) continue;
-    if (!belongsHere(idOf(item))) continue;
-    out.splice(afterNeighbour(read, item) + 1, 0, item);
-  }
-  return out;
-}
-
-type MergeContext = { before: Map<string, unknown>; read: Map<string, unknown>; destination: Map<string, string> };
-
-function mergeValue(before: unknown, cur: unknown, read: unknown, context: MergeContext, owner?: string): unknown {
-  // an object with an id is merged with its own counterpart wherever it sits: a block moved to another chapter still gets
-  // the server's takes
-  const id = idOf(cur);
-  if (id) {
-    before = context.before.get(id) ?? before;
-    read = context.read.get(id) ?? read;
-  }
-  // nothing local changed since the read started: the server's value is the newer one
-  if (same(cur, before)) return read;
-  if (same(cur, read)) return cur;
-  if (Array.isArray(cur) && Array.isArray(read) && (before === undefined || Array.isArray(before))) {
-    return mergeArray((before ?? []) as readonly unknown[], cur, read, context, owner);
-  }
-  if (objectLike(cur) && objectLike(read) && (before === undefined || objectLike(before))) {
-    const beforeRecord = (before ?? {}) as Record<string, unknown>;
-    const out: Record<string, unknown> = { ...read };
-    for (const key of new Set([...Object.keys(cur), ...Object.keys(read)])) {
-      const oldValue = beforeRecord[key];
-      const localValue = cur[key];
-      if (same(localValue, oldValue)) out[key] = read[key];
-      else if (same(localValue, read[key])) out[key] = localValue;
-      else if (key in cur && !(key in read) && !(key in beforeRecord)) out[key] = localValue;
-      // a chapter's blocks know their owner so a block both sides dragged is placed once
-      else if (key === "blocks" && id) out[key] = mergeValue(oldValue, localValue, read[key], context, id);
-      else out[key] = mergeValue(oldValue, localValue, read[key], context);
-    }
-    return out;
-  }
-  return cur;
+    void load();
+  }, [load]);
+  const reload = useCallback(() => {
+    if (timer.current !== null || busy.current > 0) manualReloadMissed.current = true;
+    return load();
+  }, [load]);
+  return { project, error, saving, conflict, resolveConflict, edit, undo, redo, canUndo: history.undo > 0, canRedo: history.redo > 0, reload, refresh, pending: () => timer.current !== null || busy.current > 0, clearHistory, install, replace, flush, flushStrict };
 }

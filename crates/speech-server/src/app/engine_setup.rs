@@ -40,6 +40,7 @@ pub struct SetupStatus {
     pub llama_note: Option<String>,
     /// Папка моделей (куда кладёт «Первый запуск»).
     pub models_dir: String,
+    pub download_dependencies: std::collections::BTreeMap<&'static str, Vec<&'static str>>,
     /// Свободно на томе моделей, байт; None — ОС не ответила, место не проверяется.
     pub free_bytes: Option<u64>,
     /// Видеокарта и драйвер против требований CUDA 13.
@@ -103,7 +104,7 @@ pub fn setup_status(repo_root: &Path) -> SetupStatus {
     // Облачный пресет (OpenRouter) снимает ОБЯЗАТЕЛЬНОСТЬ тяжёлых локальных движков: если стадия перевода/
     // TTS идёт через облако (флаг + ключ), её локальную модель качать НЕ обязательно — не гейтит ready и не
     // преселектится на первом запуске (юзер выбрал облако -> не тянет ненужные гигабайты Gemma/Higgs).
-    let mroot = repo_root.join("models");
+    let mroot = crate::app::models_root(repo_root);
     let cloud_llm = !crate::engines::models::local_gemma_needed(&mroot);
     let cloud_tts = crate::engines::models::cloud_tts_on(&mroot);
     let cloud_asr = crate::engines::models::openrouter_asr_on(&mroot);
@@ -173,10 +174,54 @@ pub fn setup_status(repo_root: &Path) -> SetupStatus {
         llama_build: GH_LLAMA_BUILD.to_string(),
         llama_note: crate::setup::llama_note(),
         models_dir: mroot.to_string_lossy().to_string(),
+        download_dependencies: voice_download_dependencies(&mroot).unwrap_or_default(),
         free_bytes: free_bytes(&mroot),
         gpu,
         active: None,
     }
+}
+
+const QWEN_DOWNLOADS: &[&str] = &[
+    "qwen3-tts", "qwen3-tts-q8_0", "qwen3-tts-design", "qwen3-tts-design-q8_0", "qwen3-tts-ru-stress",
+];
+
+fn voice_download_dependencies(models_root: &Path) -> Result<std::collections::BTreeMap<&'static str, Vec<&'static str>>, String> {
+    use crate::engines::{acpp, qwen_tts};
+    let build = qwen_tts::build(models_root)?;
+    let qwen = qwen_tts::build_components(models_root)?;
+    let mut dependencies: std::collections::BTreeMap<_, _> =
+        QWEN_DOWNLOADS.iter().map(|&id| (id, qwen.clone())).collect();
+    let quant = if models::qwen_quant(models_root) == "Q8_0" { "qwen3-tts-q8_0" } else { "qwen3-tts" };
+    dependencies.get_mut("qwen3-tts-ru-stress").unwrap().push(quant);
+    if std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_none() {
+        dependencies.insert("supertonic3", std::iter::once(acpp::component(build)).chain(acpp::runtime_component(build)).collect());
+    }
+    Ok(dependencies)
+}
+
+pub(super) fn download_plan(repo_root: &Path, ids: &[String]) -> Result<Vec<String>, DlError> {
+    let all = manifest();
+    let mut plan: Vec<_> = all.iter()
+        .filter(|c| c.delivery == Delivery::Download && ids.iter().any(|id| id == c.id))
+        .map(|c| c.id.to_string())
+        .collect();
+    if !plan.iter().any(|id| id == "supertonic3" || QWEN_DOWNLOADS.contains(&id.as_str())) {
+        return Ok(plan);
+    }
+    let dependencies = voice_download_dependencies(&crate::app::models_root(repo_root))
+        .map_err(|error| DlError::new("io", error))?;
+    let has_quant = ids.iter().any(|id| matches!(id.as_str(), "qwen3-tts" | "qwen3-tts-q8_0"));
+    for &dep in ids.iter().filter_map(|id| dependencies.get(id.as_str())).flatten() {
+        if plan.iter().any(|id| id == dep) || (has_quant && matches!(dep, "qwen3-tts" | "qwen3-tts-q8_0")) {
+            continue;
+        }
+        let component = all.iter().find(|c| c.id == dep && c.delivery == Delivery::Download)
+            .ok_or_else(|| DlError::new("unknown_component", t!("setup-unknown-component", id = dep.to_string())))?;
+        if !component_status(repo_root, component).installed {
+            plan.push(dep.into());
+        }
+    }
+    Ok(plan)
 }
 
 pub(crate) fn remove_components(repo_root: &Path, ids: &[String]) -> Result<setup::RemovalReport, DlError> {
@@ -197,29 +242,36 @@ pub(crate) fn remove_components(repo_root: &Path, ids: &[String]) -> Result<setu
 
 /// Итог закачки: статус каждого компонента; скачанный вариант модели становится активным (models/active.json),
 /// иначе резолв взял бы дефолт и альт-квант бы не применился.
-fn finish(repo_root: &Path, selected: &[&Component]) -> Value {
+fn finish(repo_root: &Path, selected: &[&Component]) -> Result<Value, DlError> {
     let mroot = crate::app::models_root(repo_root);
     let mut results = Vec::new();
     for c in selected {
         let st = component_status(repo_root, c);
-        if st.installed {
-            for (engine, variant) in setup::component_selection(c.id) {
-                if let Err(e) = crate::engines::models::set_selection(&mroot, engine, &variant) {
-                    tracing::warn!("active.json: the choice {engine}={variant} was not written: {e}");
-                }
-            }
+        if !st.installed {
+            return Err(DlError::new("io", t!("setup-finalize", path = c.name.clone(), error = st.missing.join(", "))));
         }
         results.push(json!({ "id": c.id, "installed": st.installed, "missing": st.missing }));
     }
+    let mut slots = selected.iter().flat_map(|c| setup::component_selection(c.id)).peekable();
+    if slots.peek().is_some() {
+        let _held = models::selection_writes();
+        let mut selection = models::load_selection(&mroot);
+        for (engine, variant) in slots {
+            selection[engine] = Value::String(variant);
+        }
+        models::write_selection(&mroot, &selection).map_err(|e| {
+            DlError::new("io", t!("common-write", what = mroot.join("active.json").display().to_string(), error = e.to_string()))
+        })?;
+    }
     let overall = setup_status(repo_root);
-    json!({ "components": results, "ready": overall.ready })
+    Ok(json!({ "components": results, "ready": overall.ready }))
 }
 
 /// Скачать набор компонентов по id (идемпотентно: целые файлы закреплённой версии пропускаются, уже лежащий
 /// файл перед пропуском сверяется по SHA-256). Тело синхронное: зовут фоновый поток менеджера или джоба.
 /// cancel — пауза: скачанное остаётся в .part с манифестом чанков и докачивается следующим запуском.
 pub fn download_components(repo_root: &Path, ids: &[String], cancel: &dyn Fn() -> bool, progress: &ProgressCb) -> Result<Value, DlError> {
-    let done = setup::fetch_components(repo_root, ids, cancel, progress, |selected| finish(repo_root, selected))?;
+    let done = setup::fetch_components(repo_root, ids, cancel, progress, |selected| finish(repo_root, selected))??;
     if ids.iter().any(|id| id.starts_with("onnxruntime")) {
         crate::app::point_ort(repo_root);
     }

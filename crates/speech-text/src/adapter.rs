@@ -333,6 +333,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_phrase_voiced_inside_a_delivery_scope_keeps_it() {
+        let text = "<slow><whisper>The cat sleeps</whisper></slow>";
+        assert_eq!(in_scopes("dog", text, 19), "<slow><whisper>dog</whisper></slow>");
+        assert_eq!(in_scopes("dog", "The cat sleeps", 4), "dog");
+        assert_eq!(in_scopes("dog", "<whisper>a</whisper> b", 21), "dog");
+    }
+
+    #[test]
+    fn higgs_sentence_tags_are_carried_only_within_their_sentence() {
+        let text = "<|style:whispering|>The cat sleeps. <|emotion:awe|>A dog.";
+        let at = |needle: &str| text[..text.find(needle).expect("needle")].chars().count();
+        assert_eq!(sentence_tags_at(text, at("cat")), vec!["<|style:whispering|>".to_string()]);
+        assert_eq!(sentence_tags_at(text, at("dog")), vec!["<|emotion:awe|>".to_string()]);
+        assert!(sentence_tags_at("<|sfx:laughter|>Ha", 17).is_empty());
+        assert!(sentence_tags_at("The cat", 4).is_empty());
+        for text in ["<|style:whispering|>Mr. Smith likes cats.", "<|style:whispering|>At 3.5 the cat sleeps."] {
+            let word = if text.contains("cats") { "cats" } else { "cat" };
+            let at = text[..text.find(word).expect("the word")].chars().count();
+            assert_eq!(sentence_tags_at(text, at), vec!["<|style:whispering|>".to_string()], "{text}");
+        }
+    }
+
+    #[test]
     fn drama_keeps_its_point_tags_and_drops_higgs_ones() {
         let (text, ig) = for_drama(
             "[laughs] Ну д+авай <|emotion:awe|> уже [sighs] <whisper>тихо</whisper> пойдём.",

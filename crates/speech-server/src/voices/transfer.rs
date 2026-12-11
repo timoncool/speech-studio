@@ -110,6 +110,9 @@ pub(super) fn generate(
             recommended: &params,
             fresh_seed: uuid::Uuid::new_v4().as_u128() as u64,
             live: None,
+            operation: "voice-transfer",
+            phrase_index: 1,
+            phrase_count: 1,
         },
     )?;
     if let Some(defect) = audio.flawed {

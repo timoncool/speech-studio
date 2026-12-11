@@ -169,6 +169,7 @@ mod tests {
         ("bsroformer-engine", "cublasLt64_13.dll", "cuda-runtime", false),
         ("onnxruntime-gpu", "cublas64_13.dll", "cuda-runtime", false),
         ("onnxruntime-gpu", "cublasLt64_13.dll", "cuda-runtime", false),
+        ("onnxruntime-gpu", "MSVCP140_ATOMIC_WAIT.dll", "vcruntime", false),
         ("onnxruntime-gpu", "cufft64_12.dll", "cuda-runtime", true),
         ("onnxruntime-gpu", "cudnn64_9.dll", "cudnn", true),
     ];

@@ -6,15 +6,18 @@ import VoiceRecorder from "../voices/VoiceRecorder";
 import { prettyVoice, recentVoices, rememberVoice, useVoices, voiceLabel } from "../../lib/voices";
 import { useEngines } from "../../lib/engines";
 import Combobox, { type ComboOption } from "../Combobox";
+import { MIXED_CHAPTER_VOICE } from "../../lib/blockEdits";
 
 /** A voice from the library, or the engine's own base voice (no clone); for an engine with voices of its own, those
  * first — alone when it does not clone, beside the library when it does. `inherit` adds "as the project". */
 const RECORD = "\u0000record";
 
-export default function VoicePicker({ value, onChange, inherit, label, className, engine }: {
+export default function VoicePicker({ value, onChange, inherit, inheritVoices, mixed, label, className, engine }: {
   value: string | null;
   onChange: (v: string | null) => void;
   inherit?: string;
+  inheritVoices?: (string | null)[];
+  mixed?: string;
   label: string;
   className?: string;
   engine?: string;
@@ -30,8 +33,9 @@ export default function VoicePicker({ value, onChange, inherit, label, className
   const inner = style.split(/\s+/).filter((c) => !outer.includes(c));
   const voices = clones ? [...(listing?.voices ?? [])].sort((a, b) => Number(b.card.favorite) - Number(a.card.favorite) || voiceLabel(a).localeCompare(voiceLabel(b))) : [];
   const known = presets.some((p) => p.id === value) || (clones && listing?.voices.some((v) => v.name === value));
-  const missing = value && (presets.length || listing) && !known;
+  const missing = value && value !== MIXED_CHAPTER_VOICE && (presets.length || listing) && !known;
   const own = presets.length > 0 ? t("speech.engineVoices") : undefined;
+  const inheritUnavailable = caps?.clone === "none" && presets.length > 0 && inheritVoices?.some((voice) => !!voice && !presets.some((preset) => preset.id === voice));
   const recent = recentVoices().filter((name) => voices.some((v) => v.name === name));
   const lib = (presets.length > 0 || recent.length > 0) && voices.length > 0 ? t("speech.libraryClone") : undefined;
   const voiceOption = (v: (typeof voices)[number], group: string | undefined): ComboOption => ({
@@ -41,7 +45,8 @@ export default function VoicePicker({ value, onChange, inherit, label, className
     group,
   });
   const options: ComboOption[] = [
-    ...(inherit ? [{ value: "", label: inherit }]
+    ...(mixed && value === MIXED_CHAPTER_VOICE ? [{ value, label: mixed, disabled: true }] : []),
+    ...(inherit ? [{ value: "", label: inherit, disabled: !!inheritUnavailable, hint: inheritUnavailable ? t("speech.voiceAsCastUnavailable") : undefined }]
       : caps?.needs_voice ? [{ value: "", label: t("speech.pickVoice"), disabled: true }]
       : !presets.length ? [{ value: "", label: t("speech.baseVoice") }] : []),
     ...(missing ? [{ value, label: t(presets.length && !clones ? "speech.voiceNotPreset" : "speech.voiceMissing", { name: prettyVoice(value) }) }] : []),

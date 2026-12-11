@@ -11,13 +11,29 @@ export const WINDOW_ID = crypto.randomUUID();
 // проекта, чей снимок ещё старый, иначе PUT проекта обойдёт проверку и затрёт чужое сохранение.
 const revisions = new Map<string, number>();
 const dictionaryRevisions = new Map<string, number>();
+const projectRequestIds = new Map<string, number>();
+const dictionaryRequestIds = new Map<string, number>();
 const REV_HEADER = "x-project-rev";
-const PROJECT_ROUTE = /^\/projects\/([A-Za-z0-9]+)(\/|$)/;
+const PROJECT_ROUTE = /^\/(?:projects|listen)\/([A-Za-z0-9]+)(\/|$)/;
+/** A read the window only looks at — it decides what to play — and must not install as its copy: what it saw does not
+ * advance the revision the window's own copy is at, so the next save still meets the merge path if a job saved meanwhile. */
+const PEEK = { "x-speech-peek": "1" };
 
 /** The revision the window's copy of a project is at, as far as it knows. */
 export function projectRev(pid: string): number | undefined {
   return revisions.get(pid);
 }
+
+/** The service restarted and began a new process-local project revision sequence. */
+export const resetProjectRevisions = (): void => {
+  for (const pid of projectRequestIds.keys()) projectRequestIds.set(pid, (projectRequestIds.get(pid) ?? 0) + 1);
+  revisions.clear();
+};
+
+/** The revision an answer named, captured with its own response: the shared cache may already be at a newer one. */
+const responseRevisions = new WeakMap<Response, number>();
+/** The content token a global dictionary answer named, captured with its own response. */
+const responseDictionaryTokens = new WeakMap<Response, string>();
 
 /**
  * Every request of this module goes through here instead of the global fetch: it carries the window's mark,
@@ -31,31 +47,73 @@ export function apiFetch(input: string, init: RequestInit = {}): Promise<Respons
 function fetch(input: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   headers.set("x-speech-window", WINDOW_ID);
+  const peek = headers.get("x-speech-peek") !== null;
+  if (peek) headers.delete("x-speech-peek");
   const path = new URL(input, window.location.href).pathname;
   const pid = PROJECT_ROUTE.exec(path)?.[1];
   const dictionary = pid !== undefined && path === `/projects/${pid}/dictionary`;
+  const projectRevisionRoute = pid !== undefined && (path === `/projects/${pid}` || path === `/listen/${pid}` || path === `/projects/${pid}/text`);
+  const revisionRoute = dictionary || projectRevisionRoute;
+  const requestIds = dictionary ? dictionaryRequestIds : projectRequestIds;
+  const requestId = !revisionRoute || pid === undefined ? undefined : (requestIds.set(pid, (requestIds.get(pid) ?? 0) + 1), requestIds.get(pid));
   const known = pid === undefined ? undefined : (dictionary ? dictionaryRevisions : revisions).get(pid);
   // the whole project and its dictionary are replaced as a whole: each carries the revision its own state was read at
-  const replacing = init.method === "PUT" && pid !== undefined && (path === `/projects/${pid}` || dictionary);
+  const replacing = init.method === "PUT" && pid !== undefined && (path === `/projects/${pid}` || path === `/listen/${pid}` || dictionary);
   if (replacing && known !== undefined && !headers.has(REV_HEADER)) headers.set(REV_HEADER, String(known));
+  const invalidate = (): void => {
+    if (pid === undefined || !revisionRoute) return;
+    revisions.delete(pid);
+    dictionaryRevisions.delete(pid);
+    projectRequestIds.set(pid, (projectRequestIds.get(pid) ?? 0) + 1);
+    dictionaryRequestIds.set(pid, (dictionaryRequestIds.get(pid) ?? 0) + 1);
+  };
   return globalThis.fetch(input, { ...init, headers }).then((r) => {
+    // the global dictionary names the content a page and its save are bound to, whichever route answered
+    const token = r.headers.get("x-dictionary-rev");
+    if (r.ok && token !== null) responseDictionaryTokens.set(r, token);
+    if (r.status === 409) invalidate();
     const rev = r.headers.get(REV_HEADER);
-    if (pid === undefined || !r.ok || rev === null) return r;
+    if (peek || pid === undefined || !r.ok || rev === null) return r;
     const revision = Number(rev);
-    const mutation = init.method !== undefined && init.method !== "GET" && known !== undefined;
+    if (!Number.isSafeInteger(revision) || revision < 0) return r;
+    responseRevisions.set(r, revision);
+    if (requestId !== requestIds.get(pid)) return r;
+    const mutation = init.method !== undefined && init.method !== "GET";
     if (dictionary) {
-      dictionaryRevisions.set(pid, revision);
+      // a read is installed by whoever accepts its list, together with this revision (the dialog accepts them in one step);
+      // a save is accepted as it succeeds and names the revision it wrote
+      if (!mutation) return r;
+      // a save's own answer cannot lower the accepted list's revision: a foreign reload may already be newer
+      const current = dictionaryRevisions.get(pid);
+      if (current === undefined || revision >= current) dictionaryRevisions.set(pid, revision);
       // the dictionary save writes the whole project too: a project copy that was at the save's base is at this revision
-      if (mutation && revisions.get(pid) === known) revisions.set(pid, revision);
-    } else if (path === `/projects/${pid}` || path === `/projects/${pid}/text`) {
+      if (known !== undefined && revisions.get(pid) === known) revisions.set(pid, revision);
+    } else if (projectRevisionRoute) {
       revisions.set(pid, revision);
-      // an edit of the project does not change the dictionary: a dictionary copy at the base is still the current one
-      if (mutation && dictionaryRevisions.get(pid) === known) dictionaryRevisions.set(pid, revision);
+      // only a project save preserves the dictionary under the new revision: a read leaves the dictionary's own revision
+      if (mutation && known !== undefined && dictionaryRevisions.get(pid) === known) dictionaryRevisions.set(pid, revision);
     }
     return r;
+  }).catch((error: unknown) => {
+    invalidate();
+    throw error;
   });
 }
 
+/** The revision of the project dictionary the window's accepted list is at. */
+export const dictionaryRevision = (pid: string): number | undefined => dictionaryRevisions.get(pid);
+/** Install a dictionary list's revision together with the list the caller accepted: an older answer changes nothing. */
+export const acceptDictionaryRevision = (pid: string, revision: number): boolean => {
+  const current = dictionaryRevisions.get(pid);
+  if (current !== undefined && revision < current) return false;
+  dictionaryRevisions.set(pid, revision);
+  return true;
+};
+/** The studio restarted and begins its revisions again: nothing cached names the new sequence. */
+export const resetDictionaryRevisions = (): void => {
+  for (const pid of dictionaryRequestIds.keys()) dictionaryRequestIds.set(pid, (dictionaryRequestIds.get(pid) ?? 0) + 1);
+  dictionaryRevisions.clear();
+};
 export type SubStyle = {
   color: string; outline: string; italic: boolean; bold: boolean; uppercase: boolean;
   font?: string | null; scene_color?: string | null; scene_flat: boolean;
@@ -185,7 +243,7 @@ export const slot = (sel: Selection | undefined, key: string): string | undefine
 export type Capabilities = {
   device: string; tts_quant: string; asr_model: string; asr_label: string; ffmpeg: boolean;
   languages: string[]; voice_modes: string[]; models?: ModelStack; llm_provider?: LlmProviderKind; tts_provider?: "local" | "openrouter" | "google";
-  // Выбор ASR-движка (active.json): parakeet | nemotron | gigaam | whisper (CrisperWhisper).
+  // Выбор ASR-движка (active.json): parakeet | nemotron | whisper (CrisperWhisper).
   selection?: Selection;
   asr_engines?: string[];
   // Видимые лимиты RAM (настройки): prefill-батч Gemma + длина реф-клипа клона.
@@ -231,6 +289,7 @@ export type GpuReport = {
 };
 export type SetupStatus = {
   components: SetupComponent[]; ready: boolean;
+  downloadDependencies?: Record<string, string[]>;
   /** The required components this release replaces on a computer that has their earlier version, with the reason. */
   updates: { id: string; name: string; reason: string }[];
   downloadPending: number; driverOk: boolean; llamaBuild: string; llamaNote: string | null;
@@ -275,7 +334,11 @@ export type VoiceEntry = { name: string; audio: string; size: number; transcript
   /** Its reference is measured quiet: its clones would come out quiet. */
   quiet?: boolean; card: VoiceCard };
 export type RefIssue = "long_pause" | "noisy" | "clipped" | "short";
-export type RefCandidate = { start: number; end: number; duration: number; max_pause: number; snr_db: number; clipping: number; text: string; score: number; issues: RefIssue[] };
+export type RefCandidate = { start: number; end: number; duration: number; max_pause: number; snr_db: number; clipping: number; text: string; score: number; issues: RefIssue[];
+  jev?: { choice: string; probabilities: Record<string, number> }; jev_error?: string };
+export type RefSource = "auto" | "original" | "current";
+export type RefSelection = { source: Exclude<RefSource, "auto">; source_hash: string; candidates: RefCandidate[]; selected: number | null; can_apply_current: boolean;
+  method: "jev" | "heuristic" | "none"; jev: { status: "evaluated" | "not_installed" | "disabled" | "partial" | "unavailable" | "no_candidates"; error: string | null } };
 export type VoiceListing = { voices: VoiceEntry[]; broken: { name: string; error: string }[] };
 export type HwSnapshot = {
   gpuName: string; totalVram: number; usedVram: number; freeVram: number;
@@ -357,6 +420,27 @@ export const sendCoded = <T>(method: "POST" | "PUT" | "DELETE", path: string, bo
     ? { method, ...(headers ? { headers } : {}) }
     : { method, headers: { ...JSON_HEADERS, ...headers }, body: JSON.stringify(body) }).then(coded<T>);
 export const getCoded = <T>(path: string): Promise<T> => fetch(`${BASE}${path}`).then(coded<T>);
+/** `getCoded` for a read only looked at (see `PEEK`): it does not advance the revision the window remembers. */
+export const getCodedPeek = <T>(path: string): Promise<T> => fetch(`${BASE}${path}`, { headers: PEEK }).then(coded<T>);
+/** The revision the answer named, if it named one: read with the response before a newer one can replace the cache. */
+export const revisionOf = (response: Response): number | undefined => responseRevisions.get(response);
+/** The global dictionary's content token the answer named, if it named one: the list and its token are accepted together. */
+export const dictionaryTokenOf = (response: Response): string | undefined => responseDictionaryTokens.get(response);
+/** A write that also tells the revision and the dictionary token its own answer named, so a caller can keep them with the snapshot it saved. */
+export const sendCodedWithRev = async <T>(method: "POST" | "PUT" | "DELETE", path: string, body?: unknown, headers?: Record<string, string>): Promise<{ body: T; rev: number | undefined; dictionaryRev: string | undefined }> => {
+  const response = await fetch(
+    `${BASE}${path}`,
+    body === undefined
+      ? { method, ...(headers ? { headers } : {}) }
+      : { method, headers: { ...JSON_HEADERS, ...headers }, body: JSON.stringify(body) },
+  );
+  return { body: await coded<T>(response), rev: revisionOf(response), dictionaryRev: dictionaryTokenOf(response) };
+};
+/** A read that also tells the revision and the dictionary token its own answer named. */
+export const getCodedWithRev = async <T>(path: string): Promise<{ body: T; rev: number | undefined; dictionaryRev: string | undefined }> => {
+  const response = await fetch(`${BASE}${path}`);
+  return { body: await coded<T>(response), rev: revisionOf(response), dictionaryRev: dictionaryTokenOf(response) };
+};
 /** `getCoded` for a read the window makes by itself (see `POLLED`). */
 export const getCodedPolled = <T>(path: string): Promise<T> => fetch(`${BASE}${path}`, { headers: POLLED }).then(coded<T>);
 export const postCoded = <T>(path: string, body: unknown): Promise<T> =>
@@ -415,7 +499,6 @@ export type ProxyMode = "system" | "custom" | "off";
 export type ProxyKind = "http" | "https" | "socks5" | "socks4";
 export type ProxySettings = { mode: ProxyMode; kind: ProxyKind; on: boolean; url: string; password_set: boolean; problem: string | null };
 export type ProxyProbe = { ok: boolean; hf?: boolean; openrouter?: boolean; hf_error?: string | null; openrouter_error?: string | null; error?: string };
-// Источник загрузки huggingface.co: official (huggingface.co) или mirror (hf-mirror.com, без VPN из Китая).
 export type HfMirror = "official" | "mirror";
 export type HfMirrorState = { hf_mirror: HfMirror; applied: boolean };
 // Модель каталога OpenRouter: цены — строки USD за единицу (токен), как у OpenRouter.
@@ -467,7 +550,6 @@ export const api = {
   // Прокси: адрес без пароля + флаг. password: нет поля — оставить сохранённый, null — удалить, строка — заменить.
   proxySettings: () => getJson<ProxySettings>("/engine/proxy/settings"),
   saveProxy: (form: { mode?: ProxyMode; kind?: ProxyKind; url?: string; password?: string | null }) => sendCoded<ProxySettings>("PUT", "/engine/proxy/settings", form),
-  // Источник загрузки huggingface.co: PUT /settings/hf-mirror {source}.HF_ENDPOINT всегда перекрывает сохранённое.
   hfMirror: () => getJson<HfMirrorState>("/settings/hf-mirror"),
   setHfMirror: (source: HfMirror) => sendCoded<HfMirrorState>("PUT", "/settings/hf-mirror", { source }),
   // Каталог OpenRouter (кэш на сервере, ключ не нужен): модели стадии, сводка, обновление из сети.
@@ -503,8 +585,8 @@ export const api = {
   recordStart: (name: string, device?: string) => postJson<{ ok: boolean; name?: string; error?: string }>("/record/start", { name, device }),
   recordStop: (opts: { clean: boolean; transcribe: boolean }) => postCoded<VoiceListing & { name: string; job_id: string | null; level_problem?: string | null }>("/record/stop", opts),
   voicesDownloadPack: () => fetch(`${BASE}/voices/download-pack`, { method: "POST" }).then(j<{ job_id: string }>),
-  voicesCatalog: () => getCoded<{ voices: { name: string; gender: string; url: string }[] }>("/voices/catalog"),
-  voicesGet: (name: string) => postJson<{ ok: boolean; voices?: VoiceEntry[]; error?: string }>("/voices/get", { name }),
+  voicesCatalog: () => getCoded<{ revision: string; voices: { name: string; gender: string; url: string; revision: string }[] }>("/voices/catalog"),
+  voicesGet: (name: string, revision: string) => postJson<{ ok: boolean; voices?: VoiceEntry[]; error?: string; refresh_catalog?: boolean }>("/voices/get", { name, revision }),
   voiceSampleUrl: (name: string, original = false, rev = 0) => `${BASE}/voices/sample?name=${encodeURIComponent(name)}${original ? "&original=1" : ""}&rev=${rev}`,
   voicePhotoUrl: (name: string, rev: number) => `${BASE}/voices/photo?name=${encodeURIComponent(name)}&rev=${rev}`,
   voicesRename: (from: string, to: string) => postCoded<VoiceListing>("/voices/rename", { from, to }),
@@ -525,7 +607,9 @@ export const api = {
   /** The reference's loudness; `measure` only measures it, otherwise it is brought to -20 LUFS (the original kept). */
   voiceLevel: (name: string, measure: boolean) => postCoded<{ name: string; lufs: number; quiet: boolean }>("/voices/level", { name, measure }),
   voiceRefCandidates: (name: string) => postCoded<{ name: string; max_len: number; duration: number; candidates: RefCandidate[] }>("/voices/ref-candidates", { name }),
-  voiceRefApply: (name: string, start: number, end: number) => postCoded<{ voice: VoiceEntry }>("/voices/ref-apply", { name, start, end }),
+  voiceRefSelect: (name: string, source: RefSource) => postCoded<{ job_id: string }>("/voices/ref-select", { name, source }),
+  voiceRefKeep: (job_id: string, name: string, index: number) => postCoded<{ voice: VoiceEntry }>("/voices/ref-keep", { job_id, name, index }),
+  voiceRefApply: (name: string, start: number, end: number, source_hash?: string) => postCoded<{ voice: VoiceEntry }>("/voices/ref-apply", { name, start, end, source_hash }),
   voiceImport: (files: File[], opts: { name?: string; clean: boolean; transcribe: boolean }) => {
     const form = new FormData();
     if (opts.name) form.append("name", opts.name);

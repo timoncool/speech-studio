@@ -1,4 +1,4 @@
-//! Проект Listening: запись (`source.<ext>` в папке проекта) и её транскрипт — строки со спикером и таймкодами, слова
+﻿//! Проект Listening: запись (`source.<ext>` в папке проекта) и её транскрипт — строки со спикером и таймкодами, слова
 //! с таймкодами и пометкой «вырезать». Тот же `project.json` и те же ревизии, что у проекта Speech; вид — `listening`.
 
 use std::collections::BTreeMap;
@@ -128,6 +128,9 @@ pub struct ListenProject {
     /// Ключ спикера → имя.
     pub speakers: BTreeMap<String, String>,
     pub lines: Vec<Line>,
+    /// How many times the recording was recognised: line ids are assigned afresh by each run (`l0`, `l1`, ...), so only
+    /// lines of the same recognition are the same lines.
+    pub recognition: u64,
     pub fixes: Vec<Fix>,
     /// Эталонный текст для проверки озвучки.
     pub reference: String,

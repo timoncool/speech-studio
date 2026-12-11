@@ -133,6 +133,7 @@ impl Slot {
 
 /// Собранные записи одного набора, в исходном порядке.
 pub struct Compiled {
+    pub(crate) content_key: u64,
     pub slots: Vec<Slot>,
     /// слово-подсказка → места записей: проверяются только те, чьё слово есть в тексте
     by_word: std::collections::HashMap<String, Vec<usize>>,
@@ -152,21 +153,47 @@ fn word_runs(text: &str) -> impl Iterator<Item = &str> {
         .map(|found| found.as_str())
 }
 
+/// Слово вместе с комбинирующими знаками: знак, который сворачивается в букву (`α` + U+0345 — это `αι` для `(?i)`),
+/// продолжает слово, которое видит выражение, а `word_runs` обрезал бы его на знаке.
+fn marked_word_runs(text: &str) -> impl Iterator<Item = &str> {
+    static MARKED: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    MARKED
+        .get_or_init(|| regex::Regex::new(r"[\p{L}\p{N}][\p{L}\p{N}\p{M}]*").expect("the word-with-marks class is a valid expression"))
+        .find_iter(text)
+        .map(|found| found.as_str())
+}
+
 impl Compiled {
-    /// Места записей, которые могут сработать в тексте: чьё слово в нём встретилось, и все записи без подсказки.
-    pub fn candidates(&self, lowered: &str) -> Vec<usize> {
+    pub fn content_key(&self) -> u64 { self.content_key }
+
+    /// Места записей, которые могут сработать в тексте: чьё слово в нём встретилось, и все записи без подсказки. Текст
+    /// режется по словам до сворачивания регистра: нижний регистр `İ` — это `i` и точка, и границы слов стали бы не те,
+    /// что проверяет выражение.
+    pub fn candidates(&self, text: &str) -> Vec<usize> {
         let mut found = self.others.clone();
         if !self.by_word.is_empty() || !self.wild.is_empty() {
-            for word in word_runs(lowered) {
-                let key = fold_key(word);
-                if let Some(list) = self.by_word.get(key.as_ref()) {
-                    found.extend_from_slice(list);
-                }
-                for (prefix, index) in &self.wild {
-                    if key.starts_with(prefix.as_str()) {
-                        found.push(*index);
+            let mut lookup = |word: &str| {
+                let folded = fold_key(word).into_owned();
+                // a mark that keeps its own identity in folding is a boundary for the expression: the same word without it
+                // is the key it matches (a folded iota followed by a combining acute is `αι`, not `αι` + acute)
+                let mut keys = vec![folded];
+                keys.extend(folded_parts(word));
+                for key in keys {
+                    if let Some(list) = self.by_word.get(key.as_str()) {
+                        found.extend_from_slice(list);
+                    }
+                    for (prefix, index) in &self.wild {
+                        if key.starts_with(prefix.as_str()) {
+                            found.push(*index);
+                        }
                     }
                 }
+            };
+            for run in marked_word_runs(text) {
+                for word in word_runs(run) {
+                    lookup(word);
+                }
+                lookup(run);
             }
         }
         found.sort_unstable();
@@ -190,8 +217,8 @@ pub(crate) fn content_key(entries: &[Entry]) -> u64 {
     let mut h = blake3::Hasher::new();
     for e in entries {
         for part in [&e.id, &e.kind, &e.find, &e.say, &e.lang, &e.voice, &e.engine] {
+            h.update(&(part.len() as u64).to_le_bytes());
             h.update(part.as_bytes());
-            h.update(b"\x1f");
         }
         h.update(&[e.enabled as u8, e.case_sensitive as u8, e.whole_word as u8]);
     }
@@ -222,7 +249,7 @@ pub fn compiled(entries: &[Entry]) -> std::sync::Arc<Compiled> {
         }
         slots.push(Slot { entry: e.clone(), re: std::sync::OnceLock::new() });
     }
-    let built = std::sync::Arc::new(Compiled { slots, by_word, others, wild });
+    let built = std::sync::Arc::new(Compiled { content_key: key, slots, by_word, others, wild });
     guard.retain(|hit| hit.key != key);
     guard.insert(0, Cache { key, compiled: built.clone() });
     guard.truncate(4);
@@ -247,6 +274,28 @@ fn fold_char(c: char) -> char {
     }
 }
 
+/// The folded word split at combining marks that keep their own identity in folding: such a mark is a boundary for the
+/// expression, so the word it matches ends before it (a folded iota followed by U+0301 matches `αι`, not `αι` + acute),
+/// and the following letters are another word.
+fn folded_parts(word: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    for ch in word.chars() {
+        let folded = fold_char(ch);
+        if folded == ch && !ch.is_alphanumeric() {
+            if !current.is_empty() {
+                parts.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        current.push(folded);
+    }
+    if !current.is_empty() {
+        parts.push(current);
+    }
+    parts
+}
+
 /// Первое слово записи в свёрнутом регистре — то, с чего начинается её поиск; `None`, если поиск начинается не с
 /// буквы или цифры (выражение, знак, `*`), и если запись без границ слова может сработать в середине чужого слова: такие
 /// проверяются всегда.
@@ -254,8 +303,20 @@ fn first_word(e: &Entry) -> Option<String> {
     if e.kind == "regex" || e.find.is_empty() || !e.whole_word {
         return None;
     }
-    let word = word_runs(&e.find).next().filter(|word| e.find.starts_with(*word))?;
+    // the word the expression starts with, marks included: a mark that folds into a letter is part of it (`α` + U+0345 is
+    // `αι` to the case-insensitive expression), and a hint cut at the mark would never be looked up for the folded text
+    let word = marked_word_runs(&e.find).next().filter(|word| e.find.starts_with(*word))?;
+    // a hint is only safe when its letters fold one to one: an uppercase letter that expands to two (`ᾀ` -> `ἈΙ`) keeps a
+    // different hint than the lowercase while the expression matches both, and the rule would never be looked up
+    if !word.chars().all(simple_case) {
+        return None;
+    }
     Some(fold_key(word).into_owned())
+}
+
+/// A letter whose case maps to one letter in both directions, so a folded word is a safe index hint for it.
+fn simple_case(ch: char) -> bool {
+    ch.to_lowercase().count() == 1 && ch.to_uppercase().count() == 1
 }
 
 /// Подстановка REX: `$N` и `\N` — группы, `\U…\E`, `\L…\E` — регистр до конца или до `\E`, `\u`, `\l` — следующая буква.
@@ -363,7 +424,7 @@ pub fn apply(text: &str, entries: &[Entry], scope: &Scope, phonemes_ok: bool) ->
         let mut candidates = Vec::new();
         for (seg, free) in segs {
             if *free {
-                candidates.extend(compiled.candidates(&seg.to_lowercase()));
+                candidates.extend(compiled.candidates(seg));
             }
         }
         candidates.sort_unstable();
@@ -445,9 +506,8 @@ pub fn apply(text: &str, entries: &[Entry], scope: &Scope, phonemes_ok: bool) ->
 /// Сколько раз каждая запись сработала бы в тексте (без учёта порядка) — счётчик в окне словаря.
 pub fn counts(text: &str, entries: &[Entry]) -> Vec<(String, usize)> {
     let compiled = compiled(entries);
-    let lowered = text.to_lowercase();
     let mut seen: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
-    for index in compiled.candidates(&lowered) {
+    for index in compiled.candidates(text) {
         let n = match compiled.slots[index].regex() {
             Ok(re) => re.find_iter(text).flatten().filter(|m| !m.as_str().is_empty()).count(),
             Err(_) => 0,
@@ -478,6 +538,21 @@ pub fn save_global(repo_root: &Path, entries: &[Entry]) -> Result<(), String> {
     std::fs::create_dir_all(path.parent().expect("a folder")).map_err(|e| e.to_string())?;
     let text = serde_json::to_string_pretty(&File { version: 1, entries: entries.to_vec() }).map_err(|e| e.to_string())?;
     crate::fs::write_atomic(&path, text.as_bytes())
+}
+
+/// Токен содержимого словаря: все поля всех записей по порядку. Список, прочитанный по страницам, сохраняется, только
+/// пока файл, из которого его читали, — тот же самый список; сравниваются токены, а не записи по одной.
+pub fn revision(entries: &[Entry]) -> String {
+    let mut h = blake3::Hasher::new();
+    for e in entries {
+        for part in [&e.id, &e.kind, &e.find, &e.say, &e.lang, &e.voice, &e.engine, &e.note, &e.source, &e.review] {
+            h.update(&(part.len() as u64).to_le_bytes());
+            h.update(part.as_bytes());
+        }
+        h.update(&[e.enabled as u8, e.case_sensitive as u8, e.whole_word as u8]);
+        h.update(b"\x1e");
+    }
+    h.finalize().to_hex()[..16].to_string()
 }
 
 /// Записи без пустого `find`, известного типа, с собирающимся шаблоном и уникальным id.
@@ -744,6 +819,55 @@ mod tests {
         assert_eq!(apply("בָ", &entries, &ANY, false).text, "бет\u{05b8}");
         assert_eq!(counts("בָ", &entries), [("ב".to_string(), 1)]);
         assert_eq!(first_word(&entries[0]), Some("ב".to_string()), "the hint is the same word the expression matches");
+    }
+
+    #[test]
+    fn a_mark_that_folds_into_a_letter_is_looked_up_with_its_word() {
+        // `α` + U+0345 COMBINING GREEK YPOGEGRAMMENI folds to `αι`, which the case-insensitive expression matches even though
+        // the plain word run stops at the mark: the run with its marks must be looked up too
+        let entry = e("word", "αι", "альфа-йота");
+        assert_eq!(apply("\u{3b1}\u{345}", std::slice::from_ref(&entry), &ANY, false).text, "альфа-йота");
+        assert_eq!(counts("\u{3b1}\u{345}", std::slice::from_ref(&entry)), [("αι".to_string(), 1)]);
+        // a plain combining mark after the folded one is a boundary for the expression, not part of the word
+        // the expression matches the folded word; the combining acute after it is outside the match
+        assert!(apply("\u{3b1}\u{345}\u{301}", std::slice::from_ref(&entry), &ANY, false).text.starts_with("альфа-йота"));
+        // the acute is a boundary, not a joiner: the following letter is another word, so the rule still applies
+        assert!(apply("\u{3b1}\u{345}\u{301}\u{3b2}", std::slice::from_ref(&entry), &ANY, false).text.starts_with("альфа-йота"));
+        // and the plain tokens of a run with marks are still looked up: a rule for `e` matches `e` + U+0301 as before
+        let plain = e("word", "e", "е");
+        assert_eq!(apply("e\u{301}", std::slice::from_ref(&plain), &ANY, false).text, "е\u{301}");
+    }
+
+    #[test]
+    fn a_rule_written_with_a_folding_mark_is_found_through_its_folded_hint() {
+        // `α` + U+0345 COMBINING GREEK YPOGEGRAMMENI and `αι` are one word to the case-insensitive expression: the mark
+        // folds to iota. The hint stored for the index must be that folded word, not the plain run that stops at the mark,
+        // or the rule is excluded from candidates before its expression runs.
+        let entry = e("word", "\u{3b1}\u{345}", "альфа-йота");
+        assert_eq!(apply("\u{3b1}\u{3b9}", std::slice::from_ref(&entry), &ANY, false).text, "альфа-йота");
+        assert_eq!(counts("\u{3b1}\u{3b9}", std::slice::from_ref(&entry)), [("\u{3b1}\u{345}".to_string(), 1)]);
+        // the written form still matches, and both forms select the same rule
+        assert_eq!(apply("\u{3b1}\u{345}", std::slice::from_ref(&entry), &ANY, false).text, "альфа-йота");
+        // the index hint is the folded word too: the plain run would end at the mark and never be looked up
+        assert_eq!(first_word(&entry), Some("\u{3b1}\u{3b9}".to_string()));
+    }
+
+    #[test]
+    fn a_letter_whose_case_folds_to_two_letters_is_still_found() {
+        // `ᾀ` and `ᾈ` have two-letter uppercase expansions while the case-insensitive expression matches both: the folded
+        // word is no safe hint, so the rule is checked on every text instead of being skipped
+        let entry = e("word", "ᾀ", "альфа");
+        assert_eq!(apply("ᾈ", std::slice::from_ref(&entry), &ANY, false).text, "альфа");
+        assert_eq!(counts("ᾈ", std::slice::from_ref(&entry)), [("ᾀ".to_string(), 1)]);
+    }
+
+    #[test]
+    fn a_rule_with_a_dotted_capital_is_found_before_lowercasing_moves_the_letters() {
+        // `İ` lowercases to `i` and a combining dot: lowercasing the text before splitting it would cut the word there
+        let mut exact = e("word", "İstanbul", "Стамбул");
+        exact.case_sensitive = true;
+        assert_eq!(apply("İstanbul", std::slice::from_ref(&exact), &ANY, false).text, "Стамбул");
+        assert_eq!(counts("İstanbul", std::slice::from_ref(&exact)), [("İstanbul".to_string(), 1)]);
     }
 
     #[test]
