@@ -495,6 +495,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
           <>
             {backendTabs("tts_backend")}
             {variantPicker("Higgs Audio v3", ["higgs", "higgs-q6_k", "higgs-q4_k_m"])}
+            <HiggsModel path={selv("higgs_model")} onSave={(value) => setSel("higgs_model", value)} onClear={() => setSel("higgs_model", "none")} />
             {rowOf("drama3")}
             {get("drama3") && <>
               <p className="text-[11px] text-[var(--color-muted)] px-1">{t("settings.dramaNote")}</p>
@@ -646,6 +647,31 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
         })}
       </>)}
       </div>)}
+    </div>
+  );
+}
+
+/** A Higgs model with its LoRA merged offline; the engine cannot merge an adapter at run time. */
+function HiggsModel({ path, onSave, onClear }: {
+  path: string;
+  onSave: (path: string) => void;
+  onClear: () => void;
+}) {
+  const { t } = useTranslation();
+  const chosen = path && path !== "none" ? path : "";
+  const [draft, setDraft] = useState(chosen);
+  const apply = () => { if (draft.trim()) onSave(draft.trim()); };
+  return (
+    <div className="px-2.5 py-2 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)] space-y-1.5">
+      <div className="text-[12px] font-medium truncate">{t("settings.higgsModel")} <Hint text={t("settings.higgsModelHint")} /></div>
+      <div className="flex items-center gap-1.5">
+        <input value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") apply(); }}
+          placeholder={t("settings.higgsModelPlaceholder")} spellCheck={false}
+          className="min-w-0 flex-1 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[11px] mono focus:border-[var(--color-accent)] focus:outline-none" />
+        <button onClick={apply} disabled={!draft.trim()}
+          className="shrink-0 px-2 py-1 rounded-md border border-[var(--color-border)] text-[11px] hover:border-[var(--color-accent)] disabled:opacity-40">{t("settings.higgsModelApply")}</button>
+        {chosen && <button onClick={onClear} className="shrink-0 px-2 py-1 rounded-md border border-[var(--color-border)] text-[11px] hover:border-[var(--color-accent)]">{t("settings.higgsModelClear")}</button>}
+      </div>
     </div>
   );
 }
