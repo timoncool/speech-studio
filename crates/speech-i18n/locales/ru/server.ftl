@@ -574,7 +574,8 @@ render-done = готово -> { $path }
 render-dub-audio-done = дуб-аудио готово
 render-synth-thread-ended = поток синтеза завершился без результата
 render-synth-timeout = { $engine }: таймаут синтеза >{ $seconds }с — отменён, движок свободен
-render-engine-stuck = { $engine }: синтез не отменяется >{ $seconds }с — рендер прерван (движок завис в DLL)
+render-engine-stuck = { $engine }: DLL не ответила на отмену. Рендер прерван. С начала синтеза прошло { $seconds } с.
+render-drama-previous-call = Предыдущий синтез Drama 3 всё ещё выполняется в DLL. Дождитесь его завершения или перезапустите Speech Studio.
 render-higgs-gpu-old = Локальный голос Higgs не запустится на { $card }: ему нужна NVIDIA начиная с Turing (compute capability { $min }, GTX 16 и RTX 20 и новее). Выберите голос «Google · напрямую» или «Через OpenRouter».
 render-higgs-driver-old = Локальному голосу Higgs нужен драйвер NVIDIA { $min } или новее, а стоит старее: { $card }. Обновите драйвер или выберите голос «Google · напрямую» или «Через OpenRouter».
 render-higgs-no-gpu = Локальному голосу Higgs нужна видеокарта NVIDIA с CUDA, а её не нашлось ({ $card }). Выберите голос «Google · напрямую» или «Через OpenRouter».
@@ -811,7 +812,6 @@ llm-not-ready = llama-server не поднялся за { $secs } с (порт {
 llm-no-gpu-device = локальной Gemma нужна видеокарта, а сборка llama.cpp не видит ни одной ({ $detail }). Выберите для помощника по сценарию локальный сервер, OpenRouter или агента в «Настройки → Модели» либо проверьте драйвер видеокарты.
 llm-http = запрос к модели не прошёл: { $error }
 llm-api = API модели: { $error }
-llm-unreachable = нет связи с { $host }: проверьте интернет или укажите прокси в Настройки → Сеть ({ $error })
 llm-rejected = API модели отверг запрос ({ $status }): { $body }
 llm-empty-answer = модель { $model } вернула пустой ответ (без причины)
 llm-empty-answer-reason = модель { $model } вернула пустой ответ (finish_reason={ $reason })
@@ -987,15 +987,6 @@ voice-design-missing = Модель дизайна голоса Qwen3-TTS VoiceD
 voice-designing = Создаю голос по описанию: { $n } из { $total }
 voice-design-gone = Этих кандидатов уже нет: создайте голос заново.
 voice-design-empty = Опишите голос и напишите образец текста.
-voice-transfer-language = Выберите язык, который поддерживает Qwen3-TTS.
-voice-transfer-text = Введите образец текста с буквами или цифрами длиной до { $max } знаков.
-voice-transfer-model = Установите модель клонирования Qwen3-TTS Base для выбранной квантизации в разделе «Настройки → Модели».
-voice-transfer-preparing = Подготавливаю исходный голос
-voice-transfer-generating = Создаю речь на выбранном языке
-voice-transfer-finishing = Подготавливаю звук для прослушивания
-voice-transfer-gone = Этот образец больше недоступен. Создайте его заново.
-voice-transfer-name = Введите имя хотя бы с одной буквой или цифрой.
-voice-transfer-name-taken = Голос «{ $name }» уже есть. Выберите другое имя.
 voice-design-name = Голос по описанию
 setup-comp-qwen3-tts-design-name = Qwen3-TTS VoiceDesign (дизайн голоса)
 setup-comp-qwen3-tts-design-purpose = Голос по текстовому описанию — пол, возраст, тембр, манера: несколько кандидатов, лучший сохраняется в библиотеку как реф
@@ -1003,6 +994,10 @@ voice-bad-audio = «{ $name }» — не тот звуковой файл: ст�
 voice-default-name = Мой голос
 voice-lang-needs-whisper = «{ $name }» на языке, которого Parakeet не знает ({ $lang }): такой текст распознаёт CrisperWhisper. Скачайте CrisperWhisper в Настройки → Модели → Распознавание речи.
 voice-no-words = У «{ $name }» ещё нет таймингов слов: сначала распознайте текст рефа.
+voice-ref-original-missing = Для этого голоса исходная запись не сохранена.
+voice-ref-source-changed = Запись изменилась. Найдите фрагменты референса заново.
+voice-ref-selection-missing = Подбор референса недоступен или фрагмент не выбран.
+voice-ref-jev-progress = Jev прослушивает фрагмент { $current } из { $total }.
 
 ## Speech
 tts-defective = Голос выходил испорченным во всех попытках ({ $defects }): попробуйте другой голос, текст короче или температуру ниже.
@@ -1046,6 +1041,12 @@ speechproj-asset-damaged = { $path } в файле проекта поврежд
 speech-subs-empty = В { $name } не нашлось реплик с таймингом (читаются SRT, VTT и ASS)
 book-unknown-format = { $name }: книги читаются из EPUB, FB2, PDF, DOCX, HTML, MD и TXT
 book-empty = В { $name } не нашлось текста
+book-import-cancelled = Импорт книги отменён
+book-import-active = Этот импорт книги уже выполняется
+book-import-missing = Этот импорт книги уже завершился
+book-import-committing = Сохранение началось. Дождитесь окончания импорта
+book-invalid-selection = Выберите доступные главы без повторов
+book-no-spoken-text = В выбранных главах нет текста для озвучки
 book-damaged = Файл книги повреждён или не то, что сказано в его имени: { $detail }
 speech-chapter-n = Глава { $n }
 export-save-as = Сохранить как
@@ -1106,8 +1107,6 @@ setup-comp-transcribe-engine-purpose = Движок распознавания t
 setup-comp-transcribe-engine-cpu-purpose = Движок распознавания transcribe.cpp на процессоре, для компьютера без NVIDIA: Parakeet Ultra, определение языка и Nemotron 3.5 в живом разговоре, медленнее
 setup-comp-transcribe-engine-vulkan-purpose = Движок распознавания transcribe.cpp на Vulkan, для видеокарты AMD или Intel и NVIDIA, на которой не идёт CUDA 13: Parakeet Ultra, определение языка и Nemotron 3.5 в живом разговоре
 setup-comp-asr-gguf-nemotron-purpose = Nemotron 3.5: 28 языков с пунктуацией, включая русский, китайский и японский (NVIDIA)
-setup-comp-asr-gguf-gigaam-v4-purpose = GigaAM v4: русский с пунктуацией, самый точный на русской речи (Сбер)
-setup-comp-asr-gguf-gigaam-multilingual-purpose = GigaAM Multilingual v2: 21 язык с пунктуацией, включая русский, языки Средней Азии и Кавказа (Сбер)
 render-defect-clipping = клиппинг
 render-defect-click = щелчок в конце
 director-failed = модель-режиссёр не ответила: { $error }
@@ -1190,6 +1189,8 @@ media-bad-bits = разрядность { $bits } бит не подходит �
 media-bad-kbps = битрейт { $kbps } кбит/с не подходит для { $format } (MP3, OGG, M4A: от 64 до 320)
 speech-own-ref-missing = нет файла своего рефа { $file } в папке refs проекта — загрузите реф заново
 speech-own-ref-no-file = не пришёл файл рефа
+speech-recording-edited = Блок изменился в другом окне, пока запись загружалась: ничего не сохранено. Попробуйте ещё раз.
+speech-recording-no-text = В записи не удалось распознать ни слова, и текст блока остался бы пустым: ничего не сохранено. Запишите разборчивее или введите текст заранее.
 speech-no-block = в проекте нет блока { $id }
 director-no-tags = у движка { $engine } нет тегов экспрессии — расставлять нечего
 director-enriching = Режиссёр расставляет теги: часть { $n } из { $total }
@@ -1244,6 +1245,7 @@ speech-ab-two = Для слепого сравнения нужны ровно �
 speech-ab-engine = Движок { $engine } не годится для сравнения: нужен известный локальный движок (облачные стоят денег).
 speech-ab-side = Озвучиваю вариант { $n } из 2…
 speech-fix-no-take = У блока нет дубля, который можно починить: сначала озвучьте его.
+speech-fix-changed = Блок изменился, пока готовилась починка: дубль оставлен как был, запустите починку ещё раз.
 speech-fix-sentence = Переозвучиваю фразу { $n }…
 speech-restore-gone = Проекта нет в корзине: её очистили или он удалён не отсюда.
 speech-restore-finder = На macOS удалённый проект возвращают из Корзины в Finder: выберите его там и нажмите «Вернуть».
@@ -1267,6 +1269,7 @@ acpp-no-model = Модель «{ $model }» движка audio.cpp не скач
 acpp-error = движок audio.cpp: { $error }
 acpp-out-of-memory = Движку audio.cpp не хватило видеопамяти: выберите более лёгкий квант Higgs в «Настройки → Модели», сократите блок или закройте программы, которые занимают видеокарту ({ $error })
 acpp-no-device = На этом компьютере нет устройства, выбранного для движка audio.cpp: выберите другое устройство для озвучки или распознавания в «Настройки → Модели» ({ $error })
+acpp-unload-not-started = Движок audio.cpp не освободил память предыдущей модели: другая модель может не загрузиться ({ $error })
 update-reason-transcribe-own-ggml = Распознавание больше не падает после озвучки Qwen3-TTS: библиотеки движка получили свои имена
 update-reason-newer = Новая версия
 bench-no-timings = Замеров ещё нет: сначала проведите разговор в Live, затем измеряйте.
@@ -1280,15 +1283,74 @@ role-unknown = Роли «{ $id }» нет в папке ролей.
 role-none = Роль не выбрана: сначала выберите её в Live.
 role-review-no-lines = В этой роли от человека пока ничего не услышано: сначала проведите разговор, потом просите разбор.
 
-speech-recording-edited = Блок изменился в другом окне, пока запись загружалась: ничего не сохранено. Попробуйте ещё раз.
-speech-recording-no-text = В записи не удалось распознать ни слова, и текст блока остался бы пустым: ничего не сохранено. Запишите разборчивее или введите текст заранее.
+render-voxcpm-missing = VoxCPM2 выбран, но не скачан: скачайте его в «Модели» (озвучка) или выберите другой движок.
+render-voxcpm-load-failed = VoxCPM2 не загрузился: { $error }
+render-voxcpm-model-missing = VoxCPM2 не скачан ({ $path }): скачайте его в «Настройки → Модели → Озвучка».
+render-voxcpm-needs-voice = VoxCPM2 клонирует голос: выберите голос роли (клон) или другой движок озвучки.
+setup-comp-voxcpm-purpose = Мультиязычный голос без токенизатора (30 языков) с клонированием по короткому образцу, 48 кГц; альтернативный движок озвучки.
+render-voxcpm-lora-missing = LoRA-адаптер VoxCPM2 не годится ({ $path }): укажите в «Настройки → Модели → Озвучка» папку с lora_weights.safetensors и lora_config.json или поставьте «none».
+
 speech-fragment-no-take = У блока нет дубля, куда вставить фразу: сначала озвучьте блок.
 speech-fragment-checking = Проверяю дубль на слух, чтобы найти слова…
 speech-fragment-voicing = Озвучиваю фразу…
 speech-fragment-no-words = В дубле нет времён слов, чтобы поставить по ним фразу: сначала проверьте дубль на слух, потом озвучьте фразу.
-speech-fragment-shared-word = Проверка услышала выделенные знаки как одно слово: выделите слово целиком.
-speech-fragment-context = Чтение фразы зависит от текста вокруг неё: озвучьте блок целиком.
 speech-fragment-empty = Фраза пуста.
 speech-fragment-bad-range = Выделите фразу в тексте блока.
+render-higgs-model-custom-missing = Своя модель Higgs из «Настройки → Модели → Озвучка» не годится ({ $path }): нужна папка с одним .gguf, config.json и tokenizer.json, или «none» — вернуться к скачанным квантам.
+setup-comp-fish-audio-purpose = Пакетная озвучка на CUDA с сохранением кодов голосовых образцов (Fish Audio Research License).
+setup-comp-qwen-audio-jev-purpose = Вопросы к аудио, классификация и оценки (CC BY-NC-SA 4.0).
+audio-tools-missing = Установите { $model } в разделе «Настройки → Модели».
+audio-tools-fish-cuda = Для пакетной озвучки Fish Audio нужна сборка CUDA.
+audio-tools-fish-invalid = Введите от одного до четырёх непустых текстов длиной до 1200 символов каждый.
+audio-tools-question-invalid = Введите вопрос длиной не более 600 символов.
+audio-tools-criteria-invalid = Введите от 2 до { $max } разных меток или уровней длиной до 120 символов.
+audio-tools-fish-transcript = Добавьте расшифровку к образцу «{ $name }» перед использованием в Fish Audio.
+audio-tools-form-invalid = Передайте один аудиофайл и параметры анализа.
+audio-tools-duration = Выберите запись длительностью до 60 секунд.
+audio-tools-no-decision = Модель не вернула результат аудиоанализа.
+audio-tools-event-too-large = Событие audio.cpp превысило предел размера ответа.
+audio-tools-stream-incomplete = Поток audio.cpp оборвался до завершения.
+director-review-changed = Проект или дубли изменились. Обновите сравнение или отчёт.
+director-review-no-reference = Утвердите сохранённый дубль перед сравнением.
+director-review-no-candidate = Выберите другой сохранённый дубль для сравнения.
+director-review-request = Выберите существующие блоки и соседние стыки. Допустимы порог от 0 до 100% и до 16 стыков.
+director-review-preparing = Подготовка голосового монтажа
+director-review-listening = Проверка стыков через Jev Tiny
+
+director-annotations-mark-invalid = Укажите корректный диапазон одной главы и допустимый целевой темп.
+director-annotations-reference-invalid = Выберите сохранённый утверждённый дубль с таймингами слов.
+director-annotations-mark-overlap = Целевой темп пересекается с другой меткой. Отредактируйте существующую метку.
+director-annotations-issue-missing = Замечание больше не существует.
+director-annotations-status-invalid = Выберите допустимое состояние замечания.
+director-review-baseline-audio = Аудио контрольной версии недоступно или изменилось.
+director-annotations-join-invalid = Выберите один соседний стык в главе метки для намеренной паузы.
+director-review-context-long = Сравнение с соседними репликами длиннее пяти минут. Выберите режим отдельной реплики.
+
+speech-fragment-shared-word = Проверка услышала выделенные знаки как одно слово: выделите слово целиком.
+speech-fragment-context = Чтение фразы зависит от текста вокруг неё: озвучьте блок целиком.
 speech-fragment-stale = Дубль озвучен для другого текста: сначала озвучьте блок заново.
 speech-fragment-edited = Блок изменился в другом окне, пока фраза озвучивалась: ничего не изменено. Озвучьте фразу заново.
+
+llm-unreachable = нет связи с { $host }: проверьте интернет или укажите прокси в Настройки → Сеть ({ $error })
+
+voice-transfer-language = Выберите язык, который поддерживает Qwen3-TTS.
+
+voice-transfer-text = Введите образец текста с буквами или цифрами длиной до { $max } знаков.
+
+voice-transfer-model = Установите модель клонирования Qwen3-TTS Base для выбранной квантизации в разделе «Настройки → Модели».
+
+voice-transfer-preparing = Подготавливаю исходный голос
+
+voice-transfer-generating = Создаю речь на выбранном языке
+
+voice-transfer-finishing = Подготавливаю звук для прослушивания
+
+voice-transfer-gone = Этот образец больше недоступен. Создайте его заново.
+
+voice-transfer-name = Введите имя хотя бы с одной буквой или цифрой.
+
+voice-transfer-name-taken = Голос «{ $name }» уже есть. Выберите другое имя.
+
+setup-comp-asr-gguf-gigaam-v4-purpose = GigaAM v4: русский с пунктуацией, самый точный на русской речи (Сбер)
+
+setup-comp-asr-gguf-gigaam-multilingual-purpose = GigaAM Multilingual v2: 21 язык с пунктуацией, включая русский, языки Средней Азии и Кавказа (Сбер)

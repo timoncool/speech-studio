@@ -1,18 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowLeft, BookOpen, BookUp, ChartGantt, Check, CopyPlus, Download, Drama, FileText, History, ListOrdered, Loader2, MessagesSquare, PenLine, Play, Redo2, Search, Settings2, Sparkles, SpellCheck, Square, Trash2, Undo2, Users, Wand2, Wrench, X, ListChecks } from "lucide-react";
-import { api, ApiError, JobCancelledError } from "../../lib/api";
+import { ArrowLeft, BookOpen, BookUp, ChartGantt, Check, CopyPlus, Download, Drama, FileText, History, ListOrdered, Loader2, MessagesSquare, PenLine, Play, Redo2, Search, Settings2, Sparkles, SpellCheck, Square, Trash2, Undo2, Users, Wand2, Wrench, X, ListChecks, Scale } from "lucide-react";
+import { api, ApiError, BASE } from "../../lib/api";
 import type { VoiceAge, VoiceGender } from "../../lib/api";
-import { activeTake, engineOf, fxOf, newId, VOICE_FX, spliceChars, SPEAKER_TINTS, speechApi, stressDoubts, voiceOf, type Block, type BlockState, type Take, type SpeechProject, type QueuedSynth, type StressWord, type BookPreview } from "../../lib/speech";
+import { activeTake, engineOf, fxOf, newId, VOICE_FX, spliceChars, SPEAKER_TINTS, speechApi, stressDoubts, voiceOf, type Block, type BlockState, type SpeechProject, type QueuedSynth, type StressWord, type BookPreview } from "../../lib/speech";
 import { openSettings } from "../../lib/settingsNav";
 import { useSpeechProject } from "../../lib/useSpeechProject";
 import BookImport from "./BookImport";
 import { sentenceAt, wordAt, wordTimes } from "../../lib/readAlong";
-import { useLivePlayback } from "../../lib/livePlayback";
+import { stopLivePlayback, useLivePlayback } from "../../lib/livePlayback";
 import { LAYER_OPENED, coveringLayerOpen, useEscapeLayer } from "../../lib/escape";
 import { useEngines } from "../../lib/engines";
 import { followJob } from "../../lib/followJob";
-import { errorText } from "../../lib/voices";
+import { errorText, targetReferenceLanguage, useVoices } from "../../lib/voices";
+import { directorApi, type AcceptedTake, type DirectorReport } from "../../lib/directorReview";
 import { named } from "../../lib/a11y";
 import EditorMore from "../EditorMore";
 import StepBar from "./StepBar";
@@ -21,7 +22,7 @@ import EngineAB from "./EngineAB";
 import QualityReport, { QualityButton } from "./QualityReport";
 import OwnParams from "./OwnParams";
 import { useSimpleMode } from "../../lib/simpleMode";
-import { useVoices } from "../../lib/voices";
+import type { BlockVoiceVariants } from "./VoiceVariants";
 import { comboOf, matches, modalOpen, typingIn, unclaimedDelete, useShortcuts } from "../../lib/shortcuts";
 import { currentUiZoom, menuPlacement } from "../../lib/uiScale";
 import DirectorAsk from "./DirectorAsk";
@@ -31,6 +32,7 @@ import Transport, { type TransportBlock } from "./Transport";
 import { RATES } from "./rates";
 import { useStore } from "../../store";
 import { usePublishEditor } from "../../lib/editorBridge";
+import { safeNumeralUpdates, type NumeralRequestBlock } from "../../lib/numerals";
 import ErrorNote from "../ErrorNote";
 import RecastDialog from "./RecastDialog";
 import { CLOUD_ENGINE_NAMES, askCloud, askDirector } from "../../lib/cloudConsent";
@@ -43,19 +45,25 @@ import LazyBlock from "./LazyBlock";
 /** Where the settings mend what keeps voicing from starting, by the studio's code for it. */
 const NOT_READY_SETTINGS: Record<string, string> = { no_key: "cloud:key", model_missing: "models", no_device: "models" };
 import { LAZY_FROM, showBlockRow } from "./blockRows";
+import { timelineOf, pauseAfter, pausePosition, seekProject } from "../../lib/transportTimeline";
+import { runCovers } from "../../lib/synthRun";
+import { playbackModel, stepTarget } from "../../lib/playbackSession";
+import { changedBlocks, editsAfter, withLiveBlocks } from "../../lib/autoplaySnapshot";
+import { QUEUE_POLL_MS, audibleHead, dropSkipped, handlePlaybackFailure, pauseLeftNow, queueMove, startPause, type PauseWait } from "../../lib/playbackQueue";
+import { readContinuous, writeContinuous } from "../../lib/continuousPlayback";
 import { STATUS_FILTERS, visibleBlocks, type ReviewFilter, type StatusFilter } from "../../lib/blockFilter";
 import { chapterVoiceEngine, chapterVoiceOf, duplicateBlocks, insertBlock, removeBlocks, setChapterVoice } from "../../lib/blockEdits";
-import { timelineOf, pauseAfter, pausePosition, seekProject } from "../../lib/transportTimeline";
-import { runCovers, playbackModel, skipTarget, QUEUE_POLL_MS, dropSkipped, pauseLeftNow, queueMove, startPause, type PauseWait } from "../../lib/playbackQueue";
-import { changedBlocks, withLiveBlocks, readContinuous, writeContinuous } from "../../lib/continuousPlayback";
+import { cancelRowRelease, retainedAlive, rowContainsFocus, scheduleRowRelease, watchRowRelease } from "../../lib/rowRetention";
 import VoicePicker from "./VoicePicker";
 import ProjectSettings from "./ProjectSettings";
-import FragmentRevoice from "./FragmentRevoice";
 import ProjectTextDialog from "./ProjectTextDialog";
+import FragmentRevoice from "./FragmentRevoice";
 import ExportDialog from "./ExportDialog";
 import DictionaryDialog from "./DictionaryDialog";
 import SearchReplace from "./SearchReplace";
 import ProjectTimeline, { type Montage, type OverlapChoice } from "./ProjectTimeline";
+import DirectorReviewPanel from "./DirectorReviewPanel";
+import DirectorCompare from "./DirectorCompare";
 import MusicDialog from "./MusicDialog";
 import EngineSelect from "./EngineSelect";
 import HistoryDialog from "./HistoryDialog";
@@ -86,13 +94,14 @@ function locate(p: SpeechProject, id: string): [number, number] | null {
   return null;
 }
 
-const WIDE = "(min-width: 1280px)";
-/** The stored row-retention list prunes ids whose blocks were deleted (the Delete key handler runs before it is declared). */
-const FORGET_ROWS = "speech:forget-rows";
 /** A slider drag sends many moments: a seek restarts the take it lands in, so the player follows the latest one only. */
 const SEEK_THROTTLE_MS = 120;
 /** The inter-block pause is waited in slices of this length, so holding it can keep the part that is left. */
 const GAP_SLICE_MS = 250;
+
+const WIDE = "(min-width: 1280px)";
+/** The stored row-retention list prunes ids whose blocks were deleted (the Delete key handler runs before it is declared). */
+const FORGET_ROWS = "speech:forget-rows";
 /** Whether the window is wide enough for the block panel to stand beside the list. */
 function useWide(): boolean {
   return useSyncExternalStore((change) => {
@@ -109,16 +118,21 @@ function pausedBeforeStart(e: unknown): boolean {
 
 export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: () => void }) {
   const { t, i18n } = useTranslation();
-  const { project, error, saving, edit, undo, redo, canUndo, canRedo, flush, flushStrict, reload, replace } = useSpeechProject(pid);
+  // Undo/Redo and every direct edit replace the project without a block action, so the before/after pair is reported
+  // through a ref that the editor fills once its tracking state is declared: a local change the run must see, while a
+  // job's reload never passes through the local edit path.
+  const localChange = useRef<((before: SpeechProject, after: SpeechProject) => void) | null>(null);
+  const onLocalChange = useCallback((before: SpeechProject, after: SpeechProject) => { localChange.current?.(before, after); }, []);
+  const { project, error, saving, edit, undo, redo, canUndo, canRedo, flush, flushStrict, reload, refresh, replace } = useSpeechProject(pid, onLocalChange);
   const [job, setJob] = useState<{ id: string; ids: string[] | null; suffix?: string[] | null; forced?: boolean } | null>(null);
-  const [stoppingJob, setStoppingJob] = useState<string | null>(null);
   const latestProject = useRef(project);
   const latestJob = useRef(job);
   // A run asked for here whose job has not reached setJob yet: the queue must wait for it instead of reading its
   // unvoiced head as the end of the queue.
   const runPending = useRef(false);
+  const savingNow = useRef(saving);
   // The revision-neutral snapshot the completion autoplay read: the queue plays its remaining blocks from it while the
-  // editor's own copy may still be behind the takes the run wrote.
+  // editor's own copy may still be behind the takes the run wrote, and the copy it was read against.
   const autoplayFresh = useRef<SpeechProject | null>(null);
   // The same snapshot as render state: the transport's own scale and the seek resolve from the data the queue plays.
   const [autoplayView, setAutoplayView] = useState<SpeechProject | null>(null);
@@ -129,7 +143,16 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   // the edited blocks through this ref so they play the same reconciled model the transport shows.
   const editedIdsRef = useRef(editedIds);
   useEffect(() => { editedIdsRef.current = editedIds; }, [editedIds]);
-  useEffect(() => { latestProject.current = project; latestJob.current = job; }, [project, job]);
+  // The local edits the reader makes, numbered so a voicing run can tell the edits it must ride along from the takes its
+  // own reloads bring: only a local edit is numbered here. The before/after pair comes from the shared edit/history path,
+  // so an edit made through any dialog or bulk action is numbered too. The count is a reference: an overlapping run's
+  // early return must not switch the tracking off while another run is still awaiting its job or completion read.
+  const localEditSeq = useRef(0);
+  const localEdits = useRef(new Map<string, number>());
+  // How many voicing runs are outstanding: the numbering is needed while one is, or while its snapshot owns playback.
+  // Ordinary editing before a run is flushed before the completion read, so it does not have to walk the book for it.
+  const trackedRuns = useRef(0);
+  useEffect(() => { latestProject.current = project; latestJob.current = job; savingNow.current = saving; }, [project, job, saving]);
   // The player's setting is read before the editor's error state: a window whose storage refuses the read says why in
   // that state, and the setting then lasts for the session rather than being quietly off.
   const [storedContinuous] = useState(() => readContinuous(() => window.localStorage));
@@ -145,23 +168,58 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const [found, setFound] = useState<{ re: RegExp | null; current: string | null }>({ re: null, current: null });
   const onFound = useCallback((re: RegExp | null, current: string | null) => setFound({ re, current }), []);
   // стабильная ссылка для окна словаря: новый колбэк на каждый рендер — лишняя зависимость его эффектов
-  const onDictionarySaved = useCallback(() => { void flush(); }, [flush]);
+  const onDictionarySaved = useCallback(() => { refresh(); }, [refresh]);
   const [timelineOpen, setTimelineOpen] = useState(false);
+  const [directorOpen, setDirectorOpen] = useState(false);
+  const [directorReport, setDirectorReport] = useState<DirectorReport | null>(null);
+  const [directorReload, setDirectorReload] = useState(0);
+  const [projectSaved, setProjectSaved] = useState(0);
+  const wasSaving = useRef(false);
+  const [directorTempo, setDirectorTempo] = useState<string | null>(null);
+  const [directorCompare, setDirectorCompare] = useState<{ block: string; baselineChapter?: string } | null>(null);
+  const directorPreview = useRef<HTMLAudioElement | null>(null);
+  useEffect(() => {
+    if (wasSaving.current && !saving) setProjectSaved((n) => n + 1);
+    wasSaving.current = saving;
+  }, [saving]);
+  useEffect(() => {
+    if ((!directorOpen && !timelineOpen) || saving) return;
+    let alive = true;
+    directorApi.report(pid).then((value) => { if (alive) setDirectorReport(value); }, (e: unknown) => {
+      if (alive) { setDirectorReport(null); setJobError(errorText(e)); }
+    });
+    return () => { alive = false; };
+  }, [pid, directorOpen, timelineOpen, directorReload, saving]);
+  const refreshDirector = useCallback(() => setDirectorReload((n) => n + 1), []);
+  const openDirectorCompare = useCallback((block: string, baselineChapter?: string) => {
+    setDirectorCompare({ block, ...(baselineChapter ? { baselineChapter } : {}) });
+    setDirectorOpen(true);
+  }, []);
+  const playDirectorJoin = useCallback((url: string) => {
+    directorPreview.current?.pause();
+    const player = new Audio(BASE + url);
+    player.volume = 1;
+    directorPreview.current = player;
+    void player.play().catch((e: unknown) => setJobError(errorText(e)));
+  }, []);
   const [musicOpen, setMusicOpen] = useState(false);
   const [history, setHistory] = useState(false);
   const [castOpen, setCastOpen] = useState(false);
   const simple = useSimpleMode();
   const keys = useShortcuts();
   const { listing: library } = useVoices();
-  // the character's variants (angry, whispering) a block can speak with, from the voice it gets from its speaker
-  const variantsFor = (b: Block): { base: string; inherited: string | null; list: { name: string; variant: string }[] } | null => {
-    if (!project) return null;
-    const inherited = (project.settings.one_voice ? null : project.cast[b.speaker]) || project.settings.voice || null;
+  const variantsFor = (b: Block): BlockVoiceVariants | null => {
+    if (!project || project.settings.one_voice || !library) return null;
     const own = voiceOf(project, b);
     if (!own) return null;
-    const base = library?.voices.find((v) => v.name === own)?.card.variant_of || own;
-    const list = (library?.voices ?? []).filter((v) => v.card.variant_of === base).map((v) => ({ name: v.name, variant: v.card.variant }));
-    return list.length ? { base, inherited, list } : null;
+    const baseName = library.voices.find((v) => v.name === own)?.card.variant_of || own;
+    const list = library.voices.filter((v) => v.card.variant_of === baseName);
+    return list.length ? {
+      baseName,
+      base: library.voices.find((v) => v.name === baseName),
+      inherited: voiceOf(project, { ...b, voice: null }),
+      list,
+    } : null;
   };
   const [exported, setExported] = useState(false);
   const [linting, setLinting] = useState(false);
@@ -178,7 +236,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
         const { job_id } = await speechApi.castChapter(pid, c.id);
         await followJob(job_id, "cast");
       }
-    } catch (e) { if (!(e instanceof JobCancelledError)) setJobError(errorText(e)); } finally { setCasting(false); }
+    } catch (e) { setJobError(errorText(e)); } finally { setCasting(false); }
   };
   const [enriching, setEnriching] = useState(false);
   const [shownReview, setShownReview] = useState<ReviewFilter>("all");
@@ -195,7 +253,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       await flush();
       const { job_id } = await speechApi.enrich(pid, ids, mode);
       setEnriched({ ...((await followJob(job_id, "enrich")) as { changes: EnrichChange[]; refused: number }), mode });
-    } catch (e) { if (!(e instanceof JobCancelledError)) setJobError(errorText(e)); } finally { setEnriching(false); }
+    } catch (e) { setJobError(errorText(e)); } finally { setEnriching(false); }
   };
   const [asking, setAsking] = useState<{ mode: "extend" | "rewrite"; error: string | null } | null>(null);
   /** The director asked inside the project: the script's next lines are added after the last block, the chosen blocks
@@ -224,7 +282,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
         });
       }
       setAsking(null);
-    } catch (e) { if (!(e instanceof JobCancelledError)) setAsking({ mode, error: errorText(e) }); } finally { setEnriching(false); }
+    } catch (e) { setAsking({ mode, error: errorText(e) }); } finally { setEnriching(false); }
   };
   // The selected blocks that still exist: a whole-text replacement made by another window or an agent reloads the
   // chapters under this one, and the removed ids must not stay and act on the new list.
@@ -233,9 +291,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const selected = selectedIds.filter((id) => liveBlockIds.has(id));
   const [recast, setRecast] = useState<{ speaker: string; to: string | null } | null>(null);
   const [anchor, setAnchor] = useState<string | null>(null);
-  const [fragment, setFragment] = useState<string | null>(null);
-  const [textDialog, setTextDialog] = useState(false);
   const [menu, setMenu] = useState<{ left: number; top: number; id: string } | null>(null);
+  const [textDialog, setTextDialog] = useState(false);
+  const [fragment, setFragment] = useState<string | null>(null);
   // The player runs the book as one when asked: blocks with the project pauses between them, on one scale.
   const [continuous, setContinuous] = useState(storedContinuous.on);
   const lastPlayedId = useRef<string | null>(null);
@@ -257,6 +315,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const [notes, setNotes] = useState<Record<string, { text: string; words: StressWord[] }>>({});
   const [stressing, setStressing] = useState<string[] | null>(null);
   const [stressMissing, setStressMissing] = useState(false);
+  const [spellingNumerals, setSpellingNumerals] = useState(false);
   const audio = useRef<HTMLAudioElement | null>(null);
   const volume = useRef(1);
   const rate = useRef(1);
@@ -271,7 +330,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      if (matches(e, "search")) { e.preventDefault(); setSearching(true); return; }
+      if (matches(e, "search")) { e.preventDefault(); setMenu(null); setSearching(true); return; }
       if (typingIn(e.target)) return;
       if (matches(e, "undo")) { e.preventDefault(); undo(); }
       else if (matches(e, "redo") || comboOf(e) === "Ctrl+Y") { e.preventDefault(); redo(); }
@@ -320,7 +379,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
   }, [selected, edit, project]);
-  useEffect(() => () => { audio.current?.pause(); }, []);
+  useEffect(() => () => { audio.current?.pause(); audio.current = null; directorPreview.current?.pause(); }, []);
   // A voicing run followed after the editor went away must not start a sound no transport can stop.
   const mounted = useRef(true);
   useEffect(() => {
@@ -398,6 +457,12 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     () => timelineOf(transportBlocks, { pause_same_ms: playbackProject?.settings.pause_same_ms ?? 300, pause_switch_ms: playbackProject?.settings.pause_switch_ms ?? 600 }, continuous),
     [transportBlocks, playbackProject?.settings.pause_same_ms, playbackProject?.settings.pause_switch_ms, continuous],
   );
+  // The take actually sounding: an A/B audition can make it different from the block's active take, and the player's clock
+  // and the project slider then follow that recording, not the one the scale was built from.
+  const soundingTake = playing ? playbackBlocks.find((b) => b.id === playing)?.takes.find((tk) => tk.n === playingTake) ?? null : null;
+  const sounding = soundingTake
+    ? { from: soundingTake.cut ? soundingTake.cut[0] : 0, span: soundingTake.cut ? Math.max(0, soundingTake.cut[1] - soundingTake.cut[0]) : soundingTake.duration }
+    : null;
   const toggleContinuous = () => {
     pauseLeft.current = null;
     const next = !continuous;
@@ -420,6 +485,8 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     queueNow.current = queue;
     timelineNow.current = timeline;
   });
+  // The read snapshot stops serving the queue when the reader changes what a queued block sounds (see the block actions):
+  // from then on the window's own copy is the player's model.
   /** Jumps to a moment of the continuous player's scale: the block that holds it plays from its offset on. A drag sends
    * many moments, so the take restarts for the latest one rather than for every step of the slider. A seek while paused
    * loads that block where the moment says and leaves the player paused; a moment inside the pause between two blocks
@@ -459,6 +526,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       // from the block after it, and the held listen stays held.
       if (continuous && hit.pauseLeft > 0) {
         audio.current?.pause();
+        audio.current = null;
         setPlaying(null);
         setPaused(pausedNow.current);
         gapWait.current = null;
@@ -478,6 +546,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     }, SEEK_THROTTLE_MS);
   };
   useEffect(() => () => { if (seekTimer.current !== null) window.clearTimeout(seekTimer.current); }, []);
+
   const counts = blocks.reduce<Record<string, number>>((acc, b) => { const s = stateOf(b); acc[s] = (acc[s] ?? 0) + 1; return acc; }, {});
   // A row the reader is working in stays drawn whatever the filter says of its block: a status the save brings in must
   // not unmount the field that holds newer keystrokes. A row just inserted joins them until the caret leaves it.
@@ -486,19 +555,30 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   // retention of a row that outlived its block.
   const blockIndexRef = useRef(blockIndex);
   useEffect(() => { blockIndexRef.current = blockIndex; }, [blockIndex]);
-  const keepRow = useCallback((id: string) => setKeptRows((cur) => {
-    const alive = cur.filter((x) => blockIndexRef.current.has(x));
-    return alive.includes(id) ? alive : [...alive, id];
-  }), []);
-  const releaseRow = useCallback((id: string) => setKeptRows((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : cur)), []);
+  // Every structural removal — a Delete from the keyboard, the toolbar or the menu, a merge taking the next block,
+  // a delete from another window — prunes the stored list as the block index loses the id, so an Undo cannot bring
+  // an exemption back. Only the tree that has lost a retained block changes anything, so ordinary edits do not.
+  if (keptRows.some((id) => !blockIndex.has(id))) setKeptRows((cur) => retainedAlive(cur, blockIndex));
+  const keepRow = useCallback((id: string) => {
+    cancelRowRelease(id);
+    setKeptRows((cur) => {
+      const alive = retainedAlive(cur, blockIndexRef.current);
+      return alive.includes(id) ? alive : [...alive, id];
+    });
+  }, []);
+  const releaseRow = useCallback((id: string) => {
+    cancelRowRelease(id);
+    setKeptRows((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : cur));
+  }, []);
   const forgetRows = useCallback((ids: readonly string[]) => setKeptRows((cur) => (cur.some((x) => ids.includes(x)) ? cur.filter((x) => !ids.includes(x)) : cur)), []);
-  // A row the pointer is about to leave for another row stays until the click lands, or the row it leads to can move under
-  // the pointer and lose the click. A keyboard move has no click to protect and gets a short fallback.
-  const releaseRowAfterClick = (id: string) => {
-    const release = () => { window.removeEventListener("pointerup", release, true); releaseRow(id); };
-    window.addEventListener("pointerup", release, true);
-    window.setTimeout(() => { window.removeEventListener("pointerup", release, true); releaseRow(id); }, 400);
-  };
+  // The row the open panel leaves stays until the click that moved the focus lands, and while a field in the row itself is
+  // still being typed in. Focus inside the leaving panel cannot keep the row: the switch closes that panel, and its
+  // focused control is removed with it without emitting a blur.
+  const releasePanelRow = (id: string) => scheduleRowRelease(id, () => {
+    if (rowContainsFocus(id)) return;
+    releaseRow(id);
+  });
+  useEffect(() => watchRowRelease(), []);
   const keptIds = useMemo(() => new Set(keptRows.filter((id) => blockIndex.has(id))), [keptRows, blockIndex]);
   useEffect(() => {
     const h = (e: Event) => forgetRows((e as CustomEvent<readonly string[]>).detail);
@@ -515,7 +595,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   // reach a block the filter hides: the filters that hide it are cleared, and the row is shown once the list has it.
   const [revealNonce, setRevealNonce] = useState(0);
   const revealWant = useRef<{ id: string; focus?: boolean } | null>(null);
-  const revealBlock = useCallback((id: string, how: { focus?: boolean } = {}) => {
+  const revealBlock = useCallback((id: string, how: { smooth?: boolean; focus?: boolean } = {}) => {
     if (!shownIds.has(id)) {
       setShownState("all");
       setShownReview("all");
@@ -630,6 +710,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   // in the previous one. A seek asked for a moment ago is dropped too, so the slider cannot start the sound again.
   const stopAudio = useCallback(() => {
     audio.current?.pause();
+    audio.current = null;
     setPlaying(null);
     setPaused(false);
     setQueue([]);
@@ -646,8 +727,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     seekWanted.current = null;
   }, []);
   // A pause between two blocks is part of the listen: with no block sounding the pause is the transport's to hold.
-  const pauseAudio = () => {
-    if (playing) audio.current?.pause();
+  const pauseAudio = () => {    if (playing) audio.current?.pause();
     else if (!queue.length) return;
     else if (gapWait.current) {
       // What has not run of the pause waits with the held listen; the wait is over, so a second hold cannot shrink it.
@@ -672,7 +752,8 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     }
     if (!audio.current) return;
     setPaused(false);
-    audio.current.play().catch((e: unknown) => { if (pausedBeforeStart(e)) return; setPlaying(null); setJobError(errorText(e)); });
+    const a = audio.current;
+    a.play().catch((e: unknown) => handlePlaybackFailure(a, audio.current, e, stopAudio, (error) => setJobError(errorText(error))));
   };
   const editSpoken = () => {
     const b = playing ? blocks.find((x) => x.id === playing) : null;
@@ -708,13 +789,6 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     setSpeed(r);
     if (audio.current) audio.current.playbackRate = r;
   };
-  const takeSrc = useCallback((b: Block, take: Take) => {
-    const fx = latestProject.current ? fxOf(latestProject.current, b) : null;
-    const url = speechApi.takeUrl(pid, take.file, fx, b.mix, take.cut, latestProject.current?.settings.loudness);
-    return `${url}${url.includes("?") ? "&" : "?"}n=${take.n}`;
-  }, [pid]);
-  /** The next queued take, loading while the current one plays: the server renders a take's first play before it sends it. */
-  const preloaded = useRef<{ src: string; el: HTMLAudioElement } | null>(null);
   const playBlock = useCallback((b: Block, rest: string[], n?: number, at = 0, hold = false) => {
     const take = (n == null ? null : b.takes.find((tk) => tk.n === n)) ?? activeTake(b);
     if (!take) return;
@@ -727,16 +801,14 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       return !!lb && !lb.hidden && (liveNow?.status?.[id]?.state ?? "pending") !== "skipped";
     });
     audio.current?.pause();
-    const src = takeSrc(b, take);
-    const a = preloaded.current?.src === src ? preloaded.current.el : new Audio(src);
-    preloaded.current = null;
+    const fx = latestProject.current ? fxOf(latestProject.current, b) : null;
+    const url = speechApi.takeUrl(pid, take.file, fx, b.mix, take.cut, latestProject.current?.settings.loudness);
+    const a = new Audio(`${url}${url.includes("?") ? "&" : "?"}n=${take.n}`);
     a.volume = volume.current;
     a.playbackRate = rate.current;
     const [from, to] = take.cut ?? [0, Infinity];
     const startAt = Math.max(at, from);
-    const seekStart = () => { a.currentTime = Math.min(startAt, Math.max(0, a.duration - 0.05)); };
-    if (startAt > 0 && a.readyState >= HTMLMediaElement.HAVE_METADATA) seekStart();
-    else if (startAt > 0) a.addEventListener("loadedmetadata", seekStart, { once: true });
+    if (startAt > 0) a.addEventListener("loadedmetadata", () => { a.currentTime = Math.min(startAt, Math.max(0, a.duration - 0.05)); }, { once: true });
     if (to < Infinity) a.addEventListener("timeupdate", () => {
       if (a.currentTime >= to && !a.paused) {
         a.pause();
@@ -756,15 +828,18 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     setWaitAt(null);
     lastPlayedId.current = b.id;
     setQueue(rest);
+    const fail = (e: unknown) => handlePlaybackFailure(a, audio.current, e, stopAudio, (error) => setJobError(errorText(error)));
+    a.onerror = () => fail(new Error(a.error?.message || t("speech.playbackError", { code: a.error?.code ?? 0 })));
     a.onended = () => {
+      if (audio.current !== a) return;
       setPlaying(null);
       // The autoplay session ends with its last block: the editor's copy is the player's model again.
       if (!rest.length || !hasTail) { autoplayFresh.current = null; setAutoplayView(null); setEditedIds(new Set()); }
     };
     // A seek made while paused loads and positions the take; the sound starts only when the reader resumes.
     if (hold) return;
-    a.play().catch((e: unknown) => { if (pausedBeforeStart(e)) return; setPlaying(null); setJobError(errorText(e)); });
-  }, [takeSrc]);
+    a.play().catch(fail);
+  }, [pid, stopAudio, t]);
 
   useEffect(() => {
     if (!job) return;
@@ -782,20 +857,22 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     // silence the export places there, and the pauses come from the project the window has now.
     const model = reconciledModel();
     if (!model) return 0;
-    const scaled = transportOf(model);
-    const before = lastPlayedId.current ? scaled.find((b) => b.id === lastPlayedId.current) ?? null : null;
+    const scaled = new Map(transportOf(model).map((b) => [b.id, b]));
+    const before = lastPlayedId.current ? scaled.get(lastPlayedId.current) ?? null : null;
     if (!before) return 0;
-    // The pause is measured to the next block that really sounds: a head the window hid, deleted, skipped or left
-    // unvoiced meanwhile is passed over, as the queue will pass it over.
+    // The pause is measured to the queue's own head once the blocks that take no time are dropped: a block that is gone,
+    // hidden or skipped is passed over exactly as the queue passes it, while a head the queue will wait for (it is still
+    // being voiced) is the block this pause belongs to — the queue does not run on to a later ready block past it.
     const live = latestProject.current;
     const liveMap = new Map(live ? blockList(live).map((b) => [b.id, b]) : []);
-    const nextId = queue.find((id) => {
+    const nextId = audibleHead(queue, (id) => {
       const lb = liveMap.get(id);
-      if (live && (!lb || lb.hidden)) return false;
-      const b = scaled.find((x) => x.id === id) ?? null;
-      return !!b && b.duration != null && (model.status?.[id]?.state ?? "pending") !== "skipped";
-    }) ?? null;
-    const next = nextId ? scaled.find((b) => b.id === nextId) ?? null : null;
+      if (live && (!lb || lb.hidden)) return true;
+      // The queue plays from the reconciled model: a block it marks skipped takes no time even when the editor's older
+      // copy does not say so yet, while a head it waits for (still being voiced) does take the pause.
+      return (live?.status?.[id]?.state ?? "pending") === "skipped" || (model.status?.[id]?.state ?? "pending") === "skipped";
+    });
+    const next = nextId ? scaled.get(nextId) ?? null : null;
     return pauseAfter(before, next, { pause_same_ms: model.settings.pause_same_ms, pause_switch_ms: model.settings.pause_switch_ms });
   }, [queue, reconciledModel]);
   useEffect(() => {
@@ -849,7 +926,8 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
         setAutoplayView(null);
         setEditedIds(new Set());
         setQueue([]);
-      } else {
+      }
+      else {
         // The head is still being voiced: the transport holds the position where it will start instead of falling back
         // to the end of the project while the queue polls.
         const entry = timelineNow.current.entries.find((e) => e.id === next) ?? null;
@@ -877,24 +955,14 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     timer = window.setTimeout(slice, Math.min(GAP_SLICE_MS, pause / rate.current));
     return () => window.clearTimeout(timer);
   }, [playing, queue, playBlock, continuous, continuousPause, paused, reconciledModel]);
-  useEffect(() => {
-    const p = latestProject.current;
-    const b = playing && queue.length && p ? blockList(p).find((x) => x.id === queue[0]) : undefined;
-    const take = b && p?.status?.[b.id]?.state === "ready" ? activeTake(b) : undefined;
-    if (!b || !take) return;
-    const src = takeSrc(b, take);
-    if (preloaded.current?.src === src) return;
-    const el = new Audio(src);
-    el.preload = "auto";
-    preloaded.current = { src, el };
-  }, [playing, queue, project, takeSrc]);
 
   const runSynth = async (scope: { ids?: string[]; from?: string; force?: boolean; seed?: number }) => {
-    // The editor's copy when the run started: what changed while the completion read was on its way is a local edit, while
-    // a take the read brings is the run's own work and must not be mistaken for one.
-    const editorAtStart = latestProject.current;
+    // The local edits made from here on are the only ones the completion read may ride along: a take the run writes
+    // reaches the window through the job's own reloads and is never numbered here, so an intermediate take cannot be
+    // mistaken for the reader's edit of the final one.
+    const editsFrom = localEditSeq.current;
+    trackedRuns.current += 1;
     setJobError(null);
-    let startedJob: string | undefined;
     try {
       const provider = project ? CLOUD_ENGINE_NAMES[project.settings.engine] : undefined;
       if (provider && !(await askCloud("speech", provider))) return;
@@ -905,13 +973,15 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
         setQueueList((await speechApi.queue(pid)).queue);
         return;
       }
-      startedJob = r.job_id;
+      const job_id = r.job_id;
       // A Listen-from-here run is tracked as the suffix it asked for: earlier blocks are not part of it, so their rows
       // keep their voicing action instead of offering to cancel this run.
       const runOrder = latestProject.current ? blockList(latestProject.current).map((b) => b.id) : [];
       const fromAt = scope.ids === undefined && scope.from !== undefined ? runOrder.indexOf(scope.from) : -1;
-      setJob({ id: startedJob, ids: scope.ids ?? null, suffix: fromAt >= 0 ? runOrder.slice(fromAt) : null, forced: !!scope.force });
-      await followJob(startedJob, "synth");
+      setJob({ id: job_id, ids: scope.ids ?? null, suffix: fromAt >= 0 ? runOrder.slice(fromAt) : null, forced: !!scope.force });
+      // The result says how many blocks the run actually voiced: a run over approved blocks returns none, and it must
+      // not restart the listen below.
+      const result = (await followJob(job_id, "synth")) as { done?: number } | null;
       // The project can ask for the result to sound once the run ends: the block it voiced, or the whole book from the
       // first block that got a take. Nothing is started when nothing was voiced, and a run started to voice what a
       // listen already plays does not restart that listen: its queue goes on instead of jumping back to the first take.
@@ -927,26 +997,30 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       const p = fresh ?? local;
       // The reader may have turned autoplay off while the read was in flight: the choice is the local project's now, not
       // the snapshot the read answered with.
-      if (p && latestProject.current?.settings.autoplay && scope.from === undefined && mounted.current && !coveringLayerOpen()) {
+      if (p && (result?.done ?? 0) > 0 && latestProject.current?.settings.autoplay && scope.from === undefined && mounted.current && !coveringLayerOpen()) {
+        // The live preview may still have chunks queued: the saved take must not sound over it.
+        stopLivePlayback();
         if (scope.ids?.length === 1) {
           const b = blockList(p).find((x) => x.id === scope.ids![0]);
           if (b && activeTake(b)) playBlock(b, []);
         } else {
-          // The head and the queue come from the run's reconciled model: an edit that landed while the completion read was
-          // on its way stands in for the older answer, the read's fresh takes serve the blocks it did not touch, and a head
-          // the window hid, deleted or left without a ready take is passed over. Nothing starts when none is left.
+          // The head and the queue come from the run's reconciled model: the reader's own playback edits since the run
+          // began stand in for the read answer (it may predate edits still waiting to be saved), the read's fresh takes
+          // serve the blocks it did not touch, and a head the window hid, deleted or left without a ready take is passed
+          // over. Nothing starts when none is left.
           const liveNow = latestProject.current;
-          const edits = editorAtStart && liveNow ? changedBlocks(editorAtStart, liveNow) : new Set<string>();
+          const edits = editsAfter(localEdits.current, editsFrom);
           const model = liveNow ? withLiveBlocks(p, liveNow, edits) : p;
           const liveMap = new Map(liveNow ? blockList(liveNow).map((b) => [b.id, b]) : []);
-          const usable = (id: string): Block | null => {
-            const lb = liveMap.get(id);
-            if (liveNow && (!lb || lb.hidden)) return null;
-            const mb = blockList(model).find((b) => b.id === id) ?? null;
-            return mb && activeTake(mb) && model.status?.[id]?.state === "ready" ? mb : null;
+          const modelBlocks = blockList(model);
+          const usable = (b: Block): boolean => {
+            const lb = liveMap.get(b.id);
+            if (liveNow && (!lb || lb.hidden)) return false;
+            return !!activeTake(b) && model.status?.[b.id]?.state === "ready";
           };
-          const queueOrder = blockList(model).map((b) => b.id);
-          const head = queueOrder.map((id) => usable(id)).find((b): b is Block => b !== null) ?? null;
+          // One walk over the run's order with one lookup built for it: the like-for-like `find` used to flatten the
+          // whole model for every block.
+          const head = modelBlocks.find(usable) ?? null;
           if (head) {
             stopAudio();
             // The snapshot belongs to the queue that starts now: stopAudio clears the previous session's refs, so it is
@@ -954,12 +1028,12 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
             setEditedIds(edits);
             autoplayFresh.current = p;
             setAutoplayView(p);
+            const queueOrder = modelBlocks.map((b) => b.id);
             playBlock(head, queueOrder.slice(queueOrder.indexOf(head.id) + 1));
           }
         }
       }
     } catch (e) {
-      if (e instanceof JobCancelledError) return;
       setJobError(errorText(e));
       if (e instanceof ApiError && e.code === "no_voice") {
         setCastOpen(true);
@@ -968,25 +1042,14 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       const mend = e instanceof ApiError ? NOT_READY_SETTINGS[e.code] : undefined;
       if (mend) openSettings(mend);
       if (e instanceof ApiError && e.code === "no_model") setSettings(true);
-    } finally {
-      runPending.current = false;
-      if (startedJob) {
-        setJob((current) => current?.id === startedJob ? null : current);
-        setStoppingJob((current) => current === startedJob ? null : current);
-      }
-    }
+    } finally { runPending.current = false; trackedRuns.current = Math.max(0, trackedRuns.current - 1); setJob(null); }
   };
   /** A voicing of this project started elsewhere (the agent, another window) is followed here as if started here. */
   const adoptJob = useCallback((id: string) => {
     void speechApi.queue(pid).then((r) => setQueueList(r.queue), () => undefined);
     if (latestJob.current?.id === id) return;
     setJob({ id, ids: null });
-    void api.watchJob(id, () => undefined).catch((e: unknown) => {
-      if (!(e instanceof JobCancelledError)) setJobError(errorText(e));
-    }).finally(() => {
-      setJob((current) => current?.id === id ? null : current);
-      setStoppingJob((current) => current === id ? null : current);
-    });
+    void api.watchJob(id, () => undefined).catch(() => undefined).finally(() => setJob((j) => (j?.id === id ? null : j)));
   }, [pid]);
   useChanged(JOBS_CHANGED, (n) => {
     if (n.pid !== pid || n.kind !== "synth" || isMine(n) || !n.job_id) return;
@@ -999,17 +1062,8 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     }, () => undefined);
   }, [pid, adoptJob]);
   const stopSynth = async () => {
-    if (!job || stoppingJob === job.id) return;
-    const id = job.id;
-    setStoppingJob(id);
-    setJobError(null);
-    try {
-      await api.cancelJob(id);
-    } catch (e) {
-      if (e instanceof ApiError && e.code === "job_finished") return;
-      if (latestJob.current?.id === id) setJobError(errorText(e));
-      setStoppingJob((current) => current === id ? null : current);
-    }
+    if (!job) return;
+    try { await api.cancelJob(job.id); } catch (e) { setJobError(errorText(e)); }
   };
   /** A queued voicing taken back for editing: off the queue, its blocks selected to change and queue again. */
   const editQueued = async (q: QueuedSynth) => {
@@ -1024,28 +1078,28 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   /** Plays `to` inside an autoplay run's snapshot: the run owns playback, so its order and takes stay the source, but a
    * block the window hid or deleted meanwhile is skipped rather than sounded from the snapshot, in the direction the
    * navigation asked for. */
-  const playWithin = (snapshot: SpeechProject, to: string, step: 1 | -1 = 1) => {
-    const model = reconciledModel() ?? snapshot;
+  const playWithin = (snapshot: SpeechProject, to: string, step: 1 | -1 = 1, model = reconciledModel() ?? snapshot) => {
     const live = latestProject.current;
-    const order = blockList(model).map((b) => b.id);
+    const blocks = blockList(model);
+    const ids = blocks.map((b) => b.id);
+    const byId = new Map(blocks.map((b) => [b.id, b]));
     const liveMap = new Map(live ? blockList(live).map((x) => [x.id, x]) : []);
     // A block the run may navigate to: the window still shows it, and the reconciled model has a ready take for it. A
     // hidden, deleted, unvoiced or stale block is passed over in the direction the navigation asked for.
-    const usable = (id: string): Block | null => {
-      const lb = liveMap.get(id);
-      if (live && (!lb || lb.hidden)) return null;
-      const b = blockList(model).find((x) => x.id === id) ?? null;
-      return b && activeTake(b) && model.status?.[id]?.state === "ready" ? b : null;
+    const usable = (b: Block): boolean => {
+      const lb = liveMap.get(b.id);
+      if (live && (!lb || lb.hidden)) return false;
+      return !!activeTake(b) && model.status?.[b.id]?.state === "ready";
     };
-    const at = order.indexOf(to);
+    const at = ids.indexOf(to);
     if (at < 0) return;
-    let nextId: string | null = usable(to) ? to : null;
-    for (let i = at + step; nextId === null && i >= 0 && i < order.length; i += step) {
-      if (usable(order[i])) nextId = order[i];
+    const target = byId.get(to) ?? null;
+    let next: Block | null = target && usable(target) ? target : null;
+    for (let i = at + step; next === null && i >= 0 && i < ids.length; i += step) {
+      const candidate = blocks[i];
+      if (usable(candidate)) next = candidate;
     }
-    if (!nextId) { stopAudio(); return; }
-    const b = blockList(model).find((x) => x.id === nextId);
-    if (!b) return;
+    if (!next) { stopAudio(); return; }
     const edits = editedIdsRef.current;
     stopAudio();
     // The queue that starts now keeps the run's reconciled edits: stopping the previous session must not put the older
@@ -1053,15 +1107,22 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     setEditedIds(new Set(edits));
     autoplayFresh.current = snapshot;
     setAutoplayView(snapshot);
-    playBlock(b, order.slice(order.indexOf(nextId) + 1));
+    playBlock(next, ids.slice(ids.indexOf(next.id) + 1));
   };
   const skip = (step: 1 | -1) => {
     const snapshot = autoplayFresh.current;
-    const source = snapshot ?? project;
-    if (!source) return;
-    const to = skipTarget(blockList(source).map((b) => b.id), playing, step);
+    // The target comes from the order the run resolves and plays in, anchored at the sounding block's place in the
+    // session's own order: an edited-and-deleted current block no longer steps navigation back to the session start.
+    const model = snapshot ? reconciledModel() : project;
+    if (!model) return;
+    const to = stepTarget(
+      blockList(model).map((b) => b.id),
+      blockList(snapshot ?? model).map((b) => b.id),
+      playing,
+      step,
+    );
     if (!to) return;
-    if (snapshot) playWithin(snapshot, to, step);
+    if (snapshot) playWithin(snapshot, to, step, model);
     else listenFrom(to);
   };
   const showBlock = (id: string) => {
@@ -1121,10 +1182,36 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     });
   };
   const bookFile = useRef<HTMLInputElement>(null);
+  const bookRequest = useRef<{ id: string; controller: AbortController; uploaded: boolean; canceling: boolean } | null>(null);
+  const [bookPreviewState, setBookPreviewState] = useState<"processing" | "canceling" | "cancelled" | null>(null);
   const [bookUpdate, setBookUpdate] = useState<BookPreview | null>(null);
   const openEditedBook = async (f: File) => {
+    if (bookRequest.current) return;
+    const id = crypto.randomUUID();
+    const controller = new AbortController();
+    const request = { id, controller, uploaded: false, canceling: false };
+    bookRequest.current = request;
+    setBookPreviewState("processing");
     setJobError(null);
-    try { await flush(); setBookUpdate(await speechApi.bookPreview(f)); } catch (e) { setJobError(errorText(e)); }
+    try {
+      await flush();
+      if (bookRequest.current !== request) return;
+      const result = await speechApi.bookPreview(f, id, controller.signal, () => { request.uploaded = true; });
+      if (bookRequest.current === request) setBookUpdate(result);
+    } catch (e) { if (!controller.signal.aborted && bookRequest.current === request) setJobError(errorText(e)); }
+    finally { if (bookRequest.current === request) { bookRequest.current = null; setBookPreviewState(null); } }
+  };
+  const cancelEditedBookPreview = async () => {
+    const request = bookRequest.current;
+    if (!request) return;
+    if (request.canceling) return;
+    request.canceling = true;
+    setBookPreviewState("canceling");
+    try {
+      if (request.uploaded && !(await speechApi.cancelBookImport(request.id)).cancelled) throw new Error(t("bookProgress.cancelNotAccepted"));
+      if (bookRequest.current === request) { request.controller.abort(); bookRequest.current = null; setBookPreviewState("cancelled"); }
+    }
+    catch (e) { if (bookRequest.current?.id === request.id) { request.canceling = false; setJobError(errorText(e)); setBookPreviewState("processing"); } }
   };
   const [picking, setPicking] = useState(false);
   const autoCast = async () => {
@@ -1185,6 +1272,51 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       for (const id of changed) next[id] = { text: done[id].text, words: done[id].words };
       return next;
     });
+  };
+  const spellNumerals = async () => {
+    if (!project || spellingNumerals) return;
+    const chosen = new Set(selected);
+    const todo: NumeralRequestBlock[] = blockList(project).filter((b) => chosen.has(b.id) && b.text.trim()).map((b) => ({
+      id: b.id, text: b.text, lang: b.lang?.trim() || project.settings.lang, engine: engineOf(project, b),
+    }));
+    if (!todo.length) return;
+    const uiLanguage = i18n.resolvedLanguage || i18n.language || "en";
+    const systemLocale = navigator.language;
+    const locale = uiLanguage.includes("-") || systemLocale?.split("-")[0] !== uiLanguage ? uiLanguage : systemLocale;
+    setSpellingNumerals(true);
+    setNote(null);
+    setJobError(null);
+    try {
+      const result = await speechApi.spellNumerals(locale, todo.map(({ text, lang, engine }) => ({ text, lang, engine })));
+      let updated = 0;
+      if (result.blocks.some((text, index) => text != null && text !== todo[index]?.text)) {
+        edit((p) => {
+          const current: NumeralRequestBlock[] = blockList(p).map((b) => ({
+            id: b.id, text: b.text, lang: b.lang?.trim() || p.settings.lang, engine: engineOf(p, b),
+          }));
+          const changes = safeNumeralUpdates(current, todo, result.blocks);
+          updated = changes.length;
+          const byId = new Map(changes.map((change) => [change.id, change.text]));
+          for (const b of blockList(p)) {
+            const text = byId.get(b.id);
+            if (text !== undefined) b.text = text;
+          }
+          return p;
+        });
+      }
+      const changed = result.blocks.filter((text, index) => text != null && text !== todo[index]?.text).length;
+      const unsupported = result.blocks.filter((text) => text === null).length;
+      const formatCount = new Intl.NumberFormat(locale);
+      setNote([
+        updated ? t("speech.spellNumeralsDone", { n: formatCount.format(updated) }) : t("speech.spellNumeralsNone"),
+        unsupported ? t("speech.spellNumeralsUnsupported", { n: formatCount.format(unsupported) }) : "",
+        updated < changed ? t("speech.spellNumeralsChanged") : "",
+      ].filter(Boolean).join(" "));
+    } catch (e) {
+      setJobError(errorText(e));
+    } finally {
+      setSpellingNumerals(false);
+    }
   };
   const pickVariant = (b: Block, w: StressWord, value: string) => {
     const note = notes[b.id];
@@ -1285,27 +1417,45 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     forgetRows(present);
     setSelected([]);
   };
+  // A local edit of the block data a run reads: the run's snapshot takes the window's live copy for every block it can
+  // still revisit — the one sounding, the queued tail and the blocks Next/Previous can step back to — while every block it
+  // did not touch keeps the fresh take the run read. The edit is also numbered for the completion read, so a take the run
+  // writes through its own reloads is never mistaken for one.
+  const noteLocalEdit = (...ids: string[]) => {
+    const seq = ++localEditSeq.current;
+    for (const id of ids) localEdits.current.set(id, seq);
+    if (!autoplayFresh.current) return;
+    setEditedIds((cur) => {
+      const missing = ids.filter((id) => !cur.has(id));
+      if (!missing.length) return cur;
+      return new Set([...cur, ...missing]);
+    });
+  };
+  // A history step (Undo/Redo) and every direct edit change the project without a block action: the blocks whose run data
+  // changed are numbered here, so a run's read and its queue see the local change while a job's reload never does.
+  useEffect(() => {
+    localChange.current = (before, after) => {
+      if (!trackedRuns.current && !autoplayFresh.current) return;
+      const ids = [...changedBlocks(before, after)];
+      if (ids.length) noteLocalEdit(...ids);
+    };
+  });
   const markReview = (ids: string[], review: "approved" | "fix") => edit((p) => {
-    for (const b of blockList(p)) if (ids.includes(b.id)) b.review = review;
+    for (const b of blockList(p)) if (ids.includes(b.id)) {
+      b.review = review;
+      if (review === "approved") b.approved_take = activeTake(b)?.n ?? null;
+    }
     return p;
   });
-  // A block the run will still sound, edited while the run owns playback: its live copy replaces the snapshot's for it,
-  // while every block the window did not touch keeps the fresh take the run read.
-  const touchBlock = (id: string) => {
-    if (!autoplayFresh.current || (playing !== id && !queue.includes(id))) return;
-    setEditedIds((cur) => (cur.has(id) ? cur : new Set(cur).add(id)));
-  };
-  const actions = (b: Block): BlockActions => ({
-    menu: (x, y) => openMenu(b.id, x, y),
+  const actions = (b: Block): BlockActions => ({    menu: (x, y) => openMenu(b.id, x, y),
     select: (range, toggle) => {
       selectBlock(b.id, range, toggle);
       // Selecting a row is working in it: the open side panel follows the click, as it does when a control in the row is
       // clicked. A row the panel leaves keeps its retention while focus is still inside it — its draft is being typed —
       // and gives it up on blur; the clicked row stays drawn for as long as its panel is open.
       if (wide && panel && panel !== b.id) {
-        const left = document.getElementById(`block-${panel}`);
-        if (!left?.contains(document.activeElement)) releaseRowAfterClick(panel);
         keepRow(b.id);
+        releasePanelRow(panel);
         setPanel(b.id);
       }
     },
@@ -1325,22 +1475,32 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     focus: () => {
       keepRow(b.id);
       if (wide && panel && panel !== b.id) {
-        // The click that moves focus lands on this row: the old panel's row stays drawn until it has.
-        releaseRowAfterClick(panel);
+        // The click that moves focus lands on this row: the old panel's row stays drawn until it has, and only while
+        // nothing in it holds the focus.
+        releasePanelRow(panel);
         setPanel(b.id);
       }
     },
-    release: () => releaseRow(b.id),
-    ownRef: async (file, whole, keep) => { await flush(); await speechApi.setOwnRef(pid, b.id, file, whole, keep).catch((e: unknown) => { throw new Error(errorText(e)); }); reload(); },
+    // The row is released when the reader leaves it, unless its side panel is open: the panel is a window of its own and
+    // keeps the row drawn while it is open, whatever filter the block then falls out of.
+    release: () => { if (panel !== b.id) releaseRow(b.id); },
+    ownRef: async (file, whole, keep) => { await flushStrict(); await speechApi.setOwnRef(pid, b.id, file, whole, keep).catch((e: unknown) => { throw new Error(errorText(e)); }); reload(); },
     setText: (text) => edit((p) => { const at = locate(p, b.id); if (at) p.chapters[at[0]].blocks[at[1]].text = text; return p; }),
-    fragment: () => void flush().then(() => setFragment(b.id)),
-    // A take choice, a trim or a pin on a block the autoplay queue still plays takes the window's edit: its live copy
-    // stands in for the snapshot's for that block, and the fresh takes of the blocks it did not touch stay.
-    patch: (change) => {
-      touchBlock(b.id);
-      edit((p) => { const at = locate(p, b.id); if (at) Object.assign(p.chapters[at[0]].blocks[at[1]], change); return p; });
-    },
+    fragment: () => void flush().then(() => setFragment(b.id)).catch((error: unknown) => setJobError(errorText(error))),
+    patch: (change) => edit((p) => {
+      const at = locate(p, b.id);
+      if (at) {
+        const block = p.chapters[at[0]].blocks[at[1]];
+        Object.assign(block, change);
+        if (Object.prototype.hasOwnProperty.call(change, "review")) {
+          if (change.review === "approved") block.approved_take = activeTake(block)?.n ?? null;
+          else if (change.review === "") block.approved_take = null;
+        }
+      }
+      return p;
+    }),
     compare: () => void flush().then(() => setComparing(b.id)),
+    directorReview: () => openDirectorCompare(b.id),
     split: (pos) => edit((p) => {
       const at = locate(p, b.id);
       if (!at) return p;
@@ -1349,7 +1509,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       const tail = src.text.slice(pos).trim();
       if (!head || !tail) return p;
       src.text = head;
-      p.chapters[at[0]].blocks.splice(at[1] + 1, 0, { ...src, id: newId(), text: tail, takes: [], active: null, pinned: null, error: null, note: "", marker: "", start: null, end: null });
+      p.chapters[at[0]].blocks.splice(at[1] + 1, 0, { ...src, id: newId(), text: tail, takes: [], active: null, pinned: null, approved_take: undefined, review: undefined, error: null, note: "", marker: "", start: null, end: null });
       return p;
     }),
     mergeNext: () => edit((p) => {
@@ -1379,11 +1539,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     remove: () => edit((p) => { const at = locate(p, b.id); if (at && blockList(p).length > 1) p.chapters[at[0]].blocks.splice(at[1], 1); return p; }),
     synth: (force) => void runSynth({ ids: [b.id], force }),
     cancel: () => void stopSynth(),
-    play: () => {
-      if (playing === b.id) { stopAudio(); return; }
-      const order = blocks.map((x) => x.id);
-      playBlock(b, order.slice(order.indexOf(b.id) + 1));
-    },
+    play: () => (playing === b.id ? stopAudio() : playBlock(b, [])),
     ab: (n) => {
       if (playing !== b.id) { playBlock(b, [], n); return; }
       playBlock(b, [], playingTake === n ? activeTake(b)?.n : n, audio.current?.currentTime ?? 0);
@@ -1405,12 +1561,10 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       </main>
     );
   }
-  // A listen is between two blocks while its queue waits and nothing sounds: the transport keeps its pause and stop.
+  const menuIdList = menuIds().filter((id) => blockIndex.has(id));
+  const menuTarget = menu ? blocks.find((b) => b.id === menu.id) : undefined;
+  const menuCanVoice = !!menuTarget && menuIdList.some((id) => (project.status?.[id]?.state ?? "pending") !== "skipped");
   const waiting = !playing && queue.length > 0;
-  const menuTarget = menu ? blocks.find((b) => b.id === menu.id) ?? null : null;
-  const menuIdList = menuIds();
-  // A block deleted elsewhere stays selected: only the blocks the project still holds are worth acting on.
-  const menuPresent = menuIdList.filter((id) => blockIndex.has(id));
   const menuItem = "w-full inline-flex items-center gap-2 px-2 py-1.5 rounded-md hover:bg-[var(--color-surface-2)] text-left";
   const bar = "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] font-medium hover:border-[var(--color-accent)] disabled:opacity-40 transition-colors";
   return (
@@ -1421,6 +1575,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
           className="min-w-0 flex-1 md:flex-initial md:w-56 xl:w-72 lg:min-w-24 bg-transparent text-[15px] font-semibold focus:outline-none rounded px-1 focus:bg-[var(--color-surface-2)]" />
         <span className="hidden sm:inline lg:hidden xl:inline shrink-0 whitespace-nowrap text-[11px] text-[var(--color-muted)] tabnum">{t("speech.readyOf", { ready: counts.ready ?? 0, total: blocks.length - (counts.skipped ?? 0) })}{saving ? ` · ${t("speech.saving")}` : ""}</span>
         <QualityButton pid={pid} version={project} onOpen={() => void flush().then(() => setQuality(true))} />
+          {!simple && <button onClick={() => { setDirectorOpen((v) => !v); setTimelineOpen(true); }} aria-pressed={directorOpen} className={`${bar} max-md:hidden`} {...named(t("directorReview.title"))} title={t("hint.directorOpen")}><Scale size={13} /><span className="hidden min-[1700px]:inline">{t("directorReview.title")}</span></button>}
         <button onClick={undo} disabled={!canUndo} className="hidden sm:grid place-items-center w-8 h-8 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("speech.undo"))}><Undo2 size={15} /></button>
         <button onClick={redo} disabled={!canRedo} className="hidden sm:grid place-items-center w-8 h-8 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("speech.redo"))}><Redo2 size={15} /></button>
         <div className="flex items-center gap-1.5 w-full md:w-auto md:shrink-0 max-md:order-last">
@@ -1442,10 +1597,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
             </div>
           )}
           {job ? (
-            <button onClick={stopSynth} disabled={stoppingJob === job.id} className={`${bar} flex-1 md:flex-none justify-center border-[var(--color-warn)] text-[var(--color-warn)]`}>
-              {stoppingJob === job.id ? <Loader2 size={13} className="animate-spin" /> : <Square size={13} />}
-              {t(stoppingJob === job.id ? "jobs.cancelling" : "speech.stop")}
-            </button>
+            <button onClick={stopSynth} className={`${bar} flex-1 md:flex-none justify-center border-[var(--color-warn)] text-[var(--color-warn)]`}><Square size={13} />{t("speech.stop")}</button>
           ) : (
             <button onClick={() => void runSynth({})} disabled={!dirty} className={`${bar} flex-1 md:flex-none justify-center whitespace-nowrap bg-[var(--color-accent)] text-[var(--color-on-accent)] border-transparent`}><Sparkles size={13} />{t("speech.voiceDirty", { n: dirty })}{cost?.usd != null && <span className="tabnum font-normal opacity-80">{cost.exact ? "" : "≈ "}${cost.usd < 0.01 ? cost.usd.toFixed(4) : cost.usd.toFixed(2)}</span>}</button>
           )}
@@ -1453,7 +1605,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
         </div>
         <div className="hidden md:flex shrink-0 items-center gap-1.5 ml-auto">
           <button onClick={() => setSettings(true)} className={bar} {...named(t("speech.projectSettings"))}><Settings2 size={13} /><span className="hidden min-[1700px]:inline">{t("speech.projectSettings")}</span></button>
-          <button onClick={() => setSearching((v) => !v)} aria-pressed={searching} className={bar} {...named(t("search.title", { keys: keys.search }))}><Search size={13} /><span className="hidden min-[1700px]:inline">{t("search.open")}</span></button>
+          <button onClick={() => { setMenu(null); setSearching((v) => !v); }} aria-pressed={searching} className={bar} {...named(t("search.title", { keys: keys.search }))}><Search size={13} /><span className="hidden min-[1700px]:inline">{t("search.open")}</span></button>
           {!simple && <>
           <button onClick={() => setTimelineOpen((v) => !v)} aria-pressed={timelineOpen} className={bar} {...named(t("timeline.hint"))}><ChartGantt size={13} /><span className="hidden min-[1700px]:inline">{t("timeline.open")}</span></button>
           <button onClick={() => setDictionary(true)} className={bar} {...named(t("speech.dictionaryHint"))}><BookOpen size={13} /><span className="hidden min-[1700px]:inline">{t("speech.dictionary")}</span></button>
@@ -1463,8 +1615,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
         <EditorMore className="ml-auto md:ml-0" items={[
           { icon: Settings2, label: t("speech.projectSettings"), act: () => setSettings(true), narrowOnly: true },
           { icon: FileText, label: t("speech.textReplace"), act: () => void flushStrict().then(() => setTextDialog(true), (e: unknown) => setJobError(errorText(e))) },
-          { icon: Search, label: t("search.open"), act: () => setSearching((v) => !v), narrowOnly: true },
+          { icon: Search, label: t("search.open"), act: () => { setMenu(null); setSearching((v) => !v); }, narrowOnly: true },
           { icon: ChartGantt, label: t("timeline.open"), act: () => setTimelineOpen((v) => !v), narrowOnly: !simple },
+          { icon: Scale, label: t("directorReview.title"), hint: t("hint.directorOpen"), act: () => { setDirectorOpen(true); setTimelineOpen(true); }, narrowOnly: !simple },
           { icon: BookOpen, label: t("speech.dictionary"), act: () => setDictionary(true), narrowOnly: !simple },
           { icon: Drama, label: t("speech.castCharacters"), act: () => void castCharacters(), disabled: casting, narrowOnly: !simple },
           { icon: Users, label: t("speech.cast"), act: () => setCastOpen((v) => !v), belowLarge: true },
@@ -1484,11 +1637,19 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       {simple && (
         <StepBar steps={[
           { id: "text", done: blocks.some((b) => b.text.trim()), run: () => { const first = blocks[0]; if (first) revealBlock(first.id, { focus: true }); } },
-          { id: "voices", done: blocks.length > 0 && blocks.every((b) => voiceOf(project, b) !== null || engines?.find((e) => e.id === engineOf(project, b))?.needs_voice === false), run: () => { setCastOpen(true); document.getElementById("speech-cast")?.scrollIntoView({ block: "nearest" }); } },
+          { id: "voices", done: blocks.length > 0 && blocks.every((b) => voiceOf(project, b) !== null || !!b.own_ref?.file || engines?.find((e) => e.id === engineOf(project, b))?.needs_voice === false), run: () => { setCastOpen(true); document.getElementById("speech-cast")?.scrollIntoView({ block: "nearest" }); } },
           { id: "voice", done: (counts.ready ?? 0) > 0 && (counts.ready ?? 0) >= blocks.length - (counts.skipped ?? 0), run: () => { if (!job) void runSynth({}); } },
           { id: "export", done: exported, run: () => setExporting(true) },
         ]} />
       )}
+
+      {directorOpen && <section aria-label={t("directorReview.title")} className="border-b border-[var(--color-border)] bg-[var(--color-surface)]/70 px-5 py-3">
+        <div className="flex items-center gap-2 mb-2"><h2 className="font-semibold text-sm">{t("directorReview.title")}</h2><Hint text={t("hint.directorOpen")} /><button title={t("a11y.close")} onClick={() => setDirectorOpen(false)} className="ml-auto text-xs text-[var(--color-muted)] hover:text-[var(--color-text)]">{t("a11y.close")}</button></div>
+        <DirectorReviewPanel pid={pid} report={directorReport} onReport={setDirectorReport} tempo={directorTempo} onTempo={setDirectorTempo}
+          clock={(s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`} onJump={(id) => revealBlock(id, { smooth: true })}
+          onPlay={(id) => { const block = blocks.find((item) => item.id === id); if (block) playBlock(block, []); }} onPlayJoin={playDirectorJoin}
+          onCompare={openDirectorCompare} flush={flush} onRefresh={refreshDirector} chapters={project.chapters} refresh={projectSaved} />
+      </section>}
 
       {selected.length > 0 && (
         <div role="toolbar" aria-label={t("speech.selection")} className="flex flex-wrap items-center gap-2 px-5 py-2 border-b border-[var(--color-border)] bg-[color-mix(in_oklab,var(--color-accent)_8%,var(--color-surface))]">
@@ -1500,12 +1661,14 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
               {emotions.map((v) => <option key={v} value={v}>{t(`tags.${v}` as "tags.anger", { defaultValue: v })}</option>)}
             </select>
           )}
-          <button onClick={() => edit((p) => { for (const b of blockList(p)) if (selected.includes(b.id)) b.review = "approved"; return p; })} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]">{t("review.approveSelected")}</button>
-          <button onClick={() => void runSynth({ ids: selected, force: true })} disabled={!!job} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[12px] font-medium disabled:opacity-40"><Sparkles size={12} />{t("speech.voiceSelected")}</button>
-          <button onClick={() => void stressBlocks(selected)} className="px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]">{t("speech.stressBlock")}</button>
-          <button onClick={() => edit((p) => { const all = blockList(p).filter((b) => selected.includes(b.id)); const hide = all.some((b) => !b.hidden); all.forEach((b) => { b.hidden = hide; }); return p; })} className="px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]">{t("speech.hideShow")}</button>
-          <button onClick={() => { edit((p) => { for (const c of p.chapters) c.blocks = c.blocks.filter((b) => !selected.includes(b.id)); if (!blockList(p).length) { if (!p.chapters.length) p.chapters.push({ id: newId(), title: "", blocks: [] }); p.chapters[0].blocks.push({ id: newId(), speaker: t("speech.narrator"), voice: null, text: "", direction: "", pause_ms: null, hidden: false, takes: [], active: null, pinned: null, error: null, note: "", marker: "", start: null, end: null }); } return p; }); setSelected([]); }} className="px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-warn)] hover:text-[var(--color-warn)]">{t("speech.deleteSelected")}</button>
-          <button onClick={() => setSelected(blocks.map((b) => b.id))} className="px-2.5 py-1 rounded-md text-[12px] text-[var(--color-muted)] hover:text-[var(--color-text)]">{t("speech.selectAll")}</button>
+          <button title={t("hint.approveSelected")} onClick={() => markReview(selected, "approved")} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]">{t("review.approveSelected")}</button>
+          <button title={t("hint.voiceSelected")} onClick={() => void runSynth({ ids: selected, force: true })} disabled={!!job} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[12px] font-medium disabled:opacity-40"><Sparkles size={12} />{t("speech.voiceSelected")}</button>
+          <button title={t("hint.stressSelected")} onClick={() => void stressBlocks(selected)} className="px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]">{t("speech.stressBlock")}</button>
+          <button title={t("hint.spellNumeralsSelected")} onClick={() => void spellNumerals()} disabled={spellingNumerals}
+            className="px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40">{t("speech.spellNumerals")}</button>
+          <button title={t("hint.hideSelected")} onClick={() => edit((p) => { const all = blockList(p).filter((b) => selected.includes(b.id)); const hide = all.some((b) => !b.hidden); all.forEach((b) => { b.hidden = hide; }); return p; })} className="px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]">{t("speech.hideShow")}</button>
+          <button title={t("hint.deleteSelected")} onClick={() => { edit((p) => { for (const c of p.chapters) c.blocks = c.blocks.filter((b) => !selected.includes(b.id)); if (!blockList(p).length) { if (!p.chapters.length) p.chapters.push({ id: newId(), title: "", blocks: [] }); p.chapters[0].blocks.push({ id: newId(), speaker: t("speech.narrator"), voice: null, text: "", direction: "", pause_ms: null, hidden: false, takes: [], active: null, pinned: null, error: null, note: "", marker: "", start: null, end: null }); } return p; }); setSelected([]); }} className="px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-warn)] hover:text-[var(--color-warn)]">{t("speech.deleteSelected")}</button>
+          <button title={t("hint.selectAllBlocks")} onClick={() => setSelected(blocks.map((b) => b.id))} className="px-2.5 py-1 rounded-md text-[12px] text-[var(--color-muted)] hover:text-[var(--color-text)]">{t("speech.selectAll")}</button>
           <button onClick={() => setSelected([])} className="ml-auto p-1 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("speech.selectNone"))}><X size={14} /></button>
         </div>
       )}
@@ -1516,27 +1679,23 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
           onReplace={(changes) => edit((p) => { for (const b of blockList(p)) if (changes[b.id] !== undefined) b.text = changes[b.id]; return p; })} />
       )}
       <div className="relative flex-1 min-h-0 flex">
-        <aside id="speech-cast" aria-labelledby="speech-cast-title"
-          className={`${castOpen ? "absolute inset-y-0 left-0 z-20 flex bg-[var(--color-surface)] shadow-xl" : "hidden"} lg:static lg:flex lg:shadow-none w-64 min-h-0 shrink-0 flex-col border-r border-[var(--color-border)]`}>
-          <h2 id="speech-cast-title" className="flex shrink-0 items-center gap-1.5 border-b border-[var(--color-border)] px-4 py-3 text-[11px] uppercase tracking-[0.14em] text-[var(--color-muted)]">
-            <Users size={12} aria-hidden="true" />{t("speech.castWithCount", { n: speakers.length })}
-          </h2>
-          <div role="group" aria-labelledby="speech-cast-title" tabIndex={0} className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] p-4 space-y-3">
-            <label className="block text-[11px] text-[var(--color-muted)]">{t("speech.projectVoice")} <Hint text={t("hint.projectVoice")} />
-              <VoicePicker engine={project.settings.engine} value={project.settings.voice} onChange={(v) => edit((p) => { p.settings.voice = v; return p; })} label={t("speech.projectVoice")}
-                className="mt-1 w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1.5 text-[12px]" />
-            </label>
-            <label className="flex items-start gap-2 text-[12px] cursor-pointer">
-              <input type="checkbox" checked={!!project.settings.one_voice} onChange={(e) => edit((p) => { p.settings.one_voice = e.target.checked; return p; })} className="mt-0.5 w-3.5 h-3.5 accent-[var(--color-accent)]" />
-              <span>{t("speech.oneVoice")} <Hint text={t("speech.oneVoiceHint")} /></span>
-            </label>
-            <Tip text={t("speech.autoCastHint")} className="flex">
-              <button onClick={() => void autoCast()} disabled={picking || !speakers.length || !!project.settings.one_voice}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40">
-                {picking ? <Loader2 size={13} className="animate-spin" /> : <Wand2 size={13} />}{t("speech.autoCast")}
-              </button>
-            </Tip>
-            {speakers.map((s) => (
+        <aside id="speech-cast" aria-label={t("speech.cast")} className={`${castOpen ? "absolute inset-y-0 left-0 z-20 block bg-[var(--color-surface)] shadow-xl" : "hidden"} lg:static lg:block lg:shadow-none w-64 shrink-0 border-r border-[var(--color-border)] overflow-y-auto p-4 space-y-3`}>
+          <h2 className="text-[11px] uppercase tracking-[0.14em] text-[var(--color-muted)] flex items-center gap-1.5"><Users size={12} />{t("speech.cast")}</h2>
+          <label className="block text-[11px] text-[var(--color-muted)]">{t("speech.projectVoice")} <Hint text={t("hint.projectVoice")} />
+            <VoicePicker engine={project.settings.engine} value={project.settings.voice} onChange={(v) => edit((p) => { p.settings.voice = v; return p; })} label={t("speech.projectVoice")}
+              className="mt-1 w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1.5 text-[12px]" />
+          </label>
+          <label className="flex items-start gap-2 text-[12px] cursor-pointer">
+            <input type="checkbox" checked={!!project.settings.one_voice} onChange={(e) => edit((p) => { p.settings.one_voice = e.target.checked; return p; })} className="mt-0.5 w-3.5 h-3.5 accent-[var(--color-accent)]" />
+            <span>{t("speech.oneVoice")} <Hint text={t("speech.oneVoiceHint")} /></span>
+          </label>
+          <Tip text={t("speech.autoCastHint")} className="flex">
+            <button onClick={() => void autoCast()} disabled={picking || !speakers.length || !!project.settings.one_voice}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40">
+              {picking ? <Loader2 size={13} className="animate-spin" /> : <Wand2 size={13} />}{t("speech.autoCast")}
+            </button>
+          </Tip>
+          {speakers.map((s) => (
             <label key={s} className={`block text-[11px] ${project.settings.one_voice ? "opacity-50" : ""}`}>
               <span className="flex items-baseline gap-1.5"><span className="font-semibold" style={{ color: tintOf(s) }}>{s}</span><span className="text-[10px] tabnum text-[var(--color-muted)]">{t("speech.castBlocks", { n: blocks.filter((b) => b.speaker === s && !b.hidden).length })}</span><Hint text={t("hint.castCard")} /></span>
               <VoicePicker engine={project.cast_engines?.[s] || project.settings.engine} value={project.cast[s] ?? null} onChange={(v) => castVoice(s, v)} inherit={t("speech.voiceAsProject")} label={t("speech.voiceFor", { speaker: s })}
@@ -1565,13 +1724,13 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
                 </select>
               </div>
             </label>
-            ))}
-          </div>
+          ))}
         </aside>
         <div data-block-scroll className="flex-1 min-w-0 overflow-y-auto px-4 py-4">
           {error && <ErrorNote text={error} />}
           {jobError && <ErrorNote text={jobError} onClose={() => setJobError(null)} />}
           <input ref={bookFile} type="file" accept=".epub,.fb2,.pdf,.docx,.html,.htm,.md,.txt" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void openEditedBook(f); }} />
+          {bookPreviewState && <div role="status" className="fixed bottom-4 right-4 z-[55] flex items-center gap-2 rounded-lg glass-panel p-3 text-[12px]">{bookPreviewState !== "cancelled" && <Loader2 size={14} className="animate-spin" />}{t(`bookProgress.${bookPreviewState}`)}{bookPreviewState !== "cancelled" && <button onClick={() => void cancelEditedBookPreview()} disabled={bookPreviewState === "canceling"} className="rounded border border-[var(--color-border)] px-2 py-1 disabled:opacity-50">{t("bookProgress.cancel")}</button>}</div>}
           {bookUpdate && <BookImport preview={bookUpdate} into={pid} onClose={() => setBookUpdate(null)} onCreated={() => { setBookUpdate(null); reload(); }} />}
           {note && (
             <div role="status" className="mb-3 px-3 py-2 rounded-lg border border-[var(--color-border)] text-[12px] text-[var(--color-muted)] flex items-center gap-2">
@@ -1585,7 +1744,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
               <button onClick={() => { setStressMissing(false); openSettings("models"); }} className="px-2 py-1 rounded-md border border-[var(--color-warn)]/60 hover:bg-[var(--color-warn)]/10">{t("speech.openModels")}</button>
             </div>
           )}
-          {(blocks.length >= 20 || shownState !== "all" || filterQuery.trim() !== "") && (
+          {(blocks.length >= 20 || shownState !== "all" || shownReview !== "all" || filterQuery.trim() !== "") && (
             <div className="max-w-4xl mx-auto mb-2 flex flex-wrap items-center gap-2 text-[12px]">
               <label className="inline-flex items-center gap-1.5 text-[var(--color-muted)]">{t("speech.filterStatus")}
                 <select value={shownState} onChange={(e) => { setShownState(e.target.value as StatusFilter); setMatchAt(0); }} className="bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-1.5 py-1 text-[12px]">
@@ -1619,8 +1778,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
             accessibility={{ announcements, screenReaderInstructions: { draggable: t("speech.dragInstructions") } }}>
           {project.chapters.map((c) => {
             const shown = c.blocks.filter((b) => shownIds.has(b.id));
-            if (!shown.length) return null;
-            const first = c.blocks[0];
+            if (c.blocks.length && !shown.length) return null;
             const chapterVoice = chapterVoiceEngine(project, c);
             return (
             <SortableContext key={c.id} items={chapterItemIds.get(c.id) ?? []} strategy={verticalListSortingStrategy}>
@@ -1628,12 +1786,13 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
               {project.chapters.length > 1 && (
                 <div className="mt-4 mb-2 flex flex-wrap items-center gap-2">
                   <h2 className="text-[13px] font-semibold text-[var(--color-muted)]">{c.title || t("speech.chapter")}</h2>
-                  {first && !project.settings.one_voice && chapterVoice && (
+                  {chapterVoice && (
                     <>
                       <span className="text-[11px] text-[var(--color-muted)]">{t("speech.chapterVoice")} <Hint text={t("speech.chapterVoiceHint")} /></span>
                       <VoicePicker engine={chapterVoice} value={chapterVoiceOf(c)}
                         onChange={(v) => edit((p) => { const chapter = p.chapters.find((x) => x.id === c.id); if (chapter) setChapterVoice(chapter, v); return p; })}
-                        inherit={t("speech.voiceAsCast")} label={t("speech.chapterVoice")}
+                        inherit={t("speech.voiceAsCast")} inheritVoices={c.blocks.map((block) => voiceOf(project, { ...block, voice: null }))}
+                        mixed={t("speech.chapterVoiceMixed")} label={t("speech.chapterVoice")}
                         className="w-52 bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1 text-[11px]" />
                     </>
                   )}
@@ -1661,7 +1820,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
         <aside ref={setSide} aria-label={t("speech.blockPanel")} className={`${wide && panel ? "block" : "hidden"} w-80 shrink-0 border-l border-[var(--color-border)] bg-[var(--color-surface)]/60 overflow-y-auto`} />
       </div>
       {timelineOpen && (
-        <ProjectTimeline pid={pid} speakers={speakers} tintOf={tintOf} textOf={(id) => blocks.find((b) => b.id === id)?.text ?? ""} refresh={saving ? undefined : project} onClose={() => setTimelineOpen(false)}
+        <ProjectTimeline pid={pid} speakers={speakers} tintOf={tintOf} textOf={(id) => blocks.find((b) => b.id === id)?.text ?? ""} refresh={saving ? undefined : project} directorReport={directorReport} onTempo={setDirectorTempo} onClose={() => setTimelineOpen(false)}
           cueTimed={project.settings.timeline}
           tracks={project.tracks ?? []}
           onTrackClip={(trackId, clipId, change) => edit((p) => {
@@ -1696,12 +1855,10 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
           }}
           onPlay={(id) => { const b = blocks.find((x) => x.id === id); if (b) playBlock(b, []); }}
           onMontage={(id, change: Montage) => {
-            touchBlock(id);
-            if (change.pause) touchBlock(change.pause.prev);
             edit((p) => {
-            const at = locate(p, id);
-            if (!at) return p;
-            const b = p.chapters[at[0]].blocks[at[1]];
+              const at = locate(p, id);
+              if (!at) return p;
+              const b = p.chapters[at[0]].blocks[at[1]];
             if (change.mix) b.mix = change.mix;
             if (change.cut !== undefined) {
               const take = activeTake(b);
@@ -1728,7 +1885,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
             return p;
           })} />
       )}
-      <Transport blocks={transportBlocks} audio={audio} playing={playing} paused={paused} waiting={waiting} waitAt={waitAt} rate={speed} start={selected[0] ?? blocks[0]?.id ?? null} tint={tintOf}
+      <Transport blocks={transportBlocks} audio={audio} playing={playing} paused={paused} waiting={waiting} waitAt={waitAt} sounding={sounding} rate={speed} start={selected[0] ?? blocks[0]?.id ?? null} tint={tintOf}
         continuous={continuous} audition={auditioning} onContinuous={toggleContinuous} timeline={timeline.entries} duration={timeline.total} onSeekProject={seekToProject}
         onPlay={listenFrom} onPause={pauseAudio} onResume={resumeAudio} onStop={stopAudio} onSkip={skip} onRate={changeRate} onShow={showBlock} onEdit={editSpoken} />
       {asking && <DirectorAsk mode={asking.mode} count={selected.length} busy={enriching} error={asking.error} onRun={(text, minutes) => void direct(text, minutes)} onClose={() => setAsking(null)} />}
@@ -1755,52 +1912,63 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
           onClose={() => setFragment(null)} onDone={() => { setFragment(null); reload(); }} onWarn={(message) => setJobError(message)} /> : null;
       })()}
       {textDialog && <ProjectTextDialog hasBlocks={blocks.length > 0} onClose={() => setTextDialog(false)}
-        onReplace={async (body) => { await replace(() => speechApi.replaceText(pid, body)); setTextDialog(false); setSelected([]); }} />}
+        onReplace={async (body) => { await replace(() => speechApi.replaceText(pid, body)); setTextDialog(false); setSelected([]); setShownState("all"); setShownReview("all"); setFilterQuery(""); }} />}
       {comparing && blockList(project).some((b) => b.id === comparing) && (
-        <EngineAB pid={pid} project={project} block={blockList(project).find((b) => b.id === comparing)!} onClose={() => setComparing(null)} onReload={reload}
-          onPick={(change) => { touchBlock(comparing); edit((p) => { const at = locate(p, comparing); if (at) Object.assign(p.chapters[at[0]].blocks[at[1]], change); return p; }); }} />
+        <EngineAB pid={pid} project={project} block={blockList(project).find((b) => b.id === comparing)!} onClose={() => setComparing(null)} onReload={() => void reload()}
+          onPick={(change) => { edit((p) => { const at = locate(p, comparing); if (at) Object.assign(p.chapters[at[0]].blocks[at[1]], change); return p; }); }} />
       )}
+      {directorCompare && (() => {
+        const block = blockList(project).find((b) => b.id === directorCompare.block);
+        return block && <DirectorCompare key={block.id} pid={pid} block={block} voices={library?.voices ?? []} flush={flush}
+          language={targetReferenceLanguage(block.lang, project.settings.lang)} engine={engineOf(project, block)}
+          baselineChapter={directorCompare.baselineChapter} onClose={() => setDirectorCompare(null)}
+          onAccepted={(take: AcceptedTake) => edit((p) => { const at = locate(p, directorCompare.block); if (at) Object.assign(p.chapters[at[0]].blocks[at[1]], take); return p; })}
+          onRefresh={() => { reload(); refreshDirector(); }} />;
+      })()}
       {quality && <QualityReport pid={pid} blocks={blocks} onClose={() => setQuality(false)} onChanged={reload} onJump={(id) => { setSelected([id]); revealBlock(id); }} />}
       {linting && <LintDialog pid={pid} blocks={blocks} onClose={() => setLinting(false)} onJump={(id) => { setSelected([id]); revealBlock(id); }} />}
       {exporting && <ExportDialog pid={pid} project={project} onChange={edit} flush={flush} onClose={() => setExporting(false)} onVoiceMissing={(ids) => { setExporting(false); void runSynth({ ids, force: true }); }} onDone={(file) => { setExported(true); pushActivity(t("speech.exported", { file }), "done"); }} />}
       {menu && (
-        <>
-          <div className="fixed inset-0 z-[75]" onMouseDown={() => setMenu(null)}
-            onContextMenu={(e) => { e.preventDefault(); setMenu(null); }} />
-          <div ref={menuRef} role="menu" aria-label={t("speech.blockMenu")}
-            style={{ left: menu.left, top: menu.top }}
-            className="fixed z-[76] w-56 rounded-lg glass-panel border border-[var(--color-border)] p-1 space-y-0.5 text-[12px] shadow-xl">
-            {menuTarget && (
-              <button role="menuitem" className={menuItem} onClick={() => { setMenu(null); actions(menuTarget).play(); }}>
-                <Play size={13} />{playing === menuTarget.id ? t("voices.stop") : t("voice.preview")}
+          <>
+            <div className="fixed inset-0 z-[75]" onMouseDown={() => setMenu(null)}
+              onContextMenu={(e) => { e.preventDefault(); setMenu(null); }} />
+            <div ref={menuRef} role="menu" aria-label={t("speech.blockMenu")}
+              style={{ left: menu.left, top: menu.top }}
+              className="fixed z-[76] w-56 rounded-lg glass-panel border border-[var(--color-border)] p-1 space-y-0.5 text-[12px] shadow-xl">
+              {menuTarget && (
+                <button role="menuitem" className={menuItem} disabled={!menuTarget || !activeTake(menuTarget)} onClick={() => { setMenu(null); actions(menuTarget).play(); }}>
+                  <Play size={13} />{playing === menuTarget.id ? t("voices.stop") : t("voice.preview")}
+                </button>
+              )}
+              {/* A scope of nothing but skipped blocks is never voiced: the job skips that state even when the run is
+                  forced, so the item stays disabled as the row's own voicing button does. */}
+              <button role="menuitem" className={menuItem} disabled={!menuCanVoice}
+                onClick={() => { setMenu(null); void runSynth({ ids: menuIdList, force: true }); }}>
+                <Sparkles size={13} />{t("speech.voiceBlock")}
               </button>
-            )}
-            <button role="menuitem" className={menuItem} disabled={!menuTarget} onClick={() => { setMenu(null); void runSynth({ ids: menuIdList, force: true }); }}>
-              <Sparkles size={13} />{t("speech.voiceBlock")}
-            </button>
-            <div className="my-1 border-t border-[var(--color-border)]" />
-            <button role="menuitem" className={menuItem} onClick={() => { setMenu(null); cloneChosen(menuIdList); }}>
-              <CopyPlus size={13} />{t("speech.cloneBlock")}
-            </button>
-            <button role="menuitem" className={menuItem} onClick={() => { setMenu(null); addNear(menu.id, "above"); }}>
-              <ArrowLeft size={13} className="rotate-90" />{t("speech.addAbove")}
-            </button>
-            <button role="menuitem" className={menuItem} onClick={() => { setMenu(null); addNear(menu.id, "below"); }}>
-              <ArrowLeft size={13} className="-rotate-90" />{t("speech.insertAfter")}
-            </button>
-            <div className="my-1 border-t border-[var(--color-border)]" />
-            <button role="menuitem" className={menuItem} onClick={() => { setMenu(null); markReview(menuIdList, "approved"); }}>
-              <Check size={13} />{t("review.approveSelected")}
-            </button>
-            <button role="menuitem" className={menuItem} onClick={() => { setMenu(null); markReview(menuIdList, "fix"); }}>
-              <Wrench size={13} />{t("speech.menuFix")}
-            </button>
-            <button role="menuitem" className={`${menuItem} text-[var(--color-warn)]`} disabled={blocks.length <= menuPresent.length}
-              onClick={() => { setMenu(null); deleteChosen(menuPresent); }}>
-              <Trash2 size={13} />{t("speech.deleteChosen", { n: countText(menuPresent.length) })}
-            </button>
-          </div>
-        </>
+              <div className="my-1 border-t border-[var(--color-border)]" />
+              <button role="menuitem" className={menuItem} onClick={() => { setMenu(null); cloneChosen(menuIdList); }}>
+                <CopyPlus size={13} />{t("speech.cloneBlock")}
+              </button>
+              <button role="menuitem" className={menuItem} onClick={() => { setMenu(null); addNear(menu.id, "above"); }}>
+                <ArrowLeft size={13} className="rotate-90" />{t("speech.addAbove")}
+              </button>
+              <button role="menuitem" className={menuItem} onClick={() => { setMenu(null); addNear(menu.id, "below"); }}>
+                <ArrowLeft size={13} className="-rotate-90" />{t("speech.insertAfter")}
+              </button>
+              <div className="my-1 border-t border-[var(--color-border)]" />
+              <button role="menuitem" className={menuItem} onClick={() => { setMenu(null); markReview(menuIdList, "approved"); }}>
+                <Check size={13} />{t("review.approveSelected")}
+              </button>
+              <button role="menuitem" className={menuItem} onClick={() => { setMenu(null); markReview(menuIdList, "fix"); }}>
+                <Wrench size={13} />{t("speech.menuFix")}
+              </button>
+              <button role="menuitem" className={`${menuItem} text-[var(--color-warn)]`} disabled={blocks.length <= menuIdList.length}
+                onClick={() => { setMenu(null); deleteChosen(menuIdList); }}>
+                <Trash2 size={13} />{t("speech.deleteChosen", { n: countText(menuIdList.length) })}
+              </button>
+            </div>
+          </>
       )}
     </main>
   );

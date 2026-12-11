@@ -27,6 +27,14 @@ export function dropSkipped(heads: readonly string[], skipped: (id: string) => b
   return at === 0 ? heads : heads.slice(at);
 }
 
+/**
+ * The head the pause after the block that played belongs to: the first one left after the blocks that take no time have
+ * left. The queue plays that head or waits for its take, so a later ready block must not choose the pause.
+ */
+export function audibleHead(heads: readonly string[], skipped: (id: string) => boolean): string | null {
+  return dropSkipped(heads, skipped)[0] ?? null;
+}
+
 /** A pause between two blocks being waited: its project length, when its wait began, and the speed the player runs at. */
 export type PauseWait = { pause: number; began: number; rate: number };
 
@@ -47,6 +55,15 @@ export function pauseRemaining(ms: number, beganAt: number, now: number, rate = 
 /** The pause still owed now, in project time, for the hold or the timer that asks for it. */
 export function pauseLeftNow(wait: PauseWait): number {
   return pauseRemaining(wait.pause, wait.began, Date.now(), wait.rate);
+}
+
+/** A detached player can still reject play() or emit a media error after a seek or stop. */
+export function handlePlaybackFailure<T>(
+  player: T, active: T | null, reason: unknown, stop: () => void, report: (error: unknown) => void,
+): void {
+  if (player !== active || (reason instanceof DOMException && reason.name === "AbortError")) return;
+  stop();
+  report(reason);
 }
 
 /** The project the transport and its scale describe: the autoplay run's read snapshot while it runs, the editor's copy

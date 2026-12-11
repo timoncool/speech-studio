@@ -554,7 +554,8 @@ render-done = listo -> { $path }
 render-dub-audio-done = el audio doblado está listo
 render-synth-thread-ended = el hilo de síntesis terminó sin resultado
 render-synth-timeout = { $engine }: la síntesis superó { $seconds } s; cancelada, el motor está libre
-render-engine-stuck = { $engine }: la síntesis no se cancela tras { $seconds } s; el render se detuvo (el motor se colgó en la DLL)
+render-engine-stuck = { $engine }: la DLL no respondió a la cancelación. La renderización se detuvo tras { $seconds } s en total.
+render-drama-previous-call = Drama 3 sigue ejecutando la síntesis anterior en la DLL. Espera a que termine o reinicia Speech Studio.
 render-higgs-gpu-old = La voz local de Higgs no puede funcionar en { $card }: necesita una NVIDIA desde Turing (compute capability { $min }, GTX 16 y RTX 20 o más nuevas). Elige la voz «Google · directo» o «Mediante OpenRouter».
 render-higgs-driver-old = La voz local de Higgs necesita el controlador NVIDIA { $min } o más nuevo, y este es anterior: { $card }. Actualiza el controlador o elige la voz «Google · directo» o «Mediante OpenRouter».
 render-higgs-no-gpu = La voz local de Higgs necesita una tarjeta NVIDIA con CUDA y no se encontró ninguna ({ $card }). Elige la voz «Google · directo» o «Mediante OpenRouter».
@@ -801,7 +802,6 @@ llm-not-ready = llama-server no arrancó en { $secs } s (puerto { $port }); stde
 llm-no-gpu-device = la Gemma local necesita una tarjeta gráfica y la versión de llama.cpp no ve ninguna ({ $detail }). Elige un servidor local, OpenRouter o el agente para el asistente de guion en Ajustes → Modelos, o revisa el controlador de la tarjeta.
 llm-http = la solicitud al modelo falló: { $error }
 llm-api = API del modelo: { $error }
-llm-unreachable = no hay conexión con { $host }: comprueba la conexión a internet o configura un proxy en Ajustes → Red ({ $error })
 llm-rejected = la API del modelo rechazó la solicitud ({ $status }): { $body }
 llm-empty-answer = el modelo { $model } devolvió una respuesta vacía (sin motivo)
 llm-empty-answer-reason = el modelo { $model } devolvió una respuesta vacía (finish_reason={ $reason })
@@ -960,15 +960,6 @@ voice-design-missing = El modelo Qwen3-TTS VoiceDesign no está descargado: desc
 voice-designing = Creando una voz a partir de la descripción: { $n } de { $total }
 voice-design-gone = Estos candidatos ya no están: crea la voz de nuevo.
 voice-design-empty = Describe la voz y escribe un texto de muestra.
-voice-transfer-language = Elige un idioma de destino compatible con Qwen3-TTS.
-voice-transfer-text = Escribe una muestra con letras o números de hasta { $max } caracteres.
-voice-transfer-model = Instala el modelo de clonación Qwen3-TTS Base para la cuantización seleccionada en Ajustes → Modelos.
-voice-transfer-preparing = Preparando la voz de origen
-voice-transfer-generating = Generando voz en el idioma de destino
-voice-transfer-finishing = Preparando el audio para escucharlo
-voice-transfer-gone = Esta muestra ya no está disponible. Genérala de nuevo.
-voice-transfer-name = Escribe un nombre con al menos una letra o un número.
-voice-transfer-name-taken = Ya existe una voz llamada «{ $name }». Elige otro nombre.
 voice-design-name = Voz diseñada
 setup-comp-qwen3-tts-design-name = Qwen3-TTS VoiceDesign (diseño de voz)
 setup-comp-qwen3-tts-design-purpose = Una voz a partir de una descripción — género, edad, timbre, manera: varios candidatos, el mejor se guarda en la biblioteca como referencia
@@ -976,6 +967,10 @@ voice-bad-audio = { $name } no es un archivo de sonido que admita el estudio: WA
 voice-default-name = Mi voz
 voice-lang-needs-whisper = { $name } está en un idioma que Parakeet no conoce ({ $lang }): su texto lo reconoce CrisperWhisper. Descarga CrisperWhisper en Ajustes → Modelos → Reconocimiento de voz.
 voice-no-words = { $name } aún no tiene tiempos de palabras: reconoce primero su texto de referencia.
+voice-ref-original-missing = No hay una grabación original para esta voz.
+voice-ref-source-changed = La grabación ha cambiado. Vuelve a buscar fragmentos de referencia.
+voice-ref-selection-missing = La selección de referencia no está disponible o no hay un fragmento elegido.
+voice-ref-jev-progress = Jev escucha el fragmento { $current } de { $total }.
 
 ## Speech
 tts-defective = La voz salió dañada en todos los intentos ({ $defects }): prueba otra voz, un texto más corto o una temperatura más baja.
@@ -1019,6 +1014,12 @@ speechproj-asset-damaged = { $path } en el archivo de proyecto está dañado (el
 speech-subs-empty = No se encontraron líneas con tiempos en { $name } (se leen SRT, VTT y ASS)
 book-unknown-format = { $name }: los libros se leen de EPUB, FB2, PDF, DOCX, HTML, MD y TXT
 book-empty = No se encontró texto en { $name }
+book-import-cancelled = Importación del libro cancelada
+book-import-active = Esta importación de libro ya está en curso
+book-import-missing = Esta importación de libro ya no está activa
+book-import-committing = Ya se está guardando. Espera a que termine la importación
+book-invalid-selection = Selecciona cada capítulo disponible una sola vez
+book-no-spoken-text = Los capítulos seleccionados no tienen texto para locutar
 book-damaged = El archivo del libro está dañado o no es lo que dice su nombre: { $detail }
 speech-chapter-n = Capítulo { $n }
 export-save-as = Guardar como
@@ -1079,8 +1080,6 @@ setup-comp-transcribe-engine-purpose = El motor de reconocimiento transcribe.cpp
 setup-comp-transcribe-engine-cpu-purpose = El motor de reconocimiento transcribe.cpp en el procesador, para un ordenador sin NVIDIA: Parakeet Ultra, la detección del idioma y Nemotron 3.5 en una conversación en vivo, más lento
 setup-comp-transcribe-engine-vulkan-purpose = El motor de reconocimiento transcribe.cpp en Vulkan, para una tarjeta AMD o Intel y una NVIDIA en la que no funciona CUDA 13: Parakeet Ultra, la detección del idioma y Nemotron 3.5 en una conversación en vivo
 setup-comp-asr-gguf-nemotron-purpose = Nemotron 3.5: 28 idiomas con puntuación, entre ellos ruso, chino y japonés (NVIDIA)
-setup-comp-asr-gguf-gigaam-v4-purpose = GigaAM v4: ruso con puntuación, el más preciso en habla rusa (Sber)
-setup-comp-asr-gguf-gigaam-multilingual-purpose = GigaAM Multilingual v2: 21 idiomas con puntuación, entre ellos ruso y los de Asia Central y el Cáucaso (Sber)
 render-defect-clipping = saturación
 render-defect-click = un clic al final
 director-failed = el modelo director no respondió: { $error }
@@ -1163,6 +1162,8 @@ media-bad-bits = { $bits } bits no sirve para { $format } (WAV: 16, 24, 32; FLAC
 media-bad-kbps = { $kbps } kbps no sirve para { $format } (MP3, OGG, M4A: de 64 a 320)
 speech-own-ref-missing = falta el archivo de referencia propio { $file } en la carpeta refs del proyecto: vuelve a subirlo
 speech-own-ref-no-file = no llegó el archivo de referencia
+speech-recording-edited = El bloque cambió en otra ventana mientras se importaba la grabación: no se ha guardado nada. Inténtalo de nuevo.
+speech-recording-no-text = No se pudo reconocer ninguna palabra en la grabación y el bloque se quedaría sin texto: no se guardó nada. Graba con más claridad o escribe el texto antes.
 speech-no-block = el proyecto no tiene el bloque { $id }
 director-no-tags = { $engine } no lee etiquetas de expresión: no hay nada que añadir
 director-enriching = El director coloca etiquetas: parte { $n } de { $total }
@@ -1217,6 +1218,7 @@ speech-ab-two = Una comparación a ciegas necesita exactamente dos motores.
 speech-ab-engine = El motor { $engine } no sirve para comparar: hace falta un motor local conocido (los de la nube cuestan dinero).
 speech-ab-side = Locutando la variante { $n } de 2…
 speech-fix-no-take = El bloque no tiene una toma que reparar: locútelo primero.
+speech-fix-changed = El bloque cambió mientras se preparaba la reparación: la toma quedó como estaba, vuelve a repararla.
 speech-fix-sentence = Volviendo a locutar la frase { $n }…
 speech-restore-gone = El proyecto no está en la papelera: se vació o el proyecto se borró en otro sitio.
 speech-restore-finder = En macOS el proyecto borrado se recupera desde la Papelera en Finder: selecciónalo allí y elige «Devolver».
@@ -1240,6 +1242,7 @@ acpp-no-model = El modelo «{ $model }» del motor audio.cpp no está descargado
 acpp-error = motor audio.cpp: { $error }
 acpp-out-of-memory = Al motor audio.cpp le faltó memoria de vídeo: elige una cuantización de Higgs más ligera en Ajustes → Modelos, acorta el bloque o cierra los programas que usan la tarjeta ({ $error })
 acpp-no-device = Este equipo no tiene el dispositivo elegido para el motor audio.cpp: elige otro dispositivo para la locución o el reconocimiento en Ajustes → Modelos ({ $error })
+acpp-unload-not-started = El motor audio.cpp no liberó la memoria del modelo anterior: puede que otro modelo no se cargue ({ $error })
 update-reason-transcribe-own-ggml = El reconocimiento ya no falla tras la locución con Qwen3-TTS: las bibliotecas del motor tienen nombres propios
 update-reason-newer = Una versión más reciente
 bench-no-timings = Aún no hay mediciones: mantenga primero una conversación en Live y mida después.
@@ -1253,15 +1256,74 @@ role-unknown = No hay ningún rol «{ $id }» en la carpeta de roles.
 role-none = No hay ningún rol elegido: elija uno primero en Live.
 role-review-no-lines = Con este rol aún no se ha oído nada de la persona: mantenga primero la conversación y pida después su análisis.
 
-speech-recording-edited = El bloque cambió en otra ventana mientras se importaba la grabación: no se ha guardado nada. Inténtalo de nuevo.
-speech-recording-no-text = No se pudo reconocer ninguna palabra en la grabación y el bloque se quedaría sin texto: no se guardó nada. Graba con más claridad o escribe el texto antes.
+render-voxcpm-missing = VoxCPM2 está elegido pero no descargado: descárgalo en Modelos (locución) o elige otro motor.
+render-voxcpm-load-failed = VoxCPM2 no se cargó: { $error }
+render-voxcpm-model-missing = VoxCPM2 no está descargado ({ $path }): descárgalo en Ajustes → Modelos → Voz.
+render-voxcpm-needs-voice = VoxCPM2 clona una voz: asigna una voz al papel (un clon) o elige otro motor de voz.
+setup-comp-voxcpm-purpose = Voz multilingüe sin tokenizador (30 idiomas) con clonación a partir de una referencia corta, salida a 48 kHz; un motor de locución alternativo.
+render-voxcpm-lora-missing = El adaptador LoRA elegido para VoxCPM2 no sirve ({ $path }): indica en Ajustes -> Modelos -> Voz una carpeta con lora_weights.safetensors y lora_config.json, o ponlo en none.
+
 speech-fragment-no-take = El bloque no tiene toma donde poner la frase: locútalo primero.
 speech-fragment-checking = Revisando la toma de oído para encontrar sus palabras…
 speech-fragment-voicing = Locutando la frase…
 speech-fragment-no-words = La toma no tiene tiempos de palabra para colocar la frase: revísala de oído primero y vuelve a locutar la frase.
-speech-fragment-shared-word = La comprobación oyó los caracteres seleccionados como una sola palabra: selecciona la palabra entera.
-speech-fragment-context = La lectura de la frase depende del texto que la rodea: vuelve a locutar el bloque entero.
 speech-fragment-empty = La frase está vacía.
 speech-fragment-bad-range = Selecciona una frase en el texto del bloque.
+render-higgs-model-custom-missing = El modelo Higgs elegido en Ajustes -> Modelos -> Voz no sirve ({ $path }): la carpeta necesita un .gguf, config.json y tokenizer.json, o none para volver a los cuantos descargados.
+setup-comp-fish-audio-purpose = Síntesis por lotes nativa en CUDA con caché opcional de códigos de referencia (Fish Audio Research License).
+setup-comp-qwen-audio-jev-purpose = Preguntas sobre audio, clasificación y puntuaciones (CC BY-NC-SA 4.0).
+audio-tools-missing = Instala { $model } en Ajustes → Modelos.
+audio-tools-fish-cuda = Los lotes nativos de Fish Audio necesitan una compilación CUDA.
+audio-tools-fish-invalid = Introduce entre uno y cuatro textos no vacíos de hasta 1200 caracteres cada uno.
+audio-tools-question-invalid = Introduce una pregunta de hasta 600 caracteres.
+audio-tools-criteria-invalid = Introduce entre 2 y { $max } etiquetas o niveles distintos de hasta 120 caracteres.
+audio-tools-fish-transcript = Añade una transcripción a la referencia de voz { $name } antes de usarla en Fish Audio.
+audio-tools-form-invalid = Envía un archivo de audio y sus ajustes de análisis.
+audio-tools-duration = Usa una grabación de hasta 60 segundos.
+audio-tools-no-decision = El modelo no devolvió una decisión sobre el audio.
+audio-tools-event-too-large = Un evento de audio.cpp superó el límite de respuesta.
+audio-tools-stream-incomplete = El flujo de audio.cpp terminó antes de completarse.
+director-review-changed = El proyecto o sus tomas han cambiado. Actualiza la comparación o el informe.
+director-review-no-reference = Aprueba una toma guardada antes de comparar.
+director-review-no-candidate = Elige otra toma guardada para comparar.
+director-review-request = Elige bloques existentes y empalmes adyacentes. Se admite un umbral de 0 a 100 % y hasta 16 empalmes.
+director-review-preparing = Preparando el montaje de voces
+director-review-listening = Evaluando empalmes con Jev Tiny
+
+director-annotations-mark-invalid = Elige un intervalo válido dentro de un capítulo y un objetivo de ritmo válido.
+director-annotations-reference-invalid = Elige una referencia aprobada y guardada con tiempos de palabras.
+director-annotations-mark-overlap = Este objetivo de ritmo coincide con otra marca. Edita la marca existente.
+director-annotations-issue-missing = La incidencia ya no existe.
+director-annotations-status-invalid = Elige un estado de revisión válido.
+director-review-baseline-audio = El audio de la versión de referencia no está disponible o ha cambiado.
+director-annotations-join-invalid = Elige un empalme adyacente del capítulo de la marca para la pausa intencional.
+director-review-context-long = La comparación con las frases vecinas supera cinco minutos. Compara solo la frase.
+
+speech-fragment-shared-word = La comprobación oyó los caracteres seleccionados como una sola palabra: selecciona la palabra entera.
+speech-fragment-context = La lectura de la frase depende del texto que la rodea: vuelve a locutar el bloque entero.
 speech-fragment-stale = La toma se locutó para otro texto: vuelve a locutar el bloque primero.
 speech-fragment-edited = El bloque cambió en otra ventana mientras se locutaba la frase: no se cambió nada. Vuelve a locutar la frase.
+
+llm-unreachable = no hay conexión con { $host }: comprueba la conexión a internet o configura un proxy en Ajustes → Red ({ $error })
+
+voice-transfer-language = Elige un idioma de destino compatible con Qwen3-TTS.
+
+voice-transfer-text = Escribe una muestra con letras o números de hasta { $max } caracteres.
+
+voice-transfer-model = Instala el modelo de clonación Qwen3-TTS Base para la cuantización seleccionada en Ajustes → Modelos.
+
+voice-transfer-preparing = Preparando la voz de origen
+
+voice-transfer-generating = Generando voz en el idioma de destino
+
+voice-transfer-finishing = Preparando el audio para escucharlo
+
+voice-transfer-gone = Esta muestra ya no está disponible. Genérala de nuevo.
+
+voice-transfer-name = Escribe un nombre con al menos una letra o un número.
+
+voice-transfer-name-taken = Ya existe una voz llamada «{ $name }». Elige otro nombre.
+
+setup-comp-asr-gguf-gigaam-v4-purpose = GigaAM v4: ruso con puntuación, el más preciso en habla rusa (Sber)
+
+setup-comp-asr-gguf-gigaam-multilingual-purpose = GigaAM Multilingual v2: 21 idiomas con puntuación, entre ellos ruso y los de Asia Central y el Cáucaso (Sber)

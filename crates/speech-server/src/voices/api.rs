@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 
 use crate::voices::{jobs as voice_jobs, library as lib, transfer as voice_transfer};
 use crate::voices::jobs::VoicePaths;
+use crate::voices::ref_selection;
 use crate::{jobs, AppState};
 
 fn refuse(status: StatusCode, code: &str, detail: impl Into<String>) -> Response {
@@ -534,7 +535,7 @@ pub fn export_zip(dir: &Path, names: &[String]) -> Result<Vec<u8>, String> {
         let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         for name in names {
             lib::audio_path(dir, name).ok_or_else(|| t!("voice-missing", name = name.clone()))?;
-            let exts: Vec<&str> = lib::AUDIO_EXTS.iter().chain(lib::PHOTO_EXTS.iter()).chain(["txt", "json", "words.json"].iter()).copied().collect();
+            let exts = lib::AUDIO_EXTS.iter().chain(lib::PHOTO_EXTS.iter()).chain(["json", "words.json"].iter()).copied();
             for ext in exts {
                 let p = dir.join(format!("{name}.{ext}"));
                 if !p.is_file() {
@@ -544,6 +545,10 @@ pub fn export_zip(dir: &Path, names: &[String]) -> Result<Vec<u8>, String> {
                 zip.start_file(format!("{name}.{ext}"), opts).map_err(|e| e.to_string())?;
                 zip.write_all(&bytes).map_err(|e| e.to_string())?;
             }
+            if let Some(transcript) = lib::read_transcript(dir, name) {
+                zip.start_file(format!("{name}.txt"), opts).map_err(|e| e.to_string())?;
+                zip.write_all(transcript.as_bytes()).map_err(|e| e.to_string())?;
+            }
         }
         zip.finish().map_err(|e| e.to_string())?;
     }
@@ -551,7 +556,7 @@ pub fn export_zip(dir: &Path, names: &[String]) -> Result<Vec<u8>, String> {
 }
 
 /// Голоса из архива экспорта: имя, занятое в библиотеке, получает номер; повторный импорт того же голоса
-/// (тот же звук побайтно) распознаётся и пропускается.
+/// (тот же звук побайтно и тот же текст рефа) распознаётся и пропускается.
 pub fn import_zip(dir: &Path, bytes: &[u8]) -> Result<(Vec<String>, Vec<String>), String> {
     let (added, same) = import_zip_mapped(dir, bytes)?;
     Ok((added.into_iter().map(|(_, to)| to).collect(), same))
@@ -568,10 +573,13 @@ pub fn import_zip_mapped(dir: &Path, bytes: &[u8]) -> Result<(Vec<(String, Strin
         }
         let entry = Path::new(f.name().map_err(|e| e.to_string())?.as_ref()).file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
         let Some((stem, ext)) = entry.strip_suffix(".words.json").map(|stem| (stem, "words.json")).or_else(|| entry.rsplit_once('.')) else { continue };
-        let name = lib::sanitize(stem);
+        let Ok(name) = lib::check_name(stem) else { continue };
+        if name.contains(':') {
+            continue;
+        }
         let ext = ext.to_ascii_lowercase();
         let known = lib::AUDIO_EXTS.contains(&ext.as_str()) || lib::PHOTO_EXTS.contains(&ext.as_str()) || ext == "txt" || ext == "json" || ext == "words.json";
-        if name.is_empty() || !known {
+        if !known {
             continue;
         }
         let mut data = Vec::new();
@@ -583,7 +591,10 @@ pub fn import_zip_mapped(dir: &Path, bytes: &[u8]) -> Result<(Vec<(String, Strin
     for (name, files) in groups {
         let Some((audio_ext, audio)) = files.iter().find(|(e, _)| lib::AUDIO_EXTS.contains(&e.as_str())) else { continue };
         if let Some(existing) = lib::audio_path(dir, &name) {
-            if std::fs::read(&existing).ok().as_deref() == Some(audio.as_slice()) {
+            let transcript = files.iter().find(|(ext, _)| ext == "txt")
+                .and_then(|(_, data)| std::str::from_utf8(data).ok()).map(str::trim).unwrap_or_default();
+            let same_transcript = lib::read_transcript(dir, &name).as_deref().unwrap_or_default() == transcript;
+            if same_transcript && std::fs::read(&existing).ok().as_deref() == Some(audio.as_slice()) {
                 same.push(name);
                 continue;
             }
@@ -704,14 +715,59 @@ pub async fn ref_candidates(State(st): State<AppState>, Json(body): Json<Value>)
     }
 }
 
+pub async fn ref_select(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
+    let name = match exact_name(&body, "name") { Ok(name) => name, Err(error) => return bad(error) };
+    let p = paths(&st);
+    if lib::audio_path(&p.voices_dir, &name).is_none() {
+        return missing(&name);
+    }
+    let source = match body.get("source").cloned().map(serde_json::from_value::<ref_selection::Source>).transpose() {
+        Ok(source) => source.unwrap_or_default(),
+        Err(error) => return bad(error.to_string()),
+    };
+    let use_jev = body.get("jev").and_then(Value::as_bool).unwrap_or(true);
+    let key = format!("voice:{name}");
+    let job: jobs::JobFn = Box::new(move |progress| ref_selection::select(&p, &name, source, use_jev, progress.as_ref()));
+    match st.jobs.enqueue(jobs::JobMeta::new(jobs::JobKind::Analyze, Some(&key)), job).await {
+        Ok(id) => Json(json!({"job_id":id})).into_response(),
+        Err(error) => crate::app::enqueue_error(error),
+    }
+}
+
+pub async fn ref_keep(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
+    let name = match new_name(&body, "name") { Ok(name) => name, Err(error) => return bad(error) };
+    let Some(id) = body["job_id"].as_str() else { return bad("job_id"); };
+    let index = match body.get("index").map(|value| value.as_u64().and_then(|index| usize::try_from(index).ok())) {
+        Some(None) => return bad("index"),
+        index => index.flatten(),
+    };
+    let Some(selection) = st.jobs.snapshot(id).await.filter(|job| job["status"] == "done").and_then(|mut job| job.as_object_mut()?.remove("result")) else {
+        return refuse(StatusCode::NOT_FOUND, "ref_selection_missing", t!("voice-ref-selection-missing"));
+    };
+    let p = paths(&st);
+    match joined(tokio::task::spawn_blocking(move || ref_selection::keep(&p, selection, index, &name)).await) {
+        Ok(Ok(voice)) => {
+            crate::app::publish(json!({"changed":"voices"}));
+            Json(json!({"voice":voice})).into_response()
+        }
+        Ok(Err(error)) => refuse(StatusCode::CONFLICT, "ref_keep_failed", error),
+        Err(response) => response,
+    }
+}
+
 /// POST /voices/ref-apply {name, start, end} — оставить от рефа этот кусок (исходник сохраняется).
 pub async fn ref_apply(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
     let name = match exact_name(&body, "name") { Ok(n) => n, Err(e) => return bad(e) };
     let (Some(start), Some(end)) = (body.get("start").and_then(Value::as_f64), body.get("end").and_then(Value::as_f64)) else {
         return bad("start and end are seconds");
     };
-    let dir = st.voices_dir.clone();
-    match joined(tokio::task::spawn_blocking(move || lib::apply_ref(&dir, &name, start, end).and_then(|_| lib::get(&dir, &name))).await) {
+    let expected = body["source_hash"].as_str().map(str::to_owned);
+    let p = paths(&st);
+    match joined(tokio::task::spawn_blocking(move || {
+        if let Some(expected) = expected.as_deref() { ref_selection::verify_current(&p, &name, expected)?; }
+        lib::apply_ref(&p.voices_dir, &name, start, end)?;
+        lib::get(&p.voices_dir, &name)
+    }).await) {
         Ok(Ok(v)) => {
             crate::app::publish(json!({ "changed": "voices" }));
             Json(json!({ "voice": v })).into_response()

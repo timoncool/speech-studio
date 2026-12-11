@@ -55,7 +55,10 @@ fn validation_uses_supplied_character_metadata_without_reading_the_voice_library
         ages: &["custom-age"],
     };
     p.validate(&rules).unwrap();
-    let other = ValidationRules { ages: &["adult"], ..rules };
+    let other = ValidationRules {
+        ages: &["adult"],
+        ..rules
+    };
     assert_eq!(
         p.validate(&other).unwrap_err(),
         "character Alex: gender is one of [\"custom-gender\"] and age one of [\"adult\"]"
@@ -74,9 +77,15 @@ fn validation_keeps_error_order_and_pure_file_and_template_rules() {
         ..Default::default()
     };
     p.settings.params.temperature = 9.0;
-    assert_eq!(p.validate(&rules).unwrap_err(), "this is a other project, not a speech one");
+    assert_eq!(
+        p.validate(&rules).unwrap_err(),
+        "this is a other project, not a speech one"
+    );
     p.kind = KIND.into();
-    assert_eq!(p.validate(&rules).unwrap_err(), "temperature 9 is outside 0.05..2.0");
+    assert_eq!(
+        p.validate(&rules).unwrap_err(),
+        "temperature 9 is outside 0.05..2.0"
+    );
     p.settings.params = Default::default();
     p.settings.export_name = "{unsupported}".into();
     assert_eq!(

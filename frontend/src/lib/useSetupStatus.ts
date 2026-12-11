@@ -3,16 +3,12 @@ import { api, getCodedPolled, postCoded, type DownloadJob, type SetupStatus } fr
 import { refreshEngines } from "./engines";
 import { useStore } from "../store";
 
-// The last status this window saw (components, gpu and the active download): a reopened Models tab seeds from it,
-// so a running download keeps its progress bar and Cancel instead of flashing a loader until the next poll.
 let lastStatus: SetupStatus | null = null;
 
 export function cachedStatus(): SetupStatus | null {
   return lastStatus;
 }
 
-// The signed component catalogue channel as `GET /setup/catalogue` reports it: which revision the downloads
-// follow, whether a check or a rollback can run and why the last refresh failed when it did.
 export type SetupCatalogue = {
   revision: number;
   updated_at: string;
@@ -26,7 +22,6 @@ export type SetupCatalogue = {
   refresh_error: string | null;
 };
 
-// Which catalogue operation an error belongs to — a failed rollback is not a failed update check.
 export type CatalogueError = { op: "load" | "refresh" | "rollback"; message: string };
 
 // Статус «Первого запуска» с фоновой закачкой: пока закачка идёт, опрашиваем /setup/status раз в секунду
@@ -65,7 +60,6 @@ export function useSetupStatus(onSettled?: (job: DownloadJob, status: SetupStatu
   // Ошибка запроса и показывается (error), и отдаётся вызывающему.
   const refresh = useCallback(() => api.setupStatus().then(apply, (e: unknown) => { fail(e); throw e; }), [apply, fail]);
 
-  // The catalogue revision is read once when the section opens; a failure is shown, not retried in a loop.
   const loadCatalogue = useCallback(() => {
     getCodedPolled<SetupCatalogue>("/setup/catalogue").then(
       (c) => { setCatalogue(c); setCatalogueErr(null); },
@@ -74,8 +68,6 @@ export function useSetupStatus(onSettled?: (job: DownloadJob, status: SetupStatu
   }, []);
   useEffect(() => { loadCatalogue(); }, [loadCatalogue]);
 
-  // A refresh or a rollback changes which component versions the downloads follow, so the setup status is
-  // re-read right after — the update marks below light up at once.
   const runCatalogue = useCallback((op: "refresh" | "rollback") => {
     setCatalogueBusy(op);
     setCatalogueErr(null);

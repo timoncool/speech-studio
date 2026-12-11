@@ -278,6 +278,16 @@ const TURN_HEARS_SECS: f64 = 8.0;
 /// Smart Turn's probability over which a phrase is finished.
 const TURN_THRESHOLD: f64 = 0.5;
 
+/// Ignore an intentional cancellation or a failure observed after the conversation stopped; neither is a model error
+/// that should remain on the live conversation.
+pub(crate) fn turn_failure(error: &str, stop: &AtomicBool) -> Option<String> {
+    if error == crate::jobs::CANCELLED || stop.load(Ordering::Relaxed) {
+        None
+    } else {
+        Some(t!("live-turn-failed", error = error.to_string()))
+    }
+}
+
 /// Whether a phrase that paused is ended, by Smart Turn when it is chosen: asked once for each end of speech, the
 /// answer kept until the person speaks again.
 #[derive(Default)]
@@ -615,10 +625,12 @@ fn listen(
             };
             let ends = turn_end.ends(secs, last, hear, &mut failed);
             if let Some(e) = failed {
-                tracing::error!("[ERROR] live: Smart Turn did not answer, the phrase is ended by the pause: {e}");
-                with(|l| {
-                    l.turn_error.get_or_insert_with(|| t!("live-turn-failed", error = e));
-                });
+                if let Some(failure) = turn_failure(&e, stop) {
+                    tracing::error!("[ERROR] live: Smart Turn did not answer, the phrase is ended by the pause: {e}");
+                    with(|l| {
+                        l.turn_error.get_or_insert(failure);
+                    });
+                }
             }
             ends
         };
@@ -886,6 +898,15 @@ mod tests {
         assert!(turn.ends(9.8, 9.0, || Ok(true), &mut failed), "heard finished: ends at the pause");
         assert!(turn.ends(12.8, 12.0, || Err("the server is gone".into()), &mut failed), "a failure ends it by the pause");
         assert_eq!(failed.as_deref(), Some("the server is gone"));
+    }
+
+    #[test]
+    fn smart_turn_suppresses_cancellation_and_stopped_session_failures() {
+        let running = AtomicBool::new(false);
+        assert!(turn_failure(crate::jobs::CANCELLED, &running).is_none());
+        assert!(turn_failure("the model broke", &running).is_some());
+        let stopping = AtomicBool::new(true);
+        assert!(turn_failure("the model broke", &stopping).is_none());
     }
 
     /// The owner's voice gate hears the phrase's speech only: the pieces the half-duplex held back (silence put in

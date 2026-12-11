@@ -88,6 +88,17 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{json, Value};
 
+fn destination(repo_root: &Path, relative: &str) -> PathBuf {
+    let relative = Path::new(relative);
+    match relative.strip_prefix("models") {
+        Ok(path) => std::env::var_os("SPEECH_STUDIO_MODELS_ROOT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| repo_root.join("models"))
+            .join(path),
+        Err(_) => repo_root.join(relative),
+    }
+}
+
 // ── Тип файла-члена компонента ──────────────────────────────────────────────
 
 /// Одна закачиваемая единица компонента: закреплённый URL + относительный путь назначения (от repo_root) +
@@ -1065,6 +1076,39 @@ pub fn manifest() -> Vec<Component> {
             external_url: None,
         },
         Component {
+            id: "fish-audio",
+            name: "Fish Audio S2 Pro (GGUF Q8_0)".into(),
+            purpose: t!("setup-comp-fish-audio-purpose"),
+            requirement: Requirement::Optional,
+            delivery: Delivery::Download,
+            size: FISH_AUDIO_FILE.size,
+            files: &[FISH_AUDIO_FILE],
+            markers: &[Marker { rel: FISH_AUDIO_FILE.dest_rel, expect: FISH_AUDIO_FILE.size }],
+            external_url: None,
+        },
+        Component {
+            id: "qwen-audio-jev",
+            name: "Qwen-Audio-Jev Tiny (GGUF Q8_0)".into(),
+            purpose: t!("setup-comp-qwen-audio-jev-purpose"),
+            requirement: Requirement::Optional,
+            delivery: Delivery::Download,
+            size: QWEN_AUDIO_JEV_FILE.size,
+            files: &[QWEN_AUDIO_JEV_FILE],
+            markers: &[Marker { rel: QWEN_AUDIO_JEV_FILE.dest_rel, expect: QWEN_AUDIO_JEV_FILE.size }],
+            external_url: None,
+        },
+        Component {
+            id: "voxcpm2",
+            name: "VoxCPM2 (Q8_0, 48 kHz)".into(),
+            purpose: t!("setup-comp-voxcpm-purpose"),
+            requirement: Requirement::Optional,
+            delivery: Delivery::Download,
+            size: VOXCPM2_FILE.size,
+            files: &[VOXCPM2_FILE],
+            markers: &[Marker { rel: VOXCPM2_FILE.dest_rel, expect: VOXCPM2_FILE.size }],
+            external_url: None,
+        },
+        Component {
             id: "higgs-engine",
             name: t!("setup-comp-higgs-engine-name"),
             purpose: t!("setup-comp-higgs-engine-purpose"),
@@ -1880,7 +1924,31 @@ pub fn windows_downloads() -> Vec<Download> {
 }
 
 /// The components only audiocpp_server runs: its program and the models no other engine of the studio reads.
-const SERVER_ONLY: &[&str] = &["higgs-engine", "higgs", "higgs-q6_k", "higgs-q4_k_m", "supertonic3", "audio8", "crisperwhisper-turbo"];
+const SERVER_ONLY: &[&str] = &["higgs-engine", "higgs", "higgs-q6_k", "higgs-q4_k_m", "supertonic3", "audio8", "voxcpm2", "fish-audio", "qwen-audio-jev", "crisperwhisper-turbo"];
+
+pub const FISH_AUDIO_FILE: FileSpec = FileSpec {
+    url: "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/6f45df32f8fb283e4cfce3d3e1cb7688986fcbe6/Fish-Audio-S2-Pro-GGUF/fish-audio-s2-pro-q8_0.gguf",
+    dest_rel: "models/fish-audio/fish-audio-s2-pro-q8_0.gguf",
+    size: 6_317_915_552,
+    sha256: "4f051347079cfb61f9ef2996f67057229e486fefce31374721b5690940dfc34a",
+    extract: Extract::None,
+};
+
+pub const QWEN_AUDIO_JEV_FILE: FileSpec = FileSpec {
+    url: "https://huggingface.co/audio-cpp/Audio-Decision/resolve/590a6f6a8291d3a6ee37fb05002cf2468c4f6421/qwen-audio-jev/qwen-audio-3.1-jev-tiny-q8_0.gguf",
+    dest_rel: "models/qwen-audio-jev/qwen-audio-3.1-jev-tiny-q8_0.gguf",
+    size: 1_259_948_768,
+    sha256: "14c2c22fdcb52592e4d417bc1f3ce30814d4263d201e22b063945b0c2779a4be",
+    extract: Extract::None,
+};
+
+const VOXCPM2_FILE: FileSpec = FileSpec {
+    url: "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/445cb2157d72040b54cff1809424bd072fa9707b/VoxCPM2-GGUF/voxcpm2-q8_0.gguf",
+    dest_rel: "models/voxcpm2/voxcpm2-q8_0.gguf",
+    size: 2_955_007_488,
+    sha256: "8df1faf274e1bdeedef1fd9ddd6aba6632536f66f2e080991d2352af35ceef72",
+    extract: Extract::None,
+};
 
 // ── Статус одного компонента ────────────────────────────────────────────────
 

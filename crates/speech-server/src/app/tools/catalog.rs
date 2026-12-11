@@ -509,6 +509,18 @@ pub(super) fn tools() -> &'static [Tool] {
                 call: |args| post("/voices/ref-apply".into(), json!({ "name": text(args, "name")?, "start": args.get("start").and_then(Value::as_f64), "end": args.get("end").and_then(Value::as_f64) })),
             },
             Tool {
+                name: "voice_ref_select",
+                description: "Find up to five timed reference clips from a library voice. Auto prefers the preserved original recording. Jev Tiny, when installed, listens for a clear single foreground voice, music, noise and overlapping speech. Returns a job ID for studio_wait, ranked clips with transcripts, the recommended index or null, and the grading method. Example: {name:'Narrator',source:'original',jev:true}.",
+                schema: || object(json!({"name":{"type":"string"},"source":{"type":"string","enum":["auto","original","current"]},"jev":{"type":"boolean"}}), &["name"]),
+                call: |args| post("/voices/ref-select".into(), args.clone()),
+            },
+            Tool {
+                name: "voice_ref_keep",
+                description: "Save a candidate from a completed voice_ref_select job as a new library voice. Pass name and job_id, and optionally the zero-based candidate index. Without an index, keeps the recommended clip when there is one. Keeps its transcript and relative word timings, verifies the source still matches, and preserves the original voice. Example: {job_id:'selection-job',name:'Narrator clean reference'}.",
+                schema: || object(json!({"job_id":{"type":"string"},"name":{"type":"string"},"index":{"type":"integer","minimum":0}}), &["job_id","name"]),
+                call: |args| post("/voices/ref-keep".into(), args.clone()),
+            },
+            Tool {
                 name: "voice_import",
                 description: "Make voices of sound files on this computer (WAV, MP3, FLAC, M4A, OGG), each brought to the reference loudness. name names a single file's voice (a taken name gets a number). clean (by default the setting clean new voices, on unless turned off) and transcribe (default true) start a job on every new voice; follow them with studio_wait.",
                 schema: || object(json!({ "paths": { "type": "array", "items": { "type": "string" } }, "name": { "type": "string" }, "clean": { "type": "boolean" }, "transcribe": { "type": "boolean" } }), &["paths"]),
@@ -632,6 +644,7 @@ pub(crate) fn annotations(name: &str) -> Value {
     ];
     // reads whose names the rules above miss
     const READ_NAMES: &[&str] = &[
+        "project_director_report",
         "studio_wait",
         "proxy_test",
         "openrouter_verify",
@@ -670,6 +683,7 @@ pub(crate) fn annotations(name: &str) -> Value {
         "listen_record_live",
         "listen_watch_status",
         "project_quality",
+        "voice_ref_select",
         "project_export_file",
         "agent_status",
         "windows_watch",
@@ -677,6 +691,8 @@ pub(crate) fn annotations(name: &str) -> Value {
     ];
     // writes over what was stored, so the earlier content is gone: a client asks first
     const OVERWRITES: &[&str] = &[
+        "block_director_accept",
+        "project_director_baseline_set",
         "openrouter_set_key",
         "voice_transcript_set",
         "cloud_set_key",

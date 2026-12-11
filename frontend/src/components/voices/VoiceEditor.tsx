@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AudioLines, Camera, Crop, Loader2, Pause, Play, RotateCcw, ScanText, Scissors, Sparkles, Star, Trash2, Volume2, X } from "lucide-react";
-import { api, slot, type RefCandidate, type VoiceAge, type VoiceCard, type VoiceConsent, type VoiceEntry, type VoiceGender } from "../../lib/api";
+import { api, JobCancelledError, slot, type RefCandidate, type RefSelection, type RefSource, type VoiceAge, type VoiceCard, type VoiceConsent, type VoiceEntry, type VoiceGender } from "../../lib/api";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
 import { errorText, voiceLabel } from "../../lib/voices";
@@ -30,7 +30,7 @@ export default function VoiceEditor({ voice, all, onClose, onChanged, onRenamed,
   onRenamed: (to: string) => void;
   onDeleted: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [name, setName] = useState(voice.name);
   const [tags, setTags] = useState(voice.card.tags.join(", "));
   const [source, setSource] = useState(voice.card.source);
@@ -49,7 +49,11 @@ export default function VoiceEditor({ voice, all, onClose, onChanged, onRenamed,
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [photoRev, setPhotoRev] = useState(0);
   const photoInput = useRef<HTMLInputElement>(null);
-  const [pieces, setPieces] = useState<RefCandidate[] | null>(null);
+  const [pieces, setPieces] = useState<(RefSelection & { jobId: string }) | null>(null);
+  const [refSource, setRefSource] = useState<RefSource>("auto");
+  const [refName, setRefName] = useState(() => `${voice.name} ${t("voices.refVariantSuffix")}`);
+  const [savedReference, setSavedReference] = useState("");
+  const [refJob, setRefJob] = useState<string | null>(null);
   const [trimming, setTrimming] = useState(false);
   const [refLimit, setRefLimit] = useState(12);
   useEffect(() => { api.capabilities().then((c) => setRefLimit(Number(slot(c.selection, "higgs_ref_secs") || "12")), (e: unknown) => setError(errorText(e))); }, []);
@@ -90,11 +94,21 @@ export default function VoiceEditor({ voice, all, onClose, onChanged, onRenamed,
     const { job_id } = await api.voiceDenoise(voice.name, denoiseDb);
     await followJob(job_id, "voice_clean");
   });
-  const findPieces = () => run("pieces", async () => { setPieces((await api.voiceRefCandidates(voice.name)).candidates); });
+  const findPieces = () => run("pieces", async () => {
+    piecePlayer.current?.pause();
+    setPlayingPiece(null);
+    setPieces(null);
+    setSavedReference("");
+    const { job_id } = await api.voiceRefSelect(voice.name, refSource);
+    setRefJob(job_id);
+    try { setPieces({ ...await followJob(job_id, "analyze") as RefSelection, jobId: job_id }); }
+    catch (error) { if (!(error instanceof JobCancelledError)) throw error; }
+    finally { setRefJob(null); }
+  });
   const playPiece = (i: number, c: RefCandidate) => {
     piecePlayer.current?.pause();
     if (playingPiece === i) { setPlayingPiece(null); return; }
-    const a = new Audio(api.voiceSampleUrl(voice.name, false, voice.size));
+    const a = new Audio(api.voiceSampleUrl(voice.name, pieces?.source === "original", voice.size));
     piecePlayer.current = a;
     a.currentTime = c.start;
     a.ontimeupdate = () => { if (a.currentTime >= c.end) { a.pause(); setPlayingPiece(null); } };
@@ -102,11 +116,20 @@ export default function VoiceEditor({ voice, all, onClose, onChanged, onRenamed,
     setPlayingPiece(i);
     a.play().catch((e: unknown) => { setPlayingPiece(null); setError(errorText(e)); });
   };
-  const applyPiece = (c: RefCandidate) => run("apply", async () => {
+  const keepPiece = (index: number) => run("keep", async () => {
+    if (!pieces || !refName.trim()) return;
     piecePlayer.current?.pause();
-    const r = await api.voiceRefApply(voice.name, c.start, c.end);
-    onChanged(r.voice);
-    setTranscript(r.voice.transcript ?? "");
+    setPlayingPiece(null);
+    const r = await api.voiceRefKeep(pieces.jobId, refName.trim(), index);
+    setSavedReference(voiceLabel(r.voice));
+  });
+  const applyCurrentPiece = (clip: RefCandidate) => run("apply", async () => {
+    if (!pieces?.can_apply_current) return;
+    piecePlayer.current?.pause();
+    setPlayingPiece(null);
+    const { voice: updated } = await api.voiceRefApply(voice.name, clip.start, clip.end, pieces.source_hash);
+    onChanged(updated);
+    setTranscript(updated.transcript ?? "");
     setPieces(null);
   });
   const trim = (start: number, end: number) => run("apply", async () => {
@@ -127,6 +150,8 @@ export default function VoiceEditor({ voice, all, onClose, onChanged, onRenamed,
   const restore = () => run("restore", async () => { const r = await api.voiceRestore(voice.name); onChanged(r.voice); setTranscript(r.voice.transcript ?? ""); setPieces(null); });
   const photo = (f: File) => run("photo", async () => { onChanged((await api.voicePhoto(voice.name, f)).voice); setPhotoRev((n) => n + 1); });
   const dirty = name.trim() !== voice.name || tags !== voice.card.tags.join(", ") || source !== voice.card.source || lang !== voice.card.lang || transcript.trim() !== (voice.transcript ?? "");
+  const percent = new Intl.NumberFormat(i18n.language, { style: "percent", maximumFractionDigits: 0 });
+  const seconds = new Intl.NumberFormat(i18n.language, { maximumFractionDigits: 1 });
 
   return (
     <div className="fixed inset-0 z-[65] flex justify-end glass-scrim anim-fade" onClick={onClose}>
@@ -223,8 +248,8 @@ export default function VoiceEditor({ voice, all, onClose, onChanged, onRenamed,
         <RefNeeds hasText={!!voice.transcript?.trim()} />
         <div>
           <div className="flex items-center justify-between mb-1">
-            <span className={label + " mb-0"}>{t("voices.pieces")} <Hint text={t("voices.piecesHint")} /></span>
-            <button onClick={findPieces} disabled={!!busy || !voice.transcript} title={voice.transcript ? undefined : t("voices.piecesNeedText")}
+            <span className={label + " mb-0"}>{t("voices.pieces")} <Hint text={t("hint.voiceFindReference")} /></span>
+            <button title={t("hint.voiceFindReference")} onClick={findPieces} disabled={!!busy}
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] text-[var(--color-accent-2)] hover:border-[var(--color-accent)] disabled:opacity-40">
               {busy === "pieces" ? <Loader2 size={12} className="animate-spin" /> : <Crop size={12} />}{t("voices.findPieces")}
             </button>
@@ -233,30 +258,51 @@ export default function VoiceEditor({ voice, all, onClose, onChanged, onRenamed,
               <Scissors size={12} />{t("voices.trimOpen")}
             </button>
           </div>
+          {voice.original && <label className="mb-2 flex items-center gap-2 text-[12px]">{t("voices.refSelectionSource")}
+            <select title={t("hint.voiceReferenceSource")} disabled={!!busy} value={refSource} onChange={e => setRefSource(e.target.value as RefSource)} className={field}>
+              <option value="auto">{t("voices.refPreferOriginal")}</option>
+              <option value="original">{t("voices.refOriginal")}</option>
+              <option value="current">{t("voices.refCurrent")}</option>
+            </select>
+          </label>}
+          {refJob && <button title={t("hint.cancelWork")} onClick={() => void api.cancelJob(refJob).catch(e => setError(errorText(e)))} className="mb-2 text-[12px]">{t("audioTools.cancel")}</button>}
           <label className="mb-2 flex items-start gap-2 text-[12px] cursor-pointer">
             <input type="checkbox" checked={voice.card.rotate} onChange={(e) => void setCard({ rotate: e.target.checked })} className="mt-0.5 w-3.5 h-3.5 accent-[var(--color-accent)]" />
             <span>{t("voices.rotate")} <Hint text={t("voices.rotateHint", { s: refLimit })} /></span>
           </label>
           {trimming && <div className="mb-2"><RefTrim url={api.voiceSampleUrl(voice.name, false, voice.size)} limit={refLimit} busy={busy === "apply"} onApply={trim} /></div>}
-          {pieces && pieces.length === 0 && <p className="text-[12px] text-[var(--color-muted)]">{t("voices.noPieces")}</p>}
-          {pieces && pieces.length > 0 && (
+          {pieces && pieces.candidates.length === 0 && <p className="text-[12px] text-[var(--color-muted)]">{t("voices.noPieces")}</p>}
+          {pieces && pieces.candidates.length > 0 && (<>
+            <p className="my-1 text-[11px] text-[var(--color-muted)]">
+              {t(pieces.source === "original" ? "voices.refOriginal" : "voices.refCurrent")} · {t(`voices.refJev_${pieces.jev.status}`)}
+              {pieces.method === "heuristic" && ` · ${t("voices.refTechnicalChoice")}`}
+            </p>
+            {pieces.jev.error && <p role="alert" className="text-[11px] text-[var(--color-warn)]">{pieces.jev.error}</p>}
+            {pieces.selected == null && <p className="text-[11px] text-[var(--color-warn)]">{t("voices.refNoRecommendation")}</p>}
+            <label className="my-1 block text-[12px]">{t("voices.refVariantName")}
+              <input className={field} value={refName} onChange={e => setRefName(e.target.value)} disabled={!!busy} />
+            </label>
             <ul className="space-y-1.5">
-              {pieces.map((c, i) => (
-                <li key={`${c.start}-${c.end}`} className={`rounded-lg border p-2 ${i === 0 ? "border-[var(--color-accent)]" : "border-[var(--color-border)]"} bg-[var(--color-surface-2)]`}>
+              {pieces.candidates.map((c, i) => (
+                <li key={`${c.start}-${c.end}`} className={`rounded-lg border p-2 ${i === pieces.selected ? "border-[var(--color-accent)]" : "border-[var(--color-border)]"} bg-[var(--color-surface-2)]`}>
                   <div className="flex items-center gap-2">
-                    <button onClick={() => playPiece(i, c)} {...named(t("voice.preview"))} className="p-1 rounded-md text-[var(--color-text)] hover:text-[var(--color-accent)]">{playingPiece === i ? <Pause size={13} /> : <Play size={13} />}</button>
-                    <span className="mono text-[11px] tabnum">{c.duration.toFixed(1)} {t("settings.sec")}</span>
+                    <button onClick={() => playPiece(i, c)} {...named(t("voice.preview"))} title={t(playingPiece === i ? "hint.stopPreview" : "hint.voicePreviewReference")} className="p-1 rounded-md text-[var(--color-text)] hover:text-[var(--color-accent)]">{playingPiece === i ? <Pause size={13} /> : <Play size={13} />}</button>
+                    <span className="mono text-[11px] tabnum">{seconds.format(c.duration)} {t("settings.sec")}</span>
                     <span className="mono text-[11px] text-[var(--color-muted)] tabnum">{t("voices.snr", { db: Math.round(c.snr_db) })}</span>
                     <span className="mono text-[11px] text-[var(--color-muted)] tabnum">{t("voices.pause", { s: c.max_pause.toFixed(1) })}</span>
-                    {i === 0 && <span className="text-[10px] uppercase tracking-wide text-[var(--color-accent)]">{t("voices.best")}</span>}
-                    <button onClick={() => applyPiece(c)} disabled={!!busy} className="ml-auto px-2 py-0.5 rounded-md bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[11px] font-semibold disabled:opacity-40">{t("voices.usePiece")}</button>
+                    {i === pieces.selected && <span className="text-[10px] uppercase tracking-wide text-[var(--color-accent)]">{t("voices.best")}</span>}
+                    <button title={t("hint.voiceSaveReference")} onClick={() => keepPiece(i)} disabled={!!busy || !refName.trim()} className="ml-auto px-2 py-0.5 rounded-md bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[11px] font-semibold disabled:opacity-40">{t("voices.refSavePiece")}</button>
                   </div>
                   <div className="mt-1 text-[11px] leading-snug text-[var(--color-muted)] line-clamp-2">{c.text}</div>
+                  {pieces.can_apply_current && <button title={t("hint.voiceApplyReference")} onClick={() => applyCurrentPiece(c)} disabled={!!busy} className="mt-1 text-[11px] underline disabled:opacity-40">{t("voices.usePiece")}</button>}
+                  {c.jev && <p className="text-[11px] text-[var(--color-muted)]">{t("voices.refCleanProbability", { value: percent.format(c.jev.probabilities["clear single voice"]) })}</p>}
+                  {c.jev_error && <p className="text-[11px] text-[var(--color-warn)]">{c.jev_error}</p>}
                   {c.issues.length > 0 && <div className="mt-1 flex flex-wrap gap-1">{c.issues.map((k) => <span key={k} className="text-[10px] px-1.5 py-0.5 rounded bg-[color-mix(in_oklab,var(--color-warn)_14%,transparent)] text-[var(--color-warn)]">{t(`voices.issue_${k}`)}</span>)}</div>}
                 </li>
               ))}
             </ul>
-          )}
+            {savedReference && <p role="status" className="my-1 text-[12px]">{t("voices.refSaved", { name: savedReference })}</p>}
+          </>)}
         </div>
         {level && (
           <div className="flex items-center gap-2 text-[12px]">

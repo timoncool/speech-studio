@@ -1,4 +1,5 @@
 mod chat;
+pub(crate) mod audio_tools;
 mod chat_api;
 mod cloud;
 mod cloud_api;
@@ -72,9 +73,9 @@ pub(crate) use context::{carry, carry_job, current_actor};
 
 pub(crate) use events::publish;
 
-#[cfg(test)]
 pub(crate) use revisions::revision;
-pub(crate) use revisions::{save_with_revision, PROJECT_CHANGED};
+pub(crate) use revisions::{observe_revision, save_with_revision, PROJECT_CHANGED};
+pub(crate) use tools::REV_HEADER;
 
 pub(crate) use localize::Localize;
 

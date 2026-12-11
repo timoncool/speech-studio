@@ -173,7 +173,7 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
           <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
             <button onClick={() => setRecording(true)} className={tool}><Mic size={13} />{t("voices.record")}</button>
             <button onClick={() => fileInput.current?.click()} disabled={!!busy} className={tool}>{busy === "import" ? <Loader2 size={13} className="animate-spin" /> : <FileAudio size={13} />}{t("voices.importFiles")}</button>
-            <Tip text={t("hint.voiceCatalog")}><button onClick={() => setCatalog(true)} className={tool}><Cloud size={13} />{t("voices.catalog")}</button></Tip>
+            <Tip text={t("voices.catalogHint")}><button onClick={() => setCatalog(true)} className={tool}><Cloud size={13} />{t("voices.catalog")}</button></Tip>
             <Tip text={t("voices.designHint")}><button onClick={() => setDesigning(true)} className={tool}><Wand2 size={13} />{t("voices.design")}</button></Tip>
             <Tip text={t("hint.voicePack")}><button onClick={pack} disabled={!!busy} className={tool}>{busy === "pack" ? <Loader2 size={13} className="animate-spin" /> : <Package size={13} />}{t("voices.pack")}</button></Tip>
             <Tip text={t("hint.voiceZipIn")}><button onClick={() => zipInput.current?.click()} disabled={!!busy} className={tool}>{busy === "zip" ? <Loader2 size={13} className="animate-spin" /> : <FolderInput size={13} />}{t("voices.importZip")}</button></Tip>

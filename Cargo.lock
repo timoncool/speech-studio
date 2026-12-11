@@ -5029,6 +5029,7 @@ dependencies = [
  "mime_guess",
  "minisign-verify",
  "num-bigint",
+ "num2words2-core",
  "nvml-wrapper",
  "ort",
  "pdf-extract",

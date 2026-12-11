@@ -13,6 +13,7 @@ import GoogleTts, { GoogleKey } from "../GoogleTts";
 import OpenRouterModelSelect, { OpenRouterCatalogRow } from "../OpenRouterModelSelect";
 import LlmProviders from "../LlmProviders";
 import YtDlpTool from "../YtDlpTool";
+import { FishBatchTool, JevAudioTool } from "./AudioTools";
 import ModelsFolder from "../ModelsFolder";
 import GpuNotice from "../GpuNotice";
 import EngineTable from "../shell/EngineTable";
@@ -95,7 +96,9 @@ function StorageMoveCard({ disabled, onDone }: { disabled: boolean; onDone: () =
 }
 
 export default function ModelsSection({ part = "models", focus }: { part?: "models" | "cloud"; focus?: string }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const [fishOpen, setFishOpen] = useState(false);
+  const [jevOpen, setJevOpen] = useState(false);
   const errText = useDownloadErrorText();
   const gpuReasonText = useGpuReasonText();
   // Выбор ASR-движка (parakeet | nemotron | gigaam | whisper = CrisperWhisper) — из capabilities.selection.
@@ -320,6 +323,11 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   );
 
   const rowOf = (id: string) => { const c = get(id); return c ? rowView(c) : null; };
+  const voicingBuild = (component: string, prefix: string, key = "tts_backend") => {
+    const device = selv(key);
+    const build = device === "cpu" ? `${prefix}-cpu` : device === "vulkan" ? `${prefix}-vulkan` : null;
+    return build && get(build) ? build : component;
+  };
 
   // Тумблер движка «локально | OpenRouter» — тот же вид, что переключатель Parakeet|Whisper в группе ASR.
   const orRowCls = "px-2.5 py-2 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)]";
@@ -327,12 +335,12 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   // аналогии с провайдерами. Независимый ключ на стадию (tts_backend / sep_backend / diar_backend / asr_backend).
   // Озвучка, распознавание, сепарация и диаризация идут на audio.cpp, transcribe.cpp и BSRoformer, у которых
   // есть сборки Vulkan и CUDA 12.9.
-  const backendTabs = (k: string) => {
+  const backendTabs = (k: string, cudaOnly = false) => {
     const cur = selv(k) || "auto";
     const gpuOff = !status.gpu.cudaBuild;
     return (
       <div className="flex gap-1 mb-1.5">
-        {([["auto", t("settings.auto")], ["gpu", "GPU (CUDA)"], ["vulkan", "Vulkan"], ["cpu", "CPU"]] as const).map(([id, label]) => (
+        {([["auto", t("settings.auto")], ["gpu", "GPU (CUDA)"], ["vulkan", "Vulkan"], ["cpu", "CPU"]] as const).filter(([id]) => !cudaOnly || id === "auto" || id === "gpu").map(([id, label]) => (
           <button key={id} onClick={() => setSel(k, id)} disabled={id === "gpu" && gpuOff && cur !== "gpu"}
             title={id === "gpu" && gpuOff ? gpuReasonText(status.gpu) : undefined}
             className={`flex-1 px-2 py-1.5 rounded-md text-[12px] font-medium border transition-colors ${cur === id ? "border-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_14%,transparent)] text-[var(--color-text)]" : "border-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-text)]"} disabled:opacity-40`}>{label}</button>
@@ -505,11 +513,45 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
             </>}
             {rowOf("supertonic3")}
             {rowOf("audio8")}
+            {rowOf("voxcpm2")}
+            <VoxcpmLora key={selv("voxcpm_lora") || "none"} path={selv("voxcpm_lora")} scale={selv("voxcpm_lora_scale")}
+              onSave={(value) => setSel("voxcpm_lora", value)} onClear={() => setSel("voxcpm_lora", "none")} onScale={(value) => setSel("voxcpm_lora_scale", value)} />
             {variantPicker("Qwen3-TTS 1.7B", ["qwen3-tts", "qwen3-tts-q8_0"])}
             {rowOf("qwen3-tts-ru-stress")}
             {rowOf(selv("qwen_tts_quant") === "Q8_0" ? "qwen3-tts-design-q8_0" : "qwen3-tts-design")}
           </>
         )}
+      </>)}
+      {(get("fish-audio") || get("qwen-audio-jev")) && group(t("audioTools.title"), <>
+        {rowOf("fish-audio")}
+        {get("fish-audio")?.installed && <details className={orRowCls} onToggle={(event) => setFishOpen(event.currentTarget.open)}>
+          <summary title={t("hint.fishBatchRun")} className="cursor-pointer text-sm">{t("audioTools.fish")}</summary>
+          {fishOpen && <div className="mt-2 space-y-2">
+            {backendTabs("fish_audio_backend", true)}
+            <label className="block text-xs">{t("audioTools.codecWindow")}
+              <select className={orSelectCls} value={selv("fish_audio_codec_window") || "32"} onChange={(event) => { void api.setSelection("fish_audio_codec_window", event.target.value).then(loadCap).catch((error: unknown) => setErr(error instanceof Error ? error.message : String(error))); }}>
+                <option value="0">{t("audioTools.fullDecode")}</option>
+                {[32, 64].map((value) => <option key={value} value={value}>{new Intl.NumberFormat(i18n.language).format(value)}</option>)}
+              </select>
+            </label>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={selv("fish_audio_cache") === "1"} onChange={(event) => { void api.setSelection("fish_audio_cache", event.target.checked ? "1" : "0").then(loadCap).catch((error: unknown) => setErr(error instanceof Error ? error.message : String(error))); }} />{t("audioTools.referenceCache")}</label>
+            <FishBatchTool />
+          </div>}
+        </details>}
+        {rowOf("qwen-audio-jev")}
+        {get("qwen-audio-jev")?.installed && <details className={orRowCls} onToggle={(event) => setJevOpen(event.currentTarget.open)}>
+          <summary title={t("hint.jevRun")} className="cursor-pointer text-sm">{t("audioTools.jev")}</summary>
+          {jevOpen && <div className="mt-2 space-y-2">
+            {backendTabs("audio_jev_backend")}
+            {rowOf(voicingBuild("higgs-engine", "audiocpp", "audio_jev_backend"))}
+            <label className="block text-xs">{t("audioTools.context")}
+              <select className={orSelectCls} value={selv("audio_jev_context") || "2048"} onChange={(event) => { void api.setSelection("audio_jev_context", event.target.value).then(loadCap).catch((error: unknown) => setErr(error instanceof Error ? error.message : String(error))); }}>
+                {[2048, 4096, 8192].map((value) => <option key={value} value={value}>{new Intl.NumberFormat(i18n.language).format(value)}</option>)}
+              </select>
+            </label>
+            <JevAudioTool />
+          </div>}
+        </details>}
       </>)}
       {group(t("settings.roleText"), <>{rowOf("ruaccent")}{rowOf("ruaccent-omograph-big")}</>)}
       {group(t("settings.roleAsr"), <>
@@ -604,6 +646,40 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
         })}
       </>)}
       </div>)}
+    </div>
+  );
+}
+
+/** The LoRA adapter VoxCPM2 merges when it loads: its folder and strength, applied to the engine selection. */
+function VoxcpmLora({ path, scale, onSave, onClear, onScale }: {
+  path: string;
+  scale: string;
+  onSave: (path: string) => void;
+  onClear: () => void;
+  onScale: (scale: string) => void;
+}) {
+  const { t } = useTranslation();
+  const chosen = path && path !== "none" ? path : "";
+  const [draft, setDraft] = useState(chosen);
+  const apply = () => { if (draft.trim()) onSave(draft.trim()); };
+  return (
+    <div className="px-2.5 py-2 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)] space-y-1.5">
+      <div className="text-[12px] font-medium truncate">{t("settings.voxcpmLora")} <Hint text={t("settings.voxcpmLoraHint")} /></div>
+      <div className="flex items-center gap-1.5">
+        <input value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") apply(); }}
+          placeholder={t("settings.voxcpmLoraPlaceholder")} spellCheck={false}
+          className="min-w-0 flex-1 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[11px] mono focus:border-[var(--color-accent)] focus:outline-none" />
+        <button onClick={apply} disabled={!draft.trim()}
+          className="shrink-0 px-2 py-1 rounded-md border border-[var(--color-border)] text-[11px] hover:border-[var(--color-accent)] disabled:opacity-40">{t("settings.voxcpmLoraApply")}</button>
+        {chosen && <button onClick={onClear} className="shrink-0 px-2 py-1 rounded-md border border-[var(--color-border)] text-[11px] hover:border-[var(--color-accent)]">{t("settings.voxcpmLoraClear")}</button>}
+      </div>
+      <label className="flex items-center gap-2 text-[11px] text-[var(--color-muted)]">
+        <span>{t("settings.voxcpmLoraScale")}</span>
+        <select value={scale || "1"} onChange={(e) => onScale(e.target.value)}
+          className="bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-1.5 py-0.5 text-[11px] focus:border-[var(--color-accent)] focus:outline-none">
+          {["0.5", "0.75", "1", "1.25", "1.5"].map((s) => <option key={s} value={s}>{s}</option>)}
+        </select>
+      </label>
     </div>
   );
 }

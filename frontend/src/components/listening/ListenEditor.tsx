@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowLeft, AudioLines, ChartPie, Repeat1, ChevronDown, ChevronUp, Download, Eye, EyeOff, FileCheck2, Loader2, Pause, Play, Redo2, RotateCcw, RotateCw, Scissors, Search, Settings2, Undo2, UserPlus, UserSearch, Fingerprint, Users, Wand2, X } from "lucide-react";
+import { ArrowLeft, AudioLines, ChartPie, Repeat1, ChevronDown, ChevronUp, Download, Eye, EyeOff, FileCheck2, Loader2, Pause, Play, Redo2, RotateCcw, RotateCw, Scissors, Search, Settings2, TriangleAlert, Undo2, UserPlus, UserSearch, Fingerprint, Users, Wand2, X } from "lucide-react";
 import { useListenProject } from "../../lib/useSpeechProject";
 import { askCloneTerms } from "../../lib/cloudConsent";
 import { comboOf, matches, typingIn } from "../../lib/shortcuts";
@@ -30,7 +30,7 @@ import Hint, { Tip } from "../Hint";
 /** A recording and its transcript: playback, recognition, speakers, editing, cutting by text, exports. */
 export default function ListenEditor({ pid, onBack, onOpen }: { pid: string; onBack: () => void; onOpen: (pid: string) => void }) {
   const { t } = useTranslation();
-  const { project, error, saving, edit, undo, redo, canUndo, canRedo } = useListenProject(pid);
+  const { project, error, saving, conflict, resolveConflict, edit, undo, redo, canUndo, canRedo } = useListenProject(pid);
   const audio = useRef<HTMLAudioElement>(null);
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -354,7 +354,17 @@ export default function ListenEditor({ pid, onBack, onOpen }: { pid: string; onB
       )}
 
       {notice && <p role="status" className="px-5 py-1.5 text-[12px] text-[var(--color-muted)] border-b border-[var(--color-border)] break-words">{notice}</p>}
-      {(failure || error) && <div className="px-5 pt-2"><ErrorNote text={(failure || error) ?? ""} onClose={failure ? () => setFailure(null) : undefined} /></div>}
+      {conflict && (
+        <div role="alert" className="px-5 pt-2">
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--color-warn)] bg-[var(--color-surface-2)] px-3 py-2 text-[12px]">
+            <TriangleAlert size={14} className="shrink-0 text-[var(--color-warn)]" />
+            <span className="min-w-0 flex-1 break-words">{conflict.text}</span>
+            <button onClick={() => void resolveConflict("server")} className="px-2.5 py-1 rounded-md border border-[var(--color-border)] hover:border-[var(--color-accent)]">{t("listen.conflictTakeServer")}</button>
+            {conflict.canKeep && <button onClick={() => void resolveConflict("mine")} className="px-2.5 py-1 rounded-md bg-[var(--color-accent)] text-[var(--color-on-accent)] font-semibold">{t("listen.conflictKeepMine")}</button>}
+          </div>
+        </div>
+      )}
+      {(failure || (error && !conflict)) && <div className="px-5 pt-2"><ErrorNote text={(failure || error) ?? ""} onClose={failure ? () => setFailure(null) : undefined} /></div>}
 
       <div className="flex-1 min-h-0 overflow-y-auto px-3 py-3">
         {lines.length === 0 ? (

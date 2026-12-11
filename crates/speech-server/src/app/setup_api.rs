@@ -113,7 +113,7 @@ pub(super) async fn setup_remove(State(st): State<AppState>, Json(body): Json<Va
 
 /// POST /setup/open-models — открыть папку моделей в проводнике: {path}.
 pub(super) async fn setup_open_models(State(st): State<AppState>) -> Response {
-    let dir = st.repo_root.join("models");
+    let dir = app::models_root(&st.repo_root);
     if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| open_folder(&dir)) {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
