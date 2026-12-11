@@ -1743,6 +1743,7 @@ pub fn manifest() -> Vec<Component> {
             markers: &[
                 Marker { rel: "models/higgs-engine/MSVCP140.dll", expect: 0 },
                 Marker { rel: "models/higgs-engine/MSVCP140_1.dll", expect: 0 },
+                Marker { rel: "models/higgs-engine/MSVCP140_ATOMIC_WAIT.dll", expect: 0 },
                 Marker { rel: "models/higgs-engine/VCRUNTIME140.dll", expect: 0 },
                 Marker { rel: "models/higgs-engine/VCRUNTIME140_1.dll", expect: 0 },
                 Marker { rel: "models/higgs-engine/VCOMP140.DLL", expect: 0 },
