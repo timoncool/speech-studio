@@ -102,6 +102,38 @@ describe("saves of the window", () => {
     await expect(act(async () => { await api!.flushStrict(); })).rejects.toThrow("the studio did not answer");
   });
 
+  it("waits for a newer queued save rather than reporting an older PUT failure", async () => {
+    const base = project([block("a", "one", [take(1)])]);
+    const newer = project([block("a", "three", [take(1)])]);
+    const firstPut = deferred<SpeechProject>();
+    const secondPut = deferred<SpeechProject>();
+    speech.get.mockResolvedValue(base);
+    speech.put.mockImplementationOnce(() => firstPut.promise).mockImplementationOnce(() => secondPut.promise);
+    await render();
+    await act(async () => { api!.edit((p) => ({ ...p, chapters: project([block("a", "two", [take(1)])]).chapters })); });
+    let firstFlush!: Promise<void>;
+    let firstResult = "pending";
+    await act(async () => {
+      firstFlush = api!.flushStrict().then(() => { firstResult = "saved"; }, () => { firstResult = "failed"; });
+    });
+    expect(speech.put).toHaveBeenCalledTimes(1);
+    await act(async () => { api!.edit((p) => ({ ...p, chapters: newer.chapters })); });
+    let secondFlush!: Promise<void>;
+    await act(async () => { secondFlush = api!.flush(); });
+    expect(speech.put).toHaveBeenCalledTimes(1);
+
+    await act(async () => { firstPut.reject(new Error("the older write failed")); });
+    await tick();
+    const whileNewerPending = { error: api!.error, result: firstResult };
+    expect(speech.put).toHaveBeenCalledTimes(2);
+    expect(firstText(speech.put.mock.calls[1][1] as SpeechProject)).toBe("three");
+
+    await act(async () => { secondPut.resolve(newer); await Promise.all([firstFlush, secondFlush]); });
+    expect(whileNewerPending).toEqual({ error: null, result: "pending" });
+    expect(firstResult).toBe("saved");
+    expect(firstText(api!.project!)).toBe("three");
+  });
+
   it("a flush waits for the save on its way and for the one queued behind it", async () => {
     const base = project([block("a", "one", [take(1)])]);
     speech.get.mockResolvedValue(base);

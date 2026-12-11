@@ -85,6 +85,8 @@ function useEditedProject<T>(pid: string, doc: Doc<T>, onLocalChange?: (before: 
   const read = useRef(0);
   /** The failure the last save chain ended with, for an action that must not go on after a failed save. */
   const failure = useRef<string | null>(null);
+  /** The newest queued save owns ordinary failures reported to the editor and strict flush. */
+  const saveAttempt = useRef(0);
   /** The last state the server answered with: the base a read after a job of this window is merged against. */
   const lastSaved = useRef<T | null>(null);
   /** A job of this window saved while saves were queued: the queued snapshots are older than the job and must not be
@@ -305,6 +307,7 @@ function useEditedProject<T>(pid: string, doc: Doc<T>, onLocalChange?: (before: 
     // должно подменить latest.current более старым снимком и увести в PUT не ту правку.
     const snapshot = latest.current;
     const generation = epoch.current;
+    const attempt = ++saveAttempt.current;
     busy.current += 1;
     // Сохранения этого окна идут по одному: следующее начинается, когда ответило предыдущее. Flush ждёт всю очередь,
     // поэтому замена текста не может обогнать уже начатое сохранение и быть им перезаписанной.
@@ -378,6 +381,7 @@ function useEditedProject<T>(pid: string, doc: Doc<T>, onLocalChange?: (before: 
             mergeMissed.current = true;
             missed.current = true;
           } else {
+            if (attempt !== saveAttempt.current) return;
             failed.current = true;
             if (rebase.current) {
               rebase.current = false;
