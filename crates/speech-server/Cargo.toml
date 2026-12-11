@@ -14,7 +14,7 @@ speech-engines = { path = "../speech-engines" }
 tempfile = "3"
 trash = "5"
 fluent-templates = "0.15.1"
-dub-core = { git = "https://github.com/timoncool/dub-studio", rev = "7abecbd2af248395c2e968c978eb64ead89c3b30", features = ["ort"] }
+dub-core.workspace = true
 dub-asr = { git = "https://github.com/timoncool/dub-studio", rev = "7abecbd2af248395c2e968c978eb64ead89c3b30", features = ["cuda"] }
 dub-tcpp = { git = "https://github.com/timoncool/dub-studio", rev = "7abecbd2af248395c2e968c978eb64ead89c3b30" }
 acpp-server = { git = "https://github.com/timoncool/dub-studio", rev = "7abecbd2af248395c2e968c978eb64ead89c3b30", features = ["langid"] }

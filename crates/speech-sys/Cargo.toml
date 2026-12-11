@@ -8,7 +8,7 @@ description = "Hardware of the computer (NVIDIA card, CUDA build, memory) and th
 [dependencies]
 nvml-wrapper = "0.13"
 sysinfo = "0.40"
-dub-core = { git = "https://github.com/timoncool/dub-studio", rev = "c0cf76214fcc6faf36742fdbc115539dfce7e323" }
+dub-core.workspace = true
 serde = { workspace = true }
 tracing = { workspace = true }
 

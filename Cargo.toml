@@ -24,6 +24,7 @@ anyhow = "1"
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+dub-core = { git = "https://github.com/timoncool/dub-studio", rev = "7abecbd2af248395c2e968c978eb64ead89c3b30", features = ["ort"] }
 
 # Профиль релиза: движки FFI/ONNX тяжёлые, LTO ускоряет прогон.
 [profile.release]
