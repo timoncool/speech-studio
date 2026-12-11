@@ -24,7 +24,7 @@ version = "2.0.0"
 source = "git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30#7abecbd2af248395c2e968c978eb64ead89c3b30"
 dependencies = [
  "base64 0.23.1",
- "dub-core 2.0.0 (git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30)",
+ "dub-core",
  "dub-tcpp",
  "hound",
  "libc",
@@ -1626,7 +1626,7 @@ dependencies = [
  "acpp-server",
  "audioadapter",
  "audioadapter-buffers",
- "dub-core 2.0.0 (git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30)",
+ "dub-core",
  "dub-tcpp",
  "hound",
  "ort",
@@ -1645,7 +1645,7 @@ version = "2.0.0"
 source = "git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30#7abecbd2af248395c2e968c978eb64ead89c3b30"
 dependencies = [
  "ab_glyph",
- "dub-core 2.0.0 (git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30)",
+ "dub-core",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -1655,22 +1655,6 @@ dependencies = [
 name = "dub-core"
 version = "2.0.0"
 source = "git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30#7abecbd2af248395c2e968c978eb64ead89c3b30"
-dependencies = [
- "iced-x86",
- "libc",
- "num-bigint",
- "num2words2-core",
- "object",
- "ort",
- "regex",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "dub-core"
-version = "2.0.0"
-source = "git+https://github.com/timoncool/dub-studio?rev=c0cf76214fcc6faf36742fdbc115539dfce7e323#c0cf76214fcc6faf36742fdbc115539dfce7e323"
 dependencies = [
  "iced-x86",
  "libc",
@@ -1689,7 +1673,7 @@ version = "2.0.0"
 source = "git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30#7abecbd2af248395c2e968c978eb64ead89c3b30"
 dependencies = [
  "dub-asr",
- "dub-core 2.0.0 (git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30)",
+ "dub-core",
  "hound",
  "image",
  "ndarray",
@@ -1707,7 +1691,7 @@ source = "git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968
 dependencies = [
  "anyhow",
  "base64 0.23.1",
- "dub-core 2.0.0 (git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30)",
+ "dub-core",
  "hound",
  "http",
  "hyper-util",
@@ -1725,7 +1709,7 @@ name = "dub-sep"
 version = "2.0.0"
 source = "git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30#7abecbd2af248395c2e968c978eb64ead89c3b30"
 dependencies = [
- "dub-core 2.0.0 (git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30)",
+ "dub-core",
  "thiserror 2.0.21",
  "tracing",
  "windows-sys 0.61.2",
@@ -1745,7 +1729,7 @@ version = "2.0.0"
 source = "git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30#7abecbd2af248395c2e968c978eb64ead89c3b30"
 dependencies = [
  "base64 0.23.1",
- "dub-core 2.0.0 (git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30)",
+ "dub-core",
  "dub-llm",
  "hound",
  "regex",
@@ -6433,7 +6417,7 @@ dependencies = [
  "drama",
  "dub-asr",
  "dub-captions",
- "dub-core 2.0.0 (git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30)",
+ "dub-core",
  "dub-faces",
  "dub-llm",
  "dub-sep",
@@ -6547,7 +6531,7 @@ dependencies = [
 name = "speech-sys"
 version = "0.5.0"
 dependencies = [
- "dub-core 2.0.0 (git+https://github.com/timoncool/dub-studio?rev=c0cf76214fcc6faf36742fdbc115539dfce7e323)",
+ "dub-core",
  "libc",
  "nvml-wrapper",
  "serde",
@@ -6561,7 +6545,7 @@ name = "speech-text"
 version = "0.5.0"
 dependencies = [
  "blake3",
- "dub-core 2.0.0 (git+https://github.com/timoncool/dub-studio?rev=c0cf76214fcc6faf36742fdbc115539dfce7e323)",
+ "dub-core",
  "fancy-regex 0.20.2",
  "flate2",
  "fst",
