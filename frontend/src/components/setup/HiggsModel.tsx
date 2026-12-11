@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import Hint from "../Hint";
 
@@ -12,8 +12,6 @@ export default function HiggsModel({ path, onSave, onClear }: {
   const chosen = path && path !== "none" ? path : "";
   const [draft, setDraft] = useState(chosen);
   const [error, setError] = useState("");
-
-  useEffect(() => setDraft(chosen), [chosen]);
 
   const apply = async () => {
     const value = draft.trim();

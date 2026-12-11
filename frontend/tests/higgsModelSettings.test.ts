@@ -32,6 +32,7 @@ describe("Higgs model control in Settings → Models → Voicing", () => {
       const [path, updatePath] = useState("");
       setPath = updatePath;
       return createElement(HiggsModel, {
+        key: path,
         path,
         onSave: async (value: string) => { onSave(value); updatePath(value); },
         onClear: async () => updatePath("none"),
@@ -42,11 +43,12 @@ describe("Higgs model control in Settings → Models → Voicing", () => {
     expect(input.value).toBe("");
 
     await act(async () => setPath(saved));
-    expect(input.value).toBe(saved);
+    const savedInput = container.querySelector<HTMLInputElement>("input[aria-label='settings.higgsModel']")!;
+    expect(savedInput.value).toBe(saved);
     await act(async () => container.querySelectorAll("button")[0].click());
     expect(onSave).toHaveBeenCalledWith(saved);
     await act(async () => container.querySelectorAll("button")[1].click());
-    expect(input.value).toBe("");
+    expect(container.querySelector<HTMLInputElement>("input[aria-label='settings.higgsModel']")!.value).toBe("");
     expect(container.querySelectorAll("button")).toHaveLength(1);
   });
 

@@ -496,7 +496,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
           <>
             {backendTabs("tts_backend")}
             {variantPicker("Higgs Audio v3", ["higgs", "higgs-q6_k", "higgs-q4_k_m"])}
-            <HiggsModel path={selv("higgs_model")} onSave={(value) => api.setSelection("higgs_model", value).then(loadCap)} onClear={() => api.setSelection("higgs_model", "none").then(loadCap)} />
+            <HiggsModel key={selv("higgs_model")} path={selv("higgs_model")} onSave={(value) => api.setSelection("higgs_model", value).then(loadCap)} onClear={() => api.setSelection("higgs_model", "none").then(loadCap)} />
             {rowOf("drama3")}
             {get("drama3") && <>
               <p className="text-[11px] text-[var(--color-muted)] px-1">{t("settings.dramaNote")}</p>
