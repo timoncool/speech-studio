@@ -517,8 +517,8 @@ mod tests {
 
         fs::write(repo.join("models/yue2-cpp/backbone.gguf"), b"weights-longer").unwrap();
         move_out(&repo, &home, &AtomicBool::new(false), &mut |_| {}).unwrap();
-        assert_eq!(link_target(&repo.join("models")).unwrap(), home.join("models"));
-        assert_eq!(current_dir(&repo), home.join("models"));
+        assert_eq!(fs::canonicalize(link_target(&repo.join("models")).unwrap()).unwrap(), fs::canonicalize(home.join("models")).unwrap());
+        assert_eq!(fs::canonicalize(current_dir(&repo)).unwrap(), fs::canonicalize(home.join("models")).unwrap());
         assert_eq!(fs::read(repo.join("models/yue2-cpp/backbone.gguf")).unwrap(), b"weights-longer");
         assert_eq!(tree_bytes(&repo.join("models")), 14);
         assert_eq!(tree_bytes(&home.join("models")), 14);
