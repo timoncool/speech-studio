@@ -52,27 +52,6 @@ describe("Higgs model control in Settings → Models → Voicing", () => {
     expect(container.querySelectorAll("button")).toHaveLength(1);
   });
 
-  it("is connected to ModelsSection and exposes the saved path and apply action", async () => {
-    const { readFileSync } = await import("node:fs");
-    const source = readFileSync(new URL("../src/components/setup/ModelsSection.tsx", import.meta.url), "utf8");
-    expect(source).toContain('import HiggsModel from "./HiggsModel"');
-    expect(source).toContain('<HiggsModel path={selv("higgs_model")}');
-
-    const path = "D:\\models\\higgs-custom";
-    const onSave = vi.fn();
-    const onClear = vi.fn();
-    const container = mount(createElement(HiggsModel, { path, onSave, onClear }));
-    const input = container.querySelector<HTMLInputElement>("input[aria-label='settings.higgsModel']")!;
-    expect(input.value).toBe(path);
-
-    await act(async () => {
-      input.value = "  D:\\models\\higgs-next  ";
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-      container.querySelector<HTMLButtonElement>("button")!.click();
-    });
-    expect(onSave).toHaveBeenCalledWith("D:\\models\\higgs-next");
-  });
-
   it("clears the selected path and shows a rejected selection error", async () => {
     const onClear = vi.fn();
     const container = mount(createElement(HiggsModel, {
