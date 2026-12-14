@@ -48,7 +48,7 @@ fn engine_input(prepared: &prep::Prepared, lang: &str, engine: &str) -> String {
     super::text::pieces(&prepared.text)
         .into_iter()
         .filter_map(|piece| match piece {
-            super::text::Piece::Say(say) => Some(super::text::engine_say(prepared, &say, lang, engine).0),
+            super::text::Piece::Say(say) => Some(super::text::for_engine(&say, lang, engine).0),
             _ => None,
         })
         .filter(|say| !say.trim().is_empty())
@@ -72,6 +72,16 @@ struct Row {
 }
 
 const ROWS: &[Row] = &[
+    Row {
+        name: "ordinary prose with a sound-like word stays speech",
+        engine: DRAMA_TTS,
+        lang: "ru",
+        text: "Это (громкий голос) важно.",
+        prepared: "Это (громкий голос) важно.",
+        engine_text: "Это (громкий голос) важно.",
+        words: &["это", "громкий", "голос", "важно"],
+        remarks: &[],
+    },
     Row {
         name: "a remark at the start is not heard",
         engine: DRAMA_TTS,

@@ -158,7 +158,7 @@ fn is_chat_timestamp(note: &str) -> bool {
 
 /// Текст без того, что движок не прочтёт: разметки HTML/ASS, квадратных вставок (режиссура, таймкоды и метки,
 /// вставленные из переписки), тегов неречевых звуков и меток говорящего. Речь и её порядок остаются.
-fn without_notes(text: &str) -> String {
+fn without_notes(text: &str, strip_round: bool) -> String {
     let leading = text.trim_start();
     let chat_prefix = SQUARE.find(leading).is_some_and(|m| m.start() == 0 && is_chat_timestamp(m.as_str()));
     let t = ASS_OVERRIDE.replace_all(text, "");
@@ -167,7 +167,7 @@ fn without_notes(text: &str) -> String {
     let t = SQUARE.replace_all(&t, " ");
     let t = ROUND.replace_all(&t, |c: &regex::Captures| {
         let inner = c.get(1).or_else(|| c.get(2)).map(|m| m.as_str()).unwrap_or("");
-        if is_sound_tag(inner) { " ".to_string() } else { c[0].to_string() }
+        if strip_round && is_sound_tag(inner) { " ".to_string() } else { c[0].to_string() }
     });
     let t = NOTES.replace_all(&t, " ");
     let t = ASTERISK.replace_all(&t, |c: &regex::Captures| {
@@ -190,8 +190,17 @@ fn without_notes(text: &str) -> String {
 /// Текст для синтеза. `src` — исходная реплика: петля, которую сказал сам говорящий («no, no, no»),
 /// озвучивается как сказана; схлопывается только петля перевода.
 pub fn tts_text(tgt: &str, src: &str, lang: &str, glossary: &[GlossaryEntry]) -> TtsText {
+    clean_text(tgt, src, lang, glossary, true)
+}
+
+// Drama already classified its cues. The subtitle heuristic also matches prose such as (громкий голос).
+pub(crate) fn drama_text(text: &str, lang: &str) -> TtsText {
+    clean_text(text, text, lang, &[], false)
+}
+
+fn clean_text(tgt: &str, src: &str, lang: &str, glossary: &[GlossaryEntry], strip_round: bool) -> TtsText {
     let original_has_words = has_words(tgt);
-    let mut t = without_notes(tgt);
+    let mut t = without_notes(tgt, strip_round);
     if loops_in(&t) && !loops_in(src) {
         t = collapse_loops(&t);
     }

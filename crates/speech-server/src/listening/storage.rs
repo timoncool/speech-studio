@@ -126,7 +126,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let ws = root.path();
         let pid = format!("listen{}", uuid::Uuid::new_v4().simple());
-        let mut original = ListenProject::new("Recording", "in.wav", "file");
+        let original = ListenProject::new("Recording", "in.wav", "file");
         save(ws, &pid, &original).unwrap();
         let mut stale_edit = original.clone();
         stale_edit.name = "Edited".into();

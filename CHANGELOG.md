@@ -12,6 +12,10 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Drama 3** keeps parenthetical prose in narration and take checks while omitting recognized delivery cues.
+- **Block playback** stops after one block when continuous playback is off. “Listen from here” still plays the sequence.
+- **Diagnostics and exports** report the desktop version, including preview suffixes.
+
 - **Voice catalog updates** use the dataset revision returned by the server, with a pinned fallback and integrity-checked downloads.
 
 ## 0.6.0 — 2026-12-10

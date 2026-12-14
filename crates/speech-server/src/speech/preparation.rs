@@ -91,25 +91,25 @@ pub(super) fn fingerprint(text: &str, o: &Opts) -> String {
 }
 
 pub(super) fn synthesis_fingerprint(text: &str, o: &Opts) -> String {
-    adapter_fingerprint(fingerprint(text, o), o.engine)
+    adapter_fingerprint(fingerprint(text, o), o.engine, text)
 }
 
 pub(super) fn batch_fingerprint(text: &str, o: &Opts, compiled: &pron_dict::Compiled, stress_model: &str) -> String {
     let model = (o.stress && crate::engines::get(o.engine).is_some_and(|e| e.reads.stress)).then_some(stress_model);
-    adapter_fingerprint(prep::fingerprint_compiled(text, &o.rules(), model, compiled), o.engine)
+    adapter_fingerprint(prep::fingerprint_compiled(text, &o.rules(), model, compiled), o.engine, text)
 }
 
-fn adapter_fingerprint(fingerprint: String, engine: &str) -> String {
-    let adapter = adapter_revision(engine);
+fn adapter_fingerprint(fingerprint: String, engine: &str, text: &str) -> String {
+    let adapter = adapter_revision(engine, text);
     if adapter.is_empty() { fingerprint } else { format!("{fingerprint}|{adapter}") }
 }
 
 /// Ревизия того, что движок делает с фразой после подготовки: адаптер снимает разметку, которой движок не понимает.
 /// Он меняет звучание, не меняя отпечатка подготовки, поэтому ревизия входит в ключ синтеза и отменяет дубли,
 /// озвученные по прежним правилам; у движков, чей адаптер не менялся, она пуста — их ключи остаются прежними.
-pub(super) fn adapter_revision(engine: &str) -> &'static str {
+pub(super) fn adapter_revision(engine: &str, text: &str) -> &'static str {
     match engine {
-        // Drama 3: ремарка в скобках — указание, а не речь; до этой ревизии она читалась как слова.
+        crate::engines::models::DRAMA_TTS if text.contains(['(', '（']) => "drama3-remark-v2",
         crate::engines::models::DRAMA_TTS => "drama3-remark-v1",
         _ => "",
     }

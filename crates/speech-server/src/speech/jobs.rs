@@ -663,10 +663,7 @@ fn synth_block_with(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Blo
                 Piece::Rate(r) => rate = r,
                 Piece::Say(text) => {
                     let retimed = (rate - 1.0).abs() > 1e-3;
-                    let (say, ig) = match prepared.as_ref() {
-                        Some(prepared) => stx::engine_say(prepared, &text, lang, own),
-                        None => stx::for_engine(&text, lang, own),
-                    };
+                    let (say, ig) = stx::for_engine(&text, lang, own);
                     ignored.accent |= ig.accent;
                     ignored.phonemes |= ig.phonemes;
                     ignored.stress |= ig.stress;
@@ -3714,7 +3711,7 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
         subtitle_files.push(lyrics);
         let recipe = format!("{file}.recipe.json");
         let body = json!({
-            "made_with": format!("Speech Studio {}", env!("CARGO_PKG_VERSION")),
+            "made_with": format!("Speech Studio {}", crate::app::service::app_version()),
             "project": project.name,
             "file": file,
             "export": { "format": opts.format, "quality": opts.quality, "chapter": opts.chapter, "part": (bounds.len() > 1).then_some(k + 1), "parts": bounds.len() },
@@ -3841,7 +3838,7 @@ fn export_clips(p: &SpeechPaths, pid: &str, project: &SpeechProject, blocks: &[&
         files.push(format!("{base}/{name}"));
     }
     let body = json!({
-        "made_with": format!("Speech Studio {}", env!("CARGO_PKG_VERSION")),
+        "made_with": format!("Speech Studio {}", crate::app::service::app_version()),
         "project": project.name,
         "export": { "format": opts.format, "quality": opts.quality, "chapter": opts.chapter, "per_block": true },
         "settings": project.settings,
@@ -4996,13 +4993,13 @@ mod tests {
         let tag = crate::speech::voice_tag(&p.voices_dir, voice.as_deref());
         let engine = engine_tag(&p, &project, engine);
         let entries = dictionary(&p, &project);
-        let (prep, legacy, spoken) = {
+        let (legacy, spoken) = {
             let opts = prep_opts(&p, &project, project.lang_of(&block), project.engine_of(&block), voice.as_deref(), &entries, false);
             let compiled = crate::text::pron_dict::compiled(&entries);
             let prep = preparation::batch_fingerprint(&block.text, &opts, &compiled, &crate::engines::stress::omograph_model(&p.models_root));
             let legacy = sp::synth_key_v1(&project, &block, &tag, &engine, ref_limit(&p.models_root), &prep);
             let spoken = stx::visible(&preparation::prepare(&block.text, &opts).unwrap().engine_text);
-            (prep, legacy, spoken)
+            (legacy, spoken)
         };
         block.takes.push(Take { n: 1, key: legacy.clone(), spoken: spoken.clone(), ..Default::default() });
         block.active = Some(1);

@@ -405,6 +405,7 @@ fn voices_of_at(items: &[serde_json::Value], meta: &[VoiceMetadata], api: &str, 
     voices
 }
 
+#[cfg(test)]
 fn voices_of(items: &[serde_json::Value], meta: &[VoiceMetadata], revision: &str) -> Vec<serde_json::Value> {
     voices_of_at(items, meta, &format!("https://{}", hf_api()), revision)
 }

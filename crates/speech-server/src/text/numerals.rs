@@ -215,7 +215,7 @@ fn rewrite_prose(text: &str, locale: &Locale<'_>, drama: bool) -> String {
         let inner = c.get(1).or_else(|| c.get(2)).unwrap().as_str();
         prose.push_str(&text[end..span.start()]);
         if NUMERIC_PARENTHESIS.is_match(inner) && rewrite_dates(inner, locale) != inner {
-            // Keep the context for declension. Drama would remove the spelled-out words inside parentheses.
+            // Keep the context for declension while spelling out the number.
             if prose.ends_with(char::is_alphanumeric) {
                 prose.push(' ');
             }
