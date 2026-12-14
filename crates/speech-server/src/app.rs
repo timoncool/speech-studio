@@ -123,8 +123,9 @@ pub(crate) mod voice_synthesis {
 }
 
 pub(crate) mod agent {
+    pub(crate) use super::service::app_version;
     pub(crate) use super::tools::{
-        annotations, app_version, by_agent, cut, guides, name_agent, resource, run_for_agent, seen, tools, Answer, LANGUAGES_URI, LIMIT,
+        annotations, by_agent, cut, guides, name_agent, resource, run_for_agent, seen, tools, Answer, LANGUAGES_URI, LIMIT,
         SKILL, SKILL_URI,
     };
     #[cfg(test)]
