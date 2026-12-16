@@ -3,8 +3,7 @@ use safetensors::{tensor::Dtype, SafeTensors};
 use serde_json::Value;
 use std::{collections::BTreeMap, fs, io::Read, path::Path};
 
-fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
-    let file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+pub fn read_limited(file: &fs::File, path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     let size = file
         .metadata()
         .map_err(|e| format!("{}: {e}", path.display()))?
@@ -36,10 +35,14 @@ fn number(v: &Value, field: &str) -> Result<f32, String> {
     Ok(n)
 }
 
+#[cfg(test)]
 fn config(path: &Path, native: bool) -> Result<Config, String> {
-    let bytes = read_limited(path, 1024 * 1024)?;
+    parse_config(path, native, &fs::read(path).map_err(|e| e.to_string())?)
+}
+
+fn parse_config(path: &Path, native: bool, bytes: &[u8]) -> Result<Config, String> {
     let mut root: Value =
-        serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        serde_json::from_slice(bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     let fields = root
         .as_object_mut()
         .ok_or("adapter configuration must be an object")?;
@@ -240,8 +243,13 @@ fn config(path: &Path, native: bool) -> Result<Config, String> {
     Ok(Config { rank, alpha, rs })
 }
 
+#[cfg(test)]
 fn tensors(path: &Path) -> Result<Vec<Tensor>, String> {
-    let bytes = read_limited(path, 1 << 30)?;
+    read_tensors(path, &fs::File::open(path).map_err(|e| e.to_string())?)
+}
+
+fn read_tensors(path: &Path, file: &fs::File) -> Result<Vec<Tensor>, String> {
+    let bytes = read_limited(file, path, 1 << 30)?;
     let file = SafeTensors::deserialize(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut out = Vec::new();
     for (name, view) in file.tensors() {
@@ -403,14 +411,31 @@ pub fn files(path: &Path) -> Result<(std::path::PathBuf, std::path::PathBuf), St
     Ok((file, cfg_path))
 }
 
-pub fn load(path: &Path) -> Result<Vec<Pair>, String> {
-    let (file, cfg_path) = files(path)?;
+#[cfg(test)]
+fn load(path: &Path) -> Result<Vec<Pair>, String> {
+    let (file, cfg) = files(path)?;
+    let bytes = if cfg.exists() {
+        Some(fs::read(&cfg).map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
+    load_open(
+        &file,
+        &fs::File::open(&file).map_err(|e| e.to_string())?,
+        &cfg,
+        bytes.as_deref(),
+    )
+}
+
+pub fn load_open(
+    file: &Path,
+    weights: &fs::File,
+    cfg_path: &Path,
+    bytes: Option<&[u8]>,
+) -> Result<Vec<Pair>, String> {
     let native = cfg_path.ends_with("lora_config.json");
-    let cfg = if cfg_path
-        .try_exists()
-        .map_err(|e| format!("{}: {e}", cfg_path.display()))?
-    {
-        config(&cfg_path, native).map_err(|e| format!("{}: {e}", cfg_path.display()))?
+    let cfg = if let Some(bytes) = bytes {
+        parse_config(cfg_path, native, bytes).map_err(|e| format!("{}: {e}", cfg_path.display()))?
     } else if native {
         return Err("missing lora_config.json".into());
     } else {
@@ -420,7 +445,7 @@ pub fn load(path: &Path) -> Result<Vec<Pair>, String> {
             rs: false,
         }
     };
-    group(tensors(&file)?, cfg)
+    group(read_tensors(file, weights)?, cfg)
 }
 
 #[cfg(test)]

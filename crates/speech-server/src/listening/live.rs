@@ -440,7 +440,8 @@ pub fn finish() -> Result<Vec<Heard>, String> {
 /// ended with it.
 enum PhraseStream {
     Tcpp(dub_asr::tcpp::TcppStream),
-    Server { server: Arc<acpp_server::Server>, model: &'static str, lang: String, live: Option<acpp_server::LiveAsr>, alone: Option<std::sync::MutexGuard<'static, ()>> },
+    Server { repo: std::path::PathBuf, models: std::path::PathBuf, build: acpp_server::asset::Build,
+        stop: Arc<AtomicBool>, server: Arc<acpp_server::Server>, model: &'static str, lang: String, live: Option<acpp_server::LiveAsr>, alone: Option<std::sync::MutexGuard<'static, ()>> },
 }
 
 impl PhraseStream {
@@ -449,9 +450,14 @@ impl PhraseStream {
     fn feed(&mut self, pcm: &[f32]) -> Result<(String, Vec<(f64, f64)>), String> {
         match self {
             PhraseStream::Tcpp(s) => s.feed(pcm).map(|text| (text, Vec::new())),
-            PhraseStream::Server { server, model, lang, live, alone } => {
+            PhraseStream::Server { repo, models, build, stop, server, model, lang, live, alone } => {
                 if live.is_none() {
-                    *alone = Some(crate::engines::acpp::one_at_a_time(crate::engines::acpp::backend_key(server.config().backend)));
+                    let key = crate::engines::acpp::backend_key(build.backend());
+                    let Some(guard) = crate::engines::asr::live_gate(key, Some(stop)) else {
+                        return Ok((String::new(), Vec::new()));
+                    };
+                    *server = crate::engines::acpp::server_under_gate(repo, models, *build, model, &guard)?;
+                    *alone = Some(guard);
                     match server.live_asr(model, lang, None) {
                         Ok(opened) => *live = Some(opened),
                         Err(e) => {
@@ -511,10 +517,14 @@ fn listen(
         let (root, build, model) = streaming.as_ref().expect("a stream is opened for a streaming model");
         match (&choice, crate::engines::acpp::live_id(model.id)) {
             (crate::engines::models::AsrChoice::Server { repo_root, choice: device, .. }, Some(id)) => {
-                let server = crate::engines::acpp::server_or_cancel(repo_root, root, crate::engines::acpp::build_for(device)?, id, Some(stop))?;
+                let build = crate::engines::acpp::build_for(device)?;
+                let server = crate::engines::acpp::server_or_cancel(repo_root, root, build, id, Some(stop))?;
                 // GigaAM v4 hears Russian only and is told nothing, as for a file
                 let lang = if model.id == crate::engines::acpp::GIGAAM_MULTILINGUAL { told.to_string() } else { String::new() };
-                Ok(PhraseStream::Server { server, model: id, lang, live: None, alone: None })
+                Ok(PhraseStream::Server {
+                    repo: repo_root.clone(), models: root.clone(), build, stop: stop.clone(),
+                    server, model: id, lang, live: None, alone: None,
+                })
             }
             _ => dub_asr::tcpp::TcppStream::new(&dub_asr::tcpp::engine_dir(root, *build), &dub_asr::tcpp::model_path(root, model), told).map(PhraseStream::Tcpp),
         }

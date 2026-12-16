@@ -766,7 +766,7 @@ pub async fn own_ref(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(Str
         let (p2, pid2, bid2) = (p_after.clone(), pid_after.clone(), bid_after.clone());
         let created_file = file.clone();
         let job: jobs::JobFn = Box::new(move |_progress| {
-            let (n, before, kept_key) = keep_recording(&p2, &pid2, &bid2, &file, &text, whole, &samples, sr, &expected, &expected_key)?;
+            let (n, before, _kept_key) = keep_recording(&p2, &pid2, &bid2, &file, &text, whole, &samples, sr, &expected, &expected_key)?;
             let checked = match speech_jobs::check_takes(&p2, &pid2, &std::collections::BTreeMap::from([(bid2.clone(), vec![n])]), true, true, &|_| {}) {
                 Ok(checked) => checked,
                 Err(e) => {
@@ -787,12 +787,6 @@ pub async fn own_ref(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(Str
                 if created_ref { remove_unreferenced_own_ref(&p2, &pid2, &file)?; }
                 return Err(e);
             }
-            // the verdict is the imported take's: when another window selected a take during the check, the block's status
-            // is that take's to decide — the guard is inside the same transaction as the status write. The snapshot
-            // validated is the one the checker actually read, so a script changed and restored while the audio was checked
-            // gets no verdict on the restored one.
-            let (checked_text, checked_key) = checked.checked.get(&bid2).cloned().unwrap_or((text.clone(), kept_key.clone()));
-            speech_jobs::mark_checked_if_active(&p2, &pid2, &[bid2.clone()], &checked.failed, n, &checked_text, &checked_key)?;
             Ok(json!({ "kept": n }))
         });
         let (job_id, rx) = match st.jobs.enqueue_awaitable(jobs::JobMeta::new(jobs::JobKind::Synth, Some(&pid_after)), job).await {

@@ -1,8 +1,8 @@
 import type { Block, BlockState } from "./speech";
 
 /** A failed check still leaves a take to listen to. Export and synthesis use their own stricter rules. */
-export function playableState(state: BlockState | undefined): boolean {
-  return state === "ready" || state === "failed";
+export function playableState(status: { state: BlockState; key: string } | undefined, take: { key: string } | null | undefined): boolean {
+  return !!take && (status?.state === "ready" || (status?.state === "failed" && !!status.key && status.key === take.key));
 }
 
 /** What the queue does with the block at its head when nothing is sounding. */
@@ -18,7 +18,7 @@ export const QUEUE_POLL_MS = 300;
  */
 export function queueMove(head: { state: BlockState; hasTake: boolean } | null, jobRunning: boolean, existingOnly = false): QueueMove {
   if (!head || head.state === "skipped") return "skip";
-  if (existingOnly) return head.hasTake && playableState(head.state) ? "play" : "skip";
+  if (existingOnly) return head.hasTake && (head.state === "ready" || head.state === "failed") ? "play" : "skip";
   if (head.state === "ready" && head.hasTake) return "play";
   return jobRunning ? "wait" : "stop";
 }

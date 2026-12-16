@@ -375,6 +375,44 @@ fn cancellation_and_source_changes_do_not_publish() {
 }
 
 #[test]
+fn matching_timestamps_do_not_authorize_replacement() {
+    let f = Fixture::new();
+    let mut opts = f.options();
+    execute_with_progress(&opts, |_, _, _| Ok(())).unwrap();
+    opts.overwrite = true;
+    for path in [
+        f.base.clone(),
+        opts.adapter.join("adapter_model.safetensors"),
+        opts.adapter.join("adapter_config.json"),
+        f.merged(),
+    ] {
+        let original = fs::read(&path).unwrap();
+        let mut replacement = original.clone();
+        replacement[0] ^= 1;
+        let stamp = path.metadata().unwrap().modified().unwrap();
+        let result = execute_with_progress(&opts, |stage, _, _| {
+            if matches!(stage, Stage::Publish) {
+                let tmp = path.with_extension("replacement");
+                fs::write(&tmp, &replacement).unwrap();
+                fs::File::options()
+                    .write(true)
+                    .open(&tmp)
+                    .unwrap()
+                    .set_modified(stamp)
+                    .unwrap();
+                fs::rename(tmp, &path).unwrap();
+            }
+            Ok(())
+        });
+        assert!(result.is_err(), "{}", path.display());
+        assert_eq!(fs::read(&path).unwrap(), replacement);
+        fs::write(path, original).unwrap();
+    }
+    let result = voice_merge::execute_guarded(&opts, |_, _, _| Ok(()), || Err("cancelled".into()));
+    assert_eq!(result.unwrap_err().1, "cancelled");
+}
+
+#[test]
 fn library_checks_input_before_io() {
     let f = Fixture::new();
     let mut opts = f.options();

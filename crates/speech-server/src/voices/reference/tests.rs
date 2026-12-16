@@ -204,7 +204,7 @@ fn existing_cache_key_and_contents_are_reused_without_decoding_the_source() {
         .unwrap();
     let cache = dir.path().join(".work/refs");
     fs::create_dir_all(&cache).unwrap();
-    let tag = blake3::hash(b"Speaker|13|1700000000000000000|3.0|0||").to_hex()[..16].to_string();
+    let tag = blake3::hash(b"Speaker|wav-13-1700000000000000000|3.0|0||").to_hex()[..16].to_string();
     let wav = cache.join(format!("{tag}.wav"));
     let spec = hound::WavSpec {
         channels: 1,
@@ -228,8 +228,10 @@ fn existing_cache_key_and_contents_are_reused_without_decoding_the_source() {
         (wav.clone(), Some("  Cached fragment.\n".into()))
     );
     assert_eq!([fs::read(&wav).unwrap(), fs::read(&txt).unwrap()], before);
+    let key = crate::speech::voice_tag(dir.path(), Some(NAME));
     fs::File::options().write(true).open(&source).unwrap()
         .set_times(fs::FileTimes::new().set_modified(stamp + Duration::from_millis(10))).unwrap();
+    assert_ne!(key, crate::speech::voice_tag(dir.path(), Some(NAME)));
     assert!(prepare_reference(dir.path(), NAME, 3.0, 42).is_err());
     assert_eq!(
         [

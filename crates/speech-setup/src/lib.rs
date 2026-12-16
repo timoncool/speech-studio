@@ -88,13 +88,19 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{json, Value};
 
+/// Keep independent fixture installations out of the test runner's shared models folder.
+pub fn models_root(repo_root: &Path) -> PathBuf {
+    #[cfg(any(test, feature = "test-support"))]
+    if std::env::var_os("SPEECH_STUDIO_ROOT").is_some_and(|root| Path::new(&root) != repo_root) {
+        return repo_root.join("models");
+    }
+    std::env::var_os("SPEECH_STUDIO_MODELS_ROOT").map(PathBuf::from).unwrap_or_else(|| repo_root.join("models"))
+}
+
 fn destination(repo_root: &Path, relative: &str) -> PathBuf {
     let relative = Path::new(relative);
     match relative.strip_prefix("models") {
-        Ok(path) => std::env::var_os("SPEECH_STUDIO_MODELS_ROOT")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| repo_root.join("models"))
-            .join(path),
+        Ok(path) => models_root(repo_root).join(path),
         Err(_) => repo_root.join(relative),
     }
 }

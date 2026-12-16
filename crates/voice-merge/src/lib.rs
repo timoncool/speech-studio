@@ -21,7 +21,7 @@ struct Pair {
 }
 
 pub use math::Mode;
-pub use output::{execute_with_progress, Options, Stage};
+pub use output::{execute_guarded, execute_with_progress, Options, Stage};
 
 /// A single portable file stem, also used as a directory name by the desktop app.
 pub fn validate_name(name: &str) -> bool {

@@ -71,22 +71,18 @@ pub fn transcribe(p: &VoicePaths, name: &str, progress: &dyn Fn(Value)) -> Resul
 /// `transcribe` for a voice that speaks `lang` (a project's language; empty or «auto» — not known): a voice whose card
 /// names no language is recognised in it rather than in the language heard in it.
 pub fn transcribe_in(p: &VoicePaths, name: &str, lang: &str, progress: &dyn Fn(Value)) -> Result<Value, String> {
-    let audio = lib::audio_path(&p.voices_dir, name).ok_or_else(|| t!("voice-missing", name = name.to_string()))?;
+    let source = lib::TranscriptSource::snapshot(&p.voices_dir, name)?;
     let card = lib::read_card(&p.voices_dir, name)?;
     let shown = if card.display.is_empty() { name.to_string() } else { card.display.clone() };
     progress(json!({ "type": "progress", "stage": "voice_transcript", "msg": t!("voice-transcribing", name = shown) }));
     crate::engines::tts_host::make_room(&p.models_root);
     crate::app::ensure_job_components(&p.repo_root, &p.models_root, false, false, &|ev| progress(ev))?;
-    let heard = recognise_reference(p, &audio, &card.lang, lang, name, &|ev| progress(ev))?;
+    let heard = recognise_reference(p, &source.audio, &source.lang, lang, name, &|ev| progress(ev))?;
     let text = heard.text;
     if text.is_empty() {
         return Err(t!("voice-no-speech", name = name.to_string()));
     }
-    lib::write_transcript(&p.voices_dir, name, &text)?;
-    lib::write_words(&p.voices_dir, name, &heard.words)?;
-    let mut card = lib::read_card(&p.voices_dir, name)?;
-    card.transcript_auto = true;
-    lib::write_card(&p.voices_dir, name, &card)?;
+    source.commit(&p.voices_dir, name, Some(&text), &heard.words)?;
     Ok(json!({ "name": name, "transcript": text }))
 }
 
@@ -96,19 +92,18 @@ pub fn ensure_words(p: &VoicePaths, name: &str, limit: f64) -> Result<(), String
     if lib::read_words(&p.voices_dir, name).is_some() {
         return Ok(());
     }
-    let audio = lib::audio_path(&p.voices_dir, name).ok_or_else(|| t!("voice-missing", name = name.to_string()))?;
-    if crate::audio::media::duration(&audio)? <= limit + 0.5 {
+    let source = lib::TranscriptSource::snapshot(&p.voices_dir, name)?;
+    if crate::audio::media::duration(&source.audio)? <= limit + 0.5 {
         return Ok(());
     }
-    let card = lib::read_card(&p.voices_dir, name)?;
     // Drama 3 can occupy nearly all of a 24 GB card before recognition loads.
     crate::engines::tts_host::unload();
     crate::app::ensure_job_components(&p.repo_root, &p.models_root, false, false, &|_| {})?;
-    let heard = recognise_reference(p, &audio, &card.lang, "", name, &|_| {})?;
+    let heard = recognise_reference(p, &source.audio, &source.lang, "", name, &|_| {})?;
     if heard.words.is_empty() {
         return Err(t!("voice-no-speech", name = name.to_string()));
     }
-    lib::write_words(&p.voices_dir, name, &heard.words)
+    source.commit(&p.voices_dir, name, None, &heard.words)
 }
 
 /// Голос без музыки и шума: Roformer отделяет вокал, он заменяет звук голоса, исходник остаётся в `.originals`.

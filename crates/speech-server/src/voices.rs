@@ -9,7 +9,7 @@ mod ref_selection;
 mod reference;
 mod transfer;
 
-pub(crate) use library::{audio_path, check_name, rename};
+pub(crate) use library::{audio_revision, audio_path, check_name, rename};
 pub(crate) use reference::prepare_reference;
 
 pub(crate) use jobs::{ensure_words, transcribe_in, VoicePaths};

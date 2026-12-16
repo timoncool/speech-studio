@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "Component catalogue and downloader of Speech Studio: pinned models, engines and runtimes, the audio.cpp server build choice, installation records, import and removal"
 
+[features]
+test-support = []
+
 [dependencies]
 speech-i18n = { path = "../speech-i18n" }
 speech-sys = { path = "../speech-sys" }

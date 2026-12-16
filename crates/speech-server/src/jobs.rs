@@ -251,6 +251,7 @@ fn notify_completion(observer: Option<&CompletionObserver>, completion: &JobComp
 /// Управление джобой, общее для воркера, HTTP-ручек и тела джобы: флаг отмены, дочерние процессы,
 /// последнее событие, SSE-канал и запись стадии в job.json.
 pub struct JobCtl {
+    committing: std::sync::Mutex<bool>,
     cancel: AtomicBool,
     children: std::sync::Mutex<HashSet<u32>>,
     last: std::sync::Mutex<Option<Value>>,
@@ -271,6 +272,7 @@ impl JobCtl {
     fn new(store: Option<(PathBuf, String)>) -> Self {
         let (tx, _rx) = broadcast::channel(256);
         JobCtl {
+            committing: std::sync::Mutex::new(false),
             cancel: AtomicBool::new(false),
             children: std::sync::Mutex::new(HashSet::new()),
             last: std::sync::Mutex::new(None),
@@ -289,12 +291,26 @@ impl JobCtl {
     }
 
     /// Взвести отмену и убить дочерние процессы джобы.
-    fn request_cancel(&self) {
+    fn request_cancel(&self) -> bool {
+        let committing = self.committing.lock().unwrap_or_else(|p| p.into_inner());
+        if *committing {
+            return false;
+        }
         self.cancel.store(true, Ordering::SeqCst);
         let pids: Vec<u32> = self.children.lock().unwrap_or_else(|p| p.into_inner()).iter().copied().collect();
         for pid in pids {
             kill_pid(pid);
         }
+        true
+    }
+
+    pub(crate) fn begin_commit(&self) -> Result<(), String> {
+        let mut committing = self.committing.lock().map_err(|e| e.to_string())?;
+        if self.is_cancelled() {
+            return Err(CANCELLED.into());
+        }
+        *committing = true;
+        Ok(())
     }
 
     /// Событие, которое становится «последним» (его первым получит поздний подписчик).
@@ -321,6 +337,11 @@ impl JobCtl {
             if before.as_deref() != Some(msg) {
                 tracing::info!("[{}] {msg}", stage.as_deref().unwrap_or("job"));
             }
+        }
+        // Per-take notifications are events, not a new stage for reconnecting clients.
+        if stage.as_deref() == Some("speech_block_done") {
+            let _ = self.tx.send(Value::Object(obj));
+            return;
         }
         self.publish_last(Value::Object(obj));
         if let Some(stage) = stage {
@@ -857,7 +878,9 @@ impl JobQueue {
                 }
             }
             JobStatus::Running => {
-                j.ctl.request_cancel();
+                if !j.ctl.request_cancel() {
+                    return Err(CancelError::Finished);
+                }
                 return Ok(json!({ "id": job_id, "status": "cancelling" }));
             }
             _ => return Err(CancelError::Finished),
@@ -905,6 +928,36 @@ mod tests {
                 check_cancelled()?;
             }
         })
+    }
+
+    #[test]
+    fn take_events_do_not_replace_reconnect_progress() {
+        let ctl = JobCtl::new(None);
+        ctl.progress(json!({"stage":"speech_synth", "pct":25, "msg":"2/4"}));
+        ctl.progress(json!({"stage":"speech_block_done", "block":"b"}));
+        let last = ctl.last.lock().unwrap().clone().unwrap();
+        assert_eq!(last["stage"], "speech_synth");
+        assert_eq!(last["pct"], 25);
+        ctl.progress(json!({"stage":"speech_qc"}));
+        assert_eq!(ctl.last.lock().unwrap().as_ref().unwrap()["stage"], "speech_qc");
+    }
+
+    #[test]
+    fn cancellation_and_publication_are_mutually_exclusive() {
+        for cancel_first in [false, true] {
+            let ctl = JobCtl::new(None);
+            let gate = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    if !cancel_first { gate.wait(); }
+                    assert_eq!(ctl.request_cancel(), cancel_first);
+                    if cancel_first { gate.wait(); }
+                });
+                if cancel_first { gate.wait(); }
+                assert_eq!(ctl.begin_commit().is_err(), cancel_first);
+                if !cancel_first { gate.wait(); }
+            });
+        }
     }
 
     async fn until_status(q: &JobQueue, id: &str, status: &str) -> Value {

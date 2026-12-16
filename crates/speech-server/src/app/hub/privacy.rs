@@ -31,6 +31,12 @@ impl News {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 // Older versions acknowledged telemetry automatically. That flag cannot prove consent.
                 hub.acknowledge(false);
+                let state = root.join("studio-hub.json");
+                let bytes = std::fs::read(&state).map_err(|e| format!("{}: {e}", state.display()))?;
+                let saved: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", state.display()))?;
+                if saved["telemetry"] != false || saved["acknowledged"] != true {
+                    return Err(format!("{}: telemetry opt-out was not persisted", state.display()));
+                }
                 write_atomic(&path, b"false")?;
                 false
             }

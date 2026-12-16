@@ -41,7 +41,7 @@ async fn external_news_consent() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let mock = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
-    let hub = Hub::new(studio_hub_client::HubConfig {
+    let open = || Hub::new(studio_hub_client::HubConfig {
         app: "speech".into(),
         version: "1.0.0".into(),
         data_dir: dir.path().into(),
@@ -58,7 +58,22 @@ async fn external_news_consent() {
         },
     })
     .unwrap();
+    let hub = open();
     hub.acknowledge(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(1)
+            .open(dir.path().join("studio-hub.json")).unwrap();
+        for _ in 0..2 {
+            let restarted = open();
+            assert!(News::open(dir.path(), &restarted).is_err());
+            assert!(!dir.path().join("studio-hub-news.json").exists());
+            assert!(!restarted.telemetry_on());
+            restarted.send_reports().await;
+        }
+        drop(lock);
+    }
     let news = News::open(dir.path(), &hub).unwrap();
     let router = routes(&hub, news.clone());
     let worker = tokio::spawn(poll_news(hub.clone(), news.enabled.subscribe()));

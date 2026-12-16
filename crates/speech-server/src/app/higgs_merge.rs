@@ -215,7 +215,7 @@ fn run_merge(root: PathBuf, req: MergeRequest, progress: jobs::ProgressFn) -> Re
     local_path(parent).map_err(|detail| t!("higgs-merge-invalid", detail = detail))?;
     let mut last = None;
     let mut sent_at = std::time::Instant::now();
-    let result = voice_merge::execute_with_progress(&opts, |stage, done, total| {
+    let result = voice_merge::execute_guarded(&opts, |stage, done, total| {
         jobs::check_cancelled()?;
         if matches!(stage, Stage::Publish) {
             let current = prepare(&root, &req).map_err(|detail| t!("higgs-merge-invalid", detail = detail))?;
@@ -240,7 +240,7 @@ fn run_merge(root: PathBuf, req: MergeRequest, progress: jobs::ProgressFn) -> Re
             sent_at = std::time::Instant::now();
         }
         Ok(())
-    });
+    }, || jobs::current().map_or(Ok(()), |ctl| ctl.begin_commit()));
     match result {
         // Keep the selected path valid when Studio moves its models back.
         Ok(tensors) => Ok(json!({ "path": root.join("higgs-custom").join(&req.name), "tensors": tensors })),

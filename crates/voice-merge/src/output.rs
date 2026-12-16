@@ -238,18 +238,26 @@ fn merge(
     out.get_ref().sync_all()
 }
 
-fn stamp(path: &Path) -> io::Result<(u64, SystemTime)> {
-    let meta = fs::metadata(path)?;
-    Ok((meta.len(), meta.modified()?))
+#[derive(PartialEq)]
+struct Stamp {
+    handle: same_file::Handle,
+    size: u64,
+    modified: SystemTime,
+}
+
+fn stamp(path: &Path) -> io::Result<Stamp> {
+    let handle = same_file::Handle::from_file(File::open(path)?)?;
+    let meta = handle.as_file().metadata()?;
+    Ok(Stamp {
+        handle,
+        size: meta.len(),
+        modified: meta.modified()?,
+    })
 }
 
 // Overwriting a folder would require two renames. Only replace its single model file,
 // and only when all other files already match the new package.
-fn destination(
-    opts: &Options,
-    filename: &str,
-    sides: &Sidecars,
-) -> io::Result<Option<(u64, SystemTime)>> {
+fn destination(opts: &Options, filename: &str, sides: &Sidecars) -> io::Result<Option<Stamp>> {
     let dir = &opts.output;
     let meta = match fs::symlink_metadata(dir) {
         Ok(m) => m,
@@ -295,7 +303,16 @@ fn destination(
 /// The observer may abort before publication. Merge progress counts bytes of the base GGUF.
 pub fn execute_with_progress(
     opts: &Options,
+    progress: impl FnMut(Stage, usize, usize) -> Result<(), String>,
+) -> Result<usize, (Stage, String)> {
+    execute_guarded(opts, progress, || Ok(()))
+}
+
+/// The commit guard arbitrates cancellation after validation, directly before the atomic rename.
+pub fn execute_guarded(
+    opts: &Options,
     mut progress: impl FnMut(Stage, usize, usize) -> Result<(), String>,
+    commit: impl FnOnce() -> Result<(), String>,
 ) -> Result<usize, (Stage, String)> {
     if !crate::validate_name(&opts.name) {
         return Err((Stage::Publish, "invalid output name".into()));
@@ -310,7 +327,7 @@ pub fn execute_with_progress(
     let output_err = |e: io::Error| (Stage::Publish, format!("{}: {e}", opts.output.display()));
     progress(Stage::Base, 0, 0).map_err(|e| (Stage::Base, e))?;
     let before = stamp(&opts.base).map_err(base_err)?;
-    let mut file = File::open(&opts.base).map_err(base_err)?;
+    let mut file = before.handle.as_file().try_clone().map_err(base_err)?;
     let model = gguf::read(&mut file, false).map_err(base_err)?;
     let folder = opts
         .base
@@ -328,27 +345,38 @@ pub fn execute_with_progress(
         && !path.is_dir();
     let adapter_error = |e: String| (Stage::Adapter, format!("{}: {e}", path.display()));
     let snapshot = || -> Result<_, String> {
-        let (file, config) = if converted {
-            (path.clone(), None)
+        let (file, cfg) = if converted {
+            (path.clone(), PathBuf::new())
         } else {
-            let (file, cfg) = adapter::files(path)?;
-            let has = cfg.try_exists().map_err(|e| e.to_string())?;
-            (file, has.then_some(cfg))
+            adapter::files(path)?
         };
         let weights = stamp(&file).map_err(|e| e.to_string())?;
-        let config = config
-            .map(|p| stamp(&p))
-            .transpose()
-            .map_err(|e| e.to_string())?;
-        Ok((file, weights, config))
+        // Keep the exact bounded config bytes used for binding, even for same-file edits.
+        let config = if !converted && cfg.try_exists().map_err(|e| e.to_string())? {
+            let identity = stamp(&cfg).map_err(|e| e.to_string())?;
+            let bytes = adapter::read_limited(identity.handle.as_file(), &cfg, 1024 * 1024)?;
+            Some((identity, bytes))
+        } else {
+            None
+        };
+        Ok((file, weights, cfg, config))
     };
     let adapter_before = snapshot().map_err(adapter_error)?;
+    let (file_path, weights, cfg, config) = &adapter_before;
     let pairs = if converted {
-        File::open(path)
+        weights
+            .handle
+            .as_file()
+            .try_clone()
             .map_err(|e| e.to_string())
             .and_then(|mut f| gguf::lora(&mut f))
     } else {
-        adapter::load(path)
+        adapter::load_open(
+            file_path,
+            weights.handle.as_file(),
+            cfg,
+            config.as_ref().map(|(_, bytes)| bytes.as_slice()),
+        )
     }
     .map_err(|e| (Stage::Adapter, format!("{}: {e}", path.display())))?;
     progress(Stage::Binding, 0, 0).map_err(|e| (Stage::Binding, e))?;
@@ -391,6 +419,7 @@ pub fn execute_with_progress(
             "destination changed during merge",
         )));
     }
+    commit().map_err(|e| (Stage::Publish, e))?;
     if previous.is_some() {
         fs::rename(part, opts.output.join(filename)).map_err(output_err)?;
     } else {

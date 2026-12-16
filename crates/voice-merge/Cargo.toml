@@ -8,6 +8,7 @@ description = "Offline Higgs Audio v3 GGUF LoRA merger for Speech Studio"
 [dependencies]
 half = { version = "2.7", default-features = false }
 rayon = "1.12"
+same-file = "1"
 safetensors = "0.7"
 serde_json.workspace = true
 tempfile = "3"

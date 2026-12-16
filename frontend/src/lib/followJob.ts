@@ -27,6 +27,7 @@ async function watch(jobId: string, kind: JobKind, snapshot?: JobSnapshot): Prom
     snapshot?.stage === "speech_synth" ? snapshot.started_at ?? undefined : undefined);
   try {
     const result = await api.watchJob(jobId, (e) => {
+      if (e.stage === "speech_block_done") return;
       if (e.type === "progress" || e.type === "running" || e.type === "queued") useStore.getState().setProgress(e.stage || kind, e.msg || "", e.pct ?? null, jobId);
     });
     finish("done", i18n.t("bridge.jobDone", { kind: label }));

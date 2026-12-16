@@ -270,6 +270,7 @@ pub async fn set_card(State(st): State<AppState>, Json(body): Json<Value>) -> Re
     let patch = body.get("card").cloned().unwrap_or(Value::Null);
     let dir = st.voices_dir.clone();
     let res = joined(tokio::task::spawn_blocking(move || -> Result<lib::Voice, String> {
+        let _guard = lib::AUDIO_COMMIT.lock().map_err(|e| e.to_string())?;
         lib::audio_path(&dir, &name).ok_or_else(|| t!("voice-missing", name = name.clone()))?;
         let mut card = lib::read_card(&dir, &name)?;
         lib::apply_patch(&mut card, &patch)?;
@@ -291,6 +292,7 @@ pub async fn set_transcript(State(st): State<AppState>, Json(body): Json<Value>)
     let text = body.get("text").and_then(Value::as_str).unwrap_or("").to_string();
     let dir = st.voices_dir.clone();
     let res = joined(tokio::task::spawn_blocking(move || -> Result<lib::Voice, String> {
+        let _guard = lib::AUDIO_COMMIT.lock().map_err(|e| e.to_string())?;
         lib::audio_path(&dir, &name).ok_or_else(|| t!("voice-missing", name = name.clone()))?;
         lib::write_transcript(&dir, &name, &text)?;
         let mut card = lib::read_card(&dir, &name)?;

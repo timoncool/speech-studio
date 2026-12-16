@@ -1,11 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { audibleHead, dropSkipped, handlePlaybackFailure, pauseRemaining, playbackModel, queueMove, runCovers, skipTarget } from "../src/lib/playbackQueue";
+import { audibleHead, dropSkipped, handlePlaybackFailure, pauseRemaining, playbackModel, playableState, queueMove, runCovers, skipTarget } from "../src/lib/playbackQueue";
 import type { Block, BlockState } from "../src/lib/speech";
 
 const pending: BlockState = "pending";
 const ready: BlockState = "ready";
 
 describe("what the queue does with its head when nothing sounds", () => {
+  it("excludes the previous script after a failed render but retains approved ready takes", () => {
+    const status = { state: "failed", key: "B" } as const;
+    expect(playableState(status, null)).toBe(false);
+    expect(playableState(status, { key: "A" })).toBe(false);
+    expect(playableState(status, { key: "B" })).toBe(true);
+    expect(playableState({ state: "ready", key: "B" }, { key: "A" })).toBe(true);
+  });
+
   it("skips newly missing or stale audio during playback of existing takes even while another job runs", () => {
     for (const busy of [true, false]) {
       expect(queueMove({ state: "ready", hasTake: true }, busy, true)).toBe("play");

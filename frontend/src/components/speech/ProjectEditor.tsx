@@ -77,7 +77,8 @@ function blockList(p: SpeechProject): Block[] {
 /** The blocks as the player sees them: the kept part of the take each block sounds, and whether it sounds at all. */
 function transportOf(p: SpeechProject): TransportBlock[] {
   return p.chapters.flatMap((c) => c.blocks.map((b) => {
-    const take = playableState(p.status?.[b.id]?.state) ? activeTake(b) : null;
+    const current = activeTake(b);
+    const take = playableState(p.status?.[b.id], current) ? current : null;
     // The player sounds the part of the take the block keeps: a take whose edges were moved counts from its cut.
     const duration = take ? (take.cut ? Math.max(0, take.cut[1] - take.cut[0]) : take.duration) : null;
     // A hidden block never sounds: the player drops it from the queue, so the scale leaves it out too.
@@ -581,7 +582,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       counts[state] = (counts[state] ?? 0) + 1;
       if (state === "skipped") continue;
       total++;
-      if (playableState(state) && activeTake(b)) voiced++;
+      if (playableState(project?.status?.[b.id], activeTake(b))) voiced++;
     }
     return { counts, voiced, total };
   }, [blocks, project]);
@@ -976,7 +977,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       if (!liveNext || liveNext.hidden || (p.status?.[next]?.state ?? "pending") === "skipped") { setQueue(rest); return; }
       const b = model ? blockList(model).find((x) => x.id === next) ?? null : liveNext;
       const state = model?.status?.[next]?.state ?? "pending";
-      const queued = queueMove(b ? { state, hasTake: !!activeTake(b) } : null, !!latestJob.current || runPending.current, existingOnly.current);
+      const queued = queueMove(b ? { state, hasTake: playableState(model?.status?.[next], activeTake(b)) } : null, !!latestJob.current || runPending.current, existingOnly.current);
       if (queued === "play" && b) playBlock(b, rest);
       else if (queued === "skip") setQueue(rest);
       else if (queued === "stop") {
@@ -1062,8 +1063,10 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
         // The live preview may still have chunks queued: the saved take must not sound over it.
         stopLivePlayback();
         if (scope.ids?.length === 1) {
-          const b = blockList(p).find((x) => x.id === scope.ids![0]);
-          if (b && activeTake(b)) playBlock(b, []);
+          const liveNow = latestProject.current;
+          const model = liveNow ? withLiveBlocks(p, liveNow, editsAfter(localEdits.current, editsFrom)) : p;
+          const b = blockList(model).find((x) => x.id === scope.ids![0]);
+          if (b && !b.hidden && playableState(model.status?.[b.id], activeTake(b))) playBlock(b, []);
         } else {
           // The head and the queue come from the run's reconciled model: the reader's own playback edits since the run
           // began stand in for the read answer (it may predate edits still waiting to be saved), the read's fresh takes
@@ -1077,7 +1080,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
           const usable = (b: Block): boolean => {
             const lb = liveMap.get(b.id);
             if (liveNow && (!lb || lb.hidden)) return false;
-            return !b.hidden && playableState(model.status?.[b.id]?.state) && !!activeTake(b);
+            return !b.hidden && playableState(model.status?.[b.id], activeTake(b));
           };
           // One walk over the run's order with one lookup built for it: the like-for-like `find` used to flatten the
           // whole model for every block.
@@ -1161,7 +1164,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     const usable = (b: Block): boolean => {
       const lb = liveMap.get(b.id);
       if (live && (!lb || lb.hidden)) return false;
-      return !b.hidden && playableState(model.status?.[b.id]?.state) && !!activeTake(b);
+      return !b.hidden && playableState(model.status?.[b.id], activeTake(b));
     };
     const at = ids.indexOf(to);
     if (at < 0) return;
@@ -1626,7 +1629,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     cancel: () => void stopSynth(),
     play: () => {
       if (playing === b.id) stopAudio();
-      else if (continuous && !b.hidden && playableState(stateOf(b))) listenFrom(b.id);
+      else if (continuous && !b.hidden && playableState(project?.status?.[b.id], activeTake(b))) listenFrom(b.id);
       else { stopAudio(); playBlock(b, []); }
     },
     ab: (n) => {

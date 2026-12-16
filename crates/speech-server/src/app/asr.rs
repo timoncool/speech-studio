@@ -97,7 +97,24 @@ pub(crate) fn supports_optional_check(repo_root: &Path, models_root: &Path, lang
     let selection = crate::engines::models::load_selection(models_root);
     let engine = selection.get("asr_engine").and_then(serde_json::Value::as_str).unwrap_or_default();
     crate::engines::models::resolve_asr_choice(repo_root, models_root, &selection).knows(lang)
-        || (matches!(engine, "" | "parakeet") && crate::engines::acpp::crisperwhisper_installed(models_root))
+        || (matches!(engine, "" | "parakeet") && whisper_for(repo_root, models_root, selection, lang).is_some())
+}
+
+#[test]
+fn installed_whisper_only_covers_its_known_languages() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join(crate::engines::acpp::CRISPERWHISPER_DIR);
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("model.safetensors"), []).unwrap();
+    assert!(!supports_optional_check(root.path(), root.path(), "eo"));
+    assert!(choice(root.path(), root.path(), "eo", "test").is_err());
+    assert!(whisper_for(root.path(), root.path(), json!({}), "de").is_some());
+}
+
+fn whisper_for(repo: &Path, models: &Path, mut selection: serde_json::Value, lang: &str) -> Option<crate::engines::models::AsrChoice> {
+    selection.as_object_mut()?.insert("asr_engine".into(), json!("whisper"));
+    let whisper = crate::engines::models::resolve_asr_choice(repo, models, &selection);
+    (matches!(whisper, crate::engines::models::AsrChoice::CrisperWhisper { .. }) && whisper.knows(lang)).then_some(whisper)
 }
 
 /// The recogniser for `lang`: the one chosen in the settings, Whisper for a language it does not know.
@@ -129,13 +146,8 @@ pub fn choice_of(repo_root: &Path, models_root: &Path, lang: &str, what: &str, e
             };
             return Err(t!("listen-gguf-lang", engine = name, lang = lang.to_string()));
         }
-        if let Some(obj) = sel.as_object_mut() {
-            obj.insert("asr_engine".into(), json!("whisper"));
-        }
-        let whisper = crate::engines::models::resolve_asr_choice(repo_root, models_root, &sel);
-        if !matches!(whisper, crate::engines::models::AsrChoice::CrisperWhisper { .. }) {
-            return Err(t!("voice-lang-needs-whisper", name = what.to_string(), lang = lang.to_string()));
-        }
+        let whisper = whisper_for(repo_root, models_root, sel, lang)
+            .ok_or_else(|| t!("voice-lang-needs-whisper", name = what.to_string(), lang = lang.to_string()))?;
         return Ok(whisper);
     }
     match &choice {

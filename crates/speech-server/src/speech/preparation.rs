@@ -466,8 +466,13 @@ mod tests {
 pub fn voice_tag(voices: &Path, name: Option<&str>) -> String {
     let Some(name) = name else { return "base".into() };
     let Some(audio) = crate::voices::audio_path(voices, name) else { return format!("missing:{name}") };
-    let meta = std::fs::metadata(&audio).ok();
-    let stamp = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+    let revision = match crate::voices::audio_revision(&audio) {
+        Ok(value) => value.synthesis_key(),
+        Err(error) => {
+            tracing::warn!("{error}");
+            return format!("missing:{name}");
+        }
+    };
     let transcript = crate::voices::read_transcript(voices, name).unwrap_or_default();
-    format!("{name}|{}|{stamp}|{}", meta.map(|m| m.len()).unwrap_or(0), blake3::hash(transcript.as_bytes()).to_hex())
+    format!("{name}|{revision}|{}", blake3::hash(transcript.as_bytes()).to_hex())
 }

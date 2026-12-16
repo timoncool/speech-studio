@@ -522,6 +522,8 @@ engine; the POST answers when that job is done, and a failed keep answers `bad_r
 
 `POST /projects/{pid}/export` returns a job ID. By default it exports the entire project. Pass `chapter` for a chapter, `ids` for a set of block IDs, or both for their intersection. Blocks follow project order. Hidden and non-speaking blocks are skipped. Additional timeline tracks are included only in whole-project exports.
 
+For multi-file audio exports, each entry in `parts` includes file-local marks, duration, LUFS before and after levelling, and an ACX report when requested. Marks in the top-level result use the concatenated output timeline. The top-level ACX report is the first failed report, or the first report if all passed. Each ACX file has its own opening and closing room tone.
+
 With `per_block: true`, the job encodes each take as its own file. An optional `folder` names an existing absolute destination directory, typically obtained via `POST /pick-folder`. Each run creates a new subfolder there and publishes finished files individually. The terminal result gives that subfolder and its relative `files` and `recipe`. When `folder` is omitted, the existing project export directory and result paths still apply.
 
 Both filename templates (`export_name` and `clip_name`) accept a width from 1 to 20 after `n`. For the first file, `{n3}` gives `001` and `{n5}` gives `00001`. The width is a minimum. Plain `{n}` uses two digits for joined exports and three for separate clips.

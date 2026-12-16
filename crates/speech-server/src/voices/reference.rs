@@ -8,20 +8,13 @@ use super::{library, ref_pick};
 pub(crate) fn prepare_reference(voices: &Path, name: &str, limit: f64, take: u32) -> Result<(PathBuf, Option<String>), String> {
     let lib = library::get(voices, name)?;
     let audio = library::audio_path(voices, name).ok_or_else(|| t!("voice-missing", name = name.to_string()))?;
-    let meta = std::fs::metadata(&audio).map_err(|e| format!("{}: {e}", audio.display()))?;
-    let stamp = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
     let cache = voices.join(".work").join("refs");
     std::fs::create_dir_all(&cache).map_err(|e| format!("{}: {e}", cache.display()))?;
     let words = library::read_words(voices, name);
     let turn = if lib.card.rotate { take.saturating_sub(1) as usize } else { 0 };
     // the text and the word timings are in the key: a piece cut before they were edited or recognised again is stale
     let timed = words.as_ref().map(|w| serde_json::to_string(w).unwrap_or_default()).unwrap_or_default();
-    let tag = blake3::hash(format!("{name}|{}|{stamp}|{limit:.1}|{turn}|{}|{timed}", meta.len(), lib.transcript.as_deref().unwrap_or("")).as_bytes()).to_hex()[..16].to_string();
+    let tag = blake3::hash(format!("{name}|{}|{limit:.1}|{turn}|{}|{timed}", lib.audio_revision, lib.transcript.as_deref().unwrap_or("")).as_bytes()).to_hex()[..16].to_string();
     let wav = cache.join(format!("{tag}.wav"));
     let txt = cache.join(format!("{tag}.txt"));
     if wav.is_file() {

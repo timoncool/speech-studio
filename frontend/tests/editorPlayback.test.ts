@@ -12,7 +12,7 @@ import { JOBS_CHANGED } from "../src/lib/mcpBridge";
 import { speechApi, type SpeechProject } from "../src/lib/speech";
 import { block, chapter, speechProject, speechSettings, take } from "./support/factories";
 
-const ready = (id: string) => block(id, { active: 1, takes: [take(1, { file: id + ".flac" })] });
+const ready = (id: string) => block(id, { active: 1, takes: [take(1, { key: id, file: id + ".flac" })] });
 const baseProject = speechProject({
   settings: speechSettings({ engine: "drama3" }),
   chapters: [chapter("ch", [block("intro"), ready("a"), block("gap"), ready("old"), ready("b"), block("end")])],
@@ -138,7 +138,7 @@ describe("listening to blocks with quality errors", () => {
       settings: baseProject.settings,
       chapters: [chapter("ch", [
         ready("65"),
-        block("66", { text: "Три,", active: 7, pause_ms: 185, takes: [take(1), take(7, { file: "66-7.flac", duration: 0.55725 })] }),
+        block("66", { text: "Три,", active: 7, pause_ms: 185, takes: [take(1), take(7, { key: "66", file: "66-7.flac", duration: 0.55725 })] }),
         block("missing"), ready("67"),
       ])],
       status: {
@@ -232,6 +232,9 @@ describe("reconnecting the editor to synthesis", () => {
     const status = () => host.querySelector('[role="status"]')?.textContent;
     expect(status()).toContain(i18n.t("speech.readyOf", { ready: 2, total: 5 }));
     expect(status()).toContain((0.4).toLocaleString(i18n.language, { style: "percent" }));
+    await act(async () => { send({ type: "progress", stage: "speech_block_done" }); });
+    expect(useStore.getState().progress).toMatchObject({ stage: "speech_synth", since: start, msg: "1/2" });
+    expect(status()).toContain(i18n.t("speech.readyOf", { ready: 2, total: 5 }));
     const joined = followJob("live", "synth");
     expect(api.watchJob).toHaveBeenCalledTimes(1);
     await act(async () => { send({ type: "progress", stage: "speech_synth", pct: 50, msg: "2/2" }); });

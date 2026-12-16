@@ -104,7 +104,11 @@ impl dub_asr::AsrEngine for Unloading {
 
 /// A recogniser in the server of a job: its weights leave the card when the job lets it go, the server stays.
 struct ServerUnloading {
-    engine: dub_asr::acpp::AcppAsr,
+    repo: PathBuf,
+    models: PathBuf,
+    build: acpp_server::asset::Build,
+    language: dub_asr::acpp::Language,
+    prompt: Option<String>,
     id: &'static str,
     gate: &'static str,
     server: Arc<acpp_server::Server>,
@@ -140,6 +144,12 @@ impl Drop for ServerUnloading {
 }
 
 impl ServerUnloading {
+    fn client(&mut self, held: &std::sync::MutexGuard<'_, ()>) -> Result<dub_asr::acpp::AcppAsr, dub_asr::AsrError> {
+        self.server = crate::engines::acpp::server_under_gate(&self.repo, &self.models, self.build, self.id, held)
+            .map_err(dub_asr::AsrError::Io)?;
+        Ok(dub_asr::acpp::AcppAsr::new(self.server.clone(), self.id, self.language.clone()).with_prompt(self.prompt.clone()))
+    }
+
     /// The server gate, letting go when the conversation was stopped while it was waited for.
     fn alone(&self) -> Option<std::sync::MutexGuard<'static, ()>> {
         live_gate(self.gate, self.stop.as_deref())
@@ -149,23 +159,23 @@ impl ServerUnloading {
 impl dub_asr::AsrEngine for ServerUnloading {
     fn transcribe(&mut self, wav: &Path, lang: &str) -> Result<Vec<dub_asr::Segment>, dub_asr::AsrError> {
         let Some(_alone) = self.alone() else { return Ok(Vec::new()) };
-        match self.engine.transcribe(wav, lang) {
+        match self.client(&_alone)?.transcribe(wav, lang) {
             // The request that makes the server load the model is answered with a dropped connection now and then; the
             // same phrase asked again finds the weights in memory. Anything the server heard and refused is not asked
             // again, so a broken file is not made slow as well.
             Err(e) if dropped(&e) => {
                 tracing::warn!("audiocpp_server dropped the recognition ({e}); asking once more");
-                self.engine.transcribe(wav, lang)
+                self.client(&_alone)?.transcribe(wav, lang)
             }
             other => other,
         }
     }
     fn transcribe_turns(&mut self, wav: &Path, turns: &[dub_asr::Turn], lang: &str) -> Result<Vec<dub_asr::SpeakerSegment>, dub_asr::AsrError> {
         let Some(_alone) = self.alone() else { return Ok(Vec::new()) };
-        match self.engine.transcribe_turns(wav, turns, lang) {
+        match self.client(&_alone)?.transcribe_turns(wav, turns, lang) {
             Err(e) if dropped(&e) => {
                 tracing::warn!("audiocpp_server dropped the recognition ({e}); asking once more");
-                self.engine.transcribe_turns(wav, turns, lang)
+                self.client(&_alone)?.transcribe_turns(wav, turns, lang)
             }
             other => other,
         }
@@ -205,16 +215,19 @@ fn build(choice: &AsrChoice, prompt: Option<String>, stop: Option<Arc<AtomicBool
             let acpp_build = crate::engines::acpp::build_for(choice)?;
             let gate = crate::engines::acpp::backend_key(acpp_build.backend());
             let server = crate::engines::acpp::server_or_cancel(repo_root, models_root, acpp_build, id, stop.as_deref())?;
-            let unload_server = server.clone();
             let language = dub_asr::acpp::Language::Whisper {
                 engine_dir: dub_asr::tcpp::engine_dir(models_root, *build),
                 langid: dub_asr::tcpp::helper_path(models_root, &dub_asr::tcpp::LANGID),
             };
             return Ok(Box::new(LoadRetry(Box::new(ServerUnloading {
-                engine: dub_asr::acpp::AcppAsr::new(server, id, language).with_prompt(prompt),
+                repo: repo_root.clone(),
+                models: models_root.clone(),
+                build: acpp_build,
+                language,
+                prompt,
                 id,
                 gate,
-                server: unload_server,
+                server,
                 stop,
             }))));
         }
@@ -225,8 +238,10 @@ fn build(choice: &AsrChoice, prompt: Option<String>, stop: Option<Arc<AtomicBool
             let acpp_build = crate::engines::acpp::build_for(choice)?;
             let gate = crate::engines::acpp::backend_key(acpp_build.backend());
             let server = crate::engines::acpp::server_or_cancel(repo_root, models_root, acpp_build, id, stop.as_deref())?;
-            let unload_server = server.clone();
-            Box::new(ServerUnloading { engine: dub_asr::acpp::AcppAsr::new(server, id, language), id, gate, server: unload_server, stop })
+            Box::new(ServerUnloading {
+                repo: repo_root.clone(), models: models_root.clone(), build: acpp_build,
+                language, prompt: None, id, gate, server, stop,
+            })
         }
     };
     // The heard-language helper and the Parakeet/Nemotron engine both load transcribe.dll the first time recognition

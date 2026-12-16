@@ -1132,7 +1132,7 @@ struct RenderPlan<'a> {
 }
 
 /// Озвучить один блок `count` дублями и записать их в проект; номера новых дублей. Ошибка — в блок.
-fn voice_block(p: &SpeechPaths, pid: &str, id: &str, count: u32, source: &str, mut first: Option<RenderPlan<'_>>, progress: &dyn Fn(Value)) -> Result<Vec<u32>, String> {
+fn voice_block(p: &SpeechPaths, pid: &str, id: &str, count: u32, source: &str, mut first: Option<RenderPlan<'_>>, expected: &mut BTreeMap<String, Block>, progress: &dyn Fn(Value)) -> Result<Vec<u32>, String> {
     let mut made = Vec::new();
     for _ in 0..count {
         crate::jobs::check_cancelled()?;
@@ -1148,6 +1148,9 @@ fn voice_block(p: &SpeechPaths, pid: &str, id: &str, count: u32, source: &str, m
                 RenderPlan { project: &loaded, block, compiled: &rules, key }
             }
         };
+        if expected.get(id).is_some_and(|previous| previous != b) {
+            return Err(t!("speech-fragment-edited"));
+        }
         // the number seeds and caches the synthesis; the take it makes is numbered under the commit lock, where a
         // recording imported meanwhile is numbered too
         let attempt = b.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
@@ -1179,8 +1182,14 @@ fn voice_block(p: &SpeechPaths, pid: &str, id: &str, count: u32, source: &str, m
                             block.takes.push(take);
                             if block.pinned.is_none() {
                                 block.active = Some(n);
+                                if block.review == "approved" {
+                                    block.review.clear();
+                                    block.approved_take = None;
+                                    block.approved_take_inferred = false;
+                                }
                             }
                             block.error = None;
+                            expected.insert(id.to_string(), block.clone());
                             Ok((n, ignored))
                         }
                         Err(e) => {
@@ -1507,6 +1516,7 @@ fn patch_record(x: &[f32], sr: u32, old: &Take, text: &str, plan: &crate::speech
 /// silence record. The plan and the spliced sound are made from these, so they must still be the project's at the commit.
 #[derive(Clone)]
 struct PatchSource {
+    choice: (Option<u32>, String, Option<u32>),
     text: String,
     key: String,
     take: u32,
@@ -1518,6 +1528,7 @@ struct PatchSource {
 
 fn patch_source(block: &Block, key: &str, take: &Take) -> PatchSource {
     PatchSource {
+        choice: (block.pinned, block.review.clone(), block.approved_take),
         text: block.text.clone(),
         key: key.to_string(),
         take: take.n,
@@ -1542,7 +1553,7 @@ fn patch_drift(source: &PatchSource, block: &Block, key: &str) -> Option<&'stati
     if key != source.key {
         return Some("key");
     }
-    if block.active != Some(source.take) {
+    if block.active != Some(source.take) || source.choice != (block.pinned, block.review.clone(), block.approved_take) {
         return Some("take");
     }
     let Some(take) = block.takes.iter().find(|t| t.n == source.take) else { return Some("take") };
@@ -1583,6 +1594,11 @@ fn commit_patch(p: &SpeechPaths, pid: &str, id: &str, source: &PatchSource, out:
         block.takes.push(take);
         if block.pinned.is_none() {
             block.active = Some(n);
+            if block.review == "approved" {
+                block.review.clear();
+                block.approved_take = None;
+                block.approved_take_inferred = false;
+            }
         }
         Ok(n)
     })
@@ -1752,7 +1768,7 @@ fn same_take_check_source(snapshot: &Take, current: &Take) -> bool {
 }
 
 fn may_adopt_check_result(block: &Block, active_at_check_start: Option<u32>) -> bool {
-    block.pinned.is_none() && block.active == active_at_check_start
+    block.pinned.is_none() && block.review != "approved" && block.active == active_at_check_start
 }
 
 /// How the check ranks a take: one that passed beats one that did not, then fewer word errors, then the voice closer to
@@ -1806,14 +1822,34 @@ fn needs_similarity(project: &SpeechProject, made: &BTreeMap<String, Vec<u32>>, 
 
 /// `recognise` checks the text by recognition whatever the project's settings say.
 pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, recognise: bool, adopt: bool, progress: &dyn Fn(Value)) -> Result<CheckOutcome, String> {
+    let project = crate::speech::load(&p.workspace, pid)?;
+    let mut expected = project.blocks().filter(|b| made.contains_key(&b.id)).map(|b| (b.id.clone(), b.clone())).collect();
+    check_run(p, pid, made, recognise, adopt, &mut expected, progress)
+}
+
+fn check_batches<T>(group: &[T], limit: usize, mut run: impl FnMut(&[T]) -> Result<(), String>) -> Result<(), String> {
+    for batch in group.chunks(limit) {
+        crate::jobs::check_cancelled()?;
+        run(batch)?;
+    }
+    Ok(())
+}
+
+fn check_run(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, recognise: bool, adopt: bool,
+    expected: &mut BTreeMap<String, Block>, progress: &dyn Fn(Value)) -> Result<CheckOutcome, String> {
+    let initial = crate::speech::load(&p.workspace, pid)?;
+    if !initial.blocks().any(|b| made.contains_key(&b.id) && expected.get(&b.id) == Some(b)) {
+        return Ok(CheckOutcome { failed: Vec::new(), skipped: made.keys().cloned().collect(), checked: BTreeMap::new() });
+    }
     tts_host::make_room(&p.models_root);
-    let settings = crate::speech::load(&p.workspace, pid)?.settings;
+    let settings = &initial.settings;
     let asr_on = recognise || settings.qc.asr_check || settings.qc.takes > 1;
     let sim_on = settings.qc.similarity;
     let want = settings.qc.heuristics.clone();
     // a kept recording is its own reference: when every take being checked is one, no similarity model is loaded, so a
     // missing WeSpeaker cannot abort a self-checked recording
-    let needs_similarity = needs_similarity(&crate::speech::load(&p.workspace, pid)?, made, sim_on);
+    let needs_similarity = needs_similarity(&initial, made, sim_on);
+    drop(initial);
     crate::app::ensure_job_components(&p.repo_root, &p.models_root, needs_similarity, false, &|ev| progress(ev))?;
     if asr_on {
         crate::app::recognition::ensure(&p.repo_root, &p.models_root, "", &|ev| progress(ev))?;
@@ -1826,27 +1862,38 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
         None
     };
     let threshold = dub_faces::voice_cos_threshold() as f64;
-    // every new take recognised up front, a language's takes in one batch, instead of one after another below
-    let mut inputs = BTreeMap::new();
-    let mut heard_all = if asr_on {
+    let mut heard_all = BTreeMap::new();
+    if asr_on {
         let project = crate::speech::load(&p.workspace, pid)?;
-        let mut files = Vec::new();
-        for (id, takes) in made {
-            let Some(b) = project.blocks().find(|b| &b.id == id) else { continue };
-            for take in b.takes.iter().filter(|t| takes.contains(&t.n)) {
-                crate::jobs::check_cancelled()?;
-                let input = CheckAudio::prepare(takes_dir(p, pid).join(&take.file), take)?;
-                let lang = take_language(&project, b);
-                files.push((input.path.clone(), lang.clone(), b.id.clone()));
-                inputs.insert((id.clone(), take.n), (take.clone(), lang, input));
-            }
+        let mut groups = BTreeMap::<String, Vec<(&String, &Take)>>::new();
+        for b in project.blocks() {
+            let Some(takes) = made.get(&b.id) else { continue };
+            if expected.get(&b.id) != Some(b) { continue; }
+            let group = groups.entry(take_language(&project, b)).or_default();
+            group.extend(b.takes.iter().filter(|t| takes.contains(&t.n)).map(|t| (&b.id, t)));
         }
-        crate::jobs::check_cancelled()?;
-        progress(json!({ "type": "progress", "stage": "speech_qc", "msg": t!("render-qc-start", count = files.len() as i64) }));
-        crate::app::recognition::transcribe_many(&p.repo_root, &p.models_root, &files)?
-    } else {
-        Default::default()
-    };
+        let count: usize = groups.values().map(Vec::len).sum();
+        progress(json!({ "type": "progress", "stage": "speech_qc", "msg": t!("render-qc-start", count = count as i64) }));
+        for (lang, group) in groups {
+            check_batches(&group, 16, |batch| {
+                let mut inputs = Vec::new();
+                let mut files = Vec::new();
+                for &(id, take) in batch {
+                    crate::jobs::check_cancelled()?;
+                    let input = CheckAudio::prepare(takes_dir(p, pid).join(&take.file), take)?;
+                    files.push((input.path.clone(), lang.clone(), id.clone()));
+                    inputs.push(input);
+                }
+                crate::jobs::check_cancelled()?;
+                let mut results = crate::app::recognition::transcribe_many(&p.repo_root, &p.models_root, &files)?;
+                for (&(id, take), input) in batch.iter().zip(inputs) {
+                    let heard = results.remove(&input.path).ok_or_else(|| format!("{}: not recognised", input.path.display()))?;
+                    heard_all.insert((id.clone(), take.n), (lang.clone(), heard));
+                }
+                Ok(())
+            })?;
+        }
+    }
     let mut refs: BTreeMap<String, Vec<f32>> = BTreeMap::new();
     // A take voiced from a text that has since changed is stale, not broken: judging its sound against the new text would
     // mark the block failed after every text edit. Its verdict stays as it was, and voicing the block anew is the mending.
@@ -1857,7 +1904,10 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
         crate::jobs::check_cancelled()?;
         progress(json!({ "type": "progress", "stage": "speech_qc", "msg": t!("speech-qc-block", n = (i + 1) as i64, total = made.len() as i64), "pct": (i * 100 / made.len().max(1)) as i64 }));
         let project = crate::speech::load(&p.workspace, pid)?;
-        let Some(b) = project.blocks().find(|b| &b.id == id).cloned() else { continue };
+        let Some(b) = project.blocks().find(|b| &b.id == id).filter(|b| expected.get(id) == Some(*b)).cloned() else {
+            skipped.push(id.clone());
+            continue;
+        };
         // the script and key this check is computed for: a block edited while the audio is checked gets no verdict from it,
         // and its failure is not reported as a verdict on the script that replaced it
         let checked_text = b.text.clone();
@@ -1884,15 +1934,7 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
         let mut own_ref_emb: Option<Vec<f32>> = None;
         let mut checks: Vec<(u32, crate::audio::qc::Check)> = Vec::new();
         for take in judged_takes(&b, takes, &checked_key) {
-            let input = if asr_on {
-                let Some((source, language, input)) = inputs.remove(&(id.clone(), take.n)) else { continue };
-                if language != lang || !same_take_check_source(&source, take) {
-                    continue;
-                }
-                input
-            } else {
-                CheckAudio::prepare(takes_dir(p, pid).join(&take.file), take)?
-            };
+            let input = CheckAudio::prepare(takes_dir(p, pid).join(&take.file), take)?;
             let file = input.path.clone();
             // the imported recording is its own reference whatever engine would voice the block next
             let reference = if take.source == "own" {
@@ -1940,7 +1982,9 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
                 None
             };
             let mut check = if asr_on {
-                let mut heard = heard_all.remove(&file).ok_or_else(|| format!("{}: not recognised", file.display()))??;
+                let Some((language, result)) = heard_all.remove(&(id.clone(), take.n)) else { continue };
+                if language != lang { continue; }
+                let mut heard = result?;
                 place_checked_words(take, &mut heard.words);
                 let expected = &spoken;
                 let (expected, heard_said) = crate::audio::qc::said_alike(&expected, &heard.text, &crate::text::prep::block_lang(&b.text, &lang))?;
@@ -2022,7 +2066,7 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
         let outcome = super::storage::edit_checked(&p.workspace, pid, |fresh| {
             let current = fresh.blocks().find(|b| &b.id == id).map(|b| block_key(p, fresh, b)).transpose()?;
             let Some(block) = fresh.block_mut(id) else { return Ok((false, true)) };
-            if block.text != checked_text || current.as_ref() != Some(&checked_key) {
+            if *block != b || current.as_ref() != Some(&checked_key) {
                 return Ok((false, true));
             }
             let mut saved = Vec::new();
@@ -2040,6 +2084,8 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
             let Some(best) = best_checked(&saved) else { return Ok((false, true)) };
             if adopt && may_adopt_check_result(block, b.active) {
                 block.active = Some(best.0);
+            }
+            if adopt && block.active == Some(best.0) && block.review != "approved" {
                 if best.1.ok() {
                     if block.error.as_ref().is_some_and(|error| error.key == checked_key) {
                         block.error = None;
@@ -2048,7 +2094,8 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
                     block.error = Some(sp::BlockError { key: checked_key.clone(), text: check_error_text(&best.1) });
                 }
             }
-            Ok((!best.1.ok(), false))
+            expected.insert(id.clone(), block.clone());
+            Ok((!best.1.ok() && (!adopt || may_adopt_check_result(block, Some(best.0))), false))
         })?;
         match outcome {
             (true, _) => failed.push(id.clone()),
@@ -2273,6 +2320,7 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
     let checking = qc.asr_check || qc.takes > 1 || qc.similarity || !qc.heuristics.is_empty();
     let (mut done, mut failed, mut skipped) = (0usize, Vec::new(), 0usize);
     let mut made: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+    let mut expected = BTreeMap::new();
     let total = ordered.len();
     let mut pending = ordered.iter().enumerate().peekable();
     'render: while pending.peek().is_some() {
@@ -2298,7 +2346,7 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
         };
         progress(json!({ "type": "progress", "stage": "speech_synth", "msg": t!("speech-synth-block", n = (i + 1) as i64, total = total as i64, text = sp::visible_snippet(&b.text)), "pct": (i * 100 / total.max(1)) as i64 }));
         let first = RenderPlan { project: &project, block: b, compiled: &compiled, key };
-        let result = voice_block(p, pid, id, qc.takes, if qc.takes > 1 { "multitake" } else { "synth" }, Some(first), progress);
+        let result = voice_block(p, pid, id, qc.takes, if qc.takes > 1 { "multitake" } else { "synth" }, Some(first), &mut expected, progress);
         match result {
             Ok(ns) => {
                 done += 1;
@@ -2314,21 +2362,22 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
     }
     let mut qc_failed = Vec::new();
     if checking && !made.is_empty() {
-        qc_failed = check_takes(p, pid, &made, false, true, progress)?.failed;
+        qc_failed = check_run(p, pid, &made, false, true, &mut expected, progress)?.failed;
         if random_seed && !qc_failed.is_empty() {
             let mut again: BTreeMap<String, Vec<u32>> = BTreeMap::new();
             for id in &qc_failed {
-                match voice_block(p, pid, id, 1, "retry", None, progress) {
+                match voice_block(p, pid, id, 1, "retry", None, &mut expected, progress) {
                     Ok(ns) => { again.insert(id.clone(), ns); }
                     Err(e) if e.starts_with(crate::jobs::ENGINE_STUCK) || e == crate::jobs::CANCELLED => return Err(e),
                     Err(e) => tracing::warn!("voicing retry for block {id} failed: {e}"),
                 }
             }
             if !again.is_empty() {
-                qc_failed = check_takes(p, pid, &again, false, true, progress)?.failed;
+                let retried = check_run(p, pid, &again, false, true, &mut expected, progress)?;
+                qc_failed.retain(|id| !again.contains_key(id));
+                qc_failed.extend(retried.failed);
             }
         }
-        mark_checked(p, pid, &qc_failed, &qc_failed)?;
     }
     crate::jobs::check_cancelled()?;
     if done == 0 && !failed.is_empty() {
@@ -2790,7 +2839,15 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
     let current_key = block_key(p, &project, &b)?;
     let stale_take = !take_is_current_for_fix(&old, &current_key);
     if qc.ok() && !stale_take {
-        mark_checked(p, pid, &[id.to_string()], &[])?;
+        super::storage::edit_checked(&p.workspace, pid, |fresh| {
+            if !render_current(p, fresh, &b, &current_key)? || b.active != Some(old.n) {
+                return Err(t!("speech-fix-changed"));
+            }
+            if b.error.as_ref().is_some_and(|e| e.key == current_key) {
+                fresh.block_mut(id).unwrap().error = None;
+            }
+            Ok(())
+        })?;
         return Ok(json!({ "mode": "none", "take": old.n, "passed": true }));
     }
     let lang = crate::text::prep::block_lang(&b.text, project.lang_of(&b));
@@ -2825,7 +2882,7 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
         plan.edits.clear();
     }
     let n = if plan.whole || plan.edits.is_empty() {
-        let made = voice_block(p, pid, id, 1, "patch", None, progress)?;
+        let made = voice_block(p, pid, id, 1, "patch", None, &mut BTreeMap::from([(id.to_string(), b.clone())]), progress)?;
         *made.first().ok_or_else(|| t!("speech-fix-no-take"))?
     } else {
         let mut pieces = std::collections::BTreeMap::new();
@@ -2857,19 +2914,24 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
         let (surviving, surviving_inner) = patch_record(&x, sr, &old, &b.text, &plan, &revived_pauses)?;
         commit_patch(p, pid, id, &planned, &out, surviving, surviving_inner)?
     };
-    let failed = check_takes(p, pid, &BTreeMap::from([(id.to_string(), vec![n])]), true, false, progress)?.failed;
+    let mut expected = BTreeMap::from([(id.to_string(), crate::speech::load(&p.workspace, pid)?.blocks().find(|b| b.id == id).cloned().ok_or_else(|| t!("speech-fix-changed"))?)]);
+    let outcome = check_run(p, pid, &BTreeMap::from([(id.to_string(), vec![n])]), true, false, &mut expected, progress)?;
+    if !outcome.checked.contains_key(id) { return Err(t!("speech-fix-changed")); }
+    let failed = outcome.failed;
     let rank = |c: &crate::audio::qc::Check| (!c.ok(), c.wer, c.issues.len());
-    let kept = crate::speech::edit(&p.workspace, pid, |fresh| {
-        let block = fresh.block_mut(id)?;
+    let kept = super::storage::edit_checked(&p.workspace, pid, |fresh| {
+        if !render_current(p, fresh, &expected[id], &key)? { return Err(t!("speech-fix-changed")); }
+        let block = fresh.block_mut(id).ok_or_else(|| t!("speech-fix-changed"))?;
         let new = block.takes.iter().find(|t| t.n == n).and_then(|t| t.qc.clone()).unwrap_or_default();
-        if !stale_take && block.pinned.is_none() && rank(&new) > rank(&qc) {
+        if !stale_take && block.active == Some(n) && may_adopt_check_result(block, Some(n)) && rank(&new) > rank(&qc) {
             block.active = Some(old.n);
         }
-        Some(block.active)
+        if block.review != "approved" && (block.active == Some(n) || block.active == Some(old.n)) {
+            block.error = error_for_active(block, &key);
+        }
+        Ok(Some(block.active))
     })?;
     if let Some(kept) = kept {
-        let still = still_failed(kept, n, &failed, id, &qc);
-        mark_checked(p, pid, &[id.to_string()], &still)?;
         let mode = if plan.whole || plan.edits.is_empty() { "whole" } else { "patch" };
         let sentences: Vec<usize> = plan.edits.iter().filter_map(|e| if let crate::speech::take_fix::Edit::Revoice { sentence, .. } = e { Some(sentence + 1) } else { None }).collect();
         let cuts = plan.edits.iter().filter(|e| matches!(e, crate::speech::take_fix::Edit::Cut { .. })).count();
@@ -3105,13 +3167,14 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     let fitted = fit_to_cue_clip(&project, &b, out, clip, already)?;
     let stretch = fitted.stretch;
     let out = fitted.samples;
-    let n = crate::speech::edit(&p.workspace, pid, |fresh| -> Result<u32, String> {
+    let (n, candidate) = super::storage::edit_checked(&p.workspace, pid, |fresh| {
         // the key names the text, voice, direction, engine and params the take was voiced with: any of them changed
         // meanwhile and this fragment is not the block's to overwrite
         let current_key = current_key(p, fresh, id)?;
         let probe = {
             let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
-            if !fragment_on_same_take(block, &current_key, &origin_text, &old) {
+            if !fragment_on_same_take(block, &current_key, &origin_text, &old)
+                || (block.review.clone(), block.approved_take, block.approved_take_inferred) != was_review || block.pinned != b.pinned {
                 return Err(t!("speech-fragment-edited"));
             }
             block.clone()
@@ -3150,10 +3213,11 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
             block.approved_take = None;
             block.approved_take_inferred = false;
         }
-        Ok(n)
-    })??;
+        Ok((n, block.clone()))
+    })?;
+    let mut expected = BTreeMap::from([(id.to_string(), candidate)]);
     // A failed check must restore the text and active take together; for pinned blocks the old pair stayed active already.
-    let _qc_outcome = match check_takes(p, pid, &BTreeMap::from([(id.to_string(), vec![n])]), true, false, progress) {
+    let qc_outcome = match check_run(p, pid, &BTreeMap::from([(id.to_string(), vec![n])]), true, false, &mut expected, progress) {
         Ok(outcome) if outcome.skipped.iter().any(|skipped| skipped == id) => {
             let candidate_key = key_for_text(p, &project, &b, &new_text);
             if let Err(undo) = rollback_fragment_candidate(p, pid, id, n, &old, &candidate_key, &new_text, &origin_text, &was_review) {
@@ -3174,13 +3238,12 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     // the take the block sounds with after this job: what its saved (guard-marked) check says, not the raw check
     // `check_takes` names a failed block by, so a guard flaw keeps the fragment from passing
 
-    let kept = crate::speech::edit(&p.workspace, pid, |fresh| {
-        let block = fresh.block_mut(id)?;
-        // the block was edited after this fragment was committed (another window, an agent): its text and active take
-        // are not this job's to restore
-        if block.text != new_text || !block.takes.iter().any(|t| t.n == n) {
-            return Some((block.active, stayed_passed(block)));
+    let kept = super::storage::edit_checked(&p.workspace, pid, |fresh| {
+        let (_, checked_key) = qc_outcome.checked.get(id).ok_or_else(|| t!("speech-fragment-edited"))?;
+        if !render_current(p, fresh, &expected[id], checked_key)? {
+            return Err(t!("speech-fragment-edited"));
         }
+        let block = fresh.block_mut(id).ok_or_else(|| t!("speech-fragment-edited"))?;
         let new = block.takes.iter().find(|t| t.n == n).and_then(|t| t.qc.clone()).unwrap_or_default();
         if block.active == Some(n) {
             if block.pinned.is_none() && rank(&new) > rank(&qc) {
@@ -3203,11 +3266,12 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
         } else if block.active == Some(old.n) {
             (block.review, block.approved_take, block.approved_take_inferred) = was_review.clone();
         }
-        Some((block.active, stayed_passed(block)))
+        let active_key = current_key(p, fresh, id)?;
+        let block = fresh.block_mut(id).ok_or_else(|| t!("speech-fragment-edited"))?;
+        block.error = error_for_active(block, &active_key);
+        Ok(Some((block.active, stayed_passed(block))))
     })?;
     if let Some((kept, passed)) = kept {
-        let still: Vec<String> = if passed { Vec::new() } else { vec![id.to_string()] };
-        mark_checked(p, pid, &[id.to_string()], &still)?;
         return Ok(json!({
             "mode": "fragment", "take": n, "active": kept, "adopted": kept == Some(n),
             "passed": passed, "from": a, "to": z,
@@ -3276,6 +3340,7 @@ fn stayed_passed(block: &Block) -> bool {
 /// What `mark_checked` keeps of a block after a take was made beside its active one and checked: the failures of the new
 /// take when it became the active one, else the state of the take that stayed — reverted to a healthy take, the block is
 /// not marked failed.
+#[cfg(test)]
 fn still_failed(kept: Option<u32>, made: u32, failed: &[String], id: &str, stayed: &crate::audio::qc::Check) -> Vec<String> {
     if kept == Some(made) {
         failed.to_vec()
@@ -3404,6 +3469,7 @@ pub fn ab_takes(p: &SpeechPaths, pid: &str, id: &str, sides: &[sp::AbSide], prog
     Ok(json!({ "takes": made }))
 }
 
+#[cfg(test)]
 pub(crate) fn mark_checked(p: &SpeechPaths, pid: &str, checked: &[String], failed: &[String]) -> Result<(), String> {
     mark_checked_when(p, pid, checked, failed, None)
 }
@@ -3411,10 +3477,12 @@ pub(crate) fn mark_checked(p: &SpeechPaths, pid: &str, checked: &[String], faile
 /// Mark a check on the blocks whose active take, text and synthesis key are still the checked ones: a take another window
 /// chose or a script it changed meanwhile keeps the block's status to itself, and the check and the status write are one
 /// transaction.
+#[cfg(test)]
 pub(crate) fn mark_checked_if_active(p: &SpeechPaths, pid: &str, checked: &[String], failed: &[String], only_active: u32, checked_text: &str, checked_key: &str) -> Result<(), String> {
     mark_checked_when(p, pid, checked, failed, Some((only_active, checked_text.to_string(), checked_key.to_string())))
 }
 
+#[cfg(test)]
 fn mark_checked_when(p: &SpeechPaths, pid: &str, checked: &[String], failed: &[String], only: Option<(u32, String, String)>) -> Result<(), String> {
     if checked.is_empty() {
         return Ok(());
@@ -3473,9 +3541,9 @@ pub fn check_ready(p: &SpeechPaths, pid: &str, ids: Option<&[String]>, progress:
             (ids.is_some() || !take.qc.as_ref().is_some_and(|c| c.text_checked)).then(|| (b.id.clone(), vec![take.n]))
         })
         .collect();
-    let outcome = if made.is_empty() { CheckOutcome { failed: Vec::new(), skipped: Vec::new(), checked: BTreeMap::new() } } else { check_takes(p, pid, &made, true, true, progress)? };
+    let mut expected = project.blocks().filter(|b| made.contains_key(&b.id)).map(|b| (b.id.clone(), b.clone())).collect();
+    let outcome = if made.is_empty() { CheckOutcome { failed: Vec::new(), skipped: Vec::new(), checked: BTreeMap::new() } } else { check_run(p, pid, &made, true, true, &mut expected, progress)? };
     let accepted: Vec<String> = outcome.checked.keys().cloned().collect();
-    mark_checked(p, pid, &accepted, &outcome.failed)?;
     Ok(json!({ "checked": accepted.len(), "failed": outcome.failed, "skipped": outcome.skipped }))
 }
 
@@ -3607,6 +3675,7 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
     }
     let mut mix: Vec<f32> = Vec::new();
     let mut placer = Placer::new(&project, SR);
+    let acx = project.settings.loudness == "acx";
     let mut prev_audio: Option<(usize, Vec<f32>)> = None;
     let mut cues: Vec<(f64, f64, String, String)> = Vec::new();
     // each block's place in the file and the words recognition timed in its take, for synced text
@@ -3622,6 +3691,15 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
         progress(json!({ "type": "progress", "stage": "speech_export", "msg": t!("speech-export-block", n = (i + 1) as i64, total = blocks.len() as i64), "pct": (i * 90 / blocks.len()) as i64 }));
         let take = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n)).ok_or_else(|| t!("speech-export-not-ready", count = 1))?;
         let VoiceClip { samples, words } = voice_clip(&project, b, take, &takes_dir(p, pid).join(&take.file), &work.path().join(format!("{i}.wav")))?;
+        if acx && opts.per_chapter && i > 0 && !project.settings.timeline && project.tracks.is_empty()
+            && chapter_of[blocks[i - 1].id.as_str()] != chapter_of[b.id.as_str()] {
+            let pause = blocks[i - 1].pause_ms.unwrap_or(0).max(0);
+            mix.resize(mix.len() + (SR as i64 * pause / 1000) as usize, 0.0);
+            placer.cursor = mix.len() as i64;
+            placer.prev = None;
+            prev_end = None;
+            prev_audio = None;
+        }
         let at = placer.place(b, take.fit_lead, samples.len());
         if let Some((prev_at, prev)) = prev_audio.as_ref().filter(|(pa, pv)| b.cut_previous && at > *pa && at < pa + pv.len()) {
             cut_tail(&mut mix, *prev_at, prev, at);
@@ -3688,56 +3766,8 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
         crate::speech::tracks::mix_in(&p.workspace, pid, &project, SR, &mut mix, work.path(), opts.stems.then_some(&mut stems))?;
     }
     progress(json!({ "type": "progress", "stage": "speech_export", "msg": t!("speech-export-loudness"), "pct": 92 }));
-    let unlevelled = opts.stems.then(|| mix.clone());
     let dual_mono = opts.format == "mp3" || (opts.format == "flac" && opts.quality.bits != Some(16));
-    let mut levelled = match loudness(&project.settings.loudness) {
-        Some((i, tp, _)) => Some(crate::audio::loudness::level(&mut mix, SR, i, peak_for(&opts.format, tp), dual_mono)?),
-        None => None,
-    };
-    let acx = project.settings.loudness == "acx";
-    if acx {
-        let head = 0.8;
-        crate::speech::acx::room_tone(&mut mix, SR, head, 2.0);
-        chapter_starts.iter_mut().for_each(|c| c.1 += head);
-        cues.iter_mut().for_each(|c| {
-            c.0 += head;
-            c.1 += head;
-        });
-        made.iter_mut().for_each(|m| m.0 += head);
-        timed.iter_mut().for_each(|t| {
-            t.0 += head;
-            t.1 += head;
-            t.4.iter_mut().for_each(|w| {
-                w.1 += head;
-                w.2 += head;
-            });
-        });
-    } else if project.settings.room_tone {
-        crate::speech::acx::room_tone(&mut mix, SR, 0.0, 0.0);
-    }
-    let marks: Vec<Value> = blocks.iter().zip(&cues)
-        .map(|(b, (start, end, _, _))| json!({ "block": b.id, "start": start, "end": end }))
-        .collect();
-    let acx_report = if acx {
-        let (report, gain) = crate::speech::acx::finish(&mut mix, SR, peak_for(&opts.format, crate::speech::acx::PEAK_MAX))?;
-        if let Some(level) = &mut levelled {
-            level.after += gain;
-        }
-        Some(report)
-    } else {
-        None
-    };
-    if let Some(before) = &unlevelled {
-        let after = &mix[if acx { (0.8 * SR as f64) as usize } else { 0 }..];
-        let head = mix.len() - after.len();
-        let gains = gain_envelope(before, after);
-        for track in stems.values_mut() {
-            track.resize(before.len(), 0.0);
-            track.iter_mut().zip(&gains).for_each(|(s, g)| *s *= g);
-            track.splice(0..0, std::iter::repeat_n(0.0, head));
-            track.resize(mix.len(), 0.0);
-        }
-    }
+    let mut final_stems = BTreeMap::<String, Vec<f32>>::new();
     let exports = dir.join("exports");
     std::fs::create_dir_all(&exports).map_err(|e| format!("{}: {e}", exports.display()))?;
     let base = file_stem(&project.name, opts.chapter.as_deref().and_then(|id| project.chapters.iter().find(|c| c.id == id)).map(|c| c.title.as_str()));
@@ -3767,9 +3797,11 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
         }
     }
     let mut outputs = Vec::new();
+    let mut marks = Vec::new();
+    let mut names = Vec::new();
     let mut output_names = std::collections::HashSet::new();
     let mut tag_problems: Vec<String> = Vec::new();
-    for (k, (a, z)) in bounds.iter().enumerate() {
+    for (k, (a, _)) in bounds.iter().enumerate() {
         let chapter_title = opts.per_chapter.then(|| chapters[k].2.clone());
         let number = if opts.per_chapter { chapter_starts[k].0 + 1 } else { k + 1 };
         let name = match &chapter_title {
@@ -3781,17 +3813,61 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
             None if bounds.len() > 1 => format!("{base} ({})", t!("speech-part-n", n = (k + 1) as i64)),
             None => base.clone(),
         };
-        let within = |s: f64| s >= *a - 1e-6 && s < *z - 1e-6;
-        let part_chapters: Vec<(f64, f64, String)> = chapters.iter().filter(|c| within(c.0)).map(|(s, e, t)| (s - a, e.min(*z) - a, t.clone())).collect();
-        let part_cues: Vec<(f64, f64, String, String)> = cues.iter().filter(|c| within(c.0)).map(|(s, e, w, t)| (s - a, e - a, w.clone(), t.clone())).collect();
-        let part_timed: Vec<(f64, f64, String, String, Vec<(String, f64, f64)>)> = timed
-            .iter()
-            .filter(|t| within(t.0))
-            .map(|(s, e, w, t, words)| (s - a, e - a, w.clone(), t.clone(), words.iter().map(|(x, ws, we)| (x.clone(), ws - a, we - a)).collect()))
-            .collect();
-        let from = (a * SR as f64) as usize;
-        let to = ((z * SR as f64) as usize).min(mix.len());
         let file = unique_export_name(&format!("{name}.{}", opts.format), &mut output_names);
+        names.push((file, chapter_title));
+    }
+    let mut elapsed = 0.0;
+    for (k, ((a, z), (file, chapter_title))) in bounds.iter().zip(names).enumerate() {
+        crate::jobs::check_cancelled()?;
+        let name = file.rsplit_once('.').expect("reserved audio extension").0;
+        let from = ((a * SR as f64).round() as usize).min(mix.len());
+        let to = ((z * SR as f64).round() as usize).min(mix.len());
+        if to <= from { return Err(t!("speech-export-empty")); }
+        let mut audio = if bounds.len() == 1 { std::mem::take(&mut mix) } else { mix[from..to].to_vec() };
+        let before = opts.stems.then(|| audio.clone());
+        let mut levelled = match loudness(&project.settings.loudness) {
+            Some((i, tp, _)) => Some(crate::audio::loudness::level(&mut audio, SR, i, peak_for(&opts.format, tp), dual_mono)?),
+            None => None,
+        };
+        let head = if acx { 0.8 } else { 0.0 };
+        let report = if acx {
+            crate::speech::acx::room_tone(&mut audio, SR, head, 2.0);
+            let (report, gain) = crate::speech::acx::finish(&mut audio, SR, peak_for(&opts.format, crate::speech::acx::PEAK_MAX))?;
+            if let Some(level) = &mut levelled { level.after += gain; }
+            Some(report)
+        } else {
+            if project.settings.room_tone { crate::speech::acx::room_tone(&mut audio, SR, 0.0, 0.0); }
+            None
+        };
+        if let Some(before) = before {
+            let lead = (head * SR as f64) as usize;
+            let gains = gain_envelope(&before, &audio[lead..]);
+            for (speaker, track) in &stems {
+                let out = final_stems.entry(speaker.clone()).or_default();
+                let start = out.len();
+                out.resize(start + audio.len(), 0.0);
+                for (i, (sample, gain)) in track.iter().skip(from).zip(&gains).enumerate() {
+                    out[start + lead + i] = sample * gain;
+                }
+            }
+        }
+        let duration = audio.len() as f64 / SR as f64;
+        let within = |s: f64| s >= *a - 1e-6 && s < *z - 1e-6;
+        let local = |s: f64| s - a + head;
+        let part_chapters: Vec<_> = chapters.iter().filter(|c| within(c.0))
+            .map(|(s, e, t)| (local(*s), if *e >= *z { duration } else { local(*e) }, t.clone())).collect();
+        let part_cues: Vec<_> = cues.iter().filter(|c| within(c.0))
+            .map(|(s, e, w, t)| (local(*s), local(*e), w.clone(), t.clone())).collect();
+        let part_marks: Vec<_> = blocks.iter().zip(&cues).filter(|(_, c)| within(c.0))
+            .map(|(b, c)| json!({"block":b.id, "start":local(c.0), "end":local(c.1)})).collect();
+        for mark in &part_marks {
+            marks.push(json!({"block":mark["block"], "start":elapsed + mark["start"].as_f64().unwrap(),
+                "end":elapsed + mark["end"].as_f64().unwrap()}));
+        }
+        elapsed += duration;
+        let part_timed: Vec<_> = timed.iter().filter(|t| within(t.0))
+            .map(|(s, e, w, t, words)| (local(*s), local(*e), w.clone(), t.clone(),
+                words.iter().map(|(x, ws, we)| (x.clone(), local(*ws), local(*we))).collect())).collect();
         let target = exports.join(&file);
         let meta = crate::audio::media::AudioMeta {
             title: match &chapter_title {
@@ -3810,7 +3886,8 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
         progress(json!({ "type": "progress", "stage": "speech_export", "msg": t!("speech-export-encoding", n = (k + 1) as i64, total = bounds.len() as i64), "pct": 94 + (k * 5 / bounds.len()) as i64 }));
         // the file is made beside its place and takes it only when it is whole: a failed encoding leaves the file
         // exported before under this name as it was
-        let unfinished = exports.join(format!("{name}.part.{}", opts.format));
+        let unfinished = tempfile::Builder::new().prefix(".encode-").suffix(&format!(".{}", opts.format))
+            .tempfile_in(&exports).map_err(|e| e.to_string())?.into_temp_path();
         let encoded = (|| -> Result<(), String> {
             match opts.format.as_str() {
                 // FLAC and MP3 as the music studios write them: libFLAC 24-bit and LAME from audio-post, tags by lofty
@@ -3820,27 +3897,22 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
                     if opts.format == "mp3" {
                         let (rate, kbps) = if acx { (44_100, MP3_KBPS) } else { (opts.quality.rate.unwrap_or(48_000), opts.quality.kbps.unwrap_or(MP3_KBPS)) };
                         let mut sink = std::io::BufWriter::new(&mut file);
-                        audio_post::encode::mp3_dual_mono(&mix[from..to], SR, rate, kbps, &mut sink).map_err(|e| fail(e.to_string()))?;
+                        audio_post::encode::mp3_dual_mono(&audio, SR, rate, kbps, &mut sink).map_err(|e| fail(e.to_string()))?;
                         std::io::Write::flush(&mut sink).map_err(|e| fail(e.to_string()))
                     } else {
-                        audio_post::encode::flac_dual_mono(&mix[from..to], SR, opts.quality.rate.unwrap_or(SR), &mut file).map_err(|e| fail(e.to_string()))
+                        audio_post::encode::flac_dual_mono(&audio, SR, opts.quality.rate.unwrap_or(SR), &mut file).map_err(|e| fail(e.to_string()))
                     }
                 }
                 _ => {
                     let joined = work.path().join(format!("part-{k}.wav"));
-                    crate::audio::wavio::write_mono_f32(&joined, &mix[from..to], SR)?;
+                    crate::audio::wavio::write_mono_f32(&joined, &audio, SR)?;
                     crate::audio::media::encode_audio_meta(&joined, &unfinished, &opts.format, acx, &meta, &opts.quality)
                 }
             }
         })();
-        if let Err(e) = encoded.and_then(|()| std::fs::rename(&unfinished, &target).map_err(|e| format!("{}: {e}", target.display()))) {
-            if unfinished.exists() {
-                if let Err(gone) = std::fs::remove_file(&unfinished) {
-                    tracing::error!("[ERROR] the unfinished export {} is left: {gone}", unfinished.display());
-                }
-            }
-            return Err(e);
-        }
+        encoded?;
+        crate::jobs::check_cancelled()?;
+        unfinished.persist(&target).map_err(|e| format!("{}: {e}", target.display()))?;
         if crate::audio::tagging::taggable(&target) {
             let cover = meta.cover.as_ref().and_then(|c| std::fs::read(c).ok().map(|bytes| (if c.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) { "image/png" } else { "image/jpeg" }.to_string(), bytes)));
             let tags = crate::audio::tagging::TrackTags {
@@ -3876,7 +3948,7 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
         }
         let table = format!("{name}.csv");
         let rows: Vec<(&(f64, f64, String, String), &(f64, Value))> = cues.iter().zip(made.iter()).filter(|(c, _)| within(c.0)).collect();
-        std::fs::write(exports.join(&table), lines_csv(&rows, &chapters, *a)?).map_err(|e| format!("{table}: {e}"))?;
+        std::fs::write(exports.join(&table), lines_csv(&rows, &chapters, *a - head)?).map_err(|e| format!("{table}: {e}"))?;
         let lyrics = format!("{name}.lrc");
         std::fs::write(exports.join(&lyrics), lrc(&part_timed)).map_err(|e| format!("{lyrics}: {e}"))?;
         subtitle_files.push(lyrics);
@@ -3887,7 +3959,7 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
             "file": file,
             "export": { "format": opts.format, "quality": opts.quality, "chapter": opts.chapter, "part": (bounds.len() > 1).then_some(k + 1), "parts": bounds.len() },
             "settings": project.settings,
-            "blocks": made.iter().filter(|m| within(m.0)).map(|(s, m)| { let mut m = m.clone(); m["start"] = json!(s - a); m }).collect::<Vec<_>>(),
+            "blocks": made.iter().filter(|m| within(m.0)).map(|(s, m)| { let mut m = m.clone(); m["start"] = json!(local(*s)); m }).collect::<Vec<_>>(),
         });
         std::fs::write(exports.join(&recipe), serde_json::to_vec_pretty(&body).map_err(|e| e.to_string())?).map_err(|e| format!("{recipe}: {e}"))?;
         let timings = format!("{name}.timings.json");
@@ -3896,8 +3968,10 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
         std::fs::write(exports.join(&timings), serde_json::to_vec_pretty(&body).map_err(|e| e.to_string())?).map_err(|e| format!("{timings}: {e}"))?;
         let player = format!("{name}.player.html");
         std::fs::write(exports.join(&player), crate::speech::read_along::player_html(&project.name, &file, &timed_blocks)).map_err(|e| format!("{player}: {e}"))?;
-        outputs.push(json!({ "file": file, "table": table, "subtitles": subtitles, "subtitle_files": subtitle_files, "timings": timings, "player": player, "recipe": recipe, "chapters": chapter_list, "path": target.to_string_lossy(), "duration": z - a }));
+        outputs.push(json!({ "file": file, "table": table, "subtitles": subtitles, "subtitle_files": subtitle_files, "timings": timings, "player": player, "recipe": recipe, "chapters": chapter_list, "path": target.to_string_lossy(), "duration": duration,
+            "acx": report, "marks": part_marks, "lufs_before": levelled.map(|l| l.before), "lufs": levelled.map(|l| l.after) }));
     }
+    let stems = final_stems;
     let stems_zip = if opts.stems && !stems.is_empty() {
         progress(json!({ "type": "progress", "stage": "speech_export", "msg": t!("speech-export-stems", count = stems.len() as i64), "pct": 99 }));
         let zip_name = format!("{base} - {}.zip", t!("speech-by-speaker"));
@@ -3927,7 +4001,8 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
     let manifest = format!("{base}.sha256");
     std::fs::write(exports.join(&manifest), sha256_manifest(&exports, &built)?).map_err(|e| format!("{manifest}: {e}"))?;
     let first = outputs.first().cloned().unwrap_or(Value::Null);
-    Ok(json!({ "manifest": manifest, "stems": stems_zip, "table": first["table"], "file": first["file"], "subtitles": first["subtitles"], "subtitle_files": first["subtitle_files"], "timings": first["timings"], "player": first["player"], "recipe": first["recipe"], "chapters": first["chapters"], "path": first["path"], "parts": if outputs.len() > 1 { Value::Array(outputs) } else { Value::Null }, "tag_problems": tag_problems, "acx": acx_report, "duration": total, "marks": marks, "skipped": skip_unvoiced.len(), "lufs_before": levelled.map(|l| l.before), "lufs": levelled.map(|l| l.after) }))
+    let acx_report = outputs.iter().find(|o| o["acx"]["passed"] == false).unwrap_or(&first)["acx"].clone();
+    Ok(json!({ "manifest": manifest, "stems": stems_zip, "table": first["table"], "file": first["file"], "subtitles": first["subtitles"], "subtitle_files": first["subtitle_files"], "timings": first["timings"], "player": first["player"], "recipe": first["recipe"], "chapters": first["chapters"], "path": first["path"], "parts": if outputs.len() > 1 { Value::Array(outputs) } else { Value::Null }, "tag_problems": tag_problems, "acx": acx_report, "duration": elapsed, "marks": marks, "skipped": skip_unvoiced.len(), "lufs_before": first["lufs_before"], "lufs": first["lufs"] }))
 }
 
 /// How a block was voiced: the take in the file and what made it, to make it again.
@@ -4142,9 +4217,59 @@ mod tests {
     }
 
     #[test]
+    fn cancelled_check_releases_each_batch_of_kept_audio() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("original.wav");
+        crate::audio::wavio::write_mono_f32(&file, &vec![0.2; SR as usize], SR).unwrap();
+        let take = Take { duration: 1.0, cut: Some([0.1, 0.6]), ..Default::default() };
+        let mut previous = Vec::<PathBuf>::new();
+        let mut seen = 0;
+        let result = check_batches(&[(); 31], 2, |batch| {
+            assert!(previous.iter().all(|file| !file.exists()));
+            let inputs: Vec<_> = batch.iter().map(|_| CheckAudio::prepare(file.clone(), &take).unwrap()).collect();
+            previous = inputs.iter().map(|input| input.path.clone()).collect();
+            assert!(previous.iter().all(|file| file.is_file()));
+            seen += inputs.len();
+            if seen == 6 { return Err(crate::jobs::CANCELLED.to_string()); }
+            Ok(())
+        });
+        assert_eq!(seen, 6);
+        assert_eq!(result.unwrap_err(), crate::jobs::CANCELLED);
+        assert!(previous.iter().all(|file| !file.exists()));
+    }
+
+    #[test]
+    fn an_approval_between_attempts_stops_retries_and_batch_adoption() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        std::fs::create_dir_all(&p.models_root).unwrap();
+        std::fs::write(p.models_root.join("active.json"), r#"{"asr_backend":"cpu","sep_backend":"cpu"}"#).unwrap();
+        let mut project = sp::from_text("test", "One.", "Narrator");
+        let b = &mut project.chapters[0].blocks[0];
+        b.active = Some(1);
+        b.takes.push(Take { n: 1, file: "original.wav".into(), ..Default::default() });
+        let id = b.id.clone();
+        let mut expected = BTreeMap::from([(id.clone(), b.clone())]);
+        b.review = "approved".into();
+        b.approved_take = Some(1);
+        crate::speech::save(&p.workspace, "pid", &project).unwrap();
+        assert!(voice_block(&p, "pid", &id, 1, "retry", None, &mut expected, &|_| {}).is_err());
+        let made = BTreeMap::from([(id.clone(), vec![1])]);
+        let outcome = check_run(&p, "pid", &made, false, true, &mut expected, &|_| {}).unwrap();
+        assert_eq!(outcome.skipped, [id]);
+        let saved = crate::speech::load(&p.workspace, "pid").unwrap();
+        let block = &saved.chapters[0].blocks[0];
+        assert_eq!((block.active, block.approved_take, block.review.as_str()), (Some(1), Some(1), "approved"));
+        assert!(block.error.is_none());
+    }
+
+    #[test]
     fn a_late_check_does_not_override_a_take_selected_while_it_ran() {
         let mut block = Block { active: None, ..Default::default() };
         assert!(may_adopt_check_result(&block, None), "an unchanged choice may adopt the checked take");
+        block.review = "approved".into();
+        assert!(!may_adopt_check_result(&block, None));
+        block.review.clear();
         block.active = Some(7);
         assert!(!may_adopt_check_result(&block, None), "a user selection made while QC ran wins over its late answer");
     }
@@ -4719,6 +4844,57 @@ mod tests {
     }
 
     #[test]
+    fn acx_chapters_are_independent_and_have_unique_sidecars() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let mut project = sp::from_files_split("Book", &[("A.txt".into(), "First.".into()), ("B.txt".into(), "Second.".into()), ("C.txt".into(), "Third.".into())], "N", "paragraphs");
+        project.settings.loudness = "acx".into();
+        project.settings.export_name = "{chapter}".into();
+        let keys = keys(&p, &project);
+        let dir = takes_dir(&p, "pid");
+        std::fs::create_dir_all(&dir).unwrap();
+        for (i, chapter) in project.chapters.iter_mut().enumerate() {
+            chapter.title = ["Intro.part", "Intro", "Intro"][i].into();
+            let file = format!("{i}.wav");
+            let amplitude = [0.2, 0.015, 0.1][i];
+            let samples: Vec<_> = (0..8 * SR).map(|n| amplitude * (n as f32 * 0.05).sin()).collect();
+            crate::audio::wavio::write_mono_f32(&dir.join(&file), &samples, SR).unwrap();
+            let b = &mut chapter.blocks[0];
+            b.takes.push(Take { n: 1, file, key: keys[&b.id].clone(), duration: 8.0, ..Default::default() });
+            b.active = Some(1);
+        }
+        crate::speech::save(&p.workspace, "pid", &project).unwrap();
+        let opts = ExportOpts { format: "mp3".into(), chapter: None, per_block: false, part_minutes: None, per_chapter: true, stems: false, allow_duration: false, allow_unvoiced: false, quality: Default::default() };
+        let result = export(&p, "pid", &opts, &|_| {}).unwrap();
+        let parts = result["parts"].as_array().unwrap();
+        assert_eq!(parts.len(), 3);
+        let exports = p.workspace.join("pid/exports");
+        let decode = |part: &Value| {
+            let wav = root.path().join("decoded.wav");
+            crate::audio::media::extract_audio(&exports.join(part["file"].as_str().unwrap()), &wav, 44_100, 2).unwrap();
+            crate::audio::wavio::read_mono_f32(&wav).unwrap().0
+        };
+        for (i, part) in parts.iter().enumerate() {
+            let stem = ["Intro.part", "Intro", "Intro (2)"][i];
+            assert_eq!(part["file"], format!("{stem}.mp3"));
+            assert_eq!(part["timings"], format!("{stem}.timings.json"));
+            let read = |key: &str| -> Value {
+                serde_json::from_slice(&std::fs::read(exports.join(part[key].as_str().unwrap())).unwrap()).unwrap()
+            };
+            assert_eq!(read("recipe")["blocks"][0]["start"], 0.8);
+            assert_eq!(read("timings")["blocks"][0]["start"], 0.8);
+            assert_eq!(part["marks"][0]["start"], 0.8);
+            assert!(std::fs::read_to_string(exports.join(format!("{stem}.srt"))).unwrap().contains("00:00:00,800"));
+            let combined = decode(part);
+            let single_opts = ExportOpts { format: "mp3".into(), chapter: Some(project.chapters[i].id.clone()), per_block: false, part_minutes: None, per_chapter: true, stems: false, allow_duration: false, allow_unvoiced: false, quality: Default::default() };
+            let single = export(&p, "pid", &single_opts, &|_| {}).unwrap();
+            assert_eq!(single["acx"], part["acx"]);
+            assert_eq!(single["marks"], part["marks"]);
+            assert!(combined == decode(&single));
+        }
+    }
+
+    #[test]
     fn a_single_chapter_export_uses_its_title_in_the_filename() {
         let root = tempfile::tempdir().unwrap();
         let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
@@ -5277,8 +5453,19 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
         let mut project = sp::from_text("t", "First paragraph.\n\nSecond paragraph.", "Narrator");
+        std::fs::create_dir_all(&p.voices_dir).unwrap();
+        let voice = p.voices_dir.join("Speaker.wav");
+        std::fs::write(&voice, b"audio").unwrap();
+        project.settings.voice = Some("Speaker".into());
+        let stamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let touch = |ms| std::fs::File::options().write(true).open(&voice).unwrap()
+            .set_modified(stamp + std::time::Duration::from_millis(ms)).unwrap();
+        touch(0);
         let source = project.chapters[0].blocks[0].clone();
         let key = block_key(&p, &project, &source).unwrap();
+        touch(10);
+        assert!(!render_current(&p, &project, &source, &key).unwrap());
+        touch(0);
         project.chapters[0].blocks[1].text.push('!');
         assert!(render_current(&p, &project, &source, &key).unwrap());
         project.chapters[0].blocks[0].review = "approved".into();

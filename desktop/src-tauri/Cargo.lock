@@ -8127,6 +8127,7 @@ dependencies = [
  "half",
  "rayon",
  "safetensors",
+ "same-file",
  "serde_json",
  "tempfile",
 ]
