@@ -251,42 +251,97 @@ pub fn is_selection_value(key: &str, value: &str) -> bool {
 }
 
 /// A Higgs model of one's own: a folder with one GGUF already carrying what the engine needs (a LoRA merged into the
-/// weights offline, say), its `config.json` and `tokenizer.json` beside it. The path must be absolute: the server runs in
+/// weights offline, say), and its audio.cpp configuration and tokenizer sidecars. The path must be absolute: the server runs in
 /// its own folder. Higgs cannot merge an adapter at run time, so the merge is done before and the GGUF is what speaks.
-fn higgs_model_ok(path: &std::path::Path) -> bool {
-    if !path.is_absolute() || !path.is_dir() || !path.join("config.json").is_file() || !path.join("tokenizer.json").is_file() {
-        return false;
-    }
-    let ggufs: Vec<_> = std::fs::read_dir(path)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gguf")))
-        .collect();
-    ggufs.len() == 1
+fn higgs_model_ok(path: &Path) -> bool {
+    custom_gguf(path).is_some()
 }
 
-/// The Higgs GGUF chosen instead of the downloaded quantisations, when its folder is usable: the model that speaks then.
-pub fn higgs_custom(mroot: &Path) -> Option<std::path::PathBuf> {
-    let sel = load_selection(mroot);
-    let raw = sel.get("higgs_model").and_then(Value::as_str)?.trim();
-    if raw.is_empty() || raw == "none" {
+fn custom_gguf(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() || !path.join("config.json").is_file() || !path.join("tokenizer.json").is_file() {
         return None;
     }
-    let path = std::path::PathBuf::from(raw);
-    if !higgs_model_ok(&path) {
-        return None;
+    let mut found = None;
+    for entry in std::fs::read_dir(path).ok()? {
+        let file = entry.ok()?.path();
+        if file.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gguf")) {
+            if !file.is_file() || found.is_some() {
+                return None;
+            }
+            found = Some(file);
+        }
     }
-    std::fs::read_dir(&path).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gguf")))
+    found
 }
 
-/// The folder a person chose even when it is not usable: the engine is then named unavailable instead of quietly
-/// speaking with the downloaded weights.
-pub fn higgs_custom_chosen(mroot: &Path) -> Option<String> {
-    let sel = load_selection(mroot);
-    let raw = sel.get("higgs_model").and_then(Value::as_str)?.trim();
-    (!raw.is_empty() && raw != "none").then(|| raw.to_string())
+fn higgs_custom_chosen(selection: &Value) -> Option<&str> {
+    let raw = selection.get("higgs_model")?.as_str()?.trim();
+    (!raw.is_empty() && raw != "none").then_some(raw)
 }
+
+// Atomic replacement can preserve both the size and the last write time.
+fn hash_model_file(path: &Path, hash: &mut blake3::Hasher) -> std::io::Result<()> {
+    let file = std::fs::File::open(path)?;
+    let meta = file.metadata()?;
+    hash.update(&meta.len().to_le_bytes());
+    hash.update(&meta.modified()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos().to_le_bytes());
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: the file owns this handle for the call and info is writable.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        for part in [info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow] {
+            hash.update(&part.to_le_bytes());
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        hash.update(&meta.dev().to_le_bytes());
+        hash.update(&meta.ino().to_le_bytes());
+    }
+    Ok(())
+}
+
+// The file and its ID must describe one selection, even when the user switches folders during loading.
+pub(crate) fn higgs_source(mroot: &Path) -> Result<(PathBuf, String), String> {
+    let active = mroot.join("active.json");
+    let selection = match std::fs::read(&active) {
+        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).map_err(|e| format!("{}: {e}", active.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Value::Object(Default::default()),
+        Err(e) => return Err(format!("{}: {e}", active.display())),
+    };
+    if !selection.is_object() || selection.get("higgs_model").is_some_and(|v| !v.is_string()) {
+        return Err(t!("render-higgs-model-custom-missing", path = active.display().to_string()));
+    }
+    if let Some(raw) = higgs_custom_chosen(&selection) {
+        let folder = Path::new(raw);
+        let file = custom_gguf(folder).ok_or_else(|| t!("render-higgs-model-custom-missing", path = raw.to_string()))?;
+        let mut hash = blake3::Hasher::new();
+        for path in std::iter::once(file.clone()).chain(
+            ["config.json", "tokenizer.json", "tokenizer_config.json", "higgs_audio_v2_tokenizer_config.json", "chat_template.jinja"]
+                .iter().map(|name| folder.join(name)),
+        ) {
+            hash.update(path.as_os_str().as_encoded_bytes());
+            match hash_model_file(&path, &mut hash) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && path != file
+                    && !path.ends_with("config.json") && !path.ends_with("tokenizer.json") => {
+                    hash.update(b"missing");
+                }
+                Err(e) => return Err(format!("{}: {e}", path.display())),
+            }
+        }
+        return Ok((file, format!("custom-{}", hash.finalize().to_hex())));
+    }
+    let (dir, quant) = resolve_tts(mroot, &selection);
+    Ok((dir.join(format!("{quant}.gguf")), quant))
+}
+
 /// A LoRA adapter VoxCPM2 can merge at session creation: a folder with `lora_weights.safetensors` and
 /// `lora_config.json`, or a `.safetensors` file next to its config. The path must be absolute: the server runs in its
 /// own folder, so a relative path would point there, not at the adapter.
@@ -912,18 +967,35 @@ mod asr_variant_tests {
         assert!(is_selection_value("higgs_model", &model.display().to_string()));
         assert!(!is_selection_value("higgs_model", "higgs-lora"), "a relative path would point into the server's folder");
         set_selection(&models, "higgs_model", &model.display().to_string()).unwrap();
-        assert_eq!(higgs_custom(&models), Some(model.join("merged-q8_0.gguf")));
-        assert_eq!(crate::engines::acpp::higgs_gguf(&models), model.join("merged-q8_0.gguf"));
+        assert_eq!(custom_gguf(&model), Some(model.join("merged-q8_0.gguf")));
+        assert_eq!(crate::engines::acpp::higgs_gguf(&models).unwrap(), model.join("merged-q8_0.gguf"));
+        let identity = higgs_source(&models).unwrap().1;
+        let merged = model.join("merged-q8_0.gguf");
+        let replacement = model.join("replacement.part");
+        std::fs::write(&replacement, b"y").unwrap();
+        let modified = merged.metadata().unwrap().modified().unwrap();
+        std::fs::File::options().write(true).open(&replacement).unwrap().set_modified(modified).unwrap();
+        std::fs::rename(replacement, &merged).unwrap();
+        assert_eq!(merged.metadata().unwrap().modified().unwrap(), modified);
+        assert_ne!(higgs_source(&models).unwrap().1, identity);
+        let identity = higgs_source(&models).unwrap().1;
+        std::fs::write(model.join("merged-q8_0.gguf"), b"replacement").unwrap();
+        assert_ne!(higgs_source(&models).unwrap().1, identity);
+        let identity = higgs_source(&models).unwrap().1;
+        std::fs::write(model.join("tokenizer_config.json"), b"replacement").unwrap();
+        std::fs::write(model.join("chat_template.jinja"), b"template").unwrap();
+        assert_ne!(higgs_source(&models).unwrap().1, identity);
         set_selection(&models, "higgs_model", "none").unwrap();
-        assert_eq!(higgs_custom(&models), None);
-        assert_eq!(higgs_custom_chosen(&models), None);
+        assert!(!higgs_source(&models).unwrap().1.starts_with("custom-"));
+        assert_eq!(higgs_custom_chosen(&load_selection(&models)), None);
         std::fs::remove_file(model.join("tokenizer.json")).unwrap();
         set_selection(&models, "higgs_model", &model.display().to_string()).unwrap();
-        assert_eq!(higgs_custom(&models), None, "no tokenizer, no model");
-        assert_eq!(higgs_custom_chosen(&models), Some(model.display().to_string()), "but the choice is known");
+        assert_eq!(custom_gguf(&model), None, "no tokenizer, no model");
+        assert_eq!(higgs_custom_chosen(&load_selection(&models)), model.to_str(), "but the choice is known");
+        assert!(crate::engines::acpp::higgs_gguf(&models).is_err(), "an invalid selection must not use downloaded weights");
         std::fs::write(model.join("tokenizer.json"), b"{}").unwrap();
         std::fs::write(model.join("second.gguf"), b"x").unwrap();
-        assert_eq!(higgs_custom(&models), None, "two GGUFs, no one model to speak");
+        assert_eq!(custom_gguf(&model), None, "two GGUFs, no one model to speak");
     }
     #[test]
     fn a_voxcpm_lora_adapter_is_taken_only_from_a_real_absolute_folder() {

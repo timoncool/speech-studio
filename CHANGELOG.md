@@ -8,6 +8,7 @@ release notes on GitHub are taken from the release's section.
 
 ### Added
 
+- **Custom Higgs voices from LoRA** can be merged offline in Settings → Models → Voice · TTS, through MCP (`higgs_lora_merge`) or with [voice-merge](docs/CUSTOM-VOICE-LORA.md). Choose Q8_0, Q6_K or Q4_K_M, track progress, cancel or apply the new model after completion. Speech Studio detects replaced weights and reports missing custom models.
 - **Voice previews** play the selected library sample directly from project and cast selectors.
 - **Voice pairing** ranks filtered library voices by pitch and timbre, with optional local Jev comparisons. Choose a close match or a complementary voice for dialogue and audition the results without generating speech.
 
@@ -20,6 +21,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Higgs LoRA settings** retain the running merge and its parameters when you reopen Settings. New merges default to the active installed quantization and explain invalid input.
+- **Voice model switching** waits for the current audio.cpp request on the same device. When live recognition holds that server, Smart Turn reports the conflict and ends the phrase on a pause.
 - **Narration settings** now invalidate outdated takes when the token limit, incremental seed, sampling precision or Supertonic speed and steps change. Unapproved takes made with these custom settings may need to be rendered again.
 - **Google speech** checks pronunciation dictionaries before sending paid requests and skips approved takes during a forced book render. Cloud voice rules now apply consistently to narration, take status and recognition checks.
 - **Book narration** checks only the requested block before rendering a take and reuses pronunciation rules while the dictionary stays unchanged.

@@ -254,7 +254,8 @@ fn diarize(p: &ListenPaths, wav: &Path, speakers: u8) -> Result<Vec<dub_asr::Tur
         return Ok(Vec::new());
     }
     let build = crate::engines::acpp::build_for(crate::engines::models::server_choice(&p.models_root, "diar_backend"))?;
-    let server = crate::engines::acpp::server(&p.repo_root, &p.models_root, build, crate::engines::acpp::DIAR)?;
+    let alone = crate::engines::acpp::one_at_a_time(crate::engines::acpp::backend_key(build.backend()));
+    let server = crate::engines::acpp::server_under_gate(&p.repo_root, &p.models_root, build, crate::engines::acpp::DIAR, &alone)?;
     tracing::info!("diarization: Nemotron 3 Diarization on audiocpp_server {}", crate::engines::models::build_name(build));
     let diarizer = dub_asr::Diarizer::Server { server, model: crate::engines::acpp::DIAR };
     let turns = (|| match speakers {
@@ -265,6 +266,7 @@ fn diarize(p: &ListenPaths, wav: &Path, speakers: u8) -> Result<Vec<dub_asr::Tur
             dub_asr::turns_with_speaker_count(wav, &diarizer, n as usize, &mut embed).map_err(|e| e.localize())
         }
     })();
+    drop(alone);
     crate::engines::acpp::unload(&[crate::engines::acpp::DIAR]);
     Ok(turns?.turns)
 }

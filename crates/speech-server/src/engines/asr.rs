@@ -204,7 +204,7 @@ fn build(choice: &AsrChoice, prompt: Option<String>, stop: Option<Arc<AtomicBool
             let id = crate::engines::acpp::CRISPERWHISPER;
             let acpp_build = crate::engines::acpp::build_for(choice)?;
             let gate = crate::engines::acpp::backend_key(acpp_build.backend());
-            let server = crate::engines::acpp::server(repo_root, models_root, acpp_build, id)?;
+            let server = crate::engines::acpp::server_or_cancel(repo_root, models_root, acpp_build, id, stop.as_deref())?;
             let unload_server = server.clone();
             let language = dub_asr::acpp::Language::Whisper {
                 engine_dir: dub_asr::tcpp::engine_dir(models_root, *build),
@@ -224,7 +224,7 @@ fn build(choice: &AsrChoice, prompt: Option<String>, stop: Option<Arc<AtomicBool
             let language = if matches!(id, crate::engines::acpp::NEMOTRON | crate::engines::acpp::GIGAAM_MULTILINGUAL) { dub_asr::acpp::Language::Told } else { dub_asr::acpp::Language::Own };
             let acpp_build = crate::engines::acpp::build_for(choice)?;
             let gate = crate::engines::acpp::backend_key(acpp_build.backend());
-            let server = crate::engines::acpp::server(repo_root, models_root, acpp_build, id)?;
+            let server = crate::engines::acpp::server_or_cancel(repo_root, models_root, acpp_build, id, stop.as_deref())?;
             let unload_server = server.clone();
             Box::new(ServerUnloading { engine: dub_asr::acpp::AcppAsr::new(server, id, language), id, gate, server: unload_server, stop })
         }

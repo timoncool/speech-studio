@@ -295,7 +295,7 @@ pub async fn handle(headers: HeaderMap, body: axum::body::Bytes) -> Response {
 }
 
 /// What an agent is told when it connects.
-const INSTRUCTIONS: &str = "You drive Speech Studio on this computer: it voices text (Speech) and recognises speech and checks a voicing (Listening). Every tool runs the same code as a control of the studio, through the routes its window calls, and every change to projects, recordings, voices, models, keys and settings is written into its activity journal. Start with studio_status. Long work - voicing, export, recognition, downloads and link fetches - is a job: start it, then studio_wait with its job_id instead of polling. Look ids up instead of guessing them: voices_list, models_status, projects_list, url_fetches_list. Files on this computer are passed by path, and a sound a tool answers comes back as a file path. Before writing text for an engine read studio_guide: tags (each engine reads its own), podcast, audiobook. To work in front of the user, use the ui_* tools (ui_navigate opens speech or listening), editor_* for the open project and player_* to play it to the user; they need the window open, the rest works without it. studio_batch runs several tools in one call. The whole guide is the resource studio://skill (prompt 'studio'); prompts write_podcast and make_audiobook start those tasks.";
+const INSTRUCTIONS: &str = "You drive Speech Studio on this computer: it voices text (Speech) and recognises speech and checks a voicing (Listening). Every tool runs the same code as a control of the studio, through the routes its window calls, and every change to projects, recordings, voices, models, keys and settings is written into its activity journal. Start with studio_status. Long work - voicing, export, recognition, downloads and link fetches - is a job: start it, then studio_wait with its job_id instead of polling. Look ids up instead of guessing them: voices_list, models_status, projects_list, url_fetches_list. Files on this computer are passed by path, and a sound a tool answers comes back as a file path. For a custom Higgs voice, read studio_guide topic higgs-lora and use settings_get and settings_set for higgs_model. Before writing text for an engine read studio_guide: tags (each engine reads its own), podcast, audiobook. To work in front of the user, use the ui_* tools (ui_navigate opens speech or listening), editor_* for the open project and player_* to play it to the user; they need the window open, the rest works without it. studio_batch runs several tools in one call. The whole guide is the resource studio://skill (prompt 'studio'); prompts write_podcast and make_audiobook start those tasks.";
 
 #[cfg(test)]
 mod tests {
@@ -366,6 +366,23 @@ mod tests {
             json!({"type":"image","data":"YWJj","mimeType":"image/jpeg"})
         );
         assert_eq!(image["result"]["content"][1]["text"], "Screen");
+    }
+
+    #[tokio::test]
+    async fn higgs_lora_guide_is_discoverable_and_matches_the_offline_command() {
+        let uri = "studio://guide/higgs-lora";
+        let resources = request("resources/list", json!({})).await;
+        assert!(resources["result"]["resources"].as_array().unwrap().iter().any(|r| r["uri"] == uri));
+        let guide = request("resources/read", json!({"uri":uri})).await;
+        let text = guide["result"]["contents"][0]["text"].as_str().unwrap();
+        for term in ["--family higgs_tts", "voice-merge", "settings_set", "higgs_model", "settings_get", "none"] {
+            assert!(text.contains(term), "missing {term}");
+        }
+        let args = json!({"topic":"higgs-lora"});
+        let tool = request("tools/call", json!({"name":"studio_guide","arguments":args})).await;
+        assert_eq!(tool["result"]["content"][0]["text"], text);
+        let chat = crate::app::agent::chat_call("studio_guide", &args).await.unwrap();
+        assert_eq!(chat.text, text);
     }
 
     #[tokio::test]

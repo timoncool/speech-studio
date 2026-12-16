@@ -23,6 +23,14 @@ The limit for a single POST to /mcp is 64 MiB, including the JSON-RPC envelope.
 Read `result.structuredContent` for complete JSON from tools. This includes full chapter baselines and director reports
 when the text preview reaches its length limit.
 
+## Custom Higgs voice from a LoRA
+
+Start with `studio_status` and call `studio_guide` with `{"topic":"higgs-lora"}` or read `studio://guide/higgs-lora`. The [offline guide](CUSTOM-VOICE-LORA.md) is also available in the source tree.
+
+Use `studio_paths`, `models_status` and `settings_get` to find an installed Higgs base and record the current choice. Call `higgs_lora_merge` with `{"quant":"q6_k","adapter":"D:/adapters/voice","name":"Demo","scale":1,"mode":"delta_f32"}`. Valid bases are `q8_0`, `q6_k` and `q4_k_m`. Wait with `studio_wait` using the returned `job_id`, or stop with `job_cancel`. Read `job_get` for the final result. Only use `result.path` after success. Keep the selection unchanged on failure or cancellation. The offline `voice-merge` CLI is also available. Use `file_pick` for a local GGUF or safetensors dialog and `folder_pick` for a directory when the user is present. Wait for synthesis to finish before a requested switch.
+
+Call `settings_set` with `{"key":"higgs_model","value":"D:/voices/Demo"}`, substituting the absolute output directory. Verify with `settings_get` and a short new synthesis. Use `{"key":"higgs_model","value":"none"}` for the downloaded model. For a temporary comparison, restore the previous choice if the selection still points to your test model.
+
 ## Ground rules
 
 - **Start with `studio_status`**: what runs now, what finished last, whether the required models are there.

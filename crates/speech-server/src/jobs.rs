@@ -78,6 +78,7 @@ pub enum JobKind {
     /// Голос по описанию: кандидаты VoiceDesign.
     VoiceDesign,
     VoiceTransfer,
+    HiggsMerge,
     Synth,
     Export,
     /// Сценарий подкаста режиссёром-LLM.
@@ -90,7 +91,7 @@ pub enum JobKind {
 }
 
 impl JobKind {
-    const ALL: [JobKind; 24] = [
+    const ALL: [JobKind; 25] = [
         JobKind::Analyze,
         JobKind::Retranslate,
         JobKind::Remix,
@@ -109,6 +110,7 @@ impl JobKind {
         JobKind::VoiceClean,
         JobKind::VoiceDesign,
         JobKind::VoiceTransfer,
+        JobKind::HiggsMerge,
         JobKind::Synth,
         JobKind::Export,
         JobKind::Write,
@@ -137,6 +139,7 @@ impl JobKind {
             JobKind::VoiceClean => "voice_clean",
             JobKind::VoiceDesign => "voice_design",
             JobKind::VoiceTransfer => "voice_transfer",
+            JobKind::HiggsMerge => "higgs_merge",
             JobKind::Synth => "synth",
             JobKind::Export => "export",
             JobKind::Write => "write",
@@ -161,7 +164,7 @@ impl JobKind {
             JobKind::DetectText => Some("detect_text"),
             JobKind::VoiceTranscript | JobKind::VoiceClean | JobKind::VoiceDesign | JobKind::VoiceTransfer => Some("voice"),
             JobKind::Synth | JobKind::Export => Some("speech"),
-            JobKind::Download | JobKind::VoicesPack | JobKind::Frame | JobKind::Write | JobKind::Music => None,
+            JobKind::Download | JobKind::VoicesPack | JobKind::Frame | JobKind::Write | JobKind::Music | JobKind::HiggsMerge => None,
         }
     }
 }

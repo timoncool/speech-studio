@@ -5,6 +5,7 @@ use crate::app::{
     cloud_api,
     diagnostics,
     endpoints,
+    higgs_merge,
     guard,
     hub,
     journal,
@@ -65,6 +66,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/engine/proxy/test", post(endpoints::proxy_test))
         .route("/engine/select", post(endpoints::select_model))
+        .route("/engine/higgs/merge", post(higgs_merge::merge))
         .route("/engine/presets", get(endpoints::presets_list))
         .route("/engine/preset", post(endpoints::preset_apply))
         .route("/engine/openrouter/models", get(endpoints::openrouter_models))
@@ -83,6 +85,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/setup/open-models", post(setup_open_models))
         .route("/setup/browse", post(setup_browse))
         .route("/pick-folder", post(pick_folder))
+        .route("/pick-file", post(crate::app::files::pick_file))
         .route("/setup/import", post(setup_import))
         .route("/setup/storage", get(setup_storage))
         .route("/setup/storage/move", post(setup_storage_move))

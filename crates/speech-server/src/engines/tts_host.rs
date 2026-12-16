@@ -254,7 +254,8 @@ pub fn watch_idle(models_root: PathBuf) {
 
 /// Higgs на сервере audio.cpp в выбранном кванте; другой квант или другая модель озвучки выгружаются.
 pub fn higgs(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
-    let key = format!("{}:{}", crate::engines::acpp::HIGGS, crate::engines::acpp::higgs_gguf(models_root).display());
+    let source = crate::engines::models::higgs_source(models_root)?;
+    let key = format!("{}:{}:{}", crate::engines::acpp::HIGGS, source.0.display(), source.1);
     load_model(key, || voice_memory(models_root), || {
         let gpu = crate::engines::hw::gpu_report();
         if gpu.nvidia && gpu.cuda_build.is_none() {
@@ -265,8 +266,8 @@ pub fn higgs(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
                 _ => t!("render-higgs-no-gpu", card = card),
             });
         }
-        let e = Arc::new(crate::engines::acpp::Higgs::load(repo_root, models_root)?);
-        tracing::info!("voicing: Higgs Audio v3 {} on audiocpp_server {:?}", crate::engines::acpp::higgs_gguf(models_root).display(), e.backend());
+        let e = Arc::new(crate::engines::acpp::Higgs::load(repo_root, models_root, &source)?);
+        tracing::info!("voicing: Higgs Audio v3 {} on audiocpp_server {:?}", source.0.display(), e.backend());
         Ok(Tts::Higgs(e))
     })
 }

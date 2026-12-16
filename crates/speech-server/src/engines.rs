@@ -79,11 +79,10 @@ pub fn for_window(models_root: &std::path::Path) -> Vec<Engine> {
     let mut all = all();
     for e in all.iter_mut() {
         if e.id == "higgs" {
-            let gguf = acpp::higgs_gguf(models_root);
-            e.unavailable = match models::higgs_custom_chosen(models_root) {
-                Some(path) if models::higgs_custom(models_root).is_none() => Some(t!("render-higgs-model-custom-missing", path = path)),
-                _ if !gguf.is_file() => Some(t!("render-higgs-model-missing", path = gguf.display().to_string())),
-                _ => None,
+            e.unavailable = match acpp::higgs_gguf(models_root) {
+                Err(error) => Some(error),
+                Ok(gguf) if !gguf.is_file() => Some(t!("render-higgs-model-missing", path = gguf.display().to_string())),
+                Ok(_) => None,
             };
         } else if e.id == crate::engines::models::DRAMA_TTS {
             e.unavailable = crate::engines::models::drama_unavailable(models_root).or_else(|| (!crate::engines::models::drama_installed(models_root)).then(|| t!("render-drama-missing")));

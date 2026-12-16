@@ -195,6 +195,12 @@ Live——与 AI 智能体语音对话：你说了什么、它回答了什么，
 
 变更记录见 [CHANGELOG.md](CHANGELOG.md)，程序顶部的星光按钮也会显示。贡献者和编程智能体的规则：[AGENTS.md](AGENTS.md)。
 
+## 自定义 Higgs 声音
+
+在**设置 → 模型 → 配音 · TTS**中，选择 Q8_0、Q6_K 或 Q4_K_M [将语音 LoRA 合并到 Higgs 模型中](docs/CUSTOM-VOICE-LORA.md)。可以查看进度或取消操作，完成后再选择新模型。也可使用 `voice-merge` 命令或 MCP 工具 `higgs_lora_merge`。
+
+智能体可通过以下地址访问 [MCP 操作指南](docs/CUSTOM-VOICE-LORA.md#agent-control) `studio://guide/higgs-lora`。
+
 ## 程序会下载的全部内容
 
 首次运行面板一键下载以下全部内容。在代理之后或无法访问 Hugging Face 时，请在“设置 → **网络**”中设置代理。你也可以自己下载直链文件，按最后一列放到程序文件夹下的对应位置，然后点击**从文件夹导入**；压缩包类组件由程序自行下载。每个文件在使用前都会核对固定的 SHA-256。大小和哈希来自程序清单 `crates/speech-server/src/setup.rs` 及其引用的共享 crate 的固定版本，本表与其保持一致。表中是 Windows 的文件：能运行 CUDA 13 的 NVIDIA 显卡取 CUDA 13 构建，较旧的 NVIDIA 显卡或驱动取 CUDA 12.9 构建，AMD 或 Intel 显卡取 Vulkan 构建，没有显卡的电脑取 CPU 构建；在“设置 → 模型”中改选了其他设备的阶段取该设备的构建。在 Linux 和 macOS 上，程序下载同样组件在该系统上的构建。

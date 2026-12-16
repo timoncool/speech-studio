@@ -4,6 +4,14 @@ This is a native Windows desktop app for AI video dubbing: a Tauri 2 shell, a Ru
 (`crates/dub-server`) and native C++/CUDA and ONNX engines, with a React 19 + Vite + Tailwind
 single-page UI (`frontend/`).
 
+## Custom Higgs voices
+
+Start with `studio_status` and read `studio://guide/higgs-lora` or call `studio_guide` with
+`{"topic":"higgs-lora"}`. The [merge guide](docs/CUSTOM-VOICE-LORA.md) covers the desktop
+controls, `higgs_lora_merge`, verification, cancellation and the standalone `voice-merge` CLI.
+Check `job_get` after `studio_wait`. Only switch to a successful output at the user's request
+when synthesis is idle. Verify the selected model with `settings_get`.
+
 ## Stack
 
 - Do not add Python or Node.js to the runtime path. Node is for building the UI only; nothing of

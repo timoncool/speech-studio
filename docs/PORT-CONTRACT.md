@@ -101,11 +101,16 @@ stored rules as they are.
 
 ### engine
 
+For a local LoRA merge, `POST /engine/higgs/merge` (MCP `higgs_lora_merge`) accepts exactly `{"quant":"q4_k_m","adapter":"D:/adapters/voice","name":"Demo","scale":1,"mode":"delta_f32"}`. Use an installed `q8_0`, `q6_k` or `q4_k_m`, a local absolute adapter directory or .safetensors/.gguf file, a new portable name (1–80 ASCII letters, digits, hyphens or underscores, excluding Windows devices), scale −2…2 and `delta_f32`, `rankwise_f32` or `rounded_bf16_delta`. Invalid requests fail with 4xx. The response contains `job_id`. The cancellable `higgs_merge` job reports base, adapter, binding, merge (bytes done/total and pct) and publish stages. Success returns `{path,tensors}` with the absolute directory under `models_dir/higgs-custom/<name>` and number of bound tensors. Existing folders and active settings are left intact. A storage move and a merge cannot run at the same time. During a merge, `POST /setup/storage/move` returns HTTP 409. Studio-managed storage links keep the returned model path valid when the directory is moved back.
+
+For a custom Higgs voice, `POST /engine/select` takes `{"key":"higgs_model","value":"D:/voices/Demo"}` with an absolute directory containing one GGUF, `config.json` and `tokenizer.json`. Use `"none"` to clear it. Invalid folders return HTTP 400. Verify `selection.higgs_model` in `GET /engine/capabilities`. The matching MCP tools are `settings_set` and `settings_get` (field `settings.higgs_model`). The [offline merge guide](CUSTOM-VOICE-LORA.md) is available through `studio://guide/higgs-lora` and `studio_guide` with `{"topic":"higgs-lora"}`.
+
 | Method | Path | Declared in |
 | --- | --- | --- |
 | GET | /engine/capabilities | router.rs |
 | GET | /engine/google/models | router.rs |
 | DELETE, GET, PUT | /engine/google/settings | router.rs |
+| POST | /engine/higgs/merge | router.rs |
 | GET | /engine/openrouter/catalog | router.rs |
 | POST | /engine/openrouter/catalog/refresh | router.rs |
 | GET | /engine/openrouter/models | router.rs |
@@ -245,11 +250,21 @@ Tempo is measured from complete words with ASR timings after trim and voice mont
 | DELETE, GET | /openai/log | router.rs |
 | GET | /openai/settings | router.rs |
 
+### pick-file
+
+| Method | Path | Declared in |
+| --- | --- | --- |
+| POST | /pick-file | router.rs |
+
+Send `{}` to open a local LoRA file dialog (MCP `file_pick`). The response is `{"file":"D:/adapters/voice.gguf"}` or `{"file":null}` on dismissal.
+
 ### pick-folder
 
 | Method | Path | Declared in |
 | --- | --- | --- |
 | POST | /pick-folder | router.rs |
+
+Send `{}` to choose a local directory, including a LoRA adapter folder. The response is `{"dir":"D:/adapters/voice"}` or `{"dir":null}` on dismissal. If the dialog task fails, the server returns HTTP 500.
 
 ### projects
 

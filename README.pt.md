@@ -195,6 +195,12 @@ Numa máquina NVIDIA, a única coisa instalada à mão é um **[driver NVIDIA](h
 
 O que mudou e quando está em [CHANGELOG.md](CHANGELOG.md), e o botão de brilhos no topo do aplicativo mostra isso. Regras para colaboradores e agentes de código: [AGENTS.md](AGENTS.md).
 
+## Vozes personalizadas do Higgs
+
+Em **Configurações → Modelos → Voz · TTS**, [incorpore uma LoRA de voz ao Higgs](docs/CUSTOM-VOICE-LORA.md) com Q8_0, Q6_K ou Q4_K_M. Acompanhe o progresso ou cancele a operação. Selecione o modelo quando estiver pronto. Também estão disponíveis o comando `voice-merge` e a ferramenta MCP `higgs_lora_merge`.
+
+Os agentes podem consultar [o guia MCP](docs/CUSTOM-VOICE-LORA.md#agent-control) em `studio://guide/higgs-lora`.
+
 ## Tudo o que o aplicativo baixa
 
 O painel da primeira execução baixa tudo isso com um botão. Atrás de um proxy, ou onde o Hugging Face está bloqueado, configure o proxy em Configurações → **Rede**. Você também pode baixar os arquivos diretos, colocá-los onde diz a última coluna (a partir da pasta do aplicativo) e clicar em **Importar da pasta**; os componentes em arquivo compactado o aplicativo baixa sozinho. Cada arquivo é conferido com seu SHA-256 fixado antes do uso. Tamanhos e hashes vêm do manifesto do aplicativo, `crates/speech-server/src/setup.rs`, e das versões fixadas dos crates compartilhados que ele nomeia, e esta tabela é conferida com eles. A tabela lista os arquivos do Windows: uma placa NVIDIA em que roda o CUDA 13 pega os builds CUDA 13, uma placa NVIDIA ou um driver mais antigos os builds CUDA 12.9, uma placa AMD ou Intel os builds Vulkan, um computador sem placa os builds de CPU; uma etapa com outro dispositivo escolhido em Configurações → Modelos pega o build desse dispositivo. No Linux e no macOS o aplicativo baixa os builds dos mesmos componentes para esse sistema.

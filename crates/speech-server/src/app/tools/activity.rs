@@ -52,6 +52,7 @@ pub(super) const JOURNAL: &[(&str, &str, &str)] = &[
     ("models_cancel_download", "cancel", "download"),
     ("models_remove", "delete", "model"),
     ("models_import", "import", "model"),
+    ("higgs_lora_merge", "create", "model"),
     ("models_select", "select", "model"),
     ("settings_set", "update", "setting"),
     ("say_voice_set", "select", "voice"),

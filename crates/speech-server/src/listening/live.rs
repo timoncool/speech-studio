@@ -511,7 +511,7 @@ fn listen(
         let (root, build, model) = streaming.as_ref().expect("a stream is opened for a streaming model");
         match (&choice, crate::engines::acpp::live_id(model.id)) {
             (crate::engines::models::AsrChoice::Server { repo_root, choice: device, .. }, Some(id)) => {
-                let server = crate::engines::acpp::server(repo_root, root, crate::engines::acpp::build_for(device)?, id)?;
+                let server = crate::engines::acpp::server_or_cancel(repo_root, root, crate::engines::acpp::build_for(device)?, id, Some(stop))?;
                 // GigaAM v4 hears Russian only and is told nothing, as for a file
                 let lang = if model.id == crate::engines::acpp::GIGAAM_MULTILINGUAL { told.to_string() } else { String::new() };
                 Ok(PhraseStream::Server { server, model: id, lang, live: None, alone: None })
@@ -621,7 +621,11 @@ fn listen(
             let hear = || -> Result<bool, String> {
                 let z = ((last + EDGE_SECS).min(secs) * 16_000.0) as usize;
                 let piece = &audio[z.saturating_sub((TURN_HEARS_SECS * 16_000.0) as usize)..z.min(audio.len())];
-                crate::engines::acpp::turn_finished(repo_root, models_root, piece, TURN_THRESHOLD, stop).map(|(finished, _)| finished)
+                let live_backend = match &stream {
+                    Some(PhraseStream::Server { server, alone: Some(_), .. }) => Some(server.config().backend),
+                    _ => None,
+                };
+                crate::engines::acpp::turn_finished(repo_root, models_root, piece, TURN_THRESHOLD, stop, live_backend).map(|(finished, _)| finished)
             };
             let ends = turn_end.ends(secs, last, hear, &mut failed);
             if let Some(e) = failed {

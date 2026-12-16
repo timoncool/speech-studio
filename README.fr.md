@@ -195,6 +195,12 @@ Sur une machine NVIDIA, la seule chose à installer à la main est un **[pilote 
 
 Ce qui a changé et quand se trouve dans [CHANGELOG.md](CHANGELOG.md), et le bouton à étincelles en haut de l’application l’affiche. Règles pour les contributeurs et les agents de code : [AGENTS.md](AGENTS.md).
 
+## Voix Higgs personnalisées
+
+Dans **Paramètres → Modèles → Voix · TTS**, [intégrez une LoRA vocale à Higgs](docs/CUSTOM-VOICE-LORA.md) avec Q8_0, Q6_K ou Q4_K_M. Suivez la progression ou annulez la fusion. Sélectionnez le modèle une fois prêt. La commande `voice-merge` et l’outil MCP `higgs_lora_merge` sont aussi disponibles.
+
+Les agents peuvent consulter [le guide MCP](docs/CUSTOM-VOICE-LORA.md#agent-control) via `studio://guide/higgs-lora`.
+
 ## Tout ce que l’application télécharge
 
 Le panneau du premier lancement récupère tout ceci d’un clic. Derrière un proxy, ou là où Hugging Face est bloqué, réglez le proxy dans Paramètres → **Réseau**. Vous pouvez aussi télécharger vous-même les fichiers directs, les placer là où l’indique la dernière colonne (à partir du dossier de l’application) et cliquer sur **Importer d’un dossier** ; les composants en archive, l’application les télécharge elle-même. Chaque fichier est vérifié contre son SHA-256 épinglé avant usage. Tailles et empreintes viennent du manifeste de l’application, `crates/speech-server/src/setup.rs`, et des versions épinglées des crates partagés qu’il nomme, et ce tableau est vérifié contre eux. Le tableau donne les fichiers de Windows : une carte NVIDIA où tourne CUDA 13 prend les builds CUDA 13, une carte NVIDIA ou un pilote plus anciens les builds CUDA 12.9, une carte AMD ou Intel les builds Vulkan, un ordinateur sans carte les builds CPU ; une étape réglée sur un autre appareil dans Réglages → Modèles prend le build de cet appareil. Sous Linux et macOS, l’application télécharge les builds des mêmes composants pour ce système.

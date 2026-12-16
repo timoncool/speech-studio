@@ -8,6 +8,7 @@ use super::{composite, object, Tool, SKILL};
 pub(crate) const GUIDE_URI: &str = "studio://guide/";
 
 pub(crate) const TOPICS: &[(&str, &str)] = &[
+    ("higgs-lora", "merge a Higgs voice LoRA offline, select the folder and restore the download"),
     ("tags", "the expression tags each engine reads, where they go in a sentence, and whether it reads a block's direction"),
     ("podcast", "a podcast script written the way the studio's director model writes one, and how it becomes a project"),
     ("audiobook", "a book split into the narrator and characters the way the studio's director model splits it, from the file to the export"),
@@ -37,6 +38,7 @@ fn engine_tags() -> String {
 /// A guide by its topic.
 pub(crate) fn guide(topic: &str) -> Option<String> {
     Some(match topic {
+        "higgs-lora" => include_str!("../../../../../docs/CUSTOM-VOICE-LORA.md").to_owned(),
         "tags" => format!("{}\n\nEach engine, as the studio has it (engine_tags gives one as data):{}", skill_tags(), engine_tags()),
         "podcast" => format!(
             "The rules the studio's director model writes a podcast by (podcast_write runs it):\n\n{}\n\nAs a project: voices_list for the voices; project_create with the script as lines 'Name: text' and split lines makes a block per line with its speaker; project_get, then project_update puts each line's direction into its block and each speaker's voice into the project's cast; project_synth, studio_wait, project_export. Expression tags: the guide tags.",
@@ -113,7 +115,7 @@ pub(crate) fn prompt(name: &str, arguments: &Value) -> Option<String> {
 pub(crate) fn tools() -> Vec<Tool> {
     vec![Tool {
         name: "studio_guide",
-        description: "Guides for the studio: tags (expression tags by engine), podcast (write and voice a podcast), audiobook (from the book to the export), and jev-clone-selection (compare cloned takes for accent or clarity). The same texts are the resources studio://guide/<topic>.",
+        description: "Guides for the studio: higgs-lora (offline merge and custom voice settings), tags (expression tags by engine), podcast (write and voice a podcast), audiobook (from the book to the export), and jev-clone-selection (compare cloned takes for accent or clarity). The same texts are the resources studio://guide/<topic>.",
         schema: || object(json!({ "topic": { "type": "string", "enum": TOPICS.iter().map(|(topic, _)| *topic).collect::<Vec<_>>() } }), &["topic"]),
         call: |_| composite("guide"),
     }]

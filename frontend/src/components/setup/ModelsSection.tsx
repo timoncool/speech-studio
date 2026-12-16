@@ -20,6 +20,7 @@ import EngineTable from "../shell/EngineTable";
 import DownloadProgress from "../DownloadProgress";
 import RemoveComponent from "../RemoveComponent";
 import HiggsModel from "./HiggsModel";
+import HiggsMerge from "./HiggsMerge";
 import ConfirmDialog from "../ConfirmDialog";
 import Hint from "../Hint";
 import { takenFromLabel } from "../../lib/programs";
@@ -129,11 +130,26 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   // (перевод: Gemma|свой сервер|OpenRouter, TTS: Higgs|OpenRouter), как Parakeet|Whisper в ASR. Ключ общий на все стадии.
   const [orVoices, setOrVoices] = useState<{ name: string; gender: string; age: string; ru: boolean }[]>([]);
   const [ttsRu, setTtsRu] = useState<boolean | null>(null);
-  const loadCap = () => api.capabilities().then((c) => {
-    setCap(c);
-    setAsrEngine(slot(c.selection, "asr_engine") ?? "parakeet");
-    setDramaVram(slot(c.selection, "drama_vram_gb") || "0");
-  }).catch(() => {});
+  const capRevision = useRef(0);
+  const [savingHiggs, setSavingHiggs] = useState(false);
+  const loadCap = () => {
+    const revision = ++capRevision.current;
+    return api.capabilities().then(c => {
+      if (revision !== capRevision.current) return;
+      setCap(c);
+      setAsrEngine(slot(c.selection, "asr_engine") ?? "parakeet");
+      setDramaVram(slot(c.selection, "drama_vram_gb") || "0");
+    }).catch((e: unknown) => {
+      if (revision === capRevision.current) setErr(e instanceof Error ? e.message : String(e));
+    });
+  };
+  const saveHiggs = async (value: string) => {
+    setSavingHiggs(true);
+    try {
+      await api.setSelection("higgs_model", value);
+      await loadCap();
+    } finally { setSavingHiggs(false); }
+  };
   // Статус компонентов + фоновая закачка (опрос, пока она идёт). Скачанный вариант становится активным на
   // бэке — после закачки перечитываем выбор.
   const { status, error: statusErr, refresh: refreshStatus, adopt, downloading, catalogue, catalogueErr, catalogueBusy, refreshCatalogue, rollbackCatalogue } = useSetupStatus(() => { loadCap(); }, cachedStatus());
@@ -496,7 +512,11 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
           <>
             {backendTabs("tts_backend")}
             {variantPicker("Higgs Audio v3", ["higgs", "higgs-q6_k", "higgs-q4_k_m"])}
-            <HiggsModel key={selv("higgs_model")} path={selv("higgs_model")} onSave={(value) => api.setSelection("higgs_model", value).then(loadCap)} onClear={() => api.setSelection("higgs_model", "none").then(loadCap)} />
+            <HiggsModel key={selv("higgs_model")} path={selv("higgs_model")} saving={savingHiggs}
+              onSave={saveHiggs} onClear={() => saveHiggs("none")} />
+            <HiggsMerge installed={{ q8_0: !!get("higgs")?.installed, q6_k: !!get("higgs-q6_k")?.installed,
+              q4_k_m: !!get("higgs-q4_k_m")?.installed }} activeQuant={selv("tts")}
+              selectedPath={selv("higgs_model")} saving={savingHiggs} onApply={saveHiggs} />
             {rowOf("drama3")}
             {get("drama3") && <>
               <p className="text-[11px] text-[var(--color-muted)] px-1">{t("settings.dramaNote")}</p>

@@ -4,6 +4,14 @@ Two things people ask about most: how to voice a whole book, and how to connect 
 Both are in this file; the rest of the app follows the same three steps — put text in, give a block
 a voice, export the result.
 
+## Custom Higgs voice from a LoRA
+
+In **Settings → Models → Voice · TTS → Merge a Higgs voice LoRA**, choose an adapter file or folder and an installed Higgs Audio v3 base (Q8_0, Q6_K or Q4_K_M). Enter a new name and choose **Start merge**. Allow 6 GB of free disk space. You can cancel before the new folder is published. See [supported adapters and modes](CUSTOM-VOICE-LORA.md) for details.
+
+After the merge and any active render finish, choose **Use this model**. For a model created separately with `voice-merge`, paste its absolute folder path into **A Higgs model of mine (LoRA merged)** and press **Apply**. Listen to a newly voiced sentence. Choose **Back to the download** to restore the installed model.
+
+For agent control, open `studio://guide/higgs-lora` or call `studio_guide` with `{"topic":"higgs-lora"}`. The guide covers the offline command and `higgs_lora_merge` and the MCP calls to select, verify and restore a model.
+
 ## An audiobook from a text file
 
 1. **Home → «Новый проект» / New project → «Из текста» / From text.** Paste the text into the field,

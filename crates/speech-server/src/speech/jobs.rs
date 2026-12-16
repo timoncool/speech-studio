@@ -72,7 +72,10 @@ fn load(p: &SpeechPaths, engine: &str, voice: Option<&str>, lang: &str) -> Resul
 
 /// The Higgs quantization the settings pick.
 pub fn higgs_quant(p: &SpeechPaths) -> String {
-    crate::engines::models::resolve_tts(&p.models_root, &crate::engines::models::load_selection(&p.models_root)).1
+    match crate::engines::models::higgs_source(&p.models_root) {
+        Ok((_, key)) => key,
+        Err(_) => "custom-unavailable".to_string(),
+    }
 }
 
 pub fn ref_limit(models_root: &Path) -> f64 {
@@ -2195,7 +2198,7 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
     }
     // the build of the voicing device the local engines run on, once their models are here
     let mut builds: Vec<&str> = Vec::new();
-    let higgs = used.contains(&"higgs") && crate::engines::acpp::higgs_gguf(&p.models_root).is_file();
+    let higgs = used.contains(&"higgs") && crate::engines::acpp::higgs_gguf(&p.models_root).is_ok_and(|p| p.is_file());
     let supertonic = used.contains(&crate::engines::supertonic::ENGINE) && crate::engines::supertonic::installed(&p.models_root);
     let audio8 = used.contains(&crate::engines::audio8::ENGINE) && crate::engines::audio8::installed(&p.models_root);
     if higgs || supertonic || audio8 {

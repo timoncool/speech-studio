@@ -7,6 +7,17 @@ use std::path::Path;
 #[cfg(test)]
 mod tests;
 
+/// Ask for a local model or adapter file.
+pub(super) async fn pick_file() -> Result<Json<Value>, (axum::http::StatusCode, String)> {
+    let file = tokio::task::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .set_title(t!("higgs-merge-pick-file"))
+            .add_filter(t!("higgs-merge-file-filter"), &["gguf", "safetensors"])
+            .pick_file()
+    }).await.map_err(|e| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "file": file.map(|p| p.to_string_lossy().into_owned()) })))
+}
+
 /// Открыть каталог в проводнике (без выделения файла).
 pub(crate) fn open_folder(dir: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
@@ -18,14 +29,12 @@ pub(crate) fn open_folder(dir: &Path) -> std::io::Result<()> {
     dub_core::proc::host_command(cmd).arg(dir).spawn().map(|_| ())
 }
 
-/// POST /pick-folder — нативный диалог выбора папки (rfd). Возвращает {dir} или {dir:null} при отмене.
-/// Для batch-экспорта: юзер выбирает ОДНУ папку назначения, дальше save-output кладёт туда все файлы.
-pub(super) async fn pick_folder() -> Json<Value> {
-    let dir = tokio::task::spawn_blocking(|| rfd::FileDialog::new().set_title(t!("export-pick-folder")).pick_folder())
+/// The same picker serves input folders (LoRA and Listening) and export destinations.
+pub(super) async fn pick_folder() -> Result<Json<Value>, (axum::http::StatusCode, String)> {
+    let dir = tokio::task::spawn_blocking(|| rfd::FileDialog::new().set_title(t!("common-pick-folder")).pick_folder())
         .await
-        .ok()
-        .flatten();
-    Json(json!({ "dir": dir.map(|d| d.to_string_lossy().into_owned()) }))
+        .map_err(|e| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "dir": dir.map(|d| d.to_string_lossy().into_owned()) })))
 }
 
 /// Открыть проводник/файловый менеджер с ВЫДЕЛЕННЫМ файлом (не плеер). Windows: explorer /select.

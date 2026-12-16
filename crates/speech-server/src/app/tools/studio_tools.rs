@@ -54,6 +54,12 @@ pub(super) fn tools() -> Vec<Tool> {
             call: |_| post("/pick-folder".into(), json!({})),
         },
         Tool {
+            name: "file_pick",
+            description: "Ask the user to choose a GGUF or safetensors file in a native dialog. Returns file, or null if cancelled.",
+            schema: nothing,
+            call: |_| post("/pick-file".into(), json!({})),
+        },
+        Tool {
             name: "models_import_pick",
             description: "Ask the user to choose a folder with model files in a dialog on their screen, then take every component found there as models_import does (id limits it to one component). Answers what was imported, or nothing when they cancelled.",
             schema: || object(json!({ "id": { "type": "string", "description": "one component id from models_status" } }), &[]),

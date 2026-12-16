@@ -19,6 +19,12 @@ For an agent given this repository: install the studio from the latest release, 
 - [Latest release](https://github.com/timoncool/speech-studio/releases/latest): the installer and the portable archive
 - [Site](https://timoncool.github.io/speech-studio/): examples of every engine and the engines measured on an RTX 4090
 
+## Custom Higgs voice from a LoRA
+
+- Start with `studio_status`. Call `studio_guide` with `{"topic":"higgs-lora"}` or read `studio://guide/higgs-lora`. The [merge guide](docs/CUSTOM-VOICE-LORA.md) includes the local Rust command, supported adapters and verification steps.
+- Use `studio_paths`, `models_status` and `settings_get` to find an installed Higgs base and record the current choice. Call `higgs_lora_merge` with `{"quant":"q6_k","adapter":"D:/adapters/voice","name":"Demo","scale":1,"mode":"delta_f32"}`. Valid bases are `q8_0`, `q6_k` and `q4_k_m`. Wait with `studio_wait` using the returned `job_id`, or stop with `job_cancel`. Read `job_get` for the final result. Only use `result.path` after success. Keep the selection unchanged on failure or cancellation. The offline `voice-merge` CLI is also available.
+- After a successful merge and when synthesis is idle, use `settings_set` with `{"key":"higgs_model","value":"D:/voices/Demo"}` for the requested absolute folder. Verify `settings.higgs_model` via `settings_get`. Use `{"key":"higgs_model","value":"none"}` to return to the download.
+
 ## Optional
 
 - Install the skill for Claude Code: save [docs/mcp-skill.md](https://raw.githubusercontent.com/timoncool/speech-studio/main/docs/mcp-skill.md) as `~/.claude/skills/speech-studio/SKILL.md`
