@@ -906,7 +906,7 @@ fn keep_recording(p: &SpeechPaths, pid: &str, bid: &str, file: &str, text: &str,
         probe.text = text.to_string();
         probe.own_ref = Some(reference.clone());
         let key = speech_jobs::key_for_text(p, project, &probe, text);
-        let n = found.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
+        let n = speech_jobs::next_take_number(&found)?;
         let name = kept_take_filename(bid, n, samples);
         let path = speech_jobs::takes_dir(p, pid).join(&name);
         speech_jobs::write_flac(samples, &path)?;

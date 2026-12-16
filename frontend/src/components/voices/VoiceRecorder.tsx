@@ -50,8 +50,11 @@ export default function VoiceRecorder({ clean, onClose, onRecorded }: { clean: b
     setLevel(0);
     try {
       const r = await api.recordStop({ clean, transcribe: true });
-      if (r.job_id) await followJob(r.job_id, clean ? "voice_clean" : "voice_transcript");
-      onRecorded(r.name);
+      try {
+        if (r.job_id) await followJob(r.job_id, clean ? "voice_clean" : "voice_transcript");
+      } finally {
+        onRecorded(r.name);
+      }
       if (r.level_problem) setError(r.level_problem);
       else onClose();
     } catch (e) { setError(errorText(e)); }

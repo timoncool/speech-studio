@@ -24,6 +24,12 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Linked Drama 3 blocks** follow the take selected by quality control, including retries. Projects keep valid links after voice renames and imports. Duplicating a block starts it without a link.
+- **Director and A/B comparisons** check the voice actually used for each recording and reject changed references. Both A/B takes are saved together. A vote leaves the project unchanged if applying it would affect other blocks. Unlink a block before approving an unrelated candidate.
+- **Playback and progress** follow the active job while others queue and skip outdated linked recordings after edits.
+- **Local synthesis** reconnects to audio.cpp after model changes, checks the selected Higgs weights and uses VoxCPM2 when chosen for a project. Cancelling a pending WAV response releases the shared server.
+- **Voice library edits** protect recordings, transcripts and word timings during trimming, cleaning, recognition and restoration. Saved recordings remain visible if optional processing fails. Voice pairing reads only the first 12 seconds of each recording.
+- **Privacy settings** report a failed telemetry save and stop sending when consent is withdrawn. Disabling external news clears cached items from the window.
 - **Automatic language detection in the director** keeps Chinese and English lines separate when matching a previous take or comparing pace. Mixed and unidentified scripts no longer count as a match.
 - **Voice comparisons** respect the voice and engine chosen for each side of an A/B test, even with a single project voice or a block reference. Similarity checks use the alternate recording’s own library voice.
 - **Project voicing** keeps the chosen take and review state when a selection changes during synthesis or quality checks. Continuous playback skips outdated audio after a failed render, including when started from the affected row. Progress survives intermediate takes and reconnects.

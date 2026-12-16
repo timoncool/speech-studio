@@ -2014,7 +2014,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       {textDialog && <ProjectTextDialog hasBlocks={blocks.length > 0} onClose={() => setTextDialog(false)}
         onReplace={async (body) => { await replace(() => speechApi.replaceText(pid, body)); setTextDialog(false); setSelected([]); setShownState("all"); setShownReview("all"); setFilterQuery(""); }} />}
       {comparing && blockList(project).some((b) => b.id === comparing) && (
-        <EngineAB pid={pid} project={project} block={blockList(project).find((b) => b.id === comparing)!} onClose={() => setComparing(null)} onReload={() => void reload()}
+        <EngineAB pid={pid} project={project} block={blockList(project).find((b) => b.id === comparing)!} onClose={() => setComparing(null)} onReload={reload}
           onPick={(change) => { edit((p) => { const at = locate(p, comparing); if (at) Object.assign(p.chapters[at[0]].blocks[at[1]], change); return p; }); }} />
       )}
       {directorCompare && (() => {

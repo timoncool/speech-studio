@@ -42,7 +42,31 @@ pub(super) fn source_hash(path: &Path) -> Result<String, String> {
         .ok_or_else(|| jobs::CANCELLED.into())
 }
 
-pub(super) fn verify_current(dir: &Path, name: &str, expected: &str) -> Result<(), String> {
+// A new transcript or alignment can invalidate a clip even when its WAV is unchanged.
+pub(super) fn source_revision(dir: &Path, name: &str, source: &Path, hash: &str) -> Result<String, String> {
+    let folder = source.parent().ok_or_else(|| t!("voice-ref-source-changed"))?;
+    let mut card = library::read_card(dir, name)?;
+    card.lufs = None;
+    card.duration_s = None;
+    card.favorite = false;
+    card.rotate = false;
+    let text = library::read_transcript(folder, name);
+    let words = library::read_words(folder, name);
+    let bytes = serde_json::to_vec(&(source.file_name(), hash, card, text, words)).map_err(|e| e.to_string())?;
+    Ok(blake3::hash(&bytes).to_hex().to_string())
+}
+
+pub(super) fn copy_checked(source: &Path, work: &Path, expected: &str) -> Result<PathBuf, String> {
+    let copy = work.join("input").with_extension(source.extension().unwrap_or_default());
+    std::fs::copy(source, &copy).map_err(|e| format!("{}: {e}", source.display()))?;
+    if source_hash(&copy)? != expected {
+        return Err(t!("voice-ref-source-changed"));
+    }
+    Ok(copy)
+}
+
+#[cfg(test)]
+fn verify_current(dir: &Path, name: &str, expected: &str) -> Result<(), String> {
     let path = library::audio_path(dir, name).ok_or_else(|| t!("voice-ref-source-changed"))?;
     if source_hash(&path)? == expected { Ok(()) } else { Err(t!("voice-ref-source-changed")) }
 }
@@ -138,26 +162,30 @@ fn assess(
 pub(super) fn select(
     p: &VoicePaths, name: &str, requested: Source, use_jev: bool, progress: &dyn Fn(Value),
 ) -> Result<Value, String> {
+    let guard = library::AUDIO_COMMIT.lock().map_err(|e| e.to_string())?;
     let (source, actual) = resolve_source(p, name, requested)?;
     let hash = source_hash(&source)?;
+    let revision = source_revision(&p.voices_dir, name, &source, &hash)?;
     let work = work_dir(&p.voices_dir, name, "ref-select")?;
     let words = match actual {
         Source::Original => library::read_original_words(&p.voices_dir, name),
         _ => library::read_words(&p.voices_dir, name),
     }.filter(|words| !words.is_empty());
+    let lang = library::read_card(&p.voices_dir, name)?.lang;
+    drop(guard);
+    let input = copy_checked(&source, work.path(), &hash)?;
     let can_apply_current = actual == Source::Current && words.is_some();
     let words = match words {
         Some(words) => words,
         None => {
             progress(json!({"stage":"voice_transcript","msg":t!("voice-transcribing", name = name.to_owned())}));
-            let card = library::read_card(&p.voices_dir, name)?;
             crate::engines::tts_host::make_room(&p.models_root);
-            recognise_reference(p, &source, &card.lang, "", name, progress)?.words
+            recognise_reference(p, &input, &lang, "", name, progress)?.words
         }
     };
     jobs::check_cancelled()?;
     let wav = work.path().join("source.wav");
-    crate::audio::media::to_16k_mono(&source, &wav)?;
+    crate::audio::media::to_16k_mono(&input, &wav)?;
     let (samples, sr) = crate::audio::wavio::read_mono_f32(&wav)?;
     let max_len = crate::speech::ref_limit(&p.models_root);
     let mut ranked: Vec<_> = ref_pick::bounded_candidates(&words, &samples, sr, (max_len * 0.4).min(5.0), max_len, 5)
@@ -183,14 +211,16 @@ pub(super) fn select(
         }
     };
     jobs::check_cancelled()?;
-    if source_hash(&source)? != hash {
+    let _guard = library::AUDIO_COMMIT.lock().map_err(|e| e.to_string())?;
+    if resolve_source(p, name, requested)?.0 != source || source_hash(&source)? != hash
+        || source_revision(&p.voices_dir, name, &source, &hash)? != revision {
         return Err(t!("voice-ref-source-changed"));
     }
     let (index, method) = pick(&ranked, status == "evaluated");
     if let Some(index) = index {
         ranked[..=index].rotate_right(1);
     }
-    Ok(json!({"schema":SCHEMA, "name":name, "source":actual, "source_hash":hash, "max_len":max_len,
+    Ok(json!({"schema":SCHEMA, "name":name, "source":actual, "source_hash":hash, "source_revision":revision, "max_len":max_len,
         "duration":samples.len() as f64 / f64::from(sr), "candidates":ranked, "selected":index.map(|_| 0),
         "can_apply_current":can_apply_current, "method":method, "jev":{"status":status,"error":error}}))
 }
@@ -221,13 +251,14 @@ pub(super) fn keep(p: &VoicePaths, selection: Value, index: Option<usize>, name:
         .ok_or_else(|| t!("voice-ref-selection-missing"))?).map_err(|e| e.to_string())?;
     let work = work_dir(&p.voices_dir, &source_name, "ref-keep")?;
     let wav = work.path().join("reference.wav");
-    crate::audio::media::trim_ref(&source, &wav, clip.start, clip.end)?;
+    let input = copy_checked(&source, work.path(), expected)?;
+    crate::audio::media::trim_ref(&input, &wav, clip.start, clip.end)?;
     if source_hash(&source)? != expected {
         return Err(t!("voice-ref-source-changed"));
     }
     let mut card = library::read_card(&p.voices_dir, &source_name)?;
     if card.variant_of.is_empty() {
-        card.variant_of = source_name;
+        card.variant_of = source_name.clone();
     }
     card.variant = name.to_owned();
     card.display.clear();
@@ -238,7 +269,14 @@ pub(super) fn keep(p: &VoicePaths, selection: Value, index: Option<usize>, name:
     card.duration_s = None;
     card.transcript_auto = true;
     if actual == Source::Original { card.cleaned = false; }
-    library::import_reference(&p.voices_dir, name, &wav, card, &clip.text, &clip.words)
+    let revision = selection["source_revision"].as_str().ok_or_else(|| t!("voice-ref-selection-missing"))?;
+    library::import_reference(&p.voices_dir, name, &wav, card, &clip.text, &clip.words, || {
+        if resolve_source(p, &source_name, source_kind)?.0 != source || source_hash(&source)? != expected
+            || source_revision(&p.voices_dir, &source_name, &source, expected)? != revision {
+            return Err(t!("voice-ref-source-changed"));
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -312,6 +350,10 @@ mod tests {
         assert!(saved_words[0].start < 0.2);
         assert_eq!(source_hash(&p.voices_dir.join("Source.wav")).unwrap(), before);
         assert_eq!(source_hash(&original.join("Source.wav")).unwrap(), result["source_hash"].as_str().unwrap());
+        library::write_words(&original, "Source", &words[..2]).unwrap();
+        assert!(keep(&p, result.clone(), None, "Changed").is_err());
+        assert!(library::audio_path(&p.voices_dir, "Changed").is_none());
+        library::write_words(&original, "Source", &words).unwrap();
         crate::audio::wavio::write_mono_f32(&original.join("Source.wav"), &samples[..16_000], 16_000).unwrap();
         assert!(keep(&p, result, None, "Stale").is_err());
         assert!(library::audio_path(&p.voices_dir, "Stale").is_none());

@@ -174,7 +174,7 @@ Install the optional `fish-audio` and `qwen-audio-jev` components through `/setu
 | POST | /projects/{pid}/blocks/{bid}/director-review/candidate | Accepts `{check?,voice?,rate?,match_previous?:{block,take}}` and returns a job ID. `voice` names an alternate library reference. `rate` sets the opening pace from 0.7 to 1.3. For Drama 3, supply the preceding block ID and its active take number in `match_previous` instead of `voice` and `rate`. This forces recognition QC and saves an independent take with `alignment` metadata. The result includes `candidate_take`, `approved_take`, `reference_take`, `matched_rate` (tempo multiplier or null) and `qc_error`. Director acceptance requires passing QC and an unchanged source recording. The job keeps the active take, pinned take and approval. Accepting a matched take sets the block field `match_previous: true`. Each render uses the preceding visible block’s current take in place of `own_ref`. After changing voices, render the source first. An unavailable or stale source stops the render. Set the field to `false` to unlink. For voiced blocks with automatic language selection, project responses include `status[bid].review_lang`, a script-based director hint. A missing hint or `auto` cannot establish a match. Explicit block or project languages take precedence. |
 | POST | /projects/{pid}/blocks/{bid}/director-review/pronunciation | Accepts `{take?}` (defaults to the active take) and returns a job ID. Reads saved QC and requests Jev clarity and perceived-accent hints on the first 24 seconds. Results include the assessed duration and explicit per-question or model errors. |
 | POST | /projects/{pid}/blocks/{bid}/director-review/compare | Accepts `{candidate_take,mode?,baseline_chapter?}`; `mode` is `line` or `neighbors`. The job returns two randomly ordered playback URLs, anchors, saved QC, `identical_audio` (byte-identical rendered previews), and an acceptance token when applicable. If `can_accept` is false the comparison is for listening only. |
-| POST | /projects/{pid}/blocks/{bid}/director-review/accept | Accepts `{approved_take,candidate_take,mode,fingerprint,comparison}` from the comparison. Supply the `reference_take` number as `approved_take` for a current unapproved reference. On success updates active, approval, review and any pin together. A stale comparison returns HTTP 409. |
+| POST | /projects/{pid}/blocks/{bid}/director-review/accept | Accepts `{approved_take,candidate_take,mode,fingerprint,comparison}` from the comparison. Supply the `reference_take` number as `approved_take` for a current unapproved reference. On success updates active, approval, review and any pin together. A stale comparison returns HTTP 409. For linked blocks only candidates matched to the current preceding take can be accepted. Unlink explicitly to accept an independent recording. |
 
 Tempo is measured from complete words with ASR timings after trim and voice montage. The report gives words per minute of the effective clip and words per minute of speech after excluding interword gaps of at least 250 ms. Voice-only join previews cover up to two seconds on each side before master processing. The optional Jev response is attached to the measured join with a question version and is a hint for listening. The report, preview files and Jev responses are derived data. Saved approvals, marks, decisions and control versions are part of the project.
 
@@ -273,7 +273,7 @@ Send `{}` to choose a local directory, including a LoRA adapter folder. The resp
 | GET, POST | /projects | router.rs |
 | DELETE, GET, PUT | /projects/{pid} | router.rs |
 | GET | /projects/{pid}/auto-cast | router.rs |
-| POST | /projects/{pid}/blocks/{bid}/ab | router.rs |
+| POST | /projects/{pid}/blocks/{bid}/ab | Both sides of a blind comparison use the same source snapshot. The completed job returns the two take numbers together. A failed or stale comparison leaves the active take and history intact. |
 | POST | /projects/{pid}/blocks/{bid}/fix | router.rs |
 | POST | /projects/{pid}/blocks/{bid}/fragment | router.rs |
 | POST | /projects/{pid}/blocks/{bid}/ref | router.rs |
@@ -498,17 +498,17 @@ engine; the POST answers when that job is done, and a failed keep answers `bad_r
 | POST | /voices/get | router.rs |
 | POST | /voices/import | router.rs |
 | POST | /voices/import-zip | router.rs |
-| POST | /voices/level | router.rs |
+| POST | /voices/level | Accepts `{name,measure?:boolean}`. Returns `{name,lufs,quiet,voice}` with the current audio revision after measurement or normalization. |
 | GET, POST | /voices/photo | router.rs |
-| POST | /voices/ref-apply | router.rs |
+| POST | /voices/ref-apply | Accepts `{name,start,end,source_hash?,source_revision?,audio_revision?}` in seconds. Pass both source fields from the selection to detect changed audio, word timings, text or card. For manual trimming pass the displayed voice’s `audio_revision`. Out-of-range or stale edits fail without replacing the recording. |
 | POST | /voices/ref-candidates | router.rs |
-| POST | /voices/ref-select | Starts an analyze job from `{name,source?:"auto"|"original"|"current",jev?:boolean}`. The result includes actual `source`, candidate ranges, transcripts, `selected` (a zero-based index or null), `method`, and `jev.status` plus per-candidate evidence. `auto` (default) uses the current audio for cleaned voices and otherwise prefers the preserved original. Uses Jev when installed. |
+| POST | /voices/ref-select | Starts an analyze job from `{name,source?:"auto"|"original"|"current",jev?:boolean}`. The result includes actual `source`, `source_hash` (audio SHA-256), `source_revision` (opaque selection token), candidate ranges, transcripts, `selected` (a zero-based index or null), `method`, and `jev.status` plus per-candidate evidence. `auto` (default) uses the current audio for cleaned voices and otherwise prefers the preserved original. Uses Jev when installed. |
 | POST | /voices/ref-keep | Saves a new voice variant from `{job_id,name,index?}`. It uses the recommended index when omitted, verifies that the recording still matches the selection, and returns `{voice}`. |
 | POST | /voices/rename | router.rs |
 | POST | /voices/restore | router.rs |
-| GET | /voices/sample | Exact library name, optional `original=1`. Range enabled, `Cache-Control: no-store`. `GET /voices` exposes `audio_revision` for refreshing players after equal-size edits. |
+| GET | /voices/sample | Exact library name, optional `original=1`. Use `profile=1` for at most 12 seconds of 16 kHz mono PCM WAV. Normal playback supports Range, `Cache-Control: no-store`. `GET /voices` exposes `audio_revision` for refreshing players after equal-size edits. |
 | POST | /voices/transcribe | router.rs |
-| POST | /voices/transcript | router.rs |
+| POST | /voices/transcript | Requires `{name,text}` with a string. An empty string clears the transcript, including voice-pack aliases. |
 
 # Signed component catalogue
 
@@ -551,6 +551,8 @@ The successful job returns a preview `{id}`. `GET /voices/transfer/sample?id=...
 `POST /projects/{pid}/blocks/{bid}/ref` is multipart with `file`, optional `text`, `whole` and `keep`. The file is converted into the project's `refs/`. With `keep`, the recording itself is written as a take of the block, its recognised or given text becomes the block's text, and the take is checked before the request answers. If the block changed during the upload or the mandatory check cannot run, nothing is kept.
 
 # Studio Hub news
+
+`POST /v1/hub/telemetry` verifies persistence before enabling reports. A failed save returns HTTP 500 and disables reporting for this session. Revoking consent interrupts outstanding report requests.
 
 `GET /v1/hub/state?lang=…` includes `externalNews` (boolean, default false).
 `POST /v1/hub/external-news` accepts `{"enabled":true}` or `{"enabled":false}` and returns

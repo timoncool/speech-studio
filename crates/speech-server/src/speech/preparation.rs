@@ -462,11 +462,16 @@ mod tests {
 pub(super) struct VoiceTags {
     pub current: String,
     pub seconds: Option<(String, u64)>,
+    pub portable: bool,
 }
 
 impl VoiceTags {
     pub fn exact(current: String) -> Self {
-        Self { current, seconds: None }
+        Self { current, seconds: None, portable: false }
+    }
+
+    pub fn portable(current: String) -> Self {
+        Self { portable: true, ..Self::exact(current) }
     }
 }
 
@@ -488,6 +493,7 @@ pub(super) fn voice_tags(voices: &Path, name: Option<&str>) -> VoiceTags {
     let (old, stamp) = revision.seconds_revision();
     VoiceTags {
         current: format!("{name}|{precise}|{hash}"),
+        portable: false,
         seconds: (old != precise).then(|| (format!("{name}|{old}|{hash}"), stamp)),
     }
 }

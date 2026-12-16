@@ -46,8 +46,14 @@ export const setTelemetry = (enabled: boolean, acknowledge = false) =>
   call<HubState["telemetry"]>("/v1/hub/telemetry", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled, acknowledge }) });
 export const telemetryPreview = () => call<{ enabled: boolean; report: unknown }>("/v1/hub/telemetry/preview");
 export const resetInstall = () => call<unknown>("/v1/hub/telemetry/reset", { method: "POST" });
-export const setExternalNews = (enabled: boolean) =>
-  call<{ externalNews: boolean }>("/v1/hub/external-news", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled }) });
+export async function setExternalNews(enabled: boolean) {
+  const choice = await call<{ externalNews: boolean }>("/v1/hub/external-news", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled }) });
+  if (!choice.externalNews) {
+    revision++;
+    if (shared?.state) publish({ ...shared.state, externalNews: false, items: [], source: null, fetchedAt: null, lastError: null });
+  }
+  return choice;
+}
 export const refreshHub = () => call<unknown>("/v1/hub/refresh", { method: "POST" });
 /** `button` names a click: `b0`, `b1`... the notice's buttons in order, `link` a link in its text. */
 export const reportNotice = (id: string, event: "shown" | "clicked" | "dismissed", button?: string) =>
@@ -57,6 +63,12 @@ export const reportNotice = (id: string, event: "shown" | "clicked" | "dismissed
 const listeners = new Set<(state: HubState) => void>();
 let shared: { lang: string; state: HubState | null; timer: number } | null = null;
 
+function publish(state: HubState): void {
+  if (!shared) return;
+  shared.state = state;
+  listeners.forEach((listener) => listener(state));
+}
+
 let revision = 0;
 function load(lang: string): void {
   const request = ++revision;
@@ -64,8 +76,7 @@ function load(lang: string): void {
     .then((state) => {
       if (request !== revision || shared?.lang !== lang) return;
       if (!state.externalNews) state.items = [];
-      shared.state = state;
-      listeners.forEach((listener) => listener(state));
+      publish(state);
     })
     .catch((e: Error) => console.warn("[hub]", e.message));
 }

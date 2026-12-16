@@ -2658,7 +2658,7 @@
   "ab": {
     "open": "Comparar motores a ciegas",
     "title": "Comparación de motores a ciegas",
-    "hint": "Locutar el bloque con dos motores y comparar a ciegas: las variantes suenan sin nombre. La elegida será la toma del bloque; los nombres aparecen después.",
+    "hint": "Escucha dos versiones del bloque y elige la que prefieras. Los nombres de los motores y las voces aparecerán después de elegir.",
     "engineN": "Motor {{n}}",
     "voiceN": "Voz para el motor {{n}}",
     "voiceAsBlock": "como el bloque",
@@ -2670,6 +2670,7 @@
     "reveal": "Variante {{n}}: {{engine}}, voz «{{voice}}»",
     "kept": "Ahora el bloque lo locuta {{engine}}.",
     "keptTie": "El bloque queda como estaba.",
+    "keptSettings": "Se registró tu preferencia. Para aplicar esta versión, tendrías que cambiar la configuración del proyecto.",
     "again": "Comparar otra vez",
     "tally": "Marcador del proyecto:",
     "ties": "sin diferencia: {{n}}",

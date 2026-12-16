@@ -254,7 +254,14 @@ pub fn watch_idle(models_root: PathBuf) {
 
 /// Higgs на сервере audio.cpp в выбранном кванте; другой квант или другая модель озвучки выгружаются.
 pub fn higgs(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
+    higgs_at(repo_root, models_root, None)
+}
+
+pub(crate) fn higgs_at(repo_root: &Path, models_root: &Path, expected: Option<&str>) -> Result<Tts, String> {
     let source = crate::engines::models::higgs_source(models_root)?;
+    if expected.is_some_and(|expected| source.1 != expected) {
+        return Err(t!("speech-fragment-edited"));
+    }
     let key = format!("{}:{}:{}", crate::engines::acpp::HIGGS, source.0.display(), source.1);
     load_model(key, || voice_memory(models_root), || {
         let gpu = crate::engines::hw::gpu_report();
@@ -359,24 +366,26 @@ pub fn audio8(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
 
 /// VoxCPM2 на сервере audio.cpp, на сборке устройства озвучки (`tts_backend`); другая модель озвучки выгружается.
 pub fn voxcpm(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
+    voxcpm_at(repo_root, models_root, None)
+}
+
+pub(crate) fn voxcpm_at(repo_root: &Path, models_root: &Path, expected: Option<&str>) -> Result<Tts, String> {
+    let adapter = crate::engines::models::voxcpm_lora_source(models_root)
+        .map_err(|path| t!("render-voxcpm-lora-missing", path = path))?;
+    let id = crate::engines::models::voxcpm_adapter_key(adapter.as_ref());
+    if expected.is_some_and(|expected| id != expected) {
+        return Err(t!("speech-fragment-edited"));
+    }
     let build = crate::engines::acpp::build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
-    let key = format!("{}:{}:{}", crate::engines::voxcpm::ENGINE, crate::engines::models::build_name(build), crate::engines::models::voxcpm_lora_sig(models_root));
-    let mut slot = host();
-    if let Some((k, Tts::VoxCpm(e))) = slot.as_ref() {
-        if *k == key {
-            touch();
-            return Ok(Tts::VoxCpm(e.clone()));
+    let key = format!("{}:{}:{id}", crate::engines::voxcpm::ENGINE, crate::engines::models::build_name(build));
+    load_model(key, || crate::engines::acpp::unload_class(build.backend()), || {
+        if !crate::engines::voxcpm::installed(models_root) {
+            return Err(t!("render-voxcpm-missing"));
         }
-    }
-    *slot = None;
-    if !crate::engines::voxcpm::installed(models_root) {
-        return Err(t!("render-voxcpm-missing"));
-    }
-    let e = Arc::new(crate::engines::voxcpm::Model::load(repo_root, models_root).map_err(|e| t!("render-voxcpm-load-failed", error = e))?);
-    tracing::info!("voicing: VoxCPM2 on audiocpp_server {:?}", e.backend());
-    *slot = Some((key, Tts::VoxCpm(e.clone())));
-    touch();
-    Ok(Tts::VoxCpm(e))
+        let e = Arc::new(crate::engines::voxcpm::Model::load(repo_root, models_root, build, adapter.as_ref()).map_err(|e| t!("render-voxcpm-load-failed", error = e))?);
+        tracing::info!("voicing: VoxCPM2 on audiocpp_server {:?}", e.backend());
+        Ok(Tts::VoxCpm(e))
+    })
 }
 
 
@@ -384,7 +393,14 @@ pub fn voxcpm(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
 /// адаптером русских ударений (`stress`); другой квант, другой чекпоинт или другой движок выгружаются. На сборке
 /// устройства озвучки; другое устройство — после перезапуска, с причиной.
 pub fn qwen(models_root: &Path, clone: bool, stress: bool) -> Result<Tts, String> {
+    qwen_at(models_root, clone, stress, None)
+}
+
+pub(crate) fn qwen_at(models_root: &Path, clone: bool, stress: bool, expected: Option<&str>) -> Result<Tts, String> {
     let quant = crate::engines::models::qwen_quant(models_root);
+    if expected.is_some_and(|expected| quant != expected) {
+        return Err(t!("speech-fragment-edited"));
+    }
     let talker = match (clone, stress) {
         (_, true) => "base+ru-stress",
         (true, false) => "base",
@@ -400,9 +416,11 @@ pub fn qwen(models_root: &Path, clone: bool, stress: bool) -> Result<Tts, String
                 (false, false) => t!("render-qwen-missing"),
             });
         }
-        let build = qwen_build(models_root)?;
-        let e = Arc::new(crate::engines::qwen_tts::Engine::load(models_root, build, &quant, clone || stress, stress).map_err(|e| t!("render-qwen-load-failed", error = e))?);
-        tracing::info!("voicing: Qwen3-TTS {talker} {quant} on {} ({})", crate::engines::qwen_tts::device(build), e.version());
+        if device == acpp_server::asset::Build::Cuda13 {
+            cuda13_ready()?;
+        }
+        let e = Arc::new(crate::engines::qwen_tts::Engine::load(models_root, device, &quant, clone || stress, stress).map_err(|e| t!("render-qwen-load-failed", error = e))?);
+        tracing::info!("voicing: Qwen3-TTS {talker} {quant} on {} ({})", crate::engines::qwen_tts::device(device), e.version());
         Ok(Tts::Qwen(e))
     })
 }

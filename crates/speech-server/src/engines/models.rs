@@ -359,15 +359,21 @@ fn lora_adapter_ok(path: &std::path::Path) -> bool {
 
 /// The LoRA adapter chosen for VoxCPM2 and its strength: `none` or nothing means the engine's own voice, and an adapter
 /// whose files are gone counts as none (the window says so through [`voxcpm_lora_chosen`]).
-pub fn voxcpm_lora(mroot: &Path) -> Option<(std::path::PathBuf, f64)> {
+pub fn voxcpm_lora(mroot: &Path) -> Option<(PathBuf, f64)> {
+    voxcpm_lora_source(mroot).ok().flatten()
+}
+
+fn voxcpm_lora_path(selection: &Value) -> Option<&str> {
+    let raw = selection.get("voxcpm_lora").and_then(Value::as_str)?.trim();
+    (!raw.is_empty() && raw != "none").then_some(raw)
+}
+
+pub(crate) fn voxcpm_lora_source(mroot: &Path) -> Result<Option<(PathBuf, f64)>, String> {
     let sel = load_selection(mroot);
-    let raw = sel.get("voxcpm_lora").and_then(Value::as_str)?.trim();
-    if raw.is_empty() || raw == "none" {
-        return None;
-    }
-    let path = std::path::PathBuf::from(raw);
+    let Some(raw) = voxcpm_lora_path(&sel) else { return Ok(None) };
+    let path = PathBuf::from(raw);
     if !lora_adapter_ok(&path) {
-        return None;
+        return Err(raw.to_string());
     }
     let scale = sel
         .get("voxcpm_lora_scale")
@@ -375,23 +381,25 @@ pub fn voxcpm_lora(mroot: &Path) -> Option<(std::path::PathBuf, f64)> {
         .and_then(|v| v.parse::<f64>().ok())
         .filter(|s| (0.0..=2.0).contains(s))
         .unwrap_or(1.0);
-    Some((path, scale))
+    Ok(Some((path, scale)))
 }
 
 /// The adapter path a person chose even when its files are gone: the engine is then named unavailable with that path
 /// instead of speaking in the model's own voice without saying so.
 pub fn voxcpm_lora_chosen(mroot: &Path) -> Option<String> {
-    let sel = load_selection(mroot);
-    let raw = sel.get("voxcpm_lora").and_then(Value::as_str)?.trim();
-    (!raw.is_empty() && raw != "none").then(|| raw.to_string())
+    voxcpm_lora_path(&load_selection(mroot)).map(str::to_string)
 }
 
 /// What of the adapter the engine session holds: part of the voicing model cache key, so a change reloads the model.
 pub fn voxcpm_lora_sig(mroot: &Path) -> String {
-    match voxcpm_lora(mroot) {
-        Some((path, scale)) => format!("{}@{scale}", path.display()),
-        None => "none".into(),
+    match voxcpm_lora_source(mroot) {
+        Ok(adapter) => voxcpm_adapter_key(adapter.as_ref()),
+        Err(path) => format!("missing:{path}"),
     }
+}
+
+pub(crate) fn voxcpm_adapter_key(adapter: Option<&(PathBuf, f64)>) -> String {
+    adapter.map_or_else(|| "none".to_owned(), |(path, scale)| format!("{}@{scale}", path.display()))
 }
 /// Backend конкретной локальной стадии по ключу (sep_backend/diar_backend/asr_backend): "cpu"/"gpu"
 /// перекрывают; "auto"/пусто -> сначала общий local_backend, затем GPU, только если карта и драйвер годятся

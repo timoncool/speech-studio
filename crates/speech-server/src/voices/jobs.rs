@@ -64,20 +64,23 @@ fn heard_reference_language(p: &VoicePaths, audio: &Path, hint: &str, progress: 
 }
 
 /// Транскрипт рефа тем ASR, что выбран в настройках; пишет `<имя>.txt` и помечает транскрипт как распознанный.
-pub fn transcribe(p: &VoicePaths, name: &str, progress: &dyn Fn(Value)) -> Result<Value, String> {
-    transcribe_in(p, name, "", progress)
-}
-
 /// `transcribe` for a voice that speaks `lang` (a project's language; empty or «auto» — not known): a voice whose card
 /// names no language is recognised in it rather than in the language heard in it.
 pub fn transcribe_in(p: &VoicePaths, name: &str, lang: &str, progress: &dyn Fn(Value)) -> Result<Value, String> {
     let source = lib::TranscriptSource::snapshot(&p.voices_dir, name)?;
+    transcribe_snapshot(p, name, lang, &source, progress)
+}
+
+pub(super) fn transcribe_snapshot(p: &VoicePaths, name: &str, lang: &str, source: &lib::TranscriptSource, progress: &dyn Fn(Value)) -> Result<Value, String> {
+    source.validate(&p.voices_dir, name)?;
+    let work = work_dir(&p.voices_dir, name, "transcribe")?;
+    let input = super::ref_selection::copy_checked(&source.audio, work.path(), &source.hash)?;
     let card = lib::read_card(&p.voices_dir, name)?;
     let shown = if card.display.is_empty() { name.to_string() } else { card.display.clone() };
     progress(json!({ "type": "progress", "stage": "voice_transcript", "msg": t!("voice-transcribing", name = shown) }));
     crate::engines::tts_host::make_room(&p.models_root);
     crate::app::ensure_job_components(&p.repo_root, &p.models_root, false, false, &|ev| progress(ev))?;
-    let heard = recognise_reference(p, &source.audio, &source.lang, lang, name, &|ev| progress(ev))?;
+    let heard = recognise_reference(p, &input, &source.lang, lang, name, &|ev| progress(ev))?;
     let text = heard.text;
     if text.is_empty() {
         return Err(t!("voice-no-speech", name = name.to_string()));
@@ -99,7 +102,9 @@ pub fn ensure_words(p: &VoicePaths, name: &str, limit: f64) -> Result<(), String
     // Drama 3 can occupy nearly all of a 24 GB card before recognition loads.
     crate::engines::tts_host::unload();
     crate::app::ensure_job_components(&p.repo_root, &p.models_root, false, false, &|_| {})?;
-    let heard = recognise_reference(p, &source.audio, &source.lang, "", name, &|_| {})?;
+    let work = work_dir(&p.voices_dir, name, "timings")?;
+    let input = super::ref_selection::copy_checked(&source.audio, work.path(), &source.hash)?;
+    let heard = recognise_reference(p, &input, &source.lang, "", name, &|_| {})?;
     if heard.words.is_empty() {
         return Err(t!("voice-no-speech", name = name.to_string()));
     }
@@ -107,7 +112,7 @@ pub fn ensure_words(p: &VoicePaths, name: &str, limit: f64) -> Result<(), String
 }
 
 /// Голос без музыки и шума: Roformer отделяет вокал, он заменяет звук голоса, исходник остаётся в `.originals`.
-pub fn clean(p: &VoicePaths, name: &str, expected: &str, progress: &dyn Fn(Value)) -> Result<Value, String> {
+pub fn clean(p: &VoicePaths, name: &str, expected: &str, progress: &dyn Fn(Value)) -> Result<(Value, String), String> {
     let audio = lib::audio_path(&p.voices_dir, name).ok_or_else(|| t!("voice-missing", name = name.to_string()))?;
     crate::engines::tts_host::make_room(&p.models_root);
     crate::app::ensure_job_components(&p.repo_root, &p.models_root, false, false, &|ev| progress(ev))?;
@@ -122,12 +127,13 @@ pub fn clean(p: &VoicePaths, name: &str, expected: &str, progress: &dyn Fn(Value
     let wav = work.path().join("mix.wav");
     progress(json!({ "type": "progress", "stage": "voice_clean", "msg": t!("voice-cleaning", name = name.to_string()) }));
     // the separator takes 44.1 kHz only and refuses a voice recorded at 48 or 24 kHz
-    crate::audio::media::extract_audio(&audio, &wav, 44_100, 2)?;
+    let input = super::ref_selection::copy_checked(&audio, work.path(), expected)?;
+    crate::audio::media::extract_audio(&input, &wav, 44_100, 2)?;
     let stems = work.path().join("stems");
     tracing::info!("separation: {} ({})", cli.display(), crate::engines::models::server_choice(&p.models_root, "sep_backend"));
     let res = dub_sep::separate(&wav, &stems, &cli, &model).map_err(|e| e.localize())?;
-    lib::replace_with_cleaned(&p.voices_dir, name, &res.vocals, expected)?;
-    Ok(json!({ "name": name, "cleaned": true }))
+    let hash = lib::replace_with_cleaned(&p.voices_dir, name, &res.vocals, expected)?;
+    Ok((json!({ "name": name, "cleaned": true }), hash))
 }
 
 /// Голос без шума (DPDFNet): `limit_db` — предел подавления, `None` — без предела. Исходник остаётся в `.originals`.
@@ -137,7 +143,8 @@ pub fn denoise(p: &VoicePaths, name: &str, expected: &str, limit_db: Option<f32>
     let work = work_dir(&p.voices_dir, name, "denoise")?;
     let out = work.path().join("denoised.wav");
     let msg = t!("voice-denoising", name = name.to_string());
-    crate::engines::denoise::denoise_file(&p.models_root, &audio, &out, limit_db, &|f| progress(json!({ "type": "progress", "stage": "voice_clean", "msg": msg, "pct": (f * 100.0) as i64 })))?;
+    let input = super::ref_selection::copy_checked(&audio, work.path(), expected)?;
+    crate::engines::denoise::denoise_file(&p.models_root, &input, &out, limit_db, &|f| progress(json!({ "type": "progress", "stage": "voice_clean", "msg": msg, "pct": (f * 100.0) as i64 })))?;
     lib::replace_with_cleaned(&p.voices_dir, name, &out, expected)?;
     Ok(json!({ "name": name, "denoised": true }))
 }

@@ -286,6 +286,26 @@ describe("reconnecting the editor to synthesis", () => {
     expect(stream.close).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps running progress while a different project's synthesis is queued", async () => {
+    const started = Date.now() - 30000;
+    const done = deferred<unknown>();
+    const queued = deferred<unknown>();
+    const send = new Map<string, (e: JobEvent) => void>();
+    vi.spyOn(api, "watchJob").mockImplementation((id, callback) => {
+      send.set(id, callback);
+      return id === running.id ? done.promise : queued.promise;
+    });
+    const watching = followJob(running.id, "synth", { ...running, pct: 50, started_at: started });
+    const waiting = followJob("waiting", "synth");
+    send.get("waiting")!({ type: "queued", position: 1 });
+    expect(useStore.getState().progress).toMatchObject({ jobId: running.id, stage: "speech_synth", since: started, eta: 30 });
+    await act(async () => { done.resolve({}); await watching; });
+    send.get("waiting")!({ type: "running" });
+    send.get("waiting")!({ type: "progress", stage: "speech_synth", msg: "1/8", pct: 0 });
+    expect(useStore.getState().progress).toMatchObject({ jobId: "waiting", stage: "speech_synth", msg: "1/8" });
+    await act(async () => { queued.resolve({}); await waiting; });
+  });
+
   it("does not let a late jobs response replace a newer live job", async () => {
     const list = deferred<Awaited<ReturnType<typeof api.jobs>>>();
     vi.mocked(api.jobs).mockReturnValue(list.promise);

@@ -1009,12 +1009,15 @@ pub(super) fn same_review_language(project: &SpeechProject, left: &Block, right:
     lang != "auto" && lang == review_language(project, right)
 }
 
-pub(super) fn previous_match<'a>(project: &'a SpeechProject, right: &Block) -> Option<Source<'a>> {
-    let left = project.chapters.iter().find_map(|chapter| {
+pub(super) fn previous_visible<'a>(project: &'a SpeechProject, right: &Block) -> Option<&'a Block> {
+    project.chapters.iter().find_map(|chapter| {
         let at = chapter.blocks.iter().position(|b| b.id == right.id)?;
         chapter.blocks[..at].iter().rev().find(|b| !b.hidden)
-    })?;
-    match_pair(project, left, right)
+    })
+}
+
+pub(super) fn previous_match<'a>(project: &'a SpeechProject, right: &Block) -> Option<Source<'a>> {
+    match_pair(project, previous_visible(project, right)?, right)
 }
 
 fn match_pair<'a>(project: &'a SpeechProject, left: &'a Block, right: &Block) -> Option<Source<'a>> {
@@ -1104,7 +1107,7 @@ pub(super) fn continuation_index(project: &SpeechProject) -> std::collections::H
 
 /// Ключ синтеза блока: всё, от чего зависит звук. `engine` — движок и его модель с квантом.
 pub fn synth_key(project: &SpeechProject, b: &Block, voice_tag: &str, engine: &str, ref_limit: f64, prep: &str) -> String {
-    synth_key_with_version(project, b, voice_tag, engine, ref_limit, prep, KEY_VERSION, continuation_source(project, b))
+    synth_key_with_version(project, b, voice_tag, engine, ref_limit, prep, KEY_VERSION, continuation_source(project, b), false)
 }
 
 /// Whether automatic stress changes synthesis for this block's effective language.
@@ -1114,15 +1117,15 @@ pub fn stress_applies(project: &SpeechProject, b: &Block, text: &str) -> bool {
 
 #[cfg(test)]
 pub(crate) fn synth_key_v1(project: &SpeechProject, b: &Block, voice_tag: &str, engine: &str, ref_limit: f64, prep: &str) -> String {
-    synth_key_with_version(project, b, voice_tag, engine, ref_limit, prep, LEGACY_KEY_VERSION, continuation_source(project, b))
+    synth_key_with_version(project, b, voice_tag, engine, ref_limit, prep, LEGACY_KEY_VERSION, continuation_source(project, b), false)
 }
 
-pub(super) fn indexed_key(project: &SpeechProject, b: &Block, voice_tag: &str, engine: &str, ref_limit: f64, prep: &str, source: Option<Source<'_>>, legacy: bool) -> String {
+pub(super) fn indexed_key(project: &SpeechProject, b: &Block, voice_tag: &str, engine: &str, ref_limit: f64, prep: &str, source: Option<Source<'_>>, legacy: bool, portable: bool) -> String {
     let version = if legacy { LEGACY_KEY_VERSION } else { KEY_VERSION };
-    synth_key_with_version(project, b, voice_tag, engine, ref_limit, prep, version, source)
+    synth_key_with_version(project, b, voice_tag, engine, ref_limit, prep, version, source, portable)
 }
 
-fn synth_key_with_version(project: &SpeechProject, b: &Block, voice_tag: &str, engine: &str, ref_limit: f64, prep: &str, version: &str, source: Option<Source<'_>>) -> String {
+fn synth_key_with_version(project: &SpeechProject, b: &Block, voice_tag: &str, engine: &str, ref_limit: f64, prep: &str, version: &str, source: Option<Source<'_>>, portable: bool) -> String {
     let p = project.params_of(b);
     let local = !crate::engines::is_cloud(project.engine_of(b));
     let seed = match p.seed_mode.as_str() {
@@ -1162,7 +1165,9 @@ fn synth_key_with_version(project: &SpeechProject, b: &Block, voice_tag: &str, e
     if b.match_previous {
         h.update(b"match-previous-v1\x1f");
         if let Some((src, take)) = source {
-            for field in [&src.id, &src.text, &src.direction, &take.file, &take.key, &take.spoken, &take.voice, &take.engine] {
+            // The archive remaps the predecessor's take key and library voice name after import.
+            let (key, voice) = if portable { ("", "") } else { (take.key.as_str(), take.voice.as_str()) };
+            for field in [src.id.as_str(), &src.text, &src.direction, &take.file, key, &take.spoken, voice, &take.engine] {
                 h.update(&(field.len() as u64).to_le_bytes());
                 h.update(field.as_bytes());
             }

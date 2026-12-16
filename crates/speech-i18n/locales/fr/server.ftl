@@ -1326,6 +1326,7 @@ director-review-context-long = La comparaison avec les répliques voisines dépa
 speech-fragment-shared-word = Le contrôle a entendu les caractères sélectionnés comme un seul mot : sélectionnez le mot entier.
 speech-fragment-context = La lecture de la phrase dépend du texte qui l'entoure : redoublez le bloc entier.
 speech-fragment-stale = La prise a été doublée pour un autre texte : redoublez d'abord le bloc.
+speech-take-limit = La limite de numérotation des prises de ce bloc est atteinte.
 speech-fragment-edited = Le bloc a changé dans une autre fenêtre pendant que la phrase était doublée : rien n'a été modifié. Doublez à nouveau la phrase.
 
 llm-unreachable = pas de connexion à { $host } : vérifiez la connexion internet ou indiquez un proxy dans Paramètres → Réseau ({ $error })

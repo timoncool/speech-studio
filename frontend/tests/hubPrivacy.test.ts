@@ -14,10 +14,11 @@ vi.mock("react-i18next", async (original) => ({
 
 it("keeps bundled news visible while external news is independently enabled and revoked", async () => {
   let externalNews = false;
+  let failState = false;
   const changes: string[] = [];
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     const path = new URL(url, window.location.href).pathname;
-    if (path === "/v1/hub/state") return Response.json({
+    if (path === "/v1/hub/state") return failState ? new Response(null, { status: 503 }) : Response.json({
       externalNews,
       telemetry: { enabled: false, acknowledged: true },
       items: [{ id: "remote", kind: "news", eligible: true, content: { en: { title: "Remote headline", body: "News", buttons: [] } } }],
@@ -43,7 +44,9 @@ it("keeps bundled news visible while external news is independently enabled and 
     expect(container.textContent).toContain("Remote headline");
     expect(container.textContent).toContain("hub.refresh");
     expect(boxes[0].checked).toBe(false);
+    failState = true;
     await act_(() => boxes[1].click());
+    expect(boxes[1].checked).toBe(false);
     expect(container.textContent).not.toContain("Remote headline");
     expect(container.textContent).toContain(bundled[0].title.en);
     expect(changes).toEqual(["/v1/hub/external-news", "/v1/hub/external-news"]);

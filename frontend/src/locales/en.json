@@ -2658,7 +2658,7 @@
   "ab": {
     "open": "Compare engines blind",
     "title": "Blind engine comparison",
-    "hint": "Voice the block with two engines and compare blind: the variants play unnamed. The one you pick becomes the block's take; the names show after.",
+    "hint": "Listen to two versions of the block and choose the one you prefer. The engine and voice names appear after you choose.",
     "engineN": "Engine {{n}}",
     "voiceN": "Voice for engine {{n}}",
     "voiceAsBlock": "as the block",
@@ -2670,6 +2670,7 @@
     "reveal": "Variant {{n}}: {{engine}}, voice “{{voice}}”",
     "kept": "The block is now voiced by {{engine}}.",
     "keptTie": "The block stays as it was.",
+    "keptSettings": "Preference recorded. Applying this version would require changing project settings.",
     "again": "Compare again",
     "tally": "Score in this project:",
     "ties": "no difference: {{n}}",

@@ -137,13 +137,13 @@ export default function VoiceEditor({ voice, all, onClose, onChanged, onReload, 
     if (!pieces?.can_apply_current) return;
     piecePlayer.current?.pause();
     setPlayingPiece(null);
-    const { voice: updated } = await api.voiceRefApply(voice.name, clip.start, clip.end, pieces.source_hash);
+    const { voice: updated } = await api.voiceRefApply(voice.name, clip.start, clip.end, { source_hash: pieces.source_hash, source_revision: pieces.source_revision });
     onChanged(updated);
     setTranscript(updated.transcript ?? "");
     setPieces(null);
   });
   const trim = (start: number, end: number) => run("apply", async () => {
-    const r = await api.voiceRefApply(voice.name, start, end);
+    const r = await api.voiceRefApply(voice.name, start, end, { audio_revision: voice.audio_revision });
     onChanged(r.voice);
     setTranscript(r.voice.transcript ?? "");
     setTrimming(false);
@@ -156,7 +156,15 @@ export default function VoiceEditor({ voice, all, onClose, onChanged, onReload, 
     api.voiceLevel(voice.name, true).then((r) => { if (live) setMeasured(r); }, (e: unknown) => { if (live) setError(errorText(e)); });
     return () => { live = false; };
   }, [voice.name, voice.card.lufs, revision]);
-  const levelUp = () => run("level", async () => { setMeasured(await api.voiceLevel(voice.name, false)); });
+  const levelUp = () => run("level", async () => {
+    preview.current?.pause();
+    resetPieces();
+    setTrimming(false);
+    const result = await api.voiceLevel(voice.name, false);
+    setMeasured(result);
+    if (result.voice) onChanged(result.voice);
+    else onReload();
+  });
   const restore = () => run("restore", async () => { const r = await api.voiceRestore(voice.name); onChanged(r.voice); setTranscript(r.voice.transcript ?? ""); resetPieces(); setRefSource("auto"); setTrimming(false); });
   const photo = (f: File) => run("photo", async () => { onChanged((await api.voicePhoto(voice.name, f)).voice); setPhotoRev((n) => n + 1); });
   const dirty = name.trim() !== voice.name || tags !== voice.card.tags.join(", ") || source !== voice.card.source || lang !== voice.card.lang || transcript.trim() !== (voice.transcript ?? "");

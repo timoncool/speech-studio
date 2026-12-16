@@ -1,4 +1,4 @@
-import type { Block, SpeechProject } from "./speech";
+import { activeTake, type Block, type SpeechProject } from "./speech";
 
 /** A block the window still has and shows: a queued block that was deleted or hidden meanwhile does not sound. */
 export function playable(block: Block | null | undefined): block is Block {
@@ -23,18 +23,9 @@ export function liveBlock(live: SpeechProject | null, id: string): Block | null 
 export function withLiveBlocks(snapshot: SpeechProject, live: SpeechProject, ids: ReadonlySet<string>): SpeechProject {
   if (!ids.size) return snapshot;
   const status = snapshot.status ? { ...snapshot.status } : undefined;
-  for (const id of ids) {
-    // The run's eligibility comes from the status the live copy has for the block, not from the snapshot's: a block the
-    // window hid or re-voiced is no longer the ready block the run read.
-    if (!status) break;
-    const mine = liveBlock(live, id);
-    const entry = live.status?.[id];
-    // The studio's own rule (speech::project::status): a hidden block is skipped whatever its take. The window's copy does
-    // not carry that state until a save answers, so the reconciled model derives it here — the scale and seeks follow.
-    if (mine?.hidden) status[id] = { state: "skipped", key: entry?.key ?? "" };
-    else if (entry) status[id] = entry;
-    else delete status[id];
-  }
+  const liveById = new Map(live.chapters.flatMap(c => c.blocks.map(b => [b.id, b] as const)));
+  const snapshotSources = matchPredecessors(snapshot);
+  const liveSources = matchPredecessors(live);
   return {
     ...snapshot,
     ...(status ? { status } : {}),
@@ -44,7 +35,18 @@ export function withLiveBlocks(snapshot: SpeechProject, live: SpeechProject, ids
       // over it describe what can still sound.
       blocks: chapter.blocks.flatMap((block) => {
         if (!ids.has(block.id)) return [block];
-        const mine = liveBlock(live, block.id);
+        const id = block.id;
+        const mine = liveById.get(id);
+        if (status) {
+          const entry = live.status?.[id];
+          if (mine?.hidden) status[id] = { state: "skipped", key: entry?.key ?? "" };
+          else if (!mine || !entry) delete status[id];
+          else if (mine.review !== "approved" && entry.key === status[id]?.key &&
+            (!!mine.match_previous !== !!block.match_previous || sourceTakeChanged(snapshotSources.get(id), liveSources.get(id)))) {
+            // A save still owes the status for the new continuation source.
+            status[id] = { ...entry, state: "stale" };
+          } else status[id] = entry;
+        }
         return mine ? [mine] : [];
       }),
     })),
@@ -55,8 +57,28 @@ export function withLiveBlocks(snapshot: SpeechProject, live: SpeechProject, ids
  * a history step is the run's local data change only when one of these differs, while a note or a marker does not. */
 const RUN_FIELDS = [
   "active", "pinned", "hidden", "pause_ms", "voice", "fx", "mix", "takes", "cut_previous", "start", "end",
-  "lang", "speaker", "engine", "params", "direction", "own_ref", "review", "text",
+  "lang", "speaker", "engine", "params", "direction", "own_ref", "match_previous", "review", "text",
 ] as const;
+
+function matchPredecessors(project: SpeechProject): ReadonlyMap<string, Block | undefined> {
+  const matches = new Map<string, Block | undefined>();
+  for (const chapter of project.chapters) {
+    let previous: Block | undefined;
+    for (const block of chapter.blocks) {
+      if (block.hidden) continue;
+      if (block.match_previous) matches.set(block.id, previous);
+      previous = block;
+    }
+  }
+  return matches;
+}
+
+function sourceTakeChanged(before: Block | undefined, after: Block | undefined): boolean {
+  if (before?.id !== after?.id) return true;
+  const old = before && activeTake(before);
+  const take = after && activeTake(after);
+  return old?.n !== take?.n || old?.file !== take?.file || old?.key !== take?.key || old?.created !== take?.created;
+}
 
 /** The takes a local edit can reshape: a trim moves the kept edges, a take choice or a new take changes the list. */
 function sameTakes(before: Block["takes"], after: Block["takes"]): boolean {
@@ -95,6 +117,11 @@ export function changedBlocks(before: SpeechProject, after: SpeechProject): Read
       const mine = afterById.get(block.id);
       if (mine && !sameRunData(block, mine)) ids.add(block.id);
     }
+  }
+  const oldSources = matchPredecessors(before);
+  for (const [id, source] of matchPredecessors(after)) {
+    const old = oldSources.get(id);
+    if (sourceTakeChanged(old, source) || (old && source && !sameRunData(old, source))) ids.add(id);
   }
   return ids;
 }

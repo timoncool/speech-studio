@@ -32,6 +32,23 @@ it("ignores silence and distinguishes unison from a dialogue interval", () => {
   expect(acoustic(a, a).complementary).toBeLessThan(acoustic(a, b).complementary);
 });
 
+it("requests the bounded analysis clip with its source revision", async () => {
+  const signal = new AbortController().signal;
+  const wave = new ArrayBuffer(44);
+  const fetchSample = vi.fn().mockResolvedValue({ ok: true, arrayBuffer: async () => wave });
+  const decode = vi.fn().mockResolvedValue({ length: 16000, numberOfChannels: 1, getChannelData: () => tone(100) });
+  vi.stubGlobal("fetch", fetchSample);
+  vi.stubGlobal("OfflineAudioContext", class { decodeAudioData = decode; });
+  try {
+    const voice = { name: "Reference", audio_revision: "rev 1" } as VoiceEntry;
+    expect((await pairing.loadProfile(voice, signal))?.hz).toBeCloseTo(100);
+    expect(fetchSample).toHaveBeenCalledWith(expect.stringContaining("/voices/sample?name=Reference&rev=rev%201&profile=1"), { signal });
+    expect(decode).toHaveBeenCalledWith(wave);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("provides equal 16 kHz excerpts with a half-second pause", async () => {
   const wav = pairWav(new Float32Array([0.5, 0.3]), new Float32Array([-0.5]));
   const view = new DataView(await wav.arrayBuffer());

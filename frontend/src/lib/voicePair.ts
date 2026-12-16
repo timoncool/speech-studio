@@ -54,7 +54,8 @@ export function profile(input: Float32Array): Profile | null {
 }
 
 export async function loadProfile(voice: VoiceEntry, signal: AbortSignal) {
-  const response = await fetch(api.voiceSampleUrl(voice.name, false, voice.audio_revision ?? voice.size), { signal });
+  const url = api.voiceSampleUrl(voice.name, false, voice.audio_revision ?? voice.size);
+  const response = await fetch(`${url}&profile=1`, { signal });
   if (!response.ok) throw new Error(String(response.status));
   const decoder = new OfflineAudioContext(1, 1, rate);
   const audio = await decoder.decodeAudioData(await response.arrayBuffer());

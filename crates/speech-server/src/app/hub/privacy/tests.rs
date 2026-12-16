@@ -34,9 +34,17 @@ async fn external_news_consent() {
     }
     let calls = Arc::new(AtomicUsize::new(0));
     let count = calls.clone();
+    let reports = Arc::new(AtomicUsize::new(0));
+    let report_count = reports.clone();
+    let sending_report = Arc::new(Notify::new());
+    let report_seen = sending_report.clone();
     let server = Router::new().route("/v1/feed/speech", get(move || async move {
         count.fetch_add(1, Ordering::SeqCst);
         Json(json!({"schema":1,"app":"speech","generated":"2026-10-09T00:00:00.000Z","items":[]}))
+    })).route("/v1/report", post(move || async move {
+        report_count.fetch_add(1, Ordering::SeqCst);
+        report_seen.notify_one();
+        std::future::pending::<StatusCode>().await
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -82,10 +90,35 @@ async fn external_news_consent() {
     assert_eq!(state["telemetry"]["enabled"], false);
     call(&router, "refresh", Some(json!({})), StatusCode::FORBIDDEN).await;
     call(&router, "media/cover", None, StatusCode::FORBIDDEN).await;
-    hub.acknowledge(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        for enabled in [true, false] {
+            call(&router, "telemetry", Some(json!({"enabled": !enabled, "acknowledge": true})), StatusCode::OK).await;
+            let lock = std::fs::OpenOptions::new().read(true).share_mode(1)
+                .open(dir.path().join("studio-hub.json")).unwrap();
+            let response = call(&router, "telemetry", Some(json!({"enabled": enabled, "acknowledge": true})),
+                StatusCode::INTERNAL_SERVER_ERROR).await;
+            assert!(response["error"].is_string());
+            assert!(!hub.telemetry_on());
+            assert!(!*news.telemetry.borrow());
+            drop(lock);
+            call(&router, "flush", Some(json!({})), StatusCode::OK).await;
+            assert_eq!(reports.load(Ordering::SeqCst), 0);
+        }
+    }
+    call(&router, "telemetry", Some(json!({"enabled":true, "acknowledge":true})), StatusCode::OK).await;
+    assert!(hub.telemetry_on());
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    hub.acknowledge(false);
+    hub.count("test_report", 1);
+    let flushing = router.clone();
+    let sending = tokio::spawn(async move { call(&flushing, "flush", Some(json!({})), StatusCode::OK).await });
+    tokio::time::timeout(Duration::from_secs(5), sending_report.notified()).await.unwrap();
+    call(&router, "telemetry", Some(json!({"enabled":false, "acknowledge":true})), StatusCode::OK).await;
+    tokio::time::timeout(Duration::from_secs(2), sending).await.unwrap().unwrap();
+    call(&router, "flush", Some(json!({})), StatusCode::OK).await;
+    assert_eq!(reports.load(Ordering::SeqCst), 1);
     call(
         &router,
         "external-news",
@@ -125,6 +158,8 @@ fn failed_save_does_not_grant_access() {
     let news = News {
         path: dir.path().to_owned(),
         enabled: watch::channel(false).0,
+        telemetry: watch::channel(false).0,
+        telemetry_write: Mutex::new(()),
     };
     assert!(news.set(true).is_err());
     assert!(!*news.enabled.borrow());

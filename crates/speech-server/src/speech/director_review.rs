@@ -1400,6 +1400,50 @@ mod tests {
     }
 
     #[test]
+    fn unaligned_candidate_is_listen_only_until_the_block_is_unlinked() {
+        const PID: &str = "directorlinked";
+        let root = tempfile::tempdir().unwrap();
+        let p = paths_at(root.path());
+        let mut candidate = save_take(&p, PID, "two.wav", 1.1, 212.0, 2);
+        candidate.source = "director_candidate".into();
+        candidate.voice = "Alternative".into();
+        let block = Block {
+            id: "line".into(),
+            text: "Line".into(),
+            active: Some(1),
+            approved_take: Some(1),
+            review: "approved".into(),
+            match_previous: true,
+            takes: vec![save_take(&p, PID, "one.wav", 1.0, 200.0, 1), candidate],
+            ..Default::default()
+        };
+        let mut project = SpeechProject::default();
+        project.chapters.push(Chapter { id: "c".into(), title: String::new(), blocks: vec![block] });
+        storage::save(&p.workspace, PID, &project).unwrap();
+        let compare = || compare_project(&p, PID, "line", Compare {
+            candidate_take: 2,
+            mode: ComparisonMode::Line,
+            baseline_chapter: None,
+        }).unwrap();
+        assert_eq!(compare()["can_accept"], false);
+
+        let project = storage::load(&p.workspace, PID).unwrap();
+        let (_, approved, candidate) = compared(&project, "line", 2).unwrap();
+        let fingerprint = fingerprint(&p, PID, &project, &[approved, candidate]).unwrap();
+        let comparison = comparison_id(&fingerprint, "line", ComparisonMode::Line, 1, 2).unwrap();
+        put_cache(&cache(&p, PID), &format!("{comparison}.json"), b"{}").unwrap();
+        let request = Accept { candidate_take: 2, approved_take: 1, fingerprint, comparison, mode: ComparisonMode::Line };
+        assert_eq!(accept_candidate(&p, PID, "line", &request), Err(changed()));
+        assert_eq!(storage::load(&p.workspace, PID).unwrap(), project);
+
+        storage::edit(&p.workspace, PID, |project| project.block_mut("line").unwrap().match_previous = false).unwrap();
+        let comparison = compare();
+        assert_eq!(comparison["can_accept"], true);
+        let request = serde_json::from_value(comparison).unwrap();
+        assert_eq!(accept_candidate(&p, PID, "line", &request).unwrap()["approved_take"], 2);
+    }
+
+    #[test]
     fn current_take_can_be_compared_without_granting_approval() {
         const PID: &str = "directorreviewcurrent";
         let root = tempfile::tempdir().unwrap();

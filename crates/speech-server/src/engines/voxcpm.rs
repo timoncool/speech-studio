@@ -6,11 +6,12 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::Duration;
 
-use acpp_server::{Backend, Server};
+use acpp_server::{asset::Build, Backend, ModelEntry};
 use serde_json::{Map, Value};
+
+use crate::engines::acpp::{self, TtsClient};
 
 /// The folder of the weights inside the models root.
 pub const DIR: &str = "voxcpm2";
@@ -54,33 +55,42 @@ pub fn request_options(requested: &Map<String, Value>, clone_with_text: bool) ->
     out
 }
 
+fn check_adapter(entry: &ModelEntry, expected: Option<&(PathBuf, f64)>) -> Result<(), String> {
+    let options = &entry.session_options;
+    let path = options.get("voxcpm2.lora");
+    let scale = options.get("voxcpm2.lora_scale");
+    let matches = match expected {
+        Some((p, s)) => path == Some(&Value::String(p.display().to_string())) && scale.and_then(Value::as_f64) == Some(*s),
+        None => path.is_none() && scale.is_none(),
+    };
+    if matches { Ok(()) } else { Err(t!("speech-fragment-edited")) }
+}
+
 /// VoxCPM2 on the audio.cpp server; dropping it frees its memory there.
 pub struct Model {
-    server: Arc<Server>,
+    client: TtsClient,
     repo_root: PathBuf,
-    rate: u32,
     cancel: AtomicBool,
 }
 
 impl Model {
     /// On the build of the voicing device chosen in the settings (`tts_backend`; «auto» — see [`crate::engines::acpp::build_for`]).
-    pub fn load(repo_root: &Path, models_root: &Path) -> Result<Model, String> {
+    pub(crate) fn load(repo_root: &Path, models_root: &Path, build: Build, adapter: Option<&(PathBuf, f64)>) -> Result<Model, String> {
         let gguf = gguf(models_root);
         if !gguf.is_file() {
             return Err(t!("render-voxcpm-model-missing", path = gguf.display().to_string()));
         }
-        let build = crate::engines::acpp::build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
-        let server = crate::engines::acpp::server(repo_root, models_root, build, crate::engines::acpp::VOXCPM2)?;
-        let rate = server.speech_rate(crate::engines::acpp::VOXCPM2).map_err(|e| crate::engines::acpp::localize(&e))?;
-        Ok(Model { server, repo_root: repo_root.to_path_buf(), rate, cancel: AtomicBool::new(false) })
+        let (client, ()) = TtsClient::open_checked(repo_root, models_root, build, acpp::VOXCPM2, Some(&gguf),
+            |entry| check_adapter(entry, adapter), |_| Ok(()))?;
+        Ok(Model { client, repo_root: repo_root.to_path_buf(), cancel: AtomicBool::new(false) })
     }
 
     pub fn backend(&self) -> Backend {
-        self.server.config().backend
+        self.client.connection().backend()
     }
 
     pub fn sample_rate(&self) -> u32 {
-        self.rate
+        self.client.rate()
     }
 
     /// Stops the phrase being spoken at its next piece.
@@ -95,8 +105,9 @@ impl Model {
         if reference.is_none() {
             return Err(t!("render-voxcpm-needs-voice"));
         }
-        let _speaking = crate::engines::acpp::one_at_a_time(crate::engines::acpp::backend_key(self.backend()));
         self.cancel.store(false, Ordering::SeqCst);
+        let speaking = acpp::one_at_a_time_or_cancel(acpp::backend_key(self.backend()), &self.cancel)?;
+        let server = self.client.connection().under_gate(&speaking)?;
         let prepared = reference.map(|r| crate::engines::acpp::prepared_reference(&crate::engines::acpp::reference_cache(&self.repo_root), r)).transpose()?;
         let told = reference_text.filter(|t| !t.trim().is_empty());
         let mut body = serde_json::json!({
@@ -114,18 +125,22 @@ impl Model {
             body["language"] = serde_json::json!(lang);
         }
         body["options"] = Value::Object(request_options(&options, told.is_some()));
-        let url = format!("{}/v1/audio/speech", self.base()?);
+        let url = format!("{}/v1/audio/speech", acpp::loopback_base(&server)?);
         let mut attempt = 0;
         loop {
+            if self.cancel.load(Ordering::SeqCst) {
+                return Err(crate::jobs::CANCELLED.to_string());
+            }
             attempt += 1;
-            match self.ask(&url, &body) {
+            match acpp::request_wav(&url, &body, SPEECH_STALL * ATTEMPTS as u32, &self.cancel) {
+                Err(e) if e == crate::jobs::CANCELLED => return Err(e),
                 Ok(samples) => {
                     piece(&samples);
                     return Ok(samples);
                 }
                 Err(e) => {
                     tracing::warn!("audiocpp_server dropped the VoxCPM2 phrase ({e}); attempt {attempt} of {ATTEMPTS}");
-                    if attempt >= ATTEMPTS || self.server.check_alive().is_err() {
+                    if attempt >= ATTEMPTS || server.check_alive().is_err() {
                         return Err(e);
                     }
                 }
@@ -133,46 +148,38 @@ impl Model {
         }
     }
 
-    /// The server's address, from the port its config file carries (the client keeps it to itself).
-    fn base(&self) -> Result<String, String> {
-        let path = self.server.config().config_path();
-        let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let port = serde_json::from_str::<Value>(&text)
-            .ok()
-            .and_then(|v| v.get("port").and_then(Value::as_u64))
-            .ok_or_else(|| format!("{}: no port", path.display()))?;
-        Ok(format!("http://127.0.0.1:{port}"))
-    }
 
-    /// One request for the whole phrase: the WAV the server answers, as mono samples in the model's own rate.
-    fn ask(&self, url: &str, body: &Value) -> Result<Vec<f32>, String> {
-        let client = reqwest::blocking::Client::builder()
-            .no_proxy()
-            .timeout(SPEECH_STALL * ATTEMPTS as u32)
-            .build()
-            .map_err(|e| format!("HTTP client: {e}"))?;
-        let answer = client.post(url).json(body).send().map_err(|e| format!("audiocpp_server speech: {e}"))?;
-        let status = answer.status();
-        let bytes = answer.bytes().map_err(|e| format!("audiocpp_server stream: {e}"))?;
-        if !status.is_success() {
-            return Err(format!("audiocpp_server answered {status}: {}", String::from_utf8_lossy(&bytes[..bytes.len().min(300)])));
-        }
-        let mut file = tempfile::Builder::new().prefix("voxcpm-").suffix(".wav").tempfile().map_err(|e| e.to_string())?;
-        std::io::Write::write_all(&mut file, &bytes).map_err(|e| e.to_string())?;
-        let (samples, _) = crate::audio::wavio::read_mono_f32(file.path())?;
-        Ok(samples)
-    }
-}
-
-impl Drop for Model {
-    fn drop(&mut self) {
-        crate::engines::acpp::unload(&[crate::engines::acpp::VOXCPM2]);
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_entry_with_a_different_adapter_cannot_open_under_the_original_model_key() {
+        let adapter = PathBuf::from("adapter");
+        let mut model = ModelEntry {
+            id: acpp::VOXCPM2.into(),
+            family: "voxcpm2".into(),
+            path: PathBuf::from("voxcpm.gguf"),
+            task: "tts".into(),
+            mode: acpp_server::Mode::Offline,
+            load_options: Map::new(),
+            session_options: serde_json::json!({
+                "voxcpm2.lora": adapter.display().to_string(),
+                "voxcpm2.lora_scale": 0.75
+            }).as_object().unwrap().clone(),
+            default_request_options: Map::new(),
+            busy_timeout_ms: None,
+            output_rate: Some(48_000),
+        };
+        assert!(check_adapter(&model, Some(&(adapter.clone(), 0.75))).is_ok());
+        assert!(check_adapter(&model, Some(&(adapter.clone(), 1.0))).is_err());
+        assert!(check_adapter(&model, None).is_err());
+        model.session_options.clear();
+        assert!(check_adapter(&model, None).is_ok());
+        assert!(check_adapter(&model, Some(&(adapter, 0.75))).is_err());
+    }
 
     #[test]
     fn the_gguf_lives_under_the_voxcpm_folder() {

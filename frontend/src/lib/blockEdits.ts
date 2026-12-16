@@ -101,7 +101,7 @@ export function duplicateBlocks(project: SpeechProject, ids: readonly string[], 
       const copy: Block = {
         ...b, id: makeId(), takes: [], active: null, pinned: null, error: null,
         note: "", marker: "", start: null, end: null, ab: undefined, review: undefined, mix: undefined, cut_previous: undefined,
-        approved_take: undefined,
+        approved_take: undefined, match_previous: false,
       };
       made.push(copy.id);
       out.push(copy);

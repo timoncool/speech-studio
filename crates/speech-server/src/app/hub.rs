@@ -93,7 +93,7 @@ pub fn start(repo_root: &Path, workspace: &Path) {
 pub fn flush_on_exit() {
     let Some(hub) = HUB.get().and_then(Option::as_ref).cloned() else { return };
     match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-        Ok(runtime) => runtime.block_on(hub.flush(std::time::Duration::from_secs(8))),
+        Ok(runtime) => runtime.block_on(privacy::flush(&hub, std::time::Duration::from_secs(8))),
         Err(e) => eprintln!("[ERROR] the statistics were not sent at exit, no runtime: {e}"),
     }
 }
@@ -155,7 +155,7 @@ pub(crate) fn worked_on(kind: &str, set: &str, media_secs: f64, work: std::time:
     let Some(hub) = HUB.get().and_then(Option::as_ref) else { return };
     let named = (!set.is_empty()).then(|| set);
     hub.worked_on(kind, named, media_secs, work);
-    privacy::report_soon(hub);
+    privacy::report_soon();
 }
 
 /// The backend the engine said it computes on, as its own log names it ("CUDA0", "Vulkan0", "CPU"): kept for the day

@@ -1332,6 +1332,7 @@ director-review-context-long = This comparison with neighboring lines exceeds fi
 speech-fragment-shared-word = The check heard the selected characters as one word: select the whole word.
 speech-fragment-context = The phrase's reading depends on the block's surrounding text: voice the block again instead.
 speech-fragment-stale = The take was voiced for another text: voice the block again first.
+speech-take-limit = This block has reached the take number limit.
 speech-fragment-edited = The block changed in another window while the phrase was voiced: nothing was changed. Voice the phrase again.
 
 llm-unreachable = no connection to { $host }: check the internet connection, or set a proxy in Settings → Network ({ $error })

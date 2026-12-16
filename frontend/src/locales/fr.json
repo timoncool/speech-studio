@@ -2658,7 +2658,7 @@
   "ab": {
     "open": "Comparer les moteurs à l’aveugle",
     "title": "Comparaison de moteurs à l’aveugle",
-    "hint": "Doubler le bloc avec deux moteurs et comparer à l’aveugle : les variantes passent sans nom. Celle choisie devient la prise du bloc ; les noms s’affichent après.",
+    "hint": "Écoutez deux versions du bloc et choisissez celle que vous préférez. Les noms des moteurs et des voix s’affichent après votre choix.",
     "engineN": "Moteur {{n}}",
     "voiceN": "Voix du moteur {{n}}",
     "voiceAsBlock": "comme le bloc",
@@ -2670,6 +2670,7 @@
     "reveal": "Variante {{n}} : {{engine}}, voix « {{voice}} »",
     "kept": "Le bloc est maintenant doublé par {{engine}}.",
     "keptTie": "Le bloc reste tel quel.",
+    "keptSettings": "Votre préférence a été enregistrée. Pour appliquer cette version, il faudrait modifier les réglages du projet.",
     "again": "Comparer à nouveau",
     "tally": "Score du projet :",
     "ties": "sans différence : {{n}}",

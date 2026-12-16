@@ -111,7 +111,7 @@ pub(in crate::speech) fn can_accept(
     candidate: &Take,
 ) -> Result<bool, String> {
     let Some(info) = &candidate.alignment else {
-        return Ok(true);
+        return Ok(!right.match_previous);
     };
     Ok(candidate.flawed.is_empty()
         && candidate.qc.as_ref().is_some_and(|qc| qc.text_checked && qc.ok())
@@ -296,6 +296,77 @@ mod tests {
         assert!(super::super::comparison_voice(&take).unwrap().is_none());
         take.voice = "../outside".into();
         assert!(super::super::comparison_voice(&take).is_err());
+        take.engine = format!("{}:int8", crate::engines::supertonic::ENGINE);
+        take.voice = "F1".into();
+        assert!(!super::super::has_similarity_reference(&take));
+        assert!(super::super::comparison_voice(&take).unwrap().is_none());
+    }
+
+    #[test]
+    fn comparison_keys_capture_the_recognised_reference_and_detect_later_edits() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths {
+            workspace: root.path().join("projects"),
+            repo_root: root.path().into(),
+            models_root: root.path().join("models"),
+            voices_dir: root.path().join("voices"),
+        };
+        std::fs::create_dir_all(&p.voices_dir).unwrap();
+        std::fs::write(p.voices_dir.join("Alternative.wav"), b"alternate audio").unwrap();
+        let project = poem();
+        let source = &project.chapters[0].blocks[1];
+        let before_source = block_key(&p, &project, source).unwrap();
+        let mut ab = project.clone();
+        let ab_block = super::super::comparison_render(&mut ab, source, DRAMA_TTS, Some("Alternative")).unwrap();
+        let mut director = project.clone();
+        let director_block = super::super::director_render(&mut director, source, Some("Alternative"), Some(1.1)).unwrap();
+        let ab_key = || block_key(&p, &ab, &ab_block).unwrap();
+        let director_key = || block_key(&p, &director, &director_block).unwrap();
+        let without_transcript = (ab_key(), director_key());
+        super::super::prepare_comparison_voice(&p, &ab, &ab_block, false, |paths, voice, lang| {
+            assert_eq!((voice, lang), ("Alternative", "ru"));
+            std::fs::write(paths.voices_dir.join("Alternative.txt"), "Проверяем").map_err(|err| err.to_string())
+        }).unwrap();
+        let after_preparation = (ab_key(), director_key());
+        assert_ne!(without_transcript.0, after_preparation.0);
+        assert_ne!(without_transcript.1, after_preparation.1);
+        super::super::prepare_comparison_voice(&p, &director, &director_block, false, super::super::ensure_clone_transcript).unwrap();
+        assert_eq!((ab_key(), director_key()), after_preparation);
+        std::fs::write(p.voices_dir.join("Alternative.txt"), "Изменили").unwrap();
+        assert_ne!(ab_key(), after_preparation.0);
+        assert_ne!(director_key(), after_preparation.1);
+        assert_eq!(block_key(&p, &project, source).unwrap(), before_source);
+    }
+
+    #[test]
+    fn comparison_qc_uses_the_words_the_chosen_reference_actually_synthesized() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths {
+            workspace: root.path().join("projects"),
+            repo_root: root.path().into(),
+            models_root: root.path().join("models"),
+            voices_dir: root.path().join("voices"),
+        };
+        let mut project = poem();
+        project.settings.lang = "en".into();
+        project.dictionary.push(crate::text::pron_dict::Entry {
+            id: "example".into(),
+            find: "Greet".into(),
+            say: "Hello".into(),
+            voice: "Narrator".into(),
+            ..Default::default()
+        });
+        let block = &mut project.chapters[0].blocks[1];
+        block.text = "Greet.".into();
+        let block = &project.chapters[0].blocks[1];
+        let mut take = Take { source: "director_candidate".into(), voice: "Alternative".into(),
+            text: block.text.clone(), spoken: "Welcome.".into(), ..Default::default() };
+        let check = |take: &Take| super::super::take_check_text(&p, &project, block, take).unwrap();
+        assert_eq!(check(&take), "Welcome.");
+        take.source = "ab".into();
+        assert_eq!(check(&take), "Welcome.");
+        take.spoken.clear();
+        assert_eq!(check(&take), "Hello.");
     }
 
     #[test]
@@ -355,6 +426,38 @@ mod tests {
         project.chapters[0].blocks[0].active = Some(2);
         project.chapters[0].blocks[1].active = None;
         assert!(link(&project).is_ok());
+    }
+
+    #[test]
+    fn an_edit_affecting_only_the_predecessor_makes_the_linked_take_stale() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths {
+            workspace: root.path().join("projects"),
+            repo_root: root.path().into(),
+            models_root: root.path().join("models"),
+            voices_dir: root.path().join("voices"),
+        };
+        let mut project = poem();
+        project.settings.lang = "en".into();
+        project.chapters[0].blocks[0].text = "Greet.".into();
+        project.chapters[0].blocks[0].takes[0].spoken = "Greet.".into();
+        project.chapters[0].blocks[1].text = "Farewell.".into();
+        project.chapters[0].blocks[1].match_previous = true;
+        for index in 0..2 {
+            let key = block_key(&p, &project, &project.chapters[0].blocks[index]).unwrap();
+            project.chapters[0].blocks[index].takes[0].key = key;
+        }
+        let key = super::super::keys(&p, &project)["b"].clone();
+        project.dictionary.push(crate::text::pron_dict::Entry {
+            id: "greeting".into(), find: "Greet".into(), say: "Hello".into(), ..Default::default()
+        });
+        let b = &project.chapters[0].blocks[1];
+        assert!(sp::previous_match(&project, b).is_some());
+        let changed = block_key(&p, &project, b).unwrap();
+        assert_ne!(key, changed);
+        assert_eq!(sp::status(&project, b, &changed), "stale");
+        assert_eq!(super::super::keys_cached(&p, &project)["b"], changed);
+        assert_eq!(super::super::keys_for_listing(&p, &project, &[])["b"], changed);
     }
 
     #[test]

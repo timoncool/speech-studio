@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Loader2, Pause, Play, Scale, X } from "lucide-react";
-import { engineOf, speechApi, voiceOf, type AbSide, type AbVote, type Block, type SpeechProject } from "../../lib/speech";
+import { activeTake, engineOf, speechApi, voiceOf, type AbSide, type AbVote, type Block, type SpeechProject } from "../../lib/speech";
 import { useEngines } from "../../lib/engines";
 import { CLOUD_ENGINE_NAMES } from "../../lib/cloudConsent";
 import { followJob } from "../../lib/followJob";
@@ -17,11 +17,31 @@ function blindOrder(): number[] {
   return Math.random() < 0.5 ? [0, 1] : [1, 0];
 }
 
-/** Two engines on one block, heard without their names: a take by each, played as variant 1 and 2 in an order drawn
- * at random; the one picked becomes the block's take, engine and voice, and the names are shown after the choice. */
+function winnerChange(project: SpeechProject, block: Block, side: AbSide): Partial<Block> | null {
+  const voice = side.voice ?? voiceOf(project, block);
+  const changesEngine = side.engine !== engineOf(project, block);
+  if (project.settings.one_voice && (changesEngine || voice !== voiceOf(project, block))) return null;
+  const resetReference = side.voice !== null || (!!block.match_previous && changesEngine);
+  if (resetReference && project.settings.continuation) {
+    const blocks = project.chapters.flatMap(chapter => chapter.blocks);
+    const before = blocks.slice(0, blocks.findIndex(b => b.id === block.id));
+    if (before.some(b => {
+      const take = activeTake(b);
+      return !b.hidden && voiceOf(project, b) === voice && take?.voice === (voice ?? "") && !take.alignment && !!take.spoken?.trim();
+    })) return null;
+  }
+  return {
+    ...(project.settings.one_voice ? {} : { engine: side.engine, voice: side.voice ?? block.voice }),
+    ...(resetReference ? { match_previous: false, own_ref: null } : {}),
+    active: side.take, pinned: null, error: null,
+    ...(block.review === "approved" ? { review: "", approved_take: null, approved_take_inferred: false } : {}),
+  };
+}
+
+/** The comparison reveals the two variants after the listener records a choice. */
 export default function EngineAB({ pid, project, block, onPick, onReload, onClose }: {
   pid: string; project: SpeechProject; block: Block;
-  onPick: (change: Partial<Block>) => void; onReload: () => Promise<void> | void; onClose: () => void;
+  onPick: (change: Partial<Block>) => void; onReload: () => Promise<unknown> | void; onClose: () => void;
 }) {
   const { t } = useTranslation();
   const engines = (useEngines() ?? []).filter((e) => !(e.id in CLOUD_ENGINE_NAMES) && !e.unavailable);
@@ -30,10 +50,12 @@ export default function EngineAB({ pid, project, block, onPick, onReload, onClos
   const [made, setMade] = useState<AbSide[] | null>(null);
   const [order, setOrder] = useState<number[]>([0, 1]);
   const [vote, setVote] = useState<AbVote | null>(null);
+  const [applied, setApplied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [playing, setPlaying] = useState<number | null>(null);
   const audio = useRef<HTMLAudioElement | null>(null);
+  const source = useRef<{ project: SpeechProject; block: Block } | null>(null);
   const stop = () => { audio.current?.pause(); audio.current = null; setPlaying(null); };
   const close = () => { stop(); onClose(); };
   useEscapeLayer(() => { if (!busy) close(); });
@@ -64,6 +86,7 @@ export default function EngineAB({ pid, project, block, onPick, onReload, onClos
     setBusy(true);
     setError(null);
     setVote(null);
+    source.current = { project, block };
     try {
       const r = (await followJob((await speechApi.ab(pid, block.id, shown)).job_id, "synth")) as { takes: number[] };
       await onReload();
@@ -85,10 +108,30 @@ export default function EngineAB({ pid, project, block, onPick, onReload, onClos
   const choose = (picked: number | null) => {
     if (!made) return;
     stop();
+    const before = source.current;
+    const chapter = block.match_previous && project.chapters.find(c => c.blocks.some(b => b.id === block.id));
+    const previous = chapter ? chapter.blocks.slice(0, chapter.blocks.findIndex(b => b.id === block.id)).reverse().find(b => !b.hidden) : undefined;
+    if (!before || !!before.block.match_previous !== !!block.match_previous ||
+      before.block.own_ref?.file !== block.own_ref?.file || before.block.own_ref?.text !== block.own_ref?.text ||
+      before.block.own_ref?.whole !== block.own_ref?.whole || engineOf(before.project, before.block) !== current ||
+      voiceOf(before.project, before.block) !== voiceOf(project, block) ||
+      before.project.settings.continuation !== project.settings.continuation ||
+      (before.block.lang || before.project.settings.lang) !== (block.lang || project.settings.lang) ||
+      made.some(side => {
+        const take = block.takes.find(take => take.n === side.take);
+        if (!take || take.source !== "ab" || take.engine?.split(":")[0] !== side.engine || take.text !== block.text || take.direction !== block.direction) return true;
+        return !!take.alignment && (take.alignment.block !== previous?.id || take.alignment.take !== previous?.active);
+      })) {
+      setError(t("directorReview.conflict"));
+      setMade(null);
+      return;
+    }
     const v: AbVote = { sides: made, picked };
     setVote(v);
     const ab = [...(block.ab ?? []), v];
-    onPick(picked === null ? { ab } : { ab, engine: made[picked].engine, voice: made[picked].voice ?? block.voice, active: made[picked].take });
+    const change = picked === null ? null : winnerChange(project, block, made[picked]);
+    setApplied(change !== null);
+    onPick({ ab, ...change });
   };
   const tally = useMemo(() => {
     const wins = new Map<string, number>();
@@ -151,7 +194,7 @@ export default function EngineAB({ pid, project, block, onPick, onReload, onClos
             {order.map((side, k) => (
               <p key={side} className={vote.picked === side ? "font-semibold" : "text-[var(--color-muted)]"}>{t("ab.reveal", { n: k + 1, engine: name(made[side].engine), voice: voiceName(made[side]) })}</p>
             ))}
-            <p>{vote.picked === null ? t("ab.keptTie") : t("ab.kept", { engine: name(made[vote.picked].engine) })}</p>
+            <p>{vote.picked === null ? t("ab.keptTie") : applied ? t("ab.kept", { engine: name(made[vote.picked].engine) }) : t("ab.keptSettings")}</p>
             <button onClick={() => { setMade(null); setVote(null); }} className="px-3 py-1.5 rounded-lg border border-[var(--color-border)] hover:border-[var(--color-accent)]">{t("ab.again")}</button>
           </div>
         )}

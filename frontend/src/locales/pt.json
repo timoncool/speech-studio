@@ -2658,7 +2658,7 @@
   "ab": {
     "open": "Comparar motores às cegas",
     "title": "Comparação de motores às cegas",
-    "hint": "Locutar o bloco com dois motores e comparar às cegas: as variantes tocam sem nome. A escolhida vira a tomada do bloco; os nomes aparecem depois.",
+    "hint": "Ouça duas versões do bloco e escolha a sua preferida. Os nomes dos motores e das vozes aparecem após a escolha.",
     "engineN": "Motor {{n}}",
     "voiceN": "Voz do motor {{n}}",
     "voiceAsBlock": "como o bloco",
@@ -2670,6 +2670,7 @@
     "reveal": "Variante {{n}}: {{engine}}, voz «{{voice}}»",
     "kept": "Agora o bloco é locutado por {{engine}}.",
     "keptTie": "O bloco fica como estava.",
+    "keptSettings": "Sua preferência foi registrada. Para aplicar esta versão, seria necessário mudar as configurações do projeto.",
     "again": "Comparar de novo",
     "tally": "Placar do projeto:",
     "ties": "sem diferença: {{n}}",

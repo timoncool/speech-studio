@@ -101,6 +101,30 @@ describe("the autoplay run's snapshot against the window's edits", () => {
     expect([...editsAfter(edits, 3)]).toContain("a");
   });
 
+  it("drops an obsolete linked take when playback overlaps a predecessor edit", () => {
+    const ready = { state: "ready" as const, key: "k1" };
+    const source = block("source", [take(1), take(2)]);
+    const linked = block("linked", [take(1)], { match_previous: true });
+    const hidden = block("hidden", [], { hidden: true });
+    const before = { ...project([source, hidden, linked]), status: { linked: ready } };
+    for (const blocks of [
+      [{ ...source, active: 1 }, hidden, linked],
+      [source, { ...hidden, hidden: false }, linked],
+      [hidden, linked],
+      [source, hidden, { ...linked, match_previous: false }],
+    ]) {
+      const after = { ...project(blocks), status: before.status };
+      const changes = changedBlocks(before, after);
+      expect(changes).toContain("linked");
+      expect(withLiveBlocks(before, after, changes).status?.linked.state).toBe("stale");
+    }
+    const heard = { ...linked, takes: [take(2)], active: 2 };
+    const after = { ...project([{ ...source, active: 1 }, heard]), status: { linked: { ...ready, key: "k2" } } };
+    expect(withLiveBlocks(before, after, changedBlocks(before, after)).status?.linked.state).toBe("ready");
+    const approved = { ...project([{ ...source, active: 1 }, { ...linked, review: "approved" as const }]), status: before.status };
+    expect(withLiveBlocks(before, approved, changedBlocks(before, approved)).status?.linked.state).toBe("ready");
+  });
+
   it("drops a block the window deleted from the reconciled model", () => {
     const snapshot = project([block("a", [take(1)]), block("b", [take(1)]), block("c", [take(1)])]);
     const live = project([block("a", [take(1)]), block("c", [take(1)])]);

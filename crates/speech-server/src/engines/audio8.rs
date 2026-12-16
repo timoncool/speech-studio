@@ -9,9 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use acpp_server::asset::Build;
 use acpp_server::{AcppError, Backend, Flow, Server, SpeechRequest, VoiceRef};
 use serde_json::{Map, Value};
+
+use crate::engines::acpp::{self, TtsClient};
 
 /// The folder of the weights inside the models root.
 pub const DIR: &str = "audio8";
@@ -53,11 +54,8 @@ pub fn installed(models_root: &Path) -> bool {
 
 /// Audio8 TTS on the audio.cpp server; dropping it frees its memory there.
 pub struct Model {
-    server: Arc<Server>,
+    client: TtsClient,
     repo_root: PathBuf,
-    rate: u32,
-    build: Build,
-    base: String,
     streams_codec_frames: bool,
     /// The token of the phrase in flight: a cancelled phrase keeps its own token, so a later phrase cannot clear it.
     cancel: std::sync::Mutex<Arc<AtomicBool>>,
@@ -70,29 +68,28 @@ impl Model {
         if !gguf.is_file() {
             return Err(t!("render-audio8-model-missing", path = gguf.display().to_string()));
         }
-        let build = crate::engines::acpp::build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
-        let server = crate::engines::acpp::server(repo_root, models_root, build, crate::engines::acpp::AUDIO8)?;
-        let rate = server.speech_rate(crate::engines::acpp::AUDIO8).map_err(|e| crate::engines::acpp::localize(&e))?;
-        let base = crate::engines::acpp::loopback_base(&server)?;
-        let _gate = crate::engines::acpp::one_at_a_time(crate::engines::acpp::backend_key(build.backend()));
-        let models: Value = reqwest::blocking::Client::builder().no_proxy().timeout(Duration::from_secs(10)).build()
-            .and_then(|client| client.get(format!("{base}/v1/models?include_params=true")).send())
-            .and_then(reqwest::blocking::Response::error_for_status)
-            .and_then(reqwest::blocking::Response::json)
-            .map_err(|e| format!("audiocpp_server model options: {e}"))?;
-        let streams_codec_frames = supports_codec_stream(&models)?;
+        let build = acpp::build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
+        let (client, streams_codec_frames) = TtsClient::open(repo_root, models_root, build, acpp::AUDIO8, Some(&gguf), |server| {
+            let base = acpp::loopback_base(server)?;
+            let models: Value = reqwest::blocking::Client::builder().no_proxy().timeout(Duration::from_secs(10)).build()
+                .and_then(|client| client.get(format!("{base}/v1/models?include_params=true")).send())
+                .and_then(reqwest::blocking::Response::error_for_status)
+                .and_then(reqwest::blocking::Response::json)
+                .map_err(|e| format!("audiocpp_server model options: {e}"))?;
+            supports_codec_stream(&models)
+        })?;
         if !streams_codec_frames {
             tracing::info!("Audio8 serves complete WAV phrases on this audio.cpp build");
         }
-        Ok(Model { server, repo_root: repo_root.to_path_buf(), rate, build, base, streams_codec_frames, cancel: std::sync::Mutex::new(Arc::new(AtomicBool::new(false))) })
+        Ok(Model { client, repo_root: repo_root.to_path_buf(), streams_codec_frames, cancel: std::sync::Mutex::new(Arc::new(AtomicBool::new(false))) })
     }
 
     pub fn backend(&self) -> Backend {
-        self.server.config().backend
+        self.client.connection().backend()
     }
 
     pub fn sample_rate(&self) -> u32 {
-        self.rate
+        self.client.rate()
     }
 
     /// Stops the phrase being spoken at its next piece.
@@ -115,16 +112,16 @@ impl Model {
             voice_ref: Some(VoiceRef::Path(prepared.clone())), reference_text: reference_text.map(str::to_string),
             language: language.map(str::to_string), options, stall: PHRASE_TIMEOUT,
         };
-        let url = format!("{}/v1/audio/speech", self.base);
         let streaming = self.streams_codec_frames;
         let cancel = token.clone();
-        let build_key = crate::engines::acpp::backend_key(self.build.backend()).to_string();
-        let server = self.server.clone();
-        let rate = self.rate;
+        let build_key = acpp::backend_key(self.backend());
+        let connection = self.client.connection().clone();
+        let rate = self.sample_rate();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let result = (|| {
-                let _speaking = crate::engines::acpp::one_at_a_time_or_cancel(&build_key, &cancel)?;
+                let speaking = acpp::one_at_a_time_or_cancel(build_key, &cancel)?;
+                let server = connection.under_gate(&speaking)?;
                 if streaming {
                     request.options.insert(STREAM_OPTION.into(), Value::from(FRAMES_PER_PIECE));
                     let mut emit = |samples: &[f32]| {
@@ -132,6 +129,7 @@ impl Model {
                     };
                     Self::ask_stream(&server, &request, &cancel, &mut emit)?;
                 } else {
+                    let url = format!("{}/v1/audio/speech", acpp::loopback_base(&server)?);
                     let mut body = serde_json::json!({
                         "model": request.model, "input": request.input, "response_format": "wav",
                         "voice_ref": { "type": "path", "path": prepared.to_string_lossy() }, "options": request.options,
@@ -187,14 +185,13 @@ impl Model {
     }
 
     fn ask_wav(server: &Server, url: &str, body: &Value, cancel: &AtomicBool) -> Result<Vec<f32>, String> {
-        let client = reqwest::blocking::Client::builder().no_proxy().timeout(PHRASE_TIMEOUT).build()
-            .map_err(|e| format!("HTTP client: {e}"))?;
         let mut attempt = 1;
         loop {
             if cancel.load(Ordering::SeqCst) {
                 return Err(crate::jobs::CANCELLED.to_string());
             }
-            match Self::ask(&client, url, body) {
+            match acpp::request_wav(url, body, PHRASE_TIMEOUT, cancel) {
+                Err(e) if e == crate::jobs::CANCELLED => return Err(e),
                 Ok(samples) => return Ok(samples),
                 Err(e) if attempt >= ATTEMPTS || server.check_alive().is_err() => return Err(e),
                 Err(e) => tracing::warn!("audiocpp_server Audio8 WAV request failed ({e}); attempt {attempt} of {ATTEMPTS}"),
@@ -203,19 +200,7 @@ impl Model {
         }
     }
 
-    /// One request for the whole phrase: the WAV the server answers, as mono samples in the model's own rate.
-    fn ask(client: &reqwest::blocking::Client, url: &str, body: &Value) -> Result<Vec<f32>, String> {
-        let answer = client.post(url).json(body).send().map_err(|e| format!("audiocpp_server speech: {e}"))?;
-        let status = answer.status();
-        let bytes = answer.bytes().map_err(|e| format!("audiocpp_server stream: {e}"))?;
-        if !status.is_success() {
-            return Err(format!("audiocpp_server answered {status}: {}", String::from_utf8_lossy(&bytes[..bytes.len().min(300)])));
-        }
-        let mut file = tempfile::Builder::new().prefix("audio8-").suffix(".wav").tempfile().map_err(|e| e.to_string())?;
-        std::io::Write::write_all(&mut file, &bytes).map_err(|e| e.to_string())?;
-        let (samples, _) = crate::audio::wavio::read_mono_f32(file.path())?;
-        Ok(samples)
-    }
+
 }
 
 fn supports_codec_stream(models: &Value) -> Result<bool, String> {
@@ -223,14 +208,6 @@ fn supports_codec_stream(models: &Value) -> Result<bool, String> {
         .and_then(|entries| entries.iter().find(|entry| entry["id"] == crate::engines::acpp::AUDIO8))
         .ok_or_else(|| "audiocpp_server did not list the configured Audio8 model".to_string())?;
     Ok(audio8["params"].as_array().is_some_and(|params| params.iter().any(|entry| entry["name"] == STREAM_OPTION)))
-}
-
-impl Drop for Model {
-    fn drop(&mut self) {
-        // A detached worker can still hold the gate of this build: unloading on this thread would block the TTS host, so
-        // the request waits for the gate in a thread of its own.
-        crate::engines::acpp::defer_unload(self.server.clone(), &[crate::engines::acpp::AUDIO8]);
-    }
 }
 
 #[cfg(test)]

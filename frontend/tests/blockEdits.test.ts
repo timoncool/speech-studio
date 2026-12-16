@@ -93,8 +93,8 @@ describe("editing the blocks of a project", () => {
     expect(p.chapters[0].blocks[1].voice).toBe("New voice");
   });
 
-  it("duplicates a block after its original without its takes or review", () => {
-    const src = { ...emptyBlock("a", "Анна", "Раз"), voice: "Анна", takes: [{ n: 1 } as never], active: 1, approved_take: 1, review: "approved" as const };
+  it("duplicates a block after its original without its takes, review or predecessor link", () => {
+    const src = { ...emptyBlock("a", "Анна", "Раз"), voice: "Анна", takes: [{ n: 1 } as never], active: 1, approved_take: 1, review: "approved" as const, match_previous: true };
     const p = project([src, emptyBlock("b", "Анна", "Два")]);
     const made = duplicateBlocks(p, ["a"], () => "copy");
     expect(made).toEqual(["copy"]);
@@ -102,6 +102,8 @@ describe("editing the blocks of a project", () => {
     const copy = p.chapters[0].blocks[1];
     expect([copy.text, copy.voice, copy.takes, copy.active, copy.pinned, copy.review]).toEqual(["Раз", "Анна", [], null, null, undefined]);
     expect(copy.approved_take).toBeUndefined();
+    expect(copy.match_previous).toBe(false);
+    expect(p.chapters[0].blocks[0].match_previous).toBe(true);
   });
 
   it("duplicates a block after its original without its takes or review", () => {

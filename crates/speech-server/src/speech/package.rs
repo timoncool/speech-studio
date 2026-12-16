@@ -92,7 +92,7 @@ pub fn voices_of(project: &SpeechProject) -> Vec<String> {
 
 /// A library voice keeps the same identity when copied or renamed in another library.
 fn portable_voice_tag(voices: &Path, name: Option<&str>) -> super::preparation::VoiceTags {
-    super::preparation::VoiceTags::exact(portable_identity(voices, name))
+    super::preparation::VoiceTags::portable(portable_identity(voices, name))
 }
 
 fn portable_identity(voices: &Path, name: Option<&str>) -> String {
@@ -107,6 +107,40 @@ fn portable_identity(voices: &Path, name: Option<&str>) -> String {
         };
     }
     crate::speech::voice_tag(voices, name)
+}
+
+fn restore_take_keys(p: &SpeechPaths, project: &mut SpeechProject, archived: &BTreeMap<String, TakeKey>) {
+    let portable = super::jobs::keys_with_portable_voice_tag(p, project, portable_voice_tag);
+    let current = super::jobs::keys(p, project);
+    let restore = |block: &mut sp::Block, key: &TakeKey, current: &String| {
+        if let Some(error) = block.error.as_mut().filter(|error| error.key == key.original) {
+            error.key.clone_from(current);
+        }
+        for take in block.takes.iter_mut().filter(|take| take.key == key.original) {
+            take.key.clone_from(current);
+        }
+    };
+    let legacy = project.blocks().any(|b| b.match_previous && archived.get(&b.id).is_some_and(|key| portable[&b.id] != key.portable))
+        .then(|| super::jobs::keys_with_portable_voice_tag(p, project, |voices, name| super::preparation::VoiceTags::exact(portable_identity(voices, name))));
+    for b in project.chapters.iter_mut().flat_map(|c| &mut c.blocks).filter(|b| !b.match_previous) {
+        if let Some(key) = archived.get(&b.id).filter(|key| portable[&b.id] == key.portable) {
+            restore(b, key, &current[&b.id]);
+        }
+    }
+    if !project.blocks().any(|b| b.match_previous && archived.contains_key(&b.id)) {
+        return;
+    }
+    // Linked take keys include the predecessor's now-restored key.
+    let current = super::jobs::keys(p, project);
+    let eligible: BTreeSet<_> = sp::continuation_index(project).into_iter()
+        .filter(|(_, (left, take))| take.key == current[&left.id])
+        .map(|(id, _)| id.to_owned())
+        .collect();
+    for b in project.chapters.iter_mut().flat_map(|c| &mut c.blocks).filter(|b| b.match_previous && eligible.contains(&b.id)) {
+        if let Some(key) = archived.get(&b.id).filter(|key| portable[&b.id] == key.portable || legacy.as_ref().is_some_and(|keys| keys[&b.id] == key.portable)) {
+            restore(b, key, &current[&b.id]);
+        }
+    }
 }
 
 fn safe_asset_name(name: &str) -> bool {
@@ -158,7 +192,7 @@ pub fn pack(p: &SpeechPaths, pid: &str, with_audio: bool) -> Result<(String, u64
     if with_audio {
         let takes = project_dir.join("takes");
         let current = super::jobs::keys(p, &project);
-        let portable = super::jobs::keys_with_voice_tag(p, &project, portable_voice_tag);
+        let portable = super::jobs::keys_with_portable_voice_tag(p, &project, portable_voice_tag);
         for b in project.blocks() {
             let original = &current[&b.id];
             if b.takes.iter().any(|t| t.key == *original) && *original != portable[&b.id] {
@@ -274,21 +308,7 @@ pub fn unpack(p: &SpeechPaths, bytes: &[u8]) -> Result<(String, Vec<String>), St
         }
     }
     if !manifest.take_keys.is_empty() {
-        let portable = super::jobs::keys_with_voice_tag(p, &project, portable_voice_tag);
-        let current = super::jobs::keys(p, &project);
-        for c in &mut project.chapters {
-            for b in &mut c.blocks {
-                let Some(key) = manifest.take_keys.get(&b.id) else { continue };
-                if portable[&b.id] == key.portable {
-                    if let Some(error) = b.error.as_mut().filter(|error| error.key == key.original) {
-                        error.key.clone_from(&current[&b.id]);
-                    }
-                    for take in b.takes.iter_mut().filter(|take| take.key == key.original) {
-                        take.key.clone_from(&current[&b.id]);
-                    }
-                }
-            }
-        }
+        restore_take_keys(p, &mut project, &manifest.take_keys);
     }
     let pid = sp::new_id();
     let project_dir = p.workspace.join(&pid);

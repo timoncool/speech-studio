@@ -1326,6 +1326,7 @@ director-review-context-long = La comparación con las frases vecinas supera cin
 speech-fragment-shared-word = La comprobación oyó los caracteres seleccionados como una sola palabra: selecciona la palabra entera.
 speech-fragment-context = La lectura de la frase depende del texto que la rodea: vuelve a locutar el bloque entero.
 speech-fragment-stale = La toma se locutó para otro texto: vuelve a locutar el bloque primero.
+speech-take-limit = Se ha alcanzado el límite de numeración de tomas de este bloque.
 speech-fragment-edited = El bloque cambió en otra ventana mientras se locutaba la frase: no se cambió nada. Vuelve a locutar la frase.
 
 llm-unreachable = no hay conexión con { $host }: comprueba la conexión a internet o configura un proxy en Ajustes → Red ({ $error })

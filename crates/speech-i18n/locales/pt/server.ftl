@@ -1326,6 +1326,7 @@ director-review-context-long = A comparação com as falas vizinhas passa de cin
 speech-fragment-shared-word = A verificação ouviu os caracteres selecionados como uma só palavra: selecione a palavra inteira.
 speech-fragment-context = A leitura da frase depende do texto à sua volta: narre o bloco inteiro novamente.
 speech-fragment-stale = A tomada foi narrada para outro texto: narre o bloco de novo primeiro.
+speech-take-limit = Foi atingido o limite de numeração de tomadas deste bloco.
 speech-fragment-edited = O bloco mudou noutra janela enquanto a frase era narrada: nada foi alterado. Narre a frase de novo.
 
 llm-unreachable = sem conexão com { $host }: verifique a conexão com a internet ou defina um proxy em Configurações → Rede ({ $error })

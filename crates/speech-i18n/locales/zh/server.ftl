@@ -1125,6 +1125,7 @@ director-review-context-long = 含相邻台词的对比超过五分钟。请改�
 speech-fragment-shared-word = 检查把所选字符听成一个词：请选择整个词。
 speech-fragment-context = 短语的读法取决于区块前后的文字：请整块重新配音。
 speech-fragment-stale = 该配音是为另一段文本录制的：请先重新为该块配音。
+speech-take-limit = 此文本块的录音版本编号已达上限。
 speech-fragment-edited = 短语配音期间，块在另一个窗口中被修改：未做任何更改。请重新为短语配音。
 
 llm-unreachable = 无法连接 { $host }：请检查网络连接，或在“设置 → 网络”中设置代理（{ $error }）
