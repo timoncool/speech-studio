@@ -22,7 +22,7 @@ export type QcCheck = { text_checked: boolean; wer: number; words: number; inser
   timed?: [string, number, number][] };
 /** A word the check found said otherwise: missed (`deleted`), extra (`inserted`) or another (`substituted`), as the server compared them. */
 export type WordOp = { op: "same" | "inserted" | "deleted" | "substituted"; expected: string | null; heard: string | null };
-export type QcNote = "loud" | "quiet" | "pause_noise" | "listen" | "too_long" | "too_short" | "edge" | "long_pause" | "little_speech" | "audio_repeat";
+export type QcNote = "unsupported_language" | "loud" | "quiet" | "pause_noise" | "listen" | "too_long" | "too_short" | "edge" | "long_pause" | "little_speech" | "audio_repeat";
 export type QcIssue = "tail" | "stretched" | "gap" | "repeat" | "noise" | "garbled" | "runaway" | "cutoff" | "silence" | "hum" | "clipping" | "whistle" | "click";
 export type QcSettings = { asr_check: boolean; strictness: "strict" | "normal" | "lenient"; takes: number; similarity: boolean; heuristics?: string[] };
 /** The checks of a take's sound (Game Dub's on Google takes), in the order the settings list them; the last two are costly. */

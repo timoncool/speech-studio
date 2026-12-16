@@ -709,10 +709,29 @@ pub struct Synth {
 }
 
 fn drama_prompt(text: String, direction: Option<&str>) -> String {
-    match direction.map(str::trim).filter(|d| !d.is_empty()) {
-        Some(direction) => format!("[{direction}] {text}"),
-        None => text,
+    let Some(direction) = direction else { return text };
+    // Drama splits sentences even inside [...] and synthesizes a detached direction as its own utterance.
+    // Keep decimal points and abbreviations inside words, but never pass a sentence boundary in the cue.
+    let mut cue = String::new();
+    let mut chars = direction.chars().peekable();
+    let mut boundary = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '.' if chars.peek().is_some_and(|next| next.is_alphanumeric()) && cue.ends_with(char::is_alphanumeric) => cue.push(c),
+            '.' | '!' | '?' | '。' | '！' | '？' | '\n' | '\r' => boundary = true,
+            '[' | ']' => {}
+            _ if c.is_whitespace() && boundary => {}
+            _ => {
+                if boundary && !cue.trim().is_empty() {
+                    cue.push_str(", ");
+                }
+                boundary = false;
+                cue.push(c);
+            }
+        }
     }
+    let cue = cue.trim();
+    if cue.chars().any(char::is_alphanumeric) { format!("[{cue}] {text}") } else { text }
 }
 
 pub struct Request<'a> {
@@ -829,7 +848,10 @@ fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<cra
                         }
                         _ => e.speak(&t, &rw, rt, &dp),
                     };
-                    spoken.map(|a| (a, sr as i32)).map_err(|err| match err {
+                    spoken.map(|mut a| {
+                        crate::audio::trim::cap_silent_edges(&mut a, sr);
+                        (a, sr as i32)
+                    }).map_err(|err| match err {
                         drama::DramaError::Cancelled => crate::jobs::CANCELLED.to_string(),
                         other => other.to_string(),
                     })
@@ -894,7 +916,7 @@ fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<cra
             phrase_count = context.phrase_count, chars = context.chars, expected_secs = context.expected_secs,
             deadline_secs = timeout.as_secs(), elapsed_secs = started.elapsed().as_secs_f64(),
             first_phrase_guard = context.cold_start, attempt = context.attempt, attempts = context.attempts,
-            job_cancelled = cancelled, outcome = "worker_ended_without_result", "voicing guard deadline exceeded"
+            job_cancelled = cancelled, outcome = "worker_ended_without_result", "voicing worker ended without a result"
         );
         return Err(t!("render-synth-thread-ended"));
     }
@@ -903,19 +925,17 @@ fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<cra
         (Some(status), Err(mpsc::RecvTimeoutError::Timeout)) => DramaWorkerLease::mark_stuck(&DRAMA_WORKERS, status),
         _ => false,
     };
-    let outcome = if native_stuck {
-        "native_worker_stuck"
-    } else if cancelled {
-        "cancelled_worker_returned"
-    } else {
-        "timed_out_worker_returned"
-    };
+    if cancelled && !native_stuck {
+        tracing::debug!(engine = engine.name(), operation = context.operation, "voicing cancelled");
+        return Err(crate::jobs::CANCELLED.to_string());
+    }
+    let outcome = if native_stuck { "native_worker_stuck" } else { "timed_out_worker_returned" };
     tracing::warn!(
         engine = engine.name(), operation = context.operation, phrase_index = context.phrase_index,
         phrase_count = context.phrase_count, chars = context.chars, expected_secs = context.expected_secs,
         deadline_secs = timeout.as_secs(), elapsed_secs = started.elapsed().as_secs_f64(),
         first_phrase_guard = context.cold_start, attempt = context.attempt, attempts = context.attempts,
-        job_cancelled = cancelled, outcome, "voicing guard deadline exceeded"
+        job_cancelled = cancelled, outcome, "{}", if cancelled { "voicing worker did not stop after cancellation" } else { "voicing guard deadline exceeded" }
     );
     if stuck {
         unload();
@@ -923,8 +943,6 @@ fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<cra
     } else if native_stuck {
         unload();
         Err(format!("{ENGINE_STUCK}: {}", t!("render-engine-stuck", engine = engine.name(), seconds = started.elapsed().as_secs())))
-    } else if cancelled {
-        Err(crate::jobs::CANCELLED.to_string())
     } else {
         Err(t!("render-synth-timeout", engine = engine.name(), seconds = timeout.as_secs()))
     }
@@ -1125,10 +1143,23 @@ mod tests {
     }
 
     #[test]
+    fn drama_never_sends_a_direction_as_a_separate_sentence() {
+        let line = "Но ты всё же подумай,";
+        assert_eq!(drama_prompt(line.into(), Some("Спокойно, разговорно, без нажима.")), "[Спокойно, разговорно, без нажима] Но ты всё же подумай,");
+        for end in [".", "?!", "...", "。", "！", "？", "\r\n"] {
+            let cue = format!("[Quiet{end} Slowly{end}]");
+            assert_eq!(drama_prompt("What?! Yes.".into(), Some(&cue)), "[Quiet, Slowly] What?! Yes.");
+        }
+        assert_eq!(drama_prompt("好！".into(), Some("轻声。慢一点！")), "[轻声, 慢一点] 好！");
+        assert_eq!(drama_prompt(line.into(), Some("1.2x.")), "[1.2x] Но ты всё же подумай,");
+        assert_eq!(drama_prompt(line.into(), Some("...?!")), line);
+    }
+
+    #[test]
     fn drama_direction_is_prompt_only() {
         let text = "Точка отсчёта.";
         let prompt = drama_prompt(text.into(), Some(" Спокойно, ровно, в умеренном темпе. "));
-        assert_eq!(prompt, "[Спокойно, ровно, в умеренном темпе.] Точка отсчёта.");
+        assert_eq!(prompt, "[Спокойно, ровно, в умеренном темпе] Точка отсчёта.");
         assert_eq!(drama_prompt(text.into(), Some("  ")), text);
         assert_eq!(drama_prompt("[смех] Да".into(), None), "[смех] Да");
         let count = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();

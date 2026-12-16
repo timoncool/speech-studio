@@ -8,6 +8,18 @@ fn selection(root: &Path, value: serde_json::Value) -> std::path::PathBuf {
 }
 
 #[test]
+fn mixed_book_does_not_require_german_support_for_an_optional_gigaam_check() {
+    let root = tempfile::tempdir().unwrap();
+    let models = selection(root.path(), json!({"asr_engine":"gigaam","asr":"v4","asr_backend":"cpu"}));
+    assert!(supports_optional_check(root.path(), &models, "ru"));
+    assert!(supports_optional_check(root.path(), &models, "auto"));
+    assert!(!supports_optional_check(root.path(), &models, "de"));
+    assert!(choice(root.path(), &models, "de", "block").is_err());
+    selection(root.path(), json!({"asr_engine":"parakeet","asr":"v3","asr_backend":"cpu"}));
+    assert!(supports_optional_check(root.path(), &models, "de"));
+}
+
+#[test]
 fn asr_preparation_uses_its_stage_backend_instead_of_other_stages() {
     let root = tempfile::tempdir().unwrap();
     let models = selection(

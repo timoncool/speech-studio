@@ -1,3 +1,4 @@
+import type { TFunction } from "i18next";
 import { RotateCcw, Star } from "lucide-react";
 import { DURATIONS, NO_FILTER, narrowed, type VoiceFilter, type VoiceSort } from "../../lib/voiceFilter";
 
@@ -17,7 +18,7 @@ export default function VoiceFilterBar({ filter, onChange, languages, langLabel,
   favorites?: boolean;
   shown: number;
   total: number;
-  t: (key: string, options?: Record<string, unknown>) => string;
+  t: TFunction;
 }) {
   const set = (patch: Partial<VoiceFilter>) => onChange({ ...filter, ...patch });
   const seg = (on: boolean) => `px-2.5 py-1.5 ${on ? "bg-[var(--color-accent)] text-[var(--color-on-accent)]" : "text-[var(--color-muted)] hover:text-[var(--color-text)]"}`;

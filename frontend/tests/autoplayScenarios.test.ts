@@ -563,8 +563,8 @@ describe("#68 the readiness poll, the run's end and what is never played or save
     expect(run.ended).toBe(true);
     expect(playbackModel(null, live)).toBe(live);
     expect(dropSkipped(["b", "c"], (id) => id === "b" || id === "c")).toEqual([]);
-    // With the run over the editor's copy is the model again: the block that sounded and the unvoiced one.
-    expect(run.timeline().entries.map((e) => e.id)).toEqual(["a", "c"]);
+    // The editor retains the pending block, but its audio timeline ends with the last ready take.
+    expect(run.timeline().entries.map((e) => e.id)).toEqual(["a"]);
   });
 
   it("never mutates the run's read snapshot and never plays a block the window deleted", () => {

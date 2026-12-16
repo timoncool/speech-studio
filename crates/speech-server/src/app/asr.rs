@@ -88,6 +88,18 @@ pub fn transcribe(repo_root: &Path, models_root: &Path, audio: &Path, lang: &str
     run(&choice, models_root, audio, if lang == "auto" { "" } else { lang })
 }
 
+/// Optional acoustic checks can ask for a transcript. An unsupported language needs a listening
+/// note instead of aborting the entire book. Required ASR and runtime failures remain strict.
+pub(crate) fn supports_optional_check(repo_root: &Path, models_root: &Path, lang: &str) -> bool {
+    if lang.is_empty() || lang == "auto" {
+        return true;
+    }
+    let selection = crate::engines::models::load_selection(models_root);
+    let engine = selection.get("asr_engine").and_then(serde_json::Value::as_str).unwrap_or_default();
+    crate::engines::models::resolve_asr_choice(repo_root, models_root, &selection).knows(lang)
+        || (matches!(engine, "" | "parakeet") && crate::engines::acpp::crisperwhisper_installed(models_root))
+}
+
 /// The recogniser for `lang`: the one chosen in the settings, Whisper for a language it does not know.
 pub fn choice(repo_root: &Path, models_root: &Path, lang: &str, what: &str) -> Result<crate::engines::models::AsrChoice, String> {
     choice_of(repo_root, models_root, lang, what, "")

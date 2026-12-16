@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { ArrowDown, ArrowUp, AudioLines, ChevronDown, Combine, Eye, EyeOff, GripVertical, Loader2, Pause, Pin, Play, Plus, RefreshCw, Scale, Scissors, SlidersHorizontal, SpellCheck, Square, Trash2, X } from "lucide-react";
-import { activeTake, cueTime, MARKERS, speechApi, VOICE_FX, withCase, type Block, type BlockState, type Marker, type QcCheck, type SpeechParams, type StressWord, type Take } from "../../lib/speech";
+import { activeTake, cueTime, MARKERS, speechApi, withCase, type Block, type BlockState, type Marker, type QcCheck, type SpeechParams, type StressWord, type Take } from "../../lib/speech";
 import { askCloneTerms } from "../../lib/cloudConsent";
 import { named } from "../../lib/a11y";
 import { cancelRowRelease, registerRowPanel, rowHoldsFocus, scheduleRowRelease } from "../../lib/rowRetention";
@@ -14,7 +14,8 @@ import { targetReferenceLanguage } from "../../lib/voices";
 import OwnParams from "./OwnParams";
 import { LANG_CHOICES } from "./langs";
 import EngineSelect from "./EngineSelect";
-import TagPalette, { type TagPlace } from "./TagPalette";
+import TagPalette from "./TagPalette";
+import BlockVoiceFx from "./BlockVoiceFx";
 import { useEngines } from "../../lib/engines";
 import PrepareView from "./PrepareView";
 import RefTrim from "../voices/RefTrim";
@@ -212,13 +213,6 @@ function RetakeNote({ take, busy, onRun }: { take: Take; busy: boolean; onRun: (
   );
 }
 
-/** Where the sentence holding `cursor` starts: after the last sentence end or line break before it, its tags kept. */
-function sentenceStart(value: string, cursor: number): number {
-  let start = 0;
-  for (const m of value.slice(0, cursor).matchAll(/[.!?…]+["»”)]*\s+|\n+/g)) start = (m.index ?? 0) + m[0].length;
-  return start;
-}
-
 export default function BlockRow({ pid, engine, projectEngine, projectLang, speakerEngine, voice, block, index, state, fit, rendering, playing, playingTake, playhead, simple, variants, inheritedParams, tint, stressing, doubts, selected, selecting, open, side, a, found = null, foundHere = false }: {
   /** The project search's pattern, highlighted in the text; foundHere: the block the search last went to. */
   found?: RegExp | null;
@@ -273,28 +267,6 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
   const take = activeTake(block);
   const sounding = (playingTake != null ? block.takes.find((tk) => tk.n === playingTake) : null) ?? take;
   const reading = useSpokenWord(playhead, block.text, sounding, playing);
-  const insertTag = (tag: string, place: TagPlace) => {
-    const el = text.current;
-    const value = el?.value ?? block.text;
-    const cursor = el?.selectionStart ?? value.length;
-    const at = place === "sentence" ? sentenceStart(value, cursor) : cursor;
-    const before = value.slice(0, at);
-    const after = value.slice(at).trimStart();
-    const gap = before && !/\s$/.test(before) ? " " : "";
-    a.setText(place === "inline" ? `${before}${gap}${tag} ${after}`.trimEnd() : `${before}${gap}${tag}${after}`);
-  };
-  const wrapTag = (open: string, close: string) => {
-    const el = text.current;
-    const value = el?.value ?? block.text;
-    const from = el?.selectionStart ?? value.length;
-    const to = el?.selectionEnd ?? from;
-    a.setText(`${value.slice(0, from)}${open}${value.slice(from, to)}${close}${value.slice(to)}`);
-  };
-  const rateTag = (tag: string) => {
-    const el = text.current;
-    if (el && el.selectionEnd > el.selectionStart && tag !== "[rate:1]") wrapTag(tag, "[rate:1]");
-    else insertTag(tag, "inline");
-  };
   const caps = useEngines()?.find((e) => e.id === engine);
   const shown: BlockState | "rendering" = rendering ? "rendering" : state;
   const icon = "p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-30";
@@ -324,14 +296,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
             {LANG_CHOICES.filter((l) => l !== "auto").map((l) => <option key={l} value={l}>{l.toUpperCase()}</option>)}
           </select>
         </label>
-        <label className="text-[11px] text-[var(--color-muted)]">{t("speech.voiceFx")} <Hint text={t("hint.voiceFx")} />
-          <select value={block.fx ?? ""} onChange={(e) => a.patch({ fx: e.target.value })} aria-label={t("speech.voiceFx")}
-            className="mt-1 w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]">
-            <option value="">{t("speech.voiceFxAsSpeaker")}</option>
-            <option value="none">{t("speech.voiceFx_none")}</option>
-            {VOICE_FX.map((f) => <option key={f} value={f}>{t(`speech.voiceFx_${f}`)}</option>)}
-          </select>
-        </label>
+        <BlockVoiceFx value={block.fx} onChange={(fx) => a.patch({ fx })} />
         <label className="text-[11px] text-[var(--color-muted)]">{t("speech.pauseAfter")} <Hint text={t("hint.pauseAfter")} />
           <input type="number" step={50} min={-2000} max={10000} value={block.pause_ms ?? ""} placeholder={t("speech.pauseAuto")}
             onChange={(e) => a.patch({ pause_ms: e.target.value === "" ? null : Math.max(-2000, Math.min(10000, Number(e.target.value))) })}
@@ -413,7 +378,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
       </details>
       <details className="rounded-md border border-[var(--color-border)] px-2 py-1.5">
         <summary className="cursor-pointer text-[11px] text-[var(--color-muted)]">{t("speech.tagsTitle")} <Hint text={t("hint.tags")} /></summary>
-        <div className="mt-2"><TagPalette engine={engine} onInsert={insertTag} onWrap={wrapTag} onRate={rateTag} /></div>
+        <div className="mt-2"><TagPalette engine={engine} input={text} onChange={a.setText} /></div>
       </details>
       </>}
       <div className="flex flex-wrap gap-1">

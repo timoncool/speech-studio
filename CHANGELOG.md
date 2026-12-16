@@ -8,6 +8,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Added
 
+- **Block delivery** — right-click a block to edit its delivery instructions, tone, expression tags, pauses, tempo and playback effect together.
+- **Continuous playback** follows the project order from the player or a row. It skips missing, hidden and outdated takes without starting synthesis.
 - **Custom Higgs voices from LoRA** can be merged offline in Settings → Models → Voice · TTS, through MCP (`higgs_lora_merge`) or with [voice-merge](docs/CUSTOM-VOICE-LORA.md). Choose Q8_0, Q6_K or Q4_K_M, track progress, cancel or apply the new model after completion. Speech Studio detects replaced weights and reports missing custom models.
 - **Voice previews** play the selected library sample directly from project and cast selectors.
 - **Voice pairing** ranks filtered library voices by pitch and timbre, with optional local Jev comparisons. Choose a close match or a complementary voice for dialogue and audition the results without generating speech.
@@ -21,6 +23,13 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Chapter filenames** retain the chapter’s position in the book when exporting a single chapter with numbering enabled.
+- **ACX chapter export** accounts for quiet passages when setting the file’s average level and keeps block timestamps aligned with subtitles after the opening room tone.
+- **Mixed-language books** keep their audio and similarity checks when an optional transcript would require an unsupported language. The affected take is marked for listening. Explicit recognition still reports unsupported languages.
+- **Project voicing progress** reconnects after a window reload and shows the number of voiced blocks across the entire project, including takes with quality warnings.
+- **Continuous playback** now includes active takes with quality errors in the queue and on the timeline. The quality warning stays visible and listening does not trigger a retake.
+- **Quality checks on trimmed takes** now recognize speech and compare the voice only within the kept audio. Word times stay aligned with the original recording for edits and subtitles.
+- **Drama 3 directions** — punctuation in a direction could make the engine generate a stray syllable and a long pause before the first word. Excess silence at the edges of a generated phrase is capped before written pauses are added.
 - **Higgs LoRA settings** retain the running merge and its parameters when you reopen Settings. New merges default to the active installed quantization and explain invalid input.
 - **Voice model switching** waits for the current audio.cpp request on the same device. When live recognition holds that server, Smart Turn reports the conflict and ends the phrase on a pause.
 - **Narration settings** now invalidate outdated takes when the token limit, incremental seed, sampling precision or Supertonic speed and steps change. Unapproved takes made with these custom settings may need to be rendered again.

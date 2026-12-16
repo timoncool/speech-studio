@@ -1588,9 +1588,48 @@ fn commit_patch(p: &SpeechPaths, pid: &str, id: &str, source: &PatchSource, out:
     })
 }
 
-/// The take's sound measured and the flags of `want` it raises (Dub Studio's synthesis defect first), over the part of
-/// the take the project uses; its expected length is counted on `spoken`, the take's text as the engine was given it,
-/// at the `pace` it was asked at (`asked_pace`), as the voicing guard counts it.
+struct CheckAudio {
+    path: PathBuf,
+    _work: Option<tempfile::TempDir>,
+}
+
+impl CheckAudio {
+    fn prepare(file: PathBuf, take: &Take) -> Result<Self, String> {
+        let Some([start, end]) = take.cut else { return Ok(Self { path: file, _work: None }) };
+        let work = tempfile::Builder::new().prefix("qc-cut-").tempdir().map_err(|e| e.to_string())?;
+        let decoded = work.path().join("decoded.wav");
+        crate::audio::media::extract_audio(&file, &decoded, SR, 1)?;
+        let (samples, _) = crate::audio::wavio::read_mono_f32(&decoded)?;
+        let first = ((start * SR as f64) as usize).min(samples.len());
+        let last = ((end * SR as f64) as usize).clamp(first, samples.len());
+        if first == last {
+            return Err(format!("{}: empty QC range {start}..{end}", file.display()));
+        }
+        let path = work.path().join("kept.wav");
+        crate::audio::wavio::write_mono_f32(&path, &samples[first..last], SR)?;
+        std::fs::remove_file(decoded).map_err(|e| e.to_string())?;
+        Ok(Self { path, _work: Some(work) })
+    }
+}
+
+// ASR hears only the kept interval. Subtitle export and fragment edits use positions in the original file.
+fn place_checked_words(take: &Take, words: &mut [crate::voices::ref_pick::Word]) {
+    if let Some([start, end]) = take.cut {
+        for word in words {
+            word.start = (word.start + start).clamp(start, end);
+            word.end = (word.end + start).clamp(word.start, end);
+        }
+    }
+}
+
+fn checked_timings(take: &Take, words: &[crate::voices::ref_pick::Word]) -> Vec<(String, f64, f64)> {
+    let at = |s: f64| {
+        let rounded = (s * 1000.0).round() / 1000.0;
+        take.cut.map_or(rounded, |[a, z]| rounded.clamp(a, z))
+    };
+    words.iter().map(|w| (w.word.clone(), at(w.start), at(w.end))).collect()
+}
+
 /// Где кончается звук той части дубля, которую использует проект: последний громкий кадр, но не дальше края `cut`.
 /// Без замеров звука — край `cut`: обрезанный хвост дефектом не считается.
 fn used_sound_end(take: &Take, features: Option<&crate::audio::flags::Features>) -> f64 {
@@ -1603,14 +1642,7 @@ fn sound_flags(take: &Take, spoken: &str, lang: &str, pace: f64, file: &Path, wa
     let tmp = tempfile::Builder::new().prefix("flags-").tempdir().map_err(|e| e.to_string())?;
     let wav = tmp.path().join("take.wav");
     crate::audio::media::extract_audio(file, &wav, SR, 1)?;
-    let (all, _) = crate::audio::wavio::read_mono_f32(&wav)?;
-    let samples = match take.cut {
-        Some([a, z]) => {
-            let a = ((a * SR as f64) as usize).min(all.len());
-            all[a..((z * SR as f64) as usize).clamp(a, all.len())].to_vec()
-        }
-        None => all,
-    };
+    let (samples, _) = crate::audio::wavio::read_mono_f32(&wav)?;
     Ok(sound_verdict(take, spoken, lang, pace, &samples, want, norm))
 }
 
@@ -1795,13 +1827,18 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
     };
     let threshold = dub_faces::voice_cos_threshold() as f64;
     // every new take recognised up front, a language's takes in one batch, instead of one after another below
+    let mut inputs = BTreeMap::new();
     let mut heard_all = if asr_on {
         let project = crate::speech::load(&p.workspace, pid)?;
         let mut files = Vec::new();
         for (id, takes) in made {
             let Some(b) = project.blocks().find(|b| &b.id == id) else { continue };
             for take in b.takes.iter().filter(|t| takes.contains(&t.n)) {
-                files.push((takes_dir(p, pid).join(&take.file), take_language(&project, b), b.id.clone()));
+                crate::jobs::check_cancelled()?;
+                let input = CheckAudio::prepare(takes_dir(p, pid).join(&take.file), take)?;
+                let lang = take_language(&project, b);
+                files.push((input.path.clone(), lang.clone(), b.id.clone()));
+                inputs.insert((id.clone(), take.n), (take.clone(), lang, input));
             }
         }
         crate::jobs::check_cancelled()?;
@@ -1847,7 +1884,16 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
         let mut own_ref_emb: Option<Vec<f32>> = None;
         let mut checks: Vec<(u32, crate::audio::qc::Check)> = Vec::new();
         for take in judged_takes(&b, takes, &checked_key) {
-            let file = takes_dir(p, pid).join(&take.file);
+            let input = if asr_on {
+                let Some((source, language, input)) = inputs.remove(&(id.clone(), take.n)) else { continue };
+                if language != lang || !same_take_check_source(&source, take) {
+                    continue;
+                }
+                input
+            } else {
+                CheckAudio::prepare(takes_dir(p, pid).join(&take.file), take)?
+            };
+            let file = input.path.clone();
             // the imported recording is its own reference whatever engine would voice the block next
             let reference = if take.source == "own" {
                 None
@@ -1894,7 +1940,8 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
                 None
             };
             let mut check = if asr_on {
-                let heard = heard_all.remove(&file).ok_or_else(|| format!("{}: not recognised", file.display()))??;
+                let mut heard = heard_all.remove(&file).ok_or_else(|| format!("{}: not recognised", file.display()))??;
+                place_checked_words(take, &mut heard.words);
                 let expected = &spoken;
                 let (expected, heard_said) = crate::audio::qc::said_alike(&expected, &heard.text, &crate::text::prep::block_lang(&b.text, &lang))?;
                 let mut c = crate::audio::qc::check(&expected, &heard_said, &strictness, &lang);
@@ -1909,7 +1956,7 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
                 if (take.source == "own" && heard.words.is_empty()) || non_speech(p, &file)? {
                     c.issues.push("noise".to_string());
                 }
-                c.timed = heard.words.iter().map(|w| (w.word.clone(), (w.start * 1000.0).round() / 1000.0, (w.end * 1000.0).round() / 1000.0)).collect();
+                c.timed = checked_timings(take, &heard.words);
                 c
             } else {
                 crate::audio::qc::Check { passed: true, ..Default::default() }
@@ -1926,14 +1973,19 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
                         crate::audio::flags::Role::Suspect => suspects.push(flag),
                     }
                 }
-                if !suspects.is_empty() {
+                if !suspects.is_empty() && !asr_on && !crate::app::recognition::supports_optional_check(&p.repo_root, &p.models_root, &lang) {
+                    check.notes.extend(suspects);
+                    check.notes.push("unsupported_language".to_string());
+                    tracing::warn!(block = %b.id, %lang, "optional speech check needs manual listening: unsupported recognition language");
+                } else if !suspects.is_empty() {
                     // a suspect is recognised by the pair, as in Game Dub: the studio's model and the other one when it is here
                     let first = if asr_on {
                         check.heard.clone()
                     } else {
                         crate::app::recognition::ensure(&p.repo_root, &p.models_root, "", &|ev| progress(ev))?;
-                        let heard = crate::app::recognition::transcribe(&p.repo_root, &p.models_root, &file, &lang, &b.id)?;
-                        check.timed = heard.words.iter().map(|w| (w.word.clone(), (w.start * 1000.0).round() / 1000.0, (w.end * 1000.0).round() / 1000.0)).collect();
+                        let mut heard = crate::app::recognition::transcribe(&p.repo_root, &p.models_root, &file, &lang, &b.id)?;
+                        place_checked_words(take, &mut heard.words);
+                        check.timed = checked_timings(take, &heard.words);
                         check.heard = heard.text.clone();
                         heard.text
                     };
@@ -3555,7 +3607,6 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
     }
     let mut mix: Vec<f32> = Vec::new();
     let mut placer = Placer::new(&project, SR);
-    let mut marks: Vec<Value> = Vec::new();
     let mut prev_audio: Option<(usize, Vec<f32>)> = None;
     let mut cues: Vec<(f64, f64, String, String)> = Vec::new();
     // each block's place in the file and the words recognition timed in its take, for synced text
@@ -3578,9 +3629,6 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
                 cut_tail(track, *prev_at, prev, at);
             }
             let cut = at as f64 / SR as f64;
-            if let Some(m) = marks.last_mut() {
-                m["end"] = json!(cut);
-            }
             if let Some(c) = cues.last_mut() {
                 c.1 = cut;
             }
@@ -3590,7 +3638,6 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
             }
             prev_end = Some(at);
         }
-        marks.push(json!({ "block": b.id, "start": at as f64 / SR as f64, "end": (at + samples.len()) as f64 / SR as f64 }));
         if let Some(ci) = chapter_of.get(b.id.as_str()) {
             if chapter_starts.last().is_none_or(|(last, _)| last != ci) {
                 chapter_starts.push((*ci, at as f64 / SR as f64));
@@ -3643,7 +3690,7 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
     progress(json!({ "type": "progress", "stage": "speech_export", "msg": t!("speech-export-loudness"), "pct": 92 }));
     let unlevelled = opts.stems.then(|| mix.clone());
     let dual_mono = opts.format == "mp3" || (opts.format == "flac" && opts.quality.bits != Some(16));
-    let levelled = match loudness(&project.settings.loudness) {
+    let mut levelled = match loudness(&project.settings.loudness) {
         Some((i, tp, _)) => Some(crate::audio::loudness::level(&mut mix, SR, i, peak_for(&opts.format, tp), dual_mono)?),
         None => None,
     };
@@ -3668,7 +3715,18 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
     } else if project.settings.room_tone {
         crate::speech::acx::room_tone(&mut mix, SR, 0.0, 0.0);
     }
-    let acx_report = if acx { Some(crate::speech::acx::report(&mix, SR)?) } else { None };
+    let marks: Vec<Value> = blocks.iter().zip(&cues)
+        .map(|(b, (start, end, _, _))| json!({ "block": b.id, "start": start, "end": end }))
+        .collect();
+    let acx_report = if acx {
+        let (report, gain) = crate::speech::acx::finish(&mut mix, SR, peak_for(&opts.format, crate::speech::acx::PEAK_MAX))?;
+        if let Some(level) = &mut levelled {
+            level.after += gain;
+        }
+        Some(report)
+    } else {
+        None
+    };
     if let Some(before) = &unlevelled {
         let after = &mix[if acx { (0.8 * SR as f64) as usize } else { 0 }..];
         let head = mix.len() - after.len();
@@ -3690,7 +3748,7 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
         .map(|(k, (ci, a))| {
             let z = chapter_starts.get(k + 1).map(|n| n.1).unwrap_or(total);
             let title = project.chapters[*ci].title.trim();
-            (*a, z, if title.is_empty() { t!("speech-chapter-n", n = (k + 1) as i64) } else { title.to_string() })
+            (*a, z, if title.is_empty() { t!("speech-chapter-n", n = (ci + 1) as i64) } else { title.to_string() })
         })
         .collect();
     let cuts = match opts.part_minutes.filter(|m| *m > 0 && total > *m as f64 * 60.0) {
@@ -3713,12 +3771,13 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
     let mut tag_problems: Vec<String> = Vec::new();
     for (k, (a, z)) in bounds.iter().enumerate() {
         let chapter_title = opts.per_chapter.then(|| chapters[k].2.clone());
+        let number = if opts.per_chapter { chapter_starts[k].0 + 1 } else { k + 1 };
         let name = match &chapter_title {
             _ if !project.settings.export_name.is_empty() => {
                 let chapter = chapter_title.clone().or_else(|| chapters.iter().find(|c| c.0 >= *a - 1e-6).map(|c| c.2.clone())).unwrap_or_default();
-                fill_name(&project.settings.export_name, &[("project", &project.name), ("chapter", &chapter), ("n", &format!("{:02}", k + 1)), ("date", &today)])
+                fill_name(&project.settings.export_name, &[("project", &project.name), ("chapter", &chapter), ("n", &format!("{number:02}")), ("date", &today)])
             }
-            Some(title) => format!("{:02} {}", k + 1, file_stem(&project.name, Some(title))),
+            Some(title) => format!("{number:02} {}", file_stem(&project.name, Some(title))),
             None if bounds.len() > 1 => format!("{base} ({})", t!("speech-part-n", n = (k + 1) as i64)),
             None => base.clone(),
         };
@@ -4645,6 +4704,11 @@ mod tests {
         };
         let exported = export(&p, "pid", &options, &|_| {}).unwrap();
         assert_eq!(exported["skipped"], 0);
+        let timings = p.workspace.join("pid/exports").join(exported["timings"].as_str().unwrap());
+        let timeline: Value = serde_json::from_slice(&std::fs::read(timings).unwrap()).unwrap();
+        assert_eq!(exported["marks"][0]["start"], 0.8);
+        assert_eq!(exported["marks"][0]["start"], timeline["blocks"][0]["start"]);
+        assert_eq!(exported["marks"][0]["end"], timeline["blocks"][0]["end"]);
         let output = p.workspace.join("pid/exports").join(exported["file"].as_str().unwrap());
         let decoded = root.path().join("decoded.wav");
         crate::audio::media::extract_audio(&output, &decoded, 44_100, 2).unwrap();
@@ -4675,6 +4739,13 @@ mod tests {
         let options = ExportOpts { format: "mp3".into(), chapter: None, per_block: false, part_minutes: None, per_chapter: true, stems: false, allow_duration: false, allow_unvoiced: false, quality: Default::default() };
         let exported = export(&p, "pid", &options, &|_| {}).unwrap();
         assert_eq!(exported["file"], "01 Book - Introduction.mp3");
+
+        let chapter = project.chapters[0].id.clone();
+        project.chapters.insert(0, sp::Chapter { id: "preface".into(), title: "Preface".into(), blocks: Vec::new() });
+        crate::speech::save(&p.workspace, "pid", &project).unwrap();
+        let selected = ExportOpts { chapter: Some(chapter), ..options };
+        let exported = export(&p, "pid", &selected, &|_| {}).unwrap();
+        assert_eq!(exported["file"], "02 Book - Introduction.mp3");
     }
 
     #[test]
@@ -5406,6 +5477,73 @@ mod tests {
         assert_eq!(ids(&cache), ["book-1", "book-2", "book-3", "book-4"], "the fifth project pushes out the one read first, and keeps its own keys");
         remember_keys(&mut cache, "book-1".into(), entry());
         assert_eq!(ids(&cache), ["book-2", "book-3", "book-4", "book-1"], "a project read again becomes the newest answer");
+    }
+
+    #[test]
+    fn qc_keeps_acoustic_notes_when_gigaam_cannot_check_a_german_take() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        std::fs::create_dir_all(&p.models_root).unwrap();
+        std::fs::write(p.models_root.join("active.json"), r#"{"asr_engine":"gigaam","asr":"v4","asr_backend":"cpu","sep_backend":"cpu"}"#).unwrap();
+        let mut project = sp::from_files_split("Book", &[("Kapitel.txt".into(), "Guten Tag.".into())], "Narrator", "paragraphs");
+        project.settings.qc.heuristics = vec!["edge".into()];
+        project.chapters[0].blocks[0].lang = "de".into();
+        let keys = keys(&p, &project);
+        let dir = takes_dir(&p, "pid");
+        std::fs::create_dir_all(&dir).unwrap();
+        let samples: Vec<_> = (0..SR).map(|i| 0.2 * (i as f32 * 0.05).sin()).collect();
+        crate::audio::wavio::write_mono_f32(&dir.join("edge.wav"), &samples, SR).unwrap();
+        let b = &mut project.chapters[0].blocks[0];
+        b.takes.push(Take { n: 1, source: "own".into(), file: "edge.wav".into(), key: keys[&b.id].clone(), text: b.text.clone(), duration: 1.0, ..Default::default() });
+        b.active = Some(1);
+        let made = BTreeMap::from([(b.id.clone(), vec![1])]);
+        crate::speech::save(&p.workspace, "pid", &project).unwrap();
+        check_takes(&p, "pid", &made, false, false, &|_| {}).unwrap();
+        let saved = crate::speech::load(&p.workspace, "pid").unwrap();
+        let qc = saved.chapters[0].blocks[0].takes[0].qc.as_ref().unwrap();
+        assert_eq!(qc.notes, ["edge", "unsupported_language"]);
+        assert!(!qc.text_checked && qc.heard.is_empty());
+    }
+
+    #[test]
+    fn qc_keeps_only_the_audible_interval_and_preserves_the_file() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("original.wav");
+        let mut samples = vec![0.5; SR as usize];
+        samples[6000..18000].fill(0.0);
+        crate::audio::wavio::write_mono_f32(&file, &samples, SR).unwrap();
+        let original = std::fs::read(&file).unwrap();
+        let mut take = Take { duration: 1.0, ..Default::default() };
+        assert_eq!(CheckAudio::prepare(file.clone(), &take).unwrap().path, file);
+        take.cut = Some([0.25, 0.75]);
+        let audio = CheckAudio::prepare(file.clone(), &take).unwrap();
+        let path = audio.path.clone();
+        let (kept, sr) = crate::audio::wavio::read_mono_f32(&path).unwrap();
+        assert_eq!(sr, SR);
+        assert_eq!(kept.len(), 12000);
+        assert!(kept.iter().all(|x| x.abs() < 0.0001));
+        drop(audio);
+        assert!(!path.exists());
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+        take.cut = Some([1.1, 1.3]);
+        assert!(CheckAudio::prepare(file, &take).is_err());
+    }
+
+    #[test]
+    fn qc_places_kept_words_on_the_original_timeline_without_rounding_past_a_cut() {
+        use crate::voices::ref_pick::Word;
+        let take = Take { cut: Some([0.5004, 1.9996]), ..Default::default() };
+        let mut words = [
+            Word { word: "one".into(), start: 0.0, end: 0.25 },
+            Word { word: "two".into(), start: 0.7, end: 1.7 },
+        ];
+        place_checked_words(&take, &mut words);
+        assert_eq!(checked_timings(&take, &words), [("one".into(), 0.5004, 0.75), ("two".into(), 1.2, 1.9996)]);
+        let mut current = take.clone();
+        current.cut = None;
+        assert!(!same_take_check_source(&take, &current));
+        place_checked_words(&current, &mut words);
+        assert_eq!(words[0].start, 0.5004);
     }
 
     #[test]

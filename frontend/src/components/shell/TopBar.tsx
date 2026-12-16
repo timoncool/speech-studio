@@ -62,8 +62,8 @@ function ModeSwitcher() {
 }
 
 // Статус-строка в шапке: текущее действие приложения + разворот по клику в полный журнал (что делалось).
-function StatusBar() {
-  const { t } = useTranslation();
+export function StatusBar() {
+  const { t, i18n } = useTranslation();
   const activities = useStore((s) => s.activities);
   const loadJournal = useStore((s) => s.loadJournal);
   const reload = useCallback(() => {
@@ -80,6 +80,7 @@ function StatusBar() {
     return t("journal.line", { verb, kind, target: a.target ? ` ${t("journal.quoted", { name: a.target })}` : "" });
   };
   const progress = useStore((s) => s.progress);
+  const speech = useStore((s) => s.speechProgress);
   const firstRun = useStore((s) => s.stage === "setup");
   const [open, setOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -102,7 +103,10 @@ function StatusBar() {
     if (left == null) return "";
     return ` · ${t("status.eta", { time: left >= 3600 ? `${Math.floor(left / 3600)}:${String(Math.floor((left % 3600) / 60)).padStart(2, "0")}:${String(left % 60).padStart(2, "0")}` : `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}` })}`;
   })();
-  const busyText = `${progress.msg || stageText}${progress.pct != null ? ` · ${progress.pct}%` : ""}${eta}`;
+  const project = speech && speech.jobId === progress.jobId && progress.stage === "speech_synth" ? speech : null;
+  const busyText = project
+    ? `${t("speech.readyOf", { ready: project.voiced.toLocaleString(i18n.language), total: project.total.toLocaleString(i18n.language) })} · ${(project.total ? project.voiced / project.total : 0).toLocaleString(i18n.language, { style: "percent", maximumFractionDigits: 1 })}${eta}`
+    : `${progress.msg || stageText}${progress.pct != null ? ` · ${progress.pct}%` : ""}${eta}`;
   // a finished step stays in the bar for a moment; an error stays until the log is opened
   const errored = !busy && last?.kind === "error" && last.t > seen;
   const recent = !!last && (errored || now - last.t < 10_000);
@@ -116,7 +120,7 @@ function StatusBar() {
         {busy
           ? <Loader2 size={13} className="animate-spin text-[var(--color-accent)] shrink-0" />
           : <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${errored ? "bg-[var(--color-warn)]" : "bg-[var(--color-accent)]"}`} />}
-        <span className="truncate hidden sm:inline">{text}</span>
+        <span className={project ? "truncate" : "truncate hidden sm:inline"}>{text}</span>
         {activities.length > 0 && <ChevronDown size={13} className={`shrink-0 transition-transform ${open ? "rotate-180" : ""}`} />}
       </button>
       {open && (

@@ -44,9 +44,28 @@ fn quiet_windows(x: &[f32], sr: u32) -> Vec<bool> {
     x.chunks(w).map(|c| db(rms(c)) < SILENCE_DB).collect()
 }
 
-pub fn report(x: &[f32], sr: u32) -> Result<Report, String> {
+#[cfg(test)]
+fn report(x: &[f32], sr: u32) -> Result<Report, String> {
+    Ok(report_at_peak(x, sr, crate::audio::loudness::true_peak_db(x, sr)?))
+}
+
+/// LUFS gating excludes quiet passages, whereas ACX counts every sample including room tone.
+/// Leave a small margin for the encoder and never spend the headroom reserved for lossy peaks.
+pub(super) fn finish(x: &mut [f32], sr: u32, ceiling: f64) -> Result<(Report, f64), String> {
+    let peak = crate::audio::loudness::true_peak_db(x, sr)?;
+    let level = db(rms(x));
+    let target = level.clamp(RMS_RANGE.0 + 0.6, RMS_RANGE.1 - 0.6);
+    let gain = (target - level).min(ceiling - peak);
+    if gain == 0.0 || level <= SILENCE_DB {
+        return Ok((report_at_peak(x, sr, peak), 0.0));
+    }
+    let factor = 10f64.powf(gain / 20.0) as f32;
+    x.iter_mut().for_each(|s| *s *= factor);
+    Ok((report_at_peak(x, sr, peak + gain), gain))
+}
+
+fn report_at_peak(x: &[f32], sr: u32, peak_db: f64) -> Report {
     let secs = x.len() as f64 / sr as f64;
-    let peak_db = crate::audio::loudness::true_peak_db(x, sr)?;
     let half = (sr as usize / 2).max(1);
     let noise = x.chunks(half).filter(|c| c.len() == half).map(|c| db(rms(c))).fold(f64::INFINITY, f64::min);
     let quiet = quiet_windows(x, sr);
@@ -71,7 +90,7 @@ pub fn report(x: &[f32], sr: u32) -> Result<Report, String> {
         Check { name: "inner_silence", value: longest as f64 * step, passed: longest as f64 * step <= INNER_SILENCE_MAX },
         Check { name: "length", value: secs, passed: secs <= LENGTH_MAX },
     ];
-    Ok(Report { passed: checks.iter().all(|c| c.passed), checks })
+    Report { passed: checks.iter().all(|c| c.passed), checks }
 }
 
 /// Детерминированный розовато-белый шум для room tone (без генератора случайных чисел, чтобы файл повторялся).
@@ -129,6 +148,20 @@ mod tests {
         room_tone(&mut x, SR, 0.8, 2.0);
         let r = report(&x, SR).unwrap();
         assert!(r.passed, "{:?}", r.checks);
+    }
+
+    #[test]
+    fn chapter_rms_includes_room_tone_and_respects_the_codec_ceiling() {
+        let mut x = tone(30.0, -23.1);
+        room_tone(&mut x, SR, 0.8, 2.0);
+        let (r, gain) = finish(&mut x, SR, -4.0).unwrap();
+        assert!(r.passed && gain > 0.0, "{r:?}");
+        assert!((db(rms(&x)) + 22.4).abs() < 0.01);
+        let mut limited = tone(5.0, -30.0);
+        limited[100] = 0.6;
+        let (r, gain) = finish(&mut limited, SR, -4.0).unwrap();
+        assert!(gain < 1.0 && !r.passed);
+        assert!(crate::audio::loudness::true_peak_db(&limited, SR).unwrap() <= -3.999);
     }
 
     #[test]

@@ -197,7 +197,7 @@ export type ProjectSummary = {
 export type JobSnapshot = {
   id: string; kind: JobKind; pid: string | null;
   status: "queued" | "running" | "done" | "error" | "cancelled";
-  stage: string | null; msg: string | null; pct: number | null; position?: number | null;
+  stage: string | null; msg: string | null; pct: number | null; position?: number | null; started_at?: number | null;
   result?: unknown; error?: string;
 };
 // job.json проекта: последняя джоба с аргументами для «Продолжить».
@@ -740,9 +740,11 @@ export const api = {
         else if (event.type === "error") finish(() => reject(new Error(event.error ?? i18n.t("common.streamLost"))));
         else if (event.type === "cancelled") finish(() => reject(new JobCancelledError()));
       };
+      let sequence = 0;
       const checkStatus = async () => {
         if (checking || poll.signal.aborted) return;
         checking = true;
+        const before = sequence;
         try {
           const r = await fetch(`${BASE}/jobs/${jobId}`, { signal: AbortSignal.any([poll.signal, AbortSignal.timeout(5_000)]) });
           if (poll.signal.aborted) return;
@@ -752,9 +754,12 @@ export const api = {
           }
           const snap = await j<JobSnapshot>(r);
           if (poll.signal.aborted) return;
+          if (snap.id !== jobId) throw new Error(i18n.t("common.streamLost"));
           failures = 0;
           if (snap.status === "done" || snap.status === "cancelled" || snap.status === "error") {
             receive({ type: snap.status, result: snap.result, error: snap.error });
+          } else if (sequence === before && snap.stage === "speech_synth") {
+            receive({ type: "progress", stage: snap.stage, msg: snap.msg ?? "", pct: snap.pct ?? undefined });
           }
         } catch (e) {
           if (!poll.signal.aborted && ++failures >= 3) {
@@ -770,6 +775,7 @@ export const api = {
       signal?.addEventListener("abort", abort, { once: true });
       es.onmessage = (m) => {
         try {
+          sequence++;
           lastEvent = Date.now();
           failures = 0;
           receive(JSON.parse(m.data) as JobEvent);

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowLeft, BookOpen, BookUp, ChartGantt, Check, CopyPlus, Download, Drama, FileText, History, ListOrdered, Loader2, MessagesSquare, PenLine, Play, Redo2, Search, Settings2, Sparkles, SpellCheck, Square, Trash2, Undo2, Users, Wand2, Wrench, X, ListChecks, Scale } from "lucide-react";
-import { api, ApiError, BASE } from "../../lib/api";
+import { ArrowLeft, AudioLines, BookOpen, BookUp, ChartGantt, Check, CopyPlus, Download, Drama, FileText, History, ListOrdered, Loader2, MessagesSquare, PenLine, Play, Redo2, Search, Settings2, Sparkles, SpellCheck, Square, Trash2, Undo2, Users, Wand2, Wrench, X, ListChecks, Scale } from "lucide-react";
+import { api, ApiError, BASE, JobCancelledError, type JobSnapshot } from "../../lib/api";
 import type { VoiceAge, VoiceGender } from "../../lib/api";
 import { activeTake, engineOf, fxOf, newId, VOICE_FX, spliceChars, SPEAKER_TINTS, speechApi, stressDoubts, voiceOf, type Block, type BlockState, type SpeechProject, type QueuedSynth, type StressWord, type BookPreview } from "../../lib/speech";
 import { openSettings } from "../../lib/settingsNav";
@@ -26,6 +26,7 @@ import type { BlockVoiceVariants } from "./VoiceVariants";
 import { comboOf, matches, modalOpen, typingIn, unclaimedDelete, useShortcuts } from "../../lib/shortcuts";
 import { currentUiZoom, menuPlacement } from "../../lib/uiScale";
 import DirectorAsk from "./DirectorAsk";
+import DeliveryDialog from "./DeliveryDialog";
 import EnrichDialog, { type EnrichChange, type EnrichMode } from "./EnrichDialog";
 import { cloudApi } from "../../lib/cloud";
 import Transport, { type TransportBlock } from "./Transport";
@@ -45,11 +46,11 @@ import LazyBlock from "./LazyBlock";
 /** Where the settings mend what keeps voicing from starting, by the studio's code for it. */
 const NOT_READY_SETTINGS: Record<string, string> = { no_key: "cloud:key", model_missing: "models", no_device: "models" };
 import { LAZY_FROM, showBlockRow } from "./blockRows";
-import { timelineOf, pauseAfter, pausePosition, seekProject } from "../../lib/transportTimeline";
+import { playableOrder, timelineOf, pauseAfter, pausePosition, seekProject } from "../../lib/transportTimeline";
 import { runCovers } from "../../lib/synthRun";
 import { playbackModel, stepTarget } from "../../lib/playbackSession";
 import { changedBlocks, editsAfter, withLiveBlocks } from "../../lib/autoplaySnapshot";
-import { QUEUE_POLL_MS, audibleHead, dropSkipped, handlePlaybackFailure, pauseLeftNow, queueMove, startPause, type PauseWait } from "../../lib/playbackQueue";
+import { QUEUE_POLL_MS, audibleHead, dropSkipped, handlePlaybackFailure, pauseLeftNow, playableState, queueMove, startPause, type PauseWait } from "../../lib/playbackQueue";
 import { playbackOrder, readContinuous, writeContinuous } from "../../lib/continuousPlayback";
 import { STATUS_FILTERS, visibleBlocks, type ReviewFilter, type StatusFilter } from "../../lib/blockFilter";
 import { chapterVoiceEngine, chapterVoiceOf, duplicateBlocks, insertBlock, removeBlocks, setChapterVoice } from "../../lib/blockEdits";
@@ -76,11 +77,11 @@ function blockList(p: SpeechProject): Block[] {
 /** The blocks as the player sees them: the kept part of the take each block sounds, and whether it sounds at all. */
 function transportOf(p: SpeechProject): TransportBlock[] {
   return p.chapters.flatMap((c) => c.blocks.map((b) => {
-    const take = p.status?.[b.id]?.state === "ready" ? activeTake(b) : null;
+    const take = playableState(p.status?.[b.id]?.state) ? activeTake(b) : null;
     // The player sounds the part of the take the block keeps: a take whose edges were moved counts from its cut.
     const duration = take ? (take.cut ? Math.max(0, take.cut[1] - take.cut[0]) : take.duration) : null;
     // A hidden block never sounds: the player drops it from the queue, so the scale leaves it out too.
-    const skipped = (p.status?.[b.id]?.state ?? "pending") === "skipped";
+    const skipped = b.hidden || p.status?.[b.id]?.state === "skipped";
     return { id: b.id, speaker: b.speaker, text: b.text, duration, pauseAfter: b.pause_ms, from: take?.cut ? take.cut[0] : null, skipped, chapter: c.id };
   }));
 }
@@ -127,6 +128,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const [job, setJob] = useState<{ id: string; ids: string[] | null; suffix?: string[] | null; forced?: boolean } | null>(null);
   const latestProject = useRef(project);
   const latestJob = useRef(job);
+  const jobEpoch = useRef(0);
   // A run asked for here whose job has not reached setJob yet: the queue must wait for it instead of reading its
   // unvoiced head as the end of the queue.
   const runPending = useRef(false);
@@ -161,6 +163,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const [playingTake, setPlayingTake] = useState<number | null>(null);
   const playingTakeNow = useRef(playingTake);
   const [queue, setQueue] = useState<string[]>([]);
+  const existingOnly = useRef(false);
   const [settings, setSettings] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [dictionary, setDictionary] = useState(false);
@@ -291,6 +294,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const selected = selectedIds.filter((id) => liveBlockIds.has(id));
   const [recast, setRecast] = useState<{ speaker: string; to: string | null } | null>(null);
   const [anchor, setAnchor] = useState<string | null>(null);
+  const [delivery, setDelivery] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ left: number; top: number; id: string } | null>(null);
   const [textDialog, setTextDialog] = useState(false);
   const [fragment, setFragment] = useState<string | null>(null);
@@ -343,7 +347,10 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   useEscapeLayer(() => setMenu(null), menu !== null, false);
   useEffect(() => {
     if (!menu) return;
-    const scrolled = () => setMenu(null);
+    const scrolled = (event: Event) => {
+      if (event.target instanceof Node && menuRef.current?.contains(event.target)) return;
+      setMenu(null);
+    };
     window.addEventListener("scroll", scrolled, true);
     return () => window.removeEventListener("scroll", scrolled, true);
   }, [menu]);
@@ -469,8 +476,18 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     const next = !continuous;
     continuousNow.current = next;
     if (!next) {
+      if (seekTimer.current !== null) window.clearTimeout(seekTimer.current);
+      seekTimer.current = null;
+      seekWanted.current = null;
       if (playing) { queueNow.current = []; setQueue([]); }
       else stopAudio();
+    } else if (playing && !auditioning) {
+      const order = playableOrder(transportBlocks, playing);
+      if (order[0] === playing) {
+        existingOnly.current = true;
+        queueNow.current = order.slice(1);
+        setQueue(queueNow.current);
+      }
     }
     setContinuous(next);
     const problem = writeContinuous(() => window.localStorage, next);
@@ -517,7 +534,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       // The refresh that brought this timeline may also have brought takes: resolve the order, the block and its take
       // against the project as it is when the seek runs, not the render that scheduled it.
       const live = model ?? latestProject.current;
-      const source = live ? blockList(live) : blocks;
+      existingOnly.current = true;
+      const audible = new Set(seekTimeline.entries.map((entry) => entry.id));
+      const source = (live ? blockList(live) : blocks).filter((b) => audible.has(b.id));
       const order = source.map((b) => b.id);
       const from = order.indexOf(hit.id);
       if (from < 0) return;
@@ -553,7 +572,28 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   };
   useEffect(() => () => { if (seekTimer.current !== null) window.clearTimeout(seekTimer.current); }, []);
 
-  const counts = blocks.reduce<Record<string, number>>((acc, b) => { const s = stateOf(b); acc[s] = (acc[s] ?? 0) + 1; return acc; }, {});
+  const { counts, voiced, total } = useMemo(() => {
+    const counts: Record<string, number> = {};
+    let voiced = 0;
+    let total = 0;
+    for (const b of blocks) {
+      const state = b.hidden ? "skipped" : project?.status?.[b.id]?.state ?? "pending";
+      counts[state] = (counts[state] ?? 0) + 1;
+      if (state === "skipped") continue;
+      total++;
+      if (playableState(state) && activeTake(b)) voiced++;
+    }
+    return { counts, voiced, total };
+  }, [blocks, project]);
+  const jobId = project && job?.id;
+  useEffect(() => {
+    if (!jobId) return;
+    const speechProgress = { jobId, voiced, total };
+    useStore.setState({ speechProgress });
+    return () => {
+      if (useStore.getState().speechProgress === speechProgress) useStore.setState({ speechProgress: null });
+    };
+  }, [jobId, voiced, total]);
   // A row the reader is working in stays drawn whatever the filter says of its block: a status the save brings in must
   // not unmount the field that holds newer keystrokes. A row just inserted joins them until the caret leaves it.
   const [keptRows, setKeptRows] = useState<readonly string[]>([]);
@@ -689,7 +729,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
         if (!id) throw bridgeError("missing", { command: "player_play", field: "id" });
         const b = blocks.find((x) => x.id === id);
         if (!b) throw bridgeError("no_line", { id });
-        if (on) return listenFrom(b.id, true);
+        if (on) return listenFrom(b.id, true, true);
         if (!activeTake(b)) throw bridgeError("no_take", { id });
         if (take === undefined) { playBlock(b, []); return; }
         if (!b.takes.some((tk) => tk.n === take)) throw bridgeError("no_such_take", { id, take });
@@ -715,6 +755,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   // A stop ends the run of blocks: a new listen starts with no pause, not with the pause after the block that played
   // in the previous one. A seek asked for a moment ago is dropped too, so the slider cannot start the sound again.
   const stopAudio = useCallback(() => {
+    existingOnly.current = false;
     audio.current?.pause();
     audio.current = null;
     setPlaying(null);
@@ -821,7 +862,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
         if (audio.current !== a) return;
         setPlaying(null);
         // The take's own edge ended the listen, not its `onended`: the autoplay session is over too when nothing follows.
-        if (!rest.length || !queueNow.current.length || !hasTail) { autoplayFresh.current = null; setAutoplayView(null); setEditedIds(new Set()); }
+        if (!queueNow.current.length || (queueNow.current === rest && !hasTail)) { autoplayFresh.current = null; setAutoplayView(null); setEditedIds(new Set()); }
       }
     });
     audio.current = a;
@@ -840,7 +881,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       if (audio.current !== a) return;
       setPlaying(null);
       // The autoplay session ends with its last block: the editor's copy is the player's model again.
-      if (!rest.length || !queueNow.current.length || !hasTail) { autoplayFresh.current = null; setAutoplayView(null); setEditedIds(new Set()); }
+      if (!queueNow.current.length || (queueNow.current === rest && !hasTail)) { autoplayFresh.current = null; setAutoplayView(null); setEditedIds(new Set()); }
     };
     // A seek made while paused loads and positions the take; the sound starts only when the reader resumes.
     if (hold) return;
@@ -849,9 +890,13 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
 
   useEffect(() => {
     if (!job) return;
-    const tick = () => speechApi.queue(pid).then((r) => setQueueList(r.queue), () => undefined);
+    let live = true;
+    const tick = () => speechApi.queue(pid).then((r) => {
+      if (live) setQueueList(r.queue);
+    }, (e: unknown) => { if (live) setJobError(errorText(e)); });
+    void tick();
     const timer = window.setInterval(tick, 2000);
-    return () => window.clearInterval(timer);
+    return () => { live = false; window.clearInterval(timer); };
   }, [job, pid]);
   /** The pause the project gives between the block that played and the next of the queue, ms: a block's own pause
    * after it wins; at the very start there is none. A seek into the pause carries what is left of it. The block is read
@@ -874,6 +919,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     const nextId = audibleHead(queue, (id) => {
       const lb = liveMap.get(id);
       if (live && (!lb || lb.hidden)) return true;
+      if (existingOnly.current && scaled.get(id)?.duration == null) return true;
       // The queue plays from the reconciled model: a block it marks skipped takes no time even when the editor's older
       // copy does not say so yet, while a head it waits for (still being voiced) does take the pause.
       return (live?.status?.[id]?.state ?? "pending") === "skipped" || (model.status?.[id]?.state ?? "pending") === "skipped";
@@ -883,16 +929,22 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   }, [queue, reconciledModel]);
   useEffect(() => {
     if (playing) return;
-    if (!queue.length) { autoplayFresh.current = null; return; }
+    if (!queue.length) {
+      if (autoplayFresh.current) { autoplayFresh.current = null; setAutoplayView(null); setEditedIds(new Set()); }
+      return;
+    }
     const p = latestProject.current;
     if (!p) return;
     // A skipped block, or one gone elsewhere, takes no time: it leaves the queue before the pause to the next audible
     // block is measured, so the pause after the block that played is waited once, not again for every hidden block.
     const byId = new Map(blockList(p).map((x) => [x.id, x]));
+    const source = existingOnly.current ? reconciledModel() : null;
+    const playable = source && new Set(transportOf(source).filter((b) => !b.skipped && b.duration != null).map((b) => b.id));
     const audible = dropSkipped(queue, (id) => {
       const b = byId.get(id);
-      return !b || (p.status?.[id]?.state ?? "pending") === "skipped";
+      return !b || b.hidden || (playable && !playable.has(id)) || p.status?.[id]?.state === "skipped";
     });
+    if (!audible.length) { stopAudio(); return; }
     if (audible.length !== queue.length) { setQueue([...audible]); return; }
     // The reader held the listen in the pause: the remainder waits with it, and the transport keeps its stop.
     if (paused) return;
@@ -924,7 +976,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       if (!liveNext || liveNext.hidden || (p.status?.[next]?.state ?? "pending") === "skipped") { setQueue(rest); return; }
       const b = model ? blockList(model).find((x) => x.id === next) ?? null : liveNext;
       const state = model?.status?.[next]?.state ?? "pending";
-      const queued = queueMove(b ? { state, hasTake: !!activeTake(b) } : null, !!latestJob.current || runPending.current);
+      const queued = queueMove(b ? { state, hasTake: !!activeTake(b) } : null, !!latestJob.current || runPending.current, existingOnly.current);
       if (queued === "play" && b) playBlock(b, rest);
       else if (queued === "skip") setQueue(rest);
       else if (queued === "stop") {
@@ -960,7 +1012,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     };
     timer = window.setTimeout(slice, Math.min(GAP_SLICE_MS, pause / rate.current));
     return () => window.clearTimeout(timer);
-  }, [playing, queue, playBlock, continuous, continuousPause, paused, reconciledModel]);
+  }, [playing, queue, playBlock, continuous, continuousPause, paused, reconciledModel, stopAudio]);
 
   const runSynth = async (scope: { ids?: string[]; from?: string; force?: boolean; seed?: number }, forPlayback = false) => {
     // The local edits made from here on are the only ones the completion read may ride along: a take the run writes
@@ -968,6 +1020,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     // mistaken for the reader's edit of the final one.
     const editsFrom = localEditSeq.current;
     trackedRuns.current += 1;
+    let started: string | undefined;
     setJobError(null);
     try {
       const provider = project ? CLOUD_ENGINE_NAMES[project.settings.engine] : undefined;
@@ -980,6 +1033,8 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
         return;
       }
       const job_id = r.job_id;
+      started = job_id;
+      jobEpoch.current++;
       // A Listen-from-here run is tracked as the suffix it asked for: earlier blocks are not part of it, so their rows
       // keep their voicing action instead of offering to cancel this run.
       const runOrder = latestProject.current ? blockList(latestProject.current).map((b) => b.id) : [];
@@ -1012,7 +1067,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
         } else {
           // The head and the queue come from the run's reconciled model: the reader's own playback edits since the run
           // began stand in for the read answer (it may predate edits still waiting to be saved), the read's fresh takes
-          // serve the blocks it did not touch, and a head the window hid, deleted or left without a ready take is passed
+          // serve the blocks it did not touch, and a head the window hid, deleted or left without a playable take is passed
           // over. Nothing starts when none is left.
           const liveNow = latestProject.current;
           const edits = editsAfter(localEdits.current, editsFrom);
@@ -1022,7 +1077,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
           const usable = (b: Block): boolean => {
             const lb = liveMap.get(b.id);
             if (liveNow && (!lb || lb.hidden)) return false;
-            return !!activeTake(b) && model.status?.[b.id]?.state === "ready";
+            return !b.hidden && playableState(model.status?.[b.id]?.state) && !!activeTake(b);
           };
           // One walk over the run's order with one lookup built for it: the like-for-like `find` used to flatten the
           // whole model for every block.
@@ -1034,7 +1089,8 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
             setEditedIds(edits);
             autoplayFresh.current = p;
             setAutoplayView(p);
-            const queueOrder = modelBlocks.map((b) => b.id);
+            existingOnly.current = continuousNow.current;
+            const queueOrder = modelBlocks.filter(usable).map((b) => b.id);
             playBlock(head, playbackOrder(queueOrder, head.id, continuousNow.current).slice(1));
           }
         }
@@ -1048,24 +1104,34 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       const mend = e instanceof ApiError ? NOT_READY_SETTINGS[e.code] : undefined;
       if (mend) openSettings(mend);
       if (e instanceof ApiError && e.code === "no_model") setSettings(true);
-    } finally { runPending.current = false; trackedRuns.current = Math.max(0, trackedRuns.current - 1); setJob(null); }
+    } finally {
+      runPending.current = false;
+      trackedRuns.current = Math.max(0, trackedRuns.current - 1);
+      if (started) setJob((j) => j?.id === started ? null : j);
+    }
   };
   /** A voicing of this project started elsewhere (the agent, another window) is followed here as if started here. */
-  const adoptJob = useCallback((id: string) => {
-    void speechApi.queue(pid).then((r) => setQueueList(r.queue), () => undefined);
-    if (latestJob.current?.id === id) return;
-    setJob({ id, ids: null });
-    void api.watchJob(id, () => undefined).catch(() => undefined).finally(() => setJob((j) => (j?.id === id ? null : j)));
-  }, [pid]);
+  const adoptJob = useCallback((id: string, snapshot?: JobSnapshot) => {
+    setJob((j) => j?.id === id ? j : { id, ids: null });
+    void followJob(id, "synth", snapshot).catch((e: unknown) => {
+      if (!(e instanceof JobCancelledError)) setJobError(errorText(e));
+    }).finally(() => setJob((j) => j?.id === id ? null : j));
+  }, []);
   useChanged(JOBS_CHANGED, (n) => {
     if (n.pid !== pid || n.kind !== "synth" || isMine(n) || !n.job_id) return;
+    jobEpoch.current++;
     adoptJob(n.job_id);
   });
   useEffect(() => {
-    api.jobs(pid).then((r) => {
-      const running = r.jobs.find((j) => j.kind === "synth" && j.pid === pid && (j.status === "running" || j.status === "queued"));
-      if (running) adoptJob(running.id);
-    }, () => undefined);
+    let live = true;
+    const epoch = jobEpoch.current;
+    void api.jobs(pid).then((r) => {
+      if (!live || epoch !== jobEpoch.current || latestJob.current) return;
+      const synth = r.jobs.filter((j) => j.kind === "synth" && j.pid === pid);
+      const running = synth.find((j) => j.status === "running") ?? synth.find((j) => j.status === "queued");
+      if (running) adoptJob(running.id, running);
+    }, (e: unknown) => { if (live) setJobError(errorText(e)); });
+    return () => { live = false; };
   }, [pid, adoptJob]);
   const stopSynth = async () => {
     if (!job) return;
@@ -1090,12 +1156,12 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     const ids = blocks.map((b) => b.id);
     const byId = new Map(blocks.map((b) => [b.id, b]));
     const liveMap = new Map(live ? blockList(live).map((x) => [x.id, x]) : []);
-    // A block the run may navigate to: the window still shows it, and the reconciled model has a ready take for it. A
+    // A block the run may navigate to: the window still shows it, and the reconciled model has a playable take for it. A
     // hidden, deleted, unvoiced or stale block is passed over in the direction the navigation asked for.
     const usable = (b: Block): boolean => {
       const lb = liveMap.get(b.id);
       if (live && (!lb || lb.hidden)) return false;
-      return !!activeTake(b) && model.status?.[b.id]?.state === "ready";
+      return !b.hidden && playableState(model.status?.[b.id]?.state) && !!activeTake(b);
     };
     const at = ids.indexOf(to);
     if (at < 0) return;
@@ -1113,7 +1179,8 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     setEditedIds(new Set(edits));
     autoplayFresh.current = snapshot;
     setAutoplayView(snapshot);
-    playBlock(next, playbackOrder(ids, next.id, chain).slice(1));
+    existingOnly.current = chain;
+    playBlock(next, playbackOrder(blocks.filter(usable).map((b) => b.id), next.id, chain).slice(1));
   };
   const skip = (step: 1 | -1) => {
     const snapshot = autoplayFresh.current;
@@ -1129,7 +1196,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     );
     if (!to) return;
     if (snapshot) playWithin(snapshot, to, step, model);
-    else listenFrom(to);
+    else listenFrom(to, continuous, false, step);
   };
   const showBlock = (id: string) => {
     setSelected([id]);
@@ -1137,16 +1204,28 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     revealBlock(id);
   };
 
-  const listenFrom = (id: string, chain = continuous) => {
+  const listenFrom = (id: string, chain = continuous, synthesizeMissing = false, step: 1 | -1 = 1) => {
     if (!project) return;
     // A completion run's snapshot owns playback: a block it holds is reached inside the run, not by rebuilding the queue
     // from the editor's older copy. A block it does not hold falls through to the editor's copy.
     const snapshot = autoplayFresh.current;
-    if (snapshot && blockList(snapshot).some((b) => b.id === id)) { playWithin(snapshot, id, 1, reconciledModel() ?? snapshot, chain); return; }
-    const order = blockList(project).map((b) => b.id);
-    const rest = playbackOrder(order, id, chain);
+    if (snapshot && blockList(snapshot).some((b) => b.id === id)) { playWithin(snapshot, id, step, reconciledModel() ?? snapshot, chain); return; }
+    if (!synthesizeMissing) {
+      const source = project === playbackProject ? transportBlocks : transportOf(project);
+      const order = playableOrder(source, id, step, chain);
+      if (order.length) {
+        stopAudio();
+        existingOnly.current = true;
+        setQueue(order);
+        return;
+      }
+      if (chain) return;
+    }
+    const all = blockList(project);
+    const rest = playbackOrder(all.map((b) => b.id), id, chain);
     if (!rest.length) return;
-    const needs = rest.some((x) => { const b = blockList(project).find((y) => y.id === x); return b && ["pending", "stale", "failed"].includes(stateOf(b)); });
+    const scope = new Set(rest);
+    const needs = all.some((b) => scope.has(b.id) && ["pending", "stale", "failed"].includes(stateOf(b)));
     stopAudio();
     setQueue(rest);
     if (needs && !job) {
@@ -1545,12 +1624,16 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     remove: () => edit((p) => { const at = locate(p, b.id); if (at && blockList(p).length > 1) p.chapters[at[0]].blocks.splice(at[1], 1); return p; }),
     synth: (force) => void runSynth({ ids: [b.id], force }),
     cancel: () => void stopSynth(),
-    play: () => (playing === b.id ? stopAudio() : playBlock(b, [])),
+    play: () => {
+      if (playing === b.id) stopAudio();
+      else if (continuous && !b.hidden && playableState(stateOf(b))) listenFrom(b.id);
+      else { stopAudio(); playBlock(b, []); }
+    },
     ab: (n) => {
       if (playing !== b.id) { playBlock(b, [], n); return; }
       playBlock(b, [], playingTake === n ? activeTake(b)?.n : n, audio.current?.currentTime ?? 0);
     },
-    playFrom: () => listenFrom(b.id, true),
+    playFrom: () => listenFrom(b.id, true, !continuous),
     stress: () => void stressBlocks([b.id]),
     pick: (w, value) => pickVariant(b, w, value),
   });
@@ -1576,6 +1659,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   }
   const menuIdList = menuIds().filter((id) => blockIndex.has(id));
   const menuTarget = menu ? blocks.find((b) => b.id === menu.id) : undefined;
+  const deliveryBlock = delivery ? blocks.find((b) => b.id === delivery) : undefined;
   const menuCanVoice = !!menuTarget && menuIdList.some((id) => (project.status?.[id]?.state ?? "pending") !== "skipped");
   const waiting = !playing && queue.length > 0;
   const menuItem = "w-full inline-flex items-center gap-2 px-2 py-1.5 rounded-md hover:bg-[var(--color-surface-2)] text-left";
@@ -1586,7 +1670,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
         <button onClick={onBack} className="grid place-items-center w-9 h-9 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("speech.allProjects"))}><ArrowLeft size={16} /></button>
         <input value={project.name} onChange={(e) => edit((p) => ({ ...p, name: e.target.value }))} aria-label={t("speech.name")}
           className="min-w-0 flex-1 md:flex-initial md:w-56 xl:w-72 lg:min-w-24 bg-transparent text-[15px] font-semibold focus:outline-none rounded px-1 focus:bg-[var(--color-surface-2)]" />
-        <span className="hidden sm:inline lg:hidden xl:inline shrink-0 whitespace-nowrap text-[11px] text-[var(--color-muted)] tabnum">{t("speech.readyOf", { ready: counts.ready ?? 0, total: blocks.length - (counts.skipped ?? 0) })}{saving ? ` · ${t("speech.saving")}` : ""}</span>
+        <span className="hidden sm:inline lg:hidden xl:inline shrink-0 whitespace-nowrap text-[11px] text-[var(--color-muted)] tabnum">{t("speech.readyOf", { ready: voiced.toLocaleString(i18n.language), total: total.toLocaleString(i18n.language) })}{saving ? ` · ${t("speech.saving")}` : ""}</span>
         <QualityButton pid={pid} version={project} onOpen={() => void flush().then(() => setQuality(true))} />
           {!simple && <button onClick={() => { setDirectorOpen((v) => !v); setTimelineOpen(true); }} aria-pressed={directorOpen} className={`${bar} max-md:hidden`} {...named(t("directorReview.title"))} title={t("hint.directorOpen")}><Scale size={13} /><span className="hidden min-[1700px]:inline">{t("directorReview.title")}</span></button>}
         <button onClick={undo} disabled={!canUndo} className="hidden sm:grid place-items-center w-8 h-8 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("speech.undo"))}><Undo2 size={15} /></button>
@@ -1941,18 +2025,29 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       {quality && <QualityReport pid={pid} blocks={blocks} onClose={() => setQuality(false)} onChanged={reload} onJump={(id) => { setSelected([id]); revealBlock(id); }} />}
       {linting && <LintDialog pid={pid} blocks={blocks} onClose={() => setLinting(false)} onJump={(id) => { setSelected([id]); revealBlock(id); }} />}
       {exporting && <ExportDialog pid={pid} project={project} onChange={edit} flush={flush} onClose={() => setExporting(false)} onVoiceMissing={(ids) => { setExporting(false); void runSynth({ ids, force: true }); }} onDone={(file) => { setExported(true); pushActivity(t("speech.exported", { file }), "done"); }} />}
+      {delivery && <DeliveryDialog key={delivery} block={deliveryBlock} number={(blockIndex.get(delivery) ?? 0) + 1}
+        engine={deliveryBlock ? engineOf(project, deliveryBlock) : ""} voice={deliveryBlock ? voiceOf(project, deliveryBlock) : null}
+        onClose={() => setDelivery(null)} onApply={(change) => {
+          if (deliveryBlock && deliveryBlock.review !== "approved") actions(deliveryBlock).patch(change);
+          setDelivery(null);
+        }} />}
       {menu && (
           <>
             <div className="fixed inset-0 z-[75]" onMouseDown={() => setMenu(null)}
               onContextMenu={(e) => { e.preventDefault(); setMenu(null); }} />
             <div ref={menuRef} role="menu" aria-label={t("speech.blockMenu")}
               style={{ left: menu.left, top: menu.top }}
-              className="fixed z-[76] w-56 rounded-lg glass-panel border border-[var(--color-border)] p-1 space-y-0.5 text-[12px] shadow-xl">
+              className="fixed z-[76] w-56 max-h-[min(320px,100vh)] overflow-y-auto rounded-lg glass-panel border border-[var(--color-border)] p-1 space-y-0.5 text-[12px] shadow-xl">
               {menuTarget && (
                 <button role="menuitem" className={menuItem} disabled={!menuTarget || !activeTake(menuTarget)} onClick={() => { setMenu(null); actions(menuTarget).play(); }}>
                   <Play size={13} />{playing === menuTarget.id ? t("voices.stop") : t("voice.preview")}
                 </button>
               )}
+              {menuTarget && <button role="menuitem" className={menuItem + " disabled:opacity-40"} disabled={menuTarget.review === "approved"}
+                title={menuTarget.review === "approved" ? t("review.approvedHint") : undefined}
+                onClick={() => { setMenu(null); setDelivery(menuTarget.id); }}>
+                <AudioLines size={13} />{t("speech.deliveryMenu")}
+              </button>}
               {/* A scope of nothing but skipped blocks is never voiced: the job skips that state even when the run is
                   forced, so the item stays disabled as the row's own voicing button does. */}
               <button role="menuitem" className={menuItem} disabled={!menuCanVoice}

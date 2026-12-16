@@ -6,6 +6,16 @@ export type TransportBlock = { id: string; speaker: string; text: string; durati
 /** A block's place on the project's own scale: where it starts, how long it sounds, and the pause before the next. */
 export type TimedBlock = { id: string; start: number; duration: number; pause: number };
 
+export function playableOrder(blocks: readonly TransportBlock[], start: string, step: 1 | -1 = 1, continuous = true): string[] {
+  const at = blocks.findIndex((b) => b.id === start);
+  if (at < 0) return [];
+  if (!continuous) return blocks[at].skipped || blocks[at].duration == null ? [] : [start];
+  let first = at;
+  while (blocks[first] && (blocks[first].skipped || blocks[first].duration == null)) first += step;
+  if (!blocks[first]) return [];
+  return blocks.slice(first).filter((b) => !b.skipped && b.duration != null).map((b) => b.id);
+}
+
 export type PauseSettings = { pause_same_ms: number; pause_switch_ms: number };
 
 /** The export's minimum silence where one chapter ends and the next begins (the service's `CHAPTER_PAUSE_MS`): a written
@@ -33,7 +43,7 @@ export function timelineOf(blocks: TransportBlock[], pauses: PauseSettings, cont
   const entries: TimedBlock[] = [];
   // A hidden block never sounds: the queue drops it before the pause to the next audible block is measured, so the scale
   // leaves it out too — its speaker must not choose the pause, and its take must not take time.
-  const heard = blocks.filter((b) => !b.skipped);
+  const heard = blocks.filter((b) => !b.skipped && (!continuous || b.duration != null));
   let at = 0;
   for (let i = 0; i < heard.length; i++) {
     const b = heard[i];

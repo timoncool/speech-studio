@@ -47,6 +47,44 @@ For agent control, open `studio://guide/higgs-lora` or call `studio_guide` with 
    a part per chapter or per 1–10 hours. The dialog shows every finished file — and «Сохранить все
    файлы в папку» saves them together, with subtitles when they were asked for.
 
+### Listening and adjusting delivery
+
+During synthesis the status bar shows how many blocks have current audio across the whole
+project, even when you start midway through a chapter. Takes with quality warnings count.
+Reloading the window reconnects to the running job. The activity log shows individual steps
+within that job. Closing the application also stops the local server.
+
+Turn on **Continuous** beside Play and start from a voiced row or the player. Active takes
+that failed a quality check still play and keep their warnings. The player follows the project
+order, respects pauses and skips hidden blocks and blocks without current audio.
+It leaves gaps unvoiced. Turn it off to stop at the end of the current block.
+
+Right-click a block's status or row outside its text field and choose **How to speak…**.
+Use a direction for tone or timbre when the voice supports it. These are suggestions to the
+engine. Select words to change their rate, or start at the beginning for the whole line.
+Add pauses and expression tags, then choose **Apply**. Only that block changes. Render it
+again to hear new text, tags or directions. A playback effect works on existing audio.
+Approved blocks are locked. For an older Drama 3 take with an extra syllable before the line,
+render the affected block again. Updating the app leaves saved audio intact.
+
+### Checking and exporting a multilingual book
+
+With one take per block and recognition checks off, Speech Studio can still request a
+transcript when a recording sounds unusual. If the selected recognizer cannot handle
+the language, the take gets a note asking you to listen. For example, a German line
+no longer interrupts a Russian book checked with GigaAM v4. Voice similarity checks
+stay enabled if you selected them. Explicit recognition and automatic selection
+between multiple takes still need a model that supports the language.
+
+Listen to flagged takes before approving them. A trimmed take is checked only within
+the part you kept. The word times still refer to the original recording.
+
+For a single listening level across the book, export the whole book by chapter.
+For a separate ACX check and opening and closing room tone on each file, export
+one chapter at a time with chapter numbering enabled. Each file keeps the chapter’s
+position in the book. The ACX preset measures the average level across the full
+recording, pauses included. Review the export report for any remaining warnings.
+
 ### How long a book takes
 
 Voicing runs at the speed of the engine, not of the player: on one GPU a cloning engine is roughly
