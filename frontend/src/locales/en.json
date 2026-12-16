@@ -2985,6 +2985,13 @@
     "accepted": "Accepted"
   },
   "directorReview": {
+    "identicalAudio": "Both previews are identical. You can keep the current take.",
+    "matchJoin": "Smooth transition…",
+    "followPrevious": "Use the previous block’s voice every time",
+    "followPreviousHint": "Voice the preceding block in this chapter with the selected Drama 3 voice first. Its active take replaces this block’s own sample while matching is on.",
+    "matchPrevious": "Match previous block",
+    "matchHint": "Drama 3 uses the preceding recording as a reference and adjusts the new take’s pace by up to 8% if needed. Listen to both versions with the surrounding lines and choose which to keep.",
+    "matchRate": "Tempo adjustment on the new take ×{{rate}}",
     "pronunciation": "Assess pronunciation with Jev",
     "pronunciationWindow": "First {{value}} s assessed",
     "pronunciationHeard": "Recognized: {{text}} · word error rate {{wer}}",

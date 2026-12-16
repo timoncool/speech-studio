@@ -32,11 +32,11 @@ export type DirectorReport = {
 export type CompareMode = "line" | "neighbors";
 export type Comparison = {
   fingerprint: string; comparison: string; approved_take: number | null; candidate_take: number; reference_take: number; mode: CompareMode;
-  approved_inferred: boolean; duration_delta: number; text_changed: boolean;
+  identical_audio?: boolean; approved_inferred: boolean; duration_delta: number; text_changed: boolean;
   sides: { take: number; audio_url: string; duration: number; playback_duration: number; anchor: number; qc: QcCheck | null; reference: boolean }[];
   can_accept: boolean; baseline_chapter: string | null;
 };
-export type AcceptedTake = { active: number; approved_take: number; review: "approved"; pinned: number | null };
+export type AcceptedTake = { match_previous?: boolean; active: number; approved_take: number; review: "approved"; pinned: number | null };
 const path = (pid: string) => `/projects/${encodeURIComponent(pid)}`;
 const block = (pid: string, bid: string) => `${path(pid)}/blocks/${encodeURIComponent(bid)}/director-review`;
 
@@ -44,8 +44,8 @@ export const directorApi = {
   report: (pid: string) => getCoded<DirectorReport>(`${path(pid)}/director-review`),
   analyze: (pid: string, body: { tempo_threshold: number; jev?: boolean; joins?: Pick<Join, "left" | "right">[] }) =>
     postCoded<{ job_id: string }>(`${path(pid)}/director-review/analyze`, body),
-  candidate: (pid: string, bid: string, check: boolean, voice?: string, rate?: number) =>
-    postCoded<{ job_id: string }>(`${block(pid, bid)}/candidate`, { check, voice, rate }),
+  candidate: (pid: string, bid: string, check: boolean, voice?: string, rate?: number, match_previous?: { block: string; take: number }) =>
+    postCoded<{ job_id: string }>(`${block(pid, bid)}/candidate`, { check, voice, rate, match_previous }),
   pronunciation: (pid: string, bid: string, take?: number) =>
     postCoded<{ job_id: string }>(`${block(pid, bid)}/pronunciation`, { take }),
   compare: (pid: string, bid: string, candidate_take: number, mode: CompareMode, baseline_chapter?: string) =>
@@ -53,6 +53,10 @@ export const directorApi = {
   accept: (pid: string, bid: string, { approved_take, reference_take, candidate_take, comparison, fingerprint, mode }: Comparison) =>
     postCoded<AcceptedTake>(`${block(pid, bid)}/accept`, { approved_take: approved_take ?? reference_take, candidate_take, comparison, fingerprint, mode }),
 };
+
+export function comparisonStart(sides: Comparison["sides"]): number {
+  return sides.length ? -Math.min(...sides.map(side => side.anchor)) : 0;
+}
 
 export function comparisonPosition(previous: Comparison["sides"][number], next: Comparison["sides"][number], at: number): number {
   const offset = Math.min(previous.playback_duration - previous.anchor, next.playback_duration - next.anchor, at - previous.anchor);

@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { ArrowLeft, AudioLines, BookOpen, BookUp, ChartGantt, Check, CopyPlus, Download, Drama, FileText, History, ListOrdered, Loader2, MessagesSquare, PenLine, Play, Redo2, Search, Settings2, Sparkles, SpellCheck, Square, Trash2, Undo2, Users, Wand2, Wrench, X, ListChecks, Scale } from "lucide-react";
 import { api, ApiError, BASE, JobCancelledError, type JobSnapshot } from "../../lib/api";
 import type { VoiceAge, VoiceGender } from "../../lib/api";
-import { activeTake, engineOf, fxOf, newId, VOICE_FX, spliceChars, SPEAKER_TINTS, speechApi, stressDoubts, voiceOf, type Block, type BlockState, type SpeechProject, type QueuedSynth, type StressWord, type BookPreview } from "../../lib/speech";
+import { activeTake, previousForMatch, engineOf, fxOf, newId, VOICE_FX, spliceChars, SPEAKER_TINTS, speechApi, stressDoubts, voiceOf, type Block, type BlockState, type SpeechProject, type QueuedSynth, type StressWord, type BookPreview } from "../../lib/speech";
 import { openSettings } from "../../lib/settingsNav";
 import { useSpeechProject } from "../../lib/useSpeechProject";
 import BookImport from "./BookImport";
@@ -1261,7 +1261,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
           if (!x || x.from !== b.text) return [b];
           return x.parts.map((part, i) => {
             const speaker = part.speech ? x.speaker : b.speaker;
-            const base: Block = i === 0 ? b : { ...b, id: newId(), takes: [], active: null, pinned: null, error: null, note: "", marker: "", start: null, end: null, word_notes: [] };
+            const base: Block = i === 0 ? b : { ...b, id: newId(), match_previous: false, takes: [], active: null, pinned: null, error: null, note: "", marker: "", start: null, end: null, word_notes: [] };
             return speaker === b.speaker ? { ...base, text: part.text } : { ...base, speaker, text: part.text, voice: null, engine: undefined, params: undefined };
           });
         });
@@ -1597,7 +1597,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       const tail = src.text.slice(pos).trim();
       if (!head || !tail) return p;
       src.text = head;
-      p.chapters[at[0]].blocks.splice(at[1] + 1, 0, { ...src, id: newId(), text: tail, takes: [], active: null, pinned: null, approved_take: undefined, review: undefined, error: null, note: "", marker: "", start: null, end: null });
+      p.chapters[at[0]].blocks.splice(at[1] + 1, 0, { ...src, id: newId(), text: tail, match_previous: false, takes: [], active: null, pinned: null, approved_take: undefined, review: undefined, error: null, note: "", marker: "", start: null, end: null });
       return p;
     }),
     mergeNext: () => edit((p) => {
@@ -1737,7 +1737,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       {simple && (
         <StepBar steps={[
           { id: "text", done: blocks.some((b) => b.text.trim()), run: () => { const first = blocks[0]; if (first) revealBlock(first.id, { focus: true }); } },
-          { id: "voices", done: blocks.length > 0 && blocks.every((b) => voiceOf(project, b) !== null || !!b.own_ref?.file || engines?.find((e) => e.id === engineOf(project, b))?.needs_voice === false), run: () => { setCastOpen(true); document.getElementById("speech-cast")?.scrollIntoView({ block: "nearest" }); } },
+          { id: "voices", done: blocks.length > 0 && blocks.every((b) => voiceOf(project, b) !== null || (!b.match_previous && !!b.own_ref?.file) || engines?.find((e) => e.id === engineOf(project, b))?.needs_voice === false), run: () => { setCastOpen(true); document.getElementById("speech-cast")?.scrollIntoView({ block: "nearest" }); } },
           { id: "voice", done: (counts.ready ?? 0) > 0 && (counts.ready ?? 0) >= blocks.length - (counts.skipped ?? 0), run: () => { if (!job) void runSynth({}); } },
           { id: "export", done: exported, run: () => setExporting(true) },
         ]} />
@@ -1748,7 +1748,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
         <DirectorReviewPanel pid={pid} report={directorReport} onReport={setDirectorReport} tempo={directorTempo} onTempo={setDirectorTempo}
           clock={(s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`} onJump={(id) => revealBlock(id, { smooth: true })}
           onPlay={(id) => { const block = blocks.find((item) => item.id === id); if (block) playBlock(block, []); }} onPlayJoin={playDirectorJoin}
-          onCompare={openDirectorCompare} flush={flush} onRefresh={refreshDirector} chapters={project.chapters} refresh={projectSaved} />
+          onCompare={openDirectorCompare} flush={flush} onRefresh={refreshDirector} project={project} refresh={projectSaved} />
       </section>}
 
       {selected.length > 0 && (
@@ -2019,7 +2019,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       )}
       {directorCompare && (() => {
         const block = blockList(project).find((b) => b.id === directorCompare.block);
-        return block && <DirectorCompare key={block.id} pid={pid} block={block} voices={library?.voices ?? []} flush={flush}
+        return block && <DirectorCompare key={block.id} pid={pid} block={block} previous={previousForMatch(project, block.id)} voices={library?.voices ?? []} flush={flush}
           language={targetReferenceLanguage(block.lang, project.settings.lang)} engine={engineOf(project, block)}
           baselineChapter={directorCompare.baselineChapter} onClose={() => setDirectorCompare(null)}
           onAccepted={(take: AcceptedTake) => edit((p) => { const at = locate(p, directorCompare.block); if (at) Object.assign(p.chapters[at[0]].blocks[at[1]], take); return p; })}

@@ -93,14 +93,11 @@ fn finish_draft(mut draft: prep::Draft, o: &Opts, annotate: impl FnOnce(&str) ->
     Ok(prepared)
 }
 
-pub(super) fn fingerprint(text: &str, o: &Opts) -> String {
+#[cfg(test)]
+fn fingerprint(text: &str, o: &Opts) -> String {
     let model = (prep::block_lang(text, o.lang) == "ru" && o.stress && crate::engines::get(o.engine).is_some_and(|e| e.reads.stress))
         .then(|| stress_engine::omograph_model(o.models_root));
     prep::fingerprint(text, &o.rules(), model.as_deref())
-}
-
-pub(super) fn synthesis_fingerprint(text: &str, o: &Opts) -> String {
-    adapter_fingerprint(fingerprint(text, o), o.engine, text)
 }
 
 pub(super) fn batch_fingerprint(text: &str, o: &Opts, compiled: &pron_dict::Compiled, stress_model: &str) -> String {
@@ -462,17 +459,39 @@ mod tests {
     }
 }
 
-/// Отпечаток голоса для ключа: имя, размер и время звука, текст рефа.
-pub fn voice_tag(voices: &Path, name: Option<&str>) -> String {
-    let Some(name) = name else { return "base".into() };
-    let Some(audio) = crate::voices::audio_path(voices, name) else { return format!("missing:{name}") };
+pub(super) struct VoiceTags {
+    pub current: String,
+    pub seconds: Option<(String, u64)>,
+}
+
+impl VoiceTags {
+    pub fn exact(current: String) -> Self {
+        Self { current, seconds: None }
+    }
+}
+
+/// Both spellings must describe the same file revision and transcript.
+pub(super) fn voice_tags(voices: &Path, name: Option<&str>) -> VoiceTags {
+    let Some(name) = name else { return VoiceTags::exact("base".into()) };
+    let missing = || VoiceTags::exact(format!("missing:{name}"));
+    let Some(audio) = crate::voices::audio_path(voices, name) else { return missing() };
     let revision = match crate::voices::audio_revision(&audio) {
-        Ok(value) => value.synthesis_key(),
+        Ok(value) => value,
         Err(error) => {
             tracing::warn!("{error}");
-            return format!("missing:{name}");
+            return missing();
         }
     };
     let transcript = crate::voices::read_transcript(voices, name).unwrap_or_default();
-    format!("{name}|{revision}|{}", blake3::hash(transcript.as_bytes()).to_hex())
+    let hash = blake3::hash(transcript.as_bytes()).to_hex();
+    let precise = revision.synthesis_key();
+    let (old, stamp) = revision.seconds_revision();
+    VoiceTags {
+        current: format!("{name}|{precise}|{hash}"),
+        seconds: (old != precise).then(|| (format!("{name}|{old}|{hash}"), stamp)),
+    }
+}
+
+pub fn voice_tag(voices: &Path, name: Option<&str>) -> String {
+    voice_tags(voices, name).current
 }

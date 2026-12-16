@@ -24,12 +24,22 @@ const LEGACY_KEY_VERSION: &str = "speech-key-v1";
 
 #[cfg(test)]
 mod boundary_tests;
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Alignment {
+    pub block: String,
+    pub take: u32,
+    pub fingerprint: String,
+    pub rate: f64,
+}
+
 /// Длиннее этого блок режется по предложениям: длинный текст Higgs читает хуже и дольше ждать ошибку.
 pub const BLOCK_CHARS: usize = 400;
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct Take {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alignment: Option<Alignment>,
     pub n: u32,
     pub file: String,
     pub duration: f64,
@@ -185,6 +195,8 @@ pub struct Block {
     pub voice: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub own_ref: Option<OwnRef>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub match_previous: bool,
     pub text: String,
     pub direction: String,
     pub pause_ms: Option<i64>,
@@ -962,10 +974,44 @@ pub fn from_files_split(name: &str, files: &[(String, String)], narrator: &str, 
     SpeechProject { name: name.to_string(), created: now(), chapters, ..Default::default() }
 }
 
+pub(super) fn previous_match<'a>(project: &'a SpeechProject, right: &Block) -> Option<Source<'a>> {
+    let left = project.chapters.iter().find_map(|chapter| {
+        let at = chapter.blocks.iter().position(|b| b.id == right.id)?;
+        chapter.blocks[..at].iter().rev().find(|b| !b.hidden)
+    })?;
+    match_pair(project, left, right)
+}
+
+fn match_pair<'a>(project: &'a SpeechProject, left: &'a Block, right: &Block) -> Option<Source<'a>> {
+    if right.hidden || right.cut_previous || project.settings.timeline
+        || project.engine_of(right) != crate::engines::models::DRAMA_TTS {
+        return None;
+    }
+    let take = left.takes.iter().find(|t| Some(t.n) == left.active)?;
+    let voice = project.voice_of(right)?;
+    (left.speaker == right.speaker
+        && project.voice_of(left).as_ref() == Some(&voice)
+        && project.engine_of(left) == crate::engines::models::DRAMA_TTS
+        && take.engine == crate::engines::models::DRAMA_TTS
+        && take.voice == voice
+        && super::director_review::language(project, left) == super::director_review::language(project, right)
+        && left.pause_ms.unwrap_or(project.settings.pause_same_ms) >= 0
+        && !take.spoken.trim().is_empty()
+        && take.cut.is_none()
+        && !left.match_previous
+        && take.alignment.is_none()
+        && take.flawed.is_empty()
+        && take.qc.as_ref().is_none_or(|qc| qc.ok()))
+    .then_some((left, take))
+}
+
 /// Блок, чей дубль служит рефом продолжения: ближайший видимый выше с тем же голосом и выбранным дублем, что записал
 /// слова, сказанные в дубле. Дубль без этой записи (озвученный до её появления) рефом не служит: транскрипт пришлось
 /// бы собрать по нынешним правилам текста, а они могли смениться с тех пор, как дубль озвучен.
 pub fn continuation_source<'a>(project: &'a SpeechProject, b: &Block) -> Option<(&'a Block, &'a Take)> {
+    if b.match_previous {
+        return previous_match(project, b);
+    }
     if !project.settings.continuation {
         return None;
     }
@@ -983,7 +1029,7 @@ type Source<'a> = (&'a Block, &'a Take);
 fn recorded_source<'a>(project: &SpeechProject, block: &'a Block) -> Option<(Option<String>, Source<'a>)> {
     let active = block.active?;
     let take = block.takes.iter().find(|take| take.n == active)?;
-    if block.hidden || take.spoken.trim().is_empty() {
+    if block.hidden || take.alignment.is_some() || take.spoken.trim().is_empty() {
         return None;
     }
     let voice = project.voice_of(block);
@@ -997,15 +1043,25 @@ fn recorded_source<'a>(project: &SpeechProject, block: &'a Block) -> Option<(Opt
 /// An approved take can be the reference of a later unapproved block, including across chapters.
 pub(super) fn continuation_index(project: &SpeechProject) -> std::collections::HashMap<&str, Source<'_>> {
     let mut sources = std::collections::HashMap::new();
-    if project.settings.continuation {
-        let mut last = std::collections::HashMap::new();
-        for block in project.blocks() {
-            if let Some(&source) = last.get(&project.voice_of(block)) {
-                sources.insert(block.id.as_str(), source);
+    let mut last = std::collections::HashMap::new();
+    for chapter in &project.chapters {
+        let mut previous = None;
+        for block in &chapter.blocks {
+            if block.match_previous {
+                if let Some(source) = previous.and_then(|left| match_pair(project, left, block)) {
+                    sources.insert(block.id.as_str(), source);
+                }
+            } else if project.settings.continuation {
+                if let Some(&source) = last.get(&project.voice_of(block)) {
+                    sources.insert(block.id.as_str(), source);
+                }
             }
-            if let Some((voice, source)) = recorded_source(project, block) {
-                last.insert(voice, source);
+            if project.settings.continuation {
+                if let Some((voice, source)) = recorded_source(project, block) {
+                    last.insert(voice, source);
+                }
             }
+            if !block.hidden { previous = Some(block); }
         }
     }
     sources
@@ -1068,7 +1124,17 @@ fn synth_key_with_version(project: &SpeechProject, b: &Block, voice_tag: &str, e
     if stress_applies(project, b, &b.text) {
         h.update(b"auto-stress\x1f");
     }
-    if let Some(r) = &b.own_ref {
+    if b.match_previous {
+        h.update(b"match-previous-v1\x1f");
+        if let Some((src, take)) = source {
+            for field in [&src.id, &src.text, &src.direction, &take.file, &take.key, &take.spoken, &take.voice, &take.engine] {
+                h.update(&(field.len() as u64).to_le_bytes());
+                h.update(field.as_bytes());
+            }
+            h.update(&take.n.to_le_bytes());
+            h.update(&take.bytes.to_le_bytes());
+        }
+    } else if let Some(r) = &b.own_ref {
         h.update(format!("own-ref:{}:{}:{}\x1f", r.file, r.text.trim(), r.whole).as_bytes());
     } else if let Some((src, take)) = source {
         h.update(format!("continue:{}:{}\x1f", src.id, take.file).as_bytes());

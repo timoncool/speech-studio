@@ -54,8 +54,8 @@ pub(super) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "block_director_candidate",
-            description: "Save a candidate beside the approved or current take without activating it. Optionally run QC, choose a library voice for a reference in the target language, or set the opening speaking rate from 0.7 to 1.3. Follow with studio_wait. Example: {pid:'project',bid:'block',voice:'Russian narrator',rate:0.9,check:true}.",
-            schema: || object(json!({"pid":pid(),"bid":{"type":"string"},"check":{"type":"boolean"},"voice":{"type":"string"},"rate":{"type":"number","minimum":0.7,"maximum":1.3}}), &["pid","bid"]),
+            description: "Save a candidate beside the approved or current take without activating it. Optionally run QC, choose a library voice for a reference in the target language, or set the opening speaking rate from 0.7 to 1.3. For Drama 3 use match_previous:{block, take} instead of voice/rate to match the preceding active take and run QC. Compare with neighbors before accepting. Follow with studio_wait. Example: {pid:'project',bid:'block',voice:'Russian narrator',rate:0.9,check:true}.",
+            schema: || object(json!({"pid":pid(),"bid":{"type":"string"},"check":{"type":"boolean"},"voice":{"type":"string"},"rate":{"type":"number","minimum":0.7,"maximum":1.3},"match_previous":object(json!({"block":{"type":"string"},"take":{"type":"integer","minimum":1}}), &["block","take"])}), &["pid","bid"]),
             call: |args| post(director_block(args, "candidate")?, body_without(args, &["pid","bid"])),
         },
         Tool {

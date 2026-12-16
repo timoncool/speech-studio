@@ -4,6 +4,10 @@ This is a native Windows desktop app for AI video dubbing: a Tauri 2 shell, a Ru
 (`crates/dub-server`) and native C++/CUDA and ONNX engines, with a React 19 + Vite + Tailwind
 single-page UI (`frontend/`).
 
+## Matching a Drama 3 transition
+
+Use `project_get` to identify the adjacent same-speaker blocks and active take. Call `block_director_candidate` with `{"pid":"project","bid":"b2","match_previous":{"block":"b1","take":3}}`, then `studio_wait`. Check QC and compare in `neighbors` mode. Only call `block_director_accept` on explicit selection with `can_accept` true and fresh comparison tokens. See [manual review](docs/mcp-skill.md). Accepting a matched take sets the block field `match_previous: true`. Each render uses the preceding visible block’s current take in place of `own_ref`. After changing voices, render the source first. An unavailable or stale source stops the render. Set the field to `false` to unlink.
+
 ## Custom Higgs voices
 
 Start with `studio_status` and read `studio://guide/higgs-lora` or call `studio_guide` with

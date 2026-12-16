@@ -48,7 +48,7 @@ export default function EngineAB({ pid, project, block, onPick, onReload, onClos
     const library = !!v && !engines.some((x) => x.presets.some((p) => p.id === v));
     // The block's own uploaded reference is a voice for an engine that clones by one, as the server's readiness check
     // and the synthesis path already take it before any library voice.
-    const ownRef = !!block.own_ref?.file && e.clone !== "none";
+    const ownRef = !block.match_previous && !!block.own_ref?.file && e.clone !== "none";
     return preset || (library && e.clone !== "none") || (!v && (ownRef || !e.needs_voice));
   };
   const shown: Side[] = sides ?? [{ engine: current, voice: null }, { engine: engines.find((e) => e.id !== current && fits(e.id, null))?.id ?? current, voice: null }];

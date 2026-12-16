@@ -314,7 +314,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
           </div>
         </label>
         {variants && caps?.clone !== "none" && <VoiceVariants choices={variants} voice={voice} language={targetReferenceLanguage(block.lang, projectLang)}
-          hasOwnReference={!!block.own_ref?.file} needsTranscript={!!caps?.ref_text_required} onSelect={(name) => a.patch({ voice: name })} />}
+          hasOwnReference={!!block.match_previous || !!block.own_ref?.file} needsTranscript={!!caps?.ref_text_required} onSelect={(name) => a.patch({ voice: name })} />}
         {!simple && (
           <div className="col-span-full">
             <OwnParams engine={engine} value={block.params} inherited={inheritedParams} label={t("speech.ownParamsBlock")} onChange={(v) => a.patch({ params: v })} />
@@ -361,7 +361,14 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         ))}
       </div>
       <WordNoteField block={block} a={a} text={text} />
-      <OwnRefField block={block} a={a} />
+      {(engine === "drama3" || block.match_previous) && (
+        <label className="flex items-center gap-1.5 text-xs">
+          <input type="checkbox" className="accent-[var(--color-accent)]" checked={!!block.match_previous}
+            onChange={(e) => a.patch({ match_previous: e.target.checked })} />
+          {t("directorReview.followPrevious")} <Hint text={t("directorReview.followPreviousHint")} />
+        </label>
+      )}
+      {!block.match_previous && <OwnRefField block={block} a={a} />}
       {take && (
         <details className="rounded-md border border-[var(--color-border)] px-2 py-1.5">
           <summary className="cursor-pointer text-[11px] text-[var(--color-muted)]">{take.cut ? t("speech.takeEdgesSet", { n: take.n, a: take.cut[0].toFixed(1), z: take.cut[1].toFixed(1) }) : t("speech.takeEdges", { n: take.n })} <Hint text={t("hint.takeEdges")} /></summary>

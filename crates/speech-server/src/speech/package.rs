@@ -91,7 +91,11 @@ pub fn voices_of(project: &SpeechProject) -> Vec<String> {
 }
 
 /// A library voice keeps the same identity when copied or renamed in another library.
-fn portable_voice_tag(voices: &Path, name: Option<&str>) -> String {
+fn portable_voice_tag(voices: &Path, name: Option<&str>) -> super::preparation::VoiceTags {
+    super::preparation::VoiceTags::exact(portable_identity(voices, name))
+}
+
+fn portable_identity(voices: &Path, name: Option<&str>) -> String {
     let audio = name.and_then(|name| crate::voices::audio_path(voices, name));
     if let Some((name, audio)) = name.zip(audio) {
         return match std::fs::read(audio) {

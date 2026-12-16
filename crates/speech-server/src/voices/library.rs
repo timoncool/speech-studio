@@ -282,10 +282,15 @@ impl AudioRevision {
         format!("{}-{}-{}", self.ext, self.bytes, self.nanos)
     }
 
+    pub(crate) fn seconds_revision(&self) -> (String, u64) {
+        let seconds = (self.nanos / 1_000_000_000) as u64;
+        (format!("{}|{seconds}", self.bytes), seconds)
+    }
+
     pub(crate) fn synthesis_key(&self) -> String {
         // Preserve old WAV keys only where whole seconds already describe the exact timestamp.
         if self.ext == "wav" && self.nanos % 1_000_000_000 == 0 {
-            format!("{}|{}", self.bytes, self.nanos / 1_000_000_000)
+            self.seconds_revision().0
         } else {
             self.cache_key()
         }

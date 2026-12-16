@@ -65,6 +65,7 @@ Exemplos de todos os motores e vozes, com a acentuação russa antes e depois, e
 **Vozes e motores**
 
 - **Seis motores locais** — [Higgs Audio v3](https://huggingface.co/bosonai) (clonagem, emoções e sons), **Fish Audio Drama 3** (a voz aberta mais forte; inteira numa placa de 24 GB, a partir de 6 GB com os especialistas na RAM), **Audio8 TTS** (fala natural em 23 idiomas, clonagem ou a voz própria do modelo), **Supertonic 3** (rápido, dez vozes embutidas), **Qwen3-TTS 1.7B** (nove vozes embutidas, clonagem, uma instrução por bloco) e **Qwen3-TTS com acento russo**, a LoRA de siriusfreak aplicada na hora.
+- **Transições no Drama 3** com a tomada ativa do bloco anterior. Ouça a nova tomada com os blocos vizinhos antes de aprová-la ou ative o ajuste nas configurações do bloco. Ao trocar de narrador, gere primeiro o bloco anterior.
 - **Motor por personagem e por bloco** sobre o do projeto; um motor que não fala com a voz escolhida diz qual voz própria vai usar.
 - **Biblioteca de vozes** — um pacote de vozes com um clique, 743 vozes russas do catálogo na nuvem, gravação pelo microfone, importação de arquivos e ZIP, foto, gênero, idade, idioma, tags e consentimento; a transcrição da referência é reconhecida uma vez e guardada.
 - **Limpeza da referência** — Mel-Band Roformer separa a voz da música e o **DPDFNet** remove o ruído com controle de intensidade, para a fala continuar viva; o original é guardado.

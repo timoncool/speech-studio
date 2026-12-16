@@ -684,6 +684,7 @@ pub async fn own_ref(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(Str
         });
         Ok::<_, String>(snapshot)
     }).await) {
+        Ok(Ok(Some((block, _)))) if block.match_previous => return refuse(StatusCode::CONFLICT, "linked_reference", t!("speech-unlink-previous")),
         Ok(Ok(Some(snapshot))) => snapshot,
         Ok(Ok(None)) => return refuse(StatusCode::BAD_REQUEST, "bad_ref", t!("speech-no-block", id = bid)),
         Ok(Err(e)) => return refuse(StatusCode::NOT_FOUND, "no_project", e),
@@ -870,6 +871,9 @@ fn put_own_ref(project: &mut SpeechProject, bid: &str, reference: sp::OwnRef) ->
     let Some(block) = project.block_mut(bid) else {
         return Err(t!("speech-no-block", id = bid.to_string()));
     };
+    if block.match_previous {
+        return Err(t!("speech-unlink-previous"));
+    }
     block.own_ref = Some(reference);
     Ok(())
 }
@@ -884,7 +888,7 @@ fn keep_recording(p: &SpeechPaths, pid: &str, bid: &str, file: &str, text: &str,
         let found = project.blocks().find(|b| b.id == bid).cloned().ok_or_else(|| t!("speech-no-block", id = bid.to_string()))?;
         let current_key = speech_jobs::keys(p, project).remove(bid).unwrap_or_default();
         // the import took a while: a text, take or voice changed since it started is not this upload's to overwrite
-        if found.text != expected.text || found.active != expected.active || current_key != expected_key {
+        if found.match_previous || found.text != expected.text || found.active != expected.active || current_key != expected_key {
             return Err(t!("speech-recording-edited"));
         }
         if found.pinned.is_some() {

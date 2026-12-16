@@ -2985,6 +2985,13 @@
     "accepted": "已接受"
   },
   "directorReview": {
+    "identicalAudio": "两段试听音频完全相同，可以保留当前录音。",
+    "matchJoin": "平滑过渡…",
+    "followPrevious": "每次配音都使用上一块的声音",
+    "followPreviousHint": "请先用选定的 Drama 3 音色为本章上一块配音。启用此选项后，将使用上一块当前选中的录音代替本块的自有样本。",
+    "matchPrevious": "匹配上一段",
+    "matchHint": "Drama 3 会参考上一段录音，并在需要时将新录音的语速调整最多 8%。请结合前后文试听两个版本，再选择要保留的版本。",
+    "matchRate": "新录音的语速调整倍数 ×{{rate}}",
     "pronunciation": "用 Jev 评估发音",
     "pronunciationWindow": "已评估前 {{value}} 秒",
     "pronunciationHeard": "识别结果：{{text}} · 词错误率 {{wer}}",

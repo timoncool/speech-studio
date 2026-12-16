@@ -2,21 +2,22 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { BASE } from "../../lib/api";
 import { directorApi, type DirectorReport, type Join, type TempoRow } from "../../lib/directorReview";
-import { speechApi, type Chapter } from "../../lib/speech";
+import { speechApi, previousForMatch, type SpeechProject } from "../../lib/speech";
 import DirectorReviewAnnotations from "./DirectorReviewAnnotations";
 import DirectorChapterBaseline from "./DirectorChapterBaseline";
 import DirectorPronunciation from "./DirectorPronunciation";
 import { reviewButton } from "./directorReviewUi";
 import { useDirectorJob } from "./useDirectorJob";
 
-export default function DirectorReviewPanel({ pid, report, onReport, tempo, onTempo, clock, onJump, onPlay, onPlayJoin, onCompare, flush, onRefresh, chapters, refresh }: {
+export default function DirectorReviewPanel({ pid, report, onReport, tempo, onTempo, clock, onJump, onPlay, onPlayJoin, onCompare, flush, onRefresh, project, refresh }: {
   pid: string; report: DirectorReport | null; onReport: (report: DirectorReport) => void;
   tempo: string | null; onTempo: (block: string) => void; clock: (position: number) => string;
   onJump: (block: string) => void; onPlay: (block: string) => void; onPlayJoin: (url: string) => void;
   onCompare: (block: string, baselineChapter?: string) => void;
-  flush: () => Promise<void>; onRefresh: () => void; chapters: Chapter[]; refresh?: unknown;
+  flush: () => Promise<void>; onRefresh: () => void; project: SpeechProject; refresh?: unknown;
 }) {
   const { t, i18n } = useTranslation();
+  const chapters = project.chapters;
   const [threshold, setThreshold] = useState(20);
   const [selectedJoin, setSelectedJoin] = useState<number | null>(null);
   const [baselineOpen, setBaselineOpen] = useState(false);
@@ -116,6 +117,8 @@ export default function DirectorReviewPanel({ pid, report, onReport, tempo, onTe
         <div className="flex flex-wrap gap-1.5">
           {!join.audio_url && <button title={t("hint.directorJoinPreview")} className={reviewButton} onClick={() => analyze(join)} disabled={join.unchecked || job.busy}>{t("directorReview.preview")}</button>}
           <button title={t("hint.directorJudgeJoin")} className={reviewButton} onClick={() => analyze(join, true)} disabled={!join.jev_eligible || job.busy}>{t("directorReview.judge")}</button>
+          {!join.unchecked && !join.complex && join.kind === "pause" && previousForMatch(project, join.right)?.block === join.left &&
+            <button title={t("directorReview.matchHint")} className={reviewButton} disabled={job.busy} onClick={() => onCompare(join.right)}>{t("directorReview.matchJoin")}</button>}
           <button title={t("hint.directorOpenBlock")} className={reviewButton} onClick={() => onJump(join.right)}>{t("directorReview.openBlock")}</button>
           <button title={t("hint.directorPlayJoin")} className={reviewButton} onClick={() => listenJoin(join.left, join.right)} disabled={join.unchecked || job.busy}>{t("directorReview.playJoin")}</button>
         </div>

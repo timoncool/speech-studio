@@ -65,6 +65,7 @@ Examples of every engine and voice, with Russian stress before and after, are on
 **Voices and engines**
 
 - **Six local engines** — [Higgs Audio v3](https://huggingface.co/bosonai) (cloning, emotions and sounds), **Fish Audio Drama 3** (the strongest open voice; the whole model on a 24 GB card, from 6 GB with its experts in RAM), **Audio8 TTS** (natural speech in 23 languages, cloning or the model's own voice), **Supertonic 3** (fast, ten built-in voices), **Qwen3-TTS 1.7B** (nine built-in voices, cloning, an instruction per block) and **Qwen3-TTS with Russian stress**, siriusfreak's LoRA applied at run time.
+- **Smoother transitions in Drama 3** let a block follow the previous active take. Compare a candidate with its neighbors before accepting it, or enable the link in block settings. After a narrator change, voice the preceding block first.
 - **Engine per character and per block** over the project's own; an engine that can't speak the voice in use says which of its voices it takes.
 - **Voice library** — a voice pack in one click, 743 Russian voices from the cloud catalogue, recording from the microphone, import of files and ZIPs, photo, gender, age, language, tags and consent; the reference transcript is recognised once and kept.
 - **Clean a reference** — Mel-Band Roformer takes the voice from music, **DPDFNet** takes noise away with a strength control so speech stays alive; the original is kept.

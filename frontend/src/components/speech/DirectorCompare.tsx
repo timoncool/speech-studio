@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { BASE, api, ApiError, JobCancelledError, type VoiceEntry } from "../../lib/api";
-import { comparisonPosition, directorApi, type AcceptedTake, type CompareMode, type Comparison } from "../../lib/directorReview";
+import { comparisonPosition, comparisonStart, directorApi, type AcceptedTake, type CompareMode, type Comparison } from "../../lib/directorReview";
 import { followJob } from "../../lib/followJob";
 import { errorText, groupReferences, referenceLanguage, referenceLanguageName, voiceLabel } from "../../lib/voices";
 import { useEngines } from "../../lib/engines";
@@ -22,8 +22,8 @@ function blindOrder(sides: Side[]): Side[] {
   return copy;
 }
 
-export default function DirectorCompare({ pid, block, voices, language, engine, baselineChapter, flush, onClose, onAccepted, onRefresh }: {
-  pid: string; block: Block; voices: VoiceEntry[]; language: string; engine: string; baselineChapter?: string; onClose: () => void;
+export default function DirectorCompare({ pid, block, previous, voices, language, engine, baselineChapter, flush, onClose, onAccepted, onRefresh }: {
+  pid: string; block: Block; previous?: { block: string; take: number; text: string }; voices: VoiceEntry[]; language: string; engine: string; baselineChapter?: string; onClose: () => void;
   flush: () => Promise<void>; onAccepted: (take: AcceptedTake) => void; onRefresh: () => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -83,19 +83,30 @@ export default function DirectorCompare({ pid, block, voices, language, engine, 
     setPosition(0);
   };
 
-  const createCandidate = async () => {
-    const result = await runJob<CandidateResult>(async () => { await flush(); return directorApi.candidate(pid, block.id, true, voice || undefined, rate === 1 ? undefined : rate); }, "synth");
+  const createCandidate = async (match = false) => {
+    resetComparison();
+    setQcError("");
+    const result = await runJob<CandidateResult>(async () => {
+      await flush();
+      return match && previous
+        ? directorApi.candidate(pid, block.id, true, undefined, undefined, { block: previous.block, take: previous.take })
+        : directorApi.candidate(pid, block.id, true, voice || undefined, rate === 1 ? undefined : rate);
+    }, "synth");
     if (!result) return;
     setCandidate(result.candidate_take);
     setQcError(result.qc_error ?? "");
-    resetComparison();
     onRefresh();
+    if (match) {
+      setMode("neighbors");
+      await compare(result.candidate_take, "neighbors");
+    }
   };
-  const compare = async () => {
-    if (candidate == null) return;
+  const compare = async (take = candidate, context = mode) => {
+    if (take == null) return;
     resetComparison();
-    const result = await runJob<Comparison>(async () => { await flush(); return directorApi.compare(pid, block.id, candidate, mode, baselineChapter); }, "analyze");
+    const result = await runJob<Comparison>(async () => { await flush(); return directorApi.compare(pid, block.id, take, context, baselineChapter); }, "analyze");
     if (!result) return;
+    setPosition(comparisonStart(result.sides));
     setComparison(result); setSides(blindOrder(result.sides));
   };
   const playSide = (side: Side, sideIndex: number) => {
@@ -103,9 +114,9 @@ export default function DirectorCompare({ pid, block, voices, language, engine, 
     if (!player) return;
     if (playing === sideIndex) { player.pause(); setPlaying(null); return; }
     const previous = lastSide.current;
-    pendingSeek.current = previous === side
-      ? player.currentTime >= side.playback_duration ? side.anchor : player.currentTime
-      : previous ? comparisonPosition(previous, side, player.currentTime) : side.anchor + position;
+    const finished = previous && (player.ended || player.currentTime >= previous.playback_duration - 0.01);
+    pendingSeek.current = finished ? side.anchor + comparisonStart(sides)
+      : previous ? comparisonPosition(previous, side, pendingSeek.current ?? player.currentTime) : side.anchor + position;
     lastSide.current = side;
     if (player.src !== new URL(BASE + side.audio_url, window.location.href).href) player.src = BASE + side.audio_url;
     else if (player.readyState >= 1 && pendingSeek.current != null) { player.currentTime = pendingSeek.current; pendingSeek.current = null; }
@@ -129,7 +140,8 @@ export default function DirectorCompare({ pid, block, voices, language, engine, 
   const reference = block.approved_take ?? block.active;
   const hasReference = reference != null;
   const savedCandidates = block.takes.filter((take) => baselineChapter || take.n !== reference);
-  const seekStart = Math.max(...sides.map(side => -side.anchor));
+  const seekStart = comparisonStart(sides);
+  const alignment = block.takes.find(take => take.n === candidate)?.alignment;
   const seekEnd = Math.min(...sides.map(side => side.playback_duration - side.anchor));
   const seekLabel = t("transport.position");
 
@@ -139,6 +151,11 @@ export default function DirectorCompare({ pid, block, voices, language, engine, 
         <div className="min-w-0 flex-1"><h2 id="director-compare-title" className="font-semibold">{t("directorReview.compareTitle")}</h2><p className="text-xs text-[var(--color-muted)] truncate">{block.speaker} · {block.text}</p></div>
         <button title={t("a11y.close")} className={reviewButton} onClick={onClose} disabled={busy}>{t("a11y.close")}</button>
       </header>
+      {previous && !baselineChapter && <section className="space-y-1 rounded border border-[var(--color-border)] p-2 text-xs">
+        <p className="truncate" title={previous.text}>{previous.text}</p>
+        <button title={t("directorReview.matchHint")} className={reviewButton} disabled={busy || !block.text.trim()} onClick={() => void createCandidate(true)}>{t("directorReview.matchPrevious")}</button>
+        <p className="text-[var(--color-muted)]">{t("directorReview.matchHint")}</p>
+      </section>}
       {!block.approved_take && <p role="status" className="text-xs text-[var(--color-muted)]">{t(hasReference ? "directorReview.currentReference" : "directorReview.noApprovedTake")}</p>}
       <div className="flex flex-wrap items-center gap-2">
         {hasReference && references.length > 0 && <label className="text-xs">{t("directorReview.candidateVoice")} <Hint text={t("hint.directorVoice")} /> <select title={t("hint.directorVoice")} className={reviewButton} value={voice} onChange={e => setVoice(e.target.value)} disabled={busy}>
@@ -152,7 +169,7 @@ export default function DirectorCompare({ pid, block, voices, language, engine, 
         <button title={t("hint.directorNewTake")} className={reviewButton} onClick={() => void createCandidate()}
           disabled={busy || !block.text.trim() || !hasReference || (!!voice && !references.some(item => item.name === voice))}>{t("directorReview.newCandidate")}</button>
         {savedCandidates.length > 0 && <label className="text-xs">{t("speech.takes")}
-          <select title={t("hint.directorCompareTakes")} className={`${reviewButton} ml-1`} value={candidate ?? ""} onChange={(e) => { setCandidate(e.target.value ? Number(e.target.value) : null); resetComparison(); }} disabled={busy || !hasReference}>
+          <select title={t("hint.directorCompareTakes")} className={`${reviewButton} ml-1`} value={candidate ?? ""} onChange={(e) => { setQcError(""); setCandidate(e.target.value ? Number(e.target.value) : null); resetComparison(); }} disabled={busy || !hasReference}>
             <option value="">—</option>{savedCandidates.map((take) => <option key={take.n} value={take.n}>#{take.n} · {number(take.duration)}{t("settings.sec")}</option>)}
           </select>
         </label>}
@@ -166,7 +183,9 @@ export default function DirectorCompare({ pid, block, voices, language, engine, 
       </div>
       {error && <p role="alert" className="text-xs text-[var(--color-warn)]">{error}</p>}
       {qcError && <p role="status" className="text-xs text-[var(--color-muted)]">{t("directorReview.qcUnavailable")} {qcError}</p>}
+      {alignment && <p className="text-xs">{t("directorReview.matchRate", { rate: number(alignment.rate) })}</p>}
       {comparison && <>
+        {comparison.identical_audio && <p role="status" className="text-sm">{t("directorReview.identicalAudio")}</p>}
         <p className="text-xs text-[var(--color-muted)]">{t("directorReview.durationDelta", { value: number(comparison.duration_delta) })}{comparison.text_changed ? ` · ${t("directorReview.textChanged")}` : ""}{comparison.can_accept === false ? ` · ${t("directorReview.listenOnly")}` : ""}</p>
         <div className="grid gap-2 sm:grid-cols-2">
           {sides.map((side, index) => <section key={`${side.take}-${index}`} className="rounded border border-[var(--color-border)] p-2 space-y-2">

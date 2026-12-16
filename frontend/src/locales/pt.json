@@ -2985,6 +2985,13 @@
     "accepted": "Aceito"
   },
   "directorReview": {
+    "identicalAudio": "As duas gravações são idênticas. Você pode manter a tomada atual.",
+    "matchJoin": "Suavizar transição…",
+    "followPrevious": "Sempre usar a voz do bloco anterior",
+    "followPreviousHint": "Primeiro narre o bloco anterior deste capítulo com a voz selecionada do Drama 3. Enquanto o ajuste estiver ativo, a tomada atual dele substitui a amostra deste bloco.",
+    "matchPrevious": "Ajustar ao bloco anterior",
+    "matchHint": "O Drama 3 usa a gravação anterior como referência e ajusta o ritmo da nova tomada em até 8% se necessário. Ouça as duas versões com as falas vizinhas e escolha qual manter.",
+    "matchRate": "Ajuste de ritmo da nova tomada ×{{rate}}",
     "pronunciation": "Avaliar a pronúncia com Jev",
     "pronunciationWindow": "Primeiros {{value}} s avaliados",
     "pronunciationHeard": "Texto reconhecido: {{text}} · taxa de erro {{wer}}",

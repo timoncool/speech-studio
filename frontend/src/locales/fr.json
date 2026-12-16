@@ -2985,6 +2985,13 @@
     "accepted": "Acceptée"
   },
   "directorReview": {
+    "identicalAudio": "Les deux extraits sont identiques. Vous pouvez garder la prise actuelle.",
+    "matchJoin": "Adoucir la transition…",
+    "followPrevious": "Toujours reprendre la voix du bloc précédent",
+    "followPreviousHint": "Générez d’abord le bloc précédent du chapitre avec la voix Drama 3 choisie. Tant que cette option est active, sa prise actuelle remplace l’échantillon de ce bloc.",
+    "matchPrevious": "Suivre le bloc précédent",
+    "matchHint": "Drama 3 utilise l’enregistrement précédent comme référence et ajuste le débit de la nouvelle prise de 8 % au maximum si nécessaire. Écoutez les deux versions avec les répliques voisines et choisissez celle à garder.",
+    "matchRate": "Ajustement du débit de la nouvelle prise ×{{rate}}",
     "pronunciation": "Évaluer la prononciation avec Jev",
     "pronunciationWindow": "Premières {{value}} s évaluées",
     "pronunciationHeard": "Texte reconnu : {{text}} · taux d’erreur {{wer}}",

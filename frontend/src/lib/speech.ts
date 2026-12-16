@@ -5,6 +5,8 @@ import i18n from "./i18n";
 export type Take = {
   n: number; file: string; duration: number; seed: number; temperature: number; key: string; created: number;
   source: string; synth_secs: number; retried: string[];
+  alignment?: { block: string; take: number; fingerprint: string; rate: number };
+  voice?: string; engine?: string; spoken?: string; flawed?: string[];
   qc: QcCheck | null; cost: number | null; estimate: number | null; text: string; direction: string; fit_stretch: number; fit_lead: number; fit_over: boolean; first_ms?: number;
   /** The tempo the engine wrote the take at, a multiple of the normal one: a fragment of this take is voiced at it too. */
   native_speed?: number;
@@ -36,6 +38,7 @@ export type Block = {
   ab?: AbVote[];
   /** The block's own reference clip in the project's refs instead of a voice; whole continues the clip's speech. */
   own_ref?: OwnRef | null;
+  match_previous?: boolean;
   /** Notes on words of the block: the quoted words, the note and a marker colour; never read aloud. */
   word_notes?: WordNote[];
   /** Review: approved (its text closed, "voice all again" keeps it) or to fix; empty — not reviewed. */
@@ -185,6 +188,27 @@ export type LintIssue = { block: string; level: "error" | "warn"; kind: string; 
 /** The voice a block speaks with: its own, its language's, its speaker's, the project's; with one voice the project's. */
 export const voiceOf = (p: SpeechProject, b: Block) => p.settings.one_voice ? p.settings.voice || null :
   b.voice || (b.lang && b.lang !== p.settings.lang ? p.settings.lang_voices?.[b.lang] : null) || p.cast[b.speaker] || p.settings.voice || null;
+export function previousForMatch(p: SpeechProject, id: string) {
+  if (p.settings.timeline) return;
+  for (const chapter of p.chapters) {
+    const at = chapter.blocks.findIndex(b => b.id === id);
+    if (at < 0) continue;
+    const right = chapter.blocks[at];
+    let index = at - 1;
+    while (index >= 0 && chapter.blocks[index].hidden) index--;
+    const left = chapter.blocks[index];
+    if (!left || left.match_previous || right.hidden || !activeTake(right) || right.cut_previous || (left.pause_ms ?? p.settings.pause_same_ms) < 0 ||
+        left.speaker !== right.speaker || engineOf(p, right) !== "drama3" || engineOf(p, left) !== "drama3" ||
+        (left.lang || p.settings.lang) !== (right.lang || p.settings.lang)) return;
+    const voice = voiceOf(p, left);
+    const take = activeTake(left);
+    if (!voice || voice !== voiceOf(p, right) || take?.voice !== voice || take.engine !== "drama3" ||
+        !take.spoken?.trim() || take.cut || take.alignment || take.flawed?.length || take.duration < 0.5 || take.duration > 12 ||
+        (take.qc && (!take.qc.passed || take.qc.similar === false || take.qc.issues.length))) return;
+    return { block: left.id, take: take.n, text: take.spoken };
+  }
+}
+
 export type TimelineBlock = { block: string; speaker: string; start: number; end: number; voiced: boolean; overlap: { with: string; secs: number } | null; cut_previous: boolean;
   /** The block before it in the export, its take file, the take's whole length, the part kept and the clip's montage. */
   prev: string | null; take: string | null; take_secs: number | null; cut: [number, number] | null; mix: Mix };
