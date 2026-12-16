@@ -1629,7 +1629,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     cancel: () => void stopSynth(),
     play: () => {
       if (playing === b.id) stopAudio();
-      else if (continuous && !b.hidden && playableState(project?.status?.[b.id], activeTake(b))) listenFrom(b.id);
+      else if (continuous && !b.hidden) listenFrom(b.id);
       else { stopAudio(); playBlock(b, []); }
     },
     ab: (n) => {

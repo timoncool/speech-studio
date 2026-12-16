@@ -171,6 +171,20 @@ describe("listening to blocks with quality errors", () => {
     expect(edit).not.toHaveBeenCalled();
   });
 
+  it("skips the previous script when starting continuous playback on a failed replacement", async () => {
+    project = { ...project, status: { ...project.status, "66": { state: "failed", key: "new-script" } } };
+    await act(async () => { root.render(createElement(ProjectEditor, { pid: "book", onBack: vi.fn() })); });
+    await click("transport.continuous");
+    await click("speech.play", "#block-66");
+    await advance(0);
+    expect(heard.map((audio) => audio.src)).toEqual([expect.stringContaining("67.flac")]);
+    expect(speechApi.synth).not.toHaveBeenCalled();
+    await finish();
+    await click("transport.continuous");
+    await click("speech.play", "#block-66");
+    expect(heard[1].src).toContain("66-7.flac");
+  });
+
   it("plays the selected failed take once from the transport without retrying synthesis", async () => {
     await act(async () => { host.querySelector<HTMLElement>("#block-66")!.click(); });
     await click("transport.fromSelected");
@@ -238,6 +252,9 @@ describe("reconnecting the editor to synthesis", () => {
     const joined = followJob("live", "synth");
     expect(api.watchJob).toHaveBeenCalledTimes(1);
     await act(async () => { send({ type: "progress", stage: "speech_synth", pct: 50, msg: "2/2" }); });
+    expect(useStore.getState().progress).toMatchObject({ since: start, eta: 30 });
+    await act(async () => { send({ type: "progress", stage: "speech_block_done" }); });
+    expect(useStore.getState().progress).toMatchObject({ since: start, eta: 30, pct: 50, msg: "2/2" });
     project = { ...project, status: { ...project.status, old: { state: "ready", key: "old" } } };
     await render();
     expect(status()).toContain(i18n.t("speech.readyOf", { ready: 3, total: 5 }));
