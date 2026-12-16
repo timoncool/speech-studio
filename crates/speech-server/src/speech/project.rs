@@ -974,6 +974,41 @@ pub fn from_files_split(name: &str, files: &[(String, String)], narrator: &str, 
     SpeechProject { name: name.to_string(), created: now(), chapters, ..Default::default() }
 }
 
+/// Script hints for the director only. Mixed or unsupported scripts must not establish a shared language.
+pub(super) fn review_language<'a>(project: &'a SpeechProject, block: &'a Block) -> &'a str {
+    let lang = project.lang_of(block);
+    if !matches!(lang, "" | "auto") {
+        return lang;
+    }
+    // Check Han before the mixed Han/kana and Han/Hangul rules. Do not assign a
+    // language from a single matching character in a line with unrelated scripts.
+    static RULES: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
+        [
+            ("zh", r"\p{Han}"),
+            ("ja", r"[\p{Hiragana}\p{Katakana}\p{Han}ー]"),
+            ("ko", r"[\p{Hangul}\p{Han}]"),
+            ("ru", r"[А-Яа-яЁё]"),
+            ("en", r"\p{Latin}"),
+            ("el", r"\p{Greek}"),
+            ("he", r"\p{Hebrew}"),
+            ("ar", r"\p{Arabic}"),
+            ("hi", r"\p{Devanagari}"),
+            ("th", r"\p{Thai}"),
+        ]
+        .into_iter()
+        .map(|(lang, script)| (lang, Regex::new(&format!(r"\A{script}+\z")).expect("director language script")))
+        .collect()
+    });
+    let text = crate::speech::text::visible(&block.text);
+    let letters: String = text.chars().filter(|c| c.is_alphabetic()).collect();
+    RULES.iter().find(|(_, rule)| rule.is_match(&letters)).map_or("auto", |(lang, _)| *lang)
+}
+
+pub(super) fn same_review_language(project: &SpeechProject, left: &Block, right: &Block) -> bool {
+    let lang = review_language(project, left);
+    lang != "auto" && lang == review_language(project, right)
+}
+
 pub(super) fn previous_match<'a>(project: &'a SpeechProject, right: &Block) -> Option<Source<'a>> {
     let left = project.chapters.iter().find_map(|chapter| {
         let at = chapter.blocks.iter().position(|b| b.id == right.id)?;
@@ -994,7 +1029,7 @@ fn match_pair<'a>(project: &'a SpeechProject, left: &'a Block, right: &Block) ->
         && project.engine_of(left) == crate::engines::models::DRAMA_TTS
         && take.engine == crate::engines::models::DRAMA_TTS
         && take.voice == voice
-        && super::director_review::language(project, left) == super::director_review::language(project, right)
+        && same_review_language(project, left, right)
         && left.pause_ms.unwrap_or(project.settings.pause_same_ms) >= 0
         && !take.spoken.trim().is_empty()
         && take.cut.is_none()
@@ -1261,6 +1296,9 @@ pub fn with_status(project: &SpeechProject, keys: &BTreeMap<String, String>) -> 
         .map(|b| {
             let key = keys.get(&b.id).cloned().unwrap_or_default();
             let mut entry = json!({ "state": status(project, b, &key), "key": key });
+            if b.active.is_some() && matches!(project.lang_of(b), "" | "auto") {
+                entry["review_lang"] = json!(review_language(project, b));
+            }
             if let Some(fit) = fit_forecast(project, b) {
                 entry["fit"] = json!(fit);
             }

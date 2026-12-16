@@ -24,6 +24,7 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Automatic language detection in the director** keeps Chinese and English lines separate when matching a previous take or comparing pace. Mixed and unidentified scripts no longer count as a match.
 - **Voice comparisons** respect the voice and engine chosen for each side of an A/B test, even with a single project voice or a block reference. Similarity checks use the alternate recording’s own library voice.
 - **Project voicing** keeps the chosen take and review state when a selection changes during synthesis or quality checks. Continuous playback skips outdated audio after a failed render, including when started from the affected row. Progress survives intermediate takes and reconnects.
 - **Reference edits** preserve the recording, transcript, timings and voice card together on failure. Automatic transcription respects concurrent edits. Existing takes retain their ready status when the only difference is how the reference timestamp was recorded. The project list, editor and export use the same compatibility check.

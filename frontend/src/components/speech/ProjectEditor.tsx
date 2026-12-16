@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { ArrowLeft, AudioLines, BookOpen, BookUp, ChartGantt, Check, CopyPlus, Download, Drama, FileText, History, ListOrdered, Loader2, MessagesSquare, PenLine, Play, Redo2, Search, Settings2, Sparkles, SpellCheck, Square, Trash2, Undo2, Users, Wand2, Wrench, X, ListChecks, Scale } from "lucide-react";
 import { api, ApiError, BASE, JobCancelledError, type JobSnapshot } from "../../lib/api";
 import type { VoiceAge, VoiceGender } from "../../lib/api";
-import { activeTake, previousForMatch, engineOf, fxOf, newId, VOICE_FX, spliceChars, SPEAKER_TINTS, speechApi, stressDoubts, voiceOf, type Block, type BlockState, type SpeechProject, type QueuedSynth, type StressWord, type BookPreview } from "../../lib/speech";
+import { activeTake, previousForMatch, reviewLanguage, engineOf, fxOf, newId, VOICE_FX, spliceChars, SPEAKER_TINTS, speechApi, stressDoubts, voiceOf, type Block, type BlockState, type SpeechProject, type QueuedSynth, type StressWord, type BookPreview } from "../../lib/speech";
 import { openSettings } from "../../lib/settingsNav";
 import { useSpeechProject } from "../../lib/useSpeechProject";
 import BookImport from "./BookImport";
@@ -2020,7 +2020,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       {directorCompare && (() => {
         const block = blockList(project).find((b) => b.id === directorCompare.block);
         return block && <DirectorCompare key={block.id} pid={pid} block={block} previous={previousForMatch(project, block.id)} voices={library?.voices ?? []} flush={flush}
-          language={targetReferenceLanguage(block.lang, project.settings.lang)} engine={engineOf(project, block)}
+          language={targetReferenceLanguage(reviewLanguage(project, block), project.settings.lang)} engine={engineOf(project, block)}
           baselineChapter={directorCompare.baselineChapter} onClose={() => setDirectorCompare(null)}
           onAccepted={(take: AcceptedTake) => edit((p) => { const at = locate(p, directorCompare.block); if (at) Object.assign(p.chapters[at[0]].blocks[at[1]], take); return p; })}
           onRefresh={() => { reload(); refreshDirector(); }} />;

@@ -191,6 +191,41 @@ mod tests {
     }
 
     #[test]
+    fn auto_language_separates_director_references_and_uses_explicit_overrides() {
+        let mut project = poem();
+        project.settings.lang = "auto".into();
+        let can_match = |p: &SpeechProject| {
+            let right = &p.chapters[0].blocks[1];
+            assert_eq!(sp::previous_match(p, right).is_some(), sp::continuation_index(p).contains_key("b"));
+            sp::previous_match(p, right).is_some()
+        };
+        project.chapters[0].blocks[1].match_previous = true;
+        for (text, expected) in [
+            ("[rate:1.1]<whisper>你好，世界！</whisper>", "zh"),
+            ("東京に行く", "ja"), ("한국어", "ko"), ("Hello!", "en"), ("Привет!", "ru"),
+            ("مرحبا", "ar"), ("שלום", "he"), ("Γεια", "el"), ("你好 hello", "auto"), ("123…", "auto"),
+        ] {
+            project.chapters[0].blocks[0].text = text.into();
+            let shown = sp::with_status(&project, &Default::default());
+            assert_eq!(shown["status"]["a"]["review_lang"], expected);
+            project.chapters[0].blocks[1].text = text.into();
+            assert_eq!(can_match(&project), expected != "auto");
+        }
+        project.chapters[0].blocks[0].text = "你好".into();
+        project.chapters[0].blocks[1].text = "Hello".into();
+        assert!(!can_match(&project));
+        project.chapters[0].blocks.swap(0, 1);
+        project.chapters[0].blocks[0].match_previous = false;
+        project.chapters[0].blocks[1].match_previous = true;
+        assert!(sp::previous_match(&project, &project.chapters[0].blocks[1]).is_none());
+        project.chapters[0].blocks[0].lang = "zh".into();
+        assert!(sp::previous_match(&project, &project.chapters[0].blocks[1]).is_some());
+        project.settings.lang = "de".into();
+        assert_eq!(sp::review_language(&project, &project.chapters[0].blocks[1]), "de");
+        assert!(sp::previous_match(&project, &project.chapters[0].blocks[1]).is_none());
+    }
+
+    #[test]
     fn director_requires_an_immediate_safe_source() {
         let ok = |p: &SpeechProject| sp::previous_match(p, p.blocks().last().unwrap()).is_some();
         assert!(ok(&poem()));

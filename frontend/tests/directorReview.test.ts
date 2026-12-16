@@ -41,6 +41,25 @@ describe("matching the previous recording", () => {
     expect(previousForMatch(p, "c")?.block).toBe("a");
   });
 
+  it("uses the director’s resolved languages and never matches two unknowns", () => {
+    const p = poem();
+    p.settings.lang = "auto";
+    const [left, right] = p.chapters[0].blocks;
+    left.text = "你好";
+    right.text = "Hello";
+    expect(previousForMatch(p, "b")).toBeUndefined();
+    p.status = {
+      a: { state: "ready", key: "1", review_lang: "zh" },
+      b: { state: "ready", key: "2", review_lang: "en" },
+    };
+    expect(previousForMatch(p, "b")).toBeUndefined();
+    right.lang = "zh";
+    expect(previousForMatch(p, "b")?.block).toBe("a");
+    right.lang = "auto";
+    p.status.a.review_lang = p.status.b.review_lang = "auto";
+    expect(previousForMatch(p, "b")).toBeUndefined();
+  });
+
   it("follows a replacement voice only after the preceding take has been replaced", () => {
     const p = poem();
     const [left] = p.chapters[0].blocks;

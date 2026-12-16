@@ -134,7 +134,7 @@ export type SpeechProject = {
   cast_fx?: Record<string, string>;
   /** A project made from a book: its title, author and cover file. */
   book?: { title: string; author: string; cover: string | null } | null;
-  status?: Record<string, { state: BlockState; key: string; fit?: "fits" | "tight" | "impossible" }>;
+  status?: Record<string, { state: BlockState; key: string; review_lang?: string; fit?: "fits" | "tight" | "impossible" }>;
   /** The book's or the play's own tracks beside the voices, mixed into the export. */
   tracks?: Track[];
 };
@@ -188,6 +188,11 @@ export type LintIssue = { block: string; level: "error" | "warn"; kind: string; 
 /** The voice a block speaks with: its own, its language's, its speaker's, the project's; with one voice the project's. */
 export const voiceOf = (p: SpeechProject, b: Block) => p.settings.one_voice ? p.settings.voice || null :
   b.voice || (b.lang && b.lang !== p.settings.lang ? p.settings.lang_voices?.[b.lang] : null) || p.cast[b.speaker] || p.settings.voice || null;
+export function reviewLanguage(p: SpeechProject, b: Block): string {
+  const lang = b.lang || p.settings.lang;
+  return lang && lang !== "auto" ? lang : p.status?.[b.id]?.review_lang || "auto";
+}
+
 export function previousForMatch(p: SpeechProject, id: string) {
   if (p.settings.timeline) return;
   for (const chapter of p.chapters) {
@@ -199,7 +204,7 @@ export function previousForMatch(p: SpeechProject, id: string) {
     const left = chapter.blocks[index];
     if (!left || left.match_previous || right.hidden || !activeTake(right) || right.cut_previous || (left.pause_ms ?? p.settings.pause_same_ms) < 0 ||
         left.speaker !== right.speaker || engineOf(p, right) !== "drama3" || engineOf(p, left) !== "drama3" ||
-        (left.lang || p.settings.lang) !== (right.lang || p.settings.lang)) return;
+        reviewLanguage(p, left) === "auto" || reviewLanguage(p, left) !== reviewLanguage(p, right)) return;
     const voice = voiceOf(p, left);
     const take = activeTake(left);
     if (!voice || voice !== voiceOf(p, right) || take?.voice !== voice || take.engine !== "drama3" ||

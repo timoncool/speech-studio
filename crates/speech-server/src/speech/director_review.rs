@@ -25,7 +25,7 @@ use super::{
     api::paths,
     director_annotations as annotations,
     jobs::{self as speech_jobs, SpeechPaths, SR},
-    project::{self, Block, SpeechProject, Take},
+    project::{self, review_language as language, same_review_language, Block, SpeechProject, Take},
     review_montage::{self as montage, seconds, Clip, Montage},
     storage,
 };
@@ -170,14 +170,6 @@ pub(super) fn tempo(words: &[(f64, f64)], duration: f64) -> (Option<f64>, Option
     )
 }
 
-pub(super) fn language<'a>(project: &'a SpeechProject, block: &'a Block) -> &'a str {
-    match project.lang_of(block) {
-        "auto" if crate::engines::stress::is_russian(&block.text, "auto") => "ru",
-        "auto" => "en",
-        lang => lang,
-    }
-}
-
 #[derive(Clone, Deserialize)]
 pub(crate) struct Join {
     left: String,
@@ -256,6 +248,7 @@ fn rows(project: &SpeechProject, plan: &Montage, request: &Analyze) -> Vec<Value
     for (&id, &(clip, count, _, pace, _, warning)) in &samples {
         if count >= 5
             && !warning
+            && language(project, clip.block) != "auto"
             && clip.block.approved_take == Some(clip.take.n)
             && clip.block.review == "approved"
         {
@@ -334,7 +327,7 @@ fn joins(project: &SpeechProject, plan: &Montage, request: &Analyze) -> Vec<(usi
         let word_gap = last_word.zip(first_word).map(|(end, start)| seconds(right.start) + start - seconds(left.start) - end);
         let warning = !between && !chapter && !interrupt && !complex && !cue && pause.is_none() && (offset >= 0.800 - 1e-9 || offset <= -0.150 + 1e-9);
         let comparable = !(between || chapter || interrupt || complex) && left.block.speaker == right.block.speaker
-            && language(project, left.block) == language(project, right.block)
+            && same_review_language(project, left.block, right.block)
             && ![left, right].into_iter().any(|clip| clip.take.qc.as_ref().is_some_and(|qc| qc.text_checked && !qc.passed));
         let pace = comparable.then(|| {
             let before = tempo(&left_words, seconds(left.end() - left.start)).0;
@@ -378,6 +371,7 @@ fn analysis_key(
     digest(&(
         source,
         marks,
+        "review-language-v2",
         QUESTION_VERSION,
         crate::setup::QWEN_AUDIO_JEV_FILE.sha256,
         metadata,
@@ -682,8 +676,11 @@ fn assess_pronunciation(p: &SpeechPaths, pid: &str, bid: &str, request: Pronunci
     let outcome = audio_jev::with_offline(&p.repo_root, &p.models_root, |call| {
         let accent = if lang == "ru" {
             "Слышен ли в этой русской речи заметный иностранный акцент в произношении слов?".to_owned()
+        } else if lang == "auto" {
+            "Is there a noticeable non-native accent in the language being spoken?".to_owned()
         } else { format!("Is there a noticeable non-native accent in the pronunciation of this speech in language {lang}?") };
         let clarity = if lang == "ru" { "Насколько отчётливо произнесены слова в этом отрывке русской речи?".to_owned() }
+            else if lang == "auto" { "How intelligibly are the words pronounced in this speech?".to_owned() }
             else { format!("How intelligibly are words pronounced in this speech in language {lang}?") };
         let answers = [
             ("accent", call(&wav, &accent, options(if lang == "ru" { ["заметный иностранный акцент", "произношение близко к нейтральному русскому", "недостаточно данных"] } else { ["noticeable non-native accent", "pronunciation close to native", "insufficient evidence"] }))),
@@ -1128,6 +1125,44 @@ mod tests {
         assert!((block.unwrap() - 120.0).abs() < 1e-8);
         assert!((speech.unwrap() - 144.0).abs() < 1e-8);
         assert_eq!(tempo(&[], 12.0), (None, None));
+    }
+
+    #[test]
+    fn auto_language_keeps_join_and_approved_tempo_comparisons_in_the_same_script() {
+        const PID: &str = "directorlangfixture";
+        let root = tempfile::tempdir().unwrap();
+        let p = paths_at(root.path());
+        let mut project = SpeechProject::default();
+        project.settings.lang = "auto".into();
+        project.settings.tidy_pauses = false;
+        project.settings.level_pieces = false;
+        let blocks = ["One", "Two", "Three", "Four", "你好"]
+            .iter()
+            .enumerate()
+            .map(|(i, text)| Block {
+                id: format!("b{i}"),
+                speaker: "Narrator".into(),
+                text: (*text).into(),
+                active: Some(1),
+                approved_take: Some(1),
+                review: "approved".into(),
+                takes: vec![save_take(&p, PID, &format!("{i}.wav"), 1.0, 200.0, 1)],
+                ..Default::default()
+            })
+            .collect();
+        project.chapters.push(Chapter { id: "c".into(), title: String::new(), blocks });
+        let scratch = root.path().join("decode.wav");
+        let mut plan = montage::build(&p, PID, &project, None, &scratch).unwrap();
+        for clip in &mut plan.clips {
+            clip.words = (0..5).map(|i| (i.to_string(), i as f64 / 5.0, (i + 1) as f64 / 5.0)).collect();
+        }
+        let rows = rows(&project, &plan, &Analyze::default());
+        let joins = joins(&project, &plan, &Analyze::default());
+        assert!(rows[3]["baseline_wpm"].is_number());
+        assert_eq!(rows[4]["lang"], "zh");
+        assert!(rows[4]["baseline_wpm"].is_null());
+        assert!(joins[2].1["pace"].is_object());
+        assert!(joins[3].1["pace"].is_null());
     }
 
     #[test]
