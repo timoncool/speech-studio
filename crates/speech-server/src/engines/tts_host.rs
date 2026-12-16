@@ -707,6 +707,13 @@ pub struct Synth {
     pub flawed: Option<&'static str>,
 }
 
+fn drama_prompt(text: String, direction: Option<&str>) -> String {
+    match direction.map(str::trim).filter(|d| !d.is_empty()) {
+        Some(direction) => format!("[{direction}] {text}"),
+        None => text,
+    }
+}
+
 pub struct Request<'a> {
     /// How much the asked speed stretches speech (`pace_of`), 1 for an engine that reads no speed: the guard's limits
     /// of a cut-off and a runaway take follow it.
@@ -717,7 +724,7 @@ pub struct Request<'a> {
     pub ref_text: Option<&'a str>,
     /// Голос движка без клона (Supertonic, Qwen3-TTS).
     pub preset: Option<&'a str>,
-    /// Как говорить — указание движку, который его читает (Qwen3-TTS).
+    /// Как говорить. Для Drama 3 приставка нужна только на входе движка, после расчёта длительности речи.
     pub instruct: Option<&'a str>,
     pub params: &'a Params,
     /// Рекомендуемые дефолты движка — на них идёт повтор после дефектного дубля (см. `synth`).
@@ -1002,6 +1009,9 @@ pub fn synth(engine: &Tts, req: &Request) -> Result<Synth, String> {
         return Err(drama_previous_call_error());
     }
     let expected = expected_secs(req.text, req.lang);
+    // Keep the native frame budget for the full prompt. The guard judges only the words spoken.
+    let prompt = if matches!(engine, Tts::Drama(_)) { drama_prompt(req.text.to_owned(), req.instruct) } else { req.text.to_owned() };
+    let frames = drama_frames(expected_secs(&prompt, req.lang), req.params.max_tokens);
     let chars = req.text.chars().filter(|c| c.is_alphanumeric()).count();
     let cap = if req.params.max_tokens > 0 { req.params.max_tokens as usize } else { token_cap(chars, pace_lang(req.text, req.lang)) as usize };
     let fixed = req.params.seed_mode != "random";
@@ -1027,14 +1037,14 @@ pub fn synth(engine: &Tts, req: &Request) -> Result<Synth, String> {
         })
         .to_string();
         let call = Call {
-            text: req.text.to_string(),
+            text: prompt.clone(),
             lang: req.lang.to_string(),
             ref_wav: req.ref_wav.map(Path::to_path_buf),
             ref_text: req.ref_text.map(str::to_string),
             preset: req.preset.map(str::to_string),
             instruct: req.instruct.map(str::to_string),
             opts,
-            drama: drama::Params { temperature: temperature as f32, top_k: p.top_k as i32, top_p: p.top_p as f32, seed, max_new: drama_frames(expected, req.params.max_tokens) },
+            drama: drama::Params { temperature: temperature as f32, top_k: p.top_k as i32, top_p: p.top_p as f32, seed, max_new: frames },
             max_tokens: req.params.max_tokens,
             steps: req.params.steps,
             speed: req.params.speed,
@@ -1111,6 +1121,20 @@ mod tests {
     fn speech(secs: f64, sr: i32) -> Vec<f32> {
         let n = (secs * sr as f64) as usize;
         (0..n).map(|i| if (i / (sr as usize / 5)) % 2 == 0 { 0.3 * ((i as f32) * 0.05).sin() } else { 0.0 }).collect()
+    }
+
+    #[test]
+    fn drama_direction_is_prompt_only() {
+        let text = "Точка отсчёта.";
+        let prompt = drama_prompt(text.into(), Some(" Спокойно, ровно, в умеренном темпе. "));
+        assert_eq!(prompt, "[Спокойно, ровно, в умеренном темпе.] Точка отсчёта.");
+        assert_eq!(drama_prompt(text.into(), Some("  ")), text);
+        assert_eq!(drama_prompt("[смех] Да".into(), None), "[смех] Да");
+        let count = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
+        let title = speech(1.486, 24_000);
+        assert_eq!(defect(&title, 24_000, count(&prompt), "ru", 1.0, 0.0), Some("cutoff"));
+        assert_eq!(defect(&title, 24_000, count(text), "ru", 1.0, 0.0), None);
+        assert_eq!(defect(&speech(0.3, 24_000), 24_000, count(text), "ru", 1.0, 0.0), Some("cutoff"));
     }
 
     #[test]

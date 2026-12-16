@@ -67,12 +67,21 @@ pub(super) fn prepare(text: &str, o: &Opts) -> Result<prep::Prepared, String> {
 /// The projection a recognition verdict compares against: the engine's own, except that a stress mark the engine would
 /// read as an acute is dropped instead of written as U+0301 — the mark is an annotation recognition never hears, and the
 /// words compared must be the words said (see `text::check_adapter`).
-pub(super) fn prepare_for_check(text: &str, o: &Opts) -> Result<prep::Prepared, String> {
-    prepare_with(text, o, |text| stress_engine::shared(o.models_root)?.annotate(text), true)
+pub(super) fn prepare_for_check(text: &str, o: &Opts, compiled: &pron_dict::Compiled) -> Result<prep::Prepared, String> {
+    let draft = prep::prepare_compiled(text, &o.rules(), compiled);
+    finish_draft(draft, o, |text| stress_engine::shared(o.models_root)?.annotate(text), true)
 }
 
 fn prepare_with(text: &str, o: &Opts, annotate: impl FnOnce(&str) -> Result<stress::Stressed, String>, check: bool) -> Result<prep::Prepared, String> {
-    let mut draft = prep::prepare(text, &o.rules());
+    finish_draft(prep::prepare(text, &o.rules()), o, annotate, check)
+}
+
+pub(super) fn prepare_compiled(text: &str, o: &Opts, compiled: &pron_dict::Compiled) -> Result<prep::Prepared, String> {
+    let draft = prep::prepare_compiled(text, &o.rules(), compiled);
+    finish_draft(draft, o, |text| stress_engine::shared(o.models_root)?.annotate(text), false)
+}
+
+fn finish_draft(mut draft: prep::Draft, o: &Opts, annotate: impl FnOnce(&str) -> Result<stress::Stressed, String>, check: bool) -> Result<prep::Prepared, String> {
     if draft.lang == "ru" && o.stress {
         let stressed = annotate(&draft.prepared.text)?;
         draft.apply_stress(stressed);
@@ -193,10 +202,11 @@ pub(crate) fn unknown_words(p: &SpeechPaths, pid: &str) -> Result<UnknownWords, 
     } else {
         None
     };
+    let compiled = pron_dict::compiled(&entries);
     let mut words: BTreeMap<String, (usize, &'static str)> = BTreeMap::new();
     for b in project.blocks().filter(|b| !b.hidden) {
         let voice = project.voice_of(b);
-        let prepared = prepare(
+        let prepared = prepare_compiled(
             &b.text,
             &opts(
                 p,
@@ -207,6 +217,7 @@ pub(crate) fn unknown_words(p: &SpeechPaths, pid: &str) -> Result<UnknownWords, 
                 &entries,
                 false,
             ),
+            &compiled,
         )?;
         for w in &prepared.unknown {
             words.entry(w.clone()).or_insert((0, "unread")).0 += 1;

@@ -65,6 +65,7 @@ _devdata/
 # локальный запускатор с путями этой машины — в репозиторий не попадают
 /journal.jsonl
 /studio-hub.json
+/studio-hub-news.json
 /ui-lang.txt
 /tmp/
 /roles/

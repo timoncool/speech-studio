@@ -5,12 +5,28 @@ build. Every change a user can see is written here in the commit that makes it, 
 release notes on GitHub are taken from the release's section.
 
 ## Unreleased
+
 ### Added
+
+- **Voice previews** play the selected library sample directly from project and cast selectors.
+- **Voice pairing** ranks filtered library voices by pitch and timbre, with optional local Jev comparisons. Choose a close match or a complementary voice for dialogue and audition the results without generating speech.
 
 - **Number expansion** spells out numbers in selected blocks with one-step undo.
 - **Dictionary conflict recovery** preserves local drafts and lets the user explicitly keep the draft or load the server version.
 
+### Changed
+
+- **Studio Hub privacy** requires separate opt-ins for external news and anonymous statistics. Both start off, including on upgrade. Bundled news and GitHub updates remain available.
+
 ### Fixed
+
+- **Narration settings** now invalidate outdated takes when the token limit, incremental seed, sampling precision or Supertonic speed and steps change. Unapproved takes made with these custom settings may need to be rendered again.
+- **Google speech** checks pronunciation dictionaries before sending paid requests and skips approved takes during a forced book render. Cloud voice rules now apply consistently to narration, take status and recognition checks.
+- **Book narration** checks only the requested block before rendering a take and reuses pronunciation rules while the dictionary stays unchanged.
+- **Drama 3** no longer counts the director’s instructions as spoken words when checking for cut-off speech.
+- **Large books** open, save and reopen after restoration without searching the entire book for every continuation. Project checks reuse the compiled dictionary. The editor lets you return to the project list while loading.
+- **MCP project saves** accept requests up to 64 MiB so a complete book can be sent back to the studio.
+- **Voice cleanup** keeps automatic reference selection on the cleaned recording. Preview and synthesis refresh after equal-size replacements, and stale cleanup jobs reject changed recordings.
 
 - **Drama 3** keeps parenthetical prose in narration and take checks while omitting recognized delivery cues.
 - **Block playback** stops after one block when continuous playback is off. “Listen from here” still plays the sequence.

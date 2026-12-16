@@ -15,6 +15,9 @@ pub const PHOTO_EXTS: [&str; 3] = ["jpg", "png", "webp"];
 const ORIGINALS: &str = ".originals";
 const WORK: &str = ".work";
 
+// Renames, restores and trims must not interleave with the final source check and publication.
+static AUDIO_COMMIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Временный WAV для звука, который пишет ffmpeg: формат он берёт из расширения, поэтому `.wav` в конце, а папка
 /// служебная, чтобы недописанный файл не попал в список голосов.
 fn staging_wav(dir: &Path, name: &str) -> Result<PathBuf, String> {
@@ -94,6 +97,7 @@ pub struct Voice {
     pub name: String,
     pub audio: String,
     pub size: u64,
+    pub audio_revision: String,
     pub transcript: Option<String>,
     pub photo: Option<String>,
     pub original: bool,
@@ -270,10 +274,14 @@ pub fn write_transcript(dir: &Path, name: &str, text: &str) -> Result<(), String
 pub fn get(dir: &Path, name: &str) -> Result<Voice, String> {
     let (audio, ext) = with_ext(dir, name, &AUDIO_EXTS).ok_or_else(|| format!("no voice named {name}"))?;
     let card = read_card(dir, name)?;
+    let meta = std::fs::metadata(&audio).map_err(|e| format!("{}: {e}", audio.display()))?;
+    let modified = meta.modified().map_err(|e| format!("{}: {e}", audio.display()))?;
+    let stamp = modified.duration_since(std::time::UNIX_EPOCH).unwrap_or_else(|e| e.duration());
     Ok(Voice {
+        audio_revision: format!("{ext}-{}-{}", meta.len(), stamp.as_nanos()),
         name: name.to_string(),
         audio: ext,
-        size: std::fs::metadata(&audio).map(|m| m.len()).unwrap_or(0),
+        size: meta.len(),
         transcript: read_transcript(dir, name),
         photo: with_ext(dir, name, &PHOTO_EXTS).map(|(_, e)| e),
         original: original_path(dir, name).is_some(),
@@ -339,6 +347,7 @@ fn sidecars(dir: &Path, name: &str) -> Vec<(PathBuf, String)> {
 }
 
 pub fn rename(dir: &Path, from: &str, to: &str) -> Result<(), String> {
+    let _guard = AUDIO_COMMIT.lock().map_err(|e| e.to_string())?;
     if to.is_empty() {
         return Err("the new name is empty".into());
     }
@@ -393,6 +402,7 @@ pub fn check_variant(dir: &Path, name: &str, card: &VoiceCard) -> Result<(), Str
 }
 
 pub fn delete(dir: &Path, name: &str) -> Result<(), String> {
+    let _guard = AUDIO_COMMIT.lock().map_err(|e| e.to_string())?;
     audio_path(dir, name).ok_or_else(|| format!("no voice named {name}"))?;
     for (p, _) in sidecars(dir, name) {
         std::fs::remove_file(&p).map_err(|e| format!("{}: {e}", p.display()))?;
@@ -471,12 +481,8 @@ pub(super) fn import_reference(dir: &Path, base: &str, src: &Path, card: VoiceCa
 
 /// Заменить звук голоса очищенным, сохранив исходник в `.originals` (только первый: повторная очистка не
 /// затирает настоящий исходник уже очищенным звуком).
-pub fn replace_with_cleaned(dir: &Path, name: &str, cleaned: &Path) -> Result<(), String> {
-    replace_audio(dir, name, cleaned)?;
-    let mut card = read_card(dir, name)?;
-    card.cleaned = true;
-    card.lufs = None;
-    write_card(dir, name, &card)
+pub fn replace_with_cleaned(dir: &Path, name: &str, cleaned: &Path, expected: &str) -> Result<(), String> {
+    replace_audio(dir, name, cleaned, expected, true)
 }
 
 /// A reference quieter than this (LUFS) is offered to be levelled: 6 dB under the −20 a voice added from a file gets.
@@ -491,19 +497,25 @@ pub fn level_voice(dir: &Path, name: &str) -> Result<f64, String> {
     let work = tempfile::Builder::new().prefix("level-").tempdir().map_err(|e| e.to_string())?;
     let source = work.path().join(audio.file_name().expect("a file name"));
     std::fs::copy(&audio, &source).map_err(|e| format!("{}: {e}", source.display()))?;
-    replace_audio(dir, name, &source)?;
+    let expected = super::ref_selection::source_hash(&source)?;
+    replace_audio(dir, name, &source, &expected, false)?;
     measure_level(dir, name)
 }
 
 /// The voice's loudness (LUFS of its reference), measured and kept on its card.
 pub fn measure_level(dir: &Path, name: &str) -> Result<f64, String> {
     let audio = audio_path(dir, name).ok_or_else(|| format!("no voice named {name}"))?;
+    let expected = super::ref_selection::source_hash(&audio)?;
     let work = tempfile::Builder::new().prefix("lufs-").tempdir().map_err(|e| e.to_string())?;
     let wav = work.path().join("ref.wav");
     crate::audio::media::extract_audio(&audio, &wav, 24_000, 1)?;
     let (x, sr) = crate::audio::wavio::read_mono_f32(&wav)?;
     let lufs = crate::audio::loudness::integrated_lufs(&x, sr).ok_or_else(|| t!("media-loudnorm-silent"))?;
     let lufs = (lufs * 10.0).round() / 10.0;
+    let _guard = AUDIO_COMMIT.lock().map_err(|e| e.to_string())?;
+    if audio_path(dir, name).as_ref() != Some(&audio) || super::ref_selection::source_hash(&audio)? != expected {
+        return Err(t!("voice-ref-source-changed"));
+    }
     let mut card = read_card(dir, name)?;
     card.lufs = Some(lufs);
     write_card(dir, name, &card)?;
@@ -511,24 +523,55 @@ pub fn measure_level(dir: &Path, name: &str) -> Result<f64, String> {
 }
 
 /// The voice's sound replaced by `src` brought to −20 LUFS, the first sound it had kept in `.originals`.
-fn replace_audio(dir: &Path, name: &str, src: &Path) -> Result<(), String> {
+fn replace_audio(dir: &Path, name: &str, src: &Path, expected: &str, cleaned: bool) -> Result<(), String> {
     let audio = audio_path(dir, name).ok_or_else(|| format!("no voice named {name}"))?;
-    let originals = dir.join(ORIGINALS);
-    std::fs::create_dir_all(&originals).map_err(|e| format!("{}: {e}", originals.display()))?;
-    if original_path(dir, name).is_none() {
-        let keep = originals.join(audio.file_name().expect("a file name"));
-        std::fs::copy(&audio, &keep).map_err(|e| format!("{}: {e}", keep.display()))?;
-    }
     let target = dir.join(format!("{name}.wav"));
     let part = staging_wav(dir, name)?;
     if let Err(e) = crate::audio::media::loudnorm(src, &part, -20.0, -2.0, 11.0) {
         let _ = std::fs::remove_file(&part);
         return Err(e);
     }
-    if audio != target {
-        std::fs::remove_file(&audio).map_err(|e| format!("{}: {e}", audio.display()))?;
+    let staged = tempfile::TempPath::try_from_path(&part).map_err(|e| e.to_string())?;
+    let _guard = AUDIO_COMMIT.lock().map_err(|e| e.to_string())?;
+    crate::jobs::check_cancelled()?;
+    let mut card = read_card(dir, name)?;
+    if audio_path(dir, name).as_ref() != Some(&audio) || super::ref_selection::source_hash(&audio)? != expected {
+        return Err(t!("voice-ref-source-changed"));
     }
-    std::fs::rename(&part, &target).map_err(|e| format!("{}: {e}", target.display()))
+    let originals = dir.join(ORIGINALS);
+    if original_path(dir, name).is_none() {
+        std::fs::create_dir_all(&originals).map_err(|e| format!("{}: {e}", originals.display()))?;
+        let keep = originals.join(audio.file_name().expect("a file name"));
+        let mut backup = tempfile::NamedTempFile::new_in(&originals).map_err(|e| e.to_string())?;
+        let mut input = std::fs::File::open(&audio).map_err(|e| e.to_string())?;
+        std::io::copy(&mut input, &mut backup).map_err(|e| e.to_string())?;
+        if super::ref_selection::source_hash(backup.path())? != expected {
+            return Err(t!("voice-ref-source-changed"));
+        }
+        backup.persist_noclobber(&keep).map_err(|e| format!("{}: {e}", keep.display()))?;
+    }
+    let mut previous = tempfile::NamedTempFile::new_in(dir.join(WORK)).map_err(|e| e.to_string())?;
+    std::io::copy(&mut std::fs::File::open(&audio).map_err(|e| e.to_string())?, &mut previous)
+        .map_err(|e| e.to_string())?;
+    crate::jobs::check_cancelled()?;
+    staged.persist(&target).map_err(|e| format!("{}: {e}", target.display()))?;
+    if audio != target {
+        if let Err(error) = std::fs::remove_file(&audio) {
+            std::fs::remove_file(&target).map_err(|rollback| format!("{error}, rollback: {rollback}"))?;
+            return Err(format!("{}: {error}", audio.display()));
+        }
+    }
+    card.cleaned |= cleaned;
+    card.lufs = None;
+    card.duration_s = None;
+    if let Err(error) = write_card(dir, name, &card) {
+        previous.persist(&audio).map_err(|rollback| format!("{error}, rollback: {rollback}"))?;
+        if audio != target {
+            std::fs::remove_file(&target).map_err(|rollback| format!("{error}, rollback: {rollback}"))?;
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 pub fn read_words(dir: &Path, name: &str) -> Option<Vec<crate::voices::ref_pick::Word>> {
@@ -564,7 +607,11 @@ fn keep_original_text(dir: &Path, name: &str) -> Result<(), String> {
 
 /// Оставить от рефа кусок `start..end`: звук обрезается, текст и тайминги — по словам куска; исходник со всем
 /// его текстом остаётся в `.originals`.
-pub fn apply_ref(dir: &Path, name: &str, start: f64, end: f64) -> Result<(), String> {
+pub fn apply_ref(dir: &Path, name: &str, start: f64, end: f64, expected: Option<&str>) -> Result<(), String> {
+    let _guard = AUDIO_COMMIT.lock().map_err(|e| e.to_string())?;
+    if let Some(hash) = expected {
+        super::ref_selection::verify_current(dir, name, hash)?;
+    }
     if !(end > start && start >= 0.0) {
         return Err(format!("bad window {start}..{end}"));
     }
@@ -587,6 +634,10 @@ pub fn apply_ref(dir: &Path, name: &str, start: f64, end: f64) -> Result<(), Str
         std::fs::remove_file(&audio).map_err(|e| format!("{}: {e}", audio.display()))?;
     }
     std::fs::rename(&part, &target).map_err(|e| format!("{}: {e}", target.display()))?;
+    let mut card = read_card(dir, name)?;
+    card.duration_s = None;
+    card.lufs = None;
+    write_card(dir, name, &card)?;
     let inside = crate::voices::ref_pick::words_within(&words, start, end);
     write_words(dir, name, &inside)?;
     let text = inside.iter().map(|w| w.word.trim()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
@@ -595,6 +646,7 @@ pub fn apply_ref(dir: &Path, name: &str, start: f64, end: f64) -> Result<(), Str
 
 /// Вернуть исходник вместо очищенного звука.
 pub fn restore_original(dir: &Path, name: &str) -> Result<(), String> {
+    let _guard = AUDIO_COMMIT.lock().map_err(|e| e.to_string())?;
     let orig = original_path(dir, name).ok_or_else(|| format!("{name} has no original kept"))?;
     if let Some(cur) = audio_path(dir, name) {
         std::fs::remove_file(&cur).map_err(|e| format!("{}: {e}", cur.display()))?;
@@ -610,6 +662,7 @@ pub fn restore_original(dir: &Path, name: &str) -> Result<(), String> {
     }
     let mut card = read_card(dir, name)?;
     card.cleaned = false;
+    card.duration_s = None;
     card.lufs = None;
     write_card(dir, name, &card)
 }
@@ -642,6 +695,19 @@ mod tests {
         assert_eq!(default_voice(dir.path(), "de", true).as_deref(), Some("Bob"), "no voice of German: a favourite with its text");
         std::fs::remove_file(dir.path().join("Vera.txt")).unwrap();
         assert_eq!(default_voice(dir.path(), "ru", true).as_deref(), Some("Anna"), "no Russian voice with its text: one without is not left out");
+    }
+
+    #[test]
+    fn stale_cleanup_never_backs_up_or_replaces_another_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Actor.wav");
+        let samples: Vec<_> = (0..48_000).map(|i| 0.25 * (i as f32 * 0.1).sin()).collect();
+        crate::audio::wavio::write_mono_f32(&path, &samples, 24_000).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let result = replace_with_cleaned(dir.path(), "Actor", &path, "obsolete");
+        assert_eq!(result.unwrap_err(), t!("voice-ref-source-changed"));
+        assert_eq!(std::fs::read(path).unwrap(), before);
+        assert!(original_path(dir.path(), "Actor").is_none());
     }
 
     /// A quiet reference is measured, levelled to the −20 LUFS a voice added from a file gets with its sound before kept

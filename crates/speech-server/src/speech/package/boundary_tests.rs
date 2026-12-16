@@ -89,6 +89,32 @@ fn audio_packages_round_trip_take_bytes_keys_and_active_selection() {
 }
 
 #[test]
+fn large_book_reopens_after_save_and_package_restore_with_continuation() {
+    let root = tempfile::tempdir().unwrap();
+    let p = paths(root.path());
+    let mut project = crate::speech::project::from_text("Book", "One paragraph.", "Narrator");
+    project.settings.continuation = true;
+    let template = project.chapters[0].blocks[0].clone();
+    project.chapters[0].blocks = (0..6000).map(|n| {
+        let mut block = template.clone();
+        block.id = format!("{n:010}");
+        block.text = format!("Paragraph {n}. {}", "A sentence of the book. ".repeat(6));
+        block
+    }).collect();
+    let pid = crate::speech::project::new_id();
+    crate::speech::save(&p.workspace, &pid, &project).unwrap();
+    let opened = crate::speech::load(&p.workspace, &pid).unwrap();
+    let before = crate::speech::jobs::keys_cached(&p, &opened);
+    assert_eq!(before.len(), 6000);
+    let (name, _) = pack(&p, &pid, false).unwrap();
+    let bytes = std::fs::read(p.workspace.join(&pid).join("exports").join(name)).unwrap();
+    let (restored, _) = unpack(&p, &bytes).unwrap();
+    let loaded = crate::speech::load(&p.workspace, &restored).unwrap();
+    assert_eq!(loaded.chapters, opened.chapters);
+    assert_eq!(crate::speech::jobs::keys_cached(&p, &loaded), before);
+}
+
+#[test]
 fn a_project_package_carries_the_dictionary_and_restores_it() {
     let root = tempfile::tempdir().unwrap();
     let p = paths(root.path());

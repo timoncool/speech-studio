@@ -2,6 +2,7 @@ import { useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { api, slot } from "../../lib/api";
+import VoicePreview from "../voices/VoicePreview";
 import VoiceRecorder from "../voices/VoiceRecorder";
 import { prettyVoice, recentVoices, rememberVoice, useVoices, voiceLabel } from "../../lib/voices";
 import { useEngines } from "../../lib/engines";
@@ -61,9 +62,13 @@ export default function VoicePicker({ value, onChange, inherit, inheritVoices, m
     ...(clones ? [{ value: RECORD, label: t("speech.recordVoice"), group: lib }] : []),
   ];
   const record = () => { api.capabilities().then((c) => setRecording((slot(c.selection ?? undefined, "voice_clean") ?? "1") !== "0"), () => setRecording(true)); };
+  const sample = !presets.some(p => p.id === value) && voices.find(v => v.name === value);
   const picker = (
+    <div className={["relative", ...outer].join(" ")}>
     <Combobox value={value ?? ""} options={options} onChange={(v) => { if (v === RECORD) { record(); return; } if (v && voices.some((x) => x.name === v)) rememberVoice(v); onChange(v || null); }} label={label} noResults={t("speech.noVoiceFound")}
-      className={outer.join(" ")} inputClassName={`w-full text-[var(--color-text)] ${inner.join(" ")} focus:border-[var(--color-accent)] focus:outline-none`} />
+      inputClassName={`${sample ? "pr-9!" : ""} w-full text-[var(--color-text)] ${inner.join(" ")} focus:border-[var(--color-accent)] focus:outline-none`} />
+      {sample && <div className="absolute right-1 inset-y-0 flex items-center"><VoicePreview voice={sample} label={label} /></div>}
+    </div>
   );
   return recording === null ? picker : (
     <>

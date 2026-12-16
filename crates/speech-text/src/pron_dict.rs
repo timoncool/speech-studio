@@ -414,7 +414,10 @@ fn segments(text: &str) -> Vec<(String, bool)> {
 
 /// Применить записи сверху вниз; `phonemes_ok` — движок принимает фонемы `[[…]]`.
 pub fn apply(text: &str, entries: &[Entry], scope: &Scope, phonemes_ok: bool) -> Applied {
-    let compiled = compiled(entries);
+    apply_compiled(text, &compiled(entries), scope, phonemes_ok)
+}
+
+pub fn apply_compiled(text: &str, compiled: &Compiled, scope: &Scope, phonemes_ok: bool) -> Applied {
     let mut segs = segments(text);
     let mut res = Applied::default();
     // Кандидаты ищутся по каждому свободному куску отдельно: замена может убрать разделитель, и тогда соседние куски
@@ -521,15 +524,47 @@ pub fn global_path(repo_root: &Path) -> PathBuf {
     repo_root.join("dictionaries").join("pronunciation.json")
 }
 
-#[derive(Serialize, Deserialize, Default)]
-#[serde(default)]
+#[derive(Serialize, Deserialize)]
 struct File {
+    #[serde(default)]
     version: u32,
     entries: Vec<Entry>,
 }
 
 pub fn load_global(repo_root: &Path) -> Vec<Entry> {
     std::fs::read_to_string(global_path(repo_root)).ok().and_then(|t| serde_json::from_str::<File>(&t).ok()).map(|f| f.entries).unwrap_or_default()
+}
+
+/// A render checks the file again at commit. Hash the bytes read, since a replacement can
+/// have the same size and modification time, and parse exactly those bytes on a miss.
+pub fn compiled_with_global(repo_root: &Path, local: &[Entry]) -> Result<std::sync::Arc<Compiled>, String> {
+    struct Snapshot {
+        global: blake3::Hash,
+        local: u64,
+        rules: std::sync::Arc<Compiled>,
+    }
+    static LAST: std::sync::Mutex<Option<Snapshot>> = std::sync::Mutex::new(None);
+    let path = global_path(repo_root);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(compiled(local)),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let global = blake3::hash(&bytes);
+    let key = content_key(local);
+    {
+        let guard = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = guard.as_ref().filter(|s| s.global == global && s.local == key) {
+            return Ok(hit.rules.clone());
+        }
+    }
+    let file: File = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    validate(&file.entries).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut entries = local.to_vec();
+    entries.extend(file.entries);
+    let rules = compiled(&entries);
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(Snapshot { global, local: key, rules: rules.clone() });
+    Ok(rules)
 }
 
 pub fn save_global(repo_root: &Path, entries: &[Entry]) -> Result<(), String> {
@@ -729,6 +764,30 @@ mod tests {
     }
 
     const ANY: Scope = Scope { lang: "ru", voice: None, engine: "higgs" };
+
+    #[test]
+    fn compiled_snapshot_tracks_both_dictionaries_and_rejects_invalid_replacements() {
+        let root = tempfile::tempdir().unwrap();
+        let path = global_path(root.path());
+        let local = e("word", "cat", "fox");
+        let load = |entries: &[Entry]| compiled_with_global(root.path(), entries).map(|rules| rules.content_key());
+        assert_eq!(load(&[]).unwrap(), content_key(&[]));
+        let a = e("word", "red", "one");
+        let b = e("word", "red", "two");
+        save_global(root.path(), std::slice::from_ref(&a)).unwrap();
+        let size = std::fs::metadata(&path).unwrap().len();
+        assert_eq!(load(&[]).unwrap(), content_key(std::slice::from_ref(&a)));
+        assert_eq!(load(std::slice::from_ref(&local)).unwrap(), content_key(&[local.clone(), a]));
+        save_global(root.path(), std::slice::from_ref(&b)).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), size);
+        assert_eq!(load(std::slice::from_ref(&local)).unwrap(), content_key(&[local, b]));
+        for invalid in [r#"{"#, r#"{}"#, r#"{"entries":[{"id":"test","kind":"word","find":""}]}"#] {
+            std::fs::write(&path, invalid).unwrap();
+            assert!(load(&[]).unwrap_err().contains("pronunciation.json"));
+        }
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(load(&[]).unwrap(), content_key(&[]));
+    }
 
     #[test]
     fn words_are_whole_case_free_and_wildcards_keep_the_rest() {

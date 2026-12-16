@@ -1563,7 +1563,14 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
             <p role="alert" className="text-[13px] text-[var(--color-warn)] break-words">{error}</p>
             <button onClick={onBack} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]"><ArrowLeft size={13} />{t("speech.allProjects")}</button>
           </div>
-        ) : <Loader2 size={20} className="animate-spin text-[var(--color-muted)]" />}
+        ) : (
+          <div className="text-center space-y-3">
+            <p role="status" className="flex items-center justify-center gap-2 text-[13px] text-[var(--color-muted)]">
+              <Loader2 size={20} className="animate-spin" aria-hidden="true" />{t("speech.openingProject")}
+            </p>
+            <button type="button" onClick={onBack} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]"><ArrowLeft size={13} />{t("speech.allProjects")}</button>
+          </div>
+        )}
       </main>
     );
   }

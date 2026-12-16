@@ -63,6 +63,10 @@ pub fn block_lang(text: &str, lang: &str) -> String {
 }
 
 pub fn prepare(text: &str, o: &Opts) -> Draft {
+    prepare_compiled(text, o, &pron_dict::compiled(o.entries))
+}
+
+pub fn prepare_compiled(text: &str, o: &Opts, compiled: &pron_dict::Compiled) -> Draft {
     let lang = block_lang(text, o.lang);
     let mut p = Prepared::default();
     let scope = Scope {
@@ -78,7 +82,7 @@ pub fn prepare(text: &str, o: &Opts) -> Draft {
         from: h.from,
         to: h.to,
     }));
-    let applied = pron_dict::apply(&text, o.entries, &scope, false);
+    let applied = pron_dict::apply_compiled(&text, compiled, &scope, false);
     p.steps.extend(applied.hits.iter().map(|h| Step {
         layer: "dictionary",
         rule: h.id.clone(),

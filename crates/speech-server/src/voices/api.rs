@@ -82,11 +82,18 @@ pub async fn sample(
     Query(q): Query<std::collections::HashMap<String, String>>,
     req: axum::http::Request<axum::body::Body>,
 ) -> Response {
-    let name = lib::sanitize(q.get("name").map(String::as_str).unwrap_or(""));
+    let name = match lib::check_name(q.get("name").map(String::as_str).unwrap_or("")) {
+        Ok(name) => name,
+        Err(e) => return bad(e),
+    };
     let original = q.get("original").is_some_and(|v| v == "1");
     let path = if original { lib::original_path(&st.voices_dir, &name) } else { lib::audio_path(&st.voices_dir, &name) };
     match path {
-        Some(p) => crate::app::serve_file_range(&p, req, None).await,
+        Some(p) => {
+            let mut response = crate::app::serve_file_range(&p, req, None).await;
+            response.headers_mut().insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
+            response
+        }
         None => missing(&name),
     }
 }
@@ -208,9 +215,16 @@ pub async fn photo(
     Query(q): Query<std::collections::HashMap<String, String>>,
     req: axum::http::Request<axum::body::Body>,
 ) -> Response {
-    let name = lib::sanitize(q.get("name").map(String::as_str).unwrap_or(""));
+    let name = match lib::check_name(q.get("name").map(String::as_str).unwrap_or("")) {
+        Ok(name) => name,
+        Err(e) => return bad(e),
+    };
     match lib::photo_path(&st.voices_dir, &name) {
-        Some(p) => crate::app::serve_file_range(&p, req, None).await,
+        Some(p) => {
+            let mut response = crate::app::serve_file_range(&p, req, None).await;
+            response.headers_mut().insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
+            response
+        }
         None => refuse(StatusCode::NOT_FOUND, "no_photo", name),
     }
 }
@@ -227,7 +241,10 @@ pub async fn set_photo(State(st): State<AppState>, mut multipart: Multipart) -> 
             Err(e) => return bad(e.to_string()),
         };
         match field_name.as_str() {
-            "name" => name = lib::sanitize(&String::from_utf8_lossy(&data)),
+            "name" => name = match lib::check_name(&String::from_utf8_lossy(&data)) {
+                Ok(name) => name,
+                Err(e) => return bad(e),
+            },
             _ => {
                 let ext = fname.as_deref().and_then(|f| Path::new(f).extension()).and_then(|e| e.to_str()).unwrap_or("").to_string();
                 file = Some((data.to_vec(), ext));
@@ -289,6 +306,11 @@ pub async fn set_transcript(State(st): State<AppState>, Json(body): Json<Value>)
     }
 }
 
+async fn cleaning_source(p: &VoicePaths, name: &str) -> Result<String, Response> {
+    let path = lib::audio_path(&p.voices_dir, name).ok_or_else(|| missing(name))?;
+    joined(tokio::task::spawn_blocking(move || ref_selection::source_hash(&path)).await)?.map_err(bad)
+}
+
 pub(crate) async fn enqueue(p: VoicePaths, queue: &jobs::JobQueue, kind: jobs::JobKind, name: String, then_transcribe: bool) -> Response {
     if lib::audio_path(&p.voices_dir, &name).is_none() {
         return missing(&name);
@@ -296,11 +318,19 @@ pub(crate) async fn enqueue(p: VoicePaths, queue: &jobs::JobQueue, kind: jobs::J
     if kind == jobs::JobKind::VoiceClean && !voice_jobs::clean_ready(&p) {
         return refuse(StatusCode::CONFLICT, "clean_missing", t!("voice-clean-missing"));
     }
+    let expected = if kind == jobs::JobKind::VoiceClean {
+        match cleaning_source(&p, &name).await {
+            Ok(hash) => Some(hash),
+            Err(response) => return response,
+        }
+    } else {
+        None
+    };
     let key = format!("voice:{name}");
     let job: jobs::JobFn = Box::new(move |progress: jobs::ProgressFn| {
         let cb = |ev: Value| progress(ev);
-        let res = match kind {
-            jobs::JobKind::VoiceClean => voice_jobs::clean(&p, &name, &cb).and_then(|cleaned| {
+        let res = match expected {
+            Some(hash) => voice_jobs::clean(&p, &name, &hash, &cb).and_then(|cleaned| {
                 if then_transcribe { voice_jobs::transcribe(&p, &name, &cb).map(|t| json!({ "cleaned": cleaned, "transcript": t })) } else { Ok(cleaned) }
             }),
             _ => voice_jobs::transcribe(&p, &name, &cb),
@@ -338,11 +368,15 @@ pub async fn denoise(State(st): State<AppState>, Json(body): Json<Value>) -> Res
     if lib::audio_path(&p.voices_dir, &name).is_none() {
         return missing(&name);
     }
+    let expected = match cleaning_source(&p, &name).await {
+        Ok(hash) => hash,
+        Err(response) => return response,
+    };
     let limit = body.get("db").and_then(Value::as_f64).filter(|d| *d > 0.0).map(|d| d.min(100.0) as f32);
     let key = format!("voice:{name}");
     let job: jobs::JobFn = Box::new(move |progress: jobs::ProgressFn| {
         let cb = |ev: Value| progress(ev);
-        let res = voice_jobs::denoise(&p, &name, limit, &cb);
+        let res = voice_jobs::denoise(&p, &name, &expected, limit, &cb);
         crate::app::publish(json!({ "changed": "voices" }));
         res
     });
@@ -764,8 +798,7 @@ pub async fn ref_apply(State(st): State<AppState>, Json(body): Json<Value>) -> R
     let expected = body["source_hash"].as_str().map(str::to_owned);
     let p = paths(&st);
     match joined(tokio::task::spawn_blocking(move || {
-        if let Some(expected) = expected.as_deref() { ref_selection::verify_current(&p, &name, expected)?; }
-        lib::apply_ref(&p.voices_dir, &name, start, end)?;
+        lib::apply_ref(&p.voices_dir, &name, start, end, expected.as_deref())?;
         lib::get(&p.voices_dir, &name)
     }).await) {
         Ok(Ok(v)) => {

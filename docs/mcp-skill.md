@@ -18,6 +18,8 @@ Other clients: `{ "mcpServers": { "speech-studio": { "type": "streamable-http", 
 Only agents on this computer and the studio's own window may connect. Settings, **Agent (MCP)** shows whether an agent is
 connected and the address to paste.
 
+The limit for a single POST to /mcp is 64 MiB, including the JSON-RPC envelope.
+
 Read `result.structuredContent` for complete JSON from tools. This includes full chapter baselines and director reports
 when the text preview reaches its length limit.
 
@@ -70,7 +72,7 @@ when the text preview reaches its length limit.
   remains the block or project language. To test the effect on accent and clarity, use a candidate with another reference and compare it in A/B.
   Drama 3 clones only a reference with its text; the others take the text as a help. `engines_list` says it per
   engine (`ref_text_required`, `ref_max_secs`).
-- **Create a reference from a recording**. If needed, import the original with `voice_import`. Call `voice_ref_select` with `{"name":"Narrator","source":"auto","jev":true}` and wait with `studio_wait`. `auto` prefers the preserved original if the profile has one. Use `original` to require it or `current` to select from the edited reference. The job uses the chosen source's word timings, or recognizes that source if timings are missing, and shortlists up to five clips. Jev Tiny listens for a clear single voice and signs of background music, noise or overlapping voices when installed. Read `jev.status`, `method`, `selected` and candidate evidence. If Jev is absent or the evaluation is incomplete, the report states that the choice comes from audio measurements. Clips with clipping are excluded from the automatic recommendation. Play the selected range of the corresponding `voice_sample` when reviewing it manually.
+- **Create a reference from a recording**. If needed, import the original with `voice_import`. Call `voice_ref_select` with `{"name":"Narrator","source":"auto","jev":true}` and wait with `studio_wait`. `auto` uses the current recording after cleanup or denoising. Otherwise it prefers the preserved original when available. Use `original` to require it or `current` to select from the edited reference. The job uses the chosen source's word timings, or recognizes that source if timings are missing, and shortlists up to five clips. Jev Tiny listens for a clear single voice and signs of background music, noise or overlapping voices when installed. Read `jev.status`, `method`, `selected` and candidate evidence. If Jev is absent or the evaluation is incomplete, the report states that the choice comes from audio measurements. Clips with clipping are excluded from the automatic recommendation. Play the selected range of the corresponding `voice_sample` when reviewing it manually.
   Call `voice_ref_keep` with `{"job_id":"selection-job","name":"Narrator — reference"}` to save the recommended clip as a separate library variant. Pass `index` to choose a different returned candidate explicitly. If `selected` is null, review the candidates. The saved variant keeps the trimmed audio and matching transcript and word timings. Then use the variant as a clone reference and, when appropriate, compare the generated takes with `select_cloned_take_with_jev`.
 - **By link**: `url_probe` (title, length, qualities, the site's subtitles; `url_probe_cookies_text` with a cookies.txt
   given as text), `project_create_from_url` (downloads into a new Listening recording in the background),

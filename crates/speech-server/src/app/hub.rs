@@ -1,5 +1,6 @@
-//! Studio Hub in Speech Studio: anonymous statistics (only after the first-run screen showed its checkbox, off under
-//! DO_NOT_TRACK or STUDIO_TELEMETRY=0) and the news feed shown on top of the bundled news.
+//! Studio Hub statistics and external news require separate consent.
+
+mod privacy;
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -69,7 +70,10 @@ pub fn start(repo_root: &Path, workspace: &Path) {
         };
         match studio_hub_client::Hub::new(config) {
             Ok(hub) => {
-                hub.spawn();
+                if let Err(error) = privacy::start(&hub, repo_root) {
+                    eprintln!("[ERROR] Studio Hub is off for this run: {error}");
+                    return None;
+                }
                 if let Some(root) = MODELS.get() {
                     if let Some(backend) = chosen_backend(root) {
                         hub.computes_on(backend);
@@ -106,7 +110,7 @@ pub fn track(router: axum::Router) -> axum::Router {
 /// The hub's routes for the window (`/v1/hub/*`) and the studio's own `POST /hub/report-problem`; none when the hub
 /// did not start.
 pub fn router<S: Clone + Send + Sync + 'static>() -> axum::Router<S> {
-    HUB.get().and_then(Option::as_ref).map(|hub| hub.router().route("/hub/report-problem", post(report_problem))).unwrap_or_default()
+    HUB.get().and_then(Option::as_ref).map(|hub| privacy::router(hub).route("/hub/report-problem", post(report_problem))).unwrap_or_default()
 }
 
 /// The other programs of timoncool's on this computer and their data folders, to take models from.
@@ -151,6 +155,7 @@ pub(crate) fn worked_on(kind: &str, set: &str, media_secs: f64, work: std::time:
     let Some(hub) = HUB.get().and_then(Option::as_ref) else { return };
     let named = (!set.is_empty()).then(|| set);
     hub.worked_on(kind, named, media_secs, work);
+    privacy::report_soon(hub);
 }
 
 /// The backend the engine said it computes on, as its own log names it ("CUDA0", "Vulkan0", "CPU"): kept for the day

@@ -330,7 +330,7 @@ export type VoiceCard = {
   /** The reference's loudness, LUFS; absent until measured. */
   lufs?: number;
 };
-export type VoiceEntry = { name: string; audio: string; size: number; transcript: string | null; photo: string | null; original: boolean;
+export type VoiceEntry = { name: string; audio: string; size: number; audio_revision?: string; transcript: string | null; photo: string | null; original: boolean;
   /** Its reference is measured quiet: its clones would come out quiet. */
   quiet?: boolean; card: VoiceCard };
 export type RefIssue = "long_pause" | "noisy" | "clipped" | "short";
@@ -587,7 +587,7 @@ export const api = {
   voicesDownloadPack: () => fetch(`${BASE}/voices/download-pack`, { method: "POST" }).then(j<{ job_id: string }>),
   voicesCatalog: () => getCoded<{ revision: string; voices: { name: string; gender: string; url: string; revision: string }[] }>("/voices/catalog"),
   voicesGet: (name: string, revision: string) => postJson<{ ok: boolean; voices?: VoiceEntry[]; error?: string; refresh_catalog?: boolean }>("/voices/get", { name, revision }),
-  voiceSampleUrl: (name: string, original = false, rev = 0) => `${BASE}/voices/sample?name=${encodeURIComponent(name)}${original ? "&original=1" : ""}&rev=${rev}`,
+  voiceSampleUrl: (name: string, original = false, rev: number | string = 0) => `${BASE}/voices/sample?name=${encodeURIComponent(name)}${original ? "&original=1" : ""}&rev=${encodeURIComponent(rev)}`,
   voicePhotoUrl: (name: string, rev: number) => `${BASE}/voices/photo?name=${encodeURIComponent(name)}&rev=${rev}`,
   voicesRename: (from: string, to: string) => postCoded<VoiceListing>("/voices/rename", { from, to }),
   voicesDelete: (name: string) => postCoded<VoiceListing>("/voices/delete", { name }),

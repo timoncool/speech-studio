@@ -13,7 +13,7 @@ pub(crate) fn prepare_reference(voices: &Path, name: &str, limit: f64, take: u32
         .modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
+        .map(|d| d.as_nanos())
         .unwrap_or(0);
     let cache = voices.join(".work").join("refs");
     std::fs::create_dir_all(&cache).map_err(|e| format!("{}: {e}", cache.display()))?;

@@ -112,7 +112,7 @@ pub fn ensure_words(p: &VoicePaths, name: &str, limit: f64) -> Result<(), String
 }
 
 /// Голос без музыки и шума: Roformer отделяет вокал, он заменяет звук голоса, исходник остаётся в `.originals`.
-pub fn clean(p: &VoicePaths, name: &str, progress: &dyn Fn(Value)) -> Result<Value, String> {
+pub fn clean(p: &VoicePaths, name: &str, expected: &str, progress: &dyn Fn(Value)) -> Result<Value, String> {
     let audio = lib::audio_path(&p.voices_dir, name).ok_or_else(|| t!("voice-missing", name = name.to_string()))?;
     crate::engines::tts_host::make_room(&p.models_root);
     crate::app::ensure_job_components(&p.repo_root, &p.models_root, false, false, &|ev| progress(ev))?;
@@ -131,19 +131,19 @@ pub fn clean(p: &VoicePaths, name: &str, progress: &dyn Fn(Value)) -> Result<Val
     let stems = work.path().join("stems");
     tracing::info!("separation: {} ({})", cli.display(), crate::engines::models::server_choice(&p.models_root, "sep_backend"));
     let res = dub_sep::separate(&wav, &stems, &cli, &model).map_err(|e| e.localize())?;
-    lib::replace_with_cleaned(&p.voices_dir, name, &res.vocals)?;
+    lib::replace_with_cleaned(&p.voices_dir, name, &res.vocals, expected)?;
     Ok(json!({ "name": name, "cleaned": true }))
 }
 
 /// Голос без шума (DPDFNet): `limit_db` — предел подавления, `None` — без предела. Исходник остаётся в `.originals`.
-pub fn denoise(p: &VoicePaths, name: &str, limit_db: Option<f32>, progress: &dyn Fn(Value)) -> Result<Value, String> {
+pub fn denoise(p: &VoicePaths, name: &str, expected: &str, limit_db: Option<f32>, progress: &dyn Fn(Value)) -> Result<Value, String> {
     let audio = lib::audio_path(&p.voices_dir, name).ok_or_else(|| t!("voice-missing", name = name.to_string()))?;
     crate::app::ensure_components(&p.repo_root, &["dpdfnet"], &|ev| progress(ev))?;
     let work = work_dir(&p.voices_dir, name, "denoise")?;
     let out = work.path().join("denoised.wav");
     let msg = t!("voice-denoising", name = name.to_string());
     crate::engines::denoise::denoise_file(&p.models_root, &audio, &out, limit_db, &|f| progress(json!({ "type": "progress", "stage": "voice_clean", "msg": msg, "pct": (f * 100.0) as i64 })))?;
-    lib::replace_with_cleaned(&p.voices_dir, name, &out)?;
+    lib::replace_with_cleaned(&p.voices_dir, name, &out, expected)?;
     Ok(json!({ "name": name, "denoised": true }))
 }
 

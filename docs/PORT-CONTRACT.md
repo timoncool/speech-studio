@@ -218,7 +218,7 @@ Tempo is measured from complete words with ASR timings after trim and voice mont
 
 | Method | Path | Declared in |
 | --- | --- | --- |
-| POST | /mcp | router.rs |
+| POST | /mcp | router.rs (JSON-RPC request body up to 64 MiB) |
 | POST | /mcp/agent-llm/v1/chat/completions | router.rs |
 | GET | /mcp/status | router.rs |
 | GET | /mcp/window | router.rs |
@@ -487,11 +487,11 @@ engine; the POST answers when that job is done, and a failed keep answers `bad_r
 | GET, POST | /voices/photo | router.rs |
 | POST | /voices/ref-apply | router.rs |
 | POST | /voices/ref-candidates | router.rs |
-| POST | /voices/ref-select | Starts an analyze job from `{name,source?:"auto"|"original"|"current",jev?:boolean}`. The result includes actual `source`, candidate ranges, transcripts, `selected` (a zero-based index or null), `method`, and `jev.status` plus per-candidate evidence. Defaults to `auto` and uses Jev when installed. |
+| POST | /voices/ref-select | Starts an analyze job from `{name,source?:"auto"|"original"|"current",jev?:boolean}`. The result includes actual `source`, candidate ranges, transcripts, `selected` (a zero-based index or null), `method`, and `jev.status` plus per-candidate evidence. `auto` (default) uses the current audio for cleaned voices and otherwise prefers the preserved original. Uses Jev when installed. |
 | POST | /voices/ref-keep | Saves a new voice variant from `{job_id,name,index?}`. It uses the recommended index when omitted, verifies that the recording still matches the selection, and returns `{voice}`. |
 | POST | /voices/rename | router.rs |
 | POST | /voices/restore | router.rs |
-| GET | /voices/sample | router.rs |
+| GET | /voices/sample | Exact library name, optional `original=1`. Range enabled, `Cache-Control: no-store`. `GET /voices` exposes `audio_revision` for refreshing players after equal-size edits. |
 | POST | /voices/transcribe | router.rs |
 | POST | /voices/transcript | router.rs |
 
@@ -532,6 +532,16 @@ The successful job returns a preview `{id}`. `GET /voices/transfer/sample?id=...
 `POST /projects/{pid}/blocks/{bid}/fragment` accepts `{from, to, text, expect_text?, expect_take?}` and returns `{job_id}`. The character range is counted in Unicode scalar values. `text` replaces those characters of the block's text and is voiced in the block's context, then spliced over the corresponding words of the active take by the recognition check's word timings. `expect_text` and `expect_take` name the state the range was measured on; a block changed meanwhile is refused. The job result names the new `take`, whether it became `active`, whether it was `adopted`, and whether it `passed` the check.
 
 `POST /projects/{pid}/blocks/{bid}/ref` is multipart with `file`, optional `text`, `whole` and `keep`. The file is converted into the project's `refs/`. With `keep`, the recording itself is written as a take of the block, its recognised or given text becomes the block's text, and the take is checked before the request answers. If the block changed during the upload or the mandatory check cannot run, nothing is kept.
+
+# Studio Hub news
+
+`GET /v1/hub/state?lang=…` includes `externalNews` (boolean, default false).
+`POST /v1/hub/external-news` accepts `{"enabled":true}` or `{"enabled":false}` and returns
+`{"externalNews":…}` after saving the choice. Enabling starts a background refresh.
+Disabling cancels pending feed requests, hides cached notices and source metadata,
+and makes `POST /v1/hub/refresh` and `GET /v1/hub/media/{key}` return 403.
+Statistics require separate consent. Both permissions start off on first migration.
+Bundled release news and GitHub updates do not use this API.
 
 # Problem reports through the hub
 

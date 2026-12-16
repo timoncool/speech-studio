@@ -471,7 +471,7 @@ pub struct ValidationRules<'a> {
 }
 
 impl SpeechProject {
-    pub fn blocks(&self) -> impl Iterator<Item = &Block> {
+    pub fn blocks(&self) -> impl DoubleEndedIterator<Item = &Block> {
         self.chapters.iter().flat_map(|c| c.blocks.iter())
     }
 
@@ -970,21 +970,50 @@ pub fn continuation_source<'a>(project: &'a SpeechProject, b: &Block) -> Option<
         return None;
     }
     let voice = project.voice_of(b);
-    let blocks: Vec<&Block> = project.blocks().collect();
-    let at = blocks.iter().position(|x| x.id == b.id)?;
-    blocks[..at]
-        .iter()
-        .rev()
-        .filter(|x| !x.hidden && !says_nothing_in(project, x) && project.voice_of(x) == voice)
-        .find_map(|src| {
-            let take = src.active.and_then(|n| src.takes.iter().find(|t| t.n == n))?;
-            (take.voice == voice.clone().unwrap_or_default() && !take.spoken.trim().is_empty()).then_some((*src, take))
-        })
+    let mut preceding = project.blocks().rev();
+    preceding.find(|x| x.id == b.id)?;
+    preceding.find_map(|src| {
+        let (candidate, source) = recorded_source(project, src)?;
+        (candidate == voice).then_some(source)
+    })
+}
+
+type Source<'a> = (&'a Block, &'a Take);
+
+fn recorded_source<'a>(project: &SpeechProject, block: &'a Block) -> Option<(Option<String>, Source<'a>)> {
+    let active = block.active?;
+    let take = block.takes.iter().find(|take| take.n == active)?;
+    if block.hidden || take.spoken.trim().is_empty() {
+        return None;
+    }
+    let voice = project.voice_of(block);
+    if take.voice != voice.as_deref().unwrap_or_default() || says_nothing_in(project, block) {
+        return None;
+    }
+    Some((voice, (block, take)))
+}
+
+/// Build from the complete snapshot, even when the caller only needs keys for a filtered listing.
+/// An approved take can be the reference of a later unapproved block, including across chapters.
+pub(super) fn continuation_index(project: &SpeechProject) -> std::collections::HashMap<&str, Source<'_>> {
+    let mut sources = std::collections::HashMap::new();
+    if project.settings.continuation {
+        let mut last = std::collections::HashMap::new();
+        for block in project.blocks() {
+            if let Some(&source) = last.get(&project.voice_of(block)) {
+                sources.insert(block.id.as_str(), source);
+            }
+            if let Some((voice, source)) = recorded_source(project, block) {
+                last.insert(voice, source);
+            }
+        }
+    }
+    sources
 }
 
 /// Ключ синтеза блока: всё, от чего зависит звук. `engine` — движок и его модель с квантом.
 pub fn synth_key(project: &SpeechProject, b: &Block, voice_tag: &str, engine: &str, ref_limit: f64, prep: &str) -> String {
-    synth_key_with_version(project, b, voice_tag, engine, ref_limit, prep, KEY_VERSION)
+    synth_key_with_version(project, b, voice_tag, engine, ref_limit, prep, KEY_VERSION, continuation_source(project, b))
 }
 
 /// Whether automatic stress changes synthesis for this block's effective language.
@@ -992,13 +1021,24 @@ pub fn stress_applies(project: &SpeechProject, b: &Block, text: &str) -> bool {
     project.settings.auto_stress && crate::text::stress::is_russian(text, project.lang_of(b))
 }
 
+#[cfg(test)]
 pub(crate) fn synth_key_v1(project: &SpeechProject, b: &Block, voice_tag: &str, engine: &str, ref_limit: f64, prep: &str) -> String {
-    synth_key_with_version(project, b, voice_tag, engine, ref_limit, prep, LEGACY_KEY_VERSION)
+    synth_key_with_version(project, b, voice_tag, engine, ref_limit, prep, LEGACY_KEY_VERSION, continuation_source(project, b))
 }
 
-fn synth_key_with_version(project: &SpeechProject, b: &Block, voice_tag: &str, engine: &str, ref_limit: f64, prep: &str, version: &str) -> String {
+pub(super) fn indexed_key(project: &SpeechProject, b: &Block, voice_tag: &str, engine: &str, ref_limit: f64, prep: &str, source: Option<Source<'_>>, legacy: bool) -> String {
+    let version = if legacy { LEGACY_KEY_VERSION } else { KEY_VERSION };
+    synth_key_with_version(project, b, voice_tag, engine, ref_limit, prep, version, source)
+}
+
+fn synth_key_with_version(project: &SpeechProject, b: &Block, voice_tag: &str, engine: &str, ref_limit: f64, prep: &str, version: &str, source: Option<Source<'_>>) -> String {
     let p = project.params_of(b);
-    let seed = if p.seed_mode == "fixed" { p.seed.to_string() } else { "random".into() };
+    let local = !crate::engines::is_cloud(project.engine_of(b));
+    let seed = match p.seed_mode.as_str() {
+        "fixed" => p.seed.to_string(),
+        "inc" | "dec" if local => format!("{}:{}", p.seed_mode, p.seed),
+        _ => "random".into(),
+    };
     let mut h = blake3::Hasher::new();
     for part in [
         version,
@@ -1012,12 +1052,25 @@ fn synth_key_with_version(project: &SpeechProject, b: &Block, voice_tag: &str, e
         h.update(part.as_bytes());
         h.update(b"\x1f");
     }
+    // Preserve existing keys for standard settings. Only the engine that consumes an option keys it.
+    if local {
+        if project.engine_of(b) == crate::engines::supertonic::ENGINE {
+            if p.steps != crate::engines::supertonic::DEFAULT_STEPS || p.speed != crate::engines::supertonic::DEFAULT_SPEED {
+                h.update(format!("supertonic:{}:{}\x1f", p.steps, p.speed).as_bytes());
+            }
+        } else if p.max_tokens != 0 {
+            h.update(format!("max_tokens:{}\x1f", p.max_tokens).as_bytes());
+        }
+        if [p.temperature, p.top_p].iter().any(|v| (v * 1000.0).round() / 1000.0 != *v) {
+            h.update(format!("sampling:{}:{}\x1f", p.temperature, p.top_p).as_bytes());
+        }
+    }
     if stress_applies(project, b, &b.text) {
         h.update(b"auto-stress\x1f");
     }
     if let Some(r) = &b.own_ref {
         h.update(format!("own-ref:{}:{}:{}\x1f", r.file, r.text.trim(), r.whole).as_bytes());
-    } else if let Some((src, take)) = continuation_source(project, b) {
+    } else if let Some((src, take)) = source {
         h.update(format!("continue:{}:{}\x1f", src.id, take.file).as_bytes());
     }
     if !prep.is_empty() {

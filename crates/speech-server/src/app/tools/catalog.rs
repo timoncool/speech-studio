@@ -510,7 +510,7 @@ pub(super) fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "voice_ref_select",
-                description: "Find up to five timed reference clips from a library voice. Auto prefers the preserved original recording. Jev Tiny, when installed, listens for a clear single foreground voice, music, noise and overlapping speech. Returns a job ID for studio_wait, ranked clips with transcripts, the recommended index or null, and the grading method. Example: {name:'Narrator',source:'original',jev:true}.",
+                description: "Find up to five timed reference clips from a library voice. Auto uses the current recording after cleaning or denoising, otherwise preferring the preserved original. Jev Tiny, when installed, listens for a clear single foreground voice, music, noise and overlapping speech. Returns a job ID for studio_wait, ranked clips with transcripts, the recommended index or null, and the grading method. Example: {name:'Narrator',source:'original',jev:true}.",
                 schema: || object(json!({"name":{"type":"string"},"source":{"type":"string","enum":["auto","original","current"]},"jev":{"type":"boolean"}}), &["name"]),
                 call: |args| post("/voices/ref-select".into(), args.clone()),
             },

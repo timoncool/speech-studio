@@ -22,6 +22,9 @@ pub(crate) enum Source {
 
 fn resolve_source(p: &VoicePaths, name: &str, requested: Source) -> Result<(PathBuf, Source), String> {
     let current = library::audio_path(&p.voices_dir, name).ok_or_else(|| t!("voice-missing", name = name.to_owned()))?;
+    if requested == Source::Auto && library::read_card(&p.voices_dir, name)?.cleaned {
+        return Ok((current, Source::Current));
+    }
     if requested != Source::Current {
         if let Some(original) = library::original_path(&p.voices_dir, name) {
             return Ok((original, Source::Original));
@@ -33,14 +36,14 @@ fn resolve_source(p: &VoicePaths, name: &str, requested: Source) -> Result<(Path
     Ok((current, Source::Current))
 }
 
-fn source_hash(path: &Path) -> Result<String, String> {
+pub(super) fn source_hash(path: &Path) -> Result<String, String> {
     crate::setup::sha256_file(path, &jobs::cancelled)
         .map_err(|e| format!("{}: {e}", path.display()))?
         .ok_or_else(|| jobs::CANCELLED.into())
 }
 
-pub(super) fn verify_current(p: &VoicePaths, name: &str, expected: &str) -> Result<(), String> {
-    let (path, _) = resolve_source(p, name, Source::Current)?;
+pub(super) fn verify_current(dir: &Path, name: &str, expected: &str) -> Result<(), String> {
+    let path = library::audio_path(dir, name).ok_or_else(|| t!("voice-ref-source-changed"))?;
     if source_hash(&path)? == expected { Ok(()) } else { Err(t!("voice-ref-source-changed")) }
 }
 
@@ -263,6 +266,25 @@ mod tests {
         assert_eq!(pick(&close, true), (Some(0), "heuristic"));
         assert_eq!(pick(&[ranked(0.23, 0.70, false)], true), (None, "none"));
         assert_eq!(pick(&[ranked(0.88, 0.09, true)], false), (None, "none"));
+    }
+
+    #[test]
+    fn cleaned_audio_wins_auto_selection_but_the_original_remains_available() {
+        let root = tempfile::tempdir().unwrap();
+        let p = VoicePaths { repo_root: root.path().into(), models_root: root.path().join("models"), voices_dir: root.path().join("voices") };
+        let originals = p.voices_dir.join(".originals");
+        std::fs::create_dir_all(&originals).unwrap();
+        let current = p.voices_dir.join("Actor.wav");
+        let original = originals.join("Actor.wav");
+        std::fs::write(&current, b"voice").unwrap();
+        std::fs::write(&original, b"music").unwrap();
+        let card = library::VoiceCard { cleaned: true, ..Default::default() };
+        library::write_card(&p.voices_dir, "Actor", &card).unwrap();
+        assert_eq!(resolve_source(&p, "Actor", Source::Auto).unwrap().0, current);
+        assert_eq!(resolve_source(&p, "Actor", Source::Original).unwrap().0, original);
+        let hash = source_hash(&current).unwrap();
+        std::fs::write(&current, b"other").unwrap();
+        assert!(verify_current(&p.voices_dir, "Actor", &hash).is_err());
     }
 
     #[test]
