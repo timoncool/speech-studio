@@ -10,11 +10,34 @@ pub(super) fn adapter(engine: &str) -> Adapter {
     if crate::engines::is_cloud(engine) {
         return Adapter::Plain { acute: false, own: &[] };
     }
-    speech_engines::prepare::adapter(engine)
+    match engine {
+        crate::engines::models::DRAMA_TTS => Adapter::Drama,
+        crate::engines::supertonic::ENGINE => Adapter::Plain {
+            acute: true,
+            own: crate::text::adapter::SUPERTONIC_TAGS[0].1,
+        },
+        crate::engines::qwen_tts::ENGINE_STRESS => Adapter::Plain { acute: true, own: &[] },
+        crate::engines::qwen_tts::ENGINE => Adapter::Plain { acute: false, own: &[] },
+        crate::engines::audio8::ENGINE => Adapter::Plain { acute: false, own: &[] },
+        crate::engines::voxcpm::ENGINE => Adapter::Plain { acute: false, own: &[] },
+        _ => Adapter::Higgs,
+    }
 }
 
 pub fn for_engine(say: &str, lang: &str, engine: &str) -> (String, Ignored) {
     adapter(engine).apply(say, lang)
+}
+
+/// Whether the engine's own projection of `text` has no word to say: only directions in brackets, tags or pauses.
+pub(crate) fn speaks_nothing(text: &str, lang: &str, engine: &str) -> bool {
+    let format = adapter(engine);
+    pieces(text).into_iter().all(|piece| match piece {
+        Piece::Say(say) => {
+            let (out, _) = format.apply(&say, lang);
+            !out.chars().any(char::is_alphanumeric)
+        }
+        Piece::Pause(_) | Piece::Rate(_) => true,
+    })
 }
 
 /// The adapter a recognition verdict compares the words through: the engine's own, but a stress mark the engine would read

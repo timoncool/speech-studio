@@ -1,10 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { CONTINUOUS_KEY, changedBlocks, nextPlayable, playable, readContinuous, withLiveBlocks, writeContinuous } from "../src/lib/continuousPlayback";
+import { CONTINUOUS_KEY, changedBlocks, nextPlayable, playbackOrder, playable, readContinuous, withLiveBlocks, writeContinuous } from "../src/lib/continuousPlayback";
 import { seekProject, timelineOf } from "../src/lib/transportTimeline";
 import type { TransportBlock } from "../src/lib/transportTimeline";
 import type { Block, SpeechProject, Take } from "../src/lib/speech";
 
 describe("the continuous player's setting", () => {
+  it("stops at the selected block unless continuous playback is enabled", () => {
+    const ids = ["a", "b", "c"];
+    expect(playbackOrder(ids, "b", readContinuous(() => ({ getItem: () => null })).on)).toEqual(["b"]);
+    expect(playbackOrder(ids, "b", true)).toEqual(["b", "c"]);
+    expect(playbackOrder(ids, "deleted", false)).toEqual([]);
+    expect(playbackOrder(ids, "deleted", true)).toEqual([]);
+  });
+
   it("reads an on setting and an off one", () => {
     expect(readContinuous(() => ({ getItem: () => "1" }))).toEqual({ on: true, error: null });
     expect(readContinuous(() => ({ getItem: () => "0" }))).toEqual({ on: false, error: null });

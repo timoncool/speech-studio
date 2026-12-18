@@ -14,13 +14,13 @@ pub struct VoicePaths {
     pub voices_dir: PathBuf,
 }
 
-fn work_dir(voices: &Path, name: &str, what: &str) -> Result<tempfile::TempDir, String> {
+pub(super) fn work_dir(voices: &Path, name: &str, what: &str) -> Result<tempfile::TempDir, String> {
     let base = voices.join(".work");
     std::fs::create_dir_all(&base).map_err(|e| format!("{}: {e}", base.display()))?;
     tempfile::Builder::new().prefix(&format!("{what}-")).tempdir_in(&base).map_err(|e| format!("{name}: {e}"))
 }
 
-fn recognise_reference(p: &VoicePaths, audio: &Path, card_lang: &str, hint: &str, name: &str, progress: &dyn Fn(Value)) -> Result<crate::app::recognition::Heard, String> {
+pub(super) fn recognise_reference(p: &VoicePaths, audio: &Path, card_lang: &str, hint: &str, name: &str, progress: &dyn Fn(Value)) -> Result<crate::app::recognition::Heard, String> {
     let lang = reference_language(p, audio, card_lang, hint, progress);
     let engine = match crate::app::recognition::choice_of(&p.repo_root, &p.models_root, &lang, name, "")? {
         crate::engines::models::AsrChoice::CrisperWhisper { .. } => "whisper",
@@ -101,7 +101,7 @@ pub fn ensure_words(p: &VoicePaths, name: &str, limit: f64) -> Result<(), String
         return Ok(());
     }
     let card = lib::read_card(&p.voices_dir, name)?;
-    // распознавание рядом с целой моделью озвучки не входит и в 24 ГБ
+    // Drama 3 can occupy nearly all of a 24 GB card before recognition loads.
     crate::engines::tts_host::unload();
     crate::app::ensure_job_components(&p.repo_root, &p.models_root, false, false, &|_| {})?;
     let heard = recognise_reference(p, &audio, &card.lang, "", name, &|_| {})?;
@@ -188,6 +188,9 @@ pub fn design(p: &VoicePaths, description: &str, sample: &str, lang: &str, count
             recommended: &params,
             fresh_seed: u64::from_str_radix(&id, 16).unwrap_or(0).wrapping_add(k as u64),
             live: None,
+            operation: "voice-design",
+            phrase_index: k as usize + 1,
+            phrase_count: count.clamp(1, DESIGN_MAX) as usize,
         };
         let s = crate::engines::tts_host::synth(&engine, &req)?;
         let file = dir.join(format!("{k}.wav"));
@@ -234,8 +237,7 @@ pub fn clean_ready(p: &VoicePaths) -> bool {
 pub fn ref_candidates(p: &VoicePaths, name: &str) -> Result<Value, String> {
     let audio = lib::audio_path(&p.voices_dir, name).ok_or_else(|| t!("voice-missing", name = name.to_string()))?;
     let words = lib::read_words(&p.voices_dir, name).ok_or_else(|| t!("voice-no-words", name = name.to_string()))?;
-    let sel = crate::engines::models::load_selection(&p.models_root);
-    let max_len = sel.get("higgs_ref_secs").and_then(Value::as_str).and_then(|v| v.parse::<f64>().ok()).unwrap_or(12.0);
+    let max_len = crate::speech::ref_limit(&p.models_root);
     let work = work_dir(&p.voices_dir, name, "pick")?;
     let wav = work.path().join("ref-16k.wav");
     crate::audio::media::to_16k_mono(&audio, &wav)?;

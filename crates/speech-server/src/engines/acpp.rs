@@ -14,6 +14,9 @@ use std::time::Duration;
 
 pub use speech_engines::acpp::*;
 
+/// VoxCPM2 is a fork-specific audio.cpp model with LoRA session options.
+pub const VOXCPM2: &str = "voxcpm2";
+
 /// How long a start may take before the server answers `/health` (it loads no model at start).
 const READY_WITHIN: Duration = Duration::from_secs(60);
 /// The longest wait for the next piece of a phrase; the first one also waits for Higgs to load.
@@ -111,6 +114,9 @@ pub fn diar_onnx(models_root: &Path) -> PathBuf {
 
 /// The Higgs GGUF of the quantization the settings pick.
 pub fn higgs_gguf(models_root: &Path) -> PathBuf {
+    if let Some(custom) = crate::engines::models::higgs_custom(models_root) {
+        return custom;
+    }
     let (dir, quant) = crate::engines::models::resolve_tts(models_root, &crate::engines::models::load_selection(models_root));
     dir.join(format!("{quant}.gguf"))
 }
@@ -141,6 +147,25 @@ fn models(models_root: &Path) -> Vec<ModelEntry> {
         higgs.is_file().then_some(higgs.as_path()),
         diar.is_file().then_some(diar.as_path()),
     );
+    if crate::engines::voxcpm::installed(models_root) {
+        let mut session = Map::new();
+        if let Some((lora, scale)) = crate::engines::models::voxcpm_lora(models_root) {
+            session.insert("voxcpm2.lora".into(), serde_json::json!(lora.display().to_string()));
+            session.insert("voxcpm2.lora_scale".into(), serde_json::json!(scale));
+        }
+        models.push(ModelEntry {
+            id: VOXCPM2.to_string(),
+            family: "voxcpm2".into(),
+            path: crate::engines::voxcpm::gguf(models_root),
+            task: "tts".into(),
+            mode: acpp_server::Mode::Offline,
+            load_options: Map::new(),
+            session_options: session,
+            default_request_options: Map::new(),
+            busy_timeout_ms: None,
+            output_rate: Some(48_000),
+        });
+    }
     let quant = crate::engines::models::qwen_quant(models_root);
     for stress in [false, true] {
         if let Some(qwen) = speech_engines::qwen::server_model(models_root, &quant, stress) {
@@ -167,8 +192,18 @@ fn config(repo_root: &Path, models_root: &Path, build: Build) -> ServerConfig {
 /// floor, the program or its CUDA libraries are missing, or `model` is not on disk.
 pub fn server(repo_root: &Path, models_root: &Path, build: Build, model: &str) -> Result<Arc<Server>, String> {
     let config = config(repo_root, models_root, build);
-    if !config.exe.is_file() {
-        return Err(t!("acpp-no-server", path = config.exe.display().to_string()));
+    check_executable(repo_root, build, &config.exe)?;
+    if !config.models.iter().any(|m| m.id == model) {
+        return Err(t!("acpp-no-model", model = model.to_string()));
+    }
+    let server = acpp_server::SERVERS.get(&config, READY_WITHIN, &|_| {}).map_err(|e| localize(&e))?;
+    tracing::info!("audiocpp_server {} ({build:?}) carries {:?}", server.pid(), config.models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>());
+    Ok(server)
+}
+
+fn check_executable(repo_root: &Path, build: Build, executable: &Path) -> Result<(), String> {
+    if !executable.is_file() {
+        return Err(t!("acpp-no-server", path = executable.display().to_string()));
     }
     if std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_none() {
         let missing = missing_libraries(repo_root, build);
@@ -176,12 +211,33 @@ pub fn server(repo_root: &Path, models_root: &Path, build: Build, model: &str) -
             return Err(t!("acpp-no-libraries", files = missing.join(", ")));
         }
     }
-    if !config.models.iter().any(|m| m.id == model) {
-        return Err(t!("acpp-no-model", model = model.to_string()));
-    }
-    let server = acpp_server::SERVERS.get(&config, READY_WITHIN, &|_| {}).map_err(|e| localize(&e))?;
-    tracing::info!("audiocpp_server {} ({build:?}) carries {:?}", server.pid(), config.models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>());
-    Ok(server)
+    Ok(())
+}
+
+/// Starts a short-lived audio.cpp server for an audio-tool model, using the same executable and runtime checks as TTS.
+pub(crate) fn start_audio_tool(repo_root: &Path, build: Build, model: ModelEntry) -> Result<Server, String> {
+    let executable = exe(repo_root, build);
+    check_executable(repo_root, build, &executable)?;
+    let config = ServerConfig {
+        exe: executable,
+        backend: build.backend(),
+        device: 0,
+        threads: std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(8).min(16),
+        data_dir: repo_root.join("logs").join("audio-tools").join(build.folder()),
+        models: vec![model],
+        log: false,
+    };
+    Server::start(&config, READY_WITHIN, &|_| {}).map_err(|e| localize(&e))
+}
+
+/// The loopback endpoint allocated to a dedicated audio-tool server.
+pub(crate) fn loopback_base(server: &Server) -> Result<String, String> {
+    let path = server.config().config_path();
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let config: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let port = config.get("port").and_then(Value::as_u64).and_then(|port| u16::try_from(port).ok()).filter(|port| *port != 0)
+        .ok_or_else(|| format!("{}: missing or invalid port", path.display()))?;
+    Ok(format!("http://127.0.0.1:{port}"))
 }
 
 /// Frees the memory of these models on every running server; their next request loads them again.
@@ -202,31 +258,91 @@ pub fn unload(ids: &[&str]) {
     }
 }
 
-/// Unloads of models let go, each in a thread of its own, so dropping a model while a detached request still holds the
-/// gate does not block the TTS host. The handles are kept: a load of another GPU model joins them before it starts, so
-/// the memory is really free before another weight is loaded.
+/// Which memory a deferred unload frees: the processor's (a CPU server) or the card's (any GPU server).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum UnloadClass {
+    Cpu,
+    Gpu,
+}
+
+pub(crate) fn unload_class(backend: Backend) -> UnloadClass {
+    match backend {
+        Backend::Cpu => UnloadClass::Cpu,
+        _ => UnloadClass::Gpu,
+    }
+}
+
+const WAIT_POLL: Duration = Duration::from_millis(10);
+
+struct PendingUnload {
+    class: UnloadClass,
+    handle: std::thread::JoinHandle<()>,
+}
+
+/// Tracked unloads are joined before another model allocates the same class of memory.
 #[derive(Default)]
-struct PendingUnloads {
-    /// The unload threads not joined yet.
-    queue: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>,
-    /// One caller drains and joins at a time. Without it a second caller would find the queue drained by the first and
-    /// load while that first one still waits for an unload to pass the gate. An enqueue takes `queue` alone, so the
-    /// thread of a model let go is never held up here by a join in progress.
-    joining: std::sync::Mutex<()>,
+pub(crate) struct PendingUnloads {
+    queue: std::sync::Mutex<Vec<PendingUnload>>,
+    joining: std::sync::Mutex<std::collections::HashMap<UnloadClass, &'static std::sync::Mutex<()>>>,
+    failures: std::sync::Mutex<Vec<(UnloadClass, String)>>,
 }
 
 impl PendingUnloads {
-    fn enqueue(&self, handle: std::thread::JoinHandle<()>) {
-        self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(handle);
+    pub(crate) fn enqueue(&self, class: UnloadClass, handle: std::thread::JoinHandle<()>) {
+        self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(PendingUnload { class, handle });
     }
 
-    /// Waits until every unload enqueued before the call has ended.
-    fn wait(&self) {
-        let _joining = self.joining.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let handles: Vec<std::thread::JoinHandle<()>> = self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).drain(..).collect();
-        for handle in handles {
-            let _ = handle.join();
+    pub(crate) fn failed(&self, class: UnloadClass, why: String) {
+        self.failures.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push((class, why));
+    }
+
+    fn join_slot(&self, class: UnloadClass) -> &'static std::sync::Mutex<()> {
+        let mut slots = self.joining.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        slots.entry(class).or_insert_with(|| Box::leak(Box::new(std::sync::Mutex::new(()))))
+    }
+
+    pub(crate) fn wait(&self, class: UnloadClass, cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+        let failure = {
+            let mut failures = self.failures.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let (mine, others): (Vec<_>, Vec<_>) = std::mem::take(&mut *failures).into_iter().partition(|(c, _)| *c == class);
+            *failures = others;
+            (!mine.is_empty()).then(|| mine.into_iter().map(|(_, why)| why).collect::<Vec<_>>().join("; "))
+        };
+        if let Some(why) = failure {
+            return Err(why);
         }
+        let joining = self.join_slot(class);
+        let _joining = loop {
+            if cancelled() {
+                return Err(crate::jobs::CANCELLED.to_string());
+            }
+            match joining.try_lock() {
+                Ok(guard) => break guard,
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => break poisoned.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(WAIT_POLL),
+            }
+        };
+        let mut handles = {
+            let mut queue = self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let (mine, others): (Vec<_>, Vec<_>) = std::mem::take(&mut *queue).into_iter().partition(|pending| pending.class == class);
+            *queue = others;
+            mine
+        };
+        while !handles.is_empty() {
+            if cancelled() {
+                for pending in handles.drain(..) {
+                    self.enqueue(pending.class, pending.handle);
+                }
+                return Err(crate::jobs::CANCELLED.to_string());
+            }
+            if !handles[0].handle.is_finished() {
+                std::thread::sleep(WAIT_POLL);
+                continue;
+            }
+            let done = handles.remove(0);
+            let _ = done.handle.join();
+        }
+        Ok(())
     }
 }
 
@@ -247,18 +363,24 @@ pub(crate) fn defer_unload_one(server: Arc<Server>, id: &'static str) {
 
 fn defer_unload_owned(server: Arc<Server>, ids: Vec<&'static str>) {
     let backend = server.config().backend;
-    if let Ok(handle) = std::thread::Builder::new().name("acpp-unload".into()).spawn(move || {
+    let class = unload_class(backend);
+    match std::thread::Builder::new().name("acpp-unload".into()).spawn(move || {
         let _one = one_at_a_time(backend_key(backend));
         if let Err(e) = server.unload(&ids) {
             tracing::error!("[ERROR] audiocpp_server {} did not unload {ids:?}: {e}", server.pid());
         }
     }) {
-        pending_unloads().enqueue(handle);
+        Ok(handle) => pending_unloads().enqueue(class, handle),
+        Err(e) => {
+            let why = t!("acpp-unload-not-started", error = e.to_string());
+            tracing::error!("[ERROR] {why}");
+            pending_unloads().failed(class, why);
+        }
     }
 }
 
-pub(crate) fn wait_pending_unloads() {
-    pending_unloads().wait();
+pub(crate) fn wait_pending_unloads(class: UnloadClass) -> Result<(), String> {
+    pending_unloads().wait(class, &crate::jobs::cancelled)
 }
 
 /// The server's error in the window's language; a cancel is the job's own cancel.
@@ -373,6 +495,48 @@ fn after_drop(heard: usize, aloud: bool) -> AfterDrop {
     }
 }
 
+/// Retries a phrase dropped by audio.cpp. A render can rewind pieces already queued; a live player cannot safely hear
+/// the same prefix again, so it gives up once any samples reached it.
+pub(crate) fn stream_phrase(
+    mut ask: impl FnMut(&mut dyn FnMut(&[f32])) -> Result<(), String>,
+    mut again: impl FnMut() -> Result<(), String>,
+    mut alive: impl FnMut() -> Result<(), String>,
+    aloud: bool,
+    rewind: &dyn Fn(),
+) -> Result<Vec<f32>, String> {
+    const ATTEMPTS: usize = 3;
+    let mut all = Vec::new();
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let dropped = match ask(&mut |piece| all.extend_from_slice(piece)) {
+            Ok(()) => return Ok(all),
+            Err(error) => error,
+        };
+        let heard = all.len();
+        match after_drop(heard, aloud) {
+            AfterDrop::Stop => return Err(dropped),
+            AfterDrop::Again if heard == 0 => {
+                tracing::warn!("audiocpp_server dropped the phrase before its first piece ({dropped}); attempt {attempt} of {ATTEMPTS}");
+            }
+            AfterDrop::Again => {
+                tracing::warn!("audiocpp_server dropped the phrase after {heard} samples ({dropped}); attempt {attempt} of {ATTEMPTS} from the start");
+                all.clear();
+                rewind();
+            }
+        }
+        match alive() {
+            Err(died) if attempt >= ATTEMPTS => return Err(died),
+            Err(died) => {
+                tracing::warn!("audiocpp_server ended ({died}); started again for another try");
+                again()?;
+            }
+            Ok(()) if attempt >= ATTEMPTS => return Err(dropped),
+            Ok(()) => {}
+        }
+    }
+}
+
 impl Higgs {
     /// On the build of the voicing device chosen in the settings (`tts_backend`, else `local_backend`; «auto» — see
     /// [`build_for`]).
@@ -412,7 +576,6 @@ impl Higgs {
     /// and a server that ended is started again. A phrase played aloud as it comes is given up instead once a piece of
     /// it reached a live player: it has heard that prefix, and a second take would say the phrase again over it.
     pub fn speak(&self, text: &str, reference: Option<&Path>, reference_text: Option<&str>, options: Map<String, Value>, piece: &mut dyn FnMut(&[f32]), aloud: bool, rewind: &dyn Fn()) -> Result<Vec<f32>, String> {
-        const ATTEMPTS: usize = 3;
         self.cancel.store(false, Ordering::SeqCst);
         // A cancel that arrives while the gate is held by someone else must not be thrown away when the gate opens.
         let _speaking = one_at_a_time_or_cancel(backend_key(self.backend()), &self.cancel)?;
@@ -426,48 +589,21 @@ impl Higgs {
             options,
             stall: SPEECH_STALL,
         };
-        let mut all = Vec::new();
-        let mut ask = |server: &Server, all: &mut Vec<f32>| {
-            server.speech_stream(&req, &self.cancel, &mut |d| {
+        let cancel = &self.cancel;
+        let mut ask = |deliver: &mut dyn FnMut(&[f32])| {
+            self.server().speech_stream(&req, cancel, &mut |d| {
                 piece(d);
-                all.extend_from_slice(d);
+                deliver(d);
                 Flow::Continue
-            })
+            }).map(|_| ()).map_err(|e| localize(&e))
         };
-        let mut attempt = 0;
-        loop {
-            attempt += 1;
-            let dropped = match ask(&self.server(), &mut all) {
-                Ok(_) => return Ok(all),
-                Err(e) => e,
-            };
-            let heard = all.len();
-            match after_drop(heard, aloud) {
-                AfterDrop::Stop => return Err(localize(&dropped)),
-                AfterDrop::Again if heard == 0 => {
-                    tracing::warn!("audiocpp_server dropped the phrase before its first piece ({dropped}); attempt {attempt} of {ATTEMPTS}");
-                }
-                AfterDrop::Again => {
-                    tracing::warn!("audiocpp_server dropped the phrase after {heard} samples ({dropped}); attempt {attempt} of {ATTEMPTS} from the start");
-                    // the consumer's player keeps the dropped take's prefix until it is taken back, or the replay sounds twice
-                    all.clear();
-                    rewind();
-                }
-            }
-            match self.server().check_alive() {
-                // The server is gone: the next attempt needs it back, and its weights load again.
-                Err(died) => {
-                    if attempt >= ATTEMPTS {
-                        return Err(localize(&died));
-                    }
-                    tracing::warn!("audiocpp_server ended ({died}); started again for another try");
-                    let fresh = server(&self.repo_root, &self.models_root, self.build, HIGGS)?;
-                    *self.server.lock().unwrap_or_else(|p| p.into_inner()) = fresh;
-                }
-                Ok(()) if attempt >= ATTEMPTS => return Err(localize(&dropped)),
-                Ok(()) => {}
-            }
-        }
+        let mut again = || -> Result<(), String> {
+            let fresh = server(&self.repo_root, &self.models_root, self.build, HIGGS)?;
+            *self.server.lock().unwrap_or_else(|p| p.into_inner()) = fresh;
+            Ok(())
+        };
+        let mut alive = || self.server().check_alive().map_err(|e| localize(&e));
+        stream_phrase(&mut ask, &mut again, &mut alive, aloud, rewind)
     }
 }
 
@@ -481,7 +617,7 @@ impl Drop for Higgs {
 
 #[cfg(test)]
 mod tests {
-    use super::out_of_memory;
+    use super::{out_of_memory, VOXCPM2, UnloadClass};
 
     fn touch(path: &std::path::Path) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -519,6 +655,26 @@ mod tests {
     }
 
     #[test]
+    fn voxcpm2_enters_the_server_configuration_with_the_selected_lora() {
+        let root = tempfile::tempdir().unwrap();
+        let model_path = crate::engines::voxcpm::gguf(root.path());
+        touch(&model_path);
+        let adapter = root.path().join("adapter");
+        std::fs::create_dir_all(&adapter).unwrap();
+        std::fs::write(adapter.join("lora_weights.safetensors"), b"weights").unwrap();
+        std::fs::write(adapter.join("lora_config.json"), b"{}").unwrap();
+        crate::engines::models::set_selection(root.path(), "voxcpm_lora", &adapter.display().to_string()).unwrap();
+        crate::engines::models::set_selection(root.path(), "voxcpm_lora_scale", "0.75").unwrap();
+
+        let models = super::models(root.path());
+        let model = models.iter().find(|model| model.id == VOXCPM2).expect("VoxCPM2 is registered");
+        assert_eq!(model.family, "voxcpm2");
+        assert_eq!(model.path, model_path);
+        assert_eq!(model.session_options["voxcpm2.lora"], serde_json::json!(adapter.display().to_string()));
+        assert_eq!(model.session_options["voxcpm2.lora_scale"], serde_json::json!(0.75));
+    }
+
+    #[test]
     fn a_graph_ggml_cannot_place_reads_as_out_of_memory() {
         assert!(out_of_memory("audiocpp_server answered 500 (internal): failed to allocate Higgs TTS AR prefill graph"));
         assert!(out_of_memory("cudaMalloc(1048576): CUDA error 2 (out of memory)"));
@@ -544,14 +700,15 @@ mod tests {
         use std::time::{Duration, Instant};
 
         let pending = std::sync::Arc::new(super::PendingUnloads::default());
+        let class = UnloadClass::Gpu;
         let (release, released) = mpsc::channel::<()>();
-        pending.enqueue(std::thread::spawn(move || {
+        pending.enqueue(class, std::thread::spawn(move || {
             released.recv().expect("the unload is released");
         }));
 
         let first = {
             let pending = pending.clone();
-            std::thread::spawn(move || pending.wait())
+            std::thread::spawn(move || pending.wait(class, &|| false))
         };
         // The first caller has drained the queue, so it is joining the unload and waiting for the gate.
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -567,7 +724,7 @@ mod tests {
         let enqueuer = {
             let pending = pending.clone();
             std::thread::spawn(move || {
-                pending.enqueue(std::thread::spawn(|| {}));
+                pending.enqueue(class, std::thread::spawn(|| {}));
                 let _ = enqueued.send(());
             })
         };
@@ -576,7 +733,7 @@ mod tests {
 
         let second = {
             let pending = pending.clone();
-            std::thread::spawn(move || pending.wait())
+            std::thread::spawn(move || pending.wait(class, &|| false))
         };
         std::thread::sleep(Duration::from_millis(200));
         assert!(!second.is_finished(), "the second waiter went on while the first still joined the unload");
@@ -586,8 +743,8 @@ mod tests {
             assert!(Instant::now() < deadline, "a waiter did not return after the unload ended");
             std::thread::sleep(Duration::from_millis(1));
         }
-        first.join().expect("the first waiter panicked");
-        second.join().expect("the second waiter panicked");
+        first.join().expect("the first waiter panicked").expect("the first barrier failed");
+        second.join().expect("the second waiter panicked").expect("the second barrier failed");
         assert!(pending.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_empty(), "the queue keeps a joined thread");
     }
 

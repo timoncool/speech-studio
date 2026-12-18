@@ -434,7 +434,8 @@ render-done = 完成 -> { $path }
 render-dub-audio-done = 配音音频已完成
 render-synth-thread-ended = 合成线程结束但没有结果
 render-synth-timeout = { $engine }: 合成超时（>{ $seconds } 秒）；已取消，引擎空闲
-render-engine-stuck = { $engine }: 合成超过 { $seconds } 秒仍无法取消；渲染已中止（引擎在 DLL 中卡死）
+render-engine-stuck = { $engine }：DLL 未响应取消操作。渲染在开始合成 { $seconds } 秒后中止。
+render-drama-previous-call = Drama 3 的上一次合成仍在 DLL 中运行。请等待其完成或重启 Speech Studio。
 render-higgs-gpu-old = 本地 Higgs 语音无法在 { $card } 上运行：需要 Turing 及更新的 NVIDIA 显卡（compute capability { $min }，GTX 16、RTX 20 及以上）。请选择“Google · 直连”或“通过 OpenRouter”语音。
 render-higgs-driver-old = 本地 Higgs 语音需要 NVIDIA 驱动 { $min } 或更新，当前驱动更旧：{ $card }。请更新驱动，或选择“Google · 直连”或“通过 OpenRouter”语音。
 render-higgs-no-gpu = 本地 Higgs 语音需要支持 CUDA 的 NVIDIA 显卡，但未找到（{ $card }）。请选择“Google · 直连”或“通过 OpenRouter”语音。
@@ -639,7 +640,6 @@ llm-not-ready = llama-server 在 { $secs } 秒内未启动（端口 { $port }）
 llm-no-gpu-device = 本地 Gemma 需要显卡，但 llama.cpp 版本看不到任何显卡（{ $detail }）。请在“设置 → 模型”中为脚本助手选择本地服务器、OpenRouter 或代理，或检查显卡驱动。
 llm-http = 向模型发送请求失败：{ $error }
 llm-api = 模型 API：{ $error }
-llm-unreachable = 无法连接 { $host }：请检查网络连接，或在“设置 → 网络”中设置代理（{ $error }）
 llm-rejected = 模型 API 拒绝了请求（{ $status }）：{ $body }
 llm-empty-answer = 模型 { $model } 返回了空回答（未说明原因）
 llm-empty-answer-reason = 模型 { $model } 返回了空回答（finish_reason={ $reason }）
@@ -759,15 +759,6 @@ voice-design-missing = Qwen3-TTS VoiceDesign 模型尚未下载：请在“设�
 voice-designing = 正在按描述生成声音：第 { $n } 个，共 { $total } 个
 voice-design-gone = 这些候选已不存在：请重新生成声音。
 voice-design-empty = 请描述声音并填写示例文本。
-voice-transfer-language = 请选择 Qwen3-TTS 支持的目标语言。
-voice-transfer-text = 请输入包含文字或数字的样本文本，最多 { $max } 个字符。
-voice-transfer-model = 请在「设置 → 模型」中安装与当前量化对应的 Qwen3-TTS Base 音色克隆模型。
-voice-transfer-preparing = 正在准备原音色
-voice-transfer-generating = 正在用目标语言生成语音
-voice-transfer-finishing = 正在准备试听音频
-voice-transfer-gone = 试听音频已失效，请重新生成。
-voice-transfer-name = 请输入包含文字或数字的名称。
-voice-transfer-name-taken = 声音库已有「{ $name }」，请换一个名称。
 voice-design-name = 设计的声音
 setup-comp-qwen3-tts-design-name = Qwen3-TTS VoiceDesign（声音设计）
 setup-comp-qwen3-tts-design-purpose = 根据文字描述生成声音——性别、年龄、音色、风格：生成多个候选，最佳的作为参考保存到声音库
@@ -775,6 +766,10 @@ voice-bad-audio = { $name } 不是工作室支持的音频文件：WAV、MP3、F
 voice-default-name = 我的声音
 voice-lang-needs-whisper = { $name } 使用 Parakeet 不支持的语言（{ $lang }）：这类文本由 CrisperWhisper 识别。请在 设置 → 模型 → 语音识别 中下载 CrisperWhisper。
 voice-no-words = { $name } 还没有词级时间戳：请先识别其参考文本。
+voice-ref-original-missing = 没有此声音的原始录音。
+voice-ref-source-changed = 录音已更改，请重新查找参考片段。
+voice-ref-selection-missing = 找不到参考片段选择，或尚未选定片段。
+voice-ref-jev-progress = Jev 正在试听第 { $current } 个参考片段，共 { $total } 个。
 
 ## Speech
 tts-defective = 每次尝试生成的声音都有缺陷（{ $defects }）：请换个声音、缩短文本或降低温度。
@@ -818,6 +813,12 @@ speechproj-asset-damaged = 项目文件中的 { $path } 已损坏（大小或 SH
 speech-subs-empty = 在 { $name } 中没有找到带时间轴的台词（支持 SRT、VTT 和 ASS）
 book-unknown-format = { $name }：支持从 EPUB、FB2、PDF、DOCX、HTML、MD 和 TXT 读取书籍
 book-empty = 在 { $name } 中没有找到文本
+book-import-cancelled = 图书导入已取消
+book-import-active = 此图书导入正在进行
+book-import-missing = 此图书导入已经结束
+book-import-committing = 已开始保存，请等待导入完成
+book-invalid-selection = 每个可用章节只能选择一次
+book-no-spoken-text = 所选章节没有可朗读的文本
 book-damaged = 书籍文件已损坏或与扩展名不符：{ $detail }
 speech-chapter-n = 第 { $n } 章
 export-save-as = 另存为
@@ -878,8 +879,6 @@ setup-comp-transcribe-engine-purpose = GPU 上的 transcribe.cpp 识别引擎：
 setup-comp-transcribe-engine-cpu-purpose = 处理器上的 transcribe.cpp 识别引擎，适用于没有 NVIDIA 的电脑：Parakeet Ultra、语言识别以及实时对话中的 Nemotron 3.5，速度较慢
 setup-comp-transcribe-engine-vulkan-purpose = Vulkan 上的 transcribe.cpp 识别引擎，适用于 AMD 或 Intel 显卡以及无法运行 CUDA 13 的 NVIDIA 显卡：Parakeet Ultra、语言识别以及实时对话中的 Nemotron 3.5
 setup-comp-asr-gguf-nemotron-purpose = Nemotron 3.5：28 种带标点的语言，包括俄语、中文和日语（NVIDIA）
-setup-comp-asr-gguf-gigaam-v4-purpose = GigaAM v4：带标点的俄语，俄语语音最准确（Sber）
-setup-comp-asr-gguf-gigaam-multilingual-purpose = GigaAM Multilingual v2：21 种带标点的语言，包括俄语以及中亚和高加索的语言（Sber）
 render-defect-clipping = 削波
 render-defect-click = 结尾咔嗒声
 director-failed = 导演模型没有回应：{ $error }
@@ -962,6 +961,8 @@ media-bad-bits = { $format } 不支持 { $bits } 位（WAV：16、24、32；FLAC
 media-bad-kbps = { $format } 不支持 { $kbps } kbps（MP3、OGG、M4A：64 到 320）
 speech-own-ref-missing = 项目 refs 文件夹中缺少自定义参考 { $file }：请重新上传
 speech-own-ref-no-file = 没有收到参考文件
+speech-recording-edited = 导入录音期间区块在另一个窗口中被更改：未保留任何内容。请重试。
+speech-recording-no-text = 录音中识别不出任何话语，区块将没有文本：未保留任何内容。请重新录制清楚一些，或先输入文本。
 speech-no-block = 项目中没有段落 { $id }
 director-no-tags = { $engine } 不支持表达标签，无需添加
 director-enriching = 导演正在添加标签：第 { $n } 部分，共 { $total } 部分
@@ -1016,6 +1017,7 @@ speech-ab-two = 盲测比较需要正好两个引擎。
 speech-ab-engine = 引擎 { $engine } 无法比较：需要已知的本地引擎（云端引擎需要付费）。
 speech-ab-side = 正在配音第 { $n } 个版本（共 2 个）…
 speech-fix-no-take = 该块没有可修复的配音：请先配音。
+speech-fix-changed = 准备修复期间文本块发生了变化：这条配音保持原样，请重新执行修复。
 speech-fix-sentence = 正在重新配音第 { $n } 句…
 speech-restore-gone = 回收站中没有该项目：回收站已清空，或项目是在别处删除的。
 speech-restore-finder = 在 macOS 上，已删除的项目需在访达的废纸篓中找回：选中它并选择“放回原处”。
@@ -1039,6 +1041,7 @@ acpp-no-model = 未下载 audio.cpp 引擎的模型「{ $model }」：请在 设
 acpp-error = audio.cpp 引擎：{ $error }
 acpp-out-of-memory = audio.cpp 引擎显存不足：请在 设置 → 模型 中选择更轻的 Higgs 量化、缩短段落，或关闭占用显卡的程序（{ $error }）
 acpp-no-device = 这台电脑没有为 audio.cpp 引擎选择的设备：请在 设置 → 模型 中为配音或识别选择其他设备（{ $error }）
+acpp-unload-not-started = audio.cpp 引擎未能释放上一个模型的内存：另一个模型可能无法加载（{ $error }）
 update-reason-transcribe-own-ggml = 用 Qwen3-TTS 配音后识别不再失败：引擎的库有了自己的名称
 update-reason-newer = 新版本
 bench-no-timings = 还没有测量数据：请先在 Live 中进行一次对话，然后再测量。
@@ -1052,15 +1055,74 @@ role-unknown = 角色文件夹里没有角色“{ $id }”。
 role-none = 还没有选择角色：请先在 Live 中选择一个。
 role-review-no-lines = 在这个角色下还没有听到对方说的话：请先进行对话，再请求复盘。
 
-speech-recording-edited = 导入录音期间区块在另一个窗口中被更改：未保留任何内容。请重试。
-speech-recording-no-text = 录音中识别不出任何话语，区块将没有文本：未保留任何内容。请重新录制清楚一些，或先输入文本。
+render-voxcpm-missing = 已选择 VoxCPM2 但尚未下载：请在「模型」（配音）中下载，或选择其他引擎。
+render-voxcpm-load-failed = VoxCPM2 加载失败：{ $error }
+render-voxcpm-model-missing = VoxCPM2 尚未下载（{ $path }）：请在"设置 → 模型 → 配音"中下载。
+render-voxcpm-needs-voice = VoxCPM2 需要克隆声音：请为该角色选择一个声音（克隆），或改用其他配音引擎。
+setup-comp-voxcpm-purpose = 无需分词的 30 语种语音，可通过短参考克隆，48 kHz 输出；可选的配音引擎。
+render-voxcpm-lora-missing = 为 VoxCPM2 选择的 LoRA 适配器不可用（{ $path }）：请在「设置 → 模型 → 配音」中指定包含 lora_weights.safetensors 和 lora_config.json 的文件夹，或设为 none。
+
 speech-fragment-no-take = 该块还没有配音，无法插入短语：请先为该块配音。
 speech-fragment-checking = 正在听辨该配音以找出词的时间…
 speech-fragment-voicing = 正在为短语配音…
 speech-fragment-no-words = 该配音没有词的时间，无法定位短语：请先听辨检查该配音，再重新为短语配音。
-speech-fragment-shared-word = 检查把所选字符听成一个词：请选择整个词。
-speech-fragment-context = 短语的读法取决于区块前后的文字：请整块重新配音。
 speech-fragment-empty = 短语为空。
 speech-fragment-bad-range = 请在块文本中选中一个短语。
+render-higgs-model-custom-missing = 在「设置 → 模型 → 配音」中选择的 Higgs 模型不可用（{ $path }）：文件夹需要一个 .gguf、config.json 和 tokenizer.json，或设为 none 以使用下载的量化版本。
+setup-comp-fish-audio-purpose = 使用 CUDA 的原生批量语音合成，可选缓存参考音频编码（Fish Audio Research License）。
+setup-comp-qwen-audio-jev-purpose = 音频问答、分类与评分（CC BY-NC-SA 4.0）。
+audio-tools-missing = 请在“设置 → 模型”中安装 { $model }。
+audio-tools-fish-cuda = Fish Audio 原生批处理需要 CUDA 构建。
+audio-tools-fish-invalid = 请输入一至四段非空文本，每段最多 1200 个字符。
+audio-tools-question-invalid = 请输入不超过 600 个字符的问题。
+audio-tools-criteria-invalid = 请输入 2 至 { $max } 个不同的标签或等级，每项最多 120 个字符。
+audio-tools-fish-transcript = 在 Fish Audio 中使用参考声音 { $name } 前，请先为它添加转写。
+audio-tools-form-invalid = 请上传一个音频文件并提供分析设置。
+audio-tools-duration = 请选择时长不超过 60 秒的录音。
+audio-tools-no-decision = 模型未返回音频判断结果。
+audio-tools-event-too-large = audio.cpp 事件超过响应大小上限。
+audio-tools-stream-incomplete = audio.cpp 数据流在完成前中断。
+director-review-changed = 项目或录音版本已更改。请刷新对比或报告。
+director-review-no-reference = 请先批准一个已保存的录音版本，再进行对比。
+director-review-no-candidate = 请选择另一个已保存的录音版本进行对比。
+director-review-request = 请选择现有片段和相邻衔接，阈值为 0 至 100%，最多可选择 16 个衔接。
+director-review-preparing = 正在准备人声剪辑
+director-review-listening = 正在使用 Jev Tiny 检查衔接
+
+director-annotations-mark-invalid = 请选择同一章节内的有效范围和有效语速目标。
+director-annotations-reference-invalid = 请选择已保存且包含词时间戳的已批准参考录音。
+director-annotations-mark-overlap = 此语速目标与其他标记重叠。请编辑现有标记。
+director-annotations-issue-missing = 该待复听事项已不存在。
+director-annotations-status-invalid = 请选择有效的复核状态。
+director-review-baseline-audio = 基准版本的音频不可用或已更改。
+director-annotations-join-invalid = 请在该标记所在章节选一个相邻衔接作为有意停顿。
+director-review-context-long = 含相邻台词的对比超过五分钟。请改用单句对比。
+
+speech-fragment-shared-word = 检查把所选字符听成一个词：请选择整个词。
+speech-fragment-context = 短语的读法取决于区块前后的文字：请整块重新配音。
 speech-fragment-stale = 该配音是为另一段文本录制的：请先重新为该块配音。
 speech-fragment-edited = 短语配音期间，块在另一个窗口中被修改：未做任何更改。请重新为短语配音。
+
+llm-unreachable = 无法连接 { $host }：请检查网络连接，或在“设置 → 网络”中设置代理（{ $error }）
+
+voice-transfer-language = 请选择 Qwen3-TTS 支持的目标语言。
+
+voice-transfer-text = 请输入包含文字或数字的样本文本，最多 { $max } 个字符。
+
+voice-transfer-model = 请在「设置 → 模型」中安装与当前量化对应的 Qwen3-TTS Base 音色克隆模型。
+
+voice-transfer-preparing = 正在准备原音色
+
+voice-transfer-generating = 正在用目标语言生成语音
+
+voice-transfer-finishing = 正在准备试听音频
+
+voice-transfer-gone = 试听音频已失效，请重新生成。
+
+voice-transfer-name = 请输入包含文字或数字的名称。
+
+voice-transfer-name-taken = 声音库已有「{ $name }」，请换一个名称。
+
+setup-comp-asr-gguf-gigaam-v4-purpose = GigaAM v4：带标点的俄语，俄语语音最准确（Sber）
+
+setup-comp-asr-gguf-gigaam-multilingual-purpose = GigaAM Multilingual v2：21 种带标点的语言，包括俄语以及中亚和高加索的语言（Sber）

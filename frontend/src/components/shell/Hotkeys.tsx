@@ -6,6 +6,7 @@ import { openHelp, openSettings } from "../../lib/settingsNav";
 import { useStore } from "../../store";
 import { useCommands } from "../../lib/commands";
 import CommandPalette from "./CommandPalette";
+import { useEscapeLayer } from "../../lib/escape";
 import { matches, typingIn, useShortcuts } from "../../lib/shortcuts";
 
 // Фокус в поле ввода или открытая модалка -> горячие клавиши окна не перехватываем.
@@ -23,10 +24,9 @@ function toggleFullscreen() {
 
 function ShortcutsHelp({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
-  useEffect(() => {
-    const h = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
-    window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h);
-  }, [onClose]);
+  // The list is a covering window like any other: it takes the Escape key, and the page under it (a block menu with its
+  // backdrop above the dialog) learns that a layer opened and clears itself.
+  useEscapeLayer(onClose);
   const keys = useShortcuts();
   const rows: [string, string][] = [
     [keys.modeSpeech, t("hotkeys.modeSpeech")],

@@ -94,7 +94,10 @@ fn empty_and_unreadable_sources_do_not_create_a_speech_project() {
         convert(root.path(), &root.path().join("voices"), &pid).unwrap_err(),
         t!("listen-empty")
     );
-    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    let projects = fs::read_dir(root.path()).unwrap().flatten()
+        .filter(|entry| crate::platform::workspace::is_pid(&entry.file_name().to_string_lossy()))
+        .count();
+    assert_eq!(projects, 1, "internal revision metadata is not a Speech or Listening project");
     assert_eq!(fs::read(root.path().join(&pid).join("project.json")).unwrap(), before);
     assert_eq!(
         convert(root.path(), root.path(), "../outside").unwrap_err(),

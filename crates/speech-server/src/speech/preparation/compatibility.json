@@ -230,7 +230,7 @@
       "lang": "ru",
       "prepared": {
         "text": "Это **з+амок** [pause 300ms] [[z a]] <laugh> [laughs] <whisper>тихо</whisper> <|emotion:anger|> <unknown>пять минут.",
-        "engine_text": "Это замок z a тихо <|emotion:anger|> пять минут.",
+        "engine_text": "Это замок z a тихо пять минут.",
         "steps": [
           {
             "layer": "ssml",
@@ -259,7 +259,9 @@
             "<laugh>",
             "<whisper>",
             "</whisper>",
-            "<unknown>"
+            "<|emotion:anger|>",
+            "<unknown>",
+            "[laughs]"
           ]
         },
         "ignored_phonemes": [],

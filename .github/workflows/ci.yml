@@ -27,6 +27,9 @@ jobs:
             desktop/src-tauri -> target
       - name: Build workspace
         run: cargo build --workspace
+      - name: Check the server has one dub-core runtime owner
+        shell: pwsh
+        run: ./scripts/check-dub-core-single-owner.ps1
       - name: Install ffmpeg
         uses: FedericoCarboni/setup-ffmpeg@v3
         with:
