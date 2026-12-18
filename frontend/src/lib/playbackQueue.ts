@@ -1,5 +1,10 @@
 import type { Block, BlockState } from "./speech";
 
+/** A failed check still leaves a take to listen to. Export and synthesis use their own stricter rules. */
+export function playableState(status: { state: BlockState; key: string } | undefined, take: { key: string } | null | undefined): boolean {
+  return !!take && (status?.state === "ready" || (status?.state === "failed" && !!status.key && status.key === take.key));
+}
+
 /** What the queue does with the block at its head when nothing is sounding. */
 export type QueueMove = "play" | "skip" | "wait" | "stop";
 
@@ -11,8 +16,9 @@ export const QUEUE_POLL_MS = 300;
  * elsewhere) or skipped, wait while a voicing run may still voice it, and stop the queue when nothing is coming.
  * Waiting has to keep a timer behind it: a head left with no move and no timer stops the queue for good.
  */
-export function queueMove(head: { state: BlockState; hasTake: boolean } | null, jobRunning: boolean): QueueMove {
+export function queueMove(head: { state: BlockState; hasTake: boolean } | null, jobRunning: boolean, existingOnly = false): QueueMove {
   if (!head || head.state === "skipped") return "skip";
+  if (existingOnly) return head.hasTake && (head.state === "ready" || head.state === "failed") ? "play" : "skip";
   if (head.state === "ready" && head.hasTake) return "play";
   return jobRunning ? "wait" : "stop";
 }
@@ -25,6 +31,14 @@ export function dropSkipped(heads: readonly string[], skipped: (id: string) => b
   let at = 0;
   while (at < heads.length && skipped(heads[at])) at++;
   return at === 0 ? heads : heads.slice(at);
+}
+
+/**
+ * The head the pause after the block that played belongs to: the first one left after the blocks that take no time have
+ * left. The queue plays that head or waits for its take, so a later ready block must not choose the pause.
+ */
+export function audibleHead(heads: readonly string[], skipped: (id: string) => boolean): string | null {
+  return dropSkipped(heads, skipped)[0] ?? null;
 }
 
 /** A pause between two blocks being waited: its project length, when its wait began, and the speed the player runs at. */
@@ -47,6 +61,15 @@ export function pauseRemaining(ms: number, beganAt: number, now: number, rate = 
 /** The pause still owed now, in project time, for the hold or the timer that asks for it. */
 export function pauseLeftNow(wait: PauseWait): number {
   return pauseRemaining(wait.pause, wait.began, Date.now(), wait.rate);
+}
+
+/** A detached player can still reject play() or emit a media error after a seek or stop. */
+export function handlePlaybackFailure<T>(
+  player: T, active: T | null, reason: unknown, stop: () => void, report: (error: unknown) => void,
+): void {
+  if (player !== active || (reason instanceof DOMException && reason.name === "AbortError")) return;
+  stop();
+  report(reason);
 }
 
 /** The project the transport and its scale describe: the autoplay run's read snapshot while it runs, the editor's copy

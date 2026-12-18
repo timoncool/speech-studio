@@ -16,16 +16,86 @@ fn dictionary_file(dir: &Path) -> PathBuf {
     dir.join(DICTIONARY_FILE)
 }
 
+fn recover_publication(dir: &Path) -> Result<(), String> {
+    let pending = dir.join("save.pending");
+    if !pending.exists() {
+        return Ok(());
+    }
+    let dictionary = dictionary_file(dir);
+    let backup = dictionary.with_extension("json.bak");
+    let project_tmp = dir.join("project.json.tmp");
+    let dictionary_tmp = dictionary.with_extension("json.tmp");
+    let state = std::fs::read_to_string(&pending).map_err(|e| format!("{}: {e}", pending.display()))?;
+    let mut fields = state.split_whitespace();
+    let changed = fields.next() == Some("dictionary");
+    let prior = fields.next();
+    let had_old = prior == Some("old");
+    if fields.next().is_some() || !changed || !matches!(prior, Some("old" | "new")) {
+        return Err(format!("{}: invalid pending project publication", pending.display()));
+    }
+
+    if project_tmp.exists() {
+        if had_old {
+            if !backup.exists() {
+                return Err(format!("{}: the prior dictionary backup is missing during recovery", backup.display()));
+            }
+            let restore = dictionary.with_extension("json.restore");
+            std::fs::copy(&backup, &restore).map_err(|e| format!("{}: {e}", restore.display()))?;
+            replace_file(&restore, &dictionary).map_err(|e| format!("{}: {e}", dictionary.display()))?;
+        } else if dictionary.exists() {
+            std::fs::remove_file(&dictionary).map_err(|e| format!("{}: {e}", dictionary.display()))?;
+        }
+    }
+    CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|hit| hit.path != dictionary);
+    WRITTEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|hit| hit.file != dictionary);
+
+    for file in [&project_tmp, &dictionary_tmp, &backup] {
+        if file.exists() {
+            std::fs::remove_file(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        }
+    }
+    std::fs::remove_file(&pending).map_err(|e| format!("{}: {e}", pending.display()))?;
+    Ok(())
+}
+
+fn write_synced(path: &Path, contents: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let mut file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    file.write_all(contents).map_err(|e| format!("{}: {e}", path.display()))?;
+    file.sync_all().map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let from: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
+        let to: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
+        let ok = unsafe { windows_sys::Win32::Storage::FileSystem::MoveFileExW(from.as_ptr(), to.as_ptr(), windows_sys::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING | windows_sys::Win32::Storage::FileSystem::MOVEFILE_WRITE_THROUGH) };
+        if ok == 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+    }
+    #[cfg(not(windows))]
+    { std::fs::rename(from, to) }
+}
+
 /// Словарь из отдельного файла; `None` — файла нет. Разобранный словарь помнится по пути, времени правки и размеру:
 /// проект на сто тысяч записей иначе разбирает 26 МБ на каждый показ, а показов у окна много.
-fn read_dictionary(dir: &Path) -> Result<Option<Vec<Entry>>, String> {
-    struct Cached {
-        path: PathBuf,
-        modified: Option<std::time::SystemTime>,
-        len: u64,
-        entries: Vec<Entry>,
-    }
-    static CACHE: std::sync::Mutex<Vec<Cached>> = std::sync::Mutex::new(Vec::new());
+struct Cached {
+    path: PathBuf,
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+    entries: Vec<Entry>,
+}
+
+/// The dictionaries read lately, by path and timestamp: publishing a replacement drops its entry, so a coarse filesystem
+/// timestamp cannot keep serving the rules it replaced.
+static CACHE: std::sync::Mutex<Vec<Cached>> = std::sync::Mutex::new(Vec::new());
+
+/// One publication at a time: a dictionary read must not see the staged rules of a project save that has not committed.
+static PUBLISH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The dictionary read by a caller that already holds `PUBLISH`: the rules are then the committed ones of that instant.
+fn read_dictionary_locked(dir: &Path) -> Result<Option<Vec<Entry>>, String> {
     const KEPT: usize = 4;
 
     let file = dictionary_file(dir);
@@ -56,8 +126,8 @@ fn persistence_key(entries: &[Entry]) -> u64 {
     let mut h = blake3::Hasher::new();
     for e in entries {
         for part in [&e.id, &e.kind, &e.find, &e.say, &e.lang, &e.voice, &e.engine, &e.note, &e.source, &e.review] {
+            h.update(&(part.len() as u64).to_le_bytes());
             h.update(part.as_bytes());
-            h.update(b"\x1f");
         }
         h.update(&[e.enabled as u8, e.case_sensitive as u8, e.whole_word as u8]);
         h.update(b"\x1e");
@@ -105,12 +175,13 @@ fn stage_dictionary(dir: &Path, entries: &[Entry]) -> Result<Option<StagedDictio
     }
     let text = serde_json::to_string(entries).map_err(|e| e.to_string())?;
     let tmp = file.with_extension("json.tmp");
-    std::fs::write(&tmp, text.as_bytes()).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    write_synced(&tmp, text.as_bytes())?;
     Ok(Some(StagedDictionary { tmp, digest }))
 }
 
 /// Remember the dictionary now in place, so the next save of the same rules does not stage it again.
 fn remember_dictionary(file: &Path, digest: u64) {
+    CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|hit| hit.path != file);
     let meta = std::fs::metadata(file).ok();
     let mut written = WRITTEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     written.retain(|hit| hit.file != file);
@@ -122,7 +193,7 @@ fn remember_dictionary(file: &Path, digest: u64) {
     });
 }
 
-pub fn load(workspace: &Path, pid: &str) -> Result<SpeechProject, String> {
+fn load_unlocked(workspace: &Path, pid: &str) -> Result<SpeechProject, String> {
     if !is_pid(pid) {
         return Err(format!("bad project id {pid}"));
     }
@@ -139,27 +210,73 @@ pub fn load(workspace: &Path, pid: &str) -> Result<SpeechProject, String> {
         return Err(format!("project {pid} is not a speech project"));
     }
     let mut project: SpeechProject = serde_json::from_value(v).map_err(|e| format!("{}: {e}", p.display()))?;
-    attach_dictionary(workspace, pid, &mut project)?;
+    for block in project.chapters.iter_mut().flat_map(|chapter| &mut chapter.blocks) {
+        if block.review == "approved" && block.approved_take.is_none() {
+            block.approved_take = block.active.filter(|n| block.takes.iter().filter(|take| take.n == *n).count() == 1);
+            block.approved_take_inferred = block.approved_take.is_some();
+        }
+    }
     Ok(project)
+}
+
+pub fn load(workspace: &Path, pid: &str) -> Result<SpeechProject, String> {
+    load_with_revision(workspace, pid).map(|(project, _)| project)
+}
+
+/// The project with the revision both it and its dictionary were read at, as one snapshot: a save publishing meanwhile is
+/// waited for, so an answer cannot pair a list with a revision that names a different content. The whole-project and
+/// dictionary GET routes use it for the revision they answer with.
+pub fn load_with_revision(workspace: &Path, pid: &str) -> Result<(SpeechProject, u64), String> {
+    let _publishing = PUBLISH.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !is_pid(pid) {
+        return Err(format!("bad project id {pid}"));
+    }
+    let dir = workspace.join(pid);
+    recover_publication(&dir)?;
+    let mut project = load_unlocked(workspace, pid)?;
+    if project.dictionary.is_empty() {
+        if let Some(entries) = read_dictionary_locked(&dir)? {
+            project.dictionary = entries;
+        }
+    }
+    let revision = crate::app::observe_revision(pid, &dir)?;
+    Ok((project, revision))
 }
 
 /// Дописать словарь проекта из отдельного файла в уже разобранный проект. Непустой словарь внутри проекта.json —
 /// запись старой версии, которая ещё не знает отдельного файла: ему и верим, а отдельный файл появится при первом
 /// сохранении. Иначе словарь берётся из отдельного файла.
 pub fn attach_dictionary(workspace: &Path, pid: &str, project: &mut SpeechProject) -> Result<(), String> {
-    if project.dictionary.is_empty() {
-        if let Some(entries) = read_dictionary(&workspace.join(pid))? {
-            project.dictionary = entries;
+    if !is_pid(pid) {
+        return Err(format!("bad project id {pid}"));
+    }
+    let _publishing = PUBLISH.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let dir = workspace.join(pid);
+    recover_publication(&dir)?;
+    let mut current = load_unlocked(workspace, pid)?;
+    let dictionary = read_dictionary_locked(&dir);
+    if current.dictionary.is_empty() {
+    if current.dictionary.is_empty() {
+        if let Ok(Some(entries)) = &dictionary {
+            current.dictionary = entries.clone();
+        }
         }
     }
-    Ok(())
+    *project = current;
+    dictionary.map(|_| ())
 }
 
 /// Записать проект через ревизии (кто сохранил — окно, агент, задача — узнают все окна).
 pub fn save(workspace: &Path, pid: &str, project: &SpeechProject) -> Result<(), String> {
     super::validation::validate(project)?;
+    if !is_pid(pid) {
+        return Err(format!("bad project id {pid}"));
+    }
+    // reads wait for the whole publication, rollback included: a dictionary GET must not see rules the project rejected
+    let _publishing = PUBLISH.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let dir = workspace.join(pid);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    recover_publication(&dir)?;
     // в проект.json словарь не пишется: он уже в отдельном файле, а пустой массив оставляет поле для старых версий
     let mut thin = project.clone();
     thin.dictionary = Vec::new();
@@ -169,7 +286,7 @@ pub fn save(workspace: &Path, pid: &str, project: &SpeechProject) -> Result<(), 
         // rules behind. The dictionary then waits for the project to take its name and is put back if it does not, so a
         // rejected save cannot change the rules under the revision it did not advance.
         let project_tmp = dir.join("project.json.tmp");
-        std::fs::write(&project_tmp, text.as_bytes()).map_err(|e| format!("{}: {e}", project_tmp.display()))?;
+        write_synced(&project_tmp, text.as_bytes())?;
         let dictionary = dictionary_file(&dir);
         let backup = dictionary.with_extension("json.bak");
         let staged = stage_dictionary(&dir, &project.dictionary)?;
@@ -184,25 +301,40 @@ pub fn save(workspace: &Path, pid: &str, project: &SpeechProject) -> Result<(), 
                 }
                 backup_made = true;
             }
-            std::fs::rename(&staged.tmp, &dictionary).map_err(|e| format!("{}: {e}", dictionary.display()))?;
+            let pending = dir.join("save.pending");
+            let pending_tmp = dir.join("save.pending.tmp");
+            let marker = if backup_made { b"dictionary old".as_slice() } else { b"dictionary new".as_slice() };
+            write_synced(&pending_tmp, marker)?;
+            std::fs::rename(&pending_tmp, &pending).map_err(|e| format!("{}: {e}", pending.display()))?;
+            replace_file(&staged.tmp, &dictionary).map_err(|e| format!("{}: {e}", dictionary.display()))?;
         }
-        match std::fs::rename(&project_tmp, dir.join("project.json")) {
+        match replace_file(&project_tmp, &dir.join("project.json")) {
             Ok(()) => {
                 if backup_made {
-                    let _ = std::fs::remove_file(&backup);
+                    if let Err(error) = std::fs::remove_file(&backup) {
+                        tracing::warn!(path = %backup.display(), %error, "committed project save left a recovery backup");
+                    }
                 }
                 if let Some(staged) = staged {
                     remember_dictionary(&dictionary, staged.digest);
+                }
+                let pending = dir.join("save.pending");
+                if pending.exists() {
+                    if let Err(error) = std::fs::remove_file(&pending) {
+                        tracing::warn!(path = %pending.display(), %error, "committed project save left a recovery marker");
+                    }
                 }
                 Ok(())
             }
             Err(error) => {
                 let mut restore = String::new();
                 if staged.is_some() {
-                    // the live path is never left absent: the backup replaces the new rules in one rename
-                    let restored = if backup_made { std::fs::rename(&backup, &dictionary) } else { std::fs::remove_file(&dictionary) };
-                    if let Err(e) = restored {
-                        restore = format!("; the dictionary was not put back either: {e}");
+                    if let Err(recovery) = recover_publication(&dir) {
+                        restore = format!("; interrupted publication recovery failed: {recovery}");
+                    }
+                } else if project_tmp.exists() {
+                    if let Err(cleanup) = std::fs::remove_file(&project_tmp) {
+                        restore = format!("; temporary project file cleanup failed: {cleanup}");
                     }
                 }
                 Err(format!("{}: {error}{restore}", dir.display()))
@@ -213,19 +345,29 @@ pub fn save(workspace: &Path, pid: &str, project: &SpeechProject) -> Result<(), 
 
 /// Only callers of `edit` share this read-modify-write lock; direct saves do not take it.
 pub fn edit<R>(workspace: &Path, pid: &str, change: impl FnOnce(&mut SpeechProject) -> R) -> Result<R, String> {
-    static WRITERS: LazyLock<std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::Mutex<()>>>>> =
+    edit_checked(workspace, pid, |p| Ok(change(p)))
+}
+
+pub(super) fn edit_checked<R>(workspace: &Path, pid: &str, change: impl FnOnce(&mut SpeechProject) -> Result<R, String>) -> Result<R, String> {
+    with_writer(workspace, pid, || {
+        let mut project = load(workspace, pid)?;
+        let out = change(&mut project)?;
+        save(workspace, pid, &project)?;
+        Ok(out)
+    })
+}
+
+pub(crate) fn with_writer<R>(workspace: &Path, pid: &str, run: impl FnOnce() -> R) -> R {
+    static WRITERS: LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, std::sync::Arc<std::sync::Mutex<()>>>>> =
         LazyLock::new(Default::default);
     let lock = WRITERS
         .lock()
         .unwrap_or_else(|p| p.into_inner())
-        .entry(pid.to_string())
+        .entry(workspace.join(pid))
         .or_default()
         .clone();
     let _turn = lock.lock().unwrap_or_else(|p| p.into_inner());
-    let mut project = load(workspace, pid)?;
-    let out = change(&mut project);
-    save(workspace, pid, &project)?;
-    Ok(out)
+    run()
 }
 
 #[cfg(test)]
@@ -297,6 +439,12 @@ mod tests {
         v["dictionary"] = serde_json::to_value(&project.dictionary).unwrap();
         std::fs::write(path(ws, "p4"), serde_json::to_vec_pretty(&v).unwrap()).unwrap();
         assert_eq!(load(ws, "p4").unwrap().dictionary.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["inline"]);
+        let mut attached = sp::from_text("Stale", "Old text", "Narrator");
+        attach_dictionary(ws, "p4", &mut attached).unwrap();
+        assert_eq!(
+            attached.dictionary.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["inline"]
+        );
     }
 
     #[test]
@@ -335,6 +483,77 @@ mod tests {
         assert!(refused.unwrap_err().starts_with(crate::app::PROJECT_CHANGED));
         assert_eq!(std::fs::read(&file).unwrap(), before, "отвергнутое сохранение не трогает словарь");
         assert_eq!(load(ws, &pid).unwrap().dictionary.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["kept"]);
+    }
+
+    #[test]
+    fn a_crashed_dictionary_publication_rolls_back_before_the_project_rename() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path();
+        let pid = "recover1";
+        let mut old = sp::from_text("Old", "Hello", "Narrator");
+        old.dictionary = vec![entry("old")];
+        save(ws, pid, &old).unwrap();
+        let dir = ws.join(pid);
+        let dictionary = dictionary_file(&dir);
+        let old_bytes = std::fs::read(&dictionary).unwrap();
+        let mut new = old.clone();
+        new.name = "New".into();
+        new.dictionary = vec![entry("new")];
+        let mut thin = new.clone();
+        thin.dictionary.clear();
+        std::fs::write(dir.join("project.json.tmp"), serde_json::to_vec(&thin).unwrap()).unwrap();
+        std::fs::write(&dictionary, serde_json::to_vec(&new.dictionary).unwrap()).unwrap();
+        std::fs::write(dictionary.with_extension("json.bak"), old_bytes).unwrap();
+        std::fs::write(dir.join("save.pending"), b"dictionary old").unwrap();
+
+        let recovered = load(ws, pid).unwrap();
+        assert_eq!(recovered.name, "Old");
+        assert_eq!(recovered.dictionary.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["old"]);
+        assert!(!dir.join("save.pending").exists());
+    }
+
+    #[test]
+    fn attaching_a_dictionary_reloads_its_project_under_the_same_snapshot_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path();
+        let pid = "snapshot1";
+        let mut old = sp::from_text("Old", "Hello", "Narrator");
+        save(ws, pid, &old).unwrap();
+        old.name = "New".into();
+        old.dictionary = vec![entry("new")];
+        save(ws, pid, &old).unwrap();
+
+        let mut stale = sp::from_text("Stale", "Old text", "Narrator");
+        attach_dictionary(ws, pid, &mut stale).unwrap();
+        assert_eq!(stale.name, "New");
+        assert_eq!(stale.dictionary.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["new"]);
+    }
+
+    #[test]
+    fn a_crashed_dictionary_publication_keeps_both_files_after_the_project_rename() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path();
+        let pid = "recover2";
+        let mut old = sp::from_text("Old", "Hello", "Narrator");
+        old.dictionary = vec![entry("old")];
+        save(ws, pid, &old).unwrap();
+        let dir = ws.join(pid);
+        let dictionary = dictionary_file(&dir);
+        let old_bytes = std::fs::read(&dictionary).unwrap();
+        let mut new = old.clone();
+        new.name = "New".into();
+        new.dictionary = vec![entry("new")];
+        let mut thin = new.clone();
+        thin.dictionary.clear();
+        std::fs::write(path(ws, pid), serde_json::to_vec(&thin).unwrap()).unwrap();
+        std::fs::write(&dictionary, serde_json::to_vec(&new.dictionary).unwrap()).unwrap();
+        std::fs::write(dictionary.with_extension("json.bak"), old_bytes).unwrap();
+        std::fs::write(dir.join("save.pending"), b"dictionary old").unwrap();
+
+        let recovered = load(ws, pid).unwrap();
+        assert_eq!(recovered.name, "New");
+        assert_eq!(recovered.dictionary.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["new"]);
+        assert!(!dir.join("save.pending").exists());
     }
 
     #[test]

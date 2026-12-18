@@ -22,6 +22,12 @@ pub const APP_ID: &str = "speech-studio";
 pub const DEFAULT_PORT: u16 = 8797;
 pub const PORT_ENV: &str = "SPEECH_STUDIO_PORT";
 
+#[test]
+fn standalone_version_matches_the_desktop_release() {
+    let config: serde_json::Value = serde_json::from_str(include_str!("../../../../desktop/src-tauri/tauri.conf.json")).unwrap();
+    assert_eq!(app_version(), config["version"].as_str().unwrap());
+}
+
 static APP_VERSION: OnceLock<String> = OnceLock::new();
 static LISTEN_PORT: OnceLock<u16> = OnceLock::new();
 
@@ -30,9 +36,9 @@ pub fn set_app_version(version: impl Into<String>) {
     let _ = APP_VERSION.set(version.into());
 }
 
-/// Версия оболочки, а у standalone speech-server — версия воркспейса.
+/// The standalone server uses the desktop version embedded at build time.
 pub fn app_version() -> &'static str {
-    APP_VERSION.get().map(String::as_str).unwrap_or(env!("CARGO_PKG_VERSION"))
+    APP_VERSION.get().map(String::as_str).unwrap_or_else(super::tools::app_version)
 }
 
 /// Порт сервиса: `SPEECH_STUDIO_PORT`, иначе 8797. Неразборчивое значение — ошибка, а не молчаливый дефолт.

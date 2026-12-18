@@ -4,27 +4,39 @@ Two things people ask about most: how to voice a whole book, and how to connect 
 Both are in this file; the rest of the app follows the same three steps — put text in, give a block
 a voice, export the result.
 
+## Custom Higgs voice from a LoRA
+
+In **Settings → Models → Voice · TTS → Merge a Higgs voice LoRA**, choose an adapter file or folder and an installed Higgs Audio v3 base (Q8_0, Q6_K or Q4_K_M). Enter a new name and choose **Start merge**. Allow 6 GB of free disk space. You can cancel before the new folder is published. See [supported adapters and modes](CUSTOM-VOICE-LORA.md) for details.
+
+After the merge and any active render finish, choose **Use this model**. For a model created separately with `voice-merge`, paste its absolute folder path into **A Higgs model of mine (LoRA merged)** and press **Apply**. Listen to a newly voiced sentence. Choose **Back to the download** to restore the installed model.
+
+For agent control, open `studio://guide/higgs-lora` or call `studio_guide` with `{"topic":"higgs-lora"}`. The guide covers the offline command and `higgs_lora_merge` and the MCP calls to select, verify and restore a model.
+
 ## An audiobook from a text file
 
 1. **Home → «Новый проект» / New project → «Из текста» / From text.** Paste the text into the field,
    give the project a name and pick how it is split:
    - «По абзацам» (by paragraphs) — a long paragraph is cut at sentences into blocks of about
      400 characters;
-   - «Каждая строка — клип» (each line is a clip) — one block per non-empty line.
+   - «Абзац — один блок» (one block per paragraph) — a paragraph between blank lines stays whole,
+     which is what a book whose paragraphs are scenes wants;
+   - «Каждая строка — клип» (each line is a clip) — one block per non-empty line;
+   - «По маркерам глав» (by chapter marks) — a line starting with `#` opens a chapter named by the
+     rest of the line, a line of `---` an unnamed one.
 
    To start from files instead, the **Files** tab takes one or several text files (each file becomes
-   a block; several files also voice as separate projects), and the **Book** tab opens a book —
+   a chapter; several files also voice as separate projects), and the **Book** tab opens a book —
    EPUB, FB2, PDF, DOCX, HTML, Markdown or TXT — and shows its chapters before import: choose the
    chapters to voice, correct their titles and give the book one narrator voice.
 
-   A text pasted here becomes one chapter. Chapters come from the **Book** tab, which reads the
-   book's headings (a line such as `Глава 1`) and shows them before import.
+   A text pasted here becomes one chapter unless «По маркерам глав» opens several; in the **Book**
+   tab the chapters come from the book's own headings (a line such as `Глава 1`).
 2. **Give the project a voice.** Choose the engine in «Настройки проекта» / Project settings. The
    narrator voice is set in **Cast → Voice of the project** (the Cast panel of the open project; a
    new project can also take a default voice when it is created), and **Project settings → Voices by
-   language** sets a voice for one language of a multilingual book. With a cloning engine the
-   reference transcript matters: transcribe it once («Распознать текст рефа») — the clone then reads
-   the words of the book, not a guess at them.
+   language** sets a voice for one language of a multilingual book; a voice of your own is cloned in
+   the voice library. With a cloning engine the reference transcript matters: transcribe it once
+   («Распознать текст рефа») — the clone then reads the words of the book, not a guess at them.
 3. **Listen to a block before voicing the book.** Open a block, press «Синтез» and check the engine,
    voice, pauses and rate. «Подготовка текста» shows what the engine will actually read, including
    the stress the app places and the pauses written in the text (`[pause 2s]`, `sil<[300]>`).
@@ -32,9 +44,50 @@ a voice, export the result.
    or is out of date is shown on the block. If one project becomes too heavy to edit, make several
    projects up front, one per part, and voice each on its own.
 5. **Export.** «Экспорт» → format (wav/mp3/flac), quality, and «Частями» for a long voicing:
-   a part per chapter or per N minutes/hours. The dialog lists every finished file with its own save
-   action; the whole set is in the project's `exports/` folder. For «каждый блок — клип» the
-   dialog also saves all the clips to one folder.
+   a part per chapter or per 1–10 hours. The dialog shows every finished file — and «Сохранить все
+   файлы в папку» saves them together, with subtitles when they were asked for.
+
+### Listening and adjusting delivery
+
+During synthesis the status bar shows how many blocks have current audio across the whole
+project, even when you start midway through a chapter. Takes with quality warnings count.
+Reloading the window reconnects to the running job. The activity log shows individual steps
+within that job. Closing the application also stops the local server.
+
+Turn on **Continuous** beside Play and start from a voiced row or the player. Active takes
+that failed a quality check still play and keep their warnings. The player follows the project
+order, respects pauses and skips hidden blocks and blocks without current audio.
+It leaves gaps unvoiced. Turn it off to stop at the end of the current block.
+
+Right-click a block's status or row outside its text field and choose **How to speak…**.
+Use a direction for tone or timbre when the voice supports it. These are suggestions to the
+engine. Select words to change their rate, or start at the beginning for the whole line.
+Add pauses and expression tags, then choose **Apply**. Only that block changes. Render it
+again to hear new text, tags or directions. A playback effect works on existing audio.
+To smooth a transition in Drama 3, open the second block’s settings and enable **Use the previous block’s voice every time**. You can also match a candidate in the director and listen with both neighbors before accepting it. Acceptance enables the link. When generating both blocks together, Speech Studio finishes the quality check of the first block before voicing the second. To accept an independent take, turn off the link first. The previous visible block must be in the same chapter and use the same speaker, language and voice. With **Auto**, the director uses the script of the spoken text as a hint. For mixed scripts or languages that share a script, set the language explicitly on each block. Choose an up-to-date, untrimmed take without errors or its own match, between 0.5 seconds and the configured reference limit (at most 12 seconds).
+
+After changing the narrator, voice the preceding block first. The next render uses the active recording and its transcript. If the source is unavailable, the studio keeps the existing takes and explains what to fix. Turn off the link to use the block’s own uploaded sample again. Choosing a specific comparison voice overrides the link for that audition only.
+
+Approved blocks are locked. For an older Drama 3 take with an extra syllable before the line,
+render the affected block again. Updating the app leaves saved audio intact.
+
+### Checking and exporting a multilingual book
+
+With one take per block and recognition checks off, Speech Studio can still request a
+transcript when a recording sounds unusual. If the selected recognizer cannot handle
+the language, the take gets a note asking you to listen. For example, a German line
+no longer interrupts a Russian book checked with GigaAM v4. Voice similarity checks
+stay enabled if you selected them. Explicit recognition and automatic selection
+between multiple takes still need a model that supports the language.
+
+Listen to flagged takes before approving them. A trimmed take is checked only within
+the part you kept. The word times still refer to the original recording.
+
+For a single listening level across the book, export the whole book by chapter.
+For a separate ACX check and opening and closing room tone on each file, export
+one chapter at a time with chapter numbering enabled. Each file keeps the chapter’s
+position in the book. The ACX preset measures the average level across the full
+recording, pauses included. Review the export report for any remaining warnings.
 
 ### How long a book takes
 

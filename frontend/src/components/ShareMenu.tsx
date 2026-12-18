@@ -16,7 +16,7 @@ const PLACES: Array<{ id: "telegram" | "x" | "vk" | "whatsapp" | "reddit"; url: 
 const canShareFiles = () => typeof navigator !== "undefined" && typeof navigator.share === "function" && typeof navigator.canShare === "function";
 
 /** Shares a result: the file itself through the system's share sheet, or a line about it with the studio's link. */
-export default function ShareMenu({ title, file }: { title: string; file: () => Promise<File> }) {
+export default function ShareMenu({ title, file, reveal }: { title: string; file: () => Promise<File>; reveal?: () => Promise<unknown> }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [note, setNote] = useState<{ text: string; error: boolean } | null>(null);
@@ -38,6 +38,11 @@ export default function ShareMenu({ title, file }: { title: string; file: () => 
       throw e;
     });
   };
+  const revealFile = () => {
+    setOpen(false);
+    setNote(null);
+    void reveal?.().catch(fail);
+  };
   const item = "flex w-full items-center gap-2.5 px-3 py-2 rounded-md text-[12px] text-left text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-40";
   return (
     <div className="relative inline-flex items-center gap-1.5">
@@ -47,9 +52,12 @@ export default function ShareMenu({ title, file }: { title: string; file: () => 
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
           <div role="menu" aria-label={t("share.title")} className="absolute left-0 top-full mt-1 z-50 w-60 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] shadow-xl p-1.5">
-            <button role="menuitem" disabled={!canShareFiles()} onClick={() => void sendFile().catch(fail)} className={item}>
+            {(canShareFiles() || !reveal) && <button role="menuitem" disabled={!canShareFiles()} onClick={() => void sendFile().catch(fail)} className={item}>
               <Share2 size={13} className="text-[var(--color-muted)]" />{canShareFiles() ? t("share.file") : t("share.fileUnavailable")}
-            </button>
+            </button>}
+            {reveal && <button title={t("hint.exportReveal")} role="menuitem" onClick={revealFile} className={item}>
+              <ExternalLink size={13} className="text-[var(--color-muted)]" />{t("files.reveal")}
+            </button>}
             <div className="my-1 border-t border-[var(--color-border)]" />
             {PLACES.map((place) => (
               <a key={place.id} role="menuitem" href={place.url(text, LINKS.repo)} target="_blank" rel="noreferrer" onClick={() => setOpen(false)} className={item}>

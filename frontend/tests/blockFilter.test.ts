@@ -39,7 +39,6 @@ describe("a long project's block filter", () => {
     expect(visibleBlocks([a, b], stateOf, "all", "all", "е").map((x) => x.id)).toEqual(["a", "b"]);
     expect(visibleBlocks([a, b], stateOf, "problem", "all", "").map((x) => x.id)).toEqual(["a"]);
   });
-
   it("keeps a row the reader is working in when the filter no longer takes it", () => {
     // b turned ready while it was being typed in: the filter drops it, the draft must keep its row mounted
     const a = block("a", "Утро");

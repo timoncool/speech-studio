@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, type VoiceEntry, type VoiceListing } from "./api";
 import { VOICES_CHANGED, useChanged } from "./mcpBridge";
 import { DUB_LANGS } from "./i18n";
@@ -8,6 +8,28 @@ export const prettyVoice = (name: string) => name.replace(/^[a-z]{2}_(female|fam
 
 /** A language code's name as the studio lists languages, else the code. */
 export const langName = (code: string) => DUB_LANGS.find((l) => l.code === code)?.name ?? code.toUpperCase();
+
+export function referenceLanguage(code?: string): string {
+  const language = code?.trim().toLowerCase().split(/[-_]/, 1)[0] ?? "";
+  return /^[a-z]{2,3}$/.test(language) ? new Intl.Locale(language).language ?? "" : "";
+}
+
+export function referenceLanguageName(code: string, locale: string): string {
+  return new Intl.DisplayNames(locale, { type: "language" }).of(code) ?? code.toUpperCase();
+}
+
+export function targetReferenceLanguage(block: string | undefined, project: string): string {
+  return referenceLanguage(block || project);
+}
+
+export function groupReferences<T extends { card: { lang: string } }>(voices: readonly T[], language: string) {
+  const matching: T[] = [];
+  const other: T[] = [];
+  for (const voice of voices) {
+    (language && referenceLanguage(voice.card.lang) === language ? matching : other).push(voice);
+  }
+  return { matching, other };
+}
 
 /** A library voice's name as shown: the one its source gives it, else the file's. */
 export const voiceLabel = (v: { name: string; card: { display?: string } }) => v.card.display || prettyVoice(v.name);
@@ -52,12 +74,15 @@ export const errorText = (e: unknown) => (e instanceof ApiError ? e.detail || e.
 export function useVoices(): { listing: VoiceListing | null; error: string | null; reload: () => void; patch: (v: VoiceEntry) => void } {
   const [listing, setListing] = useState<VoiceListing | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const request = useRef(0);
   const reload = useCallback(() => {
+    const revision = ++request.current;
     api.voices().then((l) => {
+      if (request.current !== revision) return;
       for (const v of l.voices) shownNames.set(v.name, voiceLabel(v));
       setListing(l);
       setError(null);
-    }, (e: unknown) => setError(errorText(e)));
+    }, (e: unknown) => { if (request.current === revision) setError(errorText(e)); });
   }, []);
   useEffect(() => { reload(); }, [reload]);
   useChanged(VOICES_CHANGED, reload);

@@ -2,9 +2,10 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { Bot } from "lucide-react";
-import { api, type JobKind } from "../lib/api";
+import { api, JobCancelledError, type JobKind } from "../lib/api";
 import en from "../locales/en.json";
 import { useStore, MODES, type Mode } from "../store";
+import { followJob } from "../lib/followJob";
 import { playSfx } from "../lib/sfx";
 import { speechApi } from "../lib/speech";
 import { requestOpen } from "../lib/openProject";
@@ -45,6 +46,15 @@ const jobLabel = (t: TFunction<"t">, kind: string | undefined): string =>
 async function follow(t: TFunction<"t">, notice: ChangeNotice & { job_id: string }): Promise<void> {
   const kind = jobLabel(t, notice.kind);
   useStore.getState().pushActivity(t("bridge.jobStarted", { kind }), "agent");
+  if (notice.kind === "synth") {
+    // followJob reports failures and cancellation in the status bar.
+    try {
+      await followJob(notice.job_id, "synth");
+    } catch (e) {
+      if (!(e instanceof JobCancelledError)) console.error("Speech job failed", notice.job_id, e);
+    }
+    return;
+  }
   try {
     await api.watchJob(notice.job_id, (event) => {
       if (event.type !== "progress") return;

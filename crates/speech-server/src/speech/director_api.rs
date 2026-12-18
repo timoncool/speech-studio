@@ -184,7 +184,7 @@ pub async fn extend(State(st): State<AppState>, AxPath(pid): AxPath<String>, Jso
     let job: jobs::JobFn = Box::new(move |progress: jobs::ProgressFn| {
         let cb = |ev: Value| progress(ev);
         let project = crate::speech::load(&p.workspace, &pid2)?;
-        let written: Vec<(String, String)> = project.blocks().filter(|b| !b.hidden && !crate::speech::project::says_nothing(&b.text)).map(|b| (b.speaker.clone(), b.text.clone())).collect();
+        let written: Vec<(String, String)> = project.blocks().filter(|b| !b.hidden && !crate::speech::project::says_nothing_in(&project, b)).map(|b| (b.speaker.clone(), b.text.clone())).collect();
         let mut speakers: Vec<director::Speaker> = Vec::new();
         for (name, _) in &written {
             if !speakers.iter().any(|s| &s.name == name) {
@@ -218,7 +218,7 @@ pub async fn enrich(State(st): State<AppState>, AxPath(pid): AxPath<String>, Jso
     let job: jobs::JobFn = Box::new(move |progress: jobs::ProgressFn| {
         let cb = |ev: Value| progress(ev);
         let project = crate::speech::load(&p.workspace, &pid2)?;
-        let wanted = |b: &&Block| !b.hidden && !crate::speech::project::says_nothing(&b.text) && req.ids.as_ref().is_none_or(|ids| ids.contains(&b.id));
+        let wanted = |b: &&Block| !b.hidden && !crate::speech::project::says_nothing_in(&project, b) && req.ids.as_ref().is_none_or(|ids| ids.contains(&b.id));
         if req.mode.as_deref() == Some("punctuation") {
             let blocks: Vec<(String, String, String)> = project.blocks().filter(wanted).map(|b| (b.id.clone(), b.speaker.clone(), b.text.clone())).collect();
             step(&cb, t!("director-starting"), 2);

@@ -36,10 +36,10 @@ function mergeTakes(base: Take[], local: Take[], server: Take[]): Take[] {
   return out.sort((a, b) => a.n - b.n);
 }
 
-/** A block of the answer: what this window changed since `base` wins, the rest вЂ” a job's newer fields among it вЂ” comes
+/** A block of the answer: what this window changed since `base` wins, the rest — a job's newer fields among it — comes
  * from the server. Takes and the references into them are merged apart, together. */
 function mergeBlock(base: Block, local: Block, server: Block): Block {
-  const out = mergeFields(base, local, server, new Set(["takes", "ab", "word_notes", "active", "pinned"]));
+  const out = mergeFields(base, local, server, new Set(["takes", "ab", "word_notes", "active", "pinned", "approved_take"]));
   out.takes = mergeTakes(base.takes, local.takes, server.takes);
   // active and pinned point into the takes: the window's choice wins, the job's stands where the window did not choose,
   // and a reference the merged set does not hold falls back to a take that exists instead of being saved dangling.
@@ -52,28 +52,31 @@ function mergeBlock(base: Block, local: Block, server: Block): Block {
   };
   out.active = pick("active");
   out.pinned = pick("pinned");
+  const changedApproval = !same(local.approved_take, base.approved_take);
+  const approval = changedApproval ? local.approved_take : server.approved_take;
+  if (approval !== undefined) out.approved_take = approval !== null && nums.has(approval) ? approval : null;
   // An approval names the take that was active when the reader gave it: a job that selected its new take meanwhile must
   // not move the approval onto that take, and an approval whose take is gone is no approval of what is left.
-  if (local.review === "approved" && base.review !== "approved") {
-    const reviewed = local.active ?? null;
+  if (local.review === "approved" && (base.review !== "approved" || changedApproval)) {
+    const reviewed = local.approved_take ?? local.active ?? null;
     if (reviewed !== null && nums.has(reviewed)) out.active = reviewed;
     else out.review = "";
   }
   // An approval the job gave names the take it approved: the window's choice of another take meanwhile wins and the
   // approval goes, otherwise the approved take is the active one.
   if (out.review === "approved" && local.review !== "approved" && base.review !== "approved") {
-    const approved = server.active ?? null;
+    const approved = server.approved_take ?? server.active ?? null;
     if (!same(local.active ?? null, base.active ?? null)) out.review = "";
     else if (approved !== null && nums.has(approved)) out.active = approved;
   }
   // A pin the window just added is a choice of its take the same way an approval is: the job's newer selection must not
   // be what playback and export use while the pin names another take.
   if (!same(local.pinned ?? null, base.pinned ?? null) && local.pinned != null && nums.has(local.pinned)) out.active = local.pinned;
-  // The approval names the take that was active when it was given: any later override вЂ” the job's newer selection or the
-  // window's pin вЂ” must clear it when it selects another take, or recovery would save an approval of a take nobody
+  // The approval names the take that was active when it was given: any later override — the job's newer selection or the
+  // window's pin — must clear it when it selects another take, or recovery would save an approval of a take nobody
   // reviewed (and `status()` would treat it as ready).
   if (out.review === "approved") {
-    const approved = local.review === "approved" ? (local.active ?? null) : (server.active ?? null);
+    const approved = out.approved_take ?? (local.review === "approved" ? local.active : server.active) ?? null;
     if (approved === null || !nums.has(approved) || approved !== out.active) out.review = "";
   }
   // A voice belongs to the engine it was chosen for, and the engine it is merged with is only known once the settings,
@@ -87,8 +90,8 @@ function mergeBlock(base: Block, local: Block, server: Block): Block {
   return out;
 }
 
-/** The blocks of a chapter after a merge: the server's deletions and вЂ” unless the window reordered or its set of blocks,
- * not their fields, changed вЂ” the server's order win, with the blocks the server added or moved into the chapter in their
+/** The blocks of a chapter after a merge: the server's deletions and — unless the window reordered or its set of blocks,
+ * not their fields, changed — the server's order win, with the blocks the server added or moved into the chapter in their
  * server places. A block the server deleted stays only when the window changed it meanwhile; a block another author moved
  * between chapters follows the move, and the window's edits to it go with it. */
 function mergeBlocks(
@@ -101,6 +104,8 @@ function mergeBlocks(
   chapterId: string,
   baseChapterOf: ReadonlyMap<string, string>,
   localChapterOf: ReadonlyMap<string, string>,
+  serverChapterOf: ReadonlyMap<string, string>,
+  droppedByWindow: ReadonlySet<string>,
   placed: ReadonlySet<string>,
 ): Block[] {
   const here = new Set(server.map((b) => b.id));
@@ -108,8 +113,11 @@ function mergeBlocks(
   for (const lb of local) {
     const bb = baseById.get(lb.id);
     const sb = serverById.get(lb.id);
+    // The server moved the block into a chapter the window deleted: the window never deleted the block, so it stays
+    // where the window has it — following the move would drop it with the chapter it moved into.
+    const intoDeletedChapter = serverChapterOf.get(lb.id) !== undefined && serverChapterOf.get(lb.id) !== chapterId && droppedByWindow.has(serverChapterOf.get(lb.id)!);
     if (sb && here.has(lb.id)) kept.set(lb.id, bb ? mergeBlock(bb, lb, sb) : lb);
-    else if (sb && baseChapterOf.get(lb.id) !== undefined && baseChapterOf.get(lb.id) !== chapterId) {
+    else if (sb && (intoDeletedChapter || (baseChapterOf.get(lb.id) !== undefined && baseChapterOf.get(lb.id) !== chapterId))) {
       // The window moved the block into this chapter: its move wins, and the server's take changes ride along.
       kept.set(lb.id, bb ? mergeBlock(bb, lb, sb) : lb);
     } else if (!sb && (!bb || !same(lb, bb))) kept.set(lb.id, lb);
@@ -137,7 +145,7 @@ function mergeBlocks(
     for (const b of added) {
       const at = server.findIndex((x) => x.id === b.id);
       // After the closest preceding server block the output holds; when the block leads the server order (no predecessor
-      // there), before the closest following one, or at the start вЂ” never at the end because nothing precedes it.
+      // there), before the closest following one, or at the start — never at the end because nothing precedes it.
       let place = -1;
       for (let i = at - 1; i >= 0; i--) {
         const found = out.findIndex((x) => x.id === server[i].id);
@@ -178,8 +186,8 @@ function mergeBlocks(
   return out;
 }
 
-/** One chapter of the answer: the window's title and block changes win, the server's deletions, additions, moves and вЂ”
- * unless the window reordered the chapter вЂ” order come from the server. */
+/** One chapter of the answer: the window's title and block changes win, the server's deletions, additions, moves and —
+ * unless the window reordered the chapter — order come from the server. */
 function mergeChapter(
   base: Chapter | undefined,
   local: Chapter,
@@ -189,9 +197,11 @@ function mergeChapter(
   serverById: ReadonlyMap<string, Block>,
   baseChapterOf: ReadonlyMap<string, string>,
   localChapterOf: ReadonlyMap<string, string>,
+  serverChapterOf: ReadonlyMap<string, string>,
+  droppedByWindow: ReadonlySet<string>,
   placed: ReadonlySet<string>,
 ): Chapter {
-  const blocks = mergeBlocks(base?.blocks ?? [], local.blocks, server.blocks, baseById, localById, serverById, server.id, baseChapterOf, localChapterOf, placed);
+  const blocks = mergeBlocks(base?.blocks ?? [], local.blocks, server.blocks, baseById, localById, serverById, server.id, baseChapterOf, localChapterOf, serverChapterOf, droppedByWindow, placed);
   const title = base && !same(local.title, base.title) ? local.title : server.title;
   return { ...server, title, blocks };
 }
@@ -211,6 +221,11 @@ function mergeChapters(base: Chapter[], local: Chapter[], server: Chapter[], bas
   for (const c of local) for (const b of c.blocks) localChapterOf.set(b.id, c.id);
   const serverChapterOf = new Map<string, string>();
   for (const c of server) for (const b of c.blocks) serverChapterOf.set(b.id, c.id);
+  // The chapters the window removed from its copy: a block the server moved into one of them must not follow the move
+  // away from the chapter the window still has it in, or it would vanish with a chapter nobody keeps.
+  const localChapterIds = new Set(local.map((c) => c.id));
+  const droppedByWindow = new Set<string>();
+  for (const c of base) if (!localChapterIds.has(c.id)) droppedByWindow.add(c.id);
   const placed = new Set<string>();
   const markPlaced = (chapter: Chapter) => { for (const b of chapter.blocks) placed.add(b.id); };
   // A block can be kept by a retained chapter and added by the server's destination for it; the first chapter in the
@@ -223,7 +238,7 @@ function mergeChapters(base: Chapter[], local: Chapter[], server: Chapter[], bas
     }));
   };
   // A chapter the server added: its blocks keep the job's takes and the window's edits, minus one this window moved
-  // somewhere else or deleted вЂ” kept there it would be a duplicate here.
+  // somewhere else or deleted — kept there it would be a duplicate here.
   const serverChapter = (c: Chapter): Chapter => {
     const blocks: Block[] = [];
     for (const sb of c.blocks) {
@@ -243,12 +258,12 @@ function mergeChapters(base: Chapter[], local: Chapter[], server: Chapter[], bas
     const bc = baseChapters.get(lc.id);
     const sc = serverChapters.get(lc.id);
     if (sc) {
-      const merged = mergeChapter(bc, lc, sc, baseById, localById, serverById, baseChapterOf, localChapterOf, placed);
+      const merged = mergeChapter(bc, lc, sc, baseById, localById, serverById, baseChapterOf, localChapterOf, serverChapterOf, droppedByWindow, placed);
       kept.set(lc.id, merged);
       markPlaced(merged);
     } else if (!bc || !same(lc, bc)) {
       // The server dropped this chapter but the window kept it: its blocks are rebased with the job's takes and deletions.
-      // A block another author moved to another chapter follows that move вЂ” the destination installs it вЂ” and only the
+      // A block another author moved to another chapter follows that move — the destination installs it — and only the
       // blocks the server did not move stay here.
       const blocks: Block[] = [];
       for (const lb of lc.blocks) {
@@ -262,6 +277,9 @@ function mergeChapters(base: Chapter[], local: Chapter[], server: Chapter[], bas
         blocks.push(bb ? mergeBlock(bb, lb, sb ?? lb) : lb);
       }
       const merged = { ...lc, blocks };
+      // A chapter the server deleted, whose blocks all followed the server's moves away or were dropped with it, is
+      // gone: there is nothing left to keep, and an empty chapter would only come back into the book's count.
+      if (bc && !blocks.length && same(lc.title, bc.title)) continue;
       kept.set(lc.id, merged);
       markPlaced(merged);
     }
@@ -309,17 +327,25 @@ function mergeChapters(base: Chapter[], local: Chapter[], server: Chapter[], bas
   return dedupe(order.map((id) => kept.get(id)!));
 }
 
+/** A plain object (not an array): the records inside the settings — the QC options, the sampling — merge field by field,
+ * so one changed option does not replace the options another author changed in the same record. */
+const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+
 function mergeRecord<T extends object>(base: T, local: T, server: T): T {
   const out = { ...server } as Record<string, unknown>;
   for (const key of Object.keys(local) as (keyof T)[]) {
-    if (!same(local[key], base[key])) out[key as string] = local[key];
+    const mine = local[key] as unknown;
+    const was = base[key] as unknown;
+    if (same(mine, was)) continue;
+    const theirs = server[key] as unknown;
+    (out as Record<keyof T, unknown>)[key] = isRecord(mine) && isRecord(was) && isRecord(theirs) ? mergeRecord(was, mine, theirs) : mine;
   }
   return out as T;
 }
 
 /**
  * A speaker-keyed record after a merge: a speaker the window changed since `base` wins, a speaker it dropped stays
- * dropped, and every speaker it did not touch keeps the server's answer вЂ” another author's casting survives.
+ * dropped, and every speaker it did not touch keeps the server's answer — another author's casting survives.
  */
 function mergeKeyed<T>(base: Record<string, T>, local: Record<string, T>, server: Record<string, T>): Record<string, T> {
   const out: Record<string, T> = { ...server };

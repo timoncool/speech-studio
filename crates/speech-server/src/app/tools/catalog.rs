@@ -14,7 +14,7 @@ pub(super) fn tools() -> &'static [Tool] {
             Tool {
                 name: "studio_wait",
                 description: "Wait for work to finish instead of polling: a job (job_id, as project_synth, project_export, project_cast_characters, project_enrich, podcast_write, listen_transcribe, listen_cut, voice_transcribe, voice_clean, voices_download_pack or a one-call tool answering done false returned it, or the fetch.id of a download by link), or until one kind of work is over - synth, export, analyze (recognition), remix (cut by text), write (podcast script), cast (characters), enrich (the director's tags), voice_transcript, voice_clean, separate, download, voices_pack - or everything (until: idle, the default). Returns when it is done or after seconds (30 by default, at most 55, under the minute clients allow a call) with how far it got; call it again to keep waiting.",
-                schema: || object(json!({ "job_id": { "type": "string" }, "until": { "type": "string", "enum": ["idle", "synth", "export", "analyze", "remix", "write", "cast", "enrich", "music", "voice_transcript", "voice_clean", "voice_design", "separate", "download", "voices_pack"] }, "seconds": { "type": "integer" } }), &[]),
+                schema: || object(json!({ "job_id": { "type": "string" }, "until": { "type": "string", "enum": ["idle", "synth", "export", "analyze", "remix", "write", "cast", "enrich", "music", "voice_transcript", "voice_clean", "voice_design", "higgs_merge", "separate", "download", "voices_pack"] }, "seconds": { "type": "integer" } }), &[]),
                 call: |_| composite("wait"),
             },
             Tool {
@@ -98,8 +98,20 @@ pub(super) fn tools() -> &'static [Tool] {
                 call: |args| post("/engine/select".into(), json!({ "id": text(args, "id")? })),
             },
             Tool {
+                name: "higgs_lora_merge",
+                description: "Merge a local Higgs LoRA into an installed quantization. Creates a new folder under models/higgs-custom without selecting it or overwriting files. Returns a job_id; use studio_wait for the result path and tensor count. Adapter is an absolute local folder, safetensors file or GGUF file.",
+                schema: || object(json!({
+                    "quant": { "type": "string", "enum": ["q8_0", "q6_k", "q4_k_m"] },
+                    "adapter": { "type": "string" },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+                    "scale": { "type": "number", "minimum": -2, "maximum": 2 },
+                    "mode": { "type": "string", "enum": ["delta_f32", "rankwise_f32", "rounded_bf16_delta"] }
+                }), &["quant", "adapter", "name", "scale", "mode"]),
+                call: |args| post("/engine/higgs/merge".into(), args.clone()),
+            },
+            Tool {
                 name: "settings_get",
-                description: "The studio's settings and the values each takes: the model variant of each stage (tts, mt, sep, asr, asr_engine: parakeet, nemotron, gigaam (asr: v4 or multilingual) or whisper = CrisperWhisper 2.0 turbo), where each local stage runs (diar_backend, the diarization device (the audio.cpp engine): auto, gpu, vulkan, cpu; sep_backend, the separation device: auto, gpu, vulkan, cpu; tts_backend, the device of voicing with Higgs (the audio.cpp engine) and Qwen3-TTS, whose build changes after a restart, local_backend, the common one, and asr_backend: auto, gpu, vulkan, cpu), the voicing switches (qc_asr, qc_duration, multitake, breath_on, speech_rate_on, emo_ref_on, duck_on, auto_shorten: rewrite the translation of lines that do not fit their slot and voice them again during a render, lead_into_silence: a line that does not fit starts up to a second earlier, into the silence before it, instead of being sped up; off by default), the memory limits (llama_ubatch, higgs_ref_secs), who translates and who reads frames (llm_provider, vision_provider: local = the studio's Gemma, server = a local OpenAI-compatible server at srv_url with the models srv_llm and srv_vision, openrouter = the cloud with or_llm and or_vision), the other cloud stages through OpenRouter (or_tts_on, or_tts_model, or_tts_voice, or_tts_autocast, or_asr_on, or_asr, or_concurrency), whether the proxy is on (proxy_on; proxy_settings_set sets its address), the stage benchmark (bench), and in Live who stops the studio when the person speaks over it (live_interrupt: agent - the default, you decide through voice_floor -, always or never) and how long it waits for your word before it stops by itself (live_interrupt_ms, 200 to 10000, 1200 by default), and how Live keeps the studio from hearing itself through the speakers (live_echo_guard: duplex - the default, the microphone not heard while the studio's sound is louder than it by 18 dB, 200 ms after it too, the person speaking over it heard at once; gate - the owner's voice gate on top, which needs the owner's voice enrolled; text - only a line heard while a phrase of the studio sounded and saying it is marked echo). The OpenRouter key is never shown: or_key_set says whether there is one.",
+                description: "For a merged Higgs voice, use higgs_model with an absolute folder or none to restore the download. See studio_guide topic higgs-lora. The studio's settings and the values each takes: the model variant of each stage (tts, mt, sep, asr, asr_engine: parakeet, nemotron, gigaam (asr: v4 or multilingual) or whisper = CrisperWhisper 2.0 turbo), where each local stage runs (diar_backend, the diarization device (the audio.cpp engine): auto, gpu, vulkan, cpu; sep_backend, the separation device: auto, gpu, vulkan, cpu; tts_backend, the device of voicing with Higgs (the audio.cpp engine) and Qwen3-TTS, whose build changes after a restart, local_backend, the common one, and asr_backend: auto, gpu, vulkan, cpu), the voicing switches (qc_asr, qc_duration, multitake, breath_on, speech_rate_on, emo_ref_on, duck_on, auto_shorten: rewrite the translation of lines that do not fit their slot and voice them again during a render, lead_into_silence: a line that does not fit starts up to a second earlier, into the silence before it, instead of being sped up; off by default), the memory limits (llama_ubatch, higgs_ref_secs), who translates and who reads frames (llm_provider, vision_provider: local = the studio's Gemma, server = a local OpenAI-compatible server at srv_url with the models srv_llm and srv_vision, openrouter = the cloud with or_llm and or_vision), the other cloud stages through OpenRouter (or_tts_on, or_tts_model, or_tts_voice, or_tts_autocast, or_asr_on, or_asr, or_concurrency), whether the proxy is on (proxy_on; proxy_settings_set sets its address), the stage benchmark (bench), and in Live who stops the studio when the person speaks over it (live_interrupt: agent - the default, you decide through voice_floor -, always or never) and how long it waits for your word before it stops by itself (live_interrupt_ms, 200 to 10000, 1200 by default), and how Live keeps the studio from hearing itself through the speakers (live_echo_guard: duplex - the default, the microphone not heard while the studio's sound is louder than it by 18 dB, 200 ms after it too, the person speaking over it heard at once; gate - the owner's voice gate on top, which needs the owner's voice enrolled; text - only a line heard while a phrase of the studio sounded and saying it is marked echo). The OpenRouter key is never shown: or_key_set says whether there is one.",
                 schema: nothing,
                 call: |_| get("/engine/capabilities".into()),
             },
@@ -111,7 +123,7 @@ pub(super) fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "settings_set",
-                description: "Change one setting to a text value. TTS: tts_provider=local|openrouter|google, google_tts_model=<id without models/>, google_tts_mode=standard|batch|auto (auto: direct up to 10 phrases, batch from 11). Voice/autocast use or_tts_voice/or_tts_autocast, parallel requests use or_concurrency (1..16). Live: live_interrupt=always|agent|never, live_interrupt_ms=200..10000, live_echo_guard=duplex|gate|text. Applies from the next job. Secrets: openrouter_set_key, google_set_key; proxy: proxy_settings_set.",
+                description: "For a merged Higgs voice, use higgs_model with an absolute folder or none to restore the download. See studio_guide topic higgs-lora. Change one setting to a text value. TTS: tts_provider=local|openrouter|google, google_tts_model=<id without models/>, google_tts_mode=standard|batch|auto (auto: direct up to 10 phrases, batch from 11). Voice/autocast use or_tts_voice/or_tts_autocast, parallel requests use or_concurrency (1..16). Live: live_interrupt=always|agent|never, live_interrupt_ms=200..10000, live_echo_guard=duplex|gate|text. Applies from the next job. Secrets: openrouter_set_key, google_set_key; proxy: proxy_settings_set.",
                 schema: || object(json!({ "key": { "type": "string" }, "value": { "type": "string" } }), &["key", "value"]),
                 call: |args| {
                     let key = text(args, "key")?;
@@ -509,6 +521,18 @@ pub(super) fn tools() -> &'static [Tool] {
                 call: |args| post("/voices/ref-apply".into(), json!({ "name": text(args, "name")?, "start": args.get("start").and_then(Value::as_f64), "end": args.get("end").and_then(Value::as_f64) })),
             },
             Tool {
+                name: "voice_ref_select",
+                description: "Find up to five timed reference clips from a library voice. Auto uses the current recording after cleaning or denoising, otherwise preferring the preserved original. Jev Tiny, when installed, listens for a clear single foreground voice, music, noise and overlapping speech. Returns a job ID for studio_wait, ranked clips with transcripts, the recommended index or null, and the grading method. Example: {name:'Narrator',source:'original',jev:true}.",
+                schema: || object(json!({"name":{"type":"string"},"source":{"type":"string","enum":["auto","original","current"]},"jev":{"type":"boolean"}}), &["name"]),
+                call: |args| post("/voices/ref-select".into(), args.clone()),
+            },
+            Tool {
+                name: "voice_ref_keep",
+                description: "Save a candidate from a completed voice_ref_select job as a new library voice. Pass name and job_id, and optionally the zero-based candidate index. Without an index, keeps the recommended clip when there is one. Keeps its transcript and relative word timings, verifies the source still matches, and preserves the original voice. Example: {job_id:'selection-job',name:'Narrator clean reference'}.",
+                schema: || object(json!({"job_id":{"type":"string"},"name":{"type":"string"},"index":{"type":"integer","minimum":0}}), &["job_id","name"]),
+                call: |args| post("/voices/ref-keep".into(), args.clone()),
+            },
+            Tool {
                 name: "voice_import",
                 description: "Make voices of sound files on this computer (WAV, MP3, FLAC, M4A, OGG), each brought to the reference loudness. name names a single file's voice (a taken name gets a number). clean (by default the setting clean new voices, on unless turned off) and transcribe (default true) start a job on every new voice; follow them with studio_wait.",
                 schema: || object(json!({ "paths": { "type": "array", "items": { "type": "string" } }, "name": { "type": "string" }, "clean": { "type": "boolean" }, "transcribe": { "type": "boolean" } }), &["paths"]),
@@ -632,6 +656,7 @@ pub(crate) fn annotations(name: &str) -> Value {
     ];
     // reads whose names the rules above miss
     const READ_NAMES: &[&str] = &[
+        "project_director_report",
         "studio_wait",
         "proxy_test",
         "openrouter_verify",
@@ -670,6 +695,7 @@ pub(crate) fn annotations(name: &str) -> Value {
         "listen_record_live",
         "listen_watch_status",
         "project_quality",
+        "voice_ref_select",
         "project_export_file",
         "agent_status",
         "windows_watch",
@@ -677,6 +703,8 @@ pub(crate) fn annotations(name: &str) -> Value {
     ];
     // writes over what was stored, so the earlier content is gone: a client asks first
     const OVERWRITES: &[&str] = &[
+        "block_director_accept",
+        "project_director_baseline_set",
         "openrouter_set_key",
         "voice_transcript_set",
         "cloud_set_key",

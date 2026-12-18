@@ -65,6 +65,7 @@ Ejemplos de todos los motores y voces, con los acentos rusos antes y después, e
 **Voces y motores**
 
 - **Seis motores locales**: [Higgs Audio v3](https://huggingface.co/bosonai) (clonación, emociones y sonidos), **Fish Audio Drama 3** (la voz abierta más potente; entera en una tarjeta de 24 GB, desde 6 GB con sus expertos en la RAM), **Audio8 TTS** (habla natural en 23 idiomas, clonación o la voz propia del modelo), **Supertonic 3** (rápido, diez voces integradas), **Qwen3-TTS 1.7B** (nueve voces integradas, clonación, una instrucción por bloque) y **Qwen3-TTS con acento ruso**, la LoRA de siriusfreak aplicada al vuelo.
+- **Transiciones en Drama 3** con la toma activa del bloque anterior. Escucha la nueva toma junto a las contiguas antes de aceptarla o activa el ajuste en el bloque. Al cambiar de narrador, graba primero el bloque anterior.
 - **Motor por personaje y por bloque** sobre el del proyecto; un motor que no puede hablar con la voz elegida dice qué voz propia usará.
 - **Biblioteca de voces**: un paquete de voces con un clic, 743 voces rusas del catálogo en la nube, grabación con micrófono, importación de archivos y ZIP, foto, género, edad, idioma, etiquetas y consentimiento; la transcripción de la referencia se reconoce una vez y se guarda.
 - **Limpieza de referencias**: Mel-Band Roformer separa la voz de la música y **DPDFNet** quita el ruido con un control de intensidad para que la voz siga viva; el original se conserva.
@@ -195,6 +196,12 @@ En un equipo con NVIDIA solo instalas a mano un **[controlador NVIDIA](https://w
 
 Qué cambió y cuándo está en [CHANGELOG.md](CHANGELOG.md), y el botón de destellos de la parte superior lo muestra. Reglas para colaboradores y agentes de código: [AGENTS.md](AGENTS.md).
 
+## Voces personalizadas de Higgs
+
+En **Ajustes → Modelos → Voz · TTS**, [integra una LoRA de voz en Higgs](docs/CUSTOM-VOICE-LORA.md) con Q8_0, Q6_K o Q4_K_M. Puedes seguir el progreso o cancelar la operación. Selecciona el modelo cuando esté listo. También se admiten el comando `voice-merge` y la herramienta MCP `higgs_lora_merge`.
+
+Los agentes pueden consultar [la guía de MCP](docs/CUSTOM-VOICE-LORA.md#agent-control) en `studio://guide/higgs-lora`.
+
 ## Todo lo que descarga la aplicación
 
 El panel del primer inicio descarga todo esto con un botón. Detrás de un proxy, o donde Hugging Face está bloqueado, configura el proxy en Ajustes → **Red**. También puedes descargar tú los archivos directos, ponerlos donde dice la última columna (desde la carpeta de la aplicación) y pulsar **Importar de carpeta**; los componentes en archivo comprimido los descarga la aplicación. Cada archivo se comprueba contra su SHA-256 fijado antes de usarse. Los tamaños y hashes vienen del manifiesto de la aplicación, `crates/speech-server/src/setup.rs`, y de las versiones fijadas de los crates compartidos que nombra, y esta tabla se comprueba contra ellos. La tabla lista los archivos de Windows: una tarjeta NVIDIA en la que funciona CUDA 13 toma las compilaciones CUDA 13, una tarjeta NVIDIA o un controlador más antiguos las CUDA 12.9, una tarjeta AMD o Intel las Vulkan y un equipo sin tarjeta las de CPU; una etapa a la que se le elige otro dispositivo en Ajustes → Modelos toma la compilación de ese dispositivo. En Linux y macOS la aplicación descarga las compilaciones de los mismos componentes para ese sistema.
@@ -323,7 +330,7 @@ El .dmg para macOS 13 o posterior en Apple silicon también es **experimental**:
 
 ## Estadísticas anónimas y novedades
 
-La aplicación pide novedades al servidor del autor al iniciarse y luego cada hora; la petición no lleva ningún identificador. La pantalla del primer inicio tiene una casilla **Enviar estadísticas de uso anónimas**, marcada por defecto; el mismo interruptor está en Ajustes, junto a **Qué se envía**. Mientras está marcada, la aplicación envía el informe del día: un id de instalación aleatorio creado en este equipo, la versión, el SO, el idioma de la ventana, la tarjeta gráfica como fabricante, un rango de memoria de vídeo y si CUDA funciona, cuántas tareas terminaron, fallaron o se cancelaron, los modelos de cada etapa, los segundos de voz que dieron los motores locales y los segundos que trabajaron para ello, y por qué falló una tarea, en una línea sin rutas, nombres ni texto entre comillas (en una descarga fallida, el componente y el sitio del que venía). Nunca: textos, grabaciones, voces, nombres de archivo ni nada personal. `DO_NOT_TRACK=1` o `STUDIO_TELEMETRY=0` desactivan las estadísticas por completo.
+Las noticias externas y las estadísticas anónimas se configuran por separado en Ajustes. Ambas opciones están desactivadas de forma predeterminada, incluso al actualizar desde una versión con un único consentimiento. Las novedades incluidas siguen disponibles. También puedes seleccionar **Enviar estadísticas de uso anónimas** al iniciar por primera vez y consultar **Qué se envía** en Ajustes. Mientras está marcada, la aplicación envía el informe del día: un id de instalación aleatorio creado en este equipo, la versión, el SO, el idioma de la ventana, la tarjeta gráfica como fabricante, un rango de memoria de vídeo y si CUDA funciona, cuántas tareas terminaron, fallaron o se cancelaron, los modelos de cada etapa, los segundos de voz que dieron los motores locales y los segundos que trabajaron para ello, y por qué falló una tarea, en una línea sin rutas, nombres ni texto entre comillas (en una descarga fallida, el componente y el sitio del que venía). Nunca: textos, grabaciones, voces, nombres de archivo ni nada personal. `DO_NOT_TRACK=1` o `STUDIO_TELEMETRY=0` desactivan las estadísticas por completo.
 
 ## Más aplicaciones de IA portátiles
 

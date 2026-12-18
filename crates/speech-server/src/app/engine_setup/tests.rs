@@ -194,7 +194,7 @@ async fn preparation_download_observes_cancellation_of_the_current_job() {
 }
 
 #[test]
-fn completed_installation_activates_only_ready_variants_in_component_order() {
+fn an_incomplete_installation_does_not_activate_a_variant() {
     let root = tempfile::tempdir().unwrap();
     let models = selection(
         root.path(),
@@ -206,7 +206,10 @@ fn completed_installation_activates_only_ready_variants_in_component_order() {
         .iter()
         .map(|id| all.iter().find(|c| c.id == *id).unwrap())
         .collect();
-    let result = finish(root.path(), &selected);
+    let error = finish(root.path(), &selected).unwrap_err();
+    assert!(error.detail.contains(selected[1].files[0].dest_rel));
+    assert_eq!(models::load_selection(&models)["asr_engine"], "nemotron");
+    let result = finish(root.path(), &selected[..1]).unwrap();
     let active = models::load_selection(&models);
     assert_eq!(active["asr_engine"], "parakeet");
     assert_eq!(active["asr"], "ultra-int8");
@@ -215,9 +218,32 @@ fn completed_installation_activates_only_ready_variants_in_component_order() {
         result["components"][0],
         json!({"id":"parakeet-ultra", "installed":true, "missing":[]})
     );
-    assert_eq!(result["components"][1]["installed"], false);
-    assert!(!result["components"][1]["missing"].as_array().unwrap().is_empty());
     assert_eq!(result["ready"], setup_status(root.path()).ready);
+}
+
+#[test]
+fn voice_downloads_include_the_selected_device_and_quant() {
+    let root = tempfile::tempdir().unwrap();
+    selection(root.path(), json!({"tts_backend":"cpu", "qwen_tts_quant":"Q8_0"}));
+    let cpu_server = crate::engines::acpp::component(acpp_server::asset::Build::Cpu).to_string();
+    let selected_build = [cpu_server, "qwen3-tts-engine".to_string()];
+    let plan = download_plan(root.path(), &["qwen3-tts-ru-stress".into()]).unwrap();
+    let mut expected = vec!["qwen3-tts-ru-stress".to_string()];
+    expected.extend(selected_build.iter().map(|id| (*id).to_string()));
+    expected.push("qwen3-tts-q8_0".into());
+    assert_eq!(plan, expected);
+    assert!(!plan.iter().any(|id| matches!(id.as_str(), "qwen3-tts-vulkan" | "qwen3-tts-cuda" | "cuda-runtime" | "cuda12-runtime")));
+    let plan = download_plan(root.path(), &["qwen3-tts-ru-stress".into(), "qwen3-tts".into()]).unwrap();
+    let mut expected = vec!["qwen3-tts".to_string(), "qwen3-tts-ru-stress".to_string()];
+    expected.extend(selected_build.iter().map(|id| (*id).to_string()));
+    assert_eq!(plan, expected);
+    assert!(!plan.iter().any(|id| matches!(id.as_str(), "qwen3-tts-vulkan" | "qwen3-tts-cuda" | "cuda-runtime" | "cuda12-runtime")));
+    install_files(root.path(), "qwen3-tts-q8_0");
+    let plan = download_plan(root.path(), &["qwen3-tts-ru-stress".into()]).unwrap();
+    let mut expected = vec!["qwen3-tts-ru-stress".to_string()];
+    expected.extend(selected_build.iter().map(|id| (*id).to_string()));
+    assert_eq!(plan, expected);
+    assert!(!plan.iter().any(|id| matches!(id.as_str(), "qwen3-tts-vulkan" | "qwen3-tts-cuda" | "cuda-runtime" | "cuda12-runtime")));
 }
 
 #[test]

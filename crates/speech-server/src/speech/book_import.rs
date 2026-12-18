@@ -3,6 +3,7 @@
 //! Обложка, титул, оглавление и выходные данные помечаются к пропуску; окно показывает структуру до синтеза.
 
 use std::io::Cursor;
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -101,6 +102,9 @@ pub fn tidy(text: &str) -> String {
 fn mark_skips(chapters: &mut [Chapter]) {
     let n = chapters.len();
     for (i, c) in chapters.iter_mut().enumerate() {
+        if c.skip.is_some() {
+            continue;
+        }
         let chars = c.text.chars().filter(|ch| ch.is_alphanumeric()).count();
         c.skip = if chars == 0 {
             Some("empty".into())
@@ -116,11 +120,17 @@ fn mark_skips(chapters: &mut [Chapter]) {
     }
 }
 
+#[cfg(test)]
 pub fn parse(file_name: &str, bytes: &[u8]) -> Result<Book, String> {
+    parse_with_cancel(file_name, bytes, &|| Ok(()))
+}
+
+pub(super) fn parse_with_cancel(file_name: &str, bytes: &[u8], check: &dyn Fn() -> Result<(), String>) -> Result<Book, String> {
+    check()?;
     let ext = std::path::Path::new(file_name).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let mut book = match ext.as_str() {
-        "epub" => epub(bytes)?,
-        "fb2" => fb2(&decode(bytes))?,
+        "epub" => epub(bytes, check)?,
+        "fb2" => fb2(&decode(bytes), check)?,
         "pdf" => pdf(bytes)?,
         "docx" => docx(bytes)?,
         "html" | "htm" => html(&decode(bytes)),
@@ -133,12 +143,13 @@ pub fn parse(file_name: &str, bytes: &[u8]) -> Result<Book, String> {
     }
     let mut removed = std::mem::take(&mut book.removed);
     for c in &mut book.chapters {
+        check()?;
         c.text = tidy(&strip_marks(&c.text, &mut removed));
         c.title = SPACES.replace_all(c.title.trim(), " ").into_owned();
     }
     book.removed = removed;
     book.chapters.retain(|c| !c.text.is_empty() || !c.title.is_empty());
-    if book.chapters.is_empty() {
+    if !book.chapters.iter().any(|c| c.text.chars().any(char::is_alphanumeric)) {
         return Err(t!("book-empty", name = file_name.to_string()));
     }
     mark_skips(&mut book.chapters);
@@ -158,32 +169,66 @@ pub fn decode(bytes: &[u8]) -> String {
     det.guess(None, chardetng::Utf8Detection::Allow).decode(bytes).0.into_owned()
 }
 
-/// Текст HTML-фрагмента: абзацы и заголовки — с новой строки, скрипты и стили — мимо.
-fn html_text(doc: &scraper::Html) -> String {
-    let mut out = String::new();
-    fn walk(node: ego_tree::NodeRef<scraper::Node>, out: &mut String) {
+#[derive(Default)]
+struct TextFlow {
+    text: String,
+    anchors: HashMap<String, usize>,
+    notes: usize,
+}
+
+impl TextFlow {
+    fn anchor(&mut self, id: Option<&str>) {
+        if let Some(id) = id {
+            self.anchors.entry(id.to_owned()).or_insert(self.text.len());
+        }
+    }
+}
+
+fn html_block(name: &str) -> bool {
+    matches!(name, "p" | "div" | "br" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote" | "section" | "tr" | "pre")
+}
+
+fn hidden_markup(name: &str) -> bool {
+    matches!(name, "script" | "style" | "head" | "title" | "nav")
+}
+
+fn note_marker(kind: &str) -> bool {
+    kind.split_ascii_whitespace().any(|k| matches!(k, "noteref" | "doc-noteref"))
+}
+
+fn note_body(kind: &str) -> bool {
+    kind.split_ascii_whitespace().any(|k| matches!(k, "footnote" | "endnote" | "rearnote" | "doc-footnote" | "doc-endnote"))
+}
+
+fn superscript_marker(text: &str) -> bool {
+    let text = text.trim();
+    !text.is_empty() && text.chars().all(|ch| ch.is_ascii_digit() || matches!(ch, '*' | '[' | ']'))
+}
+
+fn html_flow(doc: &scraper::Html) -> TextFlow {
+    let mut out = TextFlow::default();
+    fn walk(node: ego_tree::NodeRef<scraper::Node>, out: &mut TextFlow) {
         for child in node.children() {
             match child.value() {
-                scraper::Node::Text(t) => out.push_str(t),
+                scraper::Node::Text(t) => out.text.push_str(t),
                 scraper::Node::Element(e) => {
                     let name = e.name();
-                    if matches!(name, "script" | "style" | "head" | "title" | "nav") {
-                        continue;
-                    }
-                    // a footnote and its mark: EPUB 3 and DPUB-ARIA say so, older books put the number in <sup>
                     let kind = e.attr("epub:type").or_else(|| e.attr("role")).unwrap_or("");
-                    if ["noteref", "footnote", "endnote", "rearnote", "doc-noteref", "doc-footnote", "doc-endnote"].iter().any(|k| kind.contains(k))
-                        || (name == "sup" && child.children().all(|c| c.value().as_text().is_some_and(|t| t.trim().chars().all(|ch| ch.is_ascii_digit() || ch == '*' || ch == '[' || ch == ']'))))
-                    {
+                    if hidden_markup(name) || note_body(kind) {
                         continue;
                     }
-                    let block = matches!(name, "p" | "div" | "br" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote" | "section" | "tr" | "pre");
+                    if note_marker(kind) || name == "sup" && child.children().all(|c| c.value().as_text().is_some_and(|t| superscript_marker(t))) {
+                        out.notes += 1;
+                        continue;
+                    }
+                    out.anchor(e.id().or_else(|| (name == "a").then(|| e.attr("name")).flatten()));
+                    let block = html_block(name);
                     if block {
-                        out.push_str("\n\n");
+                        out.text.push_str("\n\n");
                     }
                     walk(child, out);
                     if block {
-                        out.push_str("\n\n");
+                        out.text.push_str("\n\n");
                     }
                 }
                 _ => {}
@@ -194,12 +239,101 @@ fn html_text(doc: &scraper::Html) -> String {
     out
 }
 
+fn html_text(doc: &scraper::Html) -> String {
+    html_flow(doc).text
+}
+
+fn xml_text(node: roxmltree::Node<'_, '_>) -> String {
+    node.descendants().filter(|n| n.is_text()).filter_map(|n| n.text()).collect()
+}
+
+fn xhtml_flow(node: roxmltree::Node<'_, '_>, out: &mut TextFlow) {
+    if node.is_text() {
+        out.text.push_str(node.text().unwrap_or_default());
+    }
+    if !node.is_element() {
+        return;
+    }
+    let name = node.tag_name().name();
+    let kind = node.attribute(("http://www.idpf.org/2007/ops", "type")).or_else(|| node.attribute("role")).unwrap_or("");
+    if hidden_markup(name) || note_body(kind) {
+        return;
+    }
+    if note_marker(kind) || name == "sup" && superscript_marker(&xml_text(node)) {
+        out.notes += 1;
+        return;
+    }
+    out.anchor(node.attribute("id").or_else(|| (name == "a").then(|| node.attribute("name")).flatten()));
+    let block = html_block(name);
+    if block {
+        out.text.push_str("\n\n");
+    }
+    for child in node.children() {
+        xhtml_flow(child, out);
+    }
+    if block {
+        out.text.push_str("\n\n");
+    }
+}
+
 fn first_heading(doc: &scraper::Html) -> Option<String> {
     let sel = scraper::Selector::parse("h1, h2, h3").ok()?;
     doc.select(&sel).next().map(|e| e.text().collect::<String>()).map(|s| SPACES.replace_all(s.trim(), " ").into_owned()).filter(|s| !s.is_empty())
 }
 
-fn epub(bytes: &[u8]) -> Result<Book, String> {
+static EMPTY_RAW_HTML: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)<(title|style|script)(\s[^<>]*?)?\s*/>").expect("self-closing raw text")
+});
+
+fn epub_document(source: &str, href: &str) -> (TextFlow, Option<String>) {
+    match roxmltree::Document::parse(source) {
+        Ok(doc) => {
+            let mut flow = TextFlow::default();
+            xhtml_flow(doc.root_element(), &mut flow);
+            let title = doc.descendants().filter(|n| matches!(n.tag_name().name(), "h1" | "h2" | "h3"))
+                .map(xml_text).find(|s| !s.trim().is_empty());
+            (flow, title)
+        }
+        Err(error) => {
+            tracing::warn!(%href, %error, "reading a non-XML EPUB document as HTML");
+            let source = EMPTY_RAW_HTML.replace_all(source, "<${1}${2}></${1}>");
+            let doc = scraper::Html::parse_document(&source);
+            (html_flow(&doc), first_heading(&doc))
+        }
+    }
+}
+
+struct TocTarget {
+    label: String,
+    fragment: Option<String>,
+}
+
+fn epub_chapters(flow: TextFlow, heading: Option<String>, targets: &[TocTarget]) -> Vec<Chapter> {
+    let mut breaks = targets.iter().filter_map(|target| {
+        let start = match target.fragment.as_deref() {
+            Some(anchor) => *flow.anchors.get(anchor)?,
+            None => 0,
+        };
+        Some((start, target.label.as_str()))
+    }).collect::<Vec<_>>();
+    breaks.sort_by_key(|&(start, _)| start);
+    breaks.dedup_by_key(|target| target.0);
+    let first_label = breaks.first().map(|&(_, label)| label).or_else(|| targets.first().map(|t| t.label.as_str()));
+    let mut title = first_label.map(str::to_owned).or(heading).unwrap_or_default();
+    let mut chapters = Vec::new();
+    let mut start = 0;
+    for (next, label) in breaks.into_iter().skip(1) {
+        if !flow.text[start..next].trim().is_empty() {
+            chapters.push(Chapter { title, text: flow.text[start..next].to_owned(), skip: None });
+        }
+        start = next;
+        title = label.to_owned();
+    }
+    chapters.push(Chapter { title, text: flow.text[start..].to_owned(), skip: None });
+    chapters
+}
+
+fn epub(bytes: &[u8], check: &dyn Fn() -> Result<(), String>) -> Result<Book, String> {
     use rbook::Epub;
     let book = Epub::read(Cursor::new(bytes.to_vec())).map_err(|e| t!("book-damaged", detail = e.to_string()))?;
     let meta = book.metadata();
@@ -209,82 +343,115 @@ fn epub(bytes: &[u8]) -> Result<Book, String> {
         lang: meta.language().map(|l| l.value().to_string()).unwrap_or_default(),
         ..Default::default()
     };
-    let mut labels: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut labels: HashMap<&str, Vec<TocTarget>> = HashMap::new();
     if let Some(root) = book.toc().contents() {
         for e in root.flatten() {
-            if let Some(m) = e.manifest_entry() {
-                labels.entry(m.href().as_str().to_string()).or_insert_with(|| e.label().to_string());
+            if let Some(m) = e.manifest_entry().filter(|_| !e.label().trim().is_empty()) {
+                let fragment = e.href().and_then(|href| {
+                    let fragment = href.fragment()?;
+                    Some(percent_encoding::percent_decode_str(fragment).decode_utf8_lossy().into_owned())
+                });
+                labels.entry(m.href().as_str()).or_default().push(TocTarget { label: e.label().to_owned(), fragment });
             }
         }
     }
-    out.cover = book.manifest().cover_image().and_then(|c| c.read_bytes().ok().map(|b| (b, c.media_type().to_string())));
+    if let Some(cover) = book.manifest().cover_image() {
+        match cover.read_bytes() {
+            Ok(bytes) => out.cover = Some((bytes, cover.media_type().to_string())),
+            Err(error) => tracing::warn!(%error, "could not read the optional EPUB cover"),
+        }
+    }
     let reader = book.reader_builder().linear_behavior(rbook::epub::reader::LinearBehavior::LinearOnly).create();
     for item in reader {
+        check()?;
         let item = item.map_err(|e| t!("book-damaged", detail = e.to_string()))?;
-        let href = item.manifest_entry().href().as_str().to_string();
-        let doc = scraper::Html::parse_document(item.content());
-        let title = labels.get(&href).cloned().or_else(|| first_heading(&doc)).unwrap_or_default();
-        out.chapters.push(Chapter { title, text: html_text(&doc), skip: None });
+        let href = item.manifest_entry().href().as_str();
+        let (flow, heading) = epub_document(item.content(), href);
+        out.removed.notes += flow.notes;
+        let targets = labels.get(href).map_or(&[][..], Vec::as_slice);
+        let mut chapters = epub_chapters(flow, heading, targets);
+        if out.chapters.len() < 2 && targets.is_empty() {
+            for chapter in &mut chapters {
+                let text = tidy(&chapter.text);
+                let lines: Vec<_> = text.lines().filter(|line| !line.is_empty()).collect();
+                if lines == [out.title.trim()] || lines == [out.author.trim(), out.title.trim()] {
+                    chapter.skip = Some("front".into());
+                }
+            }
+        }
+        out.chapters.extend(chapters);
     }
     Ok(out)
 }
 
-fn fb2(xml: &str) -> Result<Book, String> {
+fn fb2(xml: &str, check: &dyn Fn() -> Result<(), String>) -> Result<Book, String> {
     let doc = roxmltree::Document::parse_with_options(xml, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() })
         .map_err(|e| t!("book-damaged", detail = e.to_string()))?;
     let root = doc.root_element();
     fn find<'a, 'i>(n: roxmltree::Node<'a, 'i>, name: &str) -> Option<roxmltree::Node<'a, 'i>> {
         n.children().find(|c| c.is_element() && c.tag_name().name() == name)
     }
-    fn text_of(n: roxmltree::Node) -> String {
-        n.descendants().filter(|d| d.is_text()).map(|d| d.text().unwrap_or("")).collect()
-    }
     let mut out = Book::default();
     if let Some(info) = find(root, "description").and_then(|d| find(d, "title-info")) {
-        out.title = find(info, "book-title").map(text_of).unwrap_or_default();
-        out.lang = find(info, "lang").map(text_of).unwrap_or_default();
+        out.title = find(info, "book-title").map(xml_text).unwrap_or_default();
+        out.lang = find(info, "lang").map(xml_text).unwrap_or_default();
         out.author = info
             .children()
             .filter(|c| c.tag_name().name() == "author")
-            .map(|a| ["first-name", "middle-name", "last-name"].iter().filter_map(|k| find(a, k).map(text_of)).collect::<Vec<_>>().join(" "))
+            .map(|a| ["first-name", "middle-name", "last-name"].iter().filter_map(|k| find(a, k).map(xml_text)).collect::<Vec<_>>().join(" "))
             .collect::<Vec<_>>()
             .join(", ");
         if let Some(href) = find(info, "coverpage").and_then(|c| find(c, "image")).and_then(|i| i.attributes().find(|a| a.name() == "href").map(|a| a.value().trim_start_matches('#').to_string())) {
             if let Some(bin) = root.children().find(|c| c.tag_name().name() == "binary" && c.attribute("id") == Some(href.as_str())) {
                 use base64::Engine;
-                let data: String = text_of(bin).split_whitespace().collect();
-                if let Ok(b) = base64::engine::general_purpose::STANDARD.decode(data) {
-                    out.cover = Some((b, bin.attribute("content-type").unwrap_or("image/jpeg").to_string()));
+                let data: String = xml_text(bin).split_whitespace().collect();
+                match base64::engine::general_purpose::STANDARD.decode(data) {
+                    Ok(b) => out.cover = Some((b, bin.attribute("content-type").unwrap_or("image/jpeg").to_string())),
+                    Err(error) => tracing::warn!(%error, "could not read the optional FB2 cover"),
                 }
             }
         }
     }
-    fn section_text(n: roxmltree::Node, out: &mut String) {
-        for c in n.children().filter(|c| c.is_element()) {
-            match c.tag_name().name() {
-                "title" => {}
-                "p" | "v" | "subtitle" | "text-author" => {
-                    let note = |d: &roxmltree::Node| d.ancestors().any(|a| a.tag_name().name() == "a" && a.attribute("type") == Some("note"));
-                    out.push_str(&c.descendants().filter(|d| d.is_text() && !note(d)).map(|d| d.text().unwrap_or("")).collect::<String>());
+    fn section_text(n: roxmltree::Node, out: &mut String, notes: &mut usize) {
+        match n.tag_name().name() {
+            "a" if n.attribute("type") == Some("note") => *notes += 1,
+            _ if n.is_text() => out.push_str(n.text().unwrap_or_default()),
+            "empty-line" => out.push_str("\n\n"),
+            _ => {
+                for child in n.children() {
+                    section_text(child, out, notes);
+                }
+                if matches!(n.tag_name().name(), "p" | "v" | "subtitle" | "text-author") {
                     out.push_str("\n\n");
                 }
-                "empty-line" => out.push_str("\n\n"),
-                _ => section_text(c, out),
             }
         }
     }
-    for body in root.children().filter(|c| c.tag_name().name() == "body" && c.attribute("name").is_none_or(|n| n != "notes" && n != "comments")) {
-        let sections: Vec<roxmltree::Node> = body.children().filter(|c| c.tag_name().name() == "section").collect();
-        if sections.is_empty() {
-            let mut text = String::new();
-            section_text(body, &mut text);
-            out.chapters.push(Chapter { title: String::new(), text, skip: None });
+    for body in root.children().filter(|c| c.tag_name().name() == "body"
+        && c.attribute("name").is_none_or(|n| !matches!(n.to_ascii_lowercase().as_str(), "notes" | "comments")))
+    {
+        let mut text = String::new();
+        for child in body.children().filter(|c| c.is_element()) {
+            check()?;
+            match child.tag_name().name() {
+                "title" => {}
+                "section" => {
+                    if !text.trim().is_empty() {
+                        out.chapters.push(Chapter { text: std::mem::take(&mut text), ..Default::default() });
+                    }
+                    let title = find(child, "title").map(|t| t.children().filter(|c| c.is_element())
+                        .map(xml_text).collect::<Vec<_>>().join(". ")).unwrap_or_default();
+                    let mut section = String::new();
+                    for inner in child.children().filter(|c| c.is_element() && c.tag_name().name() != "title") {
+                        section_text(inner, &mut section, &mut out.removed.notes);
+                    }
+                    out.chapters.push(Chapter { title, text: section, skip: None });
+                }
+                _ => section_text(child, &mut text, &mut out.removed.notes),
+            }
         }
-        for s in sections {
-            let title = find(s, "title").map(|t| t.children().filter(|c| c.is_element()).map(text_of).collect::<Vec<_>>().join(". ")).unwrap_or_default();
-            let mut text = String::new();
-            section_text(s, &mut text);
-            out.chapters.push(Chapter { title, text, skip: None });
+        if !text.trim().is_empty() {
+            out.chapters.push(Chapter { text, ..Default::default() });
         }
     }
     Ok(out)
@@ -521,6 +688,20 @@ mod tests {
     }
 
     #[test]
+    fn fb2_keeps_the_body_epigraph_and_nested_headings_without_note_bodies() {
+        let source = r#"<FictionBook>
+          <body><title><p>Книга</p></title><epigraph><p>Эпиграф.</p></epigraph>
+            <section><title><p>Глава 1</p></title><p>Слово<a type="note">[1]</a>.</p>
+            <section><title><p>В начале</p></title><p>Утром.</p></section></section>
+          </body><body name="Notes"><section><p>Содержимое сноски.</p></section></body>
+        </FictionBook>"#;
+        let book = parse("epigraph.fb2", source.as_bytes()).unwrap();
+        assert_eq!(book.chapters.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
+            ["Эпиграф.", "Слово.\n\nВ начале\n\nУтром."]);
+        assert_eq!(book.removed.notes, 1);
+    }
+
+    #[test]
     fn epub_chapters_follow_the_toc() {
         use rbook::epub::{Epub, EpubChapter};
         let dir = tempfile::tempdir().unwrap();
@@ -540,6 +721,27 @@ mod tests {
         let real: Vec<&Chapter> = b.chapters.iter().filter(|c| c.skip.is_none()).collect();
         assert_eq!(real.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), vec!["Начало", "Конец"]);
         assert!(real[0].text.contains("Жил-был кот.") && real[0].text.contains("Он спал."));
+    }
+
+    #[test]
+    fn epub_reads_xml_empty_titles_and_multiple_toc_targets_in_one_file() {
+        use std::io::Write;
+        let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, source) in [
+            ("mimetype", "application/epub+zip"),
+            ("META-INF/container.xml", r#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OPS/book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#),
+            ("OPS/book.opf", r#"<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">test-book</dc:identifier><dc:title>Книга</dc:title><dc:language>ru</dc:language></metadata><manifest><item id="text" href="chapter.xhtml" media-type="application/xhtml+xml"/><item id="toc" href="toc.ncx" media-type="application/x-dtbncx+xml"/></manifest><spine toc="toc"><itemref idref="text"/></spine></package>"#),
+            ("OPS/toc.ncx", r##"<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><head><meta name="dtb:uid" content="test-book"/></head><docTitle><text>Книга</text></docTitle><navMap><navPoint id="a" playOrder="1"><navLabel><text>Глава</text></navLabel><content src="chapter.xhtml#a"/></navPoint><navPoint id="b" playOrder="2"><navLabel><text>Эпилог</text></navLabel><content src="chapter.xhtml#%D0%B1"/></navPoint></navMap></ncx>"##),
+            ("OPS/chapter.xhtml", r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title/></head><body><span id="a"/><p>Текст главы<a epub:type="noteref">[1]</a>.</p><aside epub:type="footnote">Сноска.</aside><span id="б"/><p>Текст эпилога.</p></body></html>"#),
+        ] {
+            archive.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            archive.write_all(source.as_bytes()).unwrap();
+        }
+        let bytes = archive.finish().unwrap().into_inner();
+        let book = parse("fixture.fb2.epub", &bytes).unwrap();
+        assert_eq!(book.chapters.iter().map(|c| (c.title.as_str(), c.text.as_str())).collect::<Vec<_>>(),
+            [("Глава", "Текст главы."), ("Эпилог", "Текст эпилога.")]);
+        assert_eq!(book.removed.notes, 1);
     }
 
     #[test]

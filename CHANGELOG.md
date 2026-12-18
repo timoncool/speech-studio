@@ -6,6 +6,61 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+### Added
+
+- **Smoother transitions in Drama 3** let authors use the previous recording to voice a new take, match its pace within 8% and compare both versions with their neighbors before deciding. Playback starts with the lead-in. Accepting a match links future renders to the preceding block’s current take. Turn the link on or off in the block settings.
+- **Block delivery** — right-click a block to edit its delivery instructions, tone, expression tags, pauses, tempo and playback effect together.
+- **Continuous playback** follows the project order from the player or a row. It skips missing, hidden and outdated takes without starting synthesis.
+- **Custom Higgs voices from LoRA** can be merged offline in Settings → Models → Voice · TTS, through MCP (`higgs_lora_merge`) or with [voice-merge](docs/CUSTOM-VOICE-LORA.md). Choose Q8_0, Q6_K or Q4_K_M, track progress, cancel or apply the new model after completion. Speech Studio detects replaced weights and reports missing custom models.
+- **Voice previews** play the selected library sample directly from project and cast selectors.
+- **Voice pairing** ranks filtered library voices by pitch and timbre, with optional local Jev comparisons. Choose a close match or a complementary voice for dialogue and audition the results without generating speech.
+
+- **Number expansion** spells out numbers in selected blocks with one-step undo.
+- **Dictionary conflict recovery** preserves local drafts and lets the user explicitly keep the draft or load the server version.
+
+### Changed
+
+- **Studio Hub privacy** requires separate opt-ins for external news and anonymous statistics. Both start off, including on upgrade. Bundled news and GitHub updates remain available.
+
+### Fixed
+
+- **Linked Drama 3 blocks** follow the take selected by quality control, including retries. Projects keep valid links after voice renames and imports. Duplicating a block starts it without a link.
+- **Director and A/B comparisons** check the voice actually used for each recording and reject changed references. Both A/B takes are saved together. A vote leaves the project unchanged if applying it would affect other blocks. Unlink a block before approving an unrelated candidate.
+- **Playback and progress** follow the active job while others queue and skip outdated linked recordings after edits.
+- **Local synthesis** reconnects to audio.cpp after model changes, checks the selected Higgs weights and uses VoxCPM2 when chosen for a project. Cancelling a pending WAV response releases the shared server.
+- **Voice library edits** protect recordings, transcripts and word timings during trimming, cleaning, recognition and restoration. Saved recordings remain visible if optional processing fails. Voice pairing reads only the first 12 seconds of each recording.
+- **Privacy settings** report a failed telemetry save and stop sending when consent is withdrawn. Disabling external news clears cached items from the window.
+- **Automatic language detection in the director** keeps Chinese and English lines separate when matching a previous take or comparing pace. Mixed and unidentified scripts no longer count as a match.
+- **Voice comparisons** respect the voice and engine chosen for each side of an A/B test, even with a single project voice or a block reference. Similarity checks use the alternate recording’s own library voice.
+- **Project voicing** keeps the chosen take and review state when a selection changes during synthesis or quality checks. Continuous playback skips outdated audio after a failed render, including when started from the affected row. Progress survives intermediate takes and reconnects.
+- **Reference edits** preserve the recording, transcript, timings and voice card together on failure. Automatic transcription respects concurrent edits. Existing takes retain their ready status when the only difference is how the reference timestamp was recorded. The project list, editor and export use the same compatibility check.
+- **Recognition** reconnects to the current audio.cpp process for each request. Optional checks flag unsupported languages for listening and process trimmed audio in bounded batches.
+- **Chapter export** levels and checks each ACX file separately, aligns subtitles and timings with its own opening room tone, and keeps duplicate titles and temporary filenames from overwriting other chapters.
+- **Higgs LoRA merging** rejects replaced inputs and output files and accepts cancellation until the final commit begins.
+- **Studio Hub** keeps reporting disabled when an upgrade cannot save the telemetry opt-out.
+- **Chapter filenames** retain the chapter’s position in the book when exporting a single chapter with numbering enabled.
+- **ACX chapter export** accounts for quiet passages when setting the file’s average level and keeps block timestamps aligned with subtitles after the opening room tone.
+- **Mixed-language books** keep their audio and similarity checks when an optional transcript would require an unsupported language. The affected take is marked for listening. Explicit recognition still reports unsupported languages.
+- **Project voicing progress** reconnects after a window reload and shows the number of voiced blocks across the entire project, including takes with quality warnings.
+- **Continuous playback** now includes active takes with quality errors in the queue and on the timeline. The quality warning stays visible and listening does not trigger a retake.
+- **Quality checks on trimmed takes** now recognize speech and compare the voice only within the kept audio. Word times stay aligned with the original recording for edits and subtitles.
+- **Drama 3 directions** — punctuation in a direction could make the engine generate a stray syllable and a long pause before the first word. Excess silence at the edges of a generated phrase is capped before written pauses are added.
+- **Higgs LoRA settings** retain the running merge and its parameters when you reopen Settings. New merges default to the active installed quantization and explain invalid input.
+- **Voice model switching** waits for the current audio.cpp request on the same device. When live recognition holds that server, Smart Turn reports the conflict and ends the phrase on a pause.
+- **Narration settings** now invalidate outdated takes when the token limit, incremental seed, sampling precision or Supertonic speed and steps change. Unapproved takes made with these custom settings may need to be rendered again.
+- **Google speech** checks pronunciation dictionaries before sending paid requests and skips approved takes during a forced book render. Cloud voice rules now apply consistently to narration, take status and recognition checks.
+- **Book narration** checks only the requested block before rendering a take and reuses pronunciation rules while the dictionary stays unchanged.
+- **Drama 3** no longer counts the director’s instructions as spoken words when checking for cut-off speech.
+- **Large books** open, save and reopen after restoration without searching the entire book for every continuation. Project checks reuse the compiled dictionary. The editor lets you return to the project list while loading.
+- **MCP project saves** accept requests up to 64 MiB so a complete book can be sent back to the studio.
+- **Voice cleanup** keeps automatic reference selection on the cleaned recording. Preview and synthesis refresh after equal-size replacements, and stale cleanup jobs reject changed recordings.
+
+- **Drama 3** keeps parenthetical prose in narration and take checks while omitting recognized delivery cues.
+- **Block playback** stops after one block when continuous playback is off. “Listen from here” still plays the sequence.
+- **Diagnostics and exports** report the desktop version, including preview suffixes.
+
+- **Voice catalog updates** use the dataset revision returned by the server, with a pinned fallback and integrity-checked downloads.
+
 ## 0.6.0 — 2026-12-10
 
 ### Added

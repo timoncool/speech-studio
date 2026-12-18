@@ -2,11 +2,14 @@ mod api;
 mod export;
 mod jobs;
 mod live;
+#[cfg(test)]
+pub(crate) use live::turn_failure;
 mod project;
 mod recording;
 mod source;
 mod speakers;
 mod storage;
+pub(crate) use storage::save_if_recognition;
 mod transcript;
 mod watch;
 
@@ -17,7 +20,7 @@ pub(crate) use project::{Line, Word};
 pub(crate) use recording::{recording, stop_recording, stop_response as stop_recording_response};
 pub(crate) use source::{create_from_source, file_key, project_of_file, stem};
 pub(crate) use speakers::speakers_audio;
-pub(crate) use storage::{load, project_dir, save, source_path};
+pub(crate) use storage::{load, load_value_with_revision, project_dir, save, source_path};
 pub(crate) use transcript::export_transcript;
 
 pub(crate) mod http {

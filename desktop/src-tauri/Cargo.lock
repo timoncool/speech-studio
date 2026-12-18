@@ -24,7 +24,7 @@ version = "2.0.0"
 source = "git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30#7abecbd2af248395c2e968c978eb64ead89c3b30"
 dependencies = [
  "base64 0.23.1",
- "dub-core 2.0.0 (git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30)",
+ "dub-core",
  "dub-tcpp",
  "hound",
  "libc",
@@ -1626,7 +1626,7 @@ dependencies = [
  "acpp-server",
  "audioadapter",
  "audioadapter-buffers",
- "dub-core 2.0.0 (git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30)",
+ "dub-core",
  "dub-tcpp",
  "hound",
  "ort",
@@ -1645,7 +1645,7 @@ version = "2.0.0"
 source = "git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30#7abecbd2af248395c2e968c978eb64ead89c3b30"
 dependencies = [
  "ab_glyph",
- "dub-core 2.0.0 (git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30)",
+ "dub-core",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -1655,22 +1655,6 @@ dependencies = [
 name = "dub-core"
 version = "2.0.0"
 source = "git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30#7abecbd2af248395c2e968c978eb64ead89c3b30"
-dependencies = [
- "iced-x86",
- "libc",
- "num-bigint",
- "num2words2-core",
- "object",
- "ort",
- "regex",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "dub-core"
-version = "2.0.0"
-source = "git+https://github.com/timoncool/dub-studio?rev=c0cf76214fcc6faf36742fdbc115539dfce7e323#c0cf76214fcc6faf36742fdbc115539dfce7e323"
 dependencies = [
  "iced-x86",
  "libc",
@@ -1689,7 +1673,7 @@ version = "2.0.0"
 source = "git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30#7abecbd2af248395c2e968c978eb64ead89c3b30"
 dependencies = [
  "dub-asr",
- "dub-core 2.0.0 (git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30)",
+ "dub-core",
  "hound",
  "image",
  "ndarray",
@@ -1707,7 +1691,7 @@ source = "git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968
 dependencies = [
  "anyhow",
  "base64 0.23.1",
- "dub-core 2.0.0 (git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30)",
+ "dub-core",
  "hound",
  "http",
  "hyper-util",
@@ -1725,7 +1709,7 @@ name = "dub-sep"
 version = "2.0.0"
 source = "git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30#7abecbd2af248395c2e968c978eb64ead89c3b30"
 dependencies = [
- "dub-core 2.0.0 (git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30)",
+ "dub-core",
  "thiserror 2.0.21",
  "tracing",
  "windows-sys 0.61.2",
@@ -1745,7 +1729,7 @@ version = "2.0.0"
 source = "git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30#7abecbd2af248395c2e968c978eb64ead89c3b30"
 dependencies = [
  "base64 0.23.1",
- "dub-core 2.0.0 (git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30)",
+ "dub-core",
  "dub-llm",
  "hound",
  "regex",
@@ -2851,6 +2835,19 @@ name = "hashbrown"
 version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a9ee70c43aaf417c914396645a0fa852624801b24ebb7ae78fe8272889ac888"
+
+[[package]]
+name = "hashbrown"
+version = "0.16.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "841d1cc9bed7f9236f321df977030373f4a4163ae1a7dbfe1a51a2c1a51d9100"
+dependencies = [
+ "allocator-api2",
+ "equivalent",
+ "foldhash",
+ "serde",
+ "serde_core",
+]
 
 [[package]]
 name = "hashbrown"
@@ -5901,6 +5898,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
+name = "safetensors"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "675656c1eabb620b921efea4f9199f97fc86e36dd6ffd1fbbe48d0f59a4987f5"
+dependencies = [
+ "hashbrown 0.16.1",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "same-file"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6433,7 +6441,7 @@ dependencies = [
  "drama",
  "dub-asr",
  "dub-captions",
- "dub-core 2.0.0 (git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30)",
+ "dub-core",
  "dub-faces",
  "dub-llm",
  "dub-sep",
@@ -6457,6 +6465,7 @@ dependencies = [
  "mime_guess",
  "minisign-verify",
  "num-bigint",
+ "num2words2-core",
  "nvml-wrapper",
  "ort",
  "pdf-extract",
@@ -6496,6 +6505,7 @@ dependencies = [
  "unicode-normalization",
  "ureq",
  "uuid",
+ "voice-merge",
  "vs-providers",
  "windows-sys 0.61.2",
  "zip 9.9.0",
@@ -6546,7 +6556,7 @@ dependencies = [
 name = "speech-sys"
 version = "0.5.0"
 dependencies = [
- "dub-core 2.0.0 (git+https://github.com/timoncool/dub-studio?rev=c0cf76214fcc6faf36742fdbc115539dfce7e323)",
+ "dub-core",
  "libc",
  "nvml-wrapper",
  "serde",
@@ -6560,7 +6570,7 @@ name = "speech-text"
 version = "0.5.0"
 dependencies = [
  "blake3",
- "dub-core 2.0.0 (git+https://github.com/timoncool/dub-studio?rev=c0cf76214fcc6faf36742fdbc115539dfce7e323)",
+ "dub-core",
  "fancy-regex 0.20.2",
  "flate2",
  "fst",
@@ -8108,6 +8118,18 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "voice-merge"
+version = "0.5.0"
+dependencies = [
+ "half",
+ "rayon",
+ "safetensors",
+ "same-file",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

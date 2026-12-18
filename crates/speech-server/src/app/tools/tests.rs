@@ -1,4 +1,4 @@
-use super::*;
+﻿use super::*;
 
 #[tokio::test]
 async fn chat_batches_keep_the_same_tool_restrictions_and_stop_policy() {
@@ -90,6 +90,10 @@ fn route_of(pattern: &str, path: &str) -> bool {
 
 /// Routes an agent is not given, and why.
 const NOT_TOOLS: &[(&str, &str, &str)] = &[
+    ("POST", "/books/imports/{id}/cancel", "the window owns the operation ID for its book transfer"),
+    ("GET", "/projects/{pid}/director-review/audio/{token}", "audio/WAV response for the playback URLs returned by the director-review tools"),
+    ("POST", "/audio-tools/fish/batch", "the audio tool streams WAV payloads directly to the window for playback and saving"),
+    ("POST", "/audio-tools/jev", "the audio tool accepts an audio upload and streams decisions to the window"),
     (
         "GET",
         "/setup/catalogue",
@@ -328,14 +332,15 @@ fn every_guide_reads_and_every_prompt_takes_its_arguments() {
     }
     assert!(guides::guide("podcast").unwrap().contains("podcast scriptwriter"));
     assert!(guides::guide("audiobook").unwrap().contains("VERBATIM"));
+    let examples = json!({ "topic":"кофе по утрам", "path":"C:/books/war.epub", "pid":"example-project", "bid":"example-block" });
     for prompt in guides::prompts() {
         let name = prompt["name"].as_str().unwrap();
-        let text =
-            guides::prompt(name, &json!({ "topic": "кофе по утрам", "path": "C:/books/war.epub" })).unwrap_or_else(|| panic!("{name}"));
-        assert!(
-            text.contains("кофе по утрам") || text.contains("C:/books/war.epub"),
-            "{name} drops its argument"
-        );
+        let text = guides::prompt(name, &examples).unwrap_or_else(|| panic!("{name}"));
+        for argument in prompt["arguments"].as_array().unwrap().iter().filter(|argument| argument["required"] == true) {
+            let key = argument["name"].as_str().unwrap();
+            let sample = examples[key].as_str().unwrap_or_else(|| panic!("no test value for {name}.{key}"));
+            assert!(text.contains(sample), "{name} drops {key}");
+        }
     }
     assert!(resource("studio://guide/nothing").is_none());
 }
@@ -345,4 +350,96 @@ fn a_journal_line_names_what_the_agent_named() {
     assert_eq!(journal_target(&json!({ "pid": "abc", "name": " Глава 1 " })), "Глава 1");
     assert_eq!(journal_target(&json!({ "pid": "abc" })), "abc");
     assert_eq!(journal_target(&json!({})), "");
+}
+
+#[test]
+fn a_dictionary_read_comes_in_pages_and_names_where_the_next_starts() {
+    let entries: Vec<Value> = (0..500)
+        .map(|n| json!({ "id": format!("e{n}"), "find": format!("слово{n}"), "say": "x", "kind": "word" }))
+        .collect();
+    let value = json!({ "entries": entries });
+    let mut seen = Vec::new();
+    let mut from = 0u64;
+    loop {
+        let page = super::summaries::paged(&json!({ "from": from }), &value, "entries", None);
+        let shown = page["entries"].as_array().unwrap();
+        assert!(!shown.is_empty() && shown.len() < 500, "a page stops before the whole dictionary");
+        assert!(
+            serde_json::to_string_pretty(&page).unwrap().len() < LIMIT,
+            "a page is below the cut that would drop its structured part"
+        );
+        assert_eq!((page["total"].as_u64(), page["from"].as_u64()), (Some(500), Some(from)));
+        seen.extend(shown.iter().map(|entry| entry["id"].as_str().unwrap().to_string()));
+        let next = page["next"].as_u64().unwrap();
+        assert_eq!(next, from + shown.len() as u64);
+        if page["more"].as_bool() != Some(true) {
+            break;
+        }
+        from = next;
+    }
+    assert_eq!(seen.len(), 500, "every entry is read once over the pages");
+    assert_eq!((seen[0].as_str(), seen[499].as_str()), ("e0", "e499"));
+
+    let some = super::summaries::paged(&json!({ "from": 5, "limit": 2 }), &value, "entries", None);
+    let ids: Vec<&str> = some["entries"].as_array().unwrap().iter().map(|entry| entry["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["e5", "e6"]);
+    assert_eq!((some["next"].as_u64(), some["more"].as_bool()), (Some(7), Some(true)));
+    assert!(super::summaries::paged(&json!({ "limit": 0 }), &value, "entries", None)["error"].as_str().unwrap().contains("limit"));
+
+    let shaped = super::summaries::shape("project_dictionary_get", &json!({}), value.clone(), Some(7), None);
+    assert_eq!((shaped["total"].as_u64(), shaped["more"].as_bool()), (Some(500), Some(true)));
+    assert_eq!(shaped["entries"].as_array().unwrap().len(), shaped["next"].as_u64().unwrap() as usize);
+}
+
+
+#[test]
+fn a_dictionary_page_names_its_revision_and_the_save_carries_it_back() {
+    // a page names the revision it was read at; reading on and saving name it back to the route, where a mismatch is refused
+    let page = super::summaries::shape("project_dictionary_get", &json!({ "pid": "p1" }), json!({ "entries": [] }), Some(7), None);
+    assert_eq!(page["rev"].as_u64(), Some(7));
+    let global = super::summaries::shape("dictionary_get", &json!({}), json!({ "entries": [] }), None, Some("abc".into()));
+    assert_eq!(global["rev"].as_str(), Some("abc"));
+    let tool = |name: &str| super::tools().iter().find(|tool| tool.name == name).unwrap();
+    let read = (tool("project_dictionary_get").call)(&json!({ "pid": "p1", "rev": 7 })).unwrap();
+    assert_eq!(read.path, "/projects/p1/dictionary?from=0&limit=200&rev=7");
+    let chunk = (tool("project_dictionary_get").call)(&json!({ "pid": "p1", "entry_id": "large", "offset": 16384, "chunk_bytes": 4096, "rev": 7 })).unwrap();
+    assert_eq!(chunk.path, "/projects/p1/dictionary?entry_id=large&offset=16384&chunk_bytes=4096&rev=7");
+    let save = (tool("project_dictionary_set").call)(&json!({ "pid": "p1", "entries": [], "rev": 7 })).unwrap();
+    assert_eq!((save.method, save.path.as_str()), (Method::PUT, "/projects/p1/dictionary?rev=7"));
+    let global_read = (tool("dictionary_get").call)(&json!({ "rev": "abc" })).unwrap();
+    assert_eq!(global_read.path, "/dictionary?from=0&limit=200&rev=abc");
+    let global_chunk = (tool("dictionary_get").call)(&json!({ "entry_id": "large", "offset": 0, "rev": "abc" })).unwrap();
+    assert_eq!(global_chunk.path, "/dictionary?entry_id=large&offset=0&rev=abc");
+    let global_save = (tool("dictionary_set").call)(&json!({ "entries": [], "rev": "abc" })).unwrap();
+    assert_eq!(global_save.path, "/dictionary?rev=abc");
+}
+
+
+#[test]
+fn a_server_paged_dictionary_answer_is_not_sliced_a_second_time() {
+    let page = json!({ "entries": [{ "id": "e5" }, { "id": "e6" }], "total": 500, "from": 5, "next": 7, "more": true });
+    let shaped = super::summaries::shape("project_dictionary_get", &json!({ "from": 5, "limit": 2 }), page, Some(7), None);
+    let ids: Vec<_> = shaped["entries"].as_array().unwrap().iter().map(|entry| entry["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["e5", "e6"]);
+    assert_eq!((shaped["from"].as_u64(), shaped["next"].as_u64(), shaped["total"].as_u64()), (Some(5), Some(7), Some(500)));
+    assert_eq!(shaped["rev"].as_u64(), Some(7));
+}
+
+#[test]
+fn a_dictionary_chunk_passes_through_with_its_revision() {
+    let value = json!({ "entry_id": "large", "offset": 0, "next_offset": 10, "total_bytes": 20, "data_base64": "e30=", "complete": false });
+    let shaped = super::summaries::shape("dictionary_get", &json!({ "entry_id": "large" }), value, None, Some("token".into()));
+    assert_eq!(shaped["entry_id"], "large");
+    assert_eq!(shaped["next_offset"], 10);
+    assert_eq!(shaped["rev"], "token");
+}
+
+#[test]
+fn every_tool_route_uses_the_same_bounded_body_cap() {
+    for path in ["/dictionary", "/dictionary?rev=abc", "/projects/p1/dictionary", "/projects/p1/dictionary?rev=7"] {
+        assert_eq!(super::routing::reply_limit(path), super::routing::REPLY_LIMIT, "{path}");
+    }
+    for path in ["/projects/p1", "/dictionary/import", "/dictionary-counts", "/projects/p1/dictionary-counts", "/projects/p1/dictionary/try"] {
+        assert_eq!(super::routing::reply_limit(path), super::routing::REPLY_LIMIT, "{path}");
+    }
 }

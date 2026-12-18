@@ -6,9 +6,7 @@ use std::path::PathBuf;
 
 /// Корень моделей: env SPEECH_STUDIO_MODELS_ROOT, иначе <repo_root>/models.
 pub(crate) fn models_root(repo_root: &Path) -> PathBuf {
-    std::env::var("SPEECH_STUDIO_MODELS_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| repo_root.join("models"))
+    speech_setup::models_root(repo_root)
 }
 
 /// Linux: CUDA-библиотеки «Первого запуска» (models/higgs-engine) нужны и самому процессу — CUDA-провайдер

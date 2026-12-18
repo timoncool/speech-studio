@@ -124,12 +124,13 @@ fn tool_result(id: Value, text: String, structured: Option<Value>, error: bool) 
 }
 
 fn tool_json(id: Value, value: Value) -> Response {
-    let text = serde_json::to_string_pretty(&value).unwrap_or_default();
-    if text.len() > LIMIT {
-        tool_result(id, cut(text), None, false)
+    let pretty = serde_json::to_string_pretty(&value).unwrap_or_default();
+    let text = if pretty.len() > LIMIT {
+        cut(serde_json::to_string(&value).unwrap_or_default())
     } else {
-        tool_result(id, text, Some(value), false)
-    }
+        pretty
+    };
+    tool_result(id, text, Some(value), false)
 }
 
 /// The window's answer as a tool's: a picture it took as an image the agent sees, text as text,
@@ -294,7 +295,7 @@ pub async fn handle(headers: HeaderMap, body: axum::body::Bytes) -> Response {
 }
 
 /// What an agent is told when it connects.
-const INSTRUCTIONS: &str = "You drive Speech Studio on this computer: it voices text (Speech) and recognises speech and checks a voicing (Listening). Every tool runs the same code as a control of the studio, through the routes its window calls, and every change to projects, recordings, voices, models, keys and settings is written into its activity journal. Start with studio_status. Long work - voicing, export, recognition, downloads and link fetches - is a job: start it, then studio_wait with its job_id instead of polling. Look ids up instead of guessing them: voices_list, models_status, projects_list, url_fetches_list. Files on this computer are passed by path, and a sound a tool answers comes back as a file path. Before writing text for an engine read studio_guide: tags (each engine reads its own), podcast, audiobook. To work in front of the user, use the ui_* tools (ui_navigate opens speech or listening), editor_* for the open project and player_* to play it to the user; they need the window open, the rest works without it. studio_batch runs several tools in one call. The whole guide is the resource studio://skill (prompt 'studio'); prompts write_podcast and make_audiobook start those tasks.";
+const INSTRUCTIONS: &str = "You drive Speech Studio on this computer: it voices text (Speech) and recognises speech and checks a voicing (Listening). Every tool runs the same code as a control of the studio, through the routes its window calls, and every change to projects, recordings, voices, models, keys and settings is written into its activity journal. Start with studio_status. Long work - voicing, export, recognition, downloads and link fetches - is a job: start it, then studio_wait with its job_id instead of polling. Look ids up instead of guessing them: voices_list, models_status, projects_list, url_fetches_list. Files on this computer are passed by path, and a sound a tool answers comes back as a file path. For a custom Higgs voice, read studio_guide topic higgs-lora and use settings_get and settings_set for higgs_model. Before writing text for an engine read studio_guide: tags (each engine reads its own), podcast, audiobook. To work in front of the user, use the ui_* tools (ui_navigate opens speech or listening), editor_* for the open project and player_* to play it to the user; they need the window open, the rest works without it. studio_batch runs several tools in one call. The whole guide is the resource studio://skill (prompt 'studio'); prompts write_podcast and make_audiobook start those tasks.";
 
 #[cfg(test)]
 mod tests {
@@ -305,6 +306,27 @@ mod tests {
         let response = handle(HeaderMap::new(), body.to_string().into()).await;
         assert_eq!(response.status(), StatusCode::OK);
         serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 1 << 22).await.unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn long_tool_results_keep_complete_structured_json() {
+        let rows = json!({"current": vec![json!({"block":"реплика","timed":[["рассвет",0.25,0.67]]}); 700]});
+        assert!(serde_json::to_string_pretty(&rows).unwrap().len() > LIMIT);
+        assert!(serde_json::to_string(&rows).unwrap().len() <= LIMIT);
+        let long = json!({"baseline":{"notes":"рассвет".repeat(LIMIT / 4)}});
+        assert!(serde_json::to_string(&long).unwrap().len() > LIMIT);
+        for (value, text_fits) in [(rows, true), (long, false)] {
+            let response = tool_json(json!(7), value.clone());
+            let body = axum::body::to_bytes(response.into_body(), 1 << 22).await.unwrap();
+            let result: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(result["result"]["structuredContent"], value);
+            let text = result["result"]["content"][0]["text"].as_str().unwrap();
+            if text_fits {
+                assert_eq!(serde_json::from_str::<Value>(text).unwrap(), value);
+            } else {
+                assert!(text.contains("(cut:"));
+            }
+        }
     }
 
     #[tokio::test]
@@ -344,5 +366,44 @@ mod tests {
             json!({"type":"image","data":"YWJj","mimeType":"image/jpeg"})
         );
         assert_eq!(image["result"]["content"][1]["text"], "Screen");
+    }
+
+    #[tokio::test]
+    async fn higgs_lora_guide_is_discoverable_and_matches_the_offline_command() {
+        let uri = "studio://guide/higgs-lora";
+        let resources = request("resources/list", json!({})).await;
+        assert!(resources["result"]["resources"].as_array().unwrap().iter().any(|r| r["uri"] == uri));
+        let guide = request("resources/read", json!({"uri":uri})).await;
+        let text = guide["result"]["contents"][0]["text"].as_str().unwrap();
+        for term in ["--family higgs_tts", "voice-merge", "settings_set", "higgs_model", "settings_get", "none"] {
+            assert!(text.contains(term), "missing {term}");
+        }
+        let args = json!({"topic":"higgs-lora"});
+        let tool = request("tools/call", json!({"name":"studio_guide","arguments":args})).await;
+        assert_eq!(tool["result"]["content"][0]["text"], text);
+        let chat = crate::app::agent::chat_call("studio_guide", &args).await.unwrap();
+        assert_eq!(chat.text, text);
+    }
+
+    #[tokio::test]
+    async fn jev_clone_selection_can_be_discovered_and_defaults_to_a_recommendation() {
+        let name = "select_cloned_take_with_jev";
+        let uri = "studio://guide/jev-clone-selection";
+        let prompts = request("prompts/list", json!({})).await;
+        assert!(prompts["result"]["prompts"].as_array().unwrap().iter().any(|prompt| prompt["name"] == name));
+
+        let guide = request("resources/read", json!({"uri":uri})).await;
+        let text = guide["result"]["contents"][0]["text"].as_str().unwrap();
+        assert!(text.contains("block_director_pronunciation"));
+        assert!(text.contains("keep_reference"));
+        let tool = request("tools/call", json!({"name":"studio_guide","arguments":{"topic":"jev-clone-selection"}})).await;
+        assert_eq!(tool["result"]["content"][0]["text"], text);
+
+        for (apply, expected) in [(None, false), (Some("true"), true)] {
+            let prompt = request("prompts/get", json!({"name":name,"arguments":{"pid":"project","bid":"b10","takes":"2,3","apply":apply}})).await;
+            let prompt = prompt["result"]["messages"][0]["content"]["text"].as_str().unwrap();
+            let (_, parameters) = prompt.rsplit_once("parameters: ").unwrap();
+            assert_eq!(serde_json::from_str::<Value>(parameters).unwrap(), json!({"pid":"project","bid":"b10","takes":[2,3],"goal":"accent","apply":expected}));
+        }
     }
 }

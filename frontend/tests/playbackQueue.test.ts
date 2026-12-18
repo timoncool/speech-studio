@@ -1,11 +1,31 @@
 import { describe, expect, it } from "vitest";
-import { dropSkipped, pauseRemaining, playbackModel, queueMove, runCovers, skipTarget } from "../src/lib/playbackQueue";
+import { audibleHead, dropSkipped, handlePlaybackFailure, pauseRemaining, playbackModel, playableState, queueMove, runCovers, skipTarget } from "../src/lib/playbackQueue";
 import type { Block, BlockState } from "../src/lib/speech";
 
 const pending: BlockState = "pending";
 const ready: BlockState = "ready";
 
 describe("what the queue does with its head when nothing sounds", () => {
+  it("excludes the previous script after a failed render but retains approved ready takes", () => {
+    const status = { state: "failed", key: "B" } as const;
+    expect(playableState(status, null)).toBe(false);
+    expect(playableState(status, { key: "A" })).toBe(false);
+    expect(playableState(status, { key: "B" })).toBe(true);
+    expect(playableState({ state: "ready", key: "B" }, { key: "A" })).toBe(true);
+  });
+
+  it("skips newly missing or stale audio during playback of existing takes even while another job runs", () => {
+    for (const busy of [true, false]) {
+      expect(queueMove({ state: "ready", hasTake: true }, busy, true)).toBe("play");
+      expect(queueMove({ state: "ready", hasTake: false }, busy, true)).toBe("skip");
+      expect(queueMove({ state: "stale", hasTake: true }, busy, true)).toBe("skip");
+      expect(queueMove({ state: "failed", hasTake: true }, busy, true)).toBe("play");
+      expect(queueMove({ state: "failed", hasTake: false }, busy, true)).toBe("skip");
+      expect(queueMove({ state: "skipped", hasTake: true }, busy, true)).toBe("skip");
+      expect(queueMove({ state: "pending", hasTake: false }, busy, true)).toBe("skip");
+    }
+  });
+
   it("waits while a voicing run may still give the head its take, instead of leaving the queue with no timer", () => {
     // Regression: the queue used to look once and, with the block not voiced yet, neither move nor reschedule — a run
     // that finished a moment later never started the next block.
@@ -37,6 +57,15 @@ describe("the hidden heads of a queue", () => {
     expect(dropSkipped(["hidden", "gone"], skipped)).toEqual([]);
     expect(dropSkipped([], skipped)).toEqual([]);
   });
+
+  it("measures the pause to the head the queue will play or wait for, not to a later ready block", () => {
+    // The queue waits for a head that is still being voiced, so the pause after the block that played belongs to that
+    // head — a later ready block must not choose the pause by a different speaker.
+    const skipped = (id: string) => id === "hidden" || id === "gone";
+    expect(audibleHead(["hidden", "gone", "voicing", "ready"], skipped)).toBe("voicing");
+    expect(audibleHead(["hidden", "gone"], skipped)).toBeNull();
+    expect(audibleHead(["ready"], skipped)).toBe("ready");
+  });
 });
 
 describe("what is left of a pause between two blocks", () => {
@@ -65,10 +94,25 @@ describe("what is left of a pause between two blocks", () => {
   });
 });
 
+describe("playback failure ownership", () => {
+  it("stops the queue before reporting the active take failure", () => {
+    const player = {};
+    const events: unknown[] = [];
+    const error = new Error("decode failed");
+    handlePlaybackFailure(player, player, error, () => events.push("stop"), e => events.push(e));
+    expect(events).toEqual(["stop", error]);
+  });
+  it("ignores paused, superseded and stopped players", () => {
+    const player = {};
+    const unexpected = () => { throw new Error("stale callback changed playback"); };
+    handlePlaybackFailure(player, player, new DOMException("paused", "AbortError"), unexpected, unexpected);
+    handlePlaybackFailure(player, {}, new Error("late rejection"), unexpected, unexpected);
+    handlePlaybackFailure(player, null, new Error("already stopped"), unexpected, unexpected);
+  });
+});
+
 describe("the playback session's own model", () => {
   it("skips within the autoplay snapshot's order, not the editor's", () => {
-    // The run's snapshot holds b and c while the editor still lists a before b: Next/Previous must stay inside the run,
-    // not walk into a block the run's queue does not cover.
     const snapshotOrder = ["b", "c"];
     const editorOrder = ["a", "b", "c"];
     expect(skipTarget(snapshotOrder, "b", 1)).toBe("c");
@@ -96,20 +140,15 @@ const at = (id: string, review: Block["review"] = ""): Pick<Block, "id" | "revie
 
 describe("which blocks a voicing run covers", () => {
   it("covers every ready block a forced whole-project run re-voices", () => {
-    // "Voice all again" re-voices ready blocks: the ready block being voiced must show the stop action, so it is part of
-    // the run.
     expect(runCovers({ ids: null, forced: true }, at("b"), ready)).toBe(true);
     expect(runCovers({ ids: null, forced: true }, at("b"), pending)).toBe(true);
     expect(runCovers({ ids: null, forced: true }, at("b"), "skipped")).toBe(false);
   });
 
   it("leaves approved blocks out of a forced whole-project run", () => {
-    // The backend protects an approved take: the job does not voice that block, so its row must not offer the stop action
-    // for a run that will never touch it. An approval before voicing (pending block) does not stop the forced run.
     expect(runCovers({ ids: null, forced: true }, at("b", "approved"), ready)).toBe(false);
     expect(runCovers({ ids: null, forced: true }, at("b", "approved"), pending)).toBe(true);
     expect(runCovers({ ids: null, suffix: ["b"], forced: true }, at("b", "approved"), ready)).toBe(false);
-    // An explicit selection is the window's own choice and stays in the run.
     expect(runCovers({ ids: ["b"], forced: true }, at("b", "approved"), ready)).toBe(true);
   });
 
@@ -122,8 +161,6 @@ describe("which blocks a voicing run covers", () => {
   });
 
   it("covers only the requested suffix of a Listen-from-here run", () => {
-    // The backend's wanted() starts a from-run at its boundary: earlier blocks are not part of it, and only unvoiced
-    // blocks of the suffix are voiced unless the run is forced.
     const suffix = ["b", "c"];
     expect(runCovers({ ids: null, suffix }, at("b"), pending)).toBe(true);
     expect(runCovers({ ids: null, suffix }, at("b"), ready)).toBe(false);

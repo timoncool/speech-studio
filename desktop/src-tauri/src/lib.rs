@@ -73,6 +73,7 @@ fn open_talk_widget(app: tauri::AppHandle, url: tauri::Url) {
         }
         let for_close = app.clone();
         let built = WebviewWindowBuilder::new(&app, "widget", WebviewUrl::External(url))
+            .initialization_script(version_script())
             .title(speech_server::i18n::text("talk-widget-title", &[]))
             .inner_size(468.0, 120.0)
             .min_inner_size(360.0, 108.0)
@@ -528,7 +529,8 @@ pub fn run() {
                 "main",
                 WebviewUrl::External(url.parse().expect("валидный URL")),
             )
-            .title(format!("Speech Studio {}", app.package_info().version))
+            .initialization_script(version_script())
+            .title(format!("Speech Studio {}", service::app_version()))
             .inner_size(1600.0, 1040.0)
             .min_inner_size(1280.0, 800.0)
             .resizable(true)
@@ -578,4 +580,9 @@ pub fn run() {
             }
             _ => {}
         });
+}
+
+// Set this before the first React render, even when the web assets came from an older build.
+fn version_script() -> String {
+    format!("window.__SPEECH_STUDIO_VERSION__ = {};", serde_json::json!(service::app_version()))
 }

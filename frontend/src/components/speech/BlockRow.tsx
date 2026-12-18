@@ -2,16 +2,20 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { ArrowDown, ArrowUp, AudioLines, ChevronDown, Combine, Eye, EyeOff, GripVertical, Loader2, Pause, Pin, Play, Plus, RefreshCw, Scale, Scissors, SlidersHorizontal, SpellCheck, Square, Trash2, X } from "lucide-react";
-import { activeTake, cueTime, MARKERS, speechApi, VOICE_FX, withCase, type Block, type BlockState, type Marker, type QcCheck, type SpeechParams, type StressWord, type Take } from "../../lib/speech";
+import { activeTake, cueTime, MARKERS, speechApi, withCase, type Block, type BlockState, type Marker, type QcCheck, type SpeechParams, type StressWord, type Take } from "../../lib/speech";
 import { askCloneTerms } from "../../lib/cloudConsent";
 import { named } from "../../lib/a11y";
+import { cancelRowRelease, registerRowPanel, rowHoldsFocus, scheduleRowRelease } from "../../lib/rowRetention";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import VoicePicker from "./VoicePicker";
+import VoiceVariants, { type BlockVoiceVariants } from "./VoiceVariants";
+import { targetReferenceLanguage } from "../../lib/voices";
 import OwnParams from "./OwnParams";
 import { LANG_CHOICES } from "./langs";
 import EngineSelect from "./EngineSelect";
-import TagPalette, { type TagPlace } from "./TagPalette";
+import TagPalette from "./TagPalette";
+import BlockVoiceFx from "./BlockVoiceFx";
 import { useEngines } from "../../lib/engines";
 import PrepareView from "./PrepareView";
 import RefTrim from "../voices/RefTrim";
@@ -59,14 +63,16 @@ export type BlockActions = {
   focus: () => void;
   /** The user left this block: its row may leave the filter's view again. */
   release: () => void;
-  /** Uploads a clip as this block's own reference; its text is recognised, and with `keep` the clip itself becomes the block's take. */
+  /** Uploads a clip as this block's own reference, optionally keeping the recording as a take. */
   ownRef: (file: File, whole: boolean, keep: boolean) => Promise<void>;
   /** Opens the blind comparison of two engines on this block. */
   compare: () => void;
-  /** Voices again only the phrase selected in the block's text. */
-  fragment: () => void;
+  /** Opens the director's comparison with the last approved take. */
+  directorReview: () => void;
   /** Opens this block's actions menu at the pointer. */
   menu: (x: number, y: number) => void;
+  /** Voices again only the phrase selected in the block's text. */
+  fragment: () => void;
 };
 
 /** A/B of two takes: the button switches between the active take and the chosen one from the same moment. */
@@ -207,13 +213,6 @@ function RetakeNote({ take, busy, onRun }: { take: Take; busy: boolean; onRun: (
   );
 }
 
-/** Where the sentence holding `cursor` starts: after the last sentence end or line break before it, its tags kept. */
-function sentenceStart(value: string, cursor: number): number {
-  let start = 0;
-  for (const m of value.slice(0, cursor).matchAll(/[.!?…]+["»”)]*\s+|\n+/g)) start = (m.index ?? 0) + m[0].length;
-  return start;
-}
-
 export default function BlockRow({ pid, engine, projectEngine, projectLang, speakerEngine, voice, block, index, state, fit, rendering, playing, playingTake, playhead, simple, variants, inheritedParams, tint, stressing, doubts, selected, selecting, open, side, a, found = null, foundHere = false }: {
   /** The project search's pattern, highlighted in the text; foundHere: the block the search last went to. */
   found?: RegExp | null;
@@ -250,7 +249,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
   /** The sampling the block gets from its speaker or the project when it has none of its own. */
   inheritedParams: SpeechParams;
   /** The character's variants this block can speak with: its base voice, the voice it gets from its speaker, and each variant. */
-  variants: { base: string; inherited: string | null; list: { name: string; variant: string }[] } | null;
+  variants: BlockVoiceVariants | null;
   tint: string;
   a: BlockActions;
 }) {
@@ -259,59 +258,20 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
   const [howRead, setHowRead] = useState(false);
   const text = useRef<HTMLTextAreaElement>(null);
   // The panel is portaled to `side` on a wide screen: its controls are still this row's, and its focus boundary is the
-  // row's too.
-  const panelRef = useRef<HTMLDivElement | null>(null);
-  // A row that leaves on a pointer click stays drawn until that click lands, and one that regains focus must not be
-  // released by an older interaction: both go through this one pending release.
-  const pointerDown = useRef(false);
-  const pendingRelease = useRef<(() => void) | null>(null);
-  const releaseTimer = useRef<number | null>(null);
-  const cancelRelease = useCallback(() => {
-    if (pendingRelease.current) window.removeEventListener("pointerup", pendingRelease.current, true);
-    pendingRelease.current = null;
-    if (releaseTimer.current !== null) { window.clearTimeout(releaseTimer.current); releaseTimer.current = null; }
-  }, []);
-  useEffect(() => {
-    const down = () => { pointerDown.current = true; cancelRelease(); };
-    const up = () => { pointerDown.current = false; };
-    window.addEventListener("pointerdown", down, true);
-    window.addEventListener("pointerup", up, true);
-    return () => {
-      window.removeEventListener("pointerdown", down, true);
-      window.removeEventListener("pointerup", up, true);
-      cancelRelease();
-    };
-  }, [cancelRelease]);
+  // row's too. The editor checks that boundary when it gives a row up, so the panel's element is registered with it.
+  const panelEl = useRef<HTMLDivElement | null>(null);
+  const mountPanel = useCallback((el: HTMLDivElement | null) => {
+    panelEl.current = el;
+    registerRowPanel(block.id, el);
+  }, [block.id]);
   const take = activeTake(block);
   const sounding = (playingTake != null ? block.takes.find((tk) => tk.n === playingTake) : null) ?? take;
   const reading = useSpokenWord(playhead, block.text, sounding, playing);
-  const insertTag = (tag: string, place: TagPlace) => {
-    const el = text.current;
-    const value = el?.value ?? block.text;
-    const cursor = el?.selectionStart ?? value.length;
-    const at = place === "sentence" ? sentenceStart(value, cursor) : cursor;
-    const before = value.slice(0, at);
-    const after = value.slice(at).trimStart();
-    const gap = before && !/\s$/.test(before) ? " " : "";
-    a.setText(place === "inline" ? `${before}${gap}${tag} ${after}`.trimEnd() : `${before}${gap}${tag}${after}`);
-  };
-  const wrapTag = (open: string, close: string) => {
-    const el = text.current;
-    const value = el?.value ?? block.text;
-    const from = el?.selectionStart ?? value.length;
-    const to = el?.selectionEnd ?? from;
-    a.setText(`${value.slice(0, from)}${open}${value.slice(from, to)}${close}${value.slice(to)}`);
-  };
-  const rateTag = (tag: string) => {
-    const el = text.current;
-    if (el && el.selectionEnd > el.selectionStart && tag !== "[rate:1]") wrapTag(tag, "[rate:1]");
-    else insertTag(tag, "inline");
-  };
   const caps = useEngines()?.find((e) => e.id === engine);
   const shown: BlockState | "rendering" = rendering ? "rendering" : state;
   const icon = "p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-30";
   const panel = (
-    <div ref={panelRef} data-mcp-row={side ? `panel of block ${index + 1} ${block.speaker || "-"}` : undefined} className={`@container space-y-2 ${side ? "p-3" : "mx-2 mb-2 sm:ml-[10.25rem] rounded-lg bg-[var(--color-surface-2)]/60 border border-[var(--color-border)] p-2.5"}`}>
+    <div ref={mountPanel} data-mcp-row={side ? `panel of block ${index + 1} ${block.speaker || "-"}` : undefined} className={`@container space-y-2 ${side ? "p-3" : "mx-2 mb-2 sm:ml-[10.25rem] rounded-lg bg-[var(--color-surface-2)]/60 border border-[var(--color-border)] p-2.5"}`}>
       {side && (
         <div className="flex items-center gap-2 pb-1 border-b border-[var(--color-border)]">
           <span className="text-[12px] tabnum text-[var(--color-muted)]">{t("speech.blockN", { n: index + 1 })}</span>
@@ -336,14 +296,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
             {LANG_CHOICES.filter((l) => l !== "auto").map((l) => <option key={l} value={l}>{l.toUpperCase()}</option>)}
           </select>
         </label>
-        <label className="text-[11px] text-[var(--color-muted)]">{t("speech.voiceFx")} <Hint text={t("hint.voiceFx")} />
-          <select value={block.fx ?? ""} onChange={(e) => a.patch({ fx: e.target.value })} aria-label={t("speech.voiceFx")}
-            className="mt-1 w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]">
-            <option value="">{t("speech.voiceFxAsSpeaker")}</option>
-            <option value="none">{t("speech.voiceFx_none")}</option>
-            {VOICE_FX.map((f) => <option key={f} value={f}>{t(`speech.voiceFx_${f}`)}</option>)}
-          </select>
-        </label>
+        <BlockVoiceFx value={block.fx} onChange={(fx) => a.patch({ fx })} />
         <label className="text-[11px] text-[var(--color-muted)]">{t("speech.pauseAfter")} <Hint text={t("hint.pauseAfter")} />
           <input type="number" step={50} min={-2000} max={10000} value={block.pause_ms ?? ""} placeholder={t("speech.pauseAuto")}
             onChange={(e) => a.patch({ pause_ms: e.target.value === "" ? null : Math.max(-2000, Math.min(10000, Number(e.target.value))) })}
@@ -360,18 +313,8 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
               className={`p-1 rounded-md ${block.pinned != null && block.pinned === block.active ? "text-[var(--color-accent)]" : "text-[var(--color-muted)]"} hover:text-[var(--color-text)] disabled:opacity-30`} {...named(t("speech.pinTake"))}><Pin size={13} /></button>
           </div>
         </label>
-        {variants && (
-          <div role="radiogroup" aria-label={t("speech.voiceVariant")} className="col-span-full flex flex-wrap items-center gap-1 text-[11px]">
-            <span className="text-[var(--color-muted)] mr-1">{t("speech.voiceVariant")} <Hint text={t("hint.voiceVariant")} /></span>
-            {[{ name: variants.base, variant: t("speech.variantBase") }, ...variants.list].map((v) => {
-              const on = voice === v.name;
-              return (
-                <button key={v.name} role="radio" aria-checked={on} onClick={() => a.patch({ voice: v.name === variants.inherited ? null : v.name })}
-                  className={`px-2 py-0.5 rounded-md border ${on ? "border-[var(--color-accent)] text-[var(--color-text)]" : "border-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}>{v.variant}</button>
-              );
-            })}
-          </div>
-        )}
+        {variants && caps?.clone !== "none" && <VoiceVariants choices={variants} voice={voice} language={targetReferenceLanguage(block.lang, projectLang)}
+          hasOwnReference={!!block.match_previous || !!block.own_ref?.file} needsTranscript={!!caps?.ref_text_required} onSelect={(name) => a.patch({ voice: name })} />}
         {!simple && (
           <div className="col-span-full">
             <OwnParams engine={engine} value={block.params} inherited={inheritedParams} label={t("speech.ownParamsBlock")} onChange={(v) => a.patch({ params: v })} />
@@ -380,7 +323,12 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         {block.takes.length > 1 && take && <TakeCompare block={block} active={take.n} playingTake={playingTake} onAB={a.ab} />}
         {!simple && (
           <div className="col-span-full">
-            <Tip text={t("ab.hint")}><button onClick={a.compare} disabled={!block.text.trim()} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40"><Scale size={13} />{t("ab.open")}</button></Tip>
+            <div className="flex flex-wrap gap-1.5">
+              <Tip text={t("ab.hint")}><button onClick={a.compare} disabled={!block.text.trim()} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40"><Scale size={13} />{t("ab.open")}</button></Tip>
+              <Tip text={t("hint.directorOpenCompare")}><button onClick={a.directorReview} disabled={!block.text.trim()} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40"><Scale size={13} />{t("directorReview.openCompare")}</button></Tip>
+              {block.approved_take != null && <span className="self-center text-[11px] text-[var(--color-muted)]">{t("directorReview.referenceTake", { n: block.approved_take })}</span>}
+              {(block.approved_take != null || (block.review === "approved" && block.active != null)) && <button title={t("hint.directorClearApproval")} onClick={() => a.patch({ approved_take: null, review: "" })} className="self-center text-[11px] text-[var(--color-muted)] hover:text-[var(--color-warn)]">{t("directorReview.clearApproval")}</button>}
+            </div>
           </div>
         )}
       </div>
@@ -413,7 +361,14 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         ))}
       </div>
       <WordNoteField block={block} a={a} text={text} />
-      <OwnRefField block={block} a={a} />
+      {(engine === "drama3" || block.match_previous) && (
+        <label className="flex items-center gap-1.5 text-xs">
+          <input type="checkbox" className="accent-[var(--color-accent)]" checked={!!block.match_previous}
+            onChange={(e) => a.patch({ match_previous: e.target.checked })} />
+          {t("directorReview.followPrevious")} <Hint text={t("directorReview.followPreviousHint")} />
+        </label>
+      )}
+      {!block.match_previous && <OwnRefField block={block} a={a} />}
       {take && (
         <details className="rounded-md border border-[var(--color-border)] px-2 py-1.5">
           <summary className="cursor-pointer text-[11px] text-[var(--color-muted)]">{take.cut ? t("speech.takeEdgesSet", { n: take.n, a: take.cut[0].toFixed(1), z: take.cut[1].toFixed(1) }) : t("speech.takeEdges", { n: take.n })} <Hint text={t("hint.takeEdges")} /></summary>
@@ -430,7 +385,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
       </details>
       <details className="rounded-md border border-[var(--color-border)] px-2 py-1.5">
         <summary className="cursor-pointer text-[11px] text-[var(--color-muted)]">{t("speech.tagsTitle")} <Hint text={t("hint.tags")} /></summary>
-        <div className="mt-2"><TagPalette engine={engine} onInsert={insertTag} onWrap={wrapTag} onRate={rateTag} /></div>
+        <div className="mt-2"><TagPalette engine={engine} input={text} onChange={a.setText} /></div>
       </details>
       </>}
       <div className="flex flex-wrap gap-1">
@@ -449,7 +404,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
     </div>
   );
   return (
-    <li id={`block-${block.id}`} ref={setNodeRef} onFocus={() => { cancelRelease(); a.focus(); }}
+    <li id={`block-${block.id}`} ref={setNodeRef} onFocus={() => { cancelRowRelease(block.id); a.focus(); }}
       onMouseDown={(e) => {
         // A Shift-click takes a range of rows: without this the browser selects the text from the previous click to
         // this one first, and that selection would swallow the range gesture before the click handler sees it.
@@ -460,17 +415,10 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         const to = e.relatedTarget as Node | null;
         // Focus moving inside the portaled panel has not left this block: the panel is drawn in `side`, outside the
         // row's own subtree, so its controls are checked against the panel itself.
-        if (to && (e.currentTarget.contains(to) || panelRef.current?.contains(to))) return;
-        // A pointer press takes the focus before its click lands: the row stays until the click completes (no fixed
-        // deadline a held press can outrun), while a keyboard move has no click to protect and leaves at once.
-        cancelRelease();
-        if (!pointerDown.current) { a.release(); return; }
-        const release = () => {
-          cancelRelease();
-          releaseTimer.current = window.setTimeout(() => { releaseTimer.current = null; a.release(); }, 0);
-        };
-        pendingRelease.current = release;
-        window.addEventListener("pointerup", release, true);
+        if (to && (e.currentTarget.contains(to) || panelEl.current?.contains(to))) return;
+        scheduleRowRelease(block.id, () => {
+          if (!panelEl.current && !rowHoldsFocus(block.id)) a.release();
+        });
       }}
       onClick={(e) => {
         // A click on the row's own empty space selects it; Ctrl or Cmd adds or drops it from the selection, Shift
@@ -479,8 +427,20 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         const target = e.target as HTMLElement;
         // The open side panel is portaled out of the row's DOM but its clicks still bubble through React: a control
         // inside it (the close button included) must not re-enter the row's focus-retention path.
-        if (panelRef.current?.contains(target)) return;
-        if (target.closest(ROW_CONTROLS)) { a.focus(); return; }
+        if (panelEl.current?.contains(target)) return;
+        if (target.closest(ROW_CONTROLS)) {
+          a.focus();
+          // A control that removes itself on its click — a cue or a word note taken off, a stress choice that settles
+          // its word — takes the row's focus with it and its unmount emits no blur: the row would stay retained with
+          // nothing focused in it. The release goes through the shared pointer-completion lifecycle, so a new press
+          // suspends it instead of unmounting the row before that press's click lands; once the click has committed, the
+          // row gives its retention up unless the focus survives in the row, in its portaled panel, or the panel is open.
+          scheduleRowRelease(block.id, () => {
+            if (panelEl.current || rowHoldsFocus(block.id)) return;
+            a.release();
+          });
+          return;
+        }
         const picked = window.getSelection();
         if (picked && !picked.isCollapsed && picked.toString().trim()) { a.focus(); return; }
         a.select(e.shiftKey, e.ctrlKey || e.metaKey);

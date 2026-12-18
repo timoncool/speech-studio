@@ -110,7 +110,7 @@ fn persist(path: &Path, state: &PersistentState) -> std::io::Result<()> {
 
 impl Downloads {
     pub fn open(repo_root: &Path) -> Self {
-        let state_path = repo_root.join("models").join(".setup-download.json");
+        let state_path = crate::app::models_root(repo_root).join(".setup-download.json");
         let mut state: PersistentState = match std::fs::read_to_string(&state_path) {
             Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
                 tracing::warn!("{} is unreadable ({e}); the previous download is forgotten", state_path.display());
@@ -148,11 +148,7 @@ impl Downloads {
     /// Запустить закачку компонентов своим потоком. Вторая, пока идёт первая, — отказ «busy»; нехватка места
     /// на томе моделей — отказ «disk_space» до первого байта.
     pub fn start(&self, ids: Vec<String>) -> Result<DownloadJob, DlError> {
-        let known: Vec<String> = setup::manifest()
-            .iter()
-            .filter(|c| c.delivery == setup::Delivery::Download && ids.iter().any(|x| x == c.id))
-            .map(|c| c.id.to_string())
-            .collect();
+        let known = super::engine_setup::download_plan(&self.inner.repo_root, &ids)?;
         if known.is_empty() {
             return Err(DlError::new("nothing_to_download", t!("downloads-nothing-to-download")));
         }

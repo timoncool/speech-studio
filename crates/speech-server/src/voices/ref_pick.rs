@@ -66,11 +66,23 @@ fn clipping(samples: &[f32], sr: u32, start: f64, end: f64) -> f64 {
 
 /// Куски рефа длиной от `min_len` до `max_len` секунд, лучший первым, не больше `limit`, без сильных перекрытий.
 pub fn candidates(words: &[Word], samples: &[f32], sr: u32, min_len: f64, max_len: f64, limit: usize) -> Vec<Candidate> {
-    let n = words.len();
-    if n == 0 || sr == 0 {
+    find_candidates(words, samples, sr, min_len, max_len, limit, false)
+}
+
+pub(super) fn bounded_candidates(words: &[Word], samples: &[f32], sr: u32, min_len: f64, max_len: f64, limit: usize) -> Vec<Candidate> {
+    find_candidates(words, samples, sr, min_len, max_len, limit, true)
+}
+
+fn find_candidates(words: &[Word], samples: &[f32], sr: u32, min_len: f64, max_len: f64, limit: usize, bound_padding: bool) -> Vec<Candidate> {
+    if sr == 0 || limit == 0 {
         return Vec::new();
     }
     let total = samples.len() as f64 / sr as f64;
+    let mut words: Vec<_> = words.iter().filter(|word| {
+        word.start >= 0.0 && word.end > word.start && word.end <= total && !word.word.trim().is_empty()
+    }).collect();
+    words.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let n = words.len();
     let gap_before = |i: usize| if i == 0 { words[0].start } else { (words[i].start - words[i - 1].end).max(0.0) };
     let gap_after = |j: usize| if j + 1 == n { (total - words[j].end).max(0.0) } else { (words[j + 1].start - words[j].end).max(0.0) };
     let sentence_end = |j: usize| words[j].word.trim_end().ends_with(['.', '!', '?', '…', ';', ':']);
@@ -83,8 +95,11 @@ pub fn candidates(words: &[Word], samples: &[f32], sr: u32, min_len: f64, max_le
             .filter(|&j| words[j].end - words[i].start >= min_len)
             .last();
         let Some(j) = best_end else { continue };
-        let start = (words[i].start - (gap_before(i) / 2.0).min(0.15)).max(0.0);
-        let end = (words[j].end + (gap_after(j) / 2.0).min(0.2)).min(total.max(words[j].end));
+        let padding = if bound_padding { (max_len - (words[j].end - words[i].start)).max(0.0) } else { f64::INFINITY };
+        let lead = (gap_before(i) / 2.0).min(0.15).min(padding);
+        let tail = (gap_after(j) / 2.0).min(0.2).min(padding - lead);
+        let start = words[i].start - lead;
+        let end = words[j].end + tail;
         let max_pause = (i + 1..=j).map(|k| (words[k].start - words[k - 1].end).max(0.0)).fold(0.0, f64::max);
         let snr = snr_db(samples, sr, start, end);
         let clip = clipping(samples, sr, start, end);
@@ -170,6 +185,8 @@ mod tests {
         }
         assert!(c[0].duration > 9.0, "the best fills the limit: {:?}", c[0]);
         assert!(c[0].text.starts_with("w0"));
+        let bounded = bounded_candidates(&words, &x, sr, 4.0, 12.0, 5);
+        assert!(bounded.iter().all(|piece| piece.duration <= 12.0 + 1e-9));
     }
 
     #[test]
