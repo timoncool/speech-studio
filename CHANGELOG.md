@@ -6,6 +6,10 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+### Fixed
+
+- **The first sound after launch no longer waits about 5 seconds on Linux (AppImage)**: the AppImage is mounted at a new path on every start, so GStreamer took all its bundled plugins for new and rebuilt its registry when the first audio played. The plugins now keep one path and the registry is kept between launches.
+
 ## 0.6.0 — 2026-12-10
 
 ### Added
