@@ -6,6 +6,10 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+### Fixed
+
+- **Slow scrolling and lag on Linux Wayland sessions.** The window now runs through XWayland by default, which scrolls a long project list about three times faster than native Wayland with a fractional display scale. Set `GDK_BACKEND=wayland` to keep native Wayland.
+
 ## 0.6.0 — 2026-12-10
 
 ### Added
