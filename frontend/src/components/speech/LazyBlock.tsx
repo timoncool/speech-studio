@@ -40,6 +40,9 @@ export default function LazyBlock({ id, chars, keep, label, children }: { id: st
     if (!el) return;
     if (shown && !keep) learnRow(chars, el.offsetHeight);
     return watch(el, (isNear, element) => {
+      // Drawing the row replaces this element, and the observer still reports the removed one as out of sight before the
+      // cleanup unobserves it: taken for the row leaving, that would take the row away again, in a loop.
+      if (!element.isConnected) return;
       if (!isNear) {
         if (element.contains(document.activeElement)) return;
         setHeight((element as HTMLElement).offsetHeight);
