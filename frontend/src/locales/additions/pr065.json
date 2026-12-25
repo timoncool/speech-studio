@@ -1,0 +1,38 @@
+{
+  "en": {
+    "voices": {
+      "catalogChanged": "The catalog has changed. Review the list and select the voices again.",
+      "catalogPinned": "The latest catalog is unavailable. You're seeing the pinned version."
+    }
+  },
+  "ru": {
+    "voices": {
+      "catalogChanged": "Каталог изменился. Проверьте список и заново выберите голоса.",
+      "catalogPinned": "Актуальная версия каталога недоступна. Показана закреплённая версия."
+    }
+  },
+  "zh": {
+    "voices": {
+      "catalogChanged": "语音目录已更新。请检查列表并重新选择语音。",
+      "catalogPinned": "无法获取最新版语音目录。当前显示的是已固定的版本。"
+    }
+  },
+  "es": {
+    "voices": {
+      "catalogChanged": "El catálogo ha cambiado. Revisa la lista y vuelve a seleccionar las voces.",
+      "catalogPinned": "La última versión del catálogo no está disponible. Se muestra la versión fijada."
+    }
+  },
+  "pt": {
+    "voices": {
+      "catalogChanged": "O catálogo mudou. Confira a lista e selecione as vozes novamente.",
+      "catalogPinned": "A versão mais recente do catálogo não está disponível. A versão fixada está sendo exibida."
+    }
+  },
+  "fr": {
+    "voices": {
+      "catalogChanged": "Le catalogue a changé. Vérifiez la liste et sélectionnez à nouveau les voix.",
+      "catalogPinned": "La dernière version du catalogue est indisponible. La version épinglée s’affiche à la place."
+    }
+  }
+}

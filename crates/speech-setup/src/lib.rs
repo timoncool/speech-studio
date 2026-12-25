@@ -1692,13 +1692,15 @@ pub fn manifest() -> Vec<Component> {
             purpose: t!("setup-comp-vcruntime-purpose"),
             requirement: Requirement::Required,
             delivery: Delivery::Bundled,
-            size: 1_120_664,
+            size: 1_187_464,
             files: &[],
             // MSVCP140_1.dll импортирует onnxruntime 1.31 (ASR/диаризация/OCR на CPU) — без него на машине без
             // VC++ Redistributable рантайм не грузится (scripts/check-dll-imports.ps1).
+            // onnxruntime_providers_cuda.dll напрямую импортирует MSVCP140_ATOMIC_WAIT.dll.
             markers: &[
                 Marker { rel: "models/higgs-engine/MSVCP140.dll", expect: 0 },
                 Marker { rel: "models/higgs-engine/MSVCP140_1.dll", expect: 0 },
+                Marker { rel: "models/higgs-engine/MSVCP140_ATOMIC_WAIT.dll", expect: 0 },
                 Marker { rel: "models/higgs-engine/VCRUNTIME140.dll", expect: 0 },
                 Marker { rel: "models/higgs-engine/VCRUNTIME140_1.dll", expect: 0 },
                 Marker { rel: "models/higgs-engine/VCOMP140.DLL", expect: 0 },
@@ -4386,6 +4388,44 @@ mod tests {
         assert_eq!(st.detail, None, "весь комплект рядом с движком");
         std::fs::remove_dir_all(&root).ok();
         std::fs::remove_dir_all(&system).ok();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_bundled_vc_set_includes_atomic_wait() {
+        const ATOMIC_WAIT: &str = "models/higgs-engine/MSVCP140_ATOMIC_WAIT.dll";
+        let mut runtimes = manifest().into_iter().filter(|c| c.id == "vcruntime");
+        let vc = runtimes.next().unwrap();
+        assert!(runtimes.next().is_none());
+        assert_eq!(vc.requirement, Requirement::Required);
+        assert_eq!(vc.delivery, Delivery::Bundled);
+        assert_eq!(vc.size, 1_187_464);
+        assert!(vc.files.is_empty());
+        assert!(vc.external_url.is_none());
+
+        assert_eq!(vc.markers.len(), 6);
+        let mut seen = std::collections::HashSet::new();
+        for marker in vc.markers {
+            assert_eq!(Path::new(marker.rel).parent(), Some(Path::new("models/higgs-engine")));
+            assert_eq!(marker.expect, 0);
+            assert!(seen.insert(marker.rel.to_ascii_lowercase()), "{}", marker.rel);
+        }
+
+        let root = temp_root("vcrt-atomic-wait");
+        for marker in vc.markers {
+            if marker.rel != ATOMIC_WAIT {
+                sized(&root.join(marker.rel), 10);
+            }
+        }
+        let incomplete = status_with_system_dir(&root, &vc, None);
+        sized(&root.join(ATOMIC_WAIT), 10);
+        let complete = status_with_system_dir(&root, &vc, None);
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert!(!incomplete.installed);
+        assert_eq!(incomplete.missing, [ATOMIC_WAIT]);
+        assert!(complete.installed, "{:?}", complete.missing);
+        assert!(complete.missing.is_empty());
     }
 
     #[test]

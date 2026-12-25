@@ -1,0 +1,44 @@
+{
+  "en": {
+    "hub": {
+      "newsCheckbox": "Get studio news online",
+      "saveFailed": "Couldn't save the settings. Try again.",
+      "consentUnavailable": "Settings are unavailable. Statistics and online news are turned off."
+    }
+  },
+  "ru": {
+    "hub": {
+      "newsCheckbox": "Получать новости студии из интернета",
+      "saveFailed": "Не удалось сохранить настройки. Повторите попытку.",
+      "consentUnavailable": "Настройки недоступны. Статистика и новости из интернета выключены."
+    }
+  },
+  "zh": {
+    "hub": {
+      "newsCheckbox": "从互联网获取工作室新闻",
+      "saveFailed": "无法保存设置。请重试。",
+      "consentUnavailable": "设置不可用。统计功能和在线新闻均已关闭。"
+    }
+  },
+  "es": {
+    "hub": {
+      "newsCheckbox": "Recibir noticias del estudio por internet",
+      "saveFailed": "No se ha podido guardar la configuración. Vuelve a intentarlo.",
+      "consentUnavailable": "La configuración no está disponible. Las estadísticas y las noticias en línea están desactivadas."
+    }
+  },
+  "pt": {
+    "hub": {
+      "newsCheckbox": "Receber notícias do estúdio pela internet",
+      "saveFailed": "Não foi possível salvar as configurações. Tente novamente.",
+      "consentUnavailable": "As configurações estão indisponíveis. As estatísticas e as notícias pela internet estão desativadas."
+    }
+  },
+  "fr": {
+    "hub": {
+      "newsCheckbox": "Recevoir les actualités du studio via Internet",
+      "saveFailed": "Impossible d’enregistrer les paramètres. Réessayez.",
+      "consentUnavailable": "Les paramètres sont indisponibles. Les statistiques et les actualités en ligne sont désactivées."
+    }
+  }
+}

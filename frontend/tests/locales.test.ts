@@ -1,26 +1,25 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { bundles } from "../src/locales/additions";
 import { SAME_AS_EN } from "./i18nAllowlist";
 
 const LANGS = ["en", "ru", "zh", "es", "pt", "fr"] as const;
 type Lang = (typeof LANGS)[number];
 const LOCALES_DIR = join(import.meta.dirname, "..", "src", "locales");
 
-type Json = string | Json[] | { [k: string]: Json };
-
-const load = (lang: Lang): Record<string, string> => {
+const flatten = (tree: unknown): Record<string, string> => {
   const flat: Record<string, string> = {};
-  const walk = (node: Json, path: string) => {
+  const walk = (node: unknown, path: string) => {
     if (typeof node === "string") flat[path] = node;
     else if (Array.isArray(node)) node.forEach((v, i) => walk(v, `${path}[${i}]`));
-    else for (const [k, v] of Object.entries(node)) walk(v, path ? `${path}.${k}` : k);
+    else if (node && typeof node === "object") {
+      for (const [k, v] of Object.entries(node)) walk(v, path ? `${path}.${k}` : k);
+    } else throw new Error(`Invalid translation at ${path}`);
   };
-  walk(JSON.parse(readFileSync(join(LOCALES_DIR, `${lang}.json`), "utf8")) as Json, "");
+  walk(tree, "");
   return flat;
 };
-
-const BUNDLES = Object.fromEntries(LANGS.map((l) => [l, load(l)])) as Record<Lang, Record<string, string>>;
 
 const PLURAL = /^(.*)_(zero|one|two|few|many|other)$/;
 const isPlural = (key: string) => PLURAL.test(key);
@@ -37,10 +36,15 @@ const CYRILLIC = /[Ѐ-ӿ]/;
 // The Russian letter ё is the name of a feature (stress and ё marking) and is quoted as is in every language.
 const foreignText = (v: string) => v.replace(/ё/g, "");
 
-const en = BUNDLES.en;
 const others = LANGS.filter((l) => l !== "en");
 
-describe("locales", () => {
+describe.each(["base", "assembled"])("locales: %s", (source) => {
+  const BUNDLES = Object.fromEntries(LANGS.map((lang) => {
+    const tree = source === "base" ? JSON.parse(readFileSync(join(LOCALES_DIR, `${lang}.json`), "utf8")) : bundles[lang];
+    return [lang, flatten(tree)];
+  })) as Record<Lang, Record<string, string>>;
+  const en = BUNDLES.en;
+
   for (const lang of LANGS) {
     const b = BUNDLES[lang];
 
