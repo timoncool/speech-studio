@@ -256,6 +256,22 @@ export function maskSecret(cloned: Node): void {
   if (cloned instanceof HTMLInputElement && cloned.hasAttribute(SECRET)) cloned.setAttribute("type", "password");
 }
 
+function prepareScreenshot(cloned: Node): void {
+  if (!(cloned instanceof Element)) return;
+  showChosenOptions(cloned);
+  // Per-node hooks can run before the secret's text children have been cloned.
+  const marked = Array.from(cloned.querySelectorAll(`[${SECRET}]`));
+  if (cloned.hasAttribute(SECRET)) marked.unshift(cloned);
+  for (const element of marked) {
+    element.replaceChildren();
+    for (const name of element.getAttributeNames()) element.removeAttribute(name);
+    if (element instanceof HTMLInputElement) {
+      element.type = "password";
+      element.value = "";
+    }
+  }
+}
+
 /** A field's value, as a line of the page shows it. */
 function valueOf(element: Element): string | null {
   if (element instanceof HTMLInputElement && (element.type === "checkbox" || element.type === "radio")) return element.checked ? "checked" : "unchecked";
@@ -414,7 +430,7 @@ const builtIn: Record<string, Handler> = {
     // a window that is minimised or covered draws no frames, and the copy waits for one
     if (document.visibilityState === "hidden") throw bridgeError("hidden");
     const scale = Math.min(1, (numberArg("ui_screenshot", args, "max_width") ?? 1600) / window.innerWidth);
-    const data = await domToJpeg(document.documentElement, { scale, quality: 0.9, width: window.innerWidth, height: window.innerHeight, backgroundColor: getComputedStyle(document.body).backgroundColor, onCloneEachNode: maskSecret, onCloneNode: showChosenOptions });
+    const data = await domToJpeg(document.documentElement, { scale, quality: 0.9, width: window.innerWidth, height: window.innerHeight, backgroundColor: getComputedStyle(document.body).backgroundColor, onCloneEachNode: maskSecret, onCloneNode: prepareScreenshot });
     return { image: data.replace(/^data:image\/jpeg;base64,/, ""), mime: "image/jpeg", text: `${window.innerWidth}x${window.innerHeight} window` };
   },
   read_page: (args) => {

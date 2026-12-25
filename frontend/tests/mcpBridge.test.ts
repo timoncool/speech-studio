@@ -2,6 +2,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { WINDOW_ID } from "../src/lib/api";
 import { PROJECT_CHANGED, SETTINGS_CHANGED, maskSecret, readPage, showChosenOptions, startBridge, takeArgs } from "../src/lib/mcpBridge";
 
+vi.mock("../src/lib/i18n", () => ({ default: { t: (key: string) => key } }));
+
 /** The stream the studio opens to the page, driven by the test. */
 class FakeStream {
   static last: FakeStream | null = null;

@@ -8,6 +8,7 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Private tool inputs.** Assistant history keeps your conversation without storing raw tool arguments and results. The studio also hides the new local API key and the examples containing it in screenshots it shares with an agent.
 - **Russian stress and voice checks together.** RUAccent and WeSpeaker now share one ONNX Runtime environment, so starting one no longer tries to create a second environment for the other (#76).
 - **Project settings in small windows.** You can reach the title, close button and last setting even when the interface is enlarged (#86).
 - **Interface scale.** Dragging the slider previews the percentage and applies it when you release it. Hints and lists stay beside their controls, and Escape closes the popup before the dialog behind it (#87).

@@ -13,7 +13,7 @@ const ENDPOINTS = ["", "speech", "transcriptions", "models"] as const;
 const ROUTES: Record<Exclude<(typeof ENDPOINTS)[number], "">, string> = { speech: "/v1/audio/speech", transcriptions: "/v1/audio/transcriptions", models: "/v1/models" };
 const PYTHON = "Python (openai)";
 
-function CopyBlock({ label, text }: { label: string; text: string }) {
+function CopyBlock({ label, text, secret }: { label: string; text: string; secret?: boolean }) {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
   const copy = () => {
@@ -27,7 +27,7 @@ function CopyBlock({ label, text }: { label: string; text: string }) {
           {copied ? <Check size={12} /> : <Copy size={12} />}{copied ? t("agent.copied") : t("agent.copy")}
         </button>
       </div>
-      <pre className="overflow-x-auto rounded-md bg-[var(--color-surface)] border border-[var(--color-border)] px-2 py-1.5 mono text-[11px] whitespace-pre">{text}</pre>
+      <pre data-mcp-secret={secret ? "" : undefined} className="overflow-x-auto rounded-md bg-[var(--color-surface)] border border-[var(--color-border)] px-2 py-1.5 mono text-[11px] whitespace-pre">{text}</pre>
     </div>
   );
 }
@@ -109,7 +109,7 @@ export default function ApiSection() {
               {k?.configured && k.source === "local_store" && <button onClick={() => void removeKey()} disabled={busy} {...named(t("api.keyRemove"))} className="p-1 rounded text-[var(--color-muted)] hover:text-[var(--color-warn)] disabled:opacity-40"><Trash2 size={13} /></button>}
             </span>
           </div>
-          {fresh && <CopyBlock label={t("api.keyOnce")} text={fresh} />}
+          {fresh && <CopyBlock label={t("api.keyOnce")} text={fresh} secret />}
           <p className="text-[11px] text-[var(--color-muted)] leading-relaxed">{t("api.keyHint")}</p>
         </div>
         {settings && (
@@ -120,9 +120,9 @@ export default function ApiSection() {
       </div>
       <div className="px-2.5 py-2 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)] space-y-2.5">
         <h3 className="text-[12px] font-semibold">{t("api.examples")}</h3>
-        <CopyBlock label={t("api.exampleSpeech")} text={curlSpeech} />
-        <CopyBlock label={t("api.exampleTranscribe")} text={curlTranscribe} />
-        <CopyBlock label={PYTHON} text={python} />
+        <CopyBlock label={t("api.exampleSpeech")} text={curlSpeech} secret={fresh !== null} />
+        <CopyBlock label={t("api.exampleTranscribe")} text={curlTranscribe} secret={fresh !== null} />
+        <CopyBlock label={PYTHON} text={python} secret={fresh !== null} />
       </div>
       <div className="px-2.5 py-2 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)] space-y-2">
         <div className="flex flex-wrap items-center gap-2">

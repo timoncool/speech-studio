@@ -24,8 +24,21 @@ type ChatState = {
 
 let stopper: AbortController | null = null;
 
+type StoredChat = Pick<ChatState, "entries" | "model" | "cost">;
+
+function storedChat({ entries, model, cost }: StoredChat): StoredChat {
+  return {
+    entries: entries.map((entry) => ({
+      ...entry,
+      tools: entry.tools.map(({ id, name, state }) => ({ id, name, state, args: {}, summary: "" })),
+    })),
+    model,
+    cost,
+  };
+}
+
 export const useChatStore = create<ChatState>()(
-  persist(
+  persist<ChatState, [], [], StoredChat>(
     (set) => ({
       entries: [],
       model: "",
@@ -34,7 +47,15 @@ export const useChatStore = create<ChatState>()(
       setModel: (model) => set({ model }),
       clear: () => set({ entries: [], cost: 0 }),
     }),
-    { name: "speech-studio:chat", partialize: (state) => ({ entries: state.entries, model: state.model, cost: state.cost }) },
+    {
+      name: "speech-studio:chat",
+      version: 1,
+      partialize: storedChat,
+      migrate: (state, version) => {
+        if (version !== 0) throw new Error(`chat_version_unsupported:${version}`);
+        return storedChat(state as StoredChat);
+      },
+    },
   ),
 );
 
@@ -54,7 +75,14 @@ export function stopChat(): void {
   stopper?.abort();
 }
 
-type ChatEvent = { type: string; text?: string; id?: string; name?: string; args?: unknown; ok?: boolean; summary?: string; message?: string; cost?: number };
+type ChatEvent = { type: string; text?: string; id?: string; name?: string; args?: unknown; ok?: boolean; message?: string; cost?: number };
+
+// Only fixed guide resources can identify a step without echoing tool input or output.
+function guideHint({ name, args }: ChatEvent): string {
+  if (name !== "studio_guide" || !args || typeof args !== "object" || !("topic" in args) || Object.keys(args).length !== 1) return "";
+  const { topic } = args;
+  return topic === "tags" || topic === "podcast" || topic === "audiobook" ? `studio://guide/${topic}` : "";
+}
 
 /** Sends the person's message and follows the answer as the server streams it. */
 export async function sendChat(text: string, projectId: string | null, language: string): Promise<void> {
@@ -100,10 +128,16 @@ export async function sendChat(text: string, projectId: string | null, language:
         if (!data) continue;
         const event = JSON.parse(data) as ChatEvent;
         if (event.type === "text") update(answer.id, (entry) => ({ ...entry, text: entry.text + (event.text ?? "") }));
-        else if (event.type === "tool")
-          update(answer.id, (entry) => ({ ...entry, tools: [...entry.tools, { id: event.id ?? newId(), name: event.name ?? "", args: event.args, state: "running", summary: "" }] }));
-        else if (event.type === "tool_done")
-          update(answer.id, (entry) => ({ ...entry, tools: entry.tools.map((tool) => (tool.id === event.id ? { ...tool, state: event.ok ? "ok" : "error", summary: event.summary ?? "" } : tool)) }));
+        else if (event.type === "tool") {
+          const tool: ChatTool = { id: event.id ?? newId(), name: event.name ?? "", args: {}, state: "running", summary: guideHint(event) };
+          update(answer.id, (entry) => ({ ...entry, tools: [...entry.tools, tool] }));
+        } else if (event.type === "tool_done")
+          update(answer.id, (entry) => ({
+            ...entry,
+            tools: entry.tools.map((tool) => (tool.id === event.id
+              ? { ...tool, state: event.ok ? "ok" : "error", summary: event.ok ? tool.summary : "" }
+              : tool)),
+          }));
         else if (event.type === "cost") addCost(event.cost);
         else if (event.type === "done" || event.type === "error") {
           addCost(event.cost);
@@ -116,7 +150,7 @@ export async function sendChat(text: string, projectId: string | null, language:
   } finally {
     stopper = null;
     // a tool still running when the answer stopped never finished
-    update(answer.id, (entry) => ({ ...entry, tools: entry.tools.map((tool) => (tool.state === "running" ? { ...tool, state: "error" } : tool)) }));
+    update(answer.id, (entry) => ({ ...entry, tools: entry.tools.map((tool) => (tool.state === "running" ? { ...tool, state: "error", summary: "" } : tool)) }));
     useChatStore.setState({ busy: false });
   }
 }
