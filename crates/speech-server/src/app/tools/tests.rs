@@ -114,6 +114,72 @@ async fn chat_batches_keep_the_same_tool_restrictions_and_stop_policy() {
     }
 }
 
+#[test]
+fn chat_omits_only_key_creation_and_assistant_requests_from_the_agent_catalog() {
+    let mut expected = Vec::new();
+    assert!(tools().iter().any(|tool| tool.name == "openai_api_key_create"));
+    for tool in tools() {
+        assert!(Caller::Agent.allows(tool.name), "{}", tool.name);
+        let allowed = !tool.name.starts_with("assistant_") && tool.name != "openai_api_key_create";
+        assert_eq!(Caller::Chat.allows(tool.name), allowed, "{}", tool.name);
+        if allowed {
+            expected.push(tool.name);
+        }
+    }
+    let catalog = chat_tools();
+    let offered: Vec<_> = catalog.iter().map(|tool| tool["function"]["name"].as_str().unwrap()).collect();
+    assert_eq!(offered, expected);
+}
+
+#[tokio::test]
+async fn chat_rejects_key_creation_before_preparing_the_call_but_agents_can_run_it() {
+    static PREPARED: AtomicU64 = AtomicU64::new(0);
+    static PROBE: Tool = Tool {
+        name: "openai_api_key_create",
+        description: "",
+        schema: || json!({}),
+        call: |_| {
+            PREPARED.fetch_add(1, Ordering::Relaxed);
+            Err("synthetic preparation error".into())
+        },
+    };
+    let args = json!({"extra":"private argument"});
+    let denied = run_tool(&PROBE, &args, Caller::Chat).await;
+    assert_eq!(PREPARED.load(Ordering::Relaxed), 0);
+    assert_eq!(denied.err().unwrap(), "Create the API key in Speech Studio under Settings > API.");
+    let agent = run_for_agent(&PROBE, &args).await;
+    assert_eq!(agent.err().unwrap(), "synthetic preparation error");
+    assert_eq!(PREPARED.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn chat_rejects_key_creation_directly_and_in_mixed_batches() {
+    TEST_KEY_CREATOR
+        .scope(|_| panic!("chat reached the key creator"), async {
+            let name = "openai_api_key_create";
+            let args = json!({"extra":"private argument"});
+            let refusal = "Create the API key in Speech Studio under Settings > API.";
+            assert_eq!(chat_call(name, &args).await.err().unwrap(), refusal);
+            for keep_going in [false, true] {
+                let batch = json!({"keep_going":keep_going,"calls":[
+                    {"name":"studio_guide","arguments":{"topic":"tags"}},
+                    {"name":name,"arguments":args},
+                    {"name":"studio_guide","arguments":{"topic":"podcast"}}
+                ]});
+                let answer = chat_call("studio_batch", &batch).await.unwrap();
+                let result: Value = serde_json::from_str(&answer.text).unwrap();
+                let calls = result["calls"].as_array().unwrap();
+                assert_eq!(calls.len(), if keep_going { 3 } else { 2 });
+                assert!(calls[0]["result"].as_str().unwrap().contains("Expression tags"));
+                assert_eq!(calls[1], json!({"name":name,"error":refusal}));
+                if keep_going {
+                    assert!(calls[2]["result"].as_str().unwrap().contains("podcast scriptwriter"));
+                }
+            }
+        })
+        .await;
+}
+
 // ---------------------------------------------------------------- every route is a tool (as in Dub Studio)
 
 /// The routes of build_router: (METHOD, path pattern).

@@ -357,6 +357,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn model_receives_only_safe_key_refusals_and_the_allowed_batch_result() {
+        const TOKEN: &str = "syntheticKeyResult";
+        const SECRET: &str = "syntheticFailureDetail";
+        let batch = json!({"keep_going":true,"calls":[
+            {"name":"openai_api_key_create","arguments":{"fail":true}},
+            {"name":"studio_guide","arguments":{"topic":"tags"}}
+        ]});
+        let server = serve(vec![
+            stream(&[json!({"usage":{"cost":0.25},"choices":[{"delta":{"tool_calls":[
+                {"index":0,"id":"direct","function":{"name":"openai_api_key_create","arguments":"{}"}},
+                {"index":1,"id":"batch","function":{"name":"studio_batch","arguments":batch.to_string()}}
+            ]}}]})]),
+            stream(&[json!({"usage":{"cost":0.125},"choices":[{"delta":{"content":"Done"}}]})]),
+        ]);
+        let root = tempfile::tempdir().unwrap();
+        let (send, mut received) = mpsc::channel(32);
+        let cost = tools::TEST_KEY_CREATOR
+            .scope(
+                |args| {
+                    if args["fail"] == true {
+                        Err(SECRET.into())
+                    } else {
+                        Ok(tools::Answer::Json(json!({"key":TOKEN,"state":{"configured":true}})))
+                    }
+                },
+                converse_with(&Client::for_test(server.base()), &paths(root.path()), &body(), "test-key", &send),
+            )
+            .await;
+        assert_eq!(cost, 0.375);
+        assert_eq!(server.count(), 2);
+        let second = body_json(&server.request(1));
+        let events = drain(&mut received);
+        for marker in [TOKEN, SECRET] {
+            assert!(!second.to_string().contains(marker));
+            assert!(!serde_json::to_string(&events).unwrap().contains(marker));
+        }
+        let messages = second["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 5);
+        let refusal = "Create the API key in Speech Studio under Settings > API.";
+        assert_eq!(messages[3], json!({"role":"tool","tool_call_id":"direct","content":format!("Error: {refusal}")}));
+        assert_eq!(messages[4]["role"], "tool");
+        assert_eq!(messages[4]["tool_call_id"], "batch");
+        let result: Value = serde_json::from_str(messages[4]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(result["calls"].as_array().unwrap().len(), 2);
+        assert_eq!(result["calls"][0], json!({"name":"openai_api_key_create","error":refusal}));
+        assert!(result["calls"][1]["result"].as_str().unwrap().contains("Expression tags"));
+        assert_eq!(events[2], json!({"type":"tool_done","id":"direct","ok":false,"summary":""}));
+        assert_eq!(events[4], json!({"type":"tool_done","id":"batch","ok":true,"summary":""}));
+        assert_eq!(events[5], json!({"type":"text","text":"Done"}));
+        assert_eq!(events[6], json!({"type":"done","cost":cost}));
+    }
+
+    #[tokio::test]
     async fn malformed_tool_arguments_are_reported_to_the_model_without_executing() {
         let server = serve(vec![
             stream(&[json!({"choices":[{"delta":{"tool_calls":[
@@ -423,12 +476,13 @@ mod tests {
     }
 
     #[test]
-    fn every_tool_but_the_assistant_requests_is_offered_to_the_chat() {
+    fn chat_offers_project_tools_but_not_key_creation_or_assistant_requests() {
         let tools = tools::chat_tools();
         assert!(tools
             .iter()
             .all(|tool| tool["type"] == "function" && tool["function"]["parameters"]["type"] == "object"));
         assert!(tools.iter().any(|tool| tool["function"]["name"] == "project_update"));
+        assert!(!tools.iter().any(|tool| tool["function"]["name"] == "openai_api_key_create"));
         assert!(!tools
             .iter()
             .any(|tool| tool["function"]["name"].as_str().is_some_and(|n| n.starts_with("assistant_"))));

@@ -91,6 +91,8 @@ pub(crate) struct Tool {
     call: fn(&Value) -> Result<Call, String>,
 }
 
+const CREATE_API_KEY: &str = "openai_api_key_create";
+
 #[derive(Clone, Copy)]
 enum Caller {
     Agent,
@@ -99,7 +101,10 @@ enum Caller {
 
 impl Caller {
     fn allows(self, name: &str) -> bool {
-        matches!(self, Self::Agent) || !name.starts_with("assistant_")
+        match self {
+            Self::Agent => true,
+            Self::Chat => !name.starts_with("assistant_") && name != CREATE_API_KEY,
+        }
     }
 }
 
@@ -355,10 +360,18 @@ fn chrono_stamp() -> u128 {
         .unwrap_or(0)
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(super) static TEST_KEY_CREATOR: fn(&Value) -> Result<Answer, String>;
+}
+
 /// Runs a tool as `tools/call` runs one, for an agent and for the Assistant panel alike, and journals its change.
 async fn run_tool(tool: &'static Tool, args: &Value, caller: Caller) -> Result<Answer, String> {
     let name = tool.name;
     if !caller.allows(name) {
+        if name == CREATE_API_KEY {
+            return Err("Create the API key in Speech Studio under Settings > API.".into());
+        }
         return Err(format!("Unknown tool: {name}"));
     }
     let target = if JOURNAL.iter().any(|(tool, _, _)| *tool == name) {
@@ -374,6 +387,12 @@ async fn run_tool(tool: &'static Tool, args: &Value, caller: Caller) -> Result<A
             .await
             .unwrap_or_else(|error| Err(format!("{name} failed: {error}")))?
     };
+    #[cfg(test)]
+    if call.method == Method::POST && call.path == "/openai/key" {
+        if let Ok(answer) = TEST_KEY_CREATOR.try_with(|create| create(args)) {
+            return answer;
+        }
+    }
     Ok(match call {
         Call {
             payload: Payload::Window { command, args, seconds },
@@ -458,8 +477,7 @@ async fn run_tool(tool: &'static Tool, args: &Value, caller: Caller) -> Result<A
     })
 }
 
-/// The tools for the Assistant panel, as OpenAI-style functions: the same ones an agent over MCP has, but the
-/// assistant's own request tools.
+/// The tools allowed for the Assistant panel, as OpenAI-style functions.
 pub(crate) fn chat_tools() -> Vec<Value> {
     tools().iter().filter(|tool| Caller::Chat.allows(tool.name)).map(|tool| json!({ "type": "function", "function": { "name": tool.name, "description": tool.description, "parameters": (tool.schema)() } })).collect()
 }
