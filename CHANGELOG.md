@@ -6,6 +6,10 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+### Fixed
+
+- **Flickering rows in long projects.** A row of a project with 200 or more blocks was drawn and taken away again about fifteen times as it came into view, so the list blinked and scrolled at half speed. Each row is now drawn once.
+
 ## 0.6.0 — 2026-12-10
 
 ### Added
