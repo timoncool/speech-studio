@@ -7,12 +7,9 @@ mod tests {
 
     #[test]
     fn every_key_is_in_every_catalogue() {
-        let pattern = regex::Regex::new(r#"t!\(\s*"([a-z0-9-]+)""#).unwrap();
         let mut keys = std::collections::BTreeSet::new();
         for path in sources() {
-            for found in pattern.captures_iter(&std::fs::read_to_string(&path).unwrap()) {
-                keys.insert(found[1].to_string());
-            }
+            keys.extend(regex_keys(&std::fs::read_to_string(&path).unwrap()));
         }
         assert!(!keys.is_empty());
         let defined = regex::Regex::new(r"(?m)^([a-z0-9-]+)\s*=").unwrap();
@@ -49,84 +46,194 @@ mod tests {
         found
     }
 
+    fn at_boundary(code: &str, i: usize) -> bool {
+        !code[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+    }
+
+    // Byte offsets match regex captures. Literals stay whole so the key can still be read.
+    fn tokens(code: &str) -> impl Iterator<Item = (usize, &str)> + Clone + '_ {
+        let mut i = 0;
+        std::iter::from_fn(move || loop {
+            let start = i;
+            let rest = &code[start..];
+            let first = rest.chars().next()?;
+            i += first.len_utf8();
+            if rest.starts_with("//") {
+                i = rest.find('\n').map_or(code.len(), |n| start + n);
+                continue;
+            }
+            if rest.starts_with("/*") {
+                i += 1;
+                let mut depth = 1;
+                while i < code.len() && depth > 0 {
+                    if code[i..].starts_with("/*") {
+                        depth += 1;
+                        i += 2;
+                    } else if code[i..].starts_with("*/") {
+                        depth -= 1;
+                        i += 2;
+                    } else {
+                        i += code[i..].chars().next().unwrap().len_utf8();
+                    }
+                }
+                continue;
+            }
+            if (first == 'r' || rest.starts_with("br")) && at_boundary(code, start) {
+                let prefix = if first == 'r' { 1 } else { 2 };
+                let hashes = rest[prefix..].bytes().take_while(|&b| b == b'#').count();
+                if rest.as_bytes().get(prefix + hashes) == Some(&b'"') {
+                    let body = start + prefix + hashes + 1;
+                    let close = format!("\"{}", &rest[prefix..prefix + hashes]);
+                    i = code[body..].find(&close).map_or(code.len(), |n| body + n + close.len());
+                }
+            } else if first == '"' || rest.starts_with("'\\") {
+                let mut chars = code[i..].char_indices();
+                i = code.len();
+                while let Some((offset, c)) = chars.next() {
+                    if c == '\\' {
+                        chars.next();
+                    } else if c == first {
+                        i = start + offset + 2;
+                        break;
+                    }
+                }
+            } else if first == '\'' && rest.chars().nth(2) == Some('\'') {
+                i += code[i..].chars().next().unwrap().len_utf8() + 1;
+            }
+            return Some((start, &code[start..i]));
+        })
+    }
+
+    fn regex_keys(code: &str) -> Vec<String> {
+        static PATTERN: std::sync::LazyLock<regex::Regex> =
+            std::sync::LazyLock::new(|| regex::Regex::new(r#"\bt!\(\s*"([a-z0-9-]+)""#).unwrap());
+        let mut positions = tokens(code).peekable();
+        let mut keys = Vec::new();
+        for found in PATTERN.captures_iter(code) {
+            let start = found.get(0).unwrap().start();
+            while positions.next_if(|&(i, _)| i < start).is_some() {}
+            if positions.peek().is_some_and(|&(i, _)| i == start) {
+                keys.push(found[1].to_owned());
+            }
+        }
+        keys
+    }
+
     /// Every `t!` call of `code`: its key and the names of the arguments it passes. Comments, strings and
     /// character literals are skipped, so only real calls count.
     fn calls(code: &str) -> Vec<(String, Vec<String>)> {
-        let chars: Vec<char> = code.chars().collect();
-        let skip_literal = |i: usize| -> Option<usize> {
-            if chars[i] == 'r' && (i == 0 || !(chars[i - 1].is_alphanumeric() || chars[i - 1] == '_')) {
-                let hashes = chars[i + 1..].iter().take_while(|&&c| c == '#').count();
-                if chars.get(i + 1 + hashes) == Some(&'"') {
-                    let close: Vec<char> = std::iter::once('"').chain(std::iter::repeat_n('#', hashes)).collect();
-                    let mut j = i + 2 + hashes;
-                    while chars[j..j + close.len()] != close[..] {
-                        j += 1;
-                    }
-                    return Some(j + close.len());
-                }
-            }
-            match chars[i] {
-                '"' => {
-                    let mut j = i + 1;
-                    while chars[j] != '"' {
-                        j += if chars[j] == '\\' { 2 } else { 1 };
-                    }
-                    Some(j + 1)
-                }
-                '\'' if chars.get(i + 1) == Some(&'\\') => chars[i + 3..].iter().position(|&c| c == '\'').map(|k| i + 4 + k),
-                '\'' if chars.get(i + 2) == Some(&'\'') => Some(i + 3),
-                '/' if chars.get(i + 1) == Some(&'/') => Some(chars[i..].iter().position(|&c| c == '\n').map_or(chars.len(), |k| i + k)),
-                '/' if chars.get(i + 1) == Some(&'*') => {
-                    Some((i + 2..chars.len() - 1).find(|&k| chars[k] == '*' && chars[k + 1] == '/').map_or(chars.len(), |k| k + 2))
-                }
-                _ => None,
-            }
-        };
         let mut out = Vec::new();
-        let mut i = 0;
-        while i < chars.len() {
-            if let Some(next) = skip_literal(i) {
-                i = next;
-                continue;
-            }
-            let is_call = chars[i..].starts_with(&['t', '!', '('])
-                && (i == 0 || !(chars[i - 1].is_alphanumeric() || chars[i - 1] == '_'));
-            if !is_call {
-                i += 1;
+        let mut source = tokens(code);
+        while let Some((i, token)) = source.next() {
+            if token != "t" || !code[i..].starts_with("t!(") || !at_boundary(code, i) {
                 continue;
             }
             let mut parts = vec![String::new()];
-            let (mut depth, mut j) = (0usize, i + 3);
-            while j < chars.len() {
-                if let Some(next) = skip_literal(j) {
-                    parts.last_mut().unwrap().extend(&chars[j..next]);
-                    j = next;
-                    continue;
-                }
-                match chars[j] {
-                    '(' | '[' | '{' => depth += 1,
-                    ')' if depth == 0 => break,
-                    ')' | ']' | '}' => depth -= 1,
-                    ',' if depth == 0 => {
+            let mut depth = 0usize;
+            // Keep the outer scan independent of the argument scan for nested calls.
+            for (_, part) in source.clone().skip(2) {
+                match part {
+                    "(" | "[" | "{" => depth += 1,
+                    ")" if depth == 0 => {
+                        let key = parts[0].trim().trim_matches('"').to_string();
+                        let names = parts[1..]
+                            .iter()
+                            .filter(|part| !part.trim().is_empty())
+                            .map(|part| part.split('=').next().unwrap().trim().to_string())
+                            .collect();
+                        out.push((key, names));
+                        break;
+                    }
+                    ")" | "]" | "}" if depth > 0 => depth -= 1,
+                    "," if depth == 0 => {
                         parts.push(String::new());
-                        j += 1;
                         continue;
                     }
                     _ => {}
                 }
-                parts.last_mut().unwrap().push(chars[j]);
-                j += 1;
+                parts.last_mut().unwrap().push_str(part);
             }
-            let key = parts[0].trim().trim_matches('"').to_string();
-            let names = parts[1..]
-                .iter()
-                .filter(|part| !part.trim().is_empty())
-                .map(|part| part.split('=').next().unwrap().trim().to_string())
-                .collect();
-            out.push((key, names));
-            i = j;
         }
         out
+    }
+
+    fn assert_scans(code: &str, expected: &[(&str, &[&str])]) {
+        let actual = calls(code);
+        let expected_calls: Vec<_> = expected.iter().map(|&(key, names)| {
+            (key.to_owned(), names.iter().map(|name| name.to_string()).collect::<Vec<_>>())
+        }).collect();
+        assert_eq!(actual, expected_calls);
+        assert_eq!(regex_keys(code), expected.iter().map(|&(key, _)| key).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn finds_call_after_journal_source() {
+        let mut code = include_str!("app/journal.rs").to_owned();
+        assert_scans(&code, &[]);
+        code.push_str(r#"
+            crate::t!("common-read", path = "a.wav", error = "denied");
+        "#);
+        assert_scans(&code, &[("common-read", &["path", "error"])]);
+    }
+
+    #[test]
+    fn raw_strings_and_bytes_are_single_arguments() {
+        for prefix in ["r", "br"] {
+            for count in [0, 1, 2, 255] {
+                let hashes = "#".repeat(count);
+                let body = match count {
+                    0 => r"t!(, ) ] } \",
+                    1 => r#"{"text":"ok"}
+{"text":"unfinished
+t!("fake"), ) ] } \"#,
+                    _ => r##"short "# t!("fake"), ) ] } \"##,
+                };
+                let literal = format!("{prefix}{hashes}\"{body}\"{hashes}");
+                let code = format!(r#"
+                    let data = {literal};
+                    t!("first", data = {literal}, next = wrap({literal}, [1, 2]));
+                    crate::t!("second", path = "ok");
+                "#);
+                assert_scans(&code, &[("first", &["data", "next"]), ("second", &["path"])]);
+            }
+        }
+    }
+
+    #[test]
+    fn skips_comments_escapes_chars_and_identifier_suffixes() {
+        let code = r###"
+            let text = "Кавычка \" t!(\"escaped\"), ) \\";
+            let bytes = b"\"), t!(\"bytes\")";
+            let chars = ['"', '\'', '\\', '\u{22}', 'я', b')'];
+            // t!("line")
+            /* /* nested */ t!("block") */
+            color#"ordinary"; abbr#"ordinary"; _br#"ordinary";
+            print!("suffix");
+            t!("outer", /* t!("comment") */ value = wrap("),\"", ')', [1, 2]),
+                detail = crate::t!("inner", count = 1),);
+            t!("last")
+        "###;
+        assert_scans(code, &[("outer", &["value", "detail"]), ("inner", &["count"]), ("last", &[])]);
+    }
+
+    #[test]
+    fn truncated_input_keeps_previous_calls() {
+        for tail in [
+            r###"br##"t!("fake")"#"###,
+            r###"r##"t!("fake")""###,
+            "\"unfinished\\",
+            "/* t!(\"fake\") *",
+            "// t!(\"fake\")",
+            "'",
+            "'x",
+            "'\\",
+            "'\\u{22}",
+        ] {
+            let code = format!(r#"t!("first"); t!("second", count = 2); {tail}"#);
+            assert_scans(&code, &[("first", &[]), ("second", &["count"])]);
+            let incomplete = format!(r#"t!("first"); t!("partial", value = {tail}"#);
+            assert_eq!(calls(&incomplete), [("first".to_owned(), Vec::new())]);
+        }
     }
 
     /// Every `t!` call formats in every language with exactly the arguments it passes: a message that
