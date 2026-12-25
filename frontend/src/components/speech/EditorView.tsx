@@ -1,0 +1,476 @@
+import { ArrowLeft, BookOpen, BookUp, ChartGantt, Check, CopyPlus, Download, Drama, FileText, History, ListOrdered, Loader2, MessagesSquare, PenLine, Play, Redo2, Search, Settings2, Sparkles, SpellCheck, Square, Trash2, Undo2, Users, Wand2, Wrench, X, ListChecks } from "lucide-react";
+import { closestCenter, DndContext } from "@dnd-kit/core";
+import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import type { VoiceAge, VoiceGender } from "../../lib/api";
+import { activeTake, engineOf, newId, VOICE_FX, speechApi, voiceOf } from "../../lib/speech";
+import { openSettings } from "../../lib/settingsNav";
+import { followJob } from "../../lib/followJob";
+import { errorText } from "../../lib/voices";
+import { named } from "../../lib/a11y";
+import { STATUS_FILTERS, type StatusFilter } from "../../lib/blockFilter";
+import { chapterVoiceEngine, chapterVoiceOf, setChapterVoice } from "../../lib/blockEdits";
+import { runCovers } from "../../lib/playbackQueue";
+import EditorMore from "../EditorMore";
+import ErrorNote from "../ErrorNote";
+import Hint, { Tip } from "../Hint";
+import type { EditorModel } from "./ProjectEditor";
+import BookImport from "./BookImport";
+import StepBar from "./StepBar";
+import LintDialog from "./LintDialog";
+import EngineAB from "./EngineAB";
+import QualityReport, { QualityButton } from "./QualityReport";
+import OwnParams from "./OwnParams";
+import DirectorAsk from "./DirectorAsk";
+import EnrichDialog from "./EnrichDialog";
+import Transport from "./Transport";
+import RecastDialog from "./RecastDialog";
+import BlockRow from "./BlockRow";
+import LazyBlock from "./LazyBlock";
+import { LAZY_FROM } from "./blockRows";
+import VoicePicker from "./VoicePicker";
+import ProjectSettings from "./ProjectSettings";
+import FragmentRevoice from "./FragmentRevoice";
+import ProjectTextDialog from "./ProjectTextDialog";
+import ExportDialog from "./ExportDialog";
+import DictionaryDialog from "./DictionaryDialog";
+import SearchReplace from "./SearchReplace";
+import ProjectTimeline, { type Montage, type OverlapChoice } from "./ProjectTimeline";
+import MusicDialog from "./MusicDialog";
+import EngineSelect from "./EngineSelect";
+import HistoryDialog from "./HistoryDialog";
+
+export function renderEditor(model: EditorModel) {
+  const {
+    pid, onBack, t, i18n, project, error, saving, edit, undo, redo, canUndo, canRedo, flush, flushStrict, reload, replace,
+    blockList, locate, pausedBeforeStart, blocks, blockIndex, counts, stateOf, engines, simple, keys, pushActivity,
+    job, stoppingJob, jobError, setJobError, runSynth, stopSynth, dirty, cost,
+    synthQueue, setQueueList, queueOpen, setQueueOpen, editQueued,
+    settings, setSettings, exporting, setExporting, exported, setExported, dictionary, setDictionary, onDictionarySaved,
+    searching, setSearching, found, setFound, onFound, timelineOpen, setTimelineOpen, musicOpen, setMusicOpen,
+    history, setHistory, linting, setLinting, quality, setQuality, comparing, setComparing, fragment, setFragment,
+    textDialog, setTextDialog, bookFile, bookUpdate, setBookUpdate, openEditedBook,
+    castOpen, setCastOpen, casting, castCharacters, picking, autoCast, speakers, tintOf, castVoice, setCharacter,
+    recast, setRecast, castBlocks, setCast, emotions, setEmotion, variantsFor,
+    enriching, enrich, enriched, setEnriched, asking, setAsking, direct, splitting, splitSpeech,
+    note, setNote, notes, stressMissing, setStressMissing, stressing, stressBlocks,
+    selected, setSelected, shownState, setShownState, shownReview, setShownReview, filterQuery, setFilterQuery,
+    matchAt, setMatchAt, jumpMatch, countOf, countText, shownBlocks, shownIds, keptIds, revealBlock,
+    sensors, onDragEnd, announcements, chapterItemIds, actions, panel, wide, side, setSide, touchBlock,
+    menu, setMenu, menuRef, menuIds, cloneChosen, addNear, markReview, deleteChosen,
+    playing, playingTake, queue, audio, volume, paused, speed, waitAt, transportBlocks, continuous, auditioning,
+    toggleContinuous, timeline, seekToProject, listenFrom, playBlock, pauseAudio, resumeAudio, stopAudio,
+    skip, changeRate, showBlock, editSpoken,
+  } = model;
+
+  if (!project) {
+    return (
+      <main className="flex-1 grid place-items-center px-4">
+        {error ? (
+          <div className="max-w-md text-center space-y-3">
+            <p role="alert" className="text-[13px] text-[var(--color-warn)] break-words">{error}</p>
+            <button onClick={onBack} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]"><ArrowLeft size={13} />{t("speech.allProjects")}</button>
+          </div>
+        ) : <Loader2 size={20} className="animate-spin text-[var(--color-muted)]" />}
+      </main>
+    );
+  }
+  // A listen is between two blocks while its queue waits and nothing sounds: the transport keeps its pause and stop.
+  const waiting = !playing && queue.length > 0;
+  const menuTarget = menu ? blocks.find((b) => b.id === menu.id) ?? null : null;
+  const menuIdList = menuIds();
+  // A block deleted elsewhere stays selected: only the blocks the project still holds are worth acting on.
+  const menuPresent = menuIdList.filter((id) => blockIndex.has(id));
+  const menuItem = "w-full inline-flex items-center gap-2 px-2 py-1.5 rounded-md hover:bg-[var(--color-surface-2)] text-left";
+  const bar = "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] font-medium hover:border-[var(--color-accent)] disabled:opacity-40 transition-colors";
+  return (
+    <main className="flex-1 min-h-0 flex flex-col" data-mcp-page={`Speech: ${project.name}`}>
+      <div className="flex flex-wrap lg:flex-nowrap items-center gap-x-2 gap-y-2 px-3 md:px-5 py-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)]/60">
+        <button onClick={onBack} className="grid place-items-center w-9 h-9 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("speech.allProjects"))}><ArrowLeft size={16} /></button>
+        <input value={project.name} onChange={(e) => edit((p) => ({ ...p, name: e.target.value }))} aria-label={t("speech.name")}
+          className="min-w-0 flex-1 md:flex-initial md:w-56 xl:w-72 lg:min-w-24 bg-transparent text-[15px] font-semibold focus:outline-none rounded px-1 focus:bg-[var(--color-surface-2)]" />
+        <span className="hidden sm:inline lg:hidden xl:inline shrink-0 whitespace-nowrap text-[11px] text-[var(--color-muted)] tabnum">{t("speech.readyOf", { ready: counts.ready ?? 0, total: blocks.length - (counts.skipped ?? 0) })}{saving ? ` · ${t("speech.saving")}` : ""}</span>
+        <QualityButton pid={pid} version={project} onOpen={() => void flush().then(() => setQuality(true))} />
+        <button onClick={undo} disabled={!canUndo} className="hidden sm:grid place-items-center w-8 h-8 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("speech.undo"))}><Undo2 size={15} /></button>
+        <button onClick={redo} disabled={!canRedo} className="hidden sm:grid place-items-center w-8 h-8 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("speech.redo"))}><Redo2 size={15} /></button>
+        <div className="flex items-center gap-1.5 w-full md:w-auto md:shrink-0 max-md:order-last">
+          {job && synthQueue.length > 0 && (
+            <div className="relative">
+              <button onClick={() => setQueueOpen((v) => !v)} aria-expanded={queueOpen} className={bar}><ListOrdered size={13} />{t("speech.queue", { n: synthQueue.length })}</button>
+              {queueOpen && (
+                <div className="absolute right-0 top-full mt-1 z-30 w-72 rounded-lg glass-panel p-2 space-y-1 text-[12px]">
+                  {synthQueue.map((q) => (
+                    <div key={q.n} className="flex items-center gap-2">
+                      <span className="flex-1 truncate">{q.scope.ids ? t("speech.queueBlocks", { n: q.scope.ids.length }) : q.scope.from ? t("speech.queueFrom") : t("speech.queueAll")}</span>
+                      <Tip text={t("speech.queueEditHint")}><button onClick={() => void editQueued(q)} className="px-1.5 rounded text-[11px] text-[var(--color-muted)] hover:text-[var(--color-accent)]">{t("speech.queueEdit")}</button></Tip>
+                      <button onClick={() => speechApi.unqueue(pid, q.n).then(() => speechApi.queue(pid)).then((r) => setQueueList(r.queue), () => undefined)} className="p-0.5 rounded text-[var(--color-muted)] hover:text-[var(--color-warn)]" {...named(t("speech.unqueue"))}><X size={12} /></button>
+                    </div>
+                  ))}
+                  <button onClick={() => speechApi.unqueue(pid).then(() => setQueueList([]), () => undefined)} className="w-full mt-1 px-2 py-1 rounded border border-[var(--color-border)] text-[11px] hover:border-[var(--color-warn)]">{t("speech.queueClear")}</button>
+                </div>
+              )}
+            </div>
+          )}
+          {job ? (
+            <button onClick={stopSynth} disabled={stoppingJob === job.id} className={`${bar} flex-1 md:flex-none justify-center border-[var(--color-warn)] text-[var(--color-warn)]`}>
+              {stoppingJob === job.id ? <Loader2 size={13} className="animate-spin" /> : <Square size={13} />}
+              {t(stoppingJob === job.id ? "jobs.cancelling" : "speech.stop")}
+            </button>
+          ) : (
+            <button onClick={() => void runSynth({})} disabled={!dirty} className={`${bar} flex-1 md:flex-none justify-center whitespace-nowrap bg-[var(--color-accent)] text-[var(--color-on-accent)] border-transparent`}><Sparkles size={13} />{t("speech.voiceDirty", { n: dirty })}{cost?.usd != null && <span className="tabnum font-normal opacity-80">{cost.exact ? "" : "≈ "}${cost.usd < 0.01 ? cost.usd.toFixed(4) : cost.usd.toFixed(2)}</span>}</button>
+          )}
+          <button onClick={() => setExporting(true)} className={`${bar} max-md:hidden`}><Download size={13} />{t("speech.export")}</button>
+        </div>
+        <div className="hidden md:flex shrink-0 items-center gap-1.5 ml-auto">
+          <button onClick={() => setSettings(true)} className={bar} {...named(t("speech.projectSettings"))}><Settings2 size={13} /><span className="hidden min-[1700px]:inline">{t("speech.projectSettings")}</span></button>
+          <button onClick={() => setSearching((v) => !v)} aria-pressed={searching} className={bar} {...named(t("search.title", { keys: keys.search }))}><Search size={13} /><span className="hidden min-[1700px]:inline">{t("search.open")}</span></button>
+          {!simple && <>
+          <button onClick={() => setTimelineOpen((v) => !v)} aria-pressed={timelineOpen} className={bar} {...named(t("timeline.hint"))}><ChartGantt size={13} /><span className="hidden min-[1700px]:inline">{t("timeline.open")}</span></button>
+          <button onClick={() => setDictionary(true)} className={bar} {...named(t("speech.dictionaryHint"))}><BookOpen size={13} /><span className="hidden min-[1700px]:inline">{t("speech.dictionary")}</span></button>
+          <button onClick={() => void castCharacters()} disabled={casting} className={bar} {...named(t("speech.castCharactersHint"))}>{casting ? <Loader2 size={13} className="animate-spin" /> : <Drama size={13} />}<span className="hidden min-[1700px]:inline">{t("speech.castCharacters")}</span></button>
+          </>}
+        </div>
+        <EditorMore className="ml-auto md:ml-0" items={[
+          { icon: Settings2, label: t("speech.projectSettings"), act: () => setSettings(true), narrowOnly: true },
+          { icon: FileText, label: t("speech.textReplace"), act: () => void flushStrict().then(() => setTextDialog(true), (e: unknown) => setJobError(errorText(e))) },
+          { icon: Search, label: t("search.open"), act: () => setSearching((v) => !v), narrowOnly: true },
+          { icon: ChartGantt, label: t("timeline.open"), act: () => setTimelineOpen((v) => !v), narrowOnly: !simple },
+          { icon: BookOpen, label: t("speech.dictionary"), act: () => setDictionary(true), narrowOnly: !simple },
+          { icon: Drama, label: t("speech.castCharacters"), act: () => void castCharacters(), disabled: casting, narrowOnly: !simple },
+          { icon: Users, label: t("speech.cast"), act: () => setCastOpen((v) => !v), belowLarge: true },
+          { icon: ListChecks, label: t("lint.open"), act: () => void flush().then(() => setLinting(true)) },
+          { icon: History, label: t("history.open"), act: () => setHistory(true) },
+          { icon: Wand2, label: selected.length ? t("enrich.runSelected", { n: selected.length }) : t("enrich.run"), act: () => void enrich(selected.length ? selected : null), disabled: enriching },
+          { icon: Wand2, label: selected.length ? t("enrich.punctSelected", { n: selected.length }) : t("enrich.punct"), act: () => void enrich(selected.length ? selected : null, "punctuation"), disabled: enriching },
+          { icon: PenLine, label: t("enrich.extend"), act: () => setAsking({ mode: "extend", error: null }), disabled: enriching || !blocks.length },
+          ...(selected.length ? [{ icon: PenLine, label: t("enrich.rewriteSelected", { n: selected.length }), act: () => setAsking({ mode: "rewrite" as const, error: null }), disabled: enriching }] : []),
+          { icon: MessagesSquare, label: selected.length ? t("speech.splitSpeechSelected", { n: selected.length }) : t("speech.splitSpeech"), act: () => void splitSpeech(selected.length ? selected : null), disabled: splitting || !blocks.length },
+          ...(project.book ? [{ icon: BookUp, label: t("book.rebuildOpen"), act: () => bookFile.current?.click() }] : []),
+          { icon: SpellCheck, label: t("speech.stressAll"), act: () => void stressBlocks(null), disabled: !!stressing || !blocks.length },
+          { icon: Sparkles, label: t("speech.voiceAll"), act: () => void runSynth({ force: true }), disabled: !!job },
+          { icon: Download, label: t("speech.export"), act: () => setExporting(true), narrowOnly: true },
+        ]} />
+      </div>
+      {simple && (
+        <StepBar steps={[
+          { id: "text", done: blocks.some((b) => b.text.trim()), run: () => { const first = blocks[0]; if (first) revealBlock(first.id, { focus: true }); } },
+          { id: "voices", done: blocks.length > 0 && blocks.every((b) => voiceOf(project, b) !== null || engines?.find((e) => e.id === engineOf(project, b))?.needs_voice === false), run: () => { setCastOpen(true); document.getElementById("speech-cast")?.scrollIntoView({ block: "nearest" }); } },
+          { id: "voice", done: (counts.ready ?? 0) > 0 && (counts.ready ?? 0) >= blocks.length - (counts.skipped ?? 0), run: () => { if (!job) void runSynth({}); } },
+          { id: "export", done: exported, run: () => setExporting(true) },
+        ]} />
+      )}
+
+      {selected.length > 0 && (
+        <div role="toolbar" aria-label={t("speech.selection")} className="flex flex-wrap items-center gap-2 px-5 py-2 border-b border-[var(--color-border)] bg-[color-mix(in_oklab,var(--color-accent)_8%,var(--color-surface))]">
+          <span className="text-[12px] font-medium tabnum">{t("speech.selectedCount", { n: selected.length })}</span>
+          {emotions.length > 0 && (
+            <select value="" onChange={(e) => setEmotion(e.target.value)} aria-label={t("speech.emotionSelected")} className="bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-1.5 py-1 text-[12px]">
+              <option value="">{t("speech.emotionSelected")}</option>
+              <option value="-">{t("speech.emotionNone")}</option>
+              {emotions.map((v) => <option key={v} value={v}>{t(`tags.${v}` as "tags.anger", { defaultValue: v })}</option>)}
+            </select>
+          )}
+          <button onClick={() => edit((p) => { for (const b of blockList(p)) if (selected.includes(b.id)) b.review = "approved"; return p; })} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]">{t("review.approveSelected")}</button>
+          <button onClick={() => void runSynth({ ids: selected, force: true })} disabled={!!job} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[12px] font-medium disabled:opacity-40"><Sparkles size={12} />{t("speech.voiceSelected")}</button>
+          <button onClick={() => void stressBlocks(selected)} className="px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]">{t("speech.stressBlock")}</button>
+          <button onClick={() => edit((p) => { const all = blockList(p).filter((b) => selected.includes(b.id)); const hide = all.some((b) => !b.hidden); all.forEach((b) => { b.hidden = hide; }); return p; })} className="px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]">{t("speech.hideShow")}</button>
+          <button onClick={() => { edit((p) => { for (const c of p.chapters) c.blocks = c.blocks.filter((b) => !selected.includes(b.id)); if (!blockList(p).length) { if (!p.chapters.length) p.chapters.push({ id: newId(), title: "", blocks: [] }); p.chapters[0].blocks.push({ id: newId(), speaker: t("speech.narrator"), voice: null, text: "", direction: "", pause_ms: null, hidden: false, takes: [], active: null, pinned: null, error: null, note: "", marker: "", start: null, end: null }); } return p; }); setSelected([]); }} className="px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-warn)] hover:text-[var(--color-warn)]">{t("speech.deleteSelected")}</button>
+          <button onClick={() => setSelected(blocks.map((b) => b.id))} className="px-2.5 py-1 rounded-md text-[12px] text-[var(--color-muted)] hover:text-[var(--color-text)]">{t("speech.selectAll")}</button>
+          <button onClick={() => setSelected([])} className="ml-auto p-1 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("speech.selectNone"))}><X size={14} /></button>
+        </div>
+      )}
+      {musicOpen && <MusicDialog pid={pid} tracks={(project.tracks ?? []).map((tr) => ({ id: tr.id, name: tr.name }))} flush={flush} onClose={() => setMusicOpen(false)} onDone={() => { setMusicOpen(false); reload(); }} />}
+      {searching && (
+        <SearchReplace blocks={blocks} onClose={() => { setSearching(false); setFound({ re: null, current: null }); }} onFound={onFound}
+          onJump={(id) => revealBlock(id)}
+          onReplace={(changes) => edit((p) => { for (const b of blockList(p)) if (changes[b.id] !== undefined) b.text = changes[b.id]; return p; })} />
+      )}
+      <div className="relative flex-1 min-h-0 flex">
+        <aside id="speech-cast" aria-labelledby="speech-cast-title"
+          className={`${castOpen ? "absolute inset-y-0 left-0 z-20 flex bg-[var(--color-surface)] shadow-xl" : "hidden"} lg:static lg:flex lg:shadow-none w-64 min-h-0 shrink-0 flex-col border-r border-[var(--color-border)]`}>
+          <h2 id="speech-cast-title" className="flex shrink-0 items-center gap-1.5 border-b border-[var(--color-border)] px-4 py-3 text-[11px] uppercase tracking-[0.14em] text-[var(--color-muted)]">
+            <Users size={12} aria-hidden="true" />{t("speech.castWithCount", { n: speakers.length })}
+          </h2>
+          <div role="group" aria-labelledby="speech-cast-title" tabIndex={0} className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] p-4 space-y-3">
+            <label className="block text-[11px] text-[var(--color-muted)]">{t("speech.projectVoice")} <Hint text={t("hint.projectVoice")} />
+              <VoicePicker engine={project.settings.engine} value={project.settings.voice} onChange={(v) => edit((p) => { p.settings.voice = v; return p; })} label={t("speech.projectVoice")}
+                className="mt-1 w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1.5 text-[12px]" />
+            </label>
+            <label className="flex items-start gap-2 text-[12px] cursor-pointer">
+              <input type="checkbox" checked={!!project.settings.one_voice} onChange={(e) => edit((p) => { p.settings.one_voice = e.target.checked; return p; })} className="mt-0.5 w-3.5 h-3.5 accent-[var(--color-accent)]" />
+              <span>{t("speech.oneVoice")} <Hint text={t("speech.oneVoiceHint")} /></span>
+            </label>
+            <Tip text={t("speech.autoCastHint")} className="flex">
+              <button onClick={() => void autoCast()} disabled={picking || !speakers.length || !!project.settings.one_voice}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40">
+                {picking ? <Loader2 size={13} className="animate-spin" /> : <Wand2 size={13} />}{t("speech.autoCast")}
+              </button>
+            </Tip>
+            {speakers.map((s) => (
+            <label key={s} className={`block text-[11px] ${project.settings.one_voice ? "opacity-50" : ""}`}>
+              <span className="flex items-baseline gap-1.5"><span className="font-semibold" style={{ color: tintOf(s) }}>{s}</span><span className="text-[10px] tabnum text-[var(--color-muted)]">{t("speech.castBlocks", { n: blocks.filter((b) => b.speaker === s && !b.hidden).length })}</span><Hint text={t("hint.castCard")} /></span>
+              <VoicePicker engine={project.cast_engines?.[s] || project.settings.engine} value={project.cast[s] ?? null} onChange={(v) => castVoice(s, v)} inherit={t("speech.voiceAsProject")} label={t("speech.voiceFor", { speaker: s })}
+                className="mt-1 w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1.5 text-[12px]" />
+              <EngineSelect value={project.cast_engines?.[s] ?? null} projectEngine={project.settings.engine} inheritEngine={project.settings.engine} voice={project.cast[s] || project.settings.voice || null} lang={project.settings.lang}
+                onChange={(e, v) => edit((p) => { const all = { ...(p.cast_engines ?? {}) }; if (e) all[s] = e; else delete all[s]; p.cast_engines = all; if (v) p.cast[s] = v; else if (v === null) delete p.cast[s]; return p; })}
+                inherit={t("speech.engineAsProject")} label={t("speech.engineFor", { speaker: s })}
+                className="mt-1 w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1 text-[11px] text-[var(--color-muted)]" />
+              <div className="mt-1">
+                <OwnParams engine={project.cast_engines?.[s] || project.settings.engine} value={project.cast_params?.[s]} inherited={project.settings.params} label={t("speech.ownParamsSpeaker")}
+                  onChange={(v) => edit((p) => { const all = { ...(p.cast_params ?? {}) }; if (v) all[s] = v; else delete all[s]; p.cast_params = all; return p; })} />
+              </div>
+              <select value={project.cast_fx?.[s] ?? ""} onChange={(e) => edit((p) => { const all = { ...(p.cast_fx ?? {}) }; if (e.target.value) all[s] = e.target.value; else delete all[s]; p.cast_fx = all; return p; })} aria-label={t("speech.voiceFxFor", { speaker: s })}
+                className="mt-1 w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-1.5 py-1 text-[11px] text-[var(--color-muted)]">
+                <option value="">{t("speech.voiceFx_none")}</option>
+                {VOICE_FX.map((f) => <option key={f} value={f}>{t(`speech.voiceFx_${f}`)}</option>)}
+              </select>
+              <div className="mt-1 grid grid-cols-1 gap-1">
+                <select value={project.characters?.[s]?.gender ?? ""} onChange={(e) => setCharacter(s, { gender: e.target.value as VoiceGender })} aria-label={t("speech.characterGender", { speaker: s })}
+                  className="min-w-0 bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-1.5 py-1 text-[11px] text-[var(--color-muted)]">
+                  {(["", "female", "male"] as const).map((g) => <option key={g} value={g}>{g ? t(`voices.gender_${g}`) : t("speech.genderAny")}</option>)}
+                </select>
+                <select value={project.characters?.[s]?.age ?? ""} onChange={(e) => setCharacter(s, { age: e.target.value as VoiceAge })} aria-label={t("speech.characterAge", { speaker: s })}
+                  className="min-w-0 bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-1.5 py-1 text-[11px] text-[var(--color-muted)]">
+                  {(["", "child", "teen", "adult", "senior"] as const).map((a) => <option key={a} value={a}>{a ? t(`voices.age_${a}`) : t("speech.ageAny")}</option>)}
+                </select>
+              </div>
+            </label>
+            ))}
+          </div>
+        </aside>
+        <div data-block-scroll className="flex-1 min-w-0 overflow-y-auto px-4 py-4">
+          {error && <ErrorNote text={error} />}
+          {jobError && <ErrorNote text={jobError} onClose={() => setJobError(null)} />}
+          <input ref={bookFile} type="file" accept=".epub,.fb2,.pdf,.docx,.html,.htm,.md,.txt" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void openEditedBook(f); }} />
+          {bookUpdate && <BookImport preview={bookUpdate} into={pid} onClose={() => setBookUpdate(null)} onCreated={() => { setBookUpdate(null); reload(); }} />}
+          {note && (
+            <div role="status" className="mb-3 px-3 py-2 rounded-lg border border-[var(--color-border)] text-[12px] text-[var(--color-muted)] flex items-center gap-2">
+              <span className="flex-1 min-w-0">{note}</span>
+              <button onClick={() => setNote(null)} className="p-0.5 rounded hover:text-[var(--color-text)]" {...named(t("a11y.close"))}><X size={13} /></button>
+            </div>
+          )}
+          {stressMissing && (
+            <div role="alert" className="mb-3 px-3 py-2 rounded-lg border border-[var(--color-warn)]/40 text-[12px] text-[var(--color-warn)] flex flex-wrap items-center gap-2">
+              <span className="flex-1 min-w-0">{t("speech.stressMissing")}</span>
+              <button onClick={() => { setStressMissing(false); openSettings("models"); }} className="px-2 py-1 rounded-md border border-[var(--color-warn)]/60 hover:bg-[var(--color-warn)]/10">{t("speech.openModels")}</button>
+            </div>
+          )}
+          {(blocks.length >= 20 || shownState !== "all" || filterQuery.trim() !== "") && (
+            <div className="max-w-4xl mx-auto mb-2 flex flex-wrap items-center gap-2 text-[12px]">
+              <label className="inline-flex items-center gap-1.5 text-[var(--color-muted)]">{t("speech.filterStatus")}
+                <select value={shownState} onChange={(e) => { setShownState(e.target.value as StatusFilter); setMatchAt(0); }} className="bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-1.5 py-1 text-[12px]">
+                  {STATUS_FILTERS.map((f) => <option key={f} value={f}>{t(`speech.filter_${f}`, { n: countText(countOf(f)) })}</option>)}
+                </select>
+              </label>
+              <input value={filterQuery} onChange={(e) => { setFilterQuery(e.target.value); setMatchAt(0); }} placeholder={t("speech.filterSearch")}
+                aria-label={t("speech.filterSearch")} className="flex-1 min-w-[140px] max-w-xs bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]" />
+              {shownBlocks.length > 0 ? (
+                <div className="inline-flex items-center gap-1">
+                  <button onClick={() => jumpMatch(-1)} aria-label={t("speech.filterPrev")} className="px-1.5 py-0.5 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]">‹</button>
+                  <span className="tabnum text-[var(--color-muted)]">{Math.min(matchAt + 1, shownBlocks.length).toLocaleString(i18n.language)} / {shownBlocks.length.toLocaleString(i18n.language)}</span>
+                  <button onClick={() => jumpMatch(1)} aria-label={t("speech.filterNext")} className="px-1.5 py-0.5 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]">›</button>
+                </div>
+              ) : (
+                <button onClick={() => { setShownState("all"); setShownReview("all"); setFilterQuery(""); setMatchAt(0); }} className="px-2 py-1 rounded-md border border-[var(--color-border)] text-[var(--color-muted)] hover:border-[var(--color-accent)]">{t("speech.filterReset")}</button>
+              )}
+            </div>
+          )}
+          {blocks.some((b) => b.review) && (
+            <div className="max-w-4xl mx-auto mb-2 flex items-center gap-2 text-[12px]">
+              <label className="inline-flex items-center gap-1.5 text-[var(--color-muted)]">{t("review.show")}
+                <select value={shownReview} onChange={(e) => { setShownReview(e.target.value as typeof shownReview); setMatchAt(0); }} className="bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-1.5 py-1 text-[12px] text-[var(--color-text)]">
+                  {(["all", "none", "approved", "fix"] as const).map((r) => <option key={r} value={r}>{t(`review.filter_${r}`, { n: countText(r === "all" ? blocks.length : blocks.filter((b) => (r === "none" ? !b.review : b.review === r)).length) })}</option>)}
+                </select>
+              </label>
+            </div>
+          )}
+          <datalist id="speech-speakers">{speakers.map((s) => <option key={s} value={s} />)}</datalist>
+          <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}
+            accessibility={{ announcements, screenReaderInstructions: { draggable: t("speech.dragInstructions") } }}>
+          {project.chapters.map((c) => {
+            const shown = c.blocks.filter((b) => shownIds.has(b.id));
+            if (!shown.length) return null;
+            const first = c.blocks[0];
+            const chapterVoice = chapterVoiceEngine(project, c);
+            return (
+            <SortableContext key={c.id} items={chapterItemIds.get(c.id) ?? []} strategy={verticalListSortingStrategy}>
+            <section className="max-w-4xl mx-auto">
+              {project.chapters.length > 1 && (
+                <div className="mt-4 mb-2 flex flex-wrap items-center gap-2">
+                  <h2 className="text-[13px] font-semibold text-[var(--color-muted)]">{c.title || t("speech.chapter")}</h2>
+                  {first && !project.settings.one_voice && chapterVoice && (
+                    <>
+                      <span className="text-[11px] text-[var(--color-muted)]">{t("speech.chapterVoice")} <Hint text={t("speech.chapterVoiceHint")} /></span>
+                      <VoicePicker engine={chapterVoice} value={chapterVoiceOf(c)}
+                        onChange={(v) => edit((p) => { const chapter = p.chapters.find((x) => x.id === c.id); if (chapter) setChapterVoice(chapter, v); return p; })}
+                        inherit={t("speech.voiceAsCast")} label={t("speech.chapterVoice")}
+                        className="w-52 bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1 text-[11px]" />
+                    </>
+                  )}
+                </div>
+              )}
+              <ol className="space-y-0.5">
+                {shown.map((b) => {
+                  const index = blockIndex.get(b.id) ?? 0;
+                  const rendering = !!job && runCovers(job, b, stateOf(b));
+                  const note = notes[b.id];
+                  const row = () => <BlockRow key={b.id} pid={pid} engine={engineOf(project, b)} projectEngine={project.settings.engine} projectLang={project.settings.lang} speakerEngine={project.cast_engines?.[b.speaker] || null} voice={voiceOf(project, b)} block={b} index={index} state={stateOf(b)} fit={project.status?.[b.id]?.fit} rendering={rendering} playing={playing === b.id} playingTake={playing === b.id ? playingTake : null} playhead={playing === b.id ? audio : undefined} simple={simple} variants={variantsFor(b)} inheritedParams={(project.settings.one_voice ? undefined : project.cast_params?.[b.speaker]) ?? project.settings.params} tint={tintOf(b.speaker)}
+                    stressing={!!stressing?.includes(b.id)} doubts={note && note.text === b.text ? note.words : []}
+                    selected={selected.includes(b.id)} selecting={selected.length > 0} open={panel === b.id} side={wide ? side : null} a={actions(b)}
+                    found={found.re} foundHere={found.current === b.id} />;
+                  if (blocks.length < LAZY_FROM) return row();
+                  return <LazyBlock key={b.id} id={b.id} chars={b.text.length} keep={panel === b.id || playing === b.id || found.current === b.id || keptIds.has(b.id)} label={t("speech.blockN", { n: index + 1 })}>{row}</LazyBlock>;
+                })}
+              </ol>
+            </section>
+            </SortableContext>
+            );
+          })}
+          </DndContext>
+        </div>
+        <aside ref={setSide} aria-label={t("speech.blockPanel")} className={`${wide && panel ? "block" : "hidden"} w-80 shrink-0 border-l border-[var(--color-border)] bg-[var(--color-surface)]/60 overflow-y-auto`} />
+      </div>
+      {timelineOpen && (
+        <ProjectTimeline pid={pid} speakers={speakers} tintOf={tintOf} textOf={(id) => blocks.find((b) => b.id === id)?.text ?? ""} refresh={saving ? undefined : project} onClose={() => setTimelineOpen(false)}
+          cueTimed={project.settings.timeline}
+          tracks={project.tracks ?? []}
+          onTrackClip={(trackId, clipId, change) => edit((p) => {
+            const clip = p.tracks?.find((tr) => tr.id === trackId)?.clips.find((c) => c.id === clipId);
+            if (!clip) return p;
+            if (change.start !== undefined) clip.start = Math.max(0, change.start);
+            if (change.cut !== undefined) clip.cut = change.cut;
+            if (change.mix) clip.mix = change.mix;
+            return p;
+          })}
+          onTrack={(trackId, change) => edit((p) => {
+            if (change.remove) { p.tracks = (p.tracks ?? []).filter((tr) => tr.id !== trackId); return p; }
+            const track = p.tracks?.find((tr) => tr.id === trackId);
+            if (!track) return p;
+            if (change.gain_db !== undefined) track.gain_db = change.gain_db;
+            if (change.muted !== undefined) track.muted = change.muted;
+            return p;
+          })}
+          onAddFiles={(files, trackId) => { void (async () => {
+            try { await flush(); await speechApi.tracksUpload(pid, files, trackId, "", null); reload(); }
+            catch (e) { setJobError(errorText(e)); }
+          })(); }}
+          onMusic={() => setMusicOpen(true)}
+          onPlayMedia={(file, [from, to]) => {
+            stopAudio();
+            const a = new Audio(speechApi.mediaUrl(pid, file));
+            a.volume = volume.current;
+            a.addEventListener("loadedmetadata", () => { a.currentTime = from; }, { once: true });
+            a.addEventListener("timeupdate", () => { if (a.currentTime >= to) a.pause(); });
+            audio.current = a;
+            a.play().catch((e: unknown) => { if (!pausedBeforeStart(e)) setJobError(errorText(e)); });
+          }}
+          onPlay={(id) => { const b = blocks.find((x) => x.id === id); if (b) playBlock(b, []); }}
+          onMontage={(id, change: Montage) => {
+            touchBlock(id);
+            if (change.pause) touchBlock(change.pause.prev);
+            edit((p) => {
+            const at = locate(p, id);
+            if (!at) return p;
+            const b = p.chapters[at[0]].blocks[at[1]];
+            if (change.mix) b.mix = change.mix;
+            if (change.cut !== undefined) {
+              const take = activeTake(b);
+              if (take) take.cut = change.cut;
+            }
+            if (change.pause) {
+              const before = locate(p, change.pause.prev);
+              if (before) p.chapters[before[0]].blocks[before[1]].pause_ms = change.pause.ms;
+            }
+            if (change.shift !== undefined && b.start != null && b.end != null) {
+              b.start = Math.max(0, b.start + change.shift);
+              b.end = Math.max(b.start, b.end + change.shift);
+            }
+            return p;
+            });
+          }}
+          onJump={(id) => revealBlock(id)}
+          onChoose={(id, previous, choice: OverlapChoice) => edit((p) => {
+            const at = locate(p, id);
+            const before = locate(p, previous);
+            if (!at || !before) return p;
+            p.chapters[at[0]].blocks[at[1]].cut_previous = choice === "cut";
+            if (choice === "join") p.chapters[before[0]].blocks[before[1]].pause_ms = 0;
+            return p;
+          })} />
+      )}
+      <Transport blocks={transportBlocks} audio={audio} playing={playing} paused={paused} waiting={waiting} waitAt={waitAt} rate={speed} start={selected[0] ?? blocks[0]?.id ?? null} tint={tintOf}
+        continuous={continuous} audition={auditioning} onContinuous={toggleContinuous} timeline={timeline.entries} duration={timeline.total} onSeekProject={seekToProject}
+        onPlay={listenFrom} onPause={pauseAudio} onResume={resumeAudio} onStop={stopAudio} onSkip={skip} onRate={changeRate} onShow={showBlock} onEdit={editSpoken} />
+      {asking && <DirectorAsk mode={asking.mode} count={selected.length} busy={enriching} error={asking.error} onRun={(text, minutes) => void direct(text, minutes)} onClose={() => setAsking(null)} />}
+      {enriched && (
+        <EnrichDialog changes={enriched.changes} refused={enriched.refused} mode={enriched.mode} onClose={() => setEnriched(null)}
+          onApply={(kept) => { edit((p) => { for (const b of blockList(p)) { const c = kept.find((x) => x.id === b.id); if (c && b.text === c.before) b.text = c.after; } return p; }); setEnriched(null); }} />
+      )}
+      {history && <HistoryDialog pid={pid} level={project.settings.loudness} onClose={() => setHistory(false)} onRepeat={(block, seed) => { setHistory(false); void runSynth({ ids: [block], force: true, seed }); }} />}
+      {dictionary && <DictionaryDialog pid={pid} project={project} onSaved={onDictionarySaved} onClose={() => setDictionary(false)} />}
+      {recast && (
+        <RecastDialog speaker={recast.speaker} from={project.cast[recast.speaker] ?? null} to={recast.to} blocks={castBlocks(recast.speaker)} engine={project.settings.engine}
+          onApply={(revoice) => {
+            const ids = castBlocks(recast.speaker).map((b) => b.id);
+            setCast(recast.speaker, recast.to);
+            setRecast(null);
+            if (revoice) void runSynth({ ids, force: true });
+          }}
+          onClose={() => setRecast(null)} />
+      )}
+      {settings && <ProjectSettings project={project} onChange={edit} onClose={() => setSettings(false)} />}
+      {(() => {
+        const target = fragment ? blocks.find((b) => b.id === fragment) : null;
+        return target ? <FragmentRevoice pid={pid} block={target} engine={engineOf(project, target)} follow={(jobId) => followJob(jobId, "synth")}
+          onClose={() => setFragment(null)} onDone={() => { setFragment(null); reload(); }} onWarn={(message) => setJobError(message)} /> : null;
+      })()}
+      {textDialog && <ProjectTextDialog hasBlocks={blocks.length > 0} onClose={() => setTextDialog(false)}
+        onReplace={async (body) => { await replace(() => speechApi.replaceText(pid, body)); setTextDialog(false); setSelected([]); }} />}
+      {comparing && blockList(project).some((b) => b.id === comparing) && (
+        <EngineAB pid={pid} project={project} block={blockList(project).find((b) => b.id === comparing)!} onClose={() => setComparing(null)} onReload={reload}
+          onPick={(change) => { touchBlock(comparing); edit((p) => { const at = locate(p, comparing); if (at) Object.assign(p.chapters[at[0]].blocks[at[1]], change); return p; }); }} />
+      )}
+      {quality && <QualityReport pid={pid} blocks={blocks} onClose={() => setQuality(false)} onChanged={reload} onJump={(id) => { setSelected([id]); revealBlock(id); }} />}
+      {linting && <LintDialog pid={pid} blocks={blocks} onClose={() => setLinting(false)} onJump={(id) => { setSelected([id]); revealBlock(id); }} />}
+      {exporting && <ExportDialog pid={pid} project={project} onChange={edit} flush={flush} onClose={() => setExporting(false)} onVoiceMissing={(ids) => { setExporting(false); void runSynth({ ids, force: true }); }} onDone={(file) => { setExported(true); pushActivity(t("speech.exported", { file }), "done"); }} />}
+      {menu && (
+        <>
+          <div className="fixed inset-0 z-[75]" onMouseDown={() => setMenu(null)}
+            onContextMenu={(e) => { e.preventDefault(); setMenu(null); }} />
+          <div ref={menuRef} role="menu" aria-label={t("speech.blockMenu")}
+            style={{ left: menu.left, top: menu.top }}
+            className="fixed z-[76] w-56 rounded-lg glass-panel border border-[var(--color-border)] p-1 space-y-0.5 text-[12px] shadow-xl">
+            {menuTarget && (
+              <button role="menuitem" className={menuItem} onClick={() => { setMenu(null); actions(menuTarget).play(); }}>
+                <Play size={13} />{playing === menuTarget.id ? t("voices.stop") : t("voice.preview")}
+              </button>
+            )}
+            <button role="menuitem" className={menuItem} disabled={!menuTarget} onClick={() => { setMenu(null); void runSynth({ ids: menuIdList, force: true }); }}>
+              <Sparkles size={13} />{t("speech.voiceBlock")}
+            </button>
+            <div className="my-1 border-t border-[var(--color-border)]" />
+            <button role="menuitem" className={menuItem} onClick={() => { setMenu(null); cloneChosen(menuIdList); }}>
+              <CopyPlus size={13} />{t("speech.cloneBlock")}
+            </button>
+            <button role="menuitem" className={menuItem} onClick={() => { setMenu(null); addNear(menu.id, "above"); }}>
+              <ArrowLeft size={13} className="rotate-90" />{t("speech.addAbove")}
+            </button>
+            <button role="menuitem" className={menuItem} onClick={() => { setMenu(null); addNear(menu.id, "below"); }}>
+              <ArrowLeft size={13} className="-rotate-90" />{t("speech.insertAfter")}
+            </button>
+            <div className="my-1 border-t border-[var(--color-border)]" />
+            <button role="menuitem" className={menuItem} onClick={() => { setMenu(null); markReview(menuIdList, "approved"); }}>
+              <Check size={13} />{t("review.approveSelected")}
+            </button>
+            <button role="menuitem" className={menuItem} onClick={() => { setMenu(null); markReview(menuIdList, "fix"); }}>
+              <Wrench size={13} />{t("speech.menuFix")}
+            </button>
+            <button role="menuitem" className={`${menuItem} text-[var(--color-warn)]`} disabled={blocks.length <= menuPresent.length}
+              onClick={() => { setMenu(null); deleteChosen(menuPresent); }}>
+              <Trash2 size={13} />{t("speech.deleteChosen", { n: countText(menuPresent.length) })}
+            </button>
+          </div>
+        </>
+      )}
+    </main>
+  );
+}

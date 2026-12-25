@@ -8,6 +8,7 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Voice samples.** Speech Studio can split timed Chinese, Japanese and Korean references at sentence endings without cutting through overlapping words. The selected clip includes only as much silence as the time limit allows.
 - **Windows setup.** The runtime check now reports a missing `MSVCP140_ATOMIC_WAIT.dll`, which ONNX Runtime needs for CUDA.
 - **Voice downloads.** The audio and transcript come from the same catalog revision. An interrupted download leaves the earlier files in place, and a new download will not overwrite a locally edited voice.
 - **App version.** The title bar, diagnostics and problem reports use the version supplied by the running desktop app when it differs from the bundled interface. The web version still shows its own build number.
