@@ -13,7 +13,7 @@ use crate::platform::fs::write_atomic;
 pub const AUDIO_EXTS: [&str; 5] = ["wav", "mp3", "flac", "m4a", "ogg"];
 pub const PHOTO_EXTS: [&str; 3] = ["jpg", "png", "webp"];
 const ORIGINALS: &str = ".originals";
-const WORK: &str = ".work";
+pub(super) const WORK: &str = ".work";
 
 /// Временный WAV для звука, который пишет ffmpeg: формат он берёт из расширения, поэтому `.wav` в конце, а папка
 /// служебная, чтобы недописанный файл не попал в список голосов.
@@ -35,6 +35,8 @@ pub struct VoiceCard {
     pub lang: String,
     pub tags: Vec<String>,
     pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_revision: Option<String>,
     pub consent: String,
     pub favorite: bool,
     pub kind: String,
@@ -68,6 +70,7 @@ impl Default for VoiceCard {
             lang: String::new(),
             tags: Vec::new(),
             source: String::new(),
+            source_revision: None,
             consent: String::new(),
             favorite: false,
             kind: "clone".into(),
@@ -236,11 +239,124 @@ pub fn apply_patch(card: &mut VoiceCard, patch: &Value) -> Result<(), String> {
 }
 
 /// Транскрипт рефа: `<имя>.txt`, а у голосов войспака бывает и `<имя>.MP3.txt` и `<имя>.lab`.
-pub fn read_transcript(dir: &Path, name: &str) -> Option<String> {
+fn transcript_paths<'a>(dir: &'a Path, name: &'a str) -> impl Iterator<Item = PathBuf> + 'a {
     let direct = std::iter::once(dir.join(format!("{name}.txt")));
-    let doubled = AUDIO_EXTS.iter().flat_map(|e| [dir.join(format!("{name}.{e}.txt")), dir.join(format!("{name}.{}.txt", e.to_ascii_uppercase()))]);
+    let doubled = AUDIO_EXTS.iter().flat_map(move |e| [dir.join(format!("{name}.{e}.txt")), dir.join(format!("{name}.{}.txt", e.to_ascii_uppercase()))]);
     let lab = std::iter::once(dir.join(format!("{name}.lab")));
-    direct.chain(doubled).chain(lab).find_map(|p| std::fs::read_to_string(p).ok()).map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+    direct.chain(doubled).chain(lab)
+}
+
+pub fn read_transcript(dir: &Path, name: &str) -> Option<String> {
+    transcript_paths(dir, name).find_map(|p| std::fs::read_to_string(p).ok()).map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+}
+
+// Word timings are derived locally, not part of the downloaded set. A missing transcript
+// and an empty transcript must produce different receipts.
+fn download_receipt(dir: &Path, name: &str, files: &[String]) -> Result<Vec<u8>, String> {
+    let words = format!("{name}.words.json");
+    let mut hashes = std::collections::BTreeMap::new();
+    for file in files {
+        if file == &words {
+            continue;
+        }
+        let path = dir.join(file);
+        let digest = crate::setup::sha256_file(&path, &|| false)
+            .map_err(|e| format!("{}: {e}", path.display()))?
+            .ok_or_else(|| format!("{}: SHA-256 cancelled", path.display()))?;
+        hashes.insert(file, digest);
+    }
+    serde_json::to_vec(&hashes).map_err(|e| e.to_string())
+}
+
+pub(super) fn publish_download(
+    dir: &Path,
+    name: &str,
+    stage: tempfile::TempDir,
+    incoming: &[String],
+    mut move_file: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), String> {
+    let regular = |path: &Path| match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_file() => Ok(true),
+        Ok(_) => Err(format!("{}: not a regular file", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    };
+    let conflict = || format!("refusing to replace a local voice or its edits: {name}");
+    // A doubled transcript could also be the direct transcript of another voice.
+    for path in transcript_paths(dir, name).skip(1) {
+        if regular(&path)? {
+            return Err(conflict());
+        }
+    }
+    let mut previous = Vec::new();
+    for ext in AUDIO_EXTS.into_iter().chain(["txt", "words.json", "json"]) {
+        let file = format!("{name}.{ext}");
+        if regular(&dir.join(&file))? {
+            if AUDIO_EXTS.contains(&ext) && !previous.is_empty() {
+                return Err(conflict());
+            }
+            // This path is also the card of a voice literally named "<name>.words".
+            if ext == "words.json" && (audio_path(dir, &format!("{name}.words")).is_some() || read_words(dir, name).is_none()) {
+                return Err(conflict());
+            }
+            previous.push(file);
+        }
+    }
+    let receipt = dir.join(WORK).join(format!("{name}.snapshot"));
+    let has_receipt = regular(&receipt)?;
+    let pending = stage.path().to_path_buf();
+    let next_receipt = download_receipt(&pending, name, incoming)?;
+    if !previous.is_empty() {
+        let card_file = format!("{name}.json");
+        let current = download_receipt(dir, name, &previous)?;
+        if !previous.contains(&card_file) || !incoming.contains(&card_file) {
+            // A cardless legacy fetch can be repeated, but cannot establish ownership of different bytes.
+            if previous.len() == incoming.len() && current == next_receipt {
+                return Ok(());
+            }
+            return Err(conflict());
+        }
+        if !has_receipt || std::fs::read(&receipt).map_err(|e| format!("{}: {e}", receipt.display()))? != current {
+            return Err(conflict());
+        }
+        let old = read_card(dir, name)?;
+        let new = read_card(stage.path(), name)?;
+        if !old.source_revision.as_deref().is_some_and(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            || old.cleaned || old.kind != "clone" || !old.variant_of.is_empty() || !old.variant.is_empty()
+            || old.favorite != new.favorite || old.tags != new.tags || old.rotate != new.rotate
+            || old.license != new.license || old.consent != new.consent
+        {
+            return Err(conflict());
+        }
+    }
+
+    let staged_receipt = pending.join("receipt");
+    std::fs::write(&staged_receipt, next_receipt).map_err(|e| format!("{}: {e}", staged_receipt.display()))?;
+    let backup = pending.join("previous");
+    std::fs::create_dir(&backup).map_err(|e| format!("{}: {e}", backup.display()))?;
+    let save = previous.iter().map(|file| (dir.join(file), backup.join(file)))
+        .chain(has_receipt.then(|| (receipt.clone(), backup.join("receipt"))));
+    let install = std::iter::once((staged_receipt, receipt))
+        .chain(incoming.iter().map(|file| (pending.join(file), dir.join(file))));
+    let mut undo: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for (from, to) in save.chain(install) {
+        if let Err(e) = move_file(&from, &to) {
+            let mut error = format!("{} -> {}: {e}", from.display(), to.display());
+            let mut failed = false;
+            for (src, dst) in undo.into_iter().rev() {
+                if let Err(e) = move_file(&src, &dst) {
+                    failed = true;
+                    error.push_str(&format!("; rollback {} -> {}: {e}", src.display(), dst.display()));
+                }
+            }
+            if failed {
+                error.push_str(&format!("; recovery: {}", stage.keep().display()));
+            }
+            return Err(error);
+        }
+        undo.push((to, from));
+    }
+    Ok(())
 }
 
 /// Транскрипт рефа: пустой текст убирает файл (движок клонирует без текста рефа) вместе с `.lab` войспака, который
@@ -587,6 +703,63 @@ mod tests {
         std::fs::write(dir.join(format!("{name}.{ext}")), b"RIFF").unwrap();
     }
 
+    #[test]
+    fn failed_publication_undoes_every_move_and_keeps_unrestored_backups() {
+        let incoming = ["A.txt".to_string(), "A.json".to_string(), "A.mp3".to_string()];
+        let old = ["A.wav", "A.txt", "A.words.json", "A.json"];
+        let moves = old.len() + incoming.len() + 2;
+        let failures = (0..moves).map(|i| (i, None))
+            .chain((moves..2 * moves - 1).map(|i| (moves - 1, Some(i))));
+        for (commit, rollback) in failures {
+            let dir = tempfile::tempdir().unwrap();
+            let work = dir.path().join(WORK);
+            std::fs::create_dir(&work).unwrap();
+            let first = tempfile::tempdir_in(&work).unwrap();
+            let original_files = ["A.txt".to_string(), "A.json".to_string(), "A.wav".to_string()];
+            for file in &old[..2] {
+                std::fs::write(first.path().join(file), file.as_bytes()).unwrap();
+            }
+            write_card(first.path(), "A", &VoiceCard { source_revision: Some("a".repeat(40)), ..Default::default() }).unwrap();
+            publish_download(dir.path(), "A", first, &original_files, |from, to| std::fs::rename(from, to)).unwrap();
+            let receipt = work.join("A.snapshot");
+            let proof = std::fs::read(&receipt).unwrap();
+            let stage = tempfile::tempdir_in(dir.path()).unwrap();
+            let recovery = stage.path().to_path_buf();
+            write_words(dir.path(), "A", &[]).unwrap();
+            write_card(stage.path(), "A", &VoiceCard { source_revision: Some("b".repeat(40)), ..Default::default() }).unwrap();
+            let before = old.map(|file| std::fs::read(dir.path().join(file)).unwrap());
+            std::fs::write(stage.path().join("A.txt"), b"new text").unwrap();
+            std::fs::write(stage.path().join("A.mp3"), b"new audio").unwrap();
+            let mut index = 0;
+            let error = publish_download(dir.path(), "A", stage, &incoming, |from, to| {
+                let step = index;
+                index += 1;
+                if step == commit || Some(step) == rollback {
+                    return Err(std::io::Error::other(format!("failed move {step}")));
+                }
+                std::fs::rename(from, to)
+            }).unwrap_err();
+            assert!(error.contains(&format!("failed move {commit}")), "{error}");
+            assert_eq!(index, commit * 2 + 1);
+            if let Some(step) = rollback {
+                assert!(error.contains("rollback") && error.contains(&format!("failed move {step}")), "{error}");
+                assert!(error.contains(&recovery.display().to_string()) && recovery.is_dir(), "{error}");
+            } else {
+                assert!(!recovery.exists());
+            }
+            assert!(!dir.path().join("A.mp3").exists());
+            let saved_proof = recovery.join("previous").join("receipt");
+            let proof_path = if rollback.is_some() && saved_proof.is_file() { saved_proof } else { receipt };
+            assert_eq!(std::fs::read(proof_path).unwrap(), proof, "{error}");
+            for (file, original) in old.into_iter().zip(before) {
+                let live = dir.path().join(file);
+                let saved = recovery.join("previous").join(file);
+                let path = if rollback.is_some() && saved.is_file() { saved } else { live };
+                assert_eq!(std::fs::read(&path).unwrap(), original, "{file}: {error}");
+            }
+        }
+    }
+
     /// A project whose engine speaks only library voices starts with one: of its language before another, with its
     /// reference text first when the engine needs it (a voice without it is not left out), a favourite first; none with
     /// an empty library.
@@ -681,6 +854,19 @@ mod tests {
         let (voices, broken) = list(d.path());
         assert!(voices.is_empty());
         assert_eq!(broken[0].0, "A");
+    }
+
+    #[test]
+    fn source_revision_is_optional_and_not_user_editable() {
+        let mut card: VoiceCard = serde_json::from_value(json!({"source":"pack"})).unwrap();
+        assert_eq!(card.source_revision, None);
+        assert!(serde_json::to_value(&card).unwrap().get("source_revision").is_none());
+        card.source_revision = Some("a".repeat(40));
+        assert!(apply_patch(&mut card, &json!({"source_revision":"main"})).is_err());
+        assert!(apply_patch(&mut card, &json!({"url":"https://example.org"})).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        write_card(dir.path(), "A", &card).unwrap();
+        assert_eq!(read_card(dir.path(), "A").unwrap(), card);
     }
 
     #[test]

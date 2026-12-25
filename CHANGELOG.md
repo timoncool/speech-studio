@@ -8,6 +8,7 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Voice downloads.** The audio and transcript come from the same catalog revision. An interrupted download leaves the earlier files in place, and a new download will not overwrite a locally edited voice.
 - **App version.** The title bar, diagnostics and problem reports use the version supplied by the running desktop app when it differs from the bundled interface. The web version still shows its own build number.
 - **Drama 3.** Short phrases in parentheses stay in the narration unless they are a known direction. An ordinary number in brackets no longer makes the text before a colon disappear (#79).
 - **Book import.** EPUB chapters that share a file keep their own headings and reading order. FB2 epigraphs, nested headings and text between chapters no longer disappear.

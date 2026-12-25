@@ -2,9 +2,12 @@
 //! уровень отдаём через атомик (GET /record/level опрашивает), не Tauri-события. WAV идёт в референс
 //! клонирования / голос в галерею.
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
+
+use super::library;
 
 struct RecState {
     stop_tx: Sender<()>,
@@ -267,7 +270,7 @@ const VOICE_PACK_SHA256: &str = "682e73c189dbe9bc66fc35bc8fb29438641155957a917a7
 // Датасет доп-голосов (mp3+txt пары) закреплён коммитом: список и файлы одной ревизии. У mp3 (LFS) есть SHA-256,
 // у txt (обычные файлы git, по SHA-256 Hugging Face их не описывает) — точный размер.
 // Хозяин датасета переписывает историю force-push'ем, и закреплённый коммит пропадает — HF отвечает на него 404.
-// Поэтому ревизия спрашивается у HF при первом обращении к каталогу, а этот коммит остаётся запасным.
+// Поэтому ревизия спрашивается у HF при каждом обращении к каталогу, а этот коммит остаётся запасным.
 const VOICES_DATASET: &str = "nerualdreming/russia_voices";
 const VOICES_REVISION: &str = "343e91b68909798d799133dadd00a016b2c0cd5d";
 /// Корень API Hugging Face; в тестах подставляется адрес поддельного сервера.
@@ -307,16 +310,29 @@ fn current_revision(client: &reqwest::blocking::Client, api: &str) -> Result<Str
 
 /// Файл датасета по ревизии, с которой собран каталог.
 fn file_url(api: &str, path: &str, revision: &str) -> String {
+    let path = path.replace('%', "%25").replace('?', "%3F").replace('#', "%23");
     format!("{api}/datasets/{VOICES_DATASET}/resolve/{revision}/{path}")
 }
 
 /// Следующая страница списка файлов HF: заголовок `Link: <…>; rel="next"`.
-fn next_page(headers: &reqwest::header::HeaderMap) -> Option<String> {
-    let link = headers.get("link")?.to_str().ok()?;
-    link.split(',').find_map(|part| {
-        let (url, rel) = part.split_once(';')?;
-        rel.contains("rel=\"next\"").then(|| url.trim().trim_start_matches('<').trim_end_matches('>').to_string())
-    })
+fn next_page(headers: &reqwest::header::HeaderMap, api: &str, tree: &str) -> Result<Option<String>, String> {
+    for link in headers.get_all("link") {
+        for part in link.to_str().map_err(|e| format!("Link: {e}"))?.split(',') {
+            let (url, rel) = part.split_once(';').ok_or("invalid dataset page link")?;
+            if !rel.split(';').any(|p| p.trim() == "rel=\"next\"" || p.trim() == "rel=next") {
+                continue;
+            }
+            let url = url.trim().strip_prefix('<').and_then(|s| s.strip_suffix('>')).ok_or("invalid dataset page URL")?;
+            // A mirror can forward HF's Link verbatim. Only the cursor belongs to the next request.
+            let page = reqwest::Url::parse(api).and_then(|base| base.join(url)).map_err(|e| format!("Link: {e}"))?;
+            if page.path() != tree || page.fragment().is_some() {
+                return Err("dataset page changed revision or path".into());
+            }
+            let query = page.query().ok_or("dataset page without a query")?;
+            return Ok(Some(format!("{api}{tree}?{query}")));
+        }
+    }
+    Ok(None)
 }
 
 /// Каждый файл датасета -> (размер, SHA-256 для LFS): аудио (mp3/wav) лежит в LFS с SHA-256, txt — обычный файл git,
@@ -393,18 +409,26 @@ fn lower_field(value: Option<&str>) -> serde_json::Value {
         .map_or(serde_json::Value::Null, |s| serde_json::Value::String(s.to_ascii_lowercase()))
 }
 
+fn audio_ext<'a>(file: &'a str, name: &str) -> Result<&'a str, String> {
+    let (stem, ext) = file.rsplit_once('.').ok_or_else(|| t!("voices-bad-name"))?;
+    if stem != name || !library::AUDIO_EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e)) {
+        return Err(t!("voices-bad-name"));
+    }
+    Ok(ext)
+}
+
 fn voices_of(items: &[serde_json::Value], meta: &[VoiceMetadata], api: &str, revision: &str) -> Vec<serde_json::Value> {
     let files = files_of(items);
     let mut voices: Vec<serde_json::Value> = meta
         .iter()
         .filter_map(|row| {
             let file = row.file.trim();
-            if file.contains('/') || file.contains('\\') || file.contains("..") {
+            let (name, _) = file.rsplit_once('.')?;
+            if name.contains("..") || library::check_name(name).ok()? != name || audio_ext(file, name).is_err() {
                 return None;
             }
             let (size, sha256) = files.get(file).copied()?;
-            let name = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
-            let txt_size = files.get(format!("{name}.txt").as_str()).map(|(s, _)| *s);
+            let txt = files.get(format!("{name}.txt").as_str());
             let display_name = row.name.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(name);
             Some(serde_json::json!({
                 "name": name,
@@ -419,7 +443,8 @@ fn voices_of(items: &[serde_json::Value], meta: &[VoiceMetadata], api: &str, rev
                 "url": file_url(api, file, revision),
                 "size": size,
                 "sha256": sha256,
-                "txt_size": txt_size,
+                "txt_size": txt.map(|(size, _)| size),
+                "txt_sha256": txt.and_then(|(_, sha)| *sha),
             }))
         })
         .collect();
@@ -431,14 +456,15 @@ fn voices_of(items: &[serde_json::Value], meta: &[VoiceMetadata], api: &str, rev
 /// закреплена, но лучше отдать остальной каталог, чем уронить весь).
 fn fetch_metadata(client: &reqwest::blocking::Client, api: &str, revision: &str) -> Result<Vec<VoiceMetadata>, String> {
     let url = file_url(api, "metadata.jsonl", revision);
-    let text = client
+    let bytes = client
         .get(&url)
         .send()
         .and_then(|r| r.error_for_status())
         .map_err(|e| format!("{url}: {e}"))?
-        .text()
+        .bytes()
         .map_err(|e| format!("{url}: {e}"))?;
-    Ok(metadata_rows(&text))
+    let text = std::str::from_utf8(&bytes).map_err(|e| format!("{url}: {e}"))?;
+    Ok(metadata_rows(text))
 }
 
 fn metadata_rows(text: &str) -> Vec<VoiceMetadata> {
@@ -493,21 +519,15 @@ pub fn filter_catalog(voices: &[serde_json::Value], f: &CatalogFilter) -> Vec<se
         .collect()
 }
 
-/// Каталог и ревизия, по которой он собран: файлы скачиваются по этой же ревизии, даже если следующий запрос каталога
-/// успел увидеть новый коммит.
-#[derive(Clone)]
 struct CachedCatalog {
+    api: String,
     voices: serde_json::Value,
     revision: String,
 }
 
-fn catalog_cache() -> &'static std::sync::Mutex<Option<CachedCatalog>> {
-    static CACHE: OnceLock<std::sync::Mutex<Option<CachedCatalog>>> = OnceLock::new();
-    CACHE.get_or_init(|| std::sync::Mutex::new(None))
-}
-
 /// Каталог с `api` (HF или поддельный сервер в тестах): ревизия спрашивается у него, запасная — закреплённый коммит.
-fn fetch_catalog(client: &reqwest::blocking::Client, api: &str) -> Result<(serde_json::Value, String), String> {
+fn fetch_catalog(client: &reqwest::blocking::Client, api: &str, required: Option<&str>) -> Result<(serde_json::Value, String), String> {
+    static CACHE: Mutex<Option<CachedCatalog>> = Mutex::new(None);
     let (revision, cause) = match current_revision(client, api) {
         Ok(revision) => (revision, None),
         Err(e) => {
@@ -515,42 +535,81 @@ fn fetch_catalog(client: &reqwest::blocking::Client, api: &str) -> Result<(serde
             (VOICES_REVISION.to_string(), Some(e))
         }
     };
+    if required.is_some_and(|r| r != revision) {
+        return Err("refresh_catalog".into());
+    }
+    let fallback_reason = cause.as_ref().map(|_| "revision_unavailable");
+    if let Some(cached) = CACHE.lock().map_err(|_| "catalog cache poisoned")?.as_ref() {
+        if cached.revision == revision && cached.api == api {
+            let mut catalog = cached.voices.clone();
+            catalog["fallback_reason"] = serde_json::json!(fallback_reason);
+            return Ok((catalog, revision));
+        }
+    }
     // when the revision lookup failed, the cause goes back to the window with whatever failed next
     let note = |error: String| match &cause {
         Some(cause) => format!("{error}; the dataset revision was not read: {cause}"),
         None => error,
     };
-    let mut url = Some(format!("{api}/api/datasets/{VOICES_DATASET}/tree/{revision}?recursive=1"));
+    let tree = format!("/api/datasets/{VOICES_DATASET}/tree/{revision}");
+    let mut url = Some(format!("{api}{tree}?recursive=1"));
+    let mut pages = std::collections::HashSet::new();
+    let mut paths = std::collections::HashSet::new();
     let mut items: Vec<serde_json::Value> = Vec::new();
     while let Some(page) = url.take() {
-        let resp = client.get(&page).send().and_then(|r| r.error_for_status()).map_err(|e| note(format!("{page}: {e}")))?;
-        url = next_page(resp.headers());
-        let chunk: Vec<serde_json::Value> = resp.json().map_err(|e| note(t!("voices-not-file-list", page = page.clone(), error = e.to_string())))?;
-        items.extend(chunk);
-        if items.len() > 100_000 {
+        if !pages.insert(page.clone()) {
             return Err(note(t!("voices-list-endless", page = page.clone())));
+        }
+        let resp = client.get(&page).send().and_then(|r| r.error_for_status()).map_err(|e| note(format!("{page}: {e}")))?;
+        url = next_page(resp.headers(), api, &tree).map_err(note)?;
+        let chunk: Vec<serde_json::Value> = resp.json().map_err(|e| note(t!("voices-not-file-list", page = page.clone(), error = e.to_string())))?;
+        if paths.len() + chunk.len() > 100_000 || (chunk.is_empty() && url.is_some()) {
+            return Err(note(t!("voices-list-endless", page = page.clone())));
+        }
+        for item in chunk {
+            let path = item["path"].as_str().filter(|p| !p.is_empty()).ok_or_else(|| note(format!("{page}: invalid path")))?;
+            if !paths.insert(path.to_owned()) {
+                return Err(note(format!("{page}: duplicate path {path}")));
+            }
+            if item["type"] == "directory" {
+                continue;
+            }
+            if item["type"] != "file" || !item["size"].is_u64() {
+                return Err(note(format!("{page}: invalid file {path}")));
+            }
+            let lfs = &item["lfs"];
+            if !lfs.is_null() && (lfs["size"] != item["size"]
+                || !lfs["oid"].as_str().is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())))
+            {
+                return Err(note(format!("{page}: invalid LFS metadata for {path}")));
+            }
+            items.push(item);
         }
     }
     let meta = fetch_metadata(client, api, &revision).map_err(note)?;
-    let v = serde_json::json!({ "voices": voices_of(&items, &meta, api, &revision), "revision": revision });
-    Ok((v, revision))
-}
-
-fn catalog_with_revision() -> Result<(serde_json::Value, String), String> {
-    if let Some(cached) = catalog_cache().lock().unwrap_or_else(|e| e.into_inner()).clone() {
-        return Ok((cached.voices, cached.revision));
+    let voices = voices_of(&items, &meta, api, &revision);
+    if voices.is_empty() {
+        return Err(note(format!("{api}: no valid voice in metadata.jsonl")));
     }
-    let client = hf_client()?;
-    let (v, revision) = fetch_catalog(&client, hf_api())?;
-    *catalog_cache().lock().unwrap_or_else(|e| e.into_inner()) = Some(CachedCatalog { voices: v.clone(), revision: revision.clone() });
+    let mut names = std::collections::HashSet::new();
+    for voice in &voices {
+        let name = voice["name"].as_str().expect("a catalog name");
+        if !names.insert(name.to_uppercase()) {
+            return Err(note(format!("{api}: ambiguous voice name {name}")));
+        }
+    }
+    let v = serde_json::json!({ "voices": voices, "revision": revision, "fallback_reason": fallback_reason });
+    *CACHE.lock().map_err(|_| "catalog cache poisoned")? = Some(CachedCatalog {
+        api: api.to_owned(), voices: v.clone(), revision: revision.clone(),
+    });
     Ok((v, revision))
 }
 
 /// Каталог доп-голосов из HF-датасета: по строке metadata.jsonl на голос ({name, file, displayName, gender,
 /// age_group, language, description, duration_s, birth_year, url, size, sha256, txt_size}), размер и SHA-256 аудио —
-/// из списка файлов датасета. Удачный ответ живёт до конца процесса; неудачный не запоминается.
+/// из списка файлов датасета. Снимок переиспользуется только после сверки ревизии и источника.
 pub fn catalog() -> Result<serde_json::Value, String> {
-    catalog_with_revision().map(|(voices, _)| voices)
+    fetch_catalog(&hf_client()?, hf_api(), None).map(|(voices, _)| voices)
 }
 
 fn fetch_checked(
@@ -561,6 +620,18 @@ fn fetch_checked(
     sha256: Option<&str>,
     progress: &dyn Fn(u64),
 ) -> Result<(), String> {
+    let part = checked_part(client, url, dest, size, sha256, progress)?;
+    std::fs::rename(&part, dest).map_err(|e| format!("{}: {e}", dest.display()))
+}
+
+fn checked_part(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    dest: &Path,
+    size: u64,
+    sha256: Option<&str>,
+    progress: &dyn Fn(u64),
+) -> Result<PathBuf, String> {
     use std::io::{Read, Write};
     // a part belongs to one dataset revision: the same transcript path in another revision is other content, and a part
     // kept across revisions would be mixed with (or published as) the wrong one
@@ -570,14 +641,21 @@ fn fetch_checked(
     // a part of the naming from before the revision was in it belongs to no known revision: it is never resumed,
     // so it is dropped here instead of staying as litter
     let legacy = dest.with_extension(format!("{ext}.part"));
-    if legacy != part {
-        let _ = std::fs::remove_file(&legacy);
+    if let Err(e) = std::fs::remove_file(&legacy) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            return Err(format!("{}: {e}", legacy.display()));
+        }
     }
     // a dropped connection is taken up again where it stopped, a few times; the part stays for the next try too
     let mut tries = 0;
     loop {
         tries += 1;
-        let on_disk = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+        let on_disk = match std::fs::symlink_metadata(&part) {
+            Ok(m) if m.is_file() => m.len(),
+            Ok(_) => return Err(format!("{}: not a regular file", part.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(e) => return Err(format!("{}: {e}", part.display())),
+        };
         // a part longer than the file is not this file's (an earlier version of it): it is downloaded anew
         if on_disk > size {
             std::fs::remove_file(&part).map_err(|e| format!("{}: {e}", part.display()))?;
@@ -609,7 +687,8 @@ fn fetch_checked(
                 }
                 got += n as u64;
                 if got > size {
-                    let _ = std::fs::remove_file(&part);
+                    drop(f);
+                    std::fs::remove_file(&part).map_err(|e| format!("{}: {e}", part.display()))?;
                     return Ok(got);
                 }
                 f.write_all(&buf[..n]).map_err(|e| format!("{}: {e}", part.display()))?;
@@ -630,79 +709,107 @@ fn fetch_checked(
         }
     }
     if let Some(want) = sha256 {
-        let got = crate::setup::sha256_file(&part, &|| false).map_err(|e| format!("{}: {e}", part.display()))?.unwrap_or_default();
-        if got != want {
-            let _ = std::fs::remove_file(&part);
+        let got = crate::setup::sha256_file(&part, &|| false).map_err(|e| format!("{}: {e}", part.display()))?
+            .ok_or_else(|| format!("{}: SHA-256 cancelled", part.display()))?;
+        if !got.eq_ignore_ascii_case(want) {
+            std::fs::remove_file(&part).map_err(|e| format!("{}: {e}", part.display()))?;
             return Err(t!("voices-sha-mismatch", url = url.to_string(), got = got.clone(), want = want.to_string()));
         }
     }
-    std::fs::rename(&part, dest).map_err(|e| format!("{}: {e}", dest.display()))
+    Ok(part)
 }
 
 /// How many times a download that broke off is taken up again before it is given up.
 const FETCH_TRIES: u32 = 3;
 
-/// Части файлов, названные до того, как ревизия вошла в их имя, не принадлежат ни одной известной ревизии: сметаются
-/// при загрузке голосов, чтобы не оставаться мусором навсегда.
-fn sweep_legacy_parts(dir: &std::path::Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        let Some(stem) = name.strip_suffix(".part") else { continue };
-        // у текущей части после расширения идёт ревизия (коммит или "pinned"), у старой — только расширение
-        let named = stem.rsplit('.').next().is_some_and(|s| s == "pinned" || (s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())));
-        if !named {
-            if let Err(e) = std::fs::remove_file(entry.path()) {
-                tracing::warn!("{}: a part of an earlier naming is not removed: {e}", entry.path().display());
-            }
-        }
-    }
-}
-
 /// Скачать один голос датасета (mp3 + txt, если он есть) в каталог голосов, сверив с каталогом ревизии, с которой он собран.
 pub fn fetch_voice(dir: &std::path::Path, name: &str) -> Result<(), String> {
-    if name.is_empty() || name.contains("..") || name.contains('/') || name.contains('\\') {
-        return Err(t!("voices-bad-name"));
-    }
-    let (catalog, revision) = catalog_with_revision()?;
-    let client = hf_client()?;
-    fetch_voice_at(dir, name, &catalog, &revision, &client, hf_api())
+    type Prepare = fn(&Path, &serde_json::Value, &str) -> Result<(), String>;
+    fetch_voice_at(dir, name, None, None::<Prepare>, &hf_client()?, hf_api())
 }
 
-fn fetch_voice_at(dir: &std::path::Path, name: &str, catalog: &serde_json::Value, revision: &str, client: &reqwest::blocking::Client, api: &str) -> Result<(), String> {
+pub(crate) fn fetch_voice_snapshot(
+    dir: &std::path::Path,
+    name: &str,
+    required: Option<&str>,
+    prepare_card: impl FnOnce(&std::path::Path, &serde_json::Value, &str) -> Result<(), String>,
+) -> Result<(), String> {
+    fetch_voice_at(dir, name, required, Some(prepare_card), &hf_client()?, hf_api())
+}
+
+fn fetch_voice_at(
+    dir: &Path,
+    name: &str,
+    required: Option<&str>,
+    prepare_card: Option<impl FnOnce(&Path, &serde_json::Value, &str) -> Result<(), String>>,
+    client: &reqwest::blocking::Client,
+    api: &str,
+) -> Result<(), String> {
+    if library::check_name(name)? != name || name.contains("..") {
+        return Err(t!("voices-bad-name"));
+    }
+    let (catalog, revision) = fetch_catalog(client, api, required)?;
     let entry = catalog["voices"]
         .as_array()
         .into_iter()
         .flatten()
         .find(|v| v["name"] == name)
-        .cloned()
         .ok_or_else(|| t!("voices-not-in-dataset", name = name.to_string(), dataset = VOICES_DATASET))?;
     let file = entry["file"].as_str().ok_or_else(|| t!("voices-not-in-dataset", name = name.to_string(), dataset = VOICES_DATASET))?;
-    let size = entry["size"].as_u64().filter(|s| *s <= VOICE_FILE_LIMIT).ok_or_else(|| t!("voices-bad-size", name = name.to_string()))?;
-    // mp3 lives in LFS and carries a SHA-256; the few wav do too; a file without one is checked by size alone
-    let sha256 = entry["sha256"].as_str();
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    sweep_legacy_parts(dir);
-    let base = std::path::Path::new(name).file_name().and_then(|s| s.to_str()).unwrap_or(name);
-    let ext = std::path::Path::new(file).extension().and_then(|e| e.to_str()).unwrap_or("mp3");
-    // the entry carries the URL of the revision its catalog was built from; the text file is asked for by that revision
-    let audio = entry["url"].as_str().map(str::to_string).unwrap_or_else(|| file_url(api, file, revision));
-    fetch_checked(client, &audio, &dir.join(format!("{base}.{ext}")), size, sha256, &|_| {})?;
-    if let Some(txt) = entry["txt_size"].as_u64() {
-        if txt > VOICE_FILE_LIMIT {
-            return Err(t!("voices-bad-size", name = format!("{name}.txt")));
-        }
-        fetch_checked(client, &file_url(api, &format!("{name}.txt"), revision), &dir.join(format!("{base}.txt")), txt, None, &|_| {})?;
+    let ext = audio_ext(file, name)?.to_ascii_lowercase();
+    let size = entry["size"].as_u64().filter(|s| (1..=VOICE_FILE_LIMIT).contains(s))
+        .ok_or_else(|| t!("voices-bad-size", name = name.to_string()))?;
+    let txt_size = entry["txt_size"].as_u64();
+    if txt_size.is_some_and(|s| s > VOICE_FILE_LIMIT) {
+        return Err(t!("voices-bad-size", name = format!("{name}.txt")));
     }
-    Ok(())
+
+    let work = dir.join(library::WORK);
+    std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+    // Use the volume's own case rules. Removing the lock file could let another writer lock a different inode.
+    let lock_path = work.join(format!("{name}.lock"));
+    let lock = std::fs::File::options().create(true).truncate(false).read(true).write(true).open(&lock_path)
+        .map_err(|e| format!("{}: {e}", lock_path.display()))?;
+    lock.try_lock().map_err(|e| format!("{}: {e}", lock_path.display()))?;
+    let stage = tempfile::Builder::new().prefix("voice-").tempdir_in(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+    let audio = format!("{name}.{ext}");
+    let mut files = Vec::new();
+    let download = |remote: &str, local: &str, bytes: u64, hash: Option<&str>| {
+        let url = file_url(api, remote, &revision);
+        checked_part(client, &url, &dir.join(local), bytes, hash, &|_| {})
+    };
+    let audio_part = download(file, &audio, size, entry["sha256"].as_str())?;
+    if let Some(bytes) = txt_size {
+        let txt = format!("{name}.txt");
+        let part = download(&txt, &txt, bytes, entry["txt_sha256"].as_str())?;
+        std::fs::rename(&part, stage.path().join(&txt)).map_err(|e| format!("{}: {e}", part.display()))?;
+        files.push(txt);
+    }
+    std::fs::rename(&audio_part, stage.path().join(&audio)).map_err(|e| format!("{}: {e}", audio_part.display()))?;
+    if let Some(prepare) = prepare_card {
+        prepare(stage.path(), entry, &revision)?;
+        let json = format!("{name}.json");
+        let path = stage.path().join(&json);
+        if !path.symlink_metadata().map_err(|e| format!("{}: {e}", path.display()))?.is_file() {
+            return Err(format!("{}: not a regular card", path.display()));
+        }
+        let mut card = library::read_card(stage.path(), name)?;
+        if card.source_revision.is_none() {
+            card.source_revision = Some(revision);
+            library::write_card(stage.path(), name, &card)?;
+        } else if card.source_revision.as_deref() != Some(revision.as_str()) {
+            return Err("card revision does not match the voice".into());
+        }
+        files.push(json);
+    }
+    files.push(audio);
+    library::publish_download(dir, name, stage, &files, |from, to| std::fs::rename(from, to))
 }
 
 /// Скачать пак голосов (VibeVoice) закреплённой ревизии, сверить SHA-256 и распаковать в `dir` (плоско, .mp3+.txt
 /// пары). Прогресс -> cb. Пак, который уже лежит у другой программы timoncool (Dub Studio), берётся у неё без закачки.
 pub fn download_pack(dir: &std::path::Path, cb: &dyn Fn(serde_json::Value)) -> Result<serde_json::Value, String> {
     std::fs::create_dir_all(dir).map_err(|e| t!("common-create-dir", path = dir.display().to_string(), error = e.to_string()))?;
-    sweep_legacy_parts(dir);
     if let Some(app) = take_pack_from_neighbor(dir) {
         let count = pack_files().count();
         let msg = if app.is_empty() { t!("voices-pack-done", count = count) } else { t!("voices-pack-taken", count = count, app = crate::setup::program_name(&app).to_string()) };
@@ -789,6 +896,253 @@ fn take_pack_from_neighbor(dir: &std::path::Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dub_llm::test_http::{serve, Reply};
+
+    fn listing(revision: &str, file: &str, text: bool) -> Vec<Reply> {
+        let mut tree = vec![serde_json::json!({"type":"file", "path":file, "size":3})];
+        if text {
+            let name = file.rsplit_once('.').unwrap().0;
+            tree.push(serde_json::json!({"type":"file", "path":format!("{name}.txt"), "size":4}));
+        }
+        vec![
+            Reply::json(200, &serde_json::json!({"sha":revision}).to_string()),
+            Reply::json(200, &serde_json::to_string(&tree).unwrap()),
+            Reply::json(200, &serde_json::json!({"file":file}).to_string()),
+        ]
+    }
+
+    fn card(stage: &Path, entry: &serde_json::Value, revision: &str) -> Result<(), String> {
+        let card = library::VoiceCard { source_revision: Some(revision.into()), ..Default::default() };
+        library::write_card(stage, entry["name"].as_str().unwrap(), &card)
+    }
+
+    #[test]
+    fn a_new_listing_refreshes_and_a_stale_request_stops_before_any_files() {
+        let first = "a".repeat(40);
+        let second = "b".repeat(40);
+        let mut replies = listing(&first, "A.mp3", true);
+        replies.extend(listing(&second, "A.wav", false));
+        replies.push(Reply::json(200, &serde_json::json!({"sha":first}).to_string()));
+        let server = serve(replies);
+        let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
+        let (old, _) = fetch_catalog(&client, &server.base(), None).unwrap();
+        assert_eq!(old["revision"], first);
+        assert_eq!(old["fallback_reason"], serde_json::Value::Null);
+        let (new, _) = fetch_catalog(&client, &server.base(), None).unwrap();
+        assert_eq!(new["revision"], second);
+        assert_eq!(new["voices"][0]["file"], "A.wav");
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("A.wav"), "old").unwrap();
+        let error = fetch_voice_at(dir.path(), "A", Some(&second), Some(card), &client, &server.base()).unwrap_err();
+        assert_eq!(error, "refresh_catalog");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert_eq!(std::fs::read(dir.path().join("A.wav")).unwrap(), b"old");
+    }
+
+    #[test]
+    fn a_changed_mirror_supplies_both_files_and_legacy_downloads_need_no_card() {
+        type Prepare = fn(&Path, &serde_json::Value, &str) -> Result<(), String>;
+        let rev = "b".repeat(40);
+        let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
+        let origin = serve(listing(&rev, "A.mp3", true));
+        fetch_catalog(&client, &origin.base(), None).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        for _ in 0..2 {
+            let mut replies = listing(&rev, "A.mp3", true);
+            replies.push(Reply::bytes(200, "audio/mpeg", b"new".to_vec()));
+            replies.push(Reply::bytes(200, "text/plain", b"text".to_vec()));
+            let mirror = serve(replies);
+            fetch_voice_at(dir.path(), "A", None, None::<Prepare>, &client, &mirror.base()).unwrap();
+            assert!(mirror.request(3).contains(&format!("/resolve/{rev}/A.mp3")));
+            assert!(mirror.request(4).contains(&format!("/resolve/{rev}/A.txt")));
+            assert_eq!(std::fs::read(dir.path().join("A.mp3")).unwrap(), b"new");
+            assert_eq!(library::read_transcript(dir.path(), "A").as_deref(), Some("text"));
+            assert!(!dir.path().join("A.json").exists());
+        }
+    }
+
+    #[test]
+    fn bad_tree_or_metadata_cannot_supply_a_voice() {
+        let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
+        let rev = "d".repeat(40);
+        for file in ["A.json", "A.exe", "D:outside.mp3", "../A.wav", "A\\B.wav", "A"] {
+            let server = serve(listing(&rev, file, false));
+            assert!(fetch_catalog(&client, &server.base(), None).is_err(), "{file}");
+        }
+        for (tree, meta) in [
+            (r#"[{"type":"file","path":"A.wav","size":"3"}]"#, r#"{"file":"A.wav"}"#),
+            (r#"[{"type":"file","path":"A.wav","size":3,"lfs":{"size":3,"oid":"x"}}]"#, r#"{"file":"A.wav"}"#),
+            (r#"[{"type":"file","path":"A.wav","size":3}]"#, r#"{"file":12}"#),
+            (r#"[{"type":"file","path":"A.wav","size":3}]"#, r#"{"file":"A.wav"}
+{"file":"A.wav"}"#),
+        ] {
+            let server = serve(vec![
+                Reply::json(200, &serde_json::json!({"sha":rev}).to_string()),
+                Reply::json(200, tree),
+                Reply::json(200, meta),
+            ]);
+            assert!(fetch_catalog(&client, &server.base(), None).is_err(), "{tree}: {meta}");
+        }
+    }
+
+    #[test]
+    fn a_wrong_transcript_digest_blocks_the_whole_download() {
+        let rev = "f".repeat(40);
+        let mut replies = listing(&rev, "A.mp3", true);
+        replies[1] = Reply::json(200, &serde_json::json!([
+            {"type":"file", "path":"A.mp3", "size":3},
+            {"type":"file", "path":"A.txt", "size":4, "lfs":{"size":4, "oid":"0".repeat(64)}}
+        ]).to_string());
+        replies.push(Reply::bytes(200, "audio/mpeg", b"new".to_vec()));
+        replies.push(Reply::bytes(200, "text/plain", b"text".to_vec()));
+        let server = serve(replies);
+        let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let error = fetch_voice_at(dir.path(), "A", None, Some(card), &client, &server.base()).unwrap_err();
+        assert!(error.contains("SHA-256"), "{error}");
+        for ext in ["mp3", "txt", "json"] {
+            assert!(!dir.path().join(format!("A.{ext}")).exists());
+        }
+    }
+
+    fn install_snapshot(client: &reqwest::blocking::Client, dir: &Path, revision: &str, file: &str, text: bool) {
+        let mut replies = listing(revision, file, text);
+        replies.push(Reply::bytes(200, "audio/mpeg", b"old".to_vec()));
+        if text {
+            replies.push(Reply::bytes(200, "text/plain", b"orig".to_vec()));
+        }
+        let server = serve(replies);
+        fetch_voice_at(dir, "A", Some(revision), Some(card), client, &server.base()).unwrap();
+    }
+
+    #[test]
+    fn only_an_unchanged_download_can_be_replaced() {
+        let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
+        let old = "a".repeat(40);
+        let rev = "b".repeat(40);
+        for edit in ["edit text", "remove text", "add text", "edit audio", "remove audio",
+                     "edit card", "remove card", "missing receipt", "invalid receipt"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path();
+            let with_text = edit != "add text";
+            install_snapshot(&client, path, &old, "A.wav", with_text);
+            install_snapshot(&client, path, &old, "A.wav", with_text);
+            let proof = path.join(library::WORK).join("A.snapshot");
+            match edit {
+                "edit text" | "add text" => library::write_transcript(path, "A", "mine").unwrap(),
+                "remove text" => library::write_transcript(path, "A", "").unwrap(),
+                "edit audio" => std::fs::write(path.join("A.wav"), "own").unwrap(),
+                "remove audio" => std::fs::remove_file(path.join("A.wav")).unwrap(),
+                "edit card" => {
+                    let mut edited = library::read_card(path, "A").unwrap();
+                    library::apply_patch(&mut edited, &serde_json::json!({"lang":"it", "gender":"male"})).unwrap();
+                    library::write_card(path, "A", &edited).unwrap();
+                }
+                "remove card" => std::fs::remove_file(path.join("A.json")).unwrap(),
+                "missing receipt" => std::fs::remove_file(&proof).unwrap(),
+                "invalid receipt" => std::fs::write(&proof, "invalid").unwrap(),
+                _ => unreachable!(),
+            }
+            library::write_words(path, "A", &[]).unwrap();
+            let snapshot = || {
+                ["A.wav", "A.txt", "A.json", "A.words.json", ".work/A.snapshot", "A.mp3"].map(|file| {
+                    let p = path.join(file);
+                    p.try_exists().unwrap().then(|| std::fs::read(p).unwrap())
+                })
+            };
+            let before = snapshot();
+            let mut replies = listing(&rev, "A.mp3", false);
+            replies.push(Reply::bytes(200, "audio/mpeg", b"new".to_vec()));
+            let server = serve(replies);
+            let error = fetch_voice_at(path, "A", Some(&rev), Some(card), &client, &server.base()).unwrap_err();
+            assert!(error.contains("refusing to replace"), "{edit}: {error}");
+            assert_eq!(snapshot(), before, "{edit}");
+        }
+    }
+
+    #[test]
+    fn transcript_and_card_errors_leave_the_entire_previous_voice_in_place() {
+        let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let old = "a".repeat(40);
+        let rev = "b".repeat(40);
+        install_snapshot(&client, dir.path(), &old, "A.mp3", true);
+        std::fs::write(dir.path().join("A.words.json"), "[]").unwrap();
+        let proof = dir.path().join(library::WORK).join("A.snapshot");
+        let before = std::fs::read(&proof).unwrap();
+        for fail_txt in [true, false] {
+            let mut replies = listing(&rev, "A.mp3", true);
+            if fail_txt {
+                replies.push(Reply::bytes(200, "audio/mpeg", b"new".to_vec()));
+                replies.push(Reply::bytes(200, "text/plain", b"too long".to_vec()));
+            } else {
+                assert_eq!(std::fs::read(dir.path().join(format!("A.mp3.{rev}.part"))).unwrap(), b"new");
+                replies.push(Reply::bytes(200, "text/plain", b"text".to_vec()));
+            }
+            let server = serve(replies);
+            let prepare = |stage: &Path, entry: &serde_json::Value, revision: &str| {
+                assert!(!fail_txt);
+                card(stage, entry, revision)?;
+                Err("card failure".into())
+            };
+            let err = fetch_voice_at(dir.path(), "A", Some(&rev), Some(prepare), &client, &server.base()).unwrap_err();
+            assert_eq!(err == "card failure", !fail_txt, "{err}");
+            assert_eq!(std::fs::read(dir.path().join("A.mp3")).unwrap(), b"old");
+            assert_eq!(std::fs::read(dir.path().join("A.txt")).unwrap(), b"orig");
+            assert_eq!(std::fs::read(&proof).unwrap(), before);
+            assert_eq!(std::fs::read(dir.path().join("A.words.json")).unwrap(), b"[]");
+            assert_eq!(library::read_card(dir.path(), "A").unwrap().source_revision.as_deref(), Some(old.as_str()));
+        }
+    }
+
+    #[test]
+    fn a_writer_excludes_only_its_own_name_and_replaces_only_its_snapshot() {
+        let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let rev = "e".repeat(40);
+        install_snapshot(&client, path, &"f".repeat(40), "A.wav", true);
+        std::fs::write(path.join("A.words.json"), "[]").unwrap();
+        std::fs::create_dir(path.join(".originals")).unwrap();
+        let protected = ["A.jpg", ".originals/A.wav", "A.extra.words.json", "A2.wav", "A.extra.mp3.part"];
+        for file in protected {
+            std::fs::write(path.join(file), "keep").unwrap();
+        }
+        let prepare = |stage: &Path, entry: &serde_json::Value, revision: &str| {
+            let alias = if cfg!(windows) { "a" } else { "A" };
+            let same = serve(listing(&rev, &format!("{alias}.mp3"), false));
+            let err = fetch_voice_at(path, alias, None, Some(card), &client, &same.base()).unwrap_err();
+            assert!(err.contains(".lock"), "{err}");
+            let mut replies = listing(&rev, "A.other.wav", false);
+            replies.push(Reply::bytes(200, "audio/wav", b"two".to_vec()));
+            let other = serve(replies);
+            fetch_voice_at(path, "A.other", None, Some(card), &client, &other.base())?;
+            card(stage, entry, revision)
+        };
+        let mut replies = listing(&rev, "A.mp3", false);
+        replies.push(Reply::bytes(200, "audio/mpeg", b"new".to_vec()));
+        let server = serve(replies);
+        fetch_voice_at(path, "A", None, Some(prepare), &client, &server.base()).unwrap();
+        assert_eq!(library::audio_path(path, "A").unwrap(), path.join("A.mp3"));
+        assert_eq!(std::fs::read(path.join("A.mp3")).unwrap(), b"new");
+        assert_eq!(std::fs::read(path.join("A.other.wav")).unwrap(), b"two");
+        assert_eq!(library::read_transcript(path, "A"), None);
+        assert!(!path.join("A.words.json").exists());
+        let mut repeat = listing(&rev, "A.mp3", false);
+        repeat.push(Reply::bytes(200, "audio/mpeg", b"new".to_vec()));
+        let server = serve(repeat);
+        fetch_voice_at(path, "A", Some(&rev), Some(card), &client, &server.base()).unwrap();
+        assert_eq!(library::read_card(path, "A").unwrap().source_revision, Some(rev));
+        for file in protected {
+            assert_eq!(std::fs::read(path.join(file)).unwrap(), b"keep");
+        }
+        let mut collision = listing(&"d".repeat(40), "A2.mp3", false);
+        collision.push(Reply::bytes(200, "audio/mpeg", b"new".to_vec()));
+        let server = serve(collision);
+        assert!(fetch_voice_at(path, "A2", None, Some(card), &client, &server.base()).is_err());
+        assert_eq!(std::fs::read(path.join("A2.wav")).unwrap(), b"keep");
+        assert!(!path.join("A2.mp3").exists());
+    }
 
     #[test]
     fn voice_downloads_are_pinned_to_a_commit() {
@@ -834,14 +1188,19 @@ mod tests {
         ]);
         let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
         let base = server.base();
-        let (catalog, revision) = fetch_catalog(&client, &base).unwrap();
-        assert_eq!(revision, rev);
-        assert_eq!(catalog["revision"].as_str(), Some(rev.as_str()));
-        let voice = &catalog["voices"][0];
-        assert_eq!(voice["name"], "RU_X");
-        assert!(voice["url"].as_str().unwrap().contains(&format!("/resolve/{rev}/")), "{}", voice["url"]);
         let dir = tempfile::tempdir().unwrap();
-        fetch_voice_at(dir.path(), "RU_X", &catalog, &revision, &client, &base).unwrap();
+        let prepare = |stage: &Path, voice: &serde_json::Value, revision: &str| {
+            assert_eq!(revision, rev);
+            assert_eq!(voice["name"], "RU_X");
+            assert!(voice["url"].as_str().unwrap().contains(&format!("/resolve/{rev}/")), "{}", voice["url"]);
+            assert!(stage.starts_with(dir.path()));
+            assert!(library::list(dir.path()).0.is_empty());
+            assert_eq!(library::read_transcript(stage, "RU_X").as_deref(), Some("words"));
+            assert!(library::audio_path(stage, "RU_X").is_some());
+            library::write_card(stage, "RU_X", &library::VoiceCard::default())
+        };
+        fetch_voice_at(dir.path(), "RU_X", Some(&rev), Some(prepare), &client, &base).unwrap();
+        assert_eq!(library::read_card(dir.path(), "RU_X").unwrap().source_revision.as_deref(), Some(rev.as_str()));
         assert_eq!(std::fs::read(dir.path().join("RU_X.mp3")).unwrap(), b"voice bytes");
         assert_eq!(std::fs::read(dir.path().join("RU_X.txt")).unwrap(), b"words");
         for (i, tail) in [
@@ -869,15 +1228,16 @@ mod tests {
             Reply::bytes(200, "text/plain", meta.as_bytes().to_vec()),
         ]);
         let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
-        let (catalog, revision) = fetch_catalog(&client, &server.base()).unwrap();
+        let (catalog, revision) = fetch_catalog(&client, &server.base(), None).unwrap();
         assert_eq!(revision, VOICES_REVISION);
         assert_eq!(catalog["revision"].as_str(), Some(VOICES_REVISION));
+        assert_eq!(catalog["fallback_reason"], "revision_unavailable");
         assert!(catalog["voices"][0]["url"].as_str().unwrap().contains(VOICES_REVISION));
         assert!(server.request(1).contains(&format!("/tree/{VOICES_REVISION}?recursive=1")));
         assert!(server.request(2).contains(&format!("/resolve/{VOICES_REVISION}/metadata.jsonl")));
 
         let failing = serve(vec![Reply::json(500, "{}"), Reply::json(500, "{}")]);
-        let err = fetch_catalog(&client, &failing.base()).unwrap_err();
+        let err = fetch_catalog(&client, &failing.base(), None).unwrap_err();
         assert!(err.contains("the dataset revision was not read"), "{err}");
     }
 
@@ -897,18 +1257,24 @@ mod tests {
         assert!(!dir.path().join("v.mp3.part").exists(), "the part of the earlier naming is dropped");
     }
 
-    /// The sweep keeps the parts of current revisions (and "pinned") and drops only the earlier naming.
     #[test]
-    fn parts_of_an_earlier_naming_are_swept_but_current_ones_are_kept() {
+    fn a_fetch_only_cleans_its_own_legacy_part() {
+        use dub_llm::test_http::{serve, Reply};
+        let server = serve(vec![Reply::bytes(200, "audio/mpeg", b"new".to_vec())]);
+        let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let rev = "e".repeat(40);
         std::fs::write(dir.path().join("a.mp3.part"), b"x").unwrap();
-        std::fs::write(dir.path().join(format!("b.mp3.{rev}.part")), b"x").unwrap();
+        std::fs::write(dir.path().join("a.other.mp3.part"), b"x").unwrap();
+        std::fs::write(dir.path().join("_voice-pack.zip.part"), b"x").unwrap();
+        std::fs::write(dir.path().join(format!("a.mp3.{rev}.part")), b"x").unwrap();
         std::fs::write(dir.path().join("c.mp3.pinned.part"), b"x").unwrap();
         std::fs::write(dir.path().join("d.txt"), b"x").unwrap();
-        sweep_legacy_parts(dir.path());
+        fetch_checked(&client, &file_url(&server.base(), "a.mp3", VOICES_REVISION), &dir.path().join("a.mp3"), 3, None, &|_| {}).unwrap();
         assert!(!dir.path().join("a.mp3.part").exists());
-        assert!(dir.path().join(format!("b.mp3.{rev}.part")).exists());
+        assert!(dir.path().join("a.other.mp3.part").exists());
+        assert!(dir.path().join("_voice-pack.zip.part").exists());
+        assert!(dir.path().join(format!("a.mp3.{rev}.part")).exists());
         assert!(dir.path().join("c.mp3.pinned.part").exists());
         assert!(dir.path().join("d.txt").exists());
     }
@@ -941,8 +1307,11 @@ mod tests {
         assert_eq!(by("RU_Child_x")["txt_size"], serde_json::Value::Null);
         let mut h = reqwest::header::HeaderMap::new();
         h.insert("link", "<https://huggingface.co/api/datasets/nerualdreming/russia_voices/tree/x?recursive=1&cursor=abc>; rel=\"next\"".parse().unwrap());
-        assert_eq!(next_page(&h).as_deref(), Some("https://huggingface.co/api/datasets/nerualdreming/russia_voices/tree/x?recursive=1&cursor=abc"));
-        assert_eq!(next_page(&reqwest::header::HeaderMap::new()), None);
+        let tree = "/api/datasets/nerualdreming/russia_voices/tree/x";
+        let mirror = "http://127.0.0.1:9999";
+        assert_eq!(next_page(&h, mirror, tree).unwrap(), Some(format!("{mirror}{tree}?recursive=1&cursor=abc")));
+        assert!(next_page(&h, mirror, &format!("{tree}y")).is_err());
+        assert_eq!(next_page(&reqwest::header::HeaderMap::new(), mirror, tree).unwrap(), None);
     }
 
     /// metadata.jsonl is read field by field: broken lines and objects without their audio file never reach the
