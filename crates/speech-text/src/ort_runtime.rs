@@ -2,33 +2,72 @@
 //! построитель сессии с понятной ошибкой. Компаньон грузит RUAccent тем же кодом, что Speech.
 //! Общее для всех крейтов, которым нужен ONNX Runtime: ни студия, ни компаньон не выбирают сборки по-своему.
 
+use std::ffi::OsString;
 use std::path::Path;
+use std::sync::Mutex;
 use speech_i18n::t;
+
+// Only the exact paths from this installation can be retired, even if cleanup already removed the library.
+fn retired_ort(repo_root: &Path, path: &Path) -> bool {
+    let (builds, library): (&[&str], &str) = if cfg!(windows) {
+        (&["onnxruntime-win-x64-1.28.2", "onnxruntime-win-x64-gpu_cuda13-1.28.2"], "onnxruntime.dll")
+    } else if cfg!(target_os = "linux") {
+        (&["onnxruntime-linux-x64-1.28.2", "onnxruntime-linux-x64-gpu_cuda13-1.28.2"], "libonnxruntime.so.1.28.2")
+    } else if cfg!(target_os = "macos") {
+        (&["onnxruntime-osx-arm64-1.28.2"], "libonnxruntime.1.28.2.dylib")
+    } else {
+        return false;
+    };
+    let runtime = repo_root.join("models").join("runtime");
+    builds.iter().any(|build| {
+        let expected = runtime.join(build).join("lib").join(library);
+        #[cfg(windows)]
+        if let (Some(actual), Some(expected)) = (path.to_str(), expected.to_str()) {
+            return Path::new(&actual.to_lowercase()) == Path::new(&expected.to_lowercase());
+        }
+        path == expected
+    })
+}
+
+// A later override must not be overwritten by the download callback.
+static ORT_PATH_OURS: Mutex<Option<OsString>> = Mutex::new(None);
+
+fn set_managed_path(ours: &mut Option<OsString>, build: std::path::PathBuf) {
+    std::env::set_var("ORT_DYLIB_PATH", &build);
+    *ours = Some(build.into_os_string());
+}
 
 /// Прописать ORT_DYLIB_PATH (onnxruntime 1.31.1) в окружение процесса до старта сервера: ort грузит dylib лениво,
 /// а по голому имени Windows нашла бы раньше PATH onnxruntime.dll другой версии из System32 (Windows AI).
 /// GPU-сборка (cuda13) — где CUDA работает, иначе процессорная (`pick_ort`); иначе — поиск
 /// `dub_core::runtime::ensure_ort_dylib` (копия рядом с exe в портативе и др.).
 pub fn set_ort_dylib_env(repo_root: &Path) {
-    if std::env::var_os("ORT_DYLIB_PATH").is_some() {
+    let mut ours = ORT_PATH_OURS.lock().expect("ORT path lock poisoned");
+    let inherited = std::env::var_os("ORT_DYLIB_PATH");
+    if inherited.as_ref().is_some_and(|path| !retired_ort(repo_root, Path::new(path))) {
+        if inherited != *ours {
+            *ours = None;
+        }
         return;
     }
-    ORT_PATH_OURS.store(true, std::sync::atomic::Ordering::Relaxed);
     let candidates = dub_core::runtime::ort_candidates(&repo_root.join("models"));
     let cuda = speech_sys::hw::gpu_report().cuda13_ok;
     if let Some(build) = pick_ort(&candidates, cuda) {
-        std::env::set_var("ORT_DYLIB_PATH", build);
+        set_managed_path(&mut ours, build);
         return;
     }
-    dub_core::runtime::ensure_ort_dylib();
-    if std::env::var_os("ORT_DYLIB_PATH").is_some() {
-        return;
+    if inherited.is_none() {
+        dub_core::runtime::ensure_ort_dylib();
+        *ours = std::env::var_os("ORT_DYLIB_PATH");
+        if ours.is_some() {
+            return;
+        }
     }
     // Nothing downloaded yet: point at the build we will fetch (GPU first on CUDA) so ort finds it once the ONNX
     // Runtime component lands. macOS ships a single Apple-silicon build, so there can be only one candidate.
     let pick = if cuda { candidates.first() } else { candidates.last() };
     if let Some(pick) = pick {
-        std::env::set_var("ORT_DYLIB_PATH", pick);
+        set_managed_path(&mut ours, pick.clone());
     }
     eprintln!(
         "[ERROR] ONNX Runtime ({}) not found in {}: recognition and diarization will not start until the ONNX Runtime component is downloaded",
@@ -109,12 +148,12 @@ mod tests {
 /// ONNX Runtime just downloaded: the path on the build `pick_ort` takes, while the process has not loaded one yet (ort
 /// loads it at the first session; a build loaded before is replaced only by a restart).
 pub fn point_ort(repo_root: &Path) {
-    if !ORT_PATH_OURS.load(std::sync::atomic::Ordering::Relaxed) {
+    let mut ours = ORT_PATH_OURS.lock().expect("ORT path lock poisoned");
+    if ours.is_none() || *ours != std::env::var_os("ORT_DYLIB_PATH") {
+        *ours = None;
         return;
     }
     if let Some(build) = pick_ort(&dub_core::runtime::ort_candidates(&repo_root.join("models")), speech_sys::hw::gpu_report().cuda13_ok) {
-        std::env::set_var("ORT_DYLIB_PATH", build);
+        set_managed_path(&mut ours, build);
     }
 }
-
-static ORT_PATH_OURS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

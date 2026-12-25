@@ -129,6 +129,7 @@ pub(super) fn journal_call(name: &str, target: &str, answer: Option<&Value>) {
     if answer.is_some_and(|a| a.get("done") == Some(&Value::Bool(false)) || a.get("reused") == Some(&Value::Bool(true))) {
         return;
     }
+    let target = if matches!(*kind, "key" | "proxy") { "" } else { target };
     crate::app::journal::agent_change(verb, kind, target);
 }
 
@@ -183,4 +184,80 @@ pub async fn status() -> Json<Value> {
 
 pub(crate) fn name_agent(name: &str) {
     *agent().name.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(name.chars().take(60).collect());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::journal;
+    use axum::body::to_bytes;
+
+    #[tokio::test]
+    async fn tool_calls_and_http_journal_keep_only_safe_changes() {
+        const CHILD: &str = "SPEECH_TEST_JOURNAL_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "app::tools::activity::tests::tool_calls_and_http_journal_keep_only_safe_changes", "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("workspace/p42");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("project.json"), json!({"name":"Глава 1"}).to_string()).unwrap();
+        journal::open(root.path());
+
+        let long = "opaqueValue123".repeat(12);
+        let password = "hiddenPass17";
+        let url = format!("http://user:{password}@example.invalid:8080");
+        assert_eq!(journal_target(&json!({"key":long})), &long[..80]);
+        for (tool, args) in [
+            ("google_set_key", json!({"key":"opaqueShort"})),
+            ("openrouter_set_key", json!({"key":long})),
+            ("local_server_key_set", json!({"api_key":long, "name":"privateName"})),
+            ("cloud_set_key", json!({"key":long, "provider":"privateProvider"})),
+            ("openai_api_key_create", json!({"name":"privateName"})),
+            ("openai_api_key_delete", json!({"id":"privateId"})),
+            ("proxy_settings_set", json!({"password":password, "url":url, "path":url})),
+        ] {
+            journal_call(tool, &journal_target(&args), None);
+        }
+        journal_call("settings_set", &journal_target(&json!({"key":"voice_speed"})), Some(&json!({"done":true})));
+        journal_call("project_delete", &journal_target(&json!({"pid":"p42"})), None);
+        journal_call("project_update", "pending", Some(&json!({"done":false})));
+        journal_call("project_update", "unchanged", Some(&json!({"reused":true})));
+
+        for kind in ["key", "proxy"] {
+            let response = journal::write(Json(journal::Line {
+                source: "agent".into(), verb: "update".into(), kind: kind.into(),
+                target: long.clone(), text: url.clone(), ..Default::default()
+            })).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let posted: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(posted["target"], "");
+            assert_eq!(posted["text"], "");
+        }
+        let response = journal::read().await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let lines: Vec<Value> = serde_json::from_slice(&body).unwrap();
+        let disk = std::fs::read_to_string(root.path().join("journal.jsonl")).unwrap();
+        for secret in ["opaqueShort", &long[..80], password, "privateName", "privateId", "privateProvider"] {
+            assert!(!disk.contains(secret));
+            assert!(!std::str::from_utf8(&body).unwrap().contains(secret));
+        }
+        assert_eq!(lines.len(), 11);
+        assert_eq!(lines, disk.lines().map(|row| serde_json::from_str::<Value>(row).unwrap()).collect::<Vec<_>>());
+        for line in lines[..7].iter().chain(&lines[9..]) {
+            assert_eq!(line["target"], "");
+            assert_eq!(line["text"], "");
+        }
+        assert_eq!(lines[7]["target"], "voice_speed");
+        assert_eq!(lines[8]["target"], "Глава 1");
+    }
 }

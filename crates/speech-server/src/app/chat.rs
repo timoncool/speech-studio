@@ -199,30 +199,25 @@ async fn converse_with(client: &Client, paths: &Paths, body: &ChatBody, key: &st
                 serde_json::from_str(arguments)
                     .map_err(|error| format!("the arguments of {name} are not JSON ({error}): call it again with a JSON object"))
             };
-            let args = parsed.clone().unwrap_or(Value::Null);
-            if !send(events, json!({ "type": "tool", "id": id, "name": name, "args": args })).await {
+            let step = tools::tool_step(id, name, parsed.as_ref().unwrap_or(&Value::Null));
+            if !send(events, step).await {
                 return cost;
             }
             let answer = match parsed {
                 Ok(args) => tools::chat_call(name, &args).await,
                 Err(problem) => Err(problem),
             };
-            let (ok, text) = match &answer {
-                Ok(answer) => (true, answer.text.clone()),
-                Err(problem) => (false, problem.clone()),
-            };
-            if let Ok(tools::ChatAnswer { image: Some(image), .. }) = &answer {
-                pictures.push(image.clone());
-            }
-            if !send(
-                events,
-                json!({ "type": "tool_done", "id": id, "ok": ok, "summary": text.chars().take(240).collect::<String>() }),
-            )
-            .await
-            {
+            if !send(events, tools::tool_done(id, &answer)).await {
                 return cost;
             }
-            messages.push(json!({ "role": "tool", "tool_call_id": id, "content": if ok { text } else { format!("Error: {text}") } }));
+            let content = match answer {
+                Ok(answer) => {
+                    pictures.extend(answer.image);
+                    answer.text
+                }
+                Err(problem) => format!("Error: {problem}"),
+            };
+            messages.push(json!({ "role": "tool", "tool_call_id": id, "content": content }));
         }
         // a tool's picture (the window's screenshot) reaches the model as a picture of the next message
         if !pictures.is_empty() {
@@ -310,6 +305,55 @@ mod tests {
         assert_eq!(spent[0].model, "test-model");
         assert_eq!(spent[0].origin, "agent");
         assert_eq!(spent[0].task, "chat");
+    }
+
+    #[tokio::test]
+    async fn panel_steps_project_only_known_topics_while_model_history_keeps_the_full_calls() {
+        let marker = "violetMeadow";
+        let secret = marker.repeat(100);
+        let guide = json!({"topic":"tags","extra":marker}).to_string();
+        let batch = json!({"keep_going":true,"calls":[
+            {"name":"studio_guide","arguments":{"topic":secret}},
+            {"name":"studio_guide","arguments":{"topic":"tags"}}
+        ]}).to_string();
+        let calls = [
+            ("guide", "studio_guide", guide, json!({"topic":"tags"}), true),
+            ("mixed", "studio_batch", batch, Value::Null, true),
+            ("error", "studio_guide", json!({"topic":marker}).to_string(), Value::Null, false),
+            ("unknown", "unknown_tool", json!({"data":secret}).to_string(), Value::Null, false),
+            ("invalid", "studio_guide", format!("{{{secret}"), Value::Null, false),
+        ];
+        let tool_calls: Vec<_> = calls
+            .iter()
+            .enumerate()
+            .map(|(index, (id, name, arguments, ..))| {
+                json!({"index":index,"id":id,"function":{"name":name,"arguments":arguments}})
+            })
+            .collect();
+        let server = serve(vec![
+            stream(&[json!({"choices":[{"delta":{"tool_calls":tool_calls}}]})]),
+            stream(&[json!({"choices":[{"delta":{"content":"Done"}}]})]),
+        ]);
+        let root = tempfile::tempdir().unwrap();
+        let (send, mut received) = mpsc::channel(32);
+        converse_with(&Client::for_test(server.base()), &paths(root.path()), &body(), "test-key", &send).await;
+        let events = drain(&mut received);
+        assert!(!serde_json::to_string(&events).unwrap().contains(marker));
+        assert_eq!(events.len(), 2 * calls.len() + 3);
+        assert_eq!(events[0]["type"], "cost");
+        let second = body_json(&server.request(1));
+        let messages = &second["messages"];
+        for (index, (id, name, arguments, visible, ok)) in calls.iter().enumerate() {
+            assert_eq!(events[2 * index + 1], json!({"type":"tool","id":id,"name":name,"args":visible}));
+            assert_eq!(events[2 * index + 2], json!({"type":"tool_done","id":id,"ok":ok,"summary":""}));
+            assert_eq!(messages[2]["tool_calls"][index]["function"]["arguments"], arguments.as_str());
+            assert_eq!(messages[3 + index]["tool_call_id"], *id);
+        }
+        let result: Value = serde_json::from_str(messages[4]["content"].as_str().unwrap()).unwrap();
+        assert!(result["calls"][0]["error"].as_str().unwrap().contains(&secret));
+        assert!(result["calls"][1]["result"].as_str().unwrap().contains("Expression tags"));
+        assert!(messages[5]["content"].as_str().unwrap().contains(marker));
+        assert!(messages[7]["content"].as_str().unwrap().starts_with("Error: the arguments"));
     }
 
     #[tokio::test]

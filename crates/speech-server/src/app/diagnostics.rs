@@ -302,8 +302,7 @@ pub async fn get(State(st): State<AppState>) -> Response {
     }
 }
 
-fn pack(root: &Path) -> Result<PathBuf, String> {
-    let report = report(root);
+fn pack(root: &Path, report: Value) -> Result<PathBuf, String> {
     let log = recent_log();
     let dir = root.join("reports");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -317,8 +316,15 @@ fn pack(root: &Path) -> Result<PathBuf, String> {
     };
     put("diagnostics.txt", text(&report, &log).as_bytes())?;
     put("diagnostics.json", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?.as_bytes())?;
-    if let Ok(journal) = std::fs::read_to_string(root.join("journal.jsonl")) {
-        put("journal.jsonl", masked(&journal).as_bytes())?;
+    let journal_path = root.join("journal.jsonl");
+    match std::fs::read(&journal_path) {
+        Ok(data) => {
+            let (lines, _) = super::journal::parse_rows(&data);
+            let journal = super::journal::encode_lines(&lines)?;
+            put("journal.jsonl", masked(&journal).as_bytes())?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => tracing::warn!("journal.jsonl omitted from diagnostics: read failed ({:?})", error.kind()),
     }
     for name in [LOG_FILE_OLD, LOG_FILE] {
         if let Ok(log) = std::fs::read(root.join("logs").join(name)) {
@@ -332,7 +338,7 @@ fn pack(root: &Path) -> Result<PathBuf, String> {
 /// POST /diagnostics/report: packs the bug report into the data folder and answers its path.
 pub async fn make_report(State(st): State<AppState>) -> Response {
     let root = st.repo_root.clone();
-    match tokio::task::spawn_blocking(move || pack(&root)).await {
+    match tokio::task::spawn_blocking(move || pack(&root, report(&root))).await {
         Ok(Ok(path)) => Json(json!({ "path": path.to_string_lossy() })).into_response(),
         Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "report_failed", "detail": e }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
@@ -374,6 +380,65 @@ mod tests {
         assert_eq!(masked("Authorization: Bearer abcdefghijklmnop"), "Authorization: [key]");
         assert_eq!(masked("AIzaSyA1234567890abcdefghijk ok"), "[key] ok");
         assert_eq!(masked("block 12 voiced in 3.2 s"), "block 12 voiced in 3.2 s");
+    }
+
+    #[test]
+    fn zip_redacts_unmigrated_journal_entries_and_omits_broken_rows() {
+        use std::io::Read;
+
+        let root = tempfile::tempdir().unwrap();
+        let long = "plainOpaqueValue".repeat(10);
+        let data = [
+            json!({"id":1,"source":"agent","kind":"key","target":long,"text":"shortSecret"}).to_string(),
+            r#"{"target":"brokenSecret""#.to_string(),
+            json!({"id":2,"source":"agent","kind":"proxy","target":"socks5://user:proxySecret@host","text":"proxySecret"}).to_string(),
+            json!({"id":3,"source":"studio","text":"ordinary text sk-or-v1-abcdef1234567890"}).to_string(),
+            json!({"id":4,"source":"agent","kind":"setting","target":"voice_speed"}).to_string(),
+        ].join("\n");
+        let path = root.path().join("journal.jsonl");
+        std::fs::write(&path, &data).unwrap();
+        let archive = pack(root.path(), json!({})).unwrap();
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(archive).unwrap()).unwrap();
+        let mut journal = String::new();
+        zip.by_name("journal.jsonl").unwrap().read_to_string(&mut journal).unwrap();
+        for secret in [&long[..80], "shortSecret", "brokenSecret", "proxySecret"] {
+            assert!(!journal.contains(secret));
+        }
+        let rows: Vec<Value> = journal.lines().map(|row| serde_json::from_str(row).unwrap()).collect();
+        assert_eq!(rows.len(), 4);
+        for row in &rows[..2] {
+            assert_eq!(row["target"], "");
+            assert_eq!(row["text"], "");
+        }
+        assert_eq!(rows[2]["text"], "ordinary text [key]");
+        assert_eq!(rows[3]["target"], "voice_speed");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), data);
+    }
+
+    #[test]
+    fn unreadable_journal_does_not_prevent_packing_diagnostics_and_logs() {
+        use std::io::Read;
+
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("journal.jsonl")).unwrap();
+        let logs = root.path().join("logs");
+        std::fs::create_dir(&logs).unwrap();
+        for name in [LOG_FILE_OLD, LOG_FILE] {
+            std::fs::write(logs.join(name), "ordinary log line").unwrap();
+        }
+        let report = json!({"version":"test-version"});
+        let archive = pack(root.path(), report.clone()).unwrap();
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(archive).unwrap()).unwrap();
+        assert!(!zip.file_names().any(|name| name.expect("valid ZIP entry") == "journal.jsonl"));
+        let mut read = |name: &str| {
+            let mut contents = String::new();
+            zip.by_name(name).unwrap().read_to_string(&mut contents).unwrap();
+            contents
+        };
+        assert_eq!(serde_json::from_str::<Value>(&read("diagnostics.json")).unwrap(), report);
+        assert!(read("diagnostics.txt").contains("Speech Studio test-version"));
+        assert_eq!(read(LOG_FILE_OLD), "ordinary log line");
+        assert_eq!(read(LOG_FILE), "ordinary log line");
     }
 
     #[test]

@@ -8,6 +8,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Voice tools after an update.** Speech Studio now replaces obsolete ONNX Runtime paths from its own installation and respects custom paths you set yourself.
+- **Private settings.** Key and proxy changes no longer put credentials in the activity journal or its diagnostic copy. Assistant step previews hide private inputs and results. The journal also keeps the last entry when a file has no final line break.
 - **Private tool inputs.** Assistant history keeps your conversation without storing raw tool arguments and results. The studio also hides the new local API key and the examples containing it in screenshots it shares with an agent.
 - **Russian stress and voice checks together.** RUAccent and WeSpeaker now share one ONNX Runtime environment, so starting one no longer tries to create a second environment for the other (#76).
 - **Project settings in small windows.** You can reach the title, close button and last setting even when the interface is enlarged (#86).

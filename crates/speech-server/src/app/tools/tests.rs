@@ -1,5 +1,98 @@
 use super::*;
 
+#[test]
+fn only_a_known_guide_topic_is_visible_in_tool_steps() {
+    let marker = "copperOrchard";
+    let secret = marker.repeat(100);
+    let url = format!("host:8080:user:{secret}");
+    for (name, args) in [
+        ("google_set_key", json!({"key":secret})),
+        ("openrouter_set_key", json!({"key":secret})),
+        ("openrouter_verify", json!({"key":secret})),
+        ("cloud_set_key", json!({"provider":"test","api_key":secret})),
+        ("local_server_key_set", json!({"api_key":secret})),
+        ("proxy_test", json!({"url":url,"password":secret})),
+        ("proxy_settings_set", json!({"url":url,"password":secret})),
+        ("ui_type", json!({"value":secret})),
+        ("settings_set", json!({"settings":{"custom":secret}})),
+        ("url_probe_cookies_text", json!({"cookies_text":secret})),
+        ("url_probe", json!({"cookies":secret,"url":format!("https://example.invalid/{secret}")})),
+        ("project_create_from_url", json!({"cookies":secret,"url":format!("https://example.invalid/{secret}")})),
+        ("unrecognised_tool", json!({"topic":"tags","other":secret})),
+        ("studio_guide", json!({"topic":secret})),
+        ("studio_guide", json!({"topic":["tags",secret]})),
+        ("studio_batch", json!({"calls":[
+            {"name":"studio_guide","arguments":{"topic":"tags"}},
+            {"name":"google_set_key","arguments":{"key":secret}}
+        ]})),
+    ] {
+        let event = tool_step("one", name, &args);
+        assert!(!event.to_string().contains(marker), "{name}");
+        assert_eq!(event, json!({"type":"tool","id":"one","name":name,"args":null}));
+    }
+    for (topic, _) in guides::TOPICS {
+        let event = tool_step("guide", "studio_guide", &json!({"topic":topic,"extra":secret}));
+        assert_eq!(event["args"], json!({"topic":topic}));
+    }
+}
+
+#[test]
+fn one_time_key_is_not_part_of_either_completion_event() {
+    let marker = "blueHarbour";
+    let value = json!({"key":marker.repeat(100),"state":{"configured":true}});
+    let agent = Ok(Answer::Json(value.clone()));
+    let chat = Ok(ChatAnswer { text: value.to_string(), image: None });
+    let start = tool_step("create", "openai_api_key_create", &json!({}));
+    assert_eq!(start["args"], Value::Null);
+    for end in [tool_done("create", &agent), tool_done("create", &chat)] {
+        assert!(!end.to_string().contains(marker));
+        assert_eq!(end, json!({"type":"tool_done","id":"create","ok":true,"summary":""}));
+    }
+}
+
+#[tokio::test]
+async fn agent_steps_hide_results_and_errors_without_changing_the_direct_answer() {
+    static PROBE: Tool = Tool {
+        name: "test_agent_step_probe",
+        description: "",
+        schema: || json!({}),
+        call: |args| match args.get("fail").and_then(Value::as_str) {
+            Some(problem) => Err(problem.to_string()),
+            None => composite("batch"),
+        },
+    };
+    let marker = "amberValley";
+    let secret = marker.repeat(100);
+    let (sender, mut received) = tokio::sync::mpsc::channel(256);
+    let following = follow_agent_steps(sender);
+    let args = json!({"keep_going":true,"calls":[
+        {"name":"studio_guide","arguments":{"topic":secret}},
+        {"name":"studio_guide","arguments":{"topic":"tags"}}
+    ]});
+    let Ok(Answer::Json(result)) = run_for_agent(&PROBE, &args).await else {
+        panic!("expected the batch result");
+    };
+    assert!(result["calls"][0]["error"].as_str().unwrap().contains(&secret));
+    assert!(result["calls"][1]["result"].as_str().unwrap().contains("Expression tags"));
+    let Err(problem) = run_for_agent(&PROBE, &json!({"fail":marker})).await else {
+        panic!("expected a tool error");
+    };
+    assert_eq!(problem, marker);
+    drop(following);
+
+    // Other tests can publish unrelated calls to the same observer.
+    let mut events = std::iter::from_fn(|| received.try_recv().ok());
+    for ok in [true, false] {
+        let start = events.find(|event| event["name"] == PROBE.name).unwrap();
+        let id = start["id"].as_str().unwrap();
+        let end = events.find(|event| event["id"] == id).unwrap();
+        assert!(!start.to_string().contains(marker));
+        assert!(!end.to_string().contains(marker));
+        assert_eq!(start, json!({"type":"tool","id":id,"name":PROBE.name,"args":null}));
+        assert_eq!(end, json!({"type":"tool_done","id":id,"ok":ok,"summary":""}));
+    }
+}
+
 #[tokio::test]
 async fn chat_batches_keep_the_same_tool_restrictions_and_stop_policy() {
     for keep_going in [false, true] {

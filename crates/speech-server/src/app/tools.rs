@@ -509,21 +509,29 @@ pub(crate) async fn chat_call(name: &str, args: &Value) -> Result<ChatAnswer, St
 #[cfg(test)]
 mod tests;
 
+pub(super) fn tool_step(id: &str, name: &str, args: &Value) -> Value {
+    let visible = match (name, args.get("topic").and_then(Value::as_str)) {
+        ("studio_guide", Some(topic)) if guides::TOPICS.iter().any(|(known, _)| *known == topic) => {
+            json!({ "topic": topic })
+        }
+        _ => Value::Null,
+    };
+    json!({ "type": "tool", "id": id, "name": name, "args": visible })
+}
+
+// Neither the tool's answer nor its error belongs on the panel's step channel.
+pub(super) fn tool_done<T>(id: &str, answer: &Result<T, String>) -> Value {
+    json!({ "type": "tool_done", "id": id, "ok": answer.is_ok(), "summary": "" })
+}
+
 pub(crate) async fn run_for_agent(tool: &'static Tool, args: &Value) -> Result<Answer, String> {
     let step = assistant::step_of(tool.name);
     if let Some(step) = &step {
-        assistant::chat_step(json!({ "type": "tool", "id": step, "name": tool.name, "args": args }));
+        assistant::chat_step(tool_step(step, tool.name, args));
     }
     let answer = run_tool(tool, args, Caller::Agent).await;
     if let Some(step) = step {
-        let (ok, summary) = match &answer {
-            Ok(Answer::Json(value)) | Ok(Answer::Window(value)) => (true, serde_json::to_string(value).unwrap_or_default()),
-            Ok(Answer::Text(text)) | Ok(Answer::Image { text, .. }) => (true, text.clone()),
-            Err(problem) => (false, problem.clone()),
-        };
-        assistant::chat_step(
-            json!({ "type": "tool_done", "id": step, "ok": ok, "summary": summary.chars().take(240).collect::<String>() }),
-        );
+        assistant::chat_step(tool_done(&step, &answer));
     }
     answer
 }
