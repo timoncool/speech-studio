@@ -1,5 +1,7 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useEscapeLayer } from "../lib/escape";
+import { listPlacement, watchPopup } from "../lib/popupPlacement";
 
 export type ComboOption = { value: string; label: string; search?: string; group?: string; disabled?: boolean; hint?: string };
 
@@ -18,9 +20,11 @@ export default function Combobox({ value, options, onChange, label, placeholder,
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   const [active, setActive] = useState(0);
-  const [place, setPlace] = useState<{ left: number; width: number; top?: number; bottom?: number; height: number } | null>(null);
+  const [place, setPlace] = useState<ReturnType<typeof listPlacement> | null>(null);
   const box = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLInputElement>(null);
   const list = useId();
+  useEscapeLayer(() => { close(); input.current?.blur(); }, open, false);
   useEffect(() => {
     if (!open) return;
     const away = (e: MouseEvent) => {
@@ -31,19 +35,10 @@ export default function Combobox({ value, options, onChange, label, placeholder,
     return () => document.removeEventListener("mousedown", away);
   }, [open]);
   const listBox = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const measure = () => {
-      const r = box.current?.getBoundingClientRect();
-      if (!r) return;
-      const below = window.innerHeight - r.bottom - 8, above = r.top - 8;
-      const height = Math.min(288, below >= Math.min(160, above) ? below : above);
-      setPlace(below >= Math.min(160, above) ? { left: r.left, width: r.width, top: r.bottom + 4, height } : { left: r.left, width: r.width, bottom: window.innerHeight - r.top + 4, height });
-    };
-    measure();
-    window.addEventListener("resize", measure);
-    window.addEventListener("scroll", measure, true);
-    return () => { window.removeEventListener("resize", measure); window.removeEventListener("scroll", measure, true); };
+  useLayoutEffect(() => {
+    const target = box.current;
+    if (!open || !target) return;
+    return watchPopup(target, () => setPlace(listPlacement(target)));
   }, [open]);
   useEffect(() => {
     const pane = listBox.current;
@@ -65,7 +60,7 @@ export default function Combobox({ value, options, onChange, label, placeholder,
   };
   return (
     <div ref={box} className={`relative ${className ?? ""}`}>
-      <input
+      <input ref={input}
         role="combobox" aria-label={label} aria-expanded={open} aria-controls={list} aria-autocomplete="list"
         aria-activedescendant={open && shown[active] ? `${list}-${active}` : undefined}
         value={open ? q : current} placeholder={open ? current || placeholder : placeholder} title={current}
@@ -79,12 +74,12 @@ export default function Combobox({ value, options, onChange, label, placeholder,
             e.preventDefault();
             const pick = shown[active] && !shown[active].disabled ? shown[active] : shown[pickable[0]];
             if (pick) { commit(pick.value); (e.target as HTMLInputElement).blur(); }
-          } else if (e.key === "Escape" && open) { e.stopPropagation(); close(); (e.target as HTMLInputElement).blur(); }
+          }
         }}
         className={inputClassName ?? "w-full text-[var(--color-text)] bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1.5 text-[12px] focus:border-[var(--color-accent)] focus:outline-none"} />
       {open && place && createPortal(
         <div ref={listBox} id={list} role="listbox" aria-label={label}
-          style={{ left: place.left, top: place.top, bottom: place.bottom, width: Math.max(place.width, 200), maxHeight: place.height }}
+          style={place}
           className="fixed z-[80] overflow-auto rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] shadow-xl">
           {shown.length === 0 && <div className="px-2.5 py-2 text-[12px] text-[var(--color-muted)]">{noResults ?? "∅"}</div>}
           {shown.map((o, i) => (

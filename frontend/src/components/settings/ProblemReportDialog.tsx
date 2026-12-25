@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Bug, CheckCircle2, ExternalLink, HelpCircle, Lightbulb, Loader2, X } from "lucide-react";
 import { apiFetch, BASE, type GpuReport } from "../../lib/api";
@@ -20,17 +20,31 @@ const KINDS: { id: Kind; icon: typeof Bug }[] = [
 // meaningful, matching what the hub's client refuses.
 const MIN_CHARS = 10;
 
-export default function ProblemReportDialog({ open, onClose, gpu }: { open: boolean; onClose: () => void; gpu?: GpuReport | null }) {
+export default function ProblemReportDialog({ open, onClose: requestClose, gpu }: { open: boolean; onClose: () => void; gpu?: GpuReport | null }) {
   const { t } = useTranslation();
   const [kind, setKind] = useState<Kind>("bug");
   const [what, setWhat] = useState("");
   const [steps, setSteps] = useState("");
   const [expected, setExpected] = useState("");
   const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
   const [error, setError] = useState<{ code: string; detail: string; retryAfterS?: number } | null>(null);
   const [filed, setFiled] = useState<Filed | null>(null);
-  useEscapeLayer(() => { if (!busy) onClose(); });
-  if (!open) return null;
+  const onClose = () => {
+    if (!submitting.current) requestClose();
+  };
+  useEscapeLayer(onClose, open);
+  if (!open) {
+    if (filed) {
+      setFiled(null);
+      setKind("bug");
+      setWhat("");
+      setSteps("");
+      setExpected("");
+      setError(null);
+    }
+    return null;
+  }
 
   const trimmedWhat = what.trim();
   const submitReady = trimmedWhat.length >= MIN_CHARS;
@@ -42,7 +56,8 @@ export default function ProblemReportDialog({ open, onClose, gpu }: { open: bool
   };
 
   const submit = async () => {
-    if (busy || !submitReady) return;
+    if (submitting.current || !submitReady) return;
+    submitting.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -68,6 +83,7 @@ export default function ProblemReportDialog({ open, onClose, gpu }: { open: bool
     } catch (e) {
       setError({ code: "hub_unreachable", detail: e instanceof Error ? e.message : String(e) });
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   };
@@ -81,9 +97,9 @@ export default function ProblemReportDialog({ open, onClose, gpu }: { open: bool
   );
 
   return (
-    <div className="fixed inset-0 z-[70] grid place-items-center glass-scrim anim-fade" onClick={(e) => { e.stopPropagation(); if (!busy) onClose(); }}>
+    <div className="fixed inset-0 z-[70] grid place-items-center glass-scrim anim-fade" onClick={(e) => { e.stopPropagation(); onClose(); }}>
       {filed ? (
-        <div role="dialog" aria-modal="true" aria-label={t("report.successTitle")} className="w-[min(94vw,460px)] rounded-xl glass-panel anim-pop p-5 space-y-4">
+        <div role="dialog" aria-modal="true" aria-label={t("report.successTitle")} className="w-[min(94vw,460px)] rounded-xl glass-panel anim-pop p-5 space-y-4" onClick={(e) => e.stopPropagation()}>
           <div className="flex items-start gap-3">
             <CheckCircle2 size={20} className="shrink-0 mt-0.5" style={{ color: "var(--color-good)" }} />
             <div className="min-w-0 flex-1">

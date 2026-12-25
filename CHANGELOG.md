@@ -6,6 +6,13 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+### Fixed
+
+- **Russian stress and voice checks together.** RUAccent and WeSpeaker now share one ONNX Runtime environment, so starting one no longer tries to create a second environment for the other (#76).
+- **Project settings in small windows.** You can reach the title, close button and last setting even when the interface is enlarged (#86).
+- **Interface scale.** Dragging the slider previews the percentage and applies it when you release it. Hints and lists stay beside their controls, and Escape closes the popup before the dialog behind it (#87).
+- **Report a problem.** After a successful report you can open a fresh form without leaving Settings. A failed report keeps your draft, and a hidden form no longer intercepts Escape.
+
 ## 0.6.0 — 2026-12-10
 
 ### Added

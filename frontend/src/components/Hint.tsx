@@ -1,40 +1,44 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { HelpCircle } from "lucide-react";
-
-const WIDTH = 280;
-const GAP = 6;
+import { useEscapeLayer } from "../lib/escape";
+import { tipPlacement, watchPopup } from "../lib/popupPlacement";
 
 /** The explanation's popup beside `anchor`: open while hovered or focused, closed by Esc; drawn over the window so a
  * scrolling panel does not clip it. */
 function useTip(text: string) {
   const [open, setOpen] = useState(false);
-  const [place, setPlace] = useState<{ left: number; top?: number; bottom?: number } | null>(null);
+  const [place, setPlace] = useState<ReturnType<typeof tipPlacement> | null>(null);
   const anchor = useRef<HTMLSpanElement>(null);
+  const tip = useRef<HTMLSpanElement>(null);
+  const leaveTimer = useRef<number | undefined>(undefined);
   const id = useId();
-  useEffect(() => {
-    if (!open) return;
-    const measure = () => {
-      const r = anchor.current?.getBoundingClientRect();
-      if (!r) return;
-      const left = Math.min(Math.max(8, r.left + r.width / 2 - WIDTH / 2), window.innerWidth - WIDTH - 8);
-      setPlace(r.top > 140 ? { left, bottom: window.innerHeight - r.top + GAP } : { left, top: r.bottom + GAP });
-    };
-    measure();
-    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); setOpen(false); } };
-    window.addEventListener("resize", measure);
-    window.addEventListener("scroll", measure, true);
-    window.addEventListener("keydown", esc, true);
-    return () => { window.removeEventListener("resize", measure); window.removeEventListener("scroll", measure, true); window.removeEventListener("keydown", esc, true); };
-  }, [open]);
-  const popup = open && place && createPortal(
-    <span id={id} role="tooltip" style={{ left: place.left, top: place.top, bottom: place.bottom, width: WIDTH }}
-      className="fixed z-[90] pointer-events-none rounded-lg border border-[var(--color-border)] bg-[var(--color-overlay)] px-2.5 py-1.5 text-[12px] leading-snug text-[var(--color-text)] normal-case tracking-normal font-normal shadow-xl anim-pop">
+  useEscapeLayer(() => setOpen(false), open, false);
+  function cancelLeave() {
+    window.clearTimeout(leaveTimer.current);
+  }
+  useLayoutEffect(() => {
+    const target = anchor.current;
+    const tooltip = tip.current;
+    if (!open || !target || !tooltip) return;
+    const stop = watchPopup(target, () => setPlace(tipPlacement(target, tooltip)));
+    return () => { stop(); cancelLeave(); };
+  }, [open, text]);
+  function leave() {
+    // Allow the pointer to cross the gap when the explanation needs scrolling.
+    if (place?.scrollable) leaveTimer.current = window.setTimeout(() => setOpen(false), 200);
+    else setOpen(false);
+  }
+  const popup = open && createPortal(
+    <span ref={tip} id={id} role="tooltip"
+      onMouseEnter={cancelLeave} onMouseLeave={leave} onMouseDown={(e) => e.preventDefault()}
+      style={{ left: place?.left, top: place?.top, bottom: place?.bottom, width: place?.width, maxHeight: place?.maxHeight }}
+      className={`fixed z-[90] ${place?.scrollable ? "overflow-auto" : "pointer-events-none"} wrap-anywhere rounded-lg border border-[var(--color-border)] bg-[var(--color-overlay)] px-2.5 py-1.5 text-[12px] leading-snug text-[var(--color-text)] normal-case tracking-normal font-normal shadow-xl anim-pop`}>
       {text}
     </span>,
     document.body,
   );
-  const events = { onMouseEnter: () => setOpen(true), onMouseLeave: () => setOpen(false), onFocus: () => setOpen(true), onBlur: () => setOpen(false) };
+  const events = { onMouseEnter: () => { cancelLeave(); setOpen(true); }, onMouseLeave: leave, onFocus: () => setOpen(true), onBlur: () => setOpen(false) };
   return { open, setOpen, anchor, id, popup, events };
 }
 

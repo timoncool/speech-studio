@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AudioLines, Footprints, Languages, Music, Rocket, Scaling, SunMoon, Volume2 } from "lucide-react";
 import { livePlaybackEnabled, setLivePlaybackEnabled } from "../../lib/livePlayback";
@@ -20,7 +20,9 @@ export default function InterfaceSection() {
   const [live, setLive] = useState(livePlaybackEnabled());
   const [theme, setThemeState] = useState<Theme>(savedTheme());
   const [volume, setVolume] = useState(Math.round(masterVolume() * 100));
-  const [scale, setScale] = useState(storedUiScale());
+  const [scale, setScale] = useState(storedUiScale);
+  const appliedScale = useRef(scale);
+  const scaleDrag = useRef<{ pointerId: number; draft: number | null } | null>(null);
   const [autostart, setAutostart] = useState(false);
   const simple = useSimpleMode();
   const selectId = useId();
@@ -36,12 +38,40 @@ export default function InterfaceSection() {
     voiceGateApi.set({ autostart: v }).then((g) => setAutostart(g.autostart), () => setAutostart(!v));
   };
   useEffect(() => {
-    const onScale = (e: Event) => setScale((e as CustomEvent<number>).detail);
+    const onScale = (e: Event) => {
+      appliedScale.current = (e as CustomEvent<number>).detail;
+      // Keep the pointer until release: further native input events have no pointer ID.
+      if (scaleDrag.current) scaleDrag.current.draft = null;
+      setScale(appliedScale.current);
+    };
+    const cancelScale = () => {
+      if (!scaleDrag.current) return;
+      scaleDrag.current = null;
+      setScale(appliedScale.current);
+    };
+    const finishScale = (event: PointerEvent) => {
+      const drag = scaleDrag.current;
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      if (event.type !== "pointerup") {
+        cancelScale();
+        return;
+      }
+      scaleDrag.current = null;
+      if (drag.draft !== null && drag.draft !== appliedScale.current) setUiScale(drag.draft);
+    };
     const onVolume = (e: Event) => setVolume(Math.round((e as CustomEvent<number>).detail * 100));
     window.addEventListener(UI_SCALE_EVENT, onScale);
+    window.addEventListener("pointerup", finishScale, true);
+    window.addEventListener("pointercancel", finishScale, true);
+    window.addEventListener("lostpointercapture", finishScale, true);
+    window.addEventListener("blur", cancelScale);
     window.addEventListener(MASTER_VOLUME_EVENT, onVolume);
     return () => {
       window.removeEventListener(UI_SCALE_EVENT, onScale);
+      window.removeEventListener("pointerup", finishScale, true);
+      window.removeEventListener("pointercancel", finishScale, true);
+      window.removeEventListener("lostpointercapture", finishScale, true);
+      window.removeEventListener("blur", cancelScale);
       window.removeEventListener(MASTER_VOLUME_EVENT, onVolume);
     };
   }, []);
@@ -77,7 +107,20 @@ export default function InterfaceSection() {
           <span className="block text-[11px] leading-snug text-[var(--color-muted)]">{t("prefs.uiScaleHint")}</span>
         </label>
         <input id={scaleId} type="range" min={UI_SCALE_MIN} max={UI_SCALE_MAX} step={UI_SCALE_STEP} value={scale}
-          onChange={(e) => { const v = Number(e.target.value); setScale(v); setUiScale(v); }}
+          onPointerDown={(e) => {
+            if (e.button !== 0 || scaleDrag.current) return;
+            scaleDrag.current = { pointerId: e.pointerId, draft: appliedScale.current };
+          }}
+          onChange={(e) => {
+            const next = Number(e.target.value);
+            const drag = scaleDrag.current;
+            if (!drag) {
+              if (next !== appliedScale.current) setUiScale(next);
+            } else if (drag.draft !== null) {
+              drag.draft = next;
+              setScale(next);
+            }
+          }}
           className="shrink-0 w-32 accent-[var(--color-accent)]" />
         <span className="w-9 text-right mono text-[11px] tabular-nums text-[var(--color-muted)]">{scale}%</span>
       </div>
