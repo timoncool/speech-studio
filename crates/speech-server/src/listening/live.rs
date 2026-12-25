@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 
 use crate::app::Localize;
 use crate::audio::wavio::to_16k;
+use crate::engines::asr::LiveStop;
 
 /// A pause this long after speech ends the utterance.
 const PAUSE_SECS: f64 = 0.7;
@@ -64,7 +65,7 @@ struct Live {
     /// The recogniser that hears now, as the window names it, and the language asked of it.
     engine: String,
     lang: String,
-    stop: Arc<AtomicBool>,
+    stop: Arc<LiveStop>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -83,7 +84,7 @@ pub fn start(repo_root: &Path, models_root: &Path, lang: &str, engine: &str) -> 
     if !crate::engines::vad::installed(models_root) {
         return Err(t!("listen-live-no-vad"));
     }
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Arc::new(LiveStop::default());
     *live().lock().unwrap_or_else(|p| p.into_inner()) = Some(Live {
         lines: Vec::new(),
         partial: None,
@@ -111,12 +112,12 @@ pub fn switch(repo_root: &Path, models_root: &Path, engine: &str) -> Result<Stri
     let lang = with(|l| l.lang.clone()).ok_or_else(|| t!("listen-live-not-running"))?;
     let choice = crate::app::recognition::choice_of(repo_root, models_root, &lang, &t!("listen-live-name"), engine)?;
     let (stop, worker) = with(|l| (l.stop.clone(), l.worker.take())).ok_or_else(|| t!("listen-live-not-running"))?;
-    stop.store(true, Ordering::Relaxed);
+    stop.stopped.store(true, Ordering::Release);
     if let Some(w) = worker {
         let _ = w.join();
     }
     let at = crate::voices::record::in_use().map_or(0.0, |(_, on_for)| on_for.as_secs_f64());
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Arc::new(LiveStop::default());
     let label = choice.label();
     with(|l| {
         l.stop = stop.clone();
@@ -134,7 +135,7 @@ pub fn engine() -> Option<(String, String)> {
 }
 
 /// Recognises what the recorder hears from now on, its phrases placed `at` seconds into the recording.
-fn run(choice: crate::engines::models::AsrChoice, repo_root: &Path, models_root: &Path, lang: &str, stop: Arc<AtomicBool>, at: f64) {
+fn run(choice: crate::engines::models::AsrChoice, repo_root: &Path, models_root: &Path, lang: &str, stop: Arc<LiveStop>, at: f64) {
     let repo_root = repo_root.to_path_buf();
     let models_root = models_root.to_path_buf();
     let (to, from) = channel::<Vec<f32>>();
@@ -143,6 +144,9 @@ fn run(choice: crate::engines::models::AsrChoice, repo_root: &Path, models_root:
     let lang = if lang == "auto" { String::new() } else { lang.to_string() };
     let worker = std::thread::spawn(move || {
         if let Err(e) = listen(choice, &repo_root, &models_root, &lang, from, &stop, &crate::voices::record::rate, at) {
+            if e == crate::jobs::CANCELLED && stop.stopped.load(Ordering::Relaxed) {
+                return;
+            }
             tracing::error!("[ERROR] live recognition: {e}");
             with(|l| l.error = Some(e));
         }
@@ -289,7 +293,7 @@ impl TurnEnd {
     /// The phrase whose speech ends at `last` (seconds of the audio held, `secs` long) paused for at least the pause that
     /// ends a phrase: whether it ends now. `ask` hears it (finished or not); its failure ends the phrase by the pause and
     /// is answered in `failed`.
-    fn ends(&mut self, secs: f64, last: f64, ask: impl FnOnce() -> Result<bool, String>, failed: &mut Option<String>) -> bool {
+    fn ends(&mut self, secs: f64, last: f64, ask: impl FnOnce() -> Result<bool, String>, stop: &AtomicBool, failed: &mut Option<String>) -> bool {
         if secs - last >= PAUSE_SECS + TURN_EXTRA_SECS {
             return true;
         }
@@ -299,7 +303,9 @@ impl TurnEnd {
         let finished = match ask() {
             Ok(finished) => finished,
             Err(e) => {
-                *failed = Some(e);
+                if e != crate::jobs::CANCELLED && !stop.load(Ordering::Relaxed) {
+                    *failed = Some(e);
+                }
                 true
             }
         };
@@ -342,7 +348,7 @@ pub fn state_with_words() -> Value {
 fn state_of(words: bool) -> Value {
     match live().lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
         Some(l) => json!({
-            "running": !l.stop.load(Ordering::Relaxed),
+            "running": !l.stop.stopped.load(Ordering::Relaxed),
             "lines": l.lines.iter().enumerate().map(|(n, (a, z, text))| {
                 let mut line = json!({ "start": a, "end": z, "text": text, "typed": l.typed.contains(&n), "owner": !l.foreign.contains(&n), "echo": l.echo.contains(&n), "words_source": if l.typed.contains(&n) { "typed" } else if l.words.contains_key(&n) { "asr" } else { "none" } });
                 if words {
@@ -381,7 +387,7 @@ pub static TEST_SLOT: Mutex<()> = Mutex::new(());
 /// A conversation that heard `lines` (start, end, text, typed, the owner's voice), its second 0 being `zero`, for tests.
 #[cfg(test)]
 pub fn conversation_for_test(zero: std::time::Instant, lines: &[(f64, f64, &str, bool, bool)]) {
-    let mut l = Live { lines: Vec::new(), partial: None, draft: None, drafts: 0, error: None, muted: false, typed: Default::default(), foreign: Default::default(), echo: Default::default(), words: Default::default(), duplex_secs: 0.0, turn_error: None, zero, engine: String::new(), lang: "ru".into(), stop: Arc::new(AtomicBool::new(false)), worker: None };
+    let mut l = Live { lines: Vec::new(), partial: None, draft: None, drafts: 0, error: None, muted: false, typed: Default::default(), foreign: Default::default(), echo: Default::default(), words: Default::default(), duplex_secs: 0.0, turn_error: None, zero, engine: String::new(), lang: "ru".into(), stop: Arc::new(LiveStop::default()), worker: None };
     for (n, (a, z, text, typed, owner)) in lines.iter().enumerate() {
         if *typed {
             l.typed.insert(n);
@@ -408,12 +414,12 @@ pub fn end_for_test() {
 }
 
 pub fn finish() -> Result<Vec<Heard>, String> {
+    let worker = with(|l| {
+        l.stop.finish();
+        l.worker.take()
+    });
     crate::voices::record::tap(None);
-    let (stop, worker) = match live().lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
-        Some(l) => (l.stop.clone(), l.worker.take()),
-        None => return Ok(Vec::new()),
-    };
-    stop.store(true, Ordering::Relaxed);
+    let Some(worker) = worker else { return Ok(Vec::new()) };
     let joined = worker.map(|w| w.join().is_ok()).unwrap_or(true);
     let Some(l) = live().lock().unwrap_or_else(|p| p.into_inner()).take() else {
         return Ok(Vec::new());
@@ -433,22 +439,34 @@ enum PhraseStream {
     Server { server: Arc<acpp_server::Server>, model: &'static str, lang: String, live: Option<acpp_server::LiveAsr>, alone: Option<std::sync::MutexGuard<'static, ()>> },
 }
 
+fn open_live_request<T>(
+    key: &str, stop: &LiveStop, open: impl FnOnce() -> Result<T, String>,
+) -> Result<(T, std::sync::MutexGuard<'static, ()>), String> {
+    let guard = crate::engines::asr::recognition_gate(key, Some(stop))?;
+    Ok((open()?, guard))
+}
+
 impl PhraseStream {
+    fn held_backend(&self) -> Option<acpp_server::Backend> {
+        match self {
+            PhraseStream::Server { server, alone: Some(_), .. } => Some(server.config().backend),
+            _ => None,
+        }
+    }
+
     /// Gives the phrase's next samples (16 kHz); answers what it says so far and the speech segments closed so far
     /// (seconds from the start of the phrase, empty for Nemotron in transcribe.cpp).
-    fn feed(&mut self, pcm: &[f32]) -> Result<(String, Vec<(f64, f64)>), String> {
+    fn feed(&mut self, pcm: &[f32], stop: &LiveStop) -> Result<(String, Vec<(f64, f64)>), String> {
         match self {
             PhraseStream::Tcpp(s) => s.feed(pcm).map(|text| (text, Vec::new())),
             PhraseStream::Server { server, model, lang, live, alone } => {
                 if live.is_none() {
-                    *alone = Some(crate::engines::acpp::one_at_a_time(crate::engines::acpp::backend_key(server.config().backend)));
-                    match server.live_asr(model, lang, None) {
-                        Ok(opened) => *live = Some(opened),
-                        Err(e) => {
-                            *alone = None;
-                            return Err(crate::engines::acpp::localize(&e));
-                        }
-                    }
+                    let key = crate::engines::acpp::backend_key(server.config().backend);
+                    let (opened, guard) = open_live_request(key, stop, || {
+                        server.live_asr(model, lang, None).map_err(|e| crate::engines::acpp::localize(&e))
+                    })?;
+                    *alone = Some(guard);
+                    *live = Some(opened);
                 }
                 let Some(l) = live.as_mut() else { unreachable!("opened above") };
                 l.feed(pcm).map(|h| (h.text, h.segments)).map_err(|e| crate::engines::acpp::localize(&e))
@@ -484,7 +502,7 @@ impl Drop for PhraseStream {
 fn listen(
     choice: crate::engines::models::AsrChoice,
     repo_root: &Path,
-    models_root: &Path, lang: &str, from: Receiver<Vec<f32>>, stop: &Arc<AtomicBool>, rate: &dyn Fn() -> u32, at: f64) -> Result<(), String> {
+    models_root: &Path, lang: &str, from: Receiver<Vec<f32>>, stop: &Arc<LiveStop>, rate: &dyn Fn() -> u32, at: f64) -> Result<(), String> {
     let label = choice.label();
     let lang = if lang == "auto" { "" } else { lang };
     // Nemotron 3.5 (transcribe.cpp) and GigaAM v4 and Multilingual (live on the audio.cpp server) are streaming
@@ -538,7 +556,10 @@ fn listen(
             w.write_sample((s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).map_err(|e| e.to_string())?;
         }
         w.finalize().map_err(|e| e.to_string())?;
-        let heard = asr.transcribe(&wav, if lang.is_empty() { "auto" } else { lang }).map_err(|e| e.localize())?;
+        let heard = asr.transcribe(&wav, if lang.is_empty() { "auto" } else { lang }).map_err(|e| match e {
+            dub_asr::AsrError::Parakeet(reason) if reason == crate::jobs::CANCELLED => reason,
+            other => other.localize(),
+        })?;
         // Parakeet times words in 80 ms frames: the last one may end up to a frame past the audio it was given
         let long = piece.len() as f64 / 16_000.0;
         let words: Vec<HeardWord> = heard.iter().flat_map(|s| s.words.iter()).map(|w| (w.word.trim().to_string(), w.start.min(long), w.end.min(long))).filter(|w| !w.0.is_empty()).collect();
@@ -579,7 +600,10 @@ fn listen(
         while let Ok(chunk) = from.try_recv() {
             pending.extend(take(chunk));
         }
-        ended |= stop.load(Ordering::Relaxed);
+        ended |= stop.stopped.load(Ordering::Acquire);
+        if stop.switched() && streamed == 0 {
+            return Ok(());
+        }
         let sr = rate().max(1);
         let audio = to_16k(&pending, sr);
         let secs = audio.len() as f64 / 16_000.0;
@@ -611,9 +635,10 @@ fn listen(
             let hear = || -> Result<bool, String> {
                 let z = ((last + EDGE_SECS).min(secs) * 16_000.0) as usize;
                 let piece = &audio[z.saturating_sub((TURN_HEARS_SECS * 16_000.0) as usize)..z.min(audio.len())];
-                crate::engines::acpp::turn_finished(repo_root, models_root, piece, TURN_THRESHOLD, stop).map(|(finished, _)| finished)
+                let live_backend = stream.as_ref().and_then(PhraseStream::held_backend);
+                crate::engines::acpp::turn_finished(repo_root, models_root, piece, TURN_THRESHOLD, &stop.stopped, live_backend).map(|(finished, _)| finished)
             };
-            let ends = turn_end.ends(secs, last, hear, &mut failed);
+            let ends = turn_end.ends(secs, last, hear, &stop.stopped, &mut failed);
             if let Some(e) = failed {
                 tracing::error!("[ERROR] live: Smart Turn did not answer, the phrase is ended by the pause: {e}");
                 with(|l| {
@@ -622,6 +647,9 @@ fn listen(
             }
             ends
         };
+        if !ended && stop.stopped.load(Ordering::Acquire) {
+            continue;
+        }
         let cut = if ended || (paused && ends) {
             Some((last + EDGE_SECS).min(secs))
         } else if last - first >= LONGEST_SECS {
@@ -657,7 +685,7 @@ fn listen(
                 })
             };
             if let Some(s) = stream.as_mut() {
-                let (so_far, segments) = s.feed(&audio[streamed.max(from_a).min(audio.len())..])?;
+                let (so_far, segments) = s.feed(&audio[streamed.max(from_a).min(audio.len())..], stop)?;
                 streamed = audio.len();
                 show(so_far, segments);
             } else if draft || (secs - interim_at >= INTERIM_SECS && last - first >= INTERIM_SECS) {
@@ -675,7 +703,7 @@ fn listen(
         // the stream answers text only: its phrases carry no word timings
         let (text, words) = match stream.as_mut() {
             Some(s) => {
-                s.feed(&audio[streamed.max(from_a).min(to_z)..to_z])?;
+                s.feed(&audio[streamed.max(from_a).min(to_z)..to_z], stop)?;
                 streamed = 0;
                 (s.finish()?, Vec::new())
             }
@@ -687,6 +715,7 @@ fn listen(
         });
         interim_at = 0.0;
         drafted = None;
+        turn_end = TurnEnd::default();
         let recognise_ms = recognising.elapsed().as_millis() as u64;
         // from the end of the person's speech to the text: the pause that ends a phrase, then recognising it
         let after_speech_ms = ((secs - last).max(0.0) * 1000.0) as u64 + recognise_ms;
@@ -749,7 +778,7 @@ mod tests {
         let choice = crate::app::recognition::choice(&root, &models, &lang, "test").unwrap();
         let streams = matches!(&choice, crate::engines::models::AsrChoice::Ggml { model, .. } | crate::engines::models::AsrChoice::Server { model, .. } if model.id == "nemotron" || crate::engines::acpp::live_id(model.id).is_some());
         std::env::set_var("DUB_ASR_BACKEND", crate::engines::models::stage_backend(&models, "asr_backend"));
-        *live().lock().unwrap() = Some(Live { lines: Vec::new(), partial: None, draft: None, drafts: 0, error: None, muted: false, typed: Default::default(), foreign: Default::default(), echo: Default::default(), words: Default::default(), duplex_secs: 0.0, turn_error: None, zero: std::time::Instant::now(), engine: String::new(), lang: lang.clone(), stop: Arc::new(AtomicBool::new(false)), worker: None });
+        *live().lock().unwrap() = Some(Live { lines: Vec::new(), partial: None, draft: None, drafts: 0, error: None, muted: false, typed: Default::default(), foreign: Default::default(), echo: Default::default(), words: Default::default(), duplex_secs: 0.0, turn_error: None, zero: std::time::Instant::now(), engine: String::new(), lang: lang.clone(), stop: Arc::new(LiveStop::default()), worker: None });
         let (to, from) = channel::<Vec<f32>>();
         // LIVE_SPEED: how many times faster than it was recorded the recording is fed (1 when not set)
         let speed: f64 = std::env::var("LIVE_SPEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0);
@@ -771,7 +800,7 @@ mod tests {
             }
             seen
         });
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(LiveStop::default());
         listen(choice, &root, &models, &lang, from, &stop, &move || sr, 0.0).unwrap();
         feeder.join().unwrap();
         let seen = partials.join().unwrap();
@@ -876,16 +905,119 @@ mod tests {
     #[test]
     fn smart_turn_holds_an_unfinished_phrase_and_lets_a_finished_one_end() {
         let mut turn = TurnEnd::default();
+        let stop = AtomicBool::new(false);
         let mut failed = None;
         let asked = std::cell::Cell::new(0);
         let unfinished = || { asked.set(asked.get() + 1); Ok(false) };
-        assert!(!turn.ends(5.8, 5.0, unfinished, &mut failed), "heard unfinished: the phrase waits");
-        assert!(!turn.ends(6.3, 5.0, || { asked.set(asked.get() + 1); Ok(false) }, &mut failed), "the answer is kept for this end of speech");
+        assert!(!turn.ends(5.8, 5.0, unfinished, &stop, &mut failed), "heard unfinished: the phrase waits");
+        assert!(!turn.ends(6.3, 5.0, || { asked.set(asked.get() + 1); Ok(false) }, &stop, &mut failed), "the answer is kept for this end of speech");
         assert_eq!(asked.get(), 1);
-        assert!(turn.ends(5.0 + PAUSE_SECS + TURN_EXTRA_SECS, 5.0, || unreachable!(), &mut failed), "a long enough silence ends it anyway");
-        assert!(turn.ends(9.8, 9.0, || Ok(true), &mut failed), "heard finished: ends at the pause");
-        assert!(turn.ends(12.8, 12.0, || Err("the server is gone".into()), &mut failed), "a failure ends it by the pause");
+        assert!(turn.ends(5.0 + PAUSE_SECS + TURN_EXTRA_SECS, 5.0, || unreachable!(), &stop, &mut failed), "a long enough silence ends it anyway");
+        assert!(turn.ends(9.8, 9.0, || Ok(true), &stop, &mut failed), "heard finished: ends at the pause");
+        assert!(turn.ends(12.8, 12.0, || Err("the server is gone".into()), &stop, &mut failed), "a failure ends it by the pause");
         assert_eq!(failed.as_deref(), Some("the server is gone"));
+    }
+
+    #[test]
+    fn a_short_phrase_can_open_on_finish_but_never_restarts_a_cancelled_wait() {
+        use crate::engines::acpp::{one_at_a_time, try_one_at_a_time};
+
+        const KEY: &str = "test-live-stream-flush";
+        let finish = LiveStop::default();
+        let (ready, waiting) = channel();
+        let (send, result) = channel();
+        std::thread::scope(|scope| {
+            let held = one_at_a_time(KEY);
+            scope.spawn(|| {
+                ready.send(()).unwrap();
+                let open = || open_live_request(KEY, &finish, || Ok(())).map(|_| ());
+                send.send(open()).unwrap();
+                send.send(open()).unwrap();
+            });
+            let deadline = Duration::from_secs(5);
+            waiting.recv_timeout(deadline).unwrap();
+            let before_finish = result.recv_timeout(Duration::from_millis(150));
+            finish.finish();
+            let interrupted = result.recv_timeout(deadline);
+            let busy_flush = result.recv_timeout(deadline);
+            drop(held);
+            assert_eq!(before_finish, Err(RecvTimeoutError::Timeout));
+            assert_eq!(interrupted.unwrap().unwrap_err(), crate::jobs::CANCELLED);
+            assert_eq!(busy_flush.unwrap().unwrap_err(), crate::jobs::CANCELLED);
+        });
+
+        let switch = LiveStop::default();
+        switch.stopped.store(true, Ordering::Release);
+        let mut calls = 0;
+        let mut open = || {
+            calls += 1;
+            Ok("short phrase")
+        };
+        assert_eq!(open_live_request(KEY, &switch, &mut open).unwrap_err(), crate::jobs::CANCELLED);
+        let (text, guard) = open_live_request(KEY, &finish, &mut open).unwrap();
+        assert_eq!(text, "short phrase");
+        assert_eq!(calls, 1);
+        assert!(try_one_at_a_time(KEY).is_none());
+        drop(guard);
+        assert!(try_one_at_a_time(KEY).is_some());
+    }
+
+    #[test]
+    fn a_live_gate_ends_the_turn_by_pause_without_calling_its_own_server() {
+        use crate::engines::acpp::{backend_key, one_at_a_time_or_cancel, smart_turn_request};
+        use acpp_server::asset::Build;
+
+        for (live, smart) in [(Build::Cpu, Build::Cpu), (Build::Cuda12, Build::Cuda13)] {
+            let stop = Arc::new(AtomicBool::new(false));
+            let cancel = stop.clone();
+            let (done, result) = channel();
+            let listener = std::thread::spawn(move || {
+                let key = backend_key(live.backend());
+                let guard = one_at_a_time_or_cancel(key, &stop).unwrap();
+                let mut turn = TurnEnd::default();
+                let mut failed = None;
+                let ask = || {
+                    smart_turn_request(smart.backend(), Some(live.backend()), &stop, TURN_THRESHOLD, || panic!("called the occupied server"))
+                        .map(|(finished, _)| finished)
+                };
+                assert!(turn.ends(1.8, 1.0, ask, &stop, &mut failed));
+                assert_eq!(failed.unwrap(), format!("Live ASR ↔ Smart Turn · audio.cpp/{key}"));
+                assert!(!stop.load(Ordering::Relaxed));
+                if key == "cpu" {
+                    let other = smart_turn_request(Build::Cuda13.backend(), Some(live.backend()), &stop, TURN_THRESHOLD, || Ok(TURN_THRESHOLD));
+                    assert_eq!(other, Ok((false, TURN_THRESHOLD)));
+                }
+                drop(guard);
+
+                let mut next = TurnEnd::default();
+                let mut failed = None;
+                let ask = || smart_turn_request(smart.backend(), None, &stop, TURN_THRESHOLD, || Ok(0.8)).map(|(finished, _)| finished);
+                assert!(next.ends(1.8, 1.0, ask, &stop, &mut failed));
+                assert_eq!(failed, None);
+                done.send(()).unwrap();
+            });
+            let completed = result.recv_timeout(Duration::from_secs(5));
+            if completed.is_err() {
+                cancel.store(true, Ordering::SeqCst);
+            }
+            listener.join().unwrap();
+            completed.expect("the listener waited for its own gate");
+        }
+    }
+
+    #[test]
+    fn a_cancelled_turn_or_an_error_after_stop_is_not_a_model_failure() {
+        let stop = AtomicBool::new(false);
+        let mut turn = TurnEnd::default();
+        let mut failed = None;
+        assert!(turn.ends(1.8, 1.0, || Err(crate::jobs::CANCELLED.into()), &stop, &mut failed));
+        assert_eq!(failed, None);
+        let interrupted = || {
+            stop.store(true, Ordering::SeqCst);
+            Err("connection closed".into())
+        };
+        assert!(turn.ends(2.8, 2.0, interrupted, &stop, &mut failed));
+        assert_eq!(failed, None);
     }
 
     /// The owner's voice gate hears the phrase's speech only: the pieces the half-duplex held back (silence put in

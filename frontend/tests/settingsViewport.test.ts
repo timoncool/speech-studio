@@ -1,0 +1,152 @@
+import { act, createElement, type ComponentType, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setUiScale } from "../src/lib/uiScale";
+
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }),
+}));
+vi.mock("../src/lib/i18n", () => ({ LANGS: ["en"], DUB_LANGS: [{ code: "en", name: "English" }] }));
+vi.mock("../src/lib/theme", () => ({ THEMES: ["dark"], savedTheme: () => "dark" }));
+vi.mock("../src/lib/voiceGate", () => ({ voiceGateApi: { get: async () => ({ autostart: false }) } }));
+vi.mock("../src/lib/simpleMode", () => ({ useSimpleMode: () => false }));
+vi.mock("../src/lib/livePlayback", () => ({ livePlaybackEnabled: () => false }));
+vi.mock("../src/lib/sfx", () => ({ sfxEnabled: () => false }));
+vi.mock("../src/lib/masterVolume", () => ({ masterVolume: () => 0.75, MASTER_VOLUME_EVENT: "volume" }));
+vi.mock("../src/components/settings/QualitySection", () => ({ default: () => null }));
+vi.mock("../src/components/settings/VoiceGateSection", () => ({ default: () => null }));
+vi.mock("../src/components/settings/AboutSection", () => ({ default: () => null }));
+vi.mock("../src/components/settings/PrivacySection", () => ({ default: () => null }));
+vi.mock("../src/components/settings/ApiSection", () => ({ default: () => null }));
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+type Props = {
+  target: string;
+  request: number;
+  panes: { models: ReactNode; cloud: ReactNode; network: ReactNode };
+  onClose: () => void;
+};
+const { default: SettingsModal } = await vi.importActual<{ default: ComponentType<Props> }>(
+  "../src/components/settings/SettingsModal",
+);
+
+function expectClasses(element: Element, ...classes: string[]) {
+  expect(Array.from(element.classList)).toEqual(expect.arrayContaining(classes));
+}
+
+describe("general settings in a zoomed window", () => {
+  let container: HTMLElement;
+  let root: Root;
+  let dialog: HTMLElement;
+  const onClose = vi.fn();
+  const panes = {
+    models: "models",
+    cloud: createElement("div", { "data-settings-part": "key" }, createElement("input")),
+    network: "network",
+  };
+
+  async function render(target: string, request: number) {
+    await act(async () => { root.render(createElement(SettingsModal, { target, request, panes, onClose })); });
+  }
+
+  beforeEach(async () => {
+    onClose.mockClear();
+    setUiScale(100);
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await render("interface", 1);
+    dialog = container.querySelector<HTMLElement>('[role="dialog"]')!;
+  });
+
+  afterEach(() => {
+    act(() => { root.unmount(); });
+    container.remove();
+    localStorage.removeItem("speech-studio:uiScale");
+    document.documentElement.style.zoom = "";
+  });
+
+  it("sizes against the fixed backdrop and lets the entire column scroll at short heights", () => {
+    expectClasses(dialog.parentElement!, "fixed", "inset-0", "flex", "items-center", "justify-center");
+    expectClasses(dialog, "[container-type:size]", "min-w-0", "min-h-0", "w-[94%]", "max-w-[900px]", "h-[88%]", "max-h-[760px]");
+    expect(dialog.outerHTML).not.toMatch(/\d(?:vw|vh)/);
+    expect(document.getElementById(dialog.getAttribute("aria-labelledby")!)!.textContent).toBe("prefs.sections.interface");
+    const close = dialog.querySelector('[aria-label="prefs.close"]')!;
+    expectClasses(close, "shrink-0");
+    const body = dialog.querySelector("input[type=range]")!.closest(".overflow-y-auto")!;
+    expectClasses(body, "min-w-0", "min-h-0", "flex-1", "[@container(max-height:360px)]:flex-none");
+    const column = body.parentElement!;
+    expectClasses(column, "overflow-y-auto", "min-h-0", "min-w-0", "overscroll-contain");
+    expect(column.firstElementChild!.contains(close)).toBe(true);
+    expect(body.nextElementSibling!.querySelector("button")!.textContent).toBe("prefs.done");
+    expectClasses(body.nextElementSibling!, "shrink-0");
+    const lastShortcut = body.querySelector("li:last-child")!;
+    expectClasses(lastShortcut, "grid", "grid-cols-[minmax(0,1fr)_auto]");
+    expectClasses(lastShortcut.querySelector('[aria-label="hotkeys.change"]')!, "min-w-0", "wrap-anywhere");
+    expect(lastShortcut.querySelector('[aria-label="hotkeys.reset"]')).not.toBeNull();
+  });
+
+  it("gives controls a full row when narrow and reserves space for both percentages", () => {
+    const labels = Array.from(dialog.querySelectorAll("label"));
+    expect(labels).toHaveLength(4);
+    for (const label of labels) {
+      const row = label.parentElement!;
+      expectClasses(row, "grid", "grid-cols-[auto_minmax(0,1fr)]", "@[420px]:grid-cols-[auto_minmax(0,1fr)_auto]");
+      const control = row.querySelector<HTMLInputElement | HTMLSelectElement>("select, input")!;
+      expect(control.id).toBe(label.htmlFor);
+      if (control instanceof HTMLSelectElement) {
+        expectClasses(control, "col-span-full", "min-w-0", "max-w-full");
+      } else {
+        expect(control.type).toBe("range");
+        expectClasses(control.parentElement!, "col-span-full", "min-w-0", "flex");
+        expectClasses(control, "min-w-0", "flex-1");
+        expectClasses(control.nextElementSibling!, "shrink-0", "whitespace-nowrap");
+        expect(control.nextElementSibling!.textContent).toBe(control.value + "%");
+      }
+    }
+  });
+
+  it("updates the focused slider and adjacent value in place across scale changes", () => {
+    const slider = dialog.querySelector<HTMLInputElement>('input[type="range"]')!;
+    slider.focus();
+    for (const scale of [90, 120, 150, 100]) {
+      act(() => { setUiScale(scale); });
+      expect(document.activeElement).toBe(slider);
+      expect(dialog.querySelector("input[type=range]")).toBe(slider);
+      expect(slider.value).toBe(String(scale));
+      expect(slider.nextElementSibling!.textContent).toBe(scale + "%");
+    }
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("keeps both navigation layouts in sync and refocuses a repeated section:part request", async () => {
+    const [sidebar, chips] = Array.from(dialog.querySelectorAll("nav"));
+    expectClasses(sidebar, "hidden", "@[680px]:flex", "overflow-y-auto");
+    expectClasses(chips, "overflow-x-auto", "@[680px]:hidden");
+    const active = () => Array.from(dialog.querySelectorAll('[aria-current="page"]'), (button) => button.textContent);
+    expect(active()).toEqual(["prefs.sections.interface", "prefs.sections.interface"]);
+    act(() => { chips.querySelector("button")!.click(); });
+    expect(active()).toEqual(["prefs.sections.models", "prefs.sections.models"]);
+    await render("cloud:key", 2);
+    const input = dialog.querySelector('[data-settings-part="key"] input')!;
+    expect(document.activeElement).toBe(input);
+    sidebar.querySelector("button")!.focus();
+    await render("cloud:key", 3);
+    expect(document.activeElement).toBe(input);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("closes on X, Done, Escape or backdrop, but not an inside click", () => {
+    dialog.querySelector("h3")!.click();
+    expect(onClose).not.toHaveBeenCalled();
+    dialog.querySelector<HTMLButtonElement>('[aria-label="prefs.close"]')!.click();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    Array.from(dialog.querySelectorAll("button")).find((button) => button.textContent === "prefs.done")!.click();
+    expect(onClose).toHaveBeenCalledTimes(2);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(onClose).toHaveBeenCalledTimes(3);
+    dialog.parentElement!.click();
+    expect(onClose).toHaveBeenCalledTimes(4);
+  });
+});

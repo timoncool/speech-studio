@@ -109,15 +109,14 @@ struct ServerUnloading {
     gate: &'static str,
     server: Arc<acpp_server::Server>,
     /// The stop flag of the Live conversation this recogniser hears, when it hears one.
-    stop: Option<Arc<AtomicBool>>,
+    stop: Option<Arc<LiveStop>>,
 }
 
 impl Drop for ServerUnloading {
     fn drop(&mut self) {
-        if self.stop.as_ref().is_some_and(|stop| stop.load(Ordering::Relaxed)) {
-            // Stop recording and a change of the Live recogniser join the listener that lets this recogniser go while a
-            // voicing request or an abandoned Audio8 worker may hold the gate: waiting for it here would make the stop
-            // wait for the other stage. The weights leave the server in a thread of its own, once the gate is free.
+        if self.stop.is_some() {
+            // Stop and switch join the listener. Even before stop, an error drops this Live file recogniser
+            // before the phrase stream that may still own the same gate.
             crate::engines::acpp::defer_unload_one(self.server.clone(), self.id);
             return;
         }
@@ -130,29 +129,61 @@ impl Drop for ServerUnloading {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct LiveStop {
+    pub stopped: AtomicBool,
+    finishing: AtomicBool,
+}
+
+impl LiveStop {
+    pub fn finish(&self) {
+        self.finishing.store(true, Ordering::Relaxed);
+        self.stopped.store(true, Ordering::Release);
+    }
+
+    pub fn switched(&self) -> bool {
+        self.stopped.load(Ordering::Acquire) && !self.finishing.load(Ordering::Relaxed)
+    }
+}
+
+pub(crate) fn recognition_gate(key: &str, stop: Option<&LiveStop>) -> Result<std::sync::MutexGuard<'static, ()>, String> {
+    let Some(stop) = stop else {
+        return Ok(crate::engines::acpp::one_at_a_time(key));
+    };
+    // Only a request entering after a normal finish may flush. Never restart an interrupted wait.
+    if stop.stopped.load(Ordering::Acquire) {
+        if stop.finishing.load(Ordering::Relaxed) {
+            return crate::engines::acpp::try_one_at_a_time(key).ok_or_else(|| crate::jobs::CANCELLED.to_string());
+        }
+        return Err(crate::jobs::CANCELLED.to_string());
+    }
+    let guard = crate::engines::acpp::one_at_a_time_or_cancel(key, &stop.stopped)?;
+    if stop.stopped.load(Ordering::SeqCst) {
+        return Err(crate::jobs::CANCELLED.to_string());
+    }
+    Ok(guard)
+}
+
+fn server_recognition<T>(
+    key: &str, stop: Option<&LiveStop>, mut request: impl FnMut() -> Result<T, dub_asr::AsrError>,
+) -> Result<T, dub_asr::AsrError> {
+    let _alone = recognition_gate(key, stop).map_err(dub_asr::AsrError::Parakeet)?;
+    // A dropped connection while loading the model can leave its weights ready for one retry.
+    match request() {
+        Err(e) if dropped(&e) && !stop.is_some_and(LiveStop::switched) => {
+            tracing::warn!("audiocpp_server dropped the recognition ({e}); asking once more");
+            request()
+        }
+        other => other,
+    }
+}
+
 impl dub_asr::AsrEngine for ServerUnloading {
     fn transcribe(&mut self, wav: &Path, lang: &str) -> Result<Vec<dub_asr::Segment>, dub_asr::AsrError> {
-        let _alone = crate::engines::acpp::one_at_a_time(self.gate);
-        match self.engine.transcribe(wav, lang) {
-            // The request that makes the server load the model is answered with a dropped connection now and then; the
-            // same phrase asked again finds the weights in memory. Anything the server heard and refused is not asked
-            // again, so a broken file is not made slow as well.
-            Err(e) if dropped(&e) => {
-                tracing::warn!("audiocpp_server dropped the recognition ({e}); asking once more");
-                self.engine.transcribe(wav, lang)
-            }
-            other => other,
-        }
+        server_recognition(self.gate, self.stop.as_deref(), || self.engine.transcribe(wav, lang))
     }
     fn transcribe_turns(&mut self, wav: &Path, turns: &[dub_asr::Turn], lang: &str) -> Result<Vec<dub_asr::SpeakerSegment>, dub_asr::AsrError> {
-        let _alone = crate::engines::acpp::one_at_a_time(self.gate);
-        match self.engine.transcribe_turns(wav, turns, lang) {
-            Err(e) if dropped(&e) => {
-                tracing::warn!("audiocpp_server dropped the recognition ({e}); asking once more");
-                self.engine.transcribe_turns(wav, turns, lang)
-            }
-            other => other,
-        }
+        server_recognition(self.gate, self.stop.as_deref(), || self.engine.transcribe_turns(wav, turns, lang))
     }
     /// The server takes one request at a time: the batch is asked file by file instead of all beside itself, whose
     /// parallel requests made the server drop every one but the first.
@@ -176,11 +207,11 @@ pub fn build_engine(choice: &AsrChoice, prompt: Option<String>) -> Result<Box<dy
 
 /// The Live conversation's recogniser: `stop` is the conversation's stop flag, so a recogniser let go on Stop recording
 /// or on a change of the recogniser does not wait for the gate another stage may hold (see `ServerUnloading::drop`).
-pub fn build_engine_live(choice: &AsrChoice, stop: Arc<AtomicBool>) -> Result<Box<dyn dub_asr::AsrEngine>, String> {
+pub fn build_engine_live(choice: &AsrChoice, stop: Arc<LiveStop>) -> Result<Box<dyn dub_asr::AsrEngine>, String> {
     build(choice, None, Some(stop))
 }
 
-fn build(choice: &AsrChoice, prompt: Option<String>, stop: Option<Arc<AtomicBool>>) -> Result<Box<dyn dub_asr::AsrEngine>, String> {
+fn build(choice: &AsrChoice, prompt: Option<String>, stop: Option<Arc<LiveStop>>) -> Result<Box<dyn dub_asr::AsrEngine>, String> {
     tracing::info!("recognition: {} [{}]", choice.label(), choice.describe());
     let engine: Box<dyn dub_asr::AsrEngine> = match choice {
         AsrChoice::Ggml { models_root, build, model } => Box::new(Unloading(dub_asr::tcpp::TcppEngine::new(models_root, *build, model))),
@@ -295,6 +326,80 @@ impl dub_asr::AsrEngine for LoadRetry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stop_interrupts_a_live_gate_wait_but_a_batch_waits_for_release() {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        use std::time::Duration;
+
+        const KEY: &str = "test-live-asr-stop";
+        let deadline = Duration::from_secs(5);
+        let stop = LiveStop::default();
+        std::thread::scope(|scope| {
+            let held = crate::engines::acpp::one_at_a_time(KEY);
+            let (ready, waiting) = channel();
+            let (live, live_result) = channel();
+            let (batch, batch_result) = channel();
+            let live_ready = ready.clone();
+            let flag = &stop;
+            scope.spawn(move || {
+                live_ready.send(()).unwrap();
+                live.send(recognition_gate(KEY, Some(flag)).map(|_| ())).unwrap();
+            });
+            scope.spawn(move || {
+                ready.send(()).unwrap();
+                batch.send(recognition_gate(KEY, None).map(|_| ())).unwrap();
+            });
+            waiting.recv_timeout(deadline).unwrap();
+            waiting.recv_timeout(deadline).unwrap();
+            let before_stop = live_result.recv_timeout(Duration::from_millis(150));
+            stop.stopped.store(true, Ordering::SeqCst);
+            let stopped = live_result.recv_timeout(deadline);
+            let before_release = batch_result.recv_timeout(Duration::from_millis(150));
+            drop(held);
+            assert_eq!(before_stop, Err(RecvTimeoutError::Timeout));
+            assert_eq!(stopped.unwrap(), Err(crate::jobs::CANCELLED.to_string()));
+            assert_eq!(before_release, Err(RecvTimeoutError::Timeout));
+            assert_eq!(batch_result.recv_timeout(deadline).unwrap(), Ok(()));
+        });
+        assert_eq!(recognition_gate(KEY, Some(&stop)).unwrap_err(), crate::jobs::CANCELLED);
+        stop.stopped.store(false, Ordering::SeqCst);
+        assert!(recognition_gate(KEY, Some(&stop)).is_ok());
+    }
+
+    #[test]
+    fn the_last_file_recognition_runs_once_on_finish_only_if_the_server_is_free() {
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+
+        const KEY: &str = "test-live-file-flush";
+        let finish = LiveStop::default();
+        finish.finish();
+        let switch = LiveStop::default();
+        switch.stopped.store(true, Ordering::Release);
+        let (send, result) = channel();
+        std::thread::scope(|scope| {
+            let held = crate::engines::acpp::one_at_a_time(KEY);
+            scope.spawn(|| {
+                let busy = server_recognition(KEY, Some(&finish), || Ok("unexpected"));
+                send.send(matches!(busy, Err(dub_asr::AsrError::Parakeet(e)) if e == crate::jobs::CANCELLED)).unwrap();
+            });
+            let cancelled = result.recv_timeout(Duration::from_secs(5));
+            drop(held);
+            assert!(cancelled.unwrap());
+        });
+        let mut calls = 0;
+        let mut recognize = || {
+            calls += 1;
+            assert!(crate::engines::acpp::try_one_at_a_time(KEY).is_none());
+            Ok("last words")
+        };
+        assert!(matches!(server_recognition(KEY, Some(&switch), &mut recognize),
+            Err(dub_asr::AsrError::Parakeet(e)) if e == crate::jobs::CANCELLED));
+        assert_eq!(server_recognition(KEY, Some(&finish), &mut recognize).unwrap(), "last words");
+        assert_eq!(calls, 1);
+        assert!(crate::engines::acpp::try_one_at_a_time(KEY).is_some());
+    }
 
     #[test]
     fn cache_labels_survive_relocation_and_distinguish_the_selected_build() {

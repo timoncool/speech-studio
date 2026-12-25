@@ -52,7 +52,8 @@ pub(super) fn tools() -> Vec<Tool> {
 
 pub(super) async fn run(name: &str, args: &Value) -> Result<Value, String> {
     let seconds = args.get("seconds").and_then(Value::as_u64).unwrap_or(WAIT).clamp(1, WAIT_LONGEST);
-    run_until(name, args, Instant::now() + Duration::from_secs(seconds)).await
+    let answer = run_until(name, args, Instant::now() + Duration::from_secs(seconds)).await?;
+    agent_answer(name, answer)
 }
 
 /// The same work with a deadline of the caller's own (the OpenAI-compatible routes wait for the whole result).
@@ -257,10 +258,44 @@ async fn transcribe(args: &Value, until: Instant) -> Result<Value, String> {
         Err(waiting) => return Ok(waiting),
     };
     let written = ok(Method::POST, format!("/listen/{}/export", segment(&pid)), Some(json!({ "format": file_format, "speakers": true, "times": true }))).await?;
-    let full = written["text"].as_str().unwrap_or_default();
-    const LIMIT: usize = 60_000;
-    let shown: String = full.chars().take(LIMIT).collect();
-    Ok(json!({ "done": true, "project_id": pid, "format": format, "transcript": shown, "cut": full.chars().count() > LIMIT, "file": written["file"] }))
+    transcript_result(&pid, format, written)
+}
+
+fn transcript_result(pid: &str, format: &str, mut written: Value) -> Result<Value, String> {
+    if !written["text"].is_string() {
+        return Err(format!("POST /listen/{pid}/export answered without a text string"));
+    }
+    let mut answer = json!({ "done": true, "project_id": pid, "format": format, "cut": false, "file": written["file"] });
+    answer["transcript"] = written["text"].take();
+    Ok(answer)
+}
+
+fn agent_answer(name: &str, mut answer: Value) -> Result<Value, String> {
+    if name != "transcribe_file" || answer["done"] != true {
+        return Ok(answer);
+    }
+    let Value::String(mut transcript) = std::mem::replace(&mut answer["transcript"], Value::String(String::new())) else {
+        return Err("transcribe_file answered without a transcript string".into());
+    };
+    // MCP keeps structuredContent only if the entire pretty-printed object fits, including JSON escapes.
+    let overhead = serde_json::to_vec_pretty(&answer).map_err(|e| e.to_string())?.len();
+    let mut remaining = super::LIMIT.checked_sub(overhead).ok_or("transcript metadata exceeds the MCP limit")?;
+    for (offset, ch) in transcript.char_indices() {
+        let bytes = match ch {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{08}' | '\u{0c}' => 2,
+            '\u{00}'..='\u{1f}' => 6,
+            _ => ch.len_utf8(),
+        };
+        if bytes > remaining {
+            transcript.truncate(offset);
+            transcript.shrink_to_fit();
+            answer["cut"] = Value::Bool(true);
+            break;
+        }
+        remaining -= bytes;
+    }
+    answer["transcript"] = Value::String(transcript);
+    Ok(answer)
 }
 
 async fn verify(args: &Value, until: Instant) -> Result<Value, String> {
@@ -282,5 +317,63 @@ async fn separate(args: &Value, until: Instant) -> Result<Value, String> {
         Err(state) => Ok(pending("separate_file", None, &state)),
         Ok(result) if result.is_null() => ok(Method::POST, "/separate".into(), Some(json!({ "path": path }))).await,
         Ok(result) => Ok(result),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::tools::LIMIT;
+
+    fn check_recipients(format: &str, text: &str) -> Value {
+        let file = format!("Запись \"А\".{format}");
+        let full = transcript_result("project-1", format, json!({"file": file, "text": text})).unwrap();
+        assert_eq!(full["cut"], false);
+        assert_eq!(full["transcript"], text);
+        let preview = agent_answer("transcribe_file", full.clone()).unwrap();
+        let shown = preview["transcript"].as_str().unwrap();
+        assert!(text.starts_with(shown) && !shown.contains("ФИНАЛ-4829"));
+        assert_eq!(preview["done"], true);
+        assert_eq!(preview["cut"], true);
+        assert_eq!(preview["project_id"], "project-1");
+        assert_eq!(preview["file"], file);
+        assert_eq!(preview["format"], format);
+        let size = serde_json::to_string_pretty(&preview).unwrap().len();
+        assert!((LIMIT - 6..=LIMIT).contains(&size), "{size}");
+        full
+    }
+
+    #[tokio::test]
+    async fn long_exports_reach_all_five_http_formats_but_only_a_preview_reaches_agents() {
+        crate::app::openai_api::boundary_tests::check_long_transcriptions(check_recipients).await;
+    }
+
+    #[test]
+    fn agent_preview_budgets_utf8_and_json_escapes_not_characters() {
+        let wide = format!("{}ФИНАЛ-4829", "Я\u{1f399}".repeat(16_000));
+        assert!(wide.chars().count() < LIMIT && wide.len() > LIMIT);
+        check_recipients("text", &wide);
+        let escaped = format!("{}ФИНАЛ-4829", "\"\\\n\r\t\u{08}\u{0c}\u{01}".repeat(6_000));
+        assert!(escaped.len() < LIMIT);
+        check_recipients("text", &escaped);
+    }
+
+    #[test]
+    fn agent_preserves_fitting_transcripts_pending_and_other_tools() {
+        let small = transcript_result("p", "text", json!({"file": "a.txt", "text": "Фраза\n"})).unwrap();
+        assert_eq!(small["cut"], false);
+        assert_eq!(small["transcript"], "Фраза\n");
+        assert_eq!(agent_answer("transcribe_file", small.clone()).unwrap(), small);
+        let mut exact = small;
+        let padding = LIMIT - serde_json::to_vec_pretty(&exact).unwrap().len();
+        exact["transcript"] = json!(format!("Фраза\n{}", "x".repeat(padding)));
+        assert_eq!(agent_answer("transcribe_file", exact.clone()).unwrap(), exact);
+        let waiting = json!({"done": false, "job": {"id": "running"}});
+        assert_eq!(agent_answer("transcribe_file", waiting.clone()).unwrap(), waiting);
+        let other = json!({"done": true, "file": "spoken.wav"});
+        assert_eq!(agent_answer("speak_text", other.clone()).unwrap(), other);
+        for broken in [json!({}), json!({"text": null})] {
+            assert!(transcript_result("p", "text", broken).is_err());
+        }
     }
 }

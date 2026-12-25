@@ -3,6 +3,7 @@
 //! key family as the desktop updater; a downloaded revision replaces the built-in one only when
 //! it verifies and is strictly newer.
 
+use acpp_server::asset::Build;
 use anyhow::{bail, ensure, Context, Result};
 use axum::extract::State as AxumState;
 use axum::http::StatusCode;
@@ -10,7 +11,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use speech_setup::{Component, FileSpec};
+use speech_setup::{Component, Extract, FileSpec, Marker};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -391,9 +392,44 @@ pub(crate) fn state(root: &Path) -> ChannelState {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Builds {
+    audio: Build,
+    llama: Build,
+    qwen: Option<Build>,
+}
+
+impl Builds {
+    fn key(self, id: &'static str) -> Option<&'static str> {
+        Some(match id {
+            "llama" => match self.llama {
+                Build::Cuda13 => "llama",
+                Build::Cuda12 => "llama-cuda12",
+                Build::Vulkan => "llama-vulkan",
+                Build::Cpu => "llama-cpu",
+                Build::Metal => "llama-metal",
+            },
+            "higgs-engine" => match self.audio {
+                Build::Cuda13 => "audiocpp-cuda13",
+                Build::Cuda12 => "audiocpp-cuda12",
+                Build::Vulkan => "audiocpp-vulkan",
+                Build::Cpu => "audiocpp-cpu",
+                Build::Metal => "audiocpp-metal",
+            },
+            "qwen3-tts-cuda" => match self.qwen {
+                Some(Build::Cuda13) => "qwen3-tts-cuda13",
+                Some(Build::Cuda12) => "qwen3-tts-cuda12",
+                _ => return None,
+            },
+            _ => id,
+        })
+    }
+}
+
 fn entry_override<'a>(
     catalogue: &'a Catalogue,
     component: &str,
+    key: &str,
     dest_rel: &str,
     index: usize,
     total: usize,
@@ -408,80 +444,114 @@ fn entry_override<'a>(
             ComponentOverride::Single(_) => None,
         }
     };
-    let platform = format!("{component}@{}", std::env::consts::OS);
-    [platform, component.to_string()]
-        .into_iter()
-        .find_map(|id| catalogue.components.get(&id).and_then(from_entry))
-        .or_else(|| {
-        for key in [format!("{component}:{dest_rel}"), format!("{component}/{dest_rel}"), format!("{component}[{index}]")] {
-            if let Some(entry) = catalogue.components.get(&key).and_then(from_entry) {
-                return Some(entry);
-            }
+    let os = std::env::consts::OS;
+    let lookup = |id: &str| catalogue.components.get(id).and_then(from_entry);
+    if let Some(pin) = lookup(&format!("{key}@{os}")) {
+        return Some(pin);
+    }
+    // On macOS the single llama build occupies speech_setup's CPU slot.
+    if os == "macos" && key == "llama-metal" {
+        if let Some(pin) = lookup("llama-cpu@macos") {
+            return Some(pin);
         }
-        // A component such as `higgs-engine` means "the build auto selects on this computer";
-        // its concrete CUDA/Vulkan/CPU pin is therefore found by the destination path.
-        let os_suffix = format!("@{}", std::env::consts::OS);
-        catalogue.components.iter().filter(|(id, _)| !id.contains('@') || id.ends_with(&os_suffix)).find_map(|(_, entry)| match entry {
-            ComponentOverride::Files { files } => files.get(dest_rel),
-            ComponentOverride::Single(_) => None,
-        })
-    })
+    }
+    if os == "macos" && matches!(key, "llama-metal" | "llama-cpu" | "audiocpp-metal") {
+        if let Some(pin) = lookup(&format!("{component}@{os}")) {
+            return Some(pin);
+        }
+    }
+    if let Some(pin) = lookup(key)
+        .or_else(|| lookup(&format!("{key}:{dest_rel}")))
+        .or_else(|| lookup(&format!("{key}/{dest_rel}")))
+        .or_else(|| lookup(&format!("{key}[{index}]")))
+    {
+        return Some(pin);
+    }
+    match component {
+        // Both Qwen builds install the very same library path.
+        "qwen3-tts-cuda" => None,
+        "llama" | "higgs-engine" => {
+            // Only the full path in the original group distinguishes its build-specific archives.
+            let platform = format!("{component}@{os}");
+            let grouped = |id: &str| match catalogue.components.get(id)? {
+                ComponentOverride::Files { files } => files.get(dest_rel),
+                ComponentOverride::Single(_) => None,
+            };
+            let mut pins = [
+                grouped(&platform),
+                grouped(component),
+                lookup(&format!("{component}:{dest_rel}")),
+                lookup(&format!("{component}/{dest_rel}")),
+            ].into_iter().flatten();
+            let first = pins.next()?;
+            pins.all(|pin| pin == first).then_some(first)
+        }
+        _ => {
+            let os_suffix = format!("@{os}");
+            catalogue.components.iter()
+                .filter(|(id, _)| !id.contains('@') || id.ends_with(&os_suffix))
+                .find_map(|(_, entry)| match entry {
+                    ComponentOverride::Files { files } => files.get(dest_rel),
+                    ComponentOverride::Single(_) => None,
+                })
+        }
+    }
 }
 
 fn leak(text: &str) -> &'static str {
     Box::leak(text.to_owned().into_boxed_str())
 }
 
-fn replacement_files(catalogue: &Catalogue, component: &Component) -> Option<Vec<FileSpec>> {
-    let total = component.files.len();
-    let mut different = false;
-    let files: Vec<FileSpec> = component
-        .files
-        .iter()
-        .enumerate()
-        .map(|(index, file)| {
-            let Some(replacement) = entry_override(catalogue, component.id, file.dest_rel, index, total) else {
-                return file.clone();
-            };
-            if replacement.url != file.url || replacement.size != file.size || replacement.sha256 != file.sha256 {
-                different = true;
-            }
-            FileSpec {
-                url: if replacement.url == file.url { file.url } else { leak(&replacement.url) },
-                dest_rel: file.dest_rel,
-                size: replacement.size,
-                sha256: if replacement.sha256 == file.sha256 { file.sha256 } else { leak(&replacement.sha256) },
-                extract: file.extract,
-            }
-        })
-        .collect();
-    different.then_some(files)
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct CacheKey {
+    digest: [u8; 32],
+    component: &'static str,
+    variant: &'static str,
+    files: (usize, usize),
+    markers: (usize, usize),
 }
 
-#[cfg(test)]
-fn apply_to_manifest(catalogue: &Catalogue, mut manifest: Vec<Component>) -> Vec<Component> {
-    for component in &mut manifest {
-        if let Some(files) = replacement_files(catalogue, component) {
-            component.size = files.iter().map(|file| file.size).sum();
-            component.files = Box::leak(files.into_boxed_slice());
+struct Tables {
+    files: &'static [FileSpec],
+    markers: &'static [Marker],
+    size: u64,
+}
+
+fn replacement_tables(catalogue: &Catalogue, component: &Component, variant: &str) -> Option<Tables> {
+    let mut files = None;
+    let mut markers = None;
+    for (index, file) in component.files.iter().enumerate() {
+        let Some(pin) = entry_override(catalogue, component.id, variant, file.dest_rel, index, component.files.len()) else {
+            continue;
+        };
+        if pin.url == file.url && pin.size == file.size && pin.sha256 == file.sha256 {
+            continue;
+        }
+        let updated = &mut files.get_or_insert_with(|| component.files.to_vec())[index];
+        if pin.url != file.url {
+            updated.url = leak(&pin.url);
+        }
+        if pin.sha256 != file.sha256 {
+            updated.sha256 = leak(&pin.sha256);
+        }
+        updated.size = pin.size;
+        if file.extract == Extract::None {
+            for (i, marker) in component.markers.iter().enumerate() {
+                if marker.rel == file.dest_rel && marker.expect != 0 && marker.expect != pin.size {
+                    markers.get_or_insert_with(|| component.markers.to_vec())[i].expect = pin.size;
+                }
+            }
         }
     }
-    manifest
-}
-
-fn cached_files(catalogue: &Catalogue, catalogue_key: u64, component: &Component) -> &'static [FileSpec] {
-    static CACHE: std::sync::OnceLock<Mutex<BTreeMap<(u64, usize, usize, usize), &'static [FileSpec]>>> = std::sync::OnceLock::new();
-    let key = (catalogue_key, component.id.as_ptr() as usize, component.files.as_ptr() as usize, component.files.len());
-    let cache = CACHE.get_or_init(Default::default);
-    if let Some(files) = cache.lock().expect("component override cache").get(&key) {
-        return files;
-    }
-    let files = match replacement_files(catalogue, component) {
-        Some(files) => Box::leak(files.into_boxed_slice()) as &'static [FileSpec],
-        None => component.files,
-    };
-    cache.lock().expect("component override cache").insert(key, files);
-    files
+    let files = files?;
+    Some(Tables {
+        size: files.iter().map(|file| file.size).sum(),
+        files: Box::leak(files.into_boxed_slice()),
+        markers: match markers {
+            Some(markers) => Box::leak(markers.into_boxed_slice()),
+            None => component.markers,
+        },
+    })
 }
 
 /// Register the catalogue as speech-setup's manifest transform once: every manifest() caller inside
@@ -491,23 +561,38 @@ pub(crate) fn register_manifest_transform() {
     ONCE.call_once(|| speech_setup::set_manifest_transform(apply_manifest));
 }
 
-/// Apply the active verified catalogue over the built-in setup manifest. Replacement file tables are
-/// leaked once per catalogue revision and built-in file table, not once per status request.
-pub(crate) fn apply_manifest(mut manifest: Vec<Component>) -> Vec<Component> {
-    let loaded = current();
-    // The cache key is the content of the catalogue, not its bare revision: a rollback followed by a
-    // re-publication of the same revision number must not be served the older bytes' tables.
-    let catalogue_key = {
-        use sha2::Digest;
-        let digest = sha2::Sha256::digest(&loaded.json);
-        u64::from_le_bytes(digest[..8].try_into().expect("sha256 is 32 bytes"))
+pub(crate) fn apply_manifest(manifest: Vec<Component>) -> Vec<Component> {
+    let builds = Builds {
+        audio: speech_setup::build::build(),
+        llama: speech_setup::llama_build(),
+        qwen: speech_setup::build::build_for("gpu").ok(),
     };
+    apply_to_manifest(&current(), builds, manifest)
+}
+
+fn apply_to_manifest(loaded: &Loaded, builds: Builds, mut manifest: Vec<Component>) -> Vec<Component> {
+    use sha2::Digest;
+    static CACHE: Mutex<BTreeMap<CacheKey, Option<Tables>>> = Mutex::new(BTreeMap::new());
+    // A revision number can be reused after rollback, but not for the same cache entry.
+    let digest = sha2::Sha256::digest(&loaded.json).into();
+    let mut cache = CACHE.lock().expect("component override cache");
     for component in &mut manifest {
-        let before = component.files.as_ptr();
-        let files = cached_files(&loaded.catalogue, catalogue_key, component);
-        if before != files.as_ptr() {
-            component.size = files.iter().map(|file| file.size).sum();
-            component.files = files;
+        let Some(variant) = builds.key(component.id) else {
+            continue;
+        };
+        let key = CacheKey {
+            digest,
+            component: component.id,
+            variant,
+            files: (component.files.as_ptr() as usize, component.files.len()),
+            markers: (component.markers.as_ptr() as usize, component.markers.len()),
+        };
+        // Construct static tables under the lock so concurrent status requests share one allocation.
+        let cached = cache.entry(key).or_insert_with(|| replacement_tables(&loaded.catalogue, component, variant));
+        if let Some(tables) = cached {
+            component.size = tables.size;
+            component.files = tables.files;
+            component.markers = tables.markers;
         }
     }
     manifest
@@ -537,13 +622,14 @@ pub(crate) async fn catalogue_rollback(AxumState(st): AxumState<crate::AppState>
         Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, "rollback_failed", error),
     }
 }
+
+#[cfg(test)]
+mod variants;
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn replacement(url: &str) -> FileOverride {
-        FileOverride { url: url.into(), size: 123, sha256: "a".repeat(64), mirrors: vec![] }
-    }
+    use super::variants::{fixture, replacement, BUILDS};
 
     // A throwaway key generated only for these tests; it is not one of PUBLIC_KEYS.
     const TEST_PUBLIC_KEY: &str = "RWQ72uHf3eW0hiQ4U/2P9eAx90Yv1mgp6hmRAjrX02GpuW/ih+a3OP1l";
@@ -567,7 +653,7 @@ mod tests {
         let previous = std::fs::read(dir.join(PREVIOUS_SNAPSHOT)).unwrap();
         let (json, signature) = snapshot_parts(&previous).unwrap();
         assert_eq!(verify(json, signature).unwrap().revision, built_in().catalogue.revision);
-        let changed = apply_to_manifest(&store.current().catalogue, speech_setup::manifest());
+        let changed = apply_to_manifest(&store.current(), BUILDS, speech_setup::manifest());
         let langid = changed.iter().find(|component| component.id == "langid").unwrap();
         assert_eq!(langid.files[0].url, "https://example.org/langid.onnx");
         assert_eq!(langid.files[0].size, 123);
@@ -621,7 +707,7 @@ mod tests {
         let id = one.id;
         let mut catalogue = built_in().catalogue.clone();
         catalogue.components.insert(id.into(), ComponentOverride::Single(replacement("https://example.org/model.bin")));
-        let changed = apply_to_manifest(&catalogue, base);
+        let changed = apply_to_manifest(&fixture(catalogue), BUILDS, base);
         let changed = changed.iter().find(|component| component.id == id).unwrap();
         assert_eq!(changed.files[0].url, "https://example.org/model.bin");
         assert_eq!(changed.files[0].size, 123);

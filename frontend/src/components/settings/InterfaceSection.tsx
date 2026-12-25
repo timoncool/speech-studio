@@ -13,6 +13,9 @@ import { masterVolume, setMasterVolume, MASTER_VOLUME_EVENT } from "../../lib/ma
 import { setUiScale, storedUiScale, UI_SCALE_EVENT, UI_SCALE_MAX, UI_SCALE_MIN, UI_SCALE_STEP } from "../../lib/uiScale";
 
 const langName = (code: Lang) => DUB_LANGS.find((l) => l.code === code)?.name ?? code;
+const settingRow = "grid grid-cols-[auto_minmax(0,1fr)] @[420px]:grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-3 py-2.5";
+const selectField = "col-span-full @[420px]:col-span-1 min-w-0 max-w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px] focus:border-[var(--color-accent)] focus:outline-none";
+const rangeField = "col-span-full @[420px]:col-span-1 min-w-0 @[420px]:w-44 flex items-center gap-3";
 
 export default function InterfaceSection() {
   const { t, i18n } = useTranslation();
@@ -76,64 +79,67 @@ export default function InterfaceSection() {
     };
   }, []);
   return (
-    <div className="space-y-3">
+    <div className="@container min-w-0 space-y-3 wrap-anywhere">
     <div className="max-w-2xl rounded-lg border border-[var(--color-border)] divide-y divide-[var(--color-border)] bg-[var(--color-surface-2)]/40">
-      <div className="flex items-center gap-3 px-3 py-2.5">
+      <div className={settingRow}>
         <Languages size={15} className="shrink-0 text-[var(--color-accent-2)]" />
-        <label htmlFor={selectId} className="min-w-0 flex-1">
+        <label htmlFor={selectId} className="min-w-0">
           <span className="block text-[13px] font-medium">{t("prefs.uiLanguage")}</span>
           <span className="block text-[11px] leading-snug text-[var(--color-muted)]">{t("prefs.uiLanguageHint")}</span>
         </label>
-        <select id={selectId} value={i18n.language as Lang} onChange={(e) => setLang(e.target.value as Lang)}
-          className="shrink-0 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px] focus:border-[var(--color-accent)] focus:outline-none">
+        <select id={selectId} value={i18n.language as Lang} onChange={(e) => setLang(e.target.value as Lang)} className={selectField}>
           {LANGS.map((l) => <option key={l} value={l}>{langName(l)}</option>)}
         </select>
       </div>
-      <div className="flex items-center gap-3 px-3 py-2.5">
+      <div className={settingRow}>
         <SunMoon size={15} className="shrink-0 text-[var(--color-accent-2)]" />
-        <label htmlFor={themeId} className="min-w-0 flex-1">
+        <label htmlFor={themeId} className="min-w-0">
           <span className="block text-[13px] font-medium">{t("prefs.theme")}</span>
           <span className="block text-[11px] leading-snug text-[var(--color-muted)]">{t("prefs.themeHint")}</span>
         </label>
         <select id={themeId} value={theme} onChange={(e) => { const v = e.target.value as Theme; setThemeState(v); setTheme(v); }}
-          className="shrink-0 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px] focus:border-[var(--color-accent)] focus:outline-none">
+          className={selectField}>
           {THEMES.map((v) => <option key={v} value={v}>{t(`prefs.theme_${v}`)}</option>)}
         </select>
       </div>
-      <div className="flex items-center gap-3 px-3 py-2.5">
+      <div className={settingRow}>
         <Scaling size={15} className="shrink-0 text-[var(--color-accent-2)]" />
-        <label htmlFor={scaleId} className="min-w-0 flex-1">
+        <label htmlFor={scaleId} className="min-w-0">
           <span className="block text-[13px] font-medium">{t("prefs.uiScale")}</span>
           <span className="block text-[11px] leading-snug text-[var(--color-muted)]">{t("prefs.uiScaleHint")}</span>
         </label>
-        <input id={scaleId} type="range" min={UI_SCALE_MIN} max={UI_SCALE_MAX} step={UI_SCALE_STEP} value={scale}
-          onPointerDown={(e) => {
-            if (e.button !== 0 || scaleDrag.current) return;
-            scaleDrag.current = { pointerId: e.pointerId, draft: appliedScale.current };
-          }}
-          onChange={(e) => {
-            const next = Number(e.target.value);
-            const drag = scaleDrag.current;
-            if (!drag) {
-              if (next !== appliedScale.current) setUiScale(next);
-            } else if (drag.draft !== null) {
-              drag.draft = next;
-              setScale(next);
-            }
-          }}
-          className="shrink-0 w-32 accent-[var(--color-accent)]" />
-        <span className="w-9 text-right mono text-[11px] tabular-nums text-[var(--color-muted)]">{scale}%</span>
+        <div className={rangeField}>
+          <input id={scaleId} type="range" min={UI_SCALE_MIN} max={UI_SCALE_MAX} step={UI_SCALE_STEP} value={scale}
+            onPointerDown={(e) => {
+              if (e.button !== 0 || scaleDrag.current) return;
+              scaleDrag.current = { pointerId: e.pointerId, draft: appliedScale.current };
+            }}
+            onChange={(e) => {
+              const next = Number(e.target.value);
+              const drag = scaleDrag.current;
+              if (!drag) {
+                if (next !== appliedScale.current) setUiScale(next);
+              } else if (drag.draft !== null) {
+                drag.draft = next;
+                setScale(next);
+              }
+            }}
+            className="min-w-0 flex-1 accent-[var(--color-accent)]" />
+          <span className="w-9 shrink-0 whitespace-nowrap text-right mono text-[11px] tabular-nums text-[var(--color-muted)]">{scale}%</span>
+        </div>
       </div>
-      <div className="flex items-center gap-3 px-3 py-2.5">
+      <div className={settingRow}>
         <Volume2 size={15} className="shrink-0 text-[var(--color-accent-2)]" />
-        <label htmlFor={volumeId} className="min-w-0 flex-1">
+        <label htmlFor={volumeId} className="min-w-0">
           <span className="block text-[13px] font-medium">{t("prefs.volume")}</span>
           <span className="block text-[11px] leading-snug text-[var(--color-muted)]">{t("prefs.volumeHint")}</span>
         </label>
-        <input id={volumeId} type="range" min={0} max={100} step={1} value={volume}
-          onChange={(e) => { const v = Number(e.target.value); setVolume(v); setMasterVolume(v / 100); }}
-          className="shrink-0 w-32 accent-[var(--color-accent)]" />
-        <span className="w-9 text-right mono text-[11px] tabular-nums text-[var(--color-muted)]">{volume}%</span>
+        <div className={rangeField}>
+          <input id={volumeId} type="range" min={0} max={100} step={1} value={volume}
+            onChange={(e) => { const v = Number(e.target.value); setVolume(v); setMasterVolume(v / 100); }}
+            className="min-w-0 flex-1 accent-[var(--color-accent)]" />
+          <span className="w-9 shrink-0 whitespace-nowrap text-right mono text-[11px] tabular-nums text-[var(--color-muted)]">{volume}%</span>
+        </div>
       </div>
       <SettingSwitch icon={Music} label={t("settings.sounds")} hint={t("prefs.soundsHint")} on={sfx}
         onToggle={() => { const v = !sfx; setSfx(v); setSfxEnabled(v); if (v) playSfx("notify"); }} />

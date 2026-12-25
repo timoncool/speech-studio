@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
+use std::time::Instant;
 
 use axum::extract::{Path as AxPath, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -12,6 +13,7 @@ use serde_json::{json, Value};
 
 use crate::app::refuse;
 use crate::speech::project as sp;
+use crate::voice_gate::Interim;
 use crate::{AppState, jobs};
 use super::SpeechPaths;
 
@@ -523,7 +525,7 @@ fn phrase_state(b: &sp::Block) -> &'static str {
 /// A silence between two phrases longer than this is heard as the studio stopping mid-thought.
 pub const GAP_MS: u64 = 300;
 
-static LISTENING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static LISTENING: Mutex<Option<(Instant, FloorWatch)>> = Mutex::new(None);
 /// The person stopped the speech in a window, when this many phrases had been heard: what an agent says next waits for
 /// the person's next phrase, said or typed.
 static HUSHED_AT: Mutex<Option<usize>> = Mutex::new(None);
@@ -583,6 +585,7 @@ pub async fn listen_start(State(st): State<AppState>, headers: HeaderMap, body: 
     // named here hears its next phrase while the microphone goes on recording
     if let Some(pid) = crate::listening::recording().filter(|_| crate::listening::recognition::state()["running"] == true) {
         let engine = body.get("engine").and_then(Value::as_str).filter(|e| !e.is_empty()).map(str::to_string);
+        let switching = engine.is_some();
         if let Some(engine) = engine {
             if !matches!(engine.as_str(), "parakeet" | "nemotron" | "gigaam" | "whisper") {
                 return refuse(StatusCode::BAD_REQUEST, "bad_engine", t!("listen-live-engine", engine = engine));
@@ -595,7 +598,7 @@ pub async fn listen_start(State(st): State<AppState>, headers: HeaderMap, body: 
             }
         }
         crate::voice_gate::arm_live(&st.models_root, owner_guard);
-        watch_interruptions(st.workspace, st.models_root, st.jobs);
+        watch_interruptions(st.workspace, st.models_root, st.jobs, switching);
         let (asr, lang) = crate::listening::recognition::engine().unwrap_or_default();
         return Json(json!({ "pid": pid, "live": true, "joined": true, "asr": asr, "lang": lang, "gate": gate_on, "gate_problem": gate_problem, "echo_guard": guarding, "turn": turn_state })).into_response();
     }
@@ -611,7 +614,7 @@ pub async fn listen_start(State(st): State<AppState>, headers: HeaderMap, body: 
     super::floor::new_conversation();
     super::roles::new_conversation();
     crate::voice_gate::arm_live(&st.models_root, owner_guard);
-    watch_interruptions(st.workspace, st.models_root, st.jobs);
+    watch_interruptions(st.workspace, st.models_root, st.jobs, true);
     let (parts, body) = started.into_parts();
     match axum::body::to_bytes(body, usize::MAX).await.map_err(|e| e.to_string()).and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|e| e.to_string())) {
         Ok(mut answer) => {
@@ -651,53 +654,158 @@ pub(super) fn would_take_floor(heard: &str) -> bool {
     false
 }
 
-/// While a Live conversation runs, tells each time the person takes the floor over the studio's speech (`floor`): the
-/// setting says whether the studio stops at once, the agent decides with the studio quieter meanwhile, or nobody stops it.
-fn watch_interruptions(workspace: std::path::PathBuf, models_root: std::path::PathBuf, queue: jobs::JobQueue) {
-    if LISTENING.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        return;
+struct AgentSnapshot {
+    state: Value,
+    zero: Option<Instant>,
+    interim: Interim,
+}
+
+impl AgentSnapshot {
+    fn current() -> Self {
+        use crate::listening::recognition;
+        loop {
+            let zero = recognition::heard_at(0.0);
+            let interim = crate::voice_gate::interim();
+            let state = recognition::state();
+            // A wake, stop or restart between reads must not open an older snapshot.
+            if zero == recognition::heard_at(0.0) && interim == crate::voice_gate::interim() {
+                return Self::new(state, zero, interim);
+            }
+        }
     }
+
+    fn new(state: Value, zero: Option<Instant>, interim: Interim) -> Self {
+        let mut snapshot = Self { state, zero, interim };
+        if snapshot.needs_final(&snapshot.state["partial"]) || snapshot.needs_final(&snapshot.state["draft"]) {
+            snapshot.state["partial"] = Value::Null;
+            snapshot.state["draft"] = Value::Null;
+        }
+        snapshot
+    }
+
+    fn needs_final(&self, phrase: &Value) -> bool {
+        match self.interim {
+            Interim::Open => false,
+            Interim::Pending => true,
+            Interim::Since(opened) => !phrase.is_null() && self.zero.zip(phrase["start"].as_f64())
+                .is_none_or(|(zero, start)| start < opened.saturating_duration_since(zero).as_secs_f64()),
+        }
+    }
+
+    fn lines(&self) -> &[Value] {
+        self.state["lines"].as_array().map(Vec::as_slice).unwrap_or_default()
+    }
+}
+
+#[derive(Default)]
+struct FloorWatch {
+    seen: usize,
+    start: Option<f64>,
+    base: Option<usize>,
+    told: bool,
+    // Finals are rounded to hundredths and can arrive a poll after their partial disappeared.
+    early: Option<f64>,
+}
+
+impl FloorWatch {
+    fn join(snapshot: &AgentSnapshot) -> Self {
+        Self { seen: snapshot.lines().len(), ..Self::default() }
+    }
+
+    fn poll(&mut self, snapshot: &AgentSnapshot, mut raise: impl FnMut(&str, usize, Option<f64>)) {
+        let state = &snapshot.state;
+        let lines = snapshot.lines();
+        if state["running"] != true || !state["error"].is_null() || lines.len() < self.seen {
+            *self = Self::join(snapshot);
+            return;
+        }
+        for line in &lines[self.seen..] {
+            if line["typed"] == true {
+                continue;
+            }
+            let start = line["start"].as_f64();
+            let already_told = self.early.take().is_some_and(|early| Some(early) == start);
+            if already_told || !snapshot.needs_final(line) || line["owner"] != true || line["echo"] == true {
+                continue;
+            }
+            let text = line["text"].as_str().unwrap_or_default();
+            let words = crate::audio::qc::normalize(text).len();
+            if takes_the_floor(text) && floor_grew(None, words) {
+                raise(text, words, start);
+            }
+        }
+        self.seen = lines.len();
+        let partial = &state["partial"];
+        let text = partial["text"].as_str().unwrap_or_default();
+        let start = partial["start"].as_f64();
+        let now = Instant::now();
+        let began = start.zip(snapshot.zero).map_or(now, |(s, zero)| zero + std::time::Duration::from_secs_f64(s.max(0.0)));
+        if !takes_the_floor(text) || is_echo(text, began, now) {
+            self.start = None;
+            self.base = None;
+            self.told = false;
+            return;
+        }
+        if start != self.start {
+            self.start = start;
+            self.base = None;
+            self.told = false;
+        }
+        let words = crate::audio::qc::normalize(text).len();
+        if !self.told && floor_grew(self.base, words) {
+            self.told = true;
+            self.early = start.map(|s| (s * 100.0).round() / 100.0);
+            raise(text, words, start);
+        }
+        self.base.get_or_insert(words);
+    }
+}
+
+/// Each recording has its own clock. A sleeping watcher must not follow a quick restart into the next recording.
+fn watch_interruptions(workspace: std::path::PathBuf, models_root: std::path::PathBuf, queue: jobs::JobQueue, reset: bool) {
+    let mut listening = LISTENING.lock().unwrap_or_else(|p| p.into_inner());
+    let snapshot = AgentSnapshot::current();
+    let Some(zero) = snapshot.zero else { return };
+    if let Some((current, watch)) = listening.as_mut() {
+        if *current == zero {
+            if reset {
+                *watch = FloorWatch::join(&snapshot);
+            }
+            return;
+        }
+    }
+    *listening = Some((zero, FloorWatch::join(&snapshot)));
     tokio::spawn(async move {
-        // the word count a floor-taking phrase was first seen at this turn, and whether this turn was told already
-        let mut base: Option<usize> = None;
-        let mut told = false;
-        while LISTENING.load(std::sync::atomic::Ordering::Relaxed) {
-            let state = crate::listening::recognition::state();
-            let partial = state["partial"]["text"].as_str().unwrap_or_default().to_string();
-            let now = std::time::Instant::now();
-            let began = state["partial"]["start"].as_f64().and_then(crate::listening::recognition::heard_at).unwrap_or(now);
-            if takes_the_floor(&partial) && !is_echo(&partial, began, now) {
-                let words = crate::audio::qc::normalize(&partial).len();
-                // a turn only once the person is really speaking over the studio: a cough is a short static partial
-                // that never grows
-                if !told && floor_grew(base, words) {
-                    told = true;
-                    if speaking(&workspace) {
-                        let mode = super::floor::mode(&models_root);
-                        let n = super::floor::raise(&partial, words, state["partial"]["start"].as_f64(), mode);
-                        match mode {
-                            super::floor::Mode::Always => {
-                                interrupt(&workspace, &queue);
-                            }
-                            super::floor::Mode::Agent => {
-                                let (w, q) = (workspace.clone(), queue.clone());
-                                let wait = std::time::Duration::from_millis(super::floor::wait_ms(&models_root));
-                                let ws = workspace.clone();
-                                super::floor::hold(n, wait, move || speaking(&ws), move || {
-                                    interrupt(&w, &q);
-                                });
-                            }
-                            super::floor::Mode::Never => {}
-                        }
+        loop {
+            {
+                let mut listening = LISTENING.lock().unwrap_or_else(|p| p.into_inner());
+                let Some((_, watch)) = listening.as_mut().filter(|(current, _)| *current == zero) else { break };
+                let snapshot = AgentSnapshot::current();
+                if snapshot.zero != Some(zero) {
+                    *listening = None;
+                    break;
+                }
+                watch.poll(&snapshot, |text, words, start| {
+                    if !speaking(&workspace) {
+                        return;
                     }
-                }
-                if base.is_none() {
-                    base = Some(words);
-                }
-            } else {
-                // silence, a backchannel or a brief noise: the turn is over, arm again for the next one
-                base = None;
-                told = false;
+                    let mode = super::floor::mode(&models_root);
+                    let n = super::floor::raise(text, words, start, mode);
+                    match mode {
+                        super::floor::Mode::Always => {
+                            interrupt(&workspace, &queue);
+                        }
+                        super::floor::Mode::Agent => {
+                            let (w, q) = (workspace.clone(), queue.clone());
+                            let wait = std::time::Duration::from_millis(super::floor::wait_ms(&models_root));
+                            let ws = workspace.clone();
+                            super::floor::hold(n, wait, move || speaking(&ws), move || {
+                                interrupt(&w, &q);
+                            });
+                        }
+                        super::floor::Mode::Never => {}
+                    }
+                });
             }
             tokio::time::sleep(std::time::Duration::from_millis(120)).await;
         }
@@ -759,9 +867,23 @@ pub async fn listen_next(axum::extract::Query(q): axum::extract::Query<HashMap<S
     let seconds: u64 = q.get("seconds").and_then(|v| v.parse().ok()).unwrap_or(30).min(55);
     let draft_after: Option<u64> = q.get("draft_after").and_then(|v| v.parse().ok());
     let until = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    let zero = crate::listening::recognition::heard_at(0.0);
     loop {
-        let state = crate::listening::recognition::state();
-        let (lines, gated) = person_lines(&state);
+        let snapshot = AgentSnapshot::current();
+        if snapshot.zero != zero {
+            return Json(json!({ "lines": [], "heard": 0, "gated": 0, "partial": null, "draft": null, "listening": false, "error": null }));
+        }
+        if let Some(reply) = snapshot.reply(after, draft_after, until) {
+            return Json(reply);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+impl AgentSnapshot {
+    fn reply(&self, after: usize, draft_after: Option<u64>, until: Instant) -> Option<Value> {
+        let state = &self.state;
+        let (lines, gated) = person_lines(state);
         let heard = lines.len();
         // word timings are voice_lines' to give: a turn of the conversation needs the words only
         let fresh: Vec<Value> = lines
@@ -778,20 +900,20 @@ pub async fn listen_next(axum::extract::Query(q): axum::extract::Query<HashMap<S
         // a recogniser that broke hears nothing more: the agent learns it now, not after the wait
         let broken = !state["error"].is_null();
         let new_draft = draft_after.is_some_and(|k| state["draft"]["n"].as_u64().is_some_and(|n| n > k));
-        if !fresh.is_empty() || new_draft || !running || broken || std::time::Instant::now() >= until {
-            return Json(json!({ "lines": fresh, "heard": heard, "gated": gated, "partial": state["partial"], "draft": state["draft"], "listening": running, "error": state["error"] }));
+        if !fresh.is_empty() || new_draft || !running || broken || Instant::now() >= until {
+            return Some(json!({ "lines": fresh, "heard": heard, "gated": gated, "partial": state["partial"], "draft": state["draft"], "listening": running, "error": state["error"] }));
         }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        None
     }
 }
 
 /// DELETE /speech/listen — the microphone off; the conversation's recording and what was heard stay a Listening project.
 /// An agent may turn it off too: only turning it on is the person's.
 pub async fn listen_stop(State(st): State<AppState>) -> Response {
-    LISTENING.store(false, std::sync::atomic::Ordering::Relaxed);
-    crate::voice_gate::disarm_live();
-    crate::voice_gate::guard_owner(false);
+    *LISTENING.lock().unwrap_or_else(|p| p.into_inner()) = None;
     let stopped = crate::listening::http::record_stop(State(st)).await;
+    // finish() checks the last audio before dropping recognition, even when saving the project later fails.
+    crate::voice_gate::disarm_live();
     if !stopped.status().is_success() {
         return stopped;
     }
@@ -810,7 +932,7 @@ pub fn mic_state() -> Value {
         return json!({ "on": false });
     };
     let listening = crate::listening::recording().is_some();
-    let what = if listening && LISTENING.load(std::sync::atomic::Ordering::Relaxed) {
+    let what = if listening && LISTENING.lock().unwrap_or_else(|p| p.into_inner()).is_some() {
         "live"
     } else if listening {
         "listening"
@@ -843,9 +965,10 @@ pub fn guard_mic(workspace: std::path::PathBuf) {
             gone = if crate::speech::live::listening() { 0 } else { gone + 1 };
             if gone >= NO_WINDOW_SECS {
                 tracing::warn!("no window of the studio is open: the microphone is turned off");
-                LISTENING.store(false, std::sync::atomic::Ordering::Relaxed);
+                *LISTENING.lock().unwrap_or_else(|p| p.into_inner()) = None;
                 if crate::listening::recording().is_some() {
                     let _ = crate::listening::stop_recording(&workspace).await;
+                    crate::voice_gate::disarm_live();
                 } else {
                     let _ = tokio::task::spawn_blocking(crate::voices::record::stop).await;
                 }
@@ -972,6 +1095,154 @@ mod tests {
     async fn next(after: usize) -> Value {
         let q = HashMap::from([("after".to_string(), after.to_string()), ("seconds".to_string(), "0".to_string())]);
         listen_next(axum::extract::Query(q)).await.0
+    }
+
+    #[tokio::test]
+    async fn a_waiting_poll_cannot_follow_a_restart_between_ticks() {
+        use crate::listening::recognition;
+        let _slot = recognition::TEST_SLOT.lock().unwrap_or_else(|p| p.into_inner());
+        let zero = Instant::now() - Duration::from_secs(30);
+        recognition::conversation_for_test(zero, &[]);
+        let waiting = listen_next(axum::extract::Query(HashMap::from([("seconds".into(), "2".into()), ("draft_after".into(), "0".into())])));
+        tokio::pin!(waiting);
+        tokio::select! {
+            biased;
+            _ = &mut waiting => panic!("the first conversation has nothing to return yet"),
+            _ = std::future::ready(()) => {}
+        }
+        recognition::end_for_test();
+        recognition::conversation_for_test(zero + Duration::from_secs(20), &[(1.0, 2.0, "новый разговор", false, true)]);
+        let stopped = waiting.await.0;
+        let current = next(0).await;
+        recognition::end_for_test();
+        assert_eq!(stopped, json!({ "lines": [], "heard": 0, "gated": 0, "partial": null, "draft": null, "listening": false, "error": null }));
+        assert_eq!(current["listening"], true);
+        assert_eq!(current["heard"], 1);
+        assert_eq!(current["lines"][0]["text"], "новый разговор");
+    }
+
+    fn unverified() -> Value {
+        json!({
+            "running": true, "lines": [], "error": null,
+            "partial": { "start": 2.0, "text": "маркер четыре чужих слова", "segments": [{"start": 2.1, "end": 2.4}] },
+            "draft": { "start": 2.0, "text": "маркер четыре чужих слова", "n": 2 }
+        })
+    }
+
+    #[test]
+    fn protected_interims_neither_release_a_poll_nor_reach_the_floor() {
+        let zero = Instant::now() - Duration::from_secs(10);
+        let later = Instant::now() + Duration::from_secs(30);
+        for policy in [Interim::Pending, Interim::Since(zero + Duration::from_secs(3))] {
+            let snapshot = AgentSnapshot::new(unverified(), Some(zero), policy);
+            assert!(snapshot.reply(0, Some(0), later).is_none());
+            let mut watch = FloorWatch::join(&snapshot);
+            for extra in [json!({}), json!({"running": false}), json!({"error": "asr"}), json!({"lines": [{"typed": true, "text": "вопрос"}]})] {
+                let mut state = unverified();
+                state.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+                let snapshot = AgentSnapshot::new(state, Some(zero), policy);
+                let until = if extra == json!({}) { Instant::now() } else { later };
+                let reply = snapshot.reply(0, Some(0), until).unwrap();
+                assert_eq!(reply["partial"], Value::Null);
+                assert_eq!(reply["draft"], Value::Null);
+                assert!(!reply.to_string().contains("маркер"));
+                watch.poll(&snapshot, |_, _, _| panic!("unverified turn"));
+                assert!(watch.base.is_none() && !watch.told);
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_new_accepted_voice_final_takes_the_floor_once() {
+        let zero = Instant::now() - Duration::from_secs(30);
+        let mut state = unverified();
+        state["lines"] = json!([{"start": 0.0, "text": "старая фраза до подключения", "owner": true}]);
+        let snapshot = AgentSnapshot::new(state.clone(), Some(zero), Interim::Pending);
+        let mut watch = FloorWatch::join(&snapshot);
+        watch.poll(&snapshot, |_, _, _| panic!("history or partial"));
+        state["partial"] = Value::Null;
+        state["draft"] = Value::Null;
+        state["lines"].as_array_mut().unwrap().extend([
+            json!({"start": 2.0, "text": "маркер четыре чужих слова", "owner": false}),
+            json!({"start": 4.0, "text": "фраза которую человек напечатал", "typed": true, "owner": false}),
+            json!({"start": 5.0, "text": "студия услышала свою фразу", "echo": true, "owner": true}),
+            json!({"start": 6.0, "text": "кхм кхм", "owner": true}),
+            json!({"start": 7.0, "text": "короткий шум", "owner": true}),
+        ]);
+        let snapshot = AgentSnapshot::new(state.clone(), Some(zero), Interim::Pending);
+        watch.poll(&snapshot, |_, _, _| panic!("not an interruption"));
+        let reply = snapshot.reply(1, Some(0), Instant::now()).unwrap();
+        assert_eq!(reply["gated"], 1);
+        assert_eq!(reply["heard"], 5);
+        assert_eq!(reply["lines"][0]["typed"], true);
+        assert_eq!(reply["lines"][1]["echo"], true);
+        assert!(!reply.to_string().contains("маркер"));
+
+        state["lines"].as_array_mut().unwrap().push(json!({"start": 9.0, "text": "расскажи мне про озеро", "owner": true}));
+        for policy in [Interim::Pending, Interim::Since(zero + Duration::from_secs(11))] {
+            let accepted = AgentSnapshot::new(state.clone(), Some(zero), policy);
+            let mut raised = Vec::new();
+            for _ in 0..2 {
+                watch.poll(&accepted, |text, words, start| raised.push((text.to_string(), words, start)));
+            }
+            assert_eq!(raised, [("расскажи мне про озеро".to_string(), 4, Some(9.0))]);
+            watch = FloorWatch::join(&snapshot);
+        }
+        state["running"] = json!(false);
+        watch.poll(&AgentSnapshot::new(state, Some(zero), Interim::Pending), |_, _, _| panic!("stopped"));
+    }
+
+    #[test]
+    fn protection_and_restarting_reset_growth_even_at_the_same_start() {
+        let zero = Instant::now() - Duration::from_secs(10);
+        let mut state = unverified();
+        state["partial"]["text"] = json!("подожди немного");
+        let short = AgentSnapshot::new(state.clone(), Some(zero), Interim::Open);
+        let mut watch = FloorWatch::join(&short);
+        watch.poll(&short, |_, _, _| panic!("first sighting"));
+        assert_eq!(watch.base, Some(2));
+        watch.poll(&AgentSnapshot::new(unverified(), Some(zero), Interim::Pending), |_, _, _| panic!("hidden growth"));
+        assert!(watch.base.is_none() && !watch.told);
+        state["partial"]["text"] = json!("подожди немного пожалуйста");
+        let held = AgentSnapshot::new(state.clone(), Some(zero), Interim::Since(zero + Duration::from_secs(3)));
+        watch.poll(&held, |_, _, _| panic!("old turn after opening"));
+        assert!(held.reply(0, Some(0), Instant::now() + Duration::from_secs(30)).is_none());
+        let restarted = AgentSnapshot::new(state, Some(zero + Duration::from_secs(5)), Interim::Open);
+        let mut watch = FloorWatch::join(&restarted);
+        watch.poll(&restarted, |_, _, _| panic!("growth from an earlier conversation"));
+        assert_eq!(watch.base, Some(3));
+    }
+
+    #[test]
+    fn open_draft_and_growing_partial_are_early_but_do_not_repeat() {
+        let zero = Instant::now() - Duration::from_secs(10);
+        let later = Instant::now() + Duration::from_secs(30);
+        for policy in [Interim::Open, Interim::Since(zero + Duration::from_secs(1))] {
+            let mut state = unverified();
+            state["partial"]["text"] = json!("погоди минутку");
+            let snapshot = AgentSnapshot::new(state.clone(), Some(zero), policy);
+            let reply = snapshot.reply(0, Some(1), later).unwrap();
+            assert_eq!(reply["draft"], state["draft"]);
+            assert_eq!(reply["partial"], state["partial"]);
+            assert!(snapshot.reply(0, Some(2), later).is_none());
+            let mut watch = FloorWatch::join(&snapshot);
+            watch.poll(&snapshot, |_, _, _| panic!("short static partial"));
+            state["partial"]["text"] = json!("погоди минутку пожалуйста");
+            let growing = AgentSnapshot::new(state.clone(), Some(zero), policy);
+            let mut raised = 0;
+            watch.poll(&growing, |_, words, _| {
+                assert_eq!(words, 3);
+                raised += 1;
+            });
+            assert_eq!(raised, 1);
+            watch.poll(&growing, |_, _, _| panic!("repeated partial"));
+            state["partial"] = Value::Null;
+            state["draft"] = Value::Null;
+            watch.poll(&AgentSnapshot::new(state.clone(), Some(zero), policy), |_, _, _| panic!("pause"));
+            assert!(watch.base.is_none() && !watch.told);
+            state["lines"] = json!([{"start": 2.0, "text": "погоди ещё минутку пожалуйста", "owner": true}]);
+            watch.poll(&AgentSnapshot::new(state, Some(zero), policy), |_, _, _| panic!("repeated final"));
+        }
     }
 
     #[tokio::test]

@@ -41,11 +41,13 @@ export default function ShortcutsSection() {
       </div>
       <ul className="divide-y divide-[var(--color-border)]">
         {SHORTCUT_IDS.map((id) => (
-          <li key={id} className="flex items-center gap-2 px-3 py-1.5" data-mcp-row={`shortcut ${t(LABELS[id])}: ${keys[id]}`}>
-            <span className="flex-1 min-w-0 text-[12px]">{t(LABELS[id])}</span>
-            {clash?.id === id && recording === id && <span role="alert" className="text-[11px] text-[var(--color-warn)]">{t("hotkeys.taken", { action: t(LABELS[clash.with]) })}</span>}
+          <li key={id} className="grid grid-cols-[minmax(0,1fr)_auto] @[360px]:grid-cols-[minmax(0,1fr)_fit-content(50%)_auto] items-center gap-2 px-3 py-1.5" data-mcp-row={`shortcut ${t(LABELS[id])}: ${keys[id]}`}>
+            <div className="col-span-full @[360px]:col-span-1 min-w-0 text-[12px]">
+              {t(LABELS[id])}
+              {clash?.id === id && recording === id && <span role="alert" className="block text-[11px] text-[var(--color-warn)]">{t("hotkeys.taken", { action: t(LABELS[clash.with]) })}</span>}
+            </div>
             <button onClick={() => { setClash(null); setRecording(recording === id ? null : id); }} aria-pressed={recording === id}
-              className={`min-w-24 px-2 py-0.5 rounded border mono text-[11px] ${recording === id ? "border-[var(--color-accent)] text-[var(--color-accent)]" : "border-[var(--color-border)] text-[var(--color-text)] hover:border-[var(--color-accent)]"}`}
+              className={`min-w-0 @[360px]:min-w-24 wrap-anywhere px-2 py-0.5 rounded border mono text-[11px] ${recording === id ? "border-[var(--color-accent)] text-[var(--color-accent)]" : "border-[var(--color-border)] text-[var(--color-text)] hover:border-[var(--color-accent)]"}`}
               {...named(t("hotkeys.change", { action: t(LABELS[id]) }))}>{recording === id ? t("hotkeys.pressKeys") : keys[id]}</button>
             <button onClick={() => setBinding(id, null)} disabled={keys[id] === SHORTCUTS[id]} className="p-1 rounded text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30"
               {...named(t("hotkeys.reset", { keys: SHORTCUTS[id] }))}><RotateCcw size={12} /></button>

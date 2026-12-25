@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AudioLines, Captions, Files, FlaskConical, FolderDown, FolderOpen, Library, Loader2, Mic2, MoreHorizontal, Plus, Sparkles, Trash2, Type } from "lucide-react";
 import BookImport from "./BookImport";
 import PodcastWriter from "./PodcastWriter";
 import { speechApi, type BookPreview, type ProjectCard } from "../../lib/speech";
 import { errorText } from "../../lib/voices";
-import { PROJECTS_CHANGED, useChanged } from "../../lib/mcpBridge";
+import { useRecentProjects } from "../../lib/useRecentProjects";
 import { named } from "../../lib/a11y";
 import VoicePicker from "./VoicePicker";
 import { LANG_CHOICES } from "./langs";
@@ -45,6 +45,12 @@ function savedWay(): Way {
 
 const field = "w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-3 py-2 text-[13px] focus:border-[var(--color-accent)] focus:outline-none";
 
+async function readSpeechProjects(signal: AbortSignal) {
+  const { projects } = await speechApi.list();
+  signal.throwIfAborted();
+  return projects.filter((p) => p.kind === "speech");
+}
+
 /** Speech's start: a new project from a text, and the projects made before. */
 export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void }) {
   const { t, i18n } = useTranslation();
@@ -65,12 +71,16 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
   const [lang, setLang] = useState("auto");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [projects, setProjects] = useState<ProjectCard[] | null>(null);
+  const { projects, loadError, load, removed: projectRemoved } = useRecentProjects(readSpeechProjects);
   const [find, setFind] = useState("");
   const [tab, setTab] = useState<"projects" | "renders">("projects");
   const [removed, setRemoved] = useState<ProjectCard | null>(null);
   const remove = async (card: ProjectCard) => {
-    try { await speechApi.remove(card.pid); setRemoved(card); load(); } catch (e) { setError(errorText(e)); }
+    try {
+      await speechApi.remove(card.pid);
+      projectRemoved(card.pid);
+      setRemoved(card);
+    } catch (e) { setError(errorText(e)); }
   };
   const packFile = useRef<HTMLInputElement>(null);
   const subsFile = useRef<HTMLInputElement>(null);
@@ -98,9 +108,6 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
     setError(null);
     try { onOpen((await speechApi.importPackage(f)).project_id); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
-  const load = () => { speechApi.list().then((r) => setProjects(r.projects.filter((p) => p.kind === "speech")), (e: unknown) => setError(errorText(e))); };
-  useEffect(load, []);
-  useChanged(PROJECTS_CHANGED, load);
 
   const createFromFiles = async (list: FileList) => {
     setBusy(true);
@@ -134,7 +141,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
       }
     }
     setBatchRunning(false);
-    load();
+    void load();
   };
   /** Exports every voiced project of the batch in one format and copies the files into one folder. */
   const saveBatch = async () => {
@@ -290,7 +297,13 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
           )}
           {tab === "renders" && <RenderLibrary find={find} onOpen={onOpen} />}
           {tab === "projects" && <>
-          {projects === null && <Loader2 size={16} className="animate-spin text-[var(--color-muted)]" />}
+          {loadError !== null && (
+            <div role="alert" className="text-[12px] text-[var(--color-warn)] break-words">
+              <p>{loadError}</p>
+              <button onClick={load} className="text-[var(--color-accent)] underline">{t("url.retry")}</button>
+            </div>
+          )}
+          {projects === null && loadError === null && <Loader2 size={16} className="animate-spin text-[var(--color-muted)]" />}
           {projects?.length === 0 && <p className="text-[13px] text-[var(--color-muted)]">{t("speech.noProjects")}</p>}
           <ul className="space-y-1.5">
             {projects?.filter((p) => !find.trim() || (p.name || "").toLowerCase().includes(find.trim().toLowerCase())).map((p) => (
@@ -307,7 +320,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
           </>}
         </section>
       </div>
-      {removed && <UndoToast key={removed.pid} text={t("undo.deleted", { name: removed.name || t("speech.untitled") })} onUndo={async () => { await speechApi.restore(removed.pid); load(); }} onClose={() => setRemoved(null)} />}
+      {removed && <UndoToast key={removed.pid} text={t("undo.deleted", { name: removed.name || t("speech.untitled") })} onUndo={async () => { await speechApi.restore(removed.pid); void load(); }} onClose={() => setRemoved(null)} />}
       {quick && <QuickSpeak onClose={() => setQuick(false)} onOpen={(pid) => { setQuick(false); onOpen(pid); }} />}
       {podcast && <PodcastWriter onClose={() => setPodcast(false)} onCreated={(pid) => { setPodcast(false); onOpen(pid); }} />}
       {book && <BookImport preview={book} onClose={() => setBook(null)} onCreated={(pid) => { setBook(null); onOpen(pid); }} />}

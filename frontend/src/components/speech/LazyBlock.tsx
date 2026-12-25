@@ -40,6 +40,7 @@ export default function LazyBlock({ id, chars, keep, label, children }: { id: st
     if (!el) return;
     if (shown && !keep) learnRow(chars, el.offsetHeight);
     return watch(el, (isNear, element) => {
+      if (!element.isConnected) return;
       if (!isNear) {
         if (element.contains(document.activeElement)) return;
         setHeight((element as HTMLElement).offsetHeight);

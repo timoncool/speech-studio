@@ -8,6 +8,12 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Live conversations.** Smart Turn falls back to a pause when speech recognition is using the same server. Speech that has not passed the voice gate no longer reaches an agent or interrupts playback.
+- **Component updates.** llama.cpp, audio.cpp and Qwen now follow the selected CPU or GPU build. Speech Studio also recognises a library whose size changed after an update.
+- **Long transcripts.** The OpenAI-compatible transcription endpoint returns the full text, subtitles or JSON. Agent previews still fit the MCP response limit.
+- **Linux.** The AppImage can reuse its GStreamer cache on the next launch (#95). On Wayland with XWayland available, set `SPEECH_STUDIO_XWAYLAND=1` to try X11 first without replacing a custom GTK backend (#93).
+- **Reading and project lists.** Opening or retrying the recent project list no longer lets an older response overwrite the new one. Long books keep a visible row on screen when a delayed scroll notification arrives for its old placeholder.
+- **Keyboard, touch and small screens.** Escape and Enter keep the focus in the selection field. Touch a hint to open it, or move the pointer onto the explanation to read the whole text. The main settings window also stays usable at high interface scales (#87).
 - **Voice tools after an update.** Speech Studio now replaces obsolete ONNX Runtime paths from its own installation and respects custom paths you set yourself.
 - **Private settings.** Key and proxy changes no longer put credentials in the activity journal or its diagnostic copy. Assistant step previews hide private inputs and results. The journal also keeps the last entry when a file has no final line break.
 - **Private tool inputs.** Assistant history keeps your conversation without storing raw tool arguments and results. The studio also hides the new local API key and the examples containing it in screenshots it shares with an agent.

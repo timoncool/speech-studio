@@ -8,6 +8,8 @@
 //!
 //! Где лежат ресурсы, данные, профиль WebView2 и временные файлы — решает модуль `layout`.
 
+#[cfg(target_os = "linux")]
+mod gst_cache;
 mod layout;
 
 use std::path::PathBuf;
@@ -436,6 +438,8 @@ pub fn run() {
     let repo_root = placed.server_root;
     speech_server::diagnostics::log_to_file(&repo_root);
     speech_server::ensure_library_path(&repo_root);
+    #[cfg(target_os = "linux")]
+    let _gst_cache = gst_cache::activate(&placed.state_root);
     setup_server_env(&repo_root);
     // Маршрут прокси до проверки обновлений: сервер ставит его в своём потоке, без гарантии, что раньше.
     speech_server::init_proxy_route(&repo_root);

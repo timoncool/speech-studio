@@ -63,6 +63,14 @@ pub(crate) fn one_at_a_time(key: &str) -> std::sync::MutexGuard<'static, ()> {
     gate(key).lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+pub(crate) fn try_one_at_a_time(key: &str) -> Option<std::sync::MutexGuard<'static, ()>> {
+    match gate(key).try_lock() {
+        Ok(guard) => Some(guard),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
 /// The same, but a caller that is cancelled while the gate is held by someone else stops waiting instead of sitting
 /// through the 20 s the voicing guard gives a cancel: returning from `speak` is what tells the guard the phrase ended.
 pub(crate) fn one_at_a_time_or_cancel(key: &str, cancel: &AtomicBool) -> Result<std::sync::MutexGuard<'static, ()>, String> {
@@ -118,16 +126,30 @@ pub fn higgs_gguf(models_root: &Path) -> PathBuf {
 /// Whether the speech in `piece` (16 kHz mono, the phrase's last seconds up to its end) sounds like a finished turn, by
 /// Smart Turn v3.2 on the server the voicing engines use (the same build, no second copy for a 32 MB model): the
 /// model's probability, finished when it is over `threshold`. The audio goes inline as Base64 WAV, no file on disk.
-pub fn turn_finished(repo_root: &Path, models_root: &Path, piece: &[f32], threshold: f64, stop: &AtomicBool) -> Result<(bool, f64), String> {
+pub fn turn_finished(repo_root: &Path, models_root: &Path, piece: &[f32], threshold: f64, stop: &AtomicBool, live_backend: Option<Backend>) -> Result<(bool, f64), String> {
     let build = build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
-    let server = server(repo_root, models_root, build, SMART_TURN)?;
-    let _alone = one_at_a_time_or_cancel(backend_key(build.backend()), stop)?;
-    let encoded = base64::engine::general_purpose::STANDARD.encode(crate::audio::wavio::encode_wav(piece, 16_000, 1));
-    let answer = server
-        .run_task(SMART_TURN, serde_json::json!({ "audio_base64": encoded, "options": { "threshold": threshold.to_string() } }), stop)
-        .map_err(|e| localize(&e))?;
-    let data = answer.get("custom_schema_output").or_else(|| answer.get("result").and_then(|r| r.get("custom_schema_output"))).and_then(|o| o.get("data"));
-    let p = data.and_then(|d| d.get("probability")).and_then(Value::as_f64).ok_or_else(|| format!("Smart Turn answered without a probability: {answer}"))?;
+    smart_turn_request(build.backend(), live_backend, stop, threshold, || {
+        let server = server(repo_root, models_root, build, SMART_TURN)?;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(crate::audio::wavio::encode_wav(piece, 16_000, 1));
+        let answer = server
+            .run_task(SMART_TURN, serde_json::json!({ "audio_base64": encoded, "options": { "threshold": threshold.to_string() } }), stop)
+            .map_err(|e| localize(&e))?;
+        let data = answer.get("custom_schema_output").or_else(|| answer.get("result").and_then(|r| r.get("custom_schema_output"))).and_then(|o| o.get("data"));
+        data.and_then(|d| d.get("probability")).and_then(Value::as_f64).ok_or_else(|| format!("Smart Turn answered without a probability: {answer}"))
+    })
+}
+
+pub(crate) fn smart_turn_request(
+    backend: Backend, live_backend: Option<Backend>, stop: &AtomicBool, threshold: f64,
+    request: impl FnOnce() -> Result<f64, String>,
+) -> Result<(bool, f64), String> {
+    let key = backend_key(backend);
+    // The listener cannot release its own gate until this decision lets it finish the stream.
+    if live_backend.map(backend_key) == Some(key) {
+        return Err(format!("Live ASR ↔ Smart Turn · audio.cpp/{key}"));
+    }
+    let _alone = one_at_a_time_or_cancel(key, stop)?;
+    let p = request()?;
     Ok((p > threshold, p))
 }
 
@@ -483,6 +505,21 @@ impl Drop for Higgs {
 mod tests {
     use super::out_of_memory;
 
+    #[test]
+    fn smart_turn_holds_the_gate_for_the_request_and_releases_it_on_error() {
+        use super::{backend_key, gate, smart_turn_request, AtomicBool, Backend};
+
+        let backend = Backend::Metal;
+        let gate = gate(backend_key(backend));
+        let stop = AtomicBool::new(false);
+        let result = smart_turn_request(backend, None, &stop, 0.5, || {
+            assert!(matches!(gate.try_lock(), Err(std::sync::TryLockError::WouldBlock)));
+            Err("server unavailable".into())
+        });
+        assert_eq!(result.unwrap_err(), "server unavailable");
+        assert!(gate.try_lock().is_ok());
+    }
+
     fn touch(path: &std::path::Path) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::File::create(path).unwrap();
@@ -769,7 +806,7 @@ mod tests {
         for (k, end) in (8 * 16_000..x.len()).step_by(4 * 16_000).take(25).enumerate() {
             let clip = &x[end - 8 * 16_000..end];
             let started = std::time::Instant::now();
-            let (done, _) = super::turn_finished(&root, &models, clip, 0.5, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+            let (done, _) = super::turn_finished(&root, &models, clip, 0.5, &std::sync::atomic::AtomicBool::new(false), None).unwrap();
             if k > 0 {
                 ms.push(started.elapsed().as_secs_f64() * 1000.0);
             }

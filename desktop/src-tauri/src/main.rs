@@ -4,6 +4,12 @@
 // Это та самая «консоль терминала speech-server», что решала проблему в two-exe сборке. Убирать её
 // per-spawn-флагами — костыль, который не ловит спавны из зависимостей; одна консоль ловит всё.
 
+#[cfg(target_os = "linux")]
+mod linux_display;
+
 fn main() {
+    #[cfg(target_os = "linux")]
+    linux_display::configure();
+
     speech_studio_desktop_lib::run();
 }
