@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Bug, CheckCircle2, ExternalLink, HelpCircle, Lightbulb, Loader2, X } from "lucide-react";
 import { apiFetch, BASE, type GpuReport } from "../../lib/api";
 import { issueReportUrl } from "../../lib/links";
+import { appVersion } from "../../lib/appVersion";
 import { useEscapeLayer } from "../../lib/escape";
 import { named } from "../../lib/a11y";
 
@@ -46,6 +47,7 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
     return null;
   }
 
+  const version = appVersion();
   const trimmedWhat = what.trim();
   const submitReady = trimmedWhat.length >= MIN_CHARS;
 
@@ -120,7 +122,7 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
           onSubmit={(e) => { e.preventDefault(); void submit(); }}>
           <div className="flex items-center gap-2">
             <h2 className="font-semibold">{t("report.title")}</h2>
-            <span className="mono text-[11px] text-[var(--color-muted)]">v{__APP_VERSION__}</span>
+            <span className="mono text-[11px] text-[var(--color-muted)]">v{version}</span>
             <button type="button" onClick={onClose} disabled={busy} className="ml-auto p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-40" {...named(t("a11y.close"))}><X size={16} /></button>
           </div>
           <div className="flex gap-1.5" role="radiogroup" aria-label={t("report.kindLabel")}>
@@ -156,7 +158,7 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
             </div>
           )}
           <div className="flex items-center justify-between gap-2 pt-1">
-            <a href={issueReportUrl(__APP_VERSION__, gpu)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-[11px] text-[var(--color-muted)] hover:text-[var(--color-accent)] transition-colors">
+            <a href={issueReportUrl(version, gpu)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-[11px] text-[var(--color-muted)] hover:text-[var(--color-accent)] transition-colors">
               <ExternalLink size={11} />{t("report.githubFallback")}
             </a>
             <div className="flex gap-2">

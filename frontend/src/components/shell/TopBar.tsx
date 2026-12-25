@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AudioLines, Bot, ChevronDown, Ear, HelpCircle, Loader2, MoreHorizontal, Plus, Radio, ScrollText, Settings, Users, type LucideIcon } from "lucide-react";
 import { LANGS, setLang, type Lang } from "../../lib/i18n";
+import { appVersion } from "../../lib/appVersion";
 import { OPEN_HELP_EVENT, OPEN_SETTINGS_EVENT, SETTINGS_SECTIONS } from "../../lib/settingsNav";
 import { JOURNAL_CHANGED, bridgeError, takeArgs, textArg, useBridgeCommand, useChanged } from "../../lib/mcpBridge";
 import { errorText } from "../../lib/voices";
@@ -184,6 +185,7 @@ function MoreMenu({ onVoices, onAssistant, onNew, onHelp, onSettings }: { onVoic
 
 export default function TopBar() {
   const { t } = useTranslation();
+  const version = appVersion();
   const ready = useStore((s) => s.stage === "ready");
   const startFresh = useStore((s) => s.startFresh);
   // Открытые настройки: цель «раздел[:часть]» и номер запроса — повторный запрос той же цели снова ведёт к ней.
@@ -235,7 +237,7 @@ export default function TopBar() {
       <span className="flex items-center gap-2 font-bold tracking-tight shrink-0">
         <img src="/favicon.svg" alt="" width={20} height={20} className="rounded-[5px] shadow-[0_0_10px_color-mix(in_oklab,var(--color-accent)_30%,transparent)]" />
         <span className="hidden sm:inline">{t("app.name")}</span>
-        <span className="hidden lg:inline font-normal text-[11px] text-[var(--color-muted)] tracking-normal" title={t("app.name") + " v" + __APP_VERSION__}>v{__APP_VERSION__}</span>
+        <span className="hidden lg:inline font-normal text-[11px] text-[var(--color-muted)] tracking-normal" title={t("app.name") + " v" + version}>v{version}</span>
       </span>
       {ready && <ModeSwitcher />}
       <StatusBar />

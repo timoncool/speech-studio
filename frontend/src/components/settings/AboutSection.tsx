@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Bug, Check, CodeXml, Copy, ExternalLink, FolderOpen, Globe, HandHeart, Scale, Send, Star, Tag } from "lucide-react";
 import { api, type AppPaths, type GpuReport } from "../../lib/api";
 import { DONATE, LINKS } from "../../lib/links";
+import { appVersion } from "../../lib/appVersion";
 import ProblemReportDialog from "./ProblemReportDialog";
 
 // Handles are identical in every language and are not prose, so they are literals here, not t() keys.
@@ -62,7 +63,7 @@ export default function AboutSection() {
       <div className="flex items-center gap-3">
         <img src="/favicon.svg" alt="" width={36} height={36} className="rounded-lg" />
         <div>
-          <div className="font-semibold text-[16px]">{t("app.name")} <span className="mono text-[12px] font-normal text-[var(--color-muted)]">v{__APP_VERSION__}</span></div>
+          <div className="font-semibold text-[16px]">{t("app.name")} <span className="mono text-[12px] font-normal text-[var(--color-muted)]">v{appVersion()}</span></div>
           <div className="text-[13px] text-[var(--color-muted)]">{t("app.tagline")}</div>
         </div>
       </div>
