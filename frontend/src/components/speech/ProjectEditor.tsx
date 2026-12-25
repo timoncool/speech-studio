@@ -713,8 +713,6 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     const url = speechApi.takeUrl(pid, take.file, fx, b.mix, take.cut, latestProject.current?.settings.loudness);
     return `${url}${url.includes("?") ? "&" : "?"}n=${take.n}`;
   }, [pid]);
-  /** The next queued take, loading while the current one plays: the server renders a take's first play before it sends it. */
-  const preloaded = useRef<{ src: string; el: HTMLAudioElement } | null>(null);
   const playBlock = useCallback((b: Block, rest: string[], n?: number, at = 0, hold = false) => {
     const take = (n == null ? null : b.takes.find((tk) => tk.n === n)) ?? activeTake(b);
     if (!take) return;
@@ -728,8 +726,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     });
     audio.current?.pause();
     const src = takeSrc(b, take);
-    const a = preloaded.current?.src === src ? preloaded.current.el : new Audio(src);
-    preloaded.current = null;
+    const a = new Audio(src);
     a.volume = volume.current;
     a.playbackRate = rate.current;
     const [from, to] = take.cut ?? [0, Infinity];
@@ -877,17 +874,6 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     timer = window.setTimeout(slice, Math.min(GAP_SLICE_MS, pause / rate.current));
     return () => window.clearTimeout(timer);
   }, [playing, queue, playBlock, continuous, continuousPause, paused, reconciledModel]);
-  useEffect(() => {
-    const p = latestProject.current;
-    const b = playing && queue.length && p ? blockList(p).find((x) => x.id === queue[0]) : undefined;
-    const take = b && p?.status?.[b.id]?.state === "ready" ? activeTake(b) : undefined;
-    if (!b || !take) return;
-    const src = takeSrc(b, take);
-    if (preloaded.current?.src === src) return;
-    const el = new Audio(src);
-    el.preload = "auto";
-    preloaded.current = { src, el };
-  }, [playing, queue, project, takeSrc]);
 
   const runSynth = async (scope: { ids?: string[]; from?: string; force?: boolean; seed?: number }) => {
     // The editor's copy when the run started: what changed while the completion read was on its way is a local edit, while

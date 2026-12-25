@@ -6,6 +6,10 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+### Fixed
+
+- **The next block no longer starts seconds late when a voiced project plays on**: on Linux the player kept the next take loaded in a spare audio element, and the WebKit media engine then delayed the start of every following block by the time already played. The next block now starts at once after its pause.
+
 ## 0.6.0 — 2026-12-10
 
 ### Added
