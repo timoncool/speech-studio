@@ -121,24 +121,51 @@ pub struct Ignored {
 static DRAMA_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[([\p{L}][\p{L} '-]{0,38})\]").expect("drama tag"));
 /// Тег Drama 3 на отрезок: `<whisper>…</whisper>` задаёт подачу только обёрнутых слов.
 static DRAMA_SCOPE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"</?[a-z][a-z -]{0,30}>").expect("drama scope"));
-/// Ремарка Drama 3 в скобках: `(с усмешкой)` или `（тихо）` — это указание, а не речь, и модель на нём срывается
-/// в реф. Снимается только фраза с буквами: «(2020)» — это речь о числе. Перед ремаркой съедается только
-/// горизонтальный пробел: перевод строки нужен правилу спикера `tts::tts_text`, которое привязано к `^`.
-static DRAMA_REMARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ \t]*\(([^()]{1,60})\)|[ \t]*（([^（）]{1,60})）").expect("drama remark"));
-/// Пробел перед знаком препинания, оставшийся от снятой ремарки: `Ну , давай` → `Ну, давай`.
-static SPACE_BEFORE_PUNCT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+([,.;:!?，。！？；：、])").expect("space before punctuation"));
-/// Метки вокруг скобок, чьё число нормализатор развернул в слова: Drama должна оставить их речью.
-pub(crate) const NUMERIC_OPEN: &str = "\u{E010}";
-pub(crate) const NUMERIC_CLOSE: &str = "\u{E011}";
+static DRAMA_REMARK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)^(?:с усмешкой|тихо|ш[её]потом|сме[её]тся|вздыхает|whispering|with a smirk|",
+        r"with anger(?:\. very upset)?|very upset|laughs|sighs|小声|笑|risas|soupire|risos|",
+        r"say [0-9]+ (?:softly|quietly|loudly|slowly))$"
+    )).expect("drama remark")
+});
 
-/// Отметить скобку, чьё число нормализатор уже развернул в слова: `(две тысячи двадцать)` → скобка с метками,
-/// чтобы Drama не приняла её за ремарку. Метки снимаются в [`for_drama`].
-pub(crate) fn mark_numeric_parenthesis(say: &str, expanded: &str) -> String {
-    let ascii = format!("({expanded})");
-    let full = format!("（{expanded}）");
-    let marked_ascii = format!("({NUMERIC_OPEN}{expanded}{NUMERIC_CLOSE})");
-    let marked_full = format!("（{NUMERIC_OPEN}{expanded}{NUMERIC_CLOSE}）");
-    say.replace(&ascii, &marked_ascii).replace(&full, &marked_full)
+fn without_drama_remarks(say: &str, remarks: &mut Vec<String>) -> String {
+    let mut out = String::with_capacity(say.len());
+    let mut last = 0;
+    let mut start = 0;
+    let mut depth = 0;
+    // Вложенные скобки — часть авторского текста, даже если внутри есть точное совпадение.
+    for (at, ch) in say.match_indices(['(', '（', ')', '）']) {
+        if matches!(ch, "(" | "（") {
+            if depth == 0 {
+                start = at;
+            }
+            depth += 1;
+        } else if depth > 0 {
+            depth -= 1;
+            if depth != 0 {
+                continue;
+            }
+            let open = if ch == ")" { '(' } else { '（' };
+            let Some(inner) = say[start..at].strip_prefix(open) else { continue };
+            if !DRAMA_REMARK.is_match(inner.trim()) {
+                continue;
+            }
+            out.push_str(&say[last..start]);
+            last = at + ch.len();
+            remarks.push(say[start..last].to_string());
+            // Перевод строки нужен правилу спикера, привязанному к началу строки.
+            let tail = say[last..].trim_start_matches([' ', '\t']);
+            if tail.starts_with([',', '.', ';', ':', '!', '?', '，', '。', '！', '？', '；', '：', '、', '…']) {
+                out.truncate(out.trim_end_matches([' ', '\t']).len());
+                last = say.len() - tail.len();
+            } else {
+                out.push(' ');
+            }
+        }
+    }
+    out.push_str(&say[last..]);
+    out
 }
 
 /// Палитра Drama 3 — примеры приложения C техотчёта (Table 10): события по месту и подача отрезка; теги — свободный текст.
@@ -208,18 +235,7 @@ pub fn for_drama(say: &str, lang: &str) -> (String, Ignored) {
         ignored.stress = true;
         c[1].to_string()
     });
-    let t = DRAMA_REMARK.replace_all(&t, |c: &regex::Captures| {
-        let numeric = c[0].contains(NUMERIC_OPEN);
-        let inner = c[0].replace(NUMERIC_OPEN, "").replace(NUMERIC_CLOSE, "");
-        if !numeric && inner.chars().any(char::is_alphabetic) {
-            ignored.remarks.push(c[0].trim().to_string());
-            " ".to_string()
-        } else {
-            inner
-        }
-    });
-    // a removed remark leaves a space before the comma it stood before, and two words where it stood between them
-    let t = SPACE_BEFORE_PUNCT.replace_all(&t, "$1");
+    let t = without_drama_remarks(&t, &mut ignored.remarks);
     let mut tags: Vec<String> = Vec::new();
     let t = DRAMA_SCOPE.replace_all(&t, |c: &regex::Captures| {
         tags.push(c[0].to_string());
@@ -233,7 +249,7 @@ pub fn for_drama(say: &str, lang: &str) -> (String, Ignored) {
         tags.push(c[0].to_string());
         format!("\u{E000}{}\u{E001}", tags.len() - 1)
     });
-    let cleaned = crate::tts::tts_text(&t, &t, lang, &[]);
+    let cleaned = crate::tts::clean_text(&t, &t, lang, &[], crate::tts::Parentheses::Classified);
     let mut text = cleaned.text;
     for (i, tag) in tags.iter().enumerate() {
         text = text.replace(&format!("\u{E000}{i}\u{E001}"), tag);
@@ -331,6 +347,62 @@ pub fn for_plain(say: &str, lang: &str, acute: bool, own: &[&str]) -> (String, I
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drama_keeps_authored_parentheses_even_when_they_sound_like_cues() {
+        for line in [
+            "Это (громкий голос) важно.",
+            "До (громкий голос) и после",
+            "(смеётся ребёнок)",
+            "(ГРОМКИЙ ГОЛОС)",
+            "(тихо в лесу)",
+            "(one (two) three)",
+            "(one (whispering) three)",
+            "（один (тихо) два）",
+            "(не закрыто (тихо)",
+            "（小声) и (тихо）",
+            "（普通文字）",
+            "I (quite honestly) agree",
+            "В (2020) году.",
+            "(with anger. Very upset today)",
+            "(say 3 softly please)",
+            "(say 3.5 softly)",
+            "(тихо…) ...",
+            "[laughs] <whisper>(his sighs)</whisper>",
+        ] {
+            let (text, ignored) = Adapter::Drama.apply(line, "auto");
+            assert_eq!(text, line, "{line}");
+            assert_eq!(ignored, Ignored::default(), "{line}");
+        }
+        assert_eq!(for_drama("Он («тихо») ждал…", "ru").0, "Он (\"тихо\") ждал…");
+    }
+
+    #[test]
+    fn drama_removes_only_whole_directions_once() {
+        for cue in [
+            "с усмешкой", "тихо", "шёпотом", "шепотом", "смеётся", "смеется", "вздыхает",
+            "whispering", "with a smirk", "with anger", "very upset", "laughs", "sighs",
+            "小声", "笑", "risas", "soupire", "risos", "with anger. Very upset", "ТИХО",
+            "say 3 softly", "say 20 quietly", "Say 1 loudly", "say 42 slowly",
+        ] {
+            let remark = format!("({cue})");
+            let (text, ignored) = for_drama(&format!("Left{remark}right."), "auto");
+            assert_eq!(text, "Left right.", "{cue}");
+            assert_eq!(ignored.remarks, [remark]);
+        }
+        let (text, ignored) = for_drama("（小声）走", "zh");
+        assert_eq!(text, "走");
+        assert_eq!(ignored.remarks, ["（小声）"]);
+    }
+
+    #[test]
+    fn non_drama_adapters_still_strip_parenthetical_sounds() {
+        for adapter in [Adapter::Higgs, Adapter::Plain { acute: false, own: &[] }] {
+            let (text, ignored) = adapter.apply("(laughs) Hello (DOOR SLAMS) there.", "en");
+            assert_eq!(text, "Hello there.");
+            assert!(ignored.remarks.is_empty());
+        }
+    }
 
     #[test]
     fn drama_keeps_its_point_tags_and_drops_higgs_ones() {

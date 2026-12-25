@@ -2,6 +2,7 @@
 //! целиком), DOCX (стили заголовков), HTML и Markdown (заголовки), TXT в любой кодировке («Глава N», «Chapter N»).
 //! Обложка, титул, оглавление и выходные данные помечаются к пропуску; окно показывает структуру до синтеза.
 
+use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::LazyLock;
 
@@ -158,6 +159,10 @@ pub fn decode(bytes: &[u8]) -> String {
     det.guess(None, chardetng::Utf8Detection::Allow).decode(bytes).0.into_owned()
 }
 
+fn superscript_mark(text: &str) -> bool {
+    text.trim().chars().all(|ch| ch.is_ascii_digit() || matches!(ch, '*' | '[' | ']'))
+}
+
 /// Текст HTML-фрагмента: абзацы и заголовки — с новой строки, скрипты и стили — мимо.
 fn html_text(doc: &scraper::Html) -> String {
     let mut out = String::new();
@@ -173,7 +178,7 @@ fn html_text(doc: &scraper::Html) -> String {
                     // a footnote and its mark: EPUB 3 and DPUB-ARIA say so, older books put the number in <sup>
                     let kind = e.attr("epub:type").or_else(|| e.attr("role")).unwrap_or("");
                     if ["noteref", "footnote", "endnote", "rearnote", "doc-noteref", "doc-footnote", "doc-endnote"].iter().any(|k| kind.contains(k))
-                        || (name == "sup" && child.children().all(|c| c.value().as_text().is_some_and(|t| t.trim().chars().all(|ch| ch.is_ascii_digit() || ch == '*' || ch == '[' || ch == ']'))))
+                        || (name == "sup" && child.children().all(|c| c.value().as_text().is_some_and(|t| superscript_mark(t))))
                     {
                         continue;
                     }
@@ -199,6 +204,144 @@ fn first_heading(doc: &scraper::Html) -> Option<String> {
     doc.select(&sel).next().map(|e| e.text().collect::<String>()).map(|s| SPACES.replace_all(s.trim(), " ").into_owned()).filter(|s| !s.is_empty())
 }
 
+static EMPTY_RAW_TAG: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)<(title|script|style)(?:\s(?:[^>"']|"[^"]*"|'[^']*')*)?/\s*>"#).expect("empty XHTML tag")
+});
+
+struct EpubTarget<'a> {
+    fragment: Option<String>,
+    label: &'a str,
+}
+
+#[derive(Default)]
+struct EpubText {
+    text: String,
+    content_end: usize,
+    anchors: HashMap<String, usize>,
+    heading: Option<std::ops::Range<usize>>,
+    notes: usize,
+}
+
+impl EpubText {
+    fn read(source: &str) -> Self {
+        let mut out = Self::default();
+        match roxmltree::Document::parse(source) {
+            Ok(doc) => out.xml_children(doc.root()),
+            Err(_) => {
+                tracing::warn!("EPUB: документ не является строгим XHTML, используется режим HTML");
+                // HTML ignores the slash on raw-text elements and consumes everything until a closing tag.
+                let source = EMPTY_RAW_TAG.replace_all(source, "<$1></$1>");
+                let doc = scraper::Html::parse_document(&source);
+                out.html_children(doc.tree.root());
+            }
+        }
+        out
+    }
+
+    fn push_text(&mut self, text: &str, superscript: bool) {
+        if superscript && superscript_mark(text) && !text.trim().is_empty() {
+            self.notes += 1;
+            return;
+        }
+        // Adjacent anchors separated only by block boundaries or indentation share a cut.
+        let visible = text.trim_end();
+        if !visible.is_empty() {
+            self.content_end = self.text.len() + visible.len();
+        }
+        self.text.push_str(text);
+    }
+
+    fn xml_children(&mut self, node: roxmltree::Node) {
+        let superscript = node.tag_name().name() == "sup" && node.first_child() == node.last_child();
+        for child in node.children() {
+            if child.is_text() {
+                self.push_text(child.text().expect("XML text node"), superscript);
+            } else if child.is_element() {
+                let attr = |key: &str| match key {
+                    "epub:type" => child.attribute(("http://www.idpf.org/2007/ops", "type")),
+                    "xml:id" => child.attribute(("http://www.w3.org/XML/1998/namespace", "id")),
+                    _ => child.attribute(key),
+                };
+                self.element(child.tag_name().name(), attr, |out| out.xml_children(child));
+            }
+        }
+    }
+
+    fn html_children(&mut self, node: ego_tree::NodeRef<scraper::Node>) {
+        let superscript = node.value().as_element().is_some_and(|e| e.name() == "sup") && node.first_child() == node.last_child();
+        for child in node.children() {
+            match child.value() {
+                scraper::Node::Text(text) => self.push_text(text, superscript),
+                scraper::Node::Element(e) => self.element(e.name(), |key| e.attr(key), |out| out.html_children(child)),
+                _ => {}
+            }
+        }
+    }
+
+    fn element<'a>(&mut self, name: &str, attr: impl Fn(&str) -> Option<&'a str>, children: impl FnOnce(&mut Self)) {
+        if matches!(name, "head" | "nav" | "script" | "style" | "title") {
+            return;
+        }
+        let kinds = [attr("epub:type"), attr("role")].into_iter().flatten().flat_map(str::split_ascii_whitespace);
+        for kind in kinds {
+            match kind {
+                "noteref" | "doc-noteref" => {
+                    self.notes += 1;
+                    return;
+                }
+                "footnote" | "footnotes" | "endnote" | "endnotes" | "rearnote" | "rearnotes"
+                | "doc-footnote" | "doc-endnote" | "doc-endnotes" => return,
+                _ => {}
+            }
+        }
+        let anchor_name = if name == "a" { attr("name") } else { None };
+        for id in [attr("id"), attr("xml:id"), anchor_name].into_iter().flatten() {
+            self.anchors.entry(id.to_string()).or_insert(self.content_end);
+        }
+        let block = matches!(name, "p" | "div" | "br" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+            | "blockquote" | "section" | "tr" | "pre" | "article" | "aside" | "header" | "footer");
+        if block {
+            self.text.push_str("\n\n");
+        }
+        let start = self.text.len();
+        children(self);
+        if matches!(name, "h1" | "h2" | "h3") && self.heading.is_none() && self.content_end > start {
+            self.heading = Some(start..self.content_end);
+        }
+        if block {
+            self.text.push_str("\n\n");
+        }
+    }
+
+    fn append_chapters(self, targets: Option<&[EpubTarget]>, book: &mut Book) {
+        book.removed.notes += self.notes;
+        let mut cuts = Vec::new();
+        for target in targets.into_iter().flatten() {
+            let offset = match &target.fragment {
+                None => 0,
+                Some(id) => {
+                    let Some(&offset) = self.anchors.get(id) else { continue };
+                    offset
+                }
+            };
+            if offset == 0 || offset < self.content_end {
+                cuts.push((offset, target.label));
+            }
+        }
+        cuts.sort_by_key(|&(offset, _)| offset);
+        cuts.dedup_by_key(|cut| cut.0);
+        if cuts.first().is_none_or(|cut| cut.0 != 0) {
+            let end = cuts.first().map_or(self.text.len(), |cut| cut.0);
+            let title = self.heading.filter(|range| range.end <= end).map(|range| &self.text[range]).unwrap_or("");
+            cuts.insert(0, (0, title));
+        }
+        for (index, &(start, title)) in cuts.iter().enumerate() {
+            let end = cuts.get(index + 1).map_or(self.text.len(), |cut| cut.0);
+            book.chapters.push(Chapter { title: title.to_string(), text: self.text[start..end].to_string(), skip: None });
+        }
+    }
+}
+
 fn epub(bytes: &[u8]) -> Result<Book, String> {
     use rbook::Epub;
     let book = Epub::read(Cursor::new(bytes.to_vec())).map_err(|e| t!("book-damaged", detail = e.to_string()))?;
@@ -209,11 +352,17 @@ fn epub(bytes: &[u8]) -> Result<Book, String> {
         lang: meta.language().map(|l| l.value().to_string()).unwrap_or_default(),
         ..Default::default()
     };
-    let mut labels: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut labels: HashMap<&str, Vec<EpubTarget>> = HashMap::new();
     if let Some(root) = book.toc().contents() {
         for e in root.flatten() {
+            let label = e.label().trim();
+            if label.is_empty() {
+                continue;
+            }
             if let Some(m) = e.manifest_entry() {
-                labels.entry(m.href().as_str().to_string()).or_insert_with(|| e.label().to_string());
+                let fragment = e.href().and_then(|h| h.fragment()).filter(|s| !s.is_empty())
+                    .map(|s| percent_encoding::percent_decode_str(s).decode_utf8_lossy().into_owned());
+                labels.entry(m.href().as_str()).or_default().push(EpubTarget { fragment, label });
             }
         }
     }
@@ -221,10 +370,8 @@ fn epub(bytes: &[u8]) -> Result<Book, String> {
     let reader = book.reader_builder().linear_behavior(rbook::epub::reader::LinearBehavior::LinearOnly).create();
     for item in reader {
         let item = item.map_err(|e| t!("book-damaged", detail = e.to_string()))?;
-        let href = item.manifest_entry().href().as_str().to_string();
-        let doc = scraper::Html::parse_document(item.content());
-        let title = labels.get(&href).cloned().or_else(|| first_heading(&doc)).unwrap_or_default();
-        out.chapters.push(Chapter { title, text: html_text(&doc), skip: None });
+        let href = item.manifest_entry().href();
+        EpubText::read(item.content()).append_chapters(labels.get(href.as_str()).map(Vec::as_slice), &mut out);
     }
     Ok(out)
 }
@@ -259,32 +406,59 @@ fn fb2(xml: &str) -> Result<Book, String> {
             }
         }
     }
-    fn section_text(n: roxmltree::Node, out: &mut String) {
-        for c in n.children().filter(|c| c.is_element()) {
-            match c.tag_name().name() {
-                "title" => {}
-                "p" | "v" | "subtitle" | "text-author" => {
-                    let note = |d: &roxmltree::Node| d.ancestors().any(|a| a.tag_name().name() == "a" && a.attribute("type") == Some("note"));
-                    out.push_str(&c.descendants().filter(|d| d.is_text() && !note(d)).map(|d| d.text().unwrap_or("")).collect::<String>());
-                    out.push_str("\n\n");
-                }
-                "empty-line" => out.push_str("\n\n"),
-                _ => section_text(c, out),
-            }
+    fn section_text(node: roxmltree::Node, out: &mut String, removed: &mut Removed) {
+        if node.is_text() {
+            out.push_str(node.text().expect("XML text node"));
+            return;
+        }
+        let name = node.tag_name().name();
+        if name == "a" && node.attribute("type") == Some("note") {
+            removed.notes += 1;
+            return;
+        }
+        let block = matches!(name, "title" | "p" | "v" | "subtitle" | "text-author" | "empty-line");
+        if block {
+            out.push_str("\n\n");
+        }
+        for child in node.children() {
+            section_text(child, out, removed);
+        }
+        if block {
+            out.push_str("\n\n");
         }
     }
-    for body in root.children().filter(|c| c.tag_name().name() == "body" && c.attribute("name").is_none_or(|n| n != "notes" && n != "comments")) {
-        let sections: Vec<roxmltree::Node> = body.children().filter(|c| c.tag_name().name() == "section").collect();
-        if sections.is_empty() {
-            let mut text = String::new();
-            section_text(body, &mut text);
-            out.chapters.push(Chapter { title: String::new(), text, skip: None });
+    for body in root.children().filter(|c| c.tag_name().name() == "body") {
+        if body.attribute("name").is_some_and(|n| n.eq_ignore_ascii_case("notes") || n.eq_ignore_ascii_case("comments")) {
+            continue;
         }
-        for s in sections {
-            let title = find(s, "title").map(|t| t.children().filter(|c| c.is_element()).map(text_of).collect::<Vec<_>>().join(". ")).unwrap_or_default();
-            let mut text = String::new();
-            section_text(s, &mut text);
-            out.chapters.push(Chapter { title, text, skip: None });
+        let mut outside = Chapter::default();
+        for child in body.children() {
+            if child.is_text() && child.text().is_some_and(|text| text.trim().is_empty()) {
+                continue;
+            }
+            match child.tag_name().name() {
+                "title" => continue,
+                "section" => {
+                    if !outside.text.trim().is_empty() {
+                        out.chapters.push(std::mem::take(&mut outside));
+                    }
+                    let mut chapter = Chapter::default();
+                    for part in child.children() {
+                        if part.tag_name().name() == "title" {
+                            let mut title = String::new();
+                            section_text(part, &mut title, &mut out.removed);
+                            chapter.title = title.split("\n\n").map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(". ");
+                        } else {
+                            section_text(part, &mut chapter.text, &mut out.removed);
+                        }
+                    }
+                    out.chapters.push(chapter);
+                }
+                _ => section_text(child, &mut outside.text, &mut out.removed),
+            }
+        }
+        if !outside.text.trim().is_empty() {
+            out.chapters.push(outside);
         }
     }
     Ok(out)
@@ -518,6 +692,116 @@ mod tests {
         assert_eq!((b.title.as_str(), b.author.as_str(), b.lang.as_str()), ("Повесть", "Лев Толстой", "ru"));
         assert_eq!(b.chapters.len(), 2);
         assert_eq!(b.chapters[0].text, "Раз.\n\nДва.");
+    }
+
+    #[test]
+    fn fb2_keeps_epigraph_and_nested_headings_and_counts_note_once() {
+        let xml = r#"<FictionBook><body>
+            <title><p>Книга</p></title><epigraph><p>Эпиграф.</p></epigraph>
+            <section><title><p>Глава</p></title>
+                <p>Слово<a type="note">[1]</a>.</p>
+                <section><title><p>В начале</p></title><p>Утром.</p></section>
+            </section>
+        </body><body name="Notes"><section><p>Сноска.</p></section></body></FictionBook>"#;
+        let book = parse("nested.fb2", xml.as_bytes()).unwrap();
+        assert_eq!(chapter_pairs(&book), [("", "Эпиграф."), ("Глава", "Слово.\n\nВ начале\n\nУтром.")]);
+        assert_eq!(book.removed.notes, 1);
+    }
+
+    #[test]
+    fn fb2_keeps_interleaved_body_text_in_reading_order() {
+        let xml = r#"<FictionBook><body>
+            <p>До <emphasis>глав</emphasis>.</p>
+            <section><title><p>Часть <strong>I</strong></p><p>День</p></title><p>Све<emphasis>тло</emphasis>.</p></section>
+            <epigraph><p>Между.</p><text-author>Автор</text-author></epigraph>
+            <section><title><p>Часть II</p></title><p>Темно.</p></section>
+            <p>После.</p><p>Конец.</p>
+        </body><body name="COMMENTS"><p>Лишнее.</p></body>
+        <body><title><p>Не читать</p></title><p>Без секций.</p></body></FictionBook>"#;
+        let book = parse("mixed.fb2", xml.as_bytes()).unwrap();
+        assert_eq!(chapter_pairs(&book), [
+            ("", "До глав."), ("Часть I. День", "Светло."), ("", "Между.\n\nАвтор"),
+            ("Часть II", "Темно."), ("", "После.\n\nКонец."), ("", "Без секций."),
+        ]);
+    }
+
+    fn chapter_pairs(book: &Book) -> Vec<(&str, &str)> {
+        book.chapters.iter().map(|c| (c.title.as_str(), c.text.as_str())).collect()
+    }
+
+    fn epub_fixture(targets: &[(&str, &str)], xhtml: &str) -> Vec<u8> {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let mut points = String::new();
+        for (index, (fragment, label)) in targets.iter().enumerate() {
+            let order = index + 1;
+            points.push_str(&format!(r#"<navPoint id="p{order}" playOrder="{order}">
+                <navLabel><text>{label}</text></navLabel><content src="book.xhtml{fragment}"/>
+            </navPoint>"#));
+        }
+        let ncx = format!(r#"<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+            <head><meta name="dtb:uid" content="test"/></head><docTitle><text>Книга</text></docTitle>
+            <navMap>{points}</navMap></ncx>"#);
+        let container = r#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0">
+            <rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#;
+        let opf = r#"<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="uid">
+            <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                <dc:identifier id="uid">test</dc:identifier><dc:title>Книга</dc:title><dc:language>ru</dc:language>
+            </metadata>
+            <manifest><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+                <item id="book" href="book.xhtml" media-type="application/xhtml+xml"/></manifest>
+            <spine toc="ncx"><itemref idref="book"/></spine></package>"#;
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        for (path, data) in [
+            ("mimetype", "application/epub+zip"), ("META-INF/container.xml", container),
+            ("content.opf", opf), ("toc.ncx", &ncx), ("book.xhtml", xhtml),
+        ] {
+            zip.start_file(path, options).unwrap();
+            zip.write_all(data.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn epub_xhtml_resolves_encoded_anchors_and_counts_only_the_reference() {
+        let xhtml = r##"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+            <head><title/></head><body><span id="a"/>
+            <p>Текст <em>главы</em><a epub:type="noteref" href="#n">1</a>.</p>
+            <aside id="n" epub:type="footnote"><p>Примечание.</p></aside>
+            <p id="б">Текст эпилога.</p></body></html>"##;
+        let bytes = epub_fixture(&[("#a", "Глава"), ("#%D0%B1", "Эпилог")], xhtml);
+        let book = parse("anchors.epub", &bytes).unwrap();
+        assert_eq!(chapter_pairs(&book), [("Глава", "Текст главы."), ("Эпилог", "Текст эпилога.")]);
+        assert_eq!(book.removed.notes, 1);
+    }
+
+    #[test]
+    fn epub_html_uses_document_order_and_keeps_prologue_and_tail() {
+        let html = r#"<html><head><title/><script src="local.js"/><style /></head><body>
+            <nav><h1>Меню</h1></nav><h1> </h1><h2>До <i>глав</i></h2><p>Пролог.</p>
+            <p id="a"><span id="same">Раз</span>&nbsp;и два<a role="doc-noteref">1</a>.</p>
+            <aside role="doc-footnote">Сноска.</aside>
+            <p id="b">Три.<br>Хвост.</p></body></html>"#;
+        let bytes = epub_fixture(&[
+            ("", " "), ("#b", "Вторая"), ("#missing", "Нет"), ("#a", "Первая"),
+            ("#same", "Повтор"), ("#b", "Ещё раз"),
+        ], html);
+        let book = parse("loose.epub", &bytes).unwrap();
+        assert_eq!(chapter_pairs(&book), [
+            ("До глав", "До глав\n\nПролог."), ("Первая", "Раз и два."), ("Вторая", "Три.\n\nХвост."),
+        ]);
+        assert_eq!(book.removed.notes, 1);
+    }
+
+    #[test]
+    fn epub_prefixed_xhtml_uses_heading_for_blank_label_and_preserves_whole_document() {
+        let xhtml = r#"<x:html xmlns:x="http://www.w3.org/1999/xhtml"><x:head><x:title/></x:head>
+            <x:body><x:p>Вступление.</x:p><x:h3>Заголовок</x:h3><x:p>Конец.</x:p></x:body></x:html>"#;
+        let bytes = epub_fixture(&[("", " "), ("#unknown", "Чужое")], xhtml);
+        let book = parse("heading.epub", &bytes).unwrap();
+        assert_eq!(chapter_pairs(&book), [("Заголовок", "Вступление.\n\nЗаголовок\n\nКонец.")]);
     }
 
     #[test]

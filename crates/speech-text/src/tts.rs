@@ -128,50 +128,93 @@ fn normalize_quotes(s: &str) -> String {
 /// Метка автора в начале реплики после снятой квадратной вставки: `[09.12.2026 20:11] alexey t: ...` из переписки.
 /// Снимается только когда реплика начиналась со вставки: имя с двоеточием в обычной речи остаётся.
 static LEADING_LABEL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s*[\p{L}\p{N}][\p{L}\p{N}_.'#-]{0,20}(?:\s+[\p{L}\p{N}_.'#-]{0,20})?\s*:\s+").expect("leading label")
+    Regex::new(r"^[ \t]*[\p{L}\p{N}][\p{L}\p{N}_.'#-]{0,20}(?:[ \t]+[\p{L}\p{N}_.'#-]{1,20})?[ \t]*:\s+").expect("leading label")
+});
+
+static CHAT_TIME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?$").expect("chat time")
+});
+static CHAT_DATE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^([0-9]{1,2})[ \t]*([./-])[ \t]*([0-9]{1,2})[ \t]*([./-])[ \t]*([0-9]{4})(?:[ \t]+(.+))?$")
+        .expect("chat date")
 });
 
 /// Вставка в начале реплики — метка переписки (`[09.12.2026 20:11]`), а не режиссура: только после неё снимается
 /// метка автора. Режиссёрская вставка метки автора не доказывает: `[speaking softly] Look: here` — это речь.
 fn is_chat_timestamp(note: &str) -> bool {
-    let inner = note.trim_start_matches(['[', '【']).trim_end_matches([']', '】']);
-    let digit = inner.chars().any(|c| c.is_ascii_digit());
-    digit && inner.chars().all(|c| c.is_ascii_digit() || c.is_whitespace() || ".:,/-—".contains(c))
+    let inner = note.trim_start_matches(['[', '【']).trim_end_matches([']', '】']).trim();
+    if CHAT_TIME.is_match(inner) {
+        return true;
+    }
+    let Some(date) = CHAT_DATE.captures(inner) else { return false };
+    if date[2] != date[4] || date.get(6).is_some_and(|time| !CHAT_TIME.is_match(time.as_str())) {
+        return false;
+    }
+    let first: u32 = date[1].parse().expect("one or two digits");
+    let second: u32 = date[3].parse().expect("one or two digits");
+    let year: u32 = date[5].parse().expect("four digits");
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let valid = |day, month| {
+        let days = match month {
+            2 if leap => 29,
+            2 => 28,
+            4 | 6 | 9 | 11 => 30,
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            _ => return false,
+        };
+        (1..=days).contains(&day)
+    };
+    year != 0 && (valid(first, second) || valid(second, first))
+}
+
+pub(crate) enum Parentheses {
+    DetectSounds,
+    Classified,
 }
 
 /// Текст без того, что движок не прочтёт: разметки HTML/ASS, квадратных вставок (режиссура, таймкоды и метки,
 /// вставленные из переписки), тегов неречевых звуков и меток говорящего. Речь и её порядок остаются.
-fn without_notes(text: &str) -> String {
+fn without_notes(text: &str, parentheses: Parentheses) -> String {
     let leading = text.trim_start();
-    let chat_prefix = SQUARE.find(leading).is_some_and(|m| m.start() == 0 && is_chat_timestamp(m.as_str()));
-    let t = ASS_OVERRIDE.replace_all(text, "");
+    let chat_speech = SQUARE.find(leading)
+        .filter(|m| m.start() == 0 && is_chat_timestamp(m.as_str()))
+        .and_then(|m| {
+            let rest = &leading[m.end()..];
+            LEADING_LABEL.find(rest).map(|label| &rest[label.end()..])
+        });
+    let t = ASS_OVERRIDE.replace_all(chat_speech.unwrap_or(text), "");
     let t = ASS_BREAK.replace_all(&t, "\n").replace("\\h", " ");
     let t = HTML_TAG.replace_all(&t, "");
     let t = SQUARE.replace_all(&t, " ");
-    let t = ROUND.replace_all(&t, |c: &regex::Captures| {
-        let inner = c.get(1).or_else(|| c.get(2)).map(|m| m.as_str()).unwrap_or("");
-        if is_sound_tag(inner) { " ".to_string() } else { c[0].to_string() }
-    });
+    let t = match parentheses {
+        Parentheses::DetectSounds => ROUND.replace_all(&t, |c: &regex::Captures| {
+            let inner = c.get(1).or_else(|| c.get(2)).expect("round content").as_str();
+            if is_sound_tag(inner) { " ".to_string() } else { c[0].to_string() }
+        }),
+        Parentheses::Classified => t,
+    };
     let t = NOTES.replace_all(&t, " ");
     let t = ASTERISK.replace_all(&t, |c: &regex::Captures| {
         if is_sound_tag(&c[1]) { " ".to_string() } else { c[1].to_string() }
     });
-    let speaker_label_at_start = SPEAKER.find(&t).is_some_and(|m| m.start() == 0);
     let t = SPEAKER.replace_all(&t, |c: &regex::Captures| match c.get(1) {
+        // После автора переписки второе двоеточие уже принадлежит речи.
+        Some(_) if chat_speech.is_some() && c.get(0).expect("speaker").start() == 0 => c[0].to_string(),
         Some(label) if label.as_str().chars().filter(|ch| ch.is_alphabetic()).count() < 3 => c[0].to_string(),
         _ => String::new(),
     });
-    // the author label pasted with a timestamp is one: when the speaker rule has already taken it, a colon after it is
-    // the speech's own (`[09.12.2026 20:11] JOHN: Look: here`)
-    let t = if chat_prefix && !speaker_label_at_start { LEADING_LABEL.replace(&t, "") } else { t };
     t.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Текст для синтеза. `src` — исходная реплика: петля, которую сказал сам говорящий («no, no, no»),
 /// озвучивается как сказана; схлопывается только петля перевода.
 pub fn tts_text(tgt: &str, src: &str, lang: &str, glossary: &[GlossaryEntry]) -> TtsText {
+    clean_text(tgt, src, lang, glossary, Parentheses::DetectSounds)
+}
+
+pub(crate) fn clean_text(tgt: &str, src: &str, lang: &str, glossary: &[GlossaryEntry], parentheses: Parentheses) -> TtsText {
     let original_has_words = has_words(tgt);
-    let mut t = without_notes(tgt);
+    let mut t = without_notes(tgt, parentheses);
     if loops_in(&t) && !loops_in(src) {
         t = collapse_loops(&t);
     }
@@ -194,6 +237,38 @@ mod tests {
 
     fn clean(t: &str) -> TtsText {
         tts_text(t, "", "en", &[])
+    }
+
+    #[test]
+    fn only_real_chat_timestamps_introduce_an_author() {
+        for note in [
+            "[2026]", "[0.75]", "[1]", "[24:00]", "[23:60]", "[12:00:60]", "[1:2]",
+            "[29.02.2025 20:11]", "[31.02.2026 20:11]", "[29.02.1900]", "[31/04/2026]",
+            "[00.10.2026]", "[13/13/2026]", "[11.12.0000]", "[10.03.2026 24:00]",
+            "[20:11 extra]", "[speaking softly]",
+        ] {
+            let line = format!("{note} Top speed: 100");
+            assert_eq!(clean(&line).text, "Top speed: 100", "{note}");
+        }
+    }
+
+    #[test]
+    fn a_timestamp_removes_only_the_immediate_author() {
+        for (line, expected) in [
+            ("[09. 12. 2026 20:11] alexey t: Hello", "Hello"),
+            ("[09.12.2026 20:11] AL: Hello: again", "Hello: again"),
+            ("[29.02.2024 20:11] AL: Yes", "Yes"),
+            ("【23:59:59】 AL: JOHN: Go.", "JOHN: Go."),
+            ("[00:00] alexey: Top speed: 100", "Top speed: 100"),
+            ("[2/29/2000] user: Hello", "Hello"),
+            ("[31-1-2026 01:02:03] JOHN: Look: here", "Look: here"),
+            ("[20:11] [music] Look: here", "Look: here"),
+            ("[20:11]\nLook: here", "Look: here"),
+            ("AL: Hello", "AL: Hello"),
+            ("[speaking softly] Look: here", "Look: here"),
+        ] {
+            assert_eq!(clean(line).text, expected, "{line}");
+        }
     }
 
     #[test]

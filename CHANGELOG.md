@@ -8,6 +8,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Drama 3.** Short phrases in parentheses stay in the narration unless they are a known direction. An ordinary number in brackets no longer makes the text before a colon disappear (#79).
+- **Book import.** EPUB chapters that share a file keep their own headings and reading order. FB2 epigraphs, nested headings and text between chapters no longer disappear.
 - **Live conversations.** Smart Turn falls back to a pause when speech recognition is using the same server. Speech that has not passed the voice gate no longer reaches an agent or interrupts playback.
 - **Component updates.** llama.cpp, audio.cpp and Qwen now follow the selected CPU or GPU build. Speech Studio also recognises a library whose size changed after an update.
 - **Long transcripts.** The OpenAI-compatible transcription endpoint returns the full text, subtitles or JSON. Agent previews still fit the MCP response limit.
