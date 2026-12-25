@@ -263,6 +263,7 @@ pub fn build_router(state: AppState) -> Router {
         .fallback(spa_fallback)
         .layer(axum::extract::DefaultBodyLimit::disable())
         .layer(axum::middleware::from_fn(tools::track))
+        .layer(axum::Extension(super::revisions::Workspace(state.workspace.clone())))
         .merge(hub::router())
         .with_state(state);
     // counted before the MCP tools take the router, so an agent's calls count as the features they use
