@@ -99,6 +99,18 @@ fn legacy_loads_deserialize_without_applying_save_validation() {
     }
 }
 
+fn assert_first_revision_files(dir: &Path) {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        assert!(entry.file_type().unwrap().is_file(), "{}", entry.path().display());
+        names.push(entry.file_name().into_string().unwrap());
+    }
+    names.sort();
+    assert_eq!(names, [".project.rev", "project.json"]);
+    assert_eq!(fs::read(dir.join(".project.rev")).unwrap(), b"1");
+}
+
 #[tokio::test]
 async fn successful_saves_publish_once_with_actor_revision_and_persisted_content() {
     let root = tempfile::tempdir().unwrap();
@@ -121,7 +133,7 @@ async fn successful_saves_publish_once_with_actor_revision_and_persisted_content
             [json!({"changed":"project", "pid":id, "rev":1, "by":"window:storage-test", "job":false})]
         );
         let dir = root.path().join(&id);
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        assert_first_revision_files(&dir);
         let expected = match kind {
             Kind::Speech => serde_json::to_string_pretty(&crate::speech::load(root.path(), &id).unwrap()).unwrap(),
             Kind::Listening => serde_json::to_string_pretty(&crate::listening::load(root.path(), &id).unwrap()).unwrap(),
@@ -155,7 +167,7 @@ async fn revision_conflicts_keep_the_saved_bytes_and_emit_no_second_change() {
         assert_eq!(fs::read(file).unwrap(), before);
         assert_eq!(revisions::revision(&id), 1);
         assert!(changes(&mut rx, &id).is_empty());
-        assert_eq!(fs::read_dir(root.path().join(&id)).unwrap().count(), 1);
+        assert_first_revision_files(&root.path().join(&id));
     }
 }
 

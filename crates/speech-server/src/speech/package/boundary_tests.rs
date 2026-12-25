@@ -54,7 +54,16 @@ fn old_packages_keep_project_fields_and_defaults_through_the_new_storage() {
     assert_eq!(block.takes[0].bytes, 0);
     assert!(block.takes[0].engine.is_empty());
     assert_eq!(crate::app::revision(&id), 1);
-    assert_eq!(std::fs::read_dir(p.workspace.join(id)).unwrap().count(), 1);
+    let dir = p.workspace.join(id);
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let entry = entry.unwrap();
+        assert!(entry.file_type().unwrap().is_file(), "{}", entry.path().display());
+        names.push(entry.file_name().into_string().unwrap());
+    }
+    names.sort();
+    assert_eq!(names, [".project.rev", "project.json"]);
+    assert_eq!(std::fs::read(dir.join(".project.rev")).unwrap(), b"1");
 }
 
 #[test]
