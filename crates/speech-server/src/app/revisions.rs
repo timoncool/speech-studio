@@ -1,24 +1,58 @@
 use std::{
     collections::HashMap,
-    path::Path,
-    sync::{Mutex, OnceLock},
+    fs, io,
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex, RwLock},
 };
 
 use serde_json::json;
 
 use super::{context, events};
+use crate::platform::{fs::write_atomic, workspace::is_pid};
 
 pub(crate) const PROJECT_CHANGED: &str = "project_changed";
+const MAX_REVISION: u64 = (1 << 53) - 1;
+const MARKER: &str = ".project.rev";
+
+#[derive(Clone)]
+pub(super) struct Workspace(pub PathBuf);
+
+pub(super) fn parse_revision(bytes: &[u8]) -> Option<u64> {
+    if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    std::str::from_utf8(bytes).ok()?.parse().ok().filter(|value| *value <= MAX_REVISION)
+}
 
 #[derive(Default)]
 struct Saves {
     rev: u64,
+    boundary: u64,
     last: String,
     /// The latest revision saved by anyone other than `last`.
     other: u64,
 }
 
 impl Saves {
+    fn reset(&mut self, rev: u64) {
+        *self = Self { rev, boundary: rev, ..Self::default() };
+    }
+
+    fn observe(&mut self, files: &Files) -> Result<u64, String> {
+        if read_revision(&files.deleted)?.is_some() {
+            return Err(format!("{PROJECT_CHANGED}: deletion or restoration pending"));
+        }
+        let rev = files.current()?;
+        if rev < self.rev {
+            return Err(format!("{}: revision fell from {} to {rev}", files.marker.display(), self.rev));
+        }
+        if rev != self.rev {
+            // Disk proves a number, not who saved it in this server session.
+            self.reset(rev);
+        }
+        Ok(rev)
+    }
+
     fn record(&mut self, actor: &str) -> u64 {
         if self.last != actor {
             self.other = self.rev;
@@ -35,35 +69,240 @@ impl Saves {
     }
 }
 
-fn revisions() -> std::sync::MutexGuard<'static, HashMap<String, Saves>> {
-    static REVISIONS: OnceLock<Mutex<HashMap<String, Saves>>> = OnceLock::new();
-    REVISIONS
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+#[derive(Default)]
+struct Project {
+    lifecycle: RwLock<()>,
+    saves: Mutex<Saves>,
 }
 
+static REVISIONS: LazyLock<Mutex<HashMap<PathBuf, Arc<Project>>>> = LazyLock::new(Mutex::default);
+
+struct Files {
+    marker: PathBuf,
+    legacy: PathBuf,
+    deleted: PathBuf,
+    state: Arc<Project>,
+}
+
+fn project_id(dir: &Path) -> Result<&str, String> {
+    dir.file_name().and_then(|name| name.to_str()).filter(|pid| is_pid(pid))
+        .ok_or_else(|| format!("{}: invalid project id", dir.display()))
+}
+
+impl Files {
+    fn open(dir: &Path) -> Result<Self, String> {
+        let pid = project_id(dir)?;
+        // The directory itself can be in the bin. Its lock must survive disappearance and re-creation.
+        let root = dir.parent().ok_or("missing workspace")?;
+        let root = root.canonicalize().map_err(|error| format!("{}: {error}", root.display()))?;
+        let key = if cfg!(windows) { root.join(pid.to_ascii_lowercase()) } else { root.join(pid) };
+        let state = REVISIONS.lock().unwrap_or_else(|p| p.into_inner()).entry(key).or_default().clone();
+        Ok(Self {
+            marker: dir.join(MARKER),
+            legacy: root.join(format!(".{pid}.rev")),
+            deleted: root.join(format!(".{pid}.deleted")),
+            state,
+        })
+    }
+
+    fn current(&self) -> Result<u64, String> {
+        let marker = read_revision(&self.marker)?.unwrap_or(0);
+        Ok(marker.max(read_revision(&self.legacy)?.unwrap_or(0)))
+    }
+
+    fn available(&self) -> Result<std::sync::RwLockReadGuard<'_, ()>, String> {
+        self.state.lifecycle.try_read().map_err(|_| {
+            context::record_conflict();
+            format!("{PROJECT_CHANGED}: project is being moved")
+        })
+    }
+
+    fn migrate(&self, current: u64) -> Result<(), String> {
+        if read_revision(&self.legacy)?.is_some() {
+            write_atomic(&self.marker, current.to_string().as_bytes())?;
+            remove(&self.legacy)?;
+        }
+        Ok(())
+    }
+
+    fn rollback(&self, previous: u64) -> Result<(), String> {
+        if read_revision(&self.marker)? != Some(previous + 1) {
+            return Err(format!("{}: reservation changed", self.marker.display()));
+        }
+        if previous == 0 {
+            remove(&self.marker)
+        } else {
+            write_atomic(&self.marker, previous.to_string().as_bytes())
+        }
+    }
+}
+
+fn read_revision(file: &Path) -> Result<Option<u64>, String> {
+    match fs::read(file) {
+        Ok(bytes) => parse_revision(&bytes).map(Some).ok_or_else(|| format!("{}: invalid project revision", file.display())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{}: {error}", file.display())),
+    }
+}
+
+fn remove(file: &Path) -> Result<(), String> {
+    fs::remove_file(file).map_err(|error| format!("{}: {error}", file.display()))
+}
+
+fn next(rev: u64) -> Result<u64, String> {
+    if rev >= MAX_REVISION {
+        return Err("project revision exhausted".into());
+    }
+    Ok(rev + 1)
+}
+
+pub(super) fn revision_at(dir: &Path) -> Result<u64, String> {
+    let files = Files::open(dir)?;
+    let _available = files.available()?;
+    let mut saves = files.state.saves.lock().unwrap_or_else(|p| p.into_inner());
+    saves.observe(&files)
+}
+
+impl super::AppState {
+    pub(crate) fn delete_with_revision(dir: &Path, delete: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        let files = Files::open(dir)?;
+        let _moving = files.state.lifecycle.try_write().map_err(|_| format!("{PROJECT_CHANGED}: project is busy"))?;
+        let mut saves = files.state.saves.lock().unwrap_or_else(|p| p.into_inner());
+        let current = saves.observe(&files)?;
+        let document = dir.join("project.json");
+        if !document.is_file() {
+            return Err(format!("{}: project not found", document.display()));
+        }
+        files.migrate(current)?;
+        write_atomic(&files.deleted, current.to_string().as_bytes())?;
+        let result = delete();
+        if document.try_exists().map_err(|error| format!("{}: {error}", document.display()))? {
+            remove(&files.deleted)?;
+            result?;
+            return Err(format!("{}: project was not deleted", document.display()));
+        }
+        saves.reset(current);
+        result
+    }
+
+    pub(crate) fn restore_with_revision(dir: &Path, restore: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        let files = Files::open(dir)?;
+        let _moving = files.state.lifecycle.try_write().map_err(|_| format!("{PROJECT_CHANGED}: project is busy"))?;
+        let mut saves = files.state.saves.lock().unwrap_or_else(|p| p.into_inner());
+        let document = dir.join("project.json");
+        let deleted = read_revision(&files.deleted)?;
+        let returned = match fs::symlink_metadata(dir) {
+            Ok(metadata) if metadata.is_dir() => true,
+            Ok(_) => return Err(format!("{}: invalid restore destination", dir.display())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(format!("{}: {error}", dir.display())),
+        };
+        if returned && deleted.is_none() {
+            return Err(format!("{}: project already exists", document.display()));
+        }
+        let floor = saves.rev.max(deleted.unwrap_or(0)).max(files.current()?);
+        next(floor)?;
+        // Only an explicit restore may finish Finder's Put Back or an interrupted return.
+        // A reader cannot tell either from the interval just before deletion.
+        if deleted != Some(floor) {
+            write_atomic(&files.deleted, floor.to_string().as_bytes())?;
+        }
+        if !returned {
+            if let Err(error) = restore() {
+                if deleted.is_none() && !dir.try_exists().map_err(|e| format!("{}: {e}", dir.display()))? {
+                    remove(&files.deleted)?;
+                }
+                return Err(error);
+            }
+        }
+        validate_restored(dir, &document)?;
+        let rev = next(floor.max(files.current()?))?;
+        write_atomic(&files.marker, rev.to_string().as_bytes())?;
+        if read_revision(&files.legacy)?.is_some() {
+            remove(&files.legacy)?;
+        }
+        remove(&files.deleted)?;
+        saves.reset(rev);
+        Ok(())
+    }
+}
+
+fn validate_restored(dir: &Path, document: &Path) -> Result<(), String> {
+    let workspace = dir.parent().ok_or("missing workspace")?;
+    let pid = project_id(dir)?;
+    let directory = fs::symlink_metadata(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    if !directory.is_dir() {
+        return Err(format!("{}: invalid restored project directory", dir.display()));
+    }
+    let file = fs::symlink_metadata(document).map_err(|error| format!("{}: {error}", document.display()))?;
+    if !file.is_file() {
+        return Err(format!("{}: invalid restored project file", document.display()));
+    }
+    let data = fs::read(document).map_err(|error| format!("{}: {error}", document.display()))?;
+    let invalid = |error: serde_json::Error| format!("{}: {error}", document.display());
+    let project: serde_json::Value = serde_json::from_slice(&data).map_err(invalid)?;
+    match project["kind"].as_str() {
+        Some(crate::speech::KIND) if project["chapters"].is_array() => {
+            let mut speech = serde_json::from_value(project).map_err(invalid)?;
+            crate::speech::attach_dictionary(workspace, pid, &mut speech)?;
+            crate::speech::validate(&speech)
+        }
+        Some(crate::listening::KIND) => {
+            let recording: crate::listening::ListenProject = serde_json::from_value(project).map_err(invalid)?;
+            recording.validate()?;
+            crate::listening::source_path(workspace, pid, &recording)?;
+            Ok(())
+        }
+        _ => Err(format!("{}: unknown or incomplete restored project", document.display())),
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn revision(pid: &str) -> u64 {
-    revisions().get(pid).map(|saves| saves.rev).unwrap_or(0)
+    let state = REVISIONS.lock().unwrap().iter()
+        .find(|(dir, _)| dir.file_name().is_some_and(|name| name == pid))
+        .map(|(_, state)| state.clone());
+    state.map_or(0, |state| state.saves.lock().unwrap().rev)
+}
+
+#[cfg(test)]
+pub(super) fn forget(dir: &Path) {
+    let files = Files::open(dir).unwrap();
+    REVISIONS.lock().unwrap().retain(|_, state| !Arc::ptr_eq(state, &files.state));
 }
 
 pub(crate) fn save_with_revision(dir: &Path, write: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
-    let pid = dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    let context::SaveOrigin { actor, expected, job } = context::save_origin();
+    let files = Files::open(dir)?;
+    let pid = project_id(dir)?;
+    let context::SaveOrigin { actor, expected, exact, observed, job } = context::save_origin();
     // A job keeps the author that started it, but its saves count as another author's for a revision check: the
     // window's next save on the revision it knew then rebases its edits on the takes the job wrote instead of
     // overwriting them.
     let author = if job { format!("job/{actor}") } else { actor.clone() };
-    let rev = {
-        let mut revisions = revisions();
-        let saves = revisions.entry(pid.clone()).or_default();
-        if expected.is_some_and(|base| !saves.only_by_since(&author, base)) {
+    let _available = files.available()?;
+    let mut saves = files.state.saves.lock().unwrap_or_else(|p| p.into_inner());
+    let current = saves.observe(&files).inspect_err(|error| {
+        if error.starts_with(PROJECT_CHANGED) {
             context::record_conflict();
-            return Err(format!("{PROJECT_CHANGED}: project {pid} is at revision {}", saves.rev));
         }
-        write()?;
-        saves.record(&author)
-    };
+    })?;
+    if observed.is_some_and(|rev| rev < saves.boundary)
+        || expected.is_some_and(|base| if exact { base != current } else { !saves.only_by_since(&author, base) })
+    {
+        context::record_conflict();
+        return Err(format!("{PROJECT_CHANGED}: project {pid} is at revision {current}"));
+    }
+    let reserved = next(current)?;
+    files.migrate(current)?;
+    // A crash can leave an unused number, never a new document bearing its predecessor's number.
+    write_atomic(&files.marker, reserved.to_string().as_bytes())?;
+    if let Err(error) = write() {
+        return match files.rollback(current) {
+            Ok(()) => Err(error),
+            Err(cause) => Err(format!("{error}; revision rollback failed: {cause}")),
+        };
+    }
+    let rev = saves.record(&author);
     context::record_save(rev);
     events::publish(json!({ "changed": "project", "pid": pid, "rev": rev, "by": actor, "job": job }));
     Ok(())
@@ -73,11 +312,175 @@ pub(crate) fn save_with_revision(dir: &Path, write: impl FnOnce() -> Result<(), 
 mod tests {
     use super::*;
 
+    fn project(root: &Path, pid: &str) -> PathBuf {
+        let dir = root.join(pid);
+        fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn delete_in_progress_is_not_an_external_return() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = project(root.path(), "deleting");
+        let original = serde_json::to_vec(&crate::speech::from_text("Deleting", "First.", "Anna")).unwrap();
+        save_with_revision(&dir, || write_atomic(&dir.join("project.json"), &original)).unwrap();
+        let result = crate::AppState::delete_with_revision(&dir, || {
+            assert!(revision_at(&dir).unwrap_err().starts_with(PROJECT_CHANGED));
+            let restore = crate::AppState::restore_with_revision(&dir, || panic!("cannot restore during delete"));
+            assert!(restore.unwrap_err().starts_with(PROJECT_CHANGED));
+            assert!(save_with_revision(&dir, || panic!("cannot save during delete")).is_err());
+            assert_eq!(fs::read(dir.join(MARKER)).unwrap(), b"1");
+            Err("delete failed".into())
+        });
+        assert_eq!(result.unwrap_err(), "delete failed");
+        assert_eq!(revision_at(&dir).unwrap(), 1);
+        assert_eq!(fs::read(dir.join("project.json")).unwrap(), original);
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn damaged_or_partial_put_back_stays_closed_until_repaired() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = project(root.path(), "partial");
+        let files = Files::open(&dir).unwrap();
+        let document = dir.join("project.json");
+        let good = serde_json::to_vec(&crate::speech::from_text("Book", "Page.", "Anna")).unwrap();
+        let incomplete = serde_json::to_vec(&crate::listening::ListenProject::new("Audio", "missing.wav", "recording")).unwrap();
+        let retry = || crate::AppState::restore_with_revision(&dir, || panic!("a returned directory must not be replaced"));
+        write_atomic(&files.deleted, b"8").unwrap();
+        assert!(retry().is_err(), "missing project.json");
+        for bytes in [b"{".as_slice(), b"{}", br#"{"kind":"speech"}"#, br#"{"kind":"speech","chapters":[42]}"#, &incomplete] {
+            write_atomic(&document, bytes).unwrap();
+            assert!(retry().is_err());
+            forget(&dir);
+            assert!(revision_at(&dir).is_err());
+            assert!(save_with_revision(&dir, || panic!("incomplete project")).is_err());
+            assert_eq!(fs::read(&document).unwrap(), bytes);
+            assert!(!files.marker.exists());
+            assert_eq!(fs::read(&files.deleted).unwrap(), b"8");
+        }
+        write_atomic(&document, &good).unwrap();
+        for path in [&files.deleted, &files.legacy, &files.marker] {
+            write_atomic(path, b"invalid").unwrap();
+            assert!(retry().is_err());
+            assert_eq!(fs::read(path).unwrap(), b"invalid");
+            assert!(revision_at(&dir).is_err());
+            write_atomic(path, b"8").unwrap();
+        }
+        write_atomic(&files.marker, b"9007199254740991").unwrap();
+        assert!(retry().unwrap_err().contains("exhausted"));
+        assert!(revision_at(&dir).is_err());
+        assert_eq!(fs::read(&files.marker).unwrap(), b"9007199254740991");
+        assert_eq!(fs::read(&files.deleted).unwrap(), b"8");
+        assert_eq!(fs::read(&document).unwrap(), good);
+    }
+
+    #[test]
+    fn retry_after_marker_publication_exceeds_memory_disk_and_legacy_without_replaying_the_move() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = project(root.path(), "published");
+        let files = Files::open(&dir).unwrap();
+        let data = serde_json::to_vec(&crate::speech::from_text("Book", "Page.", "Anna")).unwrap();
+        write_atomic(&dir.join("project.json"), &data).unwrap();
+        write_atomic(&files.marker, b"18").unwrap();
+        assert_eq!(revision_at(&dir).unwrap(), 18);
+        write_atomic(&files.deleted, b"9").unwrap();
+        write_atomic(&files.marker, b"12").unwrap();
+        write_atomic(&files.legacy, b"14").unwrap();
+        let retry = || crate::AppState::restore_with_revision(&dir, || panic!("already returned"));
+        retry().unwrap();
+        assert_eq!(revision_at(&dir).unwrap(), 19);
+        write_atomic(&files.deleted, b"18").unwrap();
+        forget(&dir);
+        retry().unwrap();
+        assert_eq!(revision_at(&dir).unwrap(), 20);
+        assert!(retry().unwrap_err().contains("already exists"));
+        assert_eq!(revision_at(&dir).unwrap(), 20);
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn independent_projects_do_not_share_revision_or_writer_lock() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let a = project(first.path(), "sameid");
+        let b = project(second.path(), "sameid");
+        let c = project(first.path(), "otherid");
+        let (sent, received) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            save_with_revision(&a, || {
+                scope.spawn(|| {
+                    save_with_revision(&c, || Ok(())).unwrap();
+                    save_with_revision(&b, || Ok(())).unwrap();
+                    save_with_revision(&b, || Ok(())).unwrap();
+                    sent.send(()).unwrap();
+                });
+                received.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+                Ok(())
+            }).unwrap();
+        });
+        assert_eq!(revision_at(&a).unwrap(), 1);
+        assert_eq!(revision_at(&b).unwrap(), 2);
+        assert_eq!(revision_at(&c).unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn interrupted_reservation_and_rollback_cannot_reuse_a_published_revision() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = project(root.path(), "interrupted");
+        let file = dir.join(MARKER);
+        let data = dir.join("project.json");
+        save_with_revision(&dir, || write_atomic(&data, b"first")).unwrap();
+        let failure = save_with_revision(&dir, || {
+            assert_eq!(fs::read(&file).unwrap(), b"2");
+            Err("disk full".into())
+        });
+        assert_eq!(failure.unwrap_err(), "disk full");
+        assert_eq!(fs::read(&file).unwrap(), b"1");
+        write_atomic(&file, b"2").unwrap();
+        forget(&dir);
+        let request = context::RequestContext::new("window:old".into(), Some(1)).document(2, true);
+        let outcome = request.outcome();
+        let error = request.run(async { save_with_revision(&dir, || panic!("stale write")) }).await.unwrap_err();
+        assert!(error.starts_with(PROJECT_CHANGED));
+        assert!(outcome.conflicted());
+        assert_eq!(outcome.saved_revision(), None);
+        assert_eq!(fs::read(&data).unwrap(), b"first");
+        assert_eq!(revision_at(&dir).unwrap(), 2);
+        let failure = save_with_revision(&dir, || {
+            write_atomic(&file, b"4")?;
+            Err("failed".into())
+        });
+        assert!(failure.unwrap_err().contains("reservation changed"));
+        assert_eq!(revision_at(&dir).unwrap(), 4);
+    }
+
+    #[test]
+    fn corrupt_or_exhausted_revision_never_reaches_the_writer() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = project(root.path(), "badrevision");
+        let file = dir.join(MARKER);
+        let data = dir.join("project.json");
+        fs::write(&data, b"old").unwrap();
+        for value in ["", "-1", "1\n", "+4", "word", "9007199254740992"] {
+            fs::write(&file, value).unwrap();
+            assert!(revision_at(&dir).is_err());
+            assert!(save_with_revision(&dir, || panic!("invalid revision")).is_err());
+            assert_eq!(fs::read(&file).unwrap(), value.as_bytes());
+        }
+        fs::write(&file, b"9007199254740990").unwrap();
+        save_with_revision(&dir, || Ok(())).unwrap();
+        assert_eq!(revision_at(&dir).unwrap(), MAX_REVISION);
+        assert!(save_with_revision(&dir, || panic!("overflow")).unwrap_err().contains("exhausted"));
+        assert_eq!(fs::read(&data).unwrap(), b"old");
+        assert_eq!(fs::read(&file).unwrap(), b"9007199254740991");
+    }
 
     #[tokio::test]
     async fn a_job_save_counts_as_another_author_so_the_window_rebases_on_its_takes() {
-        let dir = std::path::PathBuf::from(uuid::Uuid::new_v4().simple().to_string());
-        let pid = dir.to_str().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let pid = &uuid::Uuid::new_v4().simple().to_string();
+        let dir = project(root.path(), pid);
         // the window saves the project it has read
         context::RequestContext::new("window:one".into(), Some(0))
             .run(async {
@@ -97,6 +500,7 @@ mod tests {
         // the window's save on the revision it knew is now a conflict: the frontend merges its edits over the take
         let called = std::cell::Cell::new(false);
         let result = context::RequestContext::new("window:one".into(), Some(base))
+            .document(base + 1, true)
             .run(async {
                 save_with_revision(&dir, || {
                     called.set(true);
@@ -125,8 +529,9 @@ mod tests {
 
     #[tokio::test]
     async fn failed_writes_do_not_advance_the_revision_or_mark_the_request_saved() {
-        let dir = std::path::PathBuf::from(uuid::Uuid::new_v4().simple().to_string());
-        let pid = dir.to_str().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let pid = &uuid::Uuid::new_v4().simple().to_string();
+        let dir = project(root.path(), pid);
         let request = context::RequestContext::new("api".into(), None);
         let outcome = request.outcome();
         request
@@ -144,7 +549,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_conflict_never_calls_the_writer_and_marks_the_request_outcome() {
-        let dir = std::path::PathBuf::from(uuid::Uuid::new_v4().simple().to_string());
+        let root = tempfile::tempdir().unwrap();
+        let pid = &uuid::Uuid::new_v4().simple().to_string();
+        let dir = project(root.path(), pid);
+        let file = dir.join(MARKER);
         context::RequestContext::new("agent".into(), None)
             .run(async {
                 save_with_revision(&dir, || Ok(())).unwrap();
@@ -165,6 +573,7 @@ mod tests {
         assert!(!called.get());
         assert!(outcome.conflicted());
         assert_eq!(outcome.saved_revision(), None);
-        assert_eq!(revision(dir.to_str().unwrap()), 1);
+        assert_eq!(revision(pid), 1);
+        assert_eq!(fs::read(file).unwrap(), b"1");
     }
 }

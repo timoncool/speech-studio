@@ -24,6 +24,8 @@ impl Outcome {
 pub(crate) struct RequestContext {
     actor: String,
     expected: Option<u64>,
+    exact: bool,
+    observed: Option<u64>,
     job: bool,
     outcome: Outcome,
 }
@@ -33,9 +35,17 @@ impl RequestContext {
         Self {
             actor,
             expected,
+            exact: true,
+            observed: None,
             job: false,
             outcome: Outcome::default(),
         }
+    }
+
+    pub fn document(mut self, observed: u64, allow_undo: bool) -> Self {
+        self.exact = !allow_undo || !self.actor.starts_with("window:");
+        self.observed = Some(observed);
+        self
     }
 
     pub fn outcome(&self) -> Outcome {
@@ -52,6 +62,8 @@ tokio::task_local! { static CURRENT: RequestContext; }
 pub(crate) struct SaveOrigin {
     pub actor: String,
     pub expected: Option<u64>,
+    pub exact: bool,
+    pub observed: Option<u64>,
     pub job: bool,
 }
 
@@ -60,11 +72,15 @@ pub(crate) fn save_origin() -> SaveOrigin {
         .try_with(|context| SaveOrigin {
             actor: context.actor.clone(),
             expected: context.expected,
+            exact: context.exact,
+            observed: context.observed,
             job: context.job,
         })
         .unwrap_or_else(|_| SaveOrigin {
             actor: "studio".into(),
             expected: None,
+            exact: true,
+            observed: None,
             job: false,
         })
 }
@@ -106,7 +122,7 @@ mod tests {
 
     #[tokio::test]
     async fn blocking_work_shares_the_request_outcome_and_revision() {
-        let context = RequestContext::new("window:one".into(), Some(19));
+        let context = RequestContext::new("window:one".into(), Some(19)).document(20, true);
         let outcome = context.outcome();
         context
             .run(async {
@@ -114,6 +130,8 @@ mod tests {
                     let origin = save_origin();
                     assert_eq!(origin.actor, "window:one");
                     assert_eq!(origin.expected, Some(19));
+                    assert_eq!(origin.observed, Some(20));
+                    assert!(!origin.exact);
                     assert!(!origin.job);
                     record_save(20);
                     record_conflict();
@@ -146,6 +164,8 @@ mod tests {
             .await;
         assert_eq!(origin.actor, "agent");
         assert!(origin.job);
+        assert!(origin.exact);
+        assert_eq!(origin.observed, None);
         assert_eq!(origin.expected, None);
         assert_eq!(request_outcome.saved_revision(), None);
         assert!(!request_outcome.conflicted());

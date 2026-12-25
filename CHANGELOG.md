@@ -8,6 +8,7 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Project saves.** The project revision now travels with the project and survives a restart. If the project changes during a read or a client tries to replace it using an old revision, Speech Studio asks the client to reload.
 - **Voice samples.** Speech Studio can split timed Chinese, Japanese and Korean references at sentence endings without cutting through overlapping words. The selected clip includes only as much silence as the time limit allows.
 - **Windows setup.** The runtime check now reports a missing `MSVCP140_ATOMIC_WAIT.dll`, which ONNX Runtime needs for CUDA.
 - **Voice downloads.** The audio and transcript come from the same catalog revision. An interrupted download leaves the earlier files in place, and a new download will not overwrite a locally edited voice.
