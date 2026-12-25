@@ -8,7 +8,7 @@
       "recognitionAdvisoryJump": "Go to block {{block}} (take {{take}})",
       "recognitionAdvisoryPartial": "Only some of the substitutions in this take are shown.",
       "recognitionAdvisoryNoExamples": "The check flagged substitutions, but no examples are available.",
-      "recognitionAdvisoryLimit": "Only the first {{n}} takes with substitutions are shown."
+      "recognitionAdvisoryLimit": "Hidden takes with substitutions: {{n}}."
     }
   },
   "ru": {
@@ -20,7 +20,7 @@
       "recognitionAdvisoryJump": "К блоку {{block}} (дубль {{take}})",
       "recognitionAdvisoryPartial": "Показана только часть замен этого дубля.",
       "recognitionAdvisoryNoExamples": "Проверка отметила замены, но примеры недоступны.",
-      "recognitionAdvisoryLimit": "Показаны только первые {{n}} дублей с заменами."
+      "recognitionAdvisoryLimit": "Скрыто дублей с заменами: {{n}}."
     }
   },
   "zh": {
@@ -32,7 +32,7 @@
       "recognitionAdvisoryJump": "跳转到块 {{block}}（第 {{take}} 条配音）",
       "recognitionAdvisoryPartial": "这里只显示了这条配音中的部分词语替换。",
       "recognitionAdvisoryNoExamples": "检查发现了词语替换，但没有可用的示例。",
-      "recognitionAdvisoryLimit": "仅显示存在词语替换的前 {{n}} 条配音。"
+      "recognitionAdvisoryLimit": "另有 {{n}} 条存在词语替换的配音未显示。"
     }
   },
   "es": {
@@ -44,7 +44,7 @@
       "recognitionAdvisoryJump": "Ir al bloque {{block}} (toma {{take}})",
       "recognitionAdvisoryPartial": "Solo se muestran algunas de las sustituciones de esta toma.",
       "recognitionAdvisoryNoExamples": "La comprobación detectó sustituciones, pero no hay ejemplos disponibles.",
-      "recognitionAdvisoryLimit": "Solo se muestran las primeras {{n}} tomas con sustituciones."
+      "recognitionAdvisoryLimit": "Tomas ocultas con sustituciones: {{n}}."
     }
   },
   "pt": {
@@ -56,7 +56,7 @@
       "recognitionAdvisoryJump": "Ir para o bloco {{block}} (tomada {{take}})",
       "recognitionAdvisoryPartial": "Apenas parte das substituições desta tomada é exibida.",
       "recognitionAdvisoryNoExamples": "A verificação apontou substituições, mas não há exemplos disponíveis.",
-      "recognitionAdvisoryLimit": "Apenas as primeiras {{n}} tomadas com substituições são exibidas."
+      "recognitionAdvisoryLimit": "Tomadas ocultas com substituições: {{n}}."
     }
   },
   "fr": {
@@ -68,7 +68,7 @@
       "recognitionAdvisoryJump": "Aller au bloc {{block}} (prise {{take}})",
       "recognitionAdvisoryPartial": "Seule une partie des substitutions de cette prise est affichée.",
       "recognitionAdvisoryNoExamples": "Le contrôle a signalé des substitutions, mais aucun exemple n’est disponible.",
-      "recognitionAdvisoryLimit": "Seules les {{n}} premières prises comportant des substitutions sont affichées."
+      "recognitionAdvisoryLimit": "Prises masquées avec des substitutions : {{n}}."
     }
   }
 }

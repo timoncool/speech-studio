@@ -241,6 +241,7 @@ fn fill_card(card: &mut voice_library::VoiceCard, e: &Value, over: bool) {
 #[cfg(test)]
 mod card_tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn a_download_takes_the_catalogue_and_a_backfill_keeps_what_the_card_says() {
@@ -254,16 +255,240 @@ mod card_tests {
         fill_card(&mut own, &e, false);
         assert_eq!((own.gender.as_str(), own.description.as_str(), own.display.as_str(), own.age.as_str()), ("male", "своё", "Анна Волкова", "child"));
     }
+
+    async fn response_json(response: Response, status: StatusCode) -> Value {
+        assert_eq!(response.status(), status);
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 16).await.unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn filtered_catalog_keeps_snapshot_information_and_backfills_the_whole_batch_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let revision = "a".repeat(40);
+        let entries = json!([
+            {"name":"A", "displayName":"Anna", "gender":"female", "language":"RU", "age_group":"adult",
+             "description":"catalog", "duration_s":12.0, "birth_year":1992},
+            {"name":"B", "displayName":"Bob", "language":"en"}
+        ]);
+        let legacy = voice_library::VoiceCard {
+            source: "russia_voices".into(), description: "mine".into(), gender: "male".into(),
+            birth_year: Some(1980), ..Default::default()
+        };
+        for name in ["A", "B"] {
+            fs::write(path.join(format!("{name}.mp3")), b"audio").unwrap();
+            voice_library::write_card(path, name, &legacy).unwrap();
+        }
+        let mut events = Vec::new();
+        for (keys, reason) in [
+            (["age", "language", "q"], Value::Null),
+            (["age_group", "lang", "query"], json!("revision_unavailable")),
+        ] {
+            let query = std::collections::HashMap::from([
+                (keys[0].into(), "adult".into()), (keys[1].into(), "ru".into()), (keys[2].into(), "ann".into()),
+                ("gender".into(), "female".into()), ("min_duration".into(), "10".into()), ("max_duration".into(), "14".into()),
+            ]);
+            let response = catalog_response(path, &query, || {
+                Ok(json!({"voices":entries, "revision":revision, "fallback_reason":reason}))
+            }, |event| {
+                events.push(event);
+                true
+            });
+            assert_eq!(response_json(response, StatusCode::OK).await, json!({
+                "voices":[entries[0]], "total":2, "shown":1, "revision":revision, "fallback_reason":reason
+            }));
+            assert_eq!(events, [json!({"changed":"voices"})]);
+            let expected = voice_library::VoiceCard {
+                display: "Anna".into(), age: "adult".into(), lang: "ru".into(), duration_s: Some(12.0), ..legacy.clone()
+            };
+            assert_eq!(voice_library::get(path, "A").unwrap().card, expected);
+            assert_eq!(voice_library::get(path, "B").unwrap().card.display, "Bob");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bad_catalog_fails_before_backfill() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        fs::write(path.join("A.mp3"), b"audio").unwrap();
+        let card = voice_library::VoiceCard { source: "russia_voices".into(), ..Default::default() };
+        voice_library::write_card(path, "A", &card).unwrap();
+        for source in [
+            Ok(json!({})), Ok(json!({"voices":{}})), Ok(json!({"voices":[]})),
+            Ok(json!({"voices":[{"name":"A","displayName":"Anna"}, null]})),
+            Err("source unavailable".to_owned()),
+        ] {
+            let response = catalog_response(path, &Default::default(), || source, |_| panic!("unexpected event"));
+            let error = response_json(response, StatusCode::BAD_GATEWAY).await;
+            assert_eq!(error["error"], "catalog_unavailable");
+            assert!(error["detail"].as_str().is_some_and(|s| s.contains("voices") || s == "source unavailable"));
+            assert_eq!(voice_library::get(path, "A").unwrap().card, card);
+        }
+    }
+
+    #[test]
+    fn backfill_skips_unproven_sources_broken_cards_and_installed_snapshots() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        fs::create_dir(path.join(".work")).unwrap();
+        let mut entries = Vec::new();
+        let mut saved = Vec::new();
+        for (name, source) in [
+            ("local", ""), ("mic", "mic"), ("pack", "pack"), ("RU_Female_guess", ""),
+            ("broken", ""), ("old", "russia_voices"), ("installed", "russia_voices"), ("edited", "russia_voices"),
+        ] {
+            entries.push(json!({"name":name, "displayName":"Catalog", "language":"ru"}));
+            fs::write(path.join(format!("{name}.mp3")), b"audio").unwrap();
+            let file = path.join(format!("{name}.json"));
+            if name == "RU_Female_guess" {
+                continue;
+            }
+            if name == "broken" {
+                fs::write(&file, b"{").unwrap();
+            } else {
+                let card = voice_library::VoiceCard {
+                    source: source.into(), source_revision: matches!(name, "old" | "installed").then(|| "b".repeat(40)),
+                    description: "mine".into(), favorite: true, ..Default::default()
+                };
+                voice_library::write_card(path, name, &card).unwrap();
+            }
+            saved.push((file.clone(), fs::read(file).unwrap()));
+            if matches!(name, "installed" | "edited") {
+                let receipt = path.join(format!(".work/{name}.snapshot"));
+                fs::write(&receipt, b"receipt").unwrap();
+                saved.push((receipt, b"receipt".to_vec()));
+            }
+        }
+        backfill_cards(path, &entries, |_| panic!("unexpected event"));
+        for (file, bytes) in saved {
+            assert_eq!(fs::read(&file).unwrap(), bytes, "{}", file.display());
+        }
+        assert!(!path.join("RU_Female_guess.json").exists());
+    }
+
+    #[test]
+    fn invalid_revisions_never_start_a_download_and_mismatch_is_a_json_error() {
+        let dir = tempfile::tempdir().unwrap();
+        for revision in [
+            Value::Null, json!(false), json!(1), json!([]), json!({}), json!(""), json!("main"),
+            json!("a".repeat(39)), json!("f".repeat(41)), json!("g".repeat(40)),
+        ] {
+            let body = json!({"name":"A", "revision":revision});
+            let Json(result) = download_response(dir.path(), &body, |_, _, _, _| panic!("unexpected download"),
+                |_| panic!("unexpected event"));
+            assert_eq!(result, json!({"ok":false, "error":"invalid_revision"}));
+        }
+        let revision = "A1".repeat(20);
+        let body = json!({"name":"A", "revision":revision});
+        let response = download_response(dir.path(), &body, |_, name, required, _| {
+            assert_eq!(name, "A");
+            assert_eq!(required, Some(revision.as_str()));
+            Err("refresh_catalog".into())
+        }, |_| panic!("unexpected event"));
+        assert_eq!(response.0, json!({"ok":false, "error":"refresh_catalog"}));
+        assert_eq!(response.into_response().status(), StatusCode::OK);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn download_uses_one_snapshot_per_install_and_propagates_a_refused_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let revision = "c".repeat(40);
+        let name = "RU_Female_A";
+        let entry = json!({"name":name, "file":"RU_Female_A.mp3", "displayName":"Alex", "language":"EN", "gender":"male"});
+        let audio = entry["file"].as_str().unwrap();
+        let card_file = format!("{name}.json");
+        let mut events = Vec::new();
+        let mut calls = 0;
+        for attempt in 0..3 {
+            let mut body = json!({"name":name});
+            if attempt != 0 {
+                body["revision"] = json!(revision);
+            }
+            if attempt == 2 {
+                let mut edited = voice_library::get(path, name).unwrap().card;
+                edited.display = "My edit".into();
+                voice_library::write_card(path, name, &edited).unwrap();
+                fs::write(path.join("broken.mp3"), b"other").unwrap();
+                fs::write(path.join("broken.json"), b"{").unwrap();
+            }
+            let Json(result) = download_response(path, &body, |dest, requested, required, prepare| {
+                calls += 1;
+                assert_eq!(requested, name);
+                assert_eq!(required, (attempt != 0).then_some(revision.as_str()));
+                let stage = tempfile::tempdir_in(dest).unwrap();
+                fs::write(stage.path().join(audio), revision.as_bytes()).unwrap();
+                prepare(stage.path(), &entry, &revision)?;
+                let card = voice_library::get(stage.path(), name).unwrap().card;
+                assert_eq!(card.source, "russia_voices");
+                assert_eq!(card.source_revision.as_deref(), Some(revision.as_str()));
+                assert_eq!((card.display.as_str(), card.lang.as_str(), card.gender.as_str()), ("Alex", "en", "male"));
+                if attempt == 2 {
+                    return Err("refusing to replace a local voice or its edits".into());
+                }
+                for file in [audio, &card_file] {
+                    fs::rename(stage.path().join(file), dest.join(file)).unwrap();
+                }
+                Ok(())
+            }, |event| {
+                assert_eq!(fs::read(path.join(audio)).unwrap(), revision.as_bytes());
+                assert_eq!(voice_library::get(path, name).unwrap().card.display, "Alex");
+                events.push(event);
+                true
+            });
+            assert_eq!(calls, attempt + 1);
+            if attempt == 2 {
+                assert_eq!(result, json!({"ok":false, "error":"refusing to replace a local voice or its edits"}));
+                assert_eq!(voice_library::get(path, name).unwrap().card.display, "My edit");
+                assert_eq!(events.len(), 2);
+            } else {
+                assert_eq!(result["ok"], true);
+                assert_eq!(result["voices"][0]["card"]["source_revision"], revision);
+                assert_eq!(events, vec![json!({"changed":"voices"}); attempt + 1]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_card_write_failure_stops_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let Json(result) = download_response(dir.path(), &json!({"name":"A"}), |dest, _, _, prepare| {
+            let stage = tempfile::tempdir_in(dest).unwrap();
+            fs::write(stage.path().join("A.mp3"), b"audio").unwrap();
+            fs::create_dir(stage.path().join("A.json")).unwrap();
+            prepare(stage.path(), &json!({"name":"A"}), &"a".repeat(40))?;
+            panic!("a directory cannot be replaced with a card")
+        }, |_| panic!("unexpected event"));
+        assert_eq!(result["ok"], false);
+        assert!(result["error"].as_str().is_some_and(|s| !s.is_empty()));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
 }
 
 /// The voices of the library that came from the catalogue before their cards kept its data get it now.
-fn backfill_cards(voices_dir: &std::path::Path, catalog: &[Value]) {
+fn backfill_cards(voices_dir: &Path, catalog: &[Value], publish: impl FnOnce(Value) -> bool) {
     let mut changed = false;
-    for v in voice_library::list(voices_dir).0 {
-        if !v.card.display.is_empty() {
+    let (voices, broken) = voice_library::list(voices_dir);
+    for (name, err) in broken {
+        tracing::warn!("voices: cannot read the card of {name}: {err}");
+    }
+    for v in voices {
+        if v.card.source != "russia_voices" || v.card.source_revision.is_some() || !v.card.display.is_empty() {
             continue;
         }
         let Some(e) = catalog.iter().find(|e| e["name"] == v.name.as_str()) else { continue };
+        // Even if a local edit removed source_revision, a receipted card belongs to the installed snapshot.
+        let receipt = voices_dir.join(".work").join(format!("{}.snapshot", v.name));
+        match receipt.try_exists() {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(err) => {
+                tracing::warn!("voices: cannot check {}: {err}", receipt.display());
+                continue;
+            }
+        }
         let mut card = v.card.clone();
         fill_card(&mut card, e, false);
         if card != v.card {
@@ -274,7 +499,43 @@ fn backfill_cards(voices_dir: &std::path::Path, catalog: &[Value]) {
         }
     }
     if changed {
-        app::events::publish(json!({ "changed": "voices" }));
+        publish(json!({ "changed": "voices" }));
+    }
+}
+
+fn catalog_response(
+    dir: &Path,
+    q: &std::collections::HashMap<String, String>,
+    load: impl FnOnce() -> Result<Value, String>,
+    publish: impl FnOnce(Value) -> bool,
+) -> Response {
+    let result = load().and_then(|catalog| {
+        let voices = catalog["voices"].as_array().filter(|rows| !rows.is_empty())
+            .ok_or("catalog: expected a non-empty voices array")?;
+        if voices.iter().any(|entry| !entry["name"].as_str().is_some_and(|name| !name.trim().is_empty())) {
+            return Err("catalog: invalid voice name in voices array".into());
+        }
+        backfill_cards(dir, voices, publish);
+        let filter = record::CatalogFilter {
+            gender: q.get("gender").cloned(),
+            age_group: q.get("age").or_else(|| q.get("age_group")).cloned(),
+            language: q.get("language").or_else(|| q.get("lang")).cloned(),
+            query: q.get("q").or_else(|| q.get("query")).cloned(),
+            min_duration: q.get("min_duration").and_then(|s| s.parse().ok()),
+            max_duration: q.get("max_duration").and_then(|s| s.parse().ok()),
+        };
+        let filtered = record::filter_catalog(voices, &filter);
+        Ok(json!({
+            "voices": filtered, "total": voices.len(), "shown": filtered.len(),
+            "revision": catalog["revision"], "fallback_reason": catalog["fallback_reason"]
+        }))
+    });
+    match result {
+        Ok(value) => Json(value).into_response(),
+        Err(e) => {
+            tracing::warn!("voices: catalog unavailable: {e}");
+            (StatusCode::BAD_GATEWAY, Json(json!({ "error": "catalog_unavailable", "detail": e }))).into_response()
+        }
     }
 }
 
@@ -284,31 +545,8 @@ fn backfill_cards(voices_dir: &std::path::Path, catalog: &[Value]) {
 /// max_duration — сервер отдаёт отобранное и сколько всего. Hugging Face не ответил — 502 {error, detail}.
 pub(super) async fn voices_catalog(State(st): State<AppState>, Query(q): Query<std::collections::HashMap<String, String>>) -> Response {
     let dir = st.voices_dir.clone();
-    let got = tokio::task::spawn_blocking(move || {
-        let v = record::catalog()?;
-        backfill_cards(&dir, v["voices"].as_array().map(Vec::as_slice).unwrap_or_default());
-        Ok::<_, String>(v)
-    })
-    .await;
-    match got {
-        Ok(Ok(v)) => {
-            let voices = v["voices"].as_array().cloned().unwrap_or_default();
-            let filter = record::CatalogFilter {
-                gender: q.get("gender").cloned(),
-                age_group: q.get("age").or_else(|| q.get("age_group")).cloned(),
-                language: q.get("language").or_else(|| q.get("lang")).cloned(),
-                query: q.get("q").or_else(|| q.get("query")).cloned(),
-                min_duration: q.get("min_duration").and_then(|s| s.parse().ok()),
-                max_duration: q.get("max_duration").and_then(|s| s.parse().ok()),
-            };
-            let filtered = record::filter_catalog(&voices, &filter);
-            Json(json!({ "voices": filtered, "total": voices.len(), "shown": filtered.len(), "revision": v["revision"].clone() })).into_response()
-        }
-        Ok(Err(e)) => (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({ "error": "catalog_unavailable", "detail": e })),
-        )
-            .into_response(),
+    match tokio::task::spawn_blocking(move || catalog_response(&dir, &q, record::catalog, app::events::publish)).await {
+        Ok(response) => response,
         Err(e) => join_failure(e),
     }
 }
@@ -485,33 +723,46 @@ pub(super) async fn voice_gate_forget(State(st): State<AppState>) -> Response {
     }
 }
 
-/// POST /voices/get {name} — скачать один голос (mp3+txt) из датасета в каталог голосов.
+type PrepareCard = fn(&Path, &Value, &str) -> Result<(), String>;
+
+fn download_response(
+    dir: &Path,
+    body: &Value,
+    fetch: impl FnOnce(&Path, &str, Option<&str>, PrepareCard) -> Result<(), String>,
+    publish: impl FnOnce(Value) -> bool,
+) -> Json<Value> {
+    let Some(name) = body.get("name").and_then(Value::as_str) else {
+        return Json(json!({ "ok": false, "error": t!("voices-bad-name") }));
+    };
+    let required = match body.get("revision") {
+        None => None,
+        Some(Value::String(s)) if s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()) => Some(s.as_str()),
+        Some(_) => return Json(json!({ "ok": false, "error": "invalid_revision" })),
+    };
+    let result = fetch(dir, name, required, |stage, entry, revision| {
+        let name = entry["name"].as_str().ok_or_else(|| t!("voices-bad-name"))?;
+        let mut card = voice_library::VoiceCard {
+            source: "russia_voices".into(),
+            source_revision: Some(revision.to_owned()),
+            ..voice_library::guess_card(name)
+        };
+        fill_card(&mut card, entry, true);
+        voice_library::write_card(stage, name, &card)
+    });
+    if let Err(e) = result {
+        return Json(json!({ "ok": false, "error": e }));
+    }
+    publish(json!({ "changed": "voices" }));
+    Json(json!({ "ok": true, "voices": voice_api::listing(dir)["voices"] }))
+}
+
+/// POST /voices/get {name, revision?} — скачать голос вместе с карточкой из одной ревизии каталога.
 pub(super) async fn voices_get(State(st): State<AppState>, Json(body): Json<Value>) -> Json<Value> {
-    let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let dir = st.voices_dir.clone();
-    let fetch_name = name.clone();
-    let ok = tokio::task::spawn_blocking(move || record::fetch_voice(&dir, &fetch_name)).await;
-    match ok {
-        Ok(Ok(())) => {
-            let base = name.clone();
-            let mut card = voice_library::VoiceCard {
-                source: "russia_voices".into(),
-                ..voice_library::guess_card(&base)
-            };
-            // the dataset's metadata is surer than the guess from the file name (and gives the language, so «auto»
-            // recognition routes the reference right away)
-            if let Ok(cat) = record::catalog() {
-                if let Some(e) = cat["voices"].as_array().into_iter().flatten().find(|e| e["name"] == name.as_str()) {
-                    fill_card(&mut card, e, true);
-                }
-            }
-            if let Err(e) = voice_library::write_card(&st.voices_dir, &base, &card) {
-                return Json(json!({ "ok": false, "error": e }));
-            }
-            app::events::publish(json!({ "changed": "voices" }));
-            Json(json!({ "ok": true, "voices": voice_api::listing(&st.voices_dir)["voices"] }))
-        }
-        Ok(Err(e)) => Json(json!({ "ok": false, "error": e })),
+    match tokio::task::spawn_blocking(move || {
+        download_response(&dir, &body, record::fetch_voice_snapshot, app::events::publish)
+    }).await {
+        Ok(response) => response,
         Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
     }
 }

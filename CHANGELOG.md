@@ -8,6 +8,10 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Transcripts.** Chinese and Japanese words no longer have artificial gaps between them. Splitting and rejoining a line preserves spacing in mixed-language text and decimal numbers.
+- **Drama 3 status.** A line containing only stage directions or pauses no longer appears to be waiting for speech. Recorded and approved takes keep their existing status.
+- **macOS setup.** The video download tools now use the correct package size and Deno checksum.
+- **Voice library.** Browsing the catalogue leaves local voice cards alone. If the catalogue changed after you selected a voice, downloads that specify the previous revision ask you to refresh.
 - **Assistant privacy.** The built-in chat can no longer create or replace your API key, even in a batch of actions. You can still create one in Settings.
 - **Project saves.** The project revision now travels with the project and survives a restart. If the project changes during a read or a client tries to replace it using an old revision, Speech Studio asks the client to reload.
 - **Voice samples.** Speech Studio can split timed Chinese, Japanese and Korean references at sentence endings without cutting through overlapping words. The selected clip includes only as much silence as the time limit allows.

@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Eye, EyeOff, Merge, Pencil, Play } from "lucide-react";
-import { clock, speakerColor, type ListenLine, type Token } from "../../lib/listen";
+import { clock, speakerColor, transcriptParts, type ListenLine, type Token } from "../../lib/listen";
 import { named } from "../../lib/a11y";
 import { Tip } from "../Hint";
 
@@ -21,6 +21,7 @@ const Row = memo(function Row({ line, index, first, speakers, active, selected, 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(line.text);
   const color = speakerColor(line.speaker);
+  const parts = useMemo(() => transcriptParts(line), [line]);
   if (line.hidden) {
     return (
       <li data-mcp-row={`line ${index + 1} hidden: ${line.text.slice(0, 60)}`} className="flex items-center gap-3 px-3 py-1.5 rounded-lg border border-dashed border-[var(--color-border)] text-[12px] text-[var(--color-muted)]">
@@ -53,15 +54,15 @@ const Row = memo(function Row({ line, index, first, speakers, active, selected, 
           className="col-span-2 order-last sm:col-span-1 sm:order-none w-full bg-[var(--color-surface-2)] border border-[var(--color-accent)] rounded-md px-2 py-1 text-[14px] leading-relaxed focus:outline-none resize-y" />
       ) : (
         <p className="col-span-2 order-last sm:col-span-1 sm:order-none text-[14px] leading-relaxed select-none" onDoubleClick={() => { setDraft(line.text); setEditing(true); }}>
-          {line.words.map((w, wi) => {
+          {parts.length === 0 ? line.text : parts.map(({ before, text }, wi) => {
             const i = first + wi;
             const sel = selected && i >= selected[0] && i <= selected[1];
             const cls = [
-              "rounded-[3px] px-[1px] cursor-text transition-colors",
+              "rounded-[3px] cursor-text transition-colors",
               i === active ? "bg-[var(--color-accent)] text-[var(--color-on-accent)]" : sel ? "bg-[color-mix(in_oklab,var(--color-accent)_28%,transparent)]" : current.has(i) ? "bg-[color-mix(in_oklab,var(--color-warn)_45%,transparent)]" : matches.has(i) ? "bg-[color-mix(in_oklab,var(--color-warn)_20%,transparent)]" : "",
-              w.cut ? "line-through text-[var(--color-muted)] decoration-[var(--color-warn)] decoration-2" : "",
+              line.words[wi].cut ? "line-through text-[var(--color-muted)] decoration-[var(--color-warn)] decoration-2" : "",
             ].join(" ");
-            return <span key={wi}><span data-token={i} className={cls}>{w.text}</span>{" "}</span>;
+            return <span key={wi}>{before}<span data-token={i} className={cls}>{text}</span></span>;
           })}
         </p>
       )}

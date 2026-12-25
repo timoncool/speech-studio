@@ -117,12 +117,50 @@ export function cutSeconds(lines: ListenLine[]): number {
   return lines.reduce((s, l) => s + l.words.filter((w) => w.cut).reduce((x, w) => x + Math.max(0, w.end - w.start), 0), 0);
 }
 
-const joined = (words: ListenWord[]) => words.map((w) => w.text.trim()).filter(Boolean).join(" ");
+const compactEnd = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー、。，！？：；「」『』（）【】《》]$/u;
+const compactStart = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー、。，！？：；「」『』（）【】《》]/u;
 
-function freshId(lines: ListenLine[]): string {
+function separator(left: string, right: string, spaced?: boolean): string {
+  if (!left || !right || /^[\p{Pe}\p{Pf},.!?:;…%。，、！？：；]/u.test(right) || /[\p{Ps}\p{Pi}]$/u.test(left)) return "";
+  const compactLeft = compactEnd.test(left);
+  const compactRight = compactStart.test(right);
+  if (compactLeft && compactRight) return "";
+  if (spaced !== undefined) return spaced ? " " : "";
+  if (/\p{Nd}[.,]$/u.test(left) && /^\p{Nd}/u.test(right)) return "";
+  return compactLeft || compactRight ? "" : " ";
+}
+
+export function transcriptParts(line: ListenLine) {
+  const source = line.text.trim();
+  let offset = 0;
+  const parts = line.words.map(word => {
+    const text = word.text.trim();
+    if (!text || offset < 0) return { text, before: "" };
+    const start = offset;
+    while (offset < source.length && /\s/u.test(source[offset])) offset++;
+    const before = offset > start ? " " : "";
+    offset = source.startsWith(text, offset) ? offset + text.length : -1;
+    return { text, before };
+  });
+  // Only trust source boundaries when the entire sequence matches in order.
+  const aligned = offset === source.length;
+  let previous = "";
+  for (const part of parts) {
+    if (!part.text) continue;
+    part.before = separator(previous, part.text, aligned ? Boolean(part.before) : undefined);
+    previous = part.text;
+  }
+  return parts;
+}
+
+function joined(parts: ReturnType<typeof transcriptParts>): string {
+  return parts.map(part => part.before + part.text).join("").trim();
+}
+
+function freshId(lines: ListenLine[], suffix: string): string {
   let n = lines.length;
-  while (lines.some((l) => l.id === `l${n}`)) n += 1;
-  return `l${n}`;
+  while (lines.some((l) => l.id === `l${n}${suffix}`)) n += 1;
+  return `l${n}${suffix}`;
 }
 
 /** The line cut in two before word `at`; both halves keep the speaker and the times of their words. */
@@ -131,8 +169,13 @@ export function splitLine(lines: ListenLine[], line: number, at: number): Listen
   if (!l || at <= 0 || at >= l.words.length) return lines;
   const head = l.words.slice(0, at);
   const tail = l.words.slice(at);
-  const first = { ...l, words: head, text: joined(head), end: head[head.length - 1].end };
-  const second = { ...l, id: freshId(lines), words: tail, text: joined(tail), start: tail[0].start };
+  const parts = transcriptParts(l);
+  const first = { ...l, words: head, text: joined(parts.slice(0, at)), end: head[head.length - 1].end };
+  const text = joined(parts.slice(at));
+  // Each edit clones the project. Only the new line's opaque ID can retain an exceptional seam without changing text or words.
+  const before = parts[at].before;
+  const suffix = before === separator(first.text, text) ? "" : before ? "-space" : "-tight";
+  const second = { ...l, id: freshId(lines, suffix), words: tail, text, start: tail[0].start };
   return [...lines.slice(0, line), first, second, ...lines.slice(line + 1)];
 }
 
@@ -142,7 +185,12 @@ export function mergeNext(lines: ListenLine[], line: number): ListenLine[] {
   const b = lines[line + 1];
   if (!a || !b) return lines;
   const words = [...a.words, ...b.words];
-  const merged = { ...a, words, text: joined(words) || `${a.text} ${b.text}`.trim(), end: Math.max(a.end, b.end), approx: a.approx || b.approx, flag: null, evidence: null };
+  const left = joined(transcriptParts(a)) || a.text.trim();
+  const right = joined(transcriptParts(b)) || b.text.trim();
+  const seam = /^l\d+-(space|tight)$/.exec(b.id);
+  const spaced = seam ? seam[1] === "space" : undefined;
+  const text = left + separator(left, right, spaced) + right;
+  const merged = { ...a, words, text, end: Math.max(a.end, b.end), approx: a.approx || b.approx, flag: null, evidence: null };
   return [...lines.slice(0, line), merged, ...lines.slice(line + 2)];
 }
 

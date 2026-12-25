@@ -1014,11 +1014,42 @@ pub fn reset_moved_checks(project: &mut SpeechProject, was: &SpeechProject) {
     }
 }
 
+pub fn silent_for(project: &SpeechProject, b: &Block) -> bool {
+    if says_nothing(&b.text) {
+        return true;
+    }
+    let engine = project.engine_of(b);
+    if engine != crate::engines::models::DRAMA_TTS {
+        return false;
+    }
+    // A recording or an approved take can carry sound even when Drama would have nothing to synthesize.
+    if active_take(b).is_some_and(|take| take.source == "own" || b.review == "approved") {
+        return false;
+    }
+    let speech = super::text::projected_speech(&b.text, project.lang_of(b), engine, false);
+    says_nothing(&speech)
+}
+
+pub fn status_for(project: &SpeechProject, b: &Block, key: &str) -> &'static str {
+    if b.hidden || silent_for(project, b) {
+        return "skipped";
+    }
+    take_status(b, key)
+}
+
 pub fn status(b: &Block, key: &str) -> &'static str {
     if says_nothing(&b.text) || b.hidden {
         return "skipped";
     }
-    let active = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n));
+    take_status(b, key)
+}
+
+fn active_take(b: &Block) -> Option<&Take> {
+    b.active.and_then(|n| b.takes.iter().find(|t| t.n == n))
+}
+
+fn take_status(b: &Block, key: &str) -> &'static str {
+    let active = active_take(b);
     // A take the person listened to and approved is the block's voice: the check and the text having changed since do
     // not take it away — the approval is the reader's decision, and that take is what they want exported.
     if b.review == "approved" && active.is_some() {
@@ -1093,9 +1124,12 @@ pub fn with_status(project: &SpeechProject, keys: &BTreeMap<String, String>) -> 
         .blocks()
         .map(|b| {
             let key = keys.get(&b.id).cloned().unwrap_or_default();
-            let mut entry = json!({ "state": status(b, &key), "key": key });
-            if let Some(fit) = fit_forecast(project, b) {
-                entry["fit"] = json!(fit);
+            let state = status_for(project, b, &key);
+            let mut entry = json!({ "state": state, "key": key });
+            if state != "skipped" {
+                if let Some(fit) = fit_forecast(project, b) {
+                    entry["fit"] = json!(fit);
+                }
             }
             (b.id.clone(), entry)
         })

@@ -8,6 +8,8 @@ mod corpus;
 mod creation;
 mod director;
 mod director_api;
+#[cfg(test)]
+mod drama_remarks_tests;
 mod floor;
 mod jobs;
 mod live;

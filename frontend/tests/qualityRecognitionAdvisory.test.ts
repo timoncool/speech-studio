@@ -1,8 +1,10 @@
 import { createInstance } from "i18next";
 import { act, createElement, type ComponentType } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Block, QcCheck, QualityReport as Report, SpeechProject, WordOp } from "../src/lib/speech";
+import { bundles, LANGS } from "../src/locales/additions";
 
 const requests = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), send: vi.fn(), follow: vi.fn() }));
 vi.mock("../src/lib/api", () => ({ getCoded: requests.get, postCoded: requests.post, sendCoded: requests.send }));
@@ -16,7 +18,6 @@ await i18n.init({
     zh: { translation: { quality: { recognitionAdvisory: "替换", recognitionAdvisoryJump: "第{{block}}段，第{{take}}次" } } },
   },
 });
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: i18n.t, i18n }) }));
 
 function activity() {
   const listeners = new Set<() => void>();
@@ -77,9 +78,14 @@ describe("saved recognition substitutions in the quality report", () => {
   let container: HTMLElement;
   let props: Props;
   let store: ReturnType<typeof activity>;
+  const renderReport = async (reportProps: Props, instance = i18n) => {
+    await act(async () => {
+      root.render(createElement(I18nextProvider, { i18n: instance }, createElement(QualityReport, reportProps)));
+    });
+  };
   const render = async (changes: Partial<Props> = {}) => {
     props = { ...props, ...changes };
-    await act(async () => { root.render(createElement(QualityReport, props)); });
+    await renderReport(props);
   };
   const toggle = () => container.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
   const panel = () => document.getElementById(toggle().getAttribute("aria-controls")!)!;
@@ -109,7 +115,7 @@ describe("saved recognition substitutions in the quality report", () => {
 
   it("keeps the old call usable and distinguishes missing confirmation from no substitutions", async () => {
     const { pid, blocks, onClose, onChanged, onJump } = props;
-    await act(async () => { root.render(createElement(QualityReport, { pid, blocks, onClose, onChanged, onJump })); });
+    await renderReport({ pid, blocks, onClose, onChanged, onJump });
     expect(toggle()).toBeNull();
     expect(container.textContent).toContain("quality.allPassed");
     await render({ diagnosticStatus: undefined });
@@ -200,6 +206,37 @@ describe("saved recognition substitutions in the quality report", () => {
     expect(panel().textContent).not.toMatch(/skip|尾|\uFFFD/);
     expect(panel().textContent?.match(/Only part/g)).toHaveLength(2);
     expect(blocks).toEqual(original);
+  });
+
+  it.each(LANGS)("reports only omitted eligible takes in the assembled %s catalog", async (lang) => {
+    const localized = createInstance();
+    await localized.init({
+      lng: lang, fallbackLng: false, defaultNS: "t",
+      resources: { [lang]: { t: bundles[lang] } },
+    });
+    const eligible = Array.from({ length: 23 }, (_, index) => block(String(index), { substituted: 2 }));
+    const excluded = [
+      { ...block("hidden"), hidden: true }, block("failed", { passed: false }), block("unchanged", { substituted: 0 }),
+    ];
+    for (const [count, omitted] of [[20, 0], [21, 1], [23, 3]]) {
+      const blocks = [...eligible.slice(0, 20), ...excluded, ...eligible.slice(20, count)];
+      await renderReport({ ...props, blocks, diagnosticStatus: ready(blocks) }, localized);
+      if (count === 20) await click(toggle());
+      expect(jumps()).toHaveLength(20);
+      const expected = {
+        en: `Hidden takes with substitutions: ${omitted}.`,
+        ru: `Скрыто дублей с заменами: ${omitted}.`,
+        zh: `另有 ${omitted} 条存在词语替换的配音未显示。`,
+        es: `Tomas ocultas con sustituciones: ${omitted}.`,
+        pt: `Tomadas ocultas com substituições: ${omitted}.`,
+        fr: `Prises masquées avec des substitutions : ${omitted}.`,
+      }[lang];
+      const notices = Array.from(panel().querySelectorAll("ul ~ p"), (node) => node.textContent);
+      expect.soft(notices, `${count} eligible takes`).toEqual(omitted ? [expected] : []);
+    }
+    expect(requests.get.mock.calls).toEqual([["/projects/book/quality"]]);
+    expect(requests.post).not.toHaveBeenCalled();
+    expect(requests.send).not.toHaveBeenCalled();
   });
 
   it("drops stale words on activity, failed reads, revision changes and reconnection; checks again at click", async () => {

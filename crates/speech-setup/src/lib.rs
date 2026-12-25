@@ -33,6 +33,7 @@ extern crate speech_i18n;
 pub mod build;
 mod installed;
 mod selection;
+mod ytdlp;
 pub use installed::component_status;
 pub use selection::component_selection;
 
@@ -323,12 +324,6 @@ mod platform {
     // onnxruntime_providers_cuda.dll (сборка cuda13) грузит именно cufft64_12.dll — без него CUDA-EP не
     // грузится («CUDA not enabled»). cuFFT сохраняет soname 12 даже в CUDA 13. Извлекается как *.dll плоско.
     const REDIST_CUFFT: &str = "https://developer.download.nvidia.com/compute/cuda/redist/libcufft/windows-x86_64/libcufft-windows-x86_64-12.4.0.43-archive.zip";
-    // GitHub: yt-dlp 2026.12.06 (yt-dlp/yt-dlp, SHA-256 из SHA2-256SUMS релиза) — загрузка видео по ссылке. Это опора:
-    // более свежие версии ставит рядом ytdlp::update, при их провале работает эта.
-    const GH_YTDLP: &str = "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp.exe";
-    // GitHub: deno v2.9.9 (denoland/deno) — JS-рантайм, без которого yt-dlp не решает задачи YouTube (yt-dlp-ejs уже внутри
-    // yt-dlp.exe; вики yt-dlp EJS: deno не ниже 2.3.0).
-    const GH_DENO: &str = "https://github.com/denoland/deno/releases/download/v2.9.9/deno-x86_64-pc-windows-msvc.zip";
     // audiocpp_server (timoncool/audio.cpp, branch studio; acpp_server::asset): Higgs, CrisperWhisper and Nemotron. One
     // archive a build: the program with the VC++ runtime and vcomp140; the CUDA builds take cuBLAS and cuFFT from
     // cuda-runtime (CUDA 13) or cuda12-runtime (CUDA 12.9).
@@ -516,17 +511,7 @@ mod platform {
         markers: &[Marker { rel: "tools/ffmpeg/ffmpeg.exe", expect: 0 }, Marker { rel: "tools/ffmpeg/ffprobe.exe", expect: 0 }],
     };
 
-    pub const YTDLP: Parts = Parts {
-        size: 67_994_779,
-        files: &[
-            FileSpec { url: GH_YTDLP, dest_rel: "tools/yt-dlp/yt-dlp.exe", size: 23_634_477, sha256: "ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5", extract: Extract::None },
-            FileSpec { url: GH_DENO, dest_rel: "tools/yt-dlp/_deno.zip", size: 44_360_302, sha256: "efdeb5d780faba02b4af2dddaaae6b360c188f97f0e43774df56e0240b7aeade", extract: Extract::Flat },
-        ],
-        markers: &[
-            Marker { rel: "tools/yt-dlp/yt-dlp.exe", expect: 23_634_477 },
-            Marker { rel: "tools/yt-dlp/deno.exe", expect: 0 },
-        ],
-    };
+    pub const YTDLP: Parts = super::ytdlp::WINDOWS;
 
     pub const CUDA_RUNTIME: Parts = Parts {
         size: 585_648_133,
@@ -749,17 +734,7 @@ mod platform {
         markers: &[Marker { rel: "tools/ffmpeg/ffmpeg", expect: 0 }, Marker { rel: "tools/ffmpeg/ffprobe", expect: 0 }],
     };
 
-    pub const YTDLP: Parts = Parts {
-        size: 84_280_979,
-        files: &[
-            FileSpec { url: "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_linux", dest_rel: "tools/yt-dlp/yt-dlp", size: 41_146_552, sha256: "babeaad74de6d6457ea026b3934fff8de57e0d65a353d93895957af07c427046", extract: Extract::None },
-            FileSpec { url: "https://github.com/denoland/deno/releases/download/v2.9.9/deno-x86_64-unknown-linux-gnu.zip", dest_rel: "tools/yt-dlp/_deno.zip", size: 43_134_427, sha256: "96d071a7efe3104f3aab665ea4cfd7be8268a9b0e1ecdb4648b0108da91dd909", extract: Extract::Flat },
-        ],
-        markers: &[
-            Marker { rel: "tools/yt-dlp/yt-dlp", expect: 41_146_552 },
-            Marker { rel: "tools/yt-dlp/deno", expect: 0 },
-        ],
-    };
+    pub const YTDLP: Parts = super::ytdlp::LINUX;
 
     // Колёса manylinux тех же версий, что win_amd64 (cudart 13.4.92, cuBLAS 13.8.0.4, cuFFT 12.4.0.43) и cuRAND
     // 10.4.4.72 (CUDA 13.4 Update 2): CUDA-провайдер onnxruntime на Linux связан с libcurand.so.10.
@@ -893,17 +868,7 @@ mod platform {
         markers: &[Marker { rel: "tools/ffmpeg/ffmpeg", expect: 66_332_880 }, Marker { rel: "tools/ffmpeg/ffprobe", expect: 66_158_064 }],
     };
 
-    pub const YTDLP: Parts = Parts {
-        size: 77_251_359,
-        files: &[
-            FileSpec { url: "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_macos", dest_rel: "tools/yt-dlp/yt-dlp", size: 37_491_008, sha256: "4cc85940e10e5d7f8705d1461dba87fda6d9f703fc3ea3de978349c4492c1417", extract: Extract::None },
-            FileSpec { url: "https://github.com/denoland/deno/releases/download/v2.9.9/deno-aarch64-apple-darwin.zip", dest_rel: "tools/yt-dlp/_deno.zip", size: 39_730_351, sha256: "09a92f9c78ae8f6215631156dd5585f038aa81f9e20d185d76f8a7dcfe925e17f", extract: Extract::Flat },
-        ],
-        markers: &[
-            Marker { rel: "tools/yt-dlp/yt-dlp", expect: 37_491_008 },
-            Marker { rel: "tools/yt-dlp/deno", expect: 0 },
-        ],
-    };
+    pub const YTDLP: Parts = super::ytdlp::MACOS;
 }
 
 // Страница драйверов NVIDIA (кнопка «Открыть сайт» — драйвер DLL-кой не ставится).

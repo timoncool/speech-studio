@@ -123,6 +123,9 @@ macro_rules! t {
 }
 
 #[cfg(test)]
+mod reference_asr_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
