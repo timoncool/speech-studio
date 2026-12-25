@@ -240,8 +240,50 @@ pub fn apply_environment(layout: &Layout) -> Result<(), String> {
             layout.state_root.join("webview-data"),
         );
     }
+    #[cfg(target_os = "linux")]
+    if let Err(e) = pin_gstreamer_plugins(&layout.state_root) {
+        eprintln!("[ERROR] реестр GStreamer будет пересобираться при каждом запуске, первый звук придёт с задержкой около 5 с: {e}");
+    }
     Ok(())
 }
+
+/// Реестр GStreamer узнаёт плагин по пути файла, а AppImage при каждом запуске монтируется в новый `/tmp/.mount_*`:
+/// все плагины выглядят новыми, и WebKit пересобирает реестр (около 5 с) при первом звуке. Симлинк на APPDIR с
+/// постоянным путём и свой файл реестра оставляют реестр действительным между запусками. Плагины грузятся через
+/// ссылку на весь APPDIR, а не на их каталог: их RUNPATH `$ORIGIN/..` должен остаться внутри дерева AppImage.
+#[cfg(target_os = "linux")]
+fn pin_gstreamer_plugins(state_root: &Path) -> Result<(), String> {
+    let Some(appdir) = std::env::var_os("APPDIR").map(PathBuf::from) else {
+        return Ok(());
+    };
+    let dir = state_root.join("gstreamer");
+    let plugins = pin_appdir_link(&appdir, &dir)?;
+    std::env::set_var("GST_PLUGIN_PATH_1_0", &plugins);
+    std::env::set_var("GST_PLUGIN_SYSTEM_PATH_1_0", &plugins);
+    std::env::set_var("GST_REGISTRY_1_0", dir.join("registry.bin"));
+    Ok(())
+}
+
+/// Каталог плагинов под `<dir>/appdir`, который указывает на `appdir`; ссылка каждый раз перекладывается на текущую
+/// точку монтирования. Берётся из APPDIR, не из GST_PLUGIN_PATH_1_0: после первого вызова переменная уже указывает на ссылку.
+#[cfg(target_os = "linux")]
+fn pin_appdir_link(appdir: &Path, dir: &Path) -> Result<PathBuf, String> {
+    let bundled = appdir.join(GSTREAMER_PLUGINS);
+    if !bundled.is_dir() {
+        return Err(format!("{}: нет каталога плагинов", bundled.display()));
+    }
+    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let link = dir.join("appdir");
+    if fs::symlink_metadata(&link).is_ok() {
+        fs::remove_file(&link).map_err(|e| format!("{}: {e}", link.display()))?;
+    }
+    std::os::unix::fs::symlink(appdir, &link)
+        .map_err(|e| format!("{} -> {}: {e}", link.display(), appdir.display()))?;
+    Ok(link.join(GSTREAMER_PLUGINS))
+}
+
+#[cfg(target_os = "linux")]
+const GSTREAMER_PLUGINS: &str = "usr/lib/gstreamer-1.0";
 
 /// Фатальная ошибка старта: окно Tauri ещё не создано, поэтому системный MessageBox.
 #[cfg(windows)]
@@ -277,6 +319,25 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn plugin_link_keeps_its_path_when_the_mount_moves() {
+        let base = scratch("gst-link");
+        let dir = base.join("state").join("gstreamer");
+        let mut seen = Vec::new();
+        for mount in ["mount-a", "mount-b", "mount-b"] {
+            let appdir = base.join(mount);
+            fs::create_dir_all(appdir.join(GSTREAMER_PLUGINS)).unwrap();
+            let plugins = pin_appdir_link(&appdir, &dir).unwrap();
+            assert_eq!(fs::read_link(dir.join("appdir")).unwrap(), appdir);
+            assert!(plugins.is_dir());
+            seen.push(plugins);
+        }
+        assert!(seen.iter().all(|p| *p == seen[0]));
+        assert!(pin_appdir_link(&base.join("gone"), &dir).is_err());
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
