@@ -1,12 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CheckCircle2, Loader2, ScanSearch, Wrench, X } from "lucide-react";
-import { speechApi, type Block, type QualityLight, type QualityReport as Report } from "../../lib/speech";
+import { speechApi, type Block, type QualityLight, type QualityReport as Report, type SpeechProject } from "../../lib/speech";
 import { followJob } from "../../lib/followJob";
 import { errorText } from "../../lib/voices";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
 import HeardDiff from "./HeardDiff";
+import RecognitionAdvisory, { type DiagnosticActivity } from "./RecognitionAdvisory";
 import { Tip } from "../Hint";
 
 const LIGHT_COLOR: Record<QualityLight, string> = { green: "var(--color-good)", amber: "var(--color-warn)", red: "var(--color-bad)", none: "var(--color-muted)" };
@@ -28,15 +29,36 @@ export function QualityButton({ pid, version, onOpen }: { pid: string; version: 
   );
 }
 
+type QualityReportProps = {
+  pid: string;
+  blocks: Block[];
+  onJump: (id: string) => void;
+  onChanged: () => void;
+  onClose: () => void;
+  diagnosticStatus?: SpeechProject["status"];
+  diagnosticActivity?: DiagnosticActivity;
+  isDiagnosticCurrent?: () => boolean;
+};
+
 /** How the voicing sounds by the check of its takes: the light, what is not checked yet (checked on a click), and the
  * failed takes, the worst first, with what the text says and what was heard; a click goes to the block. */
-export default function QualityReport({ pid, blocks, onJump, onChanged, onClose }: { pid: string; blocks: Block[]; onJump: (id: string) => void; onChanged: () => void; onClose: () => void }) {
+export default function QualityReport({ pid, blocks, onJump, onChanged, onClose, diagnosticStatus, diagnosticActivity, isDiagnosticCurrent }: QualityReportProps) {
   const { t } = useTranslation();
   const [r, setR] = useState<Report | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
   const [fixing, setFixing] = useState<string | null>(null);
   const [fixed, setFixed] = useState<Record<string, string>>({});
+  const [invalidatedStatus, setInvalidatedStatus] = useState<SpeechProject["status"]>();
+  const lastStatus = useRef(diagnosticStatus);
+  useLayoutEffect(() => {
+    if (diagnosticStatus) lastStatus.current = diagnosticStatus;
+  }, [diagnosticStatus]);
+  // Reloading the verdict does not confirm the project's takes. Wait for a new status from the editor.
+  const changed = () => {
+    setInvalidatedStatus(lastStatus.current);
+    onChanged();
+  };
   useEscapeLayer(() => { if (!checking) onClose(); });
   const load = () => speechApi.quality(pid).then(setR, (e: unknown) => setError(errorText(e)));
   useEffect(() => { speechApi.quality(pid).then(setR, (e: unknown) => setError(errorText(e))); }, [pid]);
@@ -45,9 +67,9 @@ export default function QualityReport({ pid, blocks, onJump, onChanged, onClose 
     setError(null);
     try {
       await followJob((await speechApi.check(pid)).job_id, "synth");
-      onChanged();
+      changed();
       await load();
-    } catch (e) { setError(errorText(e)); } finally { setChecking(false); }
+    } catch (e) { setInvalidatedStatus(lastStatus.current); setError(errorText(e)); } finally { setChecking(false); }
   };
   const fix = async (ids: string[]) => {
     setChecking(true);
@@ -57,10 +79,10 @@ export default function QualityReport({ pid, blocks, onJump, onChanged, onClose 
         setFixing(id);
         const r = (await followJob((await speechApi.fix(pid, id)).job_id, "synth")) as { mode: string; passed: boolean; sentences: number[]; cuts: number };
         setFixed((all) => ({ ...all, [id]: r.passed ? t(`quality.fixed_${r.mode === "whole" ? "whole" : "patch"}`, { sentences: r.sentences.join(", "), cuts: r.cuts }) : t("quality.fixFailed") }));
-        onChanged();
+        changed();
       }
       await load();
-    } catch (e) { setError(errorText(e)); } finally { setFixing(null); setChecking(false); }
+    } catch (e) { setInvalidatedStatus(lastStatus.current); setError(errorText(e)); } finally { setFixing(null); setChecking(false); }
   };
   const number = (id: string) => blocks.findIndex((b) => b.id === id) + 1;
   return (
@@ -118,6 +140,10 @@ export default function QualityReport({ pid, blocks, onJump, onChanged, onClose 
                   </li>
                 ))}
               </ul>
+              <RecognitionAdvisory key={pid} blocks={blocks}
+                status={checking || diagnosticStatus === invalidatedStatus ? undefined : diagnosticStatus}
+                activity={diagnosticActivity} isCurrent={isDiagnosticCurrent}
+                onJump={(id) => { onJump(id); onClose(); }} />
             </>
           )}
         </div>
