@@ -420,6 +420,17 @@ fn sync_autostart(app: &tauri::AppHandle, repo_root: &std::path::Path) {
     }
 }
 
+/// The bundled WebKitGTK is GTK3: on native Wayland it paints a fractional output scale at the next whole number and
+/// scrolls a long list at about a third of the speed it has under XWayland. An explicit `GDK_BACKEND` is the user's
+/// choice and stays. Must run before GTK starts.
+#[cfg(target_os = "linux")]
+fn prefer_x11_on_wayland() {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() && std::env::var_os("DISPLAY").is_some() && std::env::var_os("GDK_BACKEND").is_none() {
+        std::env::set_var("GDK_BACKEND", "x11");
+        eprintln!("[INFO] Wayland session: GTK runs through XWayland (set GDK_BACKEND=wayland to keep native Wayland)");
+    }
+}
+
 pub fn run() {
     // Что бы ни завершило процесс — окно, диспетчер задач, taskkill, падение, — llama-server,
     // bs_roformer-cli, whisper и ffmpeg уходят вместе с ним.
@@ -429,6 +440,8 @@ pub fn run() {
     #[cfg(windows)]
     hide_console_window();
     speech_server::diagnostics::init_logging();
+    #[cfg(target_os = "linux")]
+    prefer_x11_on_wayland();
     let placed = match layout::resolve().and_then(|l| layout::apply_environment(&l).map(|_| l)) {
         Ok(l) => l,
         Err(e) => layout::fatal(&e),
