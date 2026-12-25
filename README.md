@@ -65,6 +65,7 @@ Examples of every engine and voice, with Russian stress before and after, are on
 **Voices and engines**
 
 - **Six local engines** — [Higgs Audio v3](https://huggingface.co/bosonai) (cloning, emotions and sounds), **Fish Audio Drama 3** (the strongest open voice; the whole model on a 24 GB card, from 6 GB with its experts in RAM), **Audio8 TTS** (natural speech in 23 languages, cloning or the model's own voice), **Supertonic 3** (fast, ten built-in voices), **Qwen3-TTS 1.7B** (nine built-in voices, cloning, an instruction per block) and **Qwen3-TTS with Russian stress**, siriusfreak's LoRA applied at run time.
+- **Smoother transitions in Drama 3** let a block follow the previous active take. Compare a candidate with its neighbors before accepting it, or enable the link in block settings. After a narrator change, voice the preceding block first.
 - **Engine per character and per block** over the project's own; an engine that can't speak the voice in use says which of its voices it takes.
 - **Voice library** — a voice pack in one click, 743 Russian voices from the cloud catalogue, recording from the microphone, import of files and ZIPs, photo, gender, age, language, tags and consent; the reference transcript is recognised once and kept.
 - **Clean a reference** — Mel-Band Roformer takes the voice from music, **DPDFNet** takes noise away with a strength control so speech stays alive; the original is kept.
@@ -200,6 +201,12 @@ On an NVIDIA machine the only thing you install by hand is a recent **[NVIDIA dr
 
 What changed and when is in [CHANGELOG.md](CHANGELOG.md), and the sparkles button at the top of the app shows it. Rules for contributors and coding agents: [AGENTS.md](AGENTS.md).
 
+## Custom Higgs voices
+
+In **Settings → Models → Voice · TTS**, [merge a voice LoRA into Higgs](docs/CUSTOM-VOICE-LORA.md) using Q8_0, Q6_K or Q4_K_M. Track or cancel the merge, then select the finished model when ready. The offline `voice-merge` command and MCP `higgs_lora_merge` are also available.
+
+Agents can use [the MCP guide](docs/CUSTOM-VOICE-LORA.md#agent-control) via `studio://guide/higgs-lora`.
+
 ## Everything the app downloads
 
 The first-run panel fetches all of this with a button. Behind a proxy, or where Hugging Face is blocked, set the proxy in Settings → **Network**. You can also download the direct files yourself, put them where the last column says, counted from the app folder, and press **Import from folder**; archive components the app downloads itself. Every file is checked against its pinned SHA-256 before it is used. Sizes and hashes come from the app's manifest, `crates/speech-server/src/setup.rs`, and the pins of the shared crates it names, and this table is checked against them. The table lists the Windows files: an NVIDIA card CUDA 13 runs on takes the CUDA 13 builds, an older NVIDIA card or driver the CUDA 12.9 ones, an AMD or Intel card the Vulkan ones, a computer without a card the CPU ones; a stage set to another device in Settings → Models takes that device's build. On Linux and macOS the app downloads the builds of the same components for that system.
@@ -328,7 +335,7 @@ The .dmg for macOS 13 or newer on Apple silicon is **experimental** too: the mac
 
 ## Anonymous statistics and news
 
-The app asks the author's server for news at start and then every hour; the request carries no id. The first-run screen has a checkbox **Send anonymous usage statistics**, checked by default; the same switch is in Settings, next to **What is sent**. While it is checked, the app sends the day's report: a random install id made on this computer, the app version, the OS, the window language, the graphics card as vendor, a video memory bucket and whether CUDA works, how many tasks finished, failed or were cancelled, the models each stage ran on, the seconds of speech the local engines voiced and the seconds they worked for them, and why a task failed as one line with paths, names and quoted text removed (for a failed download, the component and the site it came from). Never: texts, recordings, voices, file names or anything personal. `DO_NOT_TRACK=1` or `STUDIO_TELEMETRY=0` turns statistics off entirely.
+External news and anonymous statistics are separate choices in Settings. Both start off, including on the first upgrade from a version with a single consent setting. Bundled news stays available. You can also select **Send anonymous usage statistics** on first launch and review **What is sent** in Settings. While it is checked, the app sends the day's report: a random install id made on this computer, the app version, the OS, the window language, the graphics card as vendor, a video memory bucket and whether CUDA works, how many tasks finished, failed or were cancelled, the models each stage ran on, the seconds of speech the local engines voiced and the seconds they worked for them, and why a task failed as one line with paths, names and quoted text removed (for a failed download, the component and the site it came from). Never: texts, recordings, voices, file names or anything personal. `DO_NOT_TRACK=1` or `STUDIO_TELEMETRY=0` turns statistics off entirely.
 
 ## More portable AI apps
 

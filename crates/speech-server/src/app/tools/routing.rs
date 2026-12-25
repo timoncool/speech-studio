@@ -1,4 +1,4 @@
-//! In-process REST calls and streamed multipart uploads for application tools.
+﻿//! In-process REST calls and streamed multipart uploads for application tools.
 
 use super::*;
 
@@ -14,6 +14,10 @@ pub(super) struct Reply {
     pub(super) status: StatusCode,
     pub(super) mime: String,
     pub(super) bytes: axum::body::Bytes,
+    /// The revision the answer named as the project's or its dictionary's: a paged read carries it to its next page.
+    pub(super) project_rev: Option<u64>,
+    /// The token of the global dictionary the answer gave: a paged read carries it to its next page and to the save.
+    pub(super) dictionary_rev: Option<String>,
 }
 
 /// Builds the route's request and calls it inside the process. A page instead of an answer means the route is not
@@ -75,19 +79,35 @@ pub(super) fn mime_of(response: &Response) -> String {
         .to_string()
 }
 
-/// A route's whole answer.
-pub(super) async fn reply_of(response: Response) -> Result<Reply, String> {
+/// The largest answer a tool holds whole when the route is not a dictionary one: an answer this large is one no tool can
+/// carry, and the cap refuses it instead of holding it in memory.
+pub(super) const REPLY_LIMIT: usize = 64 * 1024 * 1024;
+/// Dictionary tools request a single server-side page, so they use the same bounded reply size as every other route.
+pub(super) fn reply_limit(path: &str) -> usize {
+    let _ = path;
+    REPLY_LIMIT
+}
+
+/// A route's whole answer; `limit` is the largest body this route may answer with.
+pub(super) async fn reply_of(response: Response, limit: usize) -> Result<Reply, String> {
     let status = response.status();
     let mime = mime_of(&response);
-    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024 * 1024)
+    let project_rev = response
+        .headers()
+        .get(REV_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok());
+    let dictionary_rev = response.headers().get("x-dictionary-rev").and_then(|value| value.to_str().ok()).map(str::to_string);
+    let bytes = axum::body::to_bytes(response.into_body(), limit)
         .await
         .map_err(|error| error.to_string())?;
-    Ok(Reply { status, mime, bytes })
+    Ok(Reply { status, mime, bytes, project_rev, dictionary_rev })
 }
 
 /// Calls a route inside the process and returns what it answered.
 pub(super) async fn call_route_raw(call: Call) -> Result<Reply, String> {
-    reply_of(respond(call).await?).await
+    let limit = reply_limit(&call.path);
+    reply_of(respond(call).await?, limit).await
 }
 
 /// A route's answer as text, cut to a size an agent reads.

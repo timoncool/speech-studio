@@ -311,8 +311,6 @@ pub fn ref_for_higgs(src: &Path, dst: &Path) -> Result<(), String> {
 
 /// Вырезать окно [start,end) вокала в отдельный WAV @ sr Гц (mono). Локальный t=0 (accurate seek:
 /// -ss ПОСЛЕ -i для точного реза по сэмплу). Для стадийной обработки одного окна — RAM O(окна).
-// allow(dead_code): вызывается оркестратором оконного пайплайна (интеграция #79 идёт отдельно).
-#[allow(dead_code)]
 pub fn slice_window(src: &Path, dst: &Path, start: f64, end: f64, sr: u32) -> Result<(), String> {
     let ss = format!("{:.3}", start);
     let to = format!("{:.3}", end);

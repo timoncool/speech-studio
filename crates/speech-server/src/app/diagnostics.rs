@@ -112,7 +112,7 @@ pub fn log_to_file(root: &Path) {
             return;
         }
     }
-    to_file(&format!("==== Speech Studio {} started {} (pid {})", env!("CARGO_PKG_VERSION"), chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), std::process::id()));
+    to_file(&format!("==== Speech Studio {} started {} (pid {})", crate::app::service::app_version(), chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), std::process::id()));
     let earlier = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current();
@@ -243,7 +243,7 @@ fn report(root: &Path) -> Value {
     #[cfg(not(windows))]
     let dll = json!([]);
     json!({
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": crate::app::service::app_version(),
         "os": format!("{} ({})", sysinfo::System::long_os_version().or_else(|_| sysinfo::System::name()).unwrap_or_else(|_| std::env::consts::OS.to_string()), std::env::consts::ARCH),
         "gpu": gpu,
         "memory": { "vram_total": hw.total_vram, "vram_free": hw.free_vram, "ram_total": hw.total_ram, "ram_used": hw.used_ram },
@@ -347,8 +347,10 @@ pub async fn reveal_report(State(st): State<AppState>, Json(body): Json<Value>) 
     if !inside {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "no_report", "detail": asked.to_string_lossy() }))).into_response();
     }
-    crate::app::reveal_in_explorer(asked.to_string_lossy().into_owned());
-    Json(json!({ "ok": true })).into_response()
+    match crate::app::reveal_in_explorer(&asked) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "io", "detail": e.to_string() }))).into_response(),
+    }
 }
 
 pub async fn reveal_logs(State(st): State<AppState>) -> Response {

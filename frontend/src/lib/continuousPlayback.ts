@@ -3,6 +3,12 @@ import type { Block, SpeechProject } from "./speech";
 /** The key the continuous player's setting is kept under: "1" runs the book as one, "0" plays block by block. */
 export const CONTINUOUS_KEY = "speech.continuous";
 
+export function playbackOrder(ids: readonly string[], start: string, continuous: boolean): string[] {
+  const at = ids.indexOf(start);
+  if (at < 0) return [];
+  return continuous ? ids.slice(at) : [start];
+}
+
 type Reader = { getItem: (key: string) => string | null };
 type Writer = { setItem: (key: string, value: string) => void };
 

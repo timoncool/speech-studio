@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { hubChanged, refreshHub, resetInstall, setTelemetry, useHubState } from "../../lib/studioHub";
+import { hubChanged, refreshHub, resetInstall, setExternalNews, setTelemetry, useHubState } from "../../lib/studioHub";
 import HubTelemetryPreview from "../HubTelemetryPreview";
 import PrivacyRoutes from "./PrivacyRoutes";
 
@@ -39,10 +39,19 @@ export default function PrivacySection() {
         </div>
       </section>
       <section className="space-y-2">
-        <p className="text-[var(--color-muted)]">
-          {hub?.source ? `${t("hub.feedSource")} ${hub.source} · ${new Date((hub.fetchedAt ?? 0) * 1000).toLocaleString(i18n.language)}` : t("hub.feedNever")}
-        </p>
-        <button type="button" className={btn} disabled={busy} onClick={() => run(refreshHub)}>{t("hub.refresh")}</button>
+        <label className="flex items-center gap-2.5 cursor-pointer">
+          <input type="checkbox" className="h-4 w-4 accent-[var(--color-accent)]" checked={Boolean(hub?.externalNews)} disabled={!hub || busy}
+            onChange={(e) => run(() => setExternalNews(e.target.checked))} />
+          <span>{t("hub.externalNews")}</span>
+        </label>
+        <p className="text-[var(--color-muted)]">{t("hub.externalNewsHint")}</p>
+        {hub?.externalNews && <>
+          <p className="text-[var(--color-muted)]">
+            {hub.source ? `${t("hub.feedSource")} ${hub.source} · ${new Date((hub.fetchedAt ?? 0) * 1000).toLocaleString(i18n.language)}` : t("hub.feedNever")}
+          </p>
+          {hub.lastError && <p role="alert" className="text-[var(--color-warn)]">{hub.lastError}</p>}
+          <button type="button" className={btn} disabled={busy} onClick={() => run(refreshHub)}>{t("hub.refresh")}</button>
+        </>}
       </section>
       {error && <p role="alert" className="text-[12px] text-[var(--color-warn)]">{error}</p>}
       {preview && <HubTelemetryPreview onClose={() => setPreview(false)} />}

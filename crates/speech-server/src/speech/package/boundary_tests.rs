@@ -89,6 +89,32 @@ fn audio_packages_round_trip_take_bytes_keys_and_active_selection() {
 }
 
 #[test]
+fn large_book_reopens_after_save_and_package_restore_with_continuation() {
+    let root = tempfile::tempdir().unwrap();
+    let p = paths(root.path());
+    let mut project = crate::speech::project::from_text("Book", "One paragraph.", "Narrator");
+    project.settings.continuation = true;
+    let template = project.chapters[0].blocks[0].clone();
+    project.chapters[0].blocks = (0..6000).map(|n| {
+        let mut block = template.clone();
+        block.id = format!("{n:010}");
+        block.text = format!("Paragraph {n}. {}", "A sentence of the book. ".repeat(6));
+        block
+    }).collect();
+    let pid = crate::speech::project::new_id();
+    crate::speech::save(&p.workspace, &pid, &project).unwrap();
+    let opened = crate::speech::load(&p.workspace, &pid).unwrap();
+    let before = crate::speech::jobs::keys_cached(&p, &opened);
+    assert_eq!(before.len(), 6000);
+    let (name, _) = pack(&p, &pid, false).unwrap();
+    let bytes = std::fs::read(p.workspace.join(&pid).join("exports").join(name)).unwrap();
+    let (restored, _) = unpack(&p, &bytes).unwrap();
+    let loaded = crate::speech::load(&p.workspace, &restored).unwrap();
+    assert_eq!(loaded.chapters, opened.chapters);
+    assert_eq!(crate::speech::jobs::keys_cached(&p, &loaded), before);
+}
+
+#[test]
 fn a_project_package_carries_the_dictionary_and_restores_it() {
     let root = tempfile::tempdir().unwrap();
     let p = paths(root.path());
@@ -106,4 +132,132 @@ fn a_project_package_carries_the_dictionary_and_restores_it() {
     let (restored, _) = unpack(&p, &bytes).unwrap();
     let loaded = crate::speech::load(&p.workspace, &restored).unwrap();
     assert_eq!(loaded.dictionary.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["e1"]);
+}
+
+#[test]
+fn imported_voice_keeps_current_takes_and_does_not_refresh_stale_ones() {
+    let src = tempfile::tempdir().unwrap();
+    let pa = paths(src.path());
+    let voice = "Anna (book)";
+    std::fs::create_dir_all(&pa.voices_dir).unwrap();
+    std::fs::write(pa.voices_dir.join(format!("{voice}.wav")), b"voice").unwrap();
+    std::fs::write(pa.voices_dir.join(format!("{voice}.lab")), b"original transcript").unwrap();
+    let mut project = sp::from_text("Book", "Hello.\n\nGoodbye.", "Narrator");
+    project.settings.engine = "drama3".into();
+    project.settings.lang = "ru".into();
+    project.settings.lang_voices.insert("en".into(), voice.into());
+    for block in &mut project.chapters[0].blocks {
+        block.lang = "en".into();
+    }
+    let keys = super::super::jobs::keys(&pa, &project);
+    let takes = pa.workspace.join("book/takes");
+    std::fs::create_dir_all(&takes).unwrap();
+    for (index, block) in project.chapters[0].blocks.iter_mut().enumerate() {
+        let file = format!("take-{index}.flac");
+        std::fs::write(takes.join(&file), b"take").unwrap();
+        let key = if index == 0 { keys[&block.id].clone() } else { "stale-before-packing".into() };
+        block.active = Some(1);
+        block.takes.push(sp::Take { n: 1, file, key, voice: voice.into(), ..Default::default() });
+    }
+    crate::speech::save(&pa.workspace, "book", &project).unwrap();
+    let (name, _) = pack(&pa, "book", true).unwrap();
+    let bytes = std::fs::read(pa.workspace.join("book/exports").join(name)).unwrap();
+
+    let dest = tempfile::tempdir().unwrap();
+    let pb = paths(dest.path());
+    std::fs::create_dir_all(&pb.voices_dir).unwrap();
+    std::fs::write(pb.voices_dir.join(format!("{voice}.wav")), b"voice").unwrap();
+    std::fs::write(pb.voices_dir.join(format!("{voice}.txt")), b"different transcript").unwrap();
+    let (id, added) = unpack(&pb, &bytes).unwrap();
+    let copied = crate::speech::load(&pb.workspace, &id).unwrap();
+    let local_name = format!("{voice} 2");
+    assert_eq!(added, [local_name.clone()]);
+    assert_eq!(copied.settings.lang_voices["en"], local_name);
+    assert_eq!(crate::voices::read_transcript(&pb.voices_dir, &local_name).as_deref(), Some("original transcript"));
+    let keys = super::super::jobs::keys(&pb, &copied);
+    let statuses: Vec<_> = copied.blocks().map(|b| sp::status(&copied, b, &keys[&b.id])).collect();
+    assert_eq!(statuses, ["ready", "stale"]);
+    assert_eq!(copied.chapters[0].blocks[0].takes[0].voice, local_name);
+}
+
+#[test]
+fn imported_linked_takes_follow_the_rebased_predecessor_even_after_a_voice_collision() {
+    let src = tempfile::tempdir().unwrap();
+    let p = paths(src.path());
+    let voice = "Narrator";
+    let engine = crate::engines::models::DRAMA_TTS;
+    std::fs::create_dir_all(&p.voices_dir).unwrap();
+    std::fs::write(p.voices_dir.join("Narrator.wav"), b"source voice").unwrap();
+    std::fs::write(p.voices_dir.join("Narrator.txt"), b"source transcript").unwrap();
+    let mut project = sp::from_text("Book", "Hello.\n\nGoodbye.", voice);
+    project.settings.engine = engine.into();
+    project.settings.lang = "en".into();
+    project.settings.voice = Some(voice.into());
+    let takes = p.workspace.join("book/takes");
+    std::fs::create_dir_all(&takes).unwrap();
+    for index in 0..2 {
+        let block = &mut project.chapters[0].blocks[index];
+        let file = format!("take-{index}.flac");
+        std::fs::write(takes.join(&file), b"take").unwrap();
+        block.match_previous = index == 1;
+        block.active = Some(1);
+        block.takes.push(sp::Take {
+            n: 1, file, voice: voice.into(), engine: engine.into(), spoken: block.text.clone(),
+            duration: 1.0, ..Default::default()
+        });
+        let block = &project.chapters[0].blocks[index];
+        let key = super::super::jobs::block_key(&p, &project, block).unwrap();
+        project.chapters[0].blocks[index].takes[0].key = key;
+    }
+    let original = super::super::jobs::keys(&p, &project);
+    crate::speech::save(&p.workspace, "book", &project).unwrap();
+    let (name, _) = pack(&p, "book", true).unwrap();
+    let archive = std::fs::read(p.workspace.join("book/exports").join(name)).unwrap();
+
+    for collision in [false, true] {
+        let dest = tempfile::tempdir().unwrap();
+        let p = paths(dest.path());
+        if collision {
+            std::fs::create_dir_all(&p.voices_dir).unwrap();
+            std::fs::write(p.voices_dir.join("Narrator.wav"), b"other voice").unwrap();
+        }
+        let (id, _) = unpack(&p, &archive).unwrap();
+        let copied = crate::speech::load(&p.workspace, &id).unwrap();
+        assert_eq!(copied.settings.voice.as_deref(), Some(if collision { "Narrator 2" } else { voice }));
+        assert!(copied.chapters[0].blocks[1].match_previous);
+        let keys = super::super::jobs::keys(&p, &copied);
+        for block in copied.blocks() {
+            assert_eq!(block.takes[0].key, keys[&block.id]);
+            assert_eq!(sp::status(&copied, block, &keys[&block.id]), "ready");
+            if collision { assert_ne!(keys[&block.id], original[&block.id]); }
+        }
+    }
+}
+
+#[test]
+fn project_assets_are_transferred_even_without_takes() {
+    let root = tempfile::tempdir().unwrap();
+    let p = paths(root.path());
+    let mut project = sp::from_text("Book", "Hello", "Narrator");
+    project.book = Some(sp::BookMeta { cover: Some("cover.png".into()), ..Default::default() });
+    project.chapters[0].blocks[0].own_ref = Some(sp::OwnRef { file: "reference.wav".into(), ..Default::default() });
+    project.tracks.push(sp::Track {
+        id: "track".into(),
+        clips: vec![sp::TrackClip { id: "clip".into(), file: "music.flac".into(), duration: 1.0, ..Default::default() }],
+        ..Default::default()
+    });
+    crate::speech::save(&p.workspace, "book", &project).unwrap();
+    let files = [("cover.png", b"cover".as_slice()), ("refs/reference.wav", b"reference"), ("media/music.flac", b"music")];
+    for (path, bytes) in files {
+        let target = p.workspace.join("book").join(path);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(target, bytes).unwrap();
+    }
+    let (name, _) = pack(&p, "book", false).unwrap();
+    let bytes = std::fs::read(p.workspace.join("book/exports").join(name)).unwrap();
+    let (id, _) = unpack(&p, &bytes).unwrap();
+    assert_eq!(crate::speech::load(&p.workspace, &id).unwrap(), project);
+    for (path, bytes) in files {
+        assert_eq!(std::fs::read(p.workspace.join(&id).join(path)).unwrap(), bytes);
+    }
 }

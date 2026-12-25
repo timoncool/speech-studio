@@ -278,6 +278,16 @@ const TURN_HEARS_SECS: f64 = 8.0;
 /// Smart Turn's probability over which a phrase is finished.
 const TURN_THRESHOLD: f64 = 0.5;
 
+/// Ignore an intentional cancellation or a failure observed after the conversation stopped; neither is a model error
+/// that should remain on the live conversation.
+pub(crate) fn turn_failure(error: &str, stop: &AtomicBool) -> Option<String> {
+    if error == crate::jobs::CANCELLED || stop.load(Ordering::Relaxed) {
+        None
+    } else {
+        Some(t!("live-turn-failed", error = error.to_string()))
+    }
+}
+
 /// Whether a phrase that paused is ended, by Smart Turn when it is chosen: asked once for each end of speech, the
 /// answer kept until the person speaks again.
 #[derive(Default)]
@@ -430,7 +440,8 @@ pub fn finish() -> Result<Vec<Heard>, String> {
 /// ended with it.
 enum PhraseStream {
     Tcpp(dub_asr::tcpp::TcppStream),
-    Server { server: Arc<acpp_server::Server>, model: &'static str, lang: String, live: Option<acpp_server::LiveAsr>, alone: Option<std::sync::MutexGuard<'static, ()>> },
+    Server { repo: std::path::PathBuf, models: std::path::PathBuf, build: acpp_server::asset::Build,
+        stop: Arc<AtomicBool>, server: Arc<acpp_server::Server>, model: &'static str, lang: String, live: Option<acpp_server::LiveAsr>, alone: Option<std::sync::MutexGuard<'static, ()>> },
 }
 
 impl PhraseStream {
@@ -439,9 +450,14 @@ impl PhraseStream {
     fn feed(&mut self, pcm: &[f32]) -> Result<(String, Vec<(f64, f64)>), String> {
         match self {
             PhraseStream::Tcpp(s) => s.feed(pcm).map(|text| (text, Vec::new())),
-            PhraseStream::Server { server, model, lang, live, alone } => {
+            PhraseStream::Server { repo, models, build, stop, server, model, lang, live, alone } => {
                 if live.is_none() {
-                    *alone = Some(crate::engines::acpp::one_at_a_time(crate::engines::acpp::backend_key(server.config().backend)));
+                    let key = crate::engines::acpp::backend_key(build.backend());
+                    let Some(guard) = crate::engines::asr::live_gate(key, Some(stop)) else {
+                        return Ok((String::new(), Vec::new()));
+                    };
+                    *server = crate::engines::acpp::server_under_gate(repo, models, *build, model, &guard)?;
+                    *alone = Some(guard);
                     match server.live_asr(model, lang, None) {
                         Ok(opened) => *live = Some(opened),
                         Err(e) => {
@@ -501,10 +517,14 @@ fn listen(
         let (root, build, model) = streaming.as_ref().expect("a stream is opened for a streaming model");
         match (&choice, crate::engines::acpp::live_id(model.id)) {
             (crate::engines::models::AsrChoice::Server { repo_root, choice: device, .. }, Some(id)) => {
-                let server = crate::engines::acpp::server(repo_root, root, crate::engines::acpp::build_for(device)?, id)?;
+                let build = crate::engines::acpp::build_for(device)?;
+                let server = crate::engines::acpp::server_or_cancel(repo_root, root, build, id, Some(stop))?;
                 // GigaAM v4 hears Russian only and is told nothing, as for a file
                 let lang = if model.id == crate::engines::acpp::GIGAAM_MULTILINGUAL { told.to_string() } else { String::new() };
-                Ok(PhraseStream::Server { server, model: id, lang, live: None, alone: None })
+                Ok(PhraseStream::Server {
+                    repo: repo_root.clone(), models: root.clone(), build, stop: stop.clone(),
+                    server, model: id, lang, live: None, alone: None,
+                })
             }
             _ => dub_asr::tcpp::TcppStream::new(&dub_asr::tcpp::engine_dir(root, *build), &dub_asr::tcpp::model_path(root, model), told).map(PhraseStream::Tcpp),
         }
@@ -611,14 +631,20 @@ fn listen(
             let hear = || -> Result<bool, String> {
                 let z = ((last + EDGE_SECS).min(secs) * 16_000.0) as usize;
                 let piece = &audio[z.saturating_sub((TURN_HEARS_SECS * 16_000.0) as usize)..z.min(audio.len())];
-                crate::engines::acpp::turn_finished(repo_root, models_root, piece, TURN_THRESHOLD, stop).map(|(finished, _)| finished)
+                let live_backend = match &stream {
+                    Some(PhraseStream::Server { server, alone: Some(_), .. }) => Some(server.config().backend),
+                    _ => None,
+                };
+                crate::engines::acpp::turn_finished(repo_root, models_root, piece, TURN_THRESHOLD, stop, live_backend).map(|(finished, _)| finished)
             };
             let ends = turn_end.ends(secs, last, hear, &mut failed);
             if let Some(e) = failed {
-                tracing::error!("[ERROR] live: Smart Turn did not answer, the phrase is ended by the pause: {e}");
-                with(|l| {
-                    l.turn_error.get_or_insert_with(|| t!("live-turn-failed", error = e));
-                });
+                if let Some(failure) = turn_failure(&e, stop) {
+                    tracing::error!("[ERROR] live: Smart Turn did not answer, the phrase is ended by the pause: {e}");
+                    with(|l| {
+                        l.turn_error.get_or_insert(failure);
+                    });
+                }
             }
             ends
         };
@@ -886,6 +912,15 @@ mod tests {
         assert!(turn.ends(9.8, 9.0, || Ok(true), &mut failed), "heard finished: ends at the pause");
         assert!(turn.ends(12.8, 12.0, || Err("the server is gone".into()), &mut failed), "a failure ends it by the pause");
         assert_eq!(failed.as_deref(), Some("the server is gone"));
+    }
+
+    #[test]
+    fn smart_turn_suppresses_cancellation_and_stopped_session_failures() {
+        let running = AtomicBool::new(false);
+        assert!(turn_failure(crate::jobs::CANCELLED, &running).is_none());
+        assert!(turn_failure("the model broke", &running).is_some());
+        let stopping = AtomicBool::new(true);
+        assert!(turn_failure("the model broke", &stopping).is_none());
     }
 
     /// The owner's voice gate hears the phrase's speech only: the pieces the half-duplex held back (silence put in

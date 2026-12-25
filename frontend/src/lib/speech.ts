@@ -1,13 +1,21 @@
-import { BASE, WINDOW_ID, coded, postCoded, sendCoded, getCoded, getCodedPolled, type VoiceAge, type VoiceGender } from "./api";
+import { BASE, coded, postCoded, sendCoded, sendCodedWithRev, getCoded, getCodedPeek, getCodedWithRev, getCodedPolled, type VoiceAge, type VoiceGender } from "./api";
+import { mergeRead } from "./mergeRead";
+import i18n from "./i18n";
 
 export type Take = {
   n: number; file: string; duration: number; seed: number; temperature: number; key: string; created: number;
   source: string; synth_secs: number; retried: string[];
+  alignment?: { block: string; take: number; fingerprint: string; rate: number };
+  voice?: string; engine?: string; spoken?: string; flawed?: string[];
   qc: QcCheck | null; cost: number | null; estimate: number | null; text: string; direction: string; fit_stretch: number; fit_lead: number; fit_over: boolean; first_ms?: number;
   /** The tempo the engine wrote the take at, a multiple of the normal one: a fragment of this take is voiced at it too. */
   native_speed?: number;
   /** The part of the take the project uses when its edges were moved on the waveform; the file stays whole. */
   cut?: [number, number] | null;
+  /** The inserted silence the take's sound really carries, seconds (a repaired take's own count); empty - from its text. */
+  inserted_silence?: number | null;
+  /** The part of that silence between the phrases: the length checks subtract only it from the measured sound. */
+  inserted_silence_inner?: number | null;
 };
 export type QcCheck = { text_checked: boolean; wer: number; words: number; inserted: number; deleted: number; substituted: number; heard: string; passed: boolean; similarity: number | null; similar: boolean | null; issues: QcIssue[];
   /** What does not redo the take: loudness off the voice, noise in pauses, `listen`, suspects recognition cleared. */
@@ -16,7 +24,7 @@ export type QcCheck = { text_checked: boolean; wer: number; words: number; inser
   timed?: [string, number, number][] };
 /** A word the check found said otherwise: missed (`deleted`), extra (`inserted`) or another (`substituted`), as the server compared them. */
 export type WordOp = { op: "same" | "inserted" | "deleted" | "substituted"; expected: string | null; heard: string | null };
-export type QcNote = "loud" | "quiet" | "pause_noise" | "listen" | "too_long" | "too_short" | "edge" | "long_pause" | "little_speech" | "audio_repeat";
+export type QcNote = "unsupported_language" | "loud" | "quiet" | "pause_noise" | "listen" | "too_long" | "too_short" | "edge" | "long_pause" | "little_speech" | "audio_repeat";
 export type QcIssue = "tail" | "stretched" | "gap" | "repeat" | "noise" | "garbled" | "runaway" | "cutoff" | "silence" | "hum" | "clipping" | "whistle" | "click";
 export type QcSettings = { asr_check: boolean; strictness: "strict" | "normal" | "lenient"; takes: number; similarity: boolean; heuristics?: string[] };
 /** The checks of a take's sound (Game Dub's on Google takes), in the order the settings list them; the last two are costly. */
@@ -30,10 +38,15 @@ export type Block = {
   ab?: AbVote[];
   /** The block's own reference clip in the project's refs instead of a voice; whole continues the clip's speech. */
   own_ref?: OwnRef | null;
+  match_previous?: boolean;
   /** Notes on words of the block: the quoted words, the note and a marker colour; never read aloud. */
   word_notes?: WordNote[];
   /** Review: approved (its text closed, "voice all again" keeps it) or to fix; empty — not reviewed. */
   review?: Review;
+  /** Last take approved by a person; remains the comparison reference while a newer take is auditioned. */
+  approved_take?: number | null;
+  /** Omitted when false; true means the approval was carried forward from an earlier text match. */
+  approved_take_inferred?: boolean;
   /** The block's language when it is not the project's; empty — the project's. */
   lang?: string;
   /** The block's own sampling, over its speaker's and the project's. */
@@ -121,7 +134,7 @@ export type SpeechProject = {
   cast_fx?: Record<string, string>;
   /** A project made from a book: its title, author and cover file. */
   book?: { title: string; author: string; cover: string | null } | null;
-  status?: Record<string, { state: BlockState; key: string; fit?: "fits" | "tight" | "impossible" }>;
+  status?: Record<string, { state: BlockState; key: string; review_lang?: string; fit?: "fits" | "tight" | "impossible" }>;
   /** The book's or the play's own tracks beside the voices, mixed into the export. */
   tracks?: Track[];
 };
@@ -175,6 +188,32 @@ export type LintIssue = { block: string; level: "error" | "warn"; kind: string; 
 /** The voice a block speaks with: its own, its language's, its speaker's, the project's; with one voice the project's. */
 export const voiceOf = (p: SpeechProject, b: Block) => p.settings.one_voice ? p.settings.voice || null :
   b.voice || (b.lang && b.lang !== p.settings.lang ? p.settings.lang_voices?.[b.lang] : null) || p.cast[b.speaker] || p.settings.voice || null;
+export function reviewLanguage(p: SpeechProject, b: Block): string {
+  const lang = b.lang || p.settings.lang;
+  return lang && lang !== "auto" ? lang : p.status?.[b.id]?.review_lang || "auto";
+}
+
+export function previousForMatch(p: SpeechProject, id: string) {
+  if (p.settings.timeline) return;
+  for (const chapter of p.chapters) {
+    const at = chapter.blocks.findIndex(b => b.id === id);
+    if (at < 0) continue;
+    const right = chapter.blocks[at];
+    let index = at - 1;
+    while (index >= 0 && chapter.blocks[index].hidden) index--;
+    const left = chapter.blocks[index];
+    if (!left || left.match_previous || right.hidden || !activeTake(right) || right.cut_previous || (left.pause_ms ?? p.settings.pause_same_ms) < 0 ||
+        left.speaker !== right.speaker || engineOf(p, right) !== "drama3" || engineOf(p, left) !== "drama3" ||
+        reviewLanguage(p, left) === "auto" || reviewLanguage(p, left) !== reviewLanguage(p, right)) return;
+    const voice = voiceOf(p, left);
+    const take = activeTake(left);
+    if (!voice || voice !== voiceOf(p, right) || take?.voice !== voice || take.engine !== "drama3" ||
+        !take.spoken?.trim() || take.cut || take.alignment || take.flawed?.length || take.duration < 0.5 || take.duration > 12 ||
+        (take.qc && (!take.qc.passed || take.qc.similar === false || take.qc.issues.length))) return;
+    return { block: left.id, take: take.n, text: take.spoken };
+  }
+}
+
 export type TimelineBlock = { block: string; speaker: string; start: number; end: number; voiced: boolean; overlap: { with: string; secs: number } | null; cut_previous: boolean;
   /** The block before it in the export, its take file, the take's whole length, the part kept and the clip's montage. */
   prev: string | null; take: string | null; take_secs: number | null; cut: [number, number] | null; mix: Mix };
@@ -199,18 +238,29 @@ export const speechApi = {
   create: (body: { name?: string; text: string; corpus?: "ru_hard"; voice?: string | null; lang?: string; split?: "paragraphs" | "lines" | "blank" | "markers"; files?: { name: string; text: string }[]; engine?: string; key?: string }) => postCoded<{ project_id: string; project: SpeechProject }>("/projects", body),
   get: (pid: string) => getCoded<SpeechProject>(`/projects/${pid}`),
   /** The project as the server holds it, read to decide what to play: it does not become the window's copy and does not
-   * move the revision that copy is at. The read goes around the wrapping fetch of `api` exactly so that its answer's
-   * revision is not remembered as the window's own. */
-  peek: (pid: string) => globalThis.fetch(`${BASE}/projects/${pid}`, { headers: { "x-speech-window": WINDOW_ID } }).then(coded<SpeechProject>),
+   * move the revision that copy is at. */
+  peek: (pid: string) => getCodedPeek<SpeechProject>(`/projects/${pid}`),
+  /** The project and the revision its own answer named, so the window keeps that revision with that snapshot. */
+  getWithRev: async (pid: string) => {
+    const { body, rev } = await getCodedWithRev<SpeechProject>(`/projects/${pid}`);
+    return { project: body, rev };
+  },
   put: (pid: string, project: SpeechProject, base?: number) => {
     const { status: _status, ...body } = project;
     void _status;
     return sendCoded<SpeechProject>("PUT", `/projects/${pid}`, body, base === undefined ? undefined : { "x-project-rev": String(base) });
   },
+  /** The saved project and the revision its own answer named, for the same reason. */
+  putWithRev: async (pid: string, project: SpeechProject, base?: number) => {
+    const { status: _status, ...body } = project;
+    void _status;
+    const { body: saved, rev } = await sendCodedWithRev<SpeechProject>("PUT", `/projects/${pid}`, body, base === undefined ? undefined : { "x-project-rev": String(base) });
+    return { project: saved, rev };
+  },
   /** Replaces all the text of a project (or clears it with an empty text); the project's name, settings and cast stay. */
   replaceText: (pid: string, body: { text: string; split?: "paragraphs" | "lines" | "blank" }) => postCoded<SpeechProject>(`/projects/${pid}/text`, body),
-  /** Voices again only the words of the char range `from..to` of a block and puts them in place of those of its take.
-   * The text and active take the range was measured on go with it: a block changed while the job waited is refused. */
+  /** Voices again only the words of the char range `from..to` of a block and puts them in place of those of its take. */
+  /** The text and active take the range was measured on: a block changed while the job waited for the worker is refused. */
   fragmentVoice: (pid: string, bid: string, body: { from: number; to: number; text: string; expect_text: string; expect_take: number | null }) => postCoded<{ job_id: string }>(`/projects/${pid}/blocks/${bid}/fragment`, body),
   remove: (pid: string) => sendCoded<{ deleted: string }>("DELETE", `/projects/${pid}`),
   /** Takes back from the recycle bin the project deleted last under this id. */
@@ -258,14 +308,31 @@ export const speechApi = {
     if (keep) form.append("keep", "1");
     return fetch(`${BASE}/projects/${pid}/blocks/${block}/ref`, { method: "POST", body: form }).then(coded<SpeechProject>);
   },
-  bookPreview: (file: File) => {
+  bookPreview: (file: File, id: string, signal: AbortSignal, onUploaded: () => void) => new Promise<BookPreview>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason);
+      return;
+    }
     const form = new FormData();
     form.append("file", file, file.name);
-    return fetch(`${BASE}/books/preview`, { method: "POST", body: form }).then(coded<BookPreview>);
-  },
+    const upload = new XMLHttpRequest();
+    const abort = () => upload.abort();
+    upload.open("POST", `${BASE}/books/preview`);
+    upload.setRequestHeader("x-book-import-id", id);
+    upload.upload.addEventListener("load", onUploaded);
+    upload.addEventListener("load", () => {
+      coded<BookPreview>(new Response(upload.responseText, { status: upload.status })).then(resolve, reject);
+    });
+    upload.addEventListener("error", () => reject(new TypeError(i18n.t("bookProgress.uploadFailed"))));
+    upload.addEventListener("abort", () => reject(signal.reason));
+    upload.addEventListener("loadend", () => signal.removeEventListener("abort", abort));
+    signal.addEventListener("abort", abort, { once: true });
+    upload.send(form);
+  }),
+  cancelBookImport: (id: string) => fetch(`${BASE}/books/imports/${encodeURIComponent(id)}/cancel`, { method: "POST" }).then(coded<{ cancelled: boolean }>),
   bookChapter: (id: string, index: number) => getCoded<{ title: string; text: string }>(`/books/${id}/chapters/${index}`),
-  fromBook: (body: { id: string; name?: string; voice: string | null; chapters: { index: number; title?: string; text?: string }[]; names?: string[]; dialogue?: boolean; into?: string; dry_run?: boolean }) =>
-    postCoded<{ project_id: string; project?: SpeechProject; stats?: RebuildStats; backup?: string }>("/projects/from-book", body),
+  fromBook: (body: { id: string; name?: string; voice: string | null; chapters: { index: number; title?: string; text?: string }[]; names?: string[]; dialogue?: boolean; into?: string; dry_run?: boolean }, requestId: string, signal: AbortSignal) =>
+    fetch(`${BASE}/projects/from-book`, { method: "POST", headers: { "Content-Type": "application/json", "x-book-import-id": requestId }, body: JSON.stringify({ ...body, summary_only: true }), signal }).then(coded<{ project_id: string; stats?: RebuildStats; backup?: string }>),
   renders: () => getCoded<{ renders: Render[] }>("/renders"),
   exports: (pid: string) => getCoded<{ files: { file: string; bytes: number; mtime: number }[]; dir: string }>(`/projects/${pid}/exports`),
   revealExport: (pid: string, file: string) => postCoded<{ ok: boolean }>(`/projects/${pid}/exports/${encodeURIComponent(file)}/reveal`, {}),
@@ -278,12 +345,28 @@ export const speechApi = {
   },
   engines: () => getCoded<{ engines: EngineCaps[] }>("/engines"),
   stress: (text: string, lang: string) => postCoded<StressResult>("/text/stress", { text, lang }),
+  spellNumerals: (locale: string, blocks: { text: string; lang: string; engine: string }[]) =>
+    postCoded<{ blocks: (string | null)[] }>("/text/spell-numerals", { locale, blocks }),
   directSpeech: (text: string) => postCoded<{ parts: { speech: boolean; text: string }[]; speaker: string }>("/text/direct-speech", { text }),
   prepare: (text: string, pid?: string, block?: string, engine?: string) => postCoded<{ prepared: Prepared; stress_applied: boolean; stress_missing: boolean }>("/text/prepare", { text, pid, block, engine }),
   dictionary: () => getCoded<{ entries: DictEntry[] }>("/dictionary"),
-  projectDictionary: (pid: string) => getCoded<{ entries: DictEntry[] }>(`/projects/${pid}/dictionary`),
+  /** The global dictionary, the content token its answer named and whether the list could be read at all. */
+  dictionaryWithRev: async () => {
+    const { body, dictionaryRev } = await getCodedWithRev<{ entries: DictEntry[] }>("/dictionary");
+    return { entries: body.entries, token: dictionaryRev };
+  },
+  /** The project dictionary and the revision its answer named: the dialog accepts the list with that revision. */
+  projectDictionary: async (pid: string) => {
+    const { body, rev } = await getCodedWithRev<{ entries: DictEntry[] }>(`/projects/${pid}/dictionary`);
+    return { entries: body.entries, rev };
+  },
   saveProjectDictionary: (pid: string, entries: DictEntry[]) => sendCoded<{ entries: DictEntry[] }>("PUT", `/projects/${pid}/dictionary`, { entries }),
-  saveDictionary: (entries: DictEntry[]) => sendCoded<{ entries: DictEntry[] }>("PUT", "/dictionary", { entries }),
+  /** A whole global dictionary save, bound to the content token the list was read at: the studio refuses a stale one. */
+  saveDictionary: async (entries: DictEntry[], token?: string) => {
+    const path = token === undefined ? "/dictionary" : `/dictionary?rev=${encodeURIComponent(token)}`;
+    const { body, dictionaryRev } = await sendCodedWithRev<{ entries: DictEntry[] }>("PUT", path, { entries });
+    return { entries: body.entries, token: dictionaryRev };
+  },
   importDictionary: (file: File) => {
     const form = new FormData();
     form.append("file", file, file.name);
@@ -382,4 +465,43 @@ export function cueTime(t: number): string {
   const m = Math.floor((t % 3600) / 60);
   const sec = (t % 60).toFixed(1).padStart(4, "0");
   return h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
+}
+
+/** A read merged into the edited project, with references and approvals reconciled to the merged takes: a take the server
+ * removed cannot stay selected, and an approval stays with the audio of the take it was given to. */
+export function mergeSpeechRead(before: SpeechProject, cur: SpeechProject, read: SpeechProject): SpeechProject {
+  const merged = mergeRead(before, cur, read);
+  const blocks = (project: SpeechProject) => new Map<Block["id"], Block>(project.chapters.flatMap((c) => c.blocks.map((b) => [b.id, b] as const)));
+  const was = blocks(before), now = blocks(cur), served = blocks(read);
+  const approvedAudio = (block: Block | undefined) => {
+    if (!block) return undefined;
+    const approved = block.approved_take ?? block.active;
+    const take = block.takes.find((candidate) => candidate.n === approved);
+    return take ? { file: take.file, cut: take.cut ?? null } : undefined;
+  };
+  for (const chapter of merged.chapters) {
+    for (const block of chapter.blocks) {
+      if (block.active !== null && !block.takes.some((t) => t.n === block.active)) block.active = null;
+      if (block.pinned !== null && !block.takes.some((t) => t.n === block.pinned)) block.pinned = null;
+      // an approval belongs to the file the person heard: compare it with the snapshot that actually supplied the review
+      if (block.review !== "approved") continue;
+      const base = was.get(block.id);
+      const local = now.get(block.id);
+      const server = served.get(block.id);
+      const supplier = approvalChanged(local, base) ? local : approvalChanged(server, base) ? server : base;
+      const heard = approvedAudio(supplier);
+      if (heard !== undefined && !sameAudio(heard, approvedAudio(block))) block.review = "";
+    }
+  }
+  return merged;
+}
+
+function sameAudio(a: { file: string; cut: [number, number] | null }, b: { file: string; cut: [number, number] | null } | undefined): boolean {
+  return !!b && a.file === b.file && a.cut?.[0] === b.cut?.[0] && a.cut?.[1] === b.cut?.[1];
+}
+
+function approvalChanged(current: Block | undefined, before: Block | undefined): boolean {
+  return current?.review !== before?.review
+    || current?.approved_take !== before?.approved_take
+    || current?.approved_take_inferred !== before?.approved_take_inferred;
 }

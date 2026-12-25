@@ -1,9 +1,11 @@
 use super::{capabilities_api::*, files::*, jobs_api::*, record_api::*, setup_api::*, ui_api::*};
 use crate::app::{
+    audio_tools,
     chat_api,
     cloud_api,
     diagnostics,
     endpoints,
+    higgs_merge,
     guard,
     hub,
     journal,
@@ -22,7 +24,7 @@ use crate::{mcp, AppState};
 use crate::speech::{http as speech_api, stream as live, talk as say_api};
 use crate::speech::http::director as director_api;
 use crate::voices::http as voice_api;
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::Router;
 
 #[cfg(test)]
@@ -35,6 +37,8 @@ pub fn build_router(state: AppState) -> Router {
     hub::note_backend();
     let api = Router::new()
         .route("/health", get(service::health))
+        .route("/audio-tools/fish/batch", post(audio_tools::fish))
+        .route("/audio-tools/jev", post(audio_tools::jev).layer(axum::extract::DefaultBodyLimit::max(audio_tools::MAX_UPLOAD)))
         .route("/engine/capabilities", get(capabilities))
         .route("/settings/hf-mirror", axum::routing::put(set_hf_mirror_source))
         .route(
@@ -62,6 +66,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/engine/proxy/test", post(endpoints::proxy_test))
         .route("/engine/select", post(endpoints::select_model))
+        .route("/engine/higgs/merge", post(higgs_merge::merge))
         .route("/engine/presets", get(endpoints::presets_list))
         .route("/engine/preset", post(endpoints::preset_apply))
         .route("/engine/openrouter/models", get(endpoints::openrouter_models))
@@ -80,6 +85,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/setup/open-models", post(setup_open_models))
         .route("/setup/browse", post(setup_browse))
         .route("/pick-folder", post(pick_folder))
+        .route("/pick-file", post(crate::app::files::pick_file))
         .route("/setup/import", post(setup_import))
         .route("/setup/storage", get(setup_storage))
         .route("/setup/storage/move", post(setup_storage_move))
@@ -119,6 +125,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/voices/import-zip", post(voice_api::import_zip_route))
         .route("/voices/export", post(voice_api::export))
         .route("/voices/ref-candidates", post(voice_api::ref_candidates))
+        .route("/voices/ref-select", post(voice_api::ref_select))
+        .route("/voices/ref-keep", post(voice_api::ref_keep))
         .route("/voices/ref-apply", post(voice_api::ref_apply))
         .route("/voices/get", post(voices_get))
         .route("/voices/rename", post(voice_api::rename))
@@ -223,6 +231,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/speechproj/import", post(speech_api::import_package))
         .route("/projects/from-subtitles", post(speech_api::from_subtitles))
         .route("/books/preview", post(speech_api::book_preview))
+        .route("/books/imports/{id}/cancel", post(speech_api::cancel_book_import))
         .route("/books/{id}/chapters/{index}", get(speech_api::book_chapter))
         .route("/projects/from-book", post(speech_api::from_book))
         .route("/projects/{pid}/export-check", get(speech_api::export_check))
@@ -231,6 +240,16 @@ pub fn build_router(state: AppState) -> Router {
         .route("/projects/{pid}/lint", get(speech_api::lint))
         .route("/projects/{pid}/auto-cast", get(speech_api::auto_cast))
         .route("/projects/{pid}/timeline", get(speech_api::timeline))
+        .route("/projects/{pid}/director-review", get(crate::speech::director_review::report))
+        .route("/projects/{pid}/director-review/analyze", post(crate::speech::director_review::analyze))
+        .route("/projects/{pid}/director-review/audio/{token}", get(crate::speech::director_review::audio))
+        .route("/projects/{pid}/director-review/tempo-marks/{id}", put(crate::speech::director_annotations::put_mark).delete(crate::speech::director_annotations::delete_mark))
+        .route("/projects/{pid}/director-review/issues/{id}", put(crate::speech::director_annotations::put_issue))
+        .route("/projects/{pid}/director-review/chapters/{cid}/baseline", get(crate::speech::director_baseline::get).put(crate::speech::director_baseline::put))
+        .route("/projects/{pid}/blocks/{bid}/director-review/candidate", post(crate::speech::director_review::candidate))
+        .route("/projects/{pid}/blocks/{bid}/director-review/pronunciation", post(crate::speech::director_review::pronunciation))
+        .route("/projects/{pid}/blocks/{bid}/director-review/compare", post(crate::speech::director_review::compare))
+        .route("/projects/{pid}/blocks/{bid}/director-review/accept", post(crate::speech::director_review::accept))
         .route("/projects/{pid}/save-export", post(speech_api::save_export))
         .route("/projects/{pid}/takes/{file}", get(speech_api::take_file))
         .route("/projects/{pid}/takes/{file}/peaks", get(speech_api::take_peaks))
@@ -268,7 +287,7 @@ pub fn build_router(state: AppState) -> Router {
     // counted before the MCP tools take the router, so an agent's calls count as the features they use
     let api = hub::track(api);
     tools::install(api.clone());
-    api.route("/mcp", post(mcp::handle))
+    api.route("/mcp", post(mcp::handle).layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024)))
         .route("/mcp/status", get(tools::status))
         .route("/mcp/window", get(tools::window_events))
         .route(

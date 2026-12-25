@@ -4,7 +4,7 @@ import { Loader2 } from "lucide-react";
 import { api, SELECTION_CHANGED } from "./lib/api";
 import { SETTINGS_CHANGED } from "./lib/mcpBridge";
 import { useStore } from "./store";
-import { hubChanged, setTelemetry, showsNow, useHubState, type HubView } from "./lib/studioHub";
+import { hubChanged, showsNow, useHubState, type HubView } from "./lib/studioHub";
 import { HubBars } from "./components/HubBars";
 import HubPopup from "./components/HubPopup";
 import ServerOffline from "./components/ServerOffline";
@@ -63,11 +63,6 @@ export default function App() {
       window.removeEventListener(UI_SCALE_EVENT, onScale);
     };
   }, []);
-  useEffect(() => {
-    const tel = hub?.telemetry;
-    if (stage === "setup" || !tel || tel.acknowledged || tel.disabledByEnv) return;
-    setTelemetry(tel.enabled, true).catch((e: Error) => console.warn("[hub] the statistics default was not saved:", e.message)).finally(hubChanged);
-  }, [stage, hub?.telemetry.acknowledged]);   // eslint-disable-line react-hooks/exhaustive-deps
   const [cap, setCap] = useState<{ device: string; tts: string; rest: string[] } | null>(null);
   const speechEngine = useStore((s) => s.speechEngine);
   const [capOffline, setCapOffline] = useState(false);

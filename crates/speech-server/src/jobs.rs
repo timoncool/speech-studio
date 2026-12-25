@@ -78,6 +78,7 @@ pub enum JobKind {
     /// Голос по описанию: кандидаты VoiceDesign.
     VoiceDesign,
     VoiceTransfer,
+    HiggsMerge,
     Synth,
     Export,
     /// Сценарий подкаста режиссёром-LLM.
@@ -90,7 +91,7 @@ pub enum JobKind {
 }
 
 impl JobKind {
-    const ALL: [JobKind; 24] = [
+    const ALL: [JobKind; 25] = [
         JobKind::Analyze,
         JobKind::Retranslate,
         JobKind::Remix,
@@ -109,6 +110,7 @@ impl JobKind {
         JobKind::VoiceClean,
         JobKind::VoiceDesign,
         JobKind::VoiceTransfer,
+        JobKind::HiggsMerge,
         JobKind::Synth,
         JobKind::Export,
         JobKind::Write,
@@ -137,6 +139,7 @@ impl JobKind {
             JobKind::VoiceClean => "voice_clean",
             JobKind::VoiceDesign => "voice_design",
             JobKind::VoiceTransfer => "voice_transfer",
+            JobKind::HiggsMerge => "higgs_merge",
             JobKind::Synth => "synth",
             JobKind::Export => "export",
             JobKind::Write => "write",
@@ -161,7 +164,7 @@ impl JobKind {
             JobKind::DetectText => Some("detect_text"),
             JobKind::VoiceTranscript | JobKind::VoiceClean | JobKind::VoiceDesign | JobKind::VoiceTransfer => Some("voice"),
             JobKind::Synth | JobKind::Export => Some("speech"),
-            JobKind::Download | JobKind::VoicesPack | JobKind::Frame | JobKind::Write | JobKind::Music => None,
+            JobKind::Download | JobKind::VoicesPack | JobKind::Frame | JobKind::Write | JobKind::Music | JobKind::HiggsMerge => None,
         }
     }
 }
@@ -248,6 +251,7 @@ fn notify_completion(observer: Option<&CompletionObserver>, completion: &JobComp
 /// Управление джобой, общее для воркера, HTTP-ручек и тела джобы: флаг отмены, дочерние процессы,
 /// последнее событие, SSE-канал и запись стадии в job.json.
 pub struct JobCtl {
+    committing: std::sync::Mutex<bool>,
     cancel: AtomicBool,
     children: std::sync::Mutex<HashSet<u32>>,
     last: std::sync::Mutex<Option<Value>>,
@@ -268,6 +272,7 @@ impl JobCtl {
     fn new(store: Option<(PathBuf, String)>) -> Self {
         let (tx, _rx) = broadcast::channel(256);
         JobCtl {
+            committing: std::sync::Mutex::new(false),
             cancel: AtomicBool::new(false),
             children: std::sync::Mutex::new(HashSet::new()),
             last: std::sync::Mutex::new(None),
@@ -281,13 +286,31 @@ impl JobCtl {
         self.cancel.load(Ordering::SeqCst)
     }
 
+    pub(crate) fn cancellation_flag(&self) -> &AtomicBool {
+        &self.cancel
+    }
+
     /// Взвести отмену и убить дочерние процессы джобы.
-    fn request_cancel(&self) {
+    fn request_cancel(&self) -> bool {
+        let committing = self.committing.lock().unwrap_or_else(|p| p.into_inner());
+        if *committing {
+            return false;
+        }
         self.cancel.store(true, Ordering::SeqCst);
         let pids: Vec<u32> = self.children.lock().unwrap_or_else(|p| p.into_inner()).iter().copied().collect();
         for pid in pids {
             kill_pid(pid);
         }
+        true
+    }
+
+    pub(crate) fn begin_commit(&self) -> Result<(), String> {
+        let mut committing = self.committing.lock().map_err(|e| e.to_string())?;
+        if self.is_cancelled() {
+            return Err(CANCELLED.into());
+        }
+        *committing = true;
+        Ok(())
     }
 
     /// Событие, которое становится «последним» (его первым получит поздний подписчик).
@@ -314,6 +337,11 @@ impl JobCtl {
             if before.as_deref() != Some(msg) {
                 tracing::info!("[{}] {msg}", stage.as_deref().unwrap_or("job"));
             }
+        }
+        // Per-take notifications are events, not a new stage for reconnecting clients.
+        if stage.as_deref() == Some("speech_block_done") {
+            let _ = self.tx.send(Value::Object(obj));
+            return;
         }
         self.publish_last(Value::Object(obj));
         if let Some(stage) = stage {
@@ -451,6 +479,15 @@ fn child_hook(pid: u32, alive: bool) {
     } else {
         set.remove(&pid);
     }
+}
+
+pub(crate) fn track_child(pid: u32) -> impl Drop {
+    struct Tracked(u32);
+    impl Drop for Tracked {
+        fn drop(&mut self) { child_hook(self.0, false); }
+    }
+    child_hook(pid, true);
+    Tracked(pid)
 }
 
 fn carry_current() -> Box<dyn FnOnce() -> Box<dyn std::any::Any> + Send> {
@@ -841,7 +878,9 @@ impl JobQueue {
                 }
             }
             JobStatus::Running => {
-                j.ctl.request_cancel();
+                if !j.ctl.request_cancel() {
+                    return Err(CancelError::Finished);
+                }
                 return Ok(json!({ "id": job_id, "status": "cancelling" }));
             }
             _ => return Err(CancelError::Finished),
@@ -889,6 +928,36 @@ mod tests {
                 check_cancelled()?;
             }
         })
+    }
+
+    #[test]
+    fn take_events_do_not_replace_reconnect_progress() {
+        let ctl = JobCtl::new(None);
+        ctl.progress(json!({"stage":"speech_synth", "pct":25, "msg":"2/4"}));
+        ctl.progress(json!({"stage":"speech_block_done", "block":"b"}));
+        let last = ctl.last.lock().unwrap().clone().unwrap();
+        assert_eq!(last["stage"], "speech_synth");
+        assert_eq!(last["pct"], 25);
+        ctl.progress(json!({"stage":"speech_qc"}));
+        assert_eq!(ctl.last.lock().unwrap().as_ref().unwrap()["stage"], "speech_qc");
+    }
+
+    #[test]
+    fn cancellation_and_publication_are_mutually_exclusive() {
+        for cancel_first in [false, true] {
+            let ctl = JobCtl::new(None);
+            let gate = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    if !cancel_first { gate.wait(); }
+                    assert_eq!(ctl.request_cancel(), cancel_first);
+                    if cancel_first { gate.wait(); }
+                });
+                if cancel_first { gate.wait(); }
+                assert_eq!(ctl.begin_commit().is_err(), cancel_first);
+                if !cancel_first { gate.wait(); }
+            });
+        }
     }
 
     async fn until_status(q: &JobQueue, id: &str, status: &str) -> Value {
@@ -962,38 +1031,39 @@ mod tests {
         until_status(&q, &id, "cancelled").await;
     }
 
+    #[test]
+    fn tracked_child_fixture() {
+        if let Some(path) = std::env::var_os("SPEECH_STUDIO_TEST_CHILD_READY") {
+            std::fs::write(path, b"ready").unwrap();
+            std::thread::sleep(Duration::from_secs(60));
+        }
+    }
+
     #[tokio::test]
     async fn cancel_kills_tracked_child_process() {
         let q = JobQueue::new();
+        let temp = tempfile::tempdir().unwrap();
+        let ready = temp.path().join("started");
+        let marker = ready.clone();
         let id = q
             .enqueue(
                 JobMeta::new(JobKind::Render, Some("p1")),
-                Box::new(|p: ProgressFn| {
+                Box::new(move |p: ProgressFn| {
                     p(json!({ "stage": "separate" }));
-                    let mut cmd = if cfg!(windows) {
-                        let mut c = std::process::Command::new("ping");
-                        c.args(["-n", "60", "127.0.0.1"]);
-                        c
-                    } else {
-                        let mut c = std::process::Command::new("sleep");
-                        c.arg("60");
-                        c
-                    };
-                    let _ = dub_core::proc::output(&mut cmd);
+                    let mut cmd = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+                    cmd.args(["--exact", "jobs::tests::tracked_child_fixture"]).env("SPEECH_STUDIO_TEST_CHILD_READY", marker);
+                    dub_core::proc::output(&mut cmd).map_err(|e| e.to_string())?;
                     check_cancelled()?;
                     Ok(json!("процесс не убит"))
                 }),
             )
             .await
             .unwrap();
-        for _ in 0..500 {
-            let s = q.snapshot(&id).await.unwrap();
-            if s["stage"] == "separate" {
-                break;
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while !ready.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        tokio::time::sleep(Duration::from_millis(300)).await; // процесс успел стартовать и попасть в учёт
+        }).await.expect("tracked child did not start");
         let t0 = Instant::now();
         q.cancel(&id).await.unwrap();
         until_status(&q, &id, "cancelled").await;

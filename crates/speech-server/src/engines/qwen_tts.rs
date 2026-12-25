@@ -6,11 +6,11 @@
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::Duration;
 
 use acpp_server::asset::Build;
-use acpp_server::{Flow, Server, SpeechRequest, VoiceRef as ServerVoiceRef};
+use acpp_server::{Flow, SpeechRequest, VoiceRef as ServerVoiceRef};
+use crate::engines::acpp::{self, TtsClient};
 use libloading::Library;
 use serde_json::{json, Map, Value};
 
@@ -170,7 +170,7 @@ fn library(dir: &Path) -> Result<Api, String> {
 /// qwentts.cpp library.
 enum Inner {
     Native(Native),
-    Server(ServerSide),
+    Server(TtsClient),
 }
 
 /// A loaded native talker and codec on the GPU; freed on drop.
@@ -187,19 +187,6 @@ impl Drop for Native {
             unsafe { (self.api.voice_ref_free)(&mut r) };
         }
         unsafe { (self.api.free)(self.raw) };
-    }
-}
-
-/// The Base talker carried by the audio.cpp server; dropping it frees its memory there.
-struct ServerSide {
-    server: Arc<Server>,
-    build: Build,
-    id: &'static str,
-}
-
-impl Drop for ServerSide {
-    fn drop(&mut self) {
-        crate::engines::acpp::defer_unload_one(self.server.clone(), self.id);
     }
 }
 
@@ -342,17 +329,15 @@ impl Engine {
     /// The Base talker of `quant` on the audio.cpp server of the voicing device: `qwen3-tts` plain, `qwen3-tts-ru`
     /// with the stress adapter. The server loads the weights at the first phrase, as it does Higgs.
     fn open_server(models_root: &Path, build: Build, quant: &str, stress: bool) -> Result<Engine, String> {
-        if talker(models_root, quant, true).is_none() {
-            return Err(format!("qwen3-tts: no quantisation {quant}"));
-        }
+        let talker = talker(models_root, quant, true).ok_or_else(|| format!("qwen3-tts: no quantisation {quant}"))?;
         let id = if stress { ENGINE_STRESS } else { ENGINE };
         let root = repo_root(models_root)?;
-        let server = crate::engines::acpp::server(&root, models_root, build, id)?;
-        let rate = server.speech_rate(id).map_err(|e| crate::engines::acpp::localize(&e))?;
+        let (client, ()) = TtsClient::open(&root, models_root, build, id, Some(&talker), |_| Ok(()))?;
+        let rate = client.rate();
         if rate != SAMPLE_RATE {
             return Err(format!("qwen3-tts: the server answers at {rate} Hz, not {SAMPLE_RATE}"));
         }
-        Ok(Engine { inner: Inner::Server(ServerSide { server, build, id }), stop: AtomicBool::new(false) })
+        Ok(Engine { inner: Inner::Server(client), stop: AtomicBool::new(false) })
     }
 
     fn open_native(models_root: &Path, build: Build, talker: &Path, stress: bool, expected: &str) -> Result<Engine, String> {
@@ -484,7 +469,8 @@ impl Engine {
         }
     }
 
-    fn speak_server(&self, engine: &ServerSide, say: &Say, on_chunk: Option<&(dyn Fn(&[f32]) + Sync)>) -> Result<Vec<f32>, String> {
+    fn speak_server(&self, client: &TtsClient, say: &Say, on_chunk: Option<&(dyn Fn(&[f32]) + Sync)>) -> Result<Vec<f32>, String> {
+        let connection = client.connection();
         if let Some(speaker) = say.speaker {
             return Err(format!("qwen3-tts: the audio.cpp Base talker clones a reference and has no speaker {speaker}"));
         }
@@ -496,7 +482,7 @@ impl Engine {
         }
         let reference_text = reference_text.filter(|t| !t.trim().is_empty());
         let req = SpeechRequest {
-            model: engine.id.to_string(),
+            model: connection.id().to_string(),
             input: say.text.to_string(),
             voice_ref: Some(ServerVoiceRef::Wav(crate::audio::wavio::encode_wav(reference, SAMPLE_RATE as i32, 1))),
             reference_text: reference_text.map(str::to_string),
@@ -506,9 +492,10 @@ impl Engine {
         };
         // A cancel that arrives while the gate is held by someone else must not be thrown away when the gate opens.
         self.stop.store(false, Ordering::SeqCst);
-        let _speaking = crate::engines::acpp::one_at_a_time_or_cancel(crate::engines::acpp::backend_key(engine.build.backend()), &self.stop)?;
+        let speaking = acpp::one_at_a_time_or_cancel(acpp::backend_key(connection.backend()), &self.stop)?;
+        let server = connection.under_gate(&speaking)?;
         let mut gathered = Vec::new();
-        let spoken = engine.server.speech_stream(&req, &self.stop, &mut |delta| {
+        let spoken = server.speech_stream(&req, &self.stop, &mut |delta| {
             gathered.extend_from_slice(delta);
             if let Some(f) = on_chunk {
                 f(delta);
@@ -516,7 +503,7 @@ impl Engine {
             Flow::Continue
         });
         self.stop.store(false, Ordering::SeqCst);
-        spoken.map(|_| gathered).map_err(|e| crate::engines::acpp::localize(&e))
+        spoken.map(|_| gathered).map_err(|e| acpp::localize(&e))
     }
 }
 

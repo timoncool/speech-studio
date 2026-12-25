@@ -66,6 +66,11 @@ export function currentUiZoom(): number {
   return Number.isFinite(factor) && factor > 0 ? factor : 1;
 }
 
+/** The page's own scale: pointer and bounding-rectangle values are screen pixels; layout values are CSS pixels. */
+export function pageZoom(): number {
+  return Number(document.documentElement.style.zoom) || 1;
+}
+
 /**
  * Where a fixed menu opened at a pointer goes: the zoomed page takes the menu's own coordinates, while the pointer and
  * the window are measured as drawn, so both are divided by the scale before the menu is clamped inside the window.
@@ -75,10 +80,4 @@ export function menuPlacement(clientX: number, clientY: number, width: number, h
   const left = Math.min(clientX / factor, Math.max(0, width / factor - MENU_WIDTH));
   const top = Math.min(clientY / factor, Math.max(0, height / factor - MENU_HEIGHT));
   return { left: Math.max(0, left), top: Math.max(0, top) };
-}
-
-/** The page's own scale: a pointer's clientX and an element's getBoundingClientRect come in screen pixels, the layout
- * (scrollLeft, a width in CSS, a position set in style) in CSS pixels, which is the screen's divided by this. */
-export function pageZoom(): number {
-  return Number(document.documentElement.style.zoom) || 1;
 }

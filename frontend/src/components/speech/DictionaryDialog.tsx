@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { AlertTriangle, ArrowDown, ArrowUp, BookOpen, CheckCircle2, ChevronDown, Circle, Ear, FileUp, Loader2, Plus, SearchCheck, Trash2, X } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowUp, BookOpen, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Circle, Ear, FileUp, Loader2, Plus, SearchCheck, Trash2, X } from "lucide-react";
 import { newEntry, speechApi, type DictEntry, type DictKind, type SpeechProject, type UnknownWord } from "../../lib/speech";
-import { ApiError } from "../../lib/api";
+import { ApiError, acceptDictionaryRevision, resetDictionaryRevisions } from "../../lib/api";
 import { errorText } from "../../lib/voices";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
@@ -73,7 +73,11 @@ function TryByEar({ pid, project, entry }: { pid: string; project: SpeechProject
 }
 
 type Tab = "project" | "global";
+type DictionaryConflict =
+  | { scope: "project"; entries: DictEntry[]; rev: number }
+  | { scope: "global"; entries: DictEntry[]; token?: string };
 const KINDS: DictKind[] = ["word", "regex", "phonemes"];
+const PAGE_SIZE = 80;
 const field = "bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px] focus:border-[var(--color-accent)] focus:outline-none";
 
 /** Pronunciation dictionary of the project and of the studio: order, kinds, scope, counts, Balabolka import, unknown words. */
@@ -84,25 +88,41 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
   onSaved: () => void;
   onClose: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [tab, setTab] = useState<Tab>("project");
   const [global, setGlobal] = useState<DictEntry[] | null>(null);
   const [counts, setCounts] = useState<Record<string, number>>({});
+  // The per-rule counts are a separate read: a failure must name its cause instead of leaving the counts at zero.
+  const [countsError, setCountsError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [conflict, setConflict] = useState<DictionaryConflict | null>(null);
   const [saving, setSaving] = useState(false);
   const [filter, setFilter] = useState("");
+  const [page, setPage] = useState(0);
+  const scroll = useRef<HTMLDivElement>(null);
   const [reviewShown, setReviewShown] = useState<"all" | "none" | "approved" | "fix">("all");
   const [open, setOpen] = useState<string | null>(null);
   const [unknown, setUnknown] = useState<UnknownWord[] | null>(null);
   const [looking, setLooking] = useState(false);
   const file = useRef<HTMLInputElement>(null);
   const dirtyGlobal = useRef(false);
+  // The global list's content token: the latest save names it, so a save made over a list someone else changed is refused
+  // and the accepted list read again, as the project tab does with its revision.
+  const globalToken = useRef<string | undefined>(undefined);
+  const globalAttempt = useRef(0);
+  const globalLoad = useRef(0);
+  const saveAttempt = useRef(0);
+  const conflictRequest = useRef(0);
   // Отложенное сохранение: правка запускает ожидание заново, а закрытие окна сохраняет то, что ждёт, вместо того
   // чтобы бросить последнюю правку вместе с таймером.
   const projectSave = useRef(deferredSave(600));
   const globalSave = useRef(deferredSave(600));
   const latestSaved = useRef(onSaved);
   useEffect(() => { latestSaved.current = onSaved; }, [onSaved]);
+  // Перевод нужен и ответу, пришедшему после смены языка: он берётся отсюда, чтобы сам запрос списка не зависел от
+  // личности переводчика и не перечитывался, заменяя несохранённую правку.
+  const translate = useRef(t);
+  useEffect(() => { translate.current = t; }, [t]);
   // словарь проекта приходит отдельным запросом: он бывает в сотню тысяч записей и не едет вместе с проектом
   const [projectEntries, setProjectEntries] = useState<DictEntry[] | null>(null);
   const dirtyProject = useRef(false);
@@ -110,43 +130,151 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
   // Каждый запрос списка получает номер: ответ, пришедший после более нового запроса (чужая правка при загрузке),
   // устарел и список не подменяет.
   const listRequest = useRef(0);
+  const globalRequest = useRef(0);
   // Сохранение меняет встреченность правил: счётчики надо перечитать, хотя список окна тот же.
   const [countsEpoch, setCountsEpoch] = useState(0);
+  const countsRequest = useRef(0);
   // Текущие списки окон: успех сохранения чистит пометку «не сохранено» только у того снимка, который сохранили.
   const projectEntriesNow = useRef<DictEntry[] | null>(null);
   const globalNow = useRef<DictEntry[] | null>(null);
+
+  const readConflict = useCallback(async (scope: "project" | "global") => {
+    const request = ++conflictRequest.current;
+    try {
+      if (scope === "project") {
+        const remote = await speechApi.projectDictionary(pid);
+        if (request === conflictRequest.current && dirtyProject.current && remote.rev !== undefined) setConflict({ scope, entries: remote.entries, rev: remote.rev });
+      } else {
+        const remote = await speechApi.dictionaryWithRev();
+        if (request === conflictRequest.current && dirtyGlobal.current) setConflict({ scope, entries: remote.entries, token: remote.token });
+      }
+    } catch (e) {
+      if (request === conflictRequest.current) setError(errorText(e));
+    }
+  }, [pid]);
+
+  const resolveConflict = useCallback((overwrite: boolean) => {
+    if (!conflict) return;
+    conflictRequest.current += 1;
+    setError(null);
+    setConflict(null);
+    if (conflict.scope === "project") {
+      if (!acceptDictionaryRevision(pid, conflict.rev)) {
+        setError(t("dict.changedElsewhere"));
+        void readConflict("project");
+        return;
+      }
+      saveAttempt.current += 1;
+      projectSave.current.cancel();
+      if (!overwrite) {
+        dirtyProject.current = false;
+        projectEntriesNow.current = conflict.entries;
+        setProjectEntries(conflict.entries);
+        return;
+      }
+      const draft = projectEntriesNow.current?.map((entry) => ({ ...entry })) ?? [];
+      dirtyProject.current = true;
+      projectEntriesNow.current = draft;
+      setProjectEntries(draft);
+      return;
+    }
+    globalAttempt.current += 1;
+    globalLoad.current += 1;
+    globalSave.current.cancel();
+    globalToken.current = conflict.token;
+    if (!overwrite) {
+      dirtyGlobal.current = false;
+      globalNow.current = conflict.entries;
+      setGlobal(conflict.entries);
+      return;
+    }
+    const draft = globalNow.current?.map((entry) => ({ ...entry })) ?? [];
+    dirtyGlobal.current = true;
+    globalNow.current = draft;
+    setGlobal(draft);
+  }, [conflict, pid, readConflict, t]);
   useEffect(() => { projectEntriesNow.current = projectEntries; }, [projectEntries]);
   useEffect(() => { globalNow.current = global; }, [global]);
+  // Номер попытки сохранения: 409 устаревшей попытки не должен отменять правки, сделанные после перечитывания.
+  // Импорт словаря ещё идёт: закрытие окна ждёт его, иначе добавленные записи не успеют попасть в сохранение. Импортов
+  // может быть несколько сразу — ждём все.
+  const importing = useRef(new Set<Promise<void>>());
 
   const loadProjectDictionary = useCallback(() => {
     const request = ++listRequest.current;
-    speechApi.projectDictionary(pid).then(
-      (r) => { if (request === listRequest.current) setProjectEntries(r.entries); },
-      (e: unknown) => { if (request === listRequest.current) setError(errorText(e)); },
-    );
+    const read = async (attempt: number): Promise<void> => {
+      const { entries, rev } = await speechApi.projectDictionary(pid);
+      if (request !== listRequest.current) return;
+      // the list and the revision it was read at are accepted together: an answer older than the installed list is stale
+      if (rev !== undefined && !acceptDictionaryRevision(pid, rev)) {
+        if (attempt < 2) { await read(attempt + 1); return; }
+        setError(translate.current("dict.changedElsewhere"));
+        return;
+      }
+      setProjectEntries(entries);
+    };
+    read(0).catch((e: unknown) => { if (request === listRequest.current) setError(errorText(e)); });
   }, [pid]);
 
-  useEffect(() => {
-    speechApi.dictionary().then((r) => setGlobal(r.entries), (e: unknown) => setError(errorText(e)));
+  // The global list is accepted with the content token its answer named, so a save from it cannot replace rules another
+  // window or an agent changed meanwhile: that save is refused and the accepted list is read again.
+  const loadGlobal = useCallback(() => {
+    const load = ++globalLoad.current;
+    const request = ++globalRequest.current;
+    const read = async (): Promise<void> => {
+      const { entries, token } = await speechApi.dictionaryWithRev();
+      if (request !== globalRequest.current || load !== globalLoad.current) return;
+      globalToken.current = token;
+      globalNow.current = entries;
+      setGlobal(entries);
+    };
+    read().catch((e: unknown) => { if (request === globalRequest.current) setError(errorText(e)); });
   }, []);
+
+  useEffect(() => { loadGlobal(); }, [loadGlobal]);
   useEffect(() => { loadProjectDictionary(); }, [loadProjectDictionary]);
+  const reloadGlobal = useCallback(() => {
+    globalAttempt.current += 1;
+    globalSave.current.cancel();
+    dirtyGlobal.current = false;
+    // the live reference is dropped with the state, as for the project list: an import that answers meanwhile waits for
+    // the accepted list instead of appending to the one it replaces
+    globalNow.current = null;
+    setGlobal(null);
+    loadGlobal();
+  }, [loadGlobal]);
   // Чужое сохранение: список окна устарел, а PUT словаря заменяет его целиком. Перед перечитыванием отменяем
   // отложенную запись, иначе она вернула бы устаревший список поверх чужой правки; и до ответа список закрыт, чтобы
   // правка, начатая под старый список, не попала в PUT.
   const reloadProject = useCallback(() => {
+    saveAttempt.current += 1;
     projectSave.current.cancel();
     dirtyProject.current = false;
+    // the live reference is dropped with the state, not after the next render: an import that answers before the render
+    // must see that the list is being replaced, not append to the one it replaces
+    projectEntriesNow.current = null;
     setProjectEntries(null);
     loadProjectDictionary();
   }, [loadProjectDictionary]);
   useChanged(PROJECT_CHANGED, (notice) => {
+    // the studio restarted: its revisions begin again, so nothing accepted before names the new sequence; a global list
+    // accepted from the old service is read again for the same reason
+    if ((notice as { changed?: string }).changed === "everything") {
+      resetDictionaryRevisions();
+      if (dirtyProject.current) { setError(t("dict.changedElsewhere")); void readConflict("project"); }
+      else reloadProject();
+      if (dirtyGlobal.current) { setError(t("dict.changedElsewhere")); void readConflict("global"); }
+      else reloadGlobal();
+      return;
+    }
     if (notice.pid !== pid || notice.deleted || isMine(notice)) return;
-    if (dirtyProject.current) setError(t("dict.changedElsewhere"));
-    reloadProject();
+    if (dirtyProject.current) { setError(t("dict.changedElsewhere")); void readConflict("project"); }
+    else reloadProject();
   });
   useEffect(() => {
     if (!dirtyProject.current || !projectEntries) return;
     const saved = projectEntries;
+    const attempt = ++saveAttempt.current;
     projectSave.current.schedule(async () => {
       setSaving(true);
       try {
@@ -160,33 +288,59 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
         setCountsEpoch((n) => n + 1);
         latestSaved.current();
       } catch (e) {
-        setError(errorText(e));
-        if (e instanceof ApiError && e.code === "project_changed") reloadProject();
+        // a save a newer attempt has already superseded cannot reload over it: its 409 is about the state that attempt
+        // replaced
+        if (attempt === saveAttempt.current) {
+          setError(errorText(e));
+          if (e instanceof ApiError && e.code === "project_changed") {
+            if (dirtyProject.current) void readConflict("project");
+            else reloadProject();
+          }
+        }
         throw e;
       } finally { setSaving(false); }
     });
-  }, [pid, projectEntries, reloadProject]);
+  }, [pid, projectEntries, reloadProject, readConflict]);
   useEffect(() => {
+    const request = ++countsRequest.current;
     const timer = window.setTimeout(() => {
-      speechApi.dictionaryCounts(pid).then((r) => setCounts(r.counts), () => undefined);
+      speechApi.dictionaryCounts(pid).then(
+        (r) => { if (request === countsRequest.current) { setCounts(r.counts); setCountsError(null); } },
+        (e: unknown) => { if (request === countsRequest.current) setCountsError(errorText(e)); },
+      );
     }, 400);
-    return () => window.clearTimeout(timer);
+    return () => { window.clearTimeout(timer); countsRequest.current += 1; };
   }, [pid, projectEntries, global, countsEpoch]);
   useEffect(() => {
     if (!global || !dirtyGlobal.current) return;
     const saved = global;
+    const attempt = ++globalAttempt.current;
+    const load = globalLoad.current;
     globalSave.current.schedule(async () => {
       setSaving(true);
       try {
-        await speechApi.saveDictionary(saved);
+        // A queued write uses the token issued by the preceding write, not the token current when it was queued.
+        const token = globalToken.current;
+        const answer = await speechApi.saveDictionary(saved, token);
+        if (load === globalLoad.current) globalToken.current = answer.token ?? token;
         if (globalNow.current === saved) {
           dirtyGlobal.current = false;
           setError(null);
         }
         setCountsEpoch((n) => n + 1);
-      } catch (e) { setError(errorText(e)); throw e; } finally { setSaving(false); }
+      } catch (e) {
+        // a save a newer attempt superseded cannot reload over it: its conflict is about the list that attempt replaced
+        if (attempt === globalAttempt.current) {
+          setError(errorText(e));
+          if (e instanceof ApiError && e.code === "project_changed") {
+            if (dirtyGlobal.current) void readConflict("global");
+            else reloadGlobal();
+          }
+        }
+        throw e;
+      } finally { setSaving(false); }
     });
-  }, [global]);
+  }, [global, reloadGlobal, readConflict]);
   useEffect(() => () => {
     void projectSave.current.flush().catch(() => undefined);
     void globalSave.current.flush().catch(() => undefined);
@@ -196,8 +350,17 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
     if (closing.current) return;
     closing.current = true;
     try {
-      await projectSave.current.flush();
-      await globalSave.current.flush();
+      // an import can be started between the awaits of closing: every phase is rechecked until nothing is left
+      for (;;) {
+        while (importing.current.size) {
+          // the imported entries reach the save only after the import answers: wait for them and for the save it schedules
+          await Promise.all([...importing.current]);
+          await new Promise<void>((resolve) => { window.setTimeout(resolve, 0); });
+        }
+        await projectSave.current.flush();
+        await globalSave.current.flush();
+        if (!importing.current.size) break;
+      }
       onClose();
     } catch (e) {
       setError(errorText(e));
@@ -209,6 +372,8 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
 
   const entries = useMemo(() => (tab === "project" ? projectEntries ?? [] : global ?? []), [tab, projectEntries, global]);
   const setEntries = (f: (list: DictEntry[]) => DictEntry[], target: Tab = tab) => {
+    // the window is closing and its savers may already have flushed: a rule edit now could be lost with the unmount
+    if (closing.current) return;
     if (target === "project") { dirtyProject.current = true; setProjectEntries((list) => f([...(list ?? [])])); }
     else { dirtyGlobal.current = true; setGlobal((g) => f([...(g ?? [])])); }
   };
@@ -226,19 +391,64 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
     setEntries((list) => [e, ...list], target);
     setOpen(e.id);
     setFilter("");
+    goToPage(0);
   };
   const shown = useMemo(() => {
     const q = filter.trim().toLowerCase();
     const byText = q ? entries.filter((e) => e.find.toLowerCase().includes(q) || e.say.toLowerCase().includes(q)) : entries;
     return reviewShown === "all" ? byText : byText.filter((e) => (e.review || "none") === reviewShown);
   }, [entries, filter, reviewShown]);
+  const reviewCounts = useMemo(() => {
+    const totals = { all: entries.length, none: 0, approved: 0, fix: 0 };
+    for (const entry of entries) totals[entry.review || "none"] += 1;
+    return totals;
+  }, [entries]);
+  const pageCount = Math.max(1, Math.ceil(shown.length / PAGE_SIZE));
+  const currentPage = Math.min(page, pageCount - 1);
+  const start = currentPage * PAGE_SIZE;
+  const pageEntries = shown.slice(start, start + PAGE_SIZE);
+  const number = new Intl.NumberFormat(i18n?.resolvedLanguage);
+
+  function goToPage(next: number) {
+    setPage(next);
+    if (scroll.current) scroll.current.scrollTop = 0;
+  }
 
   const importFile = async (f: File) => {
+    // once closing began the window may unmount before a new import could be saved: its rules would be lost
+    if (closing.current) { setError(t("dict.changedElsewhere")); return; }
     setError(null);
-    try {
-      const r = await speechApi.importDictionary(f);
-      setEntries((list) => [...list, ...r.entries]);
-    } catch (e) { setError(errorText(e)); }
+    // the tab the import was started on is where its rules belong, whatever tab is shown when it answers
+    const target = tab;
+    const task = (async () => {
+      try {
+        const r = await speechApi.importDictionary(f);
+        // a foreign change may have started a reload: add to the list the reload accepts, never to an empty stand-in
+        const current = () => (target === "project" ? projectEntriesNow.current : globalNow.current);
+        for (let waited = 0; current() === null && waited < 600; waited += 1) {
+          await new Promise<void>((resolve) => { window.setTimeout(resolve, 50); });
+        }
+        const list = current();
+        if (list === null) {
+          // the error stays visible; the imported entries were never added, so the file can be imported again
+          setError(t("dict.changedElsewhere"));
+          return;
+        }
+        // the current list is updated at once, so a second import that answers before the next render keeps both files' rules
+        const next = [...list, ...r.entries];
+        if (target === "project") {
+          projectEntriesNow.current = next;
+          setProjectEntries(next);
+          dirtyProject.current = true;
+        } else {
+          globalNow.current = next;
+          setGlobal(next);
+          dirtyGlobal.current = true;
+        }
+      } catch (e) { setError(errorText(e)); }
+    })();
+    importing.current.add(task);
+    try { await task; } finally { importing.current.delete(task); }
   };
   const findUnknown = async () => {
     setLooking(true);
@@ -247,9 +457,9 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
   };
 
   const tabBtn = (id: Tab, label: string, n: number) => (
-    <button role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
+    <button role="tab" aria-selected={tab === id} onClick={() => { setTab(id); goToPage(0); }}
       className={`px-3 py-1.5 rounded-md text-[12px] font-medium border transition-colors ${tab === id ? "border-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_14%,transparent)]" : "border-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}>
-      {label} <span className="tabnum text-[var(--color-muted)]">{n}</span>
+      {label} <span className="tabnum text-[var(--color-muted)]">{number.format(n)}</span>
     </button>
   );
   return (
@@ -272,19 +482,34 @@ export default function DictionaryDialog({ pid, project, onSaved, onClose }: {
           <Tip text={t("dict.unknownHint")}><button onClick={() => void findUnknown()} disabled={looking} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40" title={t("dict.unknownHint")}>
             {looking ? <Loader2 size={13} className="animate-spin" /> : <SearchCheck size={13} />}{t("dict.unknown")}
           </button></Tip>
-          <select value={reviewShown} onChange={(e) => setReviewShown(e.target.value as typeof reviewShown)} aria-label={t("dict.reviewShow")} className={`${field} ml-auto w-40`}>
-            {(["all", "none", "approved", "fix"] as const).map((r) => <option key={r} value={r}>{t(`dict.reviewShow_${r}`, { n: r === "all" ? entries.length : entries.filter((e) => (e.review || "none") === r).length })}</option>)}
+          <select value={reviewShown} onChange={(e) => { setReviewShown(e.target.value as typeof reviewShown); goToPage(0); }} aria-label={t("dict.reviewShow")} className={`${field} ml-auto w-40`}>
+            {(["all", "none", "approved", "fix"] as const).map((r) => <option key={r} value={r}>{t(`dict.reviewShow_${r}`, { n: number.format(reviewCounts[r]) })}</option>)}
           </select>
-          <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder={t("dict.search")} aria-label={t("dict.search")} className={`${field} w-48`} />
+          <input value={filter} onChange={(e) => { setFilter(e.target.value); goToPage(0); }} placeholder={t("dict.search")} aria-label={t("dict.search")} className={`${field} w-48`} />
         </div>
+        {pageCount > 1 && <div className="flex items-center justify-end gap-2 px-5 pb-2 text-[12px]">
+          <button type="button" {...named(t("dict.previousPage"))} disabled={currentPage === 0}
+            onClick={() => goToPage(currentPage - 1)} className={`${field} disabled:opacity-40`}><ChevronLeft size={14} /></button>
+          <span className="tabnum" aria-live="polite">{t("dict.pageRange", {
+            from: number.format(start + 1), to: number.format(start + pageEntries.length), total: number.format(shown.length),
+          })}</span>
+          <button type="button" {...named(t("dict.nextPage"))} disabled={currentPage === pageCount - 1}
+            onClick={() => goToPage(currentPage + 1)} className={`${field} disabled:opacity-40`}><ChevronRight size={14} /></button>
+        </div>}
         {error && <p role="alert" className="mx-5 mb-2 px-3 py-2 rounded-lg border border-[var(--color-warn)]/40 text-[12px] text-[var(--color-warn)] break-words">{error}</p>}
+        {conflict && <div className="mx-5 mb-2 flex flex-wrap items-center gap-2 text-[12px]">
+          <button type="button" onClick={() => resolveConflict(false)} className={field}>{t("dict.useServerVersion")}</button>
+          <button type="button" onClick={() => resolveConflict(true)} className={field}>{t("dict.overwriteWithDraft")}</button>
+        </div>}
+        {countsError && <p role="alert" className="mx-5 mb-2 text-[11px] text-[var(--color-warn)] break-words">{t("dict.countsFailed", { cause: countsError })}</p>}
         <div className="flex-1 min-h-0 flex">
-          <div className="flex-1 min-w-0 overflow-y-auto px-5 pb-4">
+          <div ref={scroll} className="flex-1 min-w-0 overflow-y-auto px-5 pb-4">
             <p className="text-[11px] text-[var(--color-muted)] mb-2">{t(tab === "project" ? "dict.projectHint" : "dict.globalHint")}</p>
             {((tab === "project" && projectEntries === null) || (tab === "global" && global === null)) && <p className="py-10 text-center text-[13px] text-[var(--color-muted)]"><Loader2 size={14} className="animate-spin inline mr-1" />{t("dict.loading")}</p>}
             {ready && !shown.length && <p className="py-10 text-center text-[13px] text-[var(--color-muted)]">{filter ? t("dict.nothingFound") : t("dict.empty")}</p>}
             <ol className="space-y-1">
-              {shown.map((e, i) => {
+              {pageEntries.map((e, offset) => {
+                const i = start + offset;
                 const n = counts[e.id] ?? 0;
                 const expanded = open === e.id;
                 return (

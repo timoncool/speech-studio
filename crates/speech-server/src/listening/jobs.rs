@@ -1,4 +1,4 @@
-//! Задачи Listening. Распознавание — конвейер анализа Dub: запись в 16 кГц моно, при желании голос отдельно от музыки
+﻿//! Задачи Listening. Распознавание — конвейер анализа Dub: запись в 16 кГц моно, при желании голос отдельно от музыки
 //! (Roformer), диаризация (Sortformer; при заданном числе спикеров — с WeSpeaker), распознаватель (Parakeet, Whisper
 //! или OpenRouter), реплика режется на слове смены спикера, галлюцинации помечаются и скрываются по голосу на
 //! интервале, обрывки одной фразы склеиваются, словарь исправлений правит слова. Монтаж по тексту собирает новую
@@ -254,7 +254,8 @@ fn diarize(p: &ListenPaths, wav: &Path, speakers: u8) -> Result<Vec<dub_asr::Tur
         return Ok(Vec::new());
     }
     let build = crate::engines::acpp::build_for(crate::engines::models::server_choice(&p.models_root, "diar_backend"))?;
-    let server = crate::engines::acpp::server(&p.repo_root, &p.models_root, build, crate::engines::acpp::DIAR)?;
+    let alone = crate::engines::acpp::one_at_a_time(crate::engines::acpp::backend_key(build.backend()));
+    let server = crate::engines::acpp::server_under_gate(&p.repo_root, &p.models_root, build, crate::engines::acpp::DIAR, &alone)?;
     tracing::info!("diarization: Nemotron 3 Diarization on audiocpp_server {}", crate::engines::models::build_name(build));
     let diarizer = dub_asr::Diarizer::Server { server, model: crate::engines::acpp::DIAR };
     let turns = (|| match speakers {
@@ -265,6 +266,7 @@ fn diarize(p: &ListenPaths, wav: &Path, speakers: u8) -> Result<Vec<dub_asr::Tur
             dub_asr::turns_with_speaker_count(wav, &diarizer, n as usize, &mut embed).map_err(|e| e.localize())
         }
     })();
+    drop(alone);
     crate::engines::acpp::unload(&[crate::engines::acpp::DIAR]);
     Ok(turns?.turns)
 }
@@ -474,6 +476,8 @@ pub fn transcribe(p: &ListenPaths, pid: &str, progress: &dyn Fn(Value)) -> Resul
     project.made = Some(Made { by, at: crate::platform::time::unix_seconds(), lang: s.lang.clone(), separated: clean.is_some(), hidden });
     let count = lines.len();
     project.lines = lines;
+    // a new recognition assigns the line ids afresh: the generation tells the window which lines those ids name
+    project.recognition += 1;
     crate::listening::save(&p.workspace, pid, &project)?;
     step(progress, t!("listen-step-done", lines = count as i64), 100);
     Ok(json!({ "pid": pid, "lines": count, "speakers": project.speakers.len(), "hidden": hidden }))
@@ -624,9 +628,10 @@ pub fn align_to_text(project: &ListenProject, reference: &str) -> Vec<Line> {
 
 pub fn check_reference(project: &ListenProject, reference: &str) -> Result<Value, String> {
     let heard = dub_asr::join_text(project.shown().map(|l| l.text.as_str()));
-    let (reference, heard) = crate::audio::qc::said_alike(reference, &heard, &crate::text::prep::block_lang(reference, &project.settings.lang))?;
-    let e = crate::audio::qc::normalize(&reference);
-    let h = crate::audio::qc::normalize(&heard);
+    let lang = crate::text::prep::block_lang(reference, &project.settings.lang);
+    let (reference, heard) = crate::audio::qc::said_alike(reference, &heard, &lang)?;
+    let e = crate::audio::qc::normalize_in(&reference, &lang);
+    let h = crate::audio::qc::normalize_in(&heard, &lang);
     let ops = crate::audio::qc::word_diff(&e, &h);
     let errors = ops.iter().filter(|o| o.op != "same").count();
     let wer = if e.is_empty() { if h.is_empty() { 0.0 } else { 1.0 } } else { errors as f64 / e.len() as f64 };

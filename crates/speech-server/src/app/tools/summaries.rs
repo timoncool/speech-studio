@@ -1,4 +1,4 @@
-//! Compact status, job waiting and result shaping for application tools.
+﻿//! Compact status, job waiting and result shaping for application tools.
 
 use super::*;
 
@@ -125,12 +125,77 @@ pub(super) fn redact(value: Value) -> Value {
     }
 }
 
+/// Сколько места в ответе может занять одна страница списка: ответ длиннее `LIMIT` режется, и тогда в нём нет ни
+/// структурированной части, ни указания, где читать дальше.
+const PAGE_BYTES: usize = 40_000;
+
+/// Список, который агент сохраняет целиком, читается страницами: страница называет, сколько всего элементов и с какого
+/// продолжать, и несёт `rev` — ревизию проекта или токен глобального словаря, с которыми её прочитали: следующая страница
+/// и сохранение называют их обратно, и правка, сделанная между страницами, отклоняется. `from` — номер первого элемента
+/// страницы, `limit` — сколько их взять не больше.
+pub(super) fn paged(args: &Value, value: &Value, field: &str, rev: Option<Value>) -> Value {
+    if value.get("error").is_some() {
+        return value.clone();
+    }
+    if value.get("entry_id").is_some() && value.get("data_base64").is_some() {
+        let mut chunk = value.clone();
+        if let Some(rev) = rev {
+            chunk["rev"] = rev;
+        }
+        return chunk;
+    }
+    if value.get("total").and_then(Value::as_u64).is_some()
+        && value.get("from").and_then(Value::as_u64).is_some()
+        && value.get("next").and_then(Value::as_u64).is_some()
+    {
+        let mut page = value.clone();
+        if let Some(rev) = rev {
+            page["rev"] = rev;
+        }
+        return page;
+    }
+    let items = value.get(field).and_then(Value::as_array).cloned().unwrap_or_default();
+    let from = args.get("from").and_then(Value::as_u64).unwrap_or(0).min(items.len() as u64) as usize;
+    let limit = match args.get("limit").and_then(Value::as_u64) {
+        None => usize::MAX,
+        Some(0) => return json!({ "error": "'limit' must be 1 or more: it is how many entries one page takes at most" }),
+        Some(limit) => usize::try_from(limit).unwrap_or(usize::MAX),
+    };
+    let mut page = Vec::new();
+    let mut used = 0usize;
+    for item in items.iter().skip(from).take(limit) {
+        let text = serde_json::to_string_pretty(item).expect("a JSON value is serialisable");
+        // в ответе элемент стоит на входе вложенного массива: строка добавляет два пробела, сам элемент — пару байт
+        let size = text.len() + text.lines().count() * 2 + 2;
+        if used + size > PAGE_BYTES {
+            // one entry alone can be larger than the page budget: it cannot be read page by page, and a cut answer loses
+            // the continuation: say so instead of emitting a page the response limit truncates
+            if page.is_empty() {
+                return json!({ "error": "one entry is too large to page (over 40 KB): edit its note or say to read it" });
+            }
+            break;
+        }
+        used += size;
+        page.push(item.clone());
+    }
+    let next = from + page.len();
+    let mut answer = json!({ field: page, "total": items.len(), "from": from, "next": next, "more": next < items.len() });
+    if let Some(rev) = rev {
+        answer["rev"] = rev;
+    }
+    answer
+}
+
 /// What an agent is answered: the parts it acts on, unless it asked for
-/// every field with response_format detailed.
-pub(super) fn shape(name: &str, args: &Value, value: Value) -> Value {
+/// every field with response_format detailed. `project_rev` and `dictionary_rev` are the revisions the answer named: a
+/// page carries them to its next page, and they bind the save of a list read page by page to the content it came from.
+pub(super) fn shape(name: &str, args: &Value, value: Value, project_rev: Option<u64>, dictionary_rev: Option<String>) -> Value {
     let detailed = args.get("response_format").and_then(Value::as_str) == Some("detailed");
     match name {
         "url_probe" => compact_probe(value),
+        // A dictionary is read and saved whole: a page names the rest, and a whole list cut by `LIMIT` would lose both.
+        "dictionary_get" => paged(args, &value, "entries", dictionary_rev.map(Value::String)),
+        "project_dictionary_get" => paged(args, &value, "entries", project_rev.map(|rev| json!(rev))),
         _ if detailed => value,
         "jobs_list" => match job_rows(&value) {
             Ok(rows) => {

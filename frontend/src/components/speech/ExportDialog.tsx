@@ -41,7 +41,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
   const [stems, setStems] = useState<string | null>(null);
   const [table, setTable] = useState<string | null>(null);
   const [manifest, setManifest] = useState<string | null>(null);
-  type Part = { file: string; subtitles: string; subtitle_files?: string[]; table?: string | null; player?: string | null; recipe?: string | null; timings: string; chapters: string | null; duration: number };
+  type Part = { file: string; acx?: AcxReport | null; subtitles: string; subtitle_files?: string[]; table?: string | null; player?: string | null; recipe?: string | null; timings: string; chapters: string | null; duration: number };
   const [parts, setParts] = useState<Part[] | null>(null);
   const [timings, setTimings] = useState<string | null>(null);
   const [player, setPlayer] = useState<string | null>(null);
@@ -249,8 +249,9 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
             {shown("export")}
           </>
         )}
-        {acx && (
-          <div role="status" className={`rounded-lg border p-3 space-y-1 ${acx.passed ? "border-[var(--color-accent)]/40" : "border-[var(--color-warn)]/40"}`}>
+        {(parts?.some(p => p.acx) ? parts : [{ file: "", acx }]).map(({ file, acx }) => acx && (
+          <div key={file} role="status" className={`rounded-lg border p-3 space-y-1 ${acx.passed ? "border-[var(--color-accent)]/40" : "border-[var(--color-warn)]/40"}`}>
+            {file && <strong>{file}</strong>}
             <p className="text-[12px] font-semibold">{acx.passed ? t("speech.acxPassed") : t("speech.acxFailed")}</p>
             <ul className="text-[11px] space-y-0.5">
               {acx.checks.map((c) => (
@@ -260,7 +261,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
               ))}
             </ul>
           </div>
-        )}
+        ))}
         <div className="pt-3 border-t border-[var(--color-border)] space-y-2">
           <h3 className="text-[12px] font-semibold">{t("speech.packTitle")} <Hint text={t("speech.packHint")} /></h3>
           <label className="flex items-center gap-2 text-[12px] cursor-pointer">

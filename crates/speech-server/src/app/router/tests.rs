@@ -114,6 +114,17 @@ async fn assembled_router_keeps_guards_protocols_methods_and_body_limits() {
             assert!(value["result"]["tools"].as_array().unwrap().len() > 50);
         }
     }
+    let large_rpc = json!({"jsonrpc":"2.0","id":8,"method":"ping","params":{"padding":"x".repeat(3 * 1024 * 1024)}});
+    let mut req = request(Method::POST, "/mcp", Body::from(large_rpc.to_string()));
+    req.headers_mut().insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+    let response = api.clone().oneshot(req).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let rpc: Value = serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(rpc["id"], 8);
+    assert!(rpc["error"].is_null(), "{rpc}");
+    let mut req = request(Method::POST, "/mcp", Body::from(vec![b' '; 64 * 1024 * 1024 + 1]));
+    req.headers_mut().insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+    assert_eq!(api.clone().oneshot(req).await.unwrap().status(), StatusCode::PAYLOAD_TOO_LARGE);
     let big = format!("{{\"ids\":[],\"padding\":\"{}\"}}", "x".repeat(3 * 1024 * 1024));
     let mut req = request(Method::POST, "/setup/download", Body::from(big));
     req.headers_mut().insert(header::CONTENT_TYPE, "application/json".parse().unwrap());

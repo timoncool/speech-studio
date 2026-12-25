@@ -10,7 +10,7 @@ const take = (n: number): Take => ({
 });
 
 const block = (id: string, text: string, takes: Take[] = []): Block => ({
-  id, speaker: "РђРЅРЅР°", voice: null, text, direction: "", pause_ms: null, hidden: false, takes, active: takes.length ? 1 : null,
+  id, speaker: "Анна", voice: null, text, direction: "", pause_ms: null, hidden: false, takes, active: takes.length ? 1 : null,
   pinned: null, error: null, note: "", marker: "", start: null, end: null,
 });
 
@@ -29,7 +29,7 @@ const rule = (id: string, say: string): DictEntry => ({ id, enabled: true, kind:
 
 function project(blocks: Block[], extra: Partial<SpeechProject> = {}): SpeechProject {
   return {
-    kind: "speech", version: 1, name: "РљРЅРёРіР°", created: 0, settings: settings(),
+    kind: "speech", version: 1, name: "Книга", created: 0, settings: settings(),
     cast: {}, chapters: [{ id: "c", title: "", blocks }], dictionary: [], ...extra,
   };
 }
@@ -376,7 +376,7 @@ describe("the window's edits on top of a project a job saved meanwhile", () => {
     const base = project([block("a", "one")], { settings: settings({ params: params(1) }) });
     const local = project([block("a", "one")], {
       settings: settings({ params: params(0.7) }),
-      dictionary: [{ id: "d1", enabled: true, kind: "word", find: "РєРѕС‚", say: "РєРѕС‚", case_sensitive: false, whole_word: true, lang: "", voice: "", engine: "", note: "", source: "" }],
+      dictionary: [{ id: "d1", enabled: true, kind: "word", find: "кот", say: "кот", case_sensitive: false, whole_word: true, lang: "", voice: "", engine: "", note: "", source: "" }],
     });
     const server = project([block("a", "one")], {
       settings: settings({ params: params(1), pause_same_ms: 500 }),
@@ -494,5 +494,59 @@ describe("the window's edits on top of a project a job saved meanwhile", () => {
     const server = project([block("a", "one")], { settings: settings({ engine: "qwen3-tts" }) });
     const merged = rebaseProject(base, local, server);
     expect(merged.chapters[0].blocks.find((b) => b.id === "x")?.voice).toBeNull();
+  });
+});
+
+describe("the recovery keeps the book's structure and settings whole", () => {
+  const chapterOf = (id: string, blocks: Block[]) => ({ id, title: "", blocks });
+
+  it("drops a chapter the server deleted once its blocks followed the moves out", () => {
+    const base = project([], { chapters: [chapterOf("c1", [block("a", "one", [take(1)]), block("b", "bee", [take(1)])]), chapterOf("c2", [block("c", "see", [take(1)])])] });
+    const local = project([], { chapters: [chapterOf("c1", [block("a", "edited", [take(1)]), block("b", "bee", [take(1)])]), chapterOf("c2", [block("c", "see", [take(1)])])] });
+    const server = project([], { chapters: [chapterOf("c2", [block("c", "see", [take(1)]), block("a", "one", [take(1)]), block("b", "bee", [take(1)])])] });
+    const merged = rebaseProject(base, local, server);
+    expect(merged.chapters.map((c) => c.id)).toEqual(["c2"]);
+    expect(merged.chapters[0].blocks.map((b) => b.id)).toEqual(["c", "a", "b"]);
+    expect(merged.chapters[0].blocks[1].text).toBe("edited");
+  });
+
+  it("keeps a block the server moved into a chapter the window deleted", () => {
+    const base = project([], { chapters: [chapterOf("c1", [block("a", "one", [take(1)])]), chapterOf("c2", [])] });
+    const local = project([], { chapters: [chapterOf("c1", [block("a", "one", [take(1)])])] });
+    const server = project([], { chapters: [chapterOf("c1", []), chapterOf("c2", [block("a", "one", [take(1), take(2)])])] });
+    const merged = rebaseProject(base, local, server);
+    expect(merged.chapters.map((c) => c.id)).toEqual(["c1"]);
+    expect(merged.chapters[0].blocks.map((b) => b.id)).toEqual(["a"]);
+    // The job's take still rides along into the block the window kept its chapter for.
+    expect(merged.chapters[0].blocks[0].takes.map((t) => t.n)).toEqual([1, 2]);
+  });
+
+  it("merges the QC options and the sampling field by field", () => {
+    const base = project([block("a", "one")], { settings: settings() });
+    const local = project([block("a", "one")], { settings: settings({ qc: qc(3) }) });
+    const server = project([block("a", "one")], { settings: settings({ qc: { ...qc(1), strictness: "strict", asr_check: true }, params: params(0.7) }) });
+    const merged = rebaseProject(base, local, server);
+    expect(merged.settings.qc.takes).toBe(3);
+    expect(merged.settings.qc.strictness).toBe("strict");
+    expect(merged.settings.qc.asr_check).toBe(true);
+    expect(merged.settings.params.temperature).toBe(0.7);
+    expect(base.settings.qc.takes).toBe(1);
+  });
+  it("keeps a cleared approval while merging a job's new takes", () => {
+    const base = project([{ ...block("a", "one", [take(1)]), approved_take: 1 }]);
+    const local = project([{ ...block("a", "one", [take(1)]), approved_take: null }]);
+    const server = project([{ ...block("a", "one", [take(1), take(2)]), approved_take: 1, active: 2 }]);
+    const merged = rebaseProject(base, local, server).chapters[0].blocks[0];
+    expect(merged.approved_take).toBeNull();
+    expect(merged.takes.map((item) => item.n)).toEqual([1, 2]);
+  });
+  it("preserves an untouched approved reference when a job appends a take", () => {
+    const base = project([{ ...block("a", "one", [take(1)]), approved_take: 1 }]);
+    const local = project([{ ...block("a", "two", [take(1)]), approved_take: 1 }]);
+    const server = project([{ ...block("a", "one", [take(1), take(2)]), approved_take: 1, active: 2 }]);
+    const merged = rebaseProject(base, local, server).chapters[0].blocks[0];
+    expect(merged.approved_take).toBe(1);
+    expect(merged.text).toBe("two");
+    expect(merged.takes.map((item) => item.n)).toEqual([1, 2]);
   });
 });

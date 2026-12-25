@@ -8,7 +8,7 @@ description = "Text preparation for speech synthesis: markup, adapters, SSML, pr
 [dependencies]
 speech-i18n = { path = "../speech-i18n" }
 speech-sys = { path = "../speech-sys" }
-dub-core = { git = "https://github.com/timoncool/dub-studio", rev = "c0cf76214fcc6faf36742fdbc115539dfce7e323", features = ["ort"] }
+dub-core.workspace = true
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "tracing", "api-31", "cuda"] }
 serde = { workspace = true }
 serde_json = { workspace = true }

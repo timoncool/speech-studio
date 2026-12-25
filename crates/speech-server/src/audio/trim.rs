@@ -90,6 +90,27 @@ fn edge_bounds(x: &[f32], sr: u32) -> Option<(usize, usize)> {
 const ANOMALOUS_PAUSE_FRAMES: usize = 60;
 const CAPPED_PAUSE_FRAMES: usize = 30;
 
+/// Limit near-digital silence at the codec boundaries, before any written pauses are inserted.
+/// Keep normal margins, quiet consonants and the internal timing of the speech intact.
+pub(crate) fn cap_silent_edges(samples: &mut Vec<f32>, sr: u32) {
+    let hop = frame_len(sr);
+    if hop == 0 || samples.len() <= hop * ANOMALOUS_PAUSE_FRAMES {
+        return;
+    }
+    let floor = db_to_amp(THRESHOLD_FLOOR_DBFS) as f32;
+    let audible = |x: &f32| x.abs() > floor;
+    let Some(first) = samples.iter().position(audible) else { return };
+    let last = samples.iter().rposition(audible).expect("at least one audible sample") + 1;
+    let keep = hop * CAPPED_PAUSE_FRAMES;
+    let limit = hop * ANOMALOUS_PAUSE_FRAMES;
+    if samples.len() - last > limit {
+        samples.truncate(last + keep);
+    }
+    if first > limit {
+        samples.drain(..first - keep);
+    }
+}
+
 /// Дубль, приготовленный к склейке, и где из него что снято: (место в исходном дубле, сколько сэмплов).
 pub struct Tidied {
     pub samples: Vec<f32>,
@@ -204,6 +225,20 @@ fn squeeze_pauses(x: &[f32], sr: u32, long_frames: usize, short_frames: usize) -
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn generated_silence_is_capped_only_at_anomalous_edges() {
+        for (before, after) in [(0, 5000), (1200, 1201), (1500, 50), (1300, 1600), (600, 900)] {
+            let speech = [vec![0.001; 80], vec![0.0; 2000], vec![0.3; 90]].concat();
+            let mut samples = [vec![0.00001; before], speech.clone(), vec![0.0; after]].concat();
+            super::cap_silent_edges(&mut samples, 1000);
+            let kept = |len| if len > 1200 { 600 } else { len };
+            assert_eq!(samples, [vec![0.00001; kept(before)], speech, vec![0.0; kept(after)]].concat());
+        }
+        let mut silent = vec![0.0; 5000];
+        super::cap_silent_edges(&mut silent, 1000);
+        assert_eq!(silent.len(), 5000);
+    }
+
     #[test]
     fn a_pause_heard_as_it_is_made_keeps_at_most_the_capped_length() {
         let sr = 24_000u32;

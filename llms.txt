@@ -19,6 +19,20 @@ For an agent given this repository: install the studio from the latest release, 
 - [Latest release](https://github.com/timoncool/speech-studio/releases/latest): the installer and the portable archive
 - [Site](https://timoncool.github.io/speech-studio/): examples of every engine and the engines measured on an RTX 4090
 
+## Custom Higgs voice from a LoRA
+
+- Start with `studio_status`. Call `studio_guide` with `{"topic":"higgs-lora"}` or read `studio://guide/higgs-lora`. The [merge guide](docs/CUSTOM-VOICE-LORA.md) includes the local Rust command, supported adapters and verification steps.
+- Use `studio_paths`, `models_status` and `settings_get` to find an installed Higgs base and record the current choice. Call `higgs_lora_merge` with `{"quant":"q6_k","adapter":"D:/adapters/voice","name":"Demo","scale":1,"mode":"delta_f32"}`. Valid bases are `q8_0`, `q6_k` and `q4_k_m`. Wait with `studio_wait` using the returned `job_id`, or stop with `job_cancel`. Read `job_get` for the final result. Only use `result.path` after success. Keep the selection unchanged on failure or cancellation. The offline `voice-merge` CLI is also available.
+- After a successful merge and when synthesis is idle, use `settings_set` with `{"key":"higgs_model","value":"D:/voices/Demo"}` for the requested absolute folder. Verify `settings.higgs_model` via `settings_get`. Use `{"key":"higgs_model","value":"none"}` to return to the download.
+
+## Block delivery and playback
+
+- For Drama 3 transitions, call `block_director_candidate` with `{"pid":"project","bid":"b2","match_previous":{"block":"b1","take":3}}` using the previous active take. Wait for QC. Use `block_director_compare` in `neighbors` mode and let the listener choose. Accepting a matched take sets the block field `match_previous: true`. Each render uses the preceding visible block’s current take in place of `own_ref`. After changing voices, render the source first. An unavailable or stale source stops the render. Set the field to `false` to unlink.
+- A take with `qc.notes` containing `unsupported_language` needs listening. Optional recognition could not check that language. Keep the user's model selection and verify the audio before requesting approval. Explicit `project_check_takes` still requires a compatible recognizer.
+- Run `project_export_check` before a complete export. For individual ACX reports with the ACX preset selected, call `project_export` once per chapter with `{"pid":"project","chapter":"chapter_id","format":"mp3","per_chapter":true}`. Wait with `studio_wait`, verify `result.skipped` is zero and inspect `result.acx.checks`. Match `result.marks` and the recipe to the chapter’s block IDs in order. Omit `chapter` to level the book as a whole and split it into files.
+- To play existing audio only, use `editor_open`, `editor_select` and `ui_read_page`. Use `ui_click` to enable **Continuous** if needed and press Play. Verify progress with `editor_state`. Takes with quality errors play without clearing the errors. Gaps are skipped. For one block use `player_play` without `on`. Only use `on=true` when synthesis of missing blocks is wanted.
+- For **How to speak…**, read `studio_guide` with `{"topic":"tags"}` and fetch `project_get`. Edit the requested unapproved block's `direction` for supported voices and its `text` for expression, pause and rate tags. Preserve other blocks and takes. Send the whole project with `project_update`. On `project_changed` read it again and reconcile the edit. Render changed speech separately when requested.
+
 ## Optional
 
 - Install the skill for Claude Code: save [docs/mcp-skill.md](https://raw.githubusercontent.com/timoncool/speech-studio/main/docs/mcp-skill.md) as `~/.claude/skills/speech-studio/SKILL.md`

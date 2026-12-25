@@ -80,7 +80,7 @@ function owedNames(s: SetupStatus): string {
 export default function FirstRun() {
   const { t } = useTranslation();
   // Галочка статистики «Первого запуска»: включена, уходит с первой закачкой или «Продолжить» (выбор увиден).
-  const [telemetryOn, setTelemetryOn] = useState(true);
+  const [telemetryOn, setTelemetryOn] = useState(false);
   const [telemetryPreview, setTelemetryPreview] = useState(false);
   const sendTelemetryChoice = () => setTelemetry(telemetryOn, true).catch((e: Error) => console.warn("[hub] the statistics choice was not saved:", e.message));
   const errText = useDownloadErrorText();

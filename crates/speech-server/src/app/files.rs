@@ -1,3 +1,4 @@
+#[cfg(windows)]
 use crate::platform::process_group;
 use axum::{response::Response, Json};
 use serde_json::{json, Value};
@@ -5,6 +6,17 @@ use std::path::Path;
 
 #[cfg(test)]
 mod tests;
+
+/// Ask for a local model or adapter file.
+pub(super) async fn pick_file() -> Result<Json<Value>, (axum::http::StatusCode, String)> {
+    let file = tokio::task::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .set_title(t!("higgs-merge-pick-file"))
+            .add_filter(t!("higgs-merge-file-filter"), &["gguf", "safetensors"])
+            .pick_file()
+    }).await.map_err(|e| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "file": file.map(|p| p.to_string_lossy().into_owned()) })))
+}
 
 /// Открыть каталог в проводнике (без выделения файла).
 pub(crate) fn open_folder(dir: &Path) -> std::io::Result<()> {
@@ -17,40 +29,47 @@ pub(crate) fn open_folder(dir: &Path) -> std::io::Result<()> {
     dub_core::proc::host_command(cmd).arg(dir).spawn().map(|_| ())
 }
 
-/// POST /pick-folder — нативный диалог выбора папки (rfd). Возвращает {dir} или {dir:null} при отмене.
-/// Для batch-экспорта: юзер выбирает ОДНУ папку назначения, дальше save-output кладёт туда все файлы.
-pub(super) async fn pick_folder() -> Json<Value> {
-    let dir = tokio::task::spawn_blocking(|| rfd::FileDialog::new().set_title(t!("export-pick-folder")).pick_folder())
+/// The same picker serves input folders (LoRA and Listening) and export destinations.
+pub(super) async fn pick_folder() -> Result<Json<Value>, (axum::http::StatusCode, String)> {
+    let dir = tokio::task::spawn_blocking(|| rfd::FileDialog::new().set_title(t!("common-pick-folder")).pick_folder())
         .await
-        .ok()
-        .flatten();
-    Json(json!({ "dir": dir.map(|d| d.to_string_lossy().into_owned()) }))
+        .map_err(|e| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "dir": dir.map(|d| d.to_string_lossy().into_owned()) })))
 }
 
 /// Открыть проводник/файловый менеджер с ВЫДЕЛЕННЫМ файлом (не плеер). Windows: explorer /select.
-pub(crate) fn reveal_in_explorer(path: String) {
-    tokio::task::spawn_blocking(move || {
-        #[cfg(windows)]
-        {
-            // explorer /select,"<path>" — выделяет файл в открытом каталоге. Один аргумент.
-            let _ = process_group::detach_from_group(&mut std::process::Command::new("explorer"))
-                .arg(format!("/select,{path}"))
-                .spawn();
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let _ = dub_core::proc::host_command("open").arg("-R").arg(&path).spawn();
-        }
-        #[cfg(all(not(windows), not(target_os = "macos")))]
-        {
-            // прочие ОС: открыть родительский каталог (выделение файла непортабельно).
-            let parent = std::path::Path::new(&path)
-                .parent()
-                .map(|p| p.to_path_buf())
-                .unwrap_or_else(|| std::path::PathBuf::from("."));
-            let _ = dub_core::proc::host_command("xdg-open").arg(parent).spawn();
-        }
-    });
+pub(crate) fn reveal_in_explorer(path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        process_group::detach_from_group(&mut std::process::Command::new("explorer.exe"))
+            .raw_arg(explorer_selection(path))
+            .spawn().map(|_| ())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        dub_core::proc::host_command("open").arg("-R").arg(path).spawn().map(|_| ())
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        open_folder(path.parent().unwrap_or_else(|| Path::new(".")))
+    }
+}
+
+#[cfg(windows)]
+fn explorer_selection(path: &Path) -> std::ffi::OsString {
+    // Explorer parses commas before it interprets path quotes.
+    let mut argument = std::ffi::OsString::from("/select,\"");
+    argument.push(path);
+    argument.push("\"");
+    argument
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn explorer_gets_the_switch_and_a_separately_quoted_export_path() {
+    let path = Path::new(r"F:\Speech Studio\exports\Медвежонок, и рассвет.mp3");
+    assert_eq!(explorer_selection(path), r#"/select,"F:\Speech Studio\exports\Медвежонок, и рассвет.mp3""#);
 }
 
 /// Отдать файл с поддержкой Range (для <video> seek). Используем tower-http ServeFile — он

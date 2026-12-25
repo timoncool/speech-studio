@@ -1,4 +1,5 @@
 mod chat;
+pub(crate) mod audio_tools;
 mod chat_api;
 mod cloud;
 mod cloud_api;
@@ -7,6 +8,7 @@ mod context;
 mod credential_migration;
 pub mod diagnostics;
 mod endpoints;
+mod higgs_merge;
 mod events;
 mod google_speech;
 mod guard;
@@ -72,9 +74,9 @@ pub(crate) use context::{carry, carry_job, current_actor};
 
 pub(crate) use events::publish;
 
-#[cfg(test)]
 pub(crate) use revisions::revision;
-pub(crate) use revisions::{save_with_revision, PROJECT_CHANGED};
+pub(crate) use revisions::{observe_revision, save_with_revision, PROJECT_CHANGED};
+pub(crate) use tools::REV_HEADER;
 
 pub(crate) use localize::Localize;
 
@@ -94,7 +96,7 @@ pub(crate) use voice_rename::rename_voice;
 pub(crate) mod recognition {
     #[cfg(test)]
     pub(crate) use super::asr::choice;
-    pub(crate) use super::asr::{choice_of, ensure, missing_parts, second_opinion, spoken_language, transcribe, transcribe_many, Heard};
+    pub(crate) use super::asr::{choice_of, ensure, missing_parts, second_opinion, spoken_language, supports_optional_check, transcribe, transcribe_many, Heard};
 }
 
 pub(crate) mod profiles {
@@ -122,8 +124,9 @@ pub(crate) mod voice_synthesis {
 }
 
 pub(crate) mod agent {
+    pub(crate) use super::service::app_version;
     pub(crate) use super::tools::{
-        annotations, app_version, by_agent, cut, guides, name_agent, resource, run_for_agent, seen, tools, Answer, LANGUAGES_URI, LIMIT,
+        annotations, by_agent, cut, guides, name_agent, resource, run_for_agent, seen, tools, Answer, LANGUAGES_URI, LIMIT,
         SKILL, SKILL_URI,
     };
     #[cfg(test)]
