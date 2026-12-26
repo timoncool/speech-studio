@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { api, slot } from "../../lib/api";
 import VoiceRecorder from "../voices/VoiceRecorder";
+import VoicePreview from "../voices/VoicePreview";
 import { prettyVoice, recentVoices, rememberVoice, useVoices, voiceLabel } from "../../lib/voices";
 import { isCloudEngine, useEngines } from "../../lib/engines";
 import { DUB_LANGS } from "../../lib/i18n";
@@ -64,6 +65,9 @@ export default function VoicePicker({ value, onChange, inherit, label, className
     label: `${v.card.favorite ? "★ " : ""}${voiceLabel(v)}${v.card.lang ? ` · ${v.card.lang.toUpperCase()}` : ""}`,
     search: `${prettyVoice(v.name)} ${v.card.gender} ${v.card.age} ${v.card.description ?? ""} ${(v.card.tags ?? []).join(" ")}`,
     group,
+    action: !error && v.audio && v.size > 0 && v.card.kind !== "preset"
+      ? (buttonRef, shortcut) => <VoicePreview voice={v} buttonRef={buttonRef} shortcut={shortcut} />
+      : undefined,
   });
   const options: ComboOption[] = [
     ...(inherit ? [{ value: "", label: inherit }]

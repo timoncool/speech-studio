@@ -1,9 +1,12 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { useEscapeLayer } from "../lib/escape";
 import { listPlacement, watchPopup } from "../lib/popupPlacement";
 
-export type ComboOption = { value: string; label: string; search?: string; group?: string; disabled?: boolean; hint?: string };
+export type ComboOption = {
+  value: string; label: string; search?: string; group?: string; disabled?: boolean; hint?: string;
+  action?: (button: Ref<HTMLButtonElement>, shortcut: string) => ReactNode;
+};
 
 /** A list with a filter field (Dub Studio's Combobox): typing a piece of a name narrows it; arrows and Enter pick, Escape
  * closes. Options keep their order; a change of `group` between neighbours starts a labelled group. */
@@ -23,6 +26,7 @@ export default function Combobox({ value, options, onChange, label, placeholder,
   const [place, setPlace] = useState<ReturnType<typeof listPlacement> | null>(null);
   const box = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
+  const action = useRef<HTMLButtonElement>(null);
   const list = useId();
   useEscapeLayer(close, open, false);
   useEffect(() => {
@@ -69,6 +73,7 @@ export default function Combobox({ value, options, onChange, label, placeholder,
     <div ref={box} className={`relative ${className ?? ""}`}>
       <input ref={input}
         role="combobox" aria-label={label} aria-expanded={open} aria-controls={list} aria-autocomplete="list"
+        aria-keyshortcuts={open && shown[active]?.action ? "F2" : undefined}
         aria-activedescendant={open && shown[active] ? `${list}-${active}` : undefined}
         value={open ? q : current} placeholder={open ? current || placeholder : placeholder} title={current}
         onFocus={() => { setOpen(true); setQ(""); setActive(Math.max(0, selected)); }}
@@ -76,7 +81,12 @@ export default function Combobox({ value, options, onChange, label, placeholder,
         onClick={() => { if (!open) { setOpen(true); setQ(""); setActive(Math.max(0, selected)); } }}
         onChange={(e) => { setQ(e.target.value); setOpen(true); setActive(0); }}
         onKeyDown={(e) => {
-          if (e.key === "ArrowDown") { e.preventDefault(); setOpen(true); step(1); }
+          if (e.key === "F2" && action.current) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!e.repeat) action.current.click();
+          }
+          else if (e.key === "ArrowDown") { e.preventDefault(); setOpen(true); step(1); }
           else if (e.key === "ArrowUp") { e.preventDefault(); setOpen(true); step(-1); }
           else if (e.key === "Enter" && open) {
             e.preventDefault();
@@ -92,16 +102,22 @@ export default function Combobox({ value, options, onChange, label, placeholder,
           className="fixed z-[80] overflow-auto rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] shadow-xl">
           {shown.length === 0 && <div className="px-2.5 py-2 text-[12px] text-[var(--color-muted)]">{noResults ?? "∅"}</div>}
           {shown.map((o, i) => (
-            <div key={`${o.group ?? ""}:${o.value}`}>
+            <div key={`${o.group ?? ""}:${o.value}`} className={o.action ? "flex flex-wrap items-center" : undefined}>
               {o.group && o.group !== shown[i - 1]?.group && (
-                <div className="px-2.5 pt-2 pb-1 text-[10px] uppercase tracking-[0.12em] text-[var(--color-muted)]">{o.group}</div>
+                <div className="w-full px-2.5 pt-2 pb-1 text-[10px] uppercase tracking-[0.12em] text-[var(--color-muted)]">{o.group}</div>
               )}
               <div id={`${list}-${i}`} role="option" aria-selected={o.value === value} aria-disabled={o.disabled || undefined}
+                style={o.action ? { flex: 1, minWidth: 0 } : undefined}
                 onMouseEnter={() => !o.disabled && setActive(i)}
                 onClick={() => !o.disabled && commit(o.value)} title={o.hint ? `${o.label}\n${o.hint}` : o.label}
                 className={`px-2.5 py-1.5 text-[12px] ${o.hint ? "" : "truncate"} ${o.disabled ? "text-[var(--color-muted)] cursor-default" : "text-[var(--color-text)] cursor-pointer"} ${i === active && !o.disabled ? "bg-[var(--color-overlay)]" : ""} ${o.value === value ? "!text-[var(--color-accent)]" : ""}`}>
                 {o.hint ? <><div className="truncate">{o.label}</div><div className="text-[11px] leading-snug text-[var(--color-muted)]">{o.hint}</div></> : o.label}
               </div>
+              {o.action && !o.disabled && (
+                <div key={q} className="max-w-full" onMouseEnter={() => setActive(i)}>
+                  {o.action(i === active ? action : null, "F2")}
+                </div>
+              )}
             </div>
           ))}
         </div>,
