@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { api, ApiError, JobCancelledError } from "../../lib/api";
 import type { VoiceAge, VoiceGender } from "../../lib/api";
@@ -26,7 +26,8 @@ import { JOBS_CHANGED, bridgeError, isMine, useChanged } from "../../lib/mcpBrid
 import { KeyboardSensor, PointerSensor, useSensor, useSensors, type Announcements, type DragEndEvent, type UniqueIdentifier } from "@dnd-kit/core";
 import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import type { BlockActions } from "./BlockRow";
-import { showBlockRow } from "./blockRows";
+import { rowId, showBlockRow } from "./blockRows";
+import { useRowRetention } from "../../lib/rowRetention";
 import { visibleBlocks, type ReviewFilter, type StatusFilter } from "../../lib/blockFilter";
 import { duplicateBlocks, insertBlock, removeBlocks } from "../../lib/blockEdits";
 import { timelineOf, pauseAfter, pausePosition, seekProject } from "../../lib/transportTimeline";
@@ -433,23 +434,29 @@ function useEditorModel(pid: string, onBack: () => void) {
   // A row the reader is working in stays drawn whatever the filter says of its block: a status the save brings in must
   // not unmount the field that holds newer keystrokes. A row just inserted joins them until the caret leaves it.
   const [keptRows, setKeptRows] = useState<readonly string[]>([]);
-  // The stored list loses an id the project no longer has: a Delete leaves no blur, and an Undo must not resurrect the
-  // retention of a row that outlived its block.
-  const blockIndexRef = useRef(blockIndex);
-  useEffect(() => { blockIndexRef.current = blockIndex; }, [blockIndex]);
-  const keepRow = useCallback((id: string) => setKeptRows((cur) => {
-    const alive = cur.filter((x) => blockIndexRef.current.has(x));
-    return alive.includes(id) ? alive : [...alive, id];
-  }), []);
   const releaseRow = useCallback((id: string) => setKeptRows((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : cur)), []);
-  const forgetRows = useCallback((ids: readonly string[]) => setKeptRows((cur) => (cur.some((x) => ids.includes(x)) ? cur.filter((x) => !ids.includes(x)) : cur)), []);
-  // A row the pointer is about to leave for another row stays until the click lands, or the row it leads to can move under
-  // the pointer and lose the click. A keyboard move has no click to protect and gets a short fallback.
-  const releaseRowAfterClick = (id: string) => {
-    const release = () => { window.removeEventListener("pointerup", release, true); releaseRow(id); };
-    window.addEventListener("pointerup", release, true);
-    window.setTimeout(() => { window.removeEventListener("pointerup", release, true); releaseRow(id); }, 400);
-  };
+  const retention = useRowRetention(releaseRow);
+  const keepRow = useCallback((id: string) => {
+    retention.cancel(id);
+    setKeptRows((cur) => cur.includes(id) ? cur : [...cur, id]);
+  }, [retention]);
+  const forgetRows = useCallback((ids: readonly string[]) => {
+    retention.forget(ids);
+    setKeptRows((cur) => cur.some((id) => ids.includes(id)) ? cur.filter((id) => !ids.includes(id)) : cur);
+  }, [retention]);
+  const previousRows = useRef({ pid, blockIndex });
+  useLayoutEffect(() => {
+    const previous = previousRows.current;
+    if (previous.pid === pid && previous.blockIndex === blockIndex) return;
+    previousRows.current = { pid, blockIndex };
+    // An insertion can request retention before its first index arrives. Only forget rows that disappeared.
+    const gone = (id: string) => previous.pid !== pid || (previous.blockIndex.has(id) && !blockIndex.has(id));
+    const removed = keptRows.filter(gone);
+    if (removed.length) forgetRows(removed);
+    if (panel !== null && gone(panel)) setPanel(null);
+    if (anchor !== null && gone(anchor)) setAnchor(null);
+    if (selectedIds.some(gone)) setSelected(selectedIds.filter((id) => !gone(id)));
+  }, [pid, blockIndex, keptRows, forgetRows, panel, anchor, selectedIds]);
   const keptIds = useMemo(() => new Set(keptRows.filter((id) => blockIndex.has(id))), [keptRows, blockIndex]);
   useEffect(() => {
     const h = (e: Event) => forgetRows((e as CustomEvent<readonly string[]>).detail);
@@ -1173,42 +1180,30 @@ function useEditorModel(pid: string, onBack: () => void) {
     if (!autoplayView || (playing !== id && !queue.includes(id))) return;
     setEditedIds((cur) => (cur.has(id) ? cur : new Set(cur).add(id)));
   };
+  const movePanel = (next: string | null) => {
+    // A focusless click can leave the caret in the old row. Its own blur will release it.
+    if (panel && panel !== next && !document.getElementById(rowId(panel))?.contains(document.activeElement)) {
+      retention.defer(panel);
+    }
+    if (next) keepRow(next);
+    setPanel(next);
+  };
   const actions = (b: Block): BlockActions => ({
     menu: (x, y) => openMenu(b.id, x, y),
     select: (range, toggle) => {
       selectBlock(b.id, range, toggle);
-      // Selecting a row is working in it: the open side panel follows the click, as it does when a control in the row is
-      // clicked. A row the panel leaves keeps its retention while focus is still inside it — its draft is being typed —
-      // and gives it up on blur; the clicked row stays drawn for as long as its panel is open.
-      if (wide && panel && panel !== b.id) {
-        const left = document.getElementById(`block-${panel}`);
-        if (!left?.contains(document.activeElement)) releaseRowAfterClick(panel);
-        keepRow(b.id);
-        setPanel(b.id);
-      }
+      if (wide && panel && panel !== b.id) movePanel(b.id);
     },
-    panel: (open) => {
-      // The panel's close button is a portal child of the row, so its click keeps the row like any click in it does:
-      // closing the panel is what ends that use, and the row must leave a filter that excludes it again.
-      if (open) {
-        // A panel switching rows releases the row it leaves, unless that row still holds the focus (its draft waits).
-        if (panel && panel !== b.id) {
-          const left = document.getElementById(`block-${panel}`);
-          if (!left?.contains(document.activeElement)) releaseRow(panel);
-        }
-        keepRow(b.id);
-      } else releaseRow(b.id);
-      setPanel(open ? b.id : null);
-    },
+    panel: (open) => movePanel(open ? b.id : null),
     focus: () => {
-      keepRow(b.id);
-      if (wide && panel && panel !== b.id) {
-        // The click that moves focus lands on this row: the old panel's row stays drawn until it has.
-        releaseRowAfterClick(panel);
-        setPanel(b.id);
-      }
+      if (wide && panel && panel !== b.id) movePanel(b.id);
+      else keepRow(b.id);
     },
-    release: () => releaseRow(b.id),
+    release: () => {
+      if (wide && panel === b.id) return;
+      retention.cancel(b.id);
+      releaseRow(b.id);
+    },
     ownRef: async (file, whole, keep) => { await flush(); await speechApi.setOwnRef(pid, b.id, file, whole, keep).catch((e: unknown) => { throw new Error(errorText(e)); }); reload(); },
     setText: (text) => edit((p) => { const at = locate(p, b.id); if (at) p.chapters[at[0]].blocks[at[1]].text = text; return p; }),
     fragment: () => void flush().then(() => setFragment(b.id)),
