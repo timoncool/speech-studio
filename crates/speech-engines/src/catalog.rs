@@ -162,6 +162,38 @@ pub fn audio8() -> Engine {
     }
 }
 
+pub fn voxcpm() -> Engine {
+    Engine {
+        id: crate::voxcpm::ENGINE,
+        name: "VoxCPM2",
+        languages: &[
+            "ar", "my", "zh", "da", "nl", "en", "fi", "fr", "de", "el", "he", "hi", "id", "it", "ja",
+            "km", "ko", "lo", "ms", "no", "pl", "pt", "ru", "es", "sw", "sv", "tl", "th", "tr", "vi",
+        ],
+        params: vec![
+            ParamSpec { key: "max_tokens", kind: "int", min: 0.0, max: MAX_TOKENS_LIMIT as f64, step: 64.0, default: 0.0 },
+        ],
+        seed_modes: &["random", "fixed", "inc", "dec"],
+        tag_format: "",
+        tags: Vec::new(),
+        sentence_tags: &[],
+        glued_tags: &[],
+        clone: "ref_text",
+        continuation: false,
+        streaming: false,
+        deterministic_seed: true,
+        max_chars: 200,
+        reads: Reads { stress: false, yo: true, phonemes: false, accent: false },
+        direction: false,
+        direction_presets_only: false,
+        presets: Vec::new(),
+        needs_voice: true,
+        ref_text_required: false,
+        ref_max_secs: None,
+        unavailable: None,
+    }
+}
+
 /// OpenRouter: языки и голоса — у выбранной модели; параметров выборки и клона нет.
 pub fn openrouter() -> Engine {
     Engine {
@@ -358,7 +390,7 @@ pub fn tag_texts(engine: &Engine) -> Vec<String> {
 }
 
 pub fn all() -> Vec<Engine> {
-    vec![higgs(), audio8(), drama(), supertonic(), qwen(), qwen_stress(), openrouter(), catalog("google", "Google Gemini"), catalog("fal", "fal.ai"), catalog("runware", "Runware")]
+    vec![higgs(), audio8(), voxcpm(), drama(), supertonic(), qwen(), qwen_stress(), openrouter(), catalog("google", "Google Gemini"), catalog("fal", "fal.ai"), catalog("runware", "Runware")]
 }
 
 /// Облачные движки: модель и голос у них — одна настройка на проект.
@@ -373,4 +405,35 @@ pub fn get(id: &str) -> Option<Engine> {
 /// Язык проекта годится движку; `auto` годится всегда — язык берётся по письму блока.
 pub fn supports(engine: &Engine, lang: &str) -> bool {
     lang.is_empty() || lang == "auto" || engine.languages.is_empty() || engine.languages.contains(&lang)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn voxcpm_registered_once_as_local() {
+        assert_eq!(all()[0].id, "higgs");
+        assert_eq!(all().iter().filter(|e| e.id == "voxcpm2").count(), 1);
+        let engine = get("voxcpm2").unwrap();
+        assert_eq!(engine.name, "VoxCPM2");
+        assert!(!is_cloud(engine.id));
+        assert_eq!(engine.languages.join(" "), "ar my zh da nl en fi fr de el he hi id it ja km ko lo ms no pl pt ru es sw sv tl th tr vi");
+    }
+
+    #[test]
+    fn voxcpm_requires_voice_not_transcript() {
+        let engine = get("voxcpm2").unwrap();
+        assert_eq!(engine.clone, "ref_text");
+        assert!(engine.needs_voice && !engine.ref_text_required);
+        assert!(!engine.streaming && !engine.continuation && !engine.direction && !engine.direction_presets_only);
+        assert!(engine.tags.is_empty() && engine.presets.is_empty() && engine.tag_format.is_empty());
+        assert!(engine.reads.yo && !engine.reads.stress && !engine.reads.accent && !engine.reads.phonemes);
+        assert_eq!(engine.max_chars, 200);
+        assert!(engine.deterministic_seed);
+        assert_eq!(engine.seed_modes, ["random", "fixed", "inc", "dec"]);
+        assert_eq!(engine.params.len(), 1);
+        let p = &engine.params[0];
+        assert_eq!((p.key, p.kind, p.min, p.max, p.step, p.default), ("max_tokens", "int", 0., MAX_TOKENS_LIMIT as f64, 64., 0.));
+    }
 }

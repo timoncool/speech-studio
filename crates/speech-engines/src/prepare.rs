@@ -13,7 +13,7 @@ pub fn adapter(engine: &str) -> speech_text::adapter::Adapter {
         },
         crate::qwen::ENGINE_STRESS => speech_text::adapter::Adapter::Plain { acute: true, own: &[] },
         crate::qwen::ENGINE => speech_text::adapter::Adapter::Plain { acute: false, own: &[] },
-        crate::audio8::ENGINE => speech_text::adapter::Adapter::Plain { acute: false, own: &[] },
+        crate::audio8::ENGINE | crate::voxcpm::ENGINE => speech_text::adapter::Adapter::Plain { acute: false, own: &[] },
         _ => speech_text::adapter::Adapter::Higgs,
     }
 }
@@ -101,6 +101,14 @@ mod tests {
         )
         .unwrap();
         assert!(p.engine_text.contains("за\u{301}мок"), "{}", p.engine_text);
+    }
+
+    #[test]
+    fn voxcpm_uses_plain_text_without_stress() {
+        assert!(matches!(adapter("voxcpm2"), Adapter::Plain { acute: false, own: [] }));
+        let p = prepare("Он зашёл в з+амок.", &opts("ru", "voxcpm2", true), stressed).unwrap();
+        assert!(p.ignored.stress);
+        assert_eq!(p.engine_text, "Он зашёл в замок.");
     }
 
     #[test]

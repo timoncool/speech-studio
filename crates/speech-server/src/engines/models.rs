@@ -12,6 +12,8 @@
 pub use super::asr::AsrChoice;
 pub(crate) mod custom_higgs;
 pub use custom_higgs::higgs_source;
+mod voxcpm;
+pub(crate) use voxcpm::{voxcpm_source, VoxSource};
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -949,6 +951,54 @@ mod secret_tests {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn voxcpm_missing_never_uses_other_models() {
+        let root = tempfile::tempdir().unwrap();
+        let path = speech_engines::voxcpm::gguf(root.path());
+        std::fs::create_dir(path.parent().unwrap()).unwrap();
+        std::fs::write(path.with_file_name("other.gguf"), b"GGUFdata").unwrap();
+        let missing = voxcpm_source(root.path()).unwrap_err();
+        assert_eq!(missing, t!("render-voxcpm-model-missing", path = path.display().to_string()));
+        assert!(missing.contains("voxcpm2-q8_0.gguf"));
+        std::fs::create_dir(&path).unwrap();
+        assert_ne!(voxcpm_source(root.path()).unwrap_err(), missing);
+        std::fs::remove_dir(&path).unwrap();
+        for bytes in ["", "not a GGUF"] {
+            std::fs::write(&path, bytes).unwrap();
+            assert_ne!(voxcpm_source(root.path()).unwrap_err(), missing);
+        }
+    }
+
+    #[test]
+    fn voxcpm_content_not_path_size_or_mtime_identifies_snapshot() {
+        use std::fs::{self, File};
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let mut data = vec![0; 512 * 1024];
+        data[..4].copy_from_slice(b"GGUF");
+        for dir in [root.path(), other.path()] {
+            fs::create_dir(speech_engines::voxcpm::dir(dir)).unwrap();
+            fs::write(speech_engines::voxcpm::gguf(dir), &data).unwrap();
+        }
+        let first: VoxSource = voxcpm_source(root.path()).unwrap();
+        assert_eq!(first.gguf, root.path().join("voxcpm2/voxcpm2-q8_0.gguf"));
+        assert_eq!(first.key, voxcpm_source(other.path()).unwrap().key);
+        assert_eq!(first, voxcpm_source(root.path()).unwrap());
+        first.verify().unwrap();
+        let modified = fs::metadata(&first.gguf).unwrap().modified().unwrap();
+        for byte in [1, 0] {
+            data[320_000] = byte;
+            fs::write(&first.gguf, &data).unwrap();
+            File::options().write(true).open(&first.gguf).unwrap().set_modified(modified).unwrap();
+            assert_eq!(fs::metadata(&first.gguf).unwrap().modified().unwrap(), modified);
+            let next = voxcpm_source(root.path()).unwrap();
+            assert_eq!(first.key == next.key, byte == 0);
+            assert_eq!(first.verify().is_ok(), byte == 0);
+        }
+        fs::remove_file(&first.gguf).unwrap();
+        assert!(first.verify().is_err());
+    }
 
     #[test]
     fn fish_settings_are_closed_sets() {
