@@ -235,11 +235,25 @@ pub async fn get(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Res
 pub async fn put(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(body): Json<Value>) -> Response {
     let ws = st.workspace.clone();
     let res = joined(tokio::task::spawn_blocking(crate::app::carry(move || -> Result<Value, String> {
+        let has_marks = body.get("speaker_marks").is_some();
+        let foreign_pid = ["project_id", "pid"].iter().any(|key| body.get(*key).is_some_and(|id| id.as_str() != Some(pid.as_str())));
         let edits: ListenProject = serde_json::from_value(body).map_err(|e| e.to_string())?;
         edits.validate_generation()?;
         let (mut project, revision) = super::storage::snapshot(&ws, &pid)?;
         if edits.recognition_generation != project.recognition_generation {
             return Err(format!("{}: {}", crate::app::PROJECT_CHANGED, t!("listen-recognition-changed")));
+        }
+        if has_marks {
+            project.speaker_marks = edits.speaker_marks;
+            project.speaker_marks_pid = edits.speaker_marks_pid;
+        }
+        project.bind_marks(&pid)?;
+        if !project.speaker_marks.is_empty() && (foreign_pid
+            || (!edits.source.is_empty() && edits.source != project.source)
+            || (!edits.origin.is_empty() && edits.origin != project.origin)
+            || (edits.created != 0 && edits.created != project.created))
+        {
+            return Err(format!("{}: speaker_marks belong to another recording", crate::app::PROJECT_CHANGED));
         }
         project.name = edits.name;
         project.settings = edits.settings;
