@@ -12,21 +12,27 @@ export const WINDOW_ID = crypto.randomUUID();
 type Revision = { order: number; rev: number };
 const revisions = new Map<string, Revision>();
 const dictionaryRevisions = new Map<string, Revision>();
+let globalDictionaryRevision: { order: number; rev: string } | undefined;
 const REV_HEADER = "x-project-rev";
+const DICTIONARY_HEADER = "x-dictionary-rev";
+const DICTIONARY_TOKEN = /^[0-9a-f]{64}$/;
 const PROJECT_ROUTE = /^\/projects\/([A-Za-z0-9]{1,40})(?:\/(dictionary|text))?$/;
 let generation = 0;
 let requestOrder = 0;
 type SnapshotRequest = {
-  pid: string; dictionary: boolean; generation: number; order: number;
+  pid: string | null; dictionary: boolean; generation: number; order: number;
   method: string; base: number | undefined;
 };
 const requests = new WeakMap<Response, SnapshotRequest>();
-const snapshots = new WeakMap<object, SnapshotRequest & Revision>();
+type Snapshot = SnapshotRequest & { rev: number | string };
+const snapshots = new WeakMap<object, Snapshot>();
+const dictionarySources = new WeakMap<unknown[], Snapshot>();
 
 export function resetProjectRevisions(): void {
   generation++;
   revisions.clear();
   dictionaryRevisions.clear();
+  globalDictionaryRevision = undefined;
 }
 
 /** The revision the window's copy of a project is at, as far as it knows. */
@@ -34,18 +40,28 @@ export function projectRev(pid: string): number | undefined {
   return revisions.get(pid)?.rev;
 }
 
+function snapshotOf(value: unknown): Snapshot | undefined {
+  return value !== null && typeof value === "object" ? snapshots.get(value) : undefined;
+}
+
 /** A late answer still has its own revision, but a revision from a previous service session is unusable. */
 export function snapshotRev(value: unknown): number | undefined {
-  const snapshot = value !== null && typeof value === "object" ? snapshots.get(value) : undefined;
-  return snapshot?.generation === generation ? snapshot.rev : undefined;
+  const snapshot = snapshotOf(value);
+  return snapshot?.generation === generation && typeof snapshot.rev === "number" ? snapshot.rev : undefined;
+}
+
+export function dictionarySnapshotRev(value: unknown): string | number | undefined {
+  const snapshot = snapshotOf(value);
+  return snapshot?.dictionary && snapshot.generation === generation ? snapshot.rev : undefined;
 }
 
 export function isObsoleteSnapshot(value: unknown): boolean {
-  const snapshot = value !== null && typeof value === "object" ? snapshots.get(value) : undefined;
+  const snapshot = snapshotOf(value);
   if (!snapshot) return false;
   if (snapshot.generation !== generation) return true;
+  if (snapshot.pid === null) return globalDictionaryRevision !== undefined && snapshot.order < globalDictionaryRevision.order;
   const current = (snapshot.dictionary ? dictionaryRevisions : revisions).get(snapshot.pid);
-  return current !== undefined && (snapshot.order < current.order || snapshot.rev < current.rev);
+  return current !== undefined && (snapshot.order < current.order || (typeof snapshot.rev === "number" && snapshot.rev < current.rev));
 }
 
 function parseRevision(raw: string | null): number | undefined {
@@ -54,18 +70,45 @@ function parseRevision(raw: string | null): number | undefined {
   return Number.isSafeInteger(rev) ? rev : undefined;
 }
 
+function recordSnapshot(value: object, request: SnapshotRequest, rev: string | number, entries?: unknown[]): boolean {
+  const snapshot = { ...request, rev };
+  snapshots.set(value, snapshot);
+  if (entries) dictionarySources.set(entries, snapshot);
+  return !isObsoleteSnapshot(value);
+}
+
 async function decodeJson<T>(response: Response): Promise<T> {
   const value: T = await response.json();
   const request = requests.get(response);
-  if (!request || value === null || typeof value !== "object" || Array.isArray(value)) return value;
+  if (!request) return value;
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    if (request.dictionary) throw new ApiError("invalid_response", "entries");
+    return value;
+  }
   const { pid, dictionary, method, base, order } = request;
-  if (dictionary && method === "GET" && ("more" in value || "next" in value || "total" in value)) return value;
-  const raw = response.headers.get(REV_HEADER);
+  const header = pid === null ? DICTIONARY_HEADER : REV_HEADER;
+  const raw = response.headers.get(header);
+  let entries: unknown[] | undefined;
+  if (dictionary) {
+    const partial = "more" in value || "next" in value || "total" in value;
+    if (("kind" in value && value.kind === "speech") || !("entries" in value) || !Array.isArray(value.entries)) {
+      throw new ApiError("invalid_response", "entries");
+    }
+    if (partial) {
+      if (method === "GET") return value;
+      throw new ApiError("invalid_response", "entries");
+    }
+    entries = value.entries;
+  }
+  if (pid === null) {
+    if (raw === null || !DICTIONARY_TOKEN.test(raw)) throw new ApiError("invalid_revision", header);
+    if (recordSnapshot(value, request, raw, entries)) globalDictionaryRevision = { order, rev: raw };
+    return value;
+  }
   if (raw === null && !dictionary && !("kind" in value && value.kind === "speech")) return value;
   const rev = parseRevision(raw);
-  if (rev === undefined) throw new ApiError("invalid_revision", REV_HEADER);
-  snapshots.set(value, { ...request, rev });
-  if (isObsoleteSnapshot(value)) return value;
+  if (rev === undefined) throw new ApiError("invalid_revision", header);
+  if (!recordSnapshot(value, request, rev, entries)) return value;
   const copies = dictionary ? dictionaryRevisions : revisions;
   copies.set(pid, { order, rev });
 
@@ -94,17 +137,23 @@ function fetch(input: string, init: RequestInit = {}, projectPatch = false): Pro
   const url = new URL(input, window.location.href);
   const route = PROJECT_ROUTE.exec(url.pathname);
   const method = init.method?.toUpperCase() ?? "GET";
-  const dictionary = route?.[2] === "dictionary";
+  const globalDictionary = url.pathname === "/dictionary";
+  const dictionary = globalDictionary || route?.[2] === "dictionary";
   const documentMethod = route?.[2] === "text" ? method === "POST" : method === "GET" || method === "PUT" || projectPatch;
   const explicit = url.searchParams.getAll("rev");
-  const page = dictionary && method === "GET" && url.searchParams.size !== explicit.length;
-  if (!route || !documentMethod || page) {
+  const pid = route?.[1] ?? null;
+  if (dictionary && method === "PUT") {
+    const header = pid === null ? DICTIONARY_HEADER : REV_HEADER;
+    const current = pid === null ? globalDictionaryRevision : dictionaryRevisions.get(pid);
+    if (!current || url.searchParams.size !== 0) return Promise.reject(new ApiError("invalid_revision", header));
+    if (!headers.has(header)) headers.set(header, String(current.rev));
+  }
+  if ((!route && !globalDictionary) || !documentMethod || (dictionary && url.searchParams.size !== 0)) {
     return globalThis.fetch(input, { ...init, headers });
   }
-  const pid = route[1];
-  const known = (dictionary ? dictionaryRevisions : revisions).get(pid)?.rev;
+  const known = pid === null ? undefined : (dictionary ? dictionaryRevisions : revisions).get(pid)?.rev;
   let base = known;
-  if (method === "PUT") {
+  if (method === "PUT" && pid !== null) {
     const header = headers.get(REV_HEADER);
     if (header !== null) explicit.push(header);
     if (explicit.length) {
@@ -437,6 +486,27 @@ export const sendCoded = <T>(method: "POST" | "PUT" | "DELETE", path: string, bo
   fetch(`${BASE}${path}`, body === undefined
     ? { method, ...(headers ? { headers } : {}) }
     : { method, headers: { ...JSON_HEADERS, ...headers }, body: JSON.stringify(body) }).then(coded<T>);
+
+export async function putDictionary<T>(pid: string | null, entries: T[], base?: string | number): Promise<{ entries: T[] }> {
+  if (!Array.isArray(entries)) throw new ApiError("invalid_request", "entries");
+  const header = pid === null ? DICTIONARY_HEADER : REV_HEADER;
+  // A conflict read must not rebase the original array. Edited copies can name their base explicitly.
+  const source = dictionarySources.get(entries);
+  if (base === undefined && source) {
+    if (source.pid !== pid || source.generation !== generation) throw new ApiError("invalid_revision", header);
+    base = source.rev;
+  }
+  if (base !== undefined) {
+    const valid = pid === null
+      ? typeof base === "string" && DICTIONARY_TOKEN.test(base)
+      : typeof base === "number" && Number.isSafeInteger(base) && base >= 0;
+    if (!valid) throw new ApiError("invalid_revision", header);
+  }
+  const path = pid === null ? "/dictionary" : `/projects/${pid}/dictionary`;
+  if (pid !== null && !PROJECT_ROUTE.test(path)) throw new ApiError("invalid_revision", header);
+  return sendCoded("PUT", path, { entries }, base === undefined ? undefined : { [header]: String(base) });
+}
+
 export const getCoded = <T>(path: string): Promise<T> => fetch(`${BASE}${path}`).then(coded<T>);
 /** `getCoded` for a read the window makes by itself (see `POLLED`). */
 export const getCodedPolled = <T>(path: string): Promise<T> => fetch(`${BASE}${path}`, { headers: POLLED }).then(coded<T>);
