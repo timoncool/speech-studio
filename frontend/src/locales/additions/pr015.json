@@ -1,0 +1,80 @@
+{
+  "en": {
+    "speech": {
+      "conflictTitle": "Choose a version",
+      "conflictLocal": "Keep my changes",
+      "conflictServer": "Use server version",
+      "conflictRetry": "Read again",
+      "conflictMerge": "This document changed elsewhere. Some changes cannot be combined automatically.",
+      "conflictUnknownWrite": "The connection was interrupted or the reply could not be read. The server may have already saved the replacement. Reading again will not repeat it.",
+      "conflictRecognitionChanged": "A new transcript is available. Check which version you want to keep.",
+      "conflictConfirmOverwrite": "Save your edits over conflicting changes on the server? This may replace someone else’s work.",
+      "conflictConfirmDiscard": "Use the server version? Your unsaved edits will be discarded."
+    }
+  },
+  "ru": {
+    "speech": {
+      "conflictTitle": "Выберите версию",
+      "conflictLocal": "Оставить мои правки",
+      "conflictServer": "Взять версию сервера",
+      "conflictRetry": "Перечитать",
+      "conflictMerge": "Документ изменён в другом окне. Не все правки удалось объединить автоматически.",
+      "conflictUnknownWrite": "Связь прервалась или ответ не удалось прочитать. Возможно, сервер уже заменил текст. При повторном чтении замена не повторится.",
+      "conflictRecognitionChanged": "Появилась новая расшифровка. Выберите, какую версию оставить.",
+      "conflictConfirmOverwrite": "Сохранить свои правки поверх конфликтующих изменений на сервере? Чужие правки могут быть потеряны.",
+      "conflictConfirmDiscard": "Взять версию сервера? Ваши несохранённые правки будут потеряны."
+    }
+  },
+  "zh": {
+    "speech": {
+      "conflictTitle": "选择版本",
+      "conflictLocal": "保留我的修改",
+      "conflictServer": "使用服务器版本",
+      "conflictRetry": "重新读取",
+      "conflictMerge": "文档已在别处更改。部分修改无法自动合并。",
+      "conflictUnknownWrite": "连接中断或无法读取响应。服务器可能已替换文本。重新读取不会再次执行替换。",
+      "conflictRecognitionChanged": "有新的转写结果。请选择要保留的版本。",
+      "conflictConfirmOverwrite": "要用您的修改覆盖服务器上冲突的内容吗？其他人的修改可能会丢失。",
+      "conflictConfirmDiscard": "要使用服务器版本吗？您未保存的修改将会丢失。"
+    }
+  },
+  "es": {
+    "speech": {
+      "conflictTitle": "Elige una versión",
+      "conflictLocal": "Conservar mis cambios",
+      "conflictServer": "Usar la versión del servidor",
+      "conflictRetry": "Volver a leer",
+      "conflictMerge": "El documento cambió en otro lugar. Algunos cambios no se pueden combinar automáticamente.",
+      "conflictUnknownWrite": "Se interrumpió la conexión o no se pudo leer la respuesta. Es posible que el servidor ya haya sustituido el texto. Volver a leer no repetirá la sustitución.",
+      "conflictRecognitionChanged": "Hay una nueva transcripción. Elige qué versión conservar.",
+      "conflictConfirmOverwrite": "¿Guardar tus cambios sobrescribiendo los que entran en conflicto en el servidor? Podrías perder el trabajo de otra persona.",
+      "conflictConfirmDiscard": "¿Usar la versión del servidor? Perderás los cambios sin guardar."
+    }
+  },
+  "pt": {
+    "speech": {
+      "conflictTitle": "Escolha uma versão",
+      "conflictLocal": "Manter minhas alterações",
+      "conflictServer": "Usar a versão do servidor",
+      "conflictRetry": "Ler novamente",
+      "conflictMerge": "O documento foi alterado em outro lugar. Algumas alterações não podem ser combinadas automaticamente.",
+      "conflictUnknownWrite": "A conexão foi interrompida ou não foi possível ler a resposta. O servidor talvez já tenha substituído o texto. Ler novamente não repetirá a substituição.",
+      "conflictRecognitionChanged": "Há uma nova transcrição. Escolha qual versão manter.",
+      "conflictConfirmOverwrite": "Salvar suas alterações por cima das alterações conflitantes no servidor? O trabalho de outra pessoa pode ser perdido.",
+      "conflictConfirmDiscard": "Usar a versão do servidor? Suas alterações não salvas serão descartadas."
+    }
+  },
+  "fr": {
+    "speech": {
+      "conflictTitle": "Choisir une version",
+      "conflictLocal": "Conserver mes modifications",
+      "conflictServer": "Utiliser la version du serveur",
+      "conflictRetry": "Relire",
+      "conflictMerge": "Le document a été modifié ailleurs. Certaines modifications ne peuvent pas être fusionnées automatiquement.",
+      "conflictUnknownWrite": "La connexion a été interrompue ou la réponse est illisible. Le serveur a peut-être déjà remplacé le texte. La relecture ne répétera pas le remplacement.",
+      "conflictRecognitionChanged": "Une nouvelle transcription est disponible. Choisissez la version à conserver.",
+      "conflictConfirmOverwrite": "Enregistrer vos modifications en écrasant celles qui sont en conflit sur le serveur ? Vous risquez de perdre le travail d’une autre personne.",
+      "conflictConfirmDiscard": "Utiliser la version du serveur ? Vos modifications non enregistrées seront perdues."
+    }
+  }
+}

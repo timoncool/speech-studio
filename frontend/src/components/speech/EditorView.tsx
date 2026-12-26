@@ -5,7 +5,6 @@ import type { VoiceAge, VoiceGender } from "../../lib/api";
 import { activeTake, engineOf, newId, VOICE_FX, speechApi, voiceOf } from "../../lib/speech";
 import { openSettings } from "../../lib/settingsNav";
 import { followJob } from "../../lib/followJob";
-import { errorText } from "../../lib/voices";
 import { named } from "../../lib/a11y";
 import { STATUS_FILTERS, type StatusFilter } from "../../lib/blockFilter";
 import { chapterVoiceEngine, chapterVoiceOf, setChapterVoice } from "../../lib/blockEdits";
@@ -53,7 +52,7 @@ const blockCollision: CollisionDetection = (args) => {
 
 export function renderEditor(model: EditorModel) {
   const {
-    pid, onBack, t, i18n, project, error, saving, edit, undo, redo, canUndo, canRedo, flush, flushStrict, reload, replace,
+    pid, onBack, leaveProject, t, i18n, project, error, saving, edit, undo, redo, canUndo, canRedo, afterSave, flushStrict, reload, replace,
     blockList, locate, blocks, blockIndex, counts, stateOf, engines, simple, keys, pushActivity,
     job, stoppingJob, jobError, setJobError, runSynth, stopSynth, dirty, cost,
     synthQueue, setQueueList, queueOpen, setQueueOpen, editQueued,
@@ -78,12 +77,16 @@ export function renderEditor(model: EditorModel) {
   if (!project) {
     return (
       <main className="flex-1 grid place-items-center px-4">
-        {error ? (
-          <div className="max-w-md text-center space-y-3">
+        <div className="max-w-md text-center space-y-3">
+          {error ? (
             <p role="alert" className="text-[13px] text-[var(--color-warn)] break-words">{error}</p>
-            <button onClick={onBack} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]"><ArrowLeft size={13} />{t("speech.allProjects")}</button>
-          </div>
-        ) : <Loader2 size={20} className="animate-spin text-[var(--color-muted)]" />}
+          ) : (
+            <div role="status" className="flex justify-center items-center gap-2 text-[var(--color-muted)]">
+              <Loader2 aria-hidden="true" size={20} className="animate-spin" />{t("status.working")}
+            </div>
+          )}
+          <button type="button" onClick={onBack} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]"><ArrowLeft aria-hidden="true" size={13} />{t("speech.allProjects")}</button>
+        </div>
       </main>
     );
   }
@@ -98,11 +101,11 @@ export function renderEditor(model: EditorModel) {
   return (
     <main className="flex-1 min-h-0 flex flex-col" data-mcp-page={`Speech: ${project.name}`}>
       <div className="flex flex-wrap lg:flex-nowrap items-center gap-x-2 gap-y-2 px-3 md:px-5 py-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)]/60">
-        <button onClick={onBack} className="grid place-items-center w-9 h-9 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("speech.allProjects"))}><ArrowLeft size={16} /></button>
+        <button onClick={leaveProject} className="grid place-items-center w-9 h-9 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("speech.allProjects"))}><ArrowLeft size={16} /></button>
         <input value={project.name} onChange={(e) => edit((p) => ({ ...p, name: e.target.value }))} aria-label={t("speech.name")}
           className="min-w-0 flex-1 md:flex-initial md:w-56 xl:w-72 lg:min-w-24 bg-transparent text-[15px] font-semibold focus:outline-none rounded px-1 focus:bg-[var(--color-surface-2)]" />
         <span className="hidden sm:inline lg:hidden xl:inline shrink-0 whitespace-nowrap text-[11px] text-[var(--color-muted)] tabnum">{t("speech.readyOf", { ready: counts.ready ?? 0, total: blocks.length - (counts.skipped ?? 0) })}{saving ? ` · ${t("speech.saving")}` : ""}</span>
-        <QualityButton pid={pid} version={project} onOpen={() => void flush().then(() => setQuality(true))} />
+        <QualityButton pid={pid} version={project} onOpen={() => void afterSave("quality", () => setQuality(true))} />
         <button onClick={undo} disabled={!canUndo} className="hidden sm:grid place-items-center w-8 h-8 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("speech.undo"))}><Undo2 size={15} /></button>
         <button onClick={redo} disabled={!canRedo} className="hidden sm:grid place-items-center w-8 h-8 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("speech.redo"))}><Redo2 size={15} /></button>
         <div className="flex items-center gap-1.5 w-full md:w-auto md:shrink-0 max-md:order-last">
@@ -144,13 +147,13 @@ export function renderEditor(model: EditorModel) {
         </div>
         <EditorMore className="ml-auto md:ml-0" items={[
           { icon: Settings2, label: t("speech.projectSettings"), act: () => setSettings(true), narrowOnly: true },
-          { icon: FileText, label: t("speech.textReplace"), act: () => void flushStrict().then(() => setTextDialog(true), (e: unknown) => setJobError(errorText(e))) },
+          { icon: FileText, label: t("speech.textReplace"), act: () => void afterSave("replace", () => setTextDialog(true)) },
           { icon: Search, label: t("search.open"), act: () => setSearching((v) => !v), narrowOnly: true },
           { icon: ChartGantt, label: t("timeline.open"), act: () => setTimelineOpen((v) => !v), narrowOnly: !simple },
           { icon: BookOpen, label: t("speech.dictionary"), act: () => setDictionary(true), narrowOnly: !simple },
           { icon: Drama, label: t("speech.castCharacters"), act: () => void castCharacters(), disabled: casting, narrowOnly: !simple },
           { icon: Users, label: t("speech.cast"), act: () => setCastOpen((v) => !v), belowLarge: true },
-          { icon: ListChecks, label: t("lint.open"), act: () => void flush().then(() => setLinting(true)) },
+          { icon: ListChecks, label: t("lint.open"), act: () => void afterSave("lint", () => setLinting(true)) },
           { icon: History, label: t("history.open"), act: () => setHistory(true) },
           { icon: Wand2, label: selected.length ? t("enrich.runSelected", { n: selected.length }) : t("enrich.run"), act: () => void enrich(selected.length ? selected : null), disabled: enriching },
           { icon: Wand2, label: selected.length ? t("enrich.punctSelected", { n: selected.length }) : t("enrich.punct"), act: () => void enrich(selected.length ? selected : null, "punctuation"), disabled: enriching },
@@ -196,7 +199,7 @@ export function renderEditor(model: EditorModel) {
           }}
           onSelectAll={() => setSelected(blocks.map((b) => b.id))} onClear={() => setSelected([])} />
       )}
-      {musicOpen && <MusicDialog pid={pid} tracks={(project.tracks ?? []).map((tr) => ({ id: tr.id, name: tr.name }))} flush={flush} onClose={() => setMusicOpen(false)} onDone={() => { setMusicOpen(false); reload(); }} />}
+      {musicOpen && <MusicDialog pid={pid} tracks={(project.tracks ?? []).map((tr) => ({ id: tr.id, name: tr.name }))} flush={flushStrict} onClose={() => setMusicOpen(false)} onDone={() => { setMusicOpen(false); reload(); }} />}
       {searching && (
         <SearchReplace blocks={blocks} onClose={() => { setSearching(false); setFound({ re: null, current: null }); }} onFound={onFound}
           onJump={(id) => revealBlock(id)}
@@ -369,10 +372,10 @@ export function renderEditor(model: EditorModel) {
             if (change.muted !== undefined) track.muted = change.muted;
             return p;
           })}
-          onAddFiles={(files, trackId) => { void (async () => {
-            try { await flush(); await speechApi.tracksUpload(pid, files, trackId, "", null); reload(); }
-            catch (e) { setJobError(errorText(e)); }
-          })(); }}
+          onAddFiles={(files, trackId) => void afterSave("tracks", async () => {
+            await speechApi.tracksUpload(pid, files, trackId, "", null);
+            reload();
+          })}
           onMusic={() => setMusicOpen(true)}
           onPlayMedia={playMedia}
           onPlay={(id) => { const b = blocks.find((x) => x.id === id); if (b) playBlock(b, []); }}
@@ -435,7 +438,7 @@ export function renderEditor(model: EditorModel) {
         return target ? <FragmentRevoice pid={pid} block={target} engine={engineOf(project, target)} follow={(jobId) => followJob(jobId, "synth")}
           onClose={() => setFragment(null)} onDone={() => { setFragment(null); reload(); }} onWarn={(message) => setJobError(message)} /> : null;
       })()}
-      {textDialog && <ProjectTextDialog hasBlocks={blocks.length > 0} onClose={() => setTextDialog(false)}
+      {textDialog && <ProjectTextDialog blocked={!!model.conflict} hasBlocks={blocks.length > 0} onClose={() => setTextDialog(false)}
         onReplace={async (body) => { await replace(() => speechApi.replaceText(pid, body)); setTextDialog(false); setSelected([]); }} />}
       {comparing && blockList(project).some((b) => b.id === comparing) && (
         <EngineAB pid={pid} project={project} block={blockList(project).find((b) => b.id === comparing)!} onClose={() => setComparing(null)} onReload={reload}
@@ -443,7 +446,7 @@ export function renderEditor(model: EditorModel) {
       )}
       {quality && <QualityReport pid={pid} blocks={blocks} onClose={() => setQuality(false)} onChanged={reload} onJump={(id) => { setSelected([id]); revealBlock(id); }} />}
       {linting && <LintDialog pid={pid} blocks={blocks} onClose={() => setLinting(false)} onJump={(id) => { setSelected([id]); revealBlock(id); }} />}
-      {exporting && <ExportDialog pid={pid} project={project} onChange={edit} flush={flush} onClose={() => setExporting(false)} onVoiceMissing={(ids) => { setExporting(false); void runSynth({ ids, force: true }); }} onDone={(file) => { setExported(true); pushActivity(t("speech.exported", { file }), "done"); }} />}
+      {exporting && <ExportDialog pid={pid} project={project} onChange={edit} flush={flushStrict} onClose={() => setExporting(false)} onVoiceMissing={(ids) => { setExporting(false); void runSynth({ ids, force: true }); }} onDone={(file) => { setExported(true); pushActivity(t("speech.exported", { file }), "done"); }} />}
       {menu && (
         <>
           <div className="fixed inset-0 z-[75]" onMouseDown={() => setMenu(null)}

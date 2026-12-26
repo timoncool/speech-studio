@@ -5,6 +5,8 @@ import type { VoiceAge, VoiceGender } from "../../lib/api";
 import { activeTake, engineOf, fxOf, newId, spliceChars, SPEAKER_TINTS, speechApi, stressDoubts, voiceOf, type Block, type BlockState, type Take, type SpeechProject, type QueuedSynth, type StressWord, type BookPreview } from "../../lib/speech";
 import { openSettings } from "../../lib/settingsNav";
 import { useSpeechProject } from "../../lib/useSpeechProject";
+import { savedProjectAction } from "../../lib/savedProjectAction";
+import VersionConflict from "../VersionConflict";
 import { sentenceAt, wordAt, wordTimes } from "../../lib/readAlong";
 import { useLivePlayback } from "../../lib/livePlayback";
 import { LAYER_OPENED, coveringLayerOpen, useEscapeLayer } from "../../lib/escape";
@@ -84,14 +86,17 @@ function useWide(): boolean {
 
 export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: () => void }) {
   const model = useEditorModel(pid, onBack);
-  return renderEditor(model);
+  return <>
+    {renderEditor(model)}
+    {model.conflict && <VersionConflict key={pid} conflict={model.conflict} onResolve={model.resolveConflict} />}
+  </>;
 }
 
 export type EditorModel = ReturnType<typeof useEditorModel>;
 
 function useEditorModel(pid: string, onBack: () => void) {
   const { t, i18n } = useTranslation();
-  const { project, error, saving, edit, undo, redo, canUndo, canRedo, flush, flushStrict, reload, replace } = useSpeechProject(pid);
+  const { project, error, saving, edit, undo, redo, canUndo, canRedo, flushStrict, reload, replace, conflict, resolveConflict } = useSpeechProject(pid);
   const [job, setJob] = useState<{ id: string; ids: string[] | null; suffix?: string[] | null; forced?: boolean; candidates?: ReadonlySet<string> } | null>(null);
   const [stoppingJob, setStoppingJob] = useState<string | null>(null);
   const latestProject = useRef(project);
@@ -105,6 +110,8 @@ function useEditorModel(pid: string, onBack: () => void) {
   // that state, and the setting then lasts for the session rather than being quietly off.
   const [storedContinuous] = useState(() => readContinuous(() => window.localStorage));
   const [jobError, setJobError] = useState<string | null>(storedContinuous.error);
+  const afterSave = useMemo(() => savedProjectAction(flushStrict, setJobError), [flushStrict]);
+  const leaveProject = () => void afterSave("back", onBack);
   const [playing, setPlaying] = useState<string | null>(null);
   const [sounding, setSounding] = useState<Take | null>(null);
   const playingTake = sounding?.n ?? null;
@@ -118,7 +125,7 @@ function useEditorModel(pid: string, onBack: () => void) {
   const [found, setFound] = useState<{ re: RegExp | null; current: string | null }>({ re: null, current: null });
   const onFound = useCallback((re: RegExp | null, current: string | null) => setFound({ re, current }), []);
   // стабильная ссылка для окна словаря: новый колбэк на каждый рендер — лишняя зависимость его эффектов
-  const onDictionarySaved = useCallback(() => { void flush(); }, [flush]);
+  const onDictionarySaved = reload;
   const [timelineOpen, setTimelineOpen] = useState(false);
   const [musicOpen, setMusicOpen] = useState(false);
   const [history, setHistory] = useState(false);
@@ -146,7 +153,7 @@ function useEditorModel(pid: string, onBack: () => void) {
     setCasting(true);
     try {
       if (!(await askDirector())) return;
-      flush();
+      await flushStrict();
       for (const c of project.chapters) {
         const { job_id } = await speechApi.castChapter(pid, c.id);
         await followJob(job_id, "cast");
@@ -165,7 +172,7 @@ function useEditorModel(pid: string, onBack: () => void) {
     setEnriching(true);
     try {
       if (!(await askDirector())) return;
-      await flush();
+      await flushStrict();
       const { job_id } = await speechApi.enrich(pid, ids, mode);
       setEnriched({ ...((await followJob(job_id, "enrich")) as { changes: EnrichChange[]; refused: number }), mode });
     } catch (e) { if (!(e instanceof JobCancelledError)) setJobError(errorText(e)); } finally { setEnriching(false); }
@@ -180,7 +187,7 @@ function useEditorModel(pid: string, onBack: () => void) {
     setAsking({ mode, error: null });
     try {
       if (!(await askDirector())) return;
-      await flush();
+      await flushStrict();
       if (mode === "rewrite") {
         const { job_id } = await speechApi.enrich(pid, selected, "rewrite", text);
         setEnriched({ ...((await followJob(job_id, "enrich")) as { changes: EnrichChange[]; refused: number }), mode });
@@ -865,7 +872,7 @@ function useEditorModel(pid: string, onBack: () => void) {
       const provider = project ? CLOUD_ENGINE_NAMES[project.settings.engine] : undefined;
       if (provider && !(await askCloud("speech", provider))) return;
       if (!currentRun()) return;
-      if (saving || canUndo || canRedo) await flush();
+      await flushStrict();
       if (!currentRun()) return;
       const r = await speechApi.synth(pid, scope);
       if (!currentRun()) return;
@@ -1076,10 +1083,9 @@ function useEditorModel(pid: string, onBack: () => void) {
   };
   const bookFile = useRef<HTMLInputElement>(null);
   const [bookUpdate, setBookUpdate] = useState<BookPreview | null>(null);
-  const openEditedBook = async (f: File) => {
-    setJobError(null);
-    try { await flush(); setBookUpdate(await speechApi.bookPreview(f)); } catch (e) { setJobError(errorText(e)); }
-  };
+  const openEditedBook = (f: File) => afterSave("book", async () => {
+    setBookUpdate(await speechApi.bookPreview(f));
+  });
   const [picking, setPicking] = useState(false);
   const autoCast = async () => {
     if (picking) return;
@@ -1087,7 +1093,7 @@ function useEditorModel(pid: string, onBack: () => void) {
     setJobError(null);
     setNote(null);
     try {
-      await flush();
+      await flushStrict();
       const { picks } = await speechApi.autoCast(pid);
       const found = picks.filter((x) => x.voice);
       const none = picks.filter((x) => !x.voice).map((x) => x.speaker);
@@ -1317,14 +1323,14 @@ function useEditorModel(pid: string, onBack: () => void) {
       retention.cancel(b.id);
       releaseRow(b.id);
     },
-    ownRef: async (file, whole, keep) => { await flush(); await speechApi.setOwnRef(pid, b.id, file, whole, keep).catch((e: unknown) => { throw new Error(errorText(e)); }); reload(); },
+    ownRef: async (file, whole, keep) => { await flushStrict(); await speechApi.setOwnRef(pid, b.id, file, whole, keep).catch((e: unknown) => { throw new Error(errorText(e)); }); reload(); },
     setText: (text) => edit((p) => { const at = locate(p, b.id); if (at) p.chapters[at[0]].blocks[at[1]].text = text; return p; }),
-    fragment: () => void flush().then(() => setFragment(b.id)),
+    fragment: () => void afterSave("fragment", () => setFragment(b.id)),
     patch: (change) => {
       touchBlock(b.id);
       edit((p) => { const at = locate(p, b.id); if (at) Object.assign(p.chapters[at[0]].blocks[at[1]], change); return p; });
     },
-    compare: () => void flush().then(() => setComparing(b.id)),
+    compare: () => void afterSave("compare", () => setComparing(b.id)),
     split: (pos) => edit((p) => {
       const at = locate(p, b.id);
       if (!at) return p;
@@ -1381,7 +1387,8 @@ function useEditorModel(pid: string, onBack: () => void) {
   });
 
   return {
-    pid, onBack, t, i18n, project, error, saving, edit, undo, redo, canUndo, canRedo, flush, flushStrict, reload, replace,
+    pid, onBack, leaveProject, t, i18n, project, error, saving, edit, undo, redo, canUndo, canRedo, afterSave, flushStrict, reload, replace,
+    conflict, resolveConflict,
     blockList, locate, pausedBeforeStart, blocks, blockIndex, counts, stateOf, engines, simple, keys, pushActivity,
     job, stoppingJob, jobError, setJobError, runSynth, stopSynth, dirty, cost,
     synthQueue, setQueueList, queueOpen, setQueueOpen, editQueued,

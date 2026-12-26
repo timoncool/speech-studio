@@ -3,7 +3,8 @@ import i18n from "./i18n";
 import { ApiError, isObsoleteSnapshot, snapshotRev } from "./api";
 import { speechApi, type SpeechProject } from "./speech";
 import { cloneProject } from "./blockEdits";
-import { rebaseProject } from "./projectMerge";
+import { planProjectMerge } from "./projectMerge";
+import { readableProject, rejectedBeforeWrite, type ConflictChoice, type ProjectConflict } from "./saveRecovery";
 import { listenApi, type ListenProject } from "./listen";
 import { PROJECT_CHANGED, isMine, useChanged, type ChangeNotice } from "./mcpBridge";
 import { errorText } from "./voices";
@@ -21,26 +22,31 @@ type Doc<T> = {
   clone?: (project: T) => T;
   /** The window's edits put on top of an answer another author saved meanwhile (a job voiced a block): what this
    * window did not change comes from the server. */
-  rebase?: (base: T, local: T, server: T) => T;
-  /** The server's own changes carried into a locally edited state whose read was not taken: `before` is the state the read
-   * started from, `cur` the edited state, `read` the answer. */
-  merge: (before: T, cur: T, read: T) => T;
+  plan: (base: T, local: T, server: T) => { project: T; conflicts: string[] };
+  readable?: (project: T) => boolean;
 };
 
-const SPEECH: Doc<SpeechProject> = { get: speechApi.get, put: speechApi.put, keep: (cur, saved) => ({ ...cur, status: saved.status }), merge: mergeRead, clone: cloneProject, rebase: rebaseProject };
-const LISTEN: Doc<ListenProject> = { get: listenApi.get, put: listenApi.put, keep: (cur) => cur, merge: mergeRead };
+const SPEECH: Doc<SpeechProject> = {
+  get: speechApi.get, put: speechApi.put, keep: (cur, saved) => ({ ...cur, status: saved.status }),
+  plan: planProjectMerge, clone: cloneProject, readable: readableProject,
+};
+const LISTEN: Doc<ListenProject> = {
+  get: listenApi.get, put: listenApi.put, keep: (cur) => cur,
+  plan: (base, local, server) => ({ project: mergeRead(base, local, server), conflicts: [] }),
+};
 
 /**
  * One speech project in the window: read, edited locally, saved after a short pause (a PUT with the revision the
  * window knows), undone and redone, and read again whenever a job, an agent or another window saved it.
  */
 export function useSpeechProject(pid: string) {
-  return useEditedProject(pid, SPEECH);
+  const { recovery, editor } = useEditedProject(pid, SPEECH);
+  return { ...editor, ...recovery };
 }
 
 /** The same for a Listening project. */
 export function useListenProject(pid: string) {
-  return useEditedProject(pid, LISTEN);
+  return useEditedProject(pid, LISTEN).editor;
 }
 
 function useEditedProject<T>(pid: string, doc: Doc<T>) {
@@ -51,14 +57,21 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   useChanged(PROJECT_CHANGED, editor.changed);
   const current = view?.pid === pid ? view : null;
   return {
-    project: current ? current.project : null, error: current ? current.error : null,
-    saving: !!current?.saving, canUndo: !!current?.canUndo, canRedo: !!current?.canRedo,
-    ...editor.actions,
+    editor: {
+      project: current ? current.project : null, error: current ? current.error : null,
+      saving: !!current?.saving, canUndo: !!current?.canUndo, canRedo: !!current?.canRedo,
+      ...editor.actions,
+    },
+    recovery: {
+      conflict: current?.conflict ?? null,
+      resolveConflict: (choice: ConflictChoice) => editor.resolveConflict(choice, current),
+    },
   };
 }
 
 type EditorView<T> = {
   pid: string; project: T | null; error: string | null; saving: boolean; canUndo: boolean; canRedo: boolean;
+  conflict: ProjectConflict | null;
 };
 
 function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>) => void) {
@@ -71,18 +84,20 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
   const future: T[] = [];
   let timer: number | null = null;
   let pending: Promise<void> | null = null;
-  let replacing: Promise<void> | null = null;
-  let deferred: ((p: T) => T)[] = [];
+  let replacing = false;
+  let conflict: ProjectConflict | null = null;
+  let candidate: T | null = null;
   let error: string | null = null;
   let epoch = 0;
   let session = 0;
   let read = 0;
   let reading: Promise<T> | null = null;
   let missed = false;
-  const rebase = doc.rebase ?? doc.merge;
 
   function show() {
-    if (active) publish({ pid, project: latest, error, saving: pending !== null, canUndo: !!past.length, canRedo: !!future.length });
+    const locked = !!conflict || replacing;
+    if (active) publish({ pid, project: latest, error, conflict, saving: pending !== null,
+      canUndo: !locked && !!past.length, canRedo: !locked && !!future.length });
   }
 
   function clearHistory() {
@@ -101,7 +116,8 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
   }
 
   function stale(answer: T) {
-    return isObsoleteSnapshot(answer) || (baseRev !== undefined && snapshotRev(answer) === undefined);
+    return (doc.readable && !doc.readable(answer)) || isObsoleteSnapshot(answer)
+      || (baseRev !== undefined && snapshotRev(answer) === undefined);
   }
 
   function accept(answer: T, current: T) {
@@ -112,7 +128,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
   }
 
   function load(retryObsolete = true) {
-    if (!active) return;
+    if (!active || conflict) return;
     missed = true;
     if (pending || replacing || latest !== lastSaved) return;
     const started = ++read;
@@ -131,7 +147,15 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
           show();
           return;
         }
-        const current = before && latest && latest !== before ? rebase(before, latest, answer) : answer;
+        let current = answer;
+        if (before && latest && latest !== before) {
+          const plan = doc.plan(before, latest, answer);
+          if (plan.conflicts.length) {
+            hold("merge", answer, plan.conflicts);
+            return;
+          }
+          current = plan.project;
+        }
         accept(answer, current);
         missed = false;
         clearHistory();
@@ -145,25 +169,108 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
     );
   }
 
-  function save(): Promise<void> {
+  function hold(kind: ProjectConflict["kind"], server: T | null, conflicts: string[], busy = false) {
     cancelTimer();
+    invalidateRead();
+    candidate = server;
+    const verified = server !== null && snapshotRev(server) !== undefined && !stale(server);
+    conflict = {
+      kind, busy, canUseServer: verified,
+      canKeepLocal: verified && !conflicts.some(path => path.startsWith("invalid:")),
+    };
+    error = i18n.t(kind === "unknownWrite" ? "speech.conflictUnknownWrite" : "speech.conflictMerge");
+    show();
+  }
+
+  async function readConflict(kind: ProjectConflict["kind"]) {
+    hold(kind, null, [], true);
+    const started = read;
+    try {
+      const server = await doc.get(pid);
+      const rev = snapshotRev(server);
+      if (!active || started !== read || !latest || !lastSaved || rev === undefined || stale(server)) {
+        throw new Error(i18n.t("speech.changedElsewhere"));
+      }
+      const plan = doc.plan(lastSaved, latest, server);
+      if (kind === "unknownWrite" && rev === baseRev && snapshotRev(lastSaved) === rev
+          && same(lastSaved, server) && !plan.conflicts.length) {
+        candidate = null;
+        conflict = null;
+        missed = false;
+        accept(server, latest === lastSaved ? server : latest);
+        show();
+        return;
+      }
+      hold(kind, server, plan.conflicts);
+    } catch (problem) {
+      if (active && started === read && conflict) {
+        conflict = { ...conflict, busy: false };
+        error = errorText(problem);
+        show();
+      }
+      throw problem;
+    }
+  }
+
+  async function resolveConflict(choice: ConflictChoice, view: EditorView<T> | null): Promise<void> {
+    if (!active || !conflict || conflict.busy || pending || !latest || !lastSaved
+        || view?.conflict !== conflict || view.project !== latest) {
+      throw new Error(i18n.t("speech.changedElsewhere"));
+    }
+    if (choice === "retry") return readConflict(conflict.kind);
+    if (!candidate || !conflict.canUseServer || stale(candidate)) {
+      hold(conflict.kind, null, []);
+      throw new Error(i18n.t("speech.changedElsewhere"));
+    }
+    if (choice === "server") {
+      const server = candidate;
+      candidate = null;
+      conflict = null;
+      install(server);
+      return;
+    }
+    const plan = doc.plan(lastSaved, latest, candidate);
+    const base = snapshotRev(candidate);
+    if (base === undefined || !conflict.canKeepLocal || plan.conflicts.some(path => path.startsWith("invalid:"))) {
+      throw new Error(i18n.t("speech.changedElsewhere"));
+    }
+    conflict = { ...conflict, busy: true };
+    await save({ body: plan.project, base, snapshot: latest, version: read });
+    if (!active || conflict || error) throw new Error(error ?? i18n.t("speech.changedElsewhere"));
+  }
+
+  function save(decision?: { body: T; base: number; snapshot: T; version: number }): Promise<void> {
+    cancelTimer();
+    if (conflict && !decision) return Promise.resolve();
     if (pending) return pending;
-    if (latest === lastSaved) return Promise.resolve();
+    if (replacing || (!decision && latest === lastSaved)) return Promise.resolve();
+    const queued = epoch;
     pending = Promise.resolve().then(async () => {
       let attempts = 0;
+      let rejectedBase = false;
       try {
-        if (replacing) await replacing;
-        while (latest && lastSaved && latest !== lastSaved) {
+        while (queued === epoch && latest && lastSaved && (decision || (!conflict && latest !== lastSaved))) {
           cancelTimer();
           const generation = epoch;
           const connection = session;
-          const merging = missed || (baseRev !== undefined && snapshotRev(lastSaved) === undefined);
+          const merging = !!decision || missed || (baseRev !== undefined && snapshotRev(lastSaved) === undefined);
           let recoveryRead: number | undefined;
           let snapshot: T = latest;
           try {
+            if (doc.readable && !doc.readable(snapshot)) {
+              hold("merge", lastSaved, ["invalid:project"]);
+              return;
+            }
             let body: T = snapshot;
             let base = baseRev;
-            if (merging) {
+            if (decision) {
+              if (!active || !candidate || stale(candidate) || decision.version !== read || decision.snapshot !== latest) {
+                throw new Error(i18n.t("speech.changedElsewhere"));
+              }
+              body = decision.body;
+              base = decision.base;
+              missed = false;
+            } else if (merging) {
               if (++attempts > 3) {
                 error = i18n.t("speech.changedElsewhere");
                 return;
@@ -173,26 +280,56 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
               invalidateRead();
               recoveryRead = read;
               const server = await request;
+              if (!active && recoveryRead !== read) return;
               if (generation !== epoch || recoveryRead !== read || stale(server)) continue;
               recoveryRead = undefined;
               snapshot = latest;
               cancelTimer();
               base = snapshotRev(server);
-              body = rebase(lastSaved, snapshot, server);
+              const plan = doc.plan(lastSaved, snapshot, server);
+              if (plan.conflicts.length) {
+                hold("merge", server, plan.conflicts);
+                return;
+              }
+              body = plan.project;
               missed = false;
+            } else if (doc.readable) {
+              const plan = doc.plan(lastSaved, snapshot, lastSaved);
+              if (plan.conflicts.some(path => path.startsWith("invalid:"))) {
+                hold("merge", lastSaved, plan.conflicts);
+                return;
+              }
             }
             const saved = await doc.put(pid, body, base);
             if (generation !== epoch) continue;
             if (!active && latest === snapshot) return;
             // Another reader can supersede an acknowledgement in the shared cache, but only a session
             // reset invalidates its own base. A previously signed copy must never become an unsigned PUT.
-            if (connection !== session || (snapshotRev(saved) === undefined && (base !== undefined || isObsoleteSnapshot(saved)))) {
+            if (connection !== session || (doc.readable && !doc.readable(saved))
+                || (snapshotRev(saved) === undefined && (base !== undefined || isObsoleteSnapshot(saved)))) {
+              if (decision) throw new Error(i18n.t("speech.changedElsewhere"));
               missed = true;
               continue;
             }
+            if (decision) {
+              decision = undefined;
+              candidate = null;
+              conflict = null;
+            }
             let current: T = saved;
-            if (latest !== snapshot) current = merging ? rebase(snapshot, latest, saved) : doc.keep(latest, saved);
+            if (latest !== snapshot) {
+              if (merging) {
+                const plan = doc.plan(snapshot, latest, saved);
+                if (plan.conflicts.length) {
+                  lastSaved = snapshot;
+                  hold("merge", saved, plan.conflicts);
+                  return;
+                }
+                current = plan.project;
+              } else current = doc.keep(latest, saved);
+            }
             accept(saved, current);
+            rejectedBase = false;
             attempts = 0;
             if (merging) {
               cancelTimer();
@@ -204,10 +341,25 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
             if (generation !== epoch || (recoveryRead !== undefined && recoveryRead !== read)) continue;
             if (!active && latest === snapshot) return;
             if (merging) missed = true;
+            const collision = problem instanceof ApiError && ["project_changed", "http_409"].includes(problem.code) && !!doc.readable;
+            if (decision && conflict) {
+              if (collision && active) await readConflict("merge");
+              else {
+                hold(conflict.kind, null, []);
+                error = errorText(problem);
+              }
+              return;
+            }
             // A conflict invalidates the base of the entire queue, even when the failed text has been superseded.
-            if (connection !== session || (problem instanceof ApiError && problem.code === "project_changed" && doc.rebase)) {
+            if (connection !== session || collision) {
+              rejectedBase = collision;
               missed = true;
               continue;
+            }
+            if (rejectedBase && recoveryRead !== undefined) {
+              hold("merge", null, []);
+              error = errorText(problem);
+              return;
             }
             if (latest === snapshot) {
               error = errorText(problem);
@@ -228,31 +380,36 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
   }
 
   async function settle(): Promise<void> {
+    if (!active || replacing || conflict) throw new Error(error ?? i18n.t("speech.changedElsewhere"));
     const generation = epoch;
     // Only entry retries an earlier failure. Subsequent passes must have new work, not just a failed draft.
     await save();
-    while (active && generation === epoch && (timer !== null || pending)) await save();
-    if (!active || generation !== epoch) throw new Error(i18n.t("speech.changedElsewhere"));
+    while (active && !conflict && generation === epoch && (timer !== null || pending)) await save();
+    if (!active || generation !== epoch || conflict || replacing) throw new Error(error ?? i18n.t("speech.changedElsewhere"));
     if (error !== null) throw new Error(error);
   }
 
   function edit(change: (p: T) => T) {
     if (!active || !latest) return;
     // One full history copy per typing burst, not per keystroke.
-    if (timer === null) {
+    if (timer === null && !conflict && !replacing) {
       past.push(structuredClone(latest));
       if (past.length > HISTORY) past.shift();
       future.length = 0;
     }
     latest = change(doc.clone ? doc.clone(latest) : structuredClone(latest));
-    if (replacing) deferred.push(change);
     cancelTimer();
-    timer = window.setTimeout(() => { void save(); }, SAVE_DELAY);
+    if (conflict && candidate && lastSaved) {
+      const plan = doc.plan(lastSaved, latest, candidate);
+      hold(conflict.kind, candidate, plan.conflicts, conflict.busy);
+      return;
+    }
+    if (!replacing && !conflict) timer = window.setTimeout(() => { void save(); }, SAVE_DELAY);
     show();
   }
 
   function step(from: T[], to: T[]) {
-    if (!active || !latest || !from.length) return;
+    if (!active || !latest || !from.length || replacing || conflict) return;
     to.push(structuredClone(latest));
     latest = from.pop()!;
     void save();
@@ -260,7 +417,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
   }
 
   function install(fresh: T) {
-    if (!active) return;
+    if (!active || conflict) return;
     if (stale(fresh)) {
       load();
       return;
@@ -275,27 +432,44 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
 
   async function replace(request: () => Promise<T>): Promise<T> {
     await settle();
-    const generation = epoch;
+    if (!active || replacing || conflict || !latest || latest !== lastSaved) throw new Error(i18n.t("speech.changedElsewhere"));
+    const before = latest;
+    const generation = ++epoch;
     const connection = session;
-    let release!: () => void;
-    replacing = new Promise<void>(resolve => { release = resolve; });
+    invalidateRead();
+    replacing = true;
+    show();
+    let uncertain = false;
     try {
       const fresh = await request();
-      if (generation !== epoch || !active) throw new Error(i18n.t("speech.changedElsewhere"));
-      if (connection !== session || stale(fresh)) {
-        missed = true;
+      if (generation !== epoch || !active || connection !== session || stale(fresh)) {
         throw new Error(i18n.t("speech.changedElsewhere"));
       }
-      const made = deferred;
+      // Merge the delta by identity. Replaying callbacks can allocate ids twice or target a different chapter.
+      const plan = before === latest ? null : doc.plan(before, latest, fresh);
+      if (plan?.conflicts.length) {
+        hold("merge", fresh, plan.conflicts);
+        throw new Error(i18n.t("speech.changedElsewhere"));
+      }
+      const refresh = missed;
       install(fresh);
-      // Replay changes made after the studio took its copy, never the chapters it replaced.
-      if (made.length) edit(project => made.reduce((p, change) => change(p), project));
+      missed = refresh;
+      if (plan) latest = plan.project;
       return fresh;
+    } catch (problem) {
+      if (doc.readable && active && generation === epoch && !conflict && !rejectedBeforeWrite(problem)) {
+        uncertain = true;
+        epoch++;
+        await readConflict("unknownWrite");
+      }
+      throw problem;
     } finally {
-      deferred = [];
-      replacing = null;
-      release();
-      if (missed && latest === lastSaved && !pending) load();
+      replacing = false;
+      show();
+      if (active && !conflict && !uncertain) {
+        if (latest !== lastSaved) timer = window.setTimeout(() => { void save(); }, SAVE_DELAY);
+        else if (missed && !pending) load();
+      }
     }
   }
 
@@ -307,6 +481,8 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
       invalidateRead();
       cancelTimer();
       latest = lastSaved = null;
+      candidate = null;
+      conflict = null;
       baseRev = undefined;
       missed = false;
       error = i18n.t("speech.projectGone");
@@ -315,6 +491,11 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
     }
     if (!reconnect && isMine(notice) && !notice.job) return;
     if (reconnect) session++;
+    if (conflict) {
+      missed = true;
+      hold(conflict.kind, null, []);
+      return;
+    }
     invalidateRead();
     clearHistory();
     missed = true;
@@ -328,15 +509,18 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
     return () => {
       active = false;
       invalidateRead();
-      if (timer !== null) void save();
+      if (conflict || replacing) {
+        epoch++;
+        cancelTimer();
+      } else if (timer !== null) void save();
     };
   }
 
   return {
-    mount, changed,
+    mount, changed, resolveConflict,
     actions: {
       edit, undo: () => step(past, future), redo: () => step(future, past),
-      reload: () => load(), clearHistory, install, replace, flush: save, flushStrict: settle,
+      reload: () => load(), clearHistory, install, replace, flush: () => save(), flushStrict: settle,
     },
   };
 }
