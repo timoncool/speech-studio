@@ -4,6 +4,7 @@ struct KeyBatch<'a> {
     paths: &'a SpeechPaths,
     project: &'a SpeechProject,
     compiled: std::sync::Arc<crate::text::pron_dict::Compiled>,
+    sources: std::collections::HashMap<&'a str, (&'a Block, &'a Take)>,
     stress_model: std::cell::OnceCell<Option<String>>,
     limit: f64,
     tags: BTreeMap<(String, Option<String>), String>,
@@ -17,6 +18,7 @@ impl<'a> KeyBatch<'a> {
             paths,
             project,
             compiled,
+            sources: sp::continuation_index(project),
             stress_model: std::cell::OnceCell::new(),
             limit: ref_limit(&paths.models_root),
             tags: BTreeMap::new(),
@@ -50,9 +52,13 @@ impl<'a> KeyBatch<'a> {
         } else {
             None
         };
+        let source = self.sources.get(b.id.as_str()).copied();
+        let indexed = |prep: &str| sp::indexed_key(project, b, tag, engine, self.limit, prep, source);
+        let adapter = adapter_revision(own);
         let compute = || {
+            #[cfg(test)]
+            batch_tests::COMPUTATIONS.set(batch_tests::COMPUTATIONS.get() + 1);
             let mut prep = preparation::fingerprint_compiled(&b.text, &opts, model, &self.compiled);
-            let adapter = adapter_revision(own);
             if !adapter.is_empty() {
                 prep.push('|');
                 prep.push_str(adapter);
@@ -60,12 +66,12 @@ impl<'a> KeyBatch<'a> {
             if own == crate::engines::models::DRAMA_TTS && drama_speech_changed(&b.text, &opts, &self.compiled) {
                 prep.push_str("|drama3-spoken-parentheses");
             }
-            sp::synth_key(project, b, tag, engine, self.limit, &prep)
+            indexed(&prep)
         };
         let Some((known, stored)) = cache else { return compute() };
-        // synth_key trims text, while anchored dictionary rules see the original whitespace.
-        let base = sp::synth_key(project, b, tag, engine, self.limit, "");
-        let inputs = format!("{base}\u{1f}{own:?}\u{1f}{voice:?}\u{1f}{model:?}\u{1f}{}", b.text);
+        // The base includes the effective reference but trims text; anchored rules see the original whitespace.
+        let base = indexed("");
+        let inputs = format!("{base}\u{1f}{own:?}\u{1f}{voice:?}\u{1f}{model:?}\u{1f}{adapter}\u{1f}{}", b.text);
         let key = match known.get(&b.id) {
             Some((before, key)) if *before == inputs => key.clone(),
             _ => compute(),
@@ -112,6 +118,23 @@ pub(crate) fn keys_checked(p: &SpeechPaths, project: &SpeechProject) -> Result<B
     Ok(project.blocks().map(|b| (b.id.clone(), batch.key(b, None))).collect())
 }
 
+fn block_key(p: &SpeechPaths, project: &SpeechProject, b: &Block) -> Result<String, String> {
+    Ok(KeyBatch::new(p, project)?.key(b, None))
+}
+
+fn selected_keys(
+    p: &SpeechPaths,
+    project: &SpeechProject,
+    ids: &std::collections::HashSet<&str>,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut batch = KeyBatch::new(p, project)?;
+    Ok(project
+        .blocks()
+        .filter(|b| ids.contains(b.id.as_str()))
+        .map(|b| (b.id.clone(), batch.key(b, None)))
+        .collect())
+}
+
 fn invalid_key(b: &Block) -> String {
     let mut marker = String::from("!dictionary-error");
     while b.takes.iter().any(|take| take.key == marker) {
@@ -134,13 +157,12 @@ pub fn keys(p: &SpeechPaths, project: &SpeechProject) -> BTreeMap<String, String
 /// fragment or an imported recording is written keyed for the corrected text before the block holds that text, so a
 /// failed write cannot leave a corrected script beside a take of the old one.
 pub(crate) fn key_for_text(p: &SpeechPaths, project: &SpeechProject, b: &Block, text: &str) -> String {
-    let Ok(mut batch) = KeyBatch::new(p, project) else {
-        eprintln!("speech: synthesis key unavailable: dictionary read or validation failed");
-        return invalid_key(b);
-    };
     let mut probe = b.clone();
     probe.text = text.to_string();
-    batch.key(&probe, None)
+    block_key(p, project, &probe).unwrap_or_else(|_| {
+        eprintln!("speech: synthesis key unavailable: dictionary read or validation failed");
+        invalid_key(b)
+    })
 }
 
 /// Ревизия того, что движок делает с фразой после подготовки: адаптер снимает разметку, которой движок не понимает.
@@ -163,36 +185,32 @@ struct KeyCache {
 /// How many projects keep their keys: the window walks a handful of books in a row.
 const KEYS_CACHE_PROJECTS: usize = 4;
 
-fn keys_cache() -> &'static std::sync::Mutex<Vec<(String, KeyCache)>> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<Vec<(String, KeyCache)>>> = std::sync::OnceLock::new();
-    CACHE.get_or_init(|| std::sync::Mutex::new(Vec::new()))
-}
+type KeyLru = std::sync::Mutex<Vec<(String, KeyCache)>>;
 
 /// Keeps the answer just read and forgets the one read longest ago. The newest answer must stay: a fifth project that
 /// pushed itself out at once would walk all its blocks on every read again.
-fn remember_keys(cache: &mut Vec<(String, KeyCache)>, id: String, entry: KeyCache) {
-    cache.retain(|(key, _)| *key != id);
+fn remember_keys(cache: &mut Vec<(String, KeyCache)>, id: String, entry: KeyCache) -> Option<(String, KeyCache)> {
+    let replaced = cache.iter().position(|(key, _)| *key == id).map(|at| cache.remove(at));
     cache.push((id, entry));
-    while cache.len() > KEYS_CACHE_PROJECTS {
-        cache.remove(0);
-    }
+    if cache.len() > KEYS_CACHE_PROJECTS { Some(cache.remove(0)) } else { replaced }
 }
 
-/// Keys for the reads of the window: a book of thousands of blocks changes a phrase at a time, so the keys of blocks whose
-/// sound inputs did not change come from the last answer (a full walk is about a third of a second on 4500 blocks). A
-/// change of the settings, the model choice or the dictionary changes the inputs; a project that continues each block
-/// from the previous take keeps no cache.
+/// Keys for the window: a book of thousands of blocks usually changes a phrase at a time.
 pub fn keys_cached(p: &SpeechPaths, project: &SpeechProject) -> BTreeMap<String, String> {
-    if project.settings.continuation {
-        return keys(p, project);
-    }
+    static CACHE: KeyLru = std::sync::Mutex::new(Vec::new());
+    keys_cached_in(p, project, &CACHE)
+}
+
+fn keys_cached_in(p: &SpeechPaths, project: &SpeechProject, lru: &KeyLru) -> BTreeMap<String, String> {
     let Ok(mut batch) = KeyBatch::new(p, project) else { return invalid_keys(project) };
     let selection = crate::engines::models::load_selection(&p.models_root);
     let settings_sig = serde_json::to_string(&(selection, &project.settings)).expect("serializable synthesis settings");
     let entries_sig = batch.compiled.content_key().to_string();
-    let id = format!("{}|{}|{}|{}", p.workspace.display(), project.kind, project.created, project.name);
+    // There is no pid in a snapshot. Chapter identity separates books created under the same name in one second.
+    let chapter = project.chapters.first().map(|c| &c.id);
+    let id = format!("{:?}", (&p.workspace, &project.kind, project.created, &project.name, &project.key, chapter));
     let previous = {
-        let mut cache = keys_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut cache = lru.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         cache.iter().position(|(key, _)| *key == id).map(|at| cache.remove(at))
     };
     let known = previous
@@ -204,8 +222,12 @@ pub fn keys_cached(p: &SpeechPaths, project: &SpeechProject) -> BTreeMap<String,
     for b in project.blocks() {
         out.insert(b.id.clone(), batch.key(b, Some((&known, &mut stored))));
     }
-    let mut cache = keys_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    remember_keys(&mut cache, id, KeyCache { settings: settings_sig, entries: entries_sig, blocks: stored });
+    let entry = KeyCache { settings: settings_sig, entries: entries_sig, blocks: stored };
+    // A racing reader can publish its own snapshot. Drop displaced block maps outside the lock and return only ours.
+    let _displaced = {
+        let mut cache = lru.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        remember_keys(&mut cache, id, entry)
+    };
     out
 }
 
@@ -214,6 +236,17 @@ mod batch_tests {
     use super::*;
     use crate::text::{prep, pron_dict::{self, Entry}};
     use std::fs;
+
+    thread_local! {
+        pub(super) static COMPUTATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    fn counted<T>(expected: usize, read: impl FnOnce() -> T) -> T {
+        COMPUTATIONS.set(0);
+        let result = read();
+        assert_eq!(COMPUTATIONS.get(), expected);
+        result
+    }
 
     fn paths(root: &Path) -> SpeechPaths {
         SpeechPaths {
@@ -233,10 +266,13 @@ mod batch_tests {
         assert_eq!(all.len(), project.blocks().count());
         assert_eq!(keys(p, project), all);
         assert_eq!(keys_cached(p, project), all);
+        let ids = project.blocks().map(|b| b.id.as_str()).collect();
+        assert_eq!(selected_keys(p, project, &ids).unwrap(), all);
         for b in project.blocks() {
             let key = &all[&b.id];
             assert_eq!(key.len(), 20);
             assert!(key.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')));
+            assert_eq!(&block_key(p, project, b).unwrap(), key);
             assert_eq!(&key_for_text(p, project, b, &b.text), key);
         }
         all
@@ -258,6 +294,116 @@ mod batch_tests {
             assert_eq!(all[&b.id], reference(p, project, b, &fingerprint));
         }
         all
+    }
+
+    #[test]
+    fn selected_continuations_use_the_full_book_and_only_changed_inputs_need_preparation() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let lru = KeyLru::default();
+        let mut project = sp::from_marked_text("t", "# One\nPrior.\n\nSource.\n# Two\ncot\n\nTail.", "Narrator");
+        project.settings.auto_stress = false;
+        project.settings.continuation = true;
+        project.dictionary.push(Entry { kind: "regex".into(), ..rule("cot", "^cot$", "cat") });
+        for b in &mut project.chapters[0].blocks {
+            b.takes = ["one.wav", "one.wav", "two.wav"].into_iter().enumerate().map(|(i, file)| {
+                Take { n: i as u32 + 1, file: file.into(), ..Default::default() }
+            }).collect();
+            b.active = Some(1);
+        }
+        let target = &project.chapters[1].blocks[0];
+        let id = target.id.clone();
+        let verify = |project: &SpeechProject, changed| {
+            let all = checked_plain(&p, project, &project.dictionary);
+            assert_eq!(counted(changed, || keys_cached_in(&p, project, &lru)), all);
+            assert_eq!(counted(0, || keys_cached_in(&p, project, &lru)), all);
+            all[&id].clone()
+        };
+        let first = verify(&project, 4);
+        let ids = std::collections::HashSet::from([id.as_str()]);
+        let selected = counted(1, || selected_keys(&p, &project, &ids).unwrap());
+        assert_eq!(selected, BTreeMap::from([(id.clone(), first.clone())]));
+        assert_eq!(counted(1, || block_key(&p, &project, target).unwrap()), first);
+        let corrected = counted(1, || key_for_text(&p, &project, target, " cot"));
+        assert_eq!(target.text, "cot");
+        assert_eq!(corrected, reference(&p, &project, &Block { text: " cot".into(), ..target.clone() }, ""));
+        assert_ne!(corrected, first);
+        project.chapters[1].blocks[0].text = " cot".into();
+        assert_eq!(verify(&project, 1), corrected);
+
+        project.chapters[0].blocks[1].active = Some(2);
+        assert_eq!(verify(&project, 0), corrected, "same source and file");
+        project.chapters[0].blocks[1].hidden = true;
+        assert_ne!(verify(&project, 1), corrected, "different source, same file");
+        project.chapters[0].blocks[1].hidden = false;
+        assert_eq!(verify(&project, 1), corrected);
+        project.chapters[0].blocks[1].active = Some(3);
+        assert_ne!(verify(&project, 1), corrected, "same source, different file");
+        project.chapters[1].blocks[0].own_ref = Some(sp::OwnRef { file: "own.wav".into(), ..Default::default() });
+        let own = verify(&project, 1);
+        project.chapters[0].blocks[1].active = None;
+        assert_eq!(verify(&project, 0), own);
+        project.chapters[1].blocks[0].own_ref = None;
+        assert_ne!(verify(&project, 1), corrected, "no active take masks the earlier source");
+        project.chapters[0].blocks[1].active = Some(1);
+        assert_eq!(verify(&project, 1), corrected);
+        project.chapters[1].blocks[0].voice = Some("Anna".into());
+        assert_ne!(verify(&project, 2), corrected, "the tail also gains a source");
+    }
+
+    #[test]
+    fn five_continuing_books_created_together_keep_four_distinct_cache_slots() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let lru = KeyLru::default();
+        let books: Vec<_> = (0..5).map(|i| {
+            let mut project = sp::from_lines("same", "First.\nSecond.", "Narrator");
+            project.created = 123;
+            project.settings.continuation = true;
+            let b = &mut project.chapters[0].blocks[0];
+            b.takes.push(Take { n: 1, file: format!("{i}.wav"), ..Default::default() });
+            b.active = Some(1);
+            project
+        }).collect();
+        for (i, changed) in [(0, 2), (1, 2), (2, 2), (3, 2), (1, 0), (4, 2), (1, 0), (0, 2), (0, 0)] {
+            let project = &books[i];
+            let expected: BTreeMap<_, _> = project.blocks().map(|b| (b.id.clone(), reference(&p, project, b, ""))).collect();
+            assert_eq!(counted(changed, || keys_cached_in(&p, project, &lru)), expected);
+        }
+        assert_eq!(lru.lock().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn racing_reads_return_their_own_continuation_snapshot() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let lru = KeyLru::default();
+        let mut a = sp::from_lines("book", "First.\ncot", "Narrator");
+        a.settings.continuation = true;
+        a.settings.auto_stress = false;
+        a.dictionary.push(Entry { kind: "regex".into(), ..rule("cot", "^cot$", "cat") });
+        let source = &mut a.chapters[0].blocks[0];
+        source.takes.push(Take { n: 1, file: "one.wav".into(), ..Default::default() });
+        source.active = Some(1);
+        let mut b = a.clone();
+        b.chapters[0].blocks[0].takes[0].file = "two.wav".into();
+        b.chapters[0].blocks[1].text = " cot".into();
+        let before = checked_plain(&p, &a, &a.dictionary);
+        let after = checked_plain(&p, &b, &b.dictionary);
+        assert_ne!(before, after);
+        let start = std::sync::Barrier::new(2);
+        let read = |project, expected: &BTreeMap<_, _>| {
+            start.wait();
+            for _ in 0..16 {
+                assert_eq!(&keys_cached_in(&p, project, &lru), expected);
+            }
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(|| read(&a, &before));
+            scope.spawn(|| read(&b, &after));
+        });
+        assert_eq!(keys_cached_in(&p, &b, &lru), after);
+        assert_eq!(counted(0, || keys_cached_in(&p, &b, &lru)), after);
     }
 
     #[test]
@@ -299,6 +445,10 @@ mod batch_tests {
         let p = paths(root.path());
         let mut project = sp::from_text("t", "α\u{345}\n\nα\u{345}\n\nOther.", "Narrator");
         project.settings.auto_stress = false;
+        project.settings.continuation = true;
+        let source = &mut project.chapters[0].blocks[0];
+        source.takes.push(Take { n: 1, file: "one.wav".into(), ..Default::default() });
+        source.active = Some(1);
         project.dictionary = vec![rule("same", "αι", "first"), rule("second", "αι", "second")];
         let mut global = rule("same", "αι", "one");
         let path = pron_dict::global_path(&p.repo_root);
@@ -321,6 +471,10 @@ mod batch_tests {
         let reordered = checked_plain(&p, &project, &dictionary(&p, &project));
         assert_ne!(reordered[&blocks[0].id], changed[&blocks[0].id]);
         assert_eq!(reordered[&blocks[2].id], changed[&blocks[2].id]);
+        project.dictionary[0].say = "edited".into();
+        let edited = checked_plain(&p, &project, &dictionary(&p, &project));
+        assert_ne!(edited[&blocks[1].id], reordered[&blocks[1].id]);
+        assert_eq!(edited[&blocks[2].id], reordered[&blocks[2].id]);
     }
 
     #[test]
@@ -338,7 +492,14 @@ mod batch_tests {
         }
         let path = pron_dict::global_path(&p.repo_root);
         fs::write(&path, "{").unwrap();
-        assert!(keys_checked(&p, &project).unwrap_err().contains(&path.display().to_string()));
+        let error = keys_checked(&p, &project).unwrap_err();
+        assert!(error.contains(&path.display().to_string()));
+        let b = &project.chapters[0].blocks[1];
+        let id = b.id.clone();
+        let ids = std::collections::HashSet::from([id.as_str()]);
+        assert_eq!(counted(0, || block_key(&p, &project, b)).unwrap_err(), error);
+        assert_eq!(counted(0, || selected_keys(&p, &project, &ids)).unwrap_err(), error);
+        assert_eq!(selected_keys(&p, &project, &Default::default()).unwrap_err(), error);
         let failed = keys_cached(&p, &project);
         for b in &mut project.chapters[0].blocks {
             assert_eq!(sp::status(b, &failed[&b.id]), "stale");
@@ -364,7 +525,41 @@ mod batch_tests {
         assert_eq!(before[&blocks[1].id], after[&blocks[1].id]);
         project.dictionary.push(rule("", "cat", "invalid"));
         assert!(keys_checked(&p, &project).is_err());
+        assert!(block_key(&p, &project, &blocks[1]).is_err());
+        assert!(selected_keys(&p, &project, &ids).is_err());
         assert_ne!(keys_cached(&p, &project), after);
+    }
+
+    #[test]
+    fn correction_and_cache_follow_the_stress_model_only_for_the_russian_continuation() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let lru = KeyLru::default();
+        let mut project = sp::from_lines("t", "First.\nNext.", "Narrator");
+        project.settings.continuation = true;
+        project.settings.engine = crate::engines::qwen_tts::ENGINE_STRESS.into();
+        let source = &mut project.chapters[0].blocks[0];
+        source.takes.push(Take { n: 1, file: "first.wav".into(), ..Default::default() });
+        source.active = Some(1);
+        let corrected = "Замок.";
+        let mut edited = project.clone();
+        edited.chapters[0].blocks[1].text = corrected.into();
+        let target = &edited.chapters[0].blocks[1];
+        let opts = prep_opts(&p, &edited, "auto", &edited.settings.engine, None, &[], true);
+        for model in [None, Some("tiny2"), Some("big_poetry")] {
+            if let Some(name) = model {
+                let dir = p.models_root.join("ruaccent/nn/nn_omograph").join(name);
+                fs::create_dir_all(&dir).unwrap();
+                fs::write(dir.join("model.onnx"), b"").unwrap();
+                fs::write(dir.join("tokenizer.json"), b"").unwrap();
+            }
+            let fingerprint = prep::fingerprint(corrected, &opts.rules(), model);
+            let expected = reference(&p, &edited, target, &fingerprint);
+            assert_eq!(key_for_text(&p, &project, &project.chapters[0].blocks[1], corrected), expected);
+            let all = checked(&p, &edited);
+            assert_eq!(all[&target.id], expected);
+            assert_eq!(counted(if model.is_none() { 2 } else { 1 }, || keys_cached_in(&p, &edited, &lru)), all);
+        }
     }
 
     #[test]
