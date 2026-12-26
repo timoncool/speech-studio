@@ -91,9 +91,13 @@ async function decodeJson<T>(response: Response): Promise<T> {
   let entries: unknown[] | undefined;
   if (dictionary) {
     const partial = "more" in value || "next" in value || "total" in value;
-    const otherDocument = raw === null && !("entries" in value) && "kind" in value && value.kind === "speech";
-    if (method === "GET" && (partial || otherDocument)) return value;
-    if (partial || !("entries" in value) || !Array.isArray(value.entries)) throw new ApiError("invalid_response", "entries");
+    if (("kind" in value && value.kind === "speech") || !("entries" in value) || !Array.isArray(value.entries)) {
+      throw new ApiError("invalid_response", "entries");
+    }
+    if (partial) {
+      if (method === "GET") return value;
+      throw new ApiError("invalid_response", "entries");
+    }
     entries = value.entries;
   }
   if (pid === null) {
@@ -137,10 +141,16 @@ function fetch(input: string, init: RequestInit = {}, projectPatch = false): Pro
   const dictionary = globalDictionary || route?.[2] === "dictionary";
   const documentMethod = route?.[2] === "text" ? method === "POST" : method === "GET" || method === "PUT" || projectPatch;
   const explicit = url.searchParams.getAll("rev");
+  const pid = route?.[1] ?? null;
+  if (dictionary && method === "PUT") {
+    const header = pid === null ? DICTIONARY_HEADER : REV_HEADER;
+    const current = pid === null ? globalDictionaryRevision : dictionaryRevisions.get(pid);
+    if (!current || url.searchParams.size !== 0) return Promise.reject(new ApiError("invalid_revision", header));
+    if (!headers.has(header)) headers.set(header, String(current.rev));
+  }
   if ((!route && !globalDictionary) || !documentMethod || (dictionary && url.searchParams.size !== 0)) {
     return globalThis.fetch(input, { ...init, headers });
   }
-  const pid = route?.[1] ?? null;
   const known = pid === null ? undefined : (dictionary ? dictionaryRevisions : revisions).get(pid)?.rev;
   let base = known;
   if (method === "PUT" && pid !== null) {
@@ -482,21 +492,19 @@ export async function putDictionary<T>(pid: string | null, entries: T[], base?: 
   const header = pid === null ? DICTIONARY_HEADER : REV_HEADER;
   // A conflict read must not rebase the original array. Edited copies can name their base explicitly.
   const source = dictionarySources.get(entries);
-  if (base === undefined && source?.pid === pid) {
-    if (source.generation !== generation) throw new ApiError("invalid_revision", header);
+  if (base === undefined && source) {
+    if (source.pid !== pid || source.generation !== generation) throw new ApiError("invalid_revision", header);
     base = source.rev;
   }
-  if (pid === null) {
-    if (base === undefined) base = globalDictionaryRevision?.rev;
-    if (typeof base !== "string" || !DICTIONARY_TOKEN.test(base)) throw new ApiError("invalid_revision", header);
-    return sendCoded("PUT", "/dictionary", { entries }, { [header]: base });
+  if (base !== undefined) {
+    const valid = pid === null
+      ? typeof base === "string" && DICTIONARY_TOKEN.test(base)
+      : typeof base === "number" && Number.isSafeInteger(base) && base >= 0;
+    if (!valid) throw new ApiError("invalid_revision", header);
   }
-  if (base === undefined) {
-    if (!dictionaryRevisions.has(pid) && !revisions.has(pid)) throw new ApiError("invalid_revision", header);
-  } else if (typeof base !== "number" || !Number.isSafeInteger(base) || base < 0) {
-    throw new ApiError("invalid_revision", header);
-  }
-  return sendCoded("PUT", `/projects/${pid}/dictionary`, { entries }, base === undefined ? undefined : { [header]: String(base) });
+  const path = pid === null ? "/dictionary" : `/projects/${pid}/dictionary`;
+  if (pid !== null && !PROJECT_ROUTE.test(path)) throw new ApiError("invalid_revision", header);
+  return sendCoded("PUT", path, { entries }, base === undefined ? undefined : { [header]: String(base) });
 }
 
 export const getCoded = <T>(path: string): Promise<T> => fetch(`${BASE}${path}`).then(coded<T>);

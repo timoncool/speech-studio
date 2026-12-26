@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
-  api, apiFetch, coded, getCoded, isObsoleteSnapshot, postCoded, projectRev, sendCoded, snapshotRev, WINDOW_ID,
+  api, ApiError, apiFetch, coded, dictionarySnapshotRev, getCoded, isObsoleteSnapshot, postCoded, projectRev,
+  sendCoded, snapshotRev, WINDOW_ID,
 } from "../src/lib/api";
 import { PROJECT_CHANGED, startBridge } from "../src/lib/mcpBridge";
 import { speechApi } from "../src/lib/speech";
@@ -126,7 +127,7 @@ it("shares a confirmed save only with the other copy at the save's actual base",
 it("ignores peek, partial dictionaries, unrelated routes and mutations but tracks replacement text", async () => {
   request.mockResolvedValueOnce(reply(10)).mockResolvedValueOnce(reply(11, { entries: [] }));
   await speechApi.get("routes");
-  await speechApi.projectDictionary("routes");
+  const local = await speechApi.projectDictionary("routes");
   request.mockImplementation(async () => reply(99));
   const peek = await speechApi.peek("routes");
   expect(lastHeaders().get("x-speech-window")).toBe(WINDOW_ID);
@@ -134,7 +135,15 @@ it("ignores peek, partial dictionaries, unrelated routes and mutations but track
   await getCoded("/projects/routes/dictionary/try");
   await getCoded("/projects/routes/text");
   await postCoded("/projects/routes", {});
-  await speechApi.dictionary();
+  const wrongDocument = speechApi.dictionary();
+  await expect(wrongDocument).rejects.toBeInstanceOf(ApiError);
+  await expect(wrongDocument).rejects.toMatchObject({ code: "invalid_response" });
+  const token = "a".repeat(64);
+  request.mockResolvedValueOnce(Response.json({ entries: [] }, { headers: { "x-dictionary-rev": token } }));
+  expect(dictionarySnapshotRev(await speechApi.dictionary())).toBe(token);
+  expect(projectRev("routes")).toBe(10);
+  expect(dictionarySnapshotRev(local)).toBe(11);
+  expect(isObsoleteSnapshot(local)).toBe(false);
   await speechApi.queue("routes");
   expect(lastHeaders().get("x-hub-skip")).toBe("1");
   expect(projectRev("routes")).toBe(10);
@@ -249,7 +258,8 @@ it("resets both copies before everything once per confirmed reconnect and fences
     expect(seen).toEqual([undefined]);
     expect(snapshotRev(original)).toBeUndefined();
     expect(isObsoleteSnapshot(original)).toBe(true);
-    request.mockResolvedValueOnce(reply(1)).mockResolvedValueOnce(reply(2, { entries: [] }));
+    request.mockResolvedValueOnce(reply(1)).mockResolvedValueOnce(reply(2, { entries: [] }))
+      .mockResolvedValueOnce(reply(3, { entries: [] }));
     const current = await speechApi.get("session");
     finish(reply(21));
     const invalidated = await pending;
@@ -258,13 +268,44 @@ it("resets both copies before everything once per confirmed reconnect and fences
     await Stream.current.send({ window: 2 });
     expect(projectRev("session")).toBe(1);
     expect(isObsoleteSnapshot(current)).toBe(false);
-    await speechApi.saveProjectDictionary("session", []);
-    expect(lastHeaders().has(revision)).toBe(false);
+    expect(request).toHaveBeenCalledTimes(4);
+    const blocked = speechApi.saveProjectDictionary("session", []);
+    await expect(blocked).rejects.toBeInstanceOf(ApiError);
+    await expect(blocked).rejects.toMatchObject({ code: "invalid_revision", detail: revision });
+    expect(request).toHaveBeenCalledTimes(4);
+
+    const dictionary = await speechApi.projectDictionary("session");
+    expect(request).toHaveBeenCalledTimes(5);
+    const [readUrl, readInit] = request.mock.calls.at(-1)!;
+    const readTarget = new URL(readUrl, window.location.href);
+    expect(readTarget.pathname).toBe("/projects/session/dictionary");
+    expect(readTarget.search).toBe("");
+    expect(readInit.method ?? "GET").toBe("GET");
+    expect(dictionary).toEqual({ entries: [] });
+    expect(dictionarySnapshotRev(dictionary)).toBe(2);
+    expect(projectRev("session")).toBe(1);
+    const saved = await speechApi.saveProjectDictionary("session", []);
+    expect(request).toHaveBeenCalledTimes(6);
+    const [url, init] = request.mock.calls.at(-1)!;
+    const target = new URL(url, window.location.href);
+    expect(target.pathname).toBe("/projects/session/dictionary");
+    expect(target.search).toBe("");
+    expect(init.method).toBe("PUT");
+    expect(init.body).toBe('{"entries":[]}');
+    expect(lastHeaders().get(revision)).toBe("2");
+    expect(lastHeaders().has("x-dictionary-rev")).toBe(false);
+    expect(lastHeaders().get("x-speech-window")).toBe(WINDOW_ID);
+    expect(dictionarySnapshotRev(saved)).toBe(3);
+    expect(projectRev("session")).toBe(1);
+    expect(isObsoleteSnapshot(current)).toBe(false);
     Stream.current.onerror();
     vi.advanceTimersByTime(2000);
     await Stream.current.send({ window: 3 });
     expect(seen).toEqual([undefined, undefined]);
     expect(isObsoleteSnapshot(current)).toBe(true);
+    expect(isObsoleteSnapshot(saved)).toBe(true);
+    await expect(speechApi.saveProjectDictionary("session", [])).rejects.toMatchObject({ code: "invalid_revision", detail: revision });
+    expect(request).toHaveBeenCalledTimes(6);
   } finally {
     window.removeEventListener(PROJECT_CHANGED, observe);
     console.error = originalError;

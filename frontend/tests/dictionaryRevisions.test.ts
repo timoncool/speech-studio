@@ -28,6 +28,14 @@ function checkRequest(path: string, base?: string | number) {
   return init.body;
 }
 
+async function expectBlocked(save: () => Promise<unknown>, header: string) {
+  const before = request.mock.calls.length;
+  const saving = save();
+  await expect(saving).rejects.toBeInstanceOf(ApiError);
+  await expect(saving).rejects.toMatchObject({ code: "invalid_revision", detail: header });
+  expect(request).toHaveBeenCalledTimes(before);
+}
+
 beforeEach(() => {
   resetProjectRevisions();
   request.mockReset();
@@ -54,6 +62,34 @@ it("sends the exact global base instead of the one read to resolve a conflict", 
   const saved = await speechApi.saveDictionary([]);
   checkRequest("/dictionary", second);
   expect(dictionarySnapshotRev(saved)).toBe(third);
+});
+
+it("keeps explicit bases ahead of both the array and the latest read on a failed save", async () => {
+  const entries = [newEntry("Термин", "термин")];
+  request.mockResolvedValueOnce(reply(first)).mockResolvedValueOnce(reply(0))
+    .mockResolvedValueOnce(reply(second, { entries })).mockResolvedValueOnce(reply(1, { entries }))
+    .mockResolvedValueOnce(reply(1, { kind: "speech" }))
+    .mockResolvedValueOnce(Response.json({ error: "invalid_revision", detail: "token" }, { status: 400, headers: { [globalHeader]: third } }))
+    .mockResolvedValueOnce(new Response("down", { status: 503, headers: { [projectHeader]: "9" } }));
+  await speechApi.dictionary();
+  await speechApi.projectDictionary("A");
+  const global = await speechApi.dictionary();
+  const local = await speechApi.projectDictionary("A");
+  await speechApi.get("A");
+  const globalSave = speechApi.saveDictionary(global.entries, first);
+  await expect(globalSave).rejects.toBeInstanceOf(ApiError);
+  await expect(globalSave).rejects.toMatchObject({ code: "invalid_revision", detail: "token" });
+  expect(request).toHaveBeenCalledTimes(6);
+  expect(checkRequest("/dictionary", first)).toBe(JSON.stringify({ entries }));
+  const localSave = speechApi.saveProjectDictionary("A", local.entries, 0);
+  await expect(localSave).rejects.toBeInstanceOf(ApiError);
+  await expect(localSave).rejects.toMatchObject({ code: "http_503", detail: "down" });
+  expect(request).toHaveBeenCalledTimes(7);
+  expect(checkRequest("/projects/A/dictionary", 0)).toBe(JSON.stringify({ entries }));
+  expect([global, local].map(isObsoleteSnapshot)).toEqual([false, false]);
+  expect(global.entries).toEqual(entries);
+  expect(local.entries).toEqual(entries);
+  expect(projectRev("A")).toBe(1);
 });
 
 it("round trips all 501 rules including a multiline 80 KiB tail, then clears each dictionary explicitly", async () => {
@@ -129,19 +165,108 @@ it("keeps project copies independent by pid and advances only the peer at the ac
   expect(isObsoleteSnapshot(b)).toBe(false);
 });
 
-it("does not lend a new GET's base to an older array", async () => {
-  request.mockResolvedValueOnce(reply(first)).mockResolvedValueOnce(reply(second))
-    .mockResolvedValueOnce(Response.json({ error: "dictionary_changed" }, { status: 409 }))
-    .mockResolvedValueOnce(reply(1)).mockResolvedValueOnce(reply(2))
-    .mockResolvedValueOnce(Response.json({ error: "project_changed" }, { status: 409 }));
+it("does not lend a new GET's base to an older array or retry conflicts", async () => {
+  const entries = [newEntry("Слово", "слово")];
+  request.mockResolvedValueOnce(reply(first, { entries })).mockResolvedValueOnce(reply(second))
+    .mockResolvedValueOnce(Response.json({ error: "dictionary_changed" }, { status: 409, headers: { [globalHeader]: third } }))
+    .mockResolvedValueOnce(reply(1, { entries })).mockResolvedValueOnce(reply(2))
+    .mockResolvedValueOnce(Response.json({ error: "project_changed" }, { status: 409, headers: { [projectHeader]: "9" } }));
   const global = await speechApi.dictionary();
-  await speechApi.dictionary();
-  await expect(speechApi.saveDictionary(global.entries)).rejects.toBeInstanceOf(ApiError);
-  checkRequest("/dictionary", first);
+  const currentGlobal = await speechApi.dictionary();
+  const globalSave = speechApi.saveDictionary(global.entries);
+  await expect(globalSave).rejects.toBeInstanceOf(ApiError);
+  await expect(globalSave).rejects.toMatchObject({ code: "dictionary_changed" });
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(checkRequest("/dictionary", first)).toBe(JSON.stringify({ entries }));
+  expect(global.entries).toEqual(entries);
+  expect(isObsoleteSnapshot(currentGlobal)).toBe(false);
   const local = await speechApi.projectDictionary("A");
-  await speechApi.projectDictionary("A");
-  await expect(speechApi.saveProjectDictionary("A", local.entries)).rejects.toBeInstanceOf(ApiError);
-  checkRequest("/projects/A/dictionary", 1);
+  const currentLocal = await speechApi.projectDictionary("A");
+  const localSave = speechApi.saveProjectDictionary("A", local.entries);
+  await expect(localSave).rejects.toBeInstanceOf(ApiError);
+  await expect(localSave).rejects.toMatchObject({ code: "project_changed" });
+  expect(request).toHaveBeenCalledTimes(6);
+  expect(checkRequest("/projects/A/dictionary", 1)).toBe(JSON.stringify({ entries }));
+  expect(local.entries).toEqual(entries);
+  expect(isObsoleteSnapshot(currentLocal)).toBe(false);
+  expect(projectRev("A")).toBeUndefined();
+});
+
+it("requires a full read of the target, not a project save, page, chunk, import or another dictionary", async () => {
+  const entries = [newEntry("Текст", "текст")];
+  request.mockResolvedValueOnce(reply(1, { kind: "speech", dictionary: entries }))
+    .mockResolvedValueOnce(reply(2, { kind: "speech", dictionary: entries }))
+    .mockResolvedValueOnce(reply(first, { entries, source: "test" }));
+  const project = await speechApi.get("A");
+  await speechApi.put("A", project);
+  expect(projectRev("A")).toBe(2);
+  const imported = await speechApi.importDictionary(new File(["{}"], "rules.json"));
+  await expectBlocked(() => speechApi.saveDictionary(imported.entries, first), globalHeader);
+  await expectBlocked(() => speechApi.saveProjectDictionary("A", entries), projectHeader);
+  await expectBlocked(() => speechApi.saveProjectDictionary("bad-id", entries, 2), projectHeader);
+  for (const [path, rev] of [["/dictionary", first], ["/projects/A/dictionary", 2]] as const) {
+    request.mockResolvedValueOnce(reply(rev, { entries })).mockResolvedValueOnce(reply(rev, { entries, next: 1 }));
+    await getCoded(path + "?from=0&limit=1");
+    await getCoded(path);
+  }
+  await expectBlocked(() => speechApi.saveDictionary([]), globalHeader);
+  await expectBlocked(() => speechApi.saveProjectDictionary("A", [], 2), projectHeader);
+  request.mockResolvedValueOnce(reply(0)).mockResolvedValueOnce(reply(first)).mockResolvedValueOnce(reply(2));
+  const other = await speechApi.projectDictionary("B");
+  await expectBlocked(() => speechApi.saveDictionary(entries, first), globalHeader);
+  await expectBlocked(() => speechApi.saveProjectDictionary("A", [], 0), projectHeader);
+  const global = await speechApi.dictionary();
+  await expectBlocked(() => speechApi.saveProjectDictionary("A", entries, 2), projectHeader);
+  const local = await speechApi.projectDictionary("A");
+  await expectBlocked(() => speechApi.saveProjectDictionary("A", other.entries), projectHeader);
+  await expectBlocked(() => speechApi.saveProjectDictionary("A", global.entries), projectHeader);
+  await expectBlocked(() => speechApi.saveDictionary(local.entries), globalHeader);
+});
+
+it("rejects project documents and mixed responses without publishing either dictionary revision", async () => {
+  for (const body of [{ kind: "speech" }, { kind: "speech", entries: [newEntry()] }]) {
+    request.mockResolvedValueOnce(reply(first, body)).mockResolvedValueOnce(reply(0, body));
+    for (const read of [speechApi.dictionary, () => speechApi.projectDictionary("A")]) {
+      const reading = read();
+      await expect(reading).rejects.toBeInstanceOf(ApiError);
+      await expect(reading).rejects.toMatchObject({ code: "invalid_response" });
+    }
+    await expectBlocked(() => speechApi.saveDictionary([], first), globalHeader);
+    await expectBlocked(() => speechApi.saveProjectDictionary("A", [], 0), projectHeader);
+  }
+  request.mockResolvedValueOnce(reply(first)).mockResolvedValueOnce(reply(0))
+    .mockResolvedValueOnce(reply(second, { kind: "speech", entries: [] }))
+    .mockResolvedValueOnce(reply(1, { kind: "speech", entries: [] }));
+  const current = [await speechApi.dictionary(), await speechApi.projectDictionary("A")];
+  await expect(speechApi.saveDictionary([])).rejects.toMatchObject({ code: "invalid_response" });
+  await expect(speechApi.saveProjectDictionary("A", [])).rejects.toMatchObject({ code: "invalid_response" });
+  expect(current.map(isObsoleteSnapshot)).toEqual([false, false]);
+});
+
+it("does not unlock writes with explicit old bases or JSON decoded after a reset", async () => {
+  const entries = [newEntry("До", "после")];
+  let finish!: () => void;
+  const bodyReady = new Promise<void>(resolve => { finish = resolve; });
+  const global = reply(first);
+  const local = reply(7);
+  vi.spyOn(global, "json").mockReturnValue(bodyReady.then(() => ({ entries: [...entries] })));
+  vi.spyOn(local, "json").mockReturnValue(bodyReady.then(() => ({ entries: [...entries] })));
+  request.mockResolvedValueOnce(global).mockResolvedValueOnce(local).mockResolvedValueOnce(reply(7, { kind: "speech" }));
+  const pending = Promise.all([speechApi.dictionary(), speechApi.projectDictionary("A")]);
+  await speechApi.get("A");
+  expect(global.json).toHaveBeenCalledOnce();
+  expect(local.json).toHaveBeenCalledOnce();
+  await expectBlocked(() => speechApi.saveDictionary(entries, first), globalHeader);
+  await expectBlocked(() => speechApi.saveProjectDictionary("A", entries, 7), projectHeader);
+  resetProjectRevisions();
+  finish();
+  const stale = await pending;
+  expect(stale.map(isObsoleteSnapshot)).toEqual([true, true]);
+  expect(stale.map(dictionarySnapshotRev)).toEqual([undefined, undefined]);
+  await expectBlocked(() => speechApi.saveDictionary([]), globalHeader);
+  await expectBlocked(() => speechApi.saveProjectDictionary("A", []), projectHeader);
+  await expectBlocked(() => speechApi.saveDictionary(entries, first), globalHeader);
+  await expectBlocked(() => speechApi.saveProjectDictionary("A", entries, 7), projectHeader);
 });
 
 it("fences both dictionaries on reconnect and refuses to clear them after losing their bases", async () => {
@@ -153,6 +278,8 @@ it("fences both dictionaries on reconnect and refuses to clear them after losing
   const local = await speechApi.projectDictionary("A");
   const pending = speechApi.saveDictionary([], first);
   resetProjectRevisions();
+  await expectBlocked(() => speechApi.saveDictionary([], first), globalHeader);
+  await expectBlocked(() => speechApi.saveProjectDictionary("A", [], 8), projectHeader);
   await expect(speechApi.saveDictionary([])).rejects.toMatchObject({ code: "invalid_revision" });
   await expect(speechApi.saveProjectDictionary("A", [])).rejects.toMatchObject({ code: "invalid_revision" });
   const fresh = [await speechApi.dictionary(), await speechApi.projectDictionary("A")];
