@@ -29,6 +29,13 @@ pub async fn serve(state: AppState, listener: std::net::TcpListener) -> anyhow::
     // models another program already has are linked in at start; only what is missing everywhere is downloaded
     let root = state.repo_root.clone();
     tokio::task::spawn_blocking(move || {
+        let _permit = match crate::model_storage::writer(&root) {
+            Ok(permit) => permit,
+            Err(e) => {
+                tracing::warn!("startup import: {e}");
+                return;
+            }
+        };
         for (id, app) in setup::import_from_neighbors(&root, &hub::neighbors(), false) {
             tracing::info!("model {id} taken from {app}, not downloaded");
         }

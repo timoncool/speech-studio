@@ -123,6 +123,7 @@ struct Roots {
     areas: Vec<Area>,
     fingerprint: [u8; 32],
     _writers: Vec<File>,
+    parents: Vec<PathBuf>,
 }
 
 fn lock_writer(service: &Path) -> io::Result<File> {
@@ -134,6 +135,22 @@ fn lock_writer(service: &Path) -> io::Result<File> {
     Ok(writer)
 }
 
+// An external profile can name another installation's models directly, even
+// while that directory is absent between two renames. Claim its control file
+// before create_dir_all, not just the file inside the tree that can move.
+fn claim_parent(path: &Path, parents: &mut Vec<PathBuf>, writers: &mut Vec<File>, create: bool) -> io::Result<()> {
+    let Some(parent) = path.parent() else { return Ok(()) };
+    if !create && metadata(&parent.join(SERVICE).join(WRITER))?.is_none() {
+        return Ok(());
+    }
+    let base = parent.canonicalize()?;
+    if !parents.contains(&base) {
+        writers.push(lock_writer(&base.join(SERVICE))?);
+        parents.push(base);
+    }
+    Ok(())
+}
+
 impl Roots {
     fn open(data: &Path, models: &Path) -> io::Result<Self> {
         let data = std::path::absolute(data)?;
@@ -142,6 +159,7 @@ impl Roots {
         let root = data.canonicalize()?;
         let control = root.join(SERVICE);
         let mut writers = vec![lock_writer(&control)?];
+        let mut parents = vec![root.clone()];
 
         let tools = root.join("tools");
         directory(&tools, true)?;
@@ -149,9 +167,12 @@ impl Roots {
         if metadata(&local)?.is_none() {
             directory(&local, true)?;
         }
+        claim_parent(&models, &mut parents, &mut writers, false)?;
         fs::create_dir_all(&models)?;
         let weights = models.canonicalize()?;
         let local_base = local.canonicalize()?;
+        claim_parent(&weights, &mut parents, &mut writers, false)?;
+        claim_parent(&local_base, &mut parents, &mut writers, false)?;
         if local_base != weights && !directory(&local, false)? {
             return Err(invalid("unapproved models junction"));
         }
@@ -178,7 +199,7 @@ impl Roots {
             hash.update([0]);
             hash.update(area.base.as_os_str().as_encoded_bytes());
         }
-        Ok(Self { control, areas, fingerprint: hash.finalize().into(), _writers: writers })
+        Ok(Self { control, areas, fingerprint: hash.finalize().into(), _writers: writers, parents })
     }
 
     fn target(&self, path: &Path) -> io::Result<Target> {
@@ -457,6 +478,162 @@ pub(crate) fn recover(data_root: &Path, models_root: &Path) -> io::Result<()> {
     recover_locked(&Roots::open(data_root, models_root)?)
 }
 
+/// A change of roots cannot leave a journal bound to the pre-move fingerprint.
+/// Only open handles survive recovery; dropping them never resolves paths again.
+pub struct MoveWriter {
+    roots: Roots,
+    source: File,
+    staged: Option<File>,
+}
+
+impl MoveWriter {
+    pub fn stored_identity(path: &Path) -> io::Result<String> {
+        let service = path.join(SERVICE);
+        let lock = service.join(WRITER);
+        if !directory(path, false)? || !directory(&service, false)? || !regular(&lock)? {
+            return Err(invalid(format!("missing storage identity: {}", path.display())));
+        }
+        file_id(&File::open(lock)?)
+    }
+
+    pub fn claim(data: &Path) -> io::Result<Self> {
+        let mut roots = Roots::open(data, &data.join("models"))?;
+        recover_locked(&roots)?;
+        // The local profile has two areas, tools followed by models.
+        let source = roots._writers.pop().unwrap();
+        Ok(Self { roots, source, staged: None })
+    }
+
+    pub fn protect_home(&mut self, home: &Path) -> io::Result<()> {
+        claim_parent(&home.join("models"), &mut self.roots.parents, &mut self.roots._writers, true)?;
+        for entry in fs::read_dir(home.join(SERVICE))? {
+            if entry?.file_name() != WRITER {
+                return Err(Error::new(ErrorKind::WouldBlock, "unresolved destination transaction"));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn create_stage(&mut self, path: &Path) -> io::Result<()> {
+        if self.staged.is_some() || !self.roots.parents.contains(&path.parent().ok_or_else(|| invalid("no parent"))?.canonicalize()?) {
+            return Err(invalid("unprotected storage staging path"));
+        }
+        fs::create_dir(path)?;
+        self.staged = Some(lock_writer(&path.join(SERVICE))?);
+        Ok(())
+    }
+
+    pub fn verify(&self, path: &Path, staged: bool) -> io::Result<()> {
+        if self.identity(staged)? != Self::stored_identity(path)? {
+            return Err(invalid(format!("storage identity changed: {}", path.display())));
+        }
+        for entry in fs::read_dir(path.join(SERVICE))? {
+            if entry?.file_name() != WRITER {
+                return Err(Error::new(ErrorKind::WouldBlock, "unexpected storage workspace"));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn identity(&self, staged: bool) -> io::Result<String> {
+        file_id(if staged {
+            self.staged.as_ref().ok_or_else(|| invalid("no staging writer"))?
+        } else {
+            &self.source
+        })
+    }
+
+    pub fn rename_area(&self, from: &Path, to: &Path, staged: bool) -> io::Result<()> {
+        self.verify(from, staged)?;
+        for path in [from, to] {
+            let parent = path.parent().ok_or_else(|| invalid("missing storage parent"))?.canonicalize()?;
+            if !self.roots.parents.contains(&parent) {
+                return Err(invalid("storage parent changed"));
+            }
+        }
+        if metadata(to)?.is_some() {
+            return Err(Error::new(ErrorKind::AlreadyExists, format!("occupied storage path: {}", to.display())));
+        }
+        #[cfg(unix)]
+        return fs::rename(from, to);
+        #[cfg(windows)]
+        {
+            // Windows can refuse a directory rename with an open descendant.
+            // Move the still-locked file itself under the locked parent. Both
+            // parents exclude even a profile that names the temporarily absent root.
+            let lock = |path: &Path| path.join(SERVICE).join(WRITER);
+            let nonce = RandomState::new().build_hasher().finish();
+            let parked = from.parent().unwrap().join(SERVICE).join(format!("moving-{nonce:016x}"));
+            move_file(&lock(from), &parked)?;
+            if let Err(cause) = fs::rename(from, to) {
+                move_file(&parked, &lock(from)).map_err(|e| Error::other(format!("{cause}; restore writer failed: {e}")))?;
+                return Err(cause);
+            }
+            if let Err(cause) = move_file(&parked, &lock(to)) {
+                move_file(to, from).and_then(|_| move_file(&parked, &lock(from)))
+                    .map_err(|e| Error::other(format!("{cause}; restore storage failed: {e}")))?;
+                return Err(cause);
+            }
+            Ok(())
+        }
+    }
+
+    pub fn retire_empty(self, path: &Path, staged: bool) -> io::Result<()> {
+        self.verify(path, staged)?;
+        let service = path.join(SERVICE);
+        for entry in fs::read_dir(path)? {
+            if entry?.file_name() != SERVICE {
+                return Err(invalid(format!("unexpected files in {}", path.display())));
+            }
+        }
+        // Only the retired handle closes. The live area and both parent
+        // writers remain claimed until the old directory is gone.
+        if staged {
+            drop(self.staged);
+        } else {
+            drop(self.source);
+        }
+        fs::remove_file(service.join(WRITER))?;
+        fs::remove_dir(service)?;
+        fs::remove_dir(path)
+    }
+}
+
+#[cfg(unix)]
+fn file_id(file: &File) -> io::Result<String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata()?;
+    if meta.nlink() != 1 {
+        return Err(invalid("aliased storage lock"));
+    }
+    Ok(format!("{}:{}", meta.dev(), meta.ino()))
+}
+
+#[cfg(windows)]
+fn file_id(file: &File) -> io::Result<String> {
+    use std::os::windows::io::AsRawHandle;
+    #[repr(C)]
+    #[derive(Default)]
+    struct FileInfo {
+        attributes_and_times: [u32; 7],
+        volume: u32,
+        size: [u32; 2],
+        links: u32,
+        index: [u32; 2],
+    }
+    extern "system" {
+        fn GetFileInformationByHandle(handle: *mut std::ffi::c_void, info: *mut FileInfo) -> i32;
+    }
+    let mut info = FileInfo::default();
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(Error::last_os_error());
+    }
+    if info.links != 1 {
+        return Err(invalid("aliased storage lock"));
+    }
+    Ok(format!("{}:{}:{}", info.volume, info.index[0], info.index[1]))
+}
+
 pub(crate) struct Transaction {
     roots: Roots,
     journal: Journal,
@@ -591,5 +768,67 @@ impl Drop for Transaction {
                 tracing::error!("component transaction recovery failed: {e}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod move_tests {
+    use super::*;
+
+    #[test]
+    fn shared_writers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("profile");
+        let models = root.join("models");
+        let other = tmp.path().join("other");
+        let home = tmp.path().join("home");
+        fs::create_dir(&home).unwrap();
+        let stage = home.join("stage");
+        let mut guard = MoveWriter::claim(&root).unwrap();
+        guard.protect_home(&home).unwrap();
+        guard.create_stage(&stage).unwrap();
+        guard.verify(&models, false).unwrap();
+        guard.verify(&stage, true).unwrap();
+        for (data, area) in [(&root, &models), (&other, &models), (&other, &stage)] {
+            assert_eq!(Transaction::begin(data, area).err().unwrap().kind(), ErrorKind::WouldBlock);
+            assert!(!data.join(SERVICE).join(JOURNAL).exists());
+            assert_eq!(fs::read_dir(area.join(SERVICE)).unwrap().count(), 1);
+        }
+        std::thread::spawn(move || drop(guard)).join().unwrap();
+        drop(Transaction::begin(&other, &models).unwrap());
+        let busy = Transaction::begin(&other, &stage).unwrap();
+        let mut guard = MoveWriter::claim(&root).unwrap();
+        assert_eq!(guard.protect_home(&home).unwrap_err().kind(), ErrorKind::WouldBlock);
+        drop(guard);
+        drop(busy);
+        drop(Transaction::begin(&root, &models).unwrap());
+        drop(Transaction::begin(&other, &stage).unwrap());
+    }
+
+    #[test]
+    fn conflict_preserves_backup() {
+        let root = tempfile::tempdir().unwrap();
+        let models = root.path().join("models");
+        let mut tx = Transaction::begin(root.path(), &models).unwrap();
+        let file = models.join("file");
+        fs::write(&file, b"old").unwrap();
+        tx.retire(&file).unwrap();
+        tx.journal.phase = Phase::Applying;
+        tx.journal.publish(&tx.roots).unwrap();
+        let backup = tx.roots.workspace(1, &tx.journal.id, false).unwrap().join("old-0");
+        fs::rename(&file, &backup).unwrap();
+        fs::write(&file, b"other").unwrap();
+        tx.armed = false;
+        drop(tx);
+        assert!(MoveWriter::claim(root.path()).is_err());
+        assert!(root.path().join(SERVICE).join(JOURNAL).exists());
+        assert_eq!(fs::read(&backup).unwrap(), b"old");
+        assert_eq!(fs::read(&file).unwrap(), b"other");
+        fs::remove_file(&file).unwrap();
+        let guard = MoveWriter::claim(root.path()).unwrap();
+        assert_eq!(fs::read(file).unwrap(), b"old");
+        assert!(!root.path().join(SERVICE).join(JOURNAL).exists());
+        drop(guard);
+        drop(Transaction::begin(root.path(), &models).unwrap());
     }
 }

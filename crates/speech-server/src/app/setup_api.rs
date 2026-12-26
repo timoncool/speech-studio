@@ -91,6 +91,7 @@ pub(super) async fn setup_remove(State(st): State<AppState>, Json(body): Json<Va
     let root = st.repo_root.clone();
     let dl = st.downloads.clone();
     let res = tokio::task::spawn_blocking(move || {
+        let _permit = model_storage::writer(&root)?;
         let mut report = app::engine_setup::remove_components(&root, &ids)?;
         dl.forget_covering(&ids);
         if ids.iter().any(|id| id == ytdlp::COMPONENT) {
@@ -113,7 +114,11 @@ pub(super) async fn setup_remove(State(st): State<AppState>, Json(body): Json<Va
 
 /// POST /setup/open-models — открыть папку моделей в проводнике: {path}.
 pub(super) async fn setup_open_models(State(st): State<AppState>) -> Response {
-    let dir = st.repo_root.join("models");
+    let _permit = match model_storage::writer(&st.repo_root) {
+        Ok(permit) => permit,
+        Err(e) => return dl_error_response(e),
+    };
+    let dir = st.models_root;
     if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| open_folder(&dir)) {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -122,6 +127,11 @@ pub(super) async fn setup_open_models(State(st): State<AppState>) -> Response {
             .into_response();
     }
     Json(json!({ "path": dir.to_string_lossy() })).into_response()
+}
+
+fn import_folder(root: &Path, folder: &Path, only: Option<&str>) -> Result<setup::ImportReport, setup::DlError> {
+    let _permit = model_storage::writer(root)?;
+    setup::try_import_from_dir(root, folder, only)
 }
 
 /// POST /setup/browse — открыть нативный диалог выбора папки и импортировать оттуда готовые веса (без
@@ -138,11 +148,13 @@ pub(super) async fn setup_browse(State(st): State<AppState>, Json(body): Json<Va
         rfd::FileDialog::new()
             .set_title(title)
             .pick_folder()
-            .map(|d| setup::import_from_dir(&root, &d, only.as_deref(), true, false))
+            .map(|d| import_folder(&root, &d, only.as_deref()))
+            .transpose()
     })
     .await;
     let report = match res {
-        Ok(r) => r,
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) => return dl_error_response(e),
         Err(e) => return join_failure(e),
     };
     let status = match full_setup_status(st.repo_root.clone(), &st.downloads).await {
@@ -169,8 +181,9 @@ pub(super) async fn setup_import(State(st): State<AppState>, Json(body): Json<Va
     let only = body.get("id").and_then(|v| v.as_str()).map(|s| s.to_string());
     let root = st.repo_root.clone();
     let report =
-        match tokio::task::spawn_blocking(move || setup::import_from_dir(&root, Path::new(&path), only.as_deref(), true, false)).await {
-            Ok(r) => r,
+        match tokio::task::spawn_blocking(move || import_folder(&root, Path::new(&path), only.as_deref())).await {
+            Ok(Ok(r)) => r,
+            Ok(Err(e)) => return dl_error_response(e),
             Err(e) => return join_failure(e),
         };
     let status = match full_setup_status(st.repo_root.clone(), &st.downloads).await {

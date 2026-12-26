@@ -8,13 +8,19 @@ pub fn recover_installation(data_root: &Path, models_root: &Path) -> std::io::Re
     transaction::recover(data_root, models_root)
 }
 
-/// Recover and claim the current profile's writer, not the destination of a move.
-/// Copy payloads only (exclude .speech-txn), keeping the physical roots in place.
-/// Drop before renaming/removing the source or opening the new profile: Drop clears
-/// the empty Staging journal and workspaces under the original writer locks.
-/// The host must separately exclude readers and writers at an unrelated destination.
+pub use transaction::MoveWriter;
+
+/// Recover and claim the current profile for writes that keep the roots in place.
 pub fn try_claim_storage(data_root: &Path, models_root: &Path) -> std::io::Result<impl Send + 'static> {
     transaction::Transaction::begin(data_root, models_root)
+}
+
+pub fn same_storage_volume(first: &Path, second: &Path) -> bool {
+    storage::download_space_checks(first, second, 1, 1).len() == 1
+}
+
+pub fn storage_free_bytes(path: &Path) -> Option<u64> {
+    free_bytes(&storage::existing_directory(path)?)
 }
 
 // ── Статус одного компонента ────────────────────────────────────────────────
@@ -353,6 +359,17 @@ fn adopt_file(src: &Path, dest: &Path, copy: bool) -> std::io::Result<()> {
 /// файлов не проверить, что это закреплённая версия, — их докачивает «Первый запуск».
 pub fn import_from_dir(repo_root: &Path, src_dir: &Path, only: Option<&str>, copy: bool, same_folder: bool) -> ImportReport {
     import_from_dir_in(&Roots::resolve(repo_root), &manifest(), src_dir, only, copy, same_folder)
+}
+
+pub fn try_import_from_dir(repo_root: &Path, src_dir: &Path, only: Option<&str>) -> Result<ImportReport, DlError> {
+    let mut report = ImportReport::default();
+    if let Err(e) = import_files(&Roots::resolve(repo_root), &manifest(), src_dir, only, true, false, &mut report) {
+        if e.code == "busy" {
+            return Err(e);
+        }
+        report.errors.push(format!("{}: {e}", e.code));
+    }
+    Ok(report)
 }
 
 fn import_from_dir_in(roots: &Roots, all: &[Component], src_dir: &Path, only: Option<&str>, copy: bool, same_folder: bool) -> ImportReport {

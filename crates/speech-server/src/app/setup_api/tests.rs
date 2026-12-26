@@ -1,6 +1,68 @@
 use super::*;
 use axum::body::to_bytes;
 
+async fn error(response: Response) -> Value {
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn external_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut st = AppState::new(tmp.path().join("data"));
+    st.models_root = tmp.path().join("absent");
+    let target = tmp.path().join("target");
+    for target in [None, Some(target.display().to_string())] {
+        let response = setup_storage_move(State(st.clone()), Json(model_storage::MoveRequest { target })).await;
+        assert_eq!(error(response).await["error"], "external_root");
+    }
+    let status = setup_storage(State(st.clone())).await;
+    let body: Value = serde_json::from_slice(&to_bytes(status.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(body["path"], st.models_root.to_string_lossy().as_ref());
+    assert!(body["free_bytes"].is_number());
+    assert!(!st.models_root.exists());
+    assert!(!target.exists());
+}
+
+#[tokio::test]
+async fn conflicts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = AppState::new(tmp.path().join("data"));
+    let target = tmp.path().join("target");
+    let request = || Json(model_storage::MoveRequest { target: Some(target.display().to_string()) });
+    let moving = model_storage::reserve(&st.repo_root).unwrap();
+    let ids = || Json(json!({"ids":["langid"]}));
+    assert_eq!(error(setup_storage_move(State(st.clone()), request()).await).await["error"], "move_in_progress");
+    assert_eq!(error(setup_download(State(st.clone()), ids()).await).await["code"], "busy");
+    assert_eq!(error(setup_remove(State(st.clone()), ids()).await).await["code"], "busy");
+    assert_eq!(error(setup_import(State(st.clone()), Json(json!({"path":tmp.path()}))).await).await["code"], "busy");
+    assert_eq!(error(setup_open_models(State(st.clone())).await).await["code"], "busy");
+    assert_eq!(app::engine_setup::download_components(&st.repo_root, &["langid".into()], &|| false, &|_| {}).unwrap_err().code, "busy");
+    drop(moving);
+    let file_writer = speech_setup::try_claim_storage(&st.repo_root, &st.models_root).unwrap();
+    assert_eq!(error(setup_storage_move(State(st.clone()), request()).await).await["error"], "busy");
+    drop(file_writer);
+    let (send, recv) = std::sync::mpsc::channel();
+    let (_, done) = st.jobs.enqueue_awaitable(
+        crate::jobs::JobMeta::new(crate::jobs::JobKind::Synth, None),
+        Box::new(move |_| {
+            recv.recv().unwrap();
+            Ok(Value::Null)
+        }),
+    ).await.unwrap();
+    assert_eq!(error(setup_storage_move(State(st.clone()), request()).await).await["error"], "busy");
+    send.send(()).unwrap();
+    done.await.unwrap().unwrap();
+    assert!(!target.exists());
+    assert_eq!(setup_storage_move(State(st.clone()), request()).await.status(), StatusCode::ACCEPTED);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while model_storage::writer(&st.repo_root).is_err() {
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+    assert!(model_storage::link_target(&st.models_root).is_some());
+}
+
 #[tokio::test]
 async fn component_errors_keep_their_status_code_and_cause() {
     for (code, status) in [

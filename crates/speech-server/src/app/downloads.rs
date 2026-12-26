@@ -110,16 +110,34 @@ fn persist(path: &Path, state: &PersistentState) -> std::io::Result<()> {
 
 impl Downloads {
     pub fn open(repo_root: &Path) -> Self {
-        let state_path = repo_root.join("models").join(".setup-download.json");
+        Self::open_in(repo_root, &super::models_root(repo_root))
+    }
+
+    fn open_in(repo_root: &Path, library: &Path) -> Self {
+        let dir = if library == repo_root.join("models") {
+            library.to_owned()
+        } else {
+            use sha2::{Digest, Sha256};
+            let profile: String = Sha256::digest(repo_root.as_os_str().as_encoded_bytes())
+                .iter().map(|byte| format!("{byte:02x}")).collect();
+            library.join(".speech-profiles").join(profile)
+        };
+        let state_path = dir.join(".setup-download.json");
         let mut state: PersistentState = match std::fs::read_to_string(&state_path) {
             Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
                 tracing::warn!("{} is unreadable ({e}); the previous download is forgotten", state_path.display());
                 PersistentState::default()
             }),
-            Err(_) => PersistentState::default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => PersistentState::default(),
+            Err(e) => {
+                tracing::warn!("{}: {e}", state_path.display());
+                PersistentState::default()
+            }
         };
         if recover_interrupted(&mut state) {
-            if let Err(e) = persist(&state_path, &state) {
+            let saved = crate::model_storage::writer(repo_root)
+                .and_then(|_permit| persist(&state_path, &state).map_err(DlError::from));
+            if let Err(e) = saved {
                 tracing::warn!("{}: {e}", state_path.display());
             }
         }
@@ -148,6 +166,17 @@ impl Downloads {
     /// Запустить закачку компонентов своим потоком. Вторая, пока идёт первая, — отказ «busy»; нехватка места
     /// на томе моделей — отказ «disk_space» до первого байта.
     pub fn start(&self, ids: Vec<String>) -> Result<DownloadJob, DlError> {
+        self.start_with(ids, |run| {
+            std::thread::Builder::new().name("setup-download".into()).spawn(run).map(|_| ())
+        })
+    }
+
+    fn start_with(
+        &self,
+        ids: Vec<String>,
+        spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+    ) -> Result<DownloadJob, DlError> {
+        let permit = Arc::new(crate::model_storage::writer(&self.inner.repo_root)?);
         let known: Vec<String> = setup::manifest()
             .iter()
             .filter(|c| c.delivery == setup::Delivery::Download && ids.iter().any(|x| x == c.id))
@@ -179,22 +208,25 @@ impl Downloads {
             started_at: now,
             updated_at: now,
         };
-        state.active = Some(job.clone());
-        self.save(&state);
+        let next = PersistentState { active: Some(job.clone()) };
+        persist(&self.inner.state_path, &next)?;
+        *state = next;
         drop(state);
         let me = self.clone();
         let id = job.id.clone();
-        std::thread::Builder::new()
-            .name("setup-download".into())
-            .spawn(move || me.run(&id, known, pause))
+        let running = Arc::clone(&permit);
+        spawn(Box::new(move || {
+            let _permit = running;
+            me.run(&id, known, pause);
+        }))
             .map_err(|e| {
                 let mut state = lock(&self.inner.state);
-                if let Some(j) = state.active.as_mut() {
+                if let Some(j) = state.active.as_mut().filter(|j| j.id == job.id) {
                     j.status = DownloadStatus::Failed;
                     j.error_code = Some("io".into());
                     j.error = Some(t!("downloads-thread-failed", error = e.to_string()));
+                    self.save(&state);
                 }
-                self.save(&state);
                 DlError::new("io", t!("downloads-thread-failed", error = e.to_string()))
             })?;
         Ok(job)
@@ -203,10 +235,8 @@ impl Downloads {
     fn run(&self, id: &str, ids: Vec<String>, pause: Arc<AtomicBool>) {
         let stop = move || pause.load(Ordering::SeqCst);
         let on_progress = |ev: Value| self.apply_progress(id, &ev);
-        // what another program has is taken first, by copy too when it sits on another drive: still faster than the network
         // a panic in the download must end the job as failed: a thread gone silently leaves it «downloading» for good
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            setup::import_from_neighbors(&self.inner.repo_root, &crate::app::hub::neighbors(), true);
             super::engine_setup::download_components(&self.inner.repo_root, &ids, &stop, &on_progress)
         }))
         .unwrap_or_else(|panic| {
@@ -243,8 +273,8 @@ impl Downloads {
             if job.status == DownloadStatus::Completed {
                 crate::app::hub::setup_ready();
             }
+            self.save(&state);
         }
-        self.save(&state);
     }
 
     fn apply_progress(&self, id: &str, ev: &Value) {
@@ -379,6 +409,57 @@ mod tests {
         d.apply_progress("x", &serde_json::json!({ "downloaded": 9 }));
         assert_eq!(d.active().unwrap().downloaded, 5, "прогресс старой закачки не попадает в новую");
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn paused_writer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let d = Downloads::open(root);
+        let mut held = None;
+        let ids = vec!["langid".to_owned()];
+        let first = d.start_with(ids.clone(), |run| {
+            held = Some(run);
+            Ok(())
+        }).unwrap();
+        assert!(d.pause());
+        assert!(crate::model_storage::reserve(root).is_err());
+        let mut next = None;
+        let current = d.start_with(ids.clone(), |run| {
+            next = Some(run);
+            Ok(())
+        }).unwrap();
+        d.apply_progress(&first.id, &serde_json::json!({"downloaded": 8}));
+        held.unwrap()();
+        assert_eq!(d.active().unwrap().id, current.id);
+        assert_eq!(d.active().unwrap().downloaded, 0);
+        assert!(d.pause());
+        assert!(crate::model_storage::reserve(root).is_err());
+        next.unwrap()();
+        let permit = crate::model_storage::reserve(root).unwrap();
+        assert_eq!(d.start(ids.clone()).unwrap_err().code, "busy");
+        drop(permit);
+        assert_eq!(d.start_with(ids, |_| Err(std::io::Error::other("no thread"))).unwrap_err().code, "io");
+        assert_eq!(Downloads::open(root).active().unwrap().status, DownloadStatus::Failed);
+        drop(crate::model_storage::reserve(root).unwrap());
+    }
+
+    #[test]
+    fn shared_override() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("first");
+        let other = tmp.path().join("second");
+        let models = tmp.path().join("library");
+        let d = Downloads::open_in(&root, &models);
+        assert!(!models.exists());
+        assert!(d.inner.state_path.starts_with(&models));
+        persist(&d.inner.state_path, &PersistentState { active: Some(job(DownloadStatus::Downloading)) }).unwrap();
+        assert!(Downloads::open_in(&other, &models).active().is_none());
+        let reopened = Downloads::open_in(&root, &models);
+        assert_eq!(reopened.active().unwrap().status, DownloadStatus::Interrupted);
+        assert_eq!(Downloads::open_in(&root, &models).active().unwrap().downloaded, 5);
+        assert!(!root.exists());
+        assert!(!models.join("models").exists());
     }
 
     #[test]

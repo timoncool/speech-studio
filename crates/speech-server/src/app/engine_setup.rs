@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::setup::{
-    component_status, free_bytes, manifest, Component, ComponentStatus, Delivery, DlError, ProgressCb, Requirement, GH_LLAMA_BUILD,
+    component_status, manifest, Component, ComponentStatus, Delivery, DlError, ProgressCb, Requirement, GH_LLAMA_BUILD,
 };
 use crate::{jobs, setup};
 use crate::engines::models;
@@ -178,13 +178,14 @@ pub fn setup_status(repo_root: &Path) -> SetupStatus {
         llama_build: GH_LLAMA_BUILD.to_string(),
         llama_note: crate::setup::llama_note(),
         models_dir: mroot.to_string_lossy().to_string(),
-        free_bytes: free_bytes(&mroot),
+        free_bytes: crate::model_storage::space(&mroot),
         gpu,
         active: None,
     }
 }
 
 pub(crate) fn remove_components(repo_root: &Path, ids: &[String]) -> Result<setup::RemovalReport, DlError> {
+    let _permit = crate::model_storage::writer(repo_root)?;
     let mroot = crate::app::models_root(repo_root);
     setup::remove_files(repo_root, ids, |id| {
         let mut errors = Vec::new();
@@ -224,6 +225,7 @@ fn finish(repo_root: &Path, selected: &[&Component]) -> Value {
 /// файл перед пропуском сверяется по SHA-256). Тело синхронное: зовут фоновый поток менеджера или джоба.
 /// cancel — пауза: скачанное остаётся в .part с манифестом чанков и докачивается следующим запуском.
 pub fn download_components(repo_root: &Path, ids: &[String], cancel: &dyn Fn() -> bool, progress: &ProgressCb) -> Result<Value, DlError> {
+    let _permit = crate::model_storage::writer(repo_root)?;
     let done = setup::fetch_components(repo_root, ids, cancel, progress, |selected| finish(repo_root, selected))?;
     if ids.iter().any(|id| id.starts_with("onnxruntime")) {
         crate::app::point_ort(repo_root);

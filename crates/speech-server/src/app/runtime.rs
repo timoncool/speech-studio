@@ -6,9 +6,11 @@ use std::path::PathBuf;
 
 /// Корень моделей: env SPEECH_STUDIO_MODELS_ROOT, иначе <repo_root>/models.
 pub(crate) fn models_root(repo_root: &Path) -> PathBuf {
-    std::env::var("SPEECH_STUDIO_MODELS_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| repo_root.join("models"))
+    library_path(repo_root, std::env::var_os("SPEECH_STUDIO_MODELS_ROOT"))
+}
+
+fn library_path(repo_root: &Path, setting: Option<std::ffi::OsString>) -> PathBuf {
+    setting.map(PathBuf::from).unwrap_or_else(|| repo_root.join("models"))
 }
 
 /// Linux: CUDA-библиотеки «Первого запуска» (models/higgs-engine) нужны и самому процессу — CUDA-провайдер
@@ -20,7 +22,7 @@ pub fn ensure_library_path(repo_root: &Path) {
     {
         use std::os::unix::process::CommandExt;
 
-        let dir = models_root(repo_root).join("higgs-engine");
+        let dir = repo_root.join("models/higgs-engine");
         let current = std::env::var_os("LD_LIBRARY_PATH");
         if current.as_ref().is_some_and(|v| std::env::split_paths(v).any(|p| p == dir)) {
             return;
@@ -89,7 +91,30 @@ pub fn apply_gpu_choice(repo_root: &Path) {
 /// Маршрут прокси из models/active.json для всех HTTP-клиентов приложения (dub_llm::net): вызывать на старте.
 /// Сохранение формы прокси перестраивает его сразу, без рестарта.
 pub fn init_proxy_route(repo_root: &Path) {
-    models::apply_proxy_route(&repo_root.join("models"));
+    models::apply_proxy_route(&models_root(repo_root));
 }
 
 pub(super) const UI_LANG_FILE: &str = "ui-lang.txt";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn override_and_space() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let dir = tmp.path().join("библиотека").join("new");
+        assert_eq!(library_path(&data, None), data.join("models"));
+        let root = library_path(&data, Some(dir.clone().into_os_string()));
+        assert_eq!(root, dir);
+        assert!(crate::model_storage::space(&root).is_some());
+        assert!(!root.exists());
+        std::fs::write(dir.parent().unwrap(), b"blocked").unwrap();
+        assert!(crate::model_storage::space(&root).is_none());
+        assert!(!data.exists());
+        let models = library_path(&data, Some(tmp.path().as_os_str().into()));
+        std::fs::write(models.join("active.json"), br#"{"hf_mirror":"mirror"}"#).unwrap();
+        assert_eq!(super::super::bootstrap::hf_mirror_saved(&models), "mirror");
+    }
+}
