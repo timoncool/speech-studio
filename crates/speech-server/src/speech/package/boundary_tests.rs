@@ -116,3 +116,140 @@ fn a_project_package_carries_the_dictionary_and_restores_it() {
     let loaded = crate::speech::load(&p.workspace, &restored).unwrap();
     assert_eq!(loaded.dictionary.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["e1"]);
 }
+
+#[test]
+fn resources_survive_with_and_without_generated_takes() {
+    let root = tempfile::tempdir().unwrap();
+    let p = paths(root.path());
+    let dir = p.workspace.join("book");
+    let mut project = sp::from_text("Book", "First.\n\nSecond.", "Narrator");
+    project.book = Some(sp::BookMeta { cover: Some("cover.png".into()), ..Default::default() });
+    for id in ["z", "a"] {
+        project.dictionary.push(crate::text::pron_dict::Entry {
+            id: id.into(), find: id.into(), say: "word".into(), note: "пометка".into(),
+            source: "book".into(), review: "approved".into(), ..Default::default()
+        });
+    }
+    let mut track = sp::Track { id: "track".into(), ..Default::default() };
+    for b in &mut project.chapters[0].blocks {
+        b.own_ref = Some(sp::OwnRef { file: "мой голос.wav".into(), ..Default::default() });
+        track.clips.push(sp::TrackClip {
+            id: b.id.clone(), file: "дождь 1.mp3".into(), duration: 2.0, ..Default::default()
+        });
+    }
+    project.tracks.push(track);
+    let b = &mut project.chapters[0].blocks[0];
+    b.takes.push(sp::Take { n: 1, file: "one.wav".into(), duration: 1.0, ..Default::default() });
+    b.active = Some(1);
+    b.pinned = Some(1);
+    b.review = "approved".into();
+    b.approved_take = Some(1);
+    b.approved_take_inferred = true;
+    b.error = Some(sp::BlockError { key: "old".into(), text: "failed".into() });
+    b.ab.push(sp::AbVote { sides: vec![sp::AbSide { take: 1, ..Default::default() }], picked: Some(0) });
+    project.chapters[0].blocks[1].review = "fix".into();
+    crate::speech::save(&p.workspace, "book", &project).unwrap();
+    assert!(pack(&p, "book", false).is_err());
+    assert!(!dir.join("exports").exists());
+    std::fs::create_dir(dir.join("takes")).unwrap();
+    crate::audio::wavio::write_mono_f32(&dir.join("takes/one.wav"), &[0.1; 24_000], 24_000).unwrap();
+    let take = std::fs::read(dir.join("takes/one.wav")).unwrap();
+    let resources: [(&str, &[u8]); 4] = [
+        ("refs/мой голос.wav", b"ref"), ("media/дождь 1.mp3", b"music"),
+        ("cover.png", b"image"), ("takes/one.wav", &take),
+    ];
+    for (path, data) in resources {
+        std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(path), data).unwrap();
+    }
+    std::fs::write(dir.join("media/private.wav"), "private").unwrap();
+    for audio in [false, true] {
+        let (name, _) = pack(&p, "book", audio).unwrap();
+        let bytes = std::fs::read(dir.join("exports").join(name)).unwrap();
+        let zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+        assert_eq!(zip.len(), 5 + usize::from(audio));
+        let (id, _) = unpack(&p, &bytes).unwrap();
+        let mut expected = project.clone();
+        if !audio {
+            let b = &mut expected.chapters[0].blocks[0];
+            b.active = None;
+            b.pinned = None;
+            b.approved_take = None;
+            b.approved_take_inferred = false;
+            b.error = None;
+            b.review.clear();
+            b.ab.clear();
+            b.takes.clear();
+            assert!(!p.workspace.join(&id).join("takes").exists());
+        }
+        assert_eq!(crate::speech::load(&p.workspace, &id).unwrap(), expected);
+        assert_eq!(crate::speech::load(&p.workspace, "book").unwrap(), project);
+        for (path, data) in resources.into_iter().take(3 + usize::from(audio)) {
+            assert_eq!(std::fs::read(p.workspace.join(&id).join(path)).unwrap(), data);
+        }
+    }
+}
+
+#[test]
+fn bad_resources_never_reach_the_voice_library_or_workspace() {
+    let root = tempfile::tempdir().unwrap();
+    let p = paths(root.path());
+    std::fs::create_dir_all(&p.voices_dir).unwrap();
+    let voice = p.voices_dir.join("Anna.wav");
+    crate::audio::wavio::write_mono_f32(&voice, &[0.1; 2400], 24_000).unwrap();
+    let voices = crate::voices::http::export_zip(&p.voices_dir, &["Anna".into()]).unwrap();
+    crate::audio::wavio::write_mono_f32(&voice, &[0.5; 2400], 24_000).unwrap();
+    let original = std::fs::read(&voice).unwrap();
+    let mut project = sp::from_text("Book", "Hello.", "Narrator");
+    project.settings.voice = Some("Anna".into());
+    crate::speech::save(&p.workspace, "existing", &project).unwrap();
+    let saved = std::fs::read(p.workspace.join("existing/project.json")).unwrap();
+    for case in ["size", "byte", "undeclared", "missing", "link", "duplicate", "alias", "extra",
+                 "C:bad.wav", "../bad.wav", "a\\b.wav", "CON.wav", "bad.wav.", "bad:stream.wav"] {
+        let file = if case.contains('.') { case } else { "one.wav" };
+        let reference = if case == "link" { "other.wav" } else { file };
+        project.chapters[0].blocks[0].own_ref = Some(sp::OwnRef { file: reference.into(), ..Default::default() });
+        let json = serde_json::to_vec(&project).unwrap();
+        let path = format!("refs/{file}");
+        let mut files: Vec<(&str, &[u8])> = vec![("project.json", &json), ("voices.zip", &voices), (&path, b"ref")];
+        match case {
+            "duplicate" => files.push(("refs/two.wav", b"ref")),
+            "alias" => files.push(("refs/ONE.wav", b"ref")),
+            "extra" => files.push(("book.json", b"private")),
+            _ => {}
+        }
+        let mut assets: Vec<_> = files.iter().map(|(path, data)| Asset {
+            path: path.to_string(), size: data.len() as u64, sha256: sha(data),
+        }).collect();
+        match case {
+            "size" => assets[2].size += 1,
+            "byte" => files[2].1 = b"ReF",
+            "undeclared" | "duplicate" => { assets.pop(); }
+            "missing" => { files.pop(); }
+            _ => {}
+        }
+        let manifest = serde_json::json!({
+            "format":FORMAT, "version":2, "app_version":"1", "created":1, "name":"Book",
+            "engines":[{"id":"higgs"}], "with_audio":false, "voices":["Anna"], "assets":assets
+        });
+        let manifest = serde_json::to_vec(&manifest).unwrap();
+        files.push(("manifest.json", &manifest));
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, bytes) in files {
+            out.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            out.write_all(bytes).unwrap();
+        }
+        let mut bytes = out.finish().unwrap().into_inner();
+        if case == "duplicate" {
+            for _ in 0..2 {
+                let at = bytes.windows(12).position(|w| w == b"refs/two.wav").unwrap();
+                bytes[at..at + 12].copy_from_slice(b"refs/one.wav");
+            }
+        }
+        assert!(unpack(&p, &bytes).is_err(), "{case}");
+        assert_eq!(std::fs::read(&voice).unwrap(), original);
+        assert_eq!(std::fs::read_dir(&p.voices_dir).unwrap().count(), 1, "{case}");
+        assert_eq!(std::fs::read_dir(&p.workspace).unwrap().count(), 1, "{case}");
+        assert_eq!(std::fs::read(p.workspace.join("existing/project.json")).unwrap(), saved);
+    }
+}

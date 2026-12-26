@@ -14,7 +14,9 @@ use crate::speech::project as sp;
 use crate::speech::project::SpeechProject;
 
 pub const FORMAT: &str = "speechproj";
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
+
+mod media;
 
 #[cfg(test)]
 mod boundary_tests;
@@ -88,24 +90,25 @@ pub fn pack(p: &SpeechPaths, pid: &str, with_audio: bool) -> Result<(String, u64
     if !voices.is_empty() {
         files.push(("voices.zip".into(), crate::voices::http::export_zip(&p.voices_dir, &voices)?));
     }
-    if with_audio {
-        let takes = p.workspace.join(pid).join("takes");
-        for b in project.blocks() {
-            for t in &b.takes {
-                let path = takes.join(&t.file);
-                let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-                files.push((format!("audio/{}", t.file), bytes));
-            }
-        }
-    } else {
+    if !with_audio {
         for c in &mut project.chapters {
             for b in &mut c.blocks {
                 b.takes.clear();
                 b.active = None;
                 b.pinned = None;
+                b.approved_take = None;
+                b.approved_take_inferred = false;
+                if b.review == "approved" {
+                    b.review.clear();
+                }
+                b.ab.clear();
                 b.error = None;
             }
         }
+    }
+    super::validate(&project)?;
+    for (path, local) in media::resources(&project, with_audio, VERSION)? {
+        files.push((path, media::read(&p.workspace.join(pid), &local)?));
     }
     files.push(("project.json".into(), serde_json::to_vec_pretty(&project).map_err(|e| e.to_string())?));
     let manifest = Manifest {
@@ -144,25 +147,26 @@ pub fn pack(p: &SpeechPaths, pid: &str, with_audio: bool) -> Result<(String, u64
 /// Разобрать `.speechproj` в новый проект; ответ — его id и голоса, добавленные в библиотеку.
 pub fn unpack(p: &SpeechPaths, bytes: &[u8]) -> Result<(String, Vec<String>), String> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|_| t!("speechproj-not-a-package"))?;
+    archive.validate_header_consistency().map_err(|e| e.to_string())?;
     let mut entries: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for i in 0..archive.len() {
         let mut f = archive.by_index(i).map_err(|e| e.to_string())?;
-        if f.is_dir() {
-            continue;
-        }
-        let name = f.name().map_err(|e| e.to_string())?.replace('\\', "/");
-        if name.contains("..") || name.starts_with('/') {
+        let name = f.name().map_err(|e| e.to_string())?.to_string();
+        if f.is_dir() || f.is_symlink() || name.as_bytes() != f.name_raw() || entries.contains_key(&name) {
             return Err(t!("speechproj-bad-path", path = name));
         }
         let mut data = Vec::new();
         f.read_to_end(&mut data).map_err(|e| e.to_string())?;
+        if data.len() as u64 != f.size() {
+            return Err(t!("speechproj-asset-damaged", path = name));
+        }
         entries.insert(name, data);
     }
     let manifest: Manifest = entries
         .get("manifest.json")
         .ok_or_else(|| t!("speechproj-not-a-package"))
         .and_then(|b| serde_json::from_slice(b).map_err(|e| t!("speechproj-bad-manifest", detail = e.to_string())))?;
-    if manifest.format != FORMAT {
+    if manifest.format != FORMAT || manifest.version == 0 {
         return Err(t!("speechproj-not-a-package"));
     }
     if manifest.version > VERSION {
@@ -173,7 +177,11 @@ pub fn unpack(p: &SpeechPaths, bytes: &[u8]) -> Result<(String, Vec<String>), St
             return Err(t!("speechproj-engine-missing", engine = e.id.clone()));
         }
     }
+    let mut declared = BTreeSet::new();
     for a in &manifest.assets {
+        if a.path == "manifest.json" || !declared.insert(a.path.as_str()) {
+            return Err(t!("speechproj-bad-path", path = a.path.clone()));
+        }
         let data = entries.get(&a.path).ok_or_else(|| t!("speechproj-asset-missing", path = a.path.clone()))?;
         if data.len() as u64 != a.size || sha(data) != a.sha256 {
             return Err(t!("speechproj-asset-damaged", path = a.path.clone()));
@@ -182,8 +190,51 @@ pub fn unpack(p: &SpeechPaths, bytes: &[u8]) -> Result<(String, Vec<String>), St
     let mut project: SpeechProject = serde_json::from_slice(entries.get("project.json").ok_or_else(|| t!("speechproj-asset-missing", path = "project.json".to_string()))?)
         .map_err(|e| t!("speechproj-bad-manifest", detail = e.to_string()))?;
     super::validate(&project)?;
+    let resources = media::resources(&project, manifest.with_audio, manifest.version)?;
+    let mut expected: BTreeSet<&str> = resources.keys().map(String::as_str).collect();
+    expected.insert("project.json");
+    if !manifest.voices.is_empty() {
+        expected.insert("voices.zip");
+    }
+    if let Some(path) = expected.difference(&declared).next() {
+        return Err(t!("speechproj-asset-missing", path = (*path).to_owned()));
+    }
+    for path in entries.keys() {
+        if path != "manifest.json" && !expected.contains(path.as_str()) {
+            return Err(t!("speechproj-bad-path", path = path.clone()));
+        }
+    }
+    if let Some(bytes) = entries.get("voices.zip") {
+        let mut voices = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
+        voices.validate_header_consistency().map_err(|e| e.to_string())?;
+        let mut names = BTreeSet::new();
+        for i in 0..voices.len() {
+            let file = voices.by_index(i).map_err(|e| e.to_string())?;
+            let name = file.name().map_err(|e| e.to_string())?.to_string();
+            if file.is_symlink() || name.contains(['/', '\\', ':']) || !names.insert(name.to_uppercase()) {
+                return Err(t!("speechproj-bad-path", path = name));
+            }
+        }
+    }
+    let pid = sp::new_id();
+    let root = p.workspace.join(&pid);
+    std::fs::create_dir_all(&p.workspace).map_err(|e| format!("{}: {e}", p.workspace.display()))?;
+    std::fs::create_dir(&root).map_err(|e| format!("{}: {e}", root.display()))?;
+    let result = (|| {
+        media::prepare(&root, &resources, &entries)?;
+        let added = import_voices(p, &mut project, entries.get("voices.zip").map(Vec::as_slice))?;
+        crate::speech::save(&p.workspace, &pid, &project)?;
+        Ok((pid, added))
+    })();
+    if let Err(error) = &result {
+        std::fs::remove_dir_all(&root).map_err(|e| format!("{error}; {}: {e}", root.display()))?;
+    }
+    result
+}
+
+fn import_voices(p: &SpeechPaths, project: &mut SpeechProject, zip: Option<&[u8]>) -> Result<Vec<String>, String> {
     let mut added = Vec::new();
-    if let Some(zip) = entries.get("voices.zip") {
+    if let Some(zip) = zip {
         let (mapped, _same) = crate::voices::http::import_zip_mapped(&p.voices_dir, zip)?;
         let rename: BTreeMap<String, String> = mapped.into_iter().filter(|(from, to)| from != to).collect();
         added = rename.values().cloned().collect();
@@ -204,18 +255,7 @@ pub fn unpack(p: &SpeechPaths, bytes: &[u8]) -> Result<(String, Vec<String>), St
             }
         }
     }
-    let pid = sp::new_id();
-    let takes = p.workspace.join(&pid).join("takes");
-    for (path, data) in entries.iter().filter(|(k, _)| k.starts_with("audio/")) {
-        let file = path.trim_start_matches("audio/");
-        if file.contains('/') {
-            continue;
-        }
-        std::fs::create_dir_all(&takes).map_err(|e| format!("{}: {e}", takes.display()))?;
-        std::fs::write(takes.join(file), data).map_err(|e| format!("{file}: {e}"))?;
-    }
-    crate::speech::save(&p.workspace, &pid, &project)?;
-    Ok((pid, added))
+    Ok(added)
 }
 
 #[cfg(test)]
