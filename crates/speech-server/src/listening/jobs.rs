@@ -15,6 +15,7 @@ use crate::listening::project as lp;
 use crate::listening::project::{Fix, Line, ListenProject, Made, Word};
 use crate::app::Localize;
 
+pub(super) mod cue_boundaries;
 pub(super) mod range_asr;
 
 #[derive(Clone)]
