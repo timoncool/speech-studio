@@ -972,6 +972,7 @@ voice-no-words = { $name } aún no tiene tiempos de palabras: reconoce primero s
 voice-ref-original-missing = No hay una grabación original para esta voz.
 voice-ref-source-changed = La grabación ha cambiado. Vuelve a buscar fragmentos de referencia.
 voice-ref-selection-missing = La selección de referencia no está disponible o no hay un fragmento elegido.
+voice-ref-incomplete-timed-window = Este corte no conserva completas las palabras con tiempos. Elige otro fragmento de referencia.
 voice-ref-jev-progress = Jev escucha el fragmento { $current } de { $total }.
 
 ## Speech

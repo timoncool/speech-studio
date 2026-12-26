@@ -24,6 +24,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **CJK voice references** respect complete timed clauses, reject automatic cuts through speech and cache the selected recording together with its transcript.
+
 - **Linked Drama 3 blocks** follow the take selected by quality control, including retries. Projects keep valid links after voice renames and imports. Duplicating a block starts it without a link.
 - **Director and A/B comparisons** check the voice actually used for each recording and reject changed references. Both A/B takes are saved together. A vote leaves the project unchanged if applying it would affect other blocks. Unlink a block before approving an unrelated candidate.
 - **Playback and progress** follow the active job while others queue and skip outdated linked recordings after edits.

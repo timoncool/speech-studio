@@ -771,6 +771,7 @@ voice-no-words = { $name } 还没有词级时间戳：请先识别其参考文�
 voice-ref-original-missing = 没有此声音的原始录音。
 voice-ref-source-changed = 录音已更改，请重新查找参考片段。
 voice-ref-selection-missing = 找不到参考片段选择，或尚未选定片段。
+voice-ref-incomplete-timed-window = 此裁剪无法保留带时间标记的完整词语。请选择其他参考片段。
 voice-ref-jev-progress = Jev 正在试听第 { $current } 个参考片段，共 { $total } 个。
 
 ## Speech

@@ -978,6 +978,7 @@ voice-no-words = { $name } has no word timings yet: recognise its reference text
 voice-ref-original-missing = No original recording is available for this voice.
 voice-ref-source-changed = The recording changed. Find the reference clips again.
 voice-ref-selection-missing = The reference selection is missing or has no selected clip.
+voice-ref-incomplete-timed-window = This cut does not preserve the complete timed words. Choose a different reference clip.
 voice-ref-jev-progress = Jev is listening to reference clip { $current } of { $total }.
 
 ## Speech

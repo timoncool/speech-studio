@@ -999,6 +999,7 @@ voice-no-words = У «{ $name }» ещё нет таймингов слов: с�
 voice-ref-original-missing = Для этого голоса исходная запись не сохранена.
 voice-ref-source-changed = Запись изменилась. Найдите фрагменты референса заново.
 voice-ref-selection-missing = Подбор референса недоступен или фрагмент не выбран.
+voice-ref-incomplete-timed-window = Эта обрезка не сохраняет слова целиком по таймингам. Выберите другой фрагмент референса.
 voice-ref-jev-progress = Jev прослушивает фрагмент { $current } из { $total }.
 
 ## Speech

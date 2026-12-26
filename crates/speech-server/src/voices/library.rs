@@ -788,16 +788,50 @@ pub fn apply_ref(dir: &Path, name: &str, start: f64, end: f64, expected: Option<
     if start >= duration || end > duration + 0.001 {
         return Err(format!("window {start}..{end} outside recording of {duration}s"));
     }
+    use crate::voices::ref_pick;
     let words = read_words(dir, name).ok_or_else(|| format!("{name} has no word timings: recognise its text first"))?;
+    let unsafe_window = || t!("voice-ref-incomplete-timed-window");
+    // Only the revision-bound automatic CJK selection promises whole units.
+    // The waveform's manual trim (and the older non-CJK workflow) stay unchanged.
+    let selected = if revision.is_some() && ref_pick::cjk_timed_reference(&words) {
+        if expected.is_none() {
+            return Err(t!("voice-ref-source-changed"));
+        }
+        // ffprobe container seconds and resampled timing may differ by <1 ms.
+        Some(ref_pick::whole_words_in(&words, duration + 0.001, start, end).ok_or_else(unsafe_window)?)
+    } else {
+        None
+    };
     let stage = tempfile::tempdir_in(dir).map_err(|e| e.to_string())?;
     let wav = format!("{name}.wav");
-    crate::audio::media::trim_ref(&audio, &stage.path().join(&wav), start, end)?;
+    let staged_wav = stage.path().join(&wav);
+    crate::audio::media::trim_ref(&audio, &staged_wav, start, end)?;
+    let inside = if let Some(selected) = selected {
+        let reader = hound::WavReader::open(&staged_wav).map_err(|_| unsafe_window())?;
+        let clip_duration = f64::from(reader.duration()) / f64::from(reader.spec().sample_rate);
+        // Match trim_ref's millisecond seek, then measure the actual staged PCM,
+        // not an estimated source duration or a 50-ms caption tolerance.
+        let seek: f64 = format!("{start:.3}").parse().map_err(|_| unsafe_window())?;
+        let measured = ref_pick::whole_words_in(&words, duration + 0.001, seek, seek + clip_duration)
+            .ok_or_else(unsafe_window)?;
+        if measured != selected || measured.iter().any(|w| w.end - seek > clip_duration) {
+            return Err(unsafe_window());
+        }
+        measured.into_iter().map(|word| ref_pick::Word {
+            word: word.word.clone(), start: word.start - seek, end: word.end - seek,
+        }).collect()
+    } else {
+        ref_pick::words_within(&words, start, end)
+    };
     card.duration_s = None;
     card.lufs = None;
     write_card(stage.path(), name, &card)?;
-    let inside = crate::voices::ref_pick::words_within(&words, start, end);
     write_words(stage.path(), name, &inside)?;
-    let text = inside.iter().map(|w| w.word.trim()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    let text = if revision.is_some() && ref_pick::cjk_timed_reference(&words) {
+        ref_pick::join_reference_words(inside.iter().map(|w| w.word.as_str()))
+    } else {
+        inside.iter().map(|w| w.word.trim()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+    };
     write_transcript(stage.path(), name, &text)?;
     let mut changes = Vec::new();
     stage_original(dir, stage.path(), name, &audio, &hash, &mut changes)?;

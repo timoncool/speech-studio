@@ -253,6 +253,27 @@ pub(super) fn keep(p: &VoicePaths, selection: Value, index: Option<usize>, name:
     let wav = work.path().join("reference.wav");
     let input = copy_checked(&source, work.path(), expected)?;
     crate::audio::media::trim_ref(&input, &wav, clip.start, clip.end)?;
+    let source_words = match actual {
+        Source::Original => library::read_original_words(&p.voices_dir, &source_name),
+        _ => library::read_words(&p.voices_dir, &source_name),
+    };
+    let mut clip = clip;
+    if let Some(words) = source_words.as_deref().filter(|words| ref_pick::cjk_timed_reference(words)) {
+        let unsafe_window = || t!("voice-ref-incomplete-timed-window");
+        let total = crate::audio::media::duration(&input)? + 0.001;
+        let seek: f64 = format!("{:.3}", clip.start).parse().map_err(|_| unsafe_window())?;
+        let reader = hound::WavReader::open(&wav).map_err(|_| unsafe_window())?;
+        let seconds = f64::from(reader.duration()) / f64::from(reader.spec().sample_rate);
+        let wanted = ref_pick::whole_words_in(words, total, clip.start, clip.end).ok_or_else(unsafe_window)?;
+        let heard = ref_pick::whole_words_in(words, total, seek, seek + seconds).ok_or_else(unsafe_window)?;
+        if wanted != heard || heard.iter().any(|w| w.end - seek > seconds) {
+            return Err(unsafe_window());
+        }
+        clip.text = ref_pick::join_reference_words(heard.iter().map(|w| w.word.as_str()));
+        clip.words = heard.into_iter().map(|w| Word {
+            word: w.word.clone(), start: w.start - seek, end: w.end - seek,
+        }).collect();
+    }
     if source_hash(&source)? != expected {
         return Err(t!("voice-ref-source-changed"));
     }
@@ -282,6 +303,72 @@ pub(super) fn keep(p: &VoicePaths, selection: Value, index: Option<usize>, name:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cjk_select_keep_and_automatic_apply_agree_at_a_short_adjacent_word() {
+        let root = tempfile::tempdir().unwrap();
+        let p = VoicePaths {
+            repo_root: root.path().to_owned(), models_root: root.path().join("models"),
+            voices_dir: root.path().join("voices"),
+        };
+        std::fs::create_dir(&p.voices_dir).unwrap();
+        let voice = "Source";
+        let source = p.voices_dir.join("Source.wav");
+        let samples: Vec<_> = (0..224_000).map(|i| (i as f32 * 0.07).sin() * 0.2).collect();
+        crate::audio::wavio::write_mono_f32(&source, &samples, 16_000).unwrap();
+        let words = [
+            Word { word: "一句。".into(), start: 0.2, end: 6.0002 },
+            Word { word: "短".into(), start: 6.01, end: 6.04 },
+            Word { word: "后句。".into(), start: 6.06, end: 13.6 },
+        ];
+        library::write_words(&p.voices_dir, voice, &words).unwrap();
+        library::write_transcript(&p.voices_dir, voice, "一句。 短 后句。").unwrap();
+        library::write_card(&p.voices_dir, voice, &library::VoiceCard { lang: "zh".into(), ..Default::default() }).unwrap();
+        let selection = select(&p, voice, Source::Current, false, &|_| {}).unwrap();
+        assert_eq!(selection["can_apply_current"], true);
+        let candidates = selection["candidates"].as_array().unwrap();
+        assert_eq!(candidates.len(), 2);
+        let i = candidates.iter().position(|c| c["text"] == "一句。").unwrap();
+        let chosen = &candidates[i];
+        let start = chosen["start"].as_f64().unwrap();
+        let end = chosen["end"].as_f64().unwrap();
+        assert!((end - 6.0051).abs() < 1e-8);
+        let hash = selection["source_hash"].as_str().unwrap();
+        let revision = selection["source_revision"].as_str().unwrap();
+        assert_eq!(chosen["words"].as_array().unwrap().len(), 1);
+        assert!(super::super::ref_pick::words_within(&words, start, end).len() > 1);
+
+        // A prepared reference passed to synthesis has the same admissible windows,
+        // uses the correct clip text and stays below the engine limit.
+        let (render_ref, render_text) = super::super::reference::prepare_reference(&p.voices_dir, voice, 12.0, 1).unwrap();
+        assert!(candidates.iter().any(|c| c["text"].as_str() == render_text.as_deref()));
+        let r = hound::WavReader::open(render_ref).unwrap();
+        assert!(f64::from(r.duration()) / f64::from(r.spec().sample_rate) <= 12.0);
+
+        let kept = keep(&p, selection.clone(), Some(i), "Kept").unwrap();
+        assert_eq!(kept.transcript.as_deref(), Some("一句。"));
+        assert_eq!(source_hash(&source).unwrap(), hash);
+        let kept_words = library::read_words(&p.voices_dir, "Kept").unwrap();
+        let kept_wav = hound::WavReader::open(p.voices_dir.join("Kept.wav")).unwrap();
+        let kept_duration = f64::from(kept_wav.duration()) / f64::from(kept_wav.spec().sample_rate);
+        assert_eq!(kept_words.len(), 1);
+        assert!(kept_words[0].end <= kept_duration);
+
+        let apply = |end: f64| library::apply_ref(&p.voices_dir, voice, start, end, Some(hash), Some(revision), None);
+        // Even a seemingly valid raw float can cut a timed unit after WAV seek rounding.
+        assert_eq!(apply(6.00025).unwrap_err(), t!("voice-ref-incomplete-timed-window"));
+        assert_eq!(apply(6.03).unwrap_err(), t!("voice-ref-incomplete-timed-window"));
+        assert_eq!(source_hash(&source).unwrap(), hash);
+        assert!(library::original_path(&p.voices_dir, voice).is_none());
+        apply(end).unwrap();
+        let applied = hound::WavReader::open(&source).unwrap();
+        let applied_duration = f64::from(applied.duration()) / f64::from(applied.spec().sample_rate);
+        assert_eq!(library::read_transcript(&p.voices_dir, voice).as_deref(), Some("一句。"));
+        let applied_words = library::read_words(&p.voices_dir, voice).unwrap();
+        assert_eq!(applied_words.len(), 1);
+        assert!(applied_words[0].end <= applied_duration);
+        assert_eq!(source_hash(&library::original_path(&p.voices_dir, voice).unwrap()).unwrap(), hash);
+    }
 
     fn ranked(clean: f64, noise: f64, clipped: bool) -> Ranked {
         Ranked {

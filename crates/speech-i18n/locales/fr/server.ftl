@@ -972,6 +972,7 @@ voice-no-words = { $name } n’a pas encore de minutage des mots : reconnaissez 
 voice-ref-original-missing = L’enregistrement original de cette voix est indisponible.
 voice-ref-source-changed = L’enregistrement a changé. Relancez la recherche d’extraits.
 voice-ref-selection-missing = La sélection de référence est introuvable ou aucun extrait n’est choisi.
+voice-ref-incomplete-timed-window = Cette coupe ne conserve pas les mots minutés en entier. Choisissez un autre extrait de référence.
 voice-ref-jev-progress = Jev écoute l’extrait { $current } sur { $total }.
 
 ## Speech
