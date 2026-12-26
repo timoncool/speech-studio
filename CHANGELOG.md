@@ -16,6 +16,7 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Live playback.** Stopping a project no longer cuts off queued speech from another project. When a revised audio stream marks a retry, playback skips samples you have already heard.
 - **Listening.** Speech recognition and speaker detection take turns when they use the same audio server. Stopping a waiting job no longer unloads a model on another device.
 - **Pronunciation dictionaries.** Dictionary matches, counts and take reuse now agree for Greek letters with combining marks, dotted İ and other Unicode words. A change to a rule takes effect even if the dictionary file stays the same size.
 - **Saving exports.** Save As and folder copies check destinations before copying. They refuse to overwrite recordings or project files and copy to temporary files first.

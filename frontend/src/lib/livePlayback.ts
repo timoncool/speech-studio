@@ -13,9 +13,10 @@ export function setLivePlaybackEnabled(on: boolean): void {
 }
 
 export type LiveEvent =
-  | { kind: "start" | "restart"; project: string; block: string; aloud?: boolean; player?: number | null }
-  | { kind: "chunk"; project: string; block: string; sr: number; data: string; gain_db?: number; aloud?: boolean; player?: number | null }
-  | { kind: "end"; project: string; block: string; ok: boolean; first_ms: number | null; aloud?: boolean; player?: number | null }
+  | { kind: "start" | "restart"; project: string; block: string; attempt?: number; aloud?: boolean; player?: number | null }
+  | { kind: "rewind"; project: string; block: string; attempt: number; from: number; aloud?: boolean; player?: number | null }
+  | { kind: "chunk"; project: string; block: string; attempt?: number; from?: number; sr: number; data: string; gain_db?: number; aloud?: boolean; player?: number | null }
+  | { kind: "end"; project: string; block: string; attempt?: number; ok: boolean; first_ms: number | null; aloud?: boolean; player?: number | null }
   | { kind: "stop"; project: string; aloud: true }
   | { kind: "voice"; loading: string | null; aloud: true }
   | { kind: "chosen"; aloud: true }
@@ -73,6 +74,26 @@ export function raise(samples: Float32Array, db: number): void {
   for (let i = 0; i < samples.length; i++) samples[i] *= k;
 }
 
+type Take = {
+  project: string;
+  block: string;
+  attempt?: number;
+  ended: boolean;
+  next: number;
+  heard: number;
+};
+
+type Piece = {
+  take: Take;
+  attempt?: number;
+  from: number;
+  samples: Float32Array<ArrayBuffer>;
+  rate: number;
+  at: number;
+  until: number;
+  node: AudioBufferSourceNode;
+};
+
 /** Plays pieces back to back as they arrive: one project's blocks (`pid`), or with `null` whatever is voiced aloud on
  * any screen (an agent speaking through the studio); a restarted take or a stop drops what was queued. */
 export class LivePlayer {
@@ -81,8 +102,8 @@ export class LivePlayer {
   private gain: GainNode | null = null;
   private volume = 1;
   private sink = "";
-  private cursor = 0;
-  private playing: AudioBufferSourceNode[] = [];
+  private playing: Piece[] = [];
+  private takes = new Map<string, Take>();
   private readonly pid: string | null;
   private readonly makeContext: () => AudioContext;
 
@@ -172,8 +193,44 @@ export class LivePlayer {
     if (ev.kind === "hello") { this.me = ev.id; return; }
     if (ev.kind === "duck") { if (this.pid === null) this.setDuck(ev.db); return; }
     if (ev.kind === "lagged" || ev.kind === "voice" || ev.kind === "chosen" || ev.kind === "asr" || !this.accepts(ev)) return;
-    if (ev.kind === "restart" || ev.kind === "stop") { this.stop(); return; }
+    if (ev.kind === "stop") {
+      for (const take of this.takes.values()) {
+        if (take.project === ev.project) take.ended = true;
+      }
+      this.drop((piece) => piece.take.project === ev.project);
+      return;
+    }
+    const key = JSON.stringify([ev.project, ev.block]);
+    let take = this.takes.get(key);
+    if (take?.attempt !== undefined) {
+      if (ev.attempt === undefined || ev.attempt < take.attempt) return;
+      if (ev.attempt === take.attempt && (take.ended || ev.kind === "restart" || ev.kind === "rewind")) return;
+    }
+
+    if (ev.kind === "rewind" && take && !take.ended) {
+      this.rewind(take, ev.from);
+      take.attempt = ev.attempt;
+      return;
+    }
+    if (!take || ev.attempt !== take.attempt || ev.kind === "restart" || (take.ended && ev.kind === "start")) {
+      if (take && !take.ended) this.drop((piece) => piece.take === take);
+      take = {
+        project: ev.project, block: ev.block, attempt: ev.attempt, ended: false,
+        next: ev.kind === "rewind" ? ev.from : 0, heard: 0,
+      };
+      this.takes.set(key, take);
+    }
+    if (take.ended) return;
+    if (ev.kind === "end") {
+      take.ended = true;
+      return;
+    }
     if (ev.kind !== "chunk") return;
+    const from = ev.from ?? take.next;
+    const samples = samplesOf(ev.data);
+    const skip = Math.max(0, take.next - from);
+    if (skip >= samples.length) return;
+    if (ev.gain_db) raise(samples, ev.gain_db);
     this.ctx ??= this.makeContext();
     if (!this.out) {
       this.out = this.ctx.createAnalyser();
@@ -184,24 +241,56 @@ export class LivePlayer {
       if (this.sink) void this.applyOutput().catch((e: unknown) => console.error("[ERROR] aloud speaker:", e));
     }
     if (this.ctx.state === "suspended") void this.ctx.resume();
-    const samples = samplesOf(ev.data);
-    if (ev.gain_db) raise(samples, ev.gain_db);
-    const buffer = this.ctx.createBuffer(1, samples.length, ev.sr);
+    const at = Math.max(this.ctx.currentTime + 0.05, this.playing.at(-1)?.until ?? 0);
+    this.playing.push(this.schedule(take, from + skip, samples.subarray(skip), ev.sr, at));
+    take.next = from + samples.length;
+  }
+
+  private schedule(take: Take, from: number, samples: Float32Array<ArrayBuffer>, rate: number, at: number): Piece {
+    if (!this.ctx || !this.out) throw new Error("live audio graph is not connected");
+    const buffer = this.ctx.createBuffer(1, samples.length, rate);
     buffer.copyToChannel(samples, 0);
     const node = this.ctx.createBufferSource();
     node.buffer = buffer;
     node.connect(this.out);
-    const at = Math.max(this.ctx.currentTime + 0.05, this.cursor);
+    const piece = { take, attempt: take.attempt, from, samples, rate, at, until: at + buffer.duration, node };
+    node.onended = () => {
+      if (!this.playing.includes(piece)) return;
+      take.heard = Math.max(take.heard, from + samples.length);
+      this.playing = this.playing.filter((other) => other !== piece);
+    };
     node.start(at);
-    this.cursor = at + buffer.duration;
-    this.playing.push(node);
-    node.onended = () => { this.playing = this.playing.filter((s) => s !== node); };
+    return piece;
+  }
+
+  private rewind(take: Take, from: number): void {
+    const now = this.ctx?.currentTime ?? 0;
+    // Retained prefixes from earlier rewinds belong to the same take, unlike a completed prior begin.
+    this.playing = this.playing.flatMap((piece) => {
+      if (piece.take !== take || piece.from + piece.samples.length <= from) return [piece];
+      const elapsed = Math.round((now - piece.at) * piece.rate);
+      const played = Math.min(piece.samples.length, Math.max(0, elapsed));
+      if (played > 0) take.heard = Math.max(take.heard, piece.from + played);
+      piece.node.stop();
+      const keep = from - piece.from;
+      if (keep <= played) return [];
+      const prefix = piece.samples.subarray(played, keep);
+      return [this.schedule(take, piece.from + played, prefix, piece.rate, Math.max(now, piece.at))];
+    });
+    take.next = Math.max(from, take.heard);
+  }
+
+  private drop(matches: (piece: Piece) => boolean): void {
+    this.playing = this.playing.filter((piece) => {
+      if (!matches(piece)) return true;
+      piece.node.stop();
+      return false;
+    });
   }
 
   stop(): void {
-    for (const s of this.playing) s.stop();
-    this.playing = [];
-    this.cursor = 0;
+    this.drop(() => true);
+    this.takes.clear();
   }
 
   close(): void {
