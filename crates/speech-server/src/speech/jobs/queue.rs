@@ -55,16 +55,27 @@ thread_local! {
 
 /// Озвучить один блок `count` дублями и записать их в проект; номера новых дублей. Ошибка — в блок.
 fn voice_block(p: &SpeechPaths, pid: &str, id: &str, count: u32, source: &str, progress: &dyn Fn(Value)) -> Result<Vec<u32>, String> {
+    voice_block_in_scope(p, pid, id, count, source, progress, None)
+}
+
+fn voice_block_in_scope(p: &SpeechPaths, pid: &str, id: &str, count: u32, source: &str, progress: &dyn Fn(Value), scope: Option<&Scope>) -> Result<Vec<u32>, String> {
     let mut made = Vec::new();
+    let ids = [id.to_string()];
     for _ in 0..count {
         crate::jobs::check_cancelled()?;
         let project = crate::speech::load(&p.workspace, pid)?;
-        let Some(b) = project.blocks().find(|b| b.id == id).cloned() else { return Ok(made) };
-        let key = keys(p, &project).remove(id).unwrap_or_default();
+        let Some((_, b)) = speech_selection(p, &project, &ids)?.render.pop() else { return Ok(made) };
+        let key = keys_checked(p, &project)?.remove(id).ok_or_else(|| format!("missing synthesis key for block {id}"))?;
+        if let Some(scope) = scope {
+            // A take in this series makes the block ready, not the series complete.
+            if keep_approval(b, scope) || (made.is_empty() && source != "retry" && !needs_synthesis(&project, b, &key, scope)) {
+                return Ok(made);
+            }
+        }
         // the number seeds and caches the synthesis; the take it makes is numbered under the commit lock, where a
         // recording imported meanwhile is numbered too
         let attempt = b.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
-        let result = synth_block(p, pid, &project, &b, attempt);
+        let result = synth_block(p, pid, &project, b, attempt);
         if result.as_ref().is_err_and(|e| e == crate::jobs::CANCELLED) {
             return Err(crate::jobs::CANCELLED.to_string());
         }

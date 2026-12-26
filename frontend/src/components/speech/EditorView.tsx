@@ -1,5 +1,5 @@
 import { ArrowLeft, BookOpen, BookUp, ChartGantt, Check, CopyPlus, Download, Drama, FileText, History, ListOrdered, Loader2, MessagesSquare, PenLine, Play, Redo2, Search, Settings2, Sparkles, SpellCheck, Square, Trash2, Undo2, Users, Wand2, Wrench, X, ListChecks } from "lucide-react";
-import { closestCenter, DndContext } from "@dnd-kit/core";
+import { closestCenter, DndContext, type CollisionDetection } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import type { VoiceAge, VoiceGender } from "../../lib/api";
 import { activeTake, engineOf, newId, VOICE_FX, speechApi, voiceOf } from "../../lib/speech";
@@ -40,6 +40,17 @@ import MusicDialog from "./MusicDialog";
 import EngineSelect from "./EngineSelect";
 import HistoryDialog from "./HistoryDialog";
 
+// After a large scroll the closest mounted row can be pages away. Expanding its neighbors
+// would walk the entire gap before the observer reports the new viewport.
+const blockCollision: CollisionDetection = (args) => {
+  const collisions = closestCenter(args);
+  if (!args.pointerCoordinates) return collisions;
+  return collisions.filter(({ id }) => {
+    const rect = args.droppableRects.get(id);
+    return rect && rect.bottom > 0 && rect.top < window.innerHeight;
+  });
+};
+
 export function renderEditor(model: EditorModel) {
   const {
     pid, onBack, t, i18n, project, error, saving, edit, undo, redo, canUndo, canRedo, flush, flushStrict, reload, replace,
@@ -56,7 +67,8 @@ export function renderEditor(model: EditorModel) {
     note, setNote, notes, stressMissing, setStressMissing, stressing, stressBlocks,
     selected, setSelected, shownState, setShownState, shownReview, setShownReview, filterQuery, setFilterQuery,
     matchAt, setMatchAt, jumpMatch, countOf, countText, shownBlocks, shownIds, keptIds, revealBlock,
-    sensors, onDragEnd, announcements, chapterItemIds, actions, panel, wide, side, setSide, touchBlock,
+    sensors, neighbors, onDragPending, onDragStart, onDragOver, onDragEnd, clearDrag, announcements, chapterItemIds,
+    actions, panel, wide, side, setSide, touchBlock,
     menu, setMenu, menuRef, menuIds, cloneChosen, addNear, markReview, deleteChosen,
     playing, playingTake, queue, audio, volume, paused, speed, waitAt, transportBlocks, continuous, auditioning,
     toggleContinuous, timeline, seekToProject, listenFrom, playBlock, pauseAudio, resumeAudio, stopAudio,
@@ -290,7 +302,9 @@ export function renderEditor(model: EditorModel) {
             </div>
           )}
           <datalist id="speech-speakers">{speakers.map((s) => <option key={s} value={s} />)}</datalist>
-          <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}
+          <DndContext key={pid} sensors={sensors} collisionDetection={blockCollision}
+            onDragPending={onDragPending} onDragAbort={clearDrag} onDragStart={onDragStart}
+            onDragOver={onDragOver} onDragEnd={onDragEnd} onDragCancel={clearDrag}
             accessibility={{ announcements, screenReaderInstructions: { draggable: t("speech.dragInstructions") } }}>
           {project.chapters.map((c) => {
             const shown = c.blocks.filter((b) => shownIds.has(b.id));
@@ -324,7 +338,7 @@ export function renderEditor(model: EditorModel) {
                     selected={selected.includes(b.id)} selecting={selected.length > 0} open={panel === b.id} side={wide ? side : null} a={actions(b)}
                     found={found.re} foundHere={found.current === b.id} />;
                   if (blocks.length < LAZY_FROM) return row();
-                  return <LazyBlock key={b.id} id={b.id} chars={b.text.length} keep={panel === b.id || playing === b.id || found.current === b.id || keptIds.has(b.id)} label={t("speech.blockN", { n: index + 1 })}>{row}</LazyBlock>;
+                  return <LazyBlock key={b.id} id={b.id} neighbors={neighbors} chars={b.text.length} keep={panel === b.id || playing === b.id || found.current === b.id || keptIds.has(b.id)} label={t("speech.blockN", { n: index + 1 })}>{row}</LazyBlock>;
                 })}
               </ol>
             </section>

@@ -131,19 +131,55 @@ fn verify(json: &[u8], signature: &[u8]) -> Result<Catalogue> {
 }
 
 fn verify_with_keys(json: &[u8], signature: &[u8], keys: &[&str]) -> Result<Catalogue> {
-    use base64::Engine;
     ensure!(json.len() <= LIMIT, "the component catalogue is larger than {LIMIT} bytes");
-    ensure!(signature.len() <= LIMIT, "the component catalogue signature is larger than {LIMIT} bytes");
+    let trusted = keys.iter().filter_map(|key| minisign_verify::PublicKey::from_base64(key).ok());
+    verify_signature(json, signature, trusted, "component catalogue")?;
+    parse(json)
+}
+
+fn verify_signature(
+    bytes: &[u8],
+    signature: &[u8],
+    mut keys: impl Iterator<Item = minisign_verify::PublicKey>,
+    subject: &str,
+) -> Result<()> {
+    use base64::Engine;
+    ensure!(signature.len() <= LIMIT, "the {subject} signature is larger than {LIMIT} bytes");
     let decoded = base64::engine::general_purpose::STANDARD
         .decode(signature.trim_ascii())
-        .context("the component catalogue signature is not base64")?;
-    let text = std::str::from_utf8(&decoded).context("the component catalogue signature is not text")?;
-    let signature = minisign_verify::Signature::decode(text).context("read the component catalogue signature")?;
-    let signed = keys.iter().any(|key| {
-        minisign_verify::PublicKey::from_base64(key).is_ok_and(|key| key.verify(json, &signature, false).is_ok())
-    });
-    ensure!(signed, "the component catalogue signature does not match");
-    parse(json)
+        .with_context(|| format!("the {subject} signature is not base64"))?;
+    let text = std::str::from_utf8(&decoded).with_context(|| format!("the {subject} signature is not text"))?;
+    let signature = minisign_verify::Signature::decode(text).with_context(|| format!("read the {subject} signature"))?;
+    ensure!(keys.any(|key| key.verify(bytes, &signature, false).is_ok()), "the {subject} signature does not match");
+    Ok(())
+}
+
+/// Verify the local Tauri NSIS bundle and its adjacent .sig against the desktop configuration.
+pub fn verify_windows_updater(installer: &Path) -> Result<()> {
+    use base64::Engine;
+    let config: serde_json::Value = serde_json::from_str(include_str!("../../../desktop/src-tauri/tauri.conf.json"))
+        .context("invalid desktop configuration")?;
+    let product = config["productName"].as_str().context("missing desktop product name")?;
+    let version = config["version"].as_str().context("missing desktop version")?;
+    let expected = format!("{product}_{version}_x64-setup.exe");
+    ensure!(installer.file_name() == Some(expected.as_ref()), "expected NSIS installer {expected}");
+    let encoded = config["plugins"]["updater"]["pubkey"].as_str().context("missing updater public key")?;
+    let decoded = base64::engine::general_purpose::STANDARD.decode(encoded).context("invalid updater public key encoding")?;
+    let text = std::str::from_utf8(&decoded).context("invalid updater public key text")?;
+    let key = minisign_verify::PublicKey::decode(text).context("invalid updater public key")?;
+    verify_updater_pair(installer, key)
+}
+
+fn verify_updater_pair(installer: &Path, key: minisign_verify::PublicKey) -> Result<()> {
+    let signature_path = installer.with_added_extension("sig");
+    let metadata = signature_path.symlink_metadata().context("cannot access NSIS signature")?;
+    ensure!(metadata.is_file() && metadata.len() <= LIMIT as u64, "invalid NSIS signature file");
+    let signature = std::fs::read(signature_path).context("cannot read NSIS signature")?;
+    ensure!(!signature.trim_ascii().is_empty(), "empty NSIS signature");
+    ensure!(installer.symlink_metadata().context("cannot access NSIS installer")?.is_file(), "invalid NSIS installer file");
+    let bytes = std::fs::read(installer).context("cannot read NSIS installer")?;
+    ensure!(!bytes.is_empty(), "empty NSIS installer");
+    verify_signature(&bytes, &signature, std::iter::once(key), "NSIS installer")
 }
 
 fn built_in() -> Arc<Loaded> {
@@ -480,6 +516,49 @@ mod tests {
         "\n"
     );
     pub(super) const TEST_SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRNzJ1SGYzZVcwaHV4SG5PcHVKRS9uNWFRMzJYOUpOVWNhd3hpUE9lSWw5MzV5U1VpckZCQ0JRYlc5akVSTDFPTnBnemtzQ0xyVVhIVFZsaWd6S3BzSk9YY0VucTdSdHdRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2OTMyMjYxCWZpbGU6dGVzdC1jYXRhbG9ndWUuanNvbgpkRDBwRUduTjRQdGFCV2Nrb2hCT0VPQS9JMFhYNk1HcmJmWTVDR21tWWZBUG94UUloT3NTZThpUzdJNzQ0M25xQnJRVkNsUDJ1dWtqVGltZThRZ3lDQT09Cg==";
+
+    #[test]
+    fn updater_checks_exact_bytes_and_does_not_trust_the_fixture_key() {
+        let root = tempfile::tempdir().unwrap();
+        let config: serde_json::Value = serde_json::from_str(include_str!("../../../desktop/src-tauri/tauri.conf.json")).unwrap();
+        let product = config["productName"].as_str().unwrap();
+        let version = config["version"].as_str().unwrap();
+        let installer = root.path().join(format!("{product}_{version}_x64-setup.exe"));
+        let signature = installer.with_added_extension("sig");
+        std::fs::write(&installer, TEST_JSON).unwrap();
+        std::fs::write(&signature, TEST_SIGNATURE).unwrap();
+        let check = || verify_updater_pair(&installer, minisign_verify::PublicKey::from_base64(TEST_PUBLIC_KEY).unwrap());
+        check().unwrap();
+        let foreign = verify_windows_updater(&installer).unwrap_err();
+        assert_eq!(foreign.to_string(), "the NSIS installer signature does not match");
+        let wrong_name = root.path().join("Speech Studio_0.0.0_x64-setup.exe");
+        assert!(verify_windows_updater(&wrong_name).unwrap_err().to_string().starts_with("expected NSIS installer"));
+
+        let mut bytes = TEST_JSON.as_bytes().to_vec();
+        *bytes.last_mut().unwrap() = b' ';
+        std::fs::write(&installer, &bytes).unwrap();
+        assert_eq!(check().unwrap_err().to_string(), "the NSIS installer signature does not match");
+        std::fs::write(&installer, &bytes[..bytes.len() - 1]).unwrap();
+        assert_eq!(check().unwrap_err().to_string(), "the NSIS installer signature does not match");
+        std::fs::write(&installer, []).unwrap();
+        assert_eq!(check().unwrap_err().to_string(), "empty NSIS installer");
+        std::fs::remove_file(&installer).unwrap();
+        assert_eq!(check().unwrap_err().to_string(), "cannot access NSIS installer");
+    }
+
+    #[test]
+    fn updater_requires_a_valid_adjacent_signature() {
+        let root = tempfile::tempdir().unwrap();
+        let installer = root.path().join("test-setup.exe");
+        std::fs::write(&installer, TEST_JSON).unwrap();
+        std::fs::write(installer.with_extension("sig"), TEST_SIGNATURE).unwrap();
+        let check = || verify_updater_pair(&installer, minisign_verify::PublicKey::from_base64(TEST_PUBLIC_KEY).unwrap());
+        assert_eq!(check().unwrap_err().to_string(), "cannot access NSIS signature");
+        for invalid in ["", "   ", "not base64!", "bm90IGEgc2lnbmF0dXJl", &TEST_SIGNATURE[..64]] {
+            std::fs::write(installer.with_added_extension("sig"), invalid).unwrap();
+            assert!(check().is_err());
+        }
+    }
 
     #[tokio::test]
     async fn a_newer_signed_revision_is_published_and_the_previous_snapshot_is_kept() {

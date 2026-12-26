@@ -46,6 +46,41 @@ function Copy-Required([string]$from, [string]$to) {
     Copy-Item -LiteralPath $from -Destination $to -Force
 }
 
+function Copy-VerifiedWindowsUpdater {
+    param([string]$BundleRoot, [string]$ReleaseDir, [string]$Version)
+
+    # A bundle folder keeps installers of earlier builds.
+    $installers = @(Get-ChildItem -LiteralPath (Join-Path $BundleRoot 'nsis') -Recurse -File -Filter "*_${Version}_x64-setup.exe")
+    if ($installers.Count -ne 1) { throw "Expected one NSIS installer for $Version, found $($installers.Count)" }
+    $nsisInstaller = $installers[0]
+    $signaturePath = "$($nsisInstaller.FullName).sig"
+    if (-not (Test-Path -LiteralPath $signaturePath -PathType Leaf)) { throw 'Missing NSIS updater signature' }
+
+    # Neither file may be replaced between verification and copying the bytes into the release.
+    $installerLock = [IO.File]::OpenRead($nsisInstaller.FullName)
+    $signatureLock = $null
+    try {
+        $signatureLock = [IO.File]::OpenRead($signaturePath)
+        if ($installerLock.Length -eq 0 -or $signatureLock.Length -eq 0) { throw 'Empty NSIS installer or signature' }
+        Write-Host '[STEP] verify NSIS updater signature'
+        cargo run --locked --offline --quiet -p speech-server --example verify_windows_updater '--' $nsisInstaller.FullName | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "NSIS updater verification failed with exit code $LASTEXITCODE" }
+
+        # GitHub replaces spaces in asset names with dots.
+        $installerName = $nsisInstaller.Name -replace ' ', '.'
+        $installerSignature = [IO.File]::ReadAllText($signaturePath).Trim()
+        if (Test-Path -LiteralPath $ReleaseDir) { Get-ChildItem -LiteralPath $ReleaseDir -File | Remove-Item -Force }
+        [void][IO.Directory]::CreateDirectory($ReleaseDir)
+        Copy-Item -LiteralPath $nsisInstaller.FullName -Destination (Join-Path $ReleaseDir $installerName) -Force
+        Copy-Item -LiteralPath $signaturePath -Destination (Join-Path $ReleaseDir "$installerName.sig") -Force
+        [pscustomobject]@{ Name = $installerName; Signature = $installerSignature }
+    }
+    finally {
+        if ($signatureLock) { $signatureLock.Dispose() }
+        $installerLock.Dispose()
+    }
+}
+
 $tauriConf = Get-Content -Raw -Encoding UTF8 (Join-Path $tauriRoot 'tauri.conf.json') | ConvertFrom-Json
 $Version = $tauriConf.version
 if ($Version -notmatch '^\d+\.\d+\.\d+([\-+][0-9A-Za-z.-]+)?$') { Fail "version in tauri.conf.json is not semver: '$Version'" }
@@ -121,6 +156,7 @@ if ($DryRun) {
     Write-Host '[PLAN] cargo test --manifest-path desktop/src-tauri/Cargo.toml'
     Write-Host "[PLAN] stage into $stagingRoot"
     Write-Host "[PLAN] tauri build --config $bundleConfigPath (NSIS, signed)"
+    Write-Host '[PLAN] verify NSIS updater signature offline before replacing release files'
     Write-Host "[PLAN] release\${Version}: setup.exe (+.sig), portable zip, latest.json, SHA256SUMS.txt"
     Write-Host '[OK] dry run finished, nothing was built'
     return
@@ -176,20 +212,9 @@ try {
         Pop-Location
     }
 
-    if (Test-Path $releaseDir) { Get-ChildItem -LiteralPath $releaseDir -File | Remove-Item -Force }
-    New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
-
-    # Exact version in the filter: a bundle folder keeps installers of earlier builds.
-    $nsisInstaller = Get-ChildItem -Recurse -File (Join-Path $bundleRoot 'nsis') -Filter "*_$($Version)_x64-setup.exe" | Select-Object -First 1
-    if (-not $nsisInstaller) { Fail "the NSIS installer for $Version is missing in $bundleRoot" }
-
-    # GitHub replaces spaces in asset names with dots; the manifest must name the asset as it is served.
-    $signaturePath = "$($nsisInstaller.FullName).sig"
-    if (-not (Test-Path $signaturePath)) { Fail "the updater signature is missing: $signaturePath" }
-    $installerName = $nsisInstaller.Name -replace ' ', '.'
-    Copy-Item $nsisInstaller.FullName (Join-Path $releaseDir $installerName) -Force
-    Copy-Item $signaturePath (Join-Path $releaseDir "$installerName.sig") -Force
-    $installerSignature = (Get-Content -Raw $signaturePath).Trim()
+    $updater = Copy-VerifiedWindowsUpdater -BundleRoot $bundleRoot -ReleaseDir $releaseDir -Version $Version
+    $installerName = $updater.Name
+    $installerSignature = $updater.Signature
 
     # Portable: the executable, the bundle beside it, and the marker that makes the copy portable.
     $builtExe = Join-Path $targetRoot "release\$binaryName.exe"

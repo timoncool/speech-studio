@@ -23,13 +23,15 @@ import { useStore } from "../../store";
 import { usePublishEditor } from "../../lib/editorBridge";
 import { CLOUD_ENGINE_NAMES, askCloud, askDirector } from "../../lib/cloudConsent";
 import { JOBS_CHANGED, bridgeError, isMine, useChanged } from "../../lib/mcpBridge";
-import { KeyboardSensor, PointerSensor, useSensor, useSensors, type Announcements, type DragEndEvent, type UniqueIdentifier } from "@dnd-kit/core";
+import { KeyboardSensor, PointerSensor, useSensor, useSensors, type Announcements, type DragEndEvent, type DragOverEvent, type DragPendingEvent, type DragStartEvent, type UniqueIdentifier } from "@dnd-kit/core";
 import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import type { BlockActions } from "./BlockRow";
 import { rowId, showBlockRow } from "./blockRows";
+import { applyBlockDrop, currentPointerDrop } from "./blockDrop";
+import { createDragNeighborhood, dragNeighborhood } from "./dragNeighborhood";
 import { useRowRetention } from "../../lib/rowRetention";
 import { visibleBlocks, type ReviewFilter, type StatusFilter } from "../../lib/blockFilter";
-import { duplicateBlocks, insertBlock, removeBlocks } from "../../lib/blockEdits";
+import { cloneProject, duplicateBlocks, insertBlock, removeBlocks } from "../../lib/blockEdits";
 import { timelineOf, pauseAfter, pausePosition, seekProject } from "../../lib/transportTimeline";
 import { playbackModel, QUEUE_POLL_MS, dropSkipped, pauseLeftNow, queueMove, startPause, type PauseWait } from "../../lib/playbackQueue";
 import { changedBlocks, currentPlaybackTake, withLiveBlocks, readContinuous, writeContinuous } from "../../lib/continuousPlayback";
@@ -468,7 +470,8 @@ function useEditorModel(pid: string, onBack: () => void) {
     () => visibleBlocks(blocks, (b) => project?.status?.[b.id]?.state ?? "pending", shownState, shownReview, filterQuery, keptIds),
     [blocks, project, shownState, shownReview, filterQuery, keptIds],
   );
-  const shownIds = useMemo(() => new Set(shownBlocks.map((b) => b.id)), [shownBlocks]);
+  const shownOrder = useMemo(() => shownBlocks.map((b) => b.id), [shownBlocks]);
+  const shownIds = useMemo(() => new Map(shownOrder.map((id, index) => [id, index])), [shownOrder]);
   // A jump asked for from outside the list — the search bar, the quality report, the timeline, another window — must
   // reach a block the filter hides: the filters that hide it are cleared, and the row is shown once the list has it.
   const [revealNonce, setRevealNonce] = useState(0);
@@ -1099,36 +1102,83 @@ function useEditorModel(pid: string, onBack: () => void) {
     else setSelected([id]);
     setAnchor(id);
   };
-  /** Move blocks (in their order) next to `target`: after it when dragged down, before it when dragged up; across chapters too. */
-  const moveTo = useCallback((ids: string[], target: string, after: boolean) => {
-    if (ids.includes(target)) return;
-    edit((p) => {
-      const moving: Block[] = [];
-      for (const c of p.chapters) {
-        c.blocks = c.blocks.filter((b) => { if (ids.includes(b.id)) { moving.push(b); return false; } return true; });
-      }
-      moving.sort((x, y) => ids.indexOf(x.id) - ids.indexOf(y.id));
-      const at = locate(p, target);
-      if (!at) return p;
-      p.chapters[at[0]].blocks.splice(at[1] + (after ? 1 : 0), 0, ...moving);
-      return p;
-    });
-  }, [edit]);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
-  const onDragEnd = ({ active, over }: DragEndEvent) => {
-    if (!over || active.id === over.id) return;
-    const order = blocks.map((x) => x.id);
-    const from = order.indexOf(String(active.id));
-    const to = order.indexOf(String(over.id));
-    const ids = selected.includes(String(active.id)) ? order.filter((id) => selected.includes(id)) : [String(active.id)];
-    moveTo(ids, String(over.id), from < to);
+  const [neighbors] = useState(createDragNeighborhood);
+  const drag = useRef<{ pid: string; active: string; over: string | null; activator: Event } | null>(null);
+  const grabOffset = useRef<number | null>(null);
+  const release = useRef<PointerEvent | null>(null);
+  const clearDrag = useCallback(() => {
+    drag.current = null;
+    grabOffset.current = null;
+    release.current = null;
+    neighbors.set(new Set());
+  }, [neighbors]);
+  useLayoutEffect(() => {
+    // The sensor reports a scroll-adjusted delta, not the pointer's final client position.
+    const onRelease = (event: PointerEvent) => {
+      const down = drag.current?.activator;
+      if (down instanceof PointerEvent && down.pointerId === event.pointerId) release.current = event;
+    };
+    document.addEventListener("pointerup", onRelease, true);
+    return () => {
+      document.removeEventListener("pointerup", onRelease, true);
+      clearDrag();
+    };
+  }, [pid, clearDrag]);
+  const refreshNeighbors = useCallback(() => {
+    const current = drag.current;
+    if (!current) return;
+    const { active, over } = current;
+    if (!shownIds.has(active) || (over !== null && !shownIds.has(over))) {
+      clearDrag();
+      return;
+    }
+    neighbors.set(dragNeighborhood(shownOrder, active, over, shownIds));
+  }, [shownOrder, shownIds, neighbors, clearDrag]);
+  useLayoutEffect(refreshNeighbors, [refreshNeighbors]);
+  const onDragPending = ({ id, initialCoordinates, offset }: DragPendingEvent) => {
+    if (offset) return;
+    const rect = document.getElementById(rowId(String(id)))?.getBoundingClientRect();
+    grabOffset.current = rect ? rect.top + rect.height / 2 - initialCoordinates.y : null;
+  };
+  const onDragStart = ({ active, activatorEvent }: DragStartEvent) => {
+    drag.current = { pid, active: String(active.id), over: null, activator: activatorEvent };
+    refreshNeighbors();
+  };
+  const onDragOver = ({ over, activatorEvent }: DragOverEvent) => {
+    const current = drag.current;
+    const target = over ? String(over.id) : null;
+    if (!current || current.activator !== activatorEvent || current.over === target) return;
+    current.over = target;
+    refreshNeighbors();
+  };
+  const onDragEnd = ({ active, over, activatorEvent }: DragEndEvent) => {
+    const current = drag.current;
+    if (!current || current.activator !== activatorEvent) return;
+    try {
+      if (!project || pid !== current.pid || active.id !== current.active || !over) return;
+      const source = current.active;
+      const target = String(over.id);
+      if (!shownIds.has(source) || !shownIds.has(target) || target === source) return;
+      if (activatorEvent instanceof PointerEvent) {
+        const up = release.current;
+        if (!up || grabOffset.current === null) return;
+        const point = { x: up.clientX, y: up.clientY };
+        if (!currentPointerDrop(document, source, target, point, point.y + grabOffset.current)) return;
+      }
+      // edit records history before applying the change and may replay it on a replacement document.
+      if (!applyBlockDrop(cloneProject(project), source, target, selected)) return;
+      edit((p) => applyBlockDrop(p, source, target, selected) ?? p);
+    } finally {
+      clearDrag();
+    }
   };
   const blockLabel = (id: UniqueIdentifier) => {
-    const i = blocks.findIndex((x) => x.id === id);
-    return i < 0 ? "" : t("speech.dragBlock", { n: i + 1 });
+    const i = blockIndex.get(String(id));
+    return i === undefined ? "" : t("speech.dragBlock", { n: i + 1 });
   };
   const announcements: Announcements = {
     onDragStart: ({ active }) => t("speech.dragPicked", { block: blockLabel(active.id) }),
@@ -1284,7 +1334,8 @@ function useEditorModel(pid: string, onBack: () => void) {
     note, setNote, notes, stressMissing, setStressMissing, stressing, stressBlocks,
     selected, setSelected, shownState, setShownState, shownReview, setShownReview, filterQuery, setFilterQuery,
     matchAt, setMatchAt, jumpMatch, countOf, countText, shownBlocks, shownIds, keptIds, revealBlock,
-    sensors, onDragEnd, announcements, chapterItemIds, actions, panel, wide, side, setSide, touchBlock,
+    sensors, neighbors, onDragPending, onDragStart, onDragOver, onDragEnd, clearDrag, announcements, chapterItemIds,
+    actions, panel, wide, side, setSide, touchBlock,
     menu, setMenu, menuRef, menuIds, cloneChosen, addNear, markReview, deleteChosen,
     playing, playingTake, queue, audio, volume, paused, speed, waitAt, transportBlocks, continuous, auditioning,
     toggleContinuous, timeline, seekToProject, listenFrom, playBlock, pauseAudio, resumeAudio, stopAudio,

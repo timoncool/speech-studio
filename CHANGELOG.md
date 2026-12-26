@@ -17,6 +17,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Editor drag and speech queue.** Reordering keeps offscreen rows unloaded and preserves selection and undo. Silent Drama cues no longer require a voice or a model; existing recordings remain available for export.
+- **Release checks.** Verify the Windows updater signature before staging its installer and exercise paired media tools offline.
 - **Speech projects.** Projects created from registered corpora keep their imported text without assigning a voice automatically.
 - **Higgs Audio v3 settings.** The external model folder selector now distinguishes saved and draft paths, and uses localized apply, clear and error messages in all six languages.
 - **French editor.** The action menu for a selection now reads “Actions groupées”.

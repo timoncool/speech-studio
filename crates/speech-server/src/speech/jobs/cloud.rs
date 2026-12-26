@@ -114,17 +114,22 @@ fn synth_block_cloud(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Bl
 /// Gemini: фразы всех блоков задачи, которые будут озвучены, заранее в кэш — обычными запросами в несколько потоков
 /// или пачкой, по режиму; синтез блоков берёт звук оттуда. Фразы собираются тем же разбором, что и в
 /// `synth_block_cloud`, с номерами дублей, которые получат блоки (`takes` на блок при нескольких дублях).
-fn google_prefetch(p: &SpeechPaths, pid: &str, ids: &[String], force: bool, takes: u32, progress: &dyn Fn(Value)) -> Result<(), String> {
+fn google_prefetch(p: &SpeechPaths, pid: &str, ids: &[String], scope: &Scope, takes: u32, progress: &dyn Fn(Value)) -> Result<(), String> {
     let project = crate::speech::load(&p.workspace, pid)?;
+    let mut blocks = speech_selection(p, &project, ids)?.render;
+    blocks.retain(|(_, b)| project.engine_of(b) == "google" && !keep_approval(b, scope));
+    if blocks.is_empty() {
+        return Ok(());
+    }
+    let keys = keys_checked(p, &project)?;
+    blocks.retain(|(_, b)| needs_synthesis(&project, b, &keys[&b.id], scope));
+    if blocks.is_empty() {
+        return Ok(());
+    }
     let g = crate::app::google::setup(&p.models_root, &project.settings.cloud_model, &project.settings.cloud_voice)?;
     let entries = dictionary(p, &project);
-    let mut keys = keys(p, &project);
     let mut phrases = Vec::new();
-    for b in project.blocks().filter(|b| ids.contains(&b.id) && project.engine_of(b) == "google") {
-        let state = sp::status(b, &keys.remove(&b.id).unwrap_or_default());
-        if state == "skipped" || (!force && state == "ready") {
-            continue;
-        }
+    for (_, b) in blocks {
         let stress = sp::stress_applies(&project, b, &b.text);
         let prepared = preparation::prepare(&b.text, &prep_opts(p, &project, project.lang_of(b), project.engine_of(b), Some(g.voice.as_str()), &entries, stress)).map_err(|e| t!("stress-failed", detail = e))?;
         let lang = crate::text::prep::block_lang(&b.text, project.lang_of(b));
