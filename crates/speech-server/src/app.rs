@@ -1,3 +1,4 @@
+mod audio_tools;
 mod chat;
 mod chat_api;
 mod cloud;

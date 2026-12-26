@@ -13,7 +13,7 @@ pub(crate) mod voxcpm_profile;
 pub(crate) mod voxcpm_data;
 pub(crate) mod voxcpm_process;
 
-pub(crate) use library::{audio_path, rename};
+pub(crate) use library::{audio_path, check_name, rename};
 pub(crate) use reference::prepare_reference;
 
 pub(crate) use jobs::{ensure_words, transcribe_in, VoicePaths};

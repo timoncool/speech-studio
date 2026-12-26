@@ -805,6 +805,7 @@ pub fn manifest() -> Vec<Component> {
     if platform::TRANSCRIBE_ENGINE_CPU.files.is_empty() {
         all.retain(|c| !c.id.starts_with("transcribe-engine") && !c.id.starts_with("asr-gguf-"));
     }
+    all.extend(audio_extras::components());
     // a platform without a build of audiocpp_server has nothing to run Higgs, Supertonic and CrisperWhisper on
     if platform::server_parts(build::build()).files.is_empty() {
         all.retain(|c| !SERVER_ONLY.contains(&c.id));
@@ -866,4 +867,7 @@ pub fn windows_downloads() -> Vec<Download> {
 }
 
 /// The components only audiocpp_server runs: its program and the models no other engine of the studio reads.
-const SERVER_ONLY: &[&str] = &["higgs-engine", "higgs", "higgs-q6_k", "higgs-q4_k_m", "supertonic3", "audio8", "crisperwhisper-turbo"];
+mod audio_extras;
+pub use audio_extras::{FISH_AUDIO_FILE, VOXCPM2_FILE};
+
+const SERVER_ONLY: &[&str] = &["higgs-engine", "higgs", "higgs-q6_k", "higgs-q4_k_m", "supertonic3", "audio8", "fish-audio", "voxcpm2", "crisperwhisper-turbo"];

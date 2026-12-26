@@ -224,6 +224,7 @@ pub fn is_selection_key(key: &str) -> bool {
             | "live_interrupt_ms" // сколько ждать решения агента, мс, прежде чем студия замолчит сама
             | "live_echo_guard" // как Live не слышит саму студию: gate | duplex | text
             | "live_turn"       // как Live слышит конец фразы: timer (пауза) | smart_turn (пауза и Smart Turn)
+            | "fish_audio_backend" | "fish_audio_codec_window" | "fish_audio_cache"
             | "qwen_tts_quant"  // квант Qwen3-TTS CustomVoice: Q4_K_M или Q8_0
             | "cloud_ok_speech" | "cloud_ok_listening" | "cloud_ok_director" | "cloud_ok_assistant" // разрешил ли человек отправлять стадию в облако
             | "clone_terms_ok" // принял ли человек условия клонирования голоса
@@ -252,6 +253,9 @@ pub fn is_selection_value(key: &str, value: &str) -> bool {
         "tts_idle_unload_min" => matches!(value, "0" | "5" | "15" | "30" | "60"),
         "tts_keep_loaded" => matches!(value, "0" | "1"),
         "qwen_tts_quant" => crate::engines::qwen_tts::QUANTS.iter().any(|(q, _, _)| *q == value),
+        "fish_audio_backend" => matches!(value, "auto" | "gpu"),
+        "fish_audio_codec_window" => matches!(value, "0" | "32" | "64"),
+        "fish_audio_cache" => matches!(value, "0" | "1"),
         "voice_clean" => matches!(value, "0" | "1"),
         "gpu_index" => value == "auto" || value.parse::<u32>().is_ok_and(|i| i < 64),
         "drama_vram_gb" => value.parse::<u32>().is_ok_and(|gb| gb == 0 || (DRAMA_MIN_LIMIT_GB..=256).contains(&gb)),
@@ -945,6 +949,20 @@ mod secret_tests {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn fish_settings_are_closed_sets() {
+        for (key, allowed) in [
+            ("fish_audio_backend", &["auto", "gpu"][..]),
+            ("fish_audio_codec_window", &["0", "32", "64"][..]),
+            ("fish_audio_cache", &["0", "1"][..]),
+        ] {
+            assert!(is_selection_key(key));
+            for value in ["auto", "gpu", "cpu", "cuda", "vulkan", "0", "1", "32", "64", "2", ""] {
+                assert_eq!(is_selection_value(key, value), allowed.contains(&value));
+            }
+        }
+    }
 
     #[test]
     fn higgs_builtin_quants_keep_their_keys() {

@@ -124,6 +124,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/record/start", post(record_start))
         .route("/record/stop", post(record_stop))
         .route("/record/test", post(record_test))
+        .route("/audio-tools/fish/batch", post(super::audio_tools::batch))
         .route("/record/dictation", post(dictation::handle).layer(axum::Extension(dictation::Sessions::default())))
         .route("/record/test/stop", post(record_test_stop))
         .route("/record/test/audio", get(record_test_audio))

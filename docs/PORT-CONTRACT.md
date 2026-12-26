@@ -1,3 +1,25 @@
+# Fish Audio S2 Pro batch preview
+
+Authenticated `POST /audio-tools/fish/batch` accepts JSON
+`{"requests":[{"text":"Hello","voice":"Anna","seed":0},{"text":"World"}]}`.
+Supply 1–4 items with nonblank text (at most 1200 Unicode characters, no NUL).
+Only optional fields are a uint32 seed and a library voice name with audio and
+a nonblank transcript. Paths, extra fields and invalid inputs return 400.
+Missing or wrong-size weights, invalid settings or unavailable CUDA runtime
+return 503; internal preparation failures return 500. HTTP errors use
+`{"error":{"message":"…"}}`. This tool requires CUDA 12 or 13 even in auto
+mode. Its selection keys are `fish_audio_backend` (auto/default or gpu),
+`fish_audio_codec_window` (0, 32/default, 64) and `fish_audio_cache` (0/default or 1).
+
+200 `text/event-stream`: each data event is
+`{"type":"task.batch.result","index":0,"result":{"audio":"<base64 WAV>"}}`
+with a unique zero-based request index, in any order. Success requires all
+results followed by `{"type":"task.batch.done"}` then literal `[DONE]`.
+Sidecar startup, transport and validation errors (including events over
+32 MiB) end the stream with `{"type":"error","error":{"message":"…"}}`
+instead of completion. EOF without both terminators is not success.
+Disconnecting cancels the wait or playback request; no persistent job is created.
+
 # Signed component catalogue
 
 `GET /setup/catalogue` reads the signed component channel without starting a check. All five routes return the same state on success (HTTP 200), not the file table:

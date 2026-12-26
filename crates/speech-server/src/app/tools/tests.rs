@@ -402,6 +402,7 @@ fn route_of(pattern: &str, path: &str) -> bool {
 
 /// Routes an agent is not given, and why.
 const NOT_TOOLS: &[(&str, &str, &str)] = &[
+    ("POST", "/audio-tools/fish/batch", "interactive indexed WAV preview/download cancelled on window close, not a persistent job or MCP file"),
     (
         "GET",
         "/mcp/profiles",
