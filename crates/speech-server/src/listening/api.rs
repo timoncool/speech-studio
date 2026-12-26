@@ -11,7 +11,7 @@ use axum::Json;
 use serde_json::{json, Value};
 
 use crate::listening::{jobs as listen_jobs, project as lp};
-use crate::listening::jobs::ListenPaths;
+use crate::listening::jobs::{range_asr, ListenPaths};
 use crate::listening::project::ListenProject;
 use crate::app::{joined, refuse};
 use crate::{jobs, AppState};
@@ -269,30 +269,67 @@ pub async fn audio(State(st): State<AppState>, AxPath(pid): AxPath<String>, req:
     crate::app::serve_file_range(&path, req, None).await
 }
 
-fn enqueue_job(st: &AppState, pid: &str, kind: jobs::JobKind, run: fn(&ListenPaths, &str, &dyn Fn(Value)) -> Result<Value, String>) -> impl std::future::Future<Output = Response> {
+async fn enqueue_job(
+    st: &AppState, pid: String, kind: jobs::JobKind,
+    run: impl FnOnce(&ListenPaths, &str, &dyn Fn(Value)) -> Result<Value, String> + Send + 'static,
+) -> Response {
     let p = paths(st);
-    let (jobs, pid) = (st.jobs.clone(), pid.to_string());
-    async move {
-        if let Err(e) = crate::listening::load(&p.workspace, &pid) {
-            return refuse(StatusCode::NOT_FOUND, "no_project", e);
+    let meta = jobs::JobMeta::new(kind, Some(&pid));
+    let job: jobs::JobFn = Box::new(move |progress| run(&p, &pid, &|ev| progress(ev)));
+    match st.jobs.enqueue(meta, job).await {
+        Ok(job_id) => Json(json!({ "job_id": job_id })).into_response(),
+        Err(e) => crate::app::enqueue_error(e),
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Transcription {
+    Full {},
+    Preview(range_asr::Request),
+}
+
+/// POST /listen/{pid}/transcribe — полная расшифровка либо кандидат range_preview без записи проекта.
+pub async fn transcribe(State(st): State<AppState>, AxPath(pid): AxPath<String>, body: axum::body::Bytes) -> Response {
+    let request = if body.is_empty() {
+        Transcription::Full {}
+    } else if body.trim_ascii_start().starts_with(b"{") {
+        match serde_json::from_slice(&body) {
+            Ok(request) => request,
+            Err(e) => return refuse(StatusCode::BAD_REQUEST, "bad_request", e.to_string()),
         }
-        let pid2 = pid.clone();
-        let job: jobs::JobFn = Box::new(move |progress: jobs::ProgressFn| run(&p, &pid2, &|ev| progress(ev)));
-        match jobs.enqueue(jobs::JobMeta::new(kind, Some(&pid)), job).await {
-            Ok(job_id) => Json(json!({ "job_id": job_id })).into_response(),
-            Err(e) => crate::app::enqueue_error(e),
+    } else {
+        return refuse(StatusCode::BAD_REQUEST, "bad_request", "Expected a JSON object");
+    };
+    match request {
+        Transcription::Full {} => {
+            if let Err(e) = crate::listening::load(&st.workspace, &pid) {
+                return refuse(StatusCode::NOT_FOUND, "no_project", e);
+            }
+            enqueue_job(&st, pid, jobs::JobKind::Analyze, listen_jobs::transcribe).await
+        }
+        Transcription::Preview(request) => {
+            let (project, revision) = match super::storage::snapshot(&st.workspace, &pid) {
+                Ok(snapshot) => snapshot,
+                Err(e) if e.starts_with(crate::app::PROJECT_CHANGED) => return refuse(StatusCode::CONFLICT, crate::app::PROJECT_CHANGED, e),
+                Err(e) => return refuse(StatusCode::NOT_FOUND, "no_project", e),
+            };
+            let preview = match request.prepare(&st.workspace, &pid, project, revision) {
+                Ok(preview) => preview,
+                Err(e) if e.starts_with(crate::app::PROJECT_CHANGED) => return refuse(StatusCode::CONFLICT, crate::app::PROJECT_CHANGED, e),
+                Err(e) => return refuse(StatusCode::BAD_REQUEST, "bad_request", e),
+            };
+            enqueue_job(&st, pid, jobs::JobKind::Analyze, move |p, pid, progress| preview.run(p, pid, progress)).await
         }
     }
 }
 
-/// POST /listen/{pid}/transcribe — распознать запись задачей.
-pub async fn transcribe(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Response {
-    enqueue_job(&st, &pid, jobs::JobKind::Analyze, listen_jobs::transcribe).await
-}
-
 /// POST /listen/{pid}/cut — «Удалить отмеченное»: новая запись и новый проект без вырезанного.
 pub async fn cut(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Response {
-    enqueue_job(&st, &pid, jobs::JobKind::Remix, listen_jobs::cut).await
+    if let Err(e) = crate::listening::load(&st.workspace, &pid) {
+        return refuse(StatusCode::NOT_FOUND, "no_project", e);
+    }
+    enqueue_job(&st, pid, jobs::JobKind::Remix, listen_jobs::cut).await
 }
 
 /// GET /listen/{pid}/stats — who speaks how much: talk time, share, lines, words, pace and longest stretch per speaker.
@@ -470,6 +507,79 @@ mod tests {
     use axum::body::{to_bytes, Body};
     use axum::http::Request;
     use tower::ServiceExt;
+
+    async fn post_transcription(router: &axum::Router, body: &str, status: StatusCode) -> Value {
+        let request = Request::post("/listen/recording1/transcribe")
+            .header("host", "127.0.0.1:8797")
+            .header("content-type", "application/json")
+            .header("x-speech-window", "one")
+            .body(Body::from(body.to_owned())).unwrap();
+        let (parts, response) = router.clone().oneshot(request).await.unwrap().into_parts();
+        let bytes = to_bytes(response, usize::MAX).await.unwrap();
+        assert_eq!(parts.status, status, "{body}: {bytes:?}");
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn transcribe_rejects_malformed_nonempty_requests_and_stale_snapshots_before_queueing() {
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new(root.path());
+        let ws = state.workspace.clone();
+        let jobs = state.jobs.clone();
+        let router = crate::build_router(state);
+        let pid = "recording1";
+        let mut project = ListenProject::new("test", "source.wav", "original");
+        project.duration = 1.0;
+        storage::save(&ws, pid, &project).unwrap();
+        let dir = storage::project_dir(&ws, pid);
+        let src = dir.join("source.wav");
+        crate::audio::wavio::write_mono_f32(&src, &[0.0; 16_000], 16_000).unwrap();
+        let original = std::fs::read(&src).unwrap();
+        let bytes = std::fs::read(dir.join("project.json")).unwrap();
+        let valid = json!({"mode":"range_preview","rev":1,"recognition_generation":0,
+            "start":0.0,"end":1.0,"engine":"whisper","lang":"en"});
+        for body in [" ", "null", "[]", "false", "1", "{", "{}{}", r#"{"engine":"parakeet"}"#, r#"{"mode":"range_preview"}"#] {
+            post_transcription(&router, body, StatusCode::BAD_REQUEST).await;
+        }
+        for (key, value) in [
+            ("mode", json!("other")), ("engine", json!("openrouter")), ("engine", json!("fal")), ("engine", json!("")),
+            ("lang", json!("")), ("lang", json!("../en")), ("source", json!("other.wav")), ("pid", json!("recording2")),
+            ("start", json!(-0.01)), ("start", json!(1)), ("end", json!(1.01)), ("end", json!("NaN")),
+            ("rev", json!("1")), ("rev", json!(1.5)), ("recognition_generation", json!(null)),
+            ("recognition_generation", json!(-1)), ("recognition_generation", json!(9007199254740992u64)),
+        ] {
+            let mut bad = valid.clone();
+            bad[key] = value;
+            post_transcription(&router, &bad.to_string(), StatusCode::BAD_REQUEST).await;
+        }
+        for (key, value) in [("rev", 0), ("recognition_generation", 1)] {
+            let mut stale = valid.clone();
+            stale[key] = json!(value);
+            let error = post_transcription(&router, &stale.to_string(), StatusCode::CONFLICT).await;
+            assert_eq!(error["error"], "project_changed");
+        }
+        assert!(jobs.list(Some(pid)).await.is_empty());
+
+        let (release, paused) = std::sync::mpsc::channel();
+        let blocker = jobs.enqueue(jobs::JobMeta::new(jobs::JobKind::Analyze, Some("other")), Box::new(move |_| {
+            paused.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+            Ok(Value::Null)
+        })).await.unwrap();
+        for body in ["", " { } ", &valid.to_string()] {
+            let response = post_transcription(&router, body, StatusCode::OK).await;
+            let id = response["job_id"].as_str().unwrap();
+            let queued = jobs.snapshot(id).await.unwrap();
+            assert_eq!(queued["kind"], "analyze");
+            assert_eq!(queued["pid"], pid);
+            assert_eq!(queued["status"], "queued");
+            jobs.cancel(id).await.unwrap();
+        }
+        release.send(()).unwrap();
+        assert_eq!(jobs.wait(&blocker, 10).await.unwrap()["status"], "done");
+        assert_eq!(std::fs::read(src).unwrap(), original);
+        assert_eq!(std::fs::read(dir.join("project.json")).unwrap(), bytes);
+        assert_eq!(storage::snapshot(&ws, pid).unwrap(), (project, 1));
+    }
 
     async fn request(router: &axum::Router, put: Option<(u64, Value)>, status: StatusCode) -> (HeaderMap, Value) {
         let path = "/listen/recording1";

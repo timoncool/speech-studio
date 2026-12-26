@@ -15,6 +15,8 @@ use crate::listening::project as lp;
 use crate::listening::project::{Fix, Line, ListenProject, Made, Word};
 use crate::app::Localize;
 
+pub(super) mod range_asr;
+
 #[derive(Clone)]
 pub struct ListenPaths {
     pub repo_root: PathBuf,
@@ -308,12 +310,22 @@ fn diarize_under_gate<S, E, T>(
     result
 }
 
+#[derive(Clone, Copy)]
+enum LocalPass<'a> {
+    Full(&'a [dub_asr::Turn]),
+    Preview,
+}
+
 /// Распознать по кускам, на которые запись режут паузы (Silero VAD): тишина не идёт в распознаватель, а длинная
 /// запись не грузится в него целиком.
 #[allow(clippy::too_many_arguments)]
-fn recognise_by_pauses(p: &ListenPaths, choice: &crate::engines::models::AsrChoice, wav: &Path, work: &Path, lang: &str, vad: &crate::engines::vad::VadConfig, progress: &dyn Fn(Value)) -> Result<Vec<dub_asr::Segment>, String> {
+fn recognise_by_pauses(p: &ListenPaths, choice: &crate::engines::models::AsrChoice, wav: &Path, work: &Path, lang: &str, vad: &crate::engines::vad::VadConfig, pass: LocalPass<'_>, progress: &dyn Fn(Value)) -> Result<Vec<dub_asr::Segment>, String> {
     let lacking = crate::engines::vad::missing(&p.models_root);
-    crate::app::ensure_components(&p.repo_root, &lacking.iter().map(String::as_str).collect::<Vec<_>>(), &|ev| progress(ev))?;
+    match pass {
+        LocalPass::Full(_) => crate::app::ensure_components(&p.repo_root, &lacking.iter().map(String::as_str).collect::<Vec<_>>(), &|ev| progress(ev))?,
+        LocalPass::Preview if !lacking.is_empty() => return Err(format!("Missing VAD: {}", lacking.join(", "))),
+        LocalPass::Preview => {}
+    }
     let (samples, sr) = crate::audio::wavio::read_mono_f32(wav)?;
     if sr as usize != crate::engines::vad::SR {
         return Err(format!("{}: {sr} Hz, the speech finder takes {} Hz", wav.display(), crate::engines::vad::SR));
@@ -322,11 +334,15 @@ fn recognise_by_pauses(p: &ListenPaths, choice: &crate::engines::models::AsrChoi
     let spans = crate::engines::vad::speech(&probs, samples.len(), vad);
     let windows = crate::engines::vad::windows(&spans, &probs, &[], crate::engines::vad::MAX_WINDOW_SECS);
     if windows.is_empty() {
+        if matches!(pass, LocalPass::Preview) {
+            return Ok(Vec::new());
+        }
         return Err(t!("listen-no-speech", threshold = format!("{:.2}", vad.threshold)));
     }
     let mut asr = crate::engines::asr::build_engine(choice, None)?;
     let mut all = Vec::new();
     for (k, &(a, b)) in windows.iter().enumerate() {
+        crate::jobs::check_cancelled()?;
         step(progress, t!("listen-step-asr-piece", n = (k + 1) as i64, total = windows.len() as i64), 45 + (k * 40 / windows.len().max(1)) as i64);
         let piece = work.join("piece.wav");
         let (from, to) = ((a * sr as f64) as usize, ((b * sr as f64) as usize).min(samples.len()));
@@ -345,29 +361,40 @@ fn recognise_by_pauses(p: &ListenPaths, choice: &crate::engines::models::AsrChoi
 }
 
 #[allow(clippy::too_many_arguments)]
+fn recognise_local(
+    p: &ListenPaths, choice: &crate::engines::models::AsrChoice, wav: &Path, work: &Path,
+    s: &lp::Settings, pass: LocalPass<'_>, prompt: Option<String>, progress: &dyn Fn(Value),
+) -> Result<Vec<Line>, String> {
+    let lang = if s.lang.is_empty() { "auto" } else { s.lang.as_str() };
+    std::env::set_var("DUB_ASR_BACKEND", crate::engines::models::stage_backend(&p.models_root, "asr_backend"));
+    // The server windows a long recording itself; transcribe.cpp gets pieces cut at pauses.
+    let segments = match choice {
+        crate::engines::models::AsrChoice::CrisperWhisper { .. } | crate::engines::models::AsrChoice::Server { .. } => {
+            crate::engines::asr::build_engine(choice, prompt)?.transcribe(wav, lang).map_err(|e| e.localize())?
+        }
+        crate::engines::models::AsrChoice::Ggml { .. } => recognise_by_pauses(p, choice, wav, work, lang, &s.vad, pass, progress)?,
+    };
+    let turns = match pass {
+        LocalPass::Full(turns) => turns,
+        LocalPass::Preview => &[],
+    };
+    Ok(dub_asr::split_at_speaker_turns(segments, turns)
+        .into_iter()
+        .map(|(s, spk)| {
+            let words: Vec<Word> = s.words.iter().map(|w| Word { text: w.word.trim().to_string(), start: w.start, end: w.end, cut: false }).filter(|w| !w.text.is_empty()).collect();
+            let text = if words.is_empty() { s.text.trim().to_string() } else { join_words(&words) };
+            let approx = words.is_empty();
+            let words = if approx { lp::spread_words(&text, s.start, s.end) } else { words };
+            Line { start: s.start, end: s.end, speaker: spk.max(0).to_string(), text, words, approx, ..Default::default() }
+        })
+        .collect())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn recognise(p: &ListenPaths, engine: &Engine, wav: &Path, work: &Path, s: &lp::Settings, turns: &[dub_asr::Turn], prompt: Option<String>, progress: &dyn Fn(Value)) -> Result<Vec<Line>, String> {
     let lang = if s.lang.is_empty() { "auto" } else { s.lang.as_str() };
     let lines = match engine {
-        Engine::Local(choice, _) => {
-            std::env::set_var("DUB_ASR_BACKEND", crate::engines::models::stage_backend(&p.models_root, "asr_backend"));
-            // the server's models window a long recording themselves; transcribe.cpp's get it in pieces cut at pauses
-            let segments = match choice {
-                crate::engines::models::AsrChoice::CrisperWhisper { .. } | crate::engines::models::AsrChoice::Server { .. } => {
-                    crate::engines::asr::build_engine(choice, prompt)?.transcribe(wav, lang).map_err(|e| e.localize())?
-                }
-                crate::engines::models::AsrChoice::Ggml { .. } => recognise_by_pauses(p, choice, wav, work, lang, &s.vad, progress)?,
-            };
-            dub_asr::split_at_speaker_turns(segments, turns)
-                .into_iter()
-                .map(|(s, spk)| {
-                    let words: Vec<Word> = s.words.iter().map(|w| Word { text: w.word.trim().to_string(), start: w.start, end: w.end, cut: false }).filter(|w| !w.text.is_empty()).collect();
-                    let text = if words.is_empty() { s.text.trim().to_string() } else { join_words(&words) };
-                    let approx = words.is_empty();
-                    let words = if approx { lp::spread_words(&text, s.start, s.end) } else { words };
-                    Line { start: s.start, end: s.end, speaker: spk.max(0).to_string(), text, words, approx, ..Default::default() }
-                })
-                .collect()
-        }
+        Engine::Local(choice, _) => recognise_local(p, choice, wav, work, s, LocalPass::Full(turns), prompt, progress)?,
         Engine::Fal(model) => {
             let packed = work.join("upload.mp3");
             crate::audio::media::encode_audio(wav, &packed, "mp3", false)?;
