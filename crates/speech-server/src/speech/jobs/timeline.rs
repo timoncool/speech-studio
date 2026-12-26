@@ -109,7 +109,7 @@ fn gain_envelope(before: &[f32], after: &[f32]) -> Vec<f32> {
 
 /// Перебивание обрывает предыдущую реплику: её звук после `cut` уходит из склейки за 30 мс; перебивание, что начато
 /// раньше самой реплики, её не трогает.
-fn cut_tail(mix: &mut [f32], prev_at: usize, prev: &[f32], cut: usize) {
+pub(super) fn cut_tail(mix: &mut [f32], prev_at: usize, prev: &[f32], cut: usize) {
     if cut <= prev_at {
         return;
     }
@@ -280,7 +280,7 @@ pub fn export_check(p: &SpeechPaths, pid: &str, project: &SpeechProject) -> Vec<
     }
 }
 
-fn export_selection<'a>(p: &SpeechPaths, pid: &str, project: &'a SpeechProject, chapter: Option<&str>) -> Result<(Vec<&'a Block>, Vec<Value>), String> {
+pub(super) fn export_selection<'a>(p: &SpeechPaths, pid: &str, project: &'a SpeechProject, chapter: Option<&str>) -> Result<(Vec<&'a Block>, Vec<Value>), String> {
     let mut blocks: Vec<_> = project.chapters.iter()
         .filter(|c| chapter.is_none_or(|id| c.id == id))
         .flat_map(|c| &c.blocks)

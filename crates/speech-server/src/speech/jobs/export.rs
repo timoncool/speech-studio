@@ -1,4 +1,68 @@
 
+pub(super) struct Rendered<'a> {
+    pub take: &'a Take,
+    pub at: usize,
+    pub samples: Vec<f32>,
+    pub words: Vec<(String, f64, f64)>,
+}
+
+pub(super) fn render_block<'a>(
+    p: &SpeechPaths, pid: &str, work: &Path, placer: &mut Placer<'a>, b: &'a Block,
+) -> Result<Rendered<'a>, String> {
+    let project = placer.project;
+    let take = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n)).ok_or_else(|| t!("speech-export-not-ready", count = 1))?;
+    let src = takes_dir(p, pid).join(&take.file);
+    let wav = work.join("decoded.wav");
+    crate::audio::media::extract_audio(&src, &wav, SR, 1)?;
+    let (samples, _) = crate::audio::wavio::read_mono_f32(&wav)?;
+    let samples = match take.cut {
+        Some([a, z]) => {
+            let a = ((a * SR as f64) as usize).min(samples.len());
+            samples[a..((z * SR as f64) as usize).clamp(a, samples.len())].to_vec()
+        }
+        None => samples,
+    };
+    let tidied = project.settings.tidy_pauses.then(|| {
+        if crate::text::markup::has_explicit_pause(&b.text) {
+            crate::audio::trim::tidy_keeping_pauses(&samples, SR)
+        } else {
+            crate::audio::trim::tidy(&samples, SR)
+        }
+    });
+    let place = |secs: f64| tidied.as_ref().map_or(secs, |t| t.at(secs));
+    let samples = match &tidied { Some(t) => t.samples.clone(), None => samples };
+    let mut samples = match project.fx_of(b) {
+        Some(fx) => crate::voices::fx::apply(&samples, SR, fx)?,
+        None => samples,
+    };
+    if project.settings.level_pieces {
+        crate::audio::loudness::level_piece(&mut samples, SR);
+    }
+    b.mix.apply(&mut samples, SR);
+    let at = placer.place(b, take.fit_lead, samples.len());
+    let from = take.cut.map_or(0.0, |cut| cut[0]);
+    let mut words = Vec::new();
+    let mut previous = 0.0;
+    for (word, a, z) in take.qc.iter().flat_map(|q| &q.timed) {
+        if word.trim().is_empty() || !a.is_finite() || !z.is_finite() || *a < from || z <= a
+            || take.cut.is_some_and(|cut| *z > cut[1]) {
+            continue;
+        }
+        let start = place(a - from);
+        let end = place(z - from);
+        if start >= previous && end > start && end <= samples.len() as f64 / SR as f64 {
+            let offset = at as f64 / SR as f64;
+            words.push((word.clone(), offset + start, offset + end));
+            previous = end;
+        }
+    }
+    Ok(Rendered { take, at, samples, words })
+}
+
+pub(super) fn retain_before(words: &mut Vec<(String, f64, f64)>, cut: usize) {
+    words.retain(|w| w.2 <= cut as f64 / SR as f64);
+}
+
 pub struct ExportOpts {
     pub format: String,
     pub chapter: Option<String>,
@@ -75,36 +139,7 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
     let mut prev_speaker = String::new();
     for (i, b) in blocks.iter().enumerate() {
         progress(json!({ "type": "progress", "stage": "speech_export", "msg": t!("speech-export-block", n = (i + 1) as i64, total = blocks.len() as i64), "pct": (i * 90 / blocks.len()) as i64 }));
-        let take = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n)).ok_or_else(|| t!("speech-export-not-ready", count = 1))?;
-        let src = takes_dir(p, pid).join(&take.file);
-        let wav = work.path().join(format!("{i}.wav"));
-        crate::audio::media::extract_audio(&src, &wav, SR, 1)?;
-        let (samples, _) = crate::audio::wavio::read_mono_f32(&wav)?;
-        let samples = match take.cut {
-            Some([a, z]) => {
-                let a = ((a * SR as f64) as usize).min(samples.len());
-                samples[a..((z * SR as f64) as usize).clamp(a, samples.len())].to_vec()
-            }
-            None => samples,
-        };
-        let tidied = project.settings.tidy_pauses.then(|| {
-            if crate::text::markup::has_explicit_pause(&b.text) {
-                crate::audio::trim::tidy_keeping_pauses(&samples, SR)
-            } else {
-                crate::audio::trim::tidy(&samples, SR)
-            }
-        });
-        let place = |secs: f64| tidied.as_ref().map_or(secs, |t| t.at(secs));
-        let samples = match &tidied { Some(t) => t.samples.clone(), None => samples };
-        let mut samples = match project.fx_of(b) {
-            Some(fx) => crate::voices::fx::apply(&samples, SR, fx)?,
-            None => samples,
-        };
-        if project.settings.level_pieces {
-            crate::audio::loudness::level_piece(&mut samples, SR);
-        }
-        b.mix.apply(&mut samples, SR);
-        let at = placer.place(b, take.fit_lead, samples.len());
+        let Rendered { take, at, samples, words } = render_block(p, pid, work.path(), &mut placer, b)?;
         if let Some((prev_at, prev)) = prev_audio.as_ref().filter(|(pa, pv)| b.cut_previous && at < pa + pv.len()) {
             cut_tail(&mut mix, *prev_at, prev, at);
             if let Some(track) = stems.get_mut(&prev_speaker) {
@@ -119,7 +154,7 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
             }
             if let Some(t) = timed.last_mut() {
                 t.1 = cut;
-                t.4.retain(|w| w.1 < cut);
+                retain_before(&mut t.4, at);
             }
             prev_end = Some(at);
         }
@@ -131,8 +166,6 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
         }
         cues.push((at as f64 / SR as f64, (at + samples.len()) as f64 / SR as f64, b.speaker.clone(), crate::speech::text::visible(&b.text)));
         made.push((at as f64 / SR as f64, recipe_block(b, take)));
-        let [from, to] = take.cut.unwrap_or([0.0, f64::INFINITY]);
-        let words = take.qc.as_ref().map(|q| q.timed.iter().filter(|(_, a, z)| *a >= from && *z <= to).map(|(w, a, z)| (w.clone(), at as f64 / SR as f64 + place(a - from), at as f64 / SR as f64 + place(z - from))).collect()).unwrap_or_default();
         timed.push((at as f64 / SR as f64, (at + samples.len()) as f64 / SR as f64, b.speaker.clone(), crate::speech::text::visible(&b.text), words));
         if mix.len() < at + samples.len() {
             mix.resize(at + samples.len(), 0.0);

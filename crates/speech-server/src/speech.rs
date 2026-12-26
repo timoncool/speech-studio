@@ -9,6 +9,8 @@ mod corpus;
 mod creation;
 mod director;
 mod director_api;
+mod director_review;
+mod review_montage;
 #[cfg(test)]
 mod drama_remarks_tests;
 mod floor;
@@ -59,6 +61,7 @@ pub(crate) mod http {
     };
     pub(crate) mod director {
         pub(crate) use super::super::director_api::{cast, enrich, extend, podcast};
+        pub(crate) use super::super::director_review::{review, previews, preview_audio};
     }
 }
 
