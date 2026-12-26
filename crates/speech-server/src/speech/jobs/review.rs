@@ -79,6 +79,10 @@ fn mark_checked(p: &SpeechPaths, pid: &str, checked: &[String], failed: &[String
 /// The ready blocks' takes checked by recognition after the fact: those of `ids`, or every one not checked yet.
 pub fn check_ready(p: &SpeechPaths, pid: &str, ids: Option<&[String]>, progress: &dyn Fn(Value)) -> Result<Value, String> {
     let project = crate::speech::load(&p.workspace, pid)?;
+    let silent = match ids {
+        Some(ids) => silent_ids(p, &project, ids)?,
+        None => output_silence(p, &project)?,
+    };
     let keys = match ids {
         Some(ids) => selected_keys(p, &project, &ids.iter().map(String::as_str).collect())?,
         None => keys_checked(p, &project)?,
@@ -87,12 +91,21 @@ pub fn check_ready(p: &SpeechPaths, pid: &str, ids: Option<&[String]>, progress:
         .blocks()
         .filter_map(|b| {
             let key = keys.get(&b.id)?;
-            let take = voiced(b, sp::status(b, key), key)?;
+            if silent.contains(&b.id) {
+                return None;
+            }
+            let take = voiced(b, sp::status_for(&project, b, key), key)?;
+            if stale(take, key) {
+                return None;
+            }
             let wanted = ids.is_some() || !take.qc.as_ref().is_some_and(|c| c.text_checked);
             wanted.then(|| (b.id.clone(), vec![take.n]))
         })
         .collect();
-    let failed = if made.is_empty() { Vec::new() } else { check_takes(p, pid, &made, true, progress)? };
+    if made.is_empty() {
+        return Ok(json!({ "checked": 0, "failed": [] }));
+    }
+    let failed = check_takes(p, pid, &made, true, progress)?;
     mark_checked(p, pid, &made.keys().cloned().collect::<Vec<_>>(), &failed)?;
     Ok(json!({ "checked": made.len(), "failed": failed }))
 }
@@ -100,6 +113,10 @@ pub fn check_ready(p: &SpeechPaths, pid: &str, ids: Option<&[String]>, progress:
 /// What would go wrong voicing the project, found before voicing it: block by block, an `error` stops the block from
 /// being voiced as written, a `warn` voices it but not all of it as the text says.
 pub fn lint(p: &SpeechPaths, project: &SpeechProject) -> Vec<Value> {
+    let silent = match output_silence(p, project) {
+        Ok(silent) => silent,
+        Err(error) => return vec![json!({ "block": "", "level": "error", "kind": "dictionary", "detail": error })],
+    };
     let entries = dictionary(p, project);
     let library = crate::voices::list(&p.voices_dir).0;
     let mut out = Vec::new();
@@ -107,6 +124,9 @@ pub fn lint(p: &SpeechPaths, project: &SpeechProject) -> Vec<Value> {
     for b in project.blocks().filter(|b| !b.hidden) {
         if crate::speech::text::visible(&b.text).trim().is_empty() {
             issue(&b.id, "error", "empty", Value::Null);
+            continue;
+        }
+        if silent.contains(&b.id) || approved_take(b) {
             continue;
         }
         let engine_id = project.engine_of(b);

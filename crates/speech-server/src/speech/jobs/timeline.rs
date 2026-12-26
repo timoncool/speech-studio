@@ -128,16 +128,23 @@ fn cut_tail(mix: &mut [f32], prev_at: usize, prev: &[f32], cut: usize) {
 /// предыдущую реплику, укорачивает её.
 #[cfg(test)]
 fn timeline(project: &SpeechProject) -> Vec<Value> {
-    timeline_with(project, None)
+    timeline_with(project, project.blocks().filter(|b| !b.hidden && !sp::silent_for(project, b)), None)
+}
+
+pub(super) fn output_silence(p: &SpeechPaths, project: &SpeechProject) -> Result<std::collections::HashSet<String>, String> {
+    let ids: Vec<_> = project.blocks().map(|b| b.id.clone()).collect();
+    silent_ids(p, project, &ids)
 }
 
 /// The same, with the takes' audio at hand: a take made before `tidy_pauses` is measured as the pause-preserving export
 /// will trim it, instead of estimating the written pauses of the text, so the window and the export agree exactly. A take
 /// the measurement needs but cannot read is an error, not a silent estimate: the window shows why its timeline changed.
 pub fn timeline_for(p: &SpeechPaths, pid: &str, project: &SpeechProject) -> Result<Vec<Value>, String> {
+    let silent = output_silence(p, project)?;
+    let audible = || project.blocks().filter(|b| !silent.contains(&b.id));
     let mut measured = BTreeMap::new();
     if project.settings.tidy_pauses {
-        for b in project.blocks().filter(|b| !b.hidden && !sp::says_nothing(&b.text)) {
+        for b in audible() {
             let Some(take) = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n)) else { continue };
             if take.cut.is_some() || take.tidy_pauses.is_some() || take.tidy.is_none() || !crate::text::markup::has_explicit_pause(&b.text) {
                 continue;
@@ -146,7 +153,7 @@ pub fn timeline_for(p: &SpeechPaths, pid: &str, project: &SpeechProject) -> Resu
             measured.insert(b.id.clone(), legacy_take_secs(&path).map_err(|e| format!("{}: {e}", path.display()))?);
         }
     }
-    Ok(timeline_with(project, Some(&measured)))
+    Ok(timeline_with(project, audible(), Some(&measured)))
 }
 
 /// The audio a take's length was measured from: its file and the metadata that change when the file is rewritten.
@@ -193,12 +200,12 @@ fn pause_preserving_take_secs(path: &Path) -> Result<f64, String> {
     Ok(crate::audio::trim::tidy_keeping_pauses(&samples, sr).samples.len() as f64 / sr as f64)
 }
 
-fn timeline_with(project: &SpeechProject, measured: Option<&BTreeMap<String, f64>>) -> Vec<Value> {
+fn timeline_with<'a>(project: &'a SpeechProject, blocks: impl Iterator<Item = &'a Block>, measured: Option<&BTreeMap<String, f64>>) -> Vec<Value> {
     const RATE: u32 = 1000;
     let mut placer = Placer::new(project, RATE);
     let mut furthest: Option<(&str, f64)> = None;
     let mut rows: Vec<Value> = Vec::new();
-    for b in project.blocks().filter(|b| !b.hidden && !sp::says_nothing(&b.text)) {
+    for b in blocks {
         let take = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n));
         let lang = match project.lang_of(b) { "auto" => if crate::engines::stress::is_russian(&b.text, "auto") { "ru" } else { "en" }, own => own };
         let secs = take.map(|t| match t.cut {
@@ -267,12 +274,24 @@ fn round3(v: f64) -> f64 {
 /// Что мешает экспорту: блоки без звука, устаревшие, упавшие, со стёртым или изменённым после записи файлом дубля, не
 /// влезшие в реплику даже с ускорением (`duration` — единственное, что пользователь может разрешить). Пусто — можно.
 pub fn export_check(p: &SpeechPaths, pid: &str, project: &SpeechProject) -> Vec<Value> {
-    let keys = keys(p, project);
-    project
-        .blocks()
+    match export_selection(p, pid, project, None) {
+        Ok((_, problems)) => problems,
+        Err(error) => vec![json!({ "state": "dictionary_error", "detail": error })],
+    }
+}
+
+fn export_selection<'a>(p: &SpeechPaths, pid: &str, project: &'a SpeechProject, chapter: Option<&str>) -> Result<(Vec<&'a Block>, Vec<Value>), String> {
+    let mut blocks: Vec<_> = project.chapters.iter()
+        .filter(|c| chapter.is_none_or(|id| c.id == id))
+        .flat_map(|c| &c.blocks)
+        .collect();
+    let ids: Vec<_> = blocks.iter().map(|b| b.id.clone()).collect();
+    let silent = silent_ids(p, project, &ids)?;
+    blocks.retain(|b| !silent.contains(&b.id));
+    let keys = selected_keys(p, project, &blocks.iter().map(|b| b.id.as_str()).collect())?;
+    let problems = blocks.iter()
         .filter_map(|b| {
-            let key = keys.get(&b.id).cloned().unwrap_or_default();
-            match sp::status(b, &key) {
+            match sp::status_for(project, b, &keys[&b.id]) {
                 "skipped" => None,
                 "ready" => {
                     let take = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n));
@@ -288,7 +307,8 @@ pub fn export_check(p: &SpeechPaths, pid: &str, project: &SpeechProject) -> Vec<
                 state => Some(json!({ "block": b.id, "state": state })),
             }
         })
-        .collect()
+        .collect();
+    Ok((blocks, problems))
 }
 
 /// Share of checked takes that passed for each colour of the project's light: green from the first, amber from the second.
@@ -298,19 +318,29 @@ pub const LIGHT_AMBER: f64 = 0.8;
 /// How the voiced blocks sound by the check of their takes: how many passed, failed and are not checked by recognition,
 /// the light of the project, and the takes that failed, the worst first, with what was expected and what was heard.
 pub fn quality(p: &SpeechPaths, project: &SpeechProject) -> Value {
-    let keys = keys(p, project);
+    let selection = output_silence(p, project).and_then(|silent| keys_checked(p, project).map(|keys| (silent, keys)));
+    let (silent, keys) = match selection {
+        Ok(selection) => selection,
+        Err(error) => {
+            let total = project.blocks().filter(|b| !b.hidden && !sp::silent_for(project, b)).count();
+            return json!({
+                "dictionary_error": error, "total": total, "ready": 0, "checked": 0, "passed": 0, "failed": 0,
+                "unchecked": [], "light": "none", "green": LIGHT_GREEN, "amber": LIGHT_AMBER, "worst": [],
+            });
+        }
+    };
     let (mut total, mut ready, mut passed) = (0usize, 0usize, 0usize);
     let mut failed: Vec<(usize, f64, Value)> = Vec::new();
     let mut unchecked: Vec<String> = Vec::new();
     for ch in &project.chapters {
-        for b in &ch.blocks {
-            let key = keys.get(&b.id).cloned().unwrap_or_default();
-            let state = sp::status(b, &key);
+        for b in ch.blocks.iter().filter(|b| !silent.contains(&b.id)) {
+            let key = &keys[&b.id];
+            let state = sp::status_for(project, b, key);
             if state == "skipped" {
                 continue;
             }
             total += 1;
-            let Some(take) = voiced(b, state, &key) else { continue };
+            let Some(take) = voiced(b, state, key) else { continue };
             ready += 1;
             // the person's ear outranks the check: a take they approved passes whatever it found
             if b.review == "approved" {
@@ -355,5 +385,159 @@ fn voiced<'a>(b: &'a sp::Block, state: &str, key: &str) -> Option<&'a sp::Take> 
         "ready" => Some(take),
         "failed" if take.key == key && take.qc.is_some() => Some(take),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod silent_output_tests {
+    use super::*;
+    use crate::text::pron_dict::{self, Entry};
+    use std::fs;
+
+    fn paths(root: &Path) -> SpeechPaths {
+        SpeechPaths {
+            repo_root: root.into(), workspace: root.join("workspace"),
+            voices_dir: root.join("voices"), models_root: root.join("models"),
+        }
+    }
+
+    fn options() -> ExportOpts {
+        ExportOpts {
+            format: "wav".into(), chapter: None, per_block: false, part_minutes: None, per_chapter: false,
+            stems: false, allow_duration: false, allow_unvoiced: false, quality: Default::default(),
+        }
+    }
+
+    fn book(p: &SpeechPaths, pid: &str) -> SpeechProject {
+        let mut project = sp::from_marked_text("Book", "# One\nHello.\n\n(тихо) [pause 2s]\n\nGood night.\n# Two\nQuiet\n# Three\n(громкий голос)", "N");
+        project.settings.engine = crate::engines::models::DRAMA_TTS.into();
+        project.dictionary.push(Entry { id: "silent".into(), find: "Quiet".into(), say: "(whispering)".into(), ..Default::default() });
+        let keys = keys_checked(p, &project).unwrap();
+        let dir = takes_dir(p, pid);
+        fs::create_dir_all(&dir).unwrap();
+        for b in project.chapters.iter_mut().flat_map(|ch| &mut ch.blocks) {
+            if b.text == "Quiet" {
+                continue;
+            }
+            let file = format!("{}.wav", b.id);
+            if b.text.starts_with("(тихо)") {
+                b.pause_ms = Some(9000);
+                b.cut_previous = true;
+            } else {
+                fs::write(dir.join(&file), b"audio").unwrap();
+            }
+            b.active = Some(1);
+            b.takes.push(Take {
+                n: 1, key: keys[&b.id].clone(), text: b.text.clone(), file, duration: 1.0, tidy: Some(1.0), bytes: 5,
+                ..Default::default()
+            });
+        }
+        project
+    }
+
+    #[test]
+    fn silent_chapters_and_lines_leave_timing_and_export_order_unchanged() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let pid = sp::new_id();
+        let mut project = book(&p, &pid);
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        let silent = [project.chapters[0].blocks[1].id.clone(), project.chapters[1].blocks[0].id.clone()];
+        assert_eq!(check_ready(&p, &pid, Some(&silent), &|_| panic!("unexpected QC")).unwrap(), json!({"checked":0,"failed":[]}));
+        assert!(lint(&p, &project).iter().all(|issue| !silent.iter().any(|id| issue["block"] == *id)));
+        let rows = timeline_for(&p, &pid, &project).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1]["start"], 1.3);
+        assert_eq!(rows[2]["start"], 4.3);
+        let report = quality(&p, &project);
+        assert_eq!(report["total"], 3);
+        assert_eq!(report["ready"], 3);
+        assert_eq!(report["unchecked"].as_array().unwrap().len(), 3);
+        assert!(export_check(&p, &pid, &project).is_empty());
+        let selected = |project: &SpeechProject, opts: &ExportOpts| {
+            let (blocks, skipped) = export_blocks(&p, &pid, project, opts).unwrap();
+            assert_eq!(skipped, 0);
+            blocks.iter().map(|b| b.text.clone()).collect::<Vec<_>>()
+        };
+        let opts = ExportOpts { per_chapter: true, ..options() };
+        let spoken = selected(&project, &opts);
+        assert_eq!(spoken, ["Hello.", "Good night.", "(громкий голос)"]);
+        let clips = ExportOpts { per_block: true, chapter: Some(project.chapters[0].id.clone()), ..options() };
+        assert_eq!(selected(&project, &clips), spoken[..2]);
+        let empty = ExportOpts { chapter: Some(project.chapters[1].id.clone()), ..options() };
+        assert_eq!(export(&p, &pid, &empty, &|_| panic!("unexpected encoding")).unwrap_err(), t!("speech-export-empty"));
+        project.chapters.remove(1);
+        project.chapters[0].blocks.remove(1);
+        assert_eq!(timeline_for(&p, &pid, &project).unwrap(), rows);
+        assert_eq!(quality(&p, &project), report);
+        assert_eq!(selected(&project, &opts), spoken);
+    }
+
+    #[test]
+    fn empty_output_and_broken_dictionary_stop_before_writing() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let pid = sp::new_id();
+        let mut project = sp::from_lines("Book", "(тихо)\n（小声）\nHidden", "N");
+        project.settings.engine = crate::engines::models::DRAMA_TTS.into();
+        project.chapters[0].blocks[2].hidden = true;
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        let dir = p.workspace.join(&pid).join("exports");
+        let progress = |_| panic!("unexpected job");
+        assert_eq!(quality(&p, &project)["total"], 0);
+        assert!(timeline_for(&p, &pid, &project).unwrap().is_empty());
+        assert!(lint(&p, &project).is_empty());
+        assert_eq!(check_ready(&p, &pid, None, &progress).unwrap()["checked"], 0);
+        for per_block in [true, false] {
+            let opts = ExportOpts { per_block, allow_unvoiced: true, ..options() };
+            assert_eq!(export(&p, &pid, &opts, &progress).unwrap_err(), t!("speech-export-empty"));
+        }
+        assert!(!dir.exists());
+        project.chapters[0].blocks[0].text.clear();
+        assert_eq!(lint(&p, &project)[0]["kind"], "empty");
+        project.chapters[0].blocks[2].hidden = false;
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Book.wav"), b"previous").unwrap();
+        pron_dict::save_global(&p.repo_root, &[]).unwrap();
+        let path = pron_dict::global_path(&p.repo_root);
+        fs::write(&path, "{").unwrap();
+        let error = timeline_for(&p, &pid, &project).unwrap_err();
+        assert!(error.contains(&path.display().to_string()));
+        assert_eq!(quality(&p, &project)["dictionary_error"], error);
+        assert_eq!(quality(&p, &project)["total"], 1);
+        assert_eq!(export_check(&p, &pid, &project)[0]["detail"], error);
+        assert_eq!(check_ready(&p, &pid, None, &progress).unwrap_err(), error);
+        let opts = ExportOpts { allow_unvoiced: true, ..options() };
+        assert_eq!(export(&p, &pid, &opts, &progress).unwrap_err(), error);
+        assert_eq!(fs::read(dir.join("Book.wav")).unwrap(), b"previous");
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn approval_keeps_audio_but_does_not_hide_file_problems() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let pid = sp::new_id();
+        let mut project = book(&p, &pid);
+        let b = &mut project.chapters[0].blocks[0];
+        b.text = "(тихо)".into();
+        b.review = "approved".into();
+        b.takes[0].source = "own".into();
+        let file = takes_dir(&p, &pid).join(&b.takes[0].file);
+        assert_eq!(quality(&p, &project)["passed"], 1);
+        assert_eq!(export_blocks(&p, &pid, &project, &options()).unwrap().0.len(), 3);
+        fs::write(&file, b"modified").unwrap();
+        assert_eq!(export_check(&p, &pid, &project)[0]["state"], "modified");
+        fs::remove_file(file).unwrap();
+        assert_eq!(export_check(&p, &pid, &project)[0]["state"], "missing");
+        project.chapters[0].blocks[2].text = "Changed.".into();
+        assert_eq!(export_check(&p, &pid, &project)[1]["state"], "stale");
+        assert!(export_blocks(&p, &pid, &project, &options()).is_err());
+        let partial = ExportOpts { allow_unvoiced: true, ..options() };
+        let (blocks, skipped) = export_blocks(&p, &pid, &project, &partial).unwrap();
+        assert_eq!((blocks.len(), skipped), (1, 2));
+        project.chapters[0].blocks[0].hidden = true;
+        assert_eq!(export_blocks(&p, &pid, &project, &partial).unwrap().1, 1);
     }
 }

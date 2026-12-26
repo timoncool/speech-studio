@@ -19,13 +19,8 @@ pub struct ExportOpts {
     pub quality: crate::audio::media::Quality,
 }
 
-/// Склеить проект в файл `exports/<имя>.<формат>`.
-pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(Value)) -> Result<Value, String> {
-    if !crate::audio::media::EXPORT_FORMATS.contains(&opts.format.as_str()) {
-        return Err(t!("media-bad-format", format = opts.format.clone()));
-    }
-    let project = crate::speech::load(&p.workspace, pid)?;
-    let check = export_check(p, pid, &project);
+fn export_blocks<'a>(p: &SpeechPaths, pid: &str, project: &'a SpeechProject, opts: &ExportOpts) -> Result<(Vec<&'a Block>, usize), String> {
+    let (mut blocks, check) = export_selection(p, pid, project, opts.chapter.as_deref())?;
     // allow_unvoiced lets the done part export: a block with no usable take (not voiced, failed, or its take file
     // gone) is left out of the file and counted; "duration" (a take that is there but too long) is allow_duration's.
     let skip_unvoiced: std::collections::HashSet<String> = if opts.allow_unvoiced {
@@ -45,16 +40,20 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
     if !problems.is_empty() {
         return Err(t!("speech-export-not-ready", count = problems.len() as i64));
     }
-    let blocks: Vec<&Block> = project
-        .chapters
-        .iter()
-        .filter(|c| opts.chapter.as_ref().is_none_or(|id| &c.id == id))
-        .flat_map(|c| c.blocks.iter())
-        .filter(|b| !b.hidden && !sp::says_nothing(&b.text) && !skip_unvoiced.contains(&b.id))
-        .collect();
+    blocks.retain(|b| !skip_unvoiced.contains(&b.id));
     if blocks.is_empty() {
         return Err(t!("speech-export-empty"));
     }
+    Ok((blocks, skip_unvoiced.len()))
+}
+
+/// Склеить проект в файл `exports/<имя>.<формат>`.
+pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(Value)) -> Result<Value, String> {
+    if !crate::audio::media::EXPORT_FORMATS.contains(&opts.format.as_str()) {
+        return Err(t!("media-bad-format", format = opts.format.clone()));
+    }
+    let project = crate::speech::load(&p.workspace, pid)?;
+    let (blocks, skipped) = export_blocks(p, pid, &project, opts)?;
     let dir = p.workspace.join(pid);
     let work = tempfile::Builder::new().prefix("export-").tempdir_in(&dir).map_err(|e| e.to_string())?;
     if opts.per_block {
@@ -407,7 +406,7 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
     let manifest = format!("{base}.sha256");
     std::fs::write(exports.join(&manifest), sha256_manifest(&exports, &built)?).map_err(|e| format!("{manifest}: {e}"))?;
     let first = outputs.first().cloned().unwrap_or(Value::Null);
-    Ok(json!({ "manifest": manifest, "stems": stems_zip, "table": first["table"], "file": first["file"], "subtitles": first["subtitles"], "subtitle_files": first["subtitle_files"], "timings": first["timings"], "player": first["player"], "recipe": first["recipe"], "chapters": first["chapters"], "path": first["path"], "parts": if outputs.len() > 1 { Value::Array(outputs) } else { Value::Null }, "tag_problems": tag_problems, "acx": acx_report, "duration": total, "marks": marks, "skipped": skip_unvoiced.len(), "lufs_before": levelled.map(|l| l.before), "lufs": levelled.map(|l| l.after) }))
+    Ok(json!({ "manifest": manifest, "stems": stems_zip, "table": first["table"], "file": first["file"], "subtitles": first["subtitles"], "subtitle_files": first["subtitle_files"], "timings": first["timings"], "player": first["player"], "recipe": first["recipe"], "chapters": first["chapters"], "path": first["path"], "parts": if outputs.len() > 1 { Value::Array(outputs) } else { Value::Null }, "tag_problems": tag_problems, "acx": acx_report, "duration": total, "marks": marks, "skipped": skipped, "lufs_before": levelled.map(|l| l.before), "lufs": levelled.map(|l| l.after) }))
 }
 
 /// How a block was voiced: the take in the file and what made it, to make it again.

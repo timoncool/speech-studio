@@ -48,17 +48,29 @@ pub fn paths(st: &AppState) -> SpeechPaths {
 /// Окно получает проект без словаря: он бывает в сотню тысяч записей и грузится отдельно, когда открыт. Ключи блоков
 /// при этом считаются по полному словарю, иначе готовые дубли выглядели бы устаревшими.
 fn shown(p: &SpeechPaths, project: &SpeechProject) -> Value {
+    let silent = speech_jobs::output_silence(p, project);
     let keys = speech_jobs::keys_cached(p, project);
     let mut thin = project.clone();
     thin.dictionary = Vec::new();
-    sp::with_status(&thin, &keys)
+    let mut value = sp::with_status(&thin, &keys);
+    match silent {
+        Ok(ids) => {
+            for id in ids {
+                let status = &mut value["status"][&id];
+                status["state"] = json!("skipped");
+                status.as_object_mut().expect("block status").remove("fit");
+            }
+        }
+        Err(error) => value["dictionary_error"] = json!(error),
+    }
+    value
 }
 
-fn read_snapshot(
+fn read_snapshot<T>(
     workspace: &Path,
     pid: &str,
-    render: impl FnOnce(Value, std::fs::Metadata) -> Result<Option<Value>, String>,
-) -> Result<Option<Value>, String> {
+    render: impl FnOnce(Value, std::fs::Metadata) -> Result<Option<T>, String>,
+) -> Result<Option<T>, String> {
     with_project_lock(workspace, pid, || {
         let dir = workspace.join(pid);
         let before = project_revision_at(&dir)?;
@@ -86,7 +98,7 @@ fn read_snapshot(
 
 /// Карточка проекта для списка: вид, имя, время, число блоков и готовых.
 fn summary(p: &SpeechPaths, pid: &str) -> Result<Option<Value>, String> {
-    read_snapshot(&p.workspace, pid, |v, metadata| {
+    let snapshot = read_snapshot(&p.workspace, pid, |v, metadata| {
         let modified = metadata.modified().map_err(|e| e.to_string())?;
         let mtime = modified.duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs();
         let kind = v.get("kind").and_then(Value::as_str).unwrap_or("").to_string();
@@ -97,13 +109,7 @@ fn summary(p: &SpeechPaths, pid: &str) -> Result<Option<Value>, String> {
             if let Err(e) = crate::speech::attach_dictionary(&p.workspace, pid, &mut project) {
                 card["dictionary_error"] = json!(e);
             }
-            let keys = speech_jobs::keys_cached(p, &project);
-            let total = project.blocks().filter(|b| !b.hidden && !sp::says_nothing(&b.text)).count();
-            let ready = project.blocks().filter(|b| sp::status(b, keys.get(&b.id).map(String::as_str).unwrap_or("")) == "ready").count();
-            card["name"] = json!(project.name);
-            card["created"] = json!(project.created);
-            card["blocks"] = json!(total);
-            card["ready"] = json!(ready);
+            return Ok(Some((card, Some(project))));
         } else if kind == crate::listening::KIND {
             let project: crate::listening::ListenProject = serde_json::from_value(v).map_err(|e| e.to_string())?;
             if let Value::Object(extra) = crate::listening::summary(&project) {
@@ -112,8 +118,34 @@ fn summary(p: &SpeechPaths, pid: &str) -> Result<Option<Value>, String> {
         } else {
             return Ok(None);
         }
-        Ok(Some(card))
-    })
+        Ok(Some((card, None)))
+    })?;
+    let Some((mut card, project)) = snapshot else { return Ok(None) };
+    if let Some(project) = project {
+        card["name"] = json!(project.name);
+        card["created"] = json!(project.created);
+        let silent = if card.get("dictionary_error").is_some() {
+            None
+        } else {
+            match speech_jobs::output_silence(p, &project) {
+                Ok(ids) => Some(ids),
+                Err(error) => {
+                    card["dictionary_error"] = json!(error);
+                    None
+                }
+            }
+        };
+        let (total, ready) = if let Some(silent) = silent {
+            let keys = speech_jobs::keys_cached(p, &project);
+            let ready = project.blocks().filter(|b| !silent.contains(&b.id) && sp::status_for(&project, b, &keys[&b.id]) == "ready").count();
+            (project.blocks().count() - silent.len(), ready)
+        } else {
+            (project.blocks().filter(|b| !b.hidden && !sp::silent_for(&project, b)).count(), 0)
+        };
+        card["blocks"] = json!(total);
+        card["ready"] = json!(ready);
+    }
+    Ok(Some(card))
 }
 
 /// GET /projects — проекты Speech и Listening, новые первыми.
@@ -166,12 +198,12 @@ pub async fn get(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Res
     let res = joined(tokio::task::spawn_blocking(move || {
         read_snapshot(&p.workspace, &id, |v, _| {
             if v.get("kind").and_then(Value::as_str) != Some(sp::KIND) {
-                return Ok(Some(v));
+                return Ok(Some((v, None)));
             }
             let mut project: SpeechProject = serde_json::from_value(v).map_err(|e| e.to_string())?;
             crate::speech::attach_dictionary(&p.workspace, &id, &mut project)?;
-            Ok(Some(shown(&p, &project)))
-        })
+            Ok(Some((Value::Null, Some(project))))
+        }).map(|snapshot| snapshot.map(|(raw, project)| project.map_or(raw, |project| shown(&p, &project))))
     })
     .await);
     match res {
@@ -204,8 +236,8 @@ pub async fn put(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(b
             sp::reset_moved_checks(&mut project, was);
             project.kind = sp::KIND.into();
             *was = project;
-            shown(&p, was)
-        })
+            was.clone()
+        }).map(|project| shown(&p, &project))
     }))
     .await);
     match res {
@@ -394,6 +426,63 @@ pub async fn history(State(st): State<AppState>, axum::extract::Query(q): axum::
 mod summary_tests {
     use super::*;
     use crate::text::pron_dict::Entry;
+
+    #[tokio::test]
+    async fn card_and_window_match_quality_and_export_with_both_dictionaries() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(&AppState::new(root.path()));
+        let pid = sp::new_id();
+        let mut project = sp::from_lines("Book", "Hello.\n(тихо)\nLocal\nGlobal\nHidden", "N");
+        project.settings.engine = crate::engines::models::DRAMA_TTS.into();
+        project.settings.timeline = true;
+        project.chapters[0].blocks[4].hidden = true;
+        for (i, b) in project.chapters[0].blocks.iter_mut().enumerate() {
+            b.start = Some(i as f64);
+            b.end = Some(i as f64 + 1.0);
+        }
+        let rule = |word: &str| Entry { id: word.into(), find: word.into(), say: "(whispering)".into(), ..Default::default() };
+        project.dictionary.push(rule("Local"));
+        crate::text::pron_dict::save_global(&p.repo_root, &[rule("Global")]).unwrap();
+        let keys = speech_jobs::keys_checked(&p, &project).unwrap();
+        let b = &mut project.chapters[0].blocks[0];
+        let id = b.id.clone();
+        b.active = Some(1);
+        b.takes.push(sp::Take {
+            n: 1, file: "one.wav".into(), key: keys[&id].clone(), duration: 1.0, text: b.text.clone(),
+            spoken_text: Some("Hello.".into()), spoken_lang: Some("en".into()), ..Default::default()
+        });
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        let dir = speech_jobs::takes_dir(&p, &pid);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("one.wav"), b"audio").unwrap();
+        let loaded = crate::speech::load(&p.workspace, &pid).unwrap();
+        let card = summary(&p, &pid).unwrap().unwrap();
+        let window = shown(&p, &loaded);
+        let qc = speech_jobs::quality(&p, &loaded);
+        assert_eq!(window["dictionary"], json!([]));
+        assert_eq!(window["status"][&id]["state"], "ready");
+        assert!(window["status"][&id]["fit"].is_string());
+        for b in loaded.blocks().skip(1) {
+            assert_eq!(window["status"][&b.id], json!({"state":"skipped","key":keys[&b.id]}));
+        }
+        assert_eq!(card["blocks"], 1);
+        assert_eq!(card["ready"], 1);
+        assert_eq!(qc["total"], card["blocks"]);
+        assert_eq!(qc["ready"], card["ready"]);
+        assert_eq!(qc["unchecked"], json!([id]));
+        assert_eq!(speech_jobs::timeline_for(&p, &pid, &loaded).unwrap().len(), 1);
+        assert!(speech_jobs::export_check(&p, &pid, &loaded).is_empty());
+        assert_eq!(crate::speech::load(&p.workspace, &pid).unwrap(), loaded);
+
+        let path = crate::text::pron_dict::global_path(&p.repo_root);
+        std::fs::write(&path, "{").unwrap();
+        let broken = summary(&p, &pid).unwrap().unwrap();
+        assert_eq!(broken["name"], "Book");
+        assert_eq!(broken["ready"], 0);
+        assert!(broken["blocks"].as_u64().unwrap() > 0);
+        assert!(broken["dictionary_error"].as_str().unwrap().contains(&path.display().to_string()));
+        assert_eq!(shown(&p, &loaded)["dictionary_error"], broken["dictionary_error"]);
+    }
 
     #[tokio::test]
     async fn a_listening_save_between_document_and_metadata_invalidates_the_snapshot() {

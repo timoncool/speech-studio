@@ -27,7 +27,7 @@ fn voice_norm(project: &SpeechProject, voice: Option<&str>) -> crate::audio::fla
     for b in project.blocks() {
         let same = project.voice_of(b).as_deref() == voice;
         for (t, q, syl) in b.takes.iter().filter_map(|t| {
-            t.qc.as_ref().map(|q| (t, q, q.syllables.unwrap_or_else(|| crate::audio::flags::syllables(&t.text))))
+            t.qc.as_ref().map(|q| (t, q, q.syllables.unwrap_or_else(|| crate::audio::flags::syllables(t.spoken_text.as_deref().unwrap_or(&t.text)))))
         }) {
             if let Some(s) = q.speech_secs.filter(|_| syl >= 6) {
                 // the recorded speech length counted the pauses the text wrote inside the take, while the syllables of
@@ -69,8 +69,8 @@ fn marked(qc: Option<crate::audio::qc::Check>, flawed: &[String]) -> Option<crat
 }
 
 /// How much the speed `b` is asked at stretches its speech (`tts_host::pace_of`); 1 when its engine reads no speed.
-fn asked_pace(project: &SpeechProject, b: &Block) -> f64 {
-    let speeds = crate::engines::get(project.engine_of(b)).is_some_and(|m| m.params.iter().any(|s| s.key == "speed"));
+fn asked_pace(project: &SpeechProject, b: &Block, take: &Take) -> f64 {
+    let speeds = crate::engines::get(take_engine(project, b, take)).is_some_and(|m| m.params.iter().any(|s| s.key == "speed"));
     if speeds { tts_host::pace_of(project.params_of(b).speed) } else { 1.0 }
 }
 
@@ -273,28 +273,20 @@ fn sound_flags(
 /// so it does not leave their language to be guessed from the sound: a Russian phrase in a voice with an accent was
 /// heard as Ukrainian and failed the check. «auto» stays for a text the rules name no language for.
 fn take_language(project: &SpeechProject, b: &Block) -> String {
-    Some(crate::text::prep::block_lang(&b.text, project.lang_of(b))).filter(|l| !l.is_empty()).unwrap_or_else(|| "auto".into())
+    check_language(&b.text, project.lang_of(b))
 }
 
-/// The text a cloud provider is given: the visible words of every spoken piece of the prepared text, pauses left out.
-/// The dictionary rules are already applied in `prepared.text`, so the QC reference and the heuristic counts speak the
-/// same words the provider was asked for.
-fn cloud_visible(prepared: &crate::text::prep::Prepared) -> String {
-    stx::pieces(&prepared.text)
-        .into_iter()
-        .filter_map(|piece| match piece {
-            Piece::Say(text) => {
-                let say = stx::visible(&text);
-                (!say.trim().is_empty()).then_some(say)
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+fn check_language(text: &str, lang: &str) -> String {
+    Some(crate::text::prep::block_lang(text, lang)).filter(|l| !l.is_empty()).unwrap_or_else(|| "auto".into())
+}
+
+fn recorded_language(project: &SpeechProject, b: &Block, take: &Take) -> String {
+    take.spoken_lang.clone().unwrap_or_else(|| check_language(&take.text, project.lang_of(b)))
 }
 
 /// `preparation::prepare` с адаптером, который выбрал вызывающий: `speech_engines::prepare` адаптер принимает
 /// только свой, а проверке нужен `check_adapter` (без знака ударения), а облаку — `adapter` (без тегов движков).
+#[cfg(test)]
 fn prepare_with(text: &str, o: &preparation::Opts, adapter: crate::text::adapter::Adapter) -> Result<crate::text::prep::Prepared, String> {
     let mut draft = crate::text::prep::prepare(
         text,
@@ -346,6 +338,7 @@ fn projection_mismatch_needs_whole(projected: &[String], whole: &str, edits: &[c
 /// The text the engine is given for a block (`text` is the block's text or the text a take was made from): markup, the
 /// direction in square brackets and speaker labels the engine does not read are not part of it. A recognition verdict
 /// compares the sound to these words, not to the written form, so notes beside the speech are not counted as missed.
+#[cfg(test)]
 fn engine_text_of(p: &SpeechPaths, project: &SpeechProject, b: &Block, text: &str) -> Result<String, String> {
     // the verdict compares words, where the stress mark and ё are levelled; the check must not fail on a machine where
     // RUAccent was removed since the take was voiced, so it prepares the text without the stress model
@@ -354,6 +347,7 @@ fn engine_text_of(p: &SpeechPaths, project: &SpeechProject, b: &Block, text: &st
 
 /// The words the check compares the sound against: the engine's projection, but a stress mark the engine would read as an
 /// acute is dropped instead of written as one — recognition never hears it, whatever language the block names.
+#[cfg(test)]
 fn checked_text_of(p: &SpeechPaths, project: &SpeechProject, b: &Block, text: &str, stress: bool) -> Result<String, String> {
     let entries = dictionary(p, project);
     prepare_with(text, &prep_opts(p, project, project.lang_of(b), project.engine_of(b), project.voice_of(b).as_deref(), &entries, stress), stx::check_adapter(project.engine_of(b)))
@@ -380,6 +374,21 @@ struct CheckSpec<'a> {
     pace: f64,
     want: &'a [String],
     norm: crate::audio::flags::Norm,
+}
+
+impl<'a> CheckSpec<'a> {
+    fn for_take(project: &'a SpeechProject, b: &Block, take: &Take, words: &'a str, lang: &'a str, norm: crate::audio::flags::Norm) -> Self {
+        let qc = &project.settings.qc;
+        Self {
+            spoken: words,
+            expected: words,
+            lang,
+            strictness: &qc.strictness,
+            pace: asked_pace(project, b, take),
+            want: &qc.heuristics,
+            norm,
+        }
+    }
 }
 
 fn judge_input(
@@ -488,6 +497,7 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
         None
     };
     let project = &project_at_check;
+    let legacy_entries = std::cell::OnceCell::new();
     let mut refs: BTreeMap<String, Vec<f32>> = BTreeMap::new();
     let mut failed = Vec::new();
     let blocks: Vec<_> = made.iter().enumerate().collect();
@@ -501,7 +511,6 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
         let mut files = Vec::new();
         for &(i, (id, takes)) in batch {
             let Some(b) = project.blocks().find(|b| &b.id == id) else { continue };
-            let lang = take_language(project, b);
             let voice = project.voice_of(b).filter(|v| preset_of(project.engine_of(b), Some(v)).is_none());
             let mut group = Vec::new();
             for take in judged_takes(b, takes, &current_keys[id]) {
@@ -509,12 +518,12 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
                 let needed = measures_sound(&want, asr_on) || (sim_on && voice.is_some() && take.source != "own");
                 let input = CheckInput::prepare(take, takes_dir(p, pid).join(&take.file), needed, decode_for_check)?;
                 if asr_on {
-                    files.push((input.file.clone(), lang.clone(), id.clone()));
+                    files.push((input.file.clone(), recorded_language(project, b, take), id.clone()));
                 }
                 group.push(input);
             }
             if !group.is_empty() {
-                inputs.push((i, b, lang, voice, group));
+                inputs.push((i, b, voice, group));
             }
         }
         crate::jobs::check_cancelled()?;
@@ -523,7 +532,7 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
         } else {
             crate::app::recognition::transcribe_many(&p.repo_root, &p.models_root, &files)?
         };
-        for (i, b, lang, voice, group) in inputs {
+        for (i, b, voice, group) in inputs {
             crate::jobs::check_cancelled()?;
             let id = &b.id;
             progress(json!({ "type": "progress", "stage": "speech_qc", "msg": t!("speech-qc-block", n = (i + 1) as i64, total = made.len() as i64), "pct": (i * 100 / made.len().max(1)) as i64 }));
@@ -547,11 +556,20 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
                 } else {
                     None
                 };
-                let spoken = if measures_sound(&want, asr_on) { engine_text_of(p, project, b, &input.take.text)? } else { String::new() };
-                let expected = if asr_on { engine_text_of(p, project, b, &b.text)? } else { String::new() };
+                let lang = recorded_language(project, b, input.take);
+                let spoken = if !measures_sound(&want, asr_on) {
+                    String::new()
+                } else {
+                    let entries = if input.take.spoken_text.is_none() {
+                        legacy_entries.get_or_init(|| dictionary(p, project)).as_slice()
+                    } else {
+                        &[]
+                    };
+                    take_transcript(p, project, b, input.take, entries)?
+                };
                 let check = judge_input(
                     input,
-                    CheckSpec { spoken: &spoken, expected: &expected, lang: &lang, strictness: &settings.qc.strictness, pace: asked_pace(project, b), want: &want, norm },
+                    CheckSpec::for_take(project, b, input.take, &spoken, &lang, norm),
                     primary,
                     |file| non_speech(p, file),
                     |file| {
@@ -611,6 +629,175 @@ fn save_checks(
         check_cancelled()?;
         Ok(!best.1.ok())
     })
+}
+
+#[cfg(test)]
+mod projection_tests {
+    use super::*;
+    use crate::engines::{models::DRAMA_TTS, qwen_tts};
+    use crate::speech::take_fix::Edit;
+    use crate::text::pron_dict::Entry;
+
+    fn paths(root: &Path) -> SpeechPaths {
+        SpeechPaths {
+            repo_root: root.into(), workspace: root.join("workspace"),
+            voices_dir: root.join("voices"), models_root: root.join("models"),
+        }
+    }
+
+    fn attempt(prepared: &str, lang: &str, engine: &str, limit: usize) -> (Vec<String>, String) {
+        let mut sent = Vec::new();
+        let mut words = RequestWords::default();
+        for piece in stx::pieces(prepared) {
+            let Piece::Say(text) = piece else { continue };
+            if crate::engines::is_cloud(engine) {
+                let say = cloud_say(&text, lang, engine);
+                if !say.is_empty() {
+                    words.push(&say);
+                    sent.push(say);
+                }
+            } else {
+                for (phrase, _) in local_phrases(&text, lang, engine, limit).0 {
+                    words.push(&phrase);
+                    sent.push(phrase);
+                }
+            }
+        }
+        (sent, words.finish(prepared, lang, engine))
+    }
+
+    #[test]
+    fn requests_and_retry_keep_only_words_from_one_attempt() {
+        for (engine, lang, text, expected) in [
+            (DRAMA_TTS, "zh", "（小声）你好 [pause 100ms] 世界", "你好 世界"),
+            (DRAMA_TTS, "en", "[laughs] <whisper>Hello</whisper> (whispering) there.", "Hello there."),
+            (DRAMA_TTS, "ru", "(ти<|emotion:awe|>хо)", "(тихо)"),
+            (DRAMA_TTS, "ru", "(тихо) [pause 2s] [laughs]", ""),
+            ("higgs", "en", "<|emotion:awe|>Hello (with a smirk).", "Hello (with a smirk)."),
+            ("openrouter", "en", "[speaking softly] <|emotion:awe|>Hello [pause 1s] there.", "Hello there."),
+            (qwen_tts::ENGINE, "en", "c+at [rate:1.2] the cat", "cat the cat"),
+            (qwen_tts::ENGINE_STRESS, "en", "c+at [rate:1.2] the cat", "cat the cat"),
+        ] {
+            let (sent, words) = attempt(text, lang, engine, 200);
+            assert_eq!(words, expected, "{engine}: {sent:?}");
+            assert_eq!(words, projected_words(text, lang, engine));
+            if engine == qwen_tts::ENGINE_STRESS {
+                assert_eq!(sent, ["ca\u{301}t", "the cat"]);
+            }
+            if engine == "openrouter" {
+                assert_eq!(sent, ["Hello", "there."]);
+            }
+        }
+        let text = "Dr. Green goes home. Good night.";
+        let (sent, first) = attempt(text, "en", DRAMA_TTS, 10);
+        assert!(sent.len() >= 3);
+        assert_eq!(sent.join(" "), text);
+        let (_, retry) = attempt(text, "en", DRAMA_TTS, 10);
+        assert_eq!(first, retry);
+        assert_eq!(retry, text);
+    }
+
+    #[test]
+    fn saved_words_drive_the_verdict_and_continuation_even_after_edits() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let text = "Кот (тихо) [pause 200ms] (2020). [rate:1.2] Доброй ночи.";
+        let mut project = sp::from_lines("Book", text, "N");
+        project.settings.engine = DRAMA_TTS.into();
+        project.settings.lang = "ru".into();
+        project.settings.auto_stress = false;
+        project.settings.qc.heuristics.clear();
+        project.dictionary.push(Entry { id: "cat".into(), find: "Кот".into(), say: "Котик".into(), ..Default::default() });
+        let prepared = prepared_text_of(&p, &project, &project.chapters[0].blocks[0], text, false).unwrap();
+        let (sent, words) = attempt(&prepared.text, "ru", DRAMA_TTS, 100);
+        assert_eq!(words, "Котик (две тысячи двадцать). Доброй ночи.");
+        assert_eq!(sent.join(" "), words);
+        let take = Take {
+            n: 1, engine: DRAMA_TTS.into(), voice: "Anna".into(), text: text.into(), direction: "whisper".into(),
+            key: "old".into(), spoken_text: Some(words.clone()), spoken_lang: Some("ru".into()),
+            duration: 2.0, qc: Some(Default::default()), ..Default::default()
+        };
+        let take: Take = serde_json::from_slice(&serde_json::to_vec(&take).unwrap()).unwrap();
+        assert_eq!(take.text, text);
+        project.settings.lang = "en".into();
+        project.settings.engine = "higgs".into();
+        project.settings.voice = Some("Vera".into());
+        project.dictionary[0].say = "Тигр".into();
+        let b = &mut project.chapters[0].blocks[0];
+        b.text = "Other words.".into();
+        b.takes.push(take);
+        let b = &project.chapters[0].blocks[0];
+        let take = &b.takes[0];
+        assert_eq!(judged_takes(b, &[1], "new").count(), 0);
+        assert!(take.qc.is_some());
+        let said = take_transcript(&p, &project, b, take, &project.dictionary).unwrap();
+        assert_eq!(said, words);
+        let lang = recorded_language(&project, b, take);
+        assert_eq!(lang, "ru");
+        let spec = CheckSpec::for_take(&project, b, take, &said, &lang, Default::default());
+        assert_eq!(spec.spoken, words);
+        assert_eq!(spec.expected, words);
+        let path = root.path().join("take.wav");
+        crate::audio::wavio::write_mono_f32(&path, &vec![0.3; 2 * SR as usize], SR).unwrap();
+        let input = CheckInput::prepare(take, path, true, |file| crate::audio::wavio::read_mono_f32(file).map(|v| v.0)).unwrap();
+        let heard = crate::app::recognition::Heard { text: words.clone(), words: Vec::new() };
+        let check = judge_input(&input, spec, Some(&heard), |_| Ok(false), |_| unreachable!(), |_| unreachable!(), |_| Ok(None)).unwrap();
+        assert_eq!(check.wer, 0.0);
+        assert_eq!(check.syllables, Some(crate::audio::flags::syllables(&words)));
+        assert_eq!(checked_pauses(take, &take.text).inserted_s, 0.2);
+    }
+
+    #[test]
+    fn absent_and_empty_transcripts_are_distinct_and_fragments_are_not_whole_takes() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let project = SpeechProject::default();
+        let b = Block { voice: Some("Other".into()), text: "Edited.".into(), ..Default::default() };
+        let entries = [Entry { id: "rule".into(), find: "Кот".into(), voice: "Anna".into(), say: "Котик".into(), ..Default::default() }];
+        let mut old: Take = serde_json::from_value(json!({"engine": "drama3", "voice": "Anna", "text": "(тихо) Кот"})).unwrap();
+        assert!(serde_json::to_value(&old).unwrap().get("spoken_text").is_none());
+        assert_eq!(take_transcript(&p, &project, &b, &old, &entries).unwrap(), "Котик");
+        old.spoken_text = Some(String::new());
+        let mut saved: Take = serde_json::from_value(serde_json::to_value(&old).unwrap()).unwrap();
+        assert_eq!(take_transcript(&p, &project, &b, &saved, &entries).unwrap(), "");
+        let voiced = Take { spoken_text: Some("New".into()), spoken_lang: Some("en".into()), ..Default::default() };
+        fresh_synthesis(&mut saved, &voiced, false);
+        assert!(saved.spoken_text.is_none());
+        fresh_synthesis(&mut saved, &voiced, true);
+        assert_eq!(saved.spoken_text, voiced.spoken_text);
+        assert_eq!(saved.spoken_lang, voiced.spoken_lang);
+    }
+
+    #[test]
+    fn repair_keeps_source_slots_and_only_revoices_matching_projections() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let mut project = SpeechProject::default();
+        project.dictionary.push(Entry { id: "name".into(), find: "Alice".into(), say: "Maria".into(), ..Default::default() });
+        let b = Block { text: "A new script.".into(), ..Default::default() };
+        let mut old = Take {
+            text: "Hello.(with anger. Very upset) Alice. Good night. (whispering)".into(),
+            spoken_lang: Some("en".into()), engine: DRAMA_TTS.into(), duration: 1.8, ..Default::default()
+        };
+        let prepared = crate::text::prep::prepare(&old.text, &prep_opts(&p, &project, "en", DRAMA_TTS, None, &project.dictionary, false).rules());
+        old.spoken_text = Some(attempt(&prepared.prepared.text, "en", DRAMA_TTS, 100).1);
+        let mut qc = crate::audio::qc::Check {
+            text_checked: true, passed: false,
+            timed: vec![("hello".into(), 0.0, 0.3), ("maria".into(), 0.3, 0.7), ("good".into(), 0.8, 1.2), ("day".into(), 1.2, 1.6)],
+            ..Default::default()
+        };
+        let (plan, projected) = repair_plan(&p, &project, &b, &old, &qc).unwrap();
+        assert_eq!(projected, ["Hello. Maria.", "Good night.", ""]);
+        assert_eq!(plan.sentences[1], "Good night.");
+        assert!(matches!(plan.edits.as_slice(), [Edit::Revoice { sentence: 1, .. }]));
+        project.dictionary[0].say = "Mary".into();
+        assert!(repair_plan(&p, &project, &b, &old, &qc).unwrap().0.whole);
+        qc.passed = true;
+        old.duration = 5.0;
+        let (plan, _) = repair_plan(&p, &project, &b, &old, &qc).unwrap();
+        assert!(!plan.whole);
+        assert!(matches!(plan.edits.as_slice(), [Edit::Cut { .. }]));
+    }
 }
 
 #[cfg(test)]

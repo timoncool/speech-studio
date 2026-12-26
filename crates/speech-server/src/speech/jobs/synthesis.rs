@@ -1,4 +1,43 @@
 
+fn request_words(sent: &str) -> String {
+    // Drama preserves square-bracket performance events through its adapter.
+    static EVENT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\[[^\[\]]*\]").expect("performance event")
+    });
+    stx::visible(&EVENT.replace_all(sent, " "))
+}
+
+fn projected_words(prepared: &str, lang: &str, engine: &str) -> String {
+    request_words(&stx::projected_speech(prepared, lang, engine, true))
+}
+
+fn local_phrases(text: &str, lang: &str, engine: &str, max_chars: usize) -> (Vec<(String, u32)>, stx::Ignored) {
+    let (say, ignored) = stx::for_engine(text, lang, engine);
+    let phrases = if say.is_empty() { Vec::new() } else { stx::phrases(&say, max_chars) };
+    (phrases, ignored)
+}
+
+#[derive(Default)]
+struct RequestWords(String);
+
+impl RequestWords {
+    fn push(&mut self, phrase: &str) {
+        if !self.0.is_empty() {
+            self.0.push(' ');
+        }
+        self.0.push_str(phrase);
+    }
+
+    fn finish(self, prepared: &str, lang: &str, engine: &str) -> String {
+        // Only the pre-adapter spelling distinguishes pronunciation marks from lexical accents.
+        if stx::has_stress(prepared) && matches!(stx::adapter(engine), crate::text::adapter::Adapter::Plain { acute: true, .. }) {
+            projected_words(prepared, lang, engine)
+        } else {
+            request_words(&self.0)
+        }
+    }
+}
+
 fn synth_block(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Block, n: u32) -> Result<(Vec<f32>, Value, Take), String> {
     synth_block_spoken(p, pid, project, b, n, None)
 }
@@ -109,8 +148,9 @@ fn synth_block_with_spoken(p: &SpeechPaths, pid: &str, project: &SpeechProject, 
     let live = std::sync::Arc::new(crate::speech::live::Phrase::begin(pid, &b.id));
     let said_in = preset.clone().or_else(|| voice.clone()).unwrap_or_default();
     live.voiced(&p.workspace, &format!("{own}|{said_in}"), voice_norm(project, voice.as_deref()).lufs);
-    let mut render = |params: &tts_host::Params, salt: u64, live: Option<&std::sync::Arc<crate::speech::live::Phrase>>| -> Result<(Vec<f32>, u64, f64), String> {
+    let mut render = |params: &tts_host::Params, salt: u64, live: Option<&std::sync::Arc<crate::speech::live::Phrase>>| -> Result<(Vec<f32>, u64, f64, RequestWords), String> {
         let mut out: Vec<f32> = Vec::new();
+        let mut words = RequestWords::default();
         let (mut seed, mut temperature) = (0u64, params.temperature);
         let mut rate = 1.0f64;
         let mut phrase_number = 0;
@@ -125,14 +165,10 @@ fn synth_block_with_spoken(p: &SpeechPaths, pid: &str, project: &SpeechProject, 
                 Piece::Rate(r) => rate = r,
                 Piece::Say(text) => {
                     let retimed = (rate - 1.0).abs() > 1e-3;
-                    let (say, ig) = stx::for_engine(&text, lang, own);
+                    let (cut, ig) = local_phrases(&text, lang, own, max_chars);
                     ignored.accent |= ig.accent;
                     ignored.phonemes |= ig.phonemes;
                     ignored.stress |= ig.stress;
-                    if say.is_empty() {
-                        continue;
-                    }
-                    let cut = stx::phrases(&say, max_chars);
                     for (j, (phrase, gap)) in cut.iter().enumerate() {
                         // a cut between words is no pause: the pieces meet with a crossfade instead of a gap
                         let joined = *gap == stx::WORD_GAP_MS;
@@ -160,6 +196,7 @@ fn synth_block_with_spoken(p: &SpeechPaths, pid: &str, project: &SpeechProject, 
                         phrase_number += 1;
                         let operation = tts_host::Operation::Block { phrase: phrase_number, joined: joined || joins_next };
                         let s = tts_host::synth_for(&engine, &req, operation)?;
+                        words.push(req.text);
                         if (k == 0 && j == 0) || seed == 0 {
                             seed = s.seed;
                             temperature = s.temperature;
@@ -188,9 +225,9 @@ fn synth_block_with_spoken(p: &SpeechPaths, pid: &str, project: &SpeechProject, 
                 }
             }
         }
-        Ok((out, seed, temperature))
+        Ok((out, seed, temperature, words))
     };
-    let (out, mut seed, mut temperature) = render(&params, 0, Some(&live))?;
+    let (out, mut seed, mut temperature, mut words) = render(&params, 0, Some(&live))?;
     if out.is_empty() {
         return Err(t!("speech-block-silent"));
     }
@@ -203,11 +240,11 @@ fn synth_block_with_spoken(p: &SpeechPaths, pid: &str, project: &SpeechProject, 
         } else {
             again.seed_mode = "random".into();
         }
-        let (second, s2, t2) = render(&again, FIT_RETRY_SALT, None)?;
+        let (second, s2, t2, second_words) = render(&again, FIT_RETRY_SALT, None)?;
         retried.push("fit".to_string());
         let second = fit_to_cue(project, b, second)?;
         if !second.samples.is_empty() && second.needed < fitted.needed {
-            (fitted, params, seed, temperature) = (second, again, s2, t2);
+            (fitted, params, seed, temperature, words) = (second, again, s2, t2, second_words);
             native_speed = (params.speed / base_speed).max(1.0);
             live.restart();
             live.chunk(&fitted.samples, SR);
@@ -235,6 +272,8 @@ fn synth_block_with_spoken(p: &SpeechPaths, pid: &str, project: &SpeechProject, 
         tidy: Some(tidy),
         tidy_pauses,
         text: b.text.clone(),
+        spoken_text: Some(words.finish(&text, lang, own)),
+        spoken_lang: Some(take_language(project, b)),
         direction: b.direction.clone(),
         inserted_silence: Some(stx::written_pause(&b.text).inserted_s),
         top_k: params.top_k,
@@ -391,13 +430,18 @@ fn continuation_ref(takes: &Path, take: &sp::Take, transcript: &str) -> Result<(
 /// words for a cloud provider, the adapter output for a local engine — the way that engine read the text it was given,
 /// so a block whose engine or voice changed does not read the take's audio as what its new engine would make of it.
 fn take_transcript(p: &SpeechPaths, project: &SpeechProject, b: &Block, take: &Take, entries: &[crate::text::pron_dict::Entry]) -> Result<String, String> {
-    let lang = project.lang_of(b);
-    let engine = take_engine(project, b, take);
-    let voice = project.voice_of(b);
-    let stress = sp::stress_applies(project, b, &take.text);
-    let prepared = preparation::prepare(&take.text, &prep_opts(p, project, lang, engine, voice.as_deref(), entries, stress)).map_err(|e| t!("stress-failed", detail = e))?;
-    let spoken = if crate::engines::is_cloud(engine) { cloud_visible(&prepared) } else { prepared.engine_text };
-    Ok(stx::visible(&spoken))
+    if let Some(words) = &take.spoken_text {
+        return Ok(words.clone());
+    }
+    let lang = recorded_language(project, b, take);
+    let voice = (!take.voice.is_empty()).then_some(take.voice.as_str());
+    let opts = prep_opts(p, project, &lang, take_engine(project, b, take), voice, entries, false);
+    Ok(prepared_words_for_check(&take.text, &opts))
+}
+
+fn prepared_words_for_check(text: &str, opts: &preparation::Opts) -> String {
+    let draft = crate::text::prep::prepare(text, &opts.rules());
+    projected_words(&draft.prepared.text, &draft.lang, opts.engine)
 }
 
 /// The engine a take was voiced with, from the tag recorded on it (`higgs:q8_0`, `google:gemini-2.5-flash:Zephyr`); a

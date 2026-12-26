@@ -46,6 +46,11 @@ pub struct Take {
     pub qc: Option<crate::audio::qc::Check>,
     /// Текст блока, по которому озвучен дубль: к нему можно вернуться вместе с дублем.
     pub text: String,
+    /// None means the requests were not recorded; an event alone can have an empty transcript.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spoken_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spoken_lang: Option<String>,
     pub direction: String,
     /// Параметры, с которыми сделан дубль (для истории и повтора).
     pub top_k: u32,

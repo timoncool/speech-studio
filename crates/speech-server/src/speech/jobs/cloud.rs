@@ -33,6 +33,7 @@ fn synth_block_cloud(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Bl
     let lang = crate::text::prep::block_lang(&b.text, project.lang_of(b));
     let (mut out, mut rate, started) = (Vec::new(), 1.0f64, std::time::Instant::now());
     let (mut cost, mut estimate) = (None::<f64>, None::<f64>);
+    let mut words = RequestWords::default();
     let live = crate::speech::live::Phrase::begin(pid, &b.id);
     live.voiced(&p.workspace, &format!("{}|{voice}", project.engine_of(b)), voice_norm(project, Some(voice.as_str()).filter(|v| !v.is_empty())).lufs);
     for (k, piece) in stx::pieces(&text).into_iter().enumerate() {
@@ -65,6 +66,7 @@ fn synth_block_cloud(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Bl
                     samples
                 };
                 let samples = if (rate - 1.0).abs() > 1e-3 { at_rate(&samples, rate)? } else { samples };
+                words.push(&say);
                 live.chunk(&samples, SR);
                 out.extend(samples);
             }
@@ -91,6 +93,8 @@ fn synth_block_cloud(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Bl
         tidy: Some(tidy),
         tidy_pauses,
         text: b.text.clone(),
+        spoken_text: Some(words.finish(&text, &lang, provider)),
+        spoken_lang: Some(take_language(project, b)),
         direction: b.direction.clone(),
         // the pauses this synthesis inserted between the phrases: its sound carries them, and the check subtracts them
         inserted_silence: Some(stx::written_pause(&b.text).inserted_s),
