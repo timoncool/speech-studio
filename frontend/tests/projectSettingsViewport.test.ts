@@ -9,6 +9,8 @@ const engine = {
   params: [{ key: "temperature", min: 0, max: 2, step: 0.1, default: 1, kind: "float" }],
 };
 vi.mock("../src/lib/api", () => ({ api: {} }));
+// VoicePicker needs language metadata, not application startup and its PUT /settings/ui-lang.
+vi.mock("../src/lib/i18n", () => ({ DUB_LANGS: [{ code: "ru", name: "Русский" }, { code: "en", name: "English" }] }));
 vi.mock("../src/lib/engines", () => ({ CLOUD_ENGINES: [], useEngines: () => [engine] }));
 vi.mock("../src/lib/voices", () => ({
   useVoices: () => ({ listing: { voices: [] } }),
