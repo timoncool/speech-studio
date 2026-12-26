@@ -6,14 +6,15 @@
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use acpp_server::asset::Build;
-use acpp_server::{Flow, Server, SpeechRequest, VoiceRef as ServerVoiceRef};
+use acpp_server::{Flow, ModelEntry, Server, SpeechRequest, VoiceRef as ServerVoiceRef};
 use libloading::Library;
 use serde_json::{json, Map, Value};
 
+use crate::engines::acpp;
 pub use speech_engines::qwen::*;
 
 #[cfg(windows)]
@@ -190,16 +191,107 @@ impl Drop for Native {
     }
 }
 
-/// The Base talker carried by the audio.cpp server; dropping it frees its memory there.
-struct ServerSide {
-    server: Arc<Server>,
-    build: Build,
-    id: &'static str,
+trait BaseServer {
+    fn models(&self) -> &[ModelEntry];
+    fn rate(&self, id: &str) -> Result<u32, String>;
+    fn defer_unload(self: Arc<Self>, id: &'static str);
 }
 
-impl Drop for ServerSide {
+impl BaseServer for Server {
+    fn models(&self) -> &[ModelEntry] {
+        &self.config().models
+    }
+
+    fn rate(&self, id: &str) -> Result<u32, String> {
+        self.speech_rate(id).map_err(|e| acpp::localize(&e))
+    }
+
+    fn defer_unload(self: Arc<Self>, id: &'static str) {
+        acpp::defer_unload_one(self, id);
+    }
+}
+
+/// Both quantisations share the same model id. Only the server process may change between phrases.
+struct ServerSide<S: BaseServer = Server> {
+    root: PathBuf,
+    models_root: PathBuf,
+    build: Build,
+    id: &'static str,
+    quant: String,
+    last: Mutex<Option<Arc<S>>>,
+}
+
+impl<S: BaseServer> ServerSide<S> {
+    fn new(models_root: &Path, build: Build, quant: &str, stress: bool) -> Result<Self, String> {
+        if talker(models_root, quant, true).is_none() {
+            return Err(format!("qwen3-tts: no quantisation {quant}"));
+        }
+        Ok(Self {
+            root: repo_root(models_root)?,
+            models_root: models_root.to_path_buf(),
+            build,
+            id: if stress { ENGINE_STRESS } else { ENGINE },
+            quant: quant.to_string(),
+            last: Mutex::new(None),
+        })
+    }
+
+    fn check_quant(&self) -> Result<(), String> {
+        let selected = crate::engines::models::qwen_quant(&self.models_root);
+        if selected != self.quant {
+            return Err(format!("{}: quantisation changed from {} to {selected}; reload the voice and retry", self.id, self.quant));
+        }
+        Ok(())
+    }
+
+    fn resolve(
+        &self, held: &MutexGuard<'_, ()>, stop: &AtomicBool,
+        get: impl FnOnce(&Path, &Path, Build, &str, &MutexGuard<'_, ()>) -> Result<Arc<S>, String>,
+    ) -> Result<Arc<S>, String> {
+        if stop.load(Ordering::SeqCst) {
+            return Err(crate::jobs::CANCELLED.to_string());
+        }
+        self.check_quant()?;
+        let server = get(&self.root, &self.models_root, self.build, self.id, held)?;
+        // Settings can change and change back while the server builds its catalogue.
+        let expected = server_model(&self.models_root, &self.quant, self.id == ENGINE_STRESS)
+            .ok_or_else(|| format!("{}: missing model files for {}", self.id, self.quant))?;
+        let actual = server.models().iter().find(|m| m.id == self.id)
+            .ok_or_else(|| format!("{}: missing from the server catalogue", self.id))?;
+        if actual.path != expected.path || actual.family != expected.family || actual.task != expected.task
+            || actual.mode != expected.mode || actual.session_options != expected.session_options
+        {
+            return Err(format!("{}: server configuration does not match {} (expected {}, got {}); reload the voice and retry",
+                self.id, self.quant, expected.path.display(), actual.path.display()));
+        }
+        let rate = server.rate(self.id)?;
+        if rate != SAMPLE_RATE {
+            return Err(format!("qwen3-tts: the server answers at {rate} Hz, not {SAMPLE_RATE}"));
+        }
+        self.check_quant()?;
+        if stop.load(Ordering::SeqCst) {
+            return Err(crate::jobs::CANCELLED.to_string());
+        }
+        Ok(server)
+    }
+
+    fn request<T>(
+        &self, stop: &AtomicBool,
+        get: impl FnOnce(&Path, &Path, Build, &str, &MutexGuard<'_, ()>) -> Result<Arc<S>, String>,
+        stream: impl FnOnce(&S) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let held = acpp::one_at_a_time_or_cancel(acpp::backend_key(self.build.backend()), stop)?;
+        let server = self.resolve(&held, stop, get)?;
+        *self.last.lock().unwrap_or_else(|p| p.into_inner()) = Some(server.clone());
+        stream(&server)
+    }
+}
+
+impl<S: BaseServer> Drop for ServerSide<S> {
     fn drop(&mut self) {
-        crate::engines::acpp::defer_unload_one(self.server.clone(), self.id);
+        if let Some(server) = self.last.get_mut().unwrap_or_else(|p| p.into_inner()).take() {
+            server.defer_unload(self.id);
+        }
     }
 }
 
@@ -342,17 +434,11 @@ impl Engine {
     /// The Base talker of `quant` on the audio.cpp server of the voicing device: `qwen3-tts` plain, `qwen3-tts-ru`
     /// with the stress adapter. The server loads the weights at the first phrase, as it does Higgs.
     fn open_server(models_root: &Path, build: Build, quant: &str, stress: bool) -> Result<Engine, String> {
-        if talker(models_root, quant, true).is_none() {
-            return Err(format!("qwen3-tts: no quantisation {quant}"));
-        }
-        let id = if stress { ENGINE_STRESS } else { ENGINE };
-        let root = repo_root(models_root)?;
-        let server = crate::engines::acpp::server(&root, models_root, build, id)?;
-        let rate = server.speech_rate(id).map_err(|e| crate::engines::acpp::localize(&e))?;
-        if rate != SAMPLE_RATE {
-            return Err(format!("qwen3-tts: the server answers at {rate} Hz, not {SAMPLE_RATE}"));
-        }
-        Ok(Engine { inner: Inner::Server(ServerSide { server, build, id }), stop: AtomicBool::new(false) })
+        let engine = ServerSide::new(models_root, build, quant, stress)?;
+        let stop = AtomicBool::new(false);
+        let held = acpp::one_at_a_time(acpp::backend_key(build.backend()));
+        engine.resolve(&held, &stop, acpp::server_under_gate)?;
+        Ok(Engine { inner: Inner::Server(engine), stop })
     }
 
     fn open_native(models_root: &Path, build: Build, talker: &Path, stress: bool, expected: &str) -> Result<Engine, String> {
@@ -506,17 +592,18 @@ impl Engine {
         };
         // A cancel that arrives while the gate is held by someone else must not be thrown away when the gate opens.
         self.stop.store(false, Ordering::SeqCst);
-        let _speaking = crate::engines::acpp::one_at_a_time_or_cancel(crate::engines::acpp::backend_key(engine.build.backend()), &self.stop)?;
         let mut gathered = Vec::new();
-        let spoken = engine.server.speech_stream(&req, &self.stop, &mut |delta| {
-            gathered.extend_from_slice(delta);
-            if let Some(f) = on_chunk {
-                f(delta);
-            }
-            Flow::Continue
+        let spoken = engine.request(&self.stop, acpp::server_under_gate, |server| {
+            server.speech_stream(&req, &self.stop, &mut |delta| {
+                gathered.extend_from_slice(delta);
+                if let Some(f) = on_chunk {
+                    f(delta);
+                }
+                Flow::Continue
+            }).map_err(|e| acpp::localize(&e))
         });
         self.stop.store(false, Ordering::SeqCst);
-        spoken.map(|_| gathered).map_err(|e| crate::engines::acpp::localize(&e))
+        spoken.map(|_| gathered)
     }
 }
 
@@ -565,6 +652,175 @@ unsafe fn last_error(api: &Api) -> String {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    struct FakeServer {
+        model: ModelEntry,
+        unloaded: Mutex<Vec<&'static str>>,
+    }
+
+    impl FakeServer {
+        fn new(root: &Path, quant: &str, stress: bool) -> Arc<Self> {
+            Arc::new(Self { model: server_model(root, quant, stress).unwrap(), unloaded: Mutex::new(Vec::new()) })
+        }
+    }
+
+    impl BaseServer for FakeServer {
+        fn models(&self) -> &[ModelEntry] {
+            std::slice::from_ref(&self.model)
+        }
+
+        fn rate(&self, id: &str) -> Result<u32, String> {
+            assert_eq!(id, self.model.id);
+            Ok(self.model.output_rate.unwrap())
+        }
+
+        fn defer_unload(self: Arc<Self>, id: &'static str) {
+            self.unloaded.lock().unwrap().push(id);
+        }
+    }
+
+    fn base_files() -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        let folder = dir(root.path());
+        std::fs::create_dir_all(&folder).unwrap();
+        for file in [QUANTS[0].2, QUANTS[1].2, CODEC, STRESS_LORA] {
+            std::fs::File::create(folder.join(file)).unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn warm_base_resolves_each_phrase_and_unloads_only_the_last_server_used() {
+        let root = base_files();
+        let models = root.path();
+        let stop = AtomicBool::new(false);
+        let key = acpp::backend_key(Build::Cpu.backend());
+        for stress in [false, true] {
+            let id = if stress { ENGINE_STRESS } else { ENGINE };
+            let client = ServerSide::new(models, Build::Cpu, "Q4_K_M", stress).unwrap();
+            let first = FakeServer::new(models, "Q4_K_M", stress);
+            let replacement = FakeServer::new(models, "Q4_K_M", stress);
+            let mut calls = 0;
+            for running in [&first, &first, &replacement] {
+                client.request(&stop, |repo, weights, build, model, _| {
+                    assert!(acpp::try_one_at_a_time(key).is_none());
+                    assert_eq!(repo, repo_root(models).unwrap());
+                    assert_eq!(weights, models);
+                    assert_eq!(build, Build::Cpu);
+                    assert_eq!(model, id);
+                    calls += 1;
+                    Ok(running.clone())
+                }, |server| {
+                    assert!(acpp::try_one_at_a_time(key).is_none());
+                    assert!(std::ptr::eq(server, running.as_ref()));
+                    Ok(())
+                }).unwrap();
+            }
+            assert_eq!(calls, 3);
+            let failed = client.request(&stop, |_, _, _, _, _| Err("server ended".into()), |_| -> Result<(), String> {
+                panic!("used a stale connection")
+            });
+            assert_eq!(failed.unwrap_err(), "server ended");
+            drop(client);
+            assert!(first.unloaded.lock().unwrap().is_empty());
+            assert_eq!(*replacement.unloaded.lock().unwrap(), [id]);
+        }
+    }
+
+    #[test]
+    fn base_checks_both_the_selection_and_the_returned_checkpoint_before_streaming() {
+        let root = base_files();
+        let models = root.path();
+        let select = |quant| std::fs::write(models.join("active.json"), json!({"qwen_tts_quant": quant}).to_string()).unwrap();
+        let stop = AtomicBool::new(false);
+        let client = ServerSide::new(models, Build::Cpu, "Q4_K_M", false).unwrap();
+        let q4 = FakeServer::new(models, "Q4_K_M", false);
+        let q8 = FakeServer::new(models, "Q8_0", false);
+        let no_stream = |_: &FakeServer| -> Result<(), String> { panic!("streamed with the wrong quantisation") };
+        {
+            let held = acpp::one_at_a_time(acpp::backend_key(Build::Cpu.backend()));
+            assert!(client.resolve(&held, &stop, |_, _, _, _, _| Ok(q8.clone())).is_err());
+            assert!(client.resolve(&held, &stop, |_, _, _, _, _| Ok(q4.clone())).is_ok());
+        }
+        client.request(&stop, |_, _, _, _, _| Ok(q4.clone()), |_| Ok(())).unwrap();
+        let wrong_path = client.request(&stop, |_, _, _, _, _| {
+            select("Q8_0");
+            let changed = FakeServer::new(models, "Q8_0", false);
+            select("Q4_K_M");
+            Ok(changed)
+        }, no_stream);
+        assert!(wrong_path.unwrap_err().contains("Q8_0"));
+        let changed = client.request(&stop, |_, _, _, _, _| {
+            select("Q8_0");
+            Ok(q4.clone())
+        }, no_stream);
+        assert!(changed.unwrap_err().contains("quantisation changed"));
+        let already_changed = client.request(&stop, |_, _, _, _, _| panic!("replaced the server"), no_stream);
+        assert!(already_changed.unwrap_err().contains("quantisation changed"));
+        drop(client);
+        assert_eq!(*q4.unloaded.lock().unwrap(), [ENGINE]);
+        assert!(q8.unloaded.lock().unwrap().is_empty());
+        let fresh = ServerSide::new(models, Build::Cpu, "Q8_0", false).unwrap();
+        fresh.request(&stop, |_, _, _, _, _| Ok(q8.clone()), |_| Ok(())).unwrap();
+    }
+
+    #[test]
+    fn base_rejects_wrong_adapter_rate_and_missing_weights_without_losing_the_next_phrase() {
+        let root = base_files();
+        let models = root.path();
+        let stop = AtomicBool::new(false);
+        for stress in [false, true] {
+            let client = ServerSide::new(models, Build::Cpu, "Q4_K_M", stress).unwrap();
+            let valid = FakeServer::new(models, "Q4_K_M", stress);
+            let reject = |bad: &Arc<FakeServer>| {
+                let result = client.request(&stop, |_, _, _, _, _| Ok(bad.clone()), |_| -> Result<(), String> {
+                    panic!("streamed an invalid Base model")
+                });
+                assert!(result.is_err());
+                assert!(client.last.lock().unwrap().is_none());
+            };
+            let mut wrong = FakeServer::new(models, "Q4_K_M", !stress);
+            reject(&wrong);
+            Arc::get_mut(&mut wrong).unwrap().model.id = client.id.to_string();
+            reject(&wrong);
+            let mut wrong_rate = FakeServer::new(models, "Q4_K_M", stress);
+            Arc::get_mut(&mut wrong_rate).unwrap().model.output_rate = Some(16_000);
+            reject(&wrong_rate);
+            let file = if stress { dir(models).join(STRESS_LORA) } else { valid.model.path.clone() };
+            std::fs::remove_file(&file).unwrap();
+            reject(&valid);
+            std::fs::File::create(file).unwrap();
+            client.request(&stop, |_, _, _, _, _| Ok(valid.clone()), |_| Ok(())).unwrap();
+        }
+    }
+
+    #[test]
+    fn cancelling_a_waiting_base_phrase_skips_lookup_and_stream() {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+
+        let root = base_files();
+        let client = ServerSide::<FakeServer>::new(root.path(), Build::Cpu, "Q4_K_M", false).unwrap();
+        let stop = AtomicBool::new(false);
+        let (ready, waiting) = channel();
+        let (done, result) = channel();
+        let deadline = Duration::from_secs(5);
+        std::thread::scope(|scope| {
+            let held = acpp::one_at_a_time(acpp::backend_key(Build::Cpu.backend()));
+            scope.spawn(|| {
+                ready.send(()).unwrap();
+                let spoken: Result<(), String> = client.request(&stop, |_, _, _, _, _| panic!("started server"), |_| panic!("streamed"));
+                done.send(spoken).unwrap();
+            });
+            waiting.recv_timeout(deadline).unwrap();
+            let before = result.recv_timeout(Duration::from_millis(150));
+            stop.store(true, Ordering::SeqCst);
+            let cancelled = result.recv_timeout(deadline);
+            drop(held);
+            assert_eq!(before, Err(RecvTimeoutError::Timeout));
+            assert_eq!(cancelled.unwrap().unwrap_err(), crate::jobs::CANCELLED);
+        });
+        assert!(client.last.lock().unwrap().is_none());
+    }
 
     #[test]
     fn languages_map_to_the_names_the_library_reads() {

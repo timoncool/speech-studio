@@ -1,6 +1,4 @@
-//! Импорт готовых субтитров (SRT / SSA/ASS) как основы вместо ASR.
-//! Даёт точный текст + тайминг; спикеров назначает analyze по диаризации (overlap).
-//! Возвращаем реплики (start, end, text) во временном порядке; пустые/битые блоки пропускаем.
+//! Импорт SRT, VTT и SSA/ASS: непустые реплики в порядке начала, с исходными границами и именами.
 
 /// Одна реплика субтитров: время в секундах + текст (уже без разметки).
 #[derive(Debug, Clone)]
@@ -8,17 +6,18 @@ pub struct Cue {
     pub start: f64,
     pub end: f64,
     pub text: String,
-    /// Говорящий из ASS `Name` или VTT `<v Имя>`.
+    /// Говорящий из ASS Name/Actor или голосовой метки VTT.
     pub speaker: Option<String>,
 }
 
-/// Распарсить содержимое файла субтитров. Формат — по расширению (srt | ass | ssa).
+/// Распарсить содержимое файла субтитров. Формат — по расширению (srt | vtt | ass | ssa).
 /// Неизвестное расширение пробуем как SRT (самый частый), при неудаче — как ASS.
 pub fn parse(content: &str, ext: &str) -> Vec<Cue> {
+    let normalized = content.trim_start_matches('\u{feff}').replace("\r\n", "\n").replace('\r', "\n");
+    let content = normalized.as_str();
     let e = ext.to_ascii_lowercase();
     let cues = match e.as_str() {
         "ass" | "ssa" => parse_ass(content),
-        "vtt" => parse_srt(content),
         _ => parse_srt(content),
     };
     // Fallback: SRT-парсер ничего не дал, но текст похож на ASS.
@@ -40,12 +39,8 @@ fn finalize(mut cues: Vec<Cue>) -> Vec<Cue> {
 // BOM и \r терпим; индекс необязателен (некоторые редакторы его опускают).
 fn parse_srt(content: &str) -> Vec<Cue> {
     let mut out = Vec::new();
-    let text = content.trim_start_matches('\u{feff}').replace('\r', "");
-    for block in text.split("\n\n") {
-        let lines: Vec<&str> = block.lines().filter(|l| !l.trim().is_empty()).collect();
-        if lines.is_empty() {
-            continue;
-        }
+    let lines: Vec<_> = content.lines().collect();
+    for lines in lines.split(|line| line.trim().is_empty()) {
         // Строка тайминга — первая, содержащая "-->" (пропускаем ведущий числовой индекс).
         let ti = match lines.iter().position(|l| l.contains("-->")) {
             Some(i) => i,
@@ -59,14 +54,17 @@ fn parse_srt(content: &str) -> Vec<Cue> {
         if body.is_empty() {
             continue;
         }
-        let speaker = VTT_VOICE.captures(&body).map(|c| c[1].trim().to_string()).filter(|s| !s.is_empty());
+        let speaker = VTT_VOICE.captures_iter(&body).find_map(|c| {
+            let name = c[1].trim();
+            (!name.is_empty()).then(|| name.to_string())
+        });
         out.push(Cue { start, end, text: strip_markup(&body), speaker });
     }
     out
 }
 
 static VTT_VOICE: std::sync::LazyLock<regex::Regex> =
-    std::sync::LazyLock::new(|| regex::Regex::new(r"<v(?:\.[\w.]+)?\s+([^>]+)>").expect("vtt voice"));
+    std::sync::LazyLock::new(|| regex::Regex::new(r"<v(?:\.[^\s.>]+)*\s+([^>]+)>").expect("vtt voice"));
 
 /// "HH:MM:SS,mmm" -> секунды. Терпим '.' вместо ',' (иногда встречается).
 fn srt_ts(s: &str) -> Option<f64> {
@@ -89,11 +87,10 @@ fn srt_ts(s: &str) -> Option<f64> {
 // Секция [Events]; строка Format: задаёт порядок полей; строки Dialogue: — реплики.
 // Текст — ПОСЛЕДНЕЕ поле (может содержать запятые), поэтому режем на N-1 частей.
 fn parse_ass(content: &str) -> Vec<Cue> {
-    let text = content.trim_start_matches('\u{feff}').replace('\r', "");
     let mut in_events = false;
     let mut fmt: Vec<String> = Vec::new();
     let mut out = Vec::new();
-    for line in text.lines() {
+    for line in content.lines() {
         let lt = line.trim();
         if lt.starts_with('[') && lt.ends_with(']') {
             in_events = lt.eq_ignore_ascii_case("[Events]");
@@ -132,8 +129,9 @@ fn parse_ass(content: &str) -> Vec<Cue> {
             _ => continue,
         };
         let body = cols.get(i_text).copied().unwrap_or("");
-        let i_name = fmt.iter().position(|f| f == "name");
-        let speaker = get(i_name).map(str::to_string).filter(|s| !s.is_empty());
+        let speaker = ["name", "actor"].into_iter()
+            .find_map(|field| get(fmt.iter().position(|f| f == field)).filter(|s| !s.is_empty()))
+            .map(str::to_string);
         out.push(Cue { start, end, text: strip_markup(body), speaker });
     }
     out
@@ -202,6 +200,49 @@ fn strip_markup(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cue_boundaries_survive_bom_and_whitespace_separators() {
+        for newline in ["\n", "\r", "\r\n"] {
+            let srt = "\u{feff}00:00:00,000 --> 00:00:01,125\nПервая\nстрока\n \u{a0}\t\n2\n00:00:01,000 --> 00:00:03,250\nВторая";
+            let cues = parse(&srt.replace('\n', newline), "srt");
+            assert_eq!(cues.len(), 2);
+            assert_eq!((cues[0].start, cues[0].end, cues[0].text.as_str()), (0.0, 1.125, "Первая строка"));
+            assert_eq!((cues[1].start, cues[1].end, cues[1].text.as_str()), (1.0, 3.25, "Вторая"));
+        }
+    }
+
+    #[test]
+    fn vtt_voice_classes_are_not_part_of_the_name_and_turns_share_one_span() {
+        let vtt = "\u{feff}WEBVTT\r\r00:00.125 --> 00:02.500 align:start\r<v   ><v.left-side.red  Анна >Раз!</v>\r<v.right Борис>Два!</v>\r\u{a0}\r00:04.000 --> 00:05.000\r<c.red>Три!</c>";
+        let cues = parse(vtt, "vtt");
+        assert_eq!(cues.len(), 2);
+        assert_eq!((cues[0].start, cues[0].end), (0.125, 2.5));
+        assert_eq!((cues[0].speaker.as_deref(), cues[0].text.as_str()), (Some("Анна"), "Раз! Два!"));
+        assert_eq!((cues[1].speaker.as_deref(), cues[1].text.as_str()), (None, "Три!"));
+    }
+
+    #[test]
+    fn ass_and_ssa_prefer_name_then_actor_never_style() {
+        let source = concat!(
+            "\u{feff}[Events]\rFormat: Start, End, Style, Actor, Name, Text\r",
+            "Dialogue: 0:00:00.00,0:00:02.25,Default,Иван, Анна ,{\\i1}Да, конечно\r",
+            "Dialogue: 0:00:01.00,0:00:03.00,Red, Борис ,   ,Нет, спасибо\r",
+            "Format: Start, End, Style, Actor, Text\r",
+            "Dialogue: 0:00:02.00,0:00:04.00,Default,Иван,Пока\r",
+            "Dialogue: 0:00:03.00,0:00:05.00,Анна,,{\\rБорис}Без имени"
+        );
+        for ext in ["ass", "ssa"] {
+            let cues = parse(source, ext);
+            let turns: Vec<_> = cues.iter().map(|c| (c.speaker.as_deref(), c.text.as_str())).collect();
+            assert_eq!(turns, [
+                (Some("Анна"), "Да, конечно"),
+                (Some("Борис"), "Нет, спасибо"),
+                (Some("Иван"), "Пока"),
+                (None, "Без имени"),
+            ]);
+        }
+    }
 
     #[test]
     fn vtt_voices_and_ass_names_become_speakers() {

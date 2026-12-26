@@ -16,6 +16,9 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Script and subtitle import.** Speaker labels can span chapters and source files. VTT voice tags and ASS speaker names take priority, and repeated lines keep their original time spans.
+- **Microphone recordings.** If cleanup or transcription cannot start, a saved recording stays in the voice library with a warning instead of looking like a failed recording.
+- **Qwen3-TTS Base.** New phrases reconnect to a replaced audio server. If the chosen weights have changed, the app asks you to reload instead of switching voices mid-job.
 - **Pronunciation dictionaries.** After reconnecting, the editor reads the current dictionary before saving. If another window has edited it, your save no longer overwrites those changes.
 - **Floating monitor.** The panel and its return button stay on screen when you drag it, resize the window or change the interface scale. You can dock it again with the keyboard.
 - **Help.** The close button stays visible on narrow screens, including when the monitor floats over the editor. Scroll the article and its engine table separately.

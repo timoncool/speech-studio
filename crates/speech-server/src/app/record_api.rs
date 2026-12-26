@@ -126,94 +126,423 @@ pub(super) async fn record_start(State(st): State<AppState>, headers: HeaderMap,
 /// POST /record/stop {clean?, transcribe?} — остановить запись: голос получает карточку (свой голос, с
 /// микрофона) и задачу очистки и транскрипта рефа. Ответ — имя, задача и библиотека.
 pub(super) async fn record_stop(State(st): State<AppState>, body: Option<Json<Value>>) -> Response {
-    let body = body.map(|Json(v)| v).unwrap_or(Value::Null);
-    let path = match tokio::task::spawn_blocking(record::stop).await {
-        Ok(Ok(p)) => p,
-        Ok(Err(e)) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": "record_failed", "detail": e }))).into_response(),
-        Err(e) => return join_failure(e),
+    let paths = voice_library::VoicePaths {
+        repo_root: st.repo_root.clone(),
+        models_root: st.models_root.clone(),
+        voices_dir: st.voices_dir.clone(),
     };
-    match record::peak(&path) {
+    match tokio::task::spawn_blocking(record::stop).await {
+        Ok(stopped) => record_stop_response(paths, &st.jobs, body, stopped).await,
+        Err(e) => join_failure(e),
+    }
+}
+
+async fn record_stop_response(
+    paths: voice_library::VoicePaths, queue: &jobs::JobQueue, body: Option<Json<Value>>, stopped: Result<PathBuf, String>,
+) -> Response {
+    let path = match stopped {
+        Ok(path) => path,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": "record_failed", "detail": e }))).into_response(),
+    };
+    let body = body.map(|Json(v)| v).unwrap_or(Value::Null);
+    let clean = body.get("clean").and_then(Value::as_bool).unwrap_or_else(|| models::voice_clean_default(&paths.models_root));
+    let transcribe = body.get("transcribe").and_then(Value::as_bool).unwrap_or(true);
+    let dir = paths.voices_dir.clone();
+    finish_recording(&dir, &path, clean, transcribe, voice_library::level_voice, |kind, name, then_transcribe| {
+        voice_api::enqueue(paths, queue, kind, name, then_transcribe)
+    }).await
+}
+
+async fn finish_recording<F: std::future::Future<Output = Response>>(
+    dir: &Path, path: &Path, clean: bool, transcribe: bool,
+    level: impl FnOnce(&Path, &str) -> Result<f64, String> + Send + 'static,
+    enqueue: impl FnOnce(jobs::JobKind, String, bool) -> F,
+) -> Response {
+    let Some(name) = path.file_stem().and_then(|s| s.to_str()) else {
+        return internal_error(format!("{}: no name", path.display()));
+    };
+    if path != dir.join(format!("{name}.wav")) {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "record_failed", "detail": t!("record-test-other") }))).into_response();
+    }
+    match record::peak(path) {
         Ok(p) if p < record::SILENT_PEAK => {
-            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(path);
             return (StatusCode::BAD_REQUEST, Json(json!({ "error": "record_silent", "detail": t!("record-silent") }))).into_response();
         }
         Ok(_) => {}
         Err(e) => return internal_error(e),
     }
-    let Some(name) = path.file_stem().and_then(|s| s.to_str()).map(str::to_string) else {
-        return internal_error(format!("{}: no name", path.display()));
-    };
     let card = voice_library::VoiceCard {
         source: "mic".into(),
         consent: "own".into(),
         ..Default::default()
     };
-    if let Err(e) = voice_library::write_card(&st.voices_dir, &name, &card) {
+    if let Err(e) = voice_library::write_card(dir, name, &card) {
         return internal_error(e);
     }
-    // a recording is levelled as a voice added from a file is, so its clones are not quiet; the recording itself is kept.
-    // One with too little speech to measure is kept as it was recorded, and the answer says why it was not levelled.
-    let (dir, recorded) = (st.voices_dir.clone(), name.clone());
-    let level_problem = match tokio::task::spawn_blocking(move || voice_library::level_voice(&dir, &recorded)).await {
-        Ok(Ok(_)) => None,
-        Ok(Err(e)) => {
-            tracing::warn!("record: {name} is kept as recorded, not levelled: {e}");
-            Some(t!("record-not-levelled", error = e))
+    let (folder, recorded) = (dir.to_owned(), name.to_owned());
+    let level_result = tokio::task::spawn_blocking(move || level(&folder, &recorded)).await;
+    let level_problem = level_result.unwrap_or_else(|e| Err(e.to_string())).err().map(|error| {
+        tracing::warn!("record: {name} is kept as recorded, not levelled: {error}");
+        let reason = if error == t!("media-loudnorm-silent") {
+            error
+        } else if error == "voice_source_changed" {
+            t!("voice-source-changed")
+        } else {
+            "LUFS".to_owned()
+        };
+        t!("record-not-levelled", error = reason)
+    });
+    // The microphone writes PCM16, but a levelled reference is a float WAV.
+    let check_audio = || -> Result<(), String> {
+        if voice_library::audio_path(dir, name).as_deref() != Some(path) {
+            return Err(t!("voice-missing", name = name.to_owned()));
         }
-        Err(e) => return join_failure(e),
+        let (samples, rate) = crate::audio::wavio::read_mono_f32_head(path, 1)?;
+        if rate == 0 || !samples.first().is_some_and(|sample| sample.is_finite()) {
+            return Err(t!("voice-bad-audio", name = name.to_owned()));
+        }
+        Ok(())
     };
-    let clean = body
-        .get("clean")
-        .and_then(Value::as_bool)
-        .unwrap_or_else(|| models::voice_clean_default(&st.models_root));
-    let transcribe = body.get("transcribe").and_then(Value::as_bool).unwrap_or(true);
-    let job = if clean {
-        Some(
-            voice_api::enqueue(
-                crate::voices::VoicePaths {
-                    repo_root: st.repo_root.clone(),
-                    models_root: st.models_root.clone(),
-                    voices_dir: st.voices_dir.clone(),
-                },
-                &st.jobs,
-                jobs::JobKind::VoiceClean,
-                name.clone(),
-                transcribe,
-            )
-            .await,
-        )
-    } else if transcribe {
-        Some(
-            voice_api::enqueue(
-                crate::voices::VoicePaths {
-                    repo_root: st.repo_root.clone(),
-                    models_root: st.models_root.clone(),
-                    voices_dir: st.voices_dir.clone(),
-                },
-                &st.jobs,
-                jobs::JobKind::VoiceTranscript,
-                name.clone(),
-                false,
-            )
-            .await,
-        )
+    let (job_id, processing_problem) = if clean || transcribe {
+        if let Err(e) = check_audio() {
+            return internal_error(e);
+        }
+        let kind = if clean { jobs::JobKind::VoiceClean } else { jobs::JobKind::VoiceTranscript };
+        let response = enqueue(kind, name.to_owned(), clean && transcribe).await;
+        match processing_job(kind, response).await {
+            Ok(id) => (Some(id), None),
+            Err(problem) => (None, Some(problem)),
+        }
     } else {
-        None
+        (None, None)
     };
-    let job = match job {
-        Some(r) if !r.status().is_success() => return r,
-        Some(r) => {
-            let bytes = axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap_or_default();
-            serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| v.get("job_id").cloned())
-        }
-        None => None,
-    };
-    app::events::publish(json!({ "changed": "voices" }));
-    let mut out = voice_api::listing(&st.voices_dir);
+    let mut out = voice_api::listing(dir);
+    if let Err(e) = check_audio() {
+        return internal_error(e);
+    }
     out["name"] = json!(name);
-    out["job_id"] = job.unwrap_or(Value::Null);
+    out["job_id"] = json!(job_id);
     out["level_problem"] = json!(level_problem);
+    out["processing_problem"] = json!(processing_problem);
     Json(out).into_response()
+}
+
+async fn processing_job(kind: jobs::JobKind, response: Response) -> Result<String, String> {
+    let status = response.status();
+    let problem = || {
+        tracing::warn!("record: {kind:?} returned {status} without a confirmed job");
+        if status.is_success() {
+            format!("{}: job_id — {}", kind.as_str(), t!("line-missing"))
+        } else {
+            t!("setup-http-status", url = kind.as_str().to_owned(), status = status.as_u16().to_string())
+        }
+    };
+    if !status.is_success() && status != StatusCode::CONFLICT {
+        return Err(problem());
+    }
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 16).await.map_err(|_| problem())?;
+    let body: Value = serde_json::from_slice(&bytes).map_err(|_| problem())?;
+    // A conflict may name the existing job, never the job requested for this take.
+    if status == StatusCode::CONFLICT {
+        return Err(match body["error"].as_str() {
+            Some("clean_missing") => t!("voice-clean-missing"),
+            Some("voice_source_changed") => t!("voice-source-changed"),
+            _ => problem(),
+        });
+    }
+    body["job_id"].as_str()
+        .filter(|id| id.len() == 12 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+        .map(str::to_owned)
+        .ok_or_else(problem)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::wavio;
+    use jobs::JobKind::{VoiceClean, VoiceTranscript};
+    use std::fs;
+
+    fn paths(dir: &Path) -> voice_library::VoicePaths {
+        voice_library::VoicePaths {
+            voices_dir: dir.to_owned(), repo_root: dir.to_owned(), models_root: dir.join("models"),
+        }
+    }
+
+    fn recording(dir: &Path) -> (PathBuf, Vec<u8>) {
+        let path = dir.join("Anna.wav");
+        let samples: Vec<_> = (0..16000).map(|i| 0.2 * (i as f32 * 0.1).sin()).collect();
+        let wav = wavio::encode_wav(&samples, 16000, 1);
+        fs::write(&path, &wav).unwrap();
+        (path, wav)
+    }
+
+    async fn response_json(response: Response, status: StatusCode) -> Value {
+        assert_eq!(response.status(), status);
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 16).await.unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    fn assert_saved(dir: &Path, body: &Value) {
+        assert_eq!(body["name"], "Anna");
+        assert_eq!(body["broken"], json!([]));
+        assert_eq!(body["voices"], voice_api::listing(dir)["voices"]);
+        let voice = &body["voices"][0];
+        assert_eq!(voice["name"], "Anna");
+        assert_eq!(voice["card"]["source"], "mic");
+        assert_eq!(voice["card"]["consent"], "own");
+        for key in ["revision", "audio_revision"] {
+            let digest = voice[key].as_str().unwrap();
+            assert_eq!(digest.len(), 64);
+            assert!(digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        }
+        for key in ["level_problem", "processing_problem", "job_id"] {
+            let field = body.get(key).unwrap();
+            assert!(field.is_null() || field.as_str().is_some_and(|text| !text.trim().is_empty()));
+        }
+    }
+
+    #[tokio::test]
+    async fn record_stop_announces_once_through_track() {
+        use axum::{body::Body, http::Request, routing::post, Router};
+        use tokio::sync::broadcast::error::TryRecvError;
+        use tower::ServiceExt;
+
+        for (saved, clean) in [(true, false), (true, true), (false, false)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            let queue = jobs::JobQueue::new();
+            let fixture = saved.then(|| recording(dir));
+            let stopped = fixture.as_ref().map(|(path, _)| path.clone()).ok_or_else(|| "device stopped".to_owned());
+            let root = dir.to_owned();
+            let jobs = queue.clone();
+            let router = Router::new()
+                .route("/record/stop", post(move |body: Option<Json<Value>>| {
+                    let paths = paths(&root);
+                    let queue = jobs.clone();
+                    async move { record_stop_response(paths, &queue, body, stopped).await }
+                }))
+                .layer(axum::middleware::from_fn(crate::app::tools::track));
+            let mark = uuid::Uuid::new_v4().to_string();
+            let actor = format!("window:{mark}");
+            let request = Request::post("/record/stop")
+                .header("x-speech-window", mark)
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"clean":clean, "transcribe":false}).to_string())).unwrap();
+            let mut events = app::events::subscribe();
+            let response = router.oneshot(request).await.unwrap();
+            let mut changes = Vec::new();
+            loop {
+                match events.try_recv() {
+                    Ok(message) => {
+                        let event: Value = serde_json::from_str(&message).unwrap();
+                        if event["changed"] == "voices" && (event["by"].is_null() || event["by"] == actor) {
+                            changes.push(event);
+                        }
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(error) => panic!("{error}"),
+                }
+            }
+            assert!(queue.list(None).await.is_empty());
+            if let Some((path, wav)) = fixture {
+                assert_eq!(changes, [json!({"changed":"voices", "by":actor, "pid":null})]);
+                let body = response_json(response, StatusCode::OK).await;
+                assert_saved(dir, &body);
+                assert_eq!(body["job_id"], Value::Null);
+                assert_eq!(body["processing_problem"], json!(clean.then(|| t!("voice-clean-missing"))));
+                let original = if body["level_problem"].is_null() { dir.join(".originals/Anna.wav") } else { path };
+                assert_eq!(fs::read(original).unwrap(), wav);
+            } else {
+                assert!(changes.is_empty());
+                assert_eq!(response_json(response, StatusCode::BAD_REQUEST).await,
+                    json!({"error":"record_failed", "detail":"device stopped"}));
+                assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn only_requested_processing_starts_and_only_its_id_is_returned() {
+        for (clean, transcribe) in [(false, false), (false, true), (true, false), (true, true)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (path, wav) = recording(tmp.path());
+            let mut calls = Vec::new();
+            let response = finish_recording(tmp.path(), &path, clean, transcribe, |_, _| Ok(-20.0),
+                |kind, name, then_transcribe| {
+                    calls.push((kind, name, then_transcribe));
+                    async { Json(json!({"job_id":"abc012345def"})).into_response() }
+                }).await;
+            let body = response_json(response, StatusCode::OK).await;
+            assert_saved(tmp.path(), &body);
+            assert_eq!(fs::read(path).unwrap(), wav);
+            assert_eq!(body["level_problem"], Value::Null);
+            assert_eq!(body["processing_problem"], Value::Null);
+            if clean || transcribe {
+                assert_eq!(calls, [(if clean { VoiceClean } else { VoiceTranscript }, "Anna".into(), clean && transcribe)]);
+                assert_eq!(body["job_id"], "abc012345def");
+            } else {
+                assert!(calls.is_empty());
+                assert_eq!(body["job_id"], Value::Null);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn level_and_clean_failures_keep_both_warnings_without_starting_asr() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (path, wav) = recording(tmp.path());
+        let mut calls = Vec::new();
+        let response = finish_recording(tmp.path(), &path, true, true, |_, _| Err(t!("media-loudnorm-silent")),
+            |kind, name, then_transcribe| {
+                calls.push((kind, name, then_transcribe));
+                async { (StatusCode::CONFLICT, Json(json!({"error":"clean_missing", "detail":"private"}))).into_response() }
+            }).await;
+        let body = response_json(response, StatusCode::OK).await;
+        assert_saved(tmp.path(), &body);
+        assert_eq!(calls, [(VoiceClean, "Anna".into(), true)]);
+        assert_eq!(body["level_problem"], t!("record-not-levelled", error = t!("media-loudnorm-silent")));
+        assert_eq!(body["processing_problem"], t!("voice-clean-missing"));
+        assert_eq!(body["job_id"], Value::Null);
+        assert_eq!(fs::read(path).unwrap(), wav);
+    }
+
+    #[tokio::test]
+    async fn level_join_failure_keeps_the_take_and_allows_asr() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (path, wav) = recording(tmp.path());
+        let response = finish_recording(tmp.path(), &path, false, true, |_, _| panic!("private panic"),
+            |kind, _, then_transcribe| async move {
+                assert_eq!((kind, then_transcribe), (VoiceTranscript, false));
+                Json(json!({"job_id":"abc012345def"})).into_response()
+            }).await;
+        let body = response_json(response, StatusCode::OK).await;
+        assert_saved(tmp.path(), &body);
+        assert!(body["level_problem"].is_string());
+        assert!(!body.to_string().contains("private"));
+        assert_eq!(body["processing_problem"], Value::Null);
+        assert_eq!(body["job_id"], "abc012345def");
+        assert_eq!(fs::read(path).unwrap(), wav);
+    }
+
+    #[tokio::test]
+    async fn refused_or_unconfirmed_asr_never_exposes_a_foreign_job_or_internal_error() {
+        let conflict = jobs::EnqueueError::Conflict { job_id: "abc012345def".into(), kind: VoiceClean };
+        let store = jobs::EnqueueError::Store(r"C:\private\job.json".into());
+        let mut replies = vec![
+            enqueue_error(conflict), enqueue_error(store), "private".into_response(), Json(json!({})).into_response(),
+            "x".repeat(65537).into_response(),
+        ];
+        for id in [json!(null), json!(123), json!(""), json!("01234567890"), json!("0123456789012"),
+                   json!("0123456789AF"), json!("0123456789ag")] {
+            replies.push(Json(json!({"job_id":id})).into_response());
+        }
+        for reply in replies {
+            let tmp = tempfile::tempdir().unwrap();
+            let (path, wav) = recording(tmp.path());
+            let mut calls = 0;
+            let response = finish_recording(tmp.path(), &path, false, true, |_, _| Ok(-20.0),
+                |kind, name, then_transcribe| {
+                    calls += 1;
+                    assert_eq!((kind, name.as_str(), then_transcribe), (VoiceTranscript, "Anna", false));
+                    std::future::ready(reply)
+                }).await;
+            let body = response_json(response, StatusCode::OK).await;
+            assert_saved(tmp.path(), &body);
+            assert_eq!(calls, 1);
+            assert_eq!(fs::read(path).unwrap(), wav);
+            assert_eq!(body["job_id"], Value::Null);
+            assert_eq!(body["level_problem"], Value::Null);
+            assert!(body["processing_problem"].is_string());
+            for secret in ["abc012345def", "private", "job.json"] {
+                assert!(!body.to_string().contains(secret));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn revision_failure_during_enqueue_is_not_a_job_or_a_lost_take() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let (path, wav) = recording(dir);
+        let queue = jobs::JobQueue::new();
+        let mut calls = 0;
+        let response = finish_recording(dir, &path, true, false, |_, _| Ok(-20.0),
+            |kind, name, then_transcribe| {
+                calls += 1;
+                let queue = &queue;
+                async move {
+                    let words = dir.join("Anna.words.json");
+                    fs::create_dir(&words).unwrap();
+                    let reply = voice_api::enqueue(paths(dir), queue, kind, name, then_transcribe).await;
+                    assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
+                    fs::remove_dir(words).unwrap();
+                    reply
+                }
+            }).await;
+        let body = response_json(response, StatusCode::OK).await;
+        assert_saved(dir, &body);
+        assert_eq!(calls, 1);
+        assert!(queue.list(None).await.is_empty());
+        assert_eq!(body["job_id"], Value::Null);
+        assert!(body["processing_problem"].is_string());
+        assert!(!body.to_string().contains("words.json"));
+        assert_eq!(fs::read(path).unwrap(), wav);
+    }
+
+    #[tokio::test]
+    async fn absent_invalid_silent_or_unregistered_takes_never_start_processing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let path = dir.join("Anna.wav");
+        for case in ["missing", "invalid", "silent", "card"] {
+            match case {
+                "missing" => assert!(!path.exists()),
+                "invalid" => fs::write(&path, b"broken").unwrap(),
+                "silent" => fs::write(&path, wavio::encode_wav(&[0.0; 800], 16000, 1)).unwrap(),
+                "card" => {
+                    recording(dir);
+                    fs::create_dir(dir.join("Anna.json")).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            let response = finish_recording(dir, &path, true, true, |_, _| panic!("unexpected level"),
+                |_, _, _| async { panic!("unexpected job") }).await;
+            if case == "silent" {
+                assert_eq!(response_json(response, StatusCode::BAD_REQUEST).await["error"], "record_silent");
+                assert!(!path.exists());
+            } else {
+                assert_eq!(response_json(response, StatusCode::INTERNAL_SERVER_ERROR).await["code"], "internal");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn lost_audio_during_optional_processing_is_a_hard_failure() {
+        for stage in ["level", "enqueue", "truncated"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (path, _) = recording(tmp.path());
+            let mut calls = 0;
+            let response = finish_recording(tmp.path(), &path, false, true, move |dir, _| {
+                if stage == "level" {
+                    fs::remove_file(dir.join("Anna.wav")).unwrap();
+                    return Err("lost".into());
+                }
+                Ok(-20.0)
+            }, |_, _, _| {
+                calls += 1;
+                if stage == "truncated" {
+                    fs::write(&path, []).unwrap();
+                } else {
+                    fs::remove_file(&path).unwrap();
+                }
+                async { StatusCode::NOT_FOUND.into_response() }
+            }).await;
+            assert_eq!(calls, usize::from(stage != "level"));
+            assert_eq!(response_json(response, StatusCode::INTERNAL_SERVER_ERROR).await["code"], "internal");
+        }
+    }
 }
 
 /// A voice's card from its catalogue entry: everything the dataset gives; `over` — over what the card says (a fresh
