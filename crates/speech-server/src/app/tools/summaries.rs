@@ -17,12 +17,7 @@ pub(super) fn job_rows(listed: &Value) -> Result<Vec<Value>, String> {
         .as_array()
         .or_else(|| listed.get("jobs").and_then(Value::as_array))
         .cloned()
-        .ok_or_else(|| {
-            format!(
-                "GET /jobs answered no list of jobs: {}",
-                listed.to_string().chars().take(200).collect::<String>()
-            )
-        })
+        .ok_or_else(|| "GET /jobs answered no list of jobs".to_string())
 }
 
 /// A job as an agent follows it: what it is, where it got, what it made. A
@@ -95,34 +90,167 @@ pub(super) fn compact_models(setup: &Value) -> Value {
 
 // ---------------------------------------------------------------- projects
 
-/// The OpenRouter key never leaves the studio, and a proxy's password is hidden.
-pub(super) fn redact(value: Value) -> Value {
+#[derive(Clone, Copy, PartialEq)]
+enum Scope {
+    Result,
+    Speech,
+    Block,
+    Names,
+}
+
+fn field_name(key: &str) -> String {
+    key.chars().filter(|&c| !matches!(c, '_' | '-' | ' ')).map(|c| c.to_ascii_lowercase()).collect()
+}
+
+fn private_field(key: &str) -> bool {
+    match key {
+        "performance" | "performances" | "performancejson" | "performanceplan" | "performancenotes"
+        | "readingrevision" | "readingrevisions" | "readingrevisionsjson" | "managedtakes" => true,
+        "ipa" | "ipanotes" | "ipanote" | "ipaoverrides" | "ipatext" | "wordnote" | "wordnotes"
+        | "manner" | "mannernote" | "mannernotes" | "stylenote" | "stylenotes"
+        | "workplan" | "workingplan" | "renderplan" | "readingplan" | "synthesisplan" | "executionplan" => true,
+        "ownref" | "ownreference" | "privaterecording" | "personalrecording" | "ownrecording"
+        | "reftext" | "refwords" | "referencetext" | "referencewords" | "recordingtext" | "recordingwords"
+        | "refaudio" | "referenceaudio" | "refpath" | "referencepath" | "recordingpath" | "privatepath"
+        | "recordingfile" | "referencefile" | "reffile" | "takepath" | "privateaudio" | "rawaudio"
+        | "audiopath" | "audiobase64" | "audiob64" | "audiobytes" | "recordingaudio" => true,
+        "grants" | "grantid" | "granttoken" | "sessionkey" | "sessionsecret"
+        | "listeningproof" | "listenproof" | "playbackproof" | "listeningevidence" | "listenevidence"
+        | "auditionproof" | "listenreceipt" | "playbackreceipt" | "applycapability"
+        | "applyright" | "applyrights" | "applypermission" | "applyallowed" | "canapply" | "applytoken" => true,
+        _ => key.ends_with("grant") || key.ends_with("nonce") || key.starts_with("performancev"),
+    }
+}
+
+pub(super) fn redact(mut value: Value) -> Value {
+    project(&mut value, Scope::Result, 0);
+    value
+}
+
+pub(super) fn speech_copy(mut value: Value) -> Value {
+    project(&mut value, Scope::Speech, 0);
+    value
+}
+
+pub(super) fn agent_text(mut text: String) -> String {
+    project_text(&mut text, Scope::Result, 0, false);
+    text
+}
+
+// A legacy envelope can itself contain serialized JSON. Decode before a preview or
+// diagnostic can split it. Leave the original formatting alone if nothing was private.
+fn project_text(text: &mut String, scope: Scope, depth: usize, envelope: bool) -> bool {
+    let trimmed = text.trim_start();
+    let start = if trimmed.starts_with(['{', '[', '"']) {
+        text.len() - trimmed.len()
+    } else if envelope {
+        *text = "[private data omitted]".into();
+        return true;
+    } else if let Some(start) = text.find('{') {
+        start
+    } else {
+        return false;
+    };
+    let body = &text[start..];
+    match serde_json::from_str::<Value>(body) {
+        Ok(mut decoded) if !envelope || decoded.is_object() || decoded.is_array() => {
+            if !project(&mut decoded, scope, depth + 1) {
+                return false;
+            }
+            text.truncate(start);
+            text.push_str(&decoded.to_string());
+        }
+        _ if envelope || body.contains('{') && body.contains('"') => {
+            text.truncate(start);
+            text.push_str("[private data omitted]");
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn project(value: &mut Value, scope: Scope, depth: usize) -> bool {
+    // Embedded strings start fresh serde parsers; bound their combined nesting too.
+    if depth > 128 {
+        *value = Value::Null;
+        return true;
+    }
+    let mut changed = false;
     match value {
         Value::Object(fields) => {
-            let mut clean = serde_json::Map::new();
-            for (key, value) in fields {
-                match key.as_str() {
-                    "or_key" => {
-                        let set = value.as_str().is_some_and(|key| !key.trim().is_empty());
-                        clean.insert("or_key_set".into(), set.into());
-                    }
-                    "proxy_url" => {
-                        let shown = value
-                            .as_str()
-                            .map(|url| Value::String(crate::engines::models::split_proxy_password(url).0))
-                            .unwrap_or(value);
-                        clean.insert(key, shown);
-                    }
-                    _ => {
-                        clean.insert(key, redact(value));
+            // A character called "Grant" or "IPA" is not a service field.
+            if scope == Scope::Names {
+                for entry in fields.values_mut() {
+                    if !entry.is_string() {
+                        changed |= project(entry, Scope::Result, depth + 1);
                     }
                 }
+                return changed;
             }
-            Value::Object(clean)
+            let tag = |key: &str| fields.get(key).and_then(Value::as_str);
+            let private = ["kind", "type"].iter().filter_map(|key| tag(key)).any(|kind| {
+                let kind = field_name(kind);
+                private_field(&kind) || matches!(kind.as_str(), "recording" | "referenceaudio")
+            });
+            let recording = matches!(tag("source"), Some("own" | "recording" | "private" | "managed"));
+            let speech = tag("kind") != Some("listening")
+                && (scope != Scope::Result || tag("kind") == Some("speech") || fields.contains_key("chapters"));
+            let block = scope == Scope::Block || speech && fields.contains_key("speaker") && fields.contains_key("text");
+            if let Some(key) = fields.remove("or_key") {
+                let set = key.as_str().is_some_and(|key| !key.trim().is_empty());
+                fields.insert("or_key_set".into(), set.into());
+                changed = true;
+            }
+            fields.retain(|key, child| {
+                let name = field_name(key);
+                let field = name.as_str();
+                if private || recording {
+                    let public = matches!(field, "id" | "pid" | "projectid" | "block" | "blockid" | "takeid" | "n"
+                        | "status" | "state" | "rev" | "studiorev" | "duration" | "active") || recording && field == "source";
+                    if !public || child.is_array() || child.is_object() {
+                        changed = true;
+                        return false;
+                    }
+                }
+                if private_field(field)
+                    || block && field == "note"
+                    || matches!(field, "recording" | "recordings") && (child.is_object() || child.is_array())
+                    || speech && matches!(field, "plan" | "plans" | "reference" | "recording" | "recordings"
+                        | "audio" | "pcm" | "wav" | "path" | "words" | "rights" | "permissions" | "apply")
+                {
+                    changed = true;
+                    return false;
+                }
+                let next = match field {
+                    "cast" | "castengines" | "castparams" | "castfx" | "characters" | "langvoices" => Scope::Names,
+                    "blocks" => Scope::Block,
+                    "project" | "chapters" | "legacy" | "legacyjson" | "projectjson" => Scope::Speech,
+                    _ if speech || block => Scope::Speech,
+                    _ => Scope::Result,
+                };
+                if let Value::String(text) = child {
+                    if key == "proxy_url" {
+                        let (url, _) = crate::engines::models::split_proxy_password(text);
+                        changed |= *text != url;
+                        *text = url;
+                    } else if !(block && field == "text" || matches!(field, "name" | "speaker" | "title" | "find" | "say")) {
+                        changed |= project_text(text, next, depth + 1, field.ends_with("json") || field == "legacy");
+                    }
+                } else {
+                    changed |= project(child, next, depth + 1);
+                }
+                true
+            });
         }
-        Value::Array(items) => Value::Array(items.into_iter().map(redact).collect()),
-        other => other,
+        Value::Array(items) => {
+            for item in items {
+                changed |= project(item, scope, depth + 1);
+            }
+        }
+        Value::String(text) => changed |= project_text(text, scope, depth, false),
+        _ => {}
     }
+    changed
 }
 
 /// What an agent is answered: the parts it acts on, unless it asked for
@@ -335,7 +463,7 @@ pub(super) async fn wait_for(args: &Value) -> Result<Value, String> {
                     .await
                     .map_err(|why| format!("No job {job} ({why}): job_id is what project_synth, project_export, project_cast_characters, podcast_write, listen_transcribe, listen_cut, voice_transcribe, voice_clean, voices_download_pack or a one-call tool answering done false returned, or the fetch.id of a download by link (a models download is waited for with until download). Wait for other work with until."))?;
                 if state.get("status").and_then(Value::as_str).is_none() {
-                    return Err(format!("The job {job} has no status: {state}"));
+                    return Err(format!("The job {job} has no status"));
                 }
                 (finished(&state), compact_job(&state))
             }

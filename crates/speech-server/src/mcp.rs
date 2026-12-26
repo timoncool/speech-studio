@@ -402,6 +402,23 @@ const INSTRUCTIONS: &str = "You drive Speech Studio on this computer: it voices 
 #[cfg(test)]
 pub(crate) static LARGE_BODY_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+// The installed in-process API and the window bridge live for the entire process.
+#[cfg(test)]
+pub(crate) fn isolated_test(name: &str) -> bool {
+    const CHILD: &str = "SPEECH_TOOL_TEST_CHILD";
+    if std::env::var(CHILD).as_deref() == Ok(name) {
+        return true;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env(CHILD, name)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -413,6 +430,103 @@ mod tests {
 
     fn mcp_router() -> Router {
         Router::new().route("/mcp", post(handle_http).layer(axum::extract::DefaultBodyLimit::max(TRANSPORT_LIMIT)))
+    }
+
+    #[tokio::test]
+    async fn project_and_window_privacy_precedes_both_mcp_representations() {
+        if !isolated_test("mcp::tests::project_and_window_privacy_precedes_both_mcp_representations") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::AppState::new(root.path());
+        let dir = state.workspace.join("wire");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut book = serde_json::to_value(crate::speech::from_text("Grant", "IPA is a word.", "Reader")).unwrap();
+        let block = &mut book["chapters"][0]["blocks"][0];
+        block["word_notes"] = json!([{"quote":"IPA","note":"closed-word","marker":"blue"}]);
+        block["own_ref"] = json!({"text":"closed-transcript","file":"closed-path.wav","whole":true});
+        let legacy = json!({
+            "readingRevisions":[{"future":"closed-history"}],"performance":{"unknown":"closed-performance"},
+            "_managed_takes":["closed-managed"],"nested":[{"session_key":"closed-session","nonce":"closed-nonce",
+            "apply_grant":"closed-grant","listening_proof":"closed-proof","wordNotes":["closed-note"],
+            "manner_note":"closed-manner","ipa":"closed-ipa","workingPlan":"closed-plan",
+            "reference_text":"closed-reference","refWords":"closed-words","audio_path":"closed-audio"}],
+            "id":"public-id","status":"ready"
+        });
+        book["settings"]["cloud_values"] = json!({"legacy_json":legacy.to_string()});
+        let file = dir.join("project.json");
+        let original = serde_json::to_vec(&book).unwrap();
+        std::fs::write(&file, &original).unwrap();
+        let app = crate::build_router(state);
+        let local = |path: &str| Request::get(path).header(header::HOST, "127.0.0.1").body(Body::empty()).unwrap();
+        let response = app.clone().oneshot(local("/projects/wire")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let raw = std::str::from_utf8(&bytes).unwrap();
+        for marker in ["closed-word", "closed-transcript", "closed-path", "closed-performance", "closed-history"] {
+            assert!(raw.contains(marker), "{marker}");
+        }
+        for detailed in [false, true] {
+            let mut args = json!({"pid":"wire","caller":"window"});
+            if detailed {
+                args["response_format"] = "detailed".into();
+            }
+            let params = json!({"name":"project_get","arguments":args});
+            let answer = profile_request("/mcp?profile=audiobook", "tools/call", params, detailed, StatusCode::OK).await;
+            assert!(!answer.to_string().contains("closed-"), "{answer}");
+            let result = &answer["result"];
+            let copy = &result["structuredContent"];
+            assert_eq!(copy["_studio_rev"], 0);
+            assert_eq!(copy["name"], "Grant");
+            assert_eq!(copy["chapters"][0]["blocks"][0]["text"], "IPA is a word.");
+            assert_eq!(serde_json::from_str::<Value>(result["content"][0]["text"].as_str().unwrap()).unwrap(), *copy);
+            assert!(copy.to_string().contains("public-id"));
+        }
+        let batch = request("tools/call", json!({"name":"studio_batch","arguments":{"calls":[
+            {"name":"project_get","arguments":{"pid":"wire"}},
+            {"name":"project_update","arguments":{"pid":"wire","base_rev":4,"project":book}}
+        ]}})).await;
+        assert!(!batch.to_string().contains("closed-"));
+        let calls = &batch["result"]["structuredContent"]["calls"];
+        assert_eq!(calls[0]["result"]["_studio_rev"], 0);
+        assert!(calls[1]["error"].as_str().unwrap().contains("project_changed"));
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+
+        let saved = request("tools/call", json!({"name":"project_update","arguments":{
+            "pid":"wire","base_rev":0,"project":book
+        }})).await;
+        assert!(!saved.to_string().contains("closed-"), "{saved}");
+        assert_eq!(saved["result"]["structuredContent"]["_studio_rev"], 1, "{saved}");
+        let disk: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(disk["settings"]["cloud_values"], book["settings"]["cloud_values"]);
+        assert_eq!(disk["chapters"][0]["blocks"][0]["own_ref"], book["chapters"][0]["blocks"][0]["own_ref"]);
+
+        let mut events = app.clone().oneshot(local("/mcp/window")).await.unwrap().into_body().into_data_stream();
+        use futures_util::StreamExt;
+        events.next().await.unwrap().unwrap();
+        for window in [json!({"project":legacy}), json!({"text":legacy.to_string()})] {
+            let call = request("tools/call", json!({"name":"editor_state"}));
+            let page = async {
+                let command = loop {
+                    let chunk = events.next().await.unwrap().unwrap();
+                    let event = std::str::from_utf8(&chunk).unwrap().trim().trim_start_matches("data:").trim();
+                    let value: Value = serde_json::from_str(event).unwrap();
+                    if value.get("command").is_some() {
+                        break value;
+                    }
+                };
+                let reply = json!({"id":command["id"],"result":window});
+                let post = Request::post("/mcp/window/result").header(header::HOST, "127.0.0.1")
+                    .header(header::CONTENT_TYPE, "application/json").body(Body::from(reply.to_string())).unwrap();
+                assert_eq!(app.clone().oneshot(post).await.unwrap().status(), StatusCode::NO_CONTENT);
+            };
+            let (answer, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async { tokio::join!(call, page) }).await.unwrap();
+            assert!(!answer.to_string().contains("closed-"), "{answer}");
+            assert!(answer["result"]["content"][0]["text"].as_str().unwrap().contains("public-id"));
+            if window.get("project").is_some() {
+                assert_eq!(answer["result"]["structuredContent"]["project"]["status"], "ready");
+            }
+        }
     }
 
     async fn profile_request(path: &str, method: &str, mut params: Value, modern: bool, status: StatusCode) -> Value {

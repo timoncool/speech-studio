@@ -159,9 +159,9 @@ async fn fetch(path: &str) -> Result<Value, String> {
     })
     .await?;
     if !status.is_success() {
-        return Err(format!("GET {path}: {status} {text}"));
+        return Err(format!("GET {path}: {status} {}", agent_text(text)));
     }
-    serde_json::from_str(&text).map_err(|_| format!("GET {path} did not answer JSON: {}", text.chars().take(200).collect::<String>()))
+    serde_json::from_str(&text).map(redact).map_err(|error| format!("GET {path} did not answer JSON: {error}"))
 }
 
 /// The app's version: tauri.conf.json is its single source, as for the window.
@@ -367,6 +367,10 @@ tokio::task_local! {
 
 /// Runs a tool as `tools/call` runs one, for an agent and for the Assistant panel alike, and journals its change.
 async fn run_tool(tool: &'static Tool, args: &Value, caller: Caller) -> Result<Answer, String> {
+    execute_tool(tool, args, caller).await.map_err(agent_text)
+}
+
+async fn execute_tool(tool: &'static Tool, args: &Value, caller: Caller) -> Result<Answer, String> {
     let name = tool.name;
     if !caller.allows(name) {
         if name == CREATE_API_KEY {
@@ -390,10 +394,10 @@ async fn run_tool(tool: &'static Tool, args: &Value, caller: Caller) -> Result<A
     #[cfg(test)]
     if call.method == Method::POST && call.path == "/openai/key" {
         if let Ok(answer) = TEST_KEY_CREATOR.try_with(|create| create(args)) {
-            return answer;
+            return answer.map(Answer::for_model);
         }
     }
-    Ok(match call {
+    let answer = match call {
         Call {
             payload: Payload::Window { command, args, seconds },
             ..
@@ -409,12 +413,12 @@ async fn run_tool(tool: &'static Tool, args: &Value, caller: Caller) -> Result<A
         call if call.path == "composite:batch" => Answer::Json(batch(args, caller).await?),
         call if call.path == "composite:guide" => {
             let topic = text(args, "topic")?;
-            Answer::Text(guides::guide(&topic).ok_or_else(|| {
+            return guides::guide(&topic).map(Answer::Text).ok_or_else(|| {
                 format!(
                     "No guide {topic}: {}.",
                     guides::TOPICS.iter().map(|(topic, _)| *topic).collect::<Vec<_>>().join(", ")
                 )
-            })?)
+            });
         }
         call @ Call {
             payload: Payload::Stream { .. },
@@ -435,15 +439,27 @@ async fn run_tool(tool: &'static Tool, args: &Value, caller: Caller) -> Result<A
         call if call.path.starts_with(atomic::PREFIX) => {
             let state = atomic::run(&call.path[atomic::PREFIX.len()..], args).await?;
             journal_call(name, &target, Some(&state));
-            Answer::Json(state)
+            return Ok(Answer::Json(state));
         }
         call => {
             if QUEUED_BEHIND_JOBS.contains(&name) {
                 graphics_card_free().await?;
             }
-            route_answer(studio_api()?, call, name, args, |answer| journal_call(name, &target, answer)).await?
+            return route_answer(studio_api()?, call, name, args, |answer| journal_call(name, &target, answer)).await;
         }
-    })
+    };
+    Ok(answer.for_model())
+}
+
+impl Answer {
+    fn for_model(self) -> Self {
+        match self {
+            Self::Json(value) => Self::Json(redact(value)),
+            Self::Window(value) => Self::Window(redact(value)),
+            Self::Text(text) => Self::Text(agent_text(text)),
+            Self::Image { .. } => self,
+        }
+    }
 }
 
 async fn route_answer(
@@ -456,7 +472,7 @@ async fn route_answer(
     let asked = call.path.clone();
     let response = respond_with(api, call).await?;
     if !response.status().is_success() {
-        return Err(reply_text(&reply_of(response).await?));
+        return Err(agent_text(reply_text(&reply_of(response).await?)));
     }
     let read_tool = match name {
         "project_get" | "project_update" => Some("project_get"),
@@ -491,12 +507,17 @@ async fn route_answer(
         let text = reply_text(&reply);
         let Ok(value) = serde_json::from_str::<Value>(&text) else {
             journal(None);
-            return Ok(Answer::Text(text));
+            return Ok(Answer::Text(agent_text(text)));
         };
         value
     };
+    let value = if read_tool == Some("project_get") && value["kind"] != "listening" {
+        speech_copy(value)
+    } else {
+        redact(value)
+    };
     journal(Some(&value));
-    Ok(Answer::Json(shape(name, args, redact(value))))
+    Ok(Answer::Json(shape(name, args, value)))
 }
 
 /// The tools allowed for the Assistant panel, as OpenAI-style functions.

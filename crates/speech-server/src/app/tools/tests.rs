@@ -1,5 +1,156 @@
 use super::*;
 
+fn private_project() -> Value {
+    let nested = json!({
+        "wordNotes":"PRIVATE-words","IPA":"PRIVATE-ipa","ownRef":"PRIVATE-ref",
+        "mannerNote":"PRIVATE-manner","working_plan":"PRIVATE-plan","ref_text":"PRIVATE-text",
+        "referenceWords":"PRIVATE-timings","recording":"PRIVATE-clip","audio":"PRIVATE-audio",
+        "path":"PRIVATE-path","grant":"PRIVATE-grant","nonce":"PRIVATE-nonce","sessionKey":"PRIVATE-session",
+        "listen_proof":"PRIVATE-listen","applyRights":"PRIVATE-rights"
+    });
+    let legacy = json!({"id":"old","readingRevisions":{"x":"PRIVATE-old"},"nested":[nested]});
+    let block = json!({
+        "id":"b", "speaker":"performance", "text":"Grant, IPA, nonce: {\"performance\":\"prose\"}",
+        "status":"ready", "active":2, "direction":"soft",
+        "word_notes":[{"quote":"PRIVATE-quote","note":"PRIVATE-annotation"}], "note":"PRIVATE-note",
+        "own_ref":{"text":"PRIVATE-reference","file":"PRIVATE-file","whole":true},
+        "takes":[{"n":1,"key":"public-key","file":"normal.wav"},
+                 {"n":2,"source":"own","file":"PRIVATE-take","text":"PRIVATE-spoken","qc":{"heard":"PRIVATE-heard"}}],
+        "legacy_json":legacy.to_string()
+    });
+    json!({
+        "kind":"speech", "name":"IPA", "key":"book-key",
+        "cast":{"performance":"Grant","IPA":"Reader"}, "characters":{"nonce":{"age":"adult"}},
+        "settings":{"proxy_url":"http://me:PRIVATE-proxy@example.invalid", "or_key":"PRIVATE-key"},
+        "performance":{"future":{"opaque":"PRIVATE-performance"}},
+        "reading_revisions":[{"body":"PRIVATE-revision"}], "_managed_takes":{"b":"PRIVATE-managed"},
+        "chapters":[{"id":"c", "blocks":[block]}]
+    })
+}
+
+#[tokio::test]
+async fn tool_snapshot_projects_only_the_reply_and_keeps_the_saved_revision() {
+    let original = private_project();
+    let api = Router::new().route("/projects/book", axum::routing::get({
+        let original = original.clone();
+        move || async move { ([(REV_HEADER, "0")], Json(original)) }
+    }).put(|uri: axum::http::Uri, Json(body): Json<Value>| async move {
+        assert_eq!(uri.query(), Some("rev=0"));
+        assert_eq!(body, private_project());
+        ([(REV_HEADER, "1")], Json(body))
+    }));
+    for (name, rev) in [("project_get", 0), ("project_update", 1)] {
+        let args = json!({"pid":"book","project":original,"base_rev":0,"response_format":"detailed","caller":"window"});
+        let tool = tools().iter().find(|tool| tool.name == name).unwrap();
+        let mut writes = 0;
+        let result = route_answer(api.clone(), (tool.call)(&args).unwrap(), name, &args, |value| {
+            writes += 1;
+            assert_eq!(value.unwrap()["_studio_rev"], rev);
+        }).await.unwrap();
+        assert_eq!(writes, 1);
+        let Answer::Json(copy) = result else { panic!("expected project snapshot") };
+        assert!(!copy.to_string().contains("PRIVATE-"), "{copy}");
+        assert_eq!(copy["_studio_rev"], rev);
+        assert_eq!(copy["key"], "book-key");
+        assert_eq!(copy["cast"], original["cast"]);
+        assert_eq!(copy["characters"], original["characters"]);
+        assert_eq!(copy["settings"], json!({"proxy_url":"http://me@example.invalid","or_key_set":true}));
+        let block = &copy["chapters"][0]["blocks"][0];
+        assert_eq!(block["text"], original["chapters"][0]["blocks"][0]["text"]);
+        assert_eq!(block["speaker"], "performance");
+        assert_eq!(block["status"], "ready");
+        assert_eq!(block["takes"][0]["key"], "public-key");
+        assert_eq!(block["takes"][1]["n"], 2);
+        let legacy: Value = serde_json::from_str(block["legacy_json"].as_str().unwrap()).unwrap();
+        assert_eq!(legacy["id"], "old");
+        assert_eq!(redact(copy.clone()), copy);
+        assert_eq!(args["project"], original);
+        let local = api.clone().oneshot(Request::get("/projects/book").body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&reply_of(local).await.unwrap().bytes).unwrap(), original);
+    }
+}
+
+#[tokio::test]
+async fn public_dictionaries_keep_their_own_snapshot_and_literals() {
+    for (name, header, rev) in [
+        ("dictionary_get", crate::app::text_api::DICTIONARY_REV_HEADER, json!("ab".repeat(32))),
+        ("project_dictionary_get", REV_HEADER, json!(0)),
+    ] {
+        let entries = json!([{"key":"nonce","note":"performance","find":"grant","say":"IPA","kind":"phonemes"}]);
+        let page = json!({"entries":entries,"rev":rev,"total":1,"next":1,"more":false});
+        let raw = page.clone();
+        let token = rev.as_str().map(str::to_owned).unwrap_or_else(|| rev.to_string());
+        let api = Router::new().fallback(move || async move { ([(header, token)], Json(raw)) });
+        let args = json!({"pid":"book"});
+        let tool = tools().iter().find(|tool| tool.name == name).unwrap();
+        let answer = route_answer(api, (tool.call)(&args).unwrap(), name, &args, |_| {}).await.unwrap();
+        let Answer::Json(value) = answer else { panic!("expected a dictionary page") };
+        assert_eq!(value, page);
+    }
+}
+
+#[tokio::test]
+async fn composites_atomic_and_nested_failures_share_the_agent_projection() {
+    if !crate::mcp::isolated_test("app::tools::tests::composites_atomic_and_nested_failures_share_the_agent_projection") {
+        return;
+    }
+    let job = || async {
+        Json(json!({"id":"j","kind":"export","status":"done","extra":"detail",
+            "result":{"project":private_project(),"path":"exports/public.wav","key":"result-key"},
+            "error":{"detail":json!({"grant":"PRIVATE-error","code":"kept"}).to_string()}}))
+    };
+    let api = Router::new()
+        .route("/jobs/j", axum::routing::get(job))
+        .route("/jobs", axum::routing::get(move || async move { Json(json!({"jobs":[job().await.0]})) }))
+        .route("/setup/status", axum::routing::get(|| async { Json(json!({"ready":true})) }))
+        .route("/url/fetches", axum::routing::get(|| async { Json(json!({"fetches":[]})) }))
+        .route("/projects/stale", axum::routing::get(|| async {
+            (StatusCode::CONFLICT, Json(json!({"error":"project_changed","detail":{"project":private_project()}})))
+        }))
+        .route("/separate", axum::routing::post(|| async { Json(json!({"job_id":"j"})) }))
+        .route("/jobs/bad", axum::routing::get(|| async { r#"failure: {"session_key":"PRIVATE-incomplete""# }));
+    install(api);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("sample.wav");
+    std::fs::write(&file, b"test").unwrap();
+    let atomic = json!({"path":file});
+    let full = one_call("separate_file", &atomic, std::time::Instant::now() + Duration::from_secs(1)).await.unwrap();
+    assert_eq!(full["project"], private_project());
+    for (name, args, path) in [
+        ("studio_status", json!({}), "/finished_jobs/0/result"),
+        ("studio_wait", json!({"job_id":"j"}), "/state/result"),
+        ("jobs_list", json!({}), "/jobs/0/result"),
+        ("job_get", json!({"job_id":"j"}), "/result"),
+        ("job_get", json!({"job_id":"j","response_format":"detailed"}), "/result"),
+        ("separate_file", atomic, ""),
+    ] {
+        let tool = tools().iter().find(|tool| tool.name == name).unwrap();
+        let Answer::Json(value) = run_for_agent(tool, &args).await.unwrap() else { panic!("{name}") };
+        assert!(!value.to_string().contains("PRIVATE-"), "{name}: {value}");
+        assert_eq!(value.pointer(path).unwrap()["path"], "exports/public.wav");
+        assert_eq!(value.pointer(path).unwrap()["key"], "result-key");
+        if name == "job_get" {
+            assert_eq!(value.get("extra").is_some(), args.get("response_format").is_some());
+        }
+    }
+    let tool = tools().iter().find(|tool| tool.name == "job_get").unwrap();
+    let Answer::Text(text) = run_for_agent(tool, &json!({"job_id":"bad"})).await.unwrap() else { panic!("expected text") };
+    assert!(text.contains("failure") && !text.contains("PRIVATE-"));
+    for keep_going in [false, true] {
+        let args = json!({"keep_going":keep_going,"calls":[
+            {"name":"job_get","arguments":{"job_id":"j"}},
+            {"name":"project_get","arguments":{"pid":"stale"}},
+            {"name":"studio_wait","arguments":{"job_id":"j"}}
+        ]});
+        let text = chat_call("studio_batch", &args).await.unwrap().text;
+        assert!(!text.contains("PRIVATE-"), "{text}");
+        let value: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["calls"].as_array().unwrap().len(), if keep_going { 3 } else { 2 });
+        assert_eq!(value["calls"][0]["result"]["result"]["path"], "exports/public.wav");
+        assert!(value["calls"][1]["error"].as_str().unwrap().contains("project_changed"));
+    }
+}
+
 #[test]
 fn only_a_known_guide_topic_is_visible_in_tool_steps() {
     let marker = "copperOrchard";

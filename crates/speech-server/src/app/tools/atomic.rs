@@ -52,7 +52,7 @@ pub(super) fn tools() -> Vec<Tool> {
 
 pub(super) async fn run(name: &str, args: &Value) -> Result<Value, String> {
     let seconds = args.get("seconds").and_then(Value::as_u64).unwrap_or(WAIT).clamp(1, WAIT_LONGEST);
-    let answer = run_until(name, args, Instant::now() + Duration::from_secs(seconds)).await?;
+    let answer = run_until(name, args, Instant::now() + Duration::from_secs(seconds)).await.map_err(super::agent_text)?;
     agent_answer(name, answer)
 }
 
@@ -272,7 +272,8 @@ fn transcript_result(pid: &str, format: &str, mut written: Value) -> Result<Valu
     Ok(answer)
 }
 
-fn agent_answer(name: &str, mut answer: Value) -> Result<Value, String> {
+fn agent_answer(name: &str, answer: Value) -> Result<Value, String> {
+    let mut answer = super::redact(answer);
     if name != "transcribe_file" || answer["done"] != true {
         return Ok(answer);
     }
