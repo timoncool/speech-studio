@@ -16,6 +16,7 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Listening.** Speech recognition and speaker detection take turns when they use the same audio server. Stopping a waiting job no longer unloads a model on another device.
 - **Pronunciation dictionaries.** Dictionary matches, counts and take reuse now agree for Greek letters with combining marks, dotted İ and other Unicode words. A change to a rule takes effect even if the dictionary file stays the same size.
 - **Saving exports.** Save As and folder copies check destinations before copying. They refuse to overwrite recordings or project files and copy to temporary files first.
 - **Script and subtitle import.** Speaker labels can span chapters and source files. VTT voice tags and ASS speaker names take priority, and repeated lines keep their original time spans.

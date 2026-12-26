@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use dub_asr::{hallucination_kind, HallucinationRules};
 use serde_json::{json, Value};
 
+use crate::engines::acpp;
 use crate::listening::project as lp;
 use crate::listening::project::{Fix, Line, ListenProject, Made, Word};
 use crate::app::Localize;
@@ -253,20 +254,58 @@ fn diarize(p: &ListenPaths, wav: &Path, speakers: u8) -> Result<Vec<dub_asr::Tur
     if speakers == 1 {
         return Ok(Vec::new());
     }
-    let build = crate::engines::acpp::build_for(crate::engines::models::server_choice(&p.models_root, "diar_backend"))?;
-    let server = crate::engines::acpp::server(&p.repo_root, &p.models_root, build, crate::engines::acpp::DIAR)?;
-    tracing::info!("diarization: Nemotron 3 Diarization on audiocpp_server {}", crate::engines::models::build_name(build));
-    let diarizer = dub_asr::Diarizer::Server { server, model: crate::engines::acpp::DIAR };
-    let turns = (|| match speakers {
-        0 => dub_asr::turns(wav, &diarizer, 0.8, 2.5).map_err(|e| e.localize()),
-        n => {
-            let mut embedder = dub_faces::VoiceEmbedder::load(&dub_faces::wespeaker_path(&p.models_root)).map_err(|e| e.to_string())?;
-            let mut embed = |samples: &[f32]| embedder.embed_samples(samples).map_err(|e| e.to_string());
-            dub_asr::turns_with_speaker_count(wav, &diarizer, n as usize, &mut embed).map_err(|e| e.localize())
+    let build = acpp::build_for(crate::engines::models::server_choice(&p.models_root, "diar_backend"))?;
+    diarize_under_gate(
+        acpp::backend_key(build.backend()), speakers, crate::jobs::check_cancelled,
+        |held| acpp::server_under_gate(&p.repo_root, &p.models_root, build, acpp::DIAR, held),
+        || dub_faces::VoiceEmbedder::load(&dub_faces::wespeaker_path(&p.models_root)).map_err(|e| e.to_string()),
+        |server, fixed| {
+            tracing::info!("diarization: Nemotron 3 Diarization on audiocpp_server {}", crate::engines::models::build_name(build));
+            let diarizer = dub_asr::Diarizer::Server { server: server.clone(), model: acpp::DIAR };
+            let result = match fixed {
+                None => dub_asr::turns(wav, &diarizer, 0.8, 2.5),
+                Some((count, mut embedder)) => {
+                    let mut embed = |samples: &[f32]| embedder.embed_samples(samples).map_err(|e| e.to_string());
+                    dub_asr::turns_with_speaker_count(wav, &diarizer, count, &mut embed)
+                }
+            };
+            result.map(|r| r.turns).map_err(|e| e.localize())
+        },
+        |server| {
+            if let Err(e) = server.unload(&[acpp::DIAR]) {
+                tracing::error!("[ERROR] audiocpp_server {} did not unload {}: {e}", server.pid(), acpp::DIAR);
+            }
+        },
+    )
+}
+
+fn diarize_under_gate<S, E, T>(
+    key: &str, speakers: u8, check_cancelled: impl Fn() -> Result<(), String>,
+    resolve: impl FnOnce(&std::sync::MutexGuard<'_, ()>) -> Result<S, String>,
+    load_embedder: impl FnOnce() -> Result<E, String>,
+    turns: impl FnOnce(&S, Option<(usize, E)>) -> Result<T, String>,
+    unload: impl FnOnce(&S),
+) -> Result<T, String> {
+    let held = loop {
+        check_cancelled()?;
+        if let Some(held) = acpp::try_one_at_a_time(key) {
+            break held;
         }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    check_cancelled()?;
+    let server = resolve(&held)?;
+    let result = (|| {
+        check_cancelled()?;
+        let fixed = match speakers {
+            0 => None,
+            n => Some((usize::from(n), load_embedder()?)),
+        };
+        check_cancelled()?;
+        turns(&server, fixed)
     })();
-    crate::engines::acpp::unload(&[crate::engines::acpp::DIAR]);
-    Ok(turns?.turns)
+    unload(&server);
+    result
 }
 
 /// Распознать по кускам, на которые запись режут паузы (Silero VAD): тишина не идёт в распознаватель, а длинная
@@ -636,6 +675,117 @@ pub fn check_reference(project: &ListenProject, reference: &str) -> Result<Value
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engines::asr::test_recognition;
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    use std::time::Duration;
+
+    #[test]
+    fn two_recognitions_share_the_diarization_gate_but_not_another_backend() {
+        const KEY: &str = "test-diar-asr";
+        let deadline = Duration::from_secs(5);
+        let (ready, waiting) = channel();
+        let (entered, active) = channel::<usize>();
+        let (other, independent) = channel();
+        std::thread::scope(|scope| {
+            let mut release = Vec::new();
+            let result = diarize_under_gate(KEY, 0, || Ok(()), |_| {
+                assert!(acpp::try_one_at_a_time(KEY).is_none());
+                Ok(7)
+            }, || -> Result<(), String> { panic!("auto loaded WeSpeaker") }, |server, fixed| {
+                assert_eq!(*server, 7);
+                assert!(fixed.is_none());
+                for index in 0..2 {
+                    let (resume, paused) = channel();
+                    release.push(resume);
+                    let ready = ready.clone();
+                    let entered = entered.clone();
+                    scope.spawn(move || {
+                        ready.send(()).unwrap();
+                        test_recognition(KEY, None, || {
+                            entered.send(index).unwrap();
+                            paused.recv_timeout(deadline).unwrap();
+                            Ok(())
+                        }).unwrap();
+                    });
+                }
+                scope.spawn(|| {
+                    test_recognition("test-diar-other", None, || Ok(())).unwrap();
+                    other.send(()).unwrap();
+                });
+                waiting.recv_timeout(deadline).unwrap();
+                waiting.recv_timeout(deadline).unwrap();
+                independent.recv_timeout(deadline).unwrap();
+                assert_eq!(active.recv_timeout(Duration::from_millis(150)), Err(RecvTimeoutError::Timeout));
+                Ok("auto")
+            }, |server| {
+                assert_eq!(*server, 7);
+                assert!(acpp::try_one_at_a_time(KEY).is_none());
+            });
+            assert_eq!(result.unwrap(), "auto");
+            let first = active.recv_timeout(deadline).unwrap();
+            assert_eq!(active.recv_timeout(Duration::from_millis(150)), Err(RecvTimeoutError::Timeout));
+            release[first].send(()).unwrap();
+            let second = active.recv_timeout(deadline).unwrap();
+            assert_ne!(first, second);
+            release[second].send(()).unwrap();
+        });
+    }
+
+    #[test]
+    fn fixed_speakers_release_only_the_selected_server_even_on_failure() {
+        const KEY: &str = "test-diar-fixed";
+        let paths = ListenPaths {
+            repo_root: PathBuf::new(), workspace: PathBuf::new(), models_root: PathBuf::new(), sortformer_onnx: PathBuf::new(),
+        };
+        assert!(diarize(&paths, Path::new("absent.wav"), 1).unwrap().is_empty());
+        for failure in [None, Some("embedder"), Some("turns")] {
+            let mut unloaded = Vec::new();
+            let result = diarize_under_gate(KEY, 3, || Ok(()), |_| Ok(42), || {
+                if failure == Some("embedder") { Err("embedder".into()) } else { Ok("WeSpeaker") }
+            }, |server, fixed| {
+                assert!(acpp::try_one_at_a_time(KEY).is_none());
+                assert_eq!(*server, 42);
+                assert_eq!(fixed, Some((3, "WeSpeaker")));
+                if failure == Some("turns") { Err("turns".into()) } else { Ok(()) }
+            }, |server| {
+                assert!(acpp::try_one_at_a_time(KEY).is_none());
+                unloaded.push(*server);
+            });
+            assert_eq!(result.err().as_deref(), failure);
+            assert_eq!(unloaded, [42]);
+            assert!(acpp::try_one_at_a_time(KEY).is_some());
+        }
+    }
+
+    #[test]
+    fn cancelling_a_diarization_wait_leaves_the_busy_server_alone() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        const KEY: &str = "test-diar-cancel";
+        let cancelled = AtomicBool::new(false);
+        let deadline = Duration::from_secs(5);
+        let (ready, waiting) = channel();
+        let (send, result) = channel();
+        std::thread::scope(|scope| {
+            let held = acpp::one_at_a_time(KEY);
+            scope.spawn(|| {
+                let check = || {
+                    ready.send(()).unwrap();
+                    if cancelled.load(Ordering::SeqCst) { Err(crate::jobs::CANCELLED.into()) } else { Ok(()) }
+                };
+                let request = diarize_under_gate::<(), (), ()>(KEY, 0, check,
+                    |_| panic!("resolved after cancellation"), || Ok(()),
+                    |_, _| panic!("called after cancellation"), |_| panic!("unloaded a busy server"));
+                send.send(request).unwrap();
+            });
+            waiting.recv_timeout(deadline).unwrap();
+            waiting.recv_timeout(deadline).unwrap();
+            cancelled.store(true, Ordering::SeqCst);
+            let stopped = result.recv_timeout(deadline);
+            drop(held);
+            assert_eq!(stopped.unwrap().unwrap_err(), crate::jobs::CANCELLED);
+        });
+        assert!(test_recognition(KEY, None, || Ok(())).is_ok());
+    }
 
     #[test]
     fn a_known_text_takes_the_times_of_the_heard_words_sentence_by_sentence() {
