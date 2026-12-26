@@ -8,6 +8,16 @@
 mod linux_display;
 
 fn main() {
+    if let Some(result) = speech_studio_desktop_lib::resource_check(std::env::args_os().skip(1)) {
+        match result {
+            Ok(report) => println!("{report}"),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     #[cfg(target_os = "linux")]
     linux_display::configure();
 

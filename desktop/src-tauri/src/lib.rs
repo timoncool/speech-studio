@@ -123,7 +123,7 @@ fn single_instance_wanted() -> bool {
 }
 
 /// Поднять встроенный сервис на порту или найти уже работающий. Err — текст для пользователя.
-fn start_or_reuse_service(repo_root: &std::path::Path) -> Result<u16, String> {
+fn start_or_reuse_service(repo_root: &std::path::Path, web_root: Option<PathBuf>) -> Result<u16, String> {
     let port = service::listen_port()?;
     match service::claim_port(port, Duration::from_secs(20)).map_err(|busy| busy.to_string())? {
         Claim::Bound(listener) => {
@@ -132,7 +132,17 @@ fn start_or_reuse_service(repo_root: &std::path::Path) -> Result<u16, String> {
             std::thread::Builder::new()
                 .name("speech-server".into())
                 .spawn(move || {
-                    let result = speech_server::serve_blocking(&root, listener).map_err(|e| format!("{e:#}"));
+                    let result = if let Some(web_root) = web_root {
+                        // The server's default SPA is under repo_root, which must stay stable for projects.
+                        tauri::async_runtime::block_on(async move {
+                            speech_server::augment_path_for_tools(&root);
+                            let mut state = speech_server::AppState::new(&root);
+                            state.web_root = Some(web_root);
+                            speech_server::serve(state, listener).await
+                        })
+                    } else {
+                        speech_server::serve_blocking(&root, listener)
+                    }.map_err(|e| format!("{e:#}"));
                     if let Err(e) = &result {
                         eprintln!("[ERROR] встроенный speech-server остановился: {e}");
                     }
@@ -142,6 +152,12 @@ fn start_or_reuse_service(repo_root: &std::path::Path) -> Result<u16, String> {
             wait_for_own_service(port, &rx)?;
         }
         Claim::AlreadyRunning(running) => {
+            if web_root.is_some() {
+                return Err(format!(
+                    "127.0.0.1:{port}: уже запущена Speech Studio {} ({}). Закройте её или задайте другой SPEECH_STUDIO_PORT.",
+                    running.version, running.service_executable
+                ));
+            }
             eprintln!(
                 "на 127.0.0.1:{port} уже работает Speech Studio {} ({}): окно откроется на неё",
                 running.version, running.service_executable
@@ -430,6 +446,16 @@ fn sync_autostart(app: &tauri::AppHandle, repo_root: &std::path::Path) {
     }
 }
 
+pub fn resource_check(args: impl Iterator<Item = std::ffi::OsString>) -> Option<Result<String, String>> {
+    if !args.into_iter().any(|arg| arg == "--check-standalone-resources") {
+        return None;
+    }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    return Some(standalone::check());
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    Some(Err("Standalone resources require Windows x64".into()))
+}
+
 pub fn run() {
     // Что бы ни завершило процесс — окно, диспетчер задач, taskkill, падение, — llama-server,
     // bs_roformer-cli, whisper и ffmpeg уходят вместе с ним.
@@ -442,20 +468,31 @@ pub fn run() {
         eprintln!("[ERROR] процесс не встал в свой job object: сайдкары гасятся только своими деструкторами");
     }
     speech_server::diagnostics::init_logging();
-    let placed = match layout::resolve().and_then(|l| layout::apply_environment(&l).map(|_| l)) {
+    let (placed, resources) = match layout::resolve().and_then(|pair| {
+        layout::apply_environment(&pair.0)?;
+        Ok(pair)
+    }) {
         Ok(l) => l,
         Err(e) => layout::fatal(&e),
     };
     #[cfg(all(windows, target_arch = "x86_64"))]
-    if let Err(e) = standalone::prepare(
-        &placed,
-        &layout::executable_directory(),
-        layout::is_portable(),
-        tauri::utils::platform::bundle_type(),
-        &mut standalone::Windows,
-    ) {
-        layout::fatal(&format!("Не удалось подготовить комплект VC++ x64: {e}"));
+    {
+        let prepared = match &resources {
+            Some(generation) => standalone::prepare(&placed, &generation.root, false, None, &mut standalone::Windows),
+            None => standalone::prepare(
+                &placed,
+                &layout::executable_directory(),
+                layout::is_portable(),
+                tauri::utils::platform::bundle_type(),
+                &mut standalone::Windows,
+            ),
+        };
+        if let Err(e) = prepared {
+            layout::fatal(&format!("Не удалось подготовить комплект VC++ x64: {e}"));
+        }
     }
+    let web_root = resources.as_ref().map(|r| r.root.join("frontend/dist"));
+    let standalone = web_root.is_some();
     let repo_root = placed.server_root;
     speech_server::diagnostics::log_to_file(&repo_root);
     speech_server::ensure_library_path(&repo_root);
@@ -468,7 +505,7 @@ pub fn run() {
     let repo_for_exit = repo_root.clone();
 
     let mut builder = tauri::Builder::default();
-    if single_instance_wanted() {
+    if !standalone && single_instance_wanted() {
         // Первым: второй запуск должен уйти до остальной настройки, отдав фокус открытому окну.
         // Сервис поднимается только в .setup(), который Tauri зовёт после setup плагинов: второй
         // запуск выходит здесь, не тронув порт, и сервер живёт в процессе, чьё окно останется.
@@ -506,7 +543,7 @@ pub fn run() {
         .setup(move |app| {
             // axum-бэкенд поднимается В ЭТОМ ЖЕ процессе на фоновом потоке — ОДИН exe, без speech-server.exe-сайдкара.
             // Окно открывается только после ответа /health, чтобы не встать на пустую страницу.
-            let port = match start_or_reuse_service(&repo_root) {
+            let port = match start_or_reuse_service(&repo_root, web_root) {
                 Ok(p) => p,
                 Err(message) => {
                     fatal(&message);
@@ -582,7 +619,9 @@ pub fn run() {
                 let _ = win.set_icon(ic);
             }
             // авто-обновление: проверка на GitHub-релизе в фоне, установка по согласию (см. spawn_update_check)
-            spawn_update_check(app.handle().clone(), layout::is_portable());
+            if !standalone {
+                spawn_update_check(app.handle().clone(), layout::is_portable());
+            }
             Ok(())
         })
         .build(context)
@@ -606,6 +645,15 @@ pub fn run() {
 #[cfg(test)]
 mod runtime_version {
     use super::runtime_version_script;
+
+    #[test]
+    fn resource_check_precedes_the_shell_even_in_an_ordinary_build() {
+        assert!(super::resource_check(std::iter::empty()).is_none());
+        let check = super::resource_check(std::iter::once("--check-standalone-resources".into())).unwrap();
+        assert_eq!(check.is_ok(), cfg!(speech_standalone));
+        let main = include_str!("main.rs");
+        assert!(main.find("::resource_check(").unwrap() < main.find("::run()").unwrap());
+    }
 
     #[test]
     fn preserves_prerelease_and_build_metadata() {

@@ -39,6 +39,40 @@ scripts\build-release.ps1 -ReleaseNotes "..." -ModelsSource "F:\AI\Speech Studio
 корень репозитория). Модели, движки, CUDA и ffmpeg в бандл не входят, их качает «Первый запуск»
 (`manifest()` в `speech-setup`, `delivery: Download`).
 
+## Локальный одиночный exe для Windows x64
+
+Отдельная цель потребляет **готовый проверенный staging** этой же версии (шаг 2 выше).
+Она не собирает фронт заново, не требует ключа подписи, не запускает установщик, не создаёт
+`latest.json` и не меняет список публичных пакетов или `SHA256SUMS.txt`.
+
+```powershell
+scripts\build-release.ps1 -Standalone -DryRun
+scripts\build-release.ps1 -Standalone -StandaloneStaging 'F:\build tree\staging' -StandaloneVersion 0.6.0
+```
+
+По умолчанию источник — `desktop\src-tauri\staging`, версия — из конфигурации оболочки.
+Пути staging и каталога сборки должны быть абсолютными, локальными, без перенаправлений.
+Только дочерний `cargo build --release --locked --offline` получает `SPEECH_STANDALONE_STAGING`;
+его отдельный target — `<CARGO_TARGET_DIR>\standalone\cargo` (без переменной базовый каталог —
+`desktop\src-tauri\target`). Для обычной сборки не задавайте `SPEECH_STANDALONE_STAGING`.
+Встроены только собранный интерфейс Vite и шесть проверенных DLL VC145. Нужны установленный WebView2
+и, для работы моделей, обычная настройка «Первого запуска».
+
+Результат — `<CARGO_TARGET_DIR>\standalone\Speech-Studio-<версия>-standalone-windows-x64.exe`.
+До замены предыдущего файла скрипт сверяет его безоконную самопроверку с описью staging.
+Ключ `--check-standalone-resources` проверяет байты в памяти без распаковки, сервера и окна;
+успех — код 0 и JSON с полями `version`, `id` (SHA-256 описи с хешами файлов), `count`.
+У обычной сборки этот ключ возвращает ошибку. Автономный тест маршрута:
+`powershell.exe -NoProfile -NonInteractive -File scripts/test-windows-standalone.ps1`.
+
+При запуске используются `%LOCALAPPDATA%\Speech Studio Standalone\generations\<id>` для
+проверенных ресурсов и постоянный соседний `data` для проектов, моделей, профиля и временных файлов.
+Повреждённое поколение не перезаписывается: восстановленная копия получает числовой суффикс.
+Копии CRT для маркеров «Первого запуска» в `data\models\higgs-engine` не служат эталоном для загрузки.
+Соседние с exe ресурсы, `portable.flag` и `SPEECH_STUDIO_ROOT` эту раскладку не меняют.
+Автообновление здесь не запускается. Если порт занят, закройте другую студию либо задайте
+`SPEECH_STUDIO_PORT`: одиночная сборка не подключается к чужому серверу.
+
 ## Раскладка и данные
 
 Установщик и портативный zip кладут ресурсы рядом с `Speech-Studio.exe`. Оболочка

@@ -166,7 +166,20 @@ fn package_data_directory() -> Result<PathBuf, String> {
     })
 }
 
-pub fn resolve() -> Result<Layout, String> {
+pub struct Resources {
+    pub root: PathBuf,
+    pub _guards: Vec<fs::File>,
+}
+
+pub fn resolve() -> Result<(Layout, Option<Resources>), String> {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if let Some((layout, resources)) = crate::standalone::resolve()? {
+        return Ok((layout, Some(resources)));
+    }
+    ordinary_layout().map(|layout| (layout, None))
+}
+
+fn ordinary_layout() -> Result<Layout, String> {
     let exe_dir = executable_directory();
 
     if let Ok(root) = std::env::var("SPEECH_STUDIO_ROOT") {
@@ -271,6 +284,13 @@ pub fn fatal(message: &str) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(all(windows, target_arch = "x86_64", not(speech_standalone)))]
+    fn ordinary_shell_has_no_embedded_layout() {
+        assert!(crate::standalone::resolve().unwrap().is_none());
+        assert!(crate::standalone::check().is_err());
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("speech-layout-{name}-{}", std::process::id()));

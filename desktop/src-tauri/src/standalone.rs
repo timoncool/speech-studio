@@ -1,4 +1,6 @@
 mod compatible_crt;
+mod generation;
+mod payload;
 mod version;
 
 use std::ffi::{OsStr, OsString};
@@ -12,6 +14,38 @@ use std::ptr::null;
 
 use compatible_crt::{Origin, Pin};
 use tauri::utils::config::BundleType;
+
+pub(super) fn embedded(version: &str) -> Result<Option<payload::Payload<'static>>, String> {
+    #[cfg(speech_standalone)]
+    {
+        let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/standalone.bin"));
+        payload::verify(bytes, version, env!("SPEECH_RESOURCE_ID")).map(Some)
+    }
+    #[cfg(not(speech_standalone))]
+    {
+        let _ = version;
+        Ok(None)
+    }
+}
+
+pub(super) fn resolve() -> Result<Option<(crate::layout::Layout, crate::layout::Resources)>, String> {
+    let Some(payload) = embedded(speech_server::service::app_version())? else {
+        return Ok(None);
+    };
+    let local = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is not set")?;
+    generation::publish(Path::new(&local), &payload)
+        .map(Some)
+        .map_err(|e| format!("Cannot prepare Speech Studio standalone: {e}"))
+}
+
+pub(super) fn check() -> Result<String, String> {
+    let payload = embedded(env!("CARGO_PKG_VERSION"))?.ok_or("No embedded standalone resources")?;
+    Ok(serde_json::json!({
+        "version": payload.version,
+        "id": payload.id,
+        "count": payload.files.len(),
+    }).to_string())
+}
 
 pub(super) fn prepare(
     layout: &crate::layout::Layout,

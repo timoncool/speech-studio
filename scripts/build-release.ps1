@@ -8,7 +8,10 @@ param(
     # Check the inputs (version, key, bundled files, tools) and print the plan; build nothing.
     [switch]$DryRun,
     # Run the test gate, build the frontend and stage the bundle, then stop before `tauri build`.
-    [switch]$StopAfterStaging
+    [switch]$StopAfterStaging,
+    [switch]$Standalone,
+    [string]$StandaloneStaging,
+    [string]$StandaloneVersion
 )
 
 $ErrorActionPreference = 'Stop'
@@ -109,6 +112,23 @@ $bundledRuntime = [ordered]@{
     'VCOMP140.DLL'             = @{ Size = 213864; Sha256 = '294397f642d824a97de354aa625f993a97f34d729eca1bde56d5a897ae574888' }
     'VCRUNTIME140.dll'         = @{ Size = 176488; Sha256 = 'eb1ee979bf02324712346e5bdbfc59c785388bc50d18cc2688aae4b0734915a0' }
     'VCRUNTIME140_1.dll'       = @{ Size = 50544;  Sha256 = 'a14b4a42a2c6df04d6d53a8340816023d953406f7f3d94996c7cab30c414ff63' }
+}
+
+if ($Standalone) {
+    if ($StopAfterStaging -or $ModelsSource -or $ReleaseNotes) {
+        Fail 'Standalone consumes existing staging only; do not combine with release or staging options.'
+    }
+    if (-not $PSBoundParameters.ContainsKey('StandaloneStaging')) { $StandaloneStaging = $stagingRoot }
+    if (-not $PSBoundParameters.ContainsKey('StandaloneVersion')) { $StandaloneVersion = $Version }
+    & (Join-Path $PSScriptRoot 'check-windows-standalone.ps1') -StagingRoot $StandaloneStaging `
+        -TargetRoot $targetRoot -Version $StandaloneVersion -ShellVersion $Version -Expected $bundledRuntime -DryRun:$DryRun
+    return
+}
+if ($PSBoundParameters.ContainsKey('StandaloneStaging') -or $PSBoundParameters.ContainsKey('StandaloneVersion')) {
+    Fail 'Specify -Standalone to build the local executable.'
+}
+if (Test-Path Env:SPEECH_STANDALONE_STAGING) {
+    Fail 'Unset SPEECH_STANDALONE_STAGING for an ordinary release.'
 }
 
 if ([string]::IsNullOrWhiteSpace($ModelsSource)) { $ModelsSource = $repoRoot }
