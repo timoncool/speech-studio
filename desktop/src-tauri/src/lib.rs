@@ -11,6 +11,8 @@
 #[cfg(target_os = "linux")]
 mod gst_cache;
 mod layout;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod standalone;
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -444,6 +446,16 @@ pub fn run() {
         Ok(l) => l,
         Err(e) => layout::fatal(&e),
     };
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if let Err(e) = standalone::prepare(
+        &placed,
+        &layout::executable_directory(),
+        layout::is_portable(),
+        tauri::utils::platform::bundle_type(),
+        &mut standalone::Windows,
+    ) {
+        layout::fatal(&format!("Не удалось подготовить комплект VC++ x64: {e}"));
+    }
     let repo_root = placed.server_root;
     speech_server::diagnostics::log_to_file(&repo_root);
     speech_server::ensure_library_path(&repo_root);
