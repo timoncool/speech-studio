@@ -19,6 +19,63 @@ const READY_WITHIN: Duration = Duration::from_secs(60);
 /// The longest wait for the next piece of a phrase; the first one also waits for Higgs to load.
 const SPEECH_STALL: Duration = Duration::from_secs(120);
 
+pub(super) const TRANSPORT_ERROR: &str = "audiocpp_server transport: ";
+
+/// A private current-thread runtime drops the socket and the connection driver before the caller releases the gate.
+pub(super) fn request_local(url: &str, body: Option<&Value>, timeout: Duration, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
+    if cancel.load(Ordering::SeqCst) {
+        return Err(crate::jobs::CANCELLED.into());
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| format!("HTTP runtime: {e}"))?;
+    runtime.block_on(async {
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .timeout(timeout)
+            .build().map_err(|e| format!("HTTP client: {e}"))?;
+        let request = match body {
+            Some(body) => client.post(url).json(body),
+            None => client.get(url),
+        };
+        let receive = async {
+            let response = request.send().await.map_err(|e| format!("{TRANSPORT_ERROR}{e}"))?;
+            let status = response.status();
+            if !status.is_success() {
+                let reason = match response.bytes().await {
+                    Ok(bytes) => String::from_utf8_lossy(&bytes[..bytes.len().min(300)]).into_owned(),
+                    Err(e) => e.to_string(),
+                };
+                return Err(format!("audiocpp_server answered {status}: {reason}"));
+            }
+            response.bytes().await.map(|b| b.to_vec()).map_err(|e| format!("{TRANSPORT_ERROR}{e}"))
+        };
+        tokio::select! {
+            biased;
+            _ = async {
+                while !cancel.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            } => Err(crate::jobs::CANCELLED.into()),
+            result = receive => result,
+        }
+    })
+}
+
+pub(super) fn request_wav(url: &str, body: &Value, timeout: Duration, cancel: &AtomicBool) -> Result<Vec<f32>, String> {
+    let bytes = request_local(url, Some(body), timeout, cancel)?;
+    let mut file = tempfile::Builder::new().prefix("acpp-").suffix(".wav").tempfile().map_err(|e| e.to_string())?;
+    std::io::Write::write_all(&mut file, &bytes).map_err(|e| e.to_string())?;
+    let (samples, rate) = crate::audio::wavio::read_mono_f32(file.path())?;
+    if cancel.load(Ordering::SeqCst) {
+        return Err(crate::jobs::CANCELLED.into());
+    }
+    if rate == 0 || samples.is_empty() {
+        return Err("audiocpp_server: invalid WAV".into());
+    }
+    Ok(samples)
+}
+
 /// The server serves one request at a time: a second one arriving while a phrase streams makes it drop the first, which
 /// reaches the window as «audiocpp_server stream: request or response body error». Every call into one server — speech,
 /// recognition, a task, an unload — passes the gate of that server, so a phrase keeps its stream while a take check runs
@@ -579,11 +636,18 @@ impl Higgs {
         let mut server = self.connection.refresh(&speaking, &self.cancel)?;
         let mut attempt = 0;
         loop {
+            if self.cancel.load(Ordering::SeqCst) {
+                return Err(crate::jobs::CANCELLED.into());
+            }
             attempt += 1;
             let dropped = match ask(&server, &mut all) {
                 Ok(_) => return Ok(all),
+                Err(AcppError::Cancelled) => return Err(crate::jobs::CANCELLED.into()),
                 Err(e) => e,
             };
+            if self.cancel.load(Ordering::SeqCst) {
+                return Err(crate::jobs::CANCELLED.into());
+            }
             let heard = all.len();
             match after_drop(heard, aloud) {
                 AfterDrop::Stop => return Err(localize(&dropped)),
@@ -622,11 +686,96 @@ impl Drop for Higgs {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::out_of_memory;
     use super::{backend_key, one_at_a_time, try_one_at_a_time, with_server_gate, AtomicBool, Backend, Build, Ordering};
     use std::sync::mpsc::{channel, RecvTimeoutError};
     use std::time::Duration;
+    use std::io::{BufRead, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+
+    pub(crate) fn receive(listener: &TcpListener) -> (TcpStream, String, Vec<u8>) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        listener.set_nonblocking(true).unwrap();
+        let socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(std::time::Instant::now() < deadline, "missing request");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("{e}"),
+            }
+        };
+        socket.set_nonblocking(false).unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut reader = std::io::BufReader::new(socket);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let mut length = 0;
+        loop {
+            let mut header = String::new();
+            assert!(reader.read_line(&mut header).unwrap() > 0);
+            if header == "\r\n" {
+                break;
+            }
+            if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        (reader.into_inner(), line, body)
+    }
+
+    #[test]
+    fn stalled_wav_headers_and_partial_bodies_release_the_socket_and_gate() {
+        for partial in [false, true] {
+            for cancelled in [false, true] {
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let url = format!("http://{}/v1/audio/speech", listener.local_addr().unwrap());
+                let stop = AtomicBool::new(false);
+                let key = format!("wav-test-{partial}-{cancelled}");
+                let request = |timeout| {
+                    let _held = super::one_at_a_time_or_cancel(&key, &stop)?;
+                    super::request_wav(&url, &serde_json::json!({}), timeout, &stop)
+                };
+                std::thread::scope(|scope| {
+                    let peer = scope.spawn(|| {
+                        let (mut socket, _, _) = receive(&listener);
+                        if partial {
+                            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 256\r\n\r\nRIFF").unwrap();
+                        }
+                        if cancelled {
+                            stop.store(true, Ordering::SeqCst);
+                        }
+                        match socket.read(&mut [0; 1]) {
+                            Ok(0) => {}
+                            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+                            other => panic!("socket still open: {other:?}"),
+                        }
+                    });
+                    let timeout = if cancelled { Duration::from_secs(6) } else { Duration::from_millis(500) };
+                    let error = request(timeout).unwrap_err();
+                    if cancelled {
+                        assert_eq!(error, crate::jobs::CANCELLED);
+                    } else {
+                        assert!(error.starts_with(super::TRANSPORT_ERROR), "{error}");
+                    }
+                    peer.join().unwrap();
+                    assert!(try_one_at_a_time(&key).is_some());
+                    stop.store(false, Ordering::SeqCst);
+                    scope.spawn(|| {
+                        let (mut socket, _, _) = receive(&listener);
+                        let wav = crate::audio::wavio::encode_wav(&[0.25; 32], 44_100, 1);
+                        write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", wav.len()).unwrap();
+                        socket.write_all(&wav).unwrap();
+                    });
+                    assert_eq!(request(Duration::from_secs(5)).unwrap().len(), 32);
+                });
+            }
+        }
+    }
 
     #[test]
     fn replacement_waits_for_both_cuda_builds_but_not_another_backend() {

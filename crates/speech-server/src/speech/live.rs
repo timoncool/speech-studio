@@ -2,7 +2,7 @@
 
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
@@ -249,40 +249,57 @@ pub struct Phrase {
     project: String,
     block: String,
     started: Instant,
-    first_ms: Mutex<Option<u64>>,
-    heard_ms: Mutex<Option<u64>>,
-    ended: AtomicBool,
-    gate: Mutex<crate::audio::trim::PauseGate>,
+    stream: Mutex<Stream>,
     /// The voice it is said in (`voiced`), its gain in the window in dB, and what the engine gave of it so far, at its
     /// rate: measured when it ends, for the voice's next phrases.
     voice: Mutex<Option<(PathBuf, String)>>,
     gain_db: Mutex<f64>,
-    heard: Mutex<(Vec<f32>, u32)>,
+}
+
+// A written pause advances the player but not the loudness meter. PauseGate can do the reverse.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub(crate) struct Mark {
+    pub(crate) from: usize,
+    heard: usize,
+    first_ms: Option<u64>,
+    heard_ms: Option<u64>,
+}
+
+#[derive(Default)]
+struct Stream {
+    attempt: u64,
+    ended: bool,
+    from: usize,
+    first_ms: Option<u64>,
+    heard_ms: Option<u64>,
+    gate: crate::audio::trim::PauseGate,
+    heard: Vec<f32>,
+    rate: u32,
+}
+
+fn next_attempt() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 impl Drop for Phrase {
     fn drop(&mut self) {
-        if !self.ended.load(Ordering::Relaxed) {
-            self.end(false);
-        }
+        self.end(false);
     }
 }
 
 impl Phrase {
     pub fn begin(project: &str, block: &str) -> Self {
+        let attempt = next_attempt();
         let phrase = Self {
             project: project.into(),
             block: block.into(),
             started: Instant::now(),
-            first_ms: Mutex::new(None),
-            heard_ms: Mutex::new(None),
-            ended: AtomicBool::new(false),
-            gate: Mutex::new(Default::default()),
+            stream: Mutex::new(Stream { attempt, ..Default::default() }),
             voice: Mutex::new(None),
             gain_db: Mutex::new(0.0),
-            heard: Mutex::new((Vec::new(), 0)),
         };
-        phrase.send("start", json!({}));
+        phrase.send("start", attempt, json!({}));
         phrase
     }
 
@@ -295,13 +312,13 @@ impl Phrase {
         *self.voice.lock().unwrap_or_else(|p| p.into_inner()) = Some((workspace.to_path_buf(), voice.to_string()));
     }
 
-    fn send(&self, kind: &str, extra: Value) {
+    fn send(&self, kind: &str, attempt: u64, extra: Value) {
         let tx = channel();
         if tx.receiver_count() == 0 {
             return;
         }
         let aloud = is_aloud(&self.project);
-        let mut ev = json!({ "kind": kind, "project": self.project, "block": self.block, "aloud": aloud });
+        let mut ev = json!({ "kind": kind, "project": self.project, "block": self.block, "aloud": aloud, "attempt": attempt });
         if aloud {
             ev["player"] = json!(player());
         }
@@ -311,34 +328,60 @@ impl Phrase {
         let _ = tx.send(ev);
     }
 
-    /// Mono samples at `sr`, as the engine decoded them.
-    pub fn chunk(&self, samples: &[f32], sr: u32) {
-        if samples.is_empty() {
-            return;
-        }
-        if let Ok(mut first) = self.first_ms.lock() {
-            if first.is_none() {
-                *first = Some(self.started.elapsed().as_millis() as u64);
-                *self.heard_ms.lock().unwrap_or_else(|p| p.into_inner()) = crate::app::since_arrival(&self.block);
-            }
-        }
-        {
-            let mut heard = self.heard.lock().unwrap_or_else(|p| p.into_inner());
-            if heard.1 == sr || heard.0.is_empty() {
-                heard.1 = sr;
-                heard.0.extend_from_slice(samples);
-            }
-        }
-        // a phrase said aloud is heard without the long pauses an engine leaves inside it, as an export is
-        if self.is_aloud() {
-            let kept = self.gate.lock().unwrap_or_else(|p| p.into_inner()).pass(samples, sr);
-            self.play(&kept, sr);
-        } else {
-            self.play(samples, sr);
+    fn stream(&self) -> std::sync::MutexGuard<'_, Stream> {
+        self.stream.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub(crate) fn mark(&self) -> Mark {
+        let stream = self.stream();
+        Mark {
+            from: stream.from, heard: stream.heard.len(),
+            first_ms: stream.first_ms, heard_ms: stream.heard_ms,
         }
     }
 
-    fn play(&self, samples: &[f32], sr: u32) {
+    pub(crate) fn rewind(&self, mark: Mark) {
+        let mut stream = self.stream();
+        if stream.ended || self.is_aloud() {
+            return;
+        }
+        stream.attempt = next_attempt();
+        stream.from = mark.from;
+        stream.heard.truncate(mark.heard);
+        stream.first_ms = mark.first_ms;
+        stream.heard_ms = mark.heard_ms;
+        self.send("rewind", stream.attempt, json!({ "from": mark.from }));
+    }
+
+    /// Mono samples at `sr`, as the engine decoded them.
+    pub fn chunk(&self, samples: &[f32], sr: u32) {
+        let mut stream = self.stream();
+        if stream.ended || samples.is_empty() {
+            return;
+        }
+        if stream.first_ms.is_none() {
+            stream.first_ms = Some(self.started.elapsed().as_millis() as u64);
+            stream.heard_ms = crate::app::since_arrival(&self.block);
+        }
+        if stream.rate == sr || stream.heard.is_empty() {
+            stream.rate = sr;
+            stream.heard.extend_from_slice(samples);
+        }
+        // a phrase said aloud is heard without the long pauses an engine leaves inside it, as an export is
+        if self.is_aloud() {
+            let kept = stream.gate.pass(samples, sr);
+            self.play(&mut stream, &kept, sr);
+        } else {
+            self.play(&mut stream, samples, sr);
+        }
+    }
+
+    fn play(&self, stream: &mut Stream, samples: &[f32], sr: u32) {
+        if stream.ended || samples.is_empty() {
+            return;
+        }
+        let from = stream.from;
+        stream.from += samples.len();
         if channel().receiver_count() == 0 {
             return;
         }
@@ -347,20 +390,23 @@ impl Phrase {
             aired(&self.project, &self.block, samples.len() as f64 / sr.max(1) as f64, rms(samples) * 10f32.powf(gain_db as f32 / 20.0));
         }
         let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
-        self.send("chunk", json!({ "sr": sr, "data": base64::engine::general_purpose::STANDARD.encode(bytes), "gain_db": gain_db }));
+        self.send("chunk", stream.attempt, json!({ "from": from, "sr": sr, "data": base64::engine::general_purpose::STANDARD.encode(bytes), "gain_db": gain_db }));
     }
 
     /// Silence the block's text asks for between its pieces; it is not the block's first sound.
     pub fn pause(&self, ms: u32, sr: u32) {
         if ms > 0 {
-            self.play(&vec![0.0; (sr as u64 * ms as u64 / 1000) as usize], sr);
+            self.play(&mut self.stream(), &vec![0.0; (sr as u64 * ms as u64 / 1000) as usize], sr);
         }
     }
 
     /// The take was defective and is said again: what was played of it is dropped.
     pub fn restart(&self) {
-        self.heard.lock().unwrap_or_else(|p| p.into_inner()).0.clear();
-        self.send("restart", json!({}));
+        let mut stream = self.stream();
+        if !stream.ended {
+            *stream = Stream { attempt: next_attempt(), ..Default::default() };
+            self.send("restart", stream.attempt, json!({}));
+        }
     }
 
     /// Whether the phrase is heard aloud as it comes (an agent speaking), not only in a project's player.
@@ -370,12 +416,12 @@ impl Phrase {
 
     /// Milliseconds from the start of the block to its first sound.
     pub fn first_ms(&self) -> Option<u64> {
-        self.first_ms.lock().ok().and_then(|f| *f)
+        self.stream().first_ms
     }
 
     /// A phrase said aloud: milliseconds from its text arriving to its first sound.
     pub fn heard_ms(&self) -> Option<u64> {
-        *self.heard_ms.lock().unwrap_or_else(|p| p.into_inner())
+        self.stream().heard_ms
     }
 
     /// The block's id.
@@ -384,17 +430,23 @@ impl Phrase {
     }
 
     pub fn end(&self, ok: bool) {
-        self.ended.store(true, Ordering::Relaxed);
+        let mut stream = self.stream();
+        if stream.ended {
+            return;
+        }
+        stream.ended = true;
+        let heard = std::mem::take(&mut stream.heard);
+        let (attempt, first_ms, rate) = (stream.attempt, stream.first_ms, stream.rate);
+        drop(stream);
         if ok {
             let voice = self.voice.lock().unwrap_or_else(|p| p.into_inner()).clone();
-            let heard = std::mem::take(&mut *self.heard.lock().unwrap_or_else(|p| p.into_inner()));
-            if let (Some((workspace, voice)), Some(lufs)) = (voice, crate::audio::loudness::integrated_lufs(&heard.0, heard.1.max(1))) {
-                let peak = heard.0.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            if let (Some((workspace, voice)), Some(lufs)) = (voice, crate::audio::loudness::integrated_lufs(&heard, rate.max(1))) {
+                let peak = heard.iter().fold(0.0f32, |m, v| m.max(v.abs()));
                 let peak_db = (peak > 0.0).then(|| 20.0 * (peak as f64).log10());
                 keep_voice_level(&workspace, &voice, VoiceLevel { lufs, peak_db });
             }
         }
-        self.send("end", json!({ "ok": ok, "first_ms": self.first_ms() }));
+        self.send("end", attempt, json!({ "ok": ok, "first_ms": first_ms }));
     }
 }
 
@@ -588,20 +640,90 @@ mod tests {
         assert_eq!(phrase.first_ms(), None, "a pause is no first sound");
         phrase.chunk(&[0.5, -0.5], 24_000);
         phrase.restart();
+        assert_eq!(phrase.first_ms(), None);
+        let mut again = channel().subscribe();
+        phrase.chunk(&[0.25], 24_000);
         phrase.end(true);
+        phrase.chunk(&[0.7], 24_000);
+        phrase.pause(2, 24_000);
+        phrase.restart();
+        phrase.end(false);
         // other tests run at the same time on the same channel: only this phrase's events count
         let kinds: Vec<String> = std::iter::from_fn(|| rx.try_recv().ok())
             .filter(|ev| ev["project"] == "p1")
             .map(|ev| ev["kind"].as_str().unwrap().to_string())
             .collect();
-        assert_eq!(kinds, ["start", "chunk", "chunk", "restart", "end"]);
+        assert_eq!(kinds, ["start", "chunk", "chunk", "restart", "chunk", "end"]);
         assert!(phrase.first_ms().is_some());
-        let mut again = channel().subscribe();
-        phrase.chunk(&[0.25], 24_000);
         let ev = std::iter::from_fn(|| again.try_recv().ok()).find(|ev| ev["project"] == "p1").unwrap();
         let bytes = base64::engine::general_purpose::STANDARD.decode(ev["data"].as_str().unwrap()).unwrap();
         assert_eq!(f32::from_le_bytes(bytes[..4].try_into().unwrap()), 0.25);
         assert_eq!(ev["sr"], 24_000);
+        assert_eq!(ev["from"], 0);
+    }
+
+    #[test]
+    fn late_listener_and_retry_share_sample_positions_but_not_the_discarded_suffix() {
+        let project = "live-suffix-project";
+        let mut rx = channel().subscribe();
+        let phrase = Phrase::begin(project, "suffix-block");
+        let other = Phrase::begin(project, "suffix-neighbour");
+        phrase.chunk(&[0.1, 0.2], 44_100);
+        phrase.pause(10, 24_000);
+        let mark = phrase.mark();
+        assert_eq!((mark.from, mark.heard), (242, 2));
+        let mut late = channel().subscribe();
+        phrase.chunk(&[0.5; 7], 44_100);
+        other.chunk(&[0.3; 3], 24_000);
+        phrase.rewind(mark);
+        assert_eq!(phrase.mark(), mark);
+        phrase.chunk(&[-0.4], 44_100);
+        assert_eq!(phrase.stream().heard, [0.1, 0.2, -0.4]);
+        other.chunk(&[0.4], 24_000);
+        other.end(true);
+        phrase.restart();
+        assert_eq!(phrase.mark(), Mark::default());
+        phrase.chunk(&[0.8], 44_100);
+        phrase.end(true);
+        phrase.rewind(mark);
+        let next = Phrase::begin(project, "suffix-block");
+        next.chunk(&[0.6], 44_100);
+        next.end(false);
+
+        let collect = |rx: &mut broadcast::Receiver<Value>| {
+            std::iter::from_fn(|| rx.try_recv().ok()).filter(|e| e["project"] == project).collect::<Vec<_>>()
+        };
+        let events = collect(&mut rx);
+        let late = collect(&mut late);
+        assert_eq!(late, events[4..]);
+        assert_eq!(late[0]["from"], 242);
+        let neighbour: Vec<_> = events.iter().filter(|e| e["block"] == "suffix-neighbour").collect();
+        assert_eq!(neighbour.len(), 4);
+        assert!(neighbour.iter().all(|e| e["attempt"] == neighbour[0]["attempt"]));
+        assert_eq!(neighbour[2]["from"], 3);
+        let mut generation = 0;
+        let mut position = 0;
+        let mut kinds = Vec::new();
+        for event in events.iter().filter(|e| e["block"] == "suffix-block") {
+            let attempt = event["attempt"].as_u64().unwrap();
+            let kind = event["kind"].as_str().unwrap();
+            kinds.push(kind);
+            if matches!(kind, "start" | "restart" | "rewind") {
+                assert!(attempt > generation);
+                generation = attempt;
+                position = if kind == "rewind" {
+                    assert_eq!(event["from"], 242);
+                    242
+                } else { 0 };
+            }
+            assert_eq!(attempt, generation);
+            if kind == "chunk" {
+                assert_eq!(event["from"], position);
+                position += base64::engine::general_purpose::STANDARD.decode(event["data"].as_str().unwrap()).unwrap().len() / 4;
+            }
+        }
+        assert_eq!(kinds, ["start", "chunk", "chunk", "chunk", "rewind", "chunk", "restart", "chunk", "end", "start", "chunk", "end"]);
+        assert_eq!(events.last().unwrap()["ok"], false);
     }
 
     /// A quiet voice's phrases measured −28 LUFS: its next phrase plays in the window 12 dB up; a loud one's (−13) as it

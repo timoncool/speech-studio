@@ -707,15 +707,20 @@ fn played_aloud(live: &Option<Arc<crate::speech::stream::Phrase>>) -> bool {
 struct LiveSink(Mutex<Option<Arc<crate::speech::stream::Phrase>>>);
 
 impl LiveSink {
-    fn chunk(&self, samples: &[f32], sr: u32) {
-        if let Some(phrase) = self.0.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
-            phrase.chunk(samples, sr);
-        }
+    fn with_phrase<T>(&self, send: impl FnOnce(&crate::speech::stream::Phrase) -> T) -> Option<T> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).as_deref().map(send)
     }
 
-    fn restart(&self) {
-        if let Some(phrase) = self.0.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
-            phrase.restart();
+    fn chunk(&self, samples: &[f32], sr: u32) {
+        self.with_phrase(|phrase| phrase.chunk(samples, sr));
+    }
+
+    fn retry_callback(&self) -> impl Fn() + '_ {
+        let mark = self.with_phrase(|phrase| phrase.mark());
+        move || {
+            if let Some(mark) = mark {
+                self.with_phrase(|phrase| phrase.rewind(mark));
+            }
         }
     }
 
@@ -782,7 +787,10 @@ impl Guard<'_> {
         std::thread::spawn(move || {
             let sender = tx;
             let reservation = worker_lease;
-            let result = work(sink);
+            let result = work(sink.clone());
+            if let Some(sink) = sink {
+                sink.close();
+            }
             drop(reservation);
             let _ = sender.send(result);
         });
@@ -848,16 +856,15 @@ fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<cra
             (Voice::Higgs(e), rw) => {
                 streamed = live.is_some();
                 let sr = e.sample_rate();
+                let rewind = live.as_deref().map(LiveSink::retry_callback);
                 serde_json::from_str::<serde_json::Map<String, Value>>(&op).map_err(|e| e.to_string()).and_then(|opts| {
                     e.speak(&t, rw.as_deref(), rt.as_deref(), opts, &mut |piece| {
                         if let Some(phrase) = &live {
                             phrase.chunk(piece, sr);
                         }
                     }, aloud, &|| {
-                        // The phrase stream has no block-local rewind in this tree: restarting it takes back the pieces
-                        // of the dropped take before it is asked again.
-                        if let Some(phrase) = &live {
-                            phrase.restart();
+                        if let Some(rewind) = &rewind {
+                            rewind();
                         }
                     })
                     .map(|samples| (samples, sr as i32))
@@ -1012,7 +1019,9 @@ pub(crate) fn synth_for(engine: &Tts, req: &Request, operation: Operation) -> Re
     let aloud = played_aloud(&req.live);
     let tries = if fixed || aloud { 1 } else { 3 };
     let mut defects = Vec::new();
-    let mut kept: Option<(u8, Synth)> = None;
+    let mut kept: Option<(u8, usize, Synth)> = None;
+    let mark = req.live.as_ref().map(|live| live.mark());
+    let mut latest = 0;
     for attempt in 0..tries {
         let seed = if fixed { req.params.seed } else { req.fresh_seed.wrapping_add(attempt as u64 * 7919) } % SEED_RANGE;
         // the first attempt keeps the asked sampling; a retry falls back to the engine's recommended sampling (#18).
@@ -1041,9 +1050,11 @@ pub(crate) fn synth_for(engine: &Tts, req: &Request, operation: Operation) -> Re
             speed: req.params.speed,
             seed,
         };
+        crate::jobs::check_cancelled()?;
+        latest = attempt;
         if attempt > 0 {
-            if let Some(live) = &req.live {
-                live.restart();
+            if let (Some(live), Some(mark)) = (&req.live, mark) {
+                live.rewind(mark);
             }
         }
         // The first phrase of an engine in this process pays for its weights: the guard waits longer for that one, as a
@@ -1089,14 +1100,21 @@ pub(crate) fn synth_for(engine: &Tts, req: &Request, operation: Operation) -> Re
                 // a take that has speech in it is kept as a candidate: when every attempt is turned away the least
                 // damaged one is given with its defects named, instead of leaving the block without a voice
                 if let Some(rank) = usable_rank(kind) {
-                    if kept.as_ref().is_none_or(|(r, _)| rank < *r) {
-                        kept = Some((rank, Synth { samples, sr, seed, temperature, defects: Vec::new(), seconds, flawed: Some(kind) }));
+                    if kept.as_ref().is_none_or(|(r, _, _)| rank < *r) {
+                        kept = Some((rank, attempt, Synth { samples, sr, seed, temperature, defects: Vec::new(), seconds, flawed: Some(kind) }));
                     }
                 }
             }
         }
     }
-    if let Some((_, mut take)) = kept {
+    if let Some((_, attempt, mut take)) = kept {
+        crate::jobs::check_cancelled()?;
+        if attempt != latest {
+            if let (Some(live), Some(mark)) = (&req.live, mark) {
+                live.rewind(mark);
+                live.chunk(&take.samples, take.sr as u32);
+            }
+        }
         tracing::warn!("voicing guard: {} gave no clean take in {tries} attempts ({}); the least damaged one is kept", engine.name(), defects.join(", "));
         take.defects = defects;
         return Ok(take);
@@ -1109,6 +1127,44 @@ pub(crate) mod tests {
     use super::*;
 
     const TEST_WAIT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn guarded_retry_rewinds_only_this_operation_and_disconnects_late_callbacks() {
+        let phrase = Arc::new(crate::speech::stream::Phrase::begin("host-retry", "host-suffix"));
+        phrase.chunk(&[0.1; 4], 24_000);
+        phrase.pause(2, 24_000);
+        let prefix = phrase.mark();
+        assert_eq!(prefix.from, 52);
+        let gate = DramaGate::default();
+        let guard = Guard { drama: None, ..test_guard(&gate) };
+        let block = phrase.clone();
+        let stale = guard.run(Some(phrase.clone()), || false, || {}, || {}, move |live| {
+            let sink = live.unwrap();
+            let retry = sink.retry_callback();
+            for n in [5, 9] {
+                sink.chunk(&[0.2; 3], 24_000);
+                sink.chunk(&vec![0.3; n], 24_000);
+                retry();
+                assert_eq!(block.mark(), prefix);
+            }
+            sink.chunk(&[0.4; 6], 24_000);
+            Ok(sink.clone())
+        }).unwrap();
+        let saved = phrase.mark();
+        assert_eq!(saved.from, 58);
+        stale.chunk(&[0.7], 24_000);
+        stale.retry_callback()();
+        assert_eq!(phrase.mark(), saved);
+        for failure in [crate::jobs::CANCELLED, ENGINE_STUCK] {
+            let error = guard.run::<()>(Some(phrase.clone()), || false, || {}, || {}, move |_| Err(failure.into()));
+            assert_eq!(error.unwrap_err(), failure);
+            assert_eq!(phrase.mark(), saved);
+        }
+        assert_eq!(guard.run(Some(phrase.clone()), || true, || {}, || {}, |_| -> Result<(), String> {
+            panic!("cancelled between phrases")
+        }).unwrap_err(), crate::jobs::CANCELLED);
+        assert_eq!(phrase.mark(), saved);
+    }
 
     fn test_guard(gate: &DramaGate) -> Guard<'_> {
         Guard {
