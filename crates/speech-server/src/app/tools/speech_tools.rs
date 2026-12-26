@@ -29,6 +29,24 @@ fn local_file(args: &Value, name: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+const LIST_SCOPES: [&str; 3] = ["library", "live", "all"];
+
+pub(super) fn list_scope_schema() -> Value {
+    json!({
+        "type": "string", "enum": LIST_SCOPES,
+        "description": "library excludes Live sessions; live selects only sessions with a Live marker; all includes both. Older projects without a marker stay in the library regardless of name."
+    })
+}
+
+pub(super) fn list_scope(args: &Value) -> Result<Option<String>, String> {
+    let fields = args.as_object().ok_or("List arguments must be an object")?;
+    match fields.get("scope") {
+        None => Ok(None),
+        Some(Value::String(scope)) if LIST_SCOPES.contains(&scope.as_str()) => Ok(Some(scope.clone())),
+        Some(_) => Err("bad_scope: 'scope' must be library, live or all".into()),
+    }
+}
+
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 fn dictionary_number(args: &Value, name: &str, minimum: u64) -> Result<Option<u64>, String> {
@@ -188,9 +206,9 @@ pub(super) fn tools() -> Vec<Tool> {
         // ---------------------------------------------------------------- Speech projects
         Tool {
             name: "projects_list",
-            description: "The projects: Speech scripts (kind speech: name, blocks, ready) and Listening recordings (kind listening: name, duration, lines, speakers, transcribed), the newest first.",
-            schema: super::nothing,
-            call: |_| get("/projects".into()),
+            description: "The projects: Speech scripts (kind speech: name, blocks, ready) and Listening recordings (kind listening: name, duration, lines, speakers, transcribed), the newest first. Defaults to the library. Use scope=live for Live sessions or scope=all for both.",
+            schema: || object(json!({ "scope": list_scope_schema() }), &[]),
+            call: |args| get(format!("/projects{}", query(&[("scope", list_scope(args)?)]))),
         },
         Tool {
             name: "project_create",
@@ -533,6 +551,36 @@ mod tests {
         assert_eq!(journaled, result.is_ok(), "{name}");
         let Answer::Json(value) = result? else { panic!("{name} must return JSON") };
         Ok(value)
+    }
+
+    #[test]
+    fn projects_and_history_list_accept_only_explicit_known_scopes() {
+        for (name, path) in [("projects_list", "/projects"), ("history_list", "/history")] {
+            let list = tool(name);
+            let schema = (list.schema)();
+            assert_eq!(schema["required"], json!([]));
+            let scope = &schema["properties"]["scope"];
+            assert_eq!(scope["type"], "string");
+            assert_eq!(scope["enum"], json!(["library", "live", "all"]));
+            for (args, suffix) in [
+                (json!({}), ""),
+                (json!({"scope":"library"}), "?scope=library"),
+                (json!({"scope":"live"}), "?scope=live"),
+                (json!({"scope":"all"}), "?scope=all"),
+            ] {
+                let call = (list.call)(&args).unwrap();
+                assert_eq!(call.method, Method::GET);
+                assert_eq!(call.path, format!("{path}{suffix}"));
+                assert!(matches!(call.payload, Payload::None));
+            }
+            for invalid in [
+                json!(null), json!(false), json!(1), json!({}), json!(["live","all"]),
+                json!(""), json!(" live "), json!("LIVE"), json!("unknown"), json!("live&scope=all"),
+            ] {
+                let Err(error) = (list.call)(&json!({"scope":invalid})) else { panic!("{name}: {invalid}") };
+                assert!(error.contains("bad_scope"));
+            }
+        }
     }
 
     #[test]

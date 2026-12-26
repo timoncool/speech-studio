@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use axum::http::Method;
 use serde_json::{json, Value};
 
-use super::speech_tools::Dictionary;
+use super::speech_tools::{list_scope, list_scope_schema, Dictionary};
 use super::{body_without, composite, file_name, get, given, id_only, nothing, object, pid, post, project_only, project_path, query, segment, send, text, Call, Payload, Tool};
 
 /// A file on this computer an agent names, checked before it is sent.
@@ -393,9 +393,17 @@ pub(super) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "history_list",
-            description: "The takes voiced, across projects or in one (pid): the project, the block, its speaker and text, the take's number and file, when it was made, its length, how long it took (rtf), the first sound (first_ms), the seed and sampling, the voice and engine, its recognition error (wer) and whether it is the block's active take.",
-            schema: || object(json!({ "pid": pid() }), &[]),
-            call: |args| get(format!("/history{}", query(&[("pid", given(args, "pid"))]))),
+            description: "The takes voiced, across projects or in one (pid): the project, the block, its speaker and text, the take's number and file, when it was made, its length, how long it took (rtf), the first sound (first_ms), the seed and sampling, the voice and engine, its recognition error (wer) and whether it is the block's active take. Defaults to the library. Use scope=live for Live sessions or scope=all for both. A pid alone selects exactly that project, even a Live session; an explicit scope further limits it.",
+            schema: || object(json!({ "pid": pid(), "scope": list_scope_schema() }), &[]),
+            call: |args| {
+                let scope = list_scope(args)?;
+                let project = match args.get("pid") {
+                    None => None,
+                    Some(Value::String(id)) if !id.trim().is_empty() => Some(id.clone()),
+                    Some(_) => return Err("'pid' must be a non-blank string".into()),
+                };
+                get(format!("/history{}", query(&[("pid", project), ("scope", scope)])))
+            },
         },
         Tool {
             name: "speech_live_watch",
@@ -934,6 +942,28 @@ pub(super) async fn live_files(read: Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_list_keeps_pid_with_and_without_scope() {
+        let tools = tools();
+        let history = tools.iter().find(|tool| tool.name == "history_list").unwrap();
+        assert_eq!((history.schema)()["properties"]["pid"], pid());
+        for (args, expected) in [
+            (json!({"pid":"session"}), "/history?pid=session"),
+            (json!({"pid":"session","scope":"library"}), "/history?pid=session&scope=library"),
+            (json!({"pid":"session","scope":"all"}), "/history?pid=session&scope=all"),
+            (json!({"pid":"p /?&scope=all#%","scope":"live"}), "/history?pid=p%20%2F%3F%26scope%3Dall%23%25&scope=live"),
+        ] {
+            let call = (history.call)(&args).unwrap();
+            assert_eq!(call.method, Method::GET);
+            assert_eq!(call.path, expected);
+            assert!(matches!(call.payload, Payload::None));
+        }
+        assert!((history.call)(&json!({"pid":"session","scope":null})).is_err());
+        for invalid in [json!(null), json!(" "), json!([]), json!(false), json!(1)] {
+            assert!((history.call)(&json!({"pid":invalid,"scope":"all"})).is_err());
+        }
+    }
 
     #[test]
     fn assistant_models_describes_each_recipient_without_starting_a_poll() {
