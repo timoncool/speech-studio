@@ -243,7 +243,8 @@ describe("AgentPanel MCP profiles", () => {
     await p.click(t("common.cancel"));
     await p.click(ui.remove);
     expect(p.dialog()?.textContent).toContain(t("mcpProfiles.confirmDelete", { id: "mine" }));
-    expect(document.activeElement).toBe(p.dialogButton(ui.remove));
+    expect(document.activeElement).toBe(p.dialogButton(t("common.cancel")));
+    expect(p.dialogButton(ui.remove).disabled).toBe(false);
     expect(writes).toEqual([]);
     await act(async () => p.dialogButton(t("common.cancel")).click());
     expect(p.dialog()).toBeNull();

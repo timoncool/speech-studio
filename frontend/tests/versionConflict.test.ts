@@ -106,13 +106,15 @@ it.each([
   expect(document.activeElement).toBe(button(t("speech.conflictRetry")));
   await press(t("speech.conflictServer"));
   expect(panel().textContent).toContain(t("speech.conflictConfirmDiscard"));
-  expect(document.activeElement).toBe(button(t("speech.conflictServer")));
+  expect(document.activeElement).toBe(button(t("common.cancel")));
+  expect(button(t("speech.conflictServer")).disabled).toBe(false);
   await escape();
   expect(panel().textContent).toContain(t(message));
   await escape();
   await act(async () => { panel().parentElement!.click(); });
   await press(t("speech.conflictLocal"));
   expect(panel().textContent).toContain(t("speech.conflictConfirmOverwrite"));
+  expect(document.activeElement).toBe(button(t("common.cancel")));
   await press(t("common.cancel"));
   expect(resolve).not.toHaveBeenCalled();
   await press(t("speech.conflictLocal"));
