@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
-import { api, ApiError, JobCancelledError } from "../../lib/api";
+import { api, ApiError, isObsoleteSnapshot, JobCancelledError, projectRev } from "../../lib/api";
 import type { VoiceAge, VoiceGender } from "../../lib/api";
 import { activeTake, engineOf, fxOf, newId, spliceChars, SPEAKER_TINTS, speechApi, stressDoubts, voiceOf, type Block, type BlockState, type Take, type SpeechProject, type QueuedSynth, type StressWord, type BookPreview } from "../../lib/speech";
 import { openSettings } from "../../lib/settingsNav";
@@ -24,7 +24,7 @@ import { RATES } from "./rates";
 import { useStore } from "../../store";
 import { usePublishEditor } from "../../lib/editorBridge";
 import { CLOUD_ENGINE_NAMES, askCloud, askDirector } from "../../lib/cloudConsent";
-import { JOBS_CHANGED, bridgeError, isMine, useChanged } from "../../lib/mcpBridge";
+import { JOBS_CHANGED, PROJECT_CHANGED, bridgeError, isMine, useChanged } from "../../lib/mcpBridge";
 import { KeyboardSensor, PointerSensor, useSensor, useSensors, type Announcements, type DragEndEvent, type DragOverEvent, type DragPendingEvent, type DragStartEvent, type UniqueIdentifier } from "@dnd-kit/core";
 import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import type { BlockActions } from "./BlockRow";
@@ -33,7 +33,7 @@ import { applyBlockDrop, currentPointerDrop } from "./blockDrop";
 import { createDragNeighborhood, dragNeighborhood } from "./dragNeighborhood";
 import { useRowRetention } from "../../lib/rowRetention";
 import { visibleBlocks, type ReviewFilter, type StatusFilter } from "../../lib/blockFilter";
-import { cloneProject, duplicateBlocks, insertBlock, removeBlocks } from "../../lib/blockEdits";
+import { cloneProject, duplicateBlocks, insertBlock, planSpeechSplit, removeBlocks } from "../../lib/blockEdits";
 import { timelineOf, pauseAfter, pausePosition, seekProject } from "../../lib/transportTimeline";
 import { QUEUE_POLL_MS, pauseLeftNow, queueMove, startPause, type PauseWait } from "../../lib/playbackQueue";
 import { currentPlaybackTake, readContinuous, writeContinuous } from "../../lib/continuousPlayback";
@@ -96,8 +96,24 @@ export type EditorModel = ReturnType<typeof useEditorModel>;
 
 function useEditorModel(pid: string, onBack: () => void) {
   const { t, i18n } = useTranslation();
-  const { project, error, saving, edit, undo, redo, canUndo, canRedo, flushStrict, reload, replace, conflict, resolveConflict,
+  const { project, error, saving, edit: writeEdit, undo: stepBack, redo: stepForward, canUndo, canRedo, flushStrict, reload: readProject, replace, conflict, resolveConflict,
     diagnosticActivity, isDiagnosticCurrent } = useSpeechProject(pid);
+  const audio = useRef<HTMLAudioElement | null>(null);
+  const session = useMemo(() => new PlaybackSession(audio, pid), [pid]);
+  const roleRequest = useRef<symbol | null>(null);
+  const splitGeneration = useRef(0);
+  // The writer changes its current snapshot synchronously, before React publishes the next project.
+  const edit = useCallback((change: Parameters<typeof writeEdit>[0]) => {
+    splitGeneration.current++;
+    writeEdit(change);
+  }, [writeEdit]);
+  const undo = useCallback(() => { splitGeneration.current++; stepBack(); }, [stepBack]);
+  const redo = useCallback(() => { splitGeneration.current++; stepForward(); }, [stepForward]);
+  const reload = useCallback(() => { splitGeneration.current++; readProject(); }, [readProject]);
+  useChanged(PROJECT_CHANGED, (notice) => {
+    if (notice.changed === "everything" || notice.pid === pid) splitGeneration.current++;
+  });
+  useLayoutEffect(() => () => { roleRequest.current = null; }, [pid]);
   const [job, setJob] = useState<{ id: string; ids: string[] | null; suffix?: string[] | null; forced?: boolean; candidates?: ReadonlySet<string> } | null>(null);
   const [stoppingJob, setStoppingJob] = useState<string | null>(null);
   const latestProject = useRef(project);
@@ -149,17 +165,30 @@ function useEditorModel(pid: string, onBack: () => void) {
   const [quality, setQuality] = useState(false);
   const [comparing, setComparing] = useState<string | null>(null);
   const [casting, setCasting] = useState(false);
+  const [splitting, setSplitting] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
   const castCharacters = async () => {
-    if (!project) return;
+    if (!project || roleRequest.current || conflict || !session.active) return;
+    const request = Symbol();
+    roleRequest.current = request;
     setCasting(true);
     try {
-      if (!(await askDirector())) return;
+      if (!(await askDirector()) || roleRequest.current !== request) return;
       await flushStrict();
       for (const c of project.chapters) {
+        if (roleRequest.current !== request) return;
         const { job_id } = await speechApi.castChapter(pid, c.id);
+        if (roleRequest.current !== request) return;
         await followJob(job_id, "cast");
       }
-    } catch (e) { if (!(e instanceof JobCancelledError)) setJobError(errorText(e)); } finally { setCasting(false); }
+    } catch (e) {
+      if (roleRequest.current === request && !(e instanceof JobCancelledError)) setJobError(errorText(e));
+    } finally {
+      if (roleRequest.current === request) {
+        roleRequest.current = null;
+        setCasting(false);
+      }
+    }
   };
   const [enriching, setEnriching] = useState(false);
   const [shownReview, setShownReview] = useState<ReviewFilter>("all");
@@ -216,6 +245,7 @@ function useEditorModel(pid: string, onBack: () => void) {
   const [anchor, setAnchor] = useState<string | null>(null);
   const [fragment, setFragment] = useState<string | null>(null);
   const [textDialog, setTextDialog] = useState(false);
+  useLayoutEffect(() => { splitGeneration.current++; }, [project, conflict, textDialog]);
   const [menu, setMenu] = useState<{ left: number; top: number; id: string } | null>(null);
   // The player runs the book as one when asked: blocks with the project pauses between them, on one scale.
   const [continuous, setContinuous] = useState(storedContinuous.on);
@@ -236,7 +266,6 @@ function useEditorModel(pid: string, onBack: () => void) {
   const [notes, setNotes] = useState<Record<string, { text: string; words: StressWord[] }>>({});
   const [stressing, setStressing] = useState<string[] | null>(null);
   const [stressMissing, setStressMissing] = useState(false);
-  const audio = useRef<HTMLAudioElement | null>(null);
   const volume = useRef(1);
   const rate = useRef(1);
   const [speed, setSpeed] = useState(1);
@@ -299,7 +328,6 @@ function useEditorModel(pid: string, onBack: () => void) {
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
   }, [selected, edit, project]);
-  const session = useMemo(() => new PlaybackSession(audio, pid), [pid]);
   const [playbackPid, setPlaybackPid] = useState(pid);
   const reserved = useCallback(() => !!audio.current || listening.current, []);
   const livePlayer = useLivePlayback(pid, reserved);
@@ -640,6 +668,10 @@ function useEditorModel(pid: string, onBack: () => void) {
   // Reconcile the transport before publishing it; the layout cleanup owns the actual audio element.
   if (playbackPid !== pid) {
     setPlaybackPid(pid);
+    setTextDialog(false);
+    setCasting(false);
+    setSplitting(false);
+    setNote(null);
     setJob(null);
     setStoppingJob(null);
     setQueueList([]);
@@ -1051,37 +1083,46 @@ function useEditorModel(pid: string, onBack: () => void) {
     setQueue(rest.map((b) => b.id));
   };
 
-  const [splitting, setSplitting] = useState(false);
-  const [note, setNote] = useState<string | null>(null);
   const splitSpeech = async (ids: string[] | null) => {
-    if (!project || splitting) return;
+    if (!project || roleRequest.current || conflict || textDialog || !session.active) return;
+    const request = Symbol();
+    roleRequest.current = request;
+    const started = splitGeneration.current;
+    const revision = projectRev(pid);
+    const checkCurrent = () => {
+      if (roleRequest.current !== request || started !== splitGeneration.current || latestProject.current !== project
+        || projectRev(pid) !== revision || isObsoleteSnapshot(project)) throw new Error(t("speech.changedElsewhere"));
+    };
     setSplitting(true);
     setJobError(null);
     setNote(null);
-    const cut: Record<string, { from: string; parts: { speech: boolean; text: string }[]; speaker: string }> = {};
     try {
-      for (const b of blockList(project).filter((b) => b.text.trim() && (ids === null || ids.includes(b.id)))) {
-        const r = await speechApi.directSpeech(b.text);
-        if (r.parts.some((x) => x.speech) && b.speaker !== r.speaker) cut[b.id] = { from: b.text, ...r };
-      }
-    } catch (e) { setJobError(errorText(e)); } finally { setSplitting(false); }
-    const n = Object.keys(cut).length;
-    setNote(n ? t("speech.splitSpeechDone", { n }) : t("speech.splitSpeechNone"));
-    if (!n) return;
-    edit((p) => {
-      for (const c of p.chapters) {
-        c.blocks = c.blocks.flatMap((b) => {
-          const x = cut[b.id];
-          if (!x || x.from !== b.text) return [b];
-          return x.parts.map((part, i) => {
-            const speaker = part.speech ? x.speaker : b.speaker;
-            const base: Block = i === 0 ? b : { ...b, id: newId(), takes: [], active: null, pinned: null, error: null, note: "", marker: "", start: null, end: null, word_notes: [] };
-            return speaker === b.speaker ? { ...base, text: part.text } : { ...base, speaker, text: part.text, voice: null, engine: undefined, params: undefined };
-          });
+      const plan = await planSpeechSplit(project, ids, (text) => {
+        checkCurrent();
+        return speechApi.directSpeech(text);
+      }, newId);
+      checkCurrent();
+      if (!plan.matches(project)) throw new Error(t("speech.changedElsewhere"));
+      let changed = 0;
+      if (plan.changed) {
+        edit((current) => {
+          changed = plan.apply(current);
+          return current;
         });
+        if (!changed) throw new Error(t("speech.changedElsewhere"));
       }
-      return p;
-    });
+      const messages = [];
+      if (changed) messages.push(t("speech.splitSpeechDone", { n: countText(changed) }));
+      if (plan.timed) messages.push(t("speech.timedSplitSkipped", { n: countText(plan.timed) }));
+      setNote(messages.length ? messages.join(" ") : t("speech.splitSpeechNone"));
+    } catch (e) {
+      if (roleRequest.current === request) setJobError(errorText(e));
+    } finally {
+      if (roleRequest.current === request) {
+        roleRequest.current = null;
+        setSplitting(false);
+      }
+    }
   };
   const bookFile = useRef<HTMLInputElement>(null);
   const [bookUpdate, setBookUpdate] = useState<BookPreview | null>(null);
@@ -1398,9 +1439,9 @@ function useEditorModel(pid: string, onBack: () => void) {
     searching, setSearching, found, setFound, onFound, timelineOpen, setTimelineOpen, musicOpen, setMusicOpen,
     history, setHistory, linting, setLinting, quality, setQuality, comparing, setComparing, fragment, setFragment,
     textDialog, setTextDialog, bookFile, bookUpdate, setBookUpdate, openEditedBook,
-    castOpen, setCastOpen, casting, castCharacters, picking, autoCast, speakers, tintOf, castVoice, setCharacter,
+    castOpen, setCastOpen, casting: casting || splitting, castCharacters, picking, autoCast, speakers, tintOf, castVoice, setCharacter,
     recast, setRecast, castBlocks, setCast, emotions, setEmotion, variantsFor,
-    enriching, enrich, enriched, setEnriched, asking, setAsking, direct, splitting, splitSpeech,
+    enriching, enrich, enriched, setEnriched, asking, setAsking, direct, splitting: splitting || casting, splitSpeech,
     note, setNote, notes, stressMissing, setStressMissing, stressing, stressBlocks,
     selected, setSelected, shownState, setShownState, shownReview, setShownReview, filterQuery, setFilterQuery,
     matchAt, setMatchAt, jumpMatch, countOf, countText, shownBlocks, shownIds, keptIds, revealBlock,

@@ -1,5 +1,7 @@
+import { baseBundles } from "../locales/additions";
+import { ApiError } from "./api";
 import { isCloudEngine } from "./engines";
-import { engineOf, type Block, type Chapter, type SpeechProject } from "./speech";
+import { engineOf, type Block, type Chapter, type SpeechProject, type speechApi } from "./speech";
 
 /** A copy deep enough for an edit: a project of thousands of blocks is copied on every keystroke, so a full
  * structuredClone is too heavy вЂ” the chapters, the blocks and their takes are copied, and so are the containers an
@@ -34,6 +36,82 @@ export function cloneProject(project: SpeechProject): SpeechProject {
 /** A block with nothing voiced yet: what a new empty block starts as. */
 export function emptyBlock(id: string, speaker: string, text = ""): Block {
   return { id, speaker, voice: null, text, direction: "", pause_ms: null, hidden: false, takes: [], active: null, pinned: null, error: null, note: "", marker: "", start: null, end: null };
+}
+
+// The project keeps the narrator's name in the language used at import, even after a UI language change.
+const narrators = new Set(Object.values(baseBundles).map((locale) => locale.speech.narrator));
+
+export async function planSpeechSplit(project: SpeechProject, ids: readonly string[] | null,
+  directSpeech: typeof speechApi.directSpeech, makeId: () => string) {
+  const selected = ids && new Set(ids);
+  const used = new Set<string>();
+  const sources: { chapter: number; index: number; id: string; speaker: string; text: string; snapshot: string }[] = [];
+  const version = project.version;
+  const layout = project.chapters.map(chapter => ({ id: chapter.id, blocks: chapter.blocks.map(block => block.id) }));
+  let timed = 0;
+  for (const [chapterIndex, chapter] of project.chapters.entries()) {
+    for (const [index, block] of chapter.blocks.entries()) {
+      const { id, speaker, text } = block;
+      if (used.has(id)) throw new ApiError("invalid_response", "block.id");
+      used.add(id);
+      if (selected && !selected.has(id)) continue;
+      if (block.start != null || block.end != null) {
+        timed++;
+        continue;
+      }
+      if (block.hidden || block.review === "approved" || !text.trim() || (speaker.trim() && !narrators.has(speaker))) continue;
+      sources.push({ chapter: chapterIndex, index, id, speaker, text, snapshot: JSON.stringify(block) });
+    }
+  }
+
+  const cuts = new Map<string, { id: string; speaker: string; text: string }[]>();
+  for (const source of sources) {
+    const { parts, speaker } = await directSpeech(source.text);
+    if (!Array.isArray(parts) || typeof speaker !== "string" || !speaker.trim()
+      || parts.some((part) => typeof part?.speech !== "boolean" || typeof part.text !== "string" || !part.text.trim())) {
+      throw new ApiError("invalid_response", "directSpeech");
+    }
+    if (source.speaker === speaker || !parts.some((part) => part.speech)) continue;
+    cuts.set(source.id, parts.map((part, index) => {
+      const id = index === 0 ? source.id : makeId();
+      if (index > 0 && (!id || used.has(id))) throw new ApiError("invalid_response", "block.id");
+      used.add(id);
+      return { id, speaker: part.speech ? speaker : source.speaker, text: part.text };
+    }));
+  }
+
+  const matches = (current: SpeechProject) => {
+    if (current.version !== version || current.chapters.length !== layout.length) return false;
+    return current.chapters.every((chapter, index) => {
+      const before = layout[index];
+      return chapter.id === before.id && chapter.blocks.length === before.blocks.length
+        && chapter.blocks.every((block, at) => block.id === before.blocks[at]);
+    }) && sources.every((source) => JSON.stringify(current.chapters[source.chapter].blocks[source.index]) === source.snapshot);
+  };
+  const apply = (current: SpeechProject) => {
+    if (!cuts.size || !matches(current)) return 0;
+    for (const chapter of current.chapters) {
+      chapter.blocks = chapter.blocks.flatMap((block) => {
+        const parts = cuts.get(block.id);
+        if (!parts) return [block];
+        return parts.map((part, index) => {
+          const next: Block = { ...block, ...part, pause_ms: index === parts.length - 1 ? block.pause_ms : null };
+          if (index > 0) {
+            Object.assign(next, { takes: [], active: null, pinned: null, error: null, note: "", marker: "", word_notes: [],
+              ab: undefined, mix: undefined, cut_previous: undefined });
+          }
+          if (part.speaker !== block.speaker) {
+            next.voice = null;
+            next.engine = undefined;
+            next.params = undefined;
+          }
+          return next;
+        });
+      });
+    }
+    return cuts.size;
+  };
+  return { timed, changed: cuts.size, matches, apply };
 }
 
 /** The list a block lives in and its place there. */

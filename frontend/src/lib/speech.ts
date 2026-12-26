@@ -209,8 +209,8 @@ export const speechApi = {
     void _status;
     return sendCoded<SpeechProject>("PUT", `/projects/${pid}`, body, base === undefined ? undefined : { "x-project-rev": String(base) });
   },
-  /** Replaces all the text of a project (or clears it with an empty text); the project's name, settings and cast stay. */
-  replaceText: (pid: string, body: { text: string; split?: "paragraphs" | "lines" | "blank" }) => postCoded<SpeechProject>(`/projects/${pid}/text`, body),
+  /** Replaces the chapters and optionally the name; empty text without files clears the project. */
+  replaceText: (pid: string, body: { text: string; split?: "paragraphs" | "lines" | "blank" | "markers"; name?: string; files?: { name: string; text: string }[] }) => postCoded<SpeechProject>(`/projects/${pid}/text`, body),
   /** Voices again only the words of the char range `from..to` of a block and puts them in place of those of its take.
    * The text and active take the range was measured on go with it: a block changed while the job waited is refused. */
   fragmentVoice: (pid: string, bid: string, body: { from: number; to: number; text: string; expect_text: string; expect_take: number | null }) => postCoded<{ job_id: string }>(`/projects/${pid}/blocks/${bid}/fragment`, body),
