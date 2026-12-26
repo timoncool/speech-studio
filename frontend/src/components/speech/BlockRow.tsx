@@ -304,8 +304,23 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
   const caps = useEngines()?.find((e) => e.id === engine);
   const shown: BlockState | "rendering" = rendering ? "rendering" : state;
   const icon = "p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-30";
+  // Focusing the row can move an open side panel here before click. Keep the focused button mounted.
+  const [insertFocused, setInsertFocused] = useState(false);
+  const insertInPanel = open && side !== null && !insertFocused;
+  const insertAfter = (
+    <Tip text={t("speech.insertAfter")} className="inline-flex max-w-full">
+      <button type="button" aria-label={t("speech.insertAfter")}
+        onFocus={insertInPanel ? undefined : () => setInsertFocused(true)}
+        onBlur={() => setInsertFocused(false)}
+        onClick={(e) => { e.stopPropagation(); a.insertAfter(); }}
+        className="inline-flex min-h-8 min-w-8 items-center justify-center gap-1 rounded-md border border-[var(--color-border)] px-1.5 text-[11px] text-[var(--color-text)] hover:border-[var(--color-accent)] focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]">
+        <Plus size={14} className="shrink-0" />
+        <span className={insertInPanel ? "wrap-anywhere" : "hidden @3xl/row:inline max-w-40 wrap-anywhere"}>{t("speech.insertAfter")}</span>
+      </button>
+    </Tip>
+  );
   const panel = (
-    <div ref={panelRef} data-mcp-row={side ? `panel of block ${index + 1} ${block.speaker || "-"}` : undefined} className={`@container space-y-2 ${side ? "p-3" : "mx-2 mb-2 sm:ml-[10.25rem] rounded-lg bg-[var(--color-surface-2)]/60 border border-[var(--color-border)] p-2.5"}`}>
+    <div ref={panelRef} data-mcp-row={side ? `panel of block ${index + 1} ${block.speaker || "-"}` : undefined} className={`@container space-y-2 ${side ? "p-3" : "mx-2 mb-2 @xl/row:ml-[10.25rem] rounded-lg bg-[var(--color-surface-2)]/60 border border-[var(--color-border)] p-2.5"}`}>
       {side && (
         <div className="flex items-center gap-2 pb-1 border-b border-[var(--color-border)]">
           <span className="text-[12px] tabnum text-[var(--color-muted)]">{t("speech.blockN", { n: index + 1 })}</span>
@@ -430,7 +445,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
       <div className="flex flex-wrap gap-1">
         <button onClick={() => a.split(text.current?.selectionStart ?? block.text.length)} className={icon + " inline-flex items-center gap-1 text-[11px]"}><Scissors size={12} />{t("speech.split")}</button>
         <button onClick={a.mergeNext} className={icon + " inline-flex items-center gap-1 text-[11px]"}><Combine size={12} />{t("speech.mergeNext")}</button>
-        <button onClick={a.insertAfter} className={icon + " inline-flex items-center gap-1 text-[11px]"}><Plus size={12} />{t("speech.insertAfter")}</button>
+        {insertInPanel && insertAfter}
         <Tip text={t("speech.stressAllHint")}><button onClick={a.stress} disabled={stressing} className={icon + " inline-flex items-center gap-1 text-[11px]"}>
           {stressing ? <Loader2 size={12} className="animate-spin" /> : <SpellCheck size={12} />}{t("speech.stressBlock")}
         </button></Tip>
@@ -497,40 +512,43 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         a.menu(e.clientX, e.clientY);
       }}
       data-mcp-row={`block ${index + 1} ${block.speaker || "-"} ${shown}${take ? ` ${take.duration.toFixed(1)}s` : ""}${block.hidden ? " hidden" : ""}: ${block.text.slice(0, 60)}`} style={{ transform: CSS.Transform.toString(transform), transition }}
-      className={`group rounded-xl border transition-colors ${playing ? "border-[var(--color-accent)]" : selected ? "border-[var(--color-accent)]/60 bg-[color-mix(in_oklab,var(--color-accent)_6%,transparent)]" : "border-transparent hover:border-[var(--color-border)]"} ${block.hidden ? "opacity-50" : ""} ${isDragging ? "relative z-10 bg-[var(--color-surface)] shadow-lg" : ""}`}>
-      <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] gap-x-3 gap-y-1 px-2 py-2 sm:flex sm:gap-3">
+      className={`group @container/row rounded-xl border transition-colors ${playing ? "border-[var(--color-accent)]" : selected ? "border-[var(--color-accent)]/60 bg-[color-mix(in_oklab,var(--color-accent)_6%,transparent)]" : "border-transparent hover:border-[var(--color-border)]"} ${block.hidden ? "opacity-50" : ""} ${isDragging ? "relative z-10 bg-[var(--color-surface)] shadow-lg" : ""}`}>
+      <div className="grid grid-cols-[auto_minmax(0,1fr)] @sm/row:grid-cols-[auto_minmax(0,1fr)_auto] gap-x-3 gap-y-1 px-2 py-2 @xl/row:flex @xl/row:gap-3">
         <div className="flex flex-col items-center gap-1 pt-1 -mr-1">
           <button type="button" ref={setActivatorNodeRef} {...attributes} {...listeners} aria-label={t("speech.drag")} title={t("speech.drag")}
             className="cursor-grab touch-none rounded text-[var(--color-muted)] pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 focus-visible:opacity-100"><GripVertical size={13} /></button>
           <input type="checkbox" checked={selected} onChange={() => undefined} onClick={(e) => a.select(e.shiftKey, true)} {...named(t("speech.selectBlock"))}
             className={`w-3.5 h-3.5 accent-[var(--color-accent)] ${selecting || selected ? "" : "pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 focus-visible:opacity-100"}`} />
         </div>
-        <div className="min-w-0 pt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 sm:block sm:w-36 sm:shrink-0 sm:space-y-1">
-          <div className="flex items-baseline gap-1.5 min-w-0">
+        <div className="min-w-0 pt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 @xl/row:block @xl/row:w-36 @xl/row:shrink-0 @xl/row:space-y-1">
+          <div className="flex items-end gap-1.5 min-w-0">
             <span aria-hidden className="w-7 shrink-0 text-right text-[12px] mono tabnum text-[var(--color-muted)]">{index + 1}</span>
-            <input list="speech-speakers" value={block.speaker} onChange={(e) => a.patch({ speaker: e.target.value })} aria-label={t("speech.speaker")}
-              className="min-w-0 w-32 sm:w-full bg-transparent text-[12px] font-semibold truncate focus:outline-none rounded px-1 -mx-1 focus:bg-[var(--color-surface-2)]" style={{ color: tint }} />
+            <label className="min-w-0 w-32 @xl/row:flex-1 wrap-anywhere text-[11px] text-[var(--color-muted)]">
+              {t("speech.speaker")}
+              <input list="speech-speakers" value={block.speaker} onChange={(e) => a.patch({ speaker: e.target.value })} aria-label={t("speech.speaker")}
+                className="block w-full min-w-0 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-1.5 py-1 text-[12px] font-semibold truncate hover:border-[var(--color-accent)] focus:outline-2 focus:outline-[var(--color-accent)]" style={{ color: tint }} />
+            </label>
           </div>
-          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 sm:pl-[2.125rem] text-[10px] text-[var(--color-muted)]">
+          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 @xl/row:pl-[2.125rem] text-[10px] text-[var(--color-muted)]">
             <span className={`w-2 h-2 rounded-full shrink-0 ${STATE_DOT[shown]}`} title={t(`speech.state_${shown}`)} />
             <span>{t(`speech.state_${shown}`)}</span>
             {block.review && <span className={`px-1 rounded ${block.review === "approved" ? "text-[var(--color-accent)]" : "text-[var(--color-warn)]"}`} title={t(`review.${block.review}Hint`)}>{t(`review.${block.review}`)}</span>}
             {take && <span className="mono tabnum ml-auto">{take.duration.toFixed(1)}{t("settings.sec")}</span>}
           </div>
           {block.start != null && block.end != null && (
-            <Tip text={t("speech.cueHint")} className="flex"><div className="flex items-center gap-1 sm:pl-[2.125rem] text-[10px] mono tabnum text-[var(--color-muted)]">
+            <Tip text={t("speech.cueHint")} className="flex"><div className="flex items-center gap-1 @xl/row:pl-[2.125rem] text-[10px] mono tabnum text-[var(--color-muted)]">
               <span>{cueTime(block.start)}–{cueTime(block.end)}</span>
               {fit && fit !== "fits" && <span className={`px-1 rounded ${fit === "tight" ? "text-[var(--color-warn)]" : "text-[#ff8f8f]"}`} title={t(`speech.fit_${fit}`)}>{fit === "tight" ? "≈" : "!"}</span>}
             </div></Tip>
           )}
           {(block.marker || block.note) && (
-            <div className="flex items-center gap-1 sm:pl-[2.125rem] text-[10px] text-[var(--color-muted)]" title={block.note || undefined}>
+            <div className="flex items-center gap-1 min-w-0 @xl/row:pl-[2.125rem] text-[10px] text-[var(--color-muted)]" title={block.note || undefined}>
               {block.marker && <span className="w-2 h-2 rounded-sm shrink-0" style={{ background: MARKERS[block.marker] }} />}
               {block.note && <span className="truncate italic">{block.note}</span>}
             </div>
           )}
         </div>
-        <div className="col-span-3 order-last min-w-0 sm:order-none sm:flex-1">
+        <div className="col-span-full @sm/row:order-last min-w-0 @xl/row:order-none @xl/row:flex-1">
           <AutoText value={block.text} onCommit={a.setText} label={t("speech.blockText", { n: index + 1 })} inputRef={text} stale={state === "stale"} locked={block.review === "approved"} reading={reading} found={found} foundHere={foundHere} />
           <CueList text={text} value={block.text} locked={block.review === "approved"} onChange={a.setText} />
           {doubts.length > 0 && (
@@ -593,7 +611,8 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
           {block.error && state === "failed" && <p role="alert" className="mt-1 text-[11px] text-[#ff8f8f] break-words">{block.error.text}</p>}
           {block.direction && !open && <p className="mt-0.5 text-[11px] text-[var(--color-muted)] italic truncate">{t("speech.directionShort", { text: block.direction })}</p>}
         </div>
-        <div className="flex items-start gap-0.5 shrink-0 opacity-70 group-hover:opacity-100 focus-within:opacity-100">
+        <div className="col-span-full @sm/row:col-span-1 flex flex-wrap items-start gap-0.5 shrink-0">
+          {!insertInPanel && insertAfter}
           <button onClick={a.play} disabled={!take} className={icon} {...named(playing ? t("speech.stopPlaying") : t("speech.play"))}>{playing ? <Pause size={14} /> : <Play size={14} />}</button>
           {take && (state === "ready" || state === "failed") && <button onClick={a.fragment} disabled={rendering} className={icon} {...named(t("speech.fragmentRevoice"))}><AudioLines size={14} /></button>}
           <button onClick={() => (rendering ? a.cancel() : a.synth(state === "ready"))} disabled={!rendering && state === "skipped"}

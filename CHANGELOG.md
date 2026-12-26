@@ -8,6 +8,7 @@ release notes on GitHub are taken from the release's section.
 
 ### Added
 
+- **Editing dialogue.** Set a speaker and add the next line directly in a block, without opening the settings panel. Choose an existing speaker or type a new name.
 - **Agent connections.** Copy separate settings for Claude Code, Cursor and OpenCode V2. When the server supports MCP profiles, you can choose one for a connection without changing the default.
 
 ### Fixed
