@@ -3,17 +3,17 @@
 //! loaded once for the whole recording. The phrases become the recording's first transcript when it stops; full
 //! recognition (speakers, exact words) runs as for any recording.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use serde_json::{json, Value};
 
 use crate::app::Localize;
 use crate::audio::wavio::to_16k;
-use crate::engines::asr::LiveStop;
+use crate::engines::{acpp, asr::LiveStop};
 
 /// A pause this long after speech ends the utterance.
 const PAUSE_SECS: f64 = 0.7;
@@ -436,41 +436,132 @@ pub fn finish() -> Result<Vec<Heard>, String> {
 /// ended with it.
 enum PhraseStream {
     Tcpp(dub_asr::tcpp::TcppStream),
-    Server { server: Arc<acpp_server::Server>, model: &'static str, lang: String, live: Option<acpp_server::LiveAsr>, alone: Option<std::sync::MutexGuard<'static, ()>> },
+    Server(ServerStream<GigaAm>),
 }
 
 fn open_live_request<T>(
-    key: &str, stop: &LiveStop, open: impl FnOnce() -> Result<T, String>,
-) -> Result<(T, std::sync::MutexGuard<'static, ()>), String> {
+    key: &str, stop: &LiveStop, open: impl FnOnce(&MutexGuard<'_, ()>) -> Result<T, String>,
+) -> Result<(T, MutexGuard<'static, ()>), String> {
     let guard = crate::engines::asr::recognition_gate(key, Some(stop))?;
-    Ok((open()?, guard))
+    Ok((open(&guard)?, guard))
+}
+
+type StreamText = (String, Vec<(f64, f64)>);
+
+trait LiveRequests {
+    type Server;
+    type Request;
+
+    fn key(&self) -> &'static str;
+    fn resolve(&self, held: &MutexGuard<'_, ()>) -> Result<Arc<Self::Server>, String>;
+    fn open(&self, server: &Arc<Self::Server>) -> Result<Self::Request, String>;
+    fn feed(&self, live: &mut Self::Request, pcm: &[f32]) -> Result<StreamText, String>;
+    fn finish(&self, live: Self::Request) -> Result<String, String>;
+    fn defer_unload(&self, server: Arc<Self::Server>);
+}
+
+struct GigaAm {
+    repo_root: PathBuf,
+    models_root: PathBuf,
+    build: acpp_server::asset::Build,
+    model: &'static str,
+    lang: String,
+}
+
+impl LiveRequests for GigaAm {
+    type Server = acpp_server::Server;
+    type Request = acpp_server::LiveAsr;
+
+    fn key(&self) -> &'static str {
+        acpp::backend_key(self.build.backend())
+    }
+
+    fn resolve(&self, held: &MutexGuard<'_, ()>) -> Result<Arc<Self::Server>, String> {
+        acpp::server_under_gate(&self.repo_root, &self.models_root, self.build, self.model, held)
+    }
+
+    fn open(&self, server: &Arc<Self::Server>) -> Result<Self::Request, String> {
+        server.live_asr(self.model, &self.lang, None).map_err(|e| acpp::localize(&e))
+    }
+
+    fn feed(&self, live: &mut Self::Request, pcm: &[f32]) -> Result<StreamText, String> {
+        live.feed(pcm).map(|h| (h.text, h.segments)).map_err(|e| acpp::localize(&e))
+    }
+
+    fn finish(&self, live: Self::Request) -> Result<String, String> {
+        live.finish().map_err(|e| acpp::localize(&e))
+    }
+
+    fn defer_unload(&self, server: Arc<Self::Server>) {
+        acpp::defer_unload_one(server, self.model);
+    }
+}
+
+struct ServerStream<R: LiveRequests> {
+    requests: R,
+    // The request drops before its gate, including on a feed error.
+    active: Option<(R::Request, MutexGuard<'static, ()>)>,
+    last: Option<Arc<R::Server>>,
+}
+
+impl<R: LiveRequests> ServerStream<R> {
+    fn new(requests: R, auto: bool, stop: &LiveStop) -> Result<Self, String> {
+        // Auto opens at the first feed, possibly during the single nonblocking flush on finish.
+        if !auto {
+            let held = crate::engines::asr::recognition_gate(requests.key(), Some(stop))?;
+            requests.resolve(&held)?;
+        }
+        Ok(Self { requests, active: None, last: None })
+    }
+
+    fn feed(&mut self, pcm: &[f32], stop: &LiveStop) -> Result<StreamText, String> {
+        let mut active = match self.active.take() {
+            Some(active) => active,
+            None => open_live_request(self.requests.key(), stop, |held| {
+                let server = self.requests.resolve(held)?;
+                if stop.switched() {
+                    return Err(crate::jobs::CANCELLED.to_string());
+                }
+                self.last = Some(server.clone());
+                self.requests.open(&server)
+            })?,
+        };
+        let heard = self.requests.feed(&mut active.0, pcm)?;
+        self.active = Some(active);
+        Ok(heard)
+    }
+
+    fn finish(&mut self) -> Result<String, String> {
+        match self.active.take() {
+            Some((live, _held)) => self.requests.finish(live),
+            None => Ok(String::new()),
+        }
+    }
+}
+
+impl<R: LiveRequests> Drop for ServerStream<R> {
+    fn drop(&mut self) {
+        drop(self.active.take());
+        if let Some(server) = self.last.take() {
+            self.requests.defer_unload(server);
+        }
+    }
 }
 
 impl PhraseStream {
     fn held_backend(&self) -> Option<acpp_server::Backend> {
         match self {
-            PhraseStream::Server { server, alone: Some(_), .. } => Some(server.config().backend),
+            PhraseStream::Server(stream) if stream.active.is_some() => stream.last.as_ref().map(|s| s.config().backend),
             _ => None,
         }
     }
 
     /// Gives the phrase's next samples (16 kHz); answers what it says so far and the speech segments closed so far
     /// (seconds from the start of the phrase, empty for Nemotron in transcribe.cpp).
-    fn feed(&mut self, pcm: &[f32], stop: &LiveStop) -> Result<(String, Vec<(f64, f64)>), String> {
+    fn feed(&mut self, pcm: &[f32], stop: &LiveStop) -> Result<StreamText, String> {
         match self {
             PhraseStream::Tcpp(s) => s.feed(pcm).map(|text| (text, Vec::new())),
-            PhraseStream::Server { server, model, lang, live, alone } => {
-                if live.is_none() {
-                    let key = crate::engines::acpp::backend_key(server.config().backend);
-                    let (opened, guard) = open_live_request(key, stop, || {
-                        server.live_asr(model, lang, None).map_err(|e| crate::engines::acpp::localize(&e))
-                    })?;
-                    *alone = Some(guard);
-                    *live = Some(opened);
-                }
-                let Some(l) = live.as_mut() else { unreachable!("opened above") };
-                l.feed(pcm).map(|h| (h.text, h.segments)).map_err(|e| crate::engines::acpp::localize(&e))
-            }
+            PhraseStream::Server(stream) => stream.feed(pcm, stop),
         }
     }
 
@@ -478,23 +569,7 @@ impl PhraseStream {
     fn finish(&mut self) -> Result<String, String> {
         match self {
             PhraseStream::Tcpp(s) => s.finish(),
-            PhraseStream::Server { live, alone, .. } => {
-                let finished = match live.take() {
-                    Some(l) => l.finish().map_err(|e| crate::engines::acpp::localize(&e)),
-                    None => Ok(String::new()),
-                };
-                *alone = None;
-                finished
-            }
-        }
-    }
-}
-
-impl Drop for PhraseStream {
-    fn drop(&mut self) {
-        if let PhraseStream::Server { server, model, .. } = self {
-            // The stream's own gate can still be held here: dropping the recogniser must not stop the listener on itself.
-            crate::engines::acpp::defer_unload_one(server.clone(), model);
+            PhraseStream::Server(stream) => stream.finish(),
         }
     }
 }
@@ -519,10 +594,15 @@ fn listen(
         let (root, build, model) = streaming.as_ref().expect("a stream is opened for a streaming model");
         match (&choice, crate::engines::acpp::live_id(model.id)) {
             (crate::engines::models::AsrChoice::Server { repo_root, choice: device, .. }, Some(id)) => {
-                let server = crate::engines::acpp::server(repo_root, root, crate::engines::acpp::build_for(device)?, id)?;
-                // GigaAM v4 hears Russian only and is told nothing, as for a file
-                let lang = if model.id == crate::engines::acpp::GIGAAM_MULTILINGUAL { told.to_string() } else { String::new() };
-                Ok(PhraseStream::Server { server, model: id, lang, live: None, alone: None })
+                let requests = GigaAm {
+                    repo_root: repo_root.clone(),
+                    models_root: root.clone(),
+                    build: acpp::build_for(device)?,
+                    model: id,
+                    // GigaAM v4 hears Russian only and is told nothing, as for a file
+                    lang: if model.id == acpp::GIGAAM_MULTILINGUAL { told.to_string() } else { String::new() },
+                };
+                ServerStream::new(requests, lang.is_empty(), stop).map(PhraseStream::Server)
             }
             _ => dub_asr::tcpp::TcppStream::new(&dub_asr::tcpp::engine_dir(root, *build), &dub_asr::tcpp::model_path(root, model), told).map(PhraseStream::Tcpp),
         }
@@ -930,7 +1010,7 @@ mod tests {
             let held = one_at_a_time(KEY);
             scope.spawn(|| {
                 ready.send(()).unwrap();
-                let open = || open_live_request(KEY, &finish, || Ok(())).map(|_| ());
+                let open = || open_live_request(KEY, &finish, |_| Ok(())).map(|_| ());
                 send.send(open()).unwrap();
                 send.send(open()).unwrap();
             });
@@ -949,7 +1029,7 @@ mod tests {
         let switch = LiveStop::default();
         switch.stopped.store(true, Ordering::Release);
         let mut calls = 0;
-        let mut open = || {
+        let mut open = |_: &MutexGuard<'_, ()>| {
             calls += 1;
             Ok("short phrase")
         };
@@ -960,6 +1040,228 @@ mod tests {
         assert!(try_one_at_a_time(KEY).is_none());
         drop(guard);
         assert!(try_one_at_a_time(KEY).is_some());
+    }
+
+    struct TestRequests {
+        key: &'static str,
+        running: Arc<u32>,
+        resolutions: std::cell::Cell<usize>,
+        opens: std::cell::Cell<usize>,
+        switch: Option<Arc<LiveStop>>,
+        fail: Option<&'static str>,
+        unloaded: std::sync::mpsc::Sender<Arc<u32>>,
+    }
+
+    fn test_requests(key: &'static str) -> (TestRequests, Receiver<Arc<u32>>) {
+        let (unloaded, received) = channel();
+        let requests = TestRequests {
+            key,
+            running: Arc::new(1),
+            resolutions: std::cell::Cell::new(0),
+            opens: std::cell::Cell::new(0),
+            switch: None,
+            fail: None,
+            unloaded,
+        };
+        (requests, received)
+    }
+
+    impl LiveRequests for TestRequests {
+        type Server = u32;
+        type Request = String;
+
+        fn key(&self) -> &'static str {
+            self.key
+        }
+
+        fn resolve(&self, _held: &MutexGuard<'_, ()>) -> Result<Arc<u32>, String> {
+            assert!(acpp::try_one_at_a_time(self.key).is_none());
+            self.resolutions.set(self.resolutions.get() + 1);
+            if let Some(stop) = &self.switch {
+                stop.stopped.store(true, Ordering::Release);
+            }
+            Ok(self.running.clone())
+        }
+
+        fn open(&self, server: &Arc<u32>) -> Result<String, String> {
+            assert!(acpp::try_one_at_a_time(self.key).is_none());
+            assert!(Arc::ptr_eq(server, &self.running));
+            self.opens.set(self.opens.get() + 1);
+            if self.fail == Some("open") {
+                return Err("open failed".into());
+            }
+            Ok(server.to_string())
+        }
+
+        fn feed(&self, live: &mut String, _: &[f32]) -> Result<StreamText, String> {
+            assert!(acpp::try_one_at_a_time(self.key).is_none());
+            if self.fail == Some("feed") {
+                return Err("connection closed".into());
+            }
+            live.push('.');
+            Ok((live.clone(), Vec::new()))
+        }
+
+        fn finish(&self, live: String) -> Result<String, String> {
+            assert!(acpp::try_one_at_a_time(self.key).is_none());
+            if self.fail == Some("finish") {
+                return Err("finish failed".into());
+            }
+            Ok(live)
+        }
+
+        fn defer_unload(&self, server: Arc<u32>) {
+            self.unloaded.send(server).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_stream_resolves_once_per_phrase_and_unloads_only_the_last_server() {
+        const KEY: &str = "test-live-reconnect";
+        let (done, result) = channel();
+        let stop = Arc::new(LiveStop::default());
+        let cancel = stop.clone();
+        let listener = std::thread::spawn(move || {
+            let (requests, unloaded) = test_requests(KEY);
+            let mut stream = ServerStream::new(requests, false, &stop).unwrap();
+            assert_eq!(stream.requests.resolutions.get(), 1);
+            assert!(acpp::try_one_at_a_time(KEY).is_some());
+            stream.requests.running = Arc::new(2);
+            assert_eq!(stream.feed(&[], &stop).unwrap().0, "2.");
+            assert!(acpp::try_one_at_a_time(KEY).is_none());
+            assert_eq!(stream.feed(&[], &stop).unwrap().0, "2..");
+            assert_eq!(stream.finish().unwrap(), "2..");
+            assert!(acpp::try_one_at_a_time(KEY).is_some());
+            assert_eq!(stream.requests.resolutions.get(), 2);
+            assert_eq!(stream.requests.opens.get(), 1);
+
+            let replacement = Arc::new(3);
+            stream.requests.running = replacement.clone();
+            assert_eq!(stream.feed(&[], &stop).unwrap().0, "3.");
+            assert_eq!(stream.requests.resolutions.get(), 3);
+            assert_eq!(stream.requests.opens.get(), 2);
+            assert!(acpp::try_one_at_a_time(KEY).is_none());
+            drop(stream);
+            assert!(acpp::try_one_at_a_time(KEY).is_some());
+            assert!(Arc::ptr_eq(&unloaded.try_recv().unwrap(), &replacement));
+            assert!(unloaded.try_recv().is_err());
+            done.send(()).unwrap();
+        });
+        let completed = result.recv_timeout(Duration::from_secs(5));
+        if completed.is_err() {
+            cancel.finish();
+        }
+        listener.join().unwrap();
+        completed.expect("stream waited for its own gate");
+    }
+
+    #[test]
+    fn stop_interrupts_manual_live_validation_and_allows_a_new_listener() {
+        const KEY: &str = "test-live-validation-stop";
+        let stop = LiveStop::default();
+        let (ready, waiting) = channel();
+        let (send, result) = channel();
+        let deadline = Duration::from_secs(5);
+        std::thread::scope(|scope| {
+            let held = acpp::one_at_a_time(KEY);
+            scope.spawn(|| {
+                let (requests, unloaded) = test_requests(KEY);
+                ready.send(()).unwrap();
+                let checked = ServerStream::new(requests, false, &stop).map(drop);
+                assert!(unloaded.try_recv().is_err());
+                send.send(checked).unwrap();
+            });
+            waiting.recv_timeout(deadline).unwrap();
+            let before_stop = result.recv_timeout(Duration::from_millis(150));
+            stop.finish();
+            let interrupted = result.recv_timeout(deadline);
+            drop(held);
+            assert_eq!(before_stop, Err(RecvTimeoutError::Timeout));
+            assert_eq!(interrupted.unwrap().unwrap_err(), crate::jobs::CANCELLED);
+        });
+        let restart = LiveStop::default();
+        let (requests, unloaded) = test_requests(KEY);
+        let mut stream = ServerStream::new(requests, false, &restart).unwrap();
+        stream.feed(&[], &restart).unwrap();
+        assert_eq!(stream.finish().unwrap(), "1.");
+        drop(stream);
+        assert_eq!(*unloaded.try_recv().unwrap(), 1);
+    }
+
+    #[test]
+    fn auto_resolves_only_at_first_feed_even_on_finish() {
+        const KEY: &str = "test-live-auto-flush";
+        let stop = LiveStop::default();
+        stop.finish();
+        let (send, result) = channel();
+        std::thread::scope(|scope| {
+            let held = acpp::one_at_a_time(KEY);
+            scope.spawn(|| {
+                let (requests, unloaded) = test_requests(KEY);
+                let mut stream = ServerStream::new(requests, true, &stop).unwrap();
+                let busy = stream.feed(&[], &stop);
+                assert_eq!(stream.requests.resolutions.get(), 0);
+                drop(stream);
+                assert!(unloaded.try_recv().is_err());
+                send.send(busy).unwrap();
+            });
+            let busy = result.recv_timeout(Duration::from_secs(5));
+            drop(held);
+            assert_eq!(busy.unwrap().unwrap_err(), crate::jobs::CANCELLED);
+        });
+
+        let (requests, unloaded) = test_requests(KEY);
+        let mut stream = ServerStream::new(requests, true, &stop).unwrap();
+        assert_eq!(stream.requests.resolutions.get(), 0);
+        stream.feed(&[], &stop).unwrap();
+        assert_eq!(stream.finish().unwrap(), "1.");
+        assert_eq!(stream.requests.resolutions.get(), 1);
+        assert_eq!(stream.requests.opens.get(), 1);
+        assert!(acpp::try_one_at_a_time(KEY).is_some());
+        drop(stream);
+        assert_eq!(*unloaded.try_recv().unwrap(), 1);
+    }
+
+    #[test]
+    fn a_switch_during_live_resolution_keeps_the_previous_unload_target() {
+        const KEY: &str = "test-live-switch-during-resolve";
+        let stop = Arc::new(LiveStop::default());
+        let (requests, unloaded) = test_requests(KEY);
+        let previous = requests.running.clone();
+        let mut stream = ServerStream::new(requests, true, &stop).unwrap();
+        stream.feed(&[], &stop).unwrap();
+        stream.finish().unwrap();
+        stream.requests.running = Arc::new(2);
+        stream.requests.switch = Some(stop.clone());
+        assert_eq!(stream.feed(&[], &stop).unwrap_err(), crate::jobs::CANCELLED);
+        assert_eq!(stream.requests.opens.get(), 1);
+        assert!(acpp::try_one_at_a_time(KEY).is_some());
+        drop(stream);
+        assert!(Arc::ptr_eq(&unloaded.try_recv().unwrap(), &previous));
+    }
+
+    #[test]
+    fn live_errors_release_the_gate_without_replaying_audio() {
+        const KEY: &str = "test-live-request-errors";
+        let stop = LiveStop::default();
+        let (requests, unloaded) = test_requests(KEY);
+        drop(ServerStream::new(requests, false, &stop).unwrap());
+        assert!(unloaded.try_recv().is_err());
+        for (step, error) in [("open", "open failed"), ("feed", "connection closed"), ("finish", "finish failed")] {
+            let (requests, unloaded) = test_requests(KEY);
+            let mut stream = ServerStream::new(requests, true, &stop).unwrap();
+            if step == "feed" {
+                stream.feed(&[], &stop).unwrap();
+            }
+            stream.requests.fail = Some(step);
+            let result = stream.feed(&[], &stop).and_then(|_| stream.finish());
+            assert_eq!(result.unwrap_err(), error);
+            assert!(acpp::try_one_at_a_time(KEY).is_some());
+            assert_eq!(stream.requests.resolutions.get(), 1);
+            assert_eq!(stream.requests.opens.get(), 1);
+            drop(stream);
+            assert_eq!(*unloaded.try_recv().unwrap(), 1);
+        }
     }
 
     #[test]

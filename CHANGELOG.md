@@ -17,6 +17,7 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Live speech recognition.** GigaAM reconnects to the current audio server at the start of each phrase. A server restart between phrases no longer leaves the listener tied to the previous process.
 - **Editing with filters.** Holding the play button on a neighbouring row no longer makes the row jump before the click lands. Undo and switching projects no longer bring back obsolete edit panels.
 - **Privacy choices.** First run and Settings offer separate choices for Hub news and anonymous statistics. Downloading a model or continuing setup no longer confirms either choice.
 - **Project text API.** Replace the script with chapters from several files, or use chapter markers in one text. Invalid files no longer risk clearing the previous script.
