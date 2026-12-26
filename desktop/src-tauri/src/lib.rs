@@ -16,34 +16,10 @@ mod network_policy;
 mod standalone;
 
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use speech_server::service::{self, Claim};
+use speech_server::service;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
-
-/// Ждать, пока встроенный сервер ответит на /health, или его поток не сообщит, что остановился.
-fn wait_for_own_service(port: u16, stopped: &Receiver<Result<(), String>>) -> Result<(), String> {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        if service::wait_until_serving(port, Duration::from_millis(500)) {
-            return Ok(());
-        }
-        match stopped.try_recv() {
-            Ok(Err(e)) => return Err(format!("Встроенный сервер Speech Studio не запустился: {e}")),
-            Ok(Ok(())) => return Err("Встроенный сервер Speech Studio остановился сразу после запуска.".into()),
-            Err(TryRecvError::Disconnected) => {
-                return Err("Поток встроенного сервера Speech Studio аварийно завершился при запуске.".into())
-            }
-            Err(TryRecvError::Empty) => {}
-        }
-        if Instant::now() >= deadline {
-            return Err(format!(
-                "Встроенный сервер Speech Studio не ответил на 127.0.0.1:{port} за 30 с."
-            ));
-        }
-    }
-}
 
 /// Окна ещё нет, консоль скрыта: единственный способ сказать пользователю, почему студия не
 /// открылась, — нативный диалог.
@@ -121,58 +97,6 @@ fn open_talk_widget(app: tauri::AppHandle, url: tauri::Url) {
 /// `SPEECH_STUDIO_PORT` живут на своём порту, а на том же — открывают окно на уже работающий сервис.
 fn single_instance_wanted() -> bool {
     !cfg!(debug_assertions) && !service::port_is_explicit()
-}
-
-/// Поднять встроенный сервис на порту или найти уже работающий. Err — текст для пользователя.
-fn start_or_reuse_service(repo_root: &std::path::Path, web_root: Option<PathBuf>) -> Result<u16, String> {
-    let port = service::listen_port()?;
-    match service::claim_port(port, Duration::from_secs(20)).map_err(|busy| busy.to_string())? {
-        Claim::Bound(listener) => {
-            let root = repo_root.to_path_buf();
-            let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::Builder::new()
-                .name("speech-server".into())
-                .spawn(move || {
-                    let result = if let Some(web_root) = web_root {
-                        // The server's default SPA is under repo_root, which must stay stable for projects.
-                        tauri::async_runtime::block_on(async move {
-                            speech_server::augment_path_for_tools(&root);
-                            let mut state = speech_server::AppState::new(&root);
-                            state.web_root = Some(web_root);
-                            speech_server::serve(state, listener).await
-                        })
-                    } else {
-                        speech_server::serve_blocking(&root, listener)
-                    }.map_err(|e| format!("{e:#}"));
-                    if let Err(e) = &result {
-                        eprintln!("[ERROR] встроенный speech-server остановился: {e}");
-                    }
-                    let _ = tx.send(result);
-                })
-                .map_err(|e| format!("Не удалось запустить поток сервера Speech Studio: {e}"))?;
-            wait_for_own_service(port, &rx)?;
-        }
-        Claim::AlreadyRunning(running) => {
-            if web_root.is_some() {
-                return Err(format!(
-                    "127.0.0.1:{port}: уже запущена Speech Studio {} ({}). Закройте её или задайте другой SPEECH_STUDIO_PORT.",
-                    running.version, running.service_executable
-                ));
-            }
-            eprintln!(
-                "на 127.0.0.1:{port} уже работает Speech Studio {} ({}): окно откроется на неё",
-                running.version, running.service_executable
-            );
-        }
-    }
-    Ok(port)
-}
-
-/// Окружение сервера до старта: путь к onnxruntime 1.31.1 (PATH под движок/инструменты добавит
-/// augment_path_for_tools внутри serve_blocking).
-fn setup_server_env(repo_root: &PathBuf) {
-    speech_server::apply_gpu_choice(repo_root);
-    speech_server::set_ort_dylib_env(repo_root);
 }
 
 /// Проверка обновления на GitHub-релизе и (по согласию юзера) установка. Драйвится из Rust: фронт
@@ -509,9 +433,6 @@ pub fn run() {
     speech_server::ensure_library_path(&repo_root);
     #[cfg(target_os = "linux")]
     let _gst_cache = gst_cache::activate(&placed.state_root);
-    setup_server_env(&repo_root);
-    // Маршрут прокси до проверки обновлений: сервер ставит его в своём потоке, без гарантии, что раньше.
-    speech_server::init_proxy_route(&repo_root);
     // the exit handler re-syncs launch-on-login, so a setting changed during a session is in force by the next login
     let repo_for_exit = repo_root.clone();
 
@@ -554,7 +475,7 @@ pub fn run() {
         .setup(move |app| {
             // axum-бэкенд поднимается В ЭТОМ ЖЕ процессе на фоновом потоке — ОДИН exe, без speech-server.exe-сайдкара.
             // Окно открывается только после ответа /health, чтобы не встать на пустую страницу.
-            let port = match start_or_reuse_service(&repo_root, web_root) {
+            let port = match speech_server::start_embedded(&repo_root, web_root, |server| tauri::async_runtime::block_on(server)) {
                 Ok(p) => p,
                 Err(message) => {
                     fatal(&message);

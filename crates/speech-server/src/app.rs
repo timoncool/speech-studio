@@ -52,13 +52,13 @@ mod runtime;
 mod setup_api;
 mod state;
 mod ui_api;
-pub use bootstrap::{serve, serve_blocking};
+pub use bootstrap::{serve, serve_blocking, start_embedded};
 pub(crate) use files::{file_revealer, open_folder, reveal_in_explorer, serve_file_range};
 #[cfg(test)]
 pub(crate) use files::REVEAL_SPAWN;
 pub(crate) use jobs_api::enqueue_error;
 pub use router::build_router;
-pub use runtime::{apply_gpu_choice, augment_path_for_tools, ensure_library_path, init_proxy_route, set_ort_dylib_env};
+pub use runtime::{apply_gpu_choice, augment_path_for_tools, ensure_library_path, init_proxy_route, prepare_service, set_ort_dylib_env};
 pub(crate) use runtime::{models_root, ort_session, point_ort};
 pub use state::AppState;
 

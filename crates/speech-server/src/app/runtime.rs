@@ -1,4 +1,5 @@
 use crate::engines::models;
+use anyhow::Context;
 pub use speech_text::ort_runtime::set_ort_dylib_env;
 pub(crate) use speech_text::ort_runtime::{ort_session, point_ort};
 use std::path::Path;
@@ -12,6 +13,43 @@ pub(crate) fn models_root(repo_root: &Path) -> PathBuf {
 fn library_path(repo_root: &Path, setting: Option<std::ffi::OsString>) -> PathBuf {
     setting.map(PathBuf::from).unwrap_or_else(|| repo_root.join("models"))
 }
+
+pub fn prepare_service(repo_root: &Path) -> anyhow::Result<crate::AppState> {
+    prepare_with(
+        repo_root,
+        &models_root(repo_root),
+        crate::setup::recover_installation,
+        apply_gpu_choice,
+        augment_path_for_tools,
+        init_proxy_route,
+        set_ort_dylib_env,
+        |root| crate::AppState::new(root),
+    )
+}
+
+fn prepare_with<T>(
+    repo_root: &Path,
+    models: &Path,
+    recover: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    gpu: impl FnOnce(&Path),
+    tools: impl FnOnce(&Path),
+    proxy: impl FnOnce(&Path),
+    ort: impl FnOnce(&Path),
+    state: impl FnOnce(&Path) -> T,
+) -> anyhow::Result<T> {
+    anyhow::ensure!(models.to_str().is_some(), "Восстановление установки: SPEECH_STUDIO_MODELS_ROOT не является путём Unicode");
+    recover(repo_root, models).with_context(|| {
+        format!("Не удалось восстановить установку (данные: {}, модели: {})", repo_root.display(), models.display())
+    })?;
+    gpu(repo_root);
+    tools(repo_root);
+    proxy(repo_root);
+    ort(repo_root);
+    Ok(state(repo_root))
+}
+
+#[cfg(test)]
+mod recovery_tests;
 
 /// Linux: CUDA-библиотеки «Первого запуска» (models/higgs-engine) нужны и самому процессу — CUDA-провайдер
 /// onnxruntime связан с cuBLAS и cuRAND без RUNPATH, — а загрузчик читает LD_LIBRARY_PATH только при старте.
