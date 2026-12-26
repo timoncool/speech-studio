@@ -244,7 +244,7 @@ pub fn ref_candidates(p: &VoicePaths, name: &str) -> Result<Value, String> {
     let wav = work.path().join("ref-16k.wav");
     crate::audio::media::to_16k_mono(&audio, &wav)?;
     let (samples, sr) = crate::audio::wavio::read_mono_f32(&wav)?;
-    let found = crate::voices::ref_pick::candidates(&words, &samples, sr, (max_len * 0.4).min(5.0), max_len, 5);
+    let found = crate::voices::ref_pick::candidates(&words, &samples, (sr, crate::audio::media::audio_rate(&audio)?), (max_len * 0.4).min(5.0), max_len, 5);
     Ok(json!({ "name": name, "max_len": max_len, "duration": samples.len() as f64 / sr.max(1) as f64, "candidates": found }))
 }
 

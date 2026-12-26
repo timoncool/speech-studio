@@ -382,3 +382,23 @@ fn invalid_card_and_invalid_audio_errors_are_propagated() {
     assert!(!prepare_reference(dir.path(), NAME, 3.0, 1).unwrap_err().is_empty());
     assert_eq!(fs::read_dir(dir.path().join(".work/refs")).unwrap().count(), 0);
 }
+
+#[test]
+fn cjk_reference_uses_native_pcm_grid_and_keeps_earlier_candidate() {
+    let (dir, _) = voice(13.0, 24_000, 1);
+    let words = [
+        Word { word: "甲。".into(), start: 0.2000625, end: 6.0 },
+        Word { word: "乙。".into(), start: 6.08, end: 12.2000625 },
+    ];
+    library::write_words(dir.path(), NAME, &words).unwrap();
+    library::write_transcript(dir.path(), NAME, "甲。乙。").unwrap();
+    library::write_card(dir.path(), NAME, &library::VoiceCard { rotate: true, ..Default::default() }).unwrap();
+    let picks: Vec<_> = (1..=2).map(|turn| prepare_reference(dir.path(), NAME, 12.0, turn).unwrap()).collect();
+    for word in words {
+        let (wav, _) = picks.iter().find(|(_, text)| text.as_deref() == Some(word.word.as_str())).unwrap();
+        let reader = hound::WavReader::open(wav).unwrap();
+        assert_eq!(reader.spec().sample_rate, 24_000);
+        let duration = f64::from(reader.duration()) / 24_000.0;
+        assert!(duration >= word.end - word.start && duration <= 12.0);
+    }
+}

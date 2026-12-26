@@ -1,6 +1,8 @@
-import { createElement as h } from "react";
+import { createElement as h, Fragment } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import HubPopup from "../src/components/HubPopup";
+import type { HubItem } from "../src/lib/studioHub";
 import TransferDialog from "../src/components/voices/TransferDialog";
 import { act_ } from "./support/mount";
 
@@ -36,5 +38,38 @@ it("keeps keyboard focus in the transfer dialog and restores the invoking card",
     expect(invoke.inert).toBe(false);
     expect(document.activeElement).toBe(invoke);
     outer.remove();
+  }
+});
+
+it("allows a Hub popup above transfer to own focus and restores transfer when it closes", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const report = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response('{"ok":true}'));
+  const item: HubItem = {
+    id: "test", kind: "popup", priority: 1, date: null, eligible: true, dismissible: false,
+    theme: null, image: null, ad: null, rules: { delay_s: 0, views: null },
+    content: { en: { title: "Notice", body: "", buttons: [{ label: "Continue", action: "dismiss", style: "primary" }] } }
+  };
+  const render = (show: boolean) => root.render(h(Fragment, null,
+    h(TransferDialog, { key: "transfer", children: h("button", { ref: node => {
+      if (node) Object.defineProperty(node, "getClientRects", { configurable: true, value: () => [new DOMRect(0, 0, 20, 10)] });
+    } }, "Transfer") }),
+    show ? h(HubPopup, { key: "hub", item, onClose: () => render(false) }) : null));
+  try {
+    await act_(() => render(false));
+    const transfer = host.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(document.activeElement).toBe(transfer.querySelector("button"));
+    await act_(() => render(true));
+    const hub = host.querySelector<HTMLElement>('[aria-labelledby="hub-test"]')!;
+    expect(transfer.parentElement!.inert).toBe(true);
+    expect(hub.contains(document.activeElement)).toBe(true);
+    await act_(() => hub.querySelector("button")!.click());
+    expect(transfer.parentElement!.inert).toBe(false);
+    expect(document.activeElement).toBe(transfer.querySelector("button"));
+  } finally {
+    await act_(() => root.unmount());
+    report.mockRestore();
+    host.remove();
   }
 });

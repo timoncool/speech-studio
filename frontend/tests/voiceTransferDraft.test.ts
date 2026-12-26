@@ -24,7 +24,8 @@ async function mount(voice = source) {
   document.body.append(node);
   const root = createRoot(node);
   const onClose = vi.fn();
-  await act_(() => root.render(h(VoiceTransfer, { source: voice, onClose, onKept: vi.fn() })));
+  const render = (source: VoiceEntry) => act_(() => root.render(h(VoiceTransfer, { source, onClose, onKept: vi.fn() })));
+  await render(voice);
   const changeLang = (value: string) => act_(() => {
     const select = node.querySelector("select")!;
     select.value = value;
@@ -39,7 +40,7 @@ async function mount(voice = source) {
     await act_(() => root.unmount());
     node.remove();
   };
-  return { node, changeLang, edit, onClose, close };
+  return { node, changeLang, edit, onClose, close, render };
 }
 
 it("retains the chosen language and custom text independently per language across reopening", async () => {
@@ -101,4 +102,43 @@ it("isolates drafts by source revision, expires them and bounds the number held 
   expect(readTransferDraft(key)).toBeUndefined();
   vi.advanceTimersByTime(3600000);
   expect(readTransferDraft("draft-7")).toBeUndefined();
+});
+
+it("switches mounted voices without overwriting either draft", async () => {
+  const other = { ...source, name: "Other", audio_revision: "v2" };
+  writeTransferDraft(transferKey(other), { lang: "ru", texts: { ru: "Other draft" }, name: "Other RU" });
+  const m = await mount();
+  try {
+    await m.changeLang("en");
+    await m.edit("First draft");
+    await m.render(other);
+    expect(m.node.querySelector("select")!.value).toBe("ru");
+    expect(m.node.querySelector("textarea")!.value).toBe("Other draft");
+    await m.render(source);
+    expect(m.node.querySelector("textarea")!.value).toBe("First draft");
+    expect(readTransferDraft(transferKey(other))?.texts.ru).toBe("Other draft");
+  } finally {
+    await m.close();
+    dropTransferDraft(transferKey(other));
+  }
+});
+
+it("cancels a job admitted after its source session was replaced", async () => {
+  let admit!: (value: { job_id: string }) => void;
+  vi.spyOn(api, "voiceTransfer").mockImplementation(() => new Promise(resolve => { admit = resolve; }));
+  const cancel = vi.spyOn(api, "cancelJob").mockResolvedValue(undefined as never);
+  const watch = vi.spyOn(api, "watchJob").mockResolvedValue({ id: "old" });
+  const other = { ...source, audio_revision: "v3" };
+  const m = await mount();
+  try {
+    await act_(() => [...m.node.querySelectorAll("button")].find(b => b.textContent === "voices.transferGenerate")!.click());
+    await m.render(other);
+    await act_(() => admit({ job_id: "old-job" }));
+    expect(cancel).toHaveBeenCalledWith("old-job");
+    expect(watch).not.toHaveBeenCalled();
+    expect(m.node.querySelector("audio")).toBeNull();
+  } finally {
+    await m.close();
+    dropTransferDraft(transferKey(other));
+  }
 });
