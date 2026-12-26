@@ -16,6 +16,9 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Live conversations.** Opening settings no longer starts a microphone recording. Start a test explicitly, then play it back. On narrow screens you can still reach the style picker, playback controls and all three settings tabs.
+- **Assistant and setup.** The assistant panel now fits the window at larger interface scales, and model preset choices stay readable on narrow screens.
+
 - **Project recovery.** A speech project and its pronunciation dictionary now reopen as a matching pair after an interrupted save. Conflicting writes can no longer silently combine parts of two saves.
 - **Component updates.** A signed catalogue that disagrees with its mirror stays blocked even if the other mirror goes offline.
 - **Model storage.** Installed model files and their markers are now checked in the models folder you selected, not in another profile's default folder. Shared tools still use the app folder.
