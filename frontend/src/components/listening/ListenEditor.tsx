@@ -26,6 +26,8 @@ import ListenSettings from "./ListenSettings";
 import ListenExport from "./ListenExport";
 import ListenStats from "./ListenStats";
 import ReferenceCheck from "./ReferenceCheck";
+import SubtitleBounds from "./SubtitleBounds";
+import { Captions } from "lucide-react";
 import Hint, { Tip } from "../Hint";
 
 
@@ -70,7 +72,7 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
-  const [dialog, setDialog] = useState<"settings" | "export" | "check" | "stats" | null>(null);
+  const [dialog, setDialog] = useState<"settings" | "export" | "check" | "stats" | "bounds" | null>(null);
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
   const [match, setMatch] = useState(0);
@@ -275,6 +277,7 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (dialog === "bounds") return;
       const typing = typingIn(e.target) || (e.target instanceof HTMLSelectElement);
       if (matches(e, "search")) { e.preventDefault(); setSearching(true); setTimeout(() => searchBox.current?.focus(), 0); }
       else if (typing) return;
@@ -284,7 +287,7 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [undo, redo, toggle]);
+  }, [undo, redo, toggle, dialog]);
 
   const goMatch = (dir: 1 | -1) => {
     if (!found.spans.length) return;
@@ -336,6 +339,7 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
           <button onClick={() => { setSearching((v) => !v); setTimeout(() => searchBox.current?.focus(), 0); }} disabled={!shown} className={bar}><Search size={13} />{t("listen.find")}</button>
           <button onClick={() => setDialog("export")} disabled={!shown} className={`${bar} max-md:hidden`}><Download size={13} />{t("listen.export")}</button>
           <button onClick={() => setDialog("check")} disabled={!shown} className={`${bar} max-md:hidden`}><FileCheck2 size={13} />{t("listen.check")}</button>
+          <button onClick={() => setDialog("bounds")} disabled={!!busy} className={bar}><Captions size={13} />{t("idea08.title")}</button>
           <Tip text={t("listen.statsHint")}><button onClick={() => setDialog("stats")} disabled={!shown} className={`${bar} max-md:hidden`}><ChartPie size={13} />{t("listen.stats")}</button></Tip>
           <button onClick={() => void toSpeech()} disabled={!shown || !!busy} className={`${bar} max-md:hidden`}><AudioLines size={13} />{t("listen.toSpeech")}</button>
           <button onClick={() => void makeVoices()} disabled={!shown || !!busy} className={`${bar} max-md:hidden`}>{busy === "voices" ? <Loader2 size={13} className="animate-spin" /> : <UserPlus size={13} />}{t("listen.voicesAll")}</button>
@@ -433,6 +437,7 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
 
       {dialog === "settings" && <ListenSettings project={project} onChange={(p) => edit(() => p)} onClose={() => setDialog(null)} />}
       {dialog === "export" && <ListenExport pid={pid} onClose={() => setDialog(null)} />}
+      {dialog === "bounds" && <SubtitleBounds pid={pid} editor={editor} onClose={() => setDialog(null)} />}
       {dialog === "stats" && <ListenStats pid={pid} refresh={saving ? undefined : project} onClose={() => setDialog(null)} />}
       {dialog === "check" && <ReferenceCheck pid={pid} reference={project.reference} onReference={(reference) => edit((p) => ({ ...p, reference }))} onAlign={(lines) => edit((p) => ({ ...p, lines }))} onClose={() => setDialog(null)} />}
       <div role="region" aria-label={t("transport.label")} className="shrink-0 px-3 md:px-5 py-2 border-t border-[var(--color-border)] bg-[var(--color-surface)]/80 flex items-center gap-2 md:gap-3">

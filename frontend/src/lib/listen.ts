@@ -1,5 +1,6 @@
 import { ApiError, apiFetch, BASE, coded, getCoded, getCodedPolled, postCoded, putListening, snapshotRev } from "./api";
 export { recognitionGeneration } from "./api";
+import type { Analysis, Cue, Revision } from "./subtitleBounds";
 
 export type HallucinationFlag = "wordless" | "numeric" | "bracketed" | "credit" | "subtitle_word" | "shouted" | "known_phrase";
 export type ListenWord = { text: string; start: number; end: number; cut: boolean };
@@ -84,6 +85,8 @@ export const listenApi = {
   put: (pid: string, project: ListenProject, base?: number) => putListening(pid, project, base),
   audioUrl: (pid: string) => `${BASE}/listen/${pid}/audio`,
   aligned: (pid: string, reference: string) => postCoded<{ lines: ListenLine[] }>(`/listen/${pid}/aligned`, { reference }),
+  cueBounds: (pid: string, { rev, recognition_generation }: Revision, cues: Cue[]) =>
+    postCoded<Analysis>(`/listen/${pid}/aligned`, { mode: "cue_bounds", rev, recognition_generation, cues }),
   transcribe: (pid: string) => postCoded<{ job_id: string }>(`/listen/${pid}/transcribe`, {}),
   cut: (pid: string) => postCoded<{ job_id: string }>(`/listen/${pid}/cut`, {}),
   /** With `rules` (a broadcaster's, from subtitleRules) subtitles go onto screens by its rules; without, as recognised. */
