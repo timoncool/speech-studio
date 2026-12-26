@@ -96,7 +96,8 @@ export type EditorModel = ReturnType<typeof useEditorModel>;
 
 function useEditorModel(pid: string, onBack: () => void) {
   const { t, i18n } = useTranslation();
-  const { project, error, saving, edit, undo, redo, canUndo, canRedo, flushStrict, reload, replace, conflict, resolveConflict } = useSpeechProject(pid);
+  const { project, error, saving, edit, undo, redo, canUndo, canRedo, flushStrict, reload, replace, conflict, resolveConflict,
+    diagnosticActivity, isDiagnosticCurrent } = useSpeechProject(pid);
   const [job, setJob] = useState<{ id: string; ids: string[] | null; suffix?: string[] | null; forced?: boolean; candidates?: ReadonlySet<string> } | null>(null);
   const [stoppingJob, setStoppingJob] = useState<string | null>(null);
   const latestProject = useRef(project);
@@ -472,6 +473,7 @@ function useEditorModel(pid: string, onBack: () => void) {
     const previous = previousRows.current;
     if (previous.pid === pid && previous.blockIndex === blockIndex) return;
     previousRows.current = { pid, blockIndex };
+    if (previous.pid !== pid) setQuality(false);
     // An insertion can request retention before its first index arrives. Only forget rows that disappeared.
     const gone = (id: string) => previous.pid !== pid || (previous.blockIndex.has(id) && !blockIndex.has(id));
     const removed = keptRows.filter(gone);
@@ -1388,7 +1390,7 @@ function useEditorModel(pid: string, onBack: () => void) {
 
   return {
     pid, onBack, leaveProject, t, i18n, project, error, saving, edit, undo, redo, canUndo, canRedo, afterSave, flushStrict, reload, replace,
-    conflict, resolveConflict,
+    conflict, resolveConflict, diagnosticActivity, isDiagnosticCurrent,
     blockList, locate, pausedBeforeStart, blocks, blockIndex, counts, stateOf, engines, simple, keys, pushActivity,
     job, stoppingJob, jobError, setJobError, runSynth, stopSynth, dirty, cost,
     synthQueue, setQueueList, queueOpen, setQueueOpen, editQueued,

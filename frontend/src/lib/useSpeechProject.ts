@@ -63,6 +63,8 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
       ...editor.actions,
     },
     recovery: {
+      diagnosticActivity: editor.diagnosticActivity,
+      isDiagnosticCurrent: () => !!current && editor.isDiagnosticCurrent(current.project),
       conflict: current?.conflict ?? null,
       resolveConflict: (choice: ConflictChoice) => editor.resolveConflict(choice, current),
     },
@@ -93,8 +95,33 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
   let read = 0;
   let reading: Promise<T> | null = null;
   let missed = false;
+  const listeners = new Set<() => void>();
+
+  function isBusy() {
+    return !active || missed || reading !== null || timer !== null || pending !== null
+      || replacing || conflict !== null || error !== null || latest !== lastSaved;
+  }
+
+  const diagnosticActivity = {
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    read: () => ({ busy: isBusy() }),
+    isBusy,
+  };
+
+  function isDiagnosticCurrent(project: T | null) {
+    return !isBusy() && project !== null && project === lastSaved && baseRev !== undefined
+      && snapshotRev(project) === baseRev && !isObsoleteSnapshot(project);
+  }
+
+  function notifyActivity() {
+    for (const listener of listeners) listener();
+  }
 
   function show() {
+    notifyActivity();
     const locked = !!conflict || replacing;
     if (active) publish({ pid, project: latest, error, conflict, saving: pending !== null,
       canUndo: !locked && !!past.length, canRedo: !locked && !!future.length });
@@ -130,6 +157,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
   function load(retryObsolete = true) {
     if (!active || conflict) return;
     missed = true;
+    notifyActivity();
     if (pending || replacing || latest !== lastSaved) return;
     const started = ++read;
     const before = latest;
@@ -497,8 +525,8 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
       return;
     }
     invalidateRead();
-    clearHistory();
     missed = true;
+    clearHistory();
     if (latest === lastSaved) load();
     else if (reconnect && !pending && !replacing) void save();
   }
@@ -508,6 +536,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
     load();
     return () => {
       active = false;
+      notifyActivity();
       invalidateRead();
       if (conflict || replacing) {
         epoch++;
@@ -517,7 +546,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
   }
 
   return {
-    mount, changed, resolveConflict,
+    mount, changed, resolveConflict, diagnosticActivity, isDiagnosticCurrent,
     actions: {
       edit, undo: () => step(past, future), redo: () => step(future, past),
       reload: () => load(), clearHistory, install, replace, flush: () => save(), flushStrict: settle,

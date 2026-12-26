@@ -444,7 +444,9 @@ export function renderEditor(model: EditorModel) {
         <EngineAB pid={pid} project={project} block={blockList(project).find((b) => b.id === comparing)!} onClose={() => setComparing(null)} onReload={reload}
           onPick={(change) => { touchBlock(comparing); edit((p) => { const at = locate(p, comparing); if (at) Object.assign(p.chapters[at[0]].blocks[at[1]], change); return p; }); }} />
       )}
-      {quality && <QualityReport pid={pid} blocks={blocks} onClose={() => setQuality(false)} onChanged={reload} onJump={(id) => { setSelected([id]); revealBlock(id); }} />}
+      {quality && <QualityReport pid={pid} blocks={blocks} onClose={() => setQuality(false)} onChanged={reload}
+        diagnosticStatus={project.status} diagnosticActivity={model.diagnosticActivity} isDiagnosticCurrent={model.isDiagnosticCurrent}
+        onJump={(id) => { setSelected([id]); revealBlock(id); }} />}
       {linting && <LintDialog pid={pid} blocks={blocks} onClose={() => setLinting(false)} onJump={(id) => { setSelected([id]); revealBlock(id); }} />}
       {exporting && <ExportDialog pid={pid} project={project} onChange={edit} flush={flushStrict} onClose={() => setExporting(false)} onVoiceMissing={(ids) => { setExporting(false); void runSynth({ ids, force: true }); }} onDone={(file) => { setExported(true); pushActivity(t("speech.exported", { file }), "done"); }} />}
       {menu && (
