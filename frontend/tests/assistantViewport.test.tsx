@@ -28,7 +28,7 @@ const { transport, models, chat } = vi.hoisted(() => {
 
 const root = document.documentElement;
 const space = () => root.style.getPropertyValue("--assistant-space");
-const agent: ChatModels = { assistant: "agent", models: [], default: null, has_key: false };
+const agent: ChatModels = { assistant: "agent", models: [], default: null, has_key: false, agent_connected: true, agent_polling: false };
 
 function resize(width: number, height: number) {
   vi.stubGlobal("innerWidth", width);
@@ -88,7 +88,12 @@ describe("Assistant viewport", () => {
     await act(async () => reject(new Error(message)));
     expect(panel.querySelector("form")).toBeNull();
     expect(panel.querySelector("h2")!.textContent).toBe("Ассистент");
-    expect(panel.querySelector('[role="alert"]')!.textContent).toBe(message);
+    expect(panel.querySelector('[role="alert"]')!.textContent).toBe(i18n.t("assistantProvider.unknownFailed"));
+    const retry = Array.from(panel.querySelectorAll("button")).find(button => button.textContent === i18n.t("assistantProvider.retry"));
+    expect(retry?.disabled).toBe(false);
+    expect(retry?.tabIndex).toBe(0);
+    expect(panel.outerHTML).not.toContain(message);
+    expect(panel.outerHTML).not.toContain("нет_ответа");
     expect(panel.style.left).toBe("0px");
     expect(panel.style.width).toBe("250px");
     expect(panel.style.top).toBe("56px");
@@ -104,7 +109,7 @@ describe("Assistant viewport", () => {
   });
 
   it("opens key and agent settings without a configured key", async () => {
-    models.mockResolvedValueOnce(Response.json({ ...agent, assistant: "openrouter" }));
+    models.mockResolvedValueOnce(Response.json({ assistant: "openrouter", models: [], default: null, has_key: false }));
     const targets: string[] = [];
     const opened = (event: Event) => targets.push((event as CustomEvent<string>).detail);
     window.addEventListener(OPEN_SETTINGS_EVENT, opened);

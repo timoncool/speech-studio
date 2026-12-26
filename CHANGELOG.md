@@ -17,6 +17,7 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Assistant.** Choose between a connected agent, your own model server and OpenRouter. Server model selection is separate from the director. Chats stay with their recipient, and failed model lists can be retried without sending a message.
 - **Model storage.** Installation, repair and removal now use the selected library consistently, even when it is on a different drive. Removing an archive preserves unrelated files next to it.
 - **Privacy.** Anonymous usage statistics and online news now require separate choices. Both start off, even after upgrading from a version with one shared setting. Manual problem reports remain available.
 - **Editing through MCP.** Project and pronunciation dictionary tools now return the revision they read or saved. Editing that revision detects newer changes instead of overwriting them.
