@@ -2,6 +2,7 @@ use super::{
     joined, json, paths, refuse, shown, sp,
     AppState, AxPath, IntoResponse, Json, Path, Response, SpeechProject, State, StatusCode, Value,
 };
+use crate::speech::corpus;
 
 /// Проект Speech с ключом инструмента агента.
 fn keyed_project(workspace: &Path, key: &str) -> Option<(String, SpeechProject)> {
@@ -44,10 +45,14 @@ pub async fn create(State(st): State<AppState>, Json(body): Json<Value>) -> Resp
     let seed = body.get("seed").and_then(Value::as_u64);
     let sampling = SamplingArgs::of(&body);
     let loudness = body.get("loudness").and_then(Value::as_str).filter(|l| !l.is_empty()).map(str::to_string);
-    let corpus = body.get("corpus").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_string);
-    if let Some(c) = corpus.as_deref().filter(|c| *c != "ru_hard") {
-        return refuse(StatusCode::BAD_REQUEST, "bad_project", t!("speech-corpus-unknown", corpus = c.to_string()));
-    }
+    let corpus_id = match body.get("corpus") {
+        None => None,
+        Some(Value::String(id)) if corpus::ids().contains(&id.as_str()) => Some(id.clone()),
+        Some(value) => {
+            let id = value.as_str().map_or_else(|| value.to_string(), str::to_string);
+            return refuse(StatusCode::BAD_REQUEST, "bad_project", t!("speech-corpus-unknown", corpus = id));
+        }
+    };
     let named = body.get("name").and_then(Value::as_str).is_some_and(|n| !n.trim().is_empty());
     if !key.is_empty() {
         if let Some((pid, project)) = keyed_project(&p.workspace, &key) {
@@ -61,8 +66,14 @@ pub async fn create(State(st): State<AppState>, Json(body): Json<Value>) -> Resp
         .unwrap_or_default();
     let res = joined(tokio::task::spawn_blocking(crate::app::carry(move || -> Result<(String, Value), String> {
         let narrator = t!("speech-narrator");
-        let mut project = if corpus.is_some() {
-            crate::speech::corpus::project(&if named { name } else { t!("speech-corpus-name") }, &narrator)
+        let mut project = if let Some(id) = corpus_id.as_deref() {
+            let name = if named { name } else { t!("speech-corpus-name") };
+            if id == "ru_hard" {
+                corpus::project(&name, &narrator)
+            } else {
+                corpus::optional_project(id, &name, &narrator)
+                    .ok_or_else(|| t!("speech-corpus-unknown", corpus = id.to_string()))?
+            }
         } else if !files.is_empty() {
             sp::from_files_split(&name, &files, &narrator, &split)
         } else if split == "markers" {
@@ -112,7 +123,7 @@ pub async fn create(State(st): State<AppState>, Json(body): Json<Value>) -> Resp
             project.settings.loudness = l;
         }
         // an engine that speaks only a library voice gets one, as the window offers it, so voicing does not fail for it
-        if project.settings.voice.is_none() {
+        if matches!(corpus_id.as_deref(), None | Some("ru_hard")) && project.settings.voice.is_none() {
             if let Some(m) = crate::engines::get(&project.settings.engine).filter(|m| m.needs_voice && m.presets.is_empty()) {
                 // under «auto» the voice is of the language the project's text is read in, not the library's first by name
                 let text: String = project.blocks().map(|b| b.text.as_str()).take(20).collect::<Vec<_>>().join(" ");

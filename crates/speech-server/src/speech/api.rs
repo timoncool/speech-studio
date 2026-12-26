@@ -563,6 +563,129 @@ mod route_tests {
             .collect()
     }
 
+    async fn create_and_reopen(app: &Router, body: Value) -> Value {
+        let (status, result) = send(app, request("POST", "/projects", body)).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert!(result.get("existing").is_none());
+        let pid = result["project_id"].as_str().unwrap();
+        assert!(sp::is_pid(pid));
+        let (status, reopened) = send(app, request("GET", &format!("/projects/{pid}"), Value::Null)).await;
+        assert_eq!(status, StatusCode::OK, "{reopened}");
+        assert_eq!(reopened, result["project"]);
+        result
+    }
+
+    #[tokio::test]
+    async fn corpus_projects_keep_only_the_selected_texts_and_the_studio_narrator() {
+        let _language = crate::i18n::test_language("ru");
+        let root = tempfile::tempdir().unwrap();
+        let neighbor = saved_project(root.path());
+        let state = AppState::new(root.path());
+        let paths = paths(&state);
+        let app = crate::build_router(state);
+        let mut practice = std::collections::HashSet::new();
+        for (id, lang, count) in [
+            ("ru_acting", "ru", 24),
+            ("ru_prosody", "ru", 5),
+            ("zh_acting", "zh", 32),
+            ("zh_acting_holdout", "zh", 4),
+        ] {
+            let result = create_and_reopen(&app, json!({
+                "name": "  Pilot  ", "corpus": id, "text": "Ignored request text", "split": "lines",
+                "files": [{"name": "other-book.txt", "text": "Ignored file text"}]
+            })).await;
+            let pid = result["project_id"].as_str().unwrap();
+            assert_ne!(pid, neighbor);
+            let saved = crate::speech::load(&paths.workspace, pid).unwrap();
+            assert_eq!(saved.settings.lang, lang);
+            assert_eq!(saved.blocks().count(), count);
+            let mut expected = crate::speech::corpus::optional_project(id, "Pilot", &t!("speech-narrator")).unwrap();
+            expected.created = saved.created;
+            expected.chapters[0].id = saved.chapters[0].id.clone();
+            for (block, actual) in expected.chapters[0].blocks.iter_mut().zip(saved.blocks()) {
+                block.id = actual.id.clone();
+                if id == "zh_acting" {
+                    practice.insert(actual.text.clone());
+                } else if id == "zh_acting_holdout" {
+                    assert!(!practice.contains(&actual.text));
+                }
+            }
+            assert_eq!(saved, expected, "{id}");
+            assert_eq!(result["project"], shown(&paths, &expected), "{id}");
+        }
+    }
+
+    #[tokio::test]
+    async fn optional_corpora_skip_library_autopick_but_keep_an_explicit_voice() {
+        let _language = crate::i18n::test_language("ru");
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new(root.path());
+        std::fs::create_dir_all(&state.voices_dir).unwrap();
+        std::fs::write(state.voices_dir.join("Sample.wav"), b"RIFF").unwrap();
+        let app = crate::build_router(state);
+        let engine = crate::engines::DRAMA_TTS;
+        let ordinary = create_and_reopen(&app, json!({"engine": engine, "text": "A book."})).await;
+        assert_eq!(ordinary["project"]["settings"]["voice"], "Sample");
+        assert_eq!(blocks(&ordinary["project"]), [(t!("speech-narrator"), "A book.".into())]);
+        let hard = create_and_reopen(&app, json!({"engine": engine, "corpus": "ru_hard"})).await;
+        assert_eq!(hard["project"]["settings"]["voice"], "Sample");
+        let phrases: Vec<_> = crate::speech::corpus::phrases().iter().map(|p| (t!("speech-narrator"), p.text.to_string())).collect();
+        assert_eq!(blocks(&hard["project"]), phrases);
+        for id in ["ru_acting", "ru_prosody", "zh_acting", "zh_acting_holdout"] {
+            let result = create_and_reopen(&app, json!({"engine": engine, "corpus": id})).await;
+            let project: SpeechProject = serde_json::from_value(result["project"].clone()).unwrap();
+            assert_eq!(project.settings.engine, engine);
+            assert_eq!(project.settings.voice, None, "{id}");
+            assert!(project.cast.is_empty() && project.blocks().all(|block| block.voice.is_none()));
+            let explicit = create_and_reopen(&app, json!({"engine": engine, "corpus": id, "voice": "Sample"})).await;
+            assert_eq!(explicit["project"]["settings"]["voice"], "Sample", "{id}");
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_corpora_are_refused_before_key_lookup_and_never_consume_the_key() {
+        async fn reject_invalid(app: &Router) {
+            for corpus in [
+                json!("unknown"), json!("ru_drama_ipa"), json!(""), json!(" "), json!("ru_hard "),
+                json!(" ru_acting"), json!("ZH_ACTING"), json!("../ru_acting"), json!(r"..\zh_acting"),
+                json!("speech-studio-ru-acting.json"), Value::Null, json!(false), json!(42), json!([]), json!({}),
+            ] {
+                let body = json!({"key": "retry", "corpus": corpus, "text": "Not a book"});
+                let (status, error) = send(app, request("POST", "/projects", body)).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{corpus}: {error}");
+                assert_eq!(error["error"], "bad_project");
+                let id = corpus.as_str().map_or_else(|| corpus.to_string(), str::to_string);
+                assert_eq!(error["detail"], t!("speech-corpus-unknown", corpus = id));
+            }
+        }
+
+        let _language = crate::i18n::test_language("ru");
+        let root = tempfile::tempdir().unwrap();
+        let neighbor = saved_project(root.path());
+        let workspace = root.path().join("workspace");
+        let project_bytes = |pid: &str| std::fs::read(workspace.join(pid).join("project.json")).unwrap();
+        let original = project_bytes(&neighbor);
+        let app = crate::build_router(AppState::new(root.path()));
+        let valid = json!({"key": "retry", "corpus": "zh_acting_holdout"});
+        reject_invalid(&app).await;
+        assert_eq!(std::fs::read_dir(&workspace).unwrap().count(), 1);
+        assert_eq!(project_bytes(&neighbor), original);
+
+        let created = create_and_reopen(&app, valid.clone()).await;
+        assert_eq!(blocks(&created["project"]).len(), 4);
+        let pid = created["project_id"].as_str().unwrap();
+        let saved = project_bytes(pid);
+        reject_invalid(&app).await;
+        let (status, repeated) = send(&app, request("POST", "/projects", valid)).await;
+        assert_eq!(status, StatusCode::OK, "{repeated}");
+        assert_eq!(repeated["existing"], true);
+        assert_eq!(repeated["project_id"], pid);
+        assert_eq!(repeated["project"], created["project"]);
+        assert_eq!(std::fs::read_dir(&workspace).unwrap().count(), 2);
+        assert_eq!(project_bytes(&neighbor), original);
+        assert_eq!(project_bytes(pid), saved);
+    }
+
     #[tokio::test]
     async fn replacing_the_text_keeps_the_project_and_the_takes_of_the_removed_blocks() {
         let _language = crate::i18n::test_language("ru");
