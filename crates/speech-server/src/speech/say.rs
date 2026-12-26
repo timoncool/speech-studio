@@ -2,7 +2,7 @@
 //! becomes a block of the session's project and is voiced at once (`aloud`), the window playing the sound as it comes.
 
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
 
 use axum::extract::{Path as AxPath, State};
@@ -17,10 +17,18 @@ use crate::voice_gate::Interim;
 use crate::{AppState, jobs};
 use super::SpeechPaths;
 
+pub(super) mod archive;
+
+#[cfg(not(test))]
+use super::{jobs::warm, synthesis::enqueue};
+#[cfg(test)]
+use archive::tests::{warm, enqueue};
+
 /// A phrase longer than this is said up to its last comma rather than waiting for its full stop.
 const LONG_PHRASE: usize = 300;
 
 struct Session {
+    activity: Arc<archive::Activity>,
     buf: String,
     direction: String,
     /// Grows with every piece of text, so a later flush can tell no text came since.
@@ -314,15 +322,16 @@ pub async fn start(State(st): State<AppState>, Json(body): Json<Value>) -> Respo
     // a phrase said aloud is heard as it is made: no check after it, no second take of it
     project.settings.qc.heuristics = Vec::new();
     let pid = sp::new_id();
-    if let Err(e) = crate::speech::save(&st.workspace, &pid, &project) {
-        return refuse(StatusCode::INTERNAL_SERVER_ERROR, "save_failed", e);
-    }
+    let activity = match archive::create(&st.workspace, &pid, &project) {
+        Ok(activity) => activity,
+        Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, "save_failed", e),
+    };
     let follows = own_engine.is_none() && field("voice").is_none();
-    sessions().insert(pid.clone(), Session { buf: String::new(), direction: field("direction").unwrap_or_default(), pieces: 0, follows });
+    sessions().insert(pid.clone(), Session { activity, buf: String::new(), direction: field("direction").unwrap_or_default(), pieces: 0, follows });
     let (paths, engine, voice, lang) = (crate::speech::api::paths(&st), project.settings.engine.clone(), project.settings.voice.clone(), project.settings.lang.clone());
     tokio::task::spawn_blocking(move || {
         crate::speech::live::voice_loading(Some(&engine));
-        if let Err(e) = crate::speech::jobs::warm(&paths, &engine, voice.as_deref(), &lang) {
+        if let Err(e) = warm(&paths, &engine, voice.as_deref(), &lang) {
             tracing::warn!("say: the engine was not warmed before the first phrase: {e}");
         }
         crate::speech::live::voice_loading(None);
@@ -338,7 +347,7 @@ pub async fn text(State(st): State<AppState>, AxPath(sid): AxPath<String>, Json(
     }
     let piece = body.get("text").and_then(Value::as_str).unwrap_or_default();
     let end = body.get("end").and_then(Value::as_bool).unwrap_or(false);
-    let (phrases, direction, pieces, follows) = {
+    let (phrases, direction, pieces, follows, activity) = {
         let mut all = sessions();
         let Some(session) = all.get_mut(&sid) else {
             return refuse(StatusCode::NOT_FOUND, "no_session", t!("say-no-session", session = sid));
@@ -349,10 +358,11 @@ pub async fn text(State(st): State<AppState>, AxPath(sid): AxPath<String>, Json(
         let direction = session.direction.clone();
         let pieces = session.pieces;
         let follows = session.follows;
+        let activity = session.activity.clone();
         if end {
             all.remove(&sid);
         }
-        (phrases, direction, pieces, follows)
+        (phrases, direction, pieces, follows, activity)
     };
     if !end {
         let (paths2, queue2, sid2) = (super::api::paths(&st), st.jobs.clone(), sid.clone());
@@ -361,16 +371,28 @@ pub async fn text(State(st): State<AppState>, AxPath(sid): AxPath<String>, Json(
             let settled = {
                 let mut all = sessions();
                 match all.get_mut(&sid2) {
-                    Some(s) if s.pieces == pieces && ends_a_phrase(&s.buf) => Some((cut(&mut s.buf, true), s.direction.clone())),
+                    Some(s) if s.pieces == pieces && ends_a_phrase(&s.buf) => Some((cut(&mut s.buf, true), s.direction.clone(), s.activity.clone())),
                     _ => None,
                 }
             };
-            if let Some((phrases, direction)) = settled {
-                let _ = voice(paths2, queue2, sid2, phrases, direction, follows).await;
+            if let Some((phrases, direction, activity)) = settled {
+                let reply = voice(paths2, queue2, sid2, phrases, direction, follows, &activity).await;
+                if !reply.status().is_success() {
+                    activity.failed();
+                }
             }
         });
     }
-    voice(super::api::paths(&st), st.jobs.clone(), sid, phrases, direction, follows).await
+    let reply = voice(super::api::paths(&st), st.jobs.clone(), sid.clone(), phrases, direction, follows, &activity).await;
+    if !reply.status().is_success() {
+        activity.failed();
+    }
+    if end {
+        if let Err(e) = activity.close(&st.workspace, &sid, &st.jobs).await {
+            return refuse(StatusCode::INTERNAL_SERVER_ERROR, "save_failed", e);
+        }
+    }
+    reply
 }
 
 /// The chapter the spoken phrases go into: the project's first, or one made for a session whose project was cleared
@@ -384,7 +406,7 @@ fn spoken_chapter(project: &mut sp::SpeechProject) -> &mut sp::Chapter {
 
 /// Puts the phrases into the session's project and voices them aloud; a session that follows the person's choice takes
 /// the voice chosen in Live now.
-async fn voice(paths: SpeechPaths, queue: jobs::JobQueue, sid: String, phrases: Vec<String>, direction: String, follows: bool) -> Response {
+async fn voice(paths: SpeechPaths, queue: jobs::JobQueue, sid: String, phrases: Vec<String>, direction: String, follows: bool, activity: &Arc<archive::Activity>) -> Response {
     if phrases.is_empty() {
         return Json(json!({ "voicing": 0 })).into_response();
     }
@@ -422,7 +444,7 @@ async fn voice(paths: SpeechPaths, queue: jobs::JobQueue, sid: String, phrases: 
         said.retain(|(at, _, _, _)| at.elapsed().as_secs() < SAID_KEEP_SECS);
         said.extend(ids.iter().zip(&phrases).map(|(id, p)| (std::time::Instant::now(), sid.clone(), id.clone(), p.clone())));
     }
-    let started = super::synthesis::enqueue(&paths, &queue, sid.clone(), json!({ "ids": ids, "aloud": true })).await;
+    let started = enqueue(&paths, &queue, sid.clone(), json!({ "ids": ids, "aloud": true })).await;
     if !started.status().is_success() {
         return started;
     }
@@ -431,21 +453,34 @@ async fn voice(paths: SpeechPaths, queue: jobs::JobQueue, sid: String, phrases: 
         Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, "internal", e),
     };
     if let Some(job_id) = job["job_id"].as_str().map(str::to_string) {
-        tokio::spawn(failed_job_marks_phrases(paths.workspace, queue, sid, job_id, ids.clone()));
+        tokio::spawn(failed_job_marks_phrases(paths.workspace, queue, sid, job_id, ids.clone(), activity.clone()));
     }
     Json(json!({ "voicing": ids.len(), "blocks": ids })).into_response()
 }
 
 /// A voicing job that fails as a whole (an engine without the language, a missing model) leaves its phrases unsaid with
 /// its reason, so `state` says they failed instead of waiting for ever.
-async fn failed_job_marks_phrases(workspace: std::path::PathBuf, queue: jobs::JobQueue, sid: String, job_id: String, ids: Vec<String>) {
+async fn failed_job_marks_phrases(workspace: std::path::PathBuf, queue: jobs::JobQueue, sid: String, job_id: String, ids: Vec<String>, activity: Arc<archive::Activity>) {
     let end = loop {
         match queue.wait(&job_id, 300).await {
             Some(snap) if matches!(snap["status"].as_str(), Some("running" | "queued")) => continue,
             other => break other,
         }
     };
-    let Some(error) = end.filter(|s| s["status"] == "error").and_then(|s| s["error"].as_str().map(str::to_string)) else { return };
+    match end.as_ref().and_then(|snap| snap["status"].as_str()) {
+        Some("done") => return,
+        Some("cancelled") => {
+            activity.stopped();
+            return;
+        }
+        Some("error") => activity.failed(),
+        _ => {
+            tracing::warn!("say: missing outcome for job {job_id} of {sid}");
+            activity.failed();
+            return;
+        }
+    }
+    let Some(error) = end.and_then(|s| s["error"].as_str().map(str::to_string)) else { return };
     let marked = crate::speech::edit(&workspace, &sid, |project| {
         for id in &ids {
             if let Some(b) = project.block_mut(id).filter(|b| b.takes.is_empty() && b.error.is_none()) {
@@ -471,13 +506,19 @@ pub async fn stop_all(State(st): State<AppState>, headers: HeaderMap) -> Json<Va
 /// stops its sound; the person speaking over the studio is told as stopped.
 pub async fn stop(State(st): State<AppState>, AxPath(sid): AxPath<String>) -> Response {
     super::floor::agent_decides("stop");
-    sessions().remove(&sid);
+    let session = sessions().remove(&sid);
     mark_cut_off(&st.workspace, &sid);
     crate::speech::jobs::unqueue(&sid, None);
     if let Some((job, crate::jobs::JobKind::Synth)) = st.jobs.active_for(&sid).await {
         let _ = st.jobs.cancel(&job).await;
     }
     crate::speech::live::silence(&sid);
+    if let Some(session) = session {
+        session.activity.stopped();
+        if let Err(e) = session.activity.close(&st.workspace, &sid, &st.jobs).await {
+            return refuse(StatusCode::INTERNAL_SERVER_ERROR, "save_failed", e);
+        }
+    }
     Json(json!({ "stopped": sid })).into_response()
 }
 

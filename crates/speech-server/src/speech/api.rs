@@ -3,6 +3,7 @@
 
 pub(crate) use super::naming::safe_file;
 
+use super::say::archive::{self, Scope};
 use super::storage::with_project_lock;
 use crate::app::{joined, project_revision_at, refuse, PROJECT_CHANGED};
 use std::collections::HashMap;
@@ -97,20 +98,27 @@ fn read_snapshot<T>(
 }
 
 /// Карточка проекта для списка: вид, имя, время, число блоков и готовых.
-fn summary(p: &SpeechPaths, pid: &str) -> Result<Option<Value>, String> {
+fn summary(p: &SpeechPaths, pid: &str, scope: Scope) -> Result<Option<Value>, String> {
     let snapshot = read_snapshot(&p.workspace, pid, |v, metadata| {
         let modified = metadata.modified().map_err(|e| e.to_string())?;
         let mtime = modified.duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs();
         let kind = v.get("kind").and_then(Value::as_str).unwrap_or("").to_string();
         let mut card = json!({ "pid": pid, "kind": kind, "mtime": mtime });
         if kind == sp::KIND {
+            let live = archive::card(&p.workspace, pid);
+            if !scope.includes(live.is_some()) {
+                return Ok(None);
+            }
+            if let Some(live) = live {
+                card["live"] = live;
+            }
             let mut project: SpeechProject = serde_json::from_value(v).map_err(|e| e.to_string())?;
             // Нечитаемый словарь не прячет проект из списка, но счёт готовых может быть занижен.
             if let Err(e) = crate::speech::attach_dictionary(&p.workspace, pid, &mut project) {
                 card["dictionary_error"] = json!(e);
             }
             return Ok(Some((card, Some(project))));
-        } else if kind == crate::listening::KIND {
+        } else if kind == crate::listening::KIND && scope.includes(false) {
             let project: crate::listening::ListenProject = serde_json::from_value(v).map_err(|e| e.to_string())?;
             if let Value::Object(extra) = crate::listening::summary(&project) {
                 card.as_object_mut().expect("project card is an object").extend(extra);
@@ -149,7 +157,11 @@ fn summary(p: &SpeechPaths, pid: &str) -> Result<Option<Value>, String> {
 }
 
 /// GET /projects — проекты Speech и Listening, новые первыми.
-pub async fn list(State(st): State<AppState>) -> Response {
+pub async fn list(State(st): State<AppState>, Query(query): Query<Vec<(String, String)>>) -> Response {
+    let scope = match Scope::parse(&query, Scope::Library) {
+        Ok(scope) => scope,
+        Err(error) => return error,
+    };
     let p = paths(&st);
     let res = joined(tokio::task::spawn_blocking(move || -> Result<Value, String> {
         let mut out = Vec::new();
@@ -166,7 +178,7 @@ pub async fn list(State(st): State<AppState>) -> Response {
             if !entry.file_type().map_err(|e| e.to_string())?.is_dir() {
                 continue;
             }
-            match summary(&p, pid) {
+            match summary(&p, pid, scope) {
                 Ok(Some(card)) => out.push(card),
                 Ok(None) => {}
                 Err(error) if error.starts_with(PROJECT_CHANGED) => {}
@@ -385,9 +397,13 @@ pub async fn queue_clear(AxPath(pid): AxPath<String>) -> Json<Value> {
 }
 
 /// GET /history[?pid=] — все дубли (проекта или всех проектов) с параметрами, временем и скоростью: новые сверху.
-pub async fn history(State(st): State<AppState>, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>) -> Response {
+pub async fn history(State(st): State<AppState>, Query(query): Query<Vec<(String, String)>>) -> Response {
     let ws = st.workspace.clone();
-    let only = q.get("pid").cloned();
+    let only = query.iter().rev().find(|(k, _)| k == "pid").map(|(_, v)| v.clone());
+    let scope = match Scope::parse(&query, if only.is_some() { Scope::All } else { Scope::Library }) {
+        Ok(scope) => scope,
+        Err(error) => return error,
+    };
     let rows = joined(
         tokio::task::spawn_blocking(move || {
             let mut rows: Vec<Value> = Vec::new();
@@ -396,7 +412,15 @@ pub async fn history(State(st): State<AppState>, axum::extract::Query(q): axum::
                 None => std::fs::read_dir(&ws).map(|rd| rd.flatten().filter_map(|e| e.file_name().to_str().map(str::to_string)).filter(|n| sp::is_pid(n)).collect()).unwrap_or_default(),
             };
             for pid in dirs {
-                let Ok(project) = crate::speech::load(&ws, &pid) else { continue };
+                let snapshot = read_snapshot(&ws, &pid, |value, _| {
+                    if value["kind"] != sp::KIND || !scope.includes(archive::card(&ws, &pid).is_some()) {
+                        return Ok(None);
+                    }
+                    let mut project: SpeechProject = serde_json::from_value(value).map_err(|e| e.to_string())?;
+                    crate::speech::attach_dictionary(&ws, &pid, &mut project)?;
+                    Ok(Some(project))
+                });
+                let Ok(Some(project)) = snapshot else { continue };
                 for b in project.blocks() {
                     for t in &b.takes {
                         rows.push(json!({
@@ -456,7 +480,7 @@ mod summary_tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("one.wav"), b"audio").unwrap();
         let loaded = crate::speech::load(&p.workspace, &pid).unwrap();
-        let card = summary(&p, &pid).unwrap().unwrap();
+        let card = summary(&p, &pid, Scope::Library).unwrap().unwrap();
         let window = shown(&p, &loaded);
         let qc = speech_jobs::quality(&p, &loaded);
         assert_eq!(window["dictionary"], json!([]));
@@ -476,7 +500,7 @@ mod summary_tests {
 
         let path = crate::text::pron_dict::global_path(&p.repo_root);
         std::fs::write(&path, "{").unwrap();
-        let broken = summary(&p, &pid).unwrap().unwrap();
+        let broken = summary(&p, &pid, Scope::Library).unwrap().unwrap();
         assert_eq!(broken["name"], "Book");
         assert_eq!(broken["ready"], 0);
         assert!(broken["blocks"].as_u64().unwrap() > 0);
@@ -528,7 +552,7 @@ mod summary_tests {
         project.chapters[0].blocks[0].takes.push(sp::Take { n: 1, file: "take.flac".into(), duration: 1.0, created: 1, key, ..Default::default() });
         let pid = "card1";
         crate::speech::save(&p.workspace, pid, &project).unwrap();
-        let card = summary(&p, pid).unwrap().unwrap();
+        let card = summary(&p, pid, Scope::Library).unwrap().unwrap();
         assert_eq!((card["blocks"].clone(), card["ready"].clone()), (json!(1), json!(1)));
     }
 
@@ -587,7 +611,7 @@ mod summary_tests {
         let pid = "card2";
         crate::speech::save(&p.workspace, pid, &project).unwrap();
         std::fs::write(p.workspace.join(pid).join("dictionary.json"), b"{ not a dictionary").unwrap();
-        let card = summary(&p, pid).unwrap().expect("the project stays in the list");
+        let card = summary(&p, pid, Scope::Library).unwrap().expect("the project stays in the list");
         assert_eq!((card["blocks"].clone(), card["name"].clone()), (json!(1), json!("P")));
         let error = card["dictionary_error"].as_str().expect("the card names the unreadable dictionary");
         assert!(error.contains("dictionary.json"), "{error}");
@@ -775,6 +799,19 @@ mod route_tests {
         assert_eq!(status, StatusCode::OK, "{result}");
         assert!(result.get("errors").is_none(), "{result}");
         result["projects"].as_array().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn project_and_history_scope_must_be_single_and_known() {
+        let root = tempfile::tempdir().unwrap();
+        let app = crate::build_router(AppState::new(root.path()));
+        for path in ["/projects", "/history"] {
+            for query in ["scope", "scope=", "scope=other", "scope=live&scope=live", "scope=all&pid=p&%73cope=library"] {
+                let (status, error) = send(&app, request("GET", &format!("{path}?{query}"), Value::Null)).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{path}?{query}: {error}");
+                assert_eq!(error["error"], "bad_scope");
+            }
+        }
     }
 
     #[tokio::test]
