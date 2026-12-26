@@ -28,6 +28,24 @@ use axum::Router;
 #[cfg(test)]
 mod tests;
 
+async fn profiles_window(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    use axum::http::{header, HeaderValue, StatusCode};
+    use axum::response::IntoResponse;
+
+    let headers = request.headers();
+    let window = headers.get("x-speech-window").and_then(|value| value.to_str().ok());
+    if tools::by_agent(headers) || !guard::local_origin(headers) || headers.get_all(header::ORIGIN).iter().count() > 1
+        || window.is_none_or(|id| id.trim().is_empty())
+    {
+        return (StatusCode::FORBIDDEN, axum::Json(serde_json::json!({
+            "error": "profiles_window_only", "detail": "window"
+        }))).into_response();
+    }
+    let mut response = next.run(request).await;
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
 pub fn build_router(state: AppState) -> Router {
     crate::components::load_downloaded(&state.repo_root);
     journal::open(&state.repo_root);
@@ -35,6 +53,7 @@ pub fn build_router(state: AppState) -> Router {
     hub::note_backend();
     let catalogue_window = axum::middleware::from_fn(super::catalogue::window_only);
     let catalogue_limit = axum::extract::DefaultBodyLimit::max(super::catalogue::BODY_LIMIT);
+    let profile_root = axum::Extension(mcp::profiles::Root(state.repo_root.clone()));
     let api = Router::new()
         .route("/health", get(service::health))
         .route("/engine/capabilities", get(capabilities))
@@ -285,8 +304,21 @@ pub fn build_router(state: AppState) -> Router {
     // counted before the MCP tools take the router, so an agent's calls count as the features they use
     let api = hub::track(api);
     tools::install(api.clone());
-    api.route("/mcp", post(mcp::handle_http).layer(axum::extract::DefaultBodyLimit::max(mcp::TRANSPORT_LIMIT)))
+    api
+        .route(
+            "/mcp",
+            post(mcp::handle_http)
+                .layer(axum::extract::DefaultBodyLimit::max(mcp::TRANSPORT_LIMIT))
+                .route_layer(profile_root.clone()),
+        )
         .route("/mcp/status", get(tools::status))
+        .route(
+            "/mcp/profiles",
+            get(mcp::profiles::get)
+                .put(mcp::profiles::put)
+                .layer(profile_root)
+                .route_layer(axum::middleware::from_fn(profiles_window)),
+        )
         .route("/mcp/window", get(tools::window_events))
         .route(
             "/mcp/window/result",

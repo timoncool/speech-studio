@@ -402,6 +402,16 @@ fn route_of(pattern: &str, path: &str) -> bool {
 const NOT_TOOLS: &[(&str, &str, &str)] = &[
     (
         "GET",
+        "/mcp/profiles",
+        "only the window may read the editor snapshot; an agent cannot expand its context with other profiles' instructions",
+    ),
+    (
+        "PUT",
+        "/mcp/profiles",
+        "only the person may change profiles and the default; an agent must not expand its own tool context",
+    ),
+    (
+        "GET",
         "/setup/catalogue",
         "the component catalogue is maintained by the studio's signed update channel, not chosen by an agent",
     ),

@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
 
-mod profiles;
+pub(crate) mod profiles;
 
 use crate::app::agent::{
     annotations, app_version, cut, guides, name_agent, resource, run_for_agent, seen, tools, Answer, LANGUAGES_URI, LIMIT, SKILL, SKILL_URI,
@@ -249,17 +249,22 @@ fn tool_title(name: &str) -> String {
 }
 
 pub async fn handle(headers: HeaderMap, body: axum::body::Bytes) -> Response {
-    handle_request(None, headers, body).await
+    handle_request(None, None, headers, body).await
 }
 
-pub(crate) async fn handle_http(RawQuery(query): RawQuery, headers: HeaderMap, body: axum::body::Bytes) -> Response {
-    match query {
-        None => handle(headers, body).await,
-        Some(query) => handle_request(Some(&query), headers, body).await,
+pub(crate) async fn handle_http(
+    RawQuery(query): RawQuery,
+    root: Option<axum::Extension<profiles::Root>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if root.is_none() && query.is_none() {
+        return handle(headers, body).await;
     }
+    handle_request(root.map(|axum::Extension(root)| root), query.as_deref(), headers, body).await
 }
 
-async fn handle_request(query: Option<&str>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
+async fn handle_request(root: Option<profiles::Root>, query: Option<&str>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
     // origin_guard (на всём роутере) уже сверил Host и источник; второй проверки здесь нет, чтобы локальный
     // агент со своим Origin и телом application/json доходил до MCP.
     let Ok(mut message) = serde_json::from_slice::<Value>(&body) else {
@@ -276,7 +281,11 @@ async fn handle_request(query: Option<&str>, headers: HeaderMap, body: axum::bod
             None,
         );
     };
-    let profile = match profiles::select(query) {
+    let snapshot = match profiles::load(root).await {
+        Ok(snapshot) => snapshot,
+        Err(problem) => return rpc_error(id.unwrap_or(Value::Null), -32603, problem.into()),
+    };
+    let profile = match snapshot.select(query) {
         Ok(profile) => profile,
         Err(problem) => return rpc_failure(StatusCode::BAD_REQUEST, id.unwrap_or(Value::Null), -32602, problem.into(), None),
     };
@@ -337,10 +346,10 @@ async fn handle_request(query: Option<&str>, headers: HeaderMap, body: axum::bod
         "resources/templates/list" => rpc(id, profile.cacheable(json!({ "resourceTemplates": [] }))),
         "resources/read" => {
             let uri = params.get("uri").and_then(Value::as_str).unwrap_or_default();
-            match profile.read(uri) {
+            match profile.read(uri, &snapshot) {
                 Some((mime, text)) => rpc(
                     id,
-                    profile.cacheable(json!({ "contents": [{ "uri": uri, "mimeType": mime, "text": text }] })),
+                    profile.resource_result(uri, json!({ "contents": [{ "uri": uri, "mimeType": mime, "text": text }] })),
                 ),
                 None => rpc_error(id, -32002, format!("Resource not found: {uri}")),
             }
@@ -529,8 +538,12 @@ mod tests {
         }
     }
 
-    async fn profile_request(path: &str, method: &str, mut params: Value, modern: bool, status: StatusCode) -> Value {
-        let mut request = Request::post(path).header(header::CONTENT_TYPE, "application/json");
+    async fn profile_request(path: &str, method: &str, params: Value, modern: bool, status: StatusCode) -> Value {
+        profile_rpc(&mcp_router(), path, method, params, modern, status).await
+    }
+
+    async fn profile_rpc(api: &Router, path: &str, method: &str, mut params: Value, modern: bool, status: StatusCode) -> Value {
+        let mut request = Request::post(path).header(header::HOST, "127.0.0.1").header(header::CONTENT_TYPE, "application/json");
         if modern {
             params["_meta"][META_VERSION] = MODERN[0].into();
             request = request.header("mcp-protocol-version", MODERN[0]).header("mcp-method", method);
@@ -539,12 +552,305 @@ mod tests {
             }
         }
         let body = json!({"jsonrpc":"2.0","id":23,"method":method,"params":params});
-        let response = mcp_router().oneshot(request.body(Body::from(body.to_string())).unwrap()).await.unwrap();
+        let response = api.clone().oneshot(request.body(Body::from(body.to_string())).unwrap()).await.unwrap();
         assert_eq!(response.status(), status, "{path} {method}");
         let reply: Value = serde_json::from_slice(&to_bytes(response.into_body(), TRANSPORT_LIMIT).await.unwrap()).unwrap();
         assert_eq!(reply["jsonrpc"], "2.0");
         assert_eq!(reply["id"], 23);
         reply
+    }
+
+    async fn editor(api: &Router, body: Option<String>, status: StatusCode) -> Value {
+        let request = match body {
+            Some(text) => Request::put("/mcp/profiles")
+                .header(header::ORIGIN, "http://localhost:5173")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::HOST, "127.0.0.1")
+                .header("x-speech-window", "test-window")
+                .body(Body::from(text)),
+            None => Request::get("/mcp/profiles")
+                .header(header::HOST, "127.0.0.1")
+                .header("x-speech-window", "test-window")
+                .body(Body::empty()),
+        };
+        let response = api.clone().oneshot(request.unwrap()).await.unwrap();
+        assert_eq!(response.status(), status);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        serde_json::from_slice(&to_bytes(response.into_body(), TRANSPORT_LIMIT).await.unwrap()).unwrap()
+    }
+
+    fn replacement(revision: &Value) -> Value {
+        json!({"revision": revision, "default":"desk-1", "custom":[
+            {"id":"desk-1", "base":"full", "tools":["studio_guide","editor_state"], "instructions":"Прочти текст 界"},
+            {"id":"desk-2", "base":"live", "tools":["say_state"], "instructions":"Другой клиент"}
+        ]})
+    }
+
+    #[tokio::test]
+    async fn custom_profiles_follow_one_request_and_one_root() {
+        if !isolated_test("mcp::tests::custom_profiles_follow_one_request_and_one_root") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let api = crate::build_router(crate::AppState::new(root.path()));
+        let second = crate::build_router(crate::AppState::new(other.path()));
+        let ok = StatusCode::OK;
+        let file = root.path().join("mcp-profiles.json");
+        let initial = editor(&api, None, ok).await;
+        assert_eq!(initial["default"], "full");
+        assert_eq!(initial["profiles"].as_array().unwrap().len(), 6);
+        assert!(initial["profiles"].as_array().unwrap().iter().all(|entry| entry["base"].is_null()));
+        let names = initial["available"].as_array().unwrap();
+        let unique: std::collections::HashSet<_> = names.iter().map(|name| name.as_str().unwrap()).collect();
+        assert_eq!(unique.len(), names.len());
+        assert!(!unique.contains("") && !unique.contains("studio_batch"));
+        assert_eq!(unique.len() + 1, tools().len());
+        let original = profile_rpc(&api, "/mcp", "tools/list", json!({}), true, ok).await;
+        assert_eq!(original["result"]["cacheScope"], "public");
+        assert!(!file.exists());
+        let update = replacement(&initial["revision"]);
+        let saved = editor(&api, Some(update.to_string()), ok).await;
+        assert_ne!(initial["revision"], saved["revision"]);
+        assert_eq!(saved["profiles"].as_array().unwrap().len(), 8);
+        let disk: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(disk, json!({"version":1,"default":"desk-1","custom":update["custom"]}));
+        let restarted = crate::build_router(crate::AppState::new(root.path()));
+        assert_eq!(editor(&restarted, None, ok).await, saved);
+        assert_eq!(editor(&second, None, ok).await, initial);
+        assert_eq!(profile_rpc(&second, "/mcp", "tools/list", json!({}), true, ok).await, original);
+        assert!(!other.path().join("mcp-profiles.json").exists());
+        let explicit = "/mcp?profile=desk-2";
+        let full = "/mcp?profile=full";
+        let (first, next) = tokio::join!(
+            profile_rpc(&restarted, "/mcp", "initialize", json!({"protocolVersion":LEGACY[0]}), false, ok),
+            profile_rpc(&api, explicit, "server/discover", json!({}), true, ok),
+        );
+        assert_eq!(first["result"]["instructions"], update["custom"][0]["instructions"]);
+        assert_eq!(next["result"]["instructions"], update["custom"][1]["instructions"]);
+        let (first_list, next_list) = tokio::join!(
+            profile_rpc(&api, "/mcp", "tools/list", json!({}), true, ok),
+            profile_rpc(&api, explicit, "tools/list", json!({}), false, ok),
+        );
+        for (index, list) in [first_list, next_list].iter().enumerate() {
+            let entry = &saved["profiles"][index + 6];
+            let items = list["result"]["tools"].as_array().unwrap();
+            assert_eq!(entry["base"], update["custom"][index]["base"]);
+            assert_eq!(entry["tools"], json!(items.iter().map(|item| &item["name"]).collect::<Vec<_>>()));
+            assert_eq!(entry["schema_bytes"], serde_json::to_vec(items).unwrap().len());
+            assert_eq!(entry["instruction_bytes"], update["custom"][index]["instructions"].as_str().unwrap().len());
+            for item in items {
+                assert!(original["result"]["tools"].as_array().unwrap().contains(item));
+            }
+            assert!(list["result"].get("cacheScope").is_none() && list["result"].get("ttlMs").is_none());
+        }
+        assert_eq!(profile_rpc(&api, full, "tools/list", json!({}), false, ok).await, original);
+        let live = profile_rpc(&api, "/mcp?profile=live", "tools/list", json!({}), false, ok).await;
+        assert_eq!(live["result"]["tools"].as_array().unwrap().len(), 12);
+        let prompt = profile_rpc(&api, "/mcp", "prompts/get", json!({"name":"studio"}), true, ok).await;
+        assert_eq!(prompt["result"]["messages"][0]["content"]["text"], first["result"]["instructions"]);
+        let uri = "studio://skill/desk-1";
+        let skill = profile_rpc(&api, "/mcp?profile=desk-1", "resources/read", json!({"uri":uri}), true, ok).await;
+        assert_eq!(skill["result"]["contents"][0]["text"], first["result"]["instructions"]);
+        let private = profile_rpc(&api, explicit, "resources/read", json!({"uri":uri}), false, ok).await;
+        assert_eq!(private["error"]["code"], -32002);
+        let skill = profile_rpc(&api, "/mcp", "resources/read", json!({"uri":SKILL_URI}), true, ok).await;
+        assert_eq!(skill["result"]["contents"][0]["text"], SKILL);
+        let presets = profile_rpc(&api, full, "resources/read", json!({"uri":"studio://presets"}), true, ok).await;
+        assert!(presets["result"].get("cacheScope").is_none() && presets["result"].get("ttlMs").is_none());
+        let index: Value = serde_json::from_str(presets["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
+        let mut expected = saved["profiles"].clone();
+        for profile in expected.as_array_mut().unwrap() {
+            profile.as_object_mut().unwrap().remove("instructions");
+            profile.as_object_mut().unwrap().remove("base");
+        }
+        assert_eq!(index, json!({"profiles":expected}));
+        let guide = json!({"name":"studio_guide","arguments":{"topic":"tags"}});
+        let allowed = profile_rpc(&api, "/mcp", "tools/call", guide.clone(), true, ok).await;
+        assert_eq!(allowed["result"]["isError"], false);
+        let batch = json!({"name":"studio_batch","arguments":{"calls":[guide]}});
+        for (path, params) in [(explicit, guide), ("/mcp", batch.clone())] {
+            let denied = profile_rpc(&api, path, "tools/call", params, false, ok).await;
+            assert_eq!(denied["error"]["code"], -32602);
+        }
+        assert_eq!(profile_rpc(&api, full, "tools/call", batch, true, ok).await["result"]["isError"], false);
+        assert_eq!(editor(&api, None, ok).await, saved);
+
+        use futures_util::StreamExt;
+        let events = Request::get("/mcp/window").header(header::HOST, "127.0.0.1").body(Body::empty()).unwrap();
+        let mut stream = api.clone().oneshot(events).await.unwrap().into_body().into_data_stream();
+        stream.next().await.unwrap().unwrap();
+        let action = json!({"name":"editor_state"});
+        let call = profile_rpc(&api, "/mcp", "tools/call", action.clone(), false, ok);
+        let change = async {
+            let command = loop {
+                let chunk = stream.next().await.unwrap().unwrap();
+                let text = std::str::from_utf8(&chunk).unwrap().trim().trim_start_matches("data:").trim();
+                let value: Value = serde_json::from_str(text).unwrap();
+                if value.get("command").is_some() {
+                    break value;
+                }
+            };
+            let update = json!({"revision":saved["revision"],"default":"live","custom":[]});
+            editor(&restarted, Some(update.to_string()), ok).await;
+            let reply = json!({"id":command["id"],"result":{"text":"still running"}});
+            let request = Request::post("/mcp/window/result").header(header::HOST, "127.0.0.1")
+                .header(header::CONTENT_TYPE, "application/json").body(Body::from(reply.to_string())).unwrap();
+            assert_eq!(api.clone().oneshot(request).await.unwrap().status(), StatusCode::NO_CONTENT);
+        };
+        let (answer, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async { tokio::join!(call, change) }).await.unwrap();
+        assert_eq!(answer["result"]["content"][0]["text"], "still running");
+        assert_eq!(profile_rpc(&api, "/mcp", "tools/call", action, true, ok).await["error"]["code"], -32602);
+        let gone = profile_rpc(&api, explicit, "tools/list", json!({}), false, StatusCode::BAD_REQUEST).await;
+        assert_eq!(gone["error"]["code"], -32602);
+    }
+
+    #[tokio::test]
+    async fn profile_editor_guards_and_competing_writers() {
+        if !isolated_test("mcp::tests::profile_editor_guards_and_competing_writers") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("mcp-profiles.json");
+        let api = crate::build_router(crate::AppState::new(root.path()));
+        let peer = crate::build_router(crate::AppState::new(root.path()));
+        let ok = StatusCode::OK;
+        let initial = editor(&api, None, ok).await;
+        let saved = editor(&api, Some(replacement(&initial["revision"]).to_string()), ok).await;
+        let original = std::fs::read(&file).unwrap();
+        let update = |id: &str| json!({"revision":saved["revision"], "default":id, "custom":[]}).to_string();
+        for method in ["GET", "PUT"] {
+            for (window, agent, origin, host) in [
+                (None, false, None, "127.0.0.1"),
+                (Some(" "), false, Some("http://localhost:5173"), "127.0.0.1"),
+                (Some("win"), true, None, "127.0.0.1"),
+                (Some("win"), false, Some("https://foreign.invalid"), "127.0.0.1"),
+                (Some("win"), false, None, "foreign.invalid"),
+            ] {
+                let mut req = Request::builder().method(method).uri("/mcp/profiles")
+                    .header(header::HOST, host).header(header::CONTENT_TYPE, "application/json");
+                if let Some(window) = window {
+                    req = req.header("x-speech-window", window);
+                }
+                if agent {
+                    req = req.header("x-speech-agent", "agent");
+                }
+                if let Some(origin) = origin {
+                    req = req.header(header::ORIGIN, origin);
+                }
+                let response = api.clone().oneshot(req.body(Body::from(update("live"))).unwrap()).await.unwrap();
+                assert_eq!(response.status(), StatusCode::FORBIDDEN);
+                let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+                let text = std::str::from_utf8(&bytes).unwrap();
+                assert!(!text.contains("Прочти") && !text.contains("desk-1"));
+                assert_eq!(std::fs::read(&file).unwrap(), original);
+            }
+        }
+        let write = |id: &str| Request::put("/mcp/profiles")
+            .header(header::HOST, "127.0.0.1").header("x-speech-window", "local")
+            .header(header::CONTENT_TYPE, "application/json").body(Body::from(update(id))).unwrap();
+        let (left, right) = tokio::join!(api.clone().oneshot(write("live")), peer.oneshot(write("podcast")));
+        let mut replies = [left.unwrap(), right.unwrap()];
+        replies.sort_by_key(|reply| reply.status());
+        let [winner, stale] = replies;
+        assert_eq!(winner.status(), ok);
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
+        let result: Value = serde_json::from_slice(&to_bytes(winner.into_body(), TRANSPORT_LIMIT).await.unwrap()).unwrap();
+        let error: Value = serde_json::from_slice(&to_bytes(stale.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(error["error"], "profiles_changed");
+        assert_eq!(result, editor(&api, None, ok).await);
+        assert_eq!(result["profiles"], initial["profiles"]);
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+
+            let bytes = std::fs::read(&file).unwrap();
+            let reset = json!({"revision":result["revision"],"default":"full","custom":[]});
+            for (share, operation) in [(1, "write"), (0, "read")] {
+                let lock = std::fs::OpenOptions::new().read(true).share_mode(share).open(&file).unwrap();
+                let failed = editor(&api, Some(reset.to_string()), StatusCode::INTERNAL_SERVER_ERROR).await;
+                assert_eq!(failed, json!({"error":"profiles_io","detail":operation}));
+                drop(lock);
+                assert_eq!(std::fs::read(&file).unwrap(), bytes);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn profile_validation_and_explicit_corruption_reset() {
+        if !isolated_test("mcp::tests::profile_validation_and_explicit_corruption_reset") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("mcp-profiles.json");
+        let api = crate::build_router(crate::AppState::new(root.path()));
+        let ok = StatusCode::OK;
+        let conflict = StatusCode::CONFLICT;
+        let initial = editor(&api, None, ok).await;
+        let valid = replacement(&initial["revision"]);
+        let mut malformed = vec![
+            valid.to_string().replace("\"default\":", "\"default\":\"full\",\"default\":"),
+            valid.to_string().replace("\"id\":", "\"id\":\"live\",\"id\":"),
+        ];
+        for (pointer, value) in [
+            ("/default", json!("missing")), ("/revision", json!(123)), ("/custom", json!({})),
+            ("/custom/0", json!(["desk-1","full",["studio_status"],"Test"])),
+            ("/custom/0/id", json!("live")), ("/custom/0/id", json!("desk-2")),
+            ("/custom/1/id", json!("X")), ("/custom/1/id", json!("1abc")), ("/custom/1/id", json!("a/b")),
+            ("/custom/0/base", json!("desk-2")), ("/custom/0/base", Value::Null),
+            ("/custom/0/tools", json!([])), ("/custom/0/tools", json!([""])),
+            ("/custom/0/tools", json!(["studio_status","studio_status"])),
+            ("/custom/0/tools", json!(["unknown"])), ("/custom/0/tools", json!(["studio_batch"])),
+            ("/custom/0/instructions", json!(" \n")), ("/custom/0/instructions", json!("C:\\private.txt")),
+            ("/custom/0/instructions", json!("../file")), ("/custom/0/instructions", json!("pwsh -File x")),
+            ("/custom/0/instructions", json!("Run {{private}}")), ("/custom/0/instructions", json!("read %USER%")),
+        ] {
+            let mut invalid = valid.clone();
+            *invalid.pointer_mut(pointer).unwrap() = value;
+            malformed.push(invalid.to_string());
+        }
+        let mut unknown = valid.clone();
+        unknown["available"] = json!([]);
+        malformed.push(unknown.to_string());
+        let mut unknown = valid.clone();
+        unknown["custom"][0]["schema_bytes"] = json!(1);
+        malformed.push(unknown.to_string());
+        for body in malformed {
+            let error = editor(&api, Some(body), StatusCode::BAD_REQUEST).await;
+            assert_eq!(error["error"], "invalid_profile");
+            assert!(matches!(error["detail"].as_str(), Some("document" | "custom" | "default" | "base" | "id" | "instructions" | "tools")));
+            assert!(!file.exists());
+        }
+
+        let mut previous = initial["revision"].clone();
+        for broken in [
+            "", "private", r#"{"version":2,"default":"full","custom":[]}"#,
+            r#"{"version":1,"default":"live","default":"full","custom":[]}"#,
+            r#"{"version":1,"default":"gone","custom":[]}"#,
+            r#"{"version":1,"default":"full","custom":[{"id":"a","base":"live","tools":["studio_batch"],"instructions":"private"}]}"#,
+        ] {
+            std::fs::write(&file, broken).unwrap();
+            let error = editor(&api, None, conflict).await;
+            let revision = &error["args"]["revision"];
+            assert_eq!(error["error"], "profiles_invalid");
+            assert!(revision.is_string() && revision != &previous);
+            assert!(!error.to_string().contains("private"));
+            let rpc = profile_rpc(&api, "/mcp", "tools/list", json!({}), true, ok).await;
+            assert_eq!(rpc["error"]["code"], -32603);
+            assert!(!rpc.to_string().contains("private"));
+            let stale = json!({"revision":previous,"default":"full","custom":[]});
+            assert_eq!(editor(&api, Some(stale.to_string()), conflict).await["error"], "profiles_changed");
+            let denied = editor(&api, Some(replacement(revision).to_string()), conflict).await;
+            assert_eq!(denied["error"], "profiles_invalid");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
+            previous = revision.clone();
+        }
+        let reset = json!({"revision":previous,"default":"full","custom":[]});
+        let recovered = editor(&api, Some(reset.to_string()), ok).await;
+        assert_eq!(recovered["profiles"], initial["profiles"]);
+        assert_eq!(recovered["default"], "full");
+        assert_eq!(editor(&api, None, ok).await, recovered);
     }
 
     #[tokio::test]

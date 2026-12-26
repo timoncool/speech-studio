@@ -3,9 +3,14 @@ use serde_json::{json, Value};
 
 use super::{annotations, guides, resource, tool_title, tools, INSTRUCTIONS, LIST_TTL_MS, SKILL, SKILL_URI};
 
+mod custom;
+pub(crate) use custom::{get, put, Root};
+pub(super) use custom::load;
+use custom::{Custom, Snapshot};
+
 const PRESETS_URI: &str = "studio://presets";
 
-pub(super) struct Profile {
+struct Builtin {
     id: &'static str,
     groups: Option<&'static [&'static [&'static str]]>,
     sections: &'static [&'static str],
@@ -19,10 +24,10 @@ const PRODUCTION: &[&str] = &[
     "project_export_check", "project_export", "project_exports", "project_export_save",
 ];
 
-const FULL: Profile = Profile { id: "full", groups: None, sections: &[INSTRUCTIONS], task: None };
-const PROFILES: &[Profile] = &[
+const FULL: Builtin = Builtin { id: "full", groups: None, sections: &[INSTRUCTIONS], task: None };
+const PROFILES: &[Builtin] = &[
     FULL,
-    Profile {
+    Builtin {
         id: "live",
         groups: Some(&[&[
             "studio_status", "say_voice", "say_voice_set", "voices_list", "engines_list", "say_start",
@@ -31,7 +36,7 @@ const PROFILES: &[Profile] = &[
         sections: &[LIVE],
         task: None,
     },
-    Profile {
+    Builtin {
         id: "audiobook",
         groups: Some(&[JOBS, PRODUCTION, &[
             "book_preview", "book_chapter", "project_create_from_book", "project_cast_characters",
@@ -41,7 +46,7 @@ const PROFILES: &[Profile] = &[
         sections: &[BOOK, EDIT, DICTIONARIES, JOB_FLOW, QUALITY, BOOK_EXPORT, DELIVERY],
         task: Some("make_audiobook"),
     },
-    Profile {
+    Builtin {
         id: "transcription",
         groups: Some(&[JOBS, &[
             "projects_list", "listen_create_from_file", "listen_get", "listen_update", "listen_transcribe",
@@ -51,7 +56,7 @@ const PROFILES: &[Profile] = &[
         sections: &[TRANSCRIPTION, JOB_FLOW, TRANSCRIPT_EDIT],
         task: None,
     },
-    Profile {
+    Builtin {
         id: "voice-lab",
         groups: Some(&[JOBS, &[
             "voices_list", "voice_import", "voice_card_set", "voice_sample", "voice_transcribe",
@@ -61,7 +66,7 @@ const PROFILES: &[Profile] = &[
         sections: &[VOICE_LAB, JOB_FLOW, REFERENCE],
         task: None,
     },
-    Profile {
+    Builtin {
         id: "podcast",
         groups: Some(&[JOBS, PRODUCTION, &["podcast_write", "project_create", "project_timeline"]]),
         sections: &[PODCAST, EDIT, PACING, JOB_FLOW, QUALITY, PODCAST_EXPORT, DELIVERY],
@@ -69,11 +74,11 @@ const PROFILES: &[Profile] = &[
     },
 ];
 
-fn named(id: &str) -> Option<&'static Profile> {
+fn named(id: &str) -> Option<&'static Builtin> {
     PROFILES.iter().find(|profile| profile.id == id)
 }
 
-pub(super) fn select(query: Option<&str>) -> Result<&'static Profile, &'static str> {
+fn requested(query: Option<&str>) -> Result<Option<std::borrow::Cow<'_, str>>, &'static str> {
     let mut selected = None;
     for pair in query.into_iter().flat_map(|query| query.split('&')) {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
@@ -87,15 +92,50 @@ pub(super) fn select(query: Option<&str>) -> Result<&'static Profile, &'static s
         if selected.is_some() {
             return Err("Specify profile only once");
         }
-        let id = percent_decode_str(value).decode_utf8().map_err(|_| "Malformed profile")?;
-        selected = Some(named(&id).ok_or("Unknown or malformed profile; see studio://presets")?);
+        selected = Some(percent_decode_str(value).decode_utf8().map_err(|_| "Malformed profile")?);
     }
-    Ok(selected.unwrap_or(&FULL))
+    Ok(selected)
 }
 
-impl Profile {
+pub(super) struct Profile<'a> {
+    base: &'static Builtin,
+    custom: Option<&'a Custom>,
+    public: bool,
+}
+
+impl Snapshot {
+    fn profiles(&self) -> impl Iterator<Item = Profile<'_>> {
+        PROFILES.iter().map(Profile::builtin).chain(self.document.custom.iter().map(|custom| Profile {
+            base: named(&custom.base).expect("validated profile base"),
+            custom: Some(custom),
+            public: false,
+        }))
+    }
+
+    pub(super) fn select(&self, query: Option<&str>) -> Result<Profile<'_>, &'static str> {
+        let requested = requested(query)?;
+        let id = requested.as_deref().unwrap_or(&self.document.default);
+        let mut profile = self.profiles().find(|profile| profile.id() == id)
+            .ok_or("Unknown or malformed profile; see studio://presets")?;
+        profile.public &= requested.is_some() || self.is_missing();
+        Ok(profile)
+    }
+}
+
+impl Profile<'_> {
+    fn builtin(base: &'static Builtin) -> Self {
+        Self { base, custom: None, public: base.groups.is_none() }
+    }
+
+    fn id(&self) -> &str {
+        self.custom.map_or(self.base.id, |custom| &custom.id)
+    }
+
     pub(super) fn includes(&self, name: &str) -> bool {
-        self.groups.is_none_or(|groups| groups.iter().any(|group| group.contains(&name)))
+        if let Some(custom) = self.custom {
+            return name != "studio_batch" && custom.tools.iter().any(|tool| tool == name);
+        }
+        self.base.groups.is_none_or(|groups| groups.iter().any(|group| group.contains(&name)))
     }
 
     pub(super) fn list(&self) -> Vec<Value> {
@@ -112,32 +152,62 @@ impl Profile {
             .collect()
     }
 
+    fn description(&self, editor: bool) -> Value {
+        let list = self.list();
+        let instructions = self.instructions();
+        let mut entry = json!({
+            "id": self.id(),
+            "tools": list.iter().map(|tool| &tool["name"]).collect::<Vec<_>>(),
+            "instruction_bytes": instructions.len(),
+            "schema_bytes": serde_json::to_vec(&list).expect("JSON tool descriptions").len(),
+        });
+        if editor {
+            entry["base"] = json!(self.custom.map(|custom| &custom.base));
+            entry["instructions"] = instructions.into();
+        }
+        entry
+    }
+
     pub(super) fn cacheable(&self, mut result: Value) -> Value {
-        if self.groups.is_none() {
+        if self.public {
             result["ttlMs"] = LIST_TTL_MS.into();
             result["cacheScope"] = "public".into();
         }
         result
     }
 
+    pub(super) fn resource_result(&self, uri: &str, result: Value) -> Value {
+        if uri == PRESETS_URI { result } else { self.cacheable(result) }
+    }
+
     fn uri(&self) -> String {
-        format!("{SKILL_URI}/{}", self.id)
+        format!("{SKILL_URI}/{}", self.id())
     }
 
     pub(super) fn instructions(&self) -> String {
-        format!("{}\n\nProfile: {}.", self.sections.join("\n\n"), self.uri())
+        match self.custom {
+            Some(custom) => custom.instructions.clone(),
+            None => format!("{}\n\nProfile: {}.", self.base.sections.join("\n\n"), self.uri()),
+        }
     }
 
     pub(super) fn skill(&self) -> String {
-        if self.groups.is_none() { SKILL.to_owned() } else { self.instructions() }
+        if self.id() == FULL.id { SKILL.to_owned() } else { self.instructions() }
     }
 
     pub(super) fn has_prompt(&self, name: &str) -> bool {
-        self.groups.is_none() || self.task == Some(name)
+        if self.custom.is_some() {
+            return match name {
+                "make_audiobook" => self.includes("project_create_from_book"),
+                "write_podcast" => self.includes("podcast_write"),
+                _ => false,
+            };
+        }
+        self.base.groups.is_none() || self.base.task == Some(name)
     }
 
     fn has_guide(&self, uri: &str) -> bool {
-        self.groups.is_none() || match uri.strip_prefix(guides::GUIDE_URI) {
+        self.id() == FULL.id || match uri.strip_prefix(guides::GUIDE_URI) {
             Some("tags") => self.includes("engine_tags"),
             Some("audiobook") => self.has_prompt("make_audiobook"),
             Some("podcast") => self.has_prompt("write_podcast"),
@@ -149,27 +219,20 @@ impl Profile {
         let mut list = guides::resources();
         list.retain(|item| self.has_guide(item["uri"].as_str().expect("guide URI")));
         list.push(json!({ "uri": PRESETS_URI, "name": "Studio profiles", "mimeType": "application/json" }));
-        for profile in PROFILES {
-            list.push(json!({ "uri": profile.uri(), "name": format!("Studio skill: {}", profile.id), "mimeType": "text/markdown" }));
+        for id in PROFILES.iter().map(|profile| profile.id).chain(self.custom.map(|custom| custom.id.as_str())) {
+            list.push(json!({ "uri": format!("{SKILL_URI}/{id}"), "name": format!("Studio skill: {id}"), "mimeType": "text/markdown" }));
         }
         list
     }
 
-    pub(super) fn read(&self, uri: &str) -> Option<(&'static str, String)> {
+    pub(super) fn read(&self, uri: &str, snapshot: &Snapshot) -> Option<(&'static str, String)> {
         if uri == PRESETS_URI {
-            let profiles: Vec<_> = PROFILES.iter().map(|profile| {
-                let list = profile.list();
-                json!({
-                    "id": profile.id,
-                    "tools": list.iter().map(|tool| &tool["name"]).collect::<Vec<_>>(),
-                    "instruction_bytes": profile.instructions().len(),
-                    "schema_bytes": serde_json::to_vec(&list).expect("JSON tool descriptions").len(),
-                })
-            }).collect();
+            let profiles: Vec<_> = snapshot.profiles().map(|profile| profile.description(false)).collect();
             return Some(("application/json", json!({ "profiles": profiles }).to_string()));
         }
         if let Some(id) = uri.strip_prefix("studio://skill/") {
-            return Some(("text/markdown", named(id)?.skill()));
+            let text = if id == self.id() { self.skill() } else { Self::builtin(named(id)?).skill() };
+            return Some(("text/markdown", text));
         }
         if uri.starts_with(guides::GUIDE_URI) && !self.has_guide(uri) {
             return None;
