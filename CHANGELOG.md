@@ -17,6 +17,7 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Speech projects.** Projects created from registered corpora keep their imported text without assigning a voice automatically.
 - **Higgs Audio v3 settings.** The external model folder selector now distinguishes saved and draft paths, and uses localized apply, clear and error messages in all six languages.
 - **French editor.** The action menu for a selection now reads “Actions groupées”.
 - **Speech engines.** A loader waits for the previous voice and outstanding unloads sharing its memory, without blocking a separate CPU or accelerator queue.
