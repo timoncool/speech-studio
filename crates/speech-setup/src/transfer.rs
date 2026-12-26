@@ -1,3 +1,12 @@
+mod transaction;
+mod installation;
+#[cfg(test)]
+mod transfer_tests;
+
+pub fn recover_installation(data_root: &Path, models_root: &Path) -> std::io::Result<()> {
+    transaction::recover(data_root, models_root)
+}
+
 // ── Статус одного компонента ────────────────────────────────────────────────
 
 #[derive(Clone, Debug, Serialize)]
@@ -54,6 +63,7 @@ fn taken() -> &'static Mutex<std::collections::BTreeMap<String, String>> {
 
 /// A file another program of timoncool's has (same name and size, the folder name too), taken instead of downloaded
 /// and accepted only when its SHA-256 is the pinned one; the program's id, or None when nobody has it.
+#[cfg(test)]
 fn take_from_neighbor(dest: &Path, f: &FileSpec, cancel: &dyn Fn() -> bool) -> Option<String> {
     take_neighbor_file(dest, f.size, f.sha256, cancel)
 }
@@ -227,6 +237,7 @@ fn read_record(repo_root: &Path, f: &FileSpec) -> Option<ArchiveRecord> {
     }
 }
 
+#[cfg(test)]
 fn write_record(repo_root: &Path, f: &FileSpec, written: &[PathBuf]) -> Result<(), DlError> {
     write_record_of(repo_root, f, f.sha256, written)
 }
@@ -264,8 +275,13 @@ fn file_space_needed(repo_root: &Path, f: &FileSpec) -> u64 {
     if file_installed(repo_root, f) {
         return 0;
     }
-    let rest = f.size - file_len(&part_path(repo_root, f)).min(f.size);
-    if f.extract == Extract::None { rest } else { rest + 2 * f.size }
+    preparation_space(repo_root, f)
+}
+
+fn preparation_space(repo_root: &Path, f: &FileSpec) -> u64 {
+    let rest = f.size.saturating_sub(file_len(&part_path(repo_root, f)));
+    let stage = if f.extract == Extract::None { f.size } else { f.size.saturating_mul(2) };
+    rest.saturating_add(stage)
 }
 
 // ── Импорт готовых моделей из выбранной папки ────────────────────────────────
@@ -444,13 +460,7 @@ fn ensure_space(repo_root: &Path, need: u64) -> Result<(), DlError> {
 
 /// Проверка места под докачку выбранных компонентов до старта (без хэширования — по размерам и записям).
 pub fn check_space(repo_root: &Path, ids: &[String]) -> Result<(), DlError> {
-    let need: u64 = manifest()
-        .iter()
-        .filter(|c| c.delivery == Delivery::Download && ids.iter().any(|x| x == c.id))
-        .flat_map(|c| c.files.iter())
-        .map(|f| file_space_needed(repo_root, f))
-        .sum();
-    ensure_space(repo_root, need)
+    installation::check_space(repo_root, &manifest(), ids)
 }
 
 /// Размер `sz` годится для маркера: неизвестный expect — любой, иначе в пределах ±3% от expect.
@@ -1017,7 +1027,7 @@ fn download_range(
             Ok(()) if got == want => {
                 // Сначала данные чанка на диск, потом отметка в манифесте: иначе при потере питания манифест
                 // опередил бы данные, и докачка пропустила бы дыру.
-                let _ = file.sync_data();
+                file.sync_data().map_err(installation::io_error)?;
                 let mut m = lock(done);
                 use std::io::Write;
                 m.write_all(&start.to_le_bytes())
@@ -1175,8 +1185,13 @@ fn sha256_file_with(path: &Path, stop: &dyn Fn() -> bool, hashed: &dyn Fn(u64)) 
 }
 
 fn discard_part(part: &Path) {
-    let _ = std::fs::remove_file(part);
-    let _ = std::fs::remove_file(done_manifest_path(part));
+    for path in [part, &done_manifest_path(part)] {
+        if let Err(e) = std::fs::remove_file(path) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!("cannot remove {}: {e}", path.display());
+            }
+        }
+    }
 }
 
 /// Ход проверки SHA-256: `done` из `total` байт проверяемых файлов, имя того, что проверяется сейчас.
@@ -1194,74 +1209,35 @@ fn verify_progress(progress: &ProgressCb, f: &FileSpec, done: u64, total: u64) {
     }));
 }
 
-/// Проверить скачанный .part (размер и SHA-256 против закреплённых) и опубликовать: прямой файл — rename в
-/// финал, архив — распаковка + запись об установке. Несовпадение — .part удаляется, следующая попытка с нуля.
-/// `checked` — сколько байт из `check_total` уже проверено до этого файла: полоса идёт по проверке, а не стоит на 100 %.
-fn publish(repo_root: &Path, f: &FileSpec, part: &Path, cancel: &dyn Fn() -> bool, progress: &ProgressCb, checked: u64, check_total: u64,
+fn verify_download(f: &FileSpec, part: &Path, cancel: &dyn Fn() -> bool, progress: &ProgressCb, checked: u64, check_total: u64,
 ) -> Result<(), DlError> {
-    let size = file_len(part);
+    let size = std::fs::metadata(part).map_err(installation::io_error)?.len();
     if size != f.size {
-        discard_part(part);
         return Err(DlError::new(
             "size_mismatch",
             t!("setup-size-mismatch", file = f.dest_rel, got = size, want = f.size),
         ));
     }
-    let hashed = |n: u64| verify_progress(progress, f, checked + n, check_total);
+    let hashed = |n: u64| verify_progress(progress, f, checked.saturating_add(n), check_total);
     let hash = sha256_file_with(part, cancel, &hashed).map_err(|e| DlError::new("io", t!("common-read", path = part.display().to_string(), error = e.to_string())))?;
     let Some(hash) = hash else { return Err(cancelled());
     };
     if hash != f.sha256 {
-        discard_part(part);
         return Err(DlError::new(
             "hash_mismatch",
             t!("setup-hash-mismatch", file = f.dest_rel, got = hash.clone(), want = f.sha256),
         ));
     }
-    let dest = repo_root.join(f.dest_rel);
-    let dir = dest.parent().unwrap_or(repo_root);
-    if f.extract != Extract::None {
-        progress(json!({ "stage": "download", "phase": "extract", "file": f.dest_rel, "msg": t!("setup-unpacking", file = f.dest_rel) }),
-        );
-    }
-    let before = read_record(repo_root, f);
-    let written = match f.extract {
-        Extract::None => {
-            std::fs::rename(part, &dest).map_err(|e| {
-                DlError::new("io", t!("setup-rename", path = dest.display().to_string(), error = e.to_string()))
-            })?;
-            // Прямой файл под tools/ — программа (yt-dlp): на Linux ей нужен бит запуска.
-            #[cfg(unix)]
-            if f.dest_rel.starts_with("tools/") {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755)).map_err(|e| {
-                    DlError::new("io", t!("setup-finalize", path = dest.display().to_string(), error = e.to_string()))
-                })?;
-            }
-            let _ = std::fs::remove_file(done_manifest_path(part));
-            if is_program(f) {
-                write_record(repo_root, f, &[dest])?;
-            }
-            return Ok(());
-        }
-        extract => extract_archive(part, f.dest_rel, extract, dir),
-    };
-    let written = written.map_err(|e| DlError::new("extract", e))?;
-    remove_left_behind(repo_root, before, &written);
-    write_record(repo_root, f, &written)?;
-    discard_part(part);
     Ok(())
 }
 
 /// An archive unpacked over its earlier version leaves that version's files the new one does not have (a library
 /// renamed between releases): the files the earlier install record lists and the new unpacking did not write are
 /// removed, once the new ones are in place. Only the record's own files; what lies in the folder beside them stays.
+#[cfg(test)]
 fn remove_left_behind(repo_root: &Path, before: Option<ArchiveRecord>, written: &[PathBuf]) {
     let Some(before) = before else { return };
-    for old in before.files.iter().map(|x| repo_root.join(&x.path)) {
-        if written.iter().any(|w| w == &old) {
-            continue;
-        }
+    for old in installation::obsolete(repo_root, &before, written, written, &Default::default(), &Default::default(), &|| false).unwrap() {
         match std::fs::remove_file(&old) {
             Ok(()) => tracing::info!("removed {}: the earlier version's file the update no longer has", old.display()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -1295,86 +1271,28 @@ pub fn fetch_components<T>(
     progress: &ProgressCb,
     completed: impl FnOnce(&[&Component]) -> T,
 ) -> Result<T, DlError> {
-    let all = manifest();
-    let selected: Vec<&Component> = all
-        .iter()
-        .filter(|c| ids.iter().any(|x| x == c.id) && c.delivery == Delivery::Download)
-        .collect();
-    if selected.is_empty() {
-        return Err(DlError::new("nothing_to_download", t!("downloads-nothing-to-download"),
-        ));
-    }
-    let selected_ids: Vec<String> = selected.iter().map(|c| c.id.to_string()).collect();
-    let _claim = claim(&selected_ids, cancel, &|| {
-        progress(json!({ "stage": "download", "phase": "waiting", "msg": t!("setup-waiting-other") }),
-        )
-    })?;
-    let agent = dl_agent()?;
+    installation::fetch(repo_root, &manifest(), ids, cancel, progress, |dest, size| {
+        studio_hub_client::neighbors::find_file(dest.file_name()?, size, dest.parent().and_then(Path::file_name))
+    }, completed)
+}
 
-    // Что качать: прямые файлы не той версии/размера и архивы без записи об установке закреплённой версии.
-    struct Planned<'a> {
-        ci: usize,
-        f: &'a FileSpec,
-        part: PathBuf,
+struct Planned {
+    ci: usize,
+    f: &'static FileSpec,
+    part: PathBuf,
+}
+
+fn download_parts(repo_root: &Path, selected: &[&Component], planned: &[&Planned], cancel: &dyn Fn() -> bool, progress: &ProgressCb) -> Result<(), DlError> {
+    progress(json!({ "msg": t!("setup-downloading"), "stage": "download", "phase": "download", "downloaded": 0, "total": 0 }));
+    if cancel() {
+        return Err(cancelled());
     }
-    let mut planned: Vec<Planned> = Vec::new();
-    for (ci, c) in selected.iter().enumerate() {
-        for f in c.files {
-            if cancel() {
-                return Err(cancelled());
-            }
-            if f.extract == Extract::None {
-                let dest = repo_root.join(f.dest_rel);
-                if file_ok(&dest, f.size) {
-                    let hashed = |n: u64| verify_progress(progress, f, n, f.size);
-                    let hash = sha256_file_with(&dest, cancel, &hashed).map_err(|e| {
-                        DlError::new("io", t!("common-read", path = dest.display().to_string(), error = e.to_string()))
-                    })?;
-                    match hash {
-                        None => return Err(cancelled()),
-                        Some(h) if h == f.sha256 => continue,
-                        Some(h) => {
-                            tracing::warn!("{}: SHA-256 {h} does not match the pinned one; downloading again", dest.display());
-                            std::fs::remove_file(&dest).map_err(|e| {
-                                DlError::new("io", t!("setup-delete", path = dest.display().to_string(), error = e.to_string()))
-                            })?;
-                        }
-                    }
-                }
-                if let Some(app) = take_from_neighbor(&dest, f, cancel) {
-                    // the program taken passed the pinned sha256; the record of the build it replaced would keep it uninstalled
-                    if installed::is_program(f) {
-                        write_record_of(repo_root, f, f.sha256, std::slice::from_ref(&dest))?;
-                    }
-                    lock(taken()).insert(c.id.to_string(), app.clone());
-                    progress(json!({ "stage": "download", "phase": "taken", "file": f.dest_rel, "from": app, "msg": t!("setup-taken-from", file = f.dest_rel, app = program_name(&app).to_string()) }));
-                    continue;
-                }
-            } else if archive_installed(repo_root, f) {
-                continue;
-            }
-            // a file two components share (the Qwen codec of every build) is fetched once
-            if planned.iter().any(|p| p.f.dest_rel == f.dest_rel) {
-                continue;
-            }
-            planned.push(Planned { ci, f, part: part_path(repo_root, f),
-            });
-        }
-    }
-    if planned.is_empty() {
-        #[cfg(unix)]
-        make_programs_executable(repo_root, &selected);
-        return Ok(completed(&selected));
-    }
-    let need: u64 = planned.iter().map(|p| file_space_needed(repo_root, p.f)).sum();
-    ensure_space(repo_root, need)?;
+    let agent = dl_agent()?;
     std::fs::create_dir_all(download_dir(repo_root))
         .map_err(|e| {
         DlError::new("io", t!("setup-create", path = download_dir(repo_root).display().to_string(), error = e.to_string()),
         )
     })?;
-
-    progress(json!({ "msg": t!("setup-downloading"), "stage": "download", "phase": "download", "downloaded": 0, "total": 0 }));
 
     // Чанки всех файлов в ОДНУ очередь; счётчик прогресса — на КАЖДЫЙ компонент (comp_done[ci]).
     enum Task {
@@ -1389,7 +1307,7 @@ pub fn fetch_components<T>(
     let mut comp_total = vec![0u64; ncomp];
     let mut tasks: Vec<Task> = Vec::new();
     let mut open_files: Vec<Arc<File>> = Vec::new(); // держим хендлы живыми до конца пула
-    for p in &planned {
+    for p in planned {
         if cancel() {
             return Err(cancelled());
         }
@@ -1403,7 +1321,7 @@ pub fn fetch_components<T>(
                 t!("setup-source-changed", url = p.f.url, got = total, want = p.f.size),
             ));
         }
-        comp_total[p.ci] += p.f.size;
+        comp_total[p.ci] = comp_total[p.ci].saturating_add(p.f.size);
         if !(ranged && total > 0) {
             tasks.push(Task::Whole { url: p.f.url, dest: p.part.clone(), ci: p.ci,
             });
@@ -1415,7 +1333,11 @@ pub fn fetch_components<T>(
         let completed = if resuming {
             completed_offsets(&p.part, total)
         } else {
-            let _ = std::fs::remove_file(&done_path);
+            if let Err(e) = std::fs::remove_file(&done_path) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    return Err(e.into());
+                }
+            }
             Default::default()
         };
         let file = std::fs::OpenOptions::new()
@@ -1440,17 +1362,17 @@ pub fn fetch_components<T>(
         ));
         let mut start = 0u64;
         while start < total {
-            let end = (start + CHUNK - 1).min(total - 1);
+            let end = start.saturating_add(CHUNK - 1).min(total - 1);
             if completed.contains(&start) {
                 comp_done[p.ci].fetch_add(end - start + 1, Ordering::Relaxed);
             } else {
                 tasks.push(Task::Range { file: file.clone(), url: p.f.url, start, end, ci: p.ci, done: done.clone(),
                 });
             }
-            start += CHUNK;
+            start = end + 1;
         }
     }
-    let grand_total: u64 = comp_total.iter().sum();
+    let grand_total = comp_total.iter().copied().fold(0u64, u64::saturating_add);
 
     // Воркеры разбирают ОДНУ очередь чанков всех файлов; соединений не больше общего бюджета процесса.
     let n = POOL_SLOTS.min(tasks.len()).max(1);
@@ -1499,7 +1421,7 @@ pub fn fetch_components<T>(
             if cancel() {
                 abort.store(true, Ordering::Relaxed);
             }
-            let got: u64 = comp_done.iter().map(|a| a.load(Ordering::Relaxed)).sum();
+            let got = comp_done.iter().map(|a| a.load(Ordering::Relaxed)).fold(0u64, u64::saturating_add);
             let now = Instant::now();
             window.push_back((now, got));
             while window.len() > 2 && now.duration_since(window[0].0) > Duration::from_secs(4) {
@@ -1542,32 +1464,10 @@ pub fn fetch_components<T>(
     if let Some(e) = lock(&error).take() {
         return Err(e);
     }
-    if cancel() {
+    if abort.load(Ordering::Relaxed) || cancel() {
         return Err(cancelled());
     }
-
-    // Проверка и публикация каждого файла; удачные публикуются, даже если соседний не сошёлся.
-    let mut first_err: Option<DlError> = None;
-    let check_total: u64 = planned.iter().map(|p| p.f.size).sum();
-    let mut checked = 0u64;
-    for p in &planned {
-        let result = publish(repo_root, p.f, &p.part, cancel, progress, checked, check_total);
-        checked += p.f.size;
-        match result {
-            Ok(()) => {}
-            Err(e) if e.code == CANCELLED => return Err(e),
-            Err(e) => {
-                tracing::warn!("download {}: {}", p.f.dest_rel, e.detail);
-                first_err.get_or_insert(e);
-            }
-        }
-    }
-    if let Some(e) = first_err {
-        return Err(e);
-    }
-    #[cfg(unix)]
-    make_programs_executable(repo_root, &selected);
-    Ok(completed(&selected))
+    Ok(())
 }
 
 /// A marker naming a program: a file under tools/ without an extension, as Linux and macOS name programs.
@@ -1578,7 +1478,7 @@ fn is_program_marker(rel: &str) -> bool {
 
 /// The programs of the components (their markers) are made executable: an archive packed on Windows carries no
 /// execute bit, and the program would answer «Permission denied».
-#[cfg(unix)]
+#[cfg(all(unix, test))]
 fn make_programs_executable(repo_root: &Path, selected: &[&Component]) {
     use std::os::unix::fs::PermissionsExt;
     for m in selected.iter().flat_map(|c| c.markers).filter(|m| is_program_marker(m.rel)) {
@@ -1634,38 +1534,74 @@ fn leaf_of(name: &str) -> &str {
     name.rsplit('/').next().unwrap_or(name)
 }
 
-/// Путь записи внутри архива без `..`, `.` и корня (защита от zip-slip).
-fn safe_relative(name: &str) -> Option<PathBuf> {
-    let mut rel = PathBuf::new();
-    for comp in name.split('/') {
-        if comp.is_empty() || comp == "." || comp == ".." {
-            continue;
-        }
-        rel.push(comp);
+fn safe_relative(name: &str) -> bool {
+    name.split('/').all(|part| {
+        let upper = part.to_uppercase();
+        let stem = upper.split('.').next().unwrap().trim_end();
+        !part.is_empty() && !part.ends_with(['.', ' '])
+            && !part.contains(['\\', ':', '*', '?', '"', '<', '>', '|'])
+            && !part.chars().any(char::is_control)
+            && !matches!(upper.as_str(), ".SPEECH-TXN" | ".DOWNLOAD")
+            && !matches!(stem, "CON" | "AUX" | "PRN" | "NUL" | "CONIN$" | "CONOUT$")
+            && !((stem.starts_with("COM") || stem.starts_with("LPT")) && stem.chars().count() == 4 && stem.ends_with(char::is_numeric))
+            && !(cfg!(windows) && part.contains('~'))
+    })
+}
+
+fn archive_name(raw: &str, directory: bool) -> Result<&str, String> {
+    let name = raw.trim_start_matches("./");
+    let name = if directory { name.strip_suffix('/').unwrap_or(name) } else { name };
+    if safe_relative(name) || directory && raw == "./" {
+        Ok(name)
+    } else {
+        Err(format!("unsafe archive path: {raw}"))
     }
-    (!rel.as_os_str().is_empty()).then_some(rel)
 }
 
 /// Разложить архив по правилу `extract` в каталог `dir`. Символьные ссылки tar (libfoo.so -> libfoo.so.1)
 /// ведут на соседний файл: на Linux они ссылками и остаются, на Windows становятся копией цели.
 fn extract_archive(archive: &Path, name: &str, extract: Extract, dir: &Path) -> Result<Vec<PathBuf>, String> {
     std::fs::create_dir_all(dir).map_err(|e| t!("common-create-dir", path = dir.display().to_string(), error = e.to_string()))?;
-    let place = |entry: &str| -> Option<PathBuf> {
+    let mut outputs = installation::Names::default();
+    let mut entries = installation::Names::default();
+    let mut placed = std::collections::HashMap::new();
+    let mut place = |raw: &str, directory: bool| -> Result<Option<PathBuf>, String> {
+        let entry = archive_name(raw, directory)?;
+        if !entry.is_empty() {
+            entries.reserve(Path::new(entry), directory)?;
+        }
+        if directory {
+            return Ok(None);
+        }
         let leaf = leaf_of(entry);
-        if leaf.is_empty() {
-            return None;
-        }
-        match extract {
-            Extract::None => None,
-            Extract::Flat => Some(dir.join(leaf)),
-            Extract::Pick => FFMPEG_PICK.iter().any(|w| w.eq_ignore_ascii_case(leaf)).then(|| dir.join(leaf)),
-            Extract::Tree => safe_relative(entry).map(|rel| dir.join(rel)),
-            // stubs/ redist NVIDIA — заглушки для линковки с теми же именами, что настоящие библиотеки.
-            Extract::Libs => (is_shared_library(leaf) && !entry.contains("/stubs/")).then(|| dir.join(leaf)),
-        }
+        let rel = match extract {
+            Extract::Flat => leaf,
+            Extract::Pick if FFMPEG_PICK.iter().any(|w| w.eq_ignore_ascii_case(leaf)) => leaf,
+            Extract::Tree => entry,
+            Extract::Libs if is_shared_library(leaf) && !entry.split('/').any(|p| p.eq_ignore_ascii_case("stubs")) => leaf,
+            _ => return Ok(None),
+        };
+        outputs.reserve(Path::new(rel), false)?;
+        let out = dir.join(rel);
+        placed.insert(entry.to_owned(), out.clone());
+        Ok(Some(out))
     };
     let mut written = Vec::new();
-    let mut links: Vec<(PathBuf, String)> = Vec::new();
+    let mut links = std::collections::HashMap::new();
+    let mut link = |raw: &str, out: PathBuf, target: &str, hard: bool| -> Result<(), String> {
+        let entry = archive_name(raw, false)?;
+        let target = archive_name(target, false)?;
+        let parent = Path::new(entry).parent().unwrap();
+        let sibling = if hard && Path::new(target).parent() == Some(parent) {
+            target.to_string()
+        } else if !target.contains('/') {
+            parent.join(target).to_string_lossy().replace('\\', "/")
+        } else {
+            return Err(format!("non-local archive link: {raw} -> {target}"));
+        };
+        links.insert(out, sibling);
+        Ok(())
+    };
     let format = archive_format(name);
     let file = std::fs::File::open(archive).map_err(|e| t!("setup-open", path = archive.display().to_string(), error = e.to_string()))?;
     match format {
@@ -1673,12 +1609,15 @@ fn extract_archive(archive: &Path, name: &str, extract: Extract, dir: &Path) -> 
             let mut zip = zip::ZipArchive::new(file).map_err(|e| t!("setup-not-zip", error = e.to_string()))?;
             for i in 0..zip.len() {
                 let mut entry = zip.by_index(i).map_err(|e| t!("setup-zip-entry", error = e.to_string()))?;
-                if entry.is_dir() {
+                let entry_name = entry.name().map_err(|e| t!("setup-zip-entry", error = e.to_string()))?.replace('\\', "/");
+                let Some(out) = place(&entry_name, entry.is_dir())? else { continue };
+                let mode = entry.unix_mode();
+                if mode.is_some_and(|m| m & 0o170000 == 0o120000) {
+                    let mut target = String::new();
+                    entry.read_to_string(&mut target).map_err(|e| e.to_string())?;
+                    link(&entry_name, out, &target, false)?;
                     continue;
                 }
-                let entry_name = entry.name().map_err(|e| t!("setup-zip-entry", error = e.to_string()))?.replace('\\', "/");
-                let Some(out) = place(&entry_name) else { continue };
-                let mode = entry.unix_mode();
                 write_entry(&mut entry, &out, mode)?;
                 written.push(out);
             }
@@ -1694,44 +1633,37 @@ fn extract_archive(archive: &Path, name: &str, extract: Extract, dir: &Path) -> 
             for entry in entries {
                 let mut entry = entry.map_err(|e| t!("setup-zip-entry", error = e.to_string()))?;
                 let kind = entry.header().entry_type();
-                let entry_name = entry.path().map_err(|e| t!("setup-zip-entry", error = e.to_string()))?.to_string_lossy().replace('\\', "/");
-                if !(kind.is_file() || kind.is_symlink() || kind.is_hard_link()) {
-                    continue;
+                let entry_name = std::str::from_utf8(&entry.path_bytes()).map_err(|e| e.to_string())?.replace('\\', "/");
+                if !(kind.is_file() || kind.is_symlink() || kind.is_hard_link() || kind.is_dir()) {
+                    return Err(format!("unsupported archive entry: {entry_name}"));
                 }
-                let Some(out) = place(&entry_name) else { continue };
+                let Some(out) = place(&entry_name, kind.is_dir())? else { continue };
                 if kind.is_symlink() || kind.is_hard_link() {
-                    let target = entry.link_name().ok().flatten().map(|t| t.to_string_lossy().replace('\\', "/")).unwrap_or_default();
-                    links.push((out, leaf_of(&target).to_string()));
+                    let target = entry.link_name_bytes().ok_or_else(|| format!("missing target: {entry_name}"))?;
+                    link(&entry_name, out, std::str::from_utf8(&target).map_err(|e| e.to_string())?, kind.is_hard_link())?;
                     continue;
                 }
-                let mode = entry.header().mode().ok();
+                let mode = Some(entry.header().mode().map_err(|e| e.to_string())?);
                 write_entry(&mut entry, &out, mode)?;
                 written.push(out);
             }
         }
     }
-    // Ссылка может указывать на другую ссылку (libcudnn.so -> libcudnn.so.8 -> libcudnn.so.8.9.7) в любом
-    // порядке записей: проходы, пока каждая не встанет.
-    while !links.is_empty() {
-        let before = links.len();
-        let mut rest = Vec::new();
-        for (out, target) in links {
-            let source = out.parent().unwrap_or(dir).join(&target);
-            if target.is_empty() || !source.is_file() {
-                rest.push((out, target));
-                continue;
+    // В журнале ссылка должна вести непосредственно на обычный файл той же транзакции.
+    for out in links.keys() {
+        let mut source = out;
+        let mut visited = std::collections::HashSet::new();
+        while let Some(target) = links.get(source) {
+            if !visited.insert(source) {
+                return Err(format!("cyclic archive link: {}", out.display()));
             }
-            let _ = std::fs::remove_file(&out);
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(&target, &out).map_err(|e| t!("setup-finalize", path = out.display().to_string(), error = e.to_string()))?;
-            #[cfg(not(unix))]
-            std::fs::copy(&source, &out).map_err(|e| t!("setup-finalize", path = out.display().to_string(), error = e.to_string()))?;
-            written.push(out);
+            source = placed.get(target).ok_or_else(|| format!("missing archive member: {target}"))?;
         }
-        if rest.len() == before {
-            return Err(t!("setup-archive-no-files", path = archive.display().to_string()));
-        }
-        links = rest;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(source.file_name().unwrap(), out).map_err(|e| t!("setup-finalize", path = out.display().to_string(), error = e.to_string()))?;
+        #[cfg(not(unix))]
+        std::fs::copy(source, out).map_err(|e| t!("setup-finalize", path = out.display().to_string(), error = e.to_string()))?;
+        written.push(out.clone());
     }
     #[cfg(unix)]
     if matches!(extract, Extract::Flat | Extract::Libs) {
@@ -1757,7 +1689,8 @@ fn add_soname_links(written: &mut Vec<PathBuf>) -> Result<(), String> {
         if link.exists() || written.contains(&link) || added.contains(&link) {
             continue;
         }
-        std::os::unix::fs::symlink(name, &link).map_err(|e| t!("setup-finalize", path = link.display().to_string(), error = e.to_string()))?;
+        let target = if path.is_symlink() { std::fs::read_link(path).map_err(|e| e.to_string())? } else { PathBuf::from(name) };
+        std::os::unix::fs::symlink(target, &link).map_err(|e| t!("setup-finalize", path = link.display().to_string(), error = e.to_string()))?;
         added.push(link);
     }
     written.extend(added);
@@ -1781,23 +1714,20 @@ fn soname_of(name: &str) -> Option<String> {
     numeric(version).then(|| format!("{}.{}.dylib", std::iter::once(base).chain(named.iter().copied()).collect::<Vec<_>>().join("."), version[0]))
 }
 
-/// Записать элемент архива в файл через .part+rename (атомарно); на Linux — с правами из архива (бит запуска).
 fn write_entry(entry: &mut impl Read, out: &Path, mode: Option<u32>) -> Result<(), String> {
     if let Some(parent) = out.parent() {
         std::fs::create_dir_all(parent).map_err(|e| t!("common-create-dir", path = parent.display().to_string(), error = e.to_string()))?;
     }
-    let tmp = with_suffix(out, ".part");
     {
-        let mut fout = std::fs::File::create(&tmp).map_err(|e| t!("setup-create", path = tmp.display().to_string(), error = e.to_string()))?;
+        let mut fout = File::create_new(out).map_err(|e| t!("setup-create", path = out.display().to_string(), error = e.to_string()))?;
         std::io::copy(entry, &mut fout).map_err(|e| t!("setup-unpack", path = out.display().to_string(), error = e.to_string()))?;
     }
     #[cfg(unix)]
     if let Some(mode) = mode {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode & 0o777));
+        std::fs::set_permissions(out, std::fs::Permissions::from_mode(mode & 0o777)).map_err(|e| e.to_string())?;
     }
     #[cfg(not(unix))]
     let _ = mode;
-    std::fs::rename(&tmp, out).map_err(|e| t!("setup-finalize", path = out.display().to_string(), error = e.to_string()))?;
     Ok(())
 }

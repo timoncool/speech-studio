@@ -13,6 +13,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Component updates.** If a file fails validation or you cancel during installation, Speech Studio keeps the previous installation. A retry can reuse verified downloads.
+
 - **Sentence repair.** A stage direction with several sentences no longer splits a line in the wrong place. Re-recording just one phrase keeps its delivery cues without borrowing them from a neighboring sentence.
 - **Live conversations.** Repeating a short answer such as “Yes” now gives each reply its own place in the conversation. Late replies no longer appear to be speaking after you stop them.
 - **Voice library.** A late transcription can no longer replace your edits. Restoring a trimmed voice also restores its original text and word timings.
