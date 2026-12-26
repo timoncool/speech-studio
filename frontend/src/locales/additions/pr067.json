@@ -1,0 +1,44 @@
+{
+  "en": {
+    "voices": {
+      "editConflict": "The voice has changed. Your edits are still here. Check the latest version before saving again.",
+      "recordSaved": "Recording saved as {{name}}.",
+      "recordProcessingProblem": "Processing failed: {{error}}"
+    }
+  },
+  "ru": {
+    "voices": {
+      "editConflict": "Голос изменился. Ваши правки остались в редакторе. Сверьте их с актуальной версией перед повторным сохранением.",
+      "recordSaved": "Запись сохранена под именем «{{name}}».",
+      "recordProcessingProblem": "Не удалось обработать запись: {{error}}"
+    }
+  },
+  "zh": {
+    "voices": {
+      "editConflict": "声音已更改。编辑内容仍在此处，请核对最新版本后再保存。",
+      "recordSaved": "录音已保存为“{{name}}”。",
+      "recordProcessingProblem": "录音处理失败：{{error}}"
+    }
+  },
+  "es": {
+    "voices": {
+      "editConflict": "La voz ha cambiado. Tus cambios siguen aquí. Comprueba la última versión antes de volver a guardar.",
+      "recordSaved": "Grabación guardada como «{{name}}».",
+      "recordProcessingProblem": "No se pudo procesar la grabación: {{error}}"
+    }
+  },
+  "pt": {
+    "voices": {
+      "editConflict": "A voz mudou. Suas edições continuam aqui. Confira a versão mais recente antes de salvar novamente.",
+      "recordSaved": "Gravação salva como “{{name}}”.",
+      "recordProcessingProblem": "Falha ao processar a gravação: {{error}}"
+    }
+  },
+  "fr": {
+    "voices": {
+      "editConflict": "La voix a changé. Vos modifications sont toujours ici. Vérifiez la dernière version avant de réenregistrer.",
+      "recordSaved": "Enregistrement sauvegardé sous le nom « {{name}} ».",
+      "recordProcessingProblem": "Échec du traitement de l’enregistrement : {{error}}"
+    }
+  }
+}

@@ -385,6 +385,7 @@ export type VoiceCard = {
   lufs?: number;
 };
 export type VoiceEntry = { name: string; audio: string; size: number; transcript: string | null; photo: string | null; original: boolean;
+  revision?: string; audio_revision?: string;
   /** Its reference is measured quiet: its clones would come out quiet. */
   quiet?: boolean; card: VoiceCard };
 export type RefIssue = "long_pause" | "noisy" | "clipped" | "short";
@@ -652,18 +653,18 @@ export const api = {
   recordDevices: () => getJson<{ devices: string[] }>("/record/devices"),
   recordLevel: () => getPolled<{ level: number }>("/record/level"),
   recordStart: (name: string, device?: string) => postJson<{ ok: boolean; name?: string; error?: string }>("/record/start", { name, device }),
-  recordStop: (opts: { clean: boolean; transcribe: boolean }) => postCoded<VoiceListing & { name: string; job_id: string | null; level_problem?: string | null }>("/record/stop", opts),
+  recordStop: (opts: { clean: boolean; transcribe: boolean }) => postCoded<VoiceListing & { name: string; job_id: string | null; level_problem?: string | null; processing_problem?: string | null }>("/record/stop", opts),
   voicesDownloadPack: () => fetch(`${BASE}/voices/download-pack`, { method: "POST" }).then(j<{ job_id: string }>),
   voicesCatalog: () => getCoded<VoiceCatalogSnapshot>("/voices/catalog"),
   voicesGet: (name: string, revision?: string) =>
     postJson<{ ok: boolean; voices?: VoiceEntry[]; error?: string }>("/voices/get", { name, revision }),
-  voiceSampleUrl: (name: string, original = false, rev = 0) => `${BASE}/voices/sample?name=${encodeURIComponent(name)}${original ? "&original=1" : ""}&rev=${rev}`,
+  voiceSampleUrl: (name: string, original = false, rev: number | string = 0) => `${BASE}/voices/sample?name=${encodeURIComponent(name)}${original ? "&original=1" : ""}&rev=${encodeURIComponent(rev)}`,
   voicePhotoUrl: (name: string, rev: number) => `${BASE}/voices/photo?name=${encodeURIComponent(name)}&rev=${rev}`,
   voicesRename: (from: string, to: string) => postCoded<VoiceListing>("/voices/rename", { from, to }),
   voicesDelete: (name: string) => postCoded<VoiceListing>("/voices/delete", { name }),
   voicesDeleteMany: (names: string[]) => postCoded<VoiceListing & { deleted: string[] }>("/voices/delete", { names }),
-  voiceSetCard: (name: string, card: Partial<VoiceCard>) => postCoded<{ voice: VoiceEntry }>("/voices/card", { name, card }),
-  voiceSetTranscript: (name: string, text: string) => postCoded<{ voice: VoiceEntry }>("/voices/transcript", { name, text }),
+  voiceSetCard: (name: string, card: Partial<VoiceCard>, expected_revision?: string) => postCoded<{ voice: VoiceEntry }>("/voices/card", { name, card, expected_revision }),
+  voiceSetTranscript: (name: string, text: string, expected_revision?: string) => postCoded<{ voice: VoiceEntry }>("/voices/transcript", { name, text, expected_revision }),
   voiceTranscribe: (name: string) => postCoded<{ job_id: string }>("/voices/transcribe", { name }),
   voiceClean: (name: string) => postCoded<{ job_id: string }>("/voices/clean", { name }),
   voiceDenoise: (name: string, db: number) => postCoded<{ job_id: string }>("/voices/denoise", { name, db }),
@@ -676,8 +677,10 @@ export const api = {
   voiceRestore: (name: string) => postCoded<{ voice: VoiceEntry }>("/voices/restore", { name }),
   /** The reference's loudness; `measure` only measures it, otherwise it is brought to -20 LUFS (the original kept). */
   voiceLevel: (name: string, measure: boolean) => postCoded<{ name: string; lufs: number; quiet: boolean }>("/voices/level", { name, measure }),
-  voiceRefCandidates: (name: string) => postCoded<{ name: string; max_len: number; duration: number; candidates: RefCandidate[] }>("/voices/ref-candidates", { name }),
-  voiceRefApply: (name: string, start: number, end: number) => postCoded<{ voice: VoiceEntry }>("/voices/ref-apply", { name, start, end }),
+  voiceRefCandidates: (name: string, source?: "current" | "original" | "auto") =>
+    postCoded<{ name: string; max_len: number; duration: number; candidates: RefCandidate[]; source: "current" | "original"; revision: string; audio_revision: string }>("/voices/ref-candidates", { name, source }),
+  voiceRefApply: (name: string, start: number, end: number, opts?: { source: "current" | "original"; expected_revision: string; keep_as?: string }) =>
+    postCoded<{ voice: VoiceEntry }>("/voices/ref-apply", { name, start, end, ...opts }),
   voiceImport: (files: File[], opts: { name?: string; clean: boolean; transcribe: boolean }) => {
     const form = new FormData();
     if (opts.name) form.append("name", opts.name);

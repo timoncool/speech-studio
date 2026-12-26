@@ -88,7 +88,7 @@ export default function VoicePicker({ value, onChange, inherit, label, className
   const control = recording === null ? picker : (
     <>
       {picker}
-      {createPortal(<VoiceRecorder clean={recording} onClose={() => setRecording(null)} onRecorded={(name) => { setRecording(null); reload(); rememberVoice(name); onChange(name); }} />, document.body)}
+      {createPortal(<VoiceRecorder clean={recording} onClose={() => setRecording(null)} onRecorded={(name) => { reload(); rememberVoice(name); onChange(name); }} />, document.body)}
     </>
   );
   if (!block) return control;
