@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ASR_VARIANT_I18N, GIGAAM_VARIANT_I18N, activeVariantId, type VariantI18n } from "../../lib/modelVariants";
 import { useTranslation } from "react-i18next";
 import { Download, FolderDown, LoaderCircle, RefreshCw, Undo2, X } from "lucide-react";
@@ -21,6 +21,7 @@ import RemoveComponent from "../RemoveComponent";
 import ConfirmDialog from "../ConfirmDialog";
 import Hint from "../Hint";
 import { takenFromLabel } from "../../lib/programs";
+import HiggsModel from "./HiggsModel";
 
 // Модели и компоненты в настройках: список из /setup/status с кнопками скачки/докачки и прогрессом.
 // part="cloud" — раздел «Облако» (ключ OpenRouter и потоки) на том же состоянии выбора.
@@ -100,6 +101,8 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   const gpuReasonText = useGpuReasonText();
   // Выбор ASR-движка (parakeet | nemotron | gigaam | whisper = CrisperWhisper) — из capabilities.selection.
   const [cap, setCap] = useState<Capabilities | null>(null);
+  const [capError, setCapError] = useState<string | null>(null);
+  const capRequest = useRef<Promise<Capabilities> | null>(null);
   const [asrEngine, setAsrEngine] = useState<string>("parakeet");
   const [dramaVram, setDramaVram] = useState<string>("0");
   // Сохранения по очереди: при быстрой смене (стрелками) последним на сервер приходит последнее значение.
@@ -125,11 +128,19 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   // (перевод: Gemma|свой сервер|OpenRouter, TTS: Higgs|OpenRouter), как Parakeet|Whisper в ASR. Ключ общий на все стадии.
   const [orVoices, setOrVoices] = useState<{ name: string; gender: string; age: string; ru: boolean }[]>([]);
   const [ttsRu, setTtsRu] = useState<boolean | null>(null);
-  const loadCap = () => api.capabilities().then((c) => {
-    setCap(c);
-    setAsrEngine(slot(c.selection, "asr_engine") ?? "parakeet");
-    setDramaVram(slot(c.selection, "drama_vram_gb") || "0");
-  }).catch(() => {});
+  const loadCap = useCallback(() => {
+    const request = api.capabilities();
+    capRequest.current = request;
+    return request.then((c) => {
+      if (request !== capRequest.current) return;
+      setCap(c);
+      setCapError(null);
+      setAsrEngine(slot(c.selection, "asr_engine") ?? "parakeet");
+      setDramaVram(slot(c.selection, "drama_vram_gb") || "0");
+    }, (e: unknown) => {
+      if (request === capRequest.current) setCapError(e instanceof Error ? e.message : String(e));
+    });
+  }, []);
   // Статус компонентов + фоновая закачка (опрос, пока она идёт). Скачанный вариант становится активным на
   // бэке — после закачки перечитываем выбор.
   const { status, error: statusErr, refresh: refreshStatus, adopt, downloading, catalogue, catalogueErr, catalogueBusy, refreshCatalogue, rollbackCatalogue } = useSetupStatus(() => { loadCap(); }, cachedStatus());
@@ -150,7 +161,10 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
     scrolledFor.current = focusId;
   });
 
-  useEffect(() => { loadCap(); }, []);
+  useEffect(() => {
+    void loadCap();
+    return () => { capRequest.current = null; };
+  }, [loadCap]);
   const selv = (k: string) => slot(cap?.selection, k) ?? "";
   const hasOrKey = cap?.selection?.or_key_set === true;
   // the status follows too: which engine build and which components a choice owes is the server's answer
@@ -487,6 +501,18 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
           <>
             {backendTabs("tts_backend")}
             {variantPicker("Higgs Audio v3", ["higgs", "higgs-q6_k", "higgs-q4_k_m"])}
+            <HiggsModel capabilities={cap} loadError={capError} onReload={loadCap}
+              onConfirmed={(selection) => {
+                // SELECTION_CHANGED already started the authoritative read; don't invalidate it here.
+                setCap((current) => current && {
+                  ...current,
+                  selection: {
+                    ...current.selection,
+                    higgs_model: selection.higgs_model,
+                    higgs_model_error: selection.higgs_model_error,
+                  },
+                });
+              }} />
             {rowOf("drama3")}
             {get("drama3") && <>
               <p className="text-[11px] text-[var(--color-muted)] px-1">{t("settings.dramaNote")}</p>
