@@ -54,7 +54,7 @@ const blockCollision: CollisionDetection = (args) => {
 export function renderEditor(model: EditorModel) {
   const {
     pid, onBack, t, i18n, project, error, saving, edit, undo, redo, canUndo, canRedo, flush, flushStrict, reload, replace,
-    blockList, locate, pausedBeforeStart, blocks, blockIndex, counts, stateOf, engines, simple, keys, pushActivity,
+    blockList, locate, blocks, blockIndex, counts, stateOf, engines, simple, keys, pushActivity,
     job, stoppingJob, jobError, setJobError, runSynth, stopSynth, dirty, cost,
     synthQueue, setQueueList, queueOpen, setQueueOpen, editQueued,
     settings, setSettings, exporting, setExporting, exported, setExported, dictionary, setDictionary, onDictionarySaved,
@@ -70,7 +70,7 @@ export function renderEditor(model: EditorModel) {
     sensors, neighbors, onDragPending, onDragStart, onDragOver, onDragEnd, clearDrag, announcements, chapterItemIds,
     actions, panel, wide, side, setSide, touchBlock,
     menu, setMenu, menuRef, menuIds, cloneChosen, addNear, markReview, deleteChosen,
-    playing, playingTake, queue, audio, volume, paused, speed, waitAt, transportBlocks, continuous, auditioning,
+    playing, playingTake, queue, audio, playMedia, paused, speed, waitAt, transportBlocks, continuous, auditioning,
     toggleContinuous, timeline, seekToProject, listenFrom, playBlock, pauseAudio, resumeAudio, stopAudio,
     skip, changeRate, showBlock, editSpoken,
   } = model;
@@ -374,15 +374,7 @@ export function renderEditor(model: EditorModel) {
             catch (e) { setJobError(errorText(e)); }
           })(); }}
           onMusic={() => setMusicOpen(true)}
-          onPlayMedia={(file, [from, to]) => {
-            stopAudio();
-            const a = new Audio(speechApi.mediaUrl(pid, file));
-            a.volume = volume.current;
-            a.addEventListener("loadedmetadata", () => { a.currentTime = from; }, { once: true });
-            a.addEventListener("timeupdate", () => { if (a.currentTime >= to) a.pause(); });
-            audio.current = a;
-            a.play().catch((e: unknown) => { if (!pausedBeforeStart(e)) setJobError(errorText(e)); });
-          }}
+          onPlayMedia={playMedia}
           onPlay={(id) => { const b = blocks.find((x) => x.id === id); if (b) playBlock(b, []); }}
           onMontage={(id, change: Montage) => {
             touchBlock(id);

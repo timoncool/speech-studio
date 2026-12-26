@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { FileAudio, FolderOpen, Minus, Music, Play, Plus, SlidersHorizontal, Trash2, Volume2, VolumeX, X } from "lucide-react";
-import { FLAT_MIX, MIX_GAIN_DB, speechApi, type Mix, type TimelineBlock, type Track } from "../../lib/speech";
+import { activeTake, FLAT_MIX, MIX_GAIN_DB, speechApi, type Mix, type SpeechProject, type TimelineBlock, type Track, type TrackClip } from "../../lib/speech";
 import { errorText } from "../../lib/voices";
 import { named } from "../../lib/a11y";
 import { Tip } from "../Hint";
@@ -29,12 +29,51 @@ const [GAIN_MIN, GAIN_MAX] = MIX_GAIN_DB;
 const round = (x: number, step: number) => Number((Math.round(x / step) * step).toFixed(3));
 
 /** A clip on the scale: a block's take, or with `track` a sound of the book's track (`file` in the project's media). */
-type Row = TimelineBlock & { track?: string; file?: string; label?: string };
+type Row = TimelineBlock & { track?: string; file?: string; label?: string; mediaId?: string };
 /** What the editor changed on a clip of a book's track. */
 export type ClipChange = { start?: number; cut?: [number, number] | null; mix?: Mix };
 const trackLane = (id: string) => `\u0000track:${id}`;
-const peakKey = (r: Row) => (r.track ? (r.file ? `media:${r.file}` : null) : r.take);
 const TRACK_TINT = "var(--color-accent-2)";
+
+type Wave = Awaited<ReturnType<typeof speechApi.takePeaks>>;
+type PeakResult = { wave: Wave; error?: never } | { error: string; wave?: never };
+const mediaId = (clip: TrackClip) => JSON.stringify([clip.file, clip.source]);
+
+type SavedSources = {
+  pid: string; refresh: unknown; revision: number;
+  takes: Map<string, { file: string; version: string }>;
+  media: Map<string, { cuts: Map<string, string>; revision: number }>;
+};
+function savedSources(pid: string, refresh: unknown, tracks: Track[], previous?: SavedSources): SavedSources {
+  const takes: SavedSources["takes"] = new Map();
+  if (refresh && typeof refresh === "object" && "kind" in refresh && refresh.kind === "speech") {
+    for (const chapter of (refresh as SpeechProject).chapters) {
+      for (const block of chapter.blocks) {
+        const take = activeTake(block);
+        if (take?.key && take.created != null) {
+          const version = JSON.stringify([take.n, take.key, take.created, take.source]);
+          takes.set(block.id, { file: take.file, version });
+        }
+      }
+    }
+  }
+  // Media has no content revision. Only a changed trim on the same clip identifies a visual edit.
+  const media: SavedSources["media"] = new Map();
+  const revision = previous ? previous.revision + 1 : 0;
+  for (const track of tracks) {
+    for (const clip of track.clips) {
+      const id = mediaId(clip);
+      const entry = media.get(id) ?? { cuts: new Map<string, string>(), revision };
+      const old = previous?.pid === pid ? previous.media.get(id) : undefined;
+      const oldCut = old?.cuts.get(clip.id);
+      const cut = JSON.stringify(clip.cut);
+      if (old && oldCut !== undefined && oldCut !== cut) entry.revision = old.revision;
+      entry.cuts.set(clip.id, cut);
+      media.set(id, entry);
+    }
+  }
+  return { pid, refresh, revision, takes, media };
+}
 
 type Drag = { block: string; kind: "move" | "left" | "right" | "fin" | "fout" | "gain"; x0: number; y0: number; moved: boolean; from: Live };
 type Live = { start: number; cut: [number, number]; mix: Mix };
@@ -69,22 +108,36 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const [rows, setRows] = useState<TimelineBlock[] | null>(null);
+  const [saved, setSaved] = useState(() => savedSources(pid, refresh, tracks));
+  const [layout, setLayout] = useState<{ saved: typeof saved; rows: TimelineBlock[] } | null>(null);
+  const rows = layout?.saved.pid === pid ? layout.rows : null;
   const [error, setError] = useState<string | null>(null);
   const [zoom, setZoom] = useState(2);
   const [open, setOpen] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
-  const [peaks, setPeaks] = useState<Record<string, { per_second: number; peaks: number[] }>>({});
+  const [peaks, setPeaks] = useState(() => new Map<string, PeakResult>());
   const [drag, setDrag] = useState<Drag | null>(null);
   const [live, setLive] = useState<{ block: string; value: Live } | null>(null);
   const scroller = useRef<HTMLDivElement | null>(null);
-  const asked = useRef(new Set<string>());
   const filesInput = useRef<HTMLInputElement | null>(null);
   const folderInput = useRef<HTMLInputElement | null>(null);
   const [target, setTarget] = useState<string | null>(null);
+  if (saved.pid !== pid || (refresh !== undefined && !Object.is(saved.refresh, refresh))) {
+    setSaved(savedSources(pid, refresh, tracks, saved));
+    setError(null);
+    if (saved.pid !== pid) {
+      setLayout(null);
+      setLive(null);
+      setDrag(null);
+      setOpen(null);
+      setPeaks(new Map());
+    } else if ([...peaks.values()].some(result => result.error !== undefined)) {
+      setPeaks(new Map([...peaks].filter(([, result]) => result.wave)));
+    }
+  }
   const trackRows = useMemo<Row[]>(() => tracks.flatMap((track) => track.clips.map((c) => {
     const [a, z] = c.cut ?? [0, c.duration];
-    return { block: c.id, speaker: trackLane(track.id), start: c.start, end: c.start + (z - a), voiced: true, overlap: null, cut_previous: false, prev: null, take: null, take_secs: c.duration, cut: c.cut, mix: c.mix ?? FLAT_MIX, track: track.id, file: c.file, label: c.label };
+    return { block: c.id, speaker: trackLane(track.id), start: c.start, end: c.start + (z - a), voiced: true, overlap: null, cut_previous: false, prev: null, take: null, take_secs: c.duration, cut: c.cut, mix: c.mix ?? FLAT_MIX, track: track.id, file: c.file, label: c.label, mediaId: mediaId(c) };
   })), [tracks]);
   const all = useMemo<Row[]>(() => [...(rows ?? []), ...trackRows], [rows, trackRows]);
   const pick = (folder: boolean, track: string | null) => { setTarget(track); (folder ? folderInput : filesInput).current?.click(); };
@@ -92,27 +145,65 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
     const files = [...(list ?? [])].filter((f) => f.type.startsWith("audio/") || /\.(wav|mp3|flac|ogg|opus|m4a|aac|wma|aiff?)$/i.test(f.name));
     if (files.length) onAddFiles(files, target);
   };
-  useEffect(() => {
-    if (refresh === undefined) return;
+  useLayoutEffect(() => {
+    if (saved.refresh === undefined) return;
     let alive = true;
-    speechApi.timeline(pid).then((r) => { if (alive) { setRows(r.blocks); setError(null); setLive(null); } }, (e: unknown) => { if (alive) setError(errorText(e)); });
+    speechApi.timeline(saved.pid).then((r) => {
+      if (!alive) return;
+      setLayout({ saved, rows: r.blocks });
+      setError(null);
+      setLive(null);
+    }, (e: unknown) => { if (alive) setError(errorText(e)); });
     return () => { alive = false; };
-  }, [pid, refresh]);
-  useEffect(() => {
-    if (!editing) return;
+  }, [saved]);
+  const sources = useMemo(() => {
+    const byRow = new Map<Row, string>();
+    const requests = new Map<string, { file: string; media: boolean }>();
+    if (layout?.saved.pid === pid) {
+      for (const row of all) {
+        const file = row.track ? row.file : row.take;
+        if (!file) continue;
+        const take = saved.takes.get(row.block);
+        const version = row.mediaId ? saved.media.get(row.mediaId)?.revision : take?.file === file ? take.version : undefined;
+        // A pending layout can keep a known source in flight, but must not request a superseded take.
+        if (layout.saved !== saved && !row.track && version === undefined) continue;
+        const key = JSON.stringify([pid, row.track ? "media" : "take", file, version ?? saved.revision, row.mediaId]);
+        byRow.set(row, key);
+        requests.set(key, { file, media: !!row.track });
+      }
+    }
+    return { byRow, requests };
+  }, [all, layout, saved, pid]);
+  if (layout?.saved === saved && [...peaks.keys()].some(key => !sources.requests.has(key))) {
+    setPeaks(new Map([...peaks].filter(([key]) => sources.requests.has(key))));
+  }
+  let pendingKey: string | undefined;
+  let peakError: string | undefined;
+  if (editing) {
+    for (const key of sources.requests.keys()) {
+      const result = peaks.get(key);
+      if (!result) pendingKey ??= key;
+      else peakError ??= result.error;
+    }
+  }
+  const next = pendingKey;
+  const source = next === undefined ? undefined : sources.requests.get(next);
+  const file = source?.file;
+  const media = source?.media;
+  useLayoutEffect(() => {
+    if (!next || !file) return;
     let alive = true;
-    const wanted = [...new Set(all.map(peakKey).filter((f): f is string => !!f && !asked.current.has(f)))];
-    wanted.forEach((f) => asked.current.add(f));
+    const finish = (result: PeakResult) => setPeaks(current => new Map(current).set(next, result));
     void (async () => {
-      for (const file of wanted) {
-        try {
-          const got = file.startsWith("media:") ? await speechApi.mediaPeaks(pid, file.slice(6)) : await speechApi.takePeaks(pid, file);
-          setPeaks((p) => ({ ...p, [file]: { per_second: got.per_second, peaks: got.peaks } }));
-        } catch (e) { asked.current.delete(file); if (alive) setError(errorText(e)); return; }
+      try {
+        const wave = media ? await speechApi.mediaPeaks(pid, file) : await speechApi.takePeaks(pid, file);
+        if (alive) finish({ wave });
+      } catch (e) {
+        if (alive) finish({ error: errorText(e) });
       }
     })();
     return () => { alive = false; };
-  }, [editing, all, pid]);
+  }, [next, pid, file, media]);
   const lanes = useMemo(() => {
     const seen = [...speakers];
     for (const r of rows ?? []) if (!seen.includes(r.speaker)) seen.push(r.speaker);
@@ -260,7 +351,10 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
               <input ref={folderInput} type="file" multiple hidden {...{ webkitdirectory: "" }} onChange={(e) => { picked(e.target.files); e.target.value = ""; }} />
             </>
           )}
-          <Tip text={t("timeline.montageHint")}><button onClick={() => setEditing((on) => !on)} aria-pressed={editing}
+          <Tip text={t("timeline.montageHint")}><button onClick={() => {
+            if (editing) setPeaks(current => new Map([...current].filter(([, result]) => result.wave)));
+            setEditing((on) => !on);
+          }} aria-pressed={editing}
             className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] ${editing ? "border-[var(--color-accent)] text-[var(--color-accent)]" : "border-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}>
             <SlidersHorizontal size={12} />{t("timeline.montage")}
           </button></Tip>
@@ -271,6 +365,7 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
       </div>
       {editing && <p className="text-[11px] text-[var(--color-muted)]">{t("timeline.montageHelp")}</p>}
       {error && <p role="alert" className="text-[12px] text-[var(--color-warn)]">{error}</p>}
+      {peakError && <p role="alert" className="text-[12px] text-[var(--color-warn)]">{peakError}</p>}
       {rows && (
         <div className="flex">
           <div className={`shrink-0 ${editing ? "w-36" : "w-24"}`} style={{ paddingTop: RULER }}>
@@ -306,8 +401,8 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
                 const width = Math.max(2, length * pps);
                 const height = lane - 8;
                 const tint = r.track ? TRACK_TINT : tintOf(r.speaker);
-                const key = peakKey(r);
-                const wave = key ? peaks[key] : undefined;
+                const key = sources.byRow.get(r);
+                const wave = key && layout?.saved === saved ? peaks.get(key)?.wave : undefined;
                 const owner = r.track ? tracks.find((tr) => tr.id === r.track) : undefined;
                 const who = owner ? owner.name : r.speaker;
                 return (
