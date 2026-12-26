@@ -11,10 +11,89 @@ use super::library;
 
 struct RecState {
     stop_tx: Sender<()>,
+    finalized: std::sync::mpsc::Receiver<Result<(), String>>,
+    private: Option<Arc<Mutex<PrivatePcm>>>,
     path: std::path::PathBuf,
     /// A microphone test: a recording that starts takes the microphone from it.
     test: bool,
     since: std::time::Instant,
+}
+
+#[derive(Default)]
+struct PrivatePcm {
+    samples: Vec<f32>,
+    failed: bool,
+}
+
+pub(crate) struct Dictation {
+    _dir: tempfile::TempDir,
+    pcm: Arc<Mutex<PrivatePcm>>,
+    active: bool,
+}
+
+impl Dictation {
+    pub(crate) fn start(device: Option<String>) -> Result<Self, String> {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let pcm = Arc::new(Mutex::new(PrivatePcm::default()));
+        begin(&dir.path().join("input.wav"), device, false, Some(pcm.clone()))?;
+        Ok(Self { _dir: dir, pcm, active: true })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn synthetic(first: Vec<f32>, tail: Vec<f32>, delay: std::time::Duration) -> Result<Self, String> {
+        let mut guard = recorder().lock().unwrap();
+        if guard.is_some() {
+            return Err(t!("record-busy"));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("input.wav");
+        let spec = hound::WavSpec { channels: 1, sample_rate: 16000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+        for sample in &first {
+            writer.write_sample((sample * i16::MAX as f32) as i16).unwrap();
+        }
+        let pcm = Arc::new(Mutex::new(PrivatePcm { samples: first, failed: false }));
+        let (stop_tx, stop) = std::sync::mpsc::channel();
+        let (done, finalized) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            stop.recv().unwrap();
+            std::thread::sleep(delay);
+            for sample in tail {
+                writer.write_sample((sample * i16::MAX as f32) as i16).unwrap();
+            }
+            done.send(writer.finalize().map_err(|e| e.to_string())).unwrap();
+        });
+        rate_cell().store(16000, Ordering::Relaxed);
+        *guard = Some(RecState {
+            stop_tx, finalized, path, private: Some(pcm.clone()), test: false, since: std::time::Instant::now(),
+        });
+        Ok(Self { _dir: dir, pcm, active: true })
+    }
+
+    pub(crate) fn draft(&self) -> Result<(Vec<f32>, u32), String> {
+        let guard = recorder().lock().map_err(|_| "recorder poisoned")?;
+        if !guard.as_ref().and_then(|r| r.private.as_ref()).is_some_and(|p| Arc::ptr_eq(p, &self.pcm)) {
+            return Err(t!("record-test-other"));
+        }
+        let pcm = self.pcm.lock().map_err(|_| "pcm poisoned")?;
+        if pcm.failed {
+            return Err("capture failed".into());
+        }
+        Ok((pcm.samples.clone(), rate()))
+    }
+
+    pub(crate) fn stop(&mut self) -> Result<PathBuf, String> {
+        self.active = false;
+        stop_matching(None, Some(&self.pcm))
+    }
+}
+
+impl Drop for Dictation {
+    fn drop(&mut self) {
+        if self.active && self.stop().is_err() {
+            tracing::warn!("dictation stop failed");
+        }
+    }
 }
 
 fn recorder() -> &'static Mutex<Option<RecState>> {
@@ -82,26 +161,24 @@ pub fn input_devices() -> Vec<String> {
 
 /// Начать запись в WAV по пути `path`. `device` — имя микрофона (None = системный).
 pub fn start(path: &std::path::Path, device: Option<String>) -> Result<(), String> {
-    begin(path, device, false)
+    begin(path, device, false, None)
 }
 
 /// A microphone test (`start` for a recording that gives way): it holds the microphone until a real recording starts.
 pub fn start_test(path: &std::path::Path, device: Option<String>) -> Result<(), String> {
-    begin(path, device, true)
+    begin(path, device, true, None)
 }
 
-fn begin(path: &std::path::Path, device: Option<String>, test: bool) -> Result<(), String> {
+fn begin(path: &Path, device: Option<String>, test: bool, private: Option<Arc<Mutex<PrivatePcm>>>) -> Result<(), String> {
     let mut guard = recorder().lock().map_err(|_| "recorder poisoned".to_string())?;
     if let Some(running) = guard.as_ref() {
         // A real recording (a voice recording, or Live listening) is never interrupted. A test recording only holds the
         // microphone until a real recording starts, so any new recording — a real one, or another test — reclaims it:
         // this lets a fresh check take over a check left running by a page reload instead of dead-ending on "busy".
-        if !running.test {
+        if !running.test || private.is_some() {
             return Err(t!("record-busy"));
         }
-        let _ = running.stop_tx.send(());
-        *guard = None;
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        finalize(guard.take().unwrap())?;
     }
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -109,8 +186,12 @@ fn begin(path: &std::path::Path, device: Option<String>, test: bool) -> Result<(
     let path_buf = path.to_path_buf();
     let thread_path = path_buf.clone();
     let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+    let (done, finalized) = std::sync::mpsc::channel();
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
     if let Ok(file) = std::env::var("SPEECH_STUDIO_MIC_FILE") {
+        if private.is_some() {
+            return Err("file input unavailable for dictation".into());
+        }
         let (samples, sr) = crate::audio::wavio::read_mono_f32(std::path::Path::new(&file))?;
         tracing::warn!("the microphone is the file {file} (SPEECH_STUDIO_MIC_FILE)");
         let spec = hound::WavSpec { channels: 1, sample_rate: sr, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
@@ -132,12 +213,13 @@ fn begin(path: &std::path::Path, device: Option<String>, test: bool) -> Result<(
                 }
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
-            let _ = writer.finalize();
+            let _ = done.send(writer.finalize().map_err(|e| e.to_string()));
         });
-        *guard = Some(RecState { stop_tx, path: path_buf, test, since: std::time::Instant::now() });
+        *guard = Some(RecState { stop_tx, finalized, private, path: path_buf, test, since: std::time::Instant::now() });
         return Ok(());
     }
 
+    let capture = private.clone();
     std::thread::spawn(move || {
         use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
         let host = cpal::default_host();
@@ -173,19 +255,27 @@ fn begin(path: &std::path::Path, device: Option<String>, test: bool) -> Result<(
         macro_rules! cb {
             ($ty:ty, $to_f:expr) => {{
                 let w = writer.clone();
+                let private = capture.clone();
                 let mut peak = 0f32;
                 let mut frames = 0usize;
                 move |data: &[$ty], _: &cpal::InputCallbackInfo| {
                     let mut heard = Vec::with_capacity(data.len() / ch);
+                    let mut failed = false;
                     if let Ok(mut g) = w.lock() {
                         if let Some(wr) = g.as_mut() {
                             for frame in data.chunks(ch) {
                                 let mono = frame.iter().map(|&s| $to_f(s)).sum::<f32>() / ch as f32;
                                 peak = peak.max(mono.abs());
-                                let _ = wr.write_sample((mono.clamp(-1.0, 1.0) * i16::MAX as f32) as i16);
+                                failed |= wr.write_sample((mono.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).is_err();
                                 heard.push(mono);
                             }
                         }
+                    }
+                    if let Some(private) = &private {
+                        let mut pcm = private.lock().unwrap_or_else(|p| p.into_inner());
+                        pcm.failed |= failed;
+                        pcm.samples.extend(heard);
+                        return;
                     }
                     if let Some(to) = tap_cell().lock().ok().as_deref().and_then(Option::as_ref) {
                         let _ = to.send(heard);
@@ -199,7 +289,14 @@ fn begin(path: &std::path::Path, device: Option<String>, test: bool) -> Result<(
                 }
             }};
         }
-        let err_fn = |e| eprintln!("microphone stream error: {e}");
+        let errors = capture.clone();
+        let err_fn = move |e| {
+            if let Some(pcm) = &errors {
+                pcm.lock().unwrap_or_else(|p| p.into_inner()).failed = true;
+            } else {
+                eprintln!("microphone stream error: {e}");
+            }
+        };
         let built = match fmt {
             cpal::SampleFormat::F32 => device.build_input_stream(config, cb!(f32, |s: f32| s), err_fn, None),
             cpal::SampleFormat::I16 => device.build_input_stream(config, cb!(i16, |s: i16| s as f32 / i16::MAX as f32), err_fn, None),
@@ -217,13 +314,14 @@ fn begin(path: &std::path::Path, device: Option<String>, test: bool) -> Result<(
         let _ = ready_tx.send(Ok(()));
         let _ = stop_rx.recv();
         drop(stream);
-        if let Some(w) = writer.lock().ok().and_then(|mut g| g.take()) {
-            let _ = w.finalize();
-        }
+        let result = writer.lock().ok().and_then(|mut g| g.take())
+            .ok_or_else(|| "writer unavailable".to_owned())
+            .and_then(|w| w.finalize().map_err(|e| e.to_string()));
+        let _ = done.send(result);
     });
 
     match ready_rx.recv().map_err(|e| e.to_string())? {
-        Ok(()) => { *guard = Some(RecState { stop_tx, path: path_buf, test, since: std::time::Instant::now() }); Ok(()) }
+        Ok(()) => { *guard = Some(RecState { stop_tx, finalized, private, path: path_buf, test, since: std::time::Instant::now() }); Ok(()) }
         Err(e) => Err(e),
     }
 }
@@ -235,22 +333,39 @@ pub fn in_use() -> Option<(bool, std::time::Duration)> {
 
 /// Остановить запись → путь к готовому WAV.
 pub fn stop() -> Result<std::path::PathBuf, String> {
-    let mut guard = recorder().lock().map_err(|_| "recorder poisoned".to_string())?;
-    let st = guard.take().ok_or_else(|| t!("record-not-recording"))?;
-    let _ = st.stop_tx.send(());
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    peak_cell().store(0, Ordering::Relaxed);
-    Ok(st.path)
+    stop_matching(None, None)
 }
 
 /// Остановить запись, только если пишется именно `path`: чужая запись (проект Listening, разговор Live) идёт дальше.
 pub fn stop_only(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
-    let other = recorder().lock().map_err(|_| "recorder poisoned".to_string())?.as_ref().map(|st| st.path != path);
-    match other {
-        None => Err(t!("record-not-recording")),
-        Some(true) => Err(t!("record-test-other")),
-        Some(false) => stop(),
+    stop_matching(Some(path), None)
+}
+
+fn stop_matching(path: Option<&Path>, owner: Option<&Arc<Mutex<PrivatePcm>>>) -> Result<PathBuf, String> {
+    let mut guard = recorder().lock().map_err(|_| "recorder poisoned")?;
+    let running = guard.as_ref().ok_or_else(|| t!("record-not-recording"))?;
+    let matches = match (&running.private, owner) {
+        (None, None) => path.is_none_or(|expected| expected == running.path),
+        (Some(actual), Some(expected)) => Arc::ptr_eq(actual, expected),
+        _ => false,
+    };
+    if !matches {
+        return Err(t!("record-test-other"));
     }
+    finalize(guard.take().unwrap())
+}
+
+fn finalize(st: RecState) -> Result<PathBuf, String> {
+    st.stop_tx.send(()).map_err(|e| e.to_string())?;
+    let result = st.finalized.recv().map_err(|e| e.to_string())?;
+    peak_cell().store(0, Ordering::Relaxed);
+    result?;
+    if let Some(pcm) = st.private {
+        if pcm.lock().map_err(|_| "pcm poisoned")?.failed {
+            return Err("capture failed".into());
+        }
+    }
+    Ok(st.path)
 }
 
 /// Below −60 dBFS over the whole take: a microphone the system keeps closed or a muted one writes zeros, not an error.

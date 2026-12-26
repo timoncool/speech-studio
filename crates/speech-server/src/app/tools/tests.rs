@@ -450,6 +450,7 @@ const NOT_TOOLS: &[(&str, &str, &str)] = &[
         "/setup/storage/move",
         "moving the models folder across disks changes local storage layout and is only started by the user in Settings",
     ),
+    ("POST", "/record/dictation", "private microphone and human input only, like /record/start"),
     (
         "POST",
         "/record/start",

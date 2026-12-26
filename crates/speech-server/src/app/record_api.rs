@@ -1,3 +1,5 @@
+pub(super) mod dictation;
+
 use super::{
     enqueue_error,
     files::serve_file_range,
