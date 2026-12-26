@@ -437,6 +437,35 @@ mod tests {
     }
 
     #[test]
+    fn exact_save_without_a_request_cannot_recreate_a_deleted_recording_or_overwrite_its_restore() {
+        use crate::{app::RequestContext, listening};
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path().join("workspace");
+        let pid = "deletedrecording";
+        let dir = ws.join(pid);
+        let item = root.path().join("bin");
+        let mut recording = listening::ListenProject::new("Original", "source.wav", "recording");
+        listening::save(&ws, pid, &recording).unwrap();
+        fs::write(dir.join("source.wav"), b"audio").unwrap();
+        let base = RequestContext::revision_for_snapshot(&dir).unwrap();
+        assert_eq!(base, 1);
+        let original = fs::read(dir.join("project.json")).unwrap();
+        recording.name = "Late".into();
+        let late = || RequestContext::with_exact_revision(base, || listening::save(&ws, pid, &recording));
+        crate::AppState::delete_with_revision(&dir, || fs::rename(&dir, &item).map_err(|e| e.to_string())).unwrap();
+        let floor = ws.join(".deleted-revisions.json");
+        let protected = fs::read(&floor).unwrap();
+        assert!(late().unwrap_err().starts_with(PROJECT_CHANGED));
+        assert!(!dir.try_exists().unwrap());
+        assert_eq!(fs::read(&floor).unwrap(), protected);
+        assert_eq!(fs::read(item.join(MARKER)).unwrap(), b"1");
+        crate::AppState::restore_with_revision(&dir, || fs::rename(&item, &dir).map_err(|e| e.to_string())).unwrap();
+        assert!(late().unwrap_err().starts_with(PROJECT_CHANGED));
+        assert_eq!(RequestContext::revision_for_snapshot(&dir).unwrap(), 2);
+        assert_eq!(fs::read(dir.join("project.json")).unwrap(), original);
+    }
+
+    #[test]
     fn delete_in_progress_is_not_an_external_return() {
         let root = tempfile::tempdir().unwrap();
         let dir = project(root.path(), "deleting");

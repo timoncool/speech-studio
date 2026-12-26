@@ -21,7 +21,7 @@ use percent_encoding::percent_decode_str;
 use tokio::sync::broadcast::error::RecvError;
 
 use super::*;
-use crate::app::{context::RequestContext, events, joined, refuse, revisions::{parse_revision, revision_at, Workspace, PROJECT_CHANGED}};
+use crate::app::{context::RequestContext, events, joined, refuse, revisions::{parse_revision, Workspace, PROJECT_CHANGED}};
 use events::publish as tell_windows;
 
 /// The header the page marks every request of its window with.
@@ -223,14 +223,16 @@ fn actor_of(headers: &HeaderMap) -> String {
     }
 }
 
+fn decoded_pid(segment: &str) -> Option<String> {
+    let pid = percent_decode_str(segment).decode_utf8().ok()?;
+    crate::platform::workspace::is_pid(&pid).then(|| pid.into_owned())
+}
+
 /// The project a route is about: `/projects/{pid}` and everything under it.
 fn project_of(path: &str) -> Option<String> {
     let mut parts = path.trim_matches('/').split('/');
     match (parts.next(), parts.next()) {
-        (Some("projects"), Some(pid)) => {
-            let pid = percent_decode_str(pid).decode_utf8().ok()?;
-            crate::platform::workspace::is_pid(&pid).then(|| pid.into_owned())
-        }
+        (Some("projects"), Some(pid)) => decoded_pid(pid),
         _ => None,
     }
 }
@@ -264,7 +266,7 @@ fn requested_revision(request: &Request<Body>) -> Result<Option<u64>, Response> 
 }
 
 async fn snapshot(dir: PathBuf) -> Result<u64, Response> {
-    joined(tokio::task::spawn_blocking(move || revision_at(&dir)).await)?.map_err(|detail| {
+    joined(tokio::task::spawn_blocking(move || RequestContext::revision_for_snapshot(&dir)).await)?.map_err(|detail| {
         if detail.starts_with(PROJECT_CHANGED) {
             conflict()
         } else {
@@ -295,7 +297,17 @@ pub(crate) async fn track(request: Request<Body>, next: Next) -> Response {
     // the project's dictionary is read and replaced whole too: its answers name the revision they were read at
     let dictionary = pid.is_some() && matches!(method, Method::GET | Method::PUT)
         && matches!(parts.as_slice(), ["projects", _, "dictionary"]);
-    let document = whole_project || dictionary;
+    // Static routes such as /listen/watch also look like valid project IDs.
+    let listening = match parts.as_slice() {
+        ["listen", id] if matches!(method, Method::GET | Method::PUT)
+            && request.extensions().get::<axum::extract::MatchedPath>().is_some_and(|route| route.as_str() == "/listen/{pid}") =>
+        {
+            decoded_pid(id)
+        }
+        _ => None,
+    };
+    let document = whole_project || dictionary || listening.is_some();
+    let pid = pid.or(listening);
     let expected = if document && matches!(method, Method::GET | Method::PUT) {
         match requested_revision(&request) {
             Ok(value) => value,
@@ -526,9 +538,10 @@ pub(super) fn tools() -> Vec<Tool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{context::{carry, carry_job}, revisions::{forget, revision, save_with_revision}};
+    use crate::app::{context::{carry, carry_job}, revisions::{forget, revision, revision_at, save_with_revision}};
     use crate::AppState;
     use crate::jobs::JobFn;
+    use crate::listening::{self, Line, ListenProject};
     use std::sync::Arc;
 
     /// The bridge is one for the whole process: tests that open windows or wait for answers take turns.
@@ -705,6 +718,7 @@ mod tests {
         use axum::extract::Path as Segment;
         use axum::routing::{get, post};
         let root = Workspace(workspace.clone());
+        let recordings = workspace.clone();
         let save = move |pid: String| {
             let dir = workspace.join(&pid);
             async move {
@@ -720,6 +734,28 @@ mod tests {
         };
         let (put_save, patch_save, dictionary_save, text_save) = (save.clone(), save.clone(), save.clone(), save);
         Router::new()
+            .route(
+                "/listen/{pid}",
+                get(|| async { Json(json!({ "lines": [] })) }).put(move |Segment(pid): Segment<String>| {
+                    let recordings = recordings.clone();
+                    async move {
+                        let result = tokio::task::spawn_blocking(carry(move || {
+                            let mut project = ListenProject::new("Audio", "source.wav", "recording");
+                            project.lines.push(Line { text: "editor".into(), ..Default::default() });
+                            listening::save(&recordings, &pid, &project).map(|()| project)
+                        })).await.unwrap();
+                        match result {
+                            Ok(project) => Json(project).into_response(),
+                            Err(error) => (StatusCode::BAD_REQUEST, error).into_response(),
+                        }
+                    }
+                }),
+            )
+            .route("/listen/watch", get(|| async { "watch" }))
+            .route("/listen/watch/stop", post(|| async { "stop" }))
+            .route("/listen/{pid}/audio", get(|| async { "audio" }))
+            .route("/listen/{pid}/transcribe", post(|| async { "transcribe" }))
+            .route("/listen/{pid}/check", post(|| async { "check" }))
             .route(
                 "/projects/{pid}",
                 get(|| async { Json(json!({ "segments": [] })) })
@@ -996,11 +1032,122 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn listening_requires_an_exact_revision_even_for_the_same_window() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let router = tracked(first.path().to_owned());
+        let other = tracked(second.path().to_owned());
+        let path = "/listen/recording1";
+        let mut page = events::subscribe();
+        let read = send(&router, Method::GET, path, &[]).await;
+        assert_eq!(read.headers()[REV_HEADER], "0");
+        assert!(!first.path().join("recording1").exists());
+        assert!(project_changes(&mut page, "recording1").is_empty());
+        let tab = [(WINDOW_HEADER, "one")];
+        let saved = send(&router, Method::PUT, "/listen/recording%31?%72ev=%30", &tab).await;
+        assert_eq!(saved.headers()[REV_HEADER], "1");
+        let headers = [tab[0], (REV_HEADER, "1")];
+        let (a, b) = tokio::join!(send(&router, Method::PUT, path, &headers), send(&router, Method::PUT, path, &headers));
+        let (saved, refused) = if a.status().is_success() { (a, b) } else { (b, a) };
+        assert_eq!(saved.status(), StatusCode::OK);
+        assert_eq!(saved.headers()[REV_HEADER], "2");
+        assert_error(refused, StatusCode::CONFLICT, PROJECT_CHANGED).await;
+        assert_error(send(&router, Method::GET, path, &headers).await, StatusCode::CONFLICT, PROJECT_CHANGED).await;
+        assert_eq!(send(&router, Method::GET, path, &[]).await.headers()[REV_HEADER], "2");
+        assert_eq!(send(&other, Method::GET, path, &[]).await.headers()[REV_HEADER], "0");
+        assert_eq!(send(&router, Method::GET, "/listen/recording2", &[]).await.headers()[REV_HEADER], "0");
+        assert_eq!(project_changes(&mut page, "recording1").len(), 2);
+        assert_eq!(send(&router, Method::PUT, path, &[]).await.headers()[REV_HEADER], "3");
+    }
+
+    #[tokio::test]
+    async fn listening_job_cannot_overwrite_an_edit_after_its_snapshot() {
+        let folder = tempfile::tempdir().unwrap();
+        let pid = "asrresult";
+        let path = "/listen/asrresult";
+        let dir = folder.path().join(pid);
+        let file = dir.join("project.json");
+        tokio::fs::create_dir(&dir).await.unwrap();
+        let original = ListenProject::new("Audio", "source.wav", "recording");
+        tokio::fs::write(&file, serde_json::to_vec(&original).unwrap()).await.unwrap();
+        let router = tracked(folder.path().to_owned());
+        let mut page = events::subscribe();
+        for stale in [true, false] {
+            let root = folder.path().to_owned();
+            let (ready, snapshot) = tokio::sync::oneshot::channel();
+            let (release, wait) = std::sync::mpsc::channel();
+            let request = RequestContext::new("window:asr".into(), Some(99));
+            let outcome = request.outcome();
+            let job = request.run(async move {
+                carry_job(move |()| {
+                    let base = RequestContext::revision_for_snapshot(&root.join(pid))?;
+                    let mut project = listening::load(&root, pid)?;
+                    ready.send(base).unwrap();
+                    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                    project.lines = vec![Line { text: "recognized".into(), ..Default::default() }];
+                    RequestContext::with_exact_revision(base, || listening::save(&root, pid, &project))
+                })
+            }).await;
+            let result = tokio::task::spawn_blocking(move || job(()));
+            let base = snapshot.await.unwrap();
+            if stale {
+                assert_eq!(base, 0);
+                let edited = send(&router, Method::PUT, path, &[(WINDOW_HEADER, "asr"), (REV_HEADER, "0")]).await;
+                assert_eq!(edited.headers()[REV_HEADER], "1");
+                assert_eq!(project_changes(&mut page, pid), [
+                    json!({"changed":"project", "pid":pid, "rev":1, "by":"window:asr", "job":false})
+                ]);
+            } else {
+                assert_eq!(base, 1);
+            }
+            let before = tokio::fs::read(&file).await.unwrap();
+            release.send(()).unwrap();
+            let saved = result.await.unwrap();
+            let after = tokio::fs::read(&file).await.unwrap();
+            let project: ListenProject = serde_json::from_slice(&after).unwrap();
+            let read = send(&router, Method::GET, path, &[]).await;
+            if stale {
+                assert!(saved.unwrap_err().starts_with(PROJECT_CHANGED));
+                assert_eq!(before, after);
+                assert_eq!(project.lines[0].text, "editor");
+                assert_eq!(read.headers()[REV_HEADER], "1");
+                assert!(project_changes(&mut page, pid).is_empty());
+            } else {
+                saved.unwrap();
+                assert_eq!(project.lines[0].text, "recognized");
+                assert_eq!(read.headers()[REV_HEADER], "2");
+                assert_eq!(project_changes(&mut page, pid), [
+                    json!({"changed":"project", "pid":pid, "rev":2, "by":"window:asr", "job":true})
+                ]);
+            }
+            assert_eq!(outcome.saved_revision(), None);
+            assert!(!outcome.conflicted());
+        }
+    }
+
+    #[tokio::test]
+    async fn listening_revision_checks_skip_watch_and_nested_routes() {
+        let folder = tempfile::tempdir().unwrap();
+        let router = tracked(folder.path().to_owned());
+        for (method, path) in [
+            (Method::GET, "/listen/watch"),
+            (Method::POST, "/listen/watch/stop"),
+            (Method::GET, "/listen/recording/audio"),
+            (Method::POST, "/listen/recording/transcribe"),
+            (Method::POST, "/listen/recording/check"),
+        ] {
+            let response = send(&router, method, path, &[(REV_HEADER, "-1")]).await;
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert!(!response.headers().contains_key(REV_HEADER));
+        }
+    }
+
+    #[tokio::test]
     async fn invalid_and_ambiguous_revisions_never_become_unconditional_requests() {
         let folder = tempfile::tempdir().unwrap();
         let router = tracked(folder.path().to_owned());
         let mut page = events::subscribe();
-        for path in ["/projects/invalidrev", "/projects/invalidrev/dictionary"] {
+        for path in ["/projects/invalidrev", "/projects/invalidrev/dictionary", "/listen/invalidrev"] {
             for method in [Method::PUT, Method::GET] {
                 for value in ["", "+1", "-1", " 0", "1.2", "9007199254740992", "18446744073709551616"] {
                     let response = send(&router, method.clone(), path, &[(REV_HEADER, value)]).await;
@@ -1031,6 +1178,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_put_during_get_does_not_stamp_an_old_body_with_a_new_revision() {
+        assert_racing_get_conflicts("/projects/{pid}", "/projects/racing").await;
+    }
+
+    #[tokio::test]
+    async fn listening_get_with_revision_rejects_a_concurrent_edit() {
+        assert_racing_get_conflicts("/listen/{pid}", "/listen/racing?rev=0").await;
+    }
+
+    async fn assert_racing_get_conflicts(route: &str, path: &str) {
         let folder = tempfile::tempdir().unwrap();
         let dir = folder.path().join("racing");
         tokio::fs::create_dir(&dir).await.unwrap();
@@ -1040,7 +1196,7 @@ mod tests {
         let reading = Arc::new(tokio::sync::Notify::new());
         let resume = Arc::new(tokio::sync::Notify::new());
         let reader = Router::new()
-            .route("/projects/{pid}", axum::routing::get({
+            .route(route, axum::routing::get({
                 let (reading, resume) = (reading.clone(), resume.clone());
                 move || async move {
                     let bytes = tokio::fs::read(file).await.unwrap();
@@ -1051,11 +1207,11 @@ mod tests {
             }))
             .layer(axum::middleware::from_fn(track))
             .layer(axum::Extension(Workspace(folder.path().to_owned())));
-        let path = "/projects/racing";
         let (get, put) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(send(&reader, Method::GET, path, &[]), async {
                 reading.notified().await;
-                let response = send(&writer, Method::PUT, path, &[(REV_HEADER, "0")]).await;
+                let target = path.split('?').next().unwrap();
+                let response = send(&writer, Method::PUT, target, &[(REV_HEADER, "0")]).await;
                 resume.notify_one();
                 response
             })

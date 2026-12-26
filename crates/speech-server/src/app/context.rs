@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::path::Path;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
@@ -46,6 +47,23 @@ impl RequestContext {
         self.exact = !allow_undo || !self.actor.starts_with("window:");
         self.observed = Some(observed);
         self
+    }
+
+    /// On a blocking thread, capture the base before loading the job's input.
+    pub(crate) fn revision_for_snapshot(dir: &Path) -> Result<u64, String> {
+        super::revisions::revision_at(dir)
+    }
+
+    /// Wrap the synchronous save, not its writer: save_with_revision checks the base under lock.
+    pub(crate) fn with_exact_revision<T>(expected: u64, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let mut context = CURRENT.try_with(Clone::clone).unwrap_or_else(|_| Self::new("studio".into(), None));
+        if context.expected.is_some_and(|base| base != expected) {
+            record_conflict();
+            return Err(format!("{}: incompatible snapshot revisions", super::revisions::PROJECT_CHANGED));
+        }
+        context.expected = Some(expected);
+        context.exact = true;
+        CURRENT.sync_scope(context, work)
     }
 
     pub fn outcome(&self) -> Outcome {
@@ -143,6 +161,47 @@ mod tests {
         assert_eq!(outcome.saved_revision(), Some(20));
         assert!(outcome.conflicted());
         assert_eq!(current_actor(), "studio");
+    }
+
+    #[tokio::test]
+    async fn exact_saves_in_carried_work_keep_the_request_constraints_and_outcome() {
+        use crate::app::{save_with_revision, PROJECT_CHANGED};
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("carried");
+        for (request_base, guard_base, success) in [
+            (None, 0, true),
+            (Some(0), 0, false),
+            (Some(0), 1, false),
+            (Some(1), 1, true),
+        ] {
+            let request = RequestContext::new("window:one".into(), request_base).document(0, true);
+            let outcome = request.outcome();
+            let target = dir.clone();
+            let result = request.run(async move {
+                tokio::task::spawn_blocking(carry(move || {
+                    let result = RequestContext::with_exact_revision(guard_base, || {
+                        let origin = save_origin();
+                        assert_eq!(origin.observed, Some(0));
+                        assert!(origin.exact);
+                        save_with_revision(&target, || {
+                            assert!(success, "a stale or incompatible base reached the writer");
+                            Ok(())
+                        })
+                    });
+                    assert_eq!(save_origin().expected, request_base);
+                    assert!(!save_origin().exact);
+                    result
+                })).await.unwrap()
+            }).await;
+            if success {
+                result.unwrap();
+                assert_eq!(outcome.saved_revision(), Some(guard_base + 1));
+            } else {
+                assert!(result.unwrap_err().starts_with(PROJECT_CHANGED));
+                assert_eq!(outcome.saved_revision(), None);
+            }
+            assert_eq!(outcome.conflicted(), !success);
+        }
     }
 
     #[tokio::test]

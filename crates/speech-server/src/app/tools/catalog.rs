@@ -644,6 +644,7 @@ pub(crate) fn annotations(name: &str) -> Value {
         "engine_tags",
         "voice_sample",
         "voice_design_sample",
+        "dictionary_import",
         "dictionary_try_file",
         "project_dictionary_counts",
         "project_unknown_words",
@@ -685,10 +686,12 @@ pub(crate) fn annotations(name: &str) -> Value {
         "journal_clear",
         "project_queue_clear",
         "project_queue_remove",
+        "dictionary_set",
+        "project_dictionary_set",
         "project_text_replace",
         "window_command_drop",
     ];
-    let changes = CHANGES.iter().any(|verb| name.split('_').any(|word| word == *verb));
+    let changes = name == "listen_voices" || CHANGES.iter().any(|verb| name.split('_').any(|word| word == *verb));
     let read_only =
         READ_NAMES.contains(&name) || !changes && READS.iter().any(|part| name.ends_with(part) || name.contains(&format!("{part}_")));
     let destructive = name.ends_with("_delete")
@@ -719,7 +722,7 @@ pub(crate) fn annotations(name: &str) -> Value {
         );
     let title = name.replace('_', " ");
     // a one-call tool on a file finds its project again and answers from the finished work
-    let idempotent = read_only || name.ends_with("_set") || name.contains("_select") || name.ends_with("_file");
+    let idempotent = read_only || (name.ends_with("_set") && name != "block_ref_set") || name.contains("_select") || name.ends_with("_file");
     json!({ "title": title, "readOnlyHint": read_only, "destructiveHint": destructive, "idempotentHint": idempotent, "openWorldHint": open_world })
 }
 
@@ -870,6 +873,28 @@ pub(super) fn moment(text: &str, end: bool) -> Result<i64, String> {
 #[cfg(test)]
 mod tests {
     use super::annotations;
+
+    #[test]
+    fn dictionary_parsing_only_reads_but_saving_replaces_the_dictionary() {
+        let parse = annotations("dictionary_import");
+        assert_eq!(parse["readOnlyHint"], true);
+        assert_eq!(parse["destructiveHint"], false);
+        for name in ["dictionary_set", "project_dictionary_set"] {
+            let save = annotations(name);
+            assert_eq!(save["readOnlyHint"], false, "{name}");
+            assert_eq!(save["destructiveHint"], true, "{name}");
+        }
+    }
+
+    #[test]
+    fn project_and_voice_changes_are_not_reads_or_safe_retries() {
+        for name in ["project_restore", "project_track_import", "project_track_upload", "block_ref_set", "listen_voices"] {
+            let hints = annotations(name);
+            assert_eq!(hints["readOnlyHint"], false, "{name}");
+            assert_eq!(hints["idempotentHint"], false, "{name}");
+        }
+        assert_eq!(annotations("openrouter_voices")["readOnlyHint"], true);
+    }
 
     #[test]
     fn replacing_a_projects_text_is_advertised_as_destructive() {

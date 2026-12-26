@@ -7,6 +7,10 @@ pub(super) const JOURNAL: &[(&str, &str, &str)] = &[
     ("project_create", "create", "project"),
     ("project_update", "update", "project"),
     ("project_delete", "delete", "project"),
+    ("project_restore", "restore", "project"),
+    ("project_track_import", "update", "project"),
+    ("project_track_upload", "update", "project"),
+    ("block_ref_set", "update", "project"),
     ("project_synth", "synth", "project"),
     ("project_export", "export", "project"),
     ("project_cast_characters", "cast", "project"),
@@ -21,9 +25,9 @@ pub(super) const JOURNAL: &[(&str, &str, &str)] = &[
     ("listen_cut", "cut", "listening"),
     ("listen_export", "export", "listening"),
     ("listen_check", "verify", "listening"),
+    ("listen_voices", "create", "voices"),
     ("listen_to_speech", "create", "project"),
     ("dictionary_set", "update", "dictionary"),
-    ("dictionary_import", "import", "dictionary"),
     ("project_text_replace", "update", "project"),
     ("project_dictionary_set", "update", "dictionary"),
     ("voice_download", "download", "voice"),
@@ -129,7 +133,19 @@ pub(super) fn journal_call(name: &str, target: &str, answer: Option<&Value>) {
     if answer.is_some_and(|a| a.get("done") == Some(&Value::Bool(false)) || a.get("reused") == Some(&Value::Bool(true))) {
         return;
     }
-    let target = if matches!(*kind, "key" | "proxy") { "" } else { target };
+    if name == "listen_voices" && answer.and_then(|a| a.get("made")?.as_array()).is_none_or(Vec::is_empty) {
+        return;
+    }
+    let target = match name {
+        "project_restore" | "project_track_import" | "project_track_upload" | "block_ref_set" | "listen_voices" => {
+            if answer.is_some_and(|a| !a["job_id"].is_null()) {
+                return;
+            }
+            ""
+        }
+        _ if matches!(*kind, "key" | "proxy") => "",
+        _ => target,
+    };
     crate::app::journal::agent_change(verb, kind, target);
 }
 
@@ -192,16 +208,82 @@ mod tests {
     use crate::app::journal;
     use axum::body::to_bytes;
 
+    fn in_journal_child(test: &str) -> bool {
+        const CHILD: &str = "SPEECH_TEST_JOURNAL_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            return true;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        false
+    }
+
+    #[tokio::test]
+    async fn only_completed_changes_write_one_safe_line_each() {
+        if !in_journal_child("app::tools::activity::tests::only_completed_changes_write_one_safe_line_each") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        journal::open(root.path());
+        let marker = "syntheticPrivate4829";
+        let args = json!({
+            "name": marker, "path": format!("{marker}.wav"), "voice": marker, "transcript": marker,
+            "url": format!("https://example.invalid/{marker}"), "password": marker, "cookies": marker,
+            "token": marker, "key": marker
+        });
+        let target = journal_target(&args);
+        assert_eq!(target, marker);
+        let restore = tools().iter().find(|tool| tool.name == "project_restore").unwrap();
+        assert_eq!(run_tool(restore, &args, Caller::Agent).await.err().unwrap(), "'pid' is required");
+        journal_call("dictionary_import", &target, Some(&json!({"entries": [{"find": marker}]})));
+        for answer in [json!({"made": [], "skipped": [marker]}), json!({}), json!({"made": marker})] {
+            journal_call("listen_voices", &target, Some(&answer));
+        }
+        journal_call("listen_voices", &target, None);
+        for name in ["project_track_music", "project_block_fragment", "project_track_import"] {
+            journal_call(name, &target, Some(&json!({"job_id": "pending"})));
+        }
+        journal_call("project_track_upload", &target, Some(&json!({"done": false})));
+        let reused = atomic::reused_export(
+            &json!({"existing": true, "project_id": "p42"}),
+            &json!({"dir": "exports", "files": [{"file": "chapter.flac"}]}),
+            "flac",
+        ).unwrap();
+        assert_eq!(reused["reused"], true);
+        journal_call("speak_text", &target, Some(&reused));
+        let path = root.path().join("journal.jsonl");
+        assert!(!path.exists());
+
+        let expected = [
+            ("project_restore", "restore", "project"),
+            ("project_track_import", "update", "project"),
+            ("project_track_upload", "update", "project"),
+            ("block_ref_set", "update", "project"),
+            ("listen_voices", "create", "voices"),
+        ];
+        for (name, _, _) in expected {
+            journal_call(name, &target, Some(&json!({"made": [{"voice": marker}], "name": marker})));
+        }
+        let disk = std::fs::read_to_string(path).unwrap();
+        assert!(!disk.contains(marker));
+        assert_eq!(disk.lines().count(), expected.len());
+        for (row, (name, verb, kind)) in disk.lines().zip(expected) {
+            let line: Value = serde_json::from_str(row).unwrap();
+            assert_eq!(line["verb"], verb, "{name}");
+            assert_eq!(line["kind"], kind, "{name}");
+            assert_eq!(line["target"], "", "{name}");
+            assert_eq!(line["text"], "", "{name}");
+        }
+    }
+
     #[tokio::test]
     async fn tool_calls_and_http_journal_keep_only_safe_changes() {
-        const CHILD: &str = "SPEECH_TEST_JOURNAL_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "app::tools::activity::tests::tool_calls_and_http_journal_keep_only_safe_changes", "--nocapture"])
-                .env(CHILD, "1")
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        if !in_journal_child("app::tools::activity::tests::tool_calls_and_http_journal_keep_only_safe_changes") {
             return;
         }
 

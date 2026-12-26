@@ -162,6 +162,17 @@ fn local_path(args: &Value) -> Result<String, String> {
 /// The project settings a one-call voicing takes over the engine's defaults, as POST /projects names them.
 pub(crate) const ENGINE_SETTINGS: &[&str] = &["temperature", "top_k", "top_p", "max_tokens", "steps", "loudness"];
 
+pub(super) fn reused_export(made: &Value, exports: &Value, format: &str) -> Option<Value> {
+    if made["existing"] != true {
+        return None;
+    }
+    // The export job strips trailing dots from the title, so use the actual file name (#19).
+    let dir = exports["dir"].as_str()?;
+    let suffix = format!(".{format}");
+    let file = exports["files"].as_array()?.iter().filter_map(|f| f["file"].as_str()).find(|name| name.ends_with(&suffix))?;
+    Some(json!({ "done": true, "reused": true, "project_id": made["project_id"], "file": std::path::Path::new(dir).join(file) }))
+}
+
 async fn speak(args: &Value, until: Instant) -> Result<Value, String> {
     let said = text(args, "text")?;
     let format = args.get("format").and_then(Value::as_str).unwrap_or("flac").to_string();
@@ -188,17 +199,8 @@ async fn speak(args: &Value, until: Instant) -> Result<Value, String> {
     let made = ok(Method::POST, "/projects".into(), Some(asked)).await?;
     let pid = made["project_id"].as_str().ok_or("POST /projects answered no project_id")?.to_string();
     let exports = ok(Method::GET, format!("/projects/{}/exports", segment(&pid)), None).await?;
-    // Reuse an existing project's export of this format by its real name on disk, not one rebuilt from the project
-    // title: a title ending in "." would become "name..format" and never be found (#19 — the export job already
-    // strips a trailing dot when it writes the file).
-    if made["existing"] == true {
-        if let Some(dir) = exports["dir"].as_str() {
-            if let Some(file) =
-                exports["files"].as_array().into_iter().flatten().filter_map(|f| f["file"].as_str()).find(|n| n.ends_with(&format!(".{format}")))
-            {
-                return Ok(json!({ "done": true, "project_id": pid, "file": std::path::Path::new(dir).join(file) }));
-            }
-        }
+    if let Some(answer) = reused_export(&made, &exports, &format) {
+        return Ok(answer);
     }
     if let Some(active) = running_on(&pid).await? {
         match wait(active["id"].as_str().unwrap_or_default(), until).await? {
@@ -324,6 +326,19 @@ async fn separate(args: &Value, until: Instant) -> Result<Value, String> {
 mod tests {
     use super::*;
     use crate::app::tools::LIMIT;
+
+    #[test]
+    fn only_a_matching_export_of_an_existing_project_is_reused() {
+        let exports = json!({"dir": "exports", "files": [{"file": "chapter.mp3"}, {"file": "chapter.flac"}]});
+        let made = json!({"existing": true, "project_id": "p42", "name": "chapter."});
+        let file = std::path::Path::new("exports").join("chapter.flac");
+        assert_eq!(reused_export(&made, &exports, "flac").unwrap(), json!({
+            "done": true, "reused": true, "project_id": "p42", "file": file
+        }));
+        assert!(reused_export(&made, &exports, "wav").is_none());
+        assert!(reused_export(&made, &json!({"dir": "exports", "files": []}), "flac").is_none());
+        assert!(reused_export(&json!({"existing": false, "project_id": "new"}), &exports, "flac").is_none());
+    }
 
     fn check_recipients(format: &str, text: &str) -> Value {
         let file = format!("Запись \"А\".{format}");
