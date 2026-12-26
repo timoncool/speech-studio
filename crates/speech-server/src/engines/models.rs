@@ -16,14 +16,23 @@ use std::path::{Path, PathBuf};
 
 /// Прочитать сохранённый выбор вариантов (models/active.json). Нет файла/битый → пусто (=авто).
 pub fn load_selection(mroot: &Path) -> Value {
-    std::fs::read_to_string(mroot.join("active.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .filter(Value::is_object)
-        .unwrap_or_else(|| Value::Object(Default::default()))
+    try_load_selection(mroot).unwrap_or_else(|_| Value::Object(Default::default()))
 }
 
-
+/// A missing selection has defaults; an unreadable one must not route a conversation to the cloud.
+pub(crate) fn try_load_selection(mroot: &Path) -> std::io::Result<Value> {
+    use std::io::{Error, ErrorKind};
+    let text = match std::fs::read_to_string(mroot.join("active.json")) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Value::Object(Default::default())),
+        Err(e) => return Err(e),
+    };
+    let selection: Value = serde_json::from_str(&text)?;
+    if !selection.is_object() {
+        return Err(Error::new(ErrorKind::InvalidData, "expected a selection object"));
+    }
+    Ok(selection)
+}
 
 /// The chosen Qwen3-TTS talker quantisation; the first of `qwen_tts::QUANTS` when none is chosen.
 pub fn qwen_quant(mroot: &Path) -> String {
@@ -119,6 +128,10 @@ pub(crate) fn redact_selection(selection: &Value, or_key_set: bool, proxy_passwo
     let mut slots = selection.as_object().cloned().unwrap_or_default();
     slots.remove("or_key");
     slots.remove("google_key");
+    slots.remove("srv_key");
+    if slots.contains_key("srv_url") && assistant_server_url(selection).is_none() {
+        slots.remove("srv_url");
+    }
     let mut inline_password = false;
     if let Some(url) = slots.get("proxy_url").and_then(Value::as_str).map(str::to_owned) {
         let (bare, password) = split_proxy_password(&url);
@@ -196,8 +209,9 @@ pub fn is_selection_key(key: &str) -> bool {
             | "or_vision"       // id vision-модели (пусто -> or_llm, если он принимает картинки)
             | "or_tts_on"       // "1" -> TTS через облако вместо локального Higgs
             | "tts_provider" | "google_tts_model" | "google_tts_mode"
-            | "assistant"       // кто отвечает в панели «Ассистент»: openrouter (модель на ключе) или agent (подключённый MCP-агент)
+            | "assistant"       // openrouter | server | agent
             | "assistant_model" // модель OpenRouter ассистента
+            | "assistant_server_model"
             | "tts_idle_unload_min" // через сколько минут простоя выгружать модель озвучки (0 — никогда)
             | "tts_keep_loaded" // "1" — держать модель озвучки в памяти, даже когда распознавание, разделение или режиссёр просят места
             | "live_interrupt"  // кто обрывает речь студии, когда человек говорит поверх: always | agent | never
@@ -224,7 +238,8 @@ pub fn is_selection_value(key: &str, value: &str) -> bool {
         "llm_provider" | "vision_provider" => LlmBackend::parse(value).is_some(),
         "tts_provider" => matches!(value, "local" | "openrouter" | "google"),
         "google_tts_mode" => matches!(value, "standard" | "batch" | "auto"),
-        "assistant" => matches!(value, "openrouter" | "agent"),
+        "assistant" => matches!(value, "openrouter" | "server" | "agent"),
+        "assistant_server_model" => !value.trim().is_empty(),
         "cloud_ok_speech" | "cloud_ok_listening" | "cloud_ok_director" | "cloud_ok_assistant" | "clone_terms_ok" => matches!(value, "0" | "1"),
         "tts_idle_unload_min" => matches!(value, "0" | "5" | "15" | "30" | "60"),
         "tts_keep_loaded" => matches!(value, "0" | "1"),
@@ -492,7 +507,26 @@ pub const DEFAULT_SERVER_URL: &str = "http://127.0.0.1:11434";
 
 /// Адрес локального сервера из настроек или адрес по умолчанию.
 pub fn server_url(mroot: &Path) -> String {
-    pick(&load_selection(mroot), "srv_url").unwrap_or(DEFAULT_SERVER_URL).to_string()
+    server_url_from(&load_selection(mroot)).to_string()
+}
+
+fn server_url_from(selection: &Value) -> &str {
+    pick(selection, "srv_url").unwrap_or(DEFAULT_SERVER_URL)
+}
+
+pub(crate) fn assistant_server_url(selection: &Value) -> Option<&str> {
+    if selection.get("srv_url").is_some() && pick(selection, "srv_url").is_none() {
+        return None;
+    }
+    let address = server_url_from(selection);
+    let url = reqwest::Url::parse(address).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none())
+        .then_some(address)
 }
 
 /// Модель локального сервера для стадии "llm" | "vision". Пусто — не выбрана.
@@ -896,6 +930,60 @@ mod secret_tests {
         assert!(is_selection_value("vision_provider", "server") && !is_selection_value("llm_provider", "ollama"));
         assert!(is_selection_value("tts_keep_loaded", "1") && is_selection_value("tts_keep_loaded", "0"));
         assert!(!is_selection_value("tts_keep_loaded", "2") && !is_selection_value("tts_keep_loaded", ""));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn assistant_server_selection() {
+        assert!(is_selection_key("assistant"));
+        for provider in ["server", "agent", "openrouter"] {
+            assert!(is_selection_value("assistant", provider));
+        }
+        for invalid in ["", "local", "ollama", "SERVER"] {
+            assert!(!is_selection_value("assistant", invalid));
+        }
+        assert!(is_selection_key("assistant_server_model"));
+        assert!(is_selection_value("assistant_server_model", "chat:7b"));
+        assert!(!is_selection_value("assistant_server_model", " "));
+        assert!(!is_selection_key("srv_key"));
+    }
+
+    #[test]
+    fn separate_assistant_models() {
+        let root = tempfile::tempdir().unwrap();
+        let selection = json!({
+            "assistant":"server", "assistant_model":"cloud/chat", "assistant_server_model":"chat:7b",
+            "llm_provider":"server", "srv_llm":"director", "srv_url":"http://localhost:1234/v1/"
+        });
+        std::fs::write(root.path().join("active.json"), selection.to_string()).unwrap();
+        let saved = try_load_selection(root.path()).unwrap();
+        assert_eq!(saved["assistant_server_model"], "chat:7b");
+        assert_eq!(saved["assistant_model"], "cloud/chat");
+        assert_eq!(llm_backend(root.path(), "llm"), LlmBackend::Server);
+        assert_eq!(server_model(root.path(), "llm"), "director");
+        assert_eq!(server_url(root.path()), "http://localhost:1234/v1/");
+        assert_eq!(dub_llm::server_base(assistant_server_url(&saved).unwrap()), "http://localhost:1234");
+    }
+
+    #[test]
+    fn server_url_privacy() {
+        let mut selection = json!({"assistant":"server","srv_key":"synthetic-secret","or_key":"cloud-secret"});
+        for url in ["http://localhost:1234/v1", "http://localhost:5678"] {
+            selection["srv_url"] = json!(url);
+            let public = redact_selection(&selection, false, false);
+            assert_eq!(public["srv_url"], url);
+            assert!(!public.to_string().contains("secret"));
+        }
+        for url in ["http://user:secret@localhost", "http://localhost?key=secret", "http://localhost/#secret", " "] {
+            selection["srv_url"] = json!(url);
+            assert!(assistant_server_url(&selection).is_none());
+            assert!(!redact_selection(&selection, false, false).to_string().contains("secret"));
+        }
     }
 }
 

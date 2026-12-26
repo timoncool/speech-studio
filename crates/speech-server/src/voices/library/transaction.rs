@@ -161,7 +161,7 @@ impl Snapshot {
             return Err(CHANGED.into());
         }
         let tx = Transaction::new(dir, name, &revision)?;
-        let source = tx.stage.path().join("source");
+        let source = tx.source();
         tx.copy_bundle(dir, &source, &revision)?;
         let audio = audio_path(&source, name).ok_or(CHANGED)?;
         let card = read_card(&source, name)?;
@@ -170,6 +170,10 @@ impl Snapshot {
 }
 
 impl Transaction {
+    pub(super) fn source(&self) -> PathBuf {
+        self.stage.path().join("source")
+    }
+
     pub(super) fn new(dir: &Path, name: &str, expected: &str) -> Result<Self, String> {
         let stage = tempfile::tempdir_in(work(dir, name)?).map_err(|e| e.to_string())?;
         let next = stage.path().join("next");
@@ -195,11 +199,22 @@ impl Transaction {
     }
 
     pub(super) fn commit_with(self, change: Change, move_file: impl FnMut(&Path, &Path) -> std::io::Result<()>) -> Result<Value, String> {
+        self.commit_checked(change, move_file, || Ok(()))
+    }
+
+    pub(super) fn commit_checked(
+        self, change: Change, move_file: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Result<Value, String> {
         let Self { stage, next, dir, name, expected } = self;
         let previous = stage.path().join("previous");
         fs::create_dir(&previous).map_err(|e| format!("{}: {e}", previous.display()))?;
         let originals = dir.join(ORIGINALS);
         let _guard = lock(&dir, &name)?;
+        check()?;
+        if change != Change::Import && voice_revision(&dir, &name)? != expected {
+            return Err(CHANGED.into());
+        }
         check_slots(&dir, &name)?;
         let live = files(&dir, &name)?;
         let mut save = Vec::new();
@@ -218,8 +233,6 @@ impl Transaction {
                 }
             }
             check_slots(&next, &name)?;
-        } else if voice_revision(&dir, &name)? != expected {
-            return Err(CHANGED.into());
         }
         for (part, path) in live {
             let replace = match change {

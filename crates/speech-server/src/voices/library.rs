@@ -716,6 +716,112 @@ pub fn write_words(dir: &Path, name: &str, words: &[crate::voices::ref_pick::Wor
     write_atomic(&dir.join(format!("{name}.words.json")), text.as_bytes())
 }
 
+pub(super) struct Reference {
+    tx: Transaction,
+    current: String,
+    original: Option<String>,
+    card: VoiceCard,
+    pub(super) audio: PathBuf,
+    pub(super) revision: String,
+    pub(super) words: Vec<Word>,
+}
+
+impl Reference {
+    pub(super) fn capture(dir: &Path, name: &str, original: bool, expected: Option<&str>) -> Result<Option<Self>, String> {
+        let _guard = lock(dir, name)?;
+        let current = voice_revision(dir, name)?;
+        let originals = dir.join(ORIGINALS);
+        let source = if original { originals.as_path() } else { dir };
+        if original && expected.is_none() && audio_path(source, name).is_none() {
+            return Ok(None);
+        }
+        let original = original.then(|| voice_revision(source, name)).transpose()?;
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"voice-reference\0");
+        hash.update(name.as_bytes());
+        hash.update(if original.is_some() { b"\0original" } else { b"\0current" });
+        hash.update(current.as_bytes());
+        if let Some(rev) = &original {
+            hash.update(rev.as_bytes());
+        }
+        let revision = hash.finalize().to_hex().to_string();
+        if expected.is_some_and(|value| value != revision) {
+            return Err(CHANGED.into());
+        }
+        if !read_words(source, name).is_some_and(|words| !words.is_empty()) {
+            return Ok(None);
+        }
+        let tx = Transaction::new(dir, name, &current)?;
+        let frozen = tx.source();
+        tx.copy_bundle(source, &frozen, original.as_ref().unwrap_or(&current))?;
+        let audio = audio_path(&frozen, name).ok_or(CHANGED)?;
+        let words = read_words(&frozen, name).ok_or(CHANGED)?;
+        let mut card = read_card(&frozen, name)?;
+        if original.is_some() {
+            card = VoiceCard { cleaned: card.cleaned, ..read_card(dir, name)? };
+        }
+        Ok(Some(Self { tx, current, original, card, audio, revision, words }))
+    }
+
+    pub(super) fn verify(&self, dir: &Path, name: &str) -> Result<(), String> {
+        if voice_revision(dir, name)? != self.current {
+            return Err(CHANGED.into());
+        }
+        if let Some(original) = &self.original {
+            if voice_revision(&dir.join(ORIGINALS), name)? != *original {
+                return Err(CHANGED.into());
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn save(
+        self, dir: &Path, name: &str, keep_as: Option<&str>,
+        render: impl FnOnce(&Path, &Path, &[Word]) -> Result<(Vec<Word>, f64), String>,
+    ) -> Result<Value, String> {
+        let target = keep_as.unwrap_or(name);
+        let mut card = self.card.clone();
+        let variant = if keep_as.is_some() {
+            if name.to_lowercase() == target.to_lowercase() || !card.variant_of.is_empty() || audio_path(dir, target).is_some() {
+                return Err(t!("voice-ref-invalid"));
+            }
+            card.variant_of = name.to_owned();
+            card.variant = target.chars().take(32).collect();
+            card.source = "file".into();
+            card.source_revision = None;
+            Some(Transaction::new(dir, target, "")?)
+        } else {
+            None
+        };
+        let next = &variant.as_ref().unwrap_or(&self.tx).next;
+        let (words, duration) = render(&self.audio, &next.join(format!("{target}.wav")), &self.words)?;
+        let text = super::ref_pick::join_reference_words(words.iter().map(|w| w.word.as_str()));
+        card.duration_s = Some(duration);
+        card.lufs = None;
+        card.transcript_auto = true;
+        write_card(next, target, &card)?;
+        write_transcript(next, target, &text)?;
+        write_words(next, target, &words)?;
+        let rename = |from: &Path, to: &Path| std::fs::rename(from, to);
+        if let Some(tx) = variant {
+            let _source = lock(dir, name)?;
+            tx.commit_checked(Change::Import, rename, || {
+                self.verify(dir, name)?;
+                check_variant(dir, target, &card).map_err(|_| t!("voice-ref-invalid"))
+            })
+        } else {
+            self.tx.commit_checked(Change::Trim, rename, || {
+                if let Some(original) = &self.original {
+                    if voice_revision(&dir.join(ORIGINALS), name)? != *original {
+                        return Err(CHANGED.into());
+                    }
+                }
+                Ok(())
+            })
+        }
+    }
+}
+
 /// Оставить от рефа кусок `start..end`: звук обрезается, текст и тайминги — по словам куска; исходник со всем
 /// его текстом остаётся в `.originals`.
 pub fn apply_ref(dir: &Path, name: &str, start: f64, end: f64) -> Result<(), String> {
@@ -923,6 +1029,39 @@ mod tests {
         restore_original(dir, "A").unwrap();
         assert!(read_words(dir, "A").is_none() && read_transcript(dir, "A").is_none());
         assert!(!read_card(dir, "A").unwrap().transcript_auto);
+    }
+
+    #[test]
+    fn a_failed_variant_install_reverses_every_move_with_both_voices_locked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        timed_voice(dir);
+        let before = voice_revision(dir, "A").unwrap();
+        let source = Reference::capture(dir, "A", false, None).unwrap().unwrap();
+        let tx = Transaction::new(dir, "B", "").unwrap();
+        wav(&tx.next, "B", 0.5);
+        write_words(&tx.next, "B", &source.words).unwrap();
+        write_transcript(&tx.next, "B", "first last").unwrap();
+        let card = VoiceCard { variant_of: "A".into(), variant: "B".into(), ..Default::default() };
+        write_card(&tx.next, "B", &card).unwrap();
+        let _guard = lock(dir, "A").unwrap();
+        let mut moves = 0;
+        let error = tx.commit_checked(Change::Import, |from, to| {
+            assert_eq!(lock(dir, "A").unwrap_err(), CHANGED);
+            assert_eq!(lock(dir, "B").unwrap_err(), CHANGED);
+            moves += 1;
+            if to == dir.join("B.wav") {
+                return Err(std::io::Error::other("install failed"));
+            }
+            std::fs::rename(from, to)
+        }, || {
+            source.verify(dir, "A")?;
+            check_variant(dir, "B", &card)
+        }).unwrap_err();
+        assert!(error.contains("install failed"));
+        assert_eq!(moves, 7);
+        assert_eq!(voice_revision(dir, "A").unwrap(), before);
+        assert!(sidecars(dir, "B").unwrap().is_empty());
     }
 
     #[test]

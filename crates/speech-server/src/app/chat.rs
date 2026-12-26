@@ -17,6 +17,8 @@ pub(super) struct ChatMessage {
 
 #[derive(Deserialize)]
 pub struct ChatBody {
+    pub(super) assistant: Option<String>,
+    pub(super) server_id: Option<String>,
     #[serde(default)]
     pub(super) model: String,
     pub(super) messages: Vec<ChatMessage>,
@@ -26,11 +28,43 @@ pub struct ChatBody {
     pub(super) language: Option<String>,
 }
 
-/// Who answers the Assistant panel: `openrouter` (a model on the person's key) or `agent` (the connected MCP agent).
-pub fn assistant(models_root: &std::path::Path) -> String {
-    match crate::engines::models::load_selection(models_root).get("assistant").and_then(Value::as_str) {
-        Some("agent") => "agent".into(),
-        _ => "openrouter".into(),
+pub(super) enum Assistant {
+    OpenRouter,
+    Agent,
+    Server { url: String, id: String },
+}
+
+impl Assistant {
+    pub(super) fn name(&self) -> &'static str {
+        match self {
+            Self::OpenRouter => "openrouter",
+            Self::Agent => "agent",
+            Self::Server { .. } => "server",
+        }
+    }
+
+    pub(super) fn matches(&self, body: &ChatBody) -> bool {
+        body.assistant.as_deref().is_none_or(|expected| expected == self.name())
+            && match self {
+                Self::Server { id, .. } => !id.is_empty() && body.server_id.as_ref() == Some(id),
+                Self::OpenRouter | Self::Agent => body.server_id.is_none(),
+            }
+    }
+}
+
+pub(super) fn assistant(selection: &Value) -> Option<Assistant> {
+    match selection.get("assistant") {
+        None => Some(Assistant::OpenRouter),
+        Some(value) => match value.as_str()? {
+            "openrouter" => Some(Assistant::OpenRouter),
+            "agent" => Some(Assistant::Agent),
+            "server" => {
+                let url = crate::engines::models::assistant_server_url(selection)?;
+                let id = blake3::hash(dub_llm::server_base(url).as_bytes()).to_hex().to_string();
+                Some(Assistant::Server { url: url.to_string(), id })
+            }
+            _ => None,
+        },
     }
 }
 
@@ -65,9 +99,18 @@ pub(super) struct Paths {
     pub(super) models_root: PathBuf,
 }
 
-pub(super) async fn conversation(paths: Paths, body: ChatBody, key: String, events: mpsc::Sender<Value>) {
-    let cost = converse(&paths, &body, &key, &events).await;
-    record_cost(&paths, &body, cost);
+pub(super) async fn conversation(paths: Paths, body: ChatBody, client: Result<Client, String>, events: mpsc::Sender<Value>) {
+    let client = match client {
+        Ok(client) => client,
+        Err(message) => {
+            send(&events, json!({ "type": "error", "message": message, "cost": 0.0 })).await;
+            return;
+        }
+    };
+    let cost = converse_with(&client, &paths, &body, &events).await;
+    if client.is_openrouter() {
+        record_cost(&paths, &body, cost);
+    }
 }
 
 fn record_cost(paths: &Paths, body: &ChatBody, cost: f64) {
@@ -129,18 +172,7 @@ pub(super) async fn agent_conversation(body: ChatBody, events: mpsc::Sender<Valu
 }
 
 /// Runs the conversation to its end and answers with what it cost.
-async fn converse(paths: &Paths, body: &ChatBody, key: &str, events: &mpsc::Sender<Value>) -> f64 {
-    let client = match Client::new() {
-        Ok(client) => client,
-        Err(e) => {
-            send(events, json!({ "type": "error", "message": e.to_string(), "cost": 0.0 })).await;
-            return 0.0;
-        }
-    };
-    converse_with(&client, paths, body, key, events).await
-}
-
-async fn converse_with(client: &Client, paths: &Paths, body: &ChatBody, key: &str, events: &mpsc::Sender<Value>) -> f64 {
+async fn converse_with(client: &Client, paths: &Paths, body: &ChatBody, events: &mpsc::Sender<Value>) -> f64 {
     let mut messages = vec![json!({ "role": "system", "content": system_prompt(body.project_id.as_deref(), body.language.as_deref()) })];
     for message in &body.messages {
         if matches!(message.role.as_str(), "user" | "assistant") && !message.content.trim().is_empty() {
@@ -153,20 +185,24 @@ async fn converse_with(client: &Client, paths: &Paths, body: &ChatBody, key: &st
         if events.is_closed() {
             return cost;
         }
-        if let Err(limit) = crate::app::spending::check_limit_as("agent", &paths.repo_root, &paths.models_root, Some(cost)) {
-            send(events, json!({ "type": "error", "message": limit, "cost": cost })).await;
-            return cost;
+        if client.is_openrouter() {
+            if let Err(limit) = crate::app::spending::check_limit_as("agent", &paths.repo_root, &paths.models_root, Some(cost)) {
+                send(events, json!({ "type": "error", "message": limit, "cost": cost })).await;
+                return cost;
+            }
         }
-        let turn = match client
-            .turn(key, &body.model, &messages, &catalog, |text| async move {
-                if send(events, json!({ "type": "text", "text": text })).await {
-                    Ok(())
-                } else {
-                    Err("the panel left".into())
-                }
-            })
-            .await
-        {
+        let request = client.turn(&body.model, &messages, &catalog, |text| async move {
+            if send(events, json!({ "type": "text", "text": text })).await {
+                Ok(())
+            } else {
+                Err("the panel left".into())
+            }
+        });
+        let result = tokio::select! {
+            result = request => result,
+            _ = events.closed(), if !client.is_openrouter() => return cost,
+        };
+        let turn = match result {
             Ok(turn) => turn,
             Err(error) => {
                 cost += error.cost;
@@ -268,6 +304,87 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn free_server_tools() {
+        let server = serve(vec![
+            stream(&[json!({"usage":{"cost":8},"choices":[{"delta":{"tool_calls":[
+                {"index":0,"id":"bad","function":{"name":"unknown_tool","arguments":"{\"secret\":1}"}},
+                {"index":1,"id":"guide","function":{"name":"studio_guide","arguments":"{\"topic\":\"tags\"}"}}
+            ]},"finish_reason":"tool_calls"}]})]),
+            stream(&[json!({"usage":{"cost":9},"choices":[{"delta":{"content":"Готово"}}]})]),
+        ]);
+        let root = tempfile::tempdir().unwrap();
+        let paths = paths(root.path());
+        std::fs::create_dir(&paths.models_root).unwrap();
+        std::fs::write(paths.models_root.join("active.json"), r#"{"cloud_daily_limit_usd":0.1}"#).unwrap();
+        record_cost(&paths, &body(), 1.0);
+        let (send, mut received) = mpsc::channel(32);
+        let client = Client::server(&server.base(), None).unwrap();
+        let cost = converse_with(&client, &paths, &body(), &send).await;
+        assert_eq!(cost, 0.0);
+        let events = drain(&mut received);
+        assert_eq!(events[0], json!({"type":"cost","cost":0.0}));
+        assert_eq!(events[1], json!({"type":"tool","id":"bad","name":"unknown_tool","args":null}));
+        assert_eq!(events[2]["ok"], false);
+        assert_eq!(events[3]["args"], json!({"topic":"tags"}));
+        assert_eq!(events[4]["ok"], true);
+        assert_eq!(events[5], json!({"type":"text","text":"Готово"}));
+        assert_eq!(events[6], json!({"type":"done","cost":0.0}));
+        assert_eq!(events.len(), 7);
+        drop(received);
+        assert_eq!(converse_with(&client, &paths, &body(), &send).await, 0.0);
+        assert_eq!(server.count(), 2);
+        for index in 0..2 {
+            let request = server.request(index);
+            assert!(request.starts_with("POST /v1/chat/completions "));
+            let headers = request.split("\r\n\r\n").next().unwrap().to_ascii_lowercase();
+            assert!(!headers.contains("authorization:") && !headers.contains("x-title:"));
+            let sent = body_json(&request);
+            assert_eq!(sent["model"], "test-model");
+            assert_eq!(sent["stream"], true);
+            assert_eq!(sent["tools"], Value::Array(tools::chat_tools()));
+            assert!(sent.get("usage").is_none() && sent.get("cache_control").is_none());
+        }
+        let second = body_json(&server.request(1));
+        assert_eq!(second["messages"][3]["tool_call_id"], "bad");
+        assert!(second["messages"][3]["content"].as_str().unwrap().starts_with("Error:"));
+        assert_eq!(second["messages"][4]["tool_call_id"], "guide");
+        assert!(second["messages"][4]["content"].as_str().unwrap().contains("Expression tags"));
+    }
+
+    #[tokio::test]
+    async fn server_failures() {
+        let partial = json!({"usage":{"cost":9},"choices":[{"delta":{"tool_calls":[
+            {"index":0,"id":"partial","function":{"name":"studio_guide","arguments":"{\"topic\":\"tags\"}"}}
+        ]}}]});
+        let server = serve(vec![
+            Reply::json(400, r#"{"error":{"message":"tools not supported: scoped-key"}}"#),
+            stream(&[partial.clone(), json!({"error":{"message":"private scoped-key"}})]),
+            Reply::bytes(200, "text/event-stream", format!("data: {partial}\n\n").into_bytes()),
+            Reply::json(401, r#"{"message":"private scoped-key"}"#),
+        ]);
+        let root = tempfile::tempdir().unwrap();
+        let client = Client::server(&server.base(), Some("scoped-key".into())).unwrap();
+        for index in 0..4 {
+            let (send, mut received) = mpsc::channel(32);
+            assert_eq!(converse_with(&client, &paths(root.path()), &body(), &send).await, 0.0);
+            let events = drain(&mut received);
+            assert_eq!(events.len(), 1, "{events:?}");
+            assert_eq!(events[0]["type"], "error");
+            assert_eq!(events[0]["cost"], 0.0);
+            let message = events[0]["message"].as_str().unwrap();
+            assert!(!message.contains("scoped-key") && !message.contains("private") && !message.contains("OpenRouter"));
+            assert!(!message.contains(&server.base()));
+            match index {
+                0 => assert_eq!(message, t!("assistant-server-tools")),
+                1 => assert!(message.contains("stream error")),
+                2 => assert!(message.contains("before the model finished")),
+                _ => assert!(message.contains("401")),
+            }
+            assert_eq!(server.count(), index + 1);
+        }
+    }
+
+    #[tokio::test]
     async fn dialogue_executes_shared_tools_and_keeps_history_events_and_spending() {
         let server = serve(vec![
             stream(&[json!({"usage":{"cost":0.25},"choices":[{"delta":{"tool_calls":[
@@ -279,7 +396,7 @@ mod tests {
         let paths = paths(root.path());
         let (send, mut received) = mpsc::channel(32);
         let body = body();
-        let cost = converse_with(&Client::for_test(server.base()), &paths, &body, "test-key", &send).await;
+        let cost = converse_with(&Client::for_test(server.base()), &paths, &body, &send).await;
         let events = drain(&mut received);
         assert_eq!(cost, 0.375, "{events:?}");
         let types: Vec<_> = events.iter().map(|event| event["type"].as_str().unwrap()).collect();
@@ -289,6 +406,10 @@ mod tests {
         assert_eq!(events[3]["text"], "Готово 🌍");
         assert_eq!(events[4]["cost"], cost);
         let first = body_json(&server.request(0));
+        assert_eq!(first["usage"], json!({"include":true}));
+        assert_eq!(first["cache_control"], json!({"type":"ephemeral"}));
+        assert!(server.request(0).to_ascii_lowercase().contains("x-title: speech studio"));
+        assert!(server.request(0).to_ascii_lowercase().contains("authorization: bearer test-key"));
         assert_eq!(first["messages"].as_array().unwrap().len(), 2);
         assert_eq!(first["messages"][1]["content"], "Покажи правила");
         assert_eq!(first["tools"], Value::Array(tools::chat_tools()));
@@ -336,7 +457,7 @@ mod tests {
         ]);
         let root = tempfile::tempdir().unwrap();
         let (send, mut received) = mpsc::channel(32);
-        converse_with(&Client::for_test(server.base()), &paths(root.path()), &body(), "test-key", &send).await;
+        converse_with(&Client::for_test(server.base()), &paths(root.path()), &body(), &send).await;
         let events = drain(&mut received);
         assert!(!serde_json::to_string(&events).unwrap().contains(marker));
         assert_eq!(events.len(), 2 * calls.len() + 3);
@@ -382,7 +503,7 @@ mod tests {
                         Ok(tools::Answer::Json(json!({"key":TOKEN,"state":{"configured":true}})))
                     }
                 },
-                converse_with(&Client::for_test(server.base()), &paths(root.path()), &body(), "test-key", &send),
+                converse_with(&Client::for_test(server.base()), &paths(root.path()), &body(), &send),
             )
             .await;
         assert_eq!(cost, 0.375);
@@ -419,7 +540,7 @@ mod tests {
         ]);
         let root = tempfile::tempdir().unwrap();
         let (send, mut received) = mpsc::channel(32);
-        converse_with(&Client::for_test(server.base()), &paths(root.path()), &body(), "test-key", &send).await;
+        converse_with(&Client::for_test(server.base()), &paths(root.path()), &body(), &send).await;
         let events = drain(&mut received);
         assert!(events.len() >= 3, "{events:?}");
         assert_eq!(events[1]["args"], Value::Null);
@@ -437,14 +558,14 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (send, mut received) = mpsc::channel(32);
         let client = Client::for_test(server.base());
-        let cost = converse_with(&client, &paths(root.path()), &body(), "test-key", &send).await;
+        let cost = converse_with(&client, &paths(root.path()), &body(), &send).await;
         assert_eq!(cost, 0.5, "{:?}", drain(&mut received));
         assert_eq!(
             received.recv().await.unwrap(),
             json!({"type":"error","message":"provider failed","cost":0.5})
         );
         drop(received);
-        assert_eq!(converse_with(&client, &paths(root.path()), &body(), "test-key", &send).await, 0.0);
+        assert_eq!(converse_with(&client, &paths(root.path()), &body(), &send).await, 0.0);
         assert_eq!(server.count(), 1);
     }
 
@@ -458,7 +579,7 @@ mod tests {
         std::fs::create_dir_all(&paths.models_root).unwrap();
         std::fs::write(paths.models_root.join("active.json"), r#"{"cloud_daily_limit_usd":0.1}"#).unwrap();
         let (send, mut received) = mpsc::channel(32);
-        let cost = converse_with(&Client::for_test(server.base()), &paths, &body(), "test-key", &send).await;
+        let cost = converse_with(&Client::for_test(server.base()), &paths, &body(), &send).await;
         assert_eq!(cost, 0.25);
         let events = drain(&mut received);
         let error = events.last().unwrap();

@@ -5,6 +5,7 @@ mod library;
 mod profiles;
 pub(crate) mod record;
 pub(crate) mod ref_pick;
+mod ref_selection;
 mod reference;
 mod transfer;
 

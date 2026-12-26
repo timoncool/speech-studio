@@ -8,6 +8,9 @@ release notes on GitHub are taken from the release's section.
 
 ### Added
 
+- **Voice references.** The API can select a clip from the current or original recording, then save it as a separate voice. If the recording or transcript has changed since selection, the edit is refused.
+- **Assistant API.** Chat can use the configured local server without an OpenRouter key. Each request must identify the server that supplied the model list, so a settings change cannot silently redirect the conversation.
+
 - **Editing dialogue.** Set a speaker and add the next line directly in a block, without opening the settings panel. Choose an existing speaker or type a new name.
 - **Agent connections.** Copy separate settings for Claude Code, Cursor and OpenCode V2. When the server supports MCP profiles, you can choose one for a connection without changing the default.
 

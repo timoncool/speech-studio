@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
 
-use crate::voices::{jobs as voice_jobs, library as lib, transfer as voice_transfer};
+use crate::voices::{jobs as voice_jobs, library as lib, ref_selection, transfer as voice_transfer};
 use crate::voices::jobs::VoicePaths;
 use crate::{jobs, AppState};
 
@@ -725,6 +725,95 @@ pub async fn import_zip_route(State(st): State<AppState>, mut multipart: Multipa
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ref_selection::tests::{convert_wav, cut_wav, fixture, selected};
+
+    #[tokio::test]
+    async fn protected_reference_options_cannot_fall_through_to_a_manual_cut() {
+        let (tmp, p) = fixture();
+        let dir = tmp.path();
+        let found = selected(&p, "current");
+        let before = lib::versioned(dir, "A").unwrap();
+        let manual = json!({"name":"A", "start":0.25, "end":2.25});
+        let mut request = manual.clone();
+        request["source"] = found["source"].clone();
+        request["expected_revision"] = found["revision"].clone();
+        let reject = |body: &Value| {
+            apply_reference(&p, body, convert_wav, |_, _, _, _| panic!("invalid cut"), |_| panic!("false event"))
+        };
+        for key in ["source", "expected_revision", "keep_as"] {
+            let mut partial = manual.clone();
+            partial[key] = if key == "keep_as" { json!("B") } else { request[key].clone() };
+            assert_eq!(reject(&partial).status(), StatusCode::BAD_REQUEST);
+            for invalid in [json!(null), json!(true), json!(1), json!(""), json!(" ")] {
+                let mut body = request.clone();
+                body[key] = invalid;
+                assert_eq!(reject(&body).status(), StatusCode::BAD_REQUEST);
+            }
+        }
+        for (key, invalid) in [
+            ("source", json!("auto")), ("source", json!("invalid")), ("expected_revision", json!("f".repeat(40))),
+            ("expected_revision", json!("x".repeat(64))), ("keep_as", json!("../B")), ("keep_as", json!("B.")),
+            ("keep_as", json!("A")), ("start", json!(0.25001)), ("start", json!(-1)), ("end", json!(0.25)),
+            ("end", json!(8.0)), ("end", json!("2.25")),
+        ] {
+            let mut body = request.clone();
+            body[key] = invalid;
+            assert_eq!(reject(&body).status(), StatusCode::BAD_REQUEST, "{body}");
+        }
+        let mut stale = request.clone();
+        stale["expected_revision"] = before["revision"].clone();
+        let conflict = reject(&stale);
+        assert_eq!(conflict.status(), StatusCode::CONFLICT);
+        let bytes = axum::body::to_bytes(conflict.into_body(), 65536).await.unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["error"], lib::CHANGED);
+        assert_eq!(lib::versioned(dir, "A").unwrap(), before);
+        let mut events = Vec::new();
+        let mut send = |event| { events.push(event); true };
+        request["keep_as"] = json!("B");
+        request["text"] = json!("wrong");
+        let response = apply_reference(&p, &request, convert_wav, cut_wav, &mut send);
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 65536).await.unwrap();
+        let voice = serde_json::from_slice::<Value>(&bytes).unwrap()["voice"].clone();
+        assert_eq!(voice, lib::versioned(dir, "B").unwrap());
+        assert_eq!(voice["transcript"], "你好。");
+        assert_eq!(apply_reference(&p, &manual, convert_wav, cut_wav, &mut send).status(), StatusCode::OK);
+        assert_eq!(lib::read_transcript(dir, "A").unwrap(), "你 好。 又");
+        assert_eq!(events, vec![json!({"changed":"voices"}); 2]);
+    }
+
+    #[test]
+    fn busy_source_or_destination_at_commit_cannot_publish_an_event_or_partial_files() {
+        let (tmp, p) = fixture();
+        let dir = tmp.path();
+        let found = selected(&p, "current");
+        let before = lib::versioned(dir, "A").unwrap();
+        let body = json!({
+            "name":"A", "start":0.25, "end":2.25, "source":"current",
+            "expected_revision":found["revision"], "keep_as":"B",
+        });
+        for name in ["A", "B"] {
+            let mut guard = None;
+            let result = apply_reference(&p, &body, convert_wav, |src, dst, start, end| {
+                cut_wav(src, dst, start, end)?;
+                guard = Some(lib::lock(dir, name)?);
+                Ok(())
+            }, |_| panic!("false event"));
+            assert_eq!(result.status(), StatusCode::CONFLICT);
+            assert_eq!(lib::versioned(dir, "A").unwrap(), before);
+            assert!(lib::audio_path(dir, "B").is_none());
+        }
+        let result = apply_reference(&p, &body, convert_wav, |src, dst, start, end| {
+            cut_wav(src, dst, start, end)?;
+            lib::write_transcript(dir, "B", "other")
+        }, |_| panic!("false event"));
+        assert_eq!(result.status(), StatusCode::CONFLICT);
+        assert_eq!(lib::versioned(dir, "A").unwrap(), before);
+        assert_eq!(lib::read_transcript(dir, "B").unwrap(), "other");
+        for ext in ["wav", "words.json", "json"] {
+            assert!(!dir.join(format!("B.{ext}")).exists());
+        }
+    }
 
     #[tokio::test]
     async fn manual_edits_validate_before_publication_and_return_the_committed_revisions() {
@@ -902,11 +991,17 @@ mod tests {
     }
 }
 
-/// POST /voices/ref-candidates {name} — куски рефа по словам распознавания с длиной, паузой, шумом и клиппингом.
+/// POST /voices/ref-candidates {name, source?} — куски рефа по сохранённым словам выбранной записи.
 pub async fn ref_candidates(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
-    let name = match exact_name(&body, "name") { Ok(n) => n, Err(e) => return bad(e) };
+    let Ok(name) = exact_name(&body, "name") else { return bad(t!("voice-ref-invalid")) };
+    let source = match body.get("source").map(Value::as_str) {
+        None | Some(Some("current")) => "current",
+        Some(Some("original")) => "original",
+        Some(Some("auto")) => "auto",
+        _ => return bad(t!("voice-ref-invalid")),
+    };
     let p = paths(&st);
-    match joined(tokio::task::spawn_blocking(move || voice_jobs::ref_candidates(&p, &name)).await) {
+    match joined(tokio::task::spawn_blocking(move || ref_selection::select(&p, &name, source)).await) {
         Ok(Ok(v)) => Json(v).into_response(),
         Ok(Err(e)) if e == lib::CHANGED => bad(e),
         Ok(Err(e)) => refuse(StatusCode::CONFLICT, "no_candidates", e),
@@ -914,19 +1009,49 @@ pub async fn ref_candidates(State(st): State<AppState>, Json(body): Json<Value>)
     }
 }
 
-/// POST /voices/ref-apply {name, start, end} — оставить от рефа этот кусок (исходник сохраняется).
+/// POST /voices/ref-apply {name, start, end, source?, expected_revision?, keep_as?}.
 pub async fn ref_apply(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
-    let name = match exact_name(&body, "name") { Ok(n) => n, Err(e) => return bad(e) };
-    let (Some(start), Some(end)) = (body.get("start").and_then(Value::as_f64), body.get("end").and_then(Value::as_f64)) else {
-        return bad("start and end are seconds");
+    let p = paths(&st);
+    joined(tokio::task::spawn_blocking(move || {
+        apply_reference(&p, &body, ref_selection::convert, crate::audio::media::trim_ref, crate::app::publish)
+    }).await).unwrap_or_else(|response| response)
+}
+
+fn apply_reference(
+    p: &VoicePaths, body: &Value, convert: ref_selection::Convert,
+    cut: impl FnOnce(&Path, &Path, f64, f64) -> Result<(), String>,
+    publish: impl FnOnce(Value) -> bool,
+) -> Response {
+    let invalid = || bad(t!("voice-ref-invalid"));
+    let Ok(name) = exact_name(body, "name") else { return invalid() };
+    let (Some(start), Some(end)) = (body["start"].as_f64(), body["end"].as_f64()) else {
+        return invalid();
     };
-    let dir = st.voices_dir.clone();
-    match joined(tokio::task::spawn_blocking(move || lib::trim(&dir, &name, start, end, crate::audio::media::trim_ref)).await) {
-        Ok(Ok(v)) => {
-            crate::app::publish(json!({ "changed": "voices" }));
+    if !(start >= 0.0 && start < end && end.is_finite()) {
+        return invalid();
+    }
+    let result = if ["source", "expected_revision", "keep_as"].iter().all(|key| body.get(*key).is_none()) {
+        lib::trim(&p.voices_dir, &name, start, end, cut)
+    } else {
+        let Some(source @ ("current" | "original")) = body["source"].as_str() else { return invalid() };
+        let Some(expected) = body["expected_revision"].as_str() else { return invalid() };
+        if expected.len() != 64 || !expected.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return invalid();
+        }
+        let keep_as = match body.get("keep_as") {
+            None => None,
+            Some(Value::String(target)) if !target.is_empty() && lib::sanitize(target) == *target => Some(target.as_str()),
+            _ => return invalid(),
+        };
+        let expected = expected.to_ascii_lowercase();
+        let choice = ref_selection::Choice { source, expected: &expected, keep_as, start, end };
+        ref_selection::apply(p, &name, choice, convert, cut)
+    };
+    match result {
+        Ok(v) => {
+            publish(json!({ "changed": "voices" }));
             Json(json!({ "voice": v })).into_response()
         }
-        Ok(Err(e)) => bad(e),
-        Err(r) => r,
+        Err(e) => bad(e),
     }
 }
