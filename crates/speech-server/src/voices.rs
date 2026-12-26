@@ -11,6 +11,7 @@ mod transfer;
 pub(crate) mod voxcpm_train;
 pub(crate) mod voxcpm_profile;
 pub(crate) mod voxcpm_data;
+pub(crate) mod voxcpm_process;
 
 pub(crate) use library::{audio_path, rename};
 pub(crate) use reference::prepare_reference;
