@@ -16,6 +16,7 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Take checks.** After trimming, speech recognition and audio checks now listen only to the part you kept. A written pause only explains a gap in its own place. Cancelling a check or editing the source while it runs no longer publishes an outdated result.
 - **Live conversations.** Opening settings no longer starts a microphone recording. Start a test explicitly, then play it back. On narrow screens you can still reach the style picker, playback controls and all three settings tabs.
 - **Assistant and setup.** The assistant panel now fits the window at larger interface scales, and model preset choices stay readable on narrow screens.
 
