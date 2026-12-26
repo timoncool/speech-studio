@@ -240,6 +240,13 @@ pub fn player_for_test() -> impl Drop {
     Player::join()
 }
 
+/// A project heard aloud while the guard lives, for tests: no window is asked, as only the block's mode matters.
+#[cfg(test)]
+pub fn said_aloud_for_test(project: &str) -> Aloud {
+    aloud_set().lock().unwrap_or_else(|p| p.into_inner()).insert(project.to_string());
+    Aloud(project.to_string())
+}
+
 fn is_aloud(project: &str) -> bool {
     aloud_set().lock().unwrap_or_else(|p| p.into_inner()).contains(project)
 }
@@ -258,6 +265,18 @@ pub struct Phrase {
     voice: Mutex<Option<(PathBuf, String)>>,
     gain_db: Mutex<f64>,
     heard: Mutex<(Vec<f32>, u32)>,
+    /// Sound given to the window since the phrase began, pauses included, and how much of it `heard` kept: a dropped
+    /// attempt is taken back to a mark of both.
+    sent: AtomicU64,
+    kept: AtomicU64,
+}
+
+/// Where a phrase had got to: the sound given to the window (pauses included) and the part of it kept for the voice's
+/// loudness, in samples. A dropped attempt is said again from it.
+#[derive(Clone, Copy, Debug)]
+pub struct Mark {
+    sent: u64,
+    kept: u64,
 }
 
 impl Drop for Phrase {
@@ -281,6 +300,8 @@ impl Phrase {
             voice: Mutex::new(None),
             gain_db: Mutex::new(0.0),
             heard: Mutex::new((Vec::new(), 0)),
+            sent: AtomicU64::new(0),
+            kept: AtomicU64::new(0),
         };
         phrase.send("start", json!({}));
         phrase
@@ -327,6 +348,7 @@ impl Phrase {
             if heard.1 == sr || heard.0.is_empty() {
                 heard.1 = sr;
                 heard.0.extend_from_slice(samples);
+                self.kept.fetch_add(samples.len() as u64, Ordering::Relaxed);
             }
         }
         // a phrase said aloud is heard without the long pauses an engine leaves inside it, as an export is
@@ -342,12 +364,15 @@ impl Phrase {
         if channel().receiver_count() == 0 {
             return;
         }
+        // where this piece starts on the window's timeline, pauses included: a subscriber that joined mid-phrase can
+        // align a rewind of a dropped attempt with what it actually received.
+        let from = self.sent.fetch_add(samples.len() as u64, Ordering::Relaxed);
         let gain_db = *self.gain_db.lock().unwrap_or_else(|p| p.into_inner());
         if self.is_aloud() && player().is_some() {
             aired(&self.project, &self.block, samples.len() as f64 / sr.max(1) as f64, rms(samples) * 10f32.powf(gain_db as f32 / 20.0));
         }
         let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
-        self.send("chunk", json!({ "sr": sr, "data": base64::engine::general_purpose::STANDARD.encode(bytes), "gain_db": gain_db }));
+        self.send("chunk", json!({ "sr": sr, "data": base64::engine::general_purpose::STANDARD.encode(bytes), "gain_db": gain_db, "from": from }));
     }
 
     /// Silence the block's text asks for between its pieces; it is not the block's first sound.
@@ -360,7 +385,26 @@ impl Phrase {
     /// The take was defective and is said again: what was played of it is dropped.
     pub fn restart(&self) {
         self.heard.lock().unwrap_or_else(|p| p.into_inner()).0.clear();
+        self.sent.store(0, Ordering::Relaxed);
+        self.kept.store(0, Ordering::Relaxed);
         self.send("restart", json!({}));
+    }
+
+    /// Where the phrase is now, for a dropped attempt to be taken back to.
+    pub fn mark(&self) -> Mark {
+        Mark { sent: self.sent.load(Ordering::Relaxed), kept: self.kept.load(Ordering::Relaxed) }
+    }
+
+    /// A dropped attempt is said again: what it gave the window from `mark` on is taken back, so the phrase's earlier
+    /// sound — the block's earlier pieces — keeps playing and keeps counting for its loudness.
+    pub fn rewind(&self, mark: Mark) {
+        let mut heard = self.heard.lock().unwrap_or_else(|p| p.into_inner());
+        let kept = (mark.kept as usize).min(heard.0.len());
+        heard.0.truncate(kept);
+        self.sent.store(mark.sent, Ordering::Relaxed);
+        self.kept.store(mark.kept, Ordering::Relaxed);
+        drop(heard);
+        self.send("rewind", json!({ "from": mark.sent }));
     }
 
     /// Whether the phrase is heard aloud as it comes (an agent speaking), not only in a project's player.
@@ -568,7 +612,9 @@ mod tests {
 
     #[test]
     fn the_studio_s_sound_is_loud_while_it_plays_and_a_moment_after() {
+        let _floor = super::super::floor::TEST_SLOT.blocking_lock();
         let _air = AIR_TEST.lock().unwrap_or_else(|p| p.into_inner());
+        unduck_for_test();
         quiet_window();
         let p = "p-level";
         aired(p, "lv-1", 0.3, 0.2);
@@ -589,19 +635,89 @@ mod tests {
         phrase.chunk(&[0.5, -0.5], 24_000);
         phrase.restart();
         phrase.end(true);
-        // other tests run at the same time on the same channel: only this phrase's events count
         let kinds: Vec<String> = std::iter::from_fn(|| rx.try_recv().ok())
-            .filter(|ev| ev["project"] == "p1")
+            .filter(|ev| ev["project"] == "p1" && ev["block"] == "b1")
             .map(|ev| ev["kind"].as_str().unwrap().to_string())
             .collect();
         assert_eq!(kinds, ["start", "chunk", "chunk", "restart", "end"]);
         assert!(phrase.first_ms().is_some());
         let mut again = channel().subscribe();
         phrase.chunk(&[0.25], 24_000);
-        let ev = std::iter::from_fn(|| again.try_recv().ok()).find(|ev| ev["project"] == "p1").unwrap();
+        let ev = std::iter::from_fn(|| again.try_recv().ok()).find(|ev| ev["project"] == "p1" && ev["block"] == "b1").unwrap();
         let bytes = base64::engine::general_purpose::STANDARD.decode(ev["data"].as_str().unwrap()).unwrap();
         assert_eq!(f32::from_le_bytes(bytes[..4].try_into().unwrap()), 0.25);
         assert_eq!(ev["sr"], 24_000);
+    }
+
+    /// A dropped attempt is taken back to its mark only: the block's earlier pieces stay queued in the window and in the
+    /// sound kept for its loudness, and the phrase goes on from the mark.
+    #[tokio::test]
+    async fn a_rewind_takes_back_only_the_dropped_attempt() {
+        let mut rx = channel().subscribe();
+        let phrase = Phrase::begin("p-rewind", "b-rewind");
+        phrase.chunk(&[0.1; 600], 24_000);
+        let mark = phrase.mark();
+        phrase.chunk(&[0.2; 400], 24_000);
+        phrase.rewind(mark);
+        phrase.chunk(&[0.3; 300], 24_000);
+        let heard = {
+            let heard = phrase.heard.lock().unwrap_or_else(|p| p.into_inner());
+            assert_eq!(heard.0.len(), 900, "the dropped attempt is not counted for the voice's loudness");
+            heard.0[600]
+        };
+        phrase.end(true);
+        let mut kinds: Vec<String> = Vec::new();
+        let mut from = None;
+        loop {
+            let ev = rx.try_recv().expect("an event of the phrase");
+            if ev["block"] != "b-rewind" {
+                continue;
+            }
+            let kind = ev["kind"].as_str().unwrap_or_default().to_string();
+            if kind == "rewind" {
+                from = ev["from"].as_u64();
+            }
+            kinds.push(kind.clone());
+            if kind == "end" {
+                break;
+            }
+        }
+        assert_eq!(kinds, ["start", "chunk", "chunk", "rewind", "chunk", "end"]);
+        assert_eq!(from, Some(600), "the window drops the attempt's own pieces only");
+        assert_eq!(heard, 0.3);
+        assert_eq!(phrase.mark().sent, 900);
+        assert_eq!(phrase.mark().kept, 900);
+    }
+
+    /// The pieces given to the window name where they start on its timeline, and a rewind names the mark of the phrase:
+    /// a player that joined mid-phrase aligns the dropped attempt by those numbers, not by counting its own pieces.
+    #[tokio::test]
+    async fn pieces_name_where_they_start_and_a_rewind_names_the_mark() {
+        let mut rx = channel().subscribe();
+        let phrase = Phrase::begin("p-from", "b-from");
+        phrase.chunk(&[0.1; 100], 24_000);
+        phrase.chunk(&[0.2; 50], 24_000);
+        let mark = phrase.mark();
+        phrase.chunk(&[0.3; 40], 24_000);
+        phrase.rewind(mark);
+        phrase.chunk(&[0.4; 40], 24_000);
+        phrase.end(true);
+        let mut froms = Vec::new();
+        let mut rewind_from = None;
+        loop {
+            let ev = rx.try_recv().expect("an event of the phrase");
+            if ev["block"] != "b-from" {
+                continue;
+            }
+            match ev["kind"].as_str() {
+                Some("chunk") => froms.push(ev["from"].as_u64().expect("a piece names where it starts")),
+                Some("rewind") => rewind_from = ev["from"].as_u64(),
+                Some("end") => break,
+                _ => {}
+            }
+        }
+        assert_eq!(froms, [0, 100, 150, 150], "the replay starts at the mark, not at the attempt's own offset");
+        assert_eq!(rewind_from, Some(150), "the window is told where to take the dropped attempt back to");
     }
 
     /// A quiet voice's phrases measured −28 LUFS: its next phrase plays in the window 12 dB up; a loud one's (−13) as it

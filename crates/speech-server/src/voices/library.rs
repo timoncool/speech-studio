@@ -35,6 +35,8 @@ pub struct VoiceCard {
     pub lang: String,
     pub tags: Vec<String>,
     pub source: String,
+    /// Commit of the cloud catalog that supplied this installed voice, when applicable.
+    pub source_revision: String,
     pub consent: String,
     pub favorite: bool,
     pub kind: String,
@@ -68,6 +70,7 @@ impl Default for VoiceCard {
             lang: String::new(),
             tags: Vec::new(),
             source: String::new(),
+            source_revision: String::new(),
             consent: String::new(),
             favorite: false,
             kind: "clone".into(),
@@ -185,6 +188,10 @@ pub fn read_card(dir: &Path, name: &str) -> Result<VoiceCard, String> {
 pub fn write_card(dir: &Path, name: &str, card: &VoiceCard) -> Result<(), String> {
     let text = serde_json::to_string_pretty(card).map_err(|e| e.to_string())?;
     write_atomic(&dir.join(format!("{name}.json")), text.as_bytes())
+}
+
+pub(super) fn normalize_reference(src: &Path, dst: &Path) -> Result<(), String> {
+    crate::audio::media::loudnorm(src, dst, -20.0, -2.0, 11.0)
 }
 
 fn one_of(field: &str, value: &Value, allowed: &[&str]) -> Result<String, String> {
@@ -424,7 +431,7 @@ pub fn import_audio(dir: &Path, base: &str, src: &Path, card: VoiceCard) -> Resu
     let name = free_name(dir, base);
     let target = dir.join(format!("{name}.wav"));
     let part = staging_wav(dir, &name)?;
-    let made = normalize_reference(src, &part).and_then(|_| std::fs::rename(&part, &target).map_err(|e| format!("{}: {e}", target.display())));
+    let made = crate::audio::media::loudnorm(src, &part, -20.0, -2.0, 11.0).and_then(|_| std::fs::rename(&part, &target).map_err(|e| format!("{}: {e}", target.display())));
     if let Err(e) = made {
         let _ = std::fs::remove_file(&part);
         return Err(e);
@@ -433,8 +440,33 @@ pub fn import_audio(dir: &Path, base: &str, src: &Path, card: VoiceCard) -> Resu
     Ok(name)
 }
 
-pub(super) fn normalize_reference(src: &Path, dst: &Path) -> Result<(), String> {
-    crate::audio::media::loudnorm(src, dst, -20.0, -2.0, 11.0)
+pub(super) fn import_reference(dir: &Path, base: &str, src: &Path, card: VoiceCard, text: &str, words: &[crate::voices::ref_pick::Word]) -> Result<Voice, String> {
+    let stage = tempfile::tempdir_in(dir.join(".work")).map_err(|e| e.to_string())?;
+    let staged = import_audio(stage.path(), "reference", src, card)?;
+    write_transcript(stage.path(), &staged, text)?;
+    write_words(stage.path(), &staged, words)?;
+    let name = free_name(dir, base);
+    let mut published = Vec::new();
+    let mut publish = || -> Result<(), String> {
+        for suffix in [".json", ".txt", ".words.json", ".wav"] {
+            let path = dir.join(format!("{name}{suffix}"));
+            let mut src = std::fs::File::open(stage.path().join(format!("{staged}{suffix}"))).map_err(|e| e.to_string())?;
+            let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+            std::io::copy(&mut src, &mut tmp).map_err(|e| e.to_string())?;
+            tmp.persist_noclobber(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            published.push(path);
+        }
+        Ok(())
+    };
+    if let Err(mut error) = publish() {
+        for path in published {
+            if let Err(cleanup) = std::fs::remove_file(&path) {
+                error.push_str(&format!(" {}: {cleanup}", path.display()));
+            }
+        }
+        return Err(error);
+    }
+    get(dir, &name)
 }
 
 /// Заменить звук голоса очищенным, сохранив исходник в `.originals` (только первый: повторная очистка не
@@ -501,6 +533,10 @@ fn replace_audio(dir: &Path, name: &str, src: &Path) -> Result<(), String> {
 
 pub fn read_words(dir: &Path, name: &str) -> Option<Vec<crate::voices::ref_pick::Word>> {
     std::fs::read_to_string(dir.join(format!("{name}.words.json"))).ok().and_then(|t| serde_json::from_str(&t).ok())
+}
+
+pub(super) fn read_original_words(dir: &Path, name: &str) -> Option<Vec<crate::voices::ref_pick::Word>> {
+    read_words(&dir.join(ORIGINALS), name)
 }
 
 pub fn write_words(dir: &Path, name: &str, words: &[crate::voices::ref_pick::Word]) -> Result<(), String> {

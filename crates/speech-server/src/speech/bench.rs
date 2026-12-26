@@ -219,7 +219,7 @@ pub fn live_bench(repo_root: &Path, kind: &str, rounds: usize) -> Result<Value, 
     let dir = repo_root.join("bench");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let file = run_file(&dir, kind);
-    let run = json!({ "kind": kind, "at": chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(), "version": env!("CARGO_PKG_VERSION"), "result": result, "file": file.display().to_string() });
+    let run = json!({ "kind": kind, "at": chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(), "version": crate::app::service::app_version(), "result": result, "file": file.display().to_string() });
     let body = serde_json::to_vec_pretty(&run).map_err(|e| e.to_string())?;
     std::fs::write(&file, body).map_err(|e| format!("{}: {e}", file.display()))?;
     Ok(run)

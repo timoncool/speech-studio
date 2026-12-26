@@ -210,6 +210,8 @@ pub struct WrittenPause {
     pub inserted_s: f64,
     /// Вставленная тишина между фразами: её одну несёт оставленная при обрезке часть дубля.
     pub inserted_inner_s: f64,
+    /// Longest inserted pause between phrases, without summing separate internal pauses.
+    pub max_inner_s: f64,
     /// Размеченная тишина после последнего сказанного слова: пауза в конце — не хвост, который срезает починка.
     pub trailing_s: f64,
 }
@@ -242,6 +244,7 @@ pub fn written_pause(text: &str) -> WrittenPause {
             if !edge {
                 out.inner_s += secs;
                 out.inserted_inner_s += secs;
+                out.max_inner_s = out.max_inner_s.max(secs);
             }
             if before && !after {
                 out.trailing_s += secs;
@@ -362,8 +365,15 @@ pub fn sentences(text: &str) -> Vec<&str> {
     ];
     let mut out = Vec::new();
     let mut start = 0;
+    let mut depth = 0usize;
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     for (i, &(at, c)) in chars.iter().enumerate() {
+        match c {
+            '(' | '\u{FF08}' => { depth += 1; continue; }
+            ')' | '\u{FF09}' => { depth = depth.saturating_sub(1); continue; }
+            _ => {}
+        }
+        if depth > 0 { continue; }
         if !matches!(c, '.' | '!' | '?' | '…') || !chars.get(i + 1).is_some_and(|&(_, n)| n.is_whitespace()) {
             continue;
         }
@@ -472,6 +482,17 @@ mod tests {
     }
 
     #[test]
+    fn a_direction_in_parentheses_is_not_cut_into_sentences() {
+        assert_eq!(
+            sentences("Hello.(with anger. Very upset) Get out now. Good night."),
+            vec!["Hello.(with anger. Very upset) Get out now.", " Good night."]
+        );
+        assert_eq!(sentences("A. B (q. r) C."), vec!["A.", " B (q. r) C."]);
+        assert_eq!(sentences("Тихо. （шёпотом. устало） Иди."), vec!["Тихо.", " （шёпотом. устало） Иди."]);
+        assert_eq!(sentences("One (unclosed. Two."), vec!["One (unclosed. Two."]);
+    }
+
+    #[test]
     fn long_text_is_cut_into_phrases_by_sentences_then_commas_then_words() {
         let texts = |t: &str, max| phrases(t, max).into_iter().map(|(s, _)| s).collect::<Vec<_>>();
         assert_eq!(phrases("Коротко.", 20), vec![("Коротко.".to_string(), 0)]);
@@ -541,6 +562,34 @@ mod tests {
         );
         assert_eq!(pieces("[PAUSE 200] да"), vec![Piece::Pause(200), Piece::Say("да".into())]);
         assert_eq!(pieces("просто текст"), vec![Piece::Say("просто текст".into())]);
+    }
+
+    #[test]
+    fn visible_chars_match_the_projection_and_keep_the_source_positions() {
+        let text = "**З+амок** [[café]] <[accented]><whisper>你好</whisper>";
+        let chars = visible_chars(text);
+        let spoken: String = chars.iter().map(|(c, _)| *c).collect();
+        assert_eq!(spoken.split_whitespace().collect::<Vec<_>>().join(" "), visible(text));
+        assert_eq!(chars.iter().find(|(c, _)| *c == 'З').map(|(_, i)| *i), Some(2));
+        assert_eq!(chars.iter().find(|(c, _)| *c == 'м').map(|(_, i)| *i), Some(5));
+
+        let chars = visible_chars("Say pause [pause 500] now");
+        let word = |w: &str| chars.iter().position(|(c, _)| c.to_string() == w);
+        assert_eq!(word("S"), Some(0));
+        assert_eq!(word("p"), Some(4));
+        assert_eq!(word("n"), Some(22));
+        let spoken: String = chars.iter().map(|(c, _)| *c).filter(|c| !c.is_whitespace()).collect();
+        assert_eq!(spoken, "Saypausenow");
+    }
+
+    #[test]
+    fn the_rate_in_force_is_the_last_tag_before_the_character() {
+        let text = "[rate:0.5]The cat [rate:1.5]sleeps";
+        assert_eq!(rate_at(text, 11), 0.5, "the first word");
+        assert_eq!(rate_at(text, 15), 0.5, "a word after the first tag");
+        assert_eq!(rate_at(text, 28), 1.5, "a word after the second tag");
+        assert_eq!(rate_at("The cat", 4), 1.0, "no tag, no tempo");
+        assert_eq!(rate_at(text, 3), 1.0, "a character inside the tag is before it ends");
     }
 
     #[test]
@@ -637,8 +686,8 @@ mod projection_tests {
     fn every_written_pause_counts_for_the_silence_the_text_asks_for() {
         let p = written_pause("Раз [pause 1s] два [pause 2s] три");
         assert_eq!(
-            (p.max_s, p.total_s, p.inner_s, p.inserted_s, p.inserted_inner_s, p.trailing_s),
-            (2.0, 3.0, 3.0, 3.0, 3.0, 0.0),
+            (p.max_s, p.total_s, p.inner_s, p.inserted_s, p.inserted_inner_s, p.max_inner_s, p.trailing_s),
+            (2.0, 3.0, 3.0, 3.0, 3.0, 2.0, 0.0),
             "the longest is for a long pause, all of them are for the words"
         );
         let p = written_pause("[pause 1s] Раз [pause 2s] два [pause 3s]");

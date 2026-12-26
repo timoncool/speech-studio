@@ -1,3 +1,4 @@
+import { appVersion } from "../../lib/appVersion";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AudioLines, Bot, ChevronDown, Ear, HelpCircle, Loader2, MoreHorizontal, Plus, Radio, ScrollText, Settings, Users, type LucideIcon } from "lucide-react";
@@ -235,7 +236,7 @@ export default function TopBar() {
       <span className="flex items-center gap-2 font-bold tracking-tight shrink-0">
         <img src="/favicon.svg" alt="" width={20} height={20} className="rounded-[5px] shadow-[0_0_10px_color-mix(in_oklab,var(--color-accent)_30%,transparent)]" />
         <span className="hidden sm:inline">{t("app.name")}</span>
-        <span className="hidden lg:inline font-normal text-[11px] text-[var(--color-muted)] tracking-normal" title={t("app.name") + " v" + __APP_VERSION__}>v{__APP_VERSION__}</span>
+        <span className="hidden lg:inline font-normal text-[11px] text-[var(--color-muted)] tracking-normal" title={t("app.name") + " v" + appVersion}>v{appVersion}</span>
       </span>
       {ready && <ModeSwitcher />}
       <StatusBar />

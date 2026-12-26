@@ -5,7 +5,7 @@ use super::*;
 /// Archive records must name the pinned hash and contain files of the recorded sizes.
 pub(super) fn archive_installed(repo_root: &Path, f: &FileSpec) -> bool {
     read_record(repo_root, f)
-        .is_some_and(|r| r.sha256 == f.sha256 && !r.files.is_empty() && r.files.iter().all(|x| file_ok(&repo_root.join(&x.path), x.size)))
+        .is_some_and(|r| r.sha256 == f.sha256 && !r.files.is_empty() && r.files.iter().all(|x| file_ok(&destination(repo_root, &x.path), x.size)))
 }
 
 /// A program in one file (engine, CLI): builds with other flags can match in size, only sha256 tells them apart.
@@ -17,7 +17,7 @@ pub(super) fn is_program(f: &FileSpec) -> bool {
 /// (laid down before records or taken from a neighbouring program) is hashed once and the record keeps its real
 /// sha256, so a foreign build stays not installed and is not hashed again.
 fn program_installed(repo_root: &Path, f: &FileSpec) -> bool {
-    let dest = repo_root.join(f.dest_rel);
+    let dest = destination(repo_root, f.dest_rel);
     if !file_ok(&dest, f.size) {
         return false;
     }
@@ -46,7 +46,7 @@ fn program_installed(repo_root: &Path, f: &FileSpec) -> bool {
 pub(super) fn file_installed(repo_root: &Path, f: &FileSpec) -> bool {
     match f.extract {
         Extract::None if is_program(f) => program_installed(repo_root, f),
-        Extract::None => file_ok(&repo_root.join(f.dest_rel), f.size),
+        Extract::None => file_ok(&destination(repo_root, f.dest_rel), f.size),
         _ => archive_installed(repo_root, f),
     }
 }
@@ -83,7 +83,7 @@ pub(super) fn status_with_system_dir(repo_root: &Path, c: &Component, system: Op
         }
     }
     if c.delivery == Delivery::Bundled {
-        bytes_on_disk = c.markers.iter().map(|m| file_len(&repo_root.join(m.rel))).sum();
+        bytes_on_disk = c.markers.iter().map(|m| file_len(&destination(repo_root, m.rel))).sum();
     }
     let (installed, detail) = match c.delivery {
         Delivery::External => {

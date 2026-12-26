@@ -163,6 +163,7 @@ pub fn is_selection_key(key: &str) -> bool {
             // (Nemotron 3 Diarization в audiocpp_server), asr=локальный ASR (transcribe.cpp / CrisperWhisper в audiocpp_server).
             | "local_backend" | "sep_backend" | "diar_backend" | "asr_backend"
             | "tts_backend"     // voicing engines in audiocpp_server (Higgs): auto|gpu|vulkan|cpu
+            | "fish_audio_backend" | "fish_audio_codec_window" | "fish_audio_cache" | "audio_jev_backend" | "audio_jev_context"
             | "gpu_index"       // карта NVIDIA по порядку PCI (как nvidia-smi); "auto" — как решит драйвер; со следующего запуска
             // Лимиты RAM (видимые контролы в настройках, НЕ авто-магия): против OOM на слабой памяти.
             | "cloud_daily_limit_usd" // дневной лимит облака для агентов и программ, USD; 0 — без лимита
@@ -205,6 +206,9 @@ pub fn is_selection_key(key: &str) -> bool {
             | "live_echo_guard" // как Live не слышит саму студию: gate | duplex | text
             | "live_turn"       // как Live слышит конец фразы: timer (пауза) | smart_turn (пауза и Smart Turn)
             | "qwen_tts_quant"  // квант Qwen3-TTS CustomVoice: Q4_K_M или Q8_0
+            | "higgs_model"    // своя модель Higgs (GGUF с влитым LoRA): папка с *.gguf, config.json и tokenizer.json, или "none"
+            | "voxcpm_lora"    // LoRA-адаптер VoxCPM2 (папка с lora_weights.safetensors и lora_config.json) или "none"
+            | "voxcpm_lora_scale" // сила адаптера VoxCPM2, по умолчанию 1.0
             | "cloud_ok_speech" | "cloud_ok_listening" | "cloud_ok_director" | "cloud_ok_assistant" // разрешил ли человек отправлять стадию в облако
             | "clone_terms_ok" // принял ли человек условия клонирования голоса
             | "or_tts_model"    // id TTS-модели OpenRouter (напр. "openai/gpt-4o-mini-tts")
@@ -221,6 +225,11 @@ pub fn is_selection_key(key: &str) -> bool {
 /// Допустимое значение слота, у которого значения — перечень. Для прочих слотов — любое непустое.
 pub fn is_selection_value(key: &str, value: &str) -> bool {
     match key {
+        "fish_audio_backend" => matches!(value, "auto" | "gpu"),
+        "fish_audio_codec_window" => matches!(value, "0" | "32" | "64"),
+        "fish_audio_cache" => matches!(value, "0" | "1"),
+        "audio_jev_backend" => matches!(value, "auto" | "gpu" | "vulkan" | "cpu"),
+        "audio_jev_context" => matches!(value, "2048" | "4096" | "8192"),
         "llm_provider" | "vision_provider" => LlmBackend::parse(value).is_some(),
         "tts_provider" => matches!(value, "local" | "openrouter" | "google"),
         "google_tts_mode" => matches!(value, "standard" | "batch" | "auto"),
@@ -229,6 +238,9 @@ pub fn is_selection_value(key: &str, value: &str) -> bool {
         "tts_idle_unload_min" => matches!(value, "0" | "5" | "15" | "30" | "60"),
         "tts_keep_loaded" => matches!(value, "0" | "1"),
         "qwen_tts_quant" => crate::engines::qwen_tts::QUANTS.iter().any(|(q, _, _)| *q == value),
+        "higgs_model" => value == "none" || higgs_model_ok(std::path::Path::new(value)),
+        "voxcpm_lora" => value == "none" || lora_adapter_ok(std::path::Path::new(value)),
+        "voxcpm_lora_scale" => value.parse::<f64>().is_ok_and(|v| (0.0..=2.0).contains(&v)),
         "voice_clean" => matches!(value, "0" | "1"),
         "gpu_index" => value == "auto" || value.parse::<u32>().is_ok_and(|i| i < 64),
         "drama_vram_gb" => value.parse::<u32>().is_ok_and(|gb| gb == 0 || (DRAMA_MIN_LIMIT_GB..=256).contains(&gb)),
@@ -238,6 +250,94 @@ pub fn is_selection_value(key: &str, value: &str) -> bool {
     }
 }
 
+/// A Higgs model of one's own: a folder with one GGUF already carrying what the engine needs (a LoRA merged into the
+/// weights offline, say), its `config.json` and `tokenizer.json` beside it. The path must be absolute: the server runs in
+/// its own folder. Higgs cannot merge an adapter at run time, so the merge is done before and the GGUF is what speaks.
+fn higgs_model_ok(path: &std::path::Path) -> bool {
+    if !path.is_absolute() || !path.is_dir() || !path.join("config.json").is_file() || !path.join("tokenizer.json").is_file() {
+        return false;
+    }
+    let ggufs: Vec<_> = std::fs::read_dir(path)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gguf")))
+        .collect();
+    ggufs.len() == 1
+}
+
+/// The Higgs GGUF chosen instead of the downloaded quantisations, when its folder is usable: the model that speaks then.
+pub fn higgs_custom(mroot: &Path) -> Option<std::path::PathBuf> {
+    let sel = load_selection(mroot);
+    let raw = sel.get("higgs_model").and_then(Value::as_str)?.trim();
+    if raw.is_empty() || raw == "none" {
+        return None;
+    }
+    let path = std::path::PathBuf::from(raw);
+    if !higgs_model_ok(&path) {
+        return None;
+    }
+    std::fs::read_dir(&path).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gguf")))
+}
+
+/// The folder a person chose even when it is not usable: the engine is then named unavailable instead of quietly
+/// speaking with the downloaded weights.
+pub fn higgs_custom_chosen(mroot: &Path) -> Option<String> {
+    let sel = load_selection(mroot);
+    let raw = sel.get("higgs_model").and_then(Value::as_str)?.trim();
+    (!raw.is_empty() && raw != "none").then(|| raw.to_string())
+}
+/// A LoRA adapter VoxCPM2 can merge at session creation: a folder with `lora_weights.safetensors` and
+/// `lora_config.json`, or a `.safetensors` file next to its config. The path must be absolute: the server runs in its
+/// own folder, so a relative path would point there, not at the adapter.
+fn lora_adapter_ok(path: &std::path::Path) -> bool {
+    if path.as_os_str().is_empty() || !path.is_absolute() {
+        return false;
+    }
+    if path.is_dir() {
+        return path.join("lora_weights.safetensors").is_file() && path.join("lora_config.json").is_file();
+    }
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("safetensors"))
+        && path.is_file()
+        && path.parent().is_some_and(|dir| dir.join("lora_config.json").is_file())
+}
+
+/// The LoRA adapter chosen for VoxCPM2 and its strength: `none` or nothing means the engine's own voice, and an adapter
+/// whose files are gone counts as none (the window says so through [`voxcpm_lora_chosen`]).
+pub fn voxcpm_lora(mroot: &Path) -> Option<(std::path::PathBuf, f64)> {
+    let sel = load_selection(mroot);
+    let raw = sel.get("voxcpm_lora").and_then(Value::as_str)?.trim();
+    if raw.is_empty() || raw == "none" {
+        return None;
+    }
+    let path = std::path::PathBuf::from(raw);
+    if !lora_adapter_ok(&path) {
+        return None;
+    }
+    let scale = sel
+        .get("voxcpm_lora_scale")
+        .and_then(Value::as_str)
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|s| (0.0..=2.0).contains(s))
+        .unwrap_or(1.0);
+    Some((path, scale))
+}
+
+/// The adapter path a person chose even when its files are gone: the engine is then named unavailable with that path
+/// instead of speaking in the model's own voice without saying so.
+pub fn voxcpm_lora_chosen(mroot: &Path) -> Option<String> {
+    let sel = load_selection(mroot);
+    let raw = sel.get("voxcpm_lora").and_then(Value::as_str)?.trim();
+    (!raw.is_empty() && raw != "none").then(|| raw.to_string())
+}
+
+/// What of the adapter the engine session holds: part of the voicing model cache key, so a change reloads the model.
+pub fn voxcpm_lora_sig(mroot: &Path) -> String {
+    match voxcpm_lora(mroot) {
+        Some((path, scale)) => format!("{}@{scale}", path.display()),
+        None => "none".into(),
+    }
+}
 /// Backend конкретной локальной стадии по ключу (sep_backend/diar_backend/asr_backend): "cpu"/"gpu"
 /// перекрывают; "auto"/пусто -> сначала общий local_backend, затем GPU, только если карта и драйвер годятся
 /// под CUDA 13 (hw::gpu_report) — на драйвере до 580 или Pascal «авто» идёт на CPU, а не падает на CUDA.
@@ -799,6 +899,64 @@ mod asr_variant_tests {
         }
     }
 
+    #[test]
+    fn a_higgs_model_of_ones_own_is_a_folder_with_one_gguf_and_its_sidecars() {
+        let folder = tempfile::tempdir().unwrap();
+        let model = folder.path().join("higgs-lora");
+        std::fs::create_dir_all(&model).unwrap();
+        std::fs::write(model.join("merged-q8_0.gguf"), b"x").unwrap();
+        std::fs::write(model.join("config.json"), b"{}").unwrap();
+        std::fs::write(model.join("tokenizer.json"), b"{}").unwrap();
+        let models = folder.path().join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        assert!(is_selection_value("higgs_model", &model.display().to_string()));
+        assert!(!is_selection_value("higgs_model", "higgs-lora"), "a relative path would point into the server's folder");
+        set_selection(&models, "higgs_model", &model.display().to_string()).unwrap();
+        assert_eq!(higgs_custom(&models), Some(model.join("merged-q8_0.gguf")));
+        assert_eq!(crate::engines::acpp::higgs_gguf(&models), model.join("merged-q8_0.gguf"));
+        set_selection(&models, "higgs_model", "none").unwrap();
+        assert_eq!(higgs_custom(&models), None);
+        assert_eq!(higgs_custom_chosen(&models), None);
+        std::fs::remove_file(model.join("tokenizer.json")).unwrap();
+        set_selection(&models, "higgs_model", &model.display().to_string()).unwrap();
+        assert_eq!(higgs_custom(&models), None, "no tokenizer, no model");
+        assert_eq!(higgs_custom_chosen(&models), Some(model.display().to_string()), "but the choice is known");
+        std::fs::write(model.join("tokenizer.json"), b"{}").unwrap();
+        std::fs::write(model.join("second.gguf"), b"x").unwrap();
+        assert_eq!(higgs_custom(&models), None, "two GGUFs, no one model to speak");
+    }
+    #[test]
+    fn a_voxcpm_lora_adapter_is_taken_only_from_a_real_absolute_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let adapters = folder.path().join("adapter");
+        std::fs::create_dir_all(&adapters).unwrap();
+        std::fs::write(adapters.join("lora_weights.safetensors"), b"x").unwrap();
+        std::fs::write(adapters.join("lora_config.json"), b"{}").unwrap();
+        assert!(is_selection_value("voxcpm_lora", &adapters.display().to_string()));
+        assert!(!is_selection_value("voxcpm_lora", "adapter"), "a relative path would point into the server's own folder");
+        assert!(!is_selection_value("voxcpm_lora", &folder.path().join("nothing").display().to_string()));
+        assert!(is_selection_value("voxcpm_lora", "none"));
+        assert!(is_selection_value("voxcpm_lora_scale", "0.75") && !is_selection_value("voxcpm_lora_scale", "3"));
+        let models = folder.path().join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        set_selection(&models, "voxcpm_lora", &adapters.display().to_string()).unwrap();
+        set_selection(&models, "voxcpm_lora_scale", "0.75").unwrap();
+        assert_eq!(voxcpm_lora(&models), Some((adapters.clone(), 0.75)));
+        assert_eq!(voxcpm_lora_sig(&models), format!("{}@0.75", adapters.display()));
+        set_selection(&models, "voxcpm_lora", "none").unwrap();
+        assert_eq!(voxcpm_lora(&models), None);
+        assert_eq!(voxcpm_lora_chosen(&models), None);
+        std::fs::remove_file(adapters.join("lora_config.json")).unwrap();
+        set_selection(&models, "voxcpm_lora", &adapters.display().to_string()).unwrap();
+        assert_eq!(voxcpm_lora(&models), None, "an adapter without its config is none");
+        assert_eq!(voxcpm_lora_chosen(&models), Some(adapters.display().to_string()), "but the person's choice is known");
+        let gguf = crate::engines::voxcpm::gguf(&models);
+        std::fs::create_dir_all(gguf.parent().unwrap()).unwrap();
+        std::fs::write(gguf, b"fixture").unwrap();
+        let engine = crate::engines::for_window(&models).into_iter()
+            .find(|engine| engine.id == crate::engines::voxcpm::ENGINE).unwrap();
+        assert!(engine.unavailable.unwrap().contains(&adapters.display().to_string()));
+    }
     #[test]
     fn each_selected_variant_resolves_to_its_model() {
         assert_eq!(file_of(serde_json::json!({})), "parakeet-tdt-0.6b-v3-Q8_0.gguf");

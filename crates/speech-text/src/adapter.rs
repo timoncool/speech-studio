@@ -121,26 +121,24 @@ pub struct Ignored {
 static DRAMA_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[([\p{L}][\p{L} '-]{0,38})\]").expect("drama tag"));
 /// Тег Drama 3 на отрезок: `<whisper>…</whisper>` задаёт подачу только обёрнутых слов.
 static DRAMA_SCOPE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"</?[a-z][a-z -]{0,30}>").expect("drama scope"));
-/// Ремарка Drama 3 в скобках: `(с усмешкой)` или `（тихо）` — это указание, а не речь, и модель на нём срывается
-/// в реф. Снимается только фраза с буквами: «(2020)» — это речь о числе. Перед ремаркой съедается только
-/// горизонтальный пробел: перевод строки нужен правилу спикера `tts::tts_text`, которое привязано к `^`.
+// Match the entire cue. Unknown text in parentheses belongs to the narrator.
+static SPOKEN_INSTRUCTION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^say [0-9]+ (?:softly|quietly|loudly|slowly)$").expect("numeric delivery instruction")
+});
+
+fn drama_direction(inner: &str) -> bool {
+    let cue = inner.trim().to_lowercase();
+    SPOKEN_INSTRUCTION.is_match(&cue) || cue.split(". ").all(|part| matches!(
+        part.trim(),
+        "с усмешкой" | "тихо" | "шёпотом" | "шепотом" | "смеётся" | "смеется" | "вздыхает"
+            | "whispering" | "with a smirk" | "with anger" | "very upset" | "laughs" | "sighs"
+            | "小声" | "笑" | "risas" | "soupire" | "risos"
+    ))
+}
+
 static DRAMA_REMARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ \t]*\(([^()]{1,60})\)|[ \t]*（([^（）]{1,60})）").expect("drama remark"));
 /// Пробел перед знаком препинания, оставшийся от снятой ремарки: `Ну , давай` → `Ну, давай`.
 static SPACE_BEFORE_PUNCT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+([,.;:!?，。！？；：、])").expect("space before punctuation"));
-/// Метки вокруг скобок, чьё число нормализатор развернул в слова: Drama должна оставить их речью.
-pub(crate) const NUMERIC_OPEN: &str = "\u{E010}";
-pub(crate) const NUMERIC_CLOSE: &str = "\u{E011}";
-
-/// Отметить скобку, чьё число нормализатор уже развернул в слова: `(две тысячи двадцать)` → скобка с метками,
-/// чтобы Drama не приняла её за ремарку. Метки снимаются в [`for_drama`].
-pub(crate) fn mark_numeric_parenthesis(say: &str, expanded: &str) -> String {
-    let ascii = format!("({expanded})");
-    let full = format!("（{expanded}）");
-    let marked_ascii = format!("({NUMERIC_OPEN}{expanded}{NUMERIC_CLOSE})");
-    let marked_full = format!("（{NUMERIC_OPEN}{expanded}{NUMERIC_CLOSE}）");
-    say.replace(&ascii, &marked_ascii).replace(&full, &marked_full)
-}
-
 /// Палитра Drama 3 — примеры приложения C техотчёта (Table 10): события по месту и подача отрезка; теги — свободный текст.
 pub const DRAMA_TAGS: [(&str, &[&str]); 2] = [
     ("event", &["laughs", "sighs", "gasps", "clears throat", "hesitates", "pause"]),
@@ -209,13 +207,12 @@ pub fn for_drama(say: &str, lang: &str) -> (String, Ignored) {
         c[1].to_string()
     });
     let t = DRAMA_REMARK.replace_all(&t, |c: &regex::Captures| {
-        let numeric = c[0].contains(NUMERIC_OPEN);
-        let inner = c[0].replace(NUMERIC_OPEN, "").replace(NUMERIC_CLOSE, "");
-        if !numeric && inner.chars().any(char::is_alphabetic) {
+        let content = c.get(1).or_else(|| c.get(2)).expect("matched parentheses");
+        if drama_direction(content.as_str()) {
             ignored.remarks.push(c[0].trim().to_string());
             " ".to_string()
         } else {
-            inner
+            c[0].to_string()
         }
     });
     // a removed remark leaves a space before the comma it stood before, and two words where it stood between them
@@ -233,7 +230,7 @@ pub fn for_drama(say: &str, lang: &str) -> (String, Ignored) {
         tags.push(c[0].to_string());
         format!("\u{E000}{}\u{E001}", tags.len() - 1)
     });
-    let cleaned = crate::tts::tts_text(&t, &t, lang, &[]);
+    let cleaned = crate::tts::drama_text(&t, lang);
     let mut text = cleaned.text;
     for (i, tag) in tags.iter().enumerate() {
         text = text.replace(&format!("\u{E000}{i}\u{E001}"), tag);
@@ -333,6 +330,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_phrase_voiced_inside_a_delivery_scope_keeps_it() {
+        let text = "<slow><whisper>The cat sleeps</whisper></slow>";
+        assert_eq!(in_scopes("dog", text, 19), "<slow><whisper>dog</whisper></slow>");
+        assert_eq!(in_scopes("dog", "The cat sleeps", 4), "dog");
+        assert_eq!(in_scopes("dog", "<whisper>a</whisper> b", 21), "dog");
+    }
+
+    #[test]
+    fn higgs_sentence_tags_are_carried_only_within_their_sentence() {
+        let text = "<|style:whispering|>The cat sleeps. <|emotion:awe|>A dog.";
+        let at = |needle: &str| text[..text.find(needle).expect("needle")].chars().count();
+        assert_eq!(sentence_tags_at(text, at("cat")), vec!["<|style:whispering|>".to_string()]);
+        assert_eq!(sentence_tags_at(text, at("dog")), vec!["<|emotion:awe|>".to_string()]);
+        assert!(sentence_tags_at("<|sfx:laughter|>Ha", 17).is_empty());
+        assert!(sentence_tags_at("The cat", 4).is_empty());
+        for text in ["<|style:whispering|>Mr. Smith likes cats.", "<|style:whispering|>At 3.5 the cat sleeps."] {
+            let word = if text.contains("cats") { "cats" } else { "cat" };
+            let at = text[..text.find(word).expect("the word")].chars().count();
+            assert_eq!(sentence_tags_at(text, at), vec!["<|style:whispering|>".to_string()], "{text}");
+        }
+    }
+
+    #[test]
     fn drama_keeps_its_point_tags_and_drops_higgs_ones() {
         let (text, ig) = for_drama(
             "[laughs] Ну д+авай <|emotion:awe|> уже [sighs] <whisper>тихо</whisper> пойдём.",
@@ -379,6 +399,15 @@ mod tests {
             ig.unknown_tags,
             vec!["<|emotion:rage|>".to_string(), "<b>".to_string(), "</b>".to_string()]
         );
+    }
+
+    #[test]
+    fn drama_preserves_prose_even_when_it_resembles_a_subtitle_cue() {
+        for source in ["(Это важно)", "（普通文字）", "(ГРОМКИЙ ГОЛОС)", "До (тихо в лесу) и после.", "(one (two) three)", "(смеётся ребёнок)"] {
+            let (spoken, ignored) = for_drama(source, "ru");
+            assert_eq!(spoken, source);
+            assert!(ignored.remarks.is_empty());
+        }
     }
 
     #[test]

@@ -51,6 +51,29 @@ pub fn integrated_lufs(x: &[f32], sr: u32) -> Option<f64> {
     Some(loud(mean_rel))
 }
 
+/// The loudness of a clip too short for the gated measure above (under 400 ms): the same K-weighting and BS.1770 offset
+/// over its whole length, ungated. Used to match a short fragment to the take it is spliced into.
+pub fn short_lufs(x: &[f32], sr: u32) -> Option<f64> {
+    if x.is_empty() || sr == 0 {
+        return None;
+    }
+    let hs = biquad_high_shelf(1681.9744509555319, 0.7071752369554196, 4.0, sr as f64);
+    let hp = biquad_high_pass(38.13547087613982, 0.5003270373253953, sr as f64);
+    let (mut shelf, mut pass) = (Biquad::new(&hs), Biquad::new(&hp));
+    let ms = x
+        .iter()
+        .map(|&v| {
+            let y = pass.next(shelf.next(v)) as f64;
+            y * y
+        })
+        .sum::<f64>()
+        / x.len() as f64;
+    if ms <= 1e-12 {
+        return None;
+    }
+    Some(-0.691 + 10.0 * ms.log10())
+}
+
 /// Биквад-фильтр прямой формы I (b/a нормированы на a0), по отсчёту.
 struct Biquad {
     c: [f64; 5],
@@ -234,6 +257,19 @@ mod tests {
         assert!(done.after > done.before, "brought up towards the target: {done:?}");
         assert!(word.iter().all(|v| v.abs() < 1.0));
         assert!(level(&mut vec![0.0f32; 4_000], sr, -14.0, -1.0, false).is_err(), "silence has nothing to level");
+    }
+
+    #[test]
+    fn short_lufs_measures_a_sub_gate_fragment_with_the_same_gain_scale() {
+        let sr = 24_000;
+        let sine = |amplitude: f32| (0..(0.25 * sr as f64) as usize).map(|i| amplitude * (i as f32 * 0.03).sin()).collect::<Vec<_>>();
+        let quiet = sine(0.1);
+        let loud = sine(1.0);
+        assert!(integrated_lufs(&quiet, sr).is_none(), "250 ms is shorter than the integrated loudness gate");
+        let q = short_lufs(&quiet, sr).expect("short clips have an ungated loudness");
+        let l = short_lufs(&loud, sr).expect("short clips have an ungated loudness");
+        assert!((l - q - 20.0).abs() < 0.05, "a tenfold gain is 20 LU: {q} -> {l}");
+        assert_eq!(short_lufs(&vec![0.0; 100], sr), None, "silence has no short loudness");
     }
 
     /// A programme longer than a gating block that is all under the absolute gate is silence, not something to raise by

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use axum::http::Method;
 use serde_json::{json, Value};
 
-use super::{body_without, get, object, pid, post, project_only, project_path, segment, send, text, Call, Payload, Tool};
+use super::{body_without, dictionary_page_path, get, object, pid, post, project_only, project_path, segment, send, text, with_rev, Call, Payload, Tool};
 
 fn listen_pid() -> Value {
     json!({ "type": "string", "description": "recording id (listen_create_from_file, projects_list with kind listening)" })
@@ -27,9 +27,85 @@ fn local_file(args: &Value, name: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+fn director_block(args: &Value, operation: &str) -> Result<String, String> {
+    let bid = segment(&text(args, "bid")?);
+    project_path(args, &format!("/blocks/{bid}/director-review/{operation}"))
+}
+
+fn director_item(args: &Value, collection: &str, key: &str, tail: &str) -> Result<String, String> {
+    let id = segment(&text(args, key)?);
+    project_path(args, &format!("/director-review/{collection}/{id}{tail}"))
+}
+
 pub(super) fn tools() -> Vec<Tool> {
     vec![
         // ---------------------------------------------------------------- Speech projects
+        Tool {
+            name: "project_director_analyze",
+            description: "Analyze the voice montage. Returns a job ID for studio_wait. Reads saved takes and ASR timings, computes tempo and adjacent joins and flags tempo jumps between sufficiently long takes in the same speaker and language. Supply joins as [{left,right}] to render up to 16 previews and set jev:true to evaluate eligible joins with Qwen-Audio-Jev Tiny. The Jev answer is a listening hint. Example: {pid:'project',joins:[{left:'b1',right:'b2'}],jev:true}.",
+            schema: || object(json!({"pid":pid(),"chapter":{"type":"string"},"ids":{"type":"array","items":{"type":"string"}},"tempo_threshold":{"type":"number","minimum":0,"maximum":100},"joins":{"type":"array","maxItems":16,"items":{"type":"object","properties":{"left":{"type":"string"},"right":{"type":"string"}},"required":["left","right"]}},"jev":{"type":"boolean"}}), &["pid"]),
+            call: |args| post(project_path(args, "/director-review/analyze")?, body_without(args, &["pid"])),
+        },
+        Tool {
+            name: "project_director_report",
+            description: "Read the last director review. It includes tempo, join timings, preview audio URLs and Jev answers when requested. A stale report must be analyzed again. Example: {pid:'project'}.",
+            schema: project_only,
+            call: |args| get(project_path(args, "/director-review")?),
+        },
+        Tool {
+            name: "block_director_candidate",
+            description: "Save a candidate beside the approved or current take without activating it. Optionally run QC, choose a library voice for a reference in the target language, or set the opening speaking rate from 0.7 to 1.3. Follow with studio_wait. Example: {pid:'project',bid:'block',voice:'Russian narrator',rate:0.9,check:true}.",
+            schema: || object(json!({"pid":pid(),"bid":{"type":"string"},"check":{"type":"boolean"},"voice":{"type":"string"},"rate":{"type":"number","minimum":0.7,"maximum":1.3}}), &["pid","bid"]),
+            call: |args| post(director_block(args, "candidate")?, body_without(args, &["pid","bid"])),
+        },
+        Tool {
+            name: "block_director_pronunciation",
+            description: "Assess the first 24 seconds of the chosen saved take (default active) with local Jev for clarity and perceived accent in the project's language. Returns both distributions and saved recognition QC. Use the output as a listening hint and verify by ear. Follow with studio_wait. Example: {pid:'project',bid:'block',take:2}.",
+            schema: || object(json!({"pid":pid(),"bid":{"type":"string"},"take":{"type":"integer","minimum":1}}), &["pid","bid"]),
+            call: |args| post(director_block(args, "pronunciation")?, body_without(args, &["pid","bid"])),
+        },
+        Tool {
+            name: "block_director_compare",
+            description: "Prepare blind manual A/B for a saved candidate and the approved take, or the take in baseline_chapter. Follow with studio_wait. Playback URLs use the Studio's loopback origin. Reveal the takes only after listening. If can_accept is false the comparison is for listening only. Example: {pid:'project',bid:'block',candidate_take:2,mode:'neighbors'}.",
+            schema: || object(json!({"pid":pid(),"bid":{"type":"string"},"candidate_take":{"type":"integer","minimum":1},"mode":{"type":"string","enum":["line","neighbors"]},"baseline_chapter":{"type":"string"}}), &["pid","bid","candidate_take"]),
+            call: |args| post(director_block(args, "compare")?, body_without(args, &["pid","bid"])),
+        },
+        Tool {
+            name: "block_director_accept",
+            description: "Accept after the user's listening decision or a clear Jev winner in an explicitly delegated run of the jev-clone-selection guide. Send candidate_take, mode, fingerprint and comparison. Set approved_take to the comparison's approved_take, or reference_take when comparing against the current unapproved recording. Updates active, approved and pinned together. On conflict prepare A/B again. Keeping the reference or declaring a tie needs no call.",
+            schema: || object(json!({"pid":pid(),"bid":{"type":"string"},"candidate_take":{"type":"integer","minimum":1},"approved_take":{"type":"integer","minimum":1},"fingerprint":{"type":"string"},"comparison":{"type":"string"},"mode":{"type":"string","enum":["line","neighbors"]}}), &["pid","bid","candidate_take","approved_take","fingerprint","comparison"]),
+            call: |args| post(director_block(args, "accept")?, body_without(args, &["pid","bid"])),
+        },
+        Tool {
+            name: "project_director_tempo_mark_set",
+            description: "Save a tempo mark spanning ordered blocks in one chapter. The range can precede synthesis. Optional min_wpm and max_wpm override the median; reference_block and reference_take choose an approved take. Set join_left and join_right explicitly to mark an intentional pause. Example: {pid:'project',id:'slow-ending',chapter:'chapter',start_block:'b1',end_block:'b3',kind:'slow_down',max_wpm:120}.",
+            schema: || object(json!({"pid":pid(),"id":{"type":"string"},"chapter":{"type":"string"},"start_block":{"type":"string"},"end_block":{"type":"string"},"kind":{"type":"string","enum":["slow_down","build","pause_before_climax","note"]},"comment":{"type":"string"},"min_wpm":{"type":"number","minimum":0},"max_wpm":{"type":"number","minimum":0},"reference_block":{"type":"string"},"reference_take":{"type":"integer","minimum":1},"join_left":{"type":"string"},"join_right":{"type":"string"}}), &["pid","id","chapter","start_block","end_block","kind"]),
+            call: |args| send(Method::PUT, director_item(args, "tempo-marks", "id", "")?, body_without(args, &["pid"])),
+        },
+        Tool {
+            name: "project_director_tempo_mark_delete",
+            description: "Remove one tempo mark by ID. Read IDs with project_director_report. Example: {pid:'project',id:'slow-ending'}.",
+            schema: || object(json!({"pid":pid(),"id":{"type":"string"}}), &["pid","id"]),
+            call: |args| send(Method::DELETE, director_item(args, "tempo-marks", "id", "")?, json!({})),
+        },
+        Tool {
+            name: "project_director_issue_set",
+            description: "Record the listener's decision and remark on an individual signal in the relisten queue. Copy the issue fingerprint from project_director_report. On 409 refresh the analysis. This changes only queue state. Example: {pid:'project',id:'issue',status:'accepted',remark:'Deliberate pause',expected_fingerprint:'from-report'}.",
+            schema: || object(json!({"pid":pid(),"id":{"type":"string"},"status":{"type":"string","enum":["open","fix","accepted"]},"remark":{"type":"string"},"expected_fingerprint":{"type":"string"}}), &["pid","id","status","expected_fingerprint"]),
+            call: |args| send(Method::PUT, director_item(args, "issues", "id", "")?, body_without(args, &["pid","id"])),
+        },
+        Tool {
+            name: "project_director_baseline_get",
+            description: "Get a chapter's current revision and compare with its saved baseline. Shows changed blocks, unavailable reference audio, and compact uniform shifts. Example: {pid:'project',chapter:'chapter'}.",
+            schema: || object(json!({"pid":pid(),"chapter":{"type":"string"}}), &["pid","chapter"]),
+            call: |args| get(director_item(args, "chapters", "chapter", "/baseline")?),
+        },
+        Tool {
+            name: "project_director_baseline_set",
+            description: "Save one named control version of a chapter. Use revision from project_director_baseline_get as expected_revision; explicitly set replace:true to overwrite an existing baseline and allow_missing:true to include unvoiced or missing lines. Changes no active takes. Example: {pid:'project',chapter:'chapter',name:'First edit',expected_revision:5,allow_missing:true}.",
+            schema: || object(json!({"pid":pid(),"chapter":{"type":"string"},"name":{"type":"string"},"expected_revision":{"type":"integer","minimum":0},"replace":{"type":"boolean"},"allow_missing":{"type":"boolean"}}), &["pid","chapter","name","expected_revision"]),
+            call: |args| send(Method::PUT, director_item(args, "chapters", "chapter", "/baseline")?, body_without(args, &["pid","chapter"])),
+        },
         Tool {
             name: "projects_list",
             description: "The projects: Speech scripts (kind speech: name, blocks, ready) and Listening recordings (kind listening: name, duration, lines, speakers, transcribed), the newest first.",
@@ -182,6 +258,12 @@ pub(super) fn tools() -> Vec<Tool> {
             call: |args| post("/text/prepare".into(), args.clone()),
         },
         Tool {
+            name: "text_spell_numerals",
+            description: "Spell numbers, dates and degrees in editable blocks for Russian, English, Spanish, French, Portuguese and Chinese. Pass the user's locale, each block's effective language and engine. Results stay in request order; unsupported languages return null. The tool does not save or synthesize: use project_update for accepted changes.",
+            schema: || object(json!({ "locale": { "type": "string" }, "blocks": { "type": "array", "items": { "type": "object", "properties": { "text": { "type": "string" }, "lang": { "type": "string" }, "engine": { "type": "string" } }, "required": ["text", "lang", "engine"] } } }), &["locale", "blocks"]),
+            call: |args| post("/text/spell-numerals".into(), args.clone()),
+        },
+        Tool {
             name: "text_stress",
             description: "Stress marks and ё for a Russian text, with the homographs the model is unsure of and their variants.",
             schema: || object(json!({ "text": { "type": "string" }, "lang": { "type": "string" } }), &["text"]),
@@ -195,15 +277,15 @@ pub(super) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "dictionary_get",
-            description: "The global pronunciation dictionary: entries (word, regex or phonemes) with what to find, what to say and where they apply. A large dictionary comes in pages: total is how many entries there are, next where the following page starts (from) and more whether there is one - read every page before saving, since dictionary_set replaces the whole list.",
-            schema: || object(json!({ "from": { "type": "integer", "minimum": 0, "description": "the entry to start the page at: next of the previous page, 0 for the first" }, "limit": { "type": "integer", "minimum": 1, "description": "how many entries the page takes at most (it also stops at about 40 KB)" } }), &[]),
-            call: |_| get("/dictionary".into()),
+            description: "The global pronunciation dictionary: entries (word, regex or phonemes) with what to find, what to say and where they apply. Read all pages with the same rev before saving. If a page returns oversized, fetch that entry with entry_id and offset, then continue at next_offset; concatenate decoded data_base64 bytes and parse the JSON entry. Pass rev on every page and chunk. dictionary_set replaces the whole list.",
+            schema: || object(json!({ "from": { "type": "integer", "minimum": 0 }, "limit": { "type": "integer", "minimum": 1 }, "entry_id": { "type": "string", "description": "oversized.entry_id: retrieve one serialized entry in bounded chunks" }, "offset": { "type": "integer", "minimum": 0, "description": "0 initially; then next_offset from the previous chunk" }, "chunk_bytes": { "type": "integer", "minimum": 1, "maximum": 16384 }, "rev": { "type": "string", "description": "token from the first page; pass it to every page, chunk, and set" } }), &[]),
+            call: |args| get(dictionary_page_path("/dictionary".into(), args)),
         },
         Tool {
             name: "dictionary_set",
-            description: "Save the global pronunciation dictionary whole (every page of dictionary_get, as it gives them; each finds `find` and says `say`, kind word, regex or phonemes, with whole_word, case_sensitive, lang, voice, engine, enabled and review: approved when checked by ear, fix, or empty). A project's own entries are read and saved with project_dictionary_get and project_dictionary_set.",
-            schema: || object(json!({ "entries": { "type": "array", "items": { "type": "object" } } }), &["entries"]),
-            call: |args| send(Method::PUT, "/dictionary".into(), json!({ "entries": args.get("entries").cloned().unwrap_or(Value::Array(Vec::new())) })),
+            description: "Save the global pronunciation dictionary whole (every page of dictionary_get, as it gives them; each finds `find` and says `say`, kind word, regex or phonemes, with whole_word, case_sensitive, lang, voice, engine, enabled and review: approved when checked by ear, fix, or empty). A project's own entries are read and saved with project_dictionary_get and project_dictionary_set. Pass the rev the pages were read at: the studio refuses the save with project_changed when the dictionary was saved since.",
+            schema: || object(json!({ "entries": { "type": "array", "items": { "type": "object" } }, "rev": { "type": "string", "description": "the token the pages were read at (the rev of dictionary_get): the studio refuses the save when the dictionary was saved since" } }), &["entries"]),
+            call: |args| send(Method::PUT, with_rev("/dictionary".into(), args), body_without(args, &["rev"])),
         },
         Tool {
             name: "dictionary_import",

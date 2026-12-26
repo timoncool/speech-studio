@@ -1,8 +1,8 @@
 //! Audio8 TTS (arktts DualAR) on the audio.cpp server: a compact multilingual voice that clones zero-shot from a
-//! reference and its transcript, answered whole at 44.1 kHz mono. The server reads the standalone GGUF
+//! reference and its transcript, streamed at 44.1 kHz mono. The server reads the standalone GGUF
 //! (`Audio8-TTS-Realistic-Air-Q8_0.gguf`) in place, on the build of the voicing device (`tts_backend`); dropping the
-//! model frees its memory there. At the Rust layer it behaves like Higgs — clone voice, options, a piece callback —
-//! though the callback comes once with the finished phrase; only the engine id and the model file differ.
+//! model frees its memory there. At the Rust layer it behaves like Higgs — clone-or-own-voice, options, streaming — so
+//! the dispatch in `tts_host` reuses the Higgs path; only the engine id and the model file differ.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,10 +10,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use acpp_server::asset::Build;
-use acpp_server::{Backend, Server};
+use acpp_server::{AcppError, Backend, Flow, Server, SpeechRequest, VoiceRef};
 use serde_json::{Map, Value};
 
-pub use speech_engines::audio8::*;
+/// The folder of the weights inside the models root.
+pub const DIR: &str = "audio8";
+pub const ENGINE: &str = "audio8";
+/// The single GGUF the server reads (the Realistic-Air package, q8_0).
+pub const GGUF: &str = "Audio8-TTS-Realistic-Air-Q8_0.gguf";
 
 /// The model ends every phrase with one codec frame (2048 samples at 44.1 kHz) that is not speech: after the voice
 /// has died away it holds a burst, heard as a click at the end of the take.
@@ -24,10 +28,28 @@ const CODEC_RATE: usize = 44_100;
 fn spoken(len: usize, rate: u32) -> usize {
     len.saturating_sub(TERMINAL_FRAME * rate as usize / CODEC_RATE)
 }
-/// The longest wait for the next piece of a phrase; the first one also waits for the model to load.
-const SPEECH_STALL: Duration = Duration::from_secs(120);
+const PHRASE_TIMEOUT: Duration = Duration::from_secs(360);
 /// How many times a phrase the engine dropped is asked again.
 const ATTEMPTS: usize = 3;
+const STREAM_OPTION: &str = "stream_chunk_frames";
+const FRAMES_PER_PIECE: u32 = 8;
+
+enum SpeechEvent {
+    Audio(Vec<f32>),
+    Done(Result<(), String>),
+}
+
+pub fn dir(models_root: &Path) -> PathBuf {
+    models_root.join(DIR)
+}
+
+pub fn gguf(models_root: &Path) -> PathBuf {
+    dir(models_root).join(GGUF)
+}
+
+pub fn installed(models_root: &Path) -> bool {
+    gguf(models_root).is_file()
+}
 
 /// Audio8 TTS on the audio.cpp server; dropping it frees its memory there.
 pub struct Model {
@@ -35,6 +57,8 @@ pub struct Model {
     repo_root: PathBuf,
     rate: u32,
     build: Build,
+    base: String,
+    streams_codec_frames: bool,
     /// The token of the phrase in flight: a cancelled phrase keeps its own token, so a later phrase cannot clear it.
     cancel: std::sync::Mutex<Arc<AtomicBool>>,
 }
@@ -49,7 +73,18 @@ impl Model {
         let build = crate::engines::acpp::build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
         let server = crate::engines::acpp::server(repo_root, models_root, build, crate::engines::acpp::AUDIO8)?;
         let rate = server.speech_rate(crate::engines::acpp::AUDIO8).map_err(|e| crate::engines::acpp::localize(&e))?;
-        Ok(Model { server, repo_root: repo_root.to_path_buf(), rate, build, cancel: std::sync::Mutex::new(Arc::new(AtomicBool::new(false))) })
+        let base = crate::engines::acpp::loopback_base(&server)?;
+        let _gate = crate::engines::acpp::one_at_a_time(crate::engines::acpp::backend_key(build.backend()));
+        let models: Value = reqwest::blocking::Client::builder().no_proxy().timeout(Duration::from_secs(10)).build()
+            .and_then(|client| client.get(format!("{base}/v1/models?include_params=true")).send())
+            .and_then(reqwest::blocking::Response::error_for_status)
+            .and_then(reqwest::blocking::Response::json)
+            .map_err(|e| format!("audiocpp_server model options: {e}"))?;
+        let streams_codec_frames = supports_codec_stream(&models)?;
+        if !streams_codec_frames {
+            tracing::info!("Audio8 serves complete WAV phrases on this audio.cpp build");
+        }
+        Ok(Model { server, repo_root: repo_root.to_path_buf(), rate, build, base, streams_codec_frames, cancel: std::sync::Mutex::new(Arc::new(AtomicBool::new(false))) })
     }
 
     pub fn backend(&self) -> Backend {
@@ -66,125 +101,106 @@ impl Model {
         token.store(true, Ordering::SeqCst);
     }
 
-    /// One phrase, the whole audio in the answer and handed to `piece` once it is ready. With a reference WAV and
-    /// its transcript the model clones that voice. A phrase the engine dropped is asked once more, as a restart would
-    /// only reload the same weights.
-    ///
-    /// The engine's own client asks for an SSE stream, which this build of Audio8 never answers — it drops the
-    /// connection before the first piece. The same endpoint answers the whole phrase as a WAV without that request, so
-    /// the phrase is asked that way.
-    pub fn speak(&self, text: &str, lang: &str, reference: Option<&Path>, reference_text: Option<&str>, options: Map<String, Value>, piece: &mut dyn FnMut(&[f32])) -> Result<Vec<f32>, String> {
-        // The engine's own-voice path of this package drops the connection before its first piece, every time: the
-        // window is told what to do instead of being made to wait for attempts that cannot end otherwise.
-        if reference.is_none() {
-            return Err(t!("render-audio8-needs-voice"));
-        }
-        // A token of this phrase: a cancelled phrase keeps its own, so a phrase started beside it cannot clear it.
+    /// Synthesize a phrase from a voice reference and deliver its audio as it arrives.
+    pub fn speak(&self, text: &str, lang: &str, reference: Option<&Path>, reference_text: Option<&str>, mut options: Map<String, Value>, piece: &mut dyn FnMut(&[f32])) -> Result<Vec<f32>, String> {
+        let reference = reference.ok_or_else(|| t!("render-audio8-needs-voice"))?;
         let token = Arc::new(AtomicBool::new(false));
         *self.cancel.lock().unwrap_or_else(|p| p.into_inner()) = token.clone();
-        let prepared = reference.map(|r| crate::engines::acpp::prepared_reference(&crate::engines::acpp::reference_cache(&self.repo_root), r)).transpose()?;
-        let mut body = serde_json::json!({
-            "model": crate::engines::acpp::AUDIO8,
-            "input": text,
-            "response_format": "wav",
-        });
-        if let Some(prepared) = &prepared {
-            body["voice_ref"] = serde_json::json!({ "type": "path", "path": prepared.to_string_lossy() });
-        }
-        if let Some(told) = reference_text.filter(|t| !t.trim().is_empty()) {
-            body["reference_text"] = serde_json::json!(told);
-        }
-        if let Some(lang) = Some(lang).filter(|l| !l.is_empty() && *l != "auto") {
-            body["language"] = serde_json::json!(lang);
-        }
-        if !options.is_empty() {
-            body["options"] = Value::Object(options);
-        }
-        let url = format!("{}/v1/audio/speech", self.base()?);
-        // The blocking request cannot be aborted, but the phrase can stop waiting for it: the request runs in its own
-        // thread, which also holds the audio.cpp gate until it ends, and the caller is woken by a cancel within 100 ms.
+        let prepared = crate::engines::acpp::prepared_reference(&crate::engines::acpp::reference_cache(&self.repo_root), reference)?;
+        let reference_text = reference_text.filter(|text| !text.trim().is_empty());
+        let language = Some(lang).filter(|lang| !lang.is_empty() && *lang != "auto");
+        options.remove("allow_incomplete_generation");
+        let mut request = SpeechRequest {
+            model: crate::engines::acpp::AUDIO8.to_string(), input: text.to_string(),
+            voice_ref: Some(VoiceRef::Path(prepared.clone())), reference_text: reference_text.map(str::to_string),
+            language: language.map(str::to_string), options, stall: PHRASE_TIMEOUT,
+        };
+        let url = format!("{}/v1/audio/speech", self.base);
+        let streaming = self.streams_codec_frames;
         let cancel = token.clone();
         let build_key = crate::engines::acpp::backend_key(self.build.backend()).to_string();
         let server = self.server.clone();
         let rate = self.rate;
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _speaking = match crate::engines::acpp::one_at_a_time_or_cancel(&build_key, &cancel) {
-                Ok(guard) => guard,
-                Err(e) => {
-                    let _ = tx.send(Err(e));
-                    return;
+            let result = (|| {
+                let _speaking = crate::engines::acpp::one_at_a_time_or_cancel(&build_key, &cancel)?;
+                if streaming {
+                    request.options.insert(STREAM_OPTION.into(), Value::from(FRAMES_PER_PIECE));
+                    let mut emit = |samples: &[f32]| {
+                        if tx.send(SpeechEvent::Audio(samples.to_vec())).is_ok() { Flow::Continue } else { Flow::Stop }
+                    };
+                    Self::ask_stream(&server, &request, &cancel, &mut emit)?;
+                } else {
+                    let mut body = serde_json::json!({
+                        "model": request.model, "input": request.input, "response_format": "wav",
+                        "voice_ref": { "type": "path", "path": prepared.to_string_lossy() }, "options": request.options,
+                    });
+                    if let Some(reference_text) = request.reference_text { body["reference_text"] = reference_text.into(); }
+                    if let Some(language) = request.language { body["language"] = language.into(); }
+                    let mut samples = Self::ask_wav(&server, &url, &body, &cancel)?;
+                    samples.truncate(spoken(samples.len(), rate));
+                    let _ = tx.send(SpeechEvent::Audio(samples));
                 }
-            };
-            let client = match reqwest::blocking::Client::builder().no_proxy().timeout(SPEECH_STALL * ATTEMPTS as u32).build() {
-                Ok(client) => client,
-                Err(e) => {
-                    let _ = tx.send(Err(format!("HTTP client: {e}")));
-                    return;
-                }
-            };
-            let mut attempt = 0;
-            loop {
-                if cancel.load(Ordering::SeqCst) {
-                    let _ = tx.send(Err(crate::jobs::CANCELLED.to_string()));
-                    return;
-                }
-                attempt += 1;
-                match Self::ask(&client, &url, &body) {
-                    Ok(samples) => {
-                        if cancel.load(Ordering::SeqCst) {
-                            let _ = tx.send(Err(crate::jobs::CANCELLED.to_string()));
-                            return;
-                        }
-                        let ready = spoken(samples.len(), rate);
-                        let _ = tx.send(Ok(samples[..ready].to_vec()));
-                        return;
-                    }
-                    Err(e) => {
-                        if cancel.load(Ordering::SeqCst) {
-                            let _ = tx.send(Err(crate::jobs::CANCELLED.to_string()));
-                            return;
-                        }
-                        tracing::warn!("audiocpp_server dropped the phrase ({e}); attempt {attempt} of {ATTEMPTS}");
-                        // A server that ended takes the phrase with it: its next request starts it again.
-                        if attempt >= ATTEMPTS || server.check_alive().is_err() {
-                            let _ = tx.send(Err(e));
-                            return;
-                        }
-                    }
-                }
-            }
+                Ok(())
+            })();
+            let _ = tx.send(SpeechEvent::Done(result));
         });
+        let mut all = Vec::new();
         loop {
-            match rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(result) => {
-                    if token.load(Ordering::SeqCst) {
-                        return Err(crate::jobs::CANCELLED.to_string());
-                    }
-                    if let Ok(samples) = &result {
-                        piece(samples);
-                    }
-                    return result;
+            let event = rx.recv_timeout(Duration::from_millis(100));
+            if token.load(Ordering::SeqCst) {
+                return Err(crate::jobs::CANCELLED.to_string());
+            }
+            match event {
+                Ok(SpeechEvent::Audio(samples)) => {
+                    piece(&samples);
+                    all.extend(samples);
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    if token.load(Ordering::SeqCst) {
-                        return Err(crate::jobs::CANCELLED.to_string());
-                    }
-                }
+                Ok(SpeechEvent::Done(result)) => return result.map(|()| all),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err(t!("render-synth-thread-ended")),
             }
         }
     }
 
-    /// The server's address, from the port its config file carries (the client keeps it to itself).
-    fn base(&self) -> Result<String, String> {
-        let path = self.server.config().config_path();
-        let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let port = serde_json::from_str::<Value>(&text)
-            .ok()
-            .and_then(|v| v.get("port").and_then(Value::as_u64))
-            .ok_or_else(|| format!("{}: no port", path.display()))?;
-        Ok(format!("http://127.0.0.1:{port}"))
+    fn ask_stream(server: &Server, request: &SpeechRequest, cancel: &AtomicBool, emit: &mut dyn FnMut(&[f32]) -> Flow) -> Result<(), String> {
+        let mut attempt = 1;
+        loop {
+            if cancel.load(Ordering::SeqCst) {
+                return Err(crate::jobs::CANCELLED.to_string());
+            }
+            let mut emitted = false;
+            let result = server.speech_stream(request, cancel, &mut |samples| {
+                emitted |= !samples.is_empty();
+                emit(samples)
+            });
+            match result {
+                Ok(_) => return Ok(()),
+                Err(AcppError::Io(ref error)) if !emitted && attempt < ATTEMPTS && !cancel.load(Ordering::SeqCst) && server.check_alive().is_ok() => {
+                    tracing::warn!("audiocpp_server dropped the Audio8 stream before its first piece ({error}); attempt {attempt} of {ATTEMPTS}");
+                }
+                Err(error) => return Err(crate::engines::acpp::localize(&error)),
+            }
+            attempt += 1;
+        }
+    }
+
+    fn ask_wav(server: &Server, url: &str, body: &Value, cancel: &AtomicBool) -> Result<Vec<f32>, String> {
+        let client = reqwest::blocking::Client::builder().no_proxy().timeout(PHRASE_TIMEOUT).build()
+            .map_err(|e| format!("HTTP client: {e}"))?;
+        let mut attempt = 1;
+        loop {
+            if cancel.load(Ordering::SeqCst) {
+                return Err(crate::jobs::CANCELLED.to_string());
+            }
+            match Self::ask(&client, url, body) {
+                Ok(samples) => return Ok(samples),
+                Err(e) if attempt >= ATTEMPTS || server.check_alive().is_err() => return Err(e),
+                Err(e) => tracing::warn!("audiocpp_server Audio8 WAV request failed ({e}); attempt {attempt} of {ATTEMPTS}"),
+            }
+            attempt += 1;
+        }
     }
 
     /// One request for the whole phrase: the WAV the server answers, as mono samples in the model's own rate.
@@ -202,6 +218,13 @@ impl Model {
     }
 }
 
+fn supports_codec_stream(models: &Value) -> Result<bool, String> {
+    let audio8 = models.get("data").and_then(Value::as_array)
+        .and_then(|entries| entries.iter().find(|entry| entry["id"] == crate::engines::acpp::AUDIO8))
+        .ok_or_else(|| "audiocpp_server did not list the configured Audio8 model".to_string())?;
+    Ok(audio8["params"].as_array().is_some_and(|params| params.iter().any(|entry| entry["name"] == STREAM_OPTION)))
+}
+
 impl Drop for Model {
     fn drop(&mut self) {
         // A detached worker can still hold the gate of this build: unloading on this thread would block the TTS host, so
@@ -213,6 +236,18 @@ impl Drop for Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codec_streaming_uses_the_configured_audio8_models_options() {
+        let mut models = serde_json::json!({"data": [
+            {"id": "another-voice", "params": [{"name": STREAM_OPTION}]},
+            {"id": "audio8", "params": [{"name": "language"}]},
+        ]});
+        assert!(!supports_codec_stream(&models).unwrap());
+        models["data"][1]["params"][0]["name"] = STREAM_OPTION.into();
+        assert!(supports_codec_stream(&models).unwrap());
+        assert!(supports_codec_stream(&serde_json::json!({"data": []})).is_err());
+    }
 
     #[test]
     fn the_gguf_lives_under_the_audio8_folder() {

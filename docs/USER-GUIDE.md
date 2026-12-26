@@ -10,21 +10,25 @@ a voice, export the result.
    give the project a name and pick how it is split:
    - «По абзацам» (by paragraphs) — a long paragraph is cut at sentences into blocks of about
      400 characters;
-   - «Каждая строка — клип» (each line is a clip) — one block per non-empty line.
+   - «Абзац — один блок» (one block per paragraph) — a paragraph between blank lines stays whole,
+     which is what a book whose paragraphs are scenes wants;
+   - «Каждая строка — клип» (each line is a clip) — one block per non-empty line;
+   - «По маркерам глав» (by chapter marks) — a line starting with `#` opens a chapter named by the
+     rest of the line, a line of `---` an unnamed one.
 
    To start from files instead, the **Files** tab takes one or several text files (each file becomes
-   a block; several files also voice as separate projects), and the **Book** tab opens a book —
+   a chapter; several files also voice as separate projects), and the **Book** tab opens a book —
    EPUB, FB2, PDF, DOCX, HTML, Markdown or TXT — and shows its chapters before import: choose the
    chapters to voice, correct their titles and give the book one narrator voice.
 
-   A text pasted here becomes one chapter. Chapters come from the **Book** tab, which reads the
-   book's headings (a line such as `Глава 1`) and shows them before import.
+   A text pasted here becomes one chapter unless «По маркерам глав» opens several; in the **Book**
+   tab the chapters come from the book's own headings (a line such as `Глава 1`).
 2. **Give the project a voice.** Choose the engine in «Настройки проекта» / Project settings. The
    narrator voice is set in **Cast → Voice of the project** (the Cast panel of the open project; a
    new project can also take a default voice when it is created), and **Project settings → Voices by
-   language** sets a voice for one language of a multilingual book. With a cloning engine the
-   reference transcript matters: transcribe it once («Распознать текст рефа») — the clone then reads
-   the words of the book, not a guess at them.
+   language** sets a voice for one language of a multilingual book; a voice of your own is cloned in
+   the voice library. With a cloning engine the reference transcript matters: transcribe it once
+   («Распознать текст рефа») — the clone then reads the words of the book, not a guess at them.
 3. **Listen to a block before voicing the book.** Open a block, press «Синтез» and check the engine,
    voice, pauses and rate. «Подготовка текста» shows what the engine will actually read, including
    the stress the app places and the pauses written in the text (`[pause 2s]`, `sil<[300]>`).
@@ -32,9 +36,8 @@ a voice, export the result.
    or is out of date is shown on the block. If one project becomes too heavy to edit, make several
    projects up front, one per part, and voice each on its own.
 5. **Export.** «Экспорт» → format (wav/mp3/flac), quality, and «Частями» for a long voicing:
-   a part per chapter or per N minutes/hours. The dialog lists every finished file with its own save
-   action; the whole set is in the project's `exports/` folder. For «каждый блок — клип» the
-   dialog also saves all the clips to one folder.
+   a part per chapter or per 1–10 hours. The dialog shows every finished file — and «Сохранить все
+   файлы в папку» saves them together, with subtitles when they were asked for.
 
 ### How long a book takes
 

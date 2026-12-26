@@ -281,6 +281,10 @@ impl JobCtl {
         self.cancel.load(Ordering::SeqCst)
     }
 
+    pub(crate) fn cancellation_flag(&self) -> &AtomicBool {
+        &self.cancel
+    }
+
     /// Взвести отмену и убить дочерние процессы джобы.
     fn request_cancel(&self) {
         self.cancel.store(true, Ordering::SeqCst);
@@ -451,6 +455,15 @@ fn child_hook(pid: u32, alive: bool) {
     } else {
         set.remove(&pid);
     }
+}
+
+pub(crate) fn track_child(pid: u32) -> impl Drop {
+    struct Tracked(u32);
+    impl Drop for Tracked {
+        fn drop(&mut self) { child_hook(self.0, false); }
+    }
+    child_hook(pid, true);
+    Tracked(pid)
 }
 
 fn carry_current() -> Box<dyn FnOnce() -> Box<dyn std::any::Any> + Send> {
@@ -962,38 +975,39 @@ mod tests {
         until_status(&q, &id, "cancelled").await;
     }
 
+    #[test]
+    fn tracked_child_fixture() {
+        if let Some(path) = std::env::var_os("SPEECH_STUDIO_TEST_CHILD_READY") {
+            std::fs::write(path, b"ready").unwrap();
+            std::thread::sleep(Duration::from_secs(60));
+        }
+    }
+
     #[tokio::test]
     async fn cancel_kills_tracked_child_process() {
         let q = JobQueue::new();
+        let temp = tempfile::tempdir().unwrap();
+        let ready = temp.path().join("started");
+        let marker = ready.clone();
         let id = q
             .enqueue(
                 JobMeta::new(JobKind::Render, Some("p1")),
-                Box::new(|p: ProgressFn| {
+                Box::new(move |p: ProgressFn| {
                     p(json!({ "stage": "separate" }));
-                    let mut cmd = if cfg!(windows) {
-                        let mut c = std::process::Command::new("ping");
-                        c.args(["-n", "60", "127.0.0.1"]);
-                        c
-                    } else {
-                        let mut c = std::process::Command::new("sleep");
-                        c.arg("60");
-                        c
-                    };
-                    let _ = dub_core::proc::output(&mut cmd);
+                    let mut cmd = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+                    cmd.args(["--exact", "jobs::tests::tracked_child_fixture"]).env("SPEECH_STUDIO_TEST_CHILD_READY", marker);
+                    dub_core::proc::output(&mut cmd).map_err(|e| e.to_string())?;
                     check_cancelled()?;
                     Ok(json!("процесс не убит"))
                 }),
             )
             .await
             .unwrap();
-        for _ in 0..500 {
-            let s = q.snapshot(&id).await.unwrap();
-            if s["stage"] == "separate" {
-                break;
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while !ready.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        tokio::time::sleep(Duration::from_millis(300)).await; // процесс успел стартовать и попасть в учёт
+        }).await.expect("tracked child did not start");
         let t0 = Instant::now();
         q.cancel(&id).await.unwrap();
         until_status(&q, &id, "cancelled").await;

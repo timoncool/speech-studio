@@ -140,6 +140,36 @@ fn composite(kind: &'static str) -> Result<Call, String> {
     })
 }
 
+/// The path with the `rev` a paged read or its save names: the project's revision number, or the global dictionary's
+/// content token. Absent — the path as it was, so a reader that does not page stays as it was.
+fn with_rev(path: String, args: &Value) -> String {
+    match args.get("rev") {
+        Some(Value::Number(rev)) => rev.as_u64().map(|rev| format!("{path}?rev={rev}")).unwrap_or(path),
+        Some(Value::String(rev)) if !rev.is_empty() => format!("{path}?rev={rev}"),
+        _ => path,
+    }
+}
+
+pub(super) fn dictionary_page_path(path: String, args: &Value) -> String {
+    let (from, limit) = if args.get("entry_id").is_some() {
+        (given(args, "from"), given(args, "limit"))
+    } else {
+        (
+            given(args, "from").or_else(|| Some("0".into())),
+            given(args, "limit").or_else(|| Some("200".into())),
+        )
+    };
+    let query = query(&[
+        ("from", from),
+        ("limit", limit),
+        ("entry_id", given(args, "entry_id")),
+        ("offset", given(args, "offset")),
+        ("chunk_bytes", given(args, "chunk_bytes")),
+        ("rev", given(args, "rev")),
+    ]);
+    format!("{path}{query}")
+}
+
 /// A one-call tool run from elsewhere in the studio (the OpenAI-compatible routes), waited for until `until`.
 pub(crate) async fn one_call(name: &str, args: &Value, until: std::time::Instant) -> Result<Value, String> {
     atomic::run_until(name, args, until).await
@@ -281,7 +311,7 @@ async fn keep_file(name: &str, asked: &str, response: Response) -> Result<Value,
 async fn read_stream(name: &str, call: Call, seconds: u64) -> Result<Value, String> {
     let response = respond(call).await?;
     if !response.status().is_success() {
-        return Err(reply_text(&reply_of(response).await?));
+        return Err(reply_text(&reply_of(response, REPLY_LIMIT).await?));
     }
     let until = tokio::time::Instant::now() + Duration::from_secs(seconds);
     let mut body = response.into_body().into_data_stream();
@@ -429,7 +459,7 @@ async fn run_tool(tool: &'static Tool, args: &Value, caller: Caller) -> Result<A
                 journal_call(name, &target, None);
                 return Ok(Answer::Json(file));
             }
-            let reply = reply_of(response).await?;
+            let reply = reply_of(response, reply_limit(&asked)).await?;
             if !reply.status.is_success() {
                 return Err(reply_text(&reply));
             }
@@ -446,7 +476,7 @@ async fn run_tool(tool: &'static Tool, args: &Value, caller: Caller) -> Result<A
                 match serde_json::from_str::<Value>(&text) {
                     Ok(value) => {
                         journal_call(name, &target, Some(&value));
-                        Answer::Json(shape(name, args, redact(value)))
+                        Answer::Json(shape(name, args, redact(value), reply.project_rev, reply.dictionary_rev.clone()))
                     }
                     Err(_) => {
                         journal_call(name, &target, None);

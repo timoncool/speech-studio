@@ -5,10 +5,11 @@ mod library;
 mod profiles;
 pub(crate) mod record;
 pub(crate) mod ref_pick;
+mod ref_selection;
 mod reference;
 mod transfer;
 
-pub(crate) use library::{audio_path, rename};
+pub(crate) use library::{audio_path, check_name, rename};
 pub(crate) use reference::prepare_reference;
 
 pub(crate) use jobs::{ensure_words, transcribe_in, VoicePaths};
@@ -21,8 +22,8 @@ pub(crate) use library::{
 pub(crate) mod http {
     pub(crate) use super::api::{
         clean, delete, denoise, design, design_keep, design_sample, enqueue, export, export_zip, import, import_zip_mapped,
-        import_zip_route, level, list, listing, photo, ref_apply, ref_candidates, rename, restore, sample, set_card, set_photo, set_transcript,
-        transcribe, transfer, transfer_keep, transfer_sample,
+        import_zip_route, level, list, listing, photo, ref_apply, ref_candidates, ref_keep, ref_select, rename, restore, transfer, transfer_keep, transfer_sample, sample, set_card, set_photo, set_transcript,
+        transcribe,
     };
 }
 
