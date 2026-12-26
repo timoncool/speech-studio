@@ -15,6 +15,7 @@ mod jobs;
 mod listening;
 mod model_storage;
 mod mcp;
+mod performance;
 mod platform;
 mod setup;
 mod speech;

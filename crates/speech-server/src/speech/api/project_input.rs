@@ -139,29 +139,58 @@ pub async fn create(State(st): State<AppState>, Json(body): Json<Value>) -> Resp
     }
 }
 
-/// POST /projects/{pid}/text {text, split?, narrator?} — заменить весь текст проекта (пустой текст очищает проект): блоки
-/// старого текста убираются, имя, настройки, роли и метаданные книги остаются; дубли убранных блоков остаются на диске.
+/// POST /projects/{pid}/text {text, files?, split?, narrator?, name?} — заменить главы и при желании имя.
+/// Пустой текст без файлов очищает главы; дубли убранных блоков остаются на диске.
 pub async fn replace_text(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(body): Json<Value>) -> Response {
     if !sp::is_pid(&pid) {
         return refuse(StatusCode::BAD_REQUEST, "bad_request", format!("bad project id {pid}"));
     }
-    let Some(text) = body.get("text").and_then(Value::as_str) else {
-        return refuse(StatusCode::BAD_REQUEST, "bad_project", t!("speech-text-required"));
-    };
-    let text = text.to_string();
-    let split = body.get("split").and_then(Value::as_str).unwrap_or("paragraphs").to_string();
-    if !["paragraphs", "blank", "lines"].contains(&split.as_str()) {
-        return refuse(StatusCode::BAD_REQUEST, "bad_project", t!("speech-split-unknown", split = split.clone()));
-    }
-    let given_narrator = body.get("narrator").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
     let p = paths(&st);
     let res = joined(tokio::task::spawn_blocking(crate::app::carry(move || -> Result<Value, String> {
-        // Замена идёт под общим замком правок проекта: иначе фоновая задача успела бы сохранить свой старый снимок
-        // поверх нового текста. Имя рассказчика — названное вызывающим или студийное: первый говорящий в диалоге —
-        // персонаж, а не рассказчик.
+        let text = body.get("text").and_then(Value::as_str).ok_or_else(|| t!("speech-text-required"))?;
+        let split = match body.get("split") {
+            None => "paragraphs",
+            Some(Value::String(mode)) => mode.as_str(),
+            Some(other) => return Err(t!("speech-split-unknown", split = other.to_string())),
+        };
+        if !matches!(split, "paragraphs" | "blank" | "lines" | "markers") {
+            return Err(t!("speech-split-unknown", split = split.to_string()));
+        }
+        let optional_name = |field: &str| match body.get(field) {
+            None => Ok(None),
+            Some(Value::String(value)) => Ok(Some(value.trim()).filter(|s| !s.is_empty())),
+            Some(_) => Err(format!("{field} must be a string")),
+        };
+        let name = optional_name("name")?;
+        let narrator = optional_name("narrator")?.map(str::to_string).unwrap_or_else(|| t!("speech-narrator"));
+        let files = body.get("files");
+        let chapters = if let Some(files) = files {
+            if !text.is_empty() || split == "markers" {
+                return Err("files require empty text and split paragraphs, blank or lines".into());
+            }
+            let files = files.as_array().filter(|a| !a.is_empty()).ok_or("files must be a non-empty array")?;
+            let mut scripts = Vec::with_capacity(files.len());
+            for (index, file) in files.iter().enumerate() {
+                let (Some(title), Some(content)) = (file.get("name").and_then(Value::as_str), file.get("text").and_then(Value::as_str)) else {
+                    return Err(format!("files[{index}] must have string fields name and text"));
+                };
+                scripts.push((title.to_string(), content.to_string()));
+            }
+            sp::from_files_split(name.unwrap_or(""), &scripts, &narrator, split).chapters
+        } else {
+            sp::chapters_from_text(text, split, &narrator)
+        };
+        let needs_blocks = files.is_some() || (split == "markers" && !text.is_empty());
+        if needs_blocks && chapters.iter().all(|c| c.blocks.is_empty()) {
+            return Err("no text blocks in files or marked text".into());
+        }
+
+        // edit записывает проект при любом результате замыкания, поэтому все отказы должны произойти до него.
         crate::speech::edit(&p.workspace, &pid, |project| {
-            let narrator = given_narrator.clone().unwrap_or_else(|| t!("speech-narrator"));
-            project.chapters = sp::chapters_from_text(&text, &split, &narrator);
+            if let Some(name) = name {
+                project.name = name.to_string();
+            }
+            project.chapters = chapters;
             shown(&p, project)
         })
     }))
@@ -172,6 +201,10 @@ pub async fn replace_text(State(st): State<AppState>, AxPath(pid): AxPath<String
         Err(r) => r,
     }
 }
+
+#[cfg(test)]
+#[path = "project_input_tests.rs"]
+mod project_input_tests;
 
 /// POST /projects/from-subtitles (multipart `file`, `name`) — проект по таймкодам из SRT, VTT или ASS.
 pub async fn from_subtitles(State(st): State<AppState>, mut multipart: axum::extract::Multipart) -> Response {
