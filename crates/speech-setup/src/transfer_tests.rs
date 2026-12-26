@@ -68,6 +68,362 @@ fn recovered(root: &Path) {
     }
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod direct_tcpp {
+    use super::*;
+    use std::io::{Cursor, Write};
+
+    fn zip_bundle(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for &(name, bytes) in entries {
+            writer.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    const CPU: &str = "transcribe-engine-cpu";
+    const BUNDLE: &[(&str, &[u8])] = &[("transcribe.dll", b"new"), ("transcribe-ggml.dll", b"ggml")];
+
+    struct Upgrade {
+        tmp: tempfile::TempDir,
+        old: FileSpec,
+        dll: PathBuf,
+        record: PathBuf,
+        zip: FileSpec,
+        archive_record: PathBuf,
+        all: Vec<Component>,
+    }
+
+    impl Upgrade {
+        fn new(id: &'static str, entries: &[(&str, &[u8])]) -> Self {
+            let (parts, suffix) = match id {
+                CPU => (platform::TRANSCRIBE_ENGINE_CPU, "-cpu"),
+                "transcribe-engine" => (platform::TRANSCRIBE_ENGINE, ""),
+                "transcribe-engine-vulkan" => (platform::TRANSCRIBE_ENGINE_VULKAN, "-vulkan"),
+                _ => panic!("unexpected backend"),
+            };
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            let mut old = spec(format!("models/{id}/transcribe_engine.dll").leak(), b"old", Extract::None);
+            old.url = format!("https://github.com/timoncool/transcribe.cpp/releases/download/engine-0.1.4/transcribe_engine{suffix}.dll").leak();
+            let dll = root.join(old.dest_rel);
+            let record = record_path(root, &old);
+            write(&dll, b"old");
+            write_record(root, &old, std::slice::from_ref(&dll)).unwrap();
+            let data = zip_bundle(entries);
+            let mut zip = spec(parts.files[0].dest_rel, &data, Extract::Flat);
+            zip.url = parts.files[0].url;
+            let archive_record = record_path(root, &zip);
+            assert!(!archive_record.exists());
+            cached(root, &zip, &data);
+            let mut markers = parts.markers.to_vec();
+            markers[0].expect = 3;
+            let all = vec![component(id, vec![zip.clone()], markers.leak())];
+            Self { tmp, old, dll, record, zip, archive_record, all }
+        }
+
+        fn fetch(&self, cancel: &dyn Fn() -> bool, progress: &ProgressCb) -> Result<(), DlError> {
+            let root = self.tmp.path();
+            let result = installation::fetch((root, &self.zip, &self.old, 3), &self.all,
+                &[self.all[0].id.into()], cancel, progress, no_neighbor, |_| {});
+            recovered(root);
+            result
+        }
+
+        fn installed(&self) {
+            let root = self.tmp.path();
+            assert!(archive_installed(root, &self.zip));
+            assert!(!part_path(root, &self.zip).exists());
+            assert!(!done_manifest_path(&part_path(root, &self.zip)).exists());
+            let receipt: Value = serde_json::from_slice(&fs::read(&self.archive_record).unwrap()).unwrap();
+            assert_eq!(receipt["archive"], self.zip.dest_rel);
+            assert_eq!(receipt["url"], self.zip.url);
+            assert_eq!(receipt["sha256"], self.zip.sha256);
+            assert_eq!(receipt["files"].as_array().unwrap().len(), 2);
+            assert_eq!(receipt["digests"].as_object().unwrap().len(), 2);
+            for &(name, bytes) in BUNDLE {
+                let path = self.dll.with_file_name(name);
+                assert_eq!(fs::read(&path).unwrap(), bytes);
+                let rel = path.strip_prefix(root).unwrap().to_str().unwrap().replace('\\', "/");
+                assert_eq!(receipt["digests"][&rel], sha256_file(&path, &|| false).unwrap().unwrap());
+            }
+        }
+
+        fn not_published(&self) {
+            assert!(!self.archive_record.exists());
+            assert!(part_path(self.tmp.path(), &self.zip).exists());
+            for &(name, _) in BUNDLE {
+                assert!(!self.dll.with_file_name(name).exists());
+            }
+        }
+    }
+
+    #[test]
+    fn direct_dll_is_not_a_previous_archive_member() {
+        for id in [CPU, "transcribe-engine-vulkan", "transcribe-engine"] {
+            let u = Upgrade::new(id, BUNDLE);
+            let root = u.tmp.path();
+            let neighbor = root.join(if id == CPU { "models/transcribe-engine" } else { "models/transcribe-engine-cpu" });
+            let active = neighbor.join("transcribe_engine.dll");
+            let notes = u.dll.with_file_name("other.dll");
+            write(&active, b"active");
+            write(&notes, b"user");
+            let old_record = fs::read(&u.record).unwrap();
+            u.fetch(&|| false, &|_| {}).unwrap();
+            u.installed();
+            assert!(!u.dll.exists());
+            assert!(!u.record.exists());
+            u.fetch(&|| false, &|_| {}).unwrap();
+            assert!(!u.dll.exists());
+            assert!(!u.record.exists());
+            write(&u.dll, b"old");
+            write(&u.record, &old_record);
+            u.fetch(&|| false, &|_| {}).unwrap();
+            u.installed();
+            assert_eq!(fs::read(&u.dll).unwrap(), b"old");
+            assert_eq!(fs::read(&u.record).unwrap(), old_record);
+            assert_eq!(fs::read(active).unwrap(), b"active");
+            assert_eq!(fs::read(notes).unwrap(), b"user");
+        }
+    }
+
+    #[test]
+    fn unproven_direct_pair_survives_even_a_forged_previous_archive() {
+        for case in ["no receipt", "foreign", "traversal", "backslash", "url", "other backend", "mixed",
+            "archive", "digests", "extra", "duplicate", "two files", "partial", "wrong size", "wrong hash",
+            "wrong id", "wrong pin", "missing marker", "protected", "shared receipt", "hardlink", "busy"] {
+            let mut u = Upgrade::new(CPU, BUNDLE);
+            let root = u.tmp.path();
+            let bytes = fs::read(&u.record).unwrap();
+            let mut direct: Value = serde_json::from_slice(&bytes).unwrap();
+            let mut busy = None;
+            let alias = root.join("alias");
+            match case {
+                "no receipt" => fs::remove_file(&u.record).unwrap(),
+                "foreign" => write(&u.dll, b"mod"),
+                "traversal" => direct["files"][0]["path"] = json!("models/other/../transcribe-engine-cpu/transcribe_engine.dll"),
+                "backslash" => direct["files"][0]["path"] = json!(u.old.dest_rel.replace('/', "\\")),
+                "url" => direct["url"] = json!(format!("{}?mirror", u.old.url)),
+                "other backend" => direct["url"] = json!(u.old.url.replace("-cpu.dll", ".dll")),
+                "mixed" => direct["url"] = json!(u.old.url.replace("0.1.4", "0.1.3")),
+                "archive" => direct["archive"] = Value::Null,
+                "digests" => direct["digests"] = json!({}),
+                "extra" => direct["files"][0]["extra"] = json!(false),
+                "duplicate" => {
+                    let text = String::from_utf8(bytes).unwrap().replace("\"size\": 3", "\"size\": 3, \"size\": 3");
+                    assert_eq!(text.matches("\"size\"").count(), 2);
+                    write(&u.record, text.as_bytes());
+                }
+                "two files" => direct["files"] = json!([direct["files"][0], direct["files"][0]]),
+                "partial" => write(&u.record, b"{"),
+                "wrong size" => direct["files"][0]["size"] = json!(4),
+                "wrong hash" => direct["sha256"] = json!(u.old.sha256.to_uppercase()),
+                "wrong id" => u.all[0].id = "other",
+                "wrong pin" => {
+                    let mut zip = u.zip.clone();
+                    zip.url = "https://example.invalid/other";
+                    u.all[0].files = vec![zip.clone()].leak();
+                    u.zip = zip;
+                }
+                "missing marker" => u.all[0].markers = &u.all[0].markers[..1],
+                "protected" => u.all.push(component("other", vec![], &[
+                    Marker { rel: "models/transcribe-engine-cpu/TRANSCRIBE_ENGINE.DLL.JSON", expect: 0 },
+                ])),
+                "shared receipt" => {
+                    let other = spec("models/transcribe-engine-cpu/other.zip", b"other", Extract::Flat);
+                    write_record(root, &other, std::slice::from_ref(&u.dll)).unwrap();
+                    u.all.push(component("other", vec![other], &[]));
+                }
+                "hardlink" => fs::hard_link(&u.dll, &alias).unwrap(),
+                "busy" => {
+                    use std::os::windows::fs::OpenOptionsExt;
+                    busy = Some(File::options().read(true).share_mode(0).open(&u.dll).unwrap());
+                }
+                _ => unreachable!(),
+            }
+            if !matches!(case, "no receipt" | "partial" | "duplicate") {
+                write(&u.record, &serde_json::to_vec(&direct).unwrap());
+            }
+            let expected = u.record.exists().then(|| fs::read(&u.record).unwrap());
+            let entry = u.dll.with_file_name("transcribe.dll");
+            write(&entry, b"old");
+            let entry_rel = "models/transcribe-engine-cpu/transcribe.dll";
+            let dll = if case == "foreign" { b"mod" } else { b"old" };
+            let digest = spec(u.old.dest_rel, dll, Extract::None).sha256;
+            let forged = json!({
+                "archive":u.zip.dest_rel,"sha256":"prior","url":"prior",
+                "files":[{"path":entry_rel,"size":3},{"path":u.old.dest_rel,"size":3}],
+                "digests":{(entry_rel):u.old.sha256,(u.old.dest_rel):digest}
+            });
+            write(&u.archive_record, &serde_json::to_vec(&forged).unwrap());
+            u.fetch(&|| false, &|_| {}).unwrap_or_else(|e| panic!("{case}: {e}"));
+            drop(busy);
+            u.installed();
+            assert_eq!(fs::read(&u.dll).unwrap(), dll, "{case}");
+            assert_eq!(u.record.exists().then(|| fs::read(&u.record).unwrap()), expected, "{case}");
+            if case == "hardlink" {
+                assert_eq!(fs::read(alias).unwrap(), b"old");
+            }
+        }
+    }
+
+    #[test]
+    fn links_and_incoming_collisions_never_replace_the_direct_pair() {
+        for name in ["TRANSCRIBE_ENGINE.DLL", "transcribe_engine.dll.JSON"] {
+            let u = Upgrade::new(CPU, &[BUNDLE[0], BUNDLE[1], (name, b"new")]);
+            let before = fs::read(&u.record).unwrap();
+            assert_eq!(u.fetch(&|| false, &|_| {}).unwrap_err().code, "invalid_installation");
+            u.not_published();
+            assert_eq!(fs::read(&u.dll).unwrap(), b"old");
+            assert_eq!(fs::read(&u.record).unwrap(), before);
+        }
+        for symbolic in [false, true] {
+            let u = Upgrade::new(CPU, BUNDLE);
+            let alias = u.tmp.path().join("foreign");
+            let before = fs::read(&u.record).unwrap();
+            if symbolic {
+                write(&alias, b"old");
+                fs::remove_file(&u.dll).unwrap();
+                match std::os::windows::fs::symlink_file(&alias, &u.dll) {
+                    Ok(()) => {}
+                    Err(e) if e.raw_os_error() == Some(1314) => {
+                        eprintln!("Windows denied creating the test symlink: {e}");
+                        continue;
+                    }
+                    Err(e) => panic!("{e}"),
+                }
+            } else {
+                fs::hard_link(&u.record, &alias).unwrap();
+            }
+            u.fetch(&|| false, &|_| {}).unwrap();
+            u.installed();
+            assert_eq!(fs::read(&u.dll).unwrap(), b"old");
+            assert_eq!(fs::read(&u.record).unwrap(), before);
+            if symbolic {
+                assert_eq!(fs::read_link(&u.dll).unwrap(), alias);
+            } else {
+                assert_eq!(fs::read(alias).unwrap(), before);
+            }
+        }
+    }
+
+    #[test]
+    fn direct_changes_after_proof_between_retirements_and_before_apply_abort() {
+        // From extract: one checkpoint, two per ZIP member, then the first DLL digest.
+        // The locked second digest precedes the checkpoint between the two retirements.
+        for (point, receipt, disappear) in [
+            (7, false, false), (7, true, false), (7, true, true),
+            (9, true, false), (9, false, true), (10, false, false), (10, true, true),
+        ] {
+            let u = Upgrade::new(CPU, BUNDLE);
+            let original = fs::read(&u.record).unwrap();
+            let target = if receipt { &u.record } else { &u.dll };
+            let count = Cell::new(None);
+            let result = u.fetch(&|| {
+                if let Some(n) = count.get() {
+                    count.set(Some(n + 1));
+                    if n + 1 == point {
+                        if disappear {
+                            fs::remove_file(target).unwrap();
+                        } else {
+                            write(target, b"mod");
+                        }
+                    }
+                }
+                false
+            }, &|event| {
+                if event["phase"] == "extract" {
+                    count.set(Some(0));
+                }
+            });
+            let err = result.unwrap_err();
+            assert!(err.detail.contains("changed"), "{point}: {err}");
+            u.not_published();
+            if disappear {
+                assert!(!target.exists());
+            } else {
+                assert_eq!(fs::read(target).unwrap(), b"mod");
+            }
+            if receipt {
+                assert_eq!(fs::read(&u.dll).unwrap(), b"old");
+            } else {
+                assert_eq!(fs::read(&u.record).unwrap(), original);
+            }
+        }
+    }
+
+    #[test]
+    fn cancelled_direct_upgrade_rolls_back_and_can_retry() {
+        for phase in ["extract", "published", "retired"] {
+            let u = Upgrade::new(CPU, BUNDLE);
+            let before = fs::read(&u.record).unwrap();
+            let extracting = Cell::new(false);
+            let err = u.fetch(&|| match phase {
+                "extract" => extracting.get(),
+                "published" => u.archive_record.exists(),
+                "retired" => !u.record.exists(),
+                _ => unreachable!(),
+            }, &|event| {
+                if event["phase"] == "extract" {
+                    extracting.set(true);
+                }
+            }).unwrap_err();
+            assert_eq!(err.code, CANCELLED);
+            u.not_published();
+            assert_eq!(fs::read(&u.dll).unwrap(), b"old");
+            assert_eq!(fs::read(&u.record).unwrap(), before);
+            u.fetch(&|| false, &|_| {}).unwrap();
+            u.installed();
+            assert!(!u.dll.exists());
+            assert!(!u.record.exists());
+        }
+    }
+
+    #[test]
+    fn verification_rejects_rewritten_bundle_or_receipt_and_restores_both_direct_files() {
+        for receipt in [false, true] {
+            let u = Upgrade::new(CPU, BUNDLE);
+            let original = fs::read(&u.record).unwrap();
+            let root = u.tmp.path();
+            let target = if receipt { u.archive_record.clone() } else { u.dll.with_file_name("transcribe.dll") };
+            let saved = std::cell::RefCell::new(None);
+            let result: Result<(), DlError> = installation::fetch(
+                (root, &u.zip, &u.old, 3), &u.all, &[CPU.into()], &|| {
+                    if !u.record.exists() && saved.borrow().is_none() {
+                        let bytes = fs::read(&target).unwrap();
+                        let modified = fs::metadata(&target).unwrap().modified().unwrap();
+                        let replacement = if receipt {
+                            let mut json: Value = serde_json::from_slice(&bytes).unwrap();
+                            json["digests"] = json!({});
+                            serde_json::to_vec(&json).unwrap()
+                        } else {
+                            b"mod".to_vec()
+                        };
+                        write(&target, &replacement);
+                        saved.replace(Some((bytes, modified, replacement)));
+                    }
+                    false
+                }, &|_| {}, no_neighbor, |_| panic!("published a modified installation"),
+            );
+            let err = result.unwrap_err();
+            assert!(err.detail.contains(if receipt { "changed engine receipt" } else { "invalid archive installation" }), "{err}");
+            assert!(err.detail.contains("recovery failed:"), "{err}");
+            let (bytes, modified, replacement) = saved.into_inner().unwrap();
+            assert_eq!(fs::read(&target).unwrap(), replacement);
+            assert_eq!(fs::read(&u.dll).unwrap(), b"old");
+            assert_eq!(fs::read(&u.record).unwrap(), original);
+            // Recovery must wait for the external writer to return the exact published file.
+            write(&target, &bytes);
+            File::options().write(true).open(&target).unwrap().set_modified(modified).unwrap();
+            recovered(root);
+            u.not_published();
+            assert_eq!(fs::read(&u.dll).unwrap(), b"old");
+            assert_eq!(fs::read(&u.record).unwrap(), original);
+        }
+    }
+}
+
 #[test]
 fn same_size_wrong_second_direct_leaves_previous_program_and_receipt() {
     let tmp = tempfile::tempdir().unwrap();

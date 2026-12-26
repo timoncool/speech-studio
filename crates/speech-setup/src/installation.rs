@@ -4,6 +4,10 @@ use std::fs;
 use std::io::{self, ErrorKind};
 use transaction::Transaction;
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "legacy_tcpp.rs"]
+mod legacy_tcpp;
+
 pub(super) fn io_error(error: io::Error) -> DlError {
     let detail = error.to_string();
     if detail.contains("recovery failed:") || detail.starts_with("committed;") {
@@ -79,6 +83,10 @@ fn plan(root: &Path, selected: &[&Component], names: &mut Names) -> Result<Vec<P
         for f in c.files {
             if !valid_target(f.dest_rel) {
                 return Err(invalid(format!("unsafe destination: {}", f.dest_rel)));
+            }
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            if legacy_tcpp::pair_member(f.dest_rel) {
+                return Err(invalid(format!("legacy engine destination: {}", f.dest_rel)));
             }
             if let Some(other) = files.iter().find(|p| p.f.dest_rel == f.dest_rel) {
                 if (other.f.sha256, other.f.size, other.f.extract) != (f.sha256, f.size, f.extract) {
@@ -246,12 +254,13 @@ fn valid_archive(root: &Path, f: &FileSpec, r: &Receipt, cancel: &dyn Fn() -> bo
     Ok(true)
 }
 
-fn save(tx: &mut Transaction, root: &Path, f: &FileSpec, r: Receipt) -> Result<(), DlError> {
+fn save(tx: &mut Transaction, root: &Path, f: &FileSpec, r: Receipt) -> Result<Vec<u8>, DlError> {
     let path = record_path(root, f);
     let staged = tx.stage_path(&path)?;
-    fs::write(&staged, serde_json::to_vec_pretty(&r).map_err(|e| invalid(e.to_string()))?)?;
+    let bytes = serde_json::to_vec_pretty(&r).map_err(|e| invalid(e.to_string()))?;
+    fs::write(&staged, &bytes)?;
     tx.replace(&path, &staged)?;
-    Ok(())
+    Ok(bytes)
 }
 
 fn protect(root: &Path, all: &[Component], owner: &FileSpec) -> Result<HashSet<String>, DlError> {
@@ -263,10 +272,10 @@ fn protect(root: &Path, all: &[Component], owner: &FileSpec) -> Result<HashSet<S
         for f in c.files {
             paths.insert(key(&root.join(f.dest_rel)));
             paths.insert(key(&record_path(root, f)));
-            let dir = Path::new(f.dest_rel).parent().unwrap();
-            let base = Path::new(owner.dest_rel).parent().unwrap();
+            let dir = PathBuf::from(key(Path::new(f.dest_rel).parent().unwrap()));
+            let base = PathBuf::from(key(Path::new(owner.dest_rel).parent().unwrap()));
             if f.dest_rel != owner.dest_rel && f.extract != Extract::None
-                && (dir.starts_with(base) || base.starts_with(dir)) {
+                && (dir.starts_with(&base) || base.starts_with(&dir)) {
                 if let Some(other) = receipt(root, f)? {
                     for x in other.record.files {
                         paths.insert(key(&root.join(x.path)));
@@ -301,6 +310,10 @@ pub(super) fn obsolete(
         }
     }
     for old in &before.files {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if legacy_tcpp::pair_member(&old.path) {
+            continue;
+        }
         let path = root.join(&old.path);
         let name = leaf_of(&old.path).to_ascii_lowercase();
         let library = name.ends_with(".dll") || name.ends_with(".dylib") || name.ends_with(".so")
@@ -447,6 +460,10 @@ struct Installation<'a> {
     names: Names,
     prepared: HashMap<String, u64>,
     reserved: HashSet<String>,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    migrations: HashMap<PathBuf, Vec<u8>>,
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    test_pins: Option<legacy_tcpp::TestPins>,
     cancel: &'a dyn Fn() -> bool,
     progress: &'a ProgressCb<'a>,
 }
@@ -470,6 +487,10 @@ impl Installation<'_> {
             let path = rel.to_string_lossy().replace('\\', "/");
             if !member(f, &path) {
                 return Err(invalid(format!("unexpected archive member: {path}")));
+            }
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            if legacy_tcpp::pair_member(&path) {
+                return Err(invalid(format!("archive overlaps legacy engine: {path}")));
             }
             let dest = root.join(&rel);
             if self.reserved.contains(&key(&dest)) {
@@ -510,11 +531,16 @@ impl Installation<'_> {
                 tx.retire(&old)?;
             }
         }
-        save(tx, root, f, Receipt {
+        let _bytes = save(tx, root, f, Receipt {
             archive: Some(f.dest_rel.into()),
             record: ArchiveRecord { sha256: f.sha256.into(), url: f.url.into(), files },
             digests,
-        })
+        })?;
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if legacy_tcpp::retire(self, tx, component, f, &written)? {
+            self.migrations.insert(record_path(root, f), _bytes);
+        }
+        Ok(())
     }
 
     fn check_markers(&self, files: &[Planned], selected: &[&Component]) -> Result<(), DlError> {
@@ -563,12 +589,20 @@ impl Installation<'_> {
                 return Err(invalid(format!("invalid installed marker: {}", m.rel)));
             }
         }
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        for (path, expected) in &self.migrations {
+            if regular(root, path)?.is_none() || !single_link(path)? || fs::read(path)? != *expected {
+                return Err(invalid(format!("changed engine receipt: {}", path.display())));
+            }
+        }
         Ok(())
     }
 }
 
-pub(super) fn fetch<T>(
-    repo_root: &Path, all: &[Component], ids: &[String], cancel: &dyn Fn() -> bool, progress: &ProgressCb,
+pub(super) fn fetch<'a, T>(
+    #[cfg(not(all(test, windows, target_arch = "x86_64")))] repo_root: &'a Path,
+    #[cfg(all(test, windows, target_arch = "x86_64"))] repo_root: impl Into<legacy_tcpp::TestRoot<'a>>,
+    all: &[Component], ids: &[String], cancel: &dyn Fn() -> bool, progress: &ProgressCb,
     neighbor: impl Fn(&Path, u64) -> Option<(PathBuf, String)>, completed: impl FnOnce(&[&Component]) -> T,
 ) -> Result<T, DlError> {
     checkpoint(cancel)?;
@@ -576,6 +610,8 @@ pub(super) fn fetch<T>(
     if selected.is_empty() {
         return Err(DlError::new("nothing_to_download", t!("downloads-nothing-to-download")));
     }
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    let legacy_tcpp::TestRoot { repo_root, test_pins } = repo_root.into();
     let root = &std::path::absolute(repo_root)?;
     let mut reserved = HashSet::new();
     for f in all.iter().flat_map(|c| c.files) {
@@ -586,6 +622,10 @@ pub(super) fn fetch<T>(
     }
     let mut install = Installation {
         root, all, names: Names::default(), prepared: HashMap::new(), reserved, cancel, progress,
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        migrations: HashMap::new(),
+        #[cfg(all(test, windows, target_arch = "x86_64"))]
+        test_pins,
     };
     let files = plan(root, &selected, &mut install.names)?;
     let selected_ids: Vec<String> = selected.iter().map(|c| c.id.to_string()).collect();
