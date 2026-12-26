@@ -9,14 +9,74 @@ export const WINDOW_ID = crypto.randomUUID();
 
 // Ревизия копии проекта в окне и ревизия словаря проекта — разные снимки: ответ словаря не может поднять ревизию
 // проекта, чей снимок ещё старый, иначе PUT проекта обойдёт проверку и затрёт чужое сохранение.
-const revisions = new Map<string, number>();
-const dictionaryRevisions = new Map<string, number>();
+type Revision = { order: number; rev: number };
+const revisions = new Map<string, Revision>();
+const dictionaryRevisions = new Map<string, Revision>();
 const REV_HEADER = "x-project-rev";
-const PROJECT_ROUTE = /^\/projects\/([A-Za-z0-9]+)(\/|$)/;
+const PROJECT_ROUTE = /^\/projects\/([A-Za-z0-9]{1,40})(?:\/(dictionary|text))?$/;
+let generation = 0;
+let requestOrder = 0;
+type SnapshotRequest = {
+  pid: string; dictionary: boolean; generation: number; order: number;
+  method: string; base: number | undefined;
+};
+const requests = new WeakMap<Response, SnapshotRequest>();
+const snapshots = new WeakMap<object, SnapshotRequest & Revision>();
+
+export function resetProjectRevisions(): void {
+  generation++;
+  revisions.clear();
+  dictionaryRevisions.clear();
+}
 
 /** The revision the window's copy of a project is at, as far as it knows. */
 export function projectRev(pid: string): number | undefined {
-  return revisions.get(pid);
+  return revisions.get(pid)?.rev;
+}
+
+/** A late answer still has its own revision, but a revision from a previous service session is unusable. */
+export function snapshotRev(value: unknown): number | undefined {
+  const snapshot = value !== null && typeof value === "object" ? snapshots.get(value) : undefined;
+  return snapshot?.generation === generation ? snapshot.rev : undefined;
+}
+
+export function isObsoleteSnapshot(value: unknown): boolean {
+  const snapshot = value !== null && typeof value === "object" ? snapshots.get(value) : undefined;
+  if (!snapshot) return false;
+  if (snapshot.generation !== generation) return true;
+  const current = (snapshot.dictionary ? dictionaryRevisions : revisions).get(snapshot.pid);
+  return current !== undefined && (snapshot.order < current.order || snapshot.rev < current.rev);
+}
+
+function parseRevision(raw: string | null): number | undefined {
+  if (raw === null || !/^[0-9]+$/.test(raw)) return undefined;
+  const rev = Number(raw);
+  return Number.isSafeInteger(rev) ? rev : undefined;
+}
+
+async function decodeJson<T>(response: Response): Promise<T> {
+  const value: T = await response.json();
+  const request = requests.get(response);
+  if (!request || value === null || typeof value !== "object" || Array.isArray(value)) return value;
+  const { pid, dictionary, method, base, order } = request;
+  if (dictionary && method === "GET" && ("more" in value || "next" in value || "total" in value)) return value;
+  const raw = response.headers.get(REV_HEADER);
+  if (raw === null && !dictionary && !("kind" in value && value.kind === "speech")) return value;
+  const rev = parseRevision(raw);
+  if (rev === undefined) throw new ApiError("invalid_revision", REV_HEADER);
+  snapshots.set(value, { ...request, rev });
+  if (isObsoleteSnapshot(value)) return value;
+  const copies = dictionary ? dictionaryRevisions : revisions;
+  copies.set(pid, { order, rev });
+
+  // PUT checks its actual base. A text replacement has no precondition, so a gap could hide a foreign save.
+  const confirmed = method === "PUT" || (method === "POST" && base !== undefined && rev === base + 1);
+  if (confirmed && base !== undefined && rev > base) {
+    const other = dictionary ? revisions : dictionaryRevisions;
+    const peer = other.get(pid);
+    if (peer?.rev === base && peer.order < order) other.set(pid, { order, rev });
+  }
+  return value;
 }
 
 /**
@@ -28,31 +88,35 @@ export function projectRev(pid: string): number | undefined {
 export function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
   return fetch(input, init);
 }
-function fetch(input: string, init: RequestInit = {}): Promise<Response> {
+function fetch(input: string, init: RequestInit = {}, projectPatch = false): Promise<Response> {
   const headers = new Headers(init.headers);
   headers.set("x-speech-window", WINDOW_ID);
-  const path = new URL(input, window.location.href).pathname;
-  const pid = PROJECT_ROUTE.exec(path)?.[1];
-  const dictionary = pid !== undefined && path === `/projects/${pid}/dictionary`;
-  const known = pid === undefined ? undefined : (dictionary ? dictionaryRevisions : revisions).get(pid);
-  // the whole project and its dictionary are replaced as a whole: each carries the revision its own state was read at
-  const replacing = init.method === "PUT" && pid !== undefined && (path === `/projects/${pid}` || dictionary);
-  if (replacing && known !== undefined && !headers.has(REV_HEADER)) headers.set(REV_HEADER, String(known));
-  return globalThis.fetch(input, { ...init, headers }).then((r) => {
-    const rev = r.headers.get(REV_HEADER);
-    if (pid === undefined || !r.ok || rev === null) return r;
-    const revision = Number(rev);
-    const mutation = init.method !== undefined && init.method !== "GET" && known !== undefined;
-    if (dictionary) {
-      dictionaryRevisions.set(pid, revision);
-      // the dictionary save writes the whole project too: a project copy that was at the save's base is at this revision
-      if (mutation && revisions.get(pid) === known) revisions.set(pid, revision);
-    } else if (path === `/projects/${pid}` || path === `/projects/${pid}/text`) {
-      revisions.set(pid, revision);
-      // an edit of the project does not change the dictionary: a dictionary copy at the base is still the current one
-      if (mutation && dictionaryRevisions.get(pid) === known) dictionaryRevisions.set(pid, revision);
+  const url = new URL(input, window.location.href);
+  const route = PROJECT_ROUTE.exec(url.pathname);
+  const method = init.method?.toUpperCase() ?? "GET";
+  const dictionary = route?.[2] === "dictionary";
+  const documentMethod = route?.[2] === "text" ? method === "POST" : method === "GET" || method === "PUT" || projectPatch;
+  const explicit = url.searchParams.getAll("rev");
+  const page = dictionary && method === "GET" && url.searchParams.size !== explicit.length;
+  if (!route || !documentMethod || page) {
+    return globalThis.fetch(input, { ...init, headers });
+  }
+  const pid = route[1];
+  const known = (dictionary ? dictionaryRevisions : revisions).get(pid)?.rev;
+  let base = known;
+  if (method === "PUT") {
+    const header = headers.get(REV_HEADER);
+    if (header !== null) explicit.push(header);
+    if (explicit.length) {
+      base = explicit.length === 1 ? parseRevision(explicit[0]) : undefined;
+    } else if (known !== undefined) {
+      headers.set(REV_HEADER, String(known));
     }
-    return r;
+  }
+  const request = { pid, dictionary, generation, order: ++requestOrder, method, base };
+  return globalThis.fetch(input, { ...init, headers }).then(response => {
+    if (response.ok) requests.set(response, request);
+    return response;
   });
 }
 
@@ -308,7 +372,7 @@ async function j<T>(r: Response): Promise<T> {
     throw new Error(`409 ${body}`);
   }
   if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
-  return r.json() as Promise<T>;
+  return decodeJson<T>(r);
 }
 function parseConflict(body: string): { job_id: string; kind: JobKind } | null {
   if (!body.startsWith("{")) return null;
@@ -359,7 +423,7 @@ export class ApiError extends Error {
   }
 }
 export async function coded<T>(r: Response): Promise<T> {
-  if (r.ok) return r.json() as Promise<T>;
+  if (r.ok) return decodeJson<T>(r);
   const text = await r.text();
   let body: { error?: unknown; detail?: unknown; args?: unknown } | null;
   try { body = JSON.parse(text) as { error?: unknown; detail?: unknown; args?: unknown }; } catch { body = null; }
@@ -610,7 +674,7 @@ export const api = {
       method: "PUT", headers: base === undefined ? JSON_HEADERS : { ...JSON_HEADERS, [REV_HEADER]: String(base) }, body: JSON.stringify(project),
     }).then(coded<Project>)),
   patch: (pid: string, edit: Record<string, unknown>) =>   // run after the previous patch settles (ok or failed)
-    _chain(() => fetch(`${BASE}/projects/${pid}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(edit) }).then(j<Project>)),
+    _chain(() => fetch(`${BASE}/projects/${pid}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(edit) }, true).then(j<Project>)),
   alignProject: (pid: string) => fetch(`${BASE}/projects/${pid}/align`, { method: "POST" }).then(j<{ job_id: string; project_id: string }>),
   render: (pid: string) => fetch(`${BASE}/projects/${pid}/render`, { method: "POST" }).then(j<{ job_id: string }>),
   // Экспорт-уровень мультиязыка: клон отредактированного проекта на язык lang (наследует раскладку/стиль/

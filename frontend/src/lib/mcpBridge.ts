@@ -11,7 +11,7 @@
  */
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { domToJpeg } from "modern-screenshot";
-import { BASE, WINDOW_ID } from "./api";
+import { BASE, resetProjectRevisions, WINDOW_ID } from "./api";
 
 export type BridgeArgs = Record<string, unknown>;
 type Handler = (args: BridgeArgs) => unknown;
@@ -585,7 +585,6 @@ export function startBridge(): void {
   if (started || typeof window === "undefined" || typeof EventSource === "undefined") return;
   started = true;
   watchConsole();
-  let reconnecting = false;
   // the number the service gave this window, for the focus notices below
   let current: number | null = null;
   // an agent's command goes to the window the person turned to, not the one opened last
@@ -596,7 +595,7 @@ export function startBridge(): void {
   };
   window.addEventListener("focus", reportFocus);
   document.addEventListener("visibilitychange", reportFocus);
-  const connect = () => {
+  const connect = (reconnecting: boolean) => {
     const events = new EventSource(`${BASE}/mcp/window`);
     // the service names this window first; a command for another window is not ours
     let ours: number | null = null;
@@ -613,11 +612,16 @@ export function startBridge(): void {
         return;
       }
       if (data.id === undefined) {
-        ours = data.window ?? null;
+        if (typeof data.window !== "number" || !Number.isSafeInteger(data.window)) return;
+        const first = ours === null;
+        ours = data.window;
         current = ours;
         reportFocus();
         // what changed while the stream was down is read now
-        if (reconnecting) changed({ changed: "everything" });
+        if (reconnecting && first) {
+          resetProjectRevisions();
+          changed({ changed: "everything" });
+        }
         return;
       }
       if (data.window !== ours || !data.command) return;
@@ -640,9 +644,8 @@ export function startBridge(): void {
     // the service restarting closes the stream; the page subscribes again
     events.onerror = () => {
       events.close();
-      reconnecting = true;
-      setTimeout(connect, 2000);
+      setTimeout(() => connect(true), 2000);
     };
   };
-  connect();
+  connect(false);
 }

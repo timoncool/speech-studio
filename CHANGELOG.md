@@ -8,6 +8,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Long projects.** Scrolling while pressing a control no longer interrupts the click or replaces the field you're editing. Escape closes one layer of help at a time.
+- **Project saves.** A late reply no longer replaces the revision number from a newer project or dictionary request. Speech Studio clears those numbers when it reconnects to the service.
 - **Assistant.** When an external agent answers your questions, opening the chat no longer requires the OpenRouter model list. Cancelling a question also removes it from the agent's queue.
 - **Transcripts.** Chinese and Japanese words no longer have artificial gaps between them. Splitting and rejoining a line preserves spacing in mixed-language text and decimal numbers.
 - **Drama 3 status.** A line containing only stage directions or pauses no longer appears to be waiting for speech. Recorded and approved takes keep their existing status.

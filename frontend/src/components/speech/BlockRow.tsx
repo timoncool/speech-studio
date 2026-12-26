@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { ArrowDown, ArrowUp, AudioLines, ChevronDown, Combine, Eye, EyeOff, GripVertical, Loader2, Pause, Pin, Play, Plus, RefreshCw, Scale, Scissors, SlidersHorizontal, SpellCheck, Square, Trash2, X } from "lucide-react";
 import { activeTake, cueTime, MARKERS, speechApi, VOICE_FX, withCase, type Block, type BlockState, type Marker, type QcCheck, type SpeechParams, type StressWord, type Take } from "../../lib/speech";
 import { askCloneTerms } from "../../lib/cloudConsent";
 import { named } from "../../lib/a11y";
+import { RowHold, useRowRetention } from "../../lib/rowRetention";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import VoicePicker from "./VoicePicker";
@@ -261,27 +262,20 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
   // The panel is portaled to `side` on a wide screen: its controls are still this row's, and its focus boundary is the
   // row's too.
   const panelRef = useRef<HTMLDivElement | null>(null);
-  // A row that leaves on a pointer click stays drawn until that click lands, and one that regains focus must not be
-  // released by an older interaction: both go through this one pending release.
-  const pointerDown = useRef(false);
-  const pendingRelease = useRef<(() => void) | null>(null);
-  const releaseTimer = useRef<number | null>(null);
-  const cancelRelease = useCallback(() => {
-    if (pendingRelease.current) window.removeEventListener("pointerup", pendingRelease.current, true);
-    pendingRelease.current = null;
-    if (releaseTimer.current !== null) { window.clearTimeout(releaseTimer.current); releaseTimer.current = null; }
-  }, []);
-  useEffect(() => {
-    const down = () => { pointerDown.current = true; cancelRelease(); };
-    const up = () => { pointerDown.current = false; };
-    window.addEventListener("pointerdown", down, true);
-    window.addEventListener("pointerup", up, true);
-    return () => {
-      window.removeEventListener("pointerdown", down, true);
-      window.removeEventListener("pointerup", up, true);
-      cancelRelease();
-    };
-  }, [cancelRelease]);
+  const panelToggle = useRef<HTMLButtonElement | null>(null);
+  const hold = useContext(RowHold);
+  const focused = useRef<HTMLElement | null>(null);
+  const { cancel, defer } = useRowRetention(() => {
+    hold?.(false);
+    if (focused.current) {
+      focused.current = null;
+      a.release();
+    }
+  });
+  useLayoutEffect(() => {
+    // Removing a focused control (e.g. closing the side panel) need not fire blur.
+    if (focused.current && !focused.current.isConnected) defer(block.id);
+  });
   const take = activeTake(block);
   const sounding = (playingTake != null ? block.takes.find((tk) => tk.n === playingTake) : null) ?? take;
   const reading = useSpokenWord(playhead, block.text, sounding, playing);
@@ -449,7 +443,18 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
     </div>
   );
   return (
-    <li id={`block-${block.id}`} ref={setNodeRef} onFocus={() => { cancelRelease(); a.focus(); }}
+    <li id={`block-${block.id}`} ref={setNodeRef}
+      onPointerDownCapture={() => {
+        if (!hold || focused.current === document.activeElement) return;
+        hold(true);
+        defer(block.id);
+      }}
+      onFocus={(e) => {
+        cancel(block.id);
+        focused.current = e.target;
+        hold?.(true);
+        a.focus();
+      }}
       onMouseDown={(e) => {
         // A Shift-click takes a range of rows: without this the browser selects the text from the previous click to
         // this one first, and that selection would swallow the range gesture before the click handler sees it.
@@ -457,20 +462,11 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         if (e.shiftKey && !target.closest(ROW_CONTROLS)) e.preventDefault();
       }}
       onBlur={(e) => {
-        const to = e.relatedTarget as Node | null;
+        const to = e.relatedTarget;
         // Focus moving inside the portaled panel has not left this block: the panel is drawn in `side`, outside the
         // row's own subtree, so its controls are checked against the panel itself.
-        if (to && (e.currentTarget.contains(to) || panelRef.current?.contains(to))) return;
-        // A pointer press takes the focus before its click lands: the row stays until the click completes (no fixed
-        // deadline a held press can outrun), while a keyboard move has no click to protect and leaves at once.
-        cancelRelease();
-        if (!pointerDown.current) { a.release(); return; }
-        const release = () => {
-          cancelRelease();
-          releaseTimer.current = window.setTimeout(() => { releaseTimer.current = null; a.release(); }, 0);
-        };
-        pendingRelease.current = release;
-        window.addEventListener("pointerup", release, true);
+        if (to instanceof Node && (e.currentTarget.contains(to) || panelRef.current?.contains(to))) return;
+        defer(block.id);
       }}
       onClick={(e) => {
         // A click on the row's own empty space selects it; Ctrl or Cmd adds or drops it from the selection, Shift
@@ -479,10 +475,13 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         const target = e.target as HTMLElement;
         // The open side panel is portaled out of the row's DOM but its clicks still bubble through React: a control
         // inside it (the close button included) must not re-enter the row's focus-retention path.
-        if (panelRef.current?.contains(target)) return;
-        if (target.closest(ROW_CONTROLS)) { a.focus(); return; }
+        if (panelRef.current?.contains(target) || panelToggle.current?.contains(target)) return;
         const picked = window.getSelection();
-        if (picked && !picked.isCollapsed && picked.toString().trim()) { a.focus(); return; }
+        if (target.closest(ROW_CONTROLS) || (picked && !picked.isCollapsed && picked.toString().trim())) {
+          // A click without DOM focus has no matching blur. Only an existing side panel can keep this row.
+          if (!focused.current && !open && side?.firstElementChild) a.panel(true);
+          return;
+        }
         a.select(e.shiftKey, e.ctrlKey || e.metaKey);
       }}
       onContextMenu={(e) => {
@@ -602,7 +601,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
             {...named(rendering ? t("speech.stopVoice") : state === "ready" ? t("speech.newTake") : t("speech.voiceBlock"))}>
             {rendering ? <Square size={14} /> : <RefreshCw size={14} />}
           </button>
-          <button onClick={() => a.panel(!open)} aria-expanded={open} className={icon} {...named(t("speech.blockPanel"))}>{open ? <ChevronDown size={14} className="rotate-180" /> : <SlidersHorizontal size={14} />}</button>
+          <button ref={panelToggle} onClick={() => a.panel(!open)} aria-expanded={open} className={icon} {...named(t("speech.blockPanel"))}>{open ? <ChevronDown size={14} className="rotate-180" /> : <SlidersHorizontal size={14} />}</button>
         </div>
       </div>
       {open && !side && panel}
