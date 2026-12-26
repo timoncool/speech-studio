@@ -46,6 +46,9 @@ export function FishBatchTool({ installed, cudaBuild, capabilities, loadError }:
 type Draft = { id: number; text: string; seed: string; voice: string };
 type Recording = { index: number; url: string };
 type Validation = { id: number; reason: "invalidText" | "invalidSeed" | "noTranscript" };
+type BatchStatus =
+  | { phase: "idle" | "running" | "done" | "cancelled" }
+  | { phase: "failed"; cause: FishBatchError | "networkFailed" };
 const blank = { text: "", seed: "", voice: "" };
 
 function FishForm({ capabilities, loadError, cuda }: Pick<FishProps, "capabilities" | "loadError"> & { cuda: boolean }) {
@@ -57,13 +60,12 @@ function FishForm({ capabilities, loadError, cuda }: Pick<FishProps, "capabiliti
   const [saving, setSaving] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   const [validation, setValidation] = useState<Validation | null>(null);
-  const [status, setStatus] = useState<"running" | "done" | "cancelled" | null>(null);
-  const [error, setError] = useState<FishBatchError | "networkFailed" | null>(null);
+  const [status, setStatus] = useState<BatchStatus>({ phase: "idle" });
   const [results, setResults] = useState<Recording[]>([]);
   const active = useRef<AbortController | null>(null);
   const urls = useRef<string[]>([]);
   const players = useRef<HTMLDivElement>(null);
-  const running = status === "running";
+  const running = status.phase === "running";
   const selection = capabilities?.selection;
 
   useEffect(() => {
@@ -106,8 +108,7 @@ function FishForm({ capabilities, loadError, cuda }: Pick<FishProps, "capabiliti
     if (active.current || !cuda || saving || !capabilities || loadError !== null) return;
     release();
     setResults([]);
-    setError(null);
-    setStatus(null);
+    setStatus({ phase: "idle" });
     const requests: FishRequest[] = [];
     for (const { id, text, seed, voice } of drafts) {
       if (!text.trim() || text.includes("\0") || Array.from(text).length > 1200) {
@@ -127,7 +128,7 @@ function FishForm({ capabilities, loadError, cuda }: Pick<FishProps, "capabiliti
     setValidation(null);
     const controller = new AbortController();
     active.current = controller;
-    setStatus("running");
+    setStatus({ phase: "running" });
     try {
       await fishBatch(requests, controller.signal, (index, wav) => {
         if (active.current !== controller) return;
@@ -135,13 +136,12 @@ function FishForm({ capabilities, loadError, cuda }: Pick<FishProps, "capabiliti
         urls.current.push(url);
         setResults((current) => [...current, { index, url }].sort((a, b) => a.index - b.index));
       });
-      if (active.current === controller) setStatus("done");
+      if (active.current === controller) setStatus({ phase: "done" });
     } catch (cause) {
       if (active.current !== controller) return;
       release();
       setResults([]);
-      setError(cause instanceof FishBatchError ? cause : "networkFailed");
-      setStatus(null);
+      setStatus({ phase: "failed", cause: cause instanceof FishBatchError ? cause : "networkFailed" });
     } finally {
       if (active.current === controller) active.current = null;
     }
@@ -214,13 +214,15 @@ function FishForm({ capabilities, loadError, cuda }: Pick<FishProps, "capabiliti
         {running && <button type="button" className={button} onClick={() => {
           release();
           setResults([]);
-          setStatus("cancelled");
+          setStatus({ phase: "cancelled" });
         }}>{t("common.cancel")}</button>}
-        {status && <span role="status">{t(`settings.fishBatch.${status}`)}</span>}
+        {status.phase !== "idle" && status.phase !== "failed" && (
+          <span role="status">{t(`settings.fishBatch.${status.phase}`)}</span>
+        )}
       </div>
-      {error && <p role="alert" className={errorClass}>
-        {error === "networkFailed" ? t("settings.fishBatch.networkFailed") :
-          t(`settings.fishBatch.${error.reason}`, { message: error.message })}
+      {status.phase === "failed" && <p role="alert" className={errorClass}>
+        {status.cause === "networkFailed" ? t("settings.fishBatch.networkFailed") :
+          t(`settings.fishBatch.${status.cause.reason}`, { message: status.cause.message })}
       </p>}
       <div ref={players} className="space-y-2">
         {results.map(({ index, url }) => {
