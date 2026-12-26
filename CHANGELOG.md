@@ -11,13 +11,13 @@ release notes on GitHub are taken from the release's section.
 - **Transcripts.** Chinese and Japanese words no longer have artificial gaps between them. Splitting and rejoining a line preserves spacing in mixed-language text and decimal numbers.
 - **Drama 3 status.** A line containing only stage directions or pauses no longer appears to be waiting for speech. Recorded and approved takes keep their existing status.
 - **macOS setup.** The video download tools now use the correct package size and Deno checksum.
-- **Voice library.** Browsing the catalogue leaves local voice cards alone. If the catalogue changed after you selected a voice, downloads that specify the previous revision ask you to refresh.
+- **Voice library.** Browsing the catalogue leaves local voice cards alone. If the catalogue changes during a batch download, Speech Studio stops, keeps the voices it has already downloaded and refreshes the list so you can choose again.
 - **Assistant privacy.** The built-in chat can no longer create or replace your API key, even in a batch of actions. You can still create one in Settings.
 - **Project saves.** The project revision now travels with the project and survives a restart. If the project changes during a read or a client tries to replace it using an old revision, Speech Studio asks the client to reload.
 - **Voice samples.** Speech Studio can split timed Chinese, Japanese and Korean references at sentence endings without cutting through overlapping words. The selected clip includes only as much silence as the time limit allows.
 - **Windows setup.** The runtime check now reports a missing `MSVCP140_ATOMIC_WAIT.dll`, which ONNX Runtime needs for CUDA.
 - **Voice downloads.** The audio and transcript come from the same catalog revision. An interrupted download leaves the earlier files in place, and a new download will not overwrite a locally edited voice.
-- **App version.** The title bar, diagnostics and problem reports use the version supplied by the running desktop app when it differs from the bundled interface. The web version still shows its own build number.
+- **App version.** The main window, Live widget and startup logs now use the version of the running desktop app, even if the bundled interface or server has a different version. The web version still shows its own build number.
 - **Drama 3.** Short phrases in parentheses stay in the narration unless they are a known direction. An ordinary number in brackets no longer makes the text before a colon disappear (#79).
 - **Book import.** EPUB chapters that share a file keep their own headings and reading order. FB2 epigraphs, nested headings and text between chapters no longer disappear.
 - **Live conversations.** Smart Turn falls back to a pause when speech recognition is using the same server. Speech that has not passed the voice gate no longer reaches an agent or interrupts playback.

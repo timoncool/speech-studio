@@ -1,0 +1,120 @@
+{
+  "schema": 1,
+  "spec_revision": "1.4",
+  "scope": "Пилотные примеры. Реестр задаёт доступные тестовые корпуса, но не перечень языков для книги.",
+  "corpora": [
+    {
+      "id": "ru_acting",
+      "profile": "ru-pilot-1",
+      "lang": "ru",
+      "file": "speech-studio-ru-acting.json",
+      "metric": "WER",
+      "unit": "word",
+      "variant": "Русский"
+    },
+    {
+      "id": "zh_acting",
+      "profile": "zh-mandarin-pilot-1",
+      "lang": "zh",
+      "file": "speech-studio-zh-acting.json",
+      "metric": "CER",
+      "unit": "normalized_scalar",
+      "variant": "Путунхуа"
+    }
+  ],
+  "extension": "Для нового корпуса задать уникальные ID, профиль и версию, единицы и правила оценки, сценарии с проверяемыми диапазонами и применимые режимы. Если нет надёжной метрики, указать manual и слушательский протокол. Не менять DTO персонажа.",
+  "language_checks": [
+    {
+      "id": "translation",
+      "expected": "Использовать утверждённый текст чтения. Оригинал сохранить. Перепроверить фокус.",
+      "source": "我明天回来。",
+      "sourceLang": "zh-Hans",
+      "text": "Я вернусь завтра.",
+      "textLang": "ru",
+      "speechLang": "ru",
+      "voiceRefLang": "zh",
+      "approvedReading": true
+    },
+    {
+      "id": "no_translation",
+      "expected": "Сохранить выбор и запросить нужную редакцию. Не синтезировать перевод.",
+      "source": "我明天回来。",
+      "sourceLang": "zh-Hans",
+      "speechLang": "ru",
+      "requiresTranslation": true,
+      "approvedReading": false
+    },
+    {
+      "id": "mixed",
+      "expected": "Проверить оба участка и стык, сохранить роль, исключить намеренную вставку из ошибок языка.",
+      "text": "Он ответил：明天回来。",
+      "textLang": "ru",
+      "speechLang": "ru",
+      "segments": [
+        {
+          "range": [
+            11,
+            15
+          ],
+          "expected": "明天回来",
+          "textLang": "zh-Hans",
+          "speechLang": "zh"
+        }
+      ]
+    },
+    {
+      "id": "third_language",
+      "expected": "Сохранить все поля без замены на язык интерфейса. Проверить доступность движка отдельно.",
+      "text": "Je rentrerai demain.",
+      "sourceLang": "fr",
+      "textLang": "fr",
+      "speechLang": "fr",
+      "voiceRefLang": "zh",
+      "sampleLang": "es",
+      "uiLang": "ru",
+      "purpose": "style"
+    },
+    {
+      "id": "wrong_line",
+      "expected": "Запретить line, предложить style только с подтверждением.",
+      "speechLang": "fr",
+      "sampleLang": "es",
+      "purpose": "line"
+    },
+    {
+      "id": "switch",
+      "expected": "Сбросить продолжение при обоих переходах, сохранить ID голоса и роли.",
+      "speechLangSequence": [
+        "zh",
+        "ru",
+        "zh"
+      ],
+      "sameCharacter": true
+    },
+    {
+      "id": "ui_only",
+      "expected": "Сохранить ключи, голос и утверждение.",
+      "uiLangSequence": [
+        "ru",
+        "en"
+      ],
+      "speechLang": "zh"
+    },
+    {
+      "id": "stale",
+      "expected": "409 до принятия. Сохранить прежний дубль.",
+      "mutation": "speechLang changed after preview"
+    },
+    {
+      "id": "cluster",
+      "expected": "Отклонить выделение внутри графемы до синтеза.",
+      "text": "Café",
+      "textLang": "fr",
+      "invalidRange": [
+        3,
+        4
+      ]
+    }
+  ],
+  "integration": "speech-studio-acting-integration.json"
+}

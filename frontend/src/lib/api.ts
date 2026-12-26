@@ -277,6 +277,23 @@ export type VoiceEntry = { name: string; audio: string; size: number; transcript
 export type RefIssue = "long_pause" | "noisy" | "clipped" | "short";
 export type RefCandidate = { start: number; end: number; duration: number; max_pause: number; snr_db: number; clipping: number; text: string; score: number; issues: RefIssue[] };
 export type VoiceListing = { voices: VoiceEntry[]; broken: { name: string; error: string }[] };
+export type VoiceCatalogSnapshot = {
+  revision?: string;
+  fallback_reason?: "revision_unavailable" | null;
+  voices: {
+    name: string;
+    file?: string;
+    displayName?: string;
+    gender?: string | null;
+    age_group?: string | null;
+    language?: string | null;
+    description?: string | null;
+    duration_s?: number | null;
+    birth_year?: number | null;
+    url: string;
+    txt_size?: number | null;
+  }[];
+};
 export type HwSnapshot = {
   gpuName: string; totalVram: number; usedVram: number; freeVram: number;
   gpuUtilization: number; temperature: number; powerDraw: number; powerLimit: number;
@@ -503,8 +520,9 @@ export const api = {
   recordStart: (name: string, device?: string) => postJson<{ ok: boolean; name?: string; error?: string }>("/record/start", { name, device }),
   recordStop: (opts: { clean: boolean; transcribe: boolean }) => postCoded<VoiceListing & { name: string; job_id: string | null; level_problem?: string | null }>("/record/stop", opts),
   voicesDownloadPack: () => fetch(`${BASE}/voices/download-pack`, { method: "POST" }).then(j<{ job_id: string }>),
-  voicesCatalog: () => getCoded<{ voices: { name: string; gender: string; url: string }[] }>("/voices/catalog"),
-  voicesGet: (name: string) => postJson<{ ok: boolean; voices?: VoiceEntry[]; error?: string }>("/voices/get", { name }),
+  voicesCatalog: () => getCoded<VoiceCatalogSnapshot>("/voices/catalog"),
+  voicesGet: (name: string, revision?: string) =>
+    postJson<{ ok: boolean; voices?: VoiceEntry[]; error?: string }>("/voices/get", { name, revision }),
   voiceSampleUrl: (name: string, original = false, rev = 0) => `${BASE}/voices/sample?name=${encodeURIComponent(name)}${original ? "&original=1" : ""}&rev=${rev}`,
   voicePhotoUrl: (name: string, rev: number) => `${BASE}/voices/photo?name=${encodeURIComponent(name)}&rev=${rev}`,
   voicesRename: (from: string, to: string) => postCoded<VoiceListing>("/voices/rename", { from, to }),

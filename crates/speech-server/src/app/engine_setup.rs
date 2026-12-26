@@ -11,6 +11,8 @@ use crate::setup::{
 use crate::{jobs, setup};
 use crate::engines::models;
 
+pub(super) mod requirements;
+
 // ── Полный статус (для GET /setup/status) ────────────────────────────────────
 
 /// A component this release updates, with why.
@@ -25,6 +27,7 @@ pub struct ComponentUpdate {
 #[serde(rename_all = "camelCase")]
 pub struct SetupStatus {
     pub components: Vec<ComponentStatus>,
+    pub requirements: Vec<requirements::Plan>,
     /// The required components this release replaces on a computer that has their earlier version, each with the
     /// reason: with them and nothing else missing, the window shows an update, not a first start.
     pub updates: Vec<ComponentUpdate>,
@@ -99,11 +102,12 @@ fn installed_variant_covers_group(comps: &mut [ComponentStatus]) {
 }
 
 pub fn setup_status(repo_root: &Path) -> SetupStatus {
-    let mut comps: Vec<ComponentStatus> = manifest().iter().map(|c| component_status(repo_root, c)).collect();
+    let manifest = manifest();
+    let mut comps: Vec<ComponentStatus> = manifest.iter().map(|c| component_status(repo_root, c)).collect();
     // Облачный пресет (OpenRouter) снимает ОБЯЗАТЕЛЬНОСТЬ тяжёлых локальных движков: если стадия перевода/
     // TTS идёт через облако (флаг + ключ), её локальную модель качать НЕ обязательно — не гейтит ready и не
     // преселектится на первом запуске (юзер выбрал облако -> не тянет ненужные гигабайты Gemma/Higgs).
-    let mroot = repo_root.join("models");
+    let mroot = crate::app::models_root(repo_root);
     let cloud_llm = !crate::engines::models::local_gemma_needed(&mroot);
     let cloud_tts = crate::engines::models::cloud_tts_on(&mroot);
     let cloud_asr = crate::engines::models::openrouter_asr_on(&mroot);
@@ -161,11 +165,12 @@ pub fn setup_status(repo_root: &Path) -> SetupStatus {
     let updates = comps
         .iter()
         .filter(|c| c.requirement == Requirement::Required && c.delivery == Delivery::Download && !c.installed)
-        .filter(|c| manifest().iter().find(|m| m.id == c.id).is_some_and(|m| setup::has_earlier_version(repo_root, m)))
+        .filter(|c| manifest.iter().find(|m| m.id == c.id).is_some_and(|m| setup::has_earlier_version(repo_root, m)))
         .map(|c| ComponentUpdate { id: c.id.clone(), name: c.name.clone(), reason: setup::update_reason(&c.id) })
         .collect();
     SetupStatus {
         updates,
+        requirements: requirements::plans(repo_root, &mroot, &manifest, &comps),
         components: comps,
         ready,
         download_pending,

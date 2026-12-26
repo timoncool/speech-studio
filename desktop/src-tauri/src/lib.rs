@@ -61,6 +61,11 @@ fn open_in_browser(app: &tauri::AppHandle, url: &tauri::Url) {
     }
 }
 
+fn runtime_version_script(version: &str) -> String {
+    let encoded = serde_json::to_string(version).expect("версия оболочки должна кодироваться в JSON");
+    format!("window.__SPEECH_STUDIO_VERSION__ = {encoded};")
+}
+
 /// Live as a widget: a bar with no frame, no shadow and no background, kept over every other window; the one already
 /// open is brought forward. Built off the WebView2 callback that asked for it: a window made inside that callback
 /// deadlocks WebView2. The bar's close button goes to `?widget&close`, which closes this window alone: a page closing
@@ -75,6 +80,7 @@ fn open_talk_widget(app: tauri::AppHandle, url: tauri::Url) {
         }
         let for_close = app.clone();
         let built = WebviewWindowBuilder::new(&app, "widget", WebviewUrl::External(url))
+            .initialization_script(runtime_version_script(service::app_version()))
             .title(speech_server::i18n::text("talk-widget-title", &[]))
             .inner_size(468.0, 120.0)
             .min_inner_size(360.0, 108.0)
@@ -425,11 +431,14 @@ fn sync_autostart(app: &tauri::AppHandle, repo_root: &std::path::Path) {
 pub fn run() {
     // Что бы ни завершило процесс — окно, диспетчер задач, taskkill, падение, — llama-server,
     // bs_roformer-cli, whisper и ffmpeg уходят вместе с ним.
-    if !speech_server::process_group::bind_children_to_this_process() {
-        eprintln!("[ERROR] процесс не встал в свой job object: сайдкары гасятся только своими деструкторами");
-    }
+    let children_bound = speech_server::process_group::bind_children_to_this_process();
     #[cfg(windows)]
     hide_console_window();
+    let context = tauri::generate_context!();
+    service::set_app_version(context.package_info().version.to_string());
+    if !children_bound {
+        eprintln!("[ERROR] процесс не встал в свой job object: сайдкары гасятся только своими деструкторами");
+    }
     speech_server::diagnostics::init_logging();
     let placed = match layout::resolve().and_then(|l| layout::apply_environment(&l).map(|_| l)) {
         Ok(l) => l,
@@ -445,9 +454,6 @@ pub fn run() {
     speech_server::init_proxy_route(&repo_root);
     // the exit handler re-syncs launch-on-login, so a setting changed during a session is in force by the next login
     let repo_for_exit = repo_root.clone();
-
-    let context = tauri::generate_context!();
-    service::set_app_version(context.package_info().version.to_string());
 
     let mut builder = tauri::Builder::default();
     if single_instance_wanted() {
@@ -532,6 +538,7 @@ pub fn run() {
                 "main",
                 WebviewUrl::External(url.parse().expect("валидный URL")),
             )
+            .initialization_script(runtime_version_script(service::app_version()))
             .title(format!("Speech Studio {}", app.package_info().version))
             .inner_size(1600.0, 1040.0)
             .min_inner_size(1280.0, 800.0)
@@ -582,4 +589,41 @@ pub fn run() {
             }
             _ => {}
         });
+}
+
+#[cfg(test)]
+mod runtime_version {
+    use super::runtime_version_script;
+
+    #[test]
+    fn preserves_prerelease_and_build_metadata() {
+        assert_eq!(
+            runtime_version_script("9.8.7-preview.4+LOCAL"),
+            r#"window.__SPEECH_STUDIO_VERSION__ = "9.8.7-preview.4+LOCAL";"#
+        );
+    }
+
+    #[test]
+    fn escapes_the_version_as_a_single_string_literal() {
+        assert_eq!(
+            runtime_version_script("a\"b\\c\nd"),
+            r#"window.__SPEECH_STUDIO_VERSION__ = "a\"b\\c\nd";"#
+        );
+    }
+
+    #[test]
+    fn registers_version_before_logging_and_in_both_webviews() {
+        let (source, _) = include_str!("lib.rs").split_once("#[cfg(test)]").unwrap();
+        let (before_run, run) = source.split_once("pub fn run()").unwrap();
+        let (_, widget) = before_run.split_once("fn open_talk_widget(").unwrap();
+        let registration = run.find("service::set_app_version(").unwrap();
+        assert!(registration < run.find("diagnostics::init_logging()").unwrap());
+
+        for (label, body) in [("main", run), ("widget", widget)] {
+            let (_, builder) = body.split_once("WebviewWindowBuilder::new(").unwrap();
+            let (builder, _) = builder.split_once(".build()").unwrap();
+            assert!(builder.contains(&format!(r#""{label}""#)));
+            assert!(builder.contains(".initialization_script(runtime_version_script(service::app_version()))"));
+        }
+    }
 }

@@ -1,0 +1,211 @@
+//! File-level requirements of a voicing mode, from the same snapshot as the component cards.
+
+use std::path::Path;
+
+use acpp_server::asset::Build;
+use serde::Serialize;
+use speech_engines::supertonic;
+use speech_setup::{Component, ComponentStatus, Extract, FileSpec};
+
+use crate::engines::{acpp, qwen_tts as qwen};
+
+const QWEN_ENGINE: &str = "qwen3-tts-engine";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    Ready,
+    Missing,
+    Blocked,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Plan {
+    pub key: String,
+    pub backend: Option<&'static str>,
+    pub state: State,
+    pub reason: Option<&'static str>,
+    pub parts: Vec<Part>,
+    pub download_bytes: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Part {
+    pub role: &'static str,
+    pub component_id: &'static str,
+    pub dest_rel: Option<&'static str>,
+    pub bytes: u64,
+    pub missing: bool,
+    pub external: bool,
+}
+
+struct Snapshot<'a> {
+    manifest: &'a [Component],
+    statuses: &'a [ComponentStatus],
+}
+
+impl Plan {
+    fn block(&mut self, reason: &'static str) {
+        self.state = State::Blocked;
+        self.reason.get_or_insert(reason);
+    }
+
+    fn add(&mut self, snapshot: &Snapshot<'_>, id: &str, role: &'static str, select: impl Fn(&FileSpec) -> bool) {
+        let Some(component) = snapshot.manifest.iter().find(|c| c.id == id) else {
+            self.block("missing_pin");
+            return;
+        };
+        let Some(status) = snapshot.statuses.iter().find(|s| s.id == id) else {
+            self.block("missing_status");
+            return;
+        };
+        let mut found = false;
+        for file in component.files.iter().filter(|f| select(f)) {
+            found = true;
+            if file.dest_rel.is_empty() || !Path::new(file.dest_rel).components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+                self.block("invalid_pin_path");
+                continue;
+            }
+            if self.parts.iter().any(|part| part.dest_rel == Some(file.dest_rel)) {
+                continue;
+            }
+            let missing = status.missing.iter().any(|path| path == file.dest_rel)
+                || (file.extract != Extract::None && archive_marker_missing(component, status, file));
+            if missing {
+                self.download_bytes += file.size;
+                if self.state == State::Ready {
+                    self.state = State::Missing;
+                }
+            }
+            self.parts.push(Part {
+                role,
+                component_id: component.id,
+                dest_rel: Some(file.dest_rel),
+                bytes: file.size,
+                missing,
+                external: false,
+            });
+        }
+        if !found {
+            self.block("missing_pin");
+        }
+    }
+
+    fn direct(&mut self, snapshot: &Snapshot<'_>, id: &str, role: &'static str, path: &Path) {
+        self.add(snapshot, id, role, |f| f.extract == Extract::None && Path::new(f.dest_rel) == path);
+    }
+}
+
+fn archive_marker_missing(component: &Component, status: &ComponentStatus, file: &FileSpec) -> bool {
+    let archive = Path::new(file.dest_rel);
+    let single = component.files.iter().filter(|f| f.extract != Extract::None).count() == 1;
+    component.markers.iter().any(|marker| {
+        if !status.missing.iter().any(|path| path == marker.rel) || component.files.iter().any(|f| f.dest_rel == marker.rel) {
+            return false;
+        }
+        if single {
+            return true;
+        }
+        // CUDA runtime wheels share a directory; _cublas owns both (lib)cublas and (lib)cublasLt.
+        let path = Path::new(marker.rel);
+        let Some(stem) = archive.file_stem().and_then(|s| s.to_str()) else { return false };
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else { return false };
+        path.parent() == archive.parent() && name.trim_start_matches("lib").starts_with(stem.trim_start_matches('_'))
+    })
+}
+
+pub(super) fn plans(repo_root: &Path, models_root: &Path, manifest: &[Component], statuses: &[ComponentStatus]) -> Vec<Plan> {
+    let device = qwen::build(models_root).map(|build| (build, acpp::component(build)));
+    let external = device.as_ref().ok().and_then(|&(build, _)| {
+        std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").map(|_| acpp::exe(repo_root, build))
+    });
+    plans_for(Snapshot { manifest, statuses }, device, external.as_deref())
+}
+
+fn plans_for(snapshot: Snapshot<'_>, device: Result<(Build, &'static str), String>, external: Option<&Path>) -> Vec<Plan> {
+    let backend = device.as_ref().ok().map(|(build, _)| match build {
+        Build::Cpu => "cpu",
+        Build::Vulkan => "vulkan",
+        Build::Cuda12 => "cuda12",
+        Build::Cuda13 => "cuda13",
+        Build::Metal => "metal",
+    });
+    let external_missing = external.is_some_and(|path| !path.is_file());
+    let new_plan = |key, native: bool| {
+        let mut plan = Plan { key, backend, state: State::Ready, reason: None, parts: Vec::new(), download_bytes: 0 };
+        let Ok((build, server)) = device else {
+            plan.block("backend_unavailable");
+            return plan;
+        };
+        if native {
+            plan.add(&snapshot, QWEN_ENGINE, "library", |f| f.extract != Extract::None);
+            if let Some(module) = qwen::module_component(build) {
+                plan.add(&snapshot, module, "module", |_| true);
+            }
+        } else if external.is_some() {
+            plan.parts.push(Part {
+                role: "server",
+                component_id: server,
+                dest_rel: None,
+                bytes: 0,
+                missing: external_missing,
+                external: true,
+            });
+            if external_missing {
+                plan.block("external_server_missing");
+            }
+            return plan;
+        } else if !snapshot.manifest.iter().any(|c| c.id == server && !c.files.is_empty()) {
+            plan.block("unsupported_platform");
+        } else {
+            plan.add(&snapshot, server, "server", |_| true);
+        }
+        if let Some(runtime) = acpp::runtime_component(build) {
+            plan.add(&snapshot, runtime, "runtime", |_| true);
+        }
+        plan
+    };
+
+    let models = Path::new("models");
+    let dir = qwen::dir(models);
+    let mut plans = Vec::new();
+    for &(quant, custom, base) in qwen::QUANTS {
+        let suffix = if quant == qwen::QUANTS[0].0 { String::new() } else { format!("-{}", quant.to_ascii_lowercase()) };
+        let talkers = format!("qwen3-tts{suffix}");
+        let design = format!("qwen3-tts-design{suffix}");
+        for (mode, native, component, path) in [
+            ("qwen-base", false, &talkers, dir.join(base)),
+            ("qwen-base-ru", false, &talkers, dir.join(base)),
+            ("qwen-custom", true, &talkers, dir.join(custom)),
+            ("qwen-design", true, &design, qwen::design_talker(models, quant)),
+        ] {
+            let mut plan = new_plan(format!("{mode}:{quant}"), native);
+            plan.direct(&snapshot, QWEN_ENGINE, "codec", &dir.join(qwen::CODEC));
+            plan.direct(&snapshot, component, "talker", &path);
+            if mode == "qwen-base-ru" {
+                plan.direct(&snapshot, "qwen3-tts-ru-stress", "stress", &dir.join(qwen::STRESS_LORA));
+            }
+            plans.push(plan);
+        }
+    }
+
+    let mut plan = new_plan(supertonic::ENGINE.to_string(), false);
+    let dir = supertonic::dir(models);
+    for graph in ["duration_predictor", "text_encoder", "vector_estimator", "vocoder"] {
+        plan.direct(&snapshot, supertonic::DIR, "graph", &dir.join("onnx").join(format!("{graph}.onnx")));
+    }
+    for config in ["tts.json", "unicode_indexer.json"] {
+        plan.direct(&snapshot, supertonic::DIR, "config", &dir.join("onnx").join(config));
+    }
+    for voice in supertonic::VOICES {
+        plan.direct(&snapshot, supertonic::DIR, "style", &dir.join("voice_styles").join(format!("{voice}.json")));
+    }
+    plan.direct(&snapshot, supertonic::DIR, "license", &dir.join("LICENSE"));
+    plans.push(plan);
+    plans
+}
+
+#[cfg(test)]
+mod tests;

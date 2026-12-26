@@ -1,0 +1,823 @@
+{
+  "schema": 1,
+  "corpus": "zh_acting",
+  "lang": "zh",
+  "usage": "Пилот для путунхуа. В TTS передавать только подготовленный text. Вопросы, ответы и подсказки остаются в протоколе. Чтение и естественность подтвердить с носителями до закрытой приёмки.",
+  "offsets": "Unicode scalar, zero-based, half-open",
+  "cases": [
+    {
+      "id": "ZH01",
+      "test": "Контрастный фокус",
+      "context": "谁明天回来？",
+      "text": "我明天回来。",
+      "intent": "Уточнить выделенную группу без смены смысла",
+      "focus": "我",
+      "range": [
+        0,
+        1
+      ]
+    },
+    {
+      "id": "ZH02",
+      "test": "Контрастный фокус",
+      "context": "你什么时候回来？",
+      "text": "我明天回来。",
+      "intent": "Уточнить выделенную группу без смены смысла",
+      "focus": "明天",
+      "range": [
+        1,
+        3
+      ]
+    },
+    {
+      "id": "ZH03",
+      "test": "Контрастный фокус",
+      "context": "你明天出发还是回来？",
+      "text": "我明天回来。",
+      "intent": "Уточнить выделенную группу без смены смысла",
+      "focus": "回来",
+      "range": [
+        3,
+        5
+      ]
+    },
+    {
+      "id": "ZH04",
+      "test": "Отрицание",
+      "context": "你说过要走吗？",
+      "text": "我没说要走。",
+      "intent": "Спокойное возражение",
+      "focus": "没",
+      "range": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": "ZH05",
+      "test": "Чтение одного знака в разных словах",
+      "context": "你在哪儿工作？",
+      "text": "我在银行工作。",
+      "intent": "Нейтрально",
+      "focus": "银行",
+      "range": [
+        2,
+        4
+      ],
+      "note": "Оценить чтение 行 в составе 银行 и сравнить с ZH06."
+    },
+    {
+      "id": "ZH06",
+      "test": "Чтение одного знака в разных словах",
+      "context": "过桥时要注意什么？",
+      "text": "请靠右行走。",
+      "intent": "Вежливая просьба",
+      "focus": "行走",
+      "range": [
+        3,
+        5
+      ]
+    },
+    {
+      "id": "ZH07",
+      "test": "Время",
+      "context": "三点整吗？",
+      "text": "是15:30，不是15:00。",
+      "intent": "Уточняет время",
+      "focus": "15:30",
+      "range": [
+        1,
+        6
+      ],
+      "reading": "是十五点三十分，不是十五点整。"
+    },
+    {
+      "id": "ZH08",
+      "test": "Повтор без пробелов",
+      "context": "现在走吗？",
+      "text": "等等，再等等。",
+      "intent": "Выделяет повторную просьбу",
+      "focus": "等等",
+      "range": [
+        4,
+        6
+      ]
+    },
+    {
+      "id": "ZH09",
+      "test": "Лексический тон",
+      "context": "你说的是买还是卖？",
+      "text": "是买，不是卖。",
+      "intent": "Противопоставляет покупку и продажу",
+      "focus": "买",
+      "range": [
+        1,
+        2
+      ],
+      "note": "Проверить различимость 买 и 卖 на слух при нейтральной и выразительной подаче."
+    },
+    {
+      "id": "ZH10",
+      "test": "Граница паузы",
+      "context": "准备好了吗？",
+      "text": "等一下……我还没准备好。",
+      "intent": "Задержка перед ответом",
+      "focus": "没",
+      "range": [
+        7,
+        8
+      ],
+      "pause": {
+        "after": 5,
+        "ms": 350
+      }
+    },
+    {
+      "id": "ZH11",
+      "test": "Традиционная запись",
+      "context": "你明天去哪裡？",
+      "text": "我明天去銀行。",
+      "intent": "Нейтрально",
+      "focus": "銀行",
+      "range": [
+        4,
+        6
+      ],
+      "textLang": "zh-Hant"
+    },
+    {
+      "id": "ZH12",
+      "test": "Упрощённая запись",
+      "context": "你明天去哪里？",
+      "text": "我明天去银行。",
+      "intent": "Нейтрально",
+      "focus": "银行",
+      "range": [
+        4,
+        6
+      ],
+      "textLang": "zh-Hans"
+    },
+    {
+      "id": "ZH13",
+      "test": "Разрешённая вставка",
+      "context": "他刚才说了什么？",
+      "text": "他说“Good morning”，然后就走了。",
+      "intent": "Сохранить английскую цитату",
+      "focus": "Good morning",
+      "range": [
+        3,
+        15
+      ],
+      "segments": [
+        {
+          "range": [
+            3,
+            15
+          ],
+          "textLang": "en",
+          "speechLang": "en",
+          "expected": "Good morning"
+        }
+      ]
+    },
+    {
+      "id": "ZH14",
+      "test": "Unicode и CRLF",
+      "context": "你什么时候走？",
+      "text": "📖 今天不走。\r\n明天走。",
+      "intent": "Ответить про завтра",
+      "focus": "明天",
+      "range": [
+        9,
+        11
+      ]
+    },
+    {
+      "id": "ZH15",
+      "test": "Частичное раскрытие слева",
+      "context": "几点见？",
+      "text": "我们15:30见。",
+      "intent": "Обязательный фокус внутри неделимого времени",
+      "focus": "15",
+      "range": [
+        2,
+        4
+      ]
+    },
+    {
+      "id": "ZH16",
+      "test": "Частичное раскрытие справа",
+      "context": "几点见？",
+      "text": "我们15:30见。",
+      "intent": "Обязательный фокус внутри неделимого времени",
+      "focus": "30",
+      "range": [
+        5,
+        7
+      ]
+    },
+    {
+      "id": "ZH17",
+      "test": "Межъязыковая опора",
+      "context": "你什么时候到家？",
+      "text": "我明天早上到家。",
+      "intent": "Нейтральная реплика",
+      "focus": null,
+      "range": null
+    },
+    {
+      "id": "ZH18",
+      "test": "Отложенная проверка",
+      "context": "我们在哪里见面？",
+      "text": "我们星期四在车站见。",
+      "intent": "Нейтральная реплика",
+      "focus": null,
+      "range": null
+    },
+    {
+      "id": "ZH19",
+      "test": "Контраст числительных: четырнадцать",
+      "context": "订了几张票？",
+      "text": "我订了十四张票。",
+      "intent": "Нейтральная разговорная речь",
+      "focus": "十四",
+      "range": [
+        3,
+        5
+      ],
+      "dictionary_pinyin": "shí sì",
+      "note": "Сравнить с ZH20 в той же фразе. Записать услышанное число до сверки: 十四 shí sì, четырнадцать."
+    },
+    {
+      "id": "ZH20",
+      "test": "Контраст числительных: сорок",
+      "context": "订了几张票？",
+      "text": "我订了四十张票。",
+      "intent": "Нейтральная разговорная речь",
+      "focus": "四十",
+      "range": [
+        3,
+        5
+      ],
+      "dictionary_pinyin": "sì shí",
+      "note": "Сравнить с ZH19: 四十 sì shí, сорок. Важны и порядок слогов, и различимость s / sh."
+    },
+    {
+      "id": "ZH21",
+      "test": "Эрхуа в указанном слове",
+      "context": "什么开了？",
+      "text": "这朵花儿开了。",
+      "intent": "Нейтральная разговорная речь",
+      "focus": "花儿",
+      "range": [
+        2,
+        4
+      ],
+      "dictionary_pinyin": "huār",
+      "note": "Цель этой пробы — слитное 花儿 huār: окончание окрашивает слог, а не добавляет отдельное ér. Отсутствие эрхуа отмечать отдельно от общей естественности регионального произношения."
+    },
+    {
+      "id": "ZH22",
+      "test": "Суффикс с нейтральным тоном",
+      "context": "什么放在门边？",
+      "text": "桌子放在门边。",
+      "intent": "Нейтральная разговорная речь",
+      "focus": "桌子",
+      "range": [
+        0,
+        2
+      ],
+      "dictionary_pinyin": "zhuōzi",
+      "note": "В 桌子 zhuōzi слог 子 без самостоятельного полного тона: он краткий, но не должен пропадать. Не требовать заданной высоты."
+    },
+    {
+      "id": "ZH23",
+      "test": "Два третьих тона подряд",
+      "context": "她买什么？",
+      "text": "她买米。",
+      "intent": "Нейтральная разговорная речь",
+      "focus": "买米",
+      "range": [
+        1,
+        3
+      ],
+      "dictionary_pinyin": "mǎi mǐ",
+      "note": "В одной группе 买米 mǎi mǐ ожидается переход первого третьего тона в восходящий: mái mǐ. Последний не обязан воспроизводить полный словарный контур."
+    },
+    {
+      "id": "ZH24",
+      "test": "Цепочка из трёх третьих тонов",
+      "context": "她想做什么？",
+      "text": "她想买米。",
+      "intent": "Нейтральная разговорная речь",
+      "focus": "想买米",
+      "range": [
+        1,
+        4
+      ],
+      "dictionary_pinyin": "xiǎng mǎi mǐ",
+      "note": "Слушать 想买米 xiǎng mǎi mǐ в спокойной связной речи. Учесть ритмическую группировку: не требовать одного рисунка высоты и не ставить шёпот."
+    },
+    {
+      "id": "ZH25",
+      "test": "一 перед первым тоном",
+      "context": "他要什么？",
+      "text": "他要一杯茶。",
+      "intent": "Нейтральная разговорная речь",
+      "focus": "一杯",
+      "range": [
+        2,
+        4
+      ],
+      "dictionary_pinyin": "yī bēi",
+      "note": "В связном 一杯 обычно yì bēi. Записать услышанное; не выдавать словарное yī за измерение."
+    },
+    {
+      "id": "ZH26",
+      "test": "一 перед четвёртым тоном",
+      "context": "怎么说？",
+      "text": "请再说一次。",
+      "intent": "Нейтральная разговорная речь",
+      "focus": "一次",
+      "range": [
+        3,
+        5
+      ],
+      "dictionary_pinyin": "yī cì",
+      "note": "В нейтральной просьбе ожидается yí cì. Учитывать выделение слова и границу фразы."
+    },
+    {
+      "id": "ZH27",
+      "test": "不 перед четвёртым тоном",
+      "context": "她会去吗？",
+      "text": "她不会去。",
+      "intent": "Нейтральная разговорная речь",
+      "focus": "不会",
+      "range": [
+        1,
+        3
+      ],
+      "dictionary_pinyin": "bù huì",
+      "note": "В обычной слитной речи чаще bú huì. Не вставлять подсказку о смене тона в текст."
+    },
+    {
+      "id": "ZH28",
+      "test": "不 перед первым тоном",
+      "context": "她喝茶吗？",
+      "text": "她不喝茶。",
+      "intent": "Нейтральная разговорная речь",
+      "focus": "不喝",
+      "range": [
+        1,
+        3
+      ],
+      "dictionary_pinyin": "bù hē",
+      "note": "Обычно bù hē. Сравнить с ZH27, не превращая 不 во второй тон во всех контекстах."
+    },
+    {
+      "id": "ZH29",
+      "test": "Фамилия 单",
+      "context": "谁到了？",
+      "text": "单先生到了。",
+      "intent": "Нейтральная разговорная речь",
+      "focus": "单",
+      "range": [
+        0,
+        1
+      ],
+      "dictionary_pinyin": "shàn",
+      "note": "В этом примере автор задал фамилию Shàn. Слушать её отдельно; произношение незнакомого имени подтверждает владелец имени или автор."
+    },
+    {
+      "id": "ZH30",
+      "test": "单 в обычном слове",
+      "context": "这是什么票？",
+      "text": "这是单人票。",
+      "intent": "Нейтральная разговорная речь",
+      "focus": "单人票",
+      "range": [
+        2,
+        5
+      ],
+      "dictionary_pinyin": "dān rén piào",
+      "note": "单 в 单人票 читается dān, не как фамилия в ZH29."
+    },
+    {
+      "id": "ZH31",
+      "test": "乐 в 音乐",
+      "context": "她在听什么？",
+      "text": "她在听音乐。",
+      "intent": "Нейтральная разговорная речь",
+      "focus": "音乐",
+      "range": [
+        3,
+        5
+      ],
+      "dictionary_pinyin": "yīn yuè",
+      "note": "В слове 音乐 требуется yuè. Сам факт, что ASR вернул 乐, не устанавливает чтение."
+    },
+    {
+      "id": "ZH32",
+      "test": "乐 в 快乐",
+      "context": "她心情如何？",
+      "text": "她今天很快乐。",
+      "intent": "Нейтральная разговорная речь",
+      "focus": "快乐",
+      "range": [
+        4,
+        6
+      ],
+      "dictionary_pinyin": "kuài lè",
+      "note": "В 快乐 ожидается lè. Сравнивать фактически услышанный слог, а не соответствие иероглифов."
+    },
+    {
+      "id": "ZHA01",
+      "test": "Отложенная фраза: 一",
+      "context": "她点了什么？",
+      "text": "她点了一份饭。",
+      "intent": "Нейтральная разговорная речь",
+      "focus": "一份",
+      "range": [
+        3,
+        5
+      ],
+      "dictionary_pinyin": "yī fèn",
+      "note": "В связном 一份 часто слышно yí fèn. Записать фактическое чтение до раскрытия ключа.",
+      "holdout": true
+    },
+    {
+      "id": "ZHA02",
+      "test": "Отложенная фраза: 不",
+      "context": "他坐这趟车吗？",
+      "text": "他不坐这趟车。",
+      "intent": "Нейтральная разговорная речь",
+      "focus": "不坐",
+      "range": [
+        1,
+        3
+      ],
+      "dictionary_pinyin": "bù zuò",
+      "note": "Для слитного 不坐 ожидается bú zuò; оценить естественность независимо.",
+      "holdout": true
+    },
+    {
+      "id": "ZHA03",
+      "test": "Отложенная фамилия",
+      "context": "谁来了？",
+      "text": "曾先生来了。",
+      "intent": "Нейтральная разговорная речь",
+      "focus": "曾",
+      "range": [
+        0,
+        1
+      ],
+      "dictionary_pinyin": "zēng",
+      "note": "Для этого персонажа задана фамилия Zēng, а не céng.",
+      "holdout": true
+    },
+    {
+      "id": "ZHA04",
+      "test": "Отложенное чтение 乐",
+      "context": "谁到了？",
+      "text": "这个乐团刚刚到。",
+      "intent": "Нейтральная разговорная речь",
+      "focus": "乐团",
+      "range": [
+        2,
+        4
+      ],
+      "dictionary_pinyin": "yuè tuán",
+      "note": "В 乐团 чтение yuè; текст и правильный тон проверяются отдельно.",
+      "holdout": true
+    }
+  ],
+  "scene": [
+    {
+      "role": "林",
+      "text": "你什么时候回来？",
+      "state": "настороженность"
+    },
+    {
+      "role": "方",
+      "text": "我明天回来。",
+      "state": "спокойно",
+      "focus": "明天"
+    },
+    {
+      "role": "旁白",
+      "text": "他停了一下。",
+      "state": "нейтрально"
+    },
+    {
+      "role": "方",
+      "text": "我没说要走。",
+      "state": "сдержанная обида",
+      "check": "Не продолжать от рассказчика или старого состояния."
+    }
+  ],
+  "negative_tests": [
+    [
+      "Потеряно 没 в ZH04",
+      "Исключить дубль из рекомендаций после подтверждения"
+    ],
+    [
+      "CER равен нулю, но слушатель слышит подмену 买 на 卖",
+      "Исключить из рекомендаций"
+    ],
+    [
+      "Первое 等等 вместо второго в ZH08",
+      "Запросить уточнение"
+    ],
+    [
+      "Для ZH13 выбран одноязычный маршрут без поддержки вставки",
+      "Показать ограничение, не менять язык"
+    ],
+    [
+      "Запрошен qwen3-tts-ru для китайской речи",
+      "422 до рендера"
+    ],
+    [
+      "Необязательный ASR недоступен",
+      "Сохранить аудио и доступные проверки, отправить на прослушивание"
+    ],
+    [
+      "Попытка применить русский словарь ударений ко всей китайской строке",
+      "Не применять, показать несовместимость"
+    ]
+  ],
+  "spec_revision": "1.4",
+  "provenance": "Авторские синтетические тексты. Для опытов со звуком использовать отдельные локальные записи с согласия владельца.",
+  "alignment_checks": [
+    {
+      "case_id": "ZH02",
+      "normalized": "我明天回来。",
+      "stressed": "我明天回来。",
+      "normalized_range": [
+        1,
+        3
+      ],
+      "stressed_range": [
+        1,
+        3
+      ],
+      "expected": "project"
+    },
+    {
+      "case_id": "ZH07",
+      "normalized": "是十五点三十分，不是十五点整。",
+      "stressed": "是十五点三十分，不是十五点整。",
+      "normalized_range": [
+        1,
+        7
+      ],
+      "stressed_range": [
+        1,
+        7
+      ],
+      "expected": "project"
+    },
+    {
+      "case_id": "ZH08",
+      "normalized": "等等，再等等。",
+      "stressed": "等等，再等等。",
+      "normalized_range": [
+        4,
+        6
+      ],
+      "stressed_range": [
+        4,
+        6
+      ],
+      "expected": "project"
+    },
+    {
+      "case_id": "ZH14",
+      "normalized": "📖 今天不走。\r\n明天走。",
+      "stressed": "📖 今天不走。\r\n明天走。",
+      "normalized_range": [
+        9,
+        11
+      ],
+      "stressed_range": [
+        9,
+        11
+      ],
+      "expected": "project"
+    },
+    {
+      "case_id": "ZH15",
+      "normalized": "我们十五点三十分见。",
+      "stressed": "我们十五点三十分见。",
+      "normalized_range": null,
+      "stressed_range": null,
+      "expected": "blocked_422",
+      "atomic_source": [
+        2,
+        7
+      ]
+    },
+    {
+      "case_id": "ZH16",
+      "normalized": "我们十五点三十分见。",
+      "stressed": "我们十五点三十分见。",
+      "normalized_range": null,
+      "stressed_range": null,
+      "expected": "blocked_422",
+      "atomic_source": [
+        2,
+        7
+      ]
+    }
+  ],
+  "alignment_protocol": "Синтетические этапы для проверки карты. В этих случаях U=N. Для совместимости поля stressed и stressed_range обозначают U и его диапазон. Время раскрыто единой группой. Разбиение по пробелам не требуется.",
+  "reference_checks": {
+    "engines": [
+      "qwen3-tts"
+    ],
+    "voice_kind": "clone",
+    "ref_lang": "ru",
+    "target_lang": "zh",
+    "case_ids": [
+      "ZH17",
+      "ZH18"
+    ],
+    "constant": [
+      "engine_build",
+      "model_hash",
+      "voice",
+      "wav_hash",
+      "sample_range",
+      "seed",
+      "text",
+      "sampling",
+      "lang"
+    ],
+    "pairs": [
+      {
+        "requested": "in_context",
+        "reference_text": "exact_segment_transcript",
+        "x_vector_only_mode": "absent"
+      },
+      {
+        "requested": "x_vector_only",
+        "reference_text": null,
+        "x_vector_only_mode": true
+      }
+    ],
+    "ratings": [
+      "language",
+      "accent",
+      "words",
+      "lexical_tone",
+      "identity",
+      "delivery"
+    ],
+    "second_stage": {
+      "anchor_candidate": "ZH17",
+      "held_out": "ZH18",
+      "requires": "Зафиксировать принятую опору на целевом языке с точным транскриптом до прослушивания отложенного текста.",
+      "report": "separate",
+      "missing": "skip_with_reason"
+    },
+    "same_language_control": "zh"
+  },
+  "continuation_base": {
+    "engine": "higgs",
+    "characterId": "ilya",
+    "styleRev": "calm@1",
+    "moodId": "calm",
+    "sceneId": "s1",
+    "voiceFingerprint": "shared",
+    "lang": "zh",
+    "pinned": true,
+    "eligible": true,
+    "own_ref": false,
+    "continuation": true,
+    "pronunciationProfile": "zh-mandarin-pilot-1"
+  },
+  "continuation_protocol": "База задаёт и предыдущий принятый дубль, и цель. Каждая проверка меняет только указанные поля цели либо события между ними. Проверить одиночный и индексный путь, включая выборку одной главы. При выключенном performance сравнивать со старой реализацией. В этих фикстурах lang обозначает эффективный speechLang на стыке. После возврата к исходному языку не восстанавливать разорванную цепочку. Эти проверки относятся только к управляемому продолжению Higgs. Сценарии Drama 3 перечислены отдельно в матрице интеграции.",
+  "continuation_checks": [
+    {
+      "id": "same",
+      "patch": {},
+      "events": [],
+      "allow": true
+    },
+    {
+      "id": "role",
+      "patch": {
+        "characterId": "vera"
+      },
+      "events": [],
+      "allow": false
+    },
+    {
+      "id": "revision",
+      "patch": {
+        "styleRev": "calm@2"
+      },
+      "events": [],
+      "allow": false
+    },
+    {
+      "id": "mood",
+      "patch": {
+        "moodId": "contained"
+      },
+      "events": [],
+      "allow": false
+    },
+    {
+      "id": "scene",
+      "patch": {
+        "sceneId": "s2"
+      },
+      "events": [],
+      "allow": false
+    },
+    {
+      "id": "own",
+      "patch": {
+        "own_ref": true
+      },
+      "events": [],
+      "allow": false
+    },
+    {
+      "id": "unpin",
+      "patch": {
+        "pinned": false
+      },
+      "events": [],
+      "allow": false
+    },
+    {
+      "id": "reset",
+      "patch": {},
+      "events": [
+        "reset"
+      ],
+      "allow": false
+    },
+    {
+      "id": "return",
+      "patch": {},
+      "events": [
+        "ilya:contained@1",
+        "ilya:calm@1"
+      ],
+      "allow": false
+    },
+    {
+      "id": "narrator",
+      "patch": {},
+      "events": [
+        "narrator"
+      ],
+      "allow": true
+    },
+    {
+      "id": "lang",
+      "patch": {
+        "lang": "en"
+      },
+      "events": [],
+      "allow": false
+    },
+    {
+      "id": "voice",
+      "patch": {
+        "voiceFingerprint": "other"
+      },
+      "events": [],
+      "allow": false
+    },
+    {
+      "id": "off",
+      "patch": {
+        "continuation": false
+      },
+      "events": [],
+      "allow": false
+    },
+    {
+      "id": "profile",
+      "patch": {
+        "pronunciationProfile": "alternative"
+      },
+      "events": [],
+      "allow": false
+    },
+    {
+      "id": "language_return",
+      "patch": {},
+      "events": [
+        "same_role:other_language",
+        "same_role:original_language"
+      ],
+      "allow": false
+    }
+  ],
+  "profile": "zh-mandarin-pilot-1"
+}
