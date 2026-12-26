@@ -158,8 +158,10 @@ pub fn attach_dictionary(workspace: &Path, pid: &str, project: &mut SpeechProjec
 /// Записать проект через ревизии (кто сохранил — окно, агент, задача — узнают все окна).
 pub fn save(workspace: &Path, pid: &str, project: &SpeechProject) -> Result<(), String> {
     super::validation::validate(project)?;
+    if !is_pid(pid) {
+        return Err(format!("bad project id {pid}"));
+    }
     let dir = workspace.join(pid);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     // в проект.json словарь не пишется: он уже в отдельном файле, а пустой массив оставляет поле для старых версий
     let mut thin = project.clone();
     thin.dictionary = Vec::new();

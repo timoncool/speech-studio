@@ -385,8 +385,11 @@ pub(super) fn forget(dir: &Path) {
 }
 
 pub(crate) fn save_with_revision(dir: &Path, write: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
-    let files = Files::open(dir)?;
     let pid = project_id(dir)?;
+    let root = dir.parent().ok_or("missing workspace")?;
+    let directory_error = |error: io::Error| format!("{}: {error}", dir.display());
+    fs::create_dir_all(root).map_err(directory_error)?;
+    let files = Files::open(dir)?;
     let context::SaveOrigin { actor, expected, exact, observed, job } = context::save_origin();
     // A job keeps the author that started it, but its saves count as another author's for a revision check: the
     // window's next save on the revision it knew then rebases its edits on the takes the job wrote instead of
@@ -406,6 +409,8 @@ pub(crate) fn save_with_revision(dir: &Path, write: impl FnOnce() -> Result<(), 
         return Err(format!("{PROJECT_CHANGED}: project {pid} is at revision {current}"));
     }
     let reserved = next(current)?;
+    // Even an empty project directory would make restore skip the move from the bin.
+    fs::create_dir_all(dir).map_err(directory_error)?;
     files.migrate(current)?;
     // A crash can leave an unused number, never a new document bearing its predecessor's number.
     write_atomic(&files.marker, reserved.to_string().as_bytes())?;

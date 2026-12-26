@@ -1,8 +1,9 @@
-use std::{fs, path::Path};
+use std::{collections::BTreeMap, fs, path::Path, sync::mpsc, time::Duration};
 
 use serde_json::{json, Value};
 
 use super::{context::RequestContext, events, revisions};
+use crate::AppState;
 
 #[derive(Clone, Copy, Debug)]
 enum Kind {
@@ -58,6 +59,259 @@ fn changes(rx: &mut tokio::sync::broadcast::Receiver<String>, pid: &str) -> Vec<
         }
     }
     found
+}
+
+fn contents(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    fs::read_dir(dir).unwrap().map(|entry| {
+        let entry = entry.unwrap();
+        (entry.file_name().into_string().unwrap(), fs::read(entry.path()).unwrap())
+    }).collect()
+}
+
+fn saved_project(kind: Kind, ws: &Path, id: &str) -> BTreeMap<String, Vec<u8>> {
+    kind.save(ws, id, "original", true).unwrap();
+    let dir = ws.join(id);
+    if matches!(kind, Kind::Listening) {
+        let wav = b"RIFF\x26\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x02\0\0\0\x01\0";
+        fs::write(dir.join("source.wav"), wav).unwrap();
+    }
+    fs::write(dir.join("keep"), b"unrelated").unwrap();
+    assert_eq!(kind.load(ws, id).unwrap()["name"], "original");
+    assert_eq!(revisions::revision_at(&dir).unwrap(), 1);
+    contents(&dir)
+}
+
+async fn refused_save(kind: Kind, ws: &Path, id: &str, base: Option<u64>) {
+    let mut rx = events::subscribe();
+    let mut request = RequestContext::new("window:late".into(), base);
+    if let Some(rev) = base {
+        request = request.document(rev, true);
+    }
+    let outcome = request.outcome();
+    let error = request.run(async { kind.save(ws, id, "late", true) }).await.unwrap_err();
+    assert!(error.starts_with(revisions::PROJECT_CHANGED), "{error}");
+    assert!(outcome.conflicted());
+    assert_eq!(outcome.saved_revision(), None);
+    assert!(changes(&mut rx, id).is_empty());
+}
+
+fn with_late_writer(kind: Kind, ws: &Path, id: &str, exercise: impl FnOnce(&dyn Fn())) {
+    const WAIT: Duration = Duration::from_secs(5);
+    let runtime = tokio::runtime::Handle::current();
+    let (start, attempts) = mpsc::channel();
+    let (finished, done) = mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(move || loop {
+            match attempts.recv_timeout(WAIT) {
+                Ok(()) => runtime.block_on(refused_save(kind, ws, id, None)),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(error) => panic!("{error}"),
+            }
+            finished.send(()).unwrap();
+        });
+        exercise(&move || {
+            start.send(()).unwrap();
+            done.recv_timeout(WAIT).unwrap();
+        });
+    });
+}
+
+#[tokio::test]
+async fn late_storage_writes_leave_the_destination_free_for_explicit_restore_and_retry() {
+    for kind in [Kind::Speech, Kind::Listening] {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path().join("workspace");
+        let bin = tempfile::tempdir_in(root.path()).unwrap();
+        let id = pid();
+        let dir = ws.join(&id);
+        let item = bin.path().join(&id);
+        let floor = ws.join(".deleted-revisions.json");
+        let mut original = saved_project(kind, &ws, &id);
+        let mut moves = 0;
+        with_late_writer(kind, &ws, &id, |attempt| {
+            AppState::delete_with_revision(&dir, || {
+                let protected = fs::read(&floor).unwrap();
+                attempt();
+                assert_eq!(contents(&dir), original);
+                fs::rename(&dir, &item).unwrap();
+                attempt();
+                assert!(!dir.try_exists().unwrap());
+                assert_eq!(fs::read(&floor).unwrap(), protected);
+                Ok(())
+            }).unwrap();
+            let protected = contents(&ws);
+            assert_eq!(protected.len(), 1);
+            assert!(protected.contains_key(".deleted-revisions.json"));
+            attempt();
+            assert_eq!(contents(&ws), protected);
+            assert_eq!(contents(&item), original);
+            let failure = AppState::restore_with_revision_checked(&dir, || Err("bin unavailable".into())).unwrap_err();
+            assert_eq!(failure.to_string(), "bin unavailable");
+            revisions::forget(&dir);
+            attempt();
+            assert_eq!(contents(&ws), protected);
+            assert_eq!(contents(&item), original);
+            AppState::restore_with_revision_checked(&dir, || {
+                attempt();
+                assert_eq!(contents(&ws), protected);
+                moves += 1;
+                fs::rename(&item, &dir).unwrap();
+                attempt();
+                assert_eq!(contents(&dir), original);
+                assert_eq!(fs::read(&floor).unwrap(), protected[".deleted-revisions.json"]);
+                Ok(())
+            }).unwrap();
+        });
+        assert_eq!(moves, 1);
+        assert!(!floor.try_exists().unwrap());
+        let restored = revisions::revision_at(&dir).unwrap();
+        assert!(restored > 1);
+        original.insert(".project.rev".into(), restored.to_string().into_bytes());
+        assert_eq!(contents(&dir), original);
+        let second = AppState::restore_with_revision_checked(&dir, || panic!("second move")).unwrap_err();
+        assert!(second.is_already_exists());
+        refused_save(kind, &ws, &id, Some(1)).await;
+        assert_eq!(contents(&dir), original);
+        assert_eq!(revisions::revision_at(&dir).unwrap(), restored);
+
+        let mut rx = events::subscribe();
+        let fresh = RequestContext::new("window:fresh".into(), Some(restored)).document(restored, true);
+        let outcome = fresh.outcome();
+        fresh.run(async { kind.save(&ws, &id, "fresh", true) }).await.unwrap();
+        assert_eq!(outcome.saved_revision(), Some(restored + 1));
+        assert!(!outcome.conflicted());
+        assert_eq!(changes(&mut rx, &id), [
+            json!({"changed":"project", "pid":id, "rev":restored + 1, "by":"window:fresh", "job":false})
+        ]);
+        assert_eq!(kind.load(&ws, &id).unwrap()["name"], "fresh");
+        original.insert("project.json".into(), fs::read(dir.join("project.json")).unwrap());
+        original.insert(".project.rev".into(), (restored + 1).to_string().into_bytes());
+        assert_eq!(contents(&dir), original);
+    }
+}
+
+#[tokio::test]
+async fn real_storage_writes_cannot_open_an_immediate_put_back_or_a_replacement() {
+    for kind in [Kind::Speech, Kind::Listening] {
+        for replacement in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let ws = root.path().join("workspace");
+            let id = pid();
+            let dir = ws.join(&id);
+            let item = root.path().join("bin");
+            let floor = ws.join(".deleted-revisions.json");
+            let mut original = saved_project(kind, &ws, &id);
+            with_late_writer(kind, &ws, &id, |attempt| {
+                let error = AppState::delete_with_revision(&dir, || {
+                    fs::rename(&dir, &item).unwrap();
+                    if replacement {
+                        fs::create_dir(&dir).unwrap();
+                        for (name, bytes) in &original {
+                            fs::write(dir.join(name), bytes).unwrap();
+                        }
+                    } else {
+                        fs::rename(&item, &dir).unwrap();
+                    }
+                    attempt();
+                    assert_eq!(contents(&dir), original);
+                    if replacement { Err("failed after move".into()) } else { Ok(()) }
+                }).unwrap_err();
+                assert!(error.contains(if replacement { "failed after move" } else { "project was not deleted" }));
+                let protected = fs::read(&floor).unwrap();
+                revisions::forget(&dir);
+                attempt();
+                assert!(revisions::revision_at(&dir).unwrap_err().starts_with(revisions::PROJECT_CHANGED));
+                assert_eq!(fs::read(&floor).unwrap(), protected);
+                assert_eq!(contents(&dir), original);
+            });
+            AppState::restore_with_revision_checked(&dir, || panic!("already returned")).unwrap();
+            assert_eq!(revisions::revision_at(&dir).unwrap(), 2);
+            assert!(!floor.try_exists().unwrap());
+            original.insert(".project.rev".into(), b"2".to_vec());
+            assert_eq!(contents(&dir), original);
+        }
+    }
+}
+
+#[test]
+fn only_valid_models_and_ids_can_create_a_new_workspace() {
+    for kind in [Kind::Speech, Kind::Listening] {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path().join("new/workspace");
+        assert!(kind.save(&ws, "a", "invalid", false).is_err());
+        for invalid in ["", "nested/id", "../other", &"x".repeat(41)] {
+            assert!(kind.save(&ws, invalid, "invalid", true).unwrap_err().contains("bad project id"));
+        }
+        assert!(!ws.try_exists().unwrap());
+        kind.save(&ws, "a", "first", true).unwrap();
+        assert_first_revision_files(&ws.join("a"));
+    }
+}
+
+#[tokio::test]
+async fn rejected_first_writes_leave_legacy_metadata_and_the_destination_untouched() {
+    for kind in [Kind::Speech, Kind::Listening] {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path();
+        let id = pid();
+        let dir = ws.join(&id);
+        let legacy = ws.join(format!(".{id}.rev"));
+        let deleted = ws.join(format!(".{id}.deleted"));
+        fs::write(ws.join("keep"), b"unrelated").unwrap();
+        fs::write(&deleted, b"0").unwrap();
+        let before = contents(ws);
+        refused_save(kind, ws, &id, None).await;
+        assert_eq!(contents(ws), before);
+        fs::remove_file(deleted).unwrap();
+        for value in ["broken", "9007199254740991"] {
+            fs::write(&legacy, value).unwrap();
+            let before = contents(ws);
+            let mut rx = events::subscribe();
+            let request = RequestContext::new("window:first".into(), None);
+            let outcome = request.outcome();
+            assert!(request.run(async { kind.save(ws, &id, "first", true) }).await.is_err());
+            assert!(!outcome.conflicted());
+            assert_eq!(outcome.saved_revision(), None);
+            assert!(changes(&mut rx, &id).is_empty());
+            assert_eq!(contents(ws), before);
+        }
+        revisions::forget(&dir);
+        fs::write(&legacy, b"4").unwrap();
+        let before = contents(ws);
+        refused_save(kind, ws, &id, Some(5)).await;
+        refused_save(kind, ws, &id, Some(3)).await;
+        assert_eq!(contents(ws), before);
+        kind.save(ws, &id, "first", true).unwrap();
+        assert_eq!(fs::read(dir.join(".project.rev")).unwrap(), b"5");
+        assert!(!legacy.try_exists().unwrap());
+        assert_eq!(fs::read(ws.join("keep")).unwrap(), b"unrelated");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_first_writer_allows_a_real_retry_at_revision_zero() {
+    for kind in [Kind::Speech, Kind::Listening] {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path();
+        let id = pid();
+        let dir = ws.join(&id);
+        let mut rx = events::subscribe();
+        let error = revisions::save_with_revision(&dir, || {
+            assert_eq!(fs::read(dir.join(".project.rev")).unwrap(), b"1");
+            Err("disk full".into())
+        }).unwrap_err();
+        assert_eq!(error, "disk full");
+        assert!(contents(&dir).is_empty());
+        assert_eq!(revisions::revision_at(&dir).unwrap(), 0);
+        assert!(changes(&mut rx, &id).is_empty());
+        let retry = RequestContext::new("window:retry".into(), Some(0)).document(0, true);
+        let outcome = retry.outcome();
+        retry.run(async { kind.save(ws, &id, "retry", true) }).await.unwrap();
+        assert_eq!(outcome.saved_revision(), Some(1));
+        assert!(!outcome.conflicted());
+        assert_eq!(changes(&mut rx, &id).len(), 1);
+        assert_first_revision_files(&dir);
+    }
 }
 
 #[test]
