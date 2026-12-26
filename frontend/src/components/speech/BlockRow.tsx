@@ -2,7 +2,10 @@ import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } fro
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { ArrowDown, ArrowUp, AudioLines, ChevronDown, Combine, Eye, EyeOff, GripVertical, Loader2, Pause, Pin, Play, Plus, RefreshCw, Scale, Scissors, SlidersHorizontal, SpellCheck, Square, Trash2, X } from "lucide-react";
-import { activeTake, cueTime, MARKERS, speechApi, VOICE_FX, withCase, type Block, type BlockState, type Marker, type QcCheck, type SpeechParams, type StressWord, type Take } from "../../lib/speech";
+import { activeTake, cueTime, MARKERS, speechApi, VOICE_FX, withCase, type Block, type BlockState, type Chapter, type Marker, type QcCheck, type SpeechParams, type StressWord, type Take } from "../../lib/speech";
+import { api } from "../../lib/api";
+import { chapterVoiceOf, setChapterVoice } from "../../lib/blockEdits";
+import type { EditorModel } from "./ProjectEditor";
 import { askCloneTerms } from "../../lib/cloudConsent";
 import { named } from "../../lib/a11y";
 import { RowHold, useRowRetention } from "../../lib/rowRetention";
@@ -26,6 +29,64 @@ import Hint, { Tip } from "../Hint";
  * panel to it. The voice list's options are divs portaled out of the row, so the roles carry them like the tag name does
  * the row's own controls. */
 const ROW_CONTROLS = "input, textarea, button, a, select, summary, label, [contenteditable='true'], [role='option'], [role='listbox']";
+
+function acceptsBlockMenu(row: HTMLElement, target: EventTarget): target is Element {
+  if (!(target instanceof Element) || !row.contains(target)
+    || target.closest("input, textarea, select, [contenteditable], [role='listbox'], [role='option']")) return false;
+  const picked = window.getSelection();
+  return !picked || picked.isCollapsed || !picked.toString().trim();
+}
+
+function editableVoice(block: Chapter["blocks"][number]) {
+  return !block.own_ref && block.pinned == null && block.review !== "approved";
+}
+
+export function ChapterVoicePicker({ model, chapter, engine, errorText }: {
+  model: EditorModel;
+  chapter: Chapter;
+  engine: string;
+  errorText: (error: unknown) => string;
+}) {
+  const { t, edit, engines, setJobError } = model;
+  const pending = useRef<symbol | null>(null);
+  useLayoutEffect(() => () => { pending.current = null; }, [model.pid, chapter.id, engine]);
+  if (!chapter.blocks.some(editableVoice)) return null;
+  const choose = async (voice: string | null) => {
+    const request = Symbol();
+    pending.current = request;
+    if (!chapter.blocks.some(block => editableVoice(block) && block.voice !== voice)) return;
+    const caps = engines?.find(item => item.id === engine);
+    const available = new Set(caps?.presets.map(preset => preset.id));
+    if (voice !== null && !available.has(voice)) {
+      if (caps?.presets.length && caps.clone === "none") return;
+      try {
+        const listing = await api.voices();
+        if (pending.current !== request) return;
+        for (const entry of listing.voices) available.add(entry.name);
+      } catch (error) {
+        if (pending.current === request) setJobError(errorText(error));
+        return;
+      }
+    }
+    if (voice !== null && !available.has(voice)) {
+      setJobError(t("speech.voiceMissing", { name: voice }));
+      return;
+    }
+    edit(project => {
+      const current = project.chapters.find(item => item.id === chapter.id);
+      if (current) setChapterVoice(current, voice, { project, engine, available });
+      return project;
+    });
+  };
+  return (
+    <>
+      <span className="text-[11px] text-[var(--color-muted)]">{t("speech.chapterVoice")} <Hint text={t("speech.chapterVoiceHint")} /></span>
+      <VoicePicker engine={engine} value={chapterVoiceOf(chapter)} onChange={choose}
+        inherit={t("speech.voiceAsCast")} label={t("speech.chapterVoice")}
+        className="w-52 bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1 text-[11px]" />
+    </>
+  );
+}
 
 const STATE_DOT: Record<BlockState | "rendering", string> = {
   pending: "bg-[var(--color-muted)]",
@@ -448,7 +509,8 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
     </div>
   );
   return (
-    <li id={`block-${block.id}`} ref={setNodeRef}
+    <li id={`block-${block.id}`} ref={setNodeRef} tabIndex={0}
+      aria-label={t("speech.blockN", { n: index + 1 })} aria-haspopup="menu" aria-keyshortcuts="Shift+F10 ContextMenu"
       onPointerDownCapture={() => {
         if (!hold || focused.current === document.activeElement) return;
         hold(true);
@@ -480,7 +542,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         const target = e.target as HTMLElement;
         // The open side panel is portaled out of the row's DOM but its clicks still bubble through React: a control
         // inside it (the close button included) must not re-enter the row's focus-retention path.
-        if (panelRef.current?.contains(target) || panelToggle.current?.contains(target)) return;
+        if (!e.currentTarget.contains(target) || panelRef.current?.contains(target) || panelToggle.current?.contains(target)) return;
         const picked = window.getSelection();
         if (target.closest(ROW_CONTROLS) || (picked && !picked.isCollapsed && picked.toString().trim())) {
           // A click without DOM focus has no matching blur. Only an existing side panel can keep this row.
@@ -489,16 +551,20 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         }
         a.select(e.shiftKey, e.ctrlKey || e.metaKey);
       }}
-      onContextMenu={(e) => {
-        // The app menu opens on the row's own space; a field keeps the browser's menu for cutting and pasting text,
-        // and a selection of text keeps it too.
-        const target = e.target as HTMLElement;
-        // A field keeps the browser's menu, a text selection keeps it too, and the voice list's portaled options do not
-        // open the block menu over themselves.
-        if (target.closest("input, textarea, select, [contenteditable], [role='listbox'], [role='option']")) return;
-        const picked = window.getSelection();
-        if (picked && !picked.isCollapsed && picked.toString().trim()) return;
+      onKeyDown={(e) => {
+        if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || isDragging
+          || !(e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))
+          || !acceptsBlockMenu(e.currentTarget, e.target)) return;
         e.preventDefault();
+        e.stopPropagation();
+        if (e.repeat) return;
+        const rect = e.target.getBoundingClientRect();
+        a.menu(Math.max(0, rect.left) + 8, Math.max(0, rect.top) + 8);
+      }}
+      onContextMenu={(e) => {
+        if (e.defaultPrevented || !acceptsBlockMenu(e.currentTarget, e.target)) return;
+        e.preventDefault();
+        if (!e.currentTarget.contains(document.activeElement)) e.currentTarget.focus({ preventScroll: true });
         a.menu(e.clientX, e.clientY);
       }}
       data-mcp-row={`block ${index + 1} ${block.speaker || "-"} ${shown}${take ? ` ${take.duration.toFixed(1)}s` : ""}${block.hidden ? " hidden" : ""}: ${block.text.slice(0, 60)}`} style={{ transform: CSS.Transform.toString(transform), transition }}

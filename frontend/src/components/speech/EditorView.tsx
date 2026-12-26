@@ -2,12 +2,14 @@ import { ArrowLeft, BookOpen, BookUp, ChartGantt, Check, CopyPlus, Download, Dra
 import { closestCenter, DndContext, type CollisionDetection } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import type { VoiceAge, VoiceGender } from "../../lib/api";
-import { activeTake, engineOf, newId, VOICE_FX, speechApi, voiceOf } from "../../lib/speech";
+import { errorText } from "../../lib/voices";
+import { currentUiZoom } from "../../lib/uiScale";
+import { activeTake, engineOf, newId, reviewableTake, VOICE_FX, speechApi, voiceOf } from "../../lib/speech";
 import { openSettings } from "../../lib/settingsNav";
 import { followJob } from "../../lib/followJob";
 import { named } from "../../lib/a11y";
 import { STATUS_FILTERS, type StatusFilter } from "../../lib/blockFilter";
-import { chapterVoiceEngine, chapterVoiceOf, patchReviewedBlock, setChapterVoice } from "../../lib/blockEdits";
+import { chapterVoiceEngine, patchReviewedBlock } from "../../lib/blockEdits";
 import { runCovers } from "../../lib/playbackQueue";
 import EditorMore from "../EditorMore";
 import ErrorNote from "../ErrorNote";
@@ -24,7 +26,7 @@ import DirectorAsk from "./DirectorAsk";
 import EnrichDialog from "./EnrichDialog";
 import Transport from "./Transport";
 import RecastDialog from "./RecastDialog";
-import BlockRow from "./BlockRow";
+import BlockRow, { ChapterVoicePicker } from "./BlockRow";
 import LazyBlock from "./LazyBlock";
 import { LAZY_FROM } from "./blockRows";
 import VoicePicker from "./VoicePicker";
@@ -93,9 +95,9 @@ export function renderEditor(model: EditorModel) {
   // A listen is between two blocks while its queue waits and nothing sounds: the transport keeps its pause and stop.
   const waiting = !playing && queue.length > 0;
   const menuTarget = menu ? blocks.find((b) => b.id === menu.id) ?? null : null;
-  const menuIdList = menuIds();
-  // A block deleted elsewhere stays selected: only the blocks the project still holds are worth acting on.
-  const menuPresent = menuIdList.filter((id) => blockIndex.has(id));
+  const menuPresent = menuIds().filter((id) => blockIndex.has(id));
+  const zoom = menu ? currentUiZoom() : 1;
+  const canApprove = menuPresent.some(id => reviewableTake(blocks[blockIndex.get(id)!]));
   const menuItem = "w-full inline-flex items-center gap-2 px-2 py-1.5 rounded-md hover:bg-[var(--color-surface-2)] text-left";
   const bar = "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] font-medium hover:border-[var(--color-accent)] disabled:opacity-40 transition-colors";
   return (
@@ -312,7 +314,6 @@ export function renderEditor(model: EditorModel) {
           {project.chapters.map((c) => {
             const shown = c.blocks.filter((b) => shownIds.has(b.id));
             if (!shown.length) return null;
-            const first = c.blocks[0];
             const chapterVoice = chapterVoiceEngine(project, c);
             return (
             <SortableContext key={c.id} items={chapterItemIds.get(c.id) ?? []} strategy={verticalListSortingStrategy}>
@@ -320,15 +321,7 @@ export function renderEditor(model: EditorModel) {
               {project.chapters.length > 1 && (
                 <div className="mt-4 mb-2 flex flex-wrap items-center gap-2">
                   <h2 className="text-[13px] font-semibold text-[var(--color-muted)]">{c.title || t("speech.chapter")}</h2>
-                  {first && !project.settings.one_voice && chapterVoice && (
-                    <>
-                      <span className="text-[11px] text-[var(--color-muted)]">{t("speech.chapterVoice")} <Hint text={t("speech.chapterVoiceHint")} /></span>
-                      <VoicePicker engine={chapterVoice} value={chapterVoiceOf(c)}
-                        onChange={(v) => edit((p) => { const chapter = p.chapters.find((x) => x.id === c.id); if (chapter) setChapterVoice(chapter, v); return p; })}
-                        inherit={t("speech.voiceAsCast")} label={t("speech.chapterVoice")}
-                        className="w-52 bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1 text-[11px]" />
-                    </>
-                  )}
+                  {chapterVoice && <ChapterVoicePicker key={chapterVoice} model={model} chapter={c} engine={chapterVoice} errorText={errorText} />}
                 </div>
               )}
               <ol className="space-y-0.5">
@@ -449,23 +442,41 @@ export function renderEditor(model: EditorModel) {
         onJump={(id) => { setSelected([id]); revealBlock(id); }} />}
       {linting && <LintDialog pid={pid} blocks={blocks} onClose={() => setLinting(false)} onJump={(id) => { setSelected([id]); revealBlock(id); }} />}
       {exporting && <ExportDialog pid={pid} project={project} onChange={edit} flush={flushStrict} onClose={() => setExporting(false)} onVoiceMissing={(ids) => { setExporting(false); void runSynth({ ids, force: true }); }} onDone={(file) => { setExported(true); pushActivity(t("speech.exported", { file }), "done"); }} />}
-      {menu && (
+      {menu && menuTarget && (
         <>
           <div className="fixed inset-0 z-[75]" onMouseDown={() => setMenu(null)}
             onContextMenu={(e) => { e.preventDefault(); setMenu(null); }} />
           <div ref={menuRef} role="menu" aria-label={t("speech.blockMenu")}
-            style={{ left: menu.left, top: menu.top }}
-            className="fixed z-[76] w-56 rounded-lg glass-panel border border-[var(--color-border)] p-1 space-y-0.5 text-[12px] shadow-xl">
-            {menuTarget && (
-              <button role="menuitem" className={menuItem} onClick={() => { setMenu(null); actions(menuTarget).play(); }}>
-                <Play size={13} />{playing === menuTarget.id ? t("voices.stop") : t("voice.preview")}
-              </button>
-            )}
-            <button role="menuitem" className={menuItem} disabled={!menuTarget} onClick={() => { setMenu(null); void runSynth({ ids: menuIdList, force: true }); }}>
+            style={{ left: menu.left, top: menu.top, maxWidth: window.innerWidth / zoom - menu.left, maxHeight: window.innerHeight / zoom - menu.top }}
+            onKeyDown={e => {
+              e.stopPropagation();
+              if (e.key === "Tab") { setMenu(null); return; }
+              if (e.altKey || e.ctrlKey || e.metaKey || e.nativeEvent.isComposing) {
+                if (e.key === "Enter" || e.key === " ") e.preventDefault();
+                return;
+              }
+              const items = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
+              const index = items.findIndex(item => item === e.target);
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                if (!e.repeat && index >= 0) items[index].click();
+                return;
+              }
+              if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(e.key)) return;
+              e.preventDefault();
+              const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1
+                : (index + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+              items[next]?.focus();
+            }}
+            className="fixed z-[76] w-56 overflow-y-auto overscroll-contain wrap-anywhere rounded-lg glass-panel border border-[var(--color-border)] p-1 space-y-0.5 text-[12px] shadow-xl">
+            <button role="menuitem" disabled={!activeTake(menuTarget) && playing !== menuTarget.id} className={menuItem} onClick={() => { setMenu(null); actions(menuTarget).play(); }}>
+              <Play size={13} />{playing === menuTarget.id ? t("voices.stop") : t("voice.preview")}
+            </button>
+            <button role="menuitem" className={menuItem} disabled={!menuPresent.length} onClick={() => { setMenu(null); void runSynth({ ids: menuPresent, force: true }); }}>
               <Sparkles size={13} />{t("speech.voiceBlock")}
             </button>
             <div className="my-1 border-t border-[var(--color-border)]" />
-            <button role="menuitem" className={menuItem} onClick={() => { setMenu(null); cloneChosen(menuIdList); }}>
+            <button role="menuitem" className={menuItem} disabled={!menuPresent.length} onClick={() => { setMenu(null); cloneChosen(menuPresent); }}>
               <CopyPlus size={13} />{t("speech.cloneBlock")}
             </button>
             <button role="menuitem" className={menuItem} onClick={() => { setMenu(null); addNear(menu.id, "above"); }}>
@@ -475,13 +486,13 @@ export function renderEditor(model: EditorModel) {
               <ArrowLeft size={13} className="-rotate-90" />{t("speech.insertAfter")}
             </button>
             <div className="my-1 border-t border-[var(--color-border)]" />
-            <button role="menuitem" className={menuItem} onClick={() => { setMenu(null); markReview(menuIdList, "approved"); }}>
+            <button role="menuitem" className={menuItem} disabled={!canApprove} onClick={() => { setMenu(null); markReview(menuPresent, "approved"); }}>
               <Check size={13} />{t("review.approveSelected")}
             </button>
-            <button role="menuitem" className={menuItem} onClick={() => { setMenu(null); markReview(menuIdList, "fix"); }}>
+            <button role="menuitem" className={menuItem} disabled={!menuPresent.length} onClick={() => { setMenu(null); markReview(menuPresent, "fix"); }}>
               <Wrench size={13} />{t("speech.menuFix")}
             </button>
-            <button role="menuitem" className={`${menuItem} text-[var(--color-warn)]`} disabled={blocks.length <= menuPresent.length}
+            <button role="menuitem" className={`${menuItem} text-[var(--color-warn)]`} disabled={!menuPresent.length || blocks.length <= menuPresent.length}
               onClick={() => { setMenu(null); deleteChosen(menuPresent); }}>
               <Trash2 size={13} />{t("speech.deleteChosen", { n: countText(menuPresent.length) })}
             </button>
