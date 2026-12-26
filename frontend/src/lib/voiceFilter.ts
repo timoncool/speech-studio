@@ -8,6 +8,7 @@ export type VoiceFacts = {
   tags: string[];
   source: string;
   favorite: boolean;
+  hasTranscript?: boolean;
   duration: number | null;
   born: number | null;
   /** Everything the text box searches by: the name, description and tags, plus every aspect of the dataset the list
@@ -27,15 +28,16 @@ export type VoiceFilter = {
   minDur: number;
   fav: boolean;
   sort: VoiceSort;
+  transcript: "any" | "with" | "without";
 };
 
-export const NO_FILTER: VoiceFilter = { q: "", gender: "all", age: "all", lang: "", source: "", minDur: 0, fav: false, sort: "name" };
+export const NO_FILTER: VoiceFilter = { q: "", gender: "all", age: "all", lang: "", source: "", minDur: 0, fav: false, sort: "name", transcript: "any" };
 
 export const DURATIONS = [0, 10, 30, 60] as const;
 
 /** Whether anything narrows the list (the order does not). */
 export const narrowed = (f: VoiceFilter) =>
-  f.q.trim() !== "" || f.gender !== "all" || f.age !== "all" || f.lang !== "" || f.source !== "" || f.minDur > 0 || f.fav;
+  f.q.trim() !== "" || f.gender !== "all" || f.age !== "all" || f.lang !== "" || f.source !== "" || f.minDur > 0 || f.fav || f.transcript !== "any";
 
 /** The items that pass the filter, in its order; a length or year the source does not give sorts last. */
 export function applyVoiceFilter<T>(items: T[], facts: (item: T) => VoiceFacts, f: VoiceFilter): T[] {
@@ -46,6 +48,7 @@ export function applyVoiceFilter<T>(items: T[], facts: (item: T) => VoiceFacts, 
     (!f.lang || v.lang === f.lang) &&
     (!f.source || v.source === f.source) &&
     (!f.fav || v.favorite) &&
+    (v.hasTranscript === undefined || f.transcript === "any" || v.hasTranscript === (f.transcript === "with")) &&
     (f.minDur === 0 || (v.duration ?? 0) >= f.minDur) &&
     (!needle || (v.search ?? [v.label, v.description, ...v.tags].join(" ")).toLowerCase().includes(needle)));
   const last = (n: number | null, value: (n: number) => number) => (n === null ? Number.POSITIVE_INFINITY : value(n));
