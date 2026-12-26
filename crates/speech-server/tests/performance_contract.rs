@@ -11,6 +11,9 @@ use types::*;
 const EXAMPLE: &str = include_str!("../../../contracts/performance-v1/example.json");
 const LEGACY: &str = include_str!("../../../contracts/performance-v1/legacy.json");
 const REVIEW: &str = include_str!("../../../contracts/performance-v1/line-review-example.json");
+const REGISTRY: &str = include_str!("../data/acting/speech-studio-acting-corpora.json");
+const RU: &str = include_str!("../data/acting/speech-studio-ru-acting.json");
+const ZH: &str = include_str!("../data/acting/speech-studio-zh-acting.json");
 
 fn example() -> Performance {
     from_str(EXAMPLE).unwrap()
@@ -168,6 +171,271 @@ fn mapping(src: &str, dst: &str, steps: Vec<MapStep>) -> TextMap {
         dst_hash: digest(dst),
         steps,
     }
+}
+
+fn acting_focus(case: &Value) -> Focus {
+    from_value(json!({
+        "from": case["range"][0], "to": case["range"][1], "expected": case["focus"]
+    })).unwrap()
+}
+
+#[test]
+fn registered_practice_and_holdout_ranges_match_the_literal_readings() {
+    let registry: Value = from_str(REGISTRY).unwrap();
+    for (lang, data, count, holdout, reference) in [
+        ("ru", RU, 24, vec![], "RU22"),
+        ("zh", ZH, 36, vec!["ZHA01", "ZHA02", "ZHA03", "ZHA04"], "ZH18"),
+    ] {
+        let entry = registry["corpora"].as_array().unwrap().iter()
+            .find(|item| item["lang"] == lang).unwrap();
+        let corpus: Value = from_str(data).unwrap();
+        assert_eq!(entry["file"], format!("speech-studio-{lang}-acting.json"));
+        assert_eq!(entry["id"], corpus["corpus"]);
+        assert_eq!(entry["profile"], corpus["profile"]);
+        assert_eq!(corpus["lang"], lang);
+        assert_eq!(corpus["offsets"], "Unicode scalar, zero-based, half-open");
+        let cases = corpus["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), count);
+        let stage = &corpus["reference_checks"]["second_stage"];
+        assert_eq!(stage["held_out"], reference);
+        assert_ne!(stage["anchor_candidate"], stage["held_out"]);
+        assert!(cases.iter().any(|case| case["id"] == reference));
+        let mut held = Vec::new();
+        for case in cases {
+            let id = case["id"].as_str().unwrap();
+            if case["holdout"] == true {
+                held.push(id);
+            }
+            assert_eq!(case["range"].is_null(), case["focus"].is_null(), "{id}");
+            if !case["range"].is_null() {
+                let focus = acting_focus(case);
+                assert_eq!(focus.check(case["text"].as_str().unwrap()), Ok(()), "{id}");
+            }
+        }
+        assert_eq!(held, holdout);
+    }
+}
+
+// Each tuple ends one contiguous fixture step. Copy and whole replacements are
+// symmetric at their endpoints; an engine cut becomes an unowned prefix.
+fn paired_maps(src: &str, dst: &str, ends: &[(MapKind, u32, u32)]) -> (TextMap, TextMap) {
+    use MapKind::*;
+    let mut forward = Vec::new();
+    let mut reverse = Vec::new();
+    let (mut a, mut b) = (0, 0);
+    for &(kind, x, y) in ends {
+        let inverse = match kind {
+            Copy | Replace => kind,
+            Delete => Insert,
+            Insert => panic!("unexpected insertion in fixture"),
+        };
+        forward.push(step([a, x], [b, y], kind));
+        reverse.push(step([b, y], [a, x], inverse));
+        (a, b) = (x, y);
+    }
+    (mapping(src, dst, forward), mapping(dst, src, reverse))
+}
+
+#[test]
+fn acting_ranges_project_and_return_through_each_text_map() {
+    use MapKind::*;
+    for data in [RU, ZH] {
+        let corpus: Value = from_str(data).unwrap();
+        let cases = corpus["cases"].as_array().unwrap();
+        let checks = corpus["alignment_checks"].as_array().unwrap();
+        assert_eq!(checks.len(), 6);
+        for check in checks {
+            let id = check["case_id"].as_str().unwrap();
+            let case = cases.iter().find(|case| case["id"] == id).unwrap();
+            assert_ne!(case["holdout"], true);
+            assert_ne!(case["id"], corpus["reference_checks"]["second_stage"]["held_out"]);
+            let source = case["text"].as_str().unwrap();
+            let normalized = check["normalized"].as_str().unwrap();
+            let stressed = check["stressed"].as_str().unwrap();
+            let mut focus = acting_focus(case);
+            let (sn, ns) = paired_maps(source, normalized, match id {
+                "RU07" => &[(Copy, 2, 2), (Replace, 7, 21), (Copy, 16, 30),
+                            (Replace, 21, 50), (Copy, 22, 51)],
+                "RU18" => &[(Copy, 2, 2), (Replace, 3, 6), (Copy, 32, 35)],
+                "RU19" => &[(Copy, 39, 39)],
+                "RU20" => &[(Copy, 5, 5), (Replace, 8, 8), (Copy, 18, 18),
+                            (Replace, 21, 21), (Copy, 28, 28)],
+                "RU23" | "RU24" => &[(Copy, 20, 20), (Replace, 25, 39), (Copy, 26, 40)],
+                "ZH02" => &[(Copy, 6, 6)],
+                "ZH07" => &[(Copy, 1, 1), (Replace, 6, 7), (Copy, 9, 10),
+                            (Replace, 14, 14), (Copy, 15, 15)],
+                "ZH08" => &[(Copy, 7, 7)],
+                "ZH14" => &[(Copy, 13, 13)],
+                "ZH15" | "ZH16" => &[(Copy, 2, 2), (Replace, 7, 8), (Copy, 9, 10)],
+                _ => panic!("missing map for {id}"),
+            });
+            let end = stressed.chars().count() as u32;
+            let (nu, un) = match id {
+                "RU07" => paired_maps(normalized, stressed, &[
+                    (Copy, 2, 2), (Replace, 21, 23), (Copy, 30, 32),
+                    (Replace, 50, 55), (Copy, 51, 56),
+                ]),
+                "RU18" => paired_maps(normalized, stressed, &[
+                    (Copy, 10, 10), (Replace, 16, 17), (Copy, 26, 27),
+                    (Replace, 34, 36), (Copy, 35, 37),
+                ]),
+                "RU19" => paired_maps(normalized, stressed, &[
+                    (Copy, 5, 5), (Replace, 11, 12), (Copy, 18, 19), (Replace, 25, 27),
+                    (Copy, 32, 34), (Replace, 38, 41), (Copy, 39, 42),
+                ]),
+                "RU20" => paired_maps(normalized, stressed, &[
+                    (Copy, 9, 9), (Replace, 15, 15), (Copy, 22, 22),
+                    (Replace, 27, 28), (Copy, 28, 29),
+                ]),
+                "RU23" | "RU24" => paired_maps(normalized, stressed, &[
+                    (Replace, 20, 23), (Replace, 39, 44), (Copy, 40, 45),
+                ]),
+                _ => paired_maps(normalized, stressed, &[(Copy, end, end)]),
+            };
+            let (cut, engine_range, spoken) = match id {
+                "RU07" => (2, [0, 21], "пятн+адцать тр+идцать"),
+                "RU18" => (7, [20, 29], "верн+улся"),
+                "RU19" => (15, [19, 26], "сказ+ал"),
+                "RU20" => (5, [13, 16], "всё"),
+                "RU23" | "RU24" => (23, [0, 21], "пятн+адцать тр+идцать"),
+                "ZH02" => (1, [0, 2], "明天"),
+                "ZH07" => (1, [0, 6], "十五点三十分"),
+                "ZH08" => (3, [1, 3], "等等"),
+                "ZH14" => (9, [0, 2], "明天"),
+                "ZH15" | "ZH16" => (2, [0, 6], "十五点三十分"),
+                _ => unreachable!(),
+            };
+            let engine = scalar_slice(stressed, [cut, end]).unwrap();
+            let (ue, eu) = paired_maps(stressed, engine, &[(Delete, cut, 0), (Copy, end, end - cut)]);
+            let map = RangeMap { version: "1".into(), sn, nu, ue };
+            let project = |f: &Focus| map.project(source, normalized, stressed, engine, f);
+            let (n, u) = match check["expected"].as_str().unwrap() {
+                "project" => (
+                    from_value(check["normalized_range"].clone()).unwrap(),
+                    from_value(check["stressed_range"].clone()).unwrap(),
+                ),
+                "blocked_422" => {
+                    assert!(check["normalized_range"].is_null() && check["stressed_range"].is_null());
+                    assert_eq!(project(&focus), Err(Inapplicable), "{id}");
+                    let [from, to] = from_value::<[u32; 2]>(check["atomic_source"].clone()).unwrap();
+                    focus = Focus { from, to, expected: "15:30".into() };
+                    match id {
+                        "RU23" | "RU24" => ([20, 39], [23, 44]),
+                        "ZH15" | "ZH16" => ([2, 8], [2, 8]),
+                        _ => panic!("unexpected atomic case {id}"),
+                    }
+                }
+                other => panic!("{id}: {other}"),
+            };
+            let original = [focus.from, focus.to];
+            assert_eq!(map.sn.project(source, normalized, original), Ok(n), "{id}");
+            assert_eq!(map.nu.project(normalized, stressed, n), Ok(u), "{id}");
+            assert_eq!(project(&focus), Ok(engine_range), "{id}");
+            assert_eq!(scalar_slice(engine, engine_range), Ok(spoken), "{id}");
+            let back_u = eu.project(engine, stressed, engine_range).unwrap();
+            let back_n = un.project(stressed, normalized, back_u).unwrap();
+            assert_eq!((back_u, back_n), (u, n), "{id}");
+            assert_eq!(ns.project(normalized, source, back_n), Ok(original), "{id}");
+            assert_eq!(
+                map.project(&format!("{source}!"), normalized, stressed, engine, &focus),
+                Err(Stale), "{id}"
+            );
+            assert_eq!(project(&Focus { expected: "edited".into(), ..focus.clone() }), Err(Stale));
+            assert_eq!(project(&Focus { to: focus.from, ..focus }), Err(Invalid));
+            let mut broken = map;
+            broken.ue.steps[1].src[0] += 1;
+            assert_eq!(broken.ue.check(stressed, engine), Err(Invalid), "{id}");
+        }
+    }
+}
+
+#[test]
+fn selected_segment_uses_registry_languages_and_trusted_grapheme_boundaries() {
+    let registry: Value = from_str(REGISTRY).unwrap();
+    let checks = registry["language_checks"].as_array().unwrap();
+    let mixed = checks.iter().find(|case| case["id"] == "mixed").unwrap();
+    let text = mixed["text"].as_str().unwrap();
+    let mut snapshot = plan().snapshot;
+    let reading = &mut snapshot.reading;
+    reading.selected.digest = digest(text);
+    reading.original = reading.selected.clone();
+    let language = &mut snapshot.language_plan;
+    let segment = &mixed["segments"][0];
+    let [from, to] = from_value::<[u32; 2]>(segment["range"].clone()).unwrap();
+    let profile = registry["corpora"].as_array().unwrap().iter()
+        .find(|entry| entry["lang"] == segment["speechLang"]).unwrap();
+    let selected = |tag: &Value| Language {
+        selected: tag.as_str().unwrap().into(),
+        effective: tag.as_str().unwrap().into(),
+        source: LanguageSource::Segment,
+        engine_code: None,
+        pronunciation: None,
+    };
+    language.segments.push(Segment {
+        from, to,
+        expected: segment["expected"].as_str().unwrap().into(),
+        text_lang: selected(&segment["textLang"]),
+        speech_lang: selected(&segment["speechLang"]),
+        profile: ReadingProfile {
+            id: profile["profile"].as_str().unwrap().into(),
+            metric_unit: profile["unit"].as_str().unwrap().into(),
+            ..language.profile.clone()
+        },
+    });
+    let permitted = |i| matches!(i, 11 | 15);
+    assert_eq!(language.check(text, reading, &permitted), Ok(()));
+    assert_eq!(language.speech_at(from - 1).effective, mixed["speechLang"]);
+    assert_eq!(language.speech_at(from).effective, "zh");
+    assert_eq!(language.speech_at(to - 1).effective, "zh");
+    assert_eq!(language.speech_at(to).effective, "ru");
+    assert_eq!(language.check(&format!("{text}!"), reading, &permitted), Err(Stale));
+
+    let cluster = checks.iter().find(|case| case["id"] == "cluster").unwrap();
+    let text = cluster["text"].as_str().unwrap();
+    reading.selected.digest = digest(text);
+    reading.original = reading.selected.clone();
+    let segment = &mut language.segments[0];
+    [segment.from, segment.to] = from_value::<[u32; 2]>(cluster["invalidRange"].clone()).unwrap();
+    segment.text_lang = selected(&cluster["textLang"]);
+    segment.speech_lang = segment.text_lang.clone();
+    segment.profile.id = "fr".into();
+    segment.expected = "e".into();
+    let boundaries = |i| matches!(i, 3 | 5);
+    assert_eq!(language.check(text, reading, &boundaries), Err(Inapplicable));
+    language.segments[0].to = 5;
+    language.segments[0].expected = "e\u{301}".into();
+    assert_eq!(language.check(text, reading, &boundaries), Ok(()));
+}
+
+#[test]
+fn repeated_han_focus_needs_the_selected_word_and_current_review_witness() {
+    let corpus: Value = from_str(ZH).unwrap();
+    let case = corpus["cases"].as_array().unwrap().iter().find(|c| c["id"] == "ZH08").unwrap();
+    let text = case["text"].as_str().unwrap();
+    let focus = acting_focus(case);
+    focus.check(text).unwrap();
+    let mut receipt: LineReviewReceipt = from_str(REVIEW).unwrap();
+    let context = &mut receipt.context;
+    context.selected.digest = digest(text);
+    context.original = context.selected.clone();
+    context.transcript_digest = digest(text);
+    context.prepared_digest = digest(text);
+    receipt.anchors.clear();
+    receipt.units = [
+        ([0, 1], [500, 1100]), ([1, 2], [500, 1100]), ([3, 4], [1300, 1600]),
+        ([4, 5], [1600, 2300]), ([5, 6], [1600, 2300]),
+    ].into_iter().map(|(source, frames)| LineLexicalUnit {
+        source, transcript: source, frames, speech_lang: "zh".into(),
+    }).collect();
+    let evidence = LineReviewEvidence::from_server_review(receipt.clone()).unwrap();
+    assert_eq!(evidence.revalidate(&receipt.context), Ok(&receipt));
+    assert!(evidence.contains_focus(&focus));
+    let partial = Focus { from: 4, to: 5, expected: "等".into() };
+    partial.check(text).unwrap();
+    assert!(!evidence.contains_focus(&partial));
+    let mut changed = receipt.context;
+    changed.selected.digest = digest("等等，再等等！");
+    assert_eq!(evidence.revalidate(&changed), Err(Stale));
 }
 
 #[test]
