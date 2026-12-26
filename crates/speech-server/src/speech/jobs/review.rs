@@ -98,48 +98,187 @@ fn mark_block_checked(block: &mut Block, key: &str, failed: bool) {
     if qc.ok() {
         return;
     }
-    let text = if qc.text_checked && !qc.passed {
+    block.error = Some(sp::BlockError { key: key.to_string(), text: check_error(qc) });
+}
+
+fn check_error(qc: &crate::audio::qc::Check) -> String {
+    if qc.text_checked && !qc.passed {
         t!("speech-qc-failed", heard = qc.heard.clone())
     } else if qc.similar == Some(false) {
         t!("speech-qc-unlike", similarity = format!("{:.2}", qc.similarity.unwrap_or(0.0)))
     } else {
         t!("speech-qc-defects", list = crate::audio::qc::issue_names(&qc.issues))
-    };
-    block.error = Some(sp::BlockError { key: key.to_string(), text });
+    }
+}
+
+#[derive(Default)]
+struct ReviewBatch {
+    made: BTreeMap<String, Vec<u32>>,
+    sources: BTreeMap<String, TakeAudio>,
+    #[cfg(test)]
+    recognise: Option<fn(&Path) -> Result<crate::app::recognition::Heard, String>>,
 }
 
 /// The ready blocks' takes checked by recognition after the fact: those of `ids`, or every one not checked yet.
 pub fn check_ready(p: &SpeechPaths, pid: &str, ids: Option<&[String]>, progress: &dyn Fn(Value)) -> Result<Value, String> {
     let project = crate::speech::load(&p.workspace, pid)?;
-    let silent = match ids {
-        Some(ids) => silent_ids(p, &project, ids)?,
-        None => output_silence(p, &project)?,
-    };
-    let keys = match ids {
-        Some(ids) => selected_keys(p, &project, &ids.iter().map(String::as_str).collect())?,
-        None => keys_checked(p, &project)?,
-    };
-    let made: BTreeMap<String, Vec<u32>> = project
-        .blocks()
-        .filter_map(|b| {
-            let key = keys.get(&b.id)?;
-            if silent.contains(&b.id) {
-                return None;
-            }
-            let take = voiced(b, sp::status_for(&project, b, key), key)?;
-            if stale(take, key) {
-                return None;
-            }
-            let wanted = ids.is_some() || (!sp::active_approved(b) && !take.qc.as_ref().is_some_and(|c| c.text_checked));
-            wanted.then(|| (b.id.clone(), vec![take.n]))
-        })
-        .collect();
-    if made.is_empty() {
+    review_ready(p, pid, &project, ids, progress, ReviewBatch::default())
+}
+
+fn review_ready(
+    p: &SpeechPaths, pid: &str, project: &SpeechProject, ids: Option<&[String]>,
+    progress: &dyn Fn(Value), mut batch: ReviewBatch,
+) -> Result<Value, String> {
+    if ids == Some(&[]) {
         return Ok(json!({ "checked": 0, "failed": [] }));
     }
-    let failed = check_takes(p, pid, &made, true, progress)?;
-    mark_checked_for(p, pid, &made.keys().cloned().collect::<Vec<_>>(), &failed, Some(&project))?;
-    Ok(json!({ "checked": made.len(), "failed": failed }))
+    let silent = match ids {
+        Some(ids) => silent_ids(p, project, ids)?,
+        None => output_silence(p, project)?,
+    };
+    let keys = match ids {
+        Some(ids) => selected_keys(p, project, &ids.iter().map(String::as_str).collect())?,
+        None => keys_checked(p, project)?,
+    };
+    for b in project.blocks() {
+        let Some(key) = keys.get(&b.id) else { continue };
+        if silent.contains(&b.id) {
+            continue;
+        }
+        let Some(take) = voiced(b, sp::status_for(project, b, key), key) else { continue };
+        if stale(take, key) || (ids.is_none() && (sp::active_approved(b) || take.qc.as_ref().is_some_and(|c| c.text_checked))) {
+            continue;
+        }
+        crate::jobs::check_cancelled()?;
+        let path = takes_dir(p, pid).join(&take.file);
+        let meta = match std::fs::metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        if !meta.is_file() || meta.len() == 0 || (take.bytes != 0 && meta.len() != take.bytes) {
+            continue;
+        }
+        batch.sources.insert(b.id.clone(), TakeAudio { path, len: meta.len(), modified: meta.modified().ok() });
+        batch.made.insert(b.id.clone(), vec![take.n]);
+    }
+    let (checked, failed) = run_checks(p, pid, project, &batch.made, &keys, true, progress, None, Some(&batch))?;
+    Ok(json!({ "checked": checked, "failed": failed }))
+}
+
+#[cfg(test)]
+mod review {
+    use super::*;
+    use crate::audio::qc::Check;
+    use std::fs;
+
+    const TEXT: &str = "кот дом сад лес снег дождь поле река гора море";
+    const HEARD: &str = "кот дом сад лес снег дождь поле река";
+
+    fn listen(file: &Path) -> Result<crate::app::recognition::Heard, String> {
+        assert!(file.is_file());
+        Ok(crate::app::recognition::Heard { text: HEARD.into(), words: Vec::new() })
+    }
+
+    fn fixture(root: &Path) -> SpeechPaths {
+        let p = SpeechPaths {
+            repo_root: root.into(), workspace: root.join("ws"),
+            voices_dir: root.join("voices"), models_root: root.join("models"),
+        };
+        fs::create_dir_all(&p.models_root).unwrap();
+        fs::write(p.models_root.join("active.json"), r#"{"asr_backend":"cpu","asr_engine":"gigaam","asr":"v4"}"#).unwrap();
+        let mut project = sp::from_text("Book", TEXT, "N");
+        project.settings.lang = "ru".into();
+        project.settings.qc.heuristics.clear();
+        project.settings.qc.strictness = "strict".into();
+        let dir = takes_dir(&p, "test");
+        fs::create_dir_all(&dir).unwrap();
+        let key = block_key(&p, &project, &project.chapters[0].blocks[0]).unwrap();
+        let mut template = project.chapters[0].blocks.remove(0);
+        template.active = Some(1);
+        template.note = "keep".into();
+        for id in ["good", "bad", "new", "pending", "hidden", "missing", "modified", "stale", "approved", "old", "other"] {
+            let mut b = template.clone();
+            b.id = id.into();
+            b.hidden = id == "hidden";
+            let file = format!("{id}.wav");
+            let path = dir.join(&file);
+            crate::audio::wavio::write_mono_f32(&path, &vec![0.3; SR as usize], SR).unwrap();
+            let bytes = fs::metadata(&path).unwrap().len();
+            if id == "missing" {
+                fs::remove_file(path).unwrap();
+            }
+            let qc = Check { text_checked: true, passed: id != "bad", heard: "old".into(), ..Default::default() };
+            if id == "bad" {
+                b.error = Some(sp::BlockError { key: key.clone(), text: check_error(&qc) });
+            }
+            if id == "other" {
+                b.error = Some(sp::BlockError { key: key.clone(), text: "synthesis".into() });
+            }
+            if matches!(id, "approved" | "old") {
+                b.review = "approved".into();
+                b.approved_take = Some(1);
+                b.pinned = Some(1);
+            }
+            if id == "pending" {
+                b.active = None;
+            } else {
+                b.takes.push(Take {
+                    n: 1, file, bytes: bytes + u64::from(id == "modified"), duration: 1.0,
+                    cut: Some([0.1, 0.9]), text: TEXT.into(), spoken_text: Some(TEXT.into()),
+                    key: if matches!(id, "old" | "stale") { "old".into() } else { key.clone() },
+                    qc: (id != "new").then_some(qc), ..Default::default()
+                });
+            }
+            project.chapters[0].blocks.push(b);
+        }
+        crate::speech::save(&p.workspace, "test", &project).unwrap();
+        p
+    }
+
+    #[test]
+    fn only_requested_current_audio_is_rechecked_at_current_strictness() {
+        let root = tempfile::tempdir().unwrap();
+        let p = fixture(root.path());
+        let load = || crate::speech::load(&p.workspace, "test").unwrap();
+        let run = |ids: Option<&[String]>| review_ready(&p, "test", &load(), ids, &|_| {},
+            ReviewBatch { recognise: Some(listen), ..Default::default() }).unwrap();
+        let mut expected = load();
+        assert_eq!(run(Some(&[])), json!({"checked":0,"failed":[]}));
+        assert_eq!(load(), expected);
+        assert_eq!(run(None), json!({"checked":1,"failed":["new"]}));
+        let current = load();
+        *expected.block_mut("new").unwrap() = current.chapters[0].blocks[2].clone();
+        assert_eq!(current, expected);
+        assert_eq!(run(None), json!({"checked":0,"failed":[]}));
+        let mut ids: Vec<_> = expected.blocks().map(|b| b.id.clone()).collect();
+        ids.extend(["good".into(), "unknown".into()]);
+        assert_eq!(run(Some(&ids)), json!({"checked":5,"failed":["approved","bad","good","new","other"]}));
+        let strict = load();
+        for b in strict.blocks().filter(|b| matches!(b.id.as_str(), "approved" | "bad" | "good" | "new" | "other")) {
+            let old = expected.block_mut(&b.id).unwrap();
+            let qc = b.takes[0].qc.as_ref().unwrap();
+            assert!(!qc.ok() && !qc.passed && qc.text_checked);
+            assert_eq!(qc.heard, HEARD);
+            old.takes[0].qc = Some(qc.clone());
+            if !matches!(b.id.as_str(), "approved" | "other") {
+                old.error = Some(sp::BlockError { key: old.takes[0].key.clone(), text: check_error(qc) });
+            }
+        }
+        assert_eq!(strict, expected);
+        expected.settings.qc.strictness = "lenient".into();
+        crate::speech::save(&p.workspace, "test", &expected).unwrap();
+        assert_eq!(run(Some(&ids)), json!({"checked":5,"failed":[]}));
+        let lenient = load();
+        for id in ["approved", "bad", "good", "new", "other"] {
+            let b = expected.block_mut(id).unwrap();
+            b.takes[0].qc.as_mut().unwrap().passed = true;
+            if id != "other" {
+                b.error = None;
+            }
+        }
+        assert_eq!(lenient, expected);
+    }
 }
 
 #[cfg(test)]
