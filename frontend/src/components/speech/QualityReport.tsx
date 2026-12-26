@@ -145,7 +145,14 @@ function ProjectReport({ pid, blocks, onJump, onChanged, onClose, diagnosticStat
     } catch (e) { failed(e); finish(); }
   });
   useEffect(() => {
-    if (phase === "saved") startSaved();
+    if (phase !== "saved") return;
+    // Let the committed project snapshot settle. Discard the callback when
+    // Strict Mode replays this effect or the user leaves the report.
+    let current = true;
+    queueMicrotask(() => {
+      if (current && mounted.current) startSaved();
+    });
+    return () => { current = false; };
   }, [phase]);
   const fix = async (ids: string[]) => {
     if (!begin("fix")) return;
@@ -162,7 +169,7 @@ function ProjectReport({ pid, blocks, onJump, onChanged, onClose, diagnosticStat
       await load();
     } catch (e) { setInvalidatedStatus(diagnosticStatus); failed(e); } finally { finish(); }
   };
-  const candidates = recheckIds(blocks, diagnosticStatus).length;
+  const candidates = flushStrict && strictness ? recheckIds(blocks, diagnosticStatus).length : 0;
   const number = (id: string) => blocks.findIndex((b) => b.id === id) + 1;
   return (
     <div className="fixed inset-0 z-[60] grid place-items-center glass-scrim anim-fade p-4" onClick={() => { if (!checking) onClose(); }}>

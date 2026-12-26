@@ -29,7 +29,7 @@ describe("fragment offsets", () => {
   });
 });
 
-const request = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ job_id: "job" }));
+const request = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(async () => Response.json({ job_id: "job" }));
 const follow = vi.fn(async () => ({ adopted: true, passed: true }));
 const onDone = vi.fn();
 const onWarn = vi.fn();
@@ -107,8 +107,8 @@ it("keeps an empty cursor empty and expands a split selection with a null take",
   });
 });
 
-it.each(["active", "start", "end", "recording", "text", "block", "project", "selection", "unmount", "denied"])
-  ("does not post after pending consent: %s", async change => {
+it.each(["active", "start", "end", "recording", "text", "block", "project", "selection", "unmount", "denied"])(
+  "does not post after pending consent: %s", async change => {
     let answer!: (yes: boolean) => void;
     vi.mocked(askCloud).mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
     render();
