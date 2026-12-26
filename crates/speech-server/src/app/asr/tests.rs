@@ -8,6 +8,101 @@ fn selection(root: &Path, value: serde_json::Value) -> std::path::PathBuf {
 }
 
 #[test]
+fn qc_uses_the_chosen_model_before_installation_and_detects_a_switch() {
+    let root = tempfile::tempdir().unwrap();
+    let models = selection(root.path(), json!({"asr_backend":"cpu","asr_engine":"gigaam","asr":"v4"}));
+    let selected = CheckModel::selected(root.path(), &models).unwrap();
+    assert!(selected.supports("ru", false).unwrap());
+    assert!(selected.supports("auto", true).unwrap());
+    assert!(!selected.supports("de", false).unwrap());
+    assert!(selected.supports("de", true).is_err());
+    selected.verify(root.path(), &models, false).unwrap();
+    assert!(selected.verify(root.path(), &models, true).is_err());
+    selection(root.path(), json!({"asr_backend":"cpu","asr_engine":"gigaam","asr":"multilingual"}));
+    assert!(selected.verify(root.path(), &models, false).is_err());
+    selection(root.path(), json!({"asr_backend":"cpu","asr_engine":"whisper"}));
+    let whisper = CheckModel::selected(root.path(), &models).unwrap();
+    assert!(matches!(whisper.0, AsrChoice::CrisperWhisper { .. }));
+    assert_eq!(whisper.verify(root.path(), &models, true).unwrap_err(), t!("listen-whisper-missing"));
+    assert_eq!(std::fs::read_dir(models).unwrap().count(), 1);
+}
+
+#[test]
+fn duplicate_paths_are_not_a_response_identity() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("same.wav");
+    let files = [(file.clone(), "ru".into(), "first".into()), (file, "de".into(), "second".into())];
+    assert!(matches!(transcribe_many(root.path(), root.path(), &files), Err(e) if e.contains("duplicate")));
+}
+
+#[test]
+fn wav_batches_keep_request_slots_and_release_files_before_the_next_batch() {
+    use std::cell::RefCell;
+    let mut out: Vec<_> = (0..9).map(|_| None).collect();
+    let previous = RefCell::new(Vec::<PathBuf>::new());
+    let mut calls = 0;
+    run_group(&[4, 2, 0, 5, 6, 1, 7, 8, 3], &mut out, 3, &|| Ok(()), |i, wav| {
+        assert!(previous.borrow().iter().all(|p| !p.exists()));
+        assert_eq!(wav.file_name().unwrap().to_str().unwrap(), format!("{i}.wav"));
+        if i == 2 {
+            return Err("damaged".into());
+        }
+        let file = std::fs::File::create(wav).unwrap();
+        file.set_len(if i == 3 || i == 5 { BATCH_SECONDS * 16_000 * 2 } else { 64 }).unwrap();
+        Ok(())
+    }, |wavs| {
+        calls += 1;
+        assert!(wavs.iter().all(|wav| wav.exists()));
+        assert!(wavs.len() <= 3);
+        previous.replace(wavs.to_vec());
+        let answer = |path: &PathBuf| Ok(Heard { text: path.file_stem().unwrap().to_str().unwrap().into(), words: Vec::new() });
+        let mut results: Vec<_> = wavs.iter().map(answer).collect();
+        match calls {
+            2 => assert_eq!(wavs.len(), 1),
+            3 => { results.pop(); }
+            4 => results.push(answer(&wavs[0])),
+            _ => {}
+        }
+        Ok(results)
+    }).unwrap();
+    assert_eq!(calls, 4);
+    assert!(previous.borrow().iter().all(|p| !p.parent().unwrap().exists()));
+    for (i, result) in out.into_iter().enumerate() {
+        match (i, result.unwrap()) {
+            (0 | 4 | 5, Ok(heard)) => assert_eq!(heard.text, i.to_string()),
+            (2, Err(error)) => assert_eq!(error, "damaged"),
+            (1 | 6 | 7 | 8 | 3, Err(error)) => assert!(error.contains("expected")),
+            _ => panic!("wrong answer for {i}"),
+        }
+    }
+}
+
+#[test]
+fn cancellation_or_owner_change_discards_in_flight_answers_and_wavs() {
+    use std::cell::Cell;
+    for during_conversion in [true, false] {
+        let current = Cell::new(true);
+        let path = std::cell::RefCell::new(PathBuf::new());
+        let mut out = [None, None];
+        let guard = || if current.get() { Ok(()) } else { Err(crate::jobs::CANCELLED.into()) };
+        let result = run_group(&[0, 1], &mut out, 1, &guard, |i, wav| {
+            assert_eq!(i, 0);
+            std::fs::write(wav, [0]).unwrap();
+            path.replace(wav.to_owned());
+            current.set(!during_conversion);
+            Ok(())
+        }, |_| {
+            assert!(!during_conversion);
+            current.set(false);
+            Ok(vec![Ok(Heard { text: "late".into(), words: Vec::new() })])
+        });
+        assert_eq!(result, Err(crate::jobs::CANCELLED.into()));
+        assert!(out.iter().all(Option::is_none));
+        assert!(!path.borrow().parent().unwrap().exists());
+    }
+}
+
+#[test]
 fn asr_preparation_uses_its_stage_backend_instead_of_other_stages() {
     let root = tempfile::tempdir().unwrap();
     let models = selection(

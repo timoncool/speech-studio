@@ -1,11 +1,13 @@
 //! Распознавание одного файла выбранным в настройках ASR: Parakeet, а язык, которого он не знает, — Whisper.
 //! Общее для текста рефа голоса и проверки озвучки.
 
-use std::path::Path;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
 use crate::app::localize::Localize;
+use crate::engines::models::{self, AsrChoice};
 use crate::voices::ref_pick::Word;
 
 pub struct Heard {
@@ -13,74 +15,187 @@ pub struct Heard {
     pub words: Vec<Word>,
 }
 
-/// Many files at once, each with its language and what it is (named when no recogniser knows the language): a language's
-/// files go to its recogniser in one batch (transcribe.cpp runs them in one pass, CrisperWhisper one by one in its server). Every file gets
-/// its own answer.
+pub(crate) struct CheckModel(AsrChoice);
+
+impl CheckModel {
+    pub(crate) fn selected(repo: &Path, root: &Path) -> Result<Self, String> {
+        let selection = models::try_load_selection(root).map_err(|e| format!("active.json: {e}"))?;
+        let slot = |key: &str| selection.get(key).and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+        let engine = slot("asr_engine").unwrap_or("");
+        // resolve_asr_choice substitutes Parakeet for an uninstalled Whisper.
+        if engine == "whisper" {
+            return Ok(Self(AsrChoice::CrisperWhisper {
+                repo_root: repo.into(), models_root: root.into(),
+                choice: models::server_choice(root, "asr_backend"), build: models::tcpp_build(root),
+            }));
+        }
+        let model = crate::engines::tcpp_asr::chosen(engine, slot("asr"))
+            .ok_or_else(|| t!("listen-gguf-missing", engine = engine.to_string()))?;
+        let choice = models::resolve_asr_choice(repo, root, &selection);
+        match &choice {
+            AsrChoice::Server { model: actual, .. } | AsrChoice::Ggml { model: actual, .. } if actual.id == model.id => Ok(Self(choice)),
+            _ => Err(t!("listen-gguf-missing", engine = model.name)),
+        }
+    }
+
+    pub(crate) fn supports(&self, lang: &str, required: bool) -> Result<bool, String> {
+        if self.0.knows(lang) {
+            return Ok(true);
+        }
+        if required {
+            return Err(t!("listen-gguf-lang", engine = self.0.label(), lang = lang.to_string()));
+        }
+        Ok(false)
+    }
+
+    pub(crate) fn verify(&self, repo: &Path, root: &Path, installed: bool) -> Result<(), String> {
+        let current = Self::selected(repo, root)?;
+        let same = match (&self.0, &current.0) {
+            (AsrChoice::Ggml { model, build, .. }, AsrChoice::Ggml { model: m, build: b, .. }) =>
+                model.id == m.id && model.file == m.file && build == b,
+            (AsrChoice::Server { model, choice, build, .. }, AsrChoice::Server { model: m, choice: c, build: b, .. }) =>
+                model.id == m.id && model.file == m.file && choice == c && build == b,
+            (AsrChoice::CrisperWhisper { choice, build, .. }, AsrChoice::CrisperWhisper { choice: c, build: b, .. }) =>
+                choice == c && build == b,
+            _ => false,
+        };
+        if !same {
+            return Err(format!("ASR changed: {} -> {}", self.0.label(), current.0.label()));
+        }
+        if installed {
+            check_installed(root, &current.0)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn transcribe(
+        &self, root: &Path, files: &[(PathBuf, String, String)], guard: &dyn Fn() -> Result<(), String>,
+    ) -> Result<Vec<Result<Heard, String>>, String> {
+        ordered(root, files, |lang, _| {
+            self.supports(lang, true)?;
+            Ok(self.0.clone())
+        }, guard)
+    }
+}
+
+/// The path-keyed API cannot represent two different requests for one file.
 pub fn transcribe_many(
     repo_root: &Path,
     models_root: &Path,
-    files: &[(std::path::PathBuf, String, String)],
-) -> Result<std::collections::HashMap<std::path::PathBuf, Result<Heard, String>>, String> {
-    let mut by_lang: std::collections::BTreeMap<&str, Vec<(&std::path::PathBuf, &str)>> = Default::default();
-    for (file, lang, what) in files {
-        by_lang
-            .entry(if lang == "auto" { "" } else { lang.as_str() })
-            .or_default()
-            .push((file, what.as_str()));
+    files: &[(PathBuf, String, String)],
+) -> Result<HashMap<PathBuf, Result<Heard, String>>, String> {
+    let mut paths = std::collections::HashSet::new();
+    for (file, _, _) in files {
+        if !paths.insert(file) {
+            return Err(format!("{}: duplicate recognition request", file.display()));
+        }
     }
-    let work = tempfile::Builder::new().prefix("asr-many-").tempdir().map_err(|e| e.to_string())?;
-    std::env::set_var("DUB_ASR_BACKEND", crate::engines::models::stage_backend(models_root, "asr_backend"));
-    let mut out = std::collections::HashMap::new();
+    let answers = ordered(models_root, files, |lang, what| choice(repo_root, models_root, lang, what), &crate::jobs::check_cancelled)?;
+    Ok(files.iter().map(|f| f.0.clone()).zip(answers).collect())
+}
+
+pub(crate) const BATCH_FILES: usize = 16;
+pub(crate) const BATCH_SECONDS: u64 = 120;
+
+fn ordered(
+    models_root: &Path, files: &[(PathBuf, String, String)],
+    select: impl Fn(&str, &str) -> Result<AsrChoice, String>, guard: &dyn Fn() -> Result<(), String>,
+) -> Result<Vec<Result<Heard, String>>, String> {
+    let mut by_lang: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (index, (_, lang, _)) in files.iter().enumerate() {
+        by_lang.entry(if lang.is_empty() { "auto" } else { lang }).or_default().push(index);
+    }
+    let mut out: Vec<_> = (0..files.len()).map(|_| None).collect();
     for (lang, group) in by_lang {
-        let choice = match choice(repo_root, models_root, lang, group[0].1) {
+        guard()?;
+        let choice = match select(lang, &files[group[0]].2) {
             Ok(c) => c,
             Err(e) => {
-                for (file, _) in group {
-                    out.insert(file.clone(), Err(e.clone()));
+                for index in group {
+                    out[index] = Some(Err(e.clone()));
                 }
                 continue;
             }
         };
+        let mut engine = None;
+        let limit = if matches!(choice, AsrChoice::Ggml { .. }) { BATCH_FILES } else { 1 };
+        run_group(&group, &mut out, limit, guard,
+            |index, wav| crate::audio::media::to_16k_mono(&files[index].0, wav),
+            |wavs| {
+                let engine = engine.get_or_insert_with(|| {
+                    std::env::set_var("DUB_ASR_BACKEND", models::stage_backend(models_root, "asr_backend"));
+                    crate::engines::asr::build_engine(&choice, None)
+                }).as_mut().map_err(|e| e.clone())?;
+                guard()?;
+                let words = engine.transcribe_many_words(wavs, lang);
+                Ok(words.into_iter().map(|answer| answer.map_err(|e| e.localize()).map(|words| Heard {
+                    text: dub_asr::join_text(words.iter().map(|w| w.word.as_str())),
+                    words: words.into_iter().map(|w| Word { word: w.word, start: w.start, end: w.end }).collect(),
+                })).collect())
+            },
+        )?;
+    }
+    out.into_iter().enumerate().map(|(i, result)| result.ok_or_else(|| format!("missing ASR result {i}"))).collect()
+}
+
+fn run_group(
+    group: &[usize], out: &mut [Option<Result<Heard, String>>], limit: usize,
+    guard: &dyn Fn() -> Result<(), String>,
+    convert: impl Fn(usize, &Path) -> Result<(), String>,
+    mut recognize: impl FnMut(&[PathBuf]) -> Result<Vec<Result<Heard, String>>, String>,
+) -> Result<(), String> {
+    let mut indices = group.iter().copied().peekable();
+    while indices.peek().is_some() {
+        guard()?;
+        let work = tempfile::Builder::new().prefix("asr-many-").tempdir().map_err(|e| e.to_string())?;
+        let mut bytes = 0;
         let mut wavs = Vec::new();
         let mut ready = Vec::new();
-        for (k, (file, _)) in group.iter().enumerate() {
-            let wav = work.path().join(format!("{lang}-{k}.wav"));
-            match crate::audio::media::to_16k_mono(file, &wav) {
-                Ok(()) => {
-                    wavs.push(wav);
-                    ready.push(*file);
+        for index in indices.by_ref().take(limit) {
+            guard()?;
+            let wav = work.path().join(format!("{index}.wav"));
+            if let Err(e) = convert(index, &wav) {
+                out[index] = Some(Err(e));
+                continue;
+            }
+            match wav.metadata() {
+                Ok(meta) if meta.len() > 0 => bytes += meta.len(),
+                Ok(_) => {
+                    out[index] = Some(Err(format!("{}: empty ASR audio", wav.display())));
+                    continue;
                 }
                 Err(e) => {
-                    out.insert((*file).clone(), Err(e));
+                    out[index] = Some(Err(format!("{}: {e}", wav.display())));
+                    continue;
                 }
             }
+            wavs.push(wav);
+            ready.push(index);
+            if bytes >= BATCH_SECONDS * 16_000 * 2 {
+                break;
+            }
         }
-        let mut engine = match crate::engines::asr::build_engine(&choice, None) {
-            Ok(e) => e,
-            Err(e) => {
-                for file in ready {
-                    out.insert(file.clone(), Err(e.clone()));
+        guard()?;
+        if ready.is_empty() {
+            continue;
+        }
+        let answers = recognize(&wavs);
+        guard()?;
+        let error = match answers {
+            Ok(results) if results.len() == ready.len() => {
+                for (index, result) in ready.into_iter().zip(results) {
+                    out[index] = Some(result);
                 }
                 continue;
             }
+            Ok(results) => format!("ASR: expected {} results, got {}", ready.len(), results.len()),
+            Err(e) => e,
         };
-        let heard = engine.transcribe_many_words(&wavs, if lang.is_empty() { "auto" } else { lang });
-        for (file, words) in ready.into_iter().zip(heard) {
-            let heard = words.map_err(|e| e.localize()).map(|words| Heard {
-                text: dub_asr::join_text(words.iter().map(|w| w.word.as_str())),
-                words: words
-                    .iter()
-                    .map(|w| Word {
-                        word: w.word.clone(),
-                        start: w.start,
-                        end: w.end,
-                    })
-                    .collect(),
-            });
-            out.insert(file.clone(), heard);
+        for index in ready {
+            out[index] = Some(Err(error.clone()));
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 pub fn transcribe(repo_root: &Path, models_root: &Path, audio: &Path, lang: &str, what: &str) -> Result<Heard, String> {
@@ -126,7 +241,15 @@ pub fn choice_of(repo_root: &Path, models_root: &Path, lang: &str, what: &str, e
         }
         return Ok(whisper);
     }
-    match &choice {
+    check_installed(models_root, &choice)?;
+    Ok(choice)
+}
+
+fn check_installed(models_root: &Path, choice: &AsrChoice) -> Result<(), String> {
+    match choice {
+        AsrChoice::CrisperWhisper { .. } if !crate::engines::acpp::crisperwhisper_installed(models_root) => {
+            return Err(t!("listen-whisper-missing"));
+        }
         crate::engines::models::AsrChoice::Ggml { build, model, .. } if !crate::engines::tcpp_asr::installed(models_root, *build, model) => {
             return Err(t!("listen-gguf-missing", engine = model.name));
         }
@@ -135,7 +258,7 @@ pub fn choice_of(repo_root: &Path, models_root: &Path, lang: &str, what: &str, e
         }
         _ => {}
     }
-    Ok(choice)
+    Ok(())
 }
 
 /// What the recogniser `engine` (parakeet, nemotron, whisper; empty: the settings' one) needs and this computer does

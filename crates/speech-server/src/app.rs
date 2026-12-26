@@ -104,6 +104,7 @@ pub(crate) mod recognition {
     #[cfg(test)]
     pub(crate) use super::asr::choice;
     pub(crate) use super::asr::{choice_of, ensure, missing_parts, second_opinion, spoken_language, transcribe, transcribe_many, Heard};
+    pub(crate) use super::asr::{CheckModel, BATCH_FILES, BATCH_SECONDS};
 }
 
 pub(crate) mod profiles {
