@@ -312,6 +312,8 @@ export const speechApi = {
   },
   engines: () => getCoded<{ engines: EngineCaps[] }>("/engines"),
   stress: (text: string, lang: string) => postCoded<StressResult>("/text/stress", { text, lang }),
+  spellNumerals: (body: { locale: string; blocks: { text: string; lang: string; engine: string }[] }) =>
+    postCoded<{ blocks: (string | null)[] }>("/text/spell-numerals", body),
   directSpeech: (text: string) => postCoded<{ parts: { speech: boolean; text: string }[]; speaker: string }>("/text/direct-speech", { text }),
   prepare: (text: string, pid?: string, block?: string, engine?: string) => postCoded<{ prepared: Prepared; stress_applied: boolean; stress_missing: boolean }>("/text/prepare", { text, pid, block, engine }),
   dictionary: () => getCoded<{ entries: DictEntry[] }>("/dictionary"),

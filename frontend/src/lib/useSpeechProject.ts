@@ -3,6 +3,7 @@ import i18n from "./i18n";
 import { ApiError, isObsoleteSnapshot, snapshotRev } from "./api";
 import { speechApi, type SpeechProject } from "./speech";
 import { cloneProject } from "./blockEdits";
+import { numeralPlan, numeralSnapshot } from "./numerals";
 import { planProjectMerge } from "./projectMerge";
 import { readableProject, rejectedBeforeWrite, type ConflictChoice, type ProjectConflict } from "./saveRecovery";
 import { listenApi, type ListenProject } from "./listen";
@@ -42,8 +43,35 @@ const LISTEN: Doc<ListenProject> = {
  * window knows), undone and redone, and read again whenever a job, an agent or another window saved it.
  */
 export function useSpeechProject(pid: string) {
-  const { recovery, editor } = useEditedProject(pid, SPEECH);
-  return { ...editor, ...recovery };
+  const { recovery, editor, batch } = useEditedProject(pid, SPEECH);
+  async function spellSelected(ids: readonly string[], locale: string): Promise<number | null> {
+    const start = batch.begin();
+    if (!start) return null;
+    const snapshot = numeralSnapshot(pid, start.generation, start.project, ids);
+    if (!snapshot.sources.length) return 0;
+    const blocks = snapshot.sources.map(({ text, lang, engine }) => ({ text, lang, engine }));
+    try {
+      const response = await speechApi.spellNumerals({ locale, blocks });
+      const current = batch.current(snapshot);
+      if (!current) return null;
+      const changes = numeralPlan(snapshot, current, response);
+      if (!changes.size) return 0;
+      batch.apply(project => {
+        for (const chapter of project.chapters) {
+          for (const block of chapter.blocks) {
+            const text = changes.get(block.id);
+            if (text !== undefined) block.text = text;
+          }
+        }
+        return project;
+      });
+      return changes.size;
+    } catch (problem) {
+      if (!batch.current(snapshot)) return null;
+      throw problem;
+    }
+  }
+  return { ...editor, ...recovery, spellSelected, cancelSpelling: batch.cancel };
 }
 
 /** The same for a Listening project. */
@@ -61,6 +89,7 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   const current = view?.pid === pid ? view : null;
   return {
     trackJob: editor.trackJob,
+    batch: editor.batch,
     editor: {
       project: current ? current.project : null, error: current ? current.error : null,
       saving: !!current?.saving, canUndo: !!current?.canUndo, canRedo: !!current?.canRedo,
@@ -96,6 +125,8 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
   let candidate: T | null = null;
   let error: string | null = null;
   let epoch = 0;
+  let batchGeneration = 0;
+  let separateNextEdit = false;
   let session = 0;
   let read = 0;
   let reading: Promise<T> | null = null;
@@ -134,6 +165,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
   }
 
   function clearHistory() {
+    batchGeneration++;
     past.length = future.length = 0;
     show();
   }
@@ -214,6 +246,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
   }
 
   function hold(kind: ProjectConflict["kind"], server: T | null, conflicts: string[], busy = false) {
+    batchGeneration++;
     if (server && lastSaved && doc.boundary?.(lastSaved, server)) kind = "recognitionChanged";
     cancelTimer();
     invalidateRead();
@@ -444,15 +477,16 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
     }
   }
 
-  function edit(change: (p: T) => T, from?: T | null) {
+  function edit(change: (p: T) => T, from?: T | null, separate = false) {
     if (!active || !latest || (doc.boundary && (!from || doc.boundary(from, latest)))) return;
     // One full history copy per typing burst, not per keystroke.
-    if (timer === null && !conflict && !replacing) {
+    if ((timer === null || separate || separateNextEdit) && !conflict && !replacing) {
       past.push(structuredClone(latest));
       if (past.length > HISTORY) past.shift();
       future.length = 0;
     }
     latest = change(doc.clone ? doc.clone(latest) : structuredClone(latest));
+    separateNextEdit = separate;
     cancelTimer();
     if (conflict && candidate && lastSaved) {
       const plan = doc.plan(lastSaved, latest, candidate);
@@ -465,6 +499,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
 
   function step(from: T[], to: T[]) {
     if (!active || !latest || !from.length || replacing || conflict) return;
+    batchGeneration++;
     to.push(structuredClone(latest));
     latest = from.pop()!;
     void save();
@@ -491,10 +526,12 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
   }
 
   async function replace(request: () => Promise<T>): Promise<T> {
+    batchGeneration++;
     await settle();
     if (!active || replacing || conflict || !latest || latest !== lastSaved) throw new Error(i18n.t("speech.changedElsewhere"));
     const before = latest;
     const generation = ++epoch;
+    batchGeneration++;
     const connection = session;
     invalidateRead();
     replacing = true;
@@ -571,6 +608,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
     load();
     return () => {
       active = false;
+      batchGeneration++;
       notifyActivity();
       invalidateRead();
       if (conflict || replacing) {
@@ -582,6 +620,18 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
 
   return {
     mount, changed, resolveConflict, diagnosticActivity, isDiagnosticCurrent,
+    batch: {
+      begin() {
+        const generation = ++batchGeneration;
+        return active && latest && !conflict && !replacing && !missed ? { generation, project: latest } : null;
+      },
+      current(snapshot: { pid: string; generation: number }) {
+        return active && !conflict && !replacing && !missed && snapshot.pid === pid
+          && snapshot.generation === batchGeneration ? latest : null;
+      },
+      apply: (change: (project: T) => T) => edit(change, undefined, true),
+      cancel() { batchGeneration++; },
+    },
     trackJob() {
       const before = latest;
       return (id: string) => {

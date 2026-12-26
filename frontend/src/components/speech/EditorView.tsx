@@ -66,6 +66,7 @@ export function renderEditor(model: EditorModel) {
     recast, setRecast, castBlocks, setCast, emotions, setEmotion, variantsFor,
     enriching, enrich, enriched, setEnriched, asking, setAsking, direct, splitting, splitSpeech,
     note, setNote, notes, stressMissing, setStressMissing, stressing, stressBlocks,
+    canSpell, spelling, spellSelection,
     selected, setSelected, shownState, setShownState, shownReview, setShownReview, filterQuery, setFilterQuery,
     matchAt, setMatchAt, jumpMatch, countOf, countText, shownBlocks, shownIds, keptIds, revealBlock,
     sensors, neighbors, onDragPending, onDragStart, onDragOver, onDragEnd, clearDrag, announcements, chapterItemIds,
@@ -178,28 +179,33 @@ export function renderEditor(model: EditorModel) {
       )}
 
       {selected.length > 0 && (
-        <SelectionToolbar key={pid} count={countText(selected.length)} emotions={emotions} setEmotion={setEmotion}
-          onApprove={() => markReview(selected, "approved")}
-          onVoice={() => void runSynth({ ids: selected, force: true })} busy={!!job}
-          onStress={() => void stressBlocks(selected)}
-          onHideShow={() => edit((p) => {
-            const all = blockList(p).filter((b) => selected.includes(b.id));
-            const hide = all.some((b) => !b.hidden);
-            all.forEach((b) => { b.hidden = hide; });
-            return p;
-          })}
-          onDelete={() => {
-            edit((p) => {
-              for (const c of p.chapters) c.blocks = c.blocks.filter((b) => !selected.includes(b.id));
-              if (!blockList(p).length) {
-                if (!p.chapters.length) p.chapters.push({ id: newId(), title: "", blocks: [] });
-                p.chapters[0].blocks.push({ id: newId(), speaker: t("speech.narrator"), voice: null, text: "", direction: "", pause_ms: null, hidden: false, takes: [], active: null, pinned: null, error: null, note: "", marker: "", start: null, end: null });
-              }
+        <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 pr-2">
+          <SelectionToolbar key={pid} count={countText(selected.length)} emotions={emotions} setEmotion={setEmotion}
+            onApprove={() => markReview(selected, "approved")}
+            onVoice={() => void runSynth({ ids: selected, force: true })} busy={!!job}
+            onStress={() => void stressBlocks(selected)}
+            onHideShow={() => edit((p) => {
+              const all = blockList(p).filter((b) => selected.includes(b.id));
+              const hide = all.some((b) => !b.hidden);
+              all.forEach((b) => { b.hidden = hide; });
               return p;
-            });
-            setSelected([]);
-          }}
-          onSelectAll={() => setSelected(blocks.map((b) => b.id))} onClear={() => setSelected([])} />
+            })}
+            onDelete={() => {
+              edit((p) => {
+                for (const c of p.chapters) c.blocks = c.blocks.filter((b) => !selected.includes(b.id));
+                if (!blockList(p).length) {
+                  if (!p.chapters.length) p.chapters.push({ id: newId(), title: "", blocks: [] });
+                  p.chapters[0].blocks.push({ id: newId(), speaker: t("speech.narrator"), voice: null, text: "", direction: "", pause_ms: null, hidden: false, takes: [], active: null, pinned: null, error: null, note: "", marker: "", start: null, end: null });
+                }
+                return p;
+              });
+              setSelected([]);
+            }}
+            onSelectAll={() => setSelected(blocks.map((b) => b.id))} onClear={() => setSelected([])} />
+          <button type="button" disabled={!canSpell || spelling} aria-busy={spelling}
+            className="min-h-8 rounded-md border border-[var(--color-border)] px-2.5 py-1 text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40"
+            onClick={() => void spellSelection()}>{t("speech.spellNumerals")}</button>
+        </div>
       )}
       {musicOpen && <MusicDialog pid={pid} tracks={(project.tracks ?? []).map((tr) => ({ id: tr.id, name: tr.name }))} flush={flushStrict} onClose={() => setMusicOpen(false)} onDone={() => { setMusicOpen(false); reload(); }} />}
       {searching && (

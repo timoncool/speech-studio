@@ -103,7 +103,7 @@ export type EditorModel = ReturnType<typeof useEditorModel>;
 function useEditorModel(pid: string, onBack: () => void) {
   const { t, i18n } = useTranslation();
   const { project, error, saving, edit: writeEdit, undo: stepBack, redo: stepForward, canUndo, canRedo, flushStrict, reload: readProject, replace, conflict, resolveConflict,
-    diagnosticActivity, isDiagnosticCurrent } = useSpeechProject(pid);
+    diagnosticActivity, isDiagnosticCurrent, spellSelected, cancelSpelling } = useSpeechProject(pid);
   const audio = useRef<HTMLAudioElement | null>(null);
   const session = useMemo(() => new PlaybackSession(audio, pid), [pid]);
   const roleRequest = useRef<symbol | null>(null);
@@ -245,12 +245,49 @@ function useEditorModel(pid: string, onBack: () => void) {
   // The selected blocks that still exist: a whole-text replacement made by another window or an agent reloads the
   // chapters under this one, and the removed ids must not stay and act on the new list.
   const [selectedIds, setSelected] = useState<string[]>([]);
-  const liveBlockIds = new Set((project?.chapters ?? []).flatMap((c) => c.blocks.map((b) => b.id)));
-  const selected = selectedIds.filter((id) => liveBlockIds.has(id));
+  const blocks = useMemo(() => (project ? blockList(project) : []), [project]);
+  // id -> flat index, so the block list does not do blocks.indexOf(b) per row (O(n^2) on 5000+ block books)
+  const blockIndex = useMemo(() => new Map(blocks.map((b, i) => [b.id, i])), [blocks]);
+  const selected = selectedIds.filter((id) => blockIndex.has(id));
   const [recast, setRecast] = useState<{ speaker: string; to: string | null } | null>(null);
   const [anchor, setAnchor] = useState<string | null>(null);
   const [fragment, setFragment] = useState<string | null>(null);
   const [textDialog, setTextDialog] = useState(false);
+  const spellRequest = useRef<symbol | null>(null);
+  const [spelling, setSpelling] = useState(false);
+  const selectionKey = JSON.stringify([...new Set(selected)].sort());
+  useLayoutEffect(() => () => {
+    if (spellRequest.current) {
+      spellRequest.current = null;
+      cancelSpelling();
+      setSpelling(false);
+    }
+  }, [pid, selectionKey, cancelSpelling, conflict, textDialog]);
+  const canSpell = !conflict && !textDialog && selected.some(id => {
+    const block = blocks[blockIndex.get(id)!];
+    return !block.hidden && block.text.trim();
+  });
+  const spellSelection = async () => {
+    if (!canSpell || !session.active || spellRequest.current) return;
+    const request = Symbol();
+    spellRequest.current = request;
+    setSpelling(true);
+    setJobError(null);
+    setNote(null);
+    try {
+      const n = await spellSelected([...selected], i18n.language);
+      if (request !== spellRequest.current || n === null) return;
+      if (n > 0) splitGeneration.current++;
+      setNote(n ? t("speech.spellNumeralsDone", { n: countText(n) }) : t("speech.spellNumeralsNone"));
+    } catch (problem) {
+      if (request === spellRequest.current) setJobError(errorText(problem));
+    } finally {
+      if (request === spellRequest.current) {
+        spellRequest.current = null;
+        setSpelling(false);
+      }
+    }
+  };
   useLayoutEffect(() => { splitGeneration.current++; }, [project, conflict, textDialog]);
   const [menu, setMenu] = useState<{ left: number; top: number; id: string } | null>(null);
   // The player runs the book as one when asked: blocks with the project pauses between them, on one scale.
@@ -377,9 +414,6 @@ function useEditorModel(pid: string, onBack: () => void) {
     return () => setSpeechEngine(null);
   }, [projectEngine, setSpeechEngine]);
 
-  const blocks = useMemo(() => (project ? blockList(project) : []), [project]);
-  // id -> flat index, so the block list does not do blocks.indexOf(b) per row (O(n^2) on 5000+ block books)
-  const blockIndex = useMemo(() => new Map(blocks.map((b, i) => [b.id, i])), [blocks]);
   const speakers = useMemo(() => [...new Set(blocks.map((b) => b.speaker).filter(Boolean))], [blocks]);
   const tintOf = (s: string) => SPEAKER_TINTS[Math.max(0, speakers.indexOf(s)) % SPEAKER_TINTS.length];
   const stateOf = (b: Block): BlockState => project?.status?.[b.id]?.state ?? "pending";
@@ -1506,6 +1540,7 @@ function useEditorModel(pid: string, onBack: () => void) {
     recast, setRecast, castBlocks, setCast, emotions, setEmotion, variantsFor,
     enriching, enrich, enriched, setEnriched, asking, setAsking, direct, splitting: splitting || casting, splitSpeech,
     note, setNote, notes, stressMissing, setStressMissing, stressing, stressBlocks,
+    canSpell, spelling, spellSelection,
     selected, setSelected, shownState, setShownState, shownReview, setShownReview, filterQuery, setFilterQuery,
     matchAt, setMatchAt, jumpMatch, countOf, countText, shownBlocks, shownIds, keptIds, revealBlock,
     sensors, neighbors, onDragPending, onDragStart, onDragOver, onDragEnd, clearDrag, announcements, chapterItemIds,
