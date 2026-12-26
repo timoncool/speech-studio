@@ -10,6 +10,8 @@
 //! Пишется при завершении скачки компонента (setup) и при смене в дропдауне (POST /engine/select).
 
 pub use super::asr::AsrChoice;
+pub(crate) mod custom_higgs;
+pub use custom_higgs::higgs_source;
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -46,8 +48,11 @@ pub fn qwen_quant(mroot: &Path) -> String {
 
 /// Записать/обновить один слот выбора (engine -> variant) атомарно.
 pub fn set_selection(mroot: &Path, engine: &str, variant: &str) -> std::io::Result<()> {
+    if engine == "higgs_model" {
+        return custom_higgs::select(mroot, engine, variant, || false);
+    }
     let _held = selection_writes();
-    let mut v = load_selection(mroot);
+    let mut v = try_load_selection(mroot)?;
     v.as_object_mut()
         .expect("load_selection returns object")
         .insert(engine.to_string(), Value::String(variant.to_string()));
@@ -129,6 +134,7 @@ pub(crate) fn redact_selection(selection: &Value, or_key_set: bool, proxy_passwo
     slots.remove("or_key");
     slots.remove("google_key");
     slots.remove("srv_key");
+    slots.remove("higgs_model_error");
     if slots.contains_key("srv_url") && assistant_server_url(selection).is_none() {
         slots.remove("srv_url");
     }
@@ -170,7 +176,7 @@ pub fn voice_clean_default(mroot: &Path) -> bool {
 pub fn is_selection_key(key: &str) -> bool {
     matches!(
         key,
-        "tts" | "asr" | "mt" | "sep" | "asr_engine"
+        "tts" | "higgs_model" | "asr" | "mt" | "sep" | "asr_engine"
             // Backend КАЖДОЙ локальной стадии независимо (auto|gpu|cpu): любой движок на любой инстанс.
             // gpu = CUDA, cpu = без NVIDIA. sep=сепарация(BSRoformer CUDA/CPU-сборка), diar=диаризация
             // (Nemotron 3 Diarization в audiocpp_server), asr=локальный ASR (transcribe.cpp / CrisperWhisper в audiocpp_server).
@@ -235,6 +241,8 @@ pub fn is_selection_key(key: &str) -> bool {
 /// Допустимое значение слота, у которого значения — перечень. Для прочих слотов — любое непустое.
 pub fn is_selection_value(key: &str, value: &str) -> bool {
     match key {
+        "higgs_model" => value == "none" || custom_higgs::local(value),
+        "tts" => matches!(value, "q8_0" | "q6_k" | "q4_k_m"),
         "llm_provider" | "vision_provider" => LlmBackend::parse(value).is_some(),
         "tts_provider" => matches!(value, "local" | "openrouter" | "google"),
         "google_tts_mode" => matches!(value, "standard" | "batch" | "auto"),
@@ -937,6 +945,38 @@ mod secret_tests {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn higgs_builtin_quants_keep_their_keys() {
+        let root = tempfile::tempdir().unwrap();
+        for quant in ["q8_0", "q6_k"] {
+            let dir = root.path().join(format!("higgs-{quant}"));
+            std::fs::create_dir(&dir).unwrap();
+            let path = dir.join(format!("{quant}.gguf"));
+            std::fs::write(&path, b"GGUF").unwrap();
+            set_selection(root.path(), "tts", quant).unwrap();
+            assert_eq!(higgs_source(root.path()).unwrap(), (path, quant.to_string()));
+        }
+    }
+
+    #[test]
+    fn higgs_invalid_selection_never_discovers_other_weights() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert!(is_selection_key("higgs_model"));
+        assert!(!is_selection_key("higgs_model_error"));
+        assert!(is_selection_value("higgs_model", "none"));
+        for path in ["", ".", "../weights", "//host/share", r"\\?\C:\weights", r"\\.\C:\weights", r"\\host\share"] {
+            assert!(!is_selection_value("higgs_model", path));
+        }
+        for selection in ["{", "null", r#"{"higgs_model":123}"#, r#"{"higgs_model":"relative"}"#] {
+            std::fs::write(root.join("active.json"), selection).unwrap();
+            assert!(higgs_source(root).is_err());
+        }
+        std::fs::write(root.join("active.json"), "{").unwrap();
+        assert!(set_selection(root, "higgs_model", "none").is_err());
+        assert_eq!(std::fs::read_to_string(root.join("active.json")).unwrap(), "{");
+    }
 
     #[test]
     fn assistant_server_selection() {

@@ -240,7 +240,36 @@ pub async fn openrouter_voices(Query(q): Query<HashMap<String, String>>) -> Resp
 // Выбрать активный вариант модели (квант) для движка. Тело: {"id":"higgs-q6_k"} — id компонента из
 // манифеста настроек. Пишем models/active.json; резолв при следующей генерации подхватит выбор без
 // рестарта. Это ФАКТИЧЕСКИЙ свап-слот (в отличие от set_opts, который остался эхо-совместимостью).
+async fn select_higgs(st: AppState, key: String, value: String) -> Response {
+    use crate::engines::models;
+    use std::io::ErrorKind;
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = crate::model_storage::writer(&st.repo_root)
+            .map_err(|_| std::io::Error::from(ErrorKind::WouldBlock))?;
+        let busy = || {
+            tokio::runtime::Handle::current().block_on(st.jobs.list(None)).iter().any(|job| {
+                matches!(job["kind"].as_str(), Some("synth" | "render" | "dub_audio" | "voice_design" | "voice_transfer"))
+                    && matches!(job["status"].as_str(), Some("running" | "queued"))
+            })
+        };
+        models::custom_higgs::select(&st.models_root, &key, &value, busy)?;
+        Ok::<_, std::io::Error>(models::public_selection(&st.models_root))
+    }).await;
+    match result {
+        Ok(Ok(selection)) => Json(selection).into_response(),
+        Ok(Err(e)) if e.kind() == ErrorKind::WouldBlock =>
+            (StatusCode::CONFLICT, "busy").into_response(),
+        Ok(Err(e)) if e.kind() == ErrorKind::InvalidInput =>
+            (StatusCode::BAD_REQUEST, t!("render-higgs-model-custom-missing", path = "higgs_model".to_string())).into_response(),
+        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, format!("write selection: {e}")).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "Higgs validation failed").into_response(),
+    }
+}
+
 pub async fn select_model(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
+    if body.get("key").is_some() && (!body["key"].is_string() || !body["value"].is_string() || body.get("id").is_some()) {
+        return (StatusCode::BAD_REQUEST, "invalid selection").into_response();
+    }
     // Форма 1: {"key":"asr_engine","value":"whisper"} — прямая установка слота (движок/модель/квант ASR
     // и т.п.) из настроек, без скачивания. Ключ валидируем по белому списку.
     if let (Some(key), Some(val)) =
@@ -251,6 +280,9 @@ pub async fn select_model(State(st): State<AppState>, Json(body): Json<Value>) -
         }
         if val.trim().is_empty() {
             return (StatusCode::BAD_REQUEST, "empty value").into_response();
+        }
+        if matches!(key, "higgs_model" | "tts") {
+            return select_higgs(st, key.to_owned(), val.to_owned()).await;
         }
         if !crate::engines::models::is_selection_value(key, val) {
             return (StatusCode::BAD_REQUEST, format!("invalid value for {key}: {val:?}")).into_response();
@@ -268,6 +300,9 @@ pub async fn select_model(State(st): State<AppState>, Json(body): Json<Value>) -
         return (StatusCode::BAD_REQUEST, format!("unknown model component: {id:?}")).into_response();
     }
     for (engine, variant) in pairs {
+        if engine == "tts" {
+            return select_higgs(st, engine.to_owned(), variant).await;
+        }
         if let Err(e) = crate::engines::models::set_selection(&st.models_root, engine, &variant) {
             return (StatusCode::INTERNAL_SERVER_ERROR, format!("write selection: {e}")).into_response();
         }
