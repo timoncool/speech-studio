@@ -491,6 +491,7 @@ fn samples(tool: &Tool, file: &std::path::Path) -> Vec<Value> {
             ("boolean", _) => json!(true),
             ("array", _) if property["items"]["type"] == "integer" => json!([1]),
             ("array", n) if n.ends_with("paths") => json!([file.to_string_lossy()]),
+            ("array", "messages") if tool.name == "assistant_chat" => json!([{"role":"user", "content":"Hi"}]),
             ("array", _) => json!(["x1"]),
             ("object", _) => json!({}),
             (_, n) if n.ends_with("path") || n == "file" => json!(file.to_string_lossy()),
