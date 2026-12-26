@@ -100,6 +100,19 @@ fn session(path: &Path, threads: usize, builder: &SessionBuilderFn) -> Result<Se
         .map_err(|e| err(&e))
 }
 
+fn configure_omograph_tokenizer(tokenizer: &mut tokenizers::Tokenizer) -> tokenizers::Result<()> {
+    tokenizer.with_truncation(Some(tokenizers::TruncationParams {
+        max_length: 512,
+        ..Default::default()
+    }))?;
+    tokenizer.with_padding(None);
+    Ok(())
+}
+
+fn encode_omograph(tokenizer: &tokenizers::Tokenizer, context: &str, hypothesis: &str) -> Result<tokenizers::Encoding, String> {
+    tokenizer.encode((context, hypothesis), true).map_err(|e| e.to_string())
+}
+
 impl Model {
     fn load(d: &Path, builder: &SessionBuilderFn) -> Result<Self, String> {
         let vocab_path = d.join("nn/nn_accent/vocab.txt");
@@ -119,13 +132,7 @@ impl Model {
         let omograph = session(&omo_dir.join("model.onnx"), if omo_dir.ends_with("tiny2") { 2 } else { 4 }, builder)?;
         let tokenizer_path = omo_dir.join("tokenizer.json");
         let mut omo_tok = tokenizers::Tokenizer::from_file(&tokenizer_path).map_err(|e| format!("{}: {e}", tokenizer_path.display()))?;
-        omo_tok
-            .with_truncation(Some(tokenizers::TruncationParams {
-                max_length: 512,
-                ..Default::default()
-            }))
-            .map_err(|e| format!("{}: {e}", tokenizer_path.display()))?;
-        omo_tok.with_padding(None);
+        configure_omograph_tokenizer(&mut omo_tok).map_err(|e| format!("{}: {e}", tokenizer_path.display()))?;
         Ok(Self {
             chars,
             accent: Mutex::new(session(&d.join("nn/nn_accent/model.onnx"), 2, builder)?),
@@ -161,7 +168,7 @@ impl Inference for Model {
     }
 
     fn omograph_probability(&self, context: &str, hypothesis: &str) -> Result<f32, String> {
-        let enc = self.omo_tok.encode((context, hypothesis), true).map_err(|e| e.to_string())?;
+        let enc = encode_omograph(&self.omo_tok, context, hypothesis)?;
         let ids: Vec<i64> = enc.get_ids().iter().map(|v| *v as i64).collect();
         let mask: Vec<i64> = enc.get_attention_mask().iter().map(|v| *v as i64).collect();
         let types: Vec<i64> = enc.get_type_ids().iter().map(|v| *v as i64).collect();
@@ -219,6 +226,9 @@ fn accent_position(chars: &[char], shape: &[i64], logits: &[f32]) -> Result<Opti
     }
     Ok(best.map(|b| b.0))
 }
+
+#[cfg(test)]
+mod tokenizer_parity;
 
 #[cfg(test)]
 mod tests {

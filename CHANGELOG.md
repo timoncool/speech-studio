@@ -17,6 +17,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Speech engines.** A loader waits for the previous voice and outstanding unloads sharing its memory, without blocking a separate CPU or accelerator queue.
+- **Editor and tools.** Added a per-snapshot continuation index, tested tool profiles and expanded regression coverage for pronunciation imports, tokenization and project storage.
 - **Editor and player controls.** The bridge now exposes typed commands instead of reading arbitrary page content. It respects hidden text and keeps ordinary clipboard text intact.
 - **Hub privacy.** A refresh after disabling news reports a translated error without contacting the Hub.
 - **Linux playback.** Centered mono take previews in WebKit keep the original file untouched and support repeated and parallel range requests.

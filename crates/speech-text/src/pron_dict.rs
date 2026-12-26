@@ -931,6 +931,73 @@ mod tests {
     }
 
     #[test]
+    fn imported_rex_expands_backreferences_and_case_operators() {
+        let rex = r"@\b([А-Яа-яЁё]+)-\1\b=\U$1\E!
+\b(код)\=([а-яё]+)\b=\L\2\E ($1)";
+        let entries = import_balabolka("groups.rex", rex.as_bytes()).unwrap();
+        validate(&entries).unwrap();
+
+        let text = "тук-тук, КОД=ЁЖ, Кот-кот, да-нет, код=МиР, эй-эй";
+        let result = apply(text, &entries, &ANY, false);
+        assert_eq!(result.text, "ТУК!, ёж (КОД), Кот-кот, да-нет, мир (код), ЭЙ!");
+    }
+
+    #[test]
+    fn imported_rex_respects_unicode_boundaries_markup_and_rule_order() {
+        let rex = r"\bкот\b=кит
+\b(кот|кит)\b=лев
+awe=трепет";
+        let mut entries = import_balabolka("order.rex", rex.as_bytes()).unwrap();
+        validate(&entries).unwrap();
+        let text = "Кот-кот, скот, котёнок, кит <|emotion:awe|> awe";
+        assert_eq!(
+            apply(text, &entries, &ANY, false).text,
+            "кит-кит, скот, котёнок, лев <|emotion:awe|> трепет"
+        );
+
+        entries.swap(0, 1);
+        assert_eq!(
+            apply(text, &entries, &ANY, false).text,
+            "лев-лев, скот, котёнок, лев <|emotion:awe|> трепет"
+        );
+    }
+
+    #[test]
+    fn imported_rex_rejects_duplicate_ids_at_validation() {
+        let mut entries = import_balabolka("ids.rex", b"cat=kitten\ndog=puppy").unwrap();
+        validate(&entries).unwrap();
+        entries[1].id = entries[0].id.clone();
+        assert!(validate(&entries).is_err());
+    }
+
+    #[test]
+    fn imported_rex_finds_a_final_match_after_a_long_unmatched_prefix() {
+        let entries = import_balabolka("long.rex", r"\bкот\b=котик".as_bytes()).unwrap();
+        validate(&entries).unwrap();
+        let prefix = "котёнок ".repeat(8192);
+        let unchanged = apply(&prefix, &entries, &ANY, false);
+        assert_eq!(unchanged.text, prefix);
+        assert!(unchanged.hits.is_empty());
+
+        let result = apply(&format!("{prefix}кот"), &entries, &ANY, false);
+        assert_eq!(result.text, format!("{prefix}котик"));
+        assert_eq!(result.hits.len(), 1);
+    }
+
+    #[test]
+    fn rex_import_filters_a_broken_pattern_but_validation_rejects_it() {
+        let broken = "(=ошибка";
+        let rex = format!("{broken}\n(кот)=$1ик");
+        let entries = import_balabolka("mixed.rex", rex.as_bytes()).unwrap();
+        assert_eq!(entries.len(), 1);
+        validate(&entries).unwrap();
+        assert_eq!(apply("кот", &entries, &ANY, false).text, "котик");
+
+        let invalid = rex_line(broken, "mixed.rex").unwrap();
+        assert!(validate(&[invalid]).is_err());
+    }
+
+    #[test]
     fn a_removed_separator_keeps_the_free_segments_a_later_rule_checks() {
         let r = apply("foo-bar", &[e("regex", "-", ""), e("word", "bar", "BAZ")], &ANY, false);
         assert_eq!(r.text, "fooBAZ");

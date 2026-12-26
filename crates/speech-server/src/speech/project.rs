@@ -952,7 +952,27 @@ pub fn continuation_source<'a>(project: &'a SpeechProject, b: &Block) -> Option<
         .and_then(|x| x.active.and_then(|n| x.takes.iter().find(|t| t.n == n)).map(|t| (*x, t)))
 }
 
-/// Ключ синтеза блока: всё, от чего зависит звук. `engine` — движок и его модель с квантом.
+pub(super) fn continuation_index(project: &SpeechProject) -> HashMap<&str, (&Block, &Take)> {
+    let mut sources = HashMap::new();
+    if !project.settings.continuation {
+        return sources;
+    }
+    let mut last = HashMap::new();
+    for block in project.blocks() {
+        #[cfg(test)]
+        tests::CONTINUATION_VISITS.set(tests::CONTINUATION_VISITS.get() + 1);
+        let previous = last.entry(project.voice_of(block)).or_insert(None);
+        if let Some(source) = *previous {
+            sources.insert(block.id.as_str(), source);
+        }
+        if !block.hidden && !says_nothing(&block.text) {
+            // Реплика без выбранного дубля тоже заслоняет предыдущую реплику этого голоса.
+            *previous = active_take(block).map(|take| (block, take));
+        }
+    }
+    sources
+}
+
 /// Whether automatic stress is part of how this text of the block is voiced: the project asks for it and the block's
 /// own language makes the text Russian. Keys and preparation must use the same effective value: a block whose language
 /// keeps stress off must not look as though stress had shaped its sound.
@@ -960,7 +980,21 @@ pub fn stress_applies(project: &SpeechProject, b: &Block, text: &str) -> bool {
     project.settings.auto_stress && crate::text::stress::is_russian(text, project.lang_of(b))
 }
 
+/// Ключ синтеза блока: всё, от чего зависит звук. `engine` — движок и его модель с квантом.
 pub fn synth_key(project: &SpeechProject, b: &Block, voice_tag: &str, engine: &str, ref_limit: f64, prep: &str) -> String {
+    let source = if b.own_ref.is_some() { None } else { continuation_source(project, b) };
+    indexed_key(project, b, voice_tag, engine, ref_limit, prep, source)
+}
+
+pub(super) fn indexed_key(
+    project: &SpeechProject,
+    b: &Block,
+    voice_tag: &str,
+    engine: &str,
+    ref_limit: f64,
+    prep: &str,
+    source: Option<(&Block, &Take)>,
+) -> String {
     let p = project.params_of(b);
     let seed = if p.seed_mode == "fixed" { p.seed.to_string() } else { "random".into() };
     let mut h = blake3::Hasher::new();
@@ -981,7 +1015,7 @@ pub fn synth_key(project: &SpeechProject, b: &Block, voice_tag: &str, engine: &s
     }
     if let Some(r) = &b.own_ref {
         h.update(format!("own-ref:{}:{}:{}\x1f", r.file, r.text.trim(), r.whole).as_bytes());
-    } else if let Some((src, take)) = continuation_source(project, b) {
+    } else if let Some((src, take)) = source {
         h.update(format!("continue:{}:{}\x1f", src.id, take.file).as_bytes());
     }
     if !prep.is_empty() {
@@ -1181,6 +1215,178 @@ mod tests {
 
     thread_local! {
         pub(super) static START_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(super) static CONTINUATION_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    fn original_key(project: &SpeechProject, b: &Block, prep: &str, source: Option<(&Block, &Take)>) -> String {
+        let p = project.params_of(b);
+        let seed = if p.seed_mode == "fixed" { p.seed.to_string() } else { "random".into() };
+        let mut input = format!(
+            "speech-key-v1\x1f{}\x1f{}\x1fvoice\x1fhiggs:q8_0\x1f{:.3}|{}|{:.3}|{seed}|12.5\x1f{}\x1f",
+            b.text.trim(), b.direction.trim(), p.temperature, p.top_k, p.top_p, project.lang_of(b),
+        );
+        if stress_applies(project, b, &b.text) {
+            input.push_str("auto-stress\x1f");
+        }
+        if let Some(r) = &b.own_ref {
+            input.push_str(&format!("own-ref:{}:{}:{}\x1f", r.file, r.text.trim(), r.whole));
+        } else if let Some((previous, take)) = source {
+            input.push_str(&format!("continue:{}:{}\x1f", previous.id, take.file));
+        }
+        if !prep.is_empty() {
+            input.push_str(prep);
+            input.push('\x1f');
+        }
+        if let (true, Some(start), Some(end)) = (project.settings.timeline, b.start, b.end) {
+            input.push_str(&format!(
+                "cue:{start:.3}:{end:.3}:{:.2}:{}\x1f", project.settings.max_stretch, project.settings.lead_into_silence,
+            ));
+        }
+        blake3::hash(input.as_bytes()).to_hex()[..20].to_string()
+    }
+
+    fn check_continuation(project: &SpeechProject, b: &Block, source: Option<(&Block, &Take)>) {
+        let direct = continuation_source(project, b);
+        assert_eq!(
+            source.map(|(block, take)| (&block.id, take.n, &take.file)),
+            direct.map(|(block, take)| (&block.id, take.n, &take.file)),
+            "source for {}", b.id,
+        );
+        for prep in ["", "dictionary|adapter"] {
+            let expected = original_key(project, b, prep, direct);
+            assert_eq!(indexed_key(project, b, "voice", "higgs:q8_0", 12.5, prep, source), expected, "{}", b.id);
+            assert_eq!(synth_key(project, b, "voice", "higgs:q8_0", 12.5, prep), expected, "{}", b.id);
+        }
+    }
+
+    fn check_continuations(project: &SpeechProject) -> HashMap<&str, (&Block, &Take)> {
+        CONTINUATION_VISITS.set(0);
+        let index = continuation_index(project);
+        for b in project.blocks() {
+            check_continuation(project, b, index.get(b.id.as_str()).copied());
+        }
+        assert_eq!(CONTINUATION_VISITS.get(), if project.settings.continuation { project.blocks().count() } else { 0 });
+        index
+    }
+
+    #[test]
+    fn continuation_uses_the_nearest_speaking_block_of_each_effective_voice() {
+        let line = |id: &str, speaker: &str| Block {
+            id: id.into(), speaker: speaker.into(), text: "Да.".into(),
+            takes: vec![Take { n: 7, file: format!("{id}.wav"), ..Default::default() }],
+            active: Some(7), ..Default::default()
+        };
+        let mut project = SpeechProject::default();
+        project.settings.continuation = true;
+        project.settings.lang = "ru".into();
+        project.settings.lang_voices.insert("en".into(), "English".into());
+        project.cast.insert("А".into(), "Shared".into());
+        project.cast.insert("Б".into(), "Shared".into());
+        project.chapters = vec![
+            Chapter { id: "one".into(), blocks: vec![
+                line("first", "А"),
+                line("base", "Н"),
+                Block { lang: "en".into(), ..line("english", "А") },
+                Block { hidden: true, ..line("hidden", "Б") },
+                Block { text: "* * *".into(), ..line("break", "А") },
+            ], ..Default::default() },
+            Chapter { id: "empty".into(), ..Default::default() },
+            Chapter { id: "two".into(), blocks: vec![
+                Block { active: None, pinned: Some(7), ..line("missing", "Б") },
+                Block { voice: Some("English".into()), ..line("explicit", "Б") },
+                Block { voice: Some(String::new()), ..line("unvoiced", "Н") },
+                line("after-missing", "А"),
+                Block { active: Some(8), ..line("invalid", "Б") },
+                line("after-invalid", "А"),
+            ], ..Default::default() },
+        ];
+        let index = check_continuations(&project);
+        assert!(!index.contains_key("first"));
+        for id in ["hidden", "break", "missing"] {
+            assert_eq!(index[id].0.id, "first");
+        }
+        assert_eq!(index["explicit"].0.id, "english");
+        assert_eq!(index["unvoiced"].0.id, "base");
+        assert!(!index.contains_key("after-missing"));
+        assert!(!index.contains_key("after-invalid"));
+
+        project.block_mut("missing").unwrap().hidden = true;
+        project.block_mut("invalid").unwrap().text = "—".into();
+        let index = check_continuations(&project);
+        assert_eq!(index["after-missing"].0.id, "first");
+        assert_eq!(index["after-invalid"].0.id, "after-missing");
+        project.settings.voice = Some("Narrator".into());
+        project.settings.one_voice = true;
+        assert_eq!(check_continuations(&project)["unvoiced"].0.id, "explicit");
+        project.chapters.swap(0, 2);
+        assert_eq!(check_continuations(&project)["first"].0.id, "after-invalid");
+        project.settings.continuation = false;
+        assert!(check_continuations(&project).is_empty());
+    }
+
+    #[test]
+    fn continuation_keys_use_the_selected_file_and_the_probes_own_text_or_reference() {
+        let mut project = from_lines("test", "Раз.\nДва.\nТри.", "Н");
+        project.settings.continuation = true;
+        project.settings.timeline = true;
+        project.settings.params.seed_mode = "fixed".into();
+        let blocks = &mut project.chapters[0].blocks;
+        blocks[0].takes = vec![
+            Take { n: 5, file: "same.wav".into(), ..Default::default() },
+            Take { n: 9, file: "other.wav".into(), ..Default::default() },
+            Take { n: 2, file: "same.wav".into(), ..Default::default() },
+        ];
+        blocks[0].pinned = Some(9);
+        blocks[1].direction = "  тихо  ".into();
+        blocks[1].start = Some(1.2345);
+        blocks[1].end = Some(3.75);
+        blocks[1].takes.push(Take { n: 4, file: "second.wav".into(), ..Default::default() });
+        blocks[1].active = Some(4);
+        blocks[2].own_ref = Some(OwnRef { file: "own.wav".into(), text: " свой ".into(), whole: true });
+
+        let mut select = |n| {
+            project.chapters[0].blocks[0].active = Some(n);
+            let index = check_continuations(&project);
+            let b = &project.chapters[0].blocks[1];
+            let mut probe = b.clone();
+            probe.text = " Новая реплика. ".into();
+            let source = index.get(probe.id.as_str()).copied();
+            assert_eq!(source.unwrap().1.n, n);
+            check_continuation(&project, &probe, source);
+            let key = |block: &Block, source| indexed_key(&project, block, "voice", "higgs:q8_0", 12.5, "", source);
+            assert_eq!(key(b, None), original_key(&project, b, "", None));
+            assert_ne!(key(b, None), key(b, source));
+            assert_ne!(key(&probe, source), key(b, source));
+            key(b, source)
+        };
+        let first = select(5);
+        assert_eq!(first, select(2));
+        assert_ne!(first, select(9));
+    }
+
+    #[test]
+    fn continuation_index_visits_each_of_4500_blocks_once() {
+        let mut project = SpeechProject::default();
+        project.settings.continuation = true;
+        for chapter in 0..9 {
+            let blocks = (0..500).map(|row| {
+                let i = chapter * 500 + row;
+                Block {
+                    id: i.to_string(),
+                    voice: (i % 4 != 0).then(|| format!("voice-{}", i % 4)),
+                    text: if i % 23 == 0 { "* * *".into() } else { "Одинаковая реплика. ".repeat(13) },
+                    hidden: i % 13 == 0,
+                    takes: vec![Take { n: 3, file: format!("{i}.wav"), ..Default::default() }],
+                    active: (i % 17 != 0).then_some(3),
+                    ..Default::default()
+                }
+            }).collect();
+            project.chapters.push(Chapter { id: chapter.to_string(), blocks, ..Default::default() });
+        }
+        assert!(project.blocks().map(|b| b.text.chars().count()).sum::<usize>() >= 1_000_000);
+        let index = check_continuations(&project);
+        assert_eq!(CONTINUATION_VISITS.get(), 4_500);
+        assert!(index.len() > 4_000);
     }
 
     fn direct_forecast(project: &SpeechProject, block: &Block, visits: &mut usize) -> Option<&'static str> {

@@ -259,39 +259,79 @@ pub fn unload(ids: &[&str]) {
     }
 }
 
-/// Unloads of models let go, each in a thread of its own, so dropping a model while a detached request still holds the
-/// gate does not block the TTS host. The handles are kept: a load of another GPU model joins them before it starts, so
-/// the memory is really free before another weight is loaded.
 #[derive(Default)]
-struct PendingUnloads {
-    /// The unload threads not joined yet.
-    queue: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>,
-    /// One caller drains and joins at a time. Without it a second caller would find the queue drained by the first and
-    /// load while that first one still waits for an unload to pass the gate. An enqueue takes `queue` alone, so the
-    /// thread of a model let go is never held up here by a join in progress.
-    joining: std::sync::Mutex<()>,
+pub(super) struct PendingUnloads {
+    cpu: Arc<UnloadPool>,
+    accelerator: Arc<UnloadPool>,
 }
 
 impl PendingUnloads {
-    fn enqueue(&self, handle: std::thread::JoinHandle<()>) {
-        self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(handle);
-    }
-
-    /// Waits until every unload enqueued before the call has ended.
-    fn wait(&self) {
-        let _joining = self.joining.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let handles: Vec<std::thread::JoinHandle<()>> = self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).drain(..).collect();
-        for handle in handles {
-            let _ = handle.join();
+    pub(super) fn pool(&self, backend: Backend) -> &Arc<UnloadPool> {
+        // The servers have separate gates, but CUDA and Vulkan can both address the same card (device 0).
+        match backend {
+            Backend::Cpu => &self.cpu,
+            Backend::Cuda | Backend::Vulkan | Backend::Metal => &self.accelerator,
         }
     }
 }
 
-static PENDING_UNLOADS: std::sync::OnceLock<PendingUnloads> = std::sync::OnceLock::new();
-
-fn pending_unloads() -> &'static PendingUnloads {
-    PENDING_UNLOADS.get_or_init(PendingUnloads::default)
+#[derive(Default)]
+pub(super) struct UnloadPool {
+    active: Mutex<usize>,
+    idle: std::sync::Condvar,
 }
+
+pub(super) struct Unloading(Arc<UnloadPool>);
+
+impl Drop for Unloading {
+    fn drop(&mut self) {
+        let mut active = self.0.active.lock().unwrap_or_else(|p| p.into_inner());
+        *active -= 1;
+        if *active == 0 {
+            self.0.idle.notify_all();
+        }
+    }
+}
+
+impl UnloadPool {
+    pub(super) fn register(self: &Arc<Self>) -> Unloading {
+        *self.active.lock().unwrap_or_else(|p| p.into_inner()) += 1;
+        Unloading(self.clone())
+    }
+
+    fn start(
+        self: &Arc<Self>, unload: impl FnOnce() + Send + 'static,
+        spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<std::thread::JoinHandle<()>>,
+    ) -> std::io::Result<std::thread::JoinHandle<()>> {
+        // The closure owns the registration even before spawn returns, including on failed spawn and unwind.
+        let registered = self.register();
+        spawn(Box::new(move || {
+            let _registered = registered;
+            if let Err(cause) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(unload)) {
+                let reason = cause.downcast_ref::<&str>().copied().or_else(|| cause.downcast_ref::<String>().map(String::as_str));
+                tracing::error!("[ERROR] audiocpp_server unload panicked: {}", reason.unwrap_or("non-string panic"));
+                std::panic::resume_unwind(cause);
+            }
+        }))
+    }
+
+    pub(super) fn is_idle(&self) -> bool {
+        *self.active.lock().unwrap_or_else(|p| p.into_inner()) == 0
+    }
+
+    pub(super) fn wait(&self, check: impl Fn() -> Result<(), String>) -> Result<(), String> {
+        loop {
+            check()?;
+            let active = self.active.lock().unwrap_or_else(|p| p.into_inner());
+            if *active == 0 {
+                return Ok(());
+            }
+            drop(self.idle.wait_timeout(active, Duration::from_millis(50)).unwrap_or_else(|p| p.into_inner()));
+        }
+    }
+}
+
+pub(super) static PENDING_UNLOADS: std::sync::LazyLock<PendingUnloads> = std::sync::LazyLock::new(PendingUnloads::default);
 
 pub(crate) fn defer_unload(server: Arc<Server>, ids: &'static [&'static str]) {
     defer_unload_owned(server, ids.to_vec());
@@ -304,18 +344,18 @@ pub(crate) fn defer_unload_one(server: Arc<Server>, id: &'static str) {
 
 fn defer_unload_owned(server: Arc<Server>, ids: Vec<&'static str>) {
     let backend = server.config().backend;
-    if let Ok(handle) = std::thread::Builder::new().name("acpp-unload".into()).spawn(move || {
+    let pid = server.pid();
+    let unload = move || {
         let _one = one_at_a_time(backend_key(backend));
         if let Err(e) = server.unload(&ids) {
             tracing::error!("[ERROR] audiocpp_server {} did not unload {ids:?}: {e}", server.pid());
         }
+    };
+    if let Err(e) = PENDING_UNLOADS.pool(backend).start(unload, |work| {
+        std::thread::Builder::new().name("acpp-unload".into()).spawn(work)
     }) {
-        pending_unloads().enqueue(handle);
+        tracing::error!("[ERROR] audiocpp_server {pid} could not start unload on {backend:?}: {e}");
     }
-}
-
-pub(crate) fn wait_pending_unloads() {
-    pending_unloads().wait();
 }
 
 /// The server's error in the window's language; a cancel is the job's own cancel.
@@ -795,60 +835,61 @@ mod tests {
         assert!(matches!(super::after_drop(1_024, true), super::AfterDrop::Stop), "the live player already has that prefix");
     }
 
-    /// Two callers of the load barrier: the second must not go on to load while the first still waits for a deferred
-    /// unload to pass the gate, though the first has already drained the queue. And a model let go while that join is
-    /// in progress still enqueues its unload.
     #[test]
     fn a_second_waiter_waits_for_the_unload_the_first_one_is_joining() {
-        use std::sync::mpsc;
-        use std::time::{Duration, Instant};
-
-        let pending = std::sync::Arc::new(super::PendingUnloads::default());
-        let (release, released) = mpsc::channel::<()>();
-        pending.enqueue(std::thread::spawn(move || {
-            released.recv().expect("the unload is released");
-        }));
-
-        let first = {
-            let pending = pending.clone();
-            std::thread::spawn(move || pending.wait())
-        };
-        // The first caller has drained the queue, so it is joining the unload and waiting for the gate.
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            assert!(Instant::now() < deadline, "the first waiter never drained the queue");
-            let drained = pending.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_empty();
-            if drained {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        let (enqueued, now_in_queue) = mpsc::channel::<()>();
-        let enqueuer = {
-            let pending = pending.clone();
+        let deadline = Duration::from_secs(5);
+        let pending = super::PendingUnloads::default();
+        let cuda = pending.pool(Build::Cuda12.backend());
+        let (release, released) = channel();
+        let first = cuda.start(move || released.recv_timeout(deadline).unwrap(), |work| {
+            assert!(!cuda.is_idle(), "registration must precede spawn");
+            std::thread::Builder::new().spawn(work)
+        }).unwrap();
+        let (done, results) = channel();
+        for backend in [Build::Cuda13.backend(), Backend::Vulkan] {
+            let pool = pending.pool(backend).clone();
+            let done = done.clone();
+            let (ready, waiting) = channel();
             std::thread::spawn(move || {
-                pending.enqueue(std::thread::spawn(|| {}));
-                let _ = enqueued.send(());
-            })
-        };
-        now_in_queue.recv_timeout(Duration::from_secs(10)).expect("an enqueue waited for the join in progress");
-        enqueuer.join().expect("the enqueuing thread panicked");
-
-        let second = {
-            let pending = pending.clone();
-            std::thread::spawn(move || pending.wait())
-        };
-        std::thread::sleep(Duration::from_millis(200));
-        assert!(!second.is_finished(), "the second waiter went on while the first still joined the unload");
-        release.send(()).expect("the unload ended before it was released");
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while !(first.is_finished() && second.is_finished()) {
-            assert!(Instant::now() < deadline, "a waiter did not return after the unload ended");
-            std::thread::sleep(Duration::from_millis(1));
+                let started = std::time::Instant::now();
+                let entered = AtomicBool::new(false);
+                let result = pool.wait(|| {
+                    if !entered.swap(true, Ordering::SeqCst) {
+                        ready.send(()).unwrap();
+                    }
+                    assert!(started.elapsed() < deadline);
+                    Ok(())
+                });
+                done.send(result).unwrap();
+            });
+            waiting.recv_timeout(deadline).unwrap();
         }
-        first.join().expect("the first waiter panicked");
-        second.join().expect("the second waiter panicked");
-        assert!(pending.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_empty(), "the queue keeps a joined thread");
+        let pause = Duration::from_millis(150);
+        assert_eq!(results.recv_timeout(pause), Err(RecvTimeoutError::Timeout));
+        let late = pending.pool(Backend::Vulkan).register();
+        release.send(()).unwrap();
+        first.join().unwrap();
+        assert_eq!(results.recv_timeout(pause), Err(RecvTimeoutError::Timeout));
+        drop(late);
+        assert_eq!(results.recv_timeout(deadline).unwrap(), Ok(()));
+        assert_eq!(results.recv_timeout(deadline).unwrap(), Ok(()));
+        assert!(cuda.is_idle());
+    }
+
+    #[test]
+    fn failed_spawn_and_panicking_unload_release_only_their_registrations() {
+        let pending = super::PendingUnloads::default();
+        let pool = pending.pool(Backend::Cpu);
+        let other = pool.register();
+        let failed = pool.start(|| panic!("unexpected worker"), |_| Err(std::io::Error::other("spawn refused")));
+        assert_eq!(failed.unwrap_err().to_string(), "spawn refused");
+        assert!(!pool.is_idle());
+        let worker = pool.start(|| panic!("unload failed"), |work| std::thread::Builder::new().spawn(work)).unwrap();
+        let panic = worker.join().unwrap_err();
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"unload failed"));
+        assert!(!pool.is_idle());
+        drop(other);
+        assert!(pool.is_idle());
     }
 
     /// The frame counts of Higgs's codec encoders (audio.cpp `higgs_audio_tts/codec.cpp`) for a reference of `n` samples

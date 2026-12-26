@@ -2,10 +2,13 @@
 
 use std::io::{self, Write};
 
+use axum::extract::RawQuery;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
+
+mod profiles;
 
 use crate::app::agent::{
     annotations, app_version, cut, guides, name_agent, resource, run_for_agent, seen, tools, Answer, LANGUAGES_URI, LIMIT, SKILL, SKILL_URI,
@@ -123,13 +126,6 @@ fn rpc_failure(status: StatusCode, id: Value, code: i64, message: String, data: 
         envelope["error"]["data"] = data;
     }
     rpc_response(status, envelope)
-}
-
-/// A list or a read a client may cache: the same for everyone, fresh for five minutes.
-fn cacheable(mut result: Value) -> Value {
-    result["ttlMs"] = LIST_TTL_MS.into();
-    result["cacheScope"] = "public".into();
-    result
 }
 
 /// A header value, with the Base64 sentinel form decoded.
@@ -253,6 +249,17 @@ fn tool_title(name: &str) -> String {
 }
 
 pub async fn handle(headers: HeaderMap, body: axum::body::Bytes) -> Response {
+    handle_request(None, headers, body).await
+}
+
+pub(crate) async fn handle_http(RawQuery(query): RawQuery, headers: HeaderMap, body: axum::body::Bytes) -> Response {
+    match query {
+        None => handle(headers, body).await,
+        Some(query) => handle_request(Some(&query), headers, body).await,
+    }
+}
+
+async fn handle_request(query: Option<&str>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
     // origin_guard (на всём роутере) уже сверил Host и источник; второй проверки здесь нет, чтобы локальный
     // агент со своим Origin и телом application/json доходил до MCP.
     let Ok(mut message) = serde_json::from_slice::<Value>(&body) else {
@@ -268,6 +275,10 @@ pub async fn handle(headers: HeaderMap, body: axum::body::Bytes) -> Response {
             "Invalid request: one JSON-RPC request or notification per POST".into(),
             None,
         );
+    };
+    let profile = match profiles::select(query) {
+        Ok(profile) => profile,
+        Err(problem) => return rpc_failure(StatusCode::BAD_REQUEST, id.unwrap_or(Value::Null), -32602, problem.into(), None),
     };
     // a notification is only acknowledged
     let Some(id) = id else {
@@ -302,16 +313,16 @@ pub async fn handle(headers: HeaderMap, body: axum::body::Bytes) -> Response {
                     "protocolVersion": protocol,
                     "capabilities": { "tools": {}, "resources": {}, "prompts": {} },
                     "serverInfo": server_info(),
-                    "instructions": INSTRUCTIONS,
+                    "instructions": profile.instructions(),
                 }),
             )
         }
         "server/discover" => rpc(
             id,
-            cacheable(json!({
+            profile.cacheable(json!({
                 "supportedVersions": supported_versions(),
                 "capabilities": { "tools": {}, "resources": {}, "prompts": {} },
-                "instructions": INSTRUCTIONS,
+                "instructions": profile.instructions(),
             })),
         ),
         "ping" => rpc(id, json!({})),
@@ -320,16 +331,16 @@ pub async fn handle(headers: HeaderMap, body: axum::body::Bytes) -> Response {
                 json!({ "uri": SKILL_URI, "name": "studio skill", "title": "How to drive the studio", "description": "How to drive Speech Studio: every tool by area, the ground rules, step-by-step recipes.", "mimeType": "text/markdown" }),
                 json!({ "uri": LANGUAGES_URI, "name": "languages", "title": "Languages", "description": "The language codes a project is voiced or recognised in: lang.", "mimeType": "application/json" }),
             ];
-            list.extend(guides::resources());
-            rpc(id, cacheable(json!({ "resources": list })))
+            list.extend(profile.resources());
+            rpc(id, profile.cacheable(json!({ "resources": list })))
         }
-        "resources/templates/list" => rpc(id, cacheable(json!({ "resourceTemplates": [] }))),
+        "resources/templates/list" => rpc(id, profile.cacheable(json!({ "resourceTemplates": [] }))),
         "resources/read" => {
             let uri = params.get("uri").and_then(Value::as_str).unwrap_or_default();
-            match resource(uri) {
+            match profile.read(uri) {
                 Some((mime, text)) => rpc(
                     id,
-                    cacheable(json!({ "contents": [{ "uri": uri, "mimeType": mime, "text": text }] })),
+                    profile.cacheable(json!({ "contents": [{ "uri": uri, "mimeType": mime, "text": text }] })),
                 ),
                 None => rpc_error(id, -32002, format!("Resource not found: {uri}")),
             }
@@ -338,15 +349,16 @@ pub async fn handle(headers: HeaderMap, body: axum::body::Bytes) -> Response {
             let mut list = vec![
                 json!({ "name": "studio", "title": "Studio skill", "description": "Load the studio's skill: the tools, the ground rules and the recipes." }),
             ];
-            list.extend(guides::prompts());
-            rpc(id, cacheable(json!({ "prompts": list })))
+            list.extend(guides::prompts().into_iter().filter(|prompt| profile.has_prompt(prompt["name"].as_str().expect("prompt name"))));
+            rpc(id, profile.cacheable(json!({ "prompts": list })))
         }
         "prompts/get" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
             let arguments = &params["arguments"];
             let text = match name {
-                "studio" => Some(SKILL.to_string()),
-                other => guides::prompt(other, arguments),
+                "studio" => Some(profile.skill()),
+                other if profile.has_prompt(other) => guides::prompt(other, arguments),
+                _ => None,
             };
             match text {
                 Some(text) => rpc(
@@ -357,15 +369,14 @@ pub async fn handle(headers: HeaderMap, body: axum::body::Bytes) -> Response {
             }
         }
         "tools/list" => {
-            let list: Vec<Value> = tools().iter().map(|tool| json!({ "name": tool.name, "title": tool_title(tool.name), "description": tool.description, "inputSchema": (tool.schema)(), "annotations": annotations(tool.name) })).collect();
-            rpc(id, cacheable(json!({ "tools": list })))
+            rpc(id, profile.cacheable(json!({ "tools": profile.list() })))
         }
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
             seen(name);
             let empty = json!({});
             let args = params.get("arguments").unwrap_or(&empty);
-            let Some(tool) = tools().iter().find(|tool| tool.name == name) else {
+            let Some(tool) = tools().iter().find(|tool| tool.name == name && profile.includes(name)) else {
                 return rpc_error(id, -32602, format!("Unknown tool: {name}; tools/list names them all."));
             };
             let answer = run_for_agent(tool, args).await;
@@ -401,7 +412,225 @@ mod tests {
     use tower::ServiceExt;
 
     fn mcp_router() -> Router {
-        Router::new().route("/mcp", post(handle).layer(axum::extract::DefaultBodyLimit::max(TRANSPORT_LIMIT)))
+        Router::new().route("/mcp", post(handle_http).layer(axum::extract::DefaultBodyLimit::max(TRANSPORT_LIMIT)))
+    }
+
+    async fn profile_request(path: &str, method: &str, mut params: Value, modern: bool, status: StatusCode) -> Value {
+        let mut request = Request::post(path).header(header::CONTENT_TYPE, "application/json");
+        if modern {
+            params["_meta"][META_VERSION] = MODERN[0].into();
+            request = request.header("mcp-protocol-version", MODERN[0]).header("mcp-method", method);
+            if let Some(name) = params["name"].as_str().or_else(|| params["uri"].as_str()) {
+                request = request.header("mcp-name", name);
+            }
+        }
+        let body = json!({"jsonrpc":"2.0","id":23,"method":method,"params":params});
+        let response = mcp_router().oneshot(request.body(Body::from(body.to_string())).unwrap()).await.unwrap();
+        assert_eq!(response.status(), status, "{path} {method}");
+        let reply: Value = serde_json::from_slice(&to_bytes(response.into_body(), TRANSPORT_LIMIT).await.unwrap()).unwrap();
+        assert_eq!(reply["jsonrpc"], "2.0");
+        assert_eq!(reply["id"], 23);
+        reply
+    }
+
+    #[tokio::test]
+    async fn profile_presets_measure_actual_discovery_and_shared_tool_schemas() {
+        let presets = request("resources/read", json!({"uri":"studio://presets"})).await;
+        let content = &presets["result"]["contents"][0];
+        assert_eq!(content["mimeType"], "application/json");
+        let index: Value = serde_json::from_str(content["text"].as_str().unwrap()).unwrap();
+        let entries = index["profiles"].as_array().unwrap();
+        assert_eq!(entries.len(), 6);
+        let default = request("tools/list", json!({})).await;
+        for (id, min_kib, max_kib) in [
+            ("full", 0, 0), ("live", 2, 3), ("audiobook", 8, 10),
+            ("transcription", 6, 8), ("voice-lab", 4, 5), ("podcast", 6, 8),
+        ] {
+            let entry = entries.iter().find(|entry| entry["id"] == id).unwrap();
+            let path = format!("/mcp?profile={id}");
+            let uri = format!("studio://skill/{id}");
+            let ok = StatusCode::OK;
+            let init = profile_request(&path, "initialize", json!({"protocolVersion":LEGACY[1]}), false, ok).await;
+            assert_eq!(init["result"]["protocolVersion"], LEGACY[1]);
+            let discover = profile_request(&path, "server/discover", json!({}), true, ok).await;
+            let instructions = discover["result"]["instructions"].as_str().unwrap();
+            assert_eq!(init["result"]["instructions"], instructions);
+            assert!(instructions.contains(&uri));
+            let listed = profile_request(&path, "tools/list", json!({}), true, ok).await;
+            let list = listed["result"]["tools"].as_array().unwrap();
+            let names: Vec<_> = list.iter().map(|tool| tool["name"].as_str().unwrap()).collect();
+            let schema_bytes = serde_json::to_vec(list).unwrap().len();
+            writeln!(io::stderr().lock(), "{id}: instructions={} schemas={schema_bytes}", instructions.len()).unwrap();
+            assert_eq!(entry["instruction_bytes"], instructions.len());
+            assert_eq!(entry["schema_bytes"], schema_bytes);
+            assert_eq!(entry["tools"], json!(names));
+            for item in list {
+                let tool = tools().iter().find(|tool| item["name"] == tool.name).unwrap();
+                assert_eq!(item["inputSchema"], (tool.schema)());
+                assert_eq!(item["annotations"], annotations(tool.name));
+                assert_eq!(item["description"], tool.description);
+            }
+            let prompt = profile_request(&path, "prompts/get", json!({"name":"studio"}), true, ok).await;
+            let read = profile_request(&path, "resources/read", json!({"uri":uri}), false, ok).await;
+            let expected = if id == "full" { SKILL } else { instructions };
+            assert_eq!(prompt["result"]["messages"][0]["content"]["text"], expected);
+            assert_eq!(read["result"]["contents"][0]["text"], expected);
+            if id == "full" {
+                assert_eq!(listed["result"], default["result"]);
+                assert_eq!(list.len(), tools().len());
+                assert!(names.contains(&"studio_batch"));
+                assert_eq!(listed["result"]["ttlMs"], LIST_TTL_MS);
+                assert_eq!(listed["result"]["cacheScope"], "public");
+            } else {
+                assert!((min_kib * 1024..=max_kib * 1024).contains(&instructions.len()), "{id}");
+                assert!(!names.contains(&"studio_batch"));
+                for reply in [&discover, &listed, &read] {
+                    assert!(reply["result"].get("cacheScope").is_none());
+                    assert!(reply["result"].get("ttlMs").is_none());
+                }
+                for word in instructions.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+                    if tools().iter().any(|tool| word == tool.name) {
+                        assert!(names.contains(&word), "{id} recommends {word}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_profiles_are_request_local_and_reject_hidden_calls() {
+        let live = "/mcp?profile=live";
+        let book = "/mcp?profile=audiobook";
+        let ok = StatusCode::OK;
+        let client = json!({"clientInfo":{"name":"same client"}});
+        let (first, second) = tokio::join!(
+            profile_request(live, "initialize", client.clone(), false, ok),
+            profile_request(book, "initialize", client, false, ok),
+        );
+        let instructions = first["result"]["instructions"].as_str().unwrap();
+        for absent in ["speak_text", "voice_listen", "microphone", "studio_batch"] {
+            assert!(!instructions.contains(absent));
+        }
+        assert!(second["result"]["instructions"].as_str().unwrap().contains("project_cast_characters"));
+        let (spoken, written) = tokio::join!(
+            profile_request(live, "tools/list", json!({}), false, ok),
+            profile_request(book, "tools/list", json!({}), true, ok),
+        );
+        let expected = [
+            "studio_status", "say_voice", "say_voice_set", "voices_list", "engines_list", "say_start",
+            "say_text", "say_state", "say_stop", "say_continue", "voice_floor", "say_silence",
+        ];
+        let list = spoken["result"]["tools"].as_array().unwrap();
+        assert_eq!(list.len(), expected.len());
+        for name in expected {
+            assert!(list.iter().any(|item| item["name"] == name), "{name}");
+        }
+        let book_tools = written["result"]["tools"].as_array().unwrap();
+        assert!(book_tools.iter().any(|item| item["name"] == "book_preview"));
+        assert!(!book_tools.iter().any(|item| item["name"] == "say_start"));
+        for name in ["speak_text", "studio_batch", "studio_guide"] {
+            let args = json!({"name":name,"arguments":{"topic":"tags","calls":[{"name":"studio_guide","arguments":{"topic":"tags"}}]}});
+            let denied = profile_request(live, "tools/call", args, true, ok).await;
+            assert_eq!(denied["error"]["code"], -32602);
+            assert!(denied["error"]["message"].as_str().unwrap().starts_with("Unknown tool:"));
+        }
+        let full = profile_request("/mcp", "tools/list", json!({}), true, ok).await;
+        assert_eq!(full["result"]["tools"].as_array().unwrap().len(), tools().len());
+        let skill = profile_request(live, "resources/read", json!({"uri":SKILL_URI}), true, ok).await;
+        assert_eq!(skill["result"]["contents"][0]["text"], SKILL);
+    }
+
+    #[tokio::test]
+    async fn profile_prompts_and_guides_match_the_selected_task() {
+        for id in ["full", "live", "audiobook", "transcription", "voice-lab", "podcast"] {
+            let path = format!("/mcp?profile={id}");
+            let ok = StatusCode::OK;
+            let prompts = profile_request(&path, "prompts/list", json!({}), false, ok).await;
+            let resources = profile_request(&path, "resources/list", json!({}), true, ok).await;
+            let has_prompt = |name: &str| prompts["result"]["prompts"].as_array().unwrap().iter().any(|p| p["name"] == name);
+            let has_resource = |uri: &str| resources["result"]["resources"].as_array().unwrap().iter().any(|r| r["uri"] == uri);
+            assert!(has_prompt("studio"));
+            assert!(has_resource("studio://presets"));
+            assert!(has_resource(&format!("studio://skill/{id}")));
+            assert_eq!(has_resource("studio://guide/tags"), matches!(id, "full" | "audiobook" | "podcast"));
+            for (task, prompt) in [("podcast", "write_podcast"), ("audiobook", "make_audiobook")] {
+                let enabled = id == "full" || id == task;
+                let uri = format!("studio://guide/{task}");
+                assert_eq!(has_prompt(prompt), enabled);
+                assert_eq!(has_resource(&uri), enabled);
+                let get = profile_request(&path, "prompts/get", json!({"name":prompt}), true, ok).await;
+                let read = profile_request(&path, "resources/read", json!({"uri":uri}), true, ok).await;
+                if enabled {
+                    let guide = guides::guide(task).unwrap();
+                    assert_eq!(read["result"]["contents"][0]["text"], guide);
+                    assert!(get["result"]["messages"][0]["content"]["text"].as_str().unwrap().starts_with(&guide));
+                } else {
+                    assert_eq!(get["error"]["code"], -32602);
+                    assert_eq!(read["error"]["code"], -32002);
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_profile_never_selects_full() {
+        for query in [
+            "profile", "profile=", "profile=unknown", "profile=live&profile=live", "profile=full&%70rofile=live",
+            "profile=%", "profile=%GG", "profile=%FF", "profile=%2Ftmp", "profile=%7B%7D", "profile[]=live",
+        ] {
+            let path = format!("/mcp?{query}");
+            let reply = profile_request(&path, "tools/list", json!({}), false, StatusCode::BAD_REQUEST).await;
+            assert_eq!(reply["error"]["code"], -32602, "{query}");
+            assert!(reply.get("result").is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn assembled_profile_route_keeps_guard_headers_and_body_limit() {
+        let _guard = LARGE_BODY_TEST.lock().await;
+        let root = tempfile::tempdir().unwrap();
+        let api = crate::build_router(crate::AppState::new(root.path()));
+        let post = |host: &str, origin: &str, mime: &str| {
+            Request::post("/mcp?profile=live")
+                .header(header::HOST, host)
+                .header(header::ORIGIN, origin)
+                .header(header::CONTENT_TYPE, mime)
+        };
+        let host = "127.0.0.1:8797";
+        let local = "http://localhost:5173";
+        let foreign = "https://example.org";
+        for rejected in [post("example.org", local, "application/json"), post(host, foreign, "text/plain")] {
+            let req = rejected.header("x-project-rev", "1").header("x-dictionary-rev", "1").body(Body::empty()).unwrap();
+            assert_eq!(api.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN);
+        }
+        let body = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}).to_string();
+        for origin in [local, foreign] {
+            let req = post(host, origin, "application/json").body(Body::from(body.clone())).unwrap();
+            let response = api.clone().oneshot(req).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            if origin == local {
+                let exposed = response.headers()[header::ACCESS_CONTROL_EXPOSE_HEADERS].to_str().unwrap();
+                assert!(exposed.contains("x-project-rev") && exposed.contains("x-dictionary-rev"));
+            }
+            let reply: Value = serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap()).unwrap();
+            assert_eq!(reply["result"]["tools"].as_array().unwrap().len(), 12);
+        }
+        let mut call = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"say_state"}});
+        call["params"]["_meta"][META_VERSION] = MODERN[0].into();
+        let req = post(host, local, "application/json")
+            .header("mcp-method", "tools/call")
+            .header("mcp-protocol-version", MODERN[0])
+            .header("mcp-name", "say_stop")
+            .body(Body::from(call.to_string())).unwrap();
+        let response = api.clone().oneshot(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let failure: Value = serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(failure["error"]["code"], HEADER_MISMATCH);
+
+        let mut oversized = body.into_bytes();
+        oversized.resize(64 * 1024 * 1024 + 1, b' ');
+        let req = post(host, local, "application/json").body(Body::from(oversized)).unwrap();
+        assert_eq!(api.oneshot(req).await.unwrap().status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 
     #[tokio::test]
