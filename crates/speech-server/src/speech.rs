@@ -3,6 +3,7 @@ mod api;
 mod auto_cast;
 mod bench;
 mod book_import;
+pub(crate) mod book_operations;
 mod book_rebuild;
 mod corpus;
 mod creation;

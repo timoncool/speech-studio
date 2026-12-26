@@ -63,6 +63,10 @@ pub fn block_lang(text: &str, lang: &str) -> String {
 }
 
 pub fn prepare(text: &str, o: &Opts) -> Draft {
+    prepare_compiled(text, o, &pron_dict::compiled(o.entries))
+}
+
+pub fn prepare_compiled(text: &str, o: &Opts, compiled: &pron_dict::Compiled) -> Draft {
     let lang = block_lang(text, o.lang);
     let mut p = Prepared::default();
     let scope = Scope {
@@ -78,7 +82,7 @@ pub fn prepare(text: &str, o: &Opts) -> Draft {
         from: h.from,
         to: h.to,
     }));
-    let applied = pron_dict::apply(&text, o.entries, &scope, false);
+    let applied = pron_dict::apply_compiled(&text, compiled, &scope, false);
     p.steps.extend(applied.hits.iter().map(|h| Step {
         layer: "dictionary",
         rule: h.id.clone(),
@@ -151,6 +155,10 @@ impl Draft {
 /// Отпечаток того, что подготовка сделает с блоком помимо самого текста: записи словаря, которые в нём срабатывают,
 /// и включённые слои. Пустой — подготовка текст не трогает (ключ дубля остаётся прежним).
 pub fn fingerprint(text: &str, o: &Opts, stress_model: Option<&str>) -> String {
+    fingerprint_compiled(text, o, stress_model, &pron_dict::compiled(o.entries))
+}
+
+pub fn fingerprint_compiled(text: &str, o: &Opts, stress_model: Option<&str>, compiled: &pron_dict::Compiled) -> String {
     let lang = block_lang(text, o.lang);
     let scope = Scope {
         lang: &lang,
@@ -159,9 +167,7 @@ pub fn fingerprint(text: &str, o: &Opts, stress_model: Option<&str>) -> String {
     };
     let mut h = blake3::Hasher::new();
     let mut any = false;
-    let compiled = pron_dict::compiled(o.entries);
-    let lowered = text.to_lowercase();
-    for index in compiled.candidates(&lowered) {
+    for index in compiled.candidates(text) {
         let slot = &compiled.slots[index];
         if !slot.entry.applies(&scope) {
             continue;
@@ -241,6 +247,47 @@ mod tests {
         assert_ne!(fingerprint("Привет, кот", &opts(&entries), None), "");
         assert_ne!(fingerprint("Привет, 5 мир", &opts(&entries), None), "");
         assert_ne!(fingerprint("Привет, мир", &opts(&entries), Some("tiny2")), "");
+    }
+
+    #[test]
+    fn unicode_fingerprints_and_preparation_follow_the_original_text() {
+        for (find, text) in [
+            ("αι", "α\u{345}"),
+            ("α\u{345}", "αι"),
+            ("αι", "α\u{345}\u{301}"),
+            ("αι", "α\u{345}β"),
+            ("αι*", "α\u{345}β"),
+            ("e", "e\u{301}"),
+            ("İzmir", "İzmir"),
+            ("ᾀ", "ᾈ"),
+            ("σ", "ς"),
+            ("ב", "בָ"),
+            ("ёлка", "ЁЛКА"),
+            ("ё", "е"),
+            ("ко\u{301}т", "ко\u{301}т"),
+        ] {
+            let entries = [Entry { id: "rule".into(), find: find.into(), say: "ok".into(), ..Default::default() }];
+            let matched = pron_dict::compile(&entries[0]).unwrap().is_match(text).unwrap();
+            let compiled = pron_dict::compiled(&entries);
+            let key = fingerprint(text, &opts(&entries), None);
+            assert_eq!(!key.is_empty(), matched, "{find:?} {text:?}");
+            assert_eq!(fingerprint_compiled(text, &opts(&[]), None, &compiled), key);
+            let draft = prepare(text, &opts(&entries));
+            assert_eq!(!draft.prepared.steps.is_empty(), matched, "{find:?} {text:?}");
+            assert_eq!(prepare_compiled(text, &opts(&[]), &compiled).prepared, draft.prepared);
+        }
+    }
+
+    #[test]
+    fn a_shared_dictionary_does_not_freeze_the_stress_model_or_read_other_entries() {
+        let rule = Entry { id: "project".into(), find: "кот".into(), say: "котик".into(), ..Default::default() };
+        let compiled = pron_dict::compiled(std::slice::from_ref(&rule));
+        let other = [Entry { say: "кошка".into(), ..rule }];
+        let o = opts(&other);
+        assert_eq!(prepare_compiled("кот", &o, &compiled).prepared.text, "котик");
+        let key = fingerprint_compiled("кот", &o, Some("tiny2"), &compiled);
+        assert_ne!(key, fingerprint("кот", &o, Some("tiny2")));
+        assert_ne!(key, fingerprint_compiled("кот", &o, Some("big_poetry"), &compiled));
     }
 
     #[test]

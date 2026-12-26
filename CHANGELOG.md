@@ -16,6 +16,7 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Pronunciation dictionaries.** Dictionary matches, counts and take reuse now agree for Greek letters with combining marks, dotted İ and other Unicode words. A change to a rule takes effect even if the dictionary file stays the same size.
 - **Saving exports.** Save As and folder copies check destinations before copying. They refuse to overwrite recordings or project files and copy to temporary files first.
 - **Script and subtitle import.** Speaker labels can span chapters and source files. VTT voice tags and ASS speaker names take priority, and repeated lines keep their original time spans.
 - **Microphone recordings.** If cleanup or transcription cannot start, a saved recording stays in the voice library with a warning instead of looking like a failed recording.

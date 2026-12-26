@@ -134,6 +134,7 @@ impl Slot {
 /// Собранные записи одного набора, в исходном порядке.
 pub struct Compiled {
     pub slots: Vec<Slot>,
+    key: u64,
     /// слово-подсказка → места записей: проверяются только те, чьё слово есть в тексте
     by_word: std::collections::HashMap<String, Vec<usize>>,
     /// записи без слова-подсказки: выражения, слова с `*` по краю, без границ слова и из нескольких частей
@@ -142,22 +143,27 @@ pub struct Compiled {
     wild: Vec<(String, usize)>,
 }
 
-/// Слова текста по тем же границам, что у `compile()`: `\p{L}`/`\p{N}` — не то же, что `char::is_alphanumeric()`
-/// (тот считает буквой комбинирующие знаки вроде ивритских огласовок через `Other_Alphabetic`), а индекс обязан резать
-/// текст тем же словом, какое видит выражение, иначе правило с границей слова до него не дойдёт.
-fn word_runs(text: &str) -> impl Iterator<Item = &str> {
-    static WORD: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    WORD.get_or_init(|| regex::Regex::new(r"[\p{L}\p{N}]+").expect("the word class is a valid expression"))
-        .find_iter(text)
-        .map(|found| found.as_str())
+/// U+0345 — знак, но при (?i) он равнозначен букве ι. Остальные огласовки и ударения остаются границами.
+fn word_runs(text: &str, with_iota: bool) -> impl Iterator<Item = &str> {
+    use std::sync::LazyLock;
+    static WORD: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"[\p{L}\p{N}]+").expect("word class"));
+    static WITH_IOTA: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"[\p{L}\p{N}\u{0345}]+").expect("word class with iota"));
+    let pattern = if with_iota { &WITH_IOTA } else { &WORD };
+    pattern.find_iter(text).map(|found| found.as_str())
 }
 
 impl Compiled {
+    pub fn content_key(&self) -> u64 {
+        self.key
+    }
+
     /// Места записей, которые могут сработать в тексте: чьё слово в нём встретилось, и все записи без подсказки.
-    pub fn candidates(&self, lowered: &str) -> Vec<usize> {
+    pub fn candidates(&self, text: &str) -> Vec<usize> {
         let mut found = self.others.clone();
         if !self.by_word.is_empty() || !self.wild.is_empty() {
-            for word in word_runs(lowered) {
+            let extra = text.contains('\u{345}').then(|| word_runs(text, true).filter(|word| word.contains('\u{345}')));
+            for word in word_runs(text, false).chain(extra.into_iter().flatten()) {
                 let key = fold_key(word);
                 if let Some(list) = self.by_word.get(key.as_ref()) {
                     found.extend_from_slice(list);
@@ -176,7 +182,8 @@ impl Compiled {
 }
 
 struct Cache {
-    key: u64,
+    /// Граница между отдельно проверенными словарями и хеш прочитанного глобального файла.
+    global: Option<(usize, blake3::Hash)>,
     compiled: std::sync::Arc<Compiled>,
 }
 
@@ -189,21 +196,30 @@ fn cache() -> &'static std::sync::Mutex<Vec<Cache>> {
 pub(crate) fn content_key(entries: &[Entry]) -> u64 {
     let mut h = blake3::Hasher::new();
     for e in entries {
-        for part in [&e.id, &e.kind, &e.find, &e.say, &e.lang, &e.voice, &e.engine] {
+        for part in [&e.id, &e.kind, &e.find, &e.say, &e.lang, &e.voice, &e.engine, &e.note, &e.source, &e.review] {
+            h.update(&(part.len() as u64).to_le_bytes());
             h.update(part.as_bytes());
-            h.update(b"\x1f");
         }
         h.update(&[e.enabled as u8, e.case_sensitive as u8, e.whole_word as u8]);
     }
     let digest = h.finalize();
-    u64::from_le_bytes(digest.as_bytes()[..8].try_into().unwrap_or([0; 8]))
+    u64::from_le_bytes(digest.as_bytes()[..8].try_into().expect("eight digest bytes"))
 }
 
 /// Записи набора, собранные однажды для этого содержимого; выражения собираются по мере надобности.
 pub fn compiled(entries: &[Entry]) -> std::sync::Arc<Compiled> {
+    cached_entries(entries, None)
+}
+
+fn cached_entries(entries: &[Entry], global: Option<(usize, blake3::Hash)>) -> std::sync::Arc<Compiled> {
     let key = content_key(entries);
     let mut guard = cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(hit) = guard.iter().find(|hit| hit.key == key) {
+    if let Some(hit) = guard.iter_mut().find(|hit| {
+        hit.compiled.key == key && hit.compiled.slots.iter().map(|slot| &slot.entry).eq(entries)
+    }) {
+        if global.is_some() {
+            hit.global = global;
+        }
         return hit.compiled.clone();
     }
     let mut slots = Vec::with_capacity(entries.len());
@@ -222,16 +238,13 @@ pub fn compiled(entries: &[Entry]) -> std::sync::Arc<Compiled> {
         }
         slots.push(Slot { entry: e.clone(), re: std::sync::OnceLock::new() });
     }
-    let built = std::sync::Arc::new(Compiled { slots, by_word, others, wild });
-    guard.retain(|hit| hit.key != key);
-    guard.insert(0, Cache { key, compiled: built.clone() });
+    let built = std::sync::Arc::new(Compiled { slots, key, by_word, others, wild });
+    guard.insert(0, Cache { global, compiled: built.clone() });
     guard.truncate(4);
     built
 }
 
-/// Место записи в индексе слов: нижний регистр — не то же, что свёртка регистра у выражения. `(?i)` считает `σ` и
-/// конечную `ς` одной буквой, а `to_lowercase` оставляет их разными; ключ проходит через верхний регистр, чтобы обе
-/// стороны попали в одну букву. Буквы, чей верхний регистр состоит из нескольких букв (`ß`), остаются как есть.
+/// Верхний регистр сводит σ и ς, а также ι и U+0345 к общей букве без изменения границ исходного слова.
 fn fold_key(s: &str) -> std::borrow::Cow<'_, str> {
     if s.chars().all(|c| fold_char(c) == c) {
         return std::borrow::Cow::Borrowed(s);
@@ -254,7 +267,11 @@ fn first_word(e: &Entry) -> Option<String> {
     if e.kind == "regex" || e.find.is_empty() || !e.whole_word {
         return None;
     }
-    let word = word_runs(&e.find).next().filter(|word| e.find.starts_with(*word))?;
+    let word = word_runs(&e.find, !e.case_sensitive).next().filter(|word| e.find.starts_with(*word))?;
+    // Полное преобразование вроде ᾀ → ἈΙ не воспроизводит простую свёртку (?i) для ᾀ и ᾈ.
+    if !e.case_sensitive && word.chars().any(|c| c.to_uppercase().nth(1).is_some()) {
+        return None;
+    }
     Some(fold_key(word).into_owned())
 }
 
@@ -353,7 +370,10 @@ fn segments(text: &str) -> Vec<(String, bool)> {
 
 /// Применить записи сверху вниз; `phonemes_ok` — движок принимает фонемы `[[…]]`.
 pub fn apply(text: &str, entries: &[Entry], scope: &Scope, phonemes_ok: bool) -> Applied {
-    let compiled = compiled(entries);
+    apply_compiled(text, &compiled(entries), scope, phonemes_ok)
+}
+
+pub fn apply_compiled(text: &str, compiled: &Compiled, scope: &Scope, phonemes_ok: bool) -> Applied {
     let mut segs = segments(text);
     let mut res = Applied::default();
     // Кандидаты ищутся по каждому свободному куску отдельно: замена может убрать разделитель, и тогда соседние куски
@@ -363,7 +383,7 @@ pub fn apply(text: &str, entries: &[Entry], scope: &Scope, phonemes_ok: bool) ->
         let mut candidates = Vec::new();
         for (seg, free) in segs {
             if *free {
-                candidates.extend(compiled.candidates(&seg.to_lowercase()));
+                candidates.extend(compiled.candidates(seg));
             }
         }
         candidates.sort_unstable();
@@ -445,9 +465,8 @@ pub fn apply(text: &str, entries: &[Entry], scope: &Scope, phonemes_ok: bool) ->
 /// Сколько раз каждая запись сработала бы в тексте (без учёта порядка) — счётчик в окне словаря.
 pub fn counts(text: &str, entries: &[Entry]) -> Vec<(String, usize)> {
     let compiled = compiled(entries);
-    let lowered = text.to_lowercase();
     let mut seen: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
-    for index in compiled.candidates(&lowered) {
+    for index in compiled.candidates(text) {
         let n = match compiled.slots[index].regex() {
             Ok(re) => re.find_iter(text).flatten().filter(|m| !m.as_str().is_empty()).count(),
             Err(_) => 0,
@@ -462,10 +481,39 @@ pub fn global_path(repo_root: &Path) -> PathBuf {
 }
 
 #[derive(Serialize, Deserialize, Default)]
-#[serde(default)]
 struct File {
+    #[serde(default)]
     version: u32,
     entries: Vec<Entry>,
+}
+
+/// Проверенный снимок: проект имеет приоритет, а идентификаторы уникальны только внутри своего словаря.
+pub fn compiled_with_global(repo_root: &Path, local: &[Entry]) -> Result<std::sync::Arc<Compiled>, String> {
+    let path = global_path(repo_root);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            validate(local).map_err(|err| format!("{} (project): {err}", path.display()))?;
+            return Ok(compiled(local));
+        }
+        Err(err) => return Err(format!("{}: {err}", path.display())),
+    };
+    let global = (local.len(), blake3::hash(&bytes));
+    {
+        let guard = cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(hit) = guard.iter().find(|hit| {
+            hit.global == Some(global) && hit.compiled.slots[..local.len()].iter().map(|slot| &slot.entry).eq(local)
+        }) {
+            return Ok(hit.compiled.clone());
+        }
+    }
+    validate(local).map_err(|err| format!("{} (project): {err}", path.display()))?;
+    let file: File = serde_json::from_slice(&bytes).map_err(|err| format!("{}: {err}", path.display()))?;
+    validate(&file.entries).map_err(|err| format!("{}: {err}", path.display()))?;
+    let mut entries = Vec::with_capacity(local.len() + file.entries.len());
+    entries.extend_from_slice(local);
+    entries.extend(file.entries);
+    Ok(cached_entries(&entries, Some(global)))
 }
 
 pub fn load_global(repo_root: &Path) -> Vec<Entry> {
@@ -654,6 +702,182 @@ mod tests {
     }
 
     const ANY: Scope = Scope { lang: "ru", voice: None, engine: "higgs" };
+
+    fn exhaustive(text: &str, entries: &[Entry], phonemes_ok: bool) -> Applied {
+        let mut parts = segments(text);
+        let mut result = Applied::default();
+        for entry in entries.iter().filter(|entry| entry.applies(&ANY)) {
+            if entry.kind == "phonemes" && !phonemes_ok {
+                result.ignored.push(entry.find.clone());
+                continue;
+            }
+            let re = compile(entry).unwrap();
+            let mut next = Vec::new();
+            for (part, free) in parts {
+                if !free {
+                    next.push((part, false));
+                    continue;
+                }
+                let mut start = 0;
+                for captures in re.captures_iter(part.as_str()) {
+                    let captures = captures.unwrap();
+                    let whole = captures.get(0).unwrap();
+                    if whole.start() == whole.end() {
+                        continue;
+                    }
+                    if start < whole.start() {
+                        next.push((part[start..whole.start()].to_owned(), true));
+                    }
+                    let to = match entry.kind.as_str() {
+                        "regex" => expand(&captures, &entry.say),
+                        "phonemes" => format!("[[{}]]", entry.say),
+                        _ => format!("{}{}{}", captures.get(1).unwrap().as_str(), entry.say, captures.get(2).unwrap().as_str()),
+                    };
+                    result.hits.push(Hit { id: entry.id.clone(), from: whole.as_str().into(), to: to.clone() });
+                    next.push((to, false));
+                    start = whole.end();
+                }
+                if start < part.len() {
+                    next.push((part[start..].to_owned(), true));
+                }
+            }
+            parts = next;
+        }
+        result.text = parts.into_iter().map(|(s, _)| s).collect();
+        result
+    }
+
+    #[test]
+    fn unicode_candidates_agree_with_direct_expressions() {
+        for (find, text) in [
+            ("αι", "α\u{345} α\u{345}\u{301} α\u{345}β"),
+            ("α\u{345}", "αι αί αι\u{301} αιβ"),
+            ("αιβ", "α\u{345}β"),
+            ("α\u{345}β", "αιβ"),
+            ("ι", "\u{345}"),
+            ("α", "α\u{345}"),
+            ("e", "e\u{301} é"),
+            ("e\u{301}", "é E\u{301}"),
+            ("İzmir", "İzmir izmir"),
+            ("ᾀ", "ᾈ ᾀ"),
+            ("ᾈ", "ᾀ"),
+            ("σ", "Σ ς"),
+            ("ב", "בָ"),
+            ("ёлка", "ЁЛКА елка ё\u{301}лка"),
+            ("ко\u{301}т", "ко\u{301}т кот"),
+            ("αι*", "α\u{345}β"),
+        ] {
+            for case_sensitive in [false, true] {
+                let entries = [Entry { case_sensitive, ..e("word", find, "ok") }];
+                let expected = exhaustive(text, &entries, true);
+                assert_eq!(apply(text, &entries, &ANY, true), expected, "{find:?} {text:?} {case_sensitive}");
+                assert_eq!(counts(text, &entries), [(find.to_owned(), expected.hits.len())]);
+            }
+        }
+    }
+
+    #[test]
+    fn indexed_rules_keep_the_order_of_direct_segment_matches() {
+        let entries = [
+            Entry { enabled: false, ..e("word", "αι", "disabled") },
+            Entry { lang: "en".into(), ..e("word", "αι", "other") },
+            e("regex", "(pre)", "$1"),
+            e("word", "αι", "кот"),
+            e("word", "α\u{345}", "second"),
+            e("word", "кот*", "дом"),
+            e("phonemes", "ᾀ", "a"),
+            e("regex", "joy", "x"),
+        ];
+        let text = "preα\u{345} αι котик <|emotion:joy|> ᾈ";
+        for phonemes_ok in [false, true] {
+            let expected = exhaustive(text, &entries, phonemes_ok);
+            assert!(expected.hits.len() >= 4);
+            assert_eq!(apply(text, &entries, &ANY, phonemes_ok), expected);
+        }
+    }
+
+    #[test]
+    fn snapshots_follow_file_content_project_order_and_scope() {
+        let root = tempfile::tempdir().unwrap();
+        let path = global_path(root.path());
+        let snapshot = |entries: &[Entry]| compiled_with_global(root.path(), entries).unwrap();
+        let speak = |rules: &Compiled| apply_compiled("cat dog", rules, &ANY, false).text;
+        let mut local = [e("word", "cat", "first"), Entry { id: "other".into(), ..e("word", "cat", "second") }];
+        let missing = snapshot(&local);
+        assert_eq!(speak(&missing), "first dog");
+        assert!(!path.exists());
+        let mut global = [e("word", "cat", "third"), e("word", "dog", "one")];
+        save_global(root.path(), &global).unwrap();
+        let first = snapshot(&local);
+        assert_eq!(speak(&first), "first one");
+        assert_eq!(first.content_key(), snapshot(&local.clone()).content_key());
+        let size = std::fs::metadata(&path).unwrap().len();
+        global[1].say = "two".into();
+        save_global(root.path(), &global).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), size);
+        let second = snapshot(&local);
+        assert_ne!(first.content_key(), second.content_key());
+        assert_eq!(speak(&second), "first two");
+        assert_eq!(speak(&first), "first one");
+        local.swap(0, 1);
+        let reordered = snapshot(&local);
+        assert_ne!(second.content_key(), reordered.content_key());
+        assert_eq!(speak(&reordered), "second two");
+        local[0].say = "edited".into();
+        assert_eq!(speak(&snapshot(&local)), "edited two");
+        local[0].voice = "Anna".into();
+        local[1].enabled = false;
+        assert_eq!(speak(&snapshot(&local)), "third two");
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(speak(&snapshot(&local)), "cat dog");
+        save_global(root.path(), &global).unwrap();
+        assert_eq!(speak(&snapshot(&local)), "third two");
+    }
+
+    #[test]
+    fn invalid_snapshots_never_replace_or_reuse_the_previous_dictionary() {
+        let root = tempfile::tempdir().unwrap();
+        let path = global_path(root.path());
+        let rule = e("word", "cat", "kitten");
+        save_global(root.path(), std::slice::from_ref(&rule)).unwrap();
+        let valid = compiled_with_global(root.path(), &[]).unwrap();
+        let check_error = |local: &[Entry]| {
+            let err = compiled_with_global(root.path(), local).err().expect("invalid dictionary");
+            assert!(err.contains(&path.display().to_string()), "{err}");
+            assert_eq!(apply_compiled("cat", &valid, &ANY, false).text, "kitten");
+        };
+        check_error(&[rule.clone(), rule]);
+        check_error(&[e("regex", "(", "")]);
+        for json in [
+            "{",
+            "{}",
+            r#"{"entries":null}"#,
+            r#"{"entries":[{"id":"x","find":"(" ,"kind":"regex"}]}"#,
+            r#"{"entries":[{"id":"x","find":""}]}"#,
+            r#"{"entries":[{"id":"x","find":"cat"},{"id":"x","find":"dog"}]}"#,
+        ] {
+            std::fs::write(&path, json).unwrap();
+            check_error(&[]);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), json);
+        }
+        std::fs::write(&path, r#"{"entries":[]}"#).unwrap();
+        assert!(compiled_with_global(root.path(), &[]).unwrap().slots.is_empty());
+        std::fs::remove_file(&path).unwrap();
+        check_error(&[Entry::default()]);
+        std::fs::create_dir(&path).unwrap();
+        check_error(&[]);
+    }
+
+    #[test]
+    fn embedded_separators_cannot_shift_cached_fields() {
+        let left = [Entry { id: "id".into(), ..e("word", "cat\u{1f}dog", "pet") }];
+        let right = [Entry { id: "id".into(), ..e("word", "cat", "dog\u{1f}pet") }];
+        let a = compiled(&left);
+        let b = compiled(&right);
+        assert_ne!(a.content_key(), b.content_key());
+        assert_eq!(apply_compiled("cat", &a, &ANY, false).text, "cat");
+        assert_eq!(apply_compiled("cat", &b, &ANY, false).text, "dog\u{1f}pet");
+    }
 
     #[test]
     fn words_are_whole_case_free_and_wildcards_keep_the_rest() {
