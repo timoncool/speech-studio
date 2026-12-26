@@ -74,6 +74,13 @@ body::after {
 /* floating chrome = GLASS (blueprint: only on floating UI — Cmd-K / modals / menus — NEVER over the playing preview).
    solid tint scrim + one capped backdrop-filter layer; depth via hairline + drop, not heavy shadow stacks. */
 .glass-scrim { background: var(--scrim); backdrop-filter: blur(3px); }
+.confirm-danger {
+  background-color: var(--color-bad);
+  color: var(--color-bg);
+}
+.confirm-danger:enabled:hover { text-decoration: underline; }
+.confirm-danger:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 3px; }
+.confirm-danger:enabled:active { transform: translateY(1px); }
 .glass-panel {
   background: color-mix(in oklab, var(--color-overlay) 80%, transparent);
   backdrop-filter: blur(22px) saturate(1.35);
