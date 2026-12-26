@@ -4,6 +4,8 @@ use super::{
 };
 use crate::speech::jobs::ExportOpts;
 use std::path::PathBuf;
+use axum::http::HeaderMap;
+use crate::app::agent::by_agent;
 
 mod save_safety;
 use save_safety::Destination;
@@ -50,8 +52,52 @@ pub async fn export(State(st): State<AppState>, AxPath(pid): AxPath<String>, Jso
     }
 }
 
+// Keep the checked file pinned against replacement through the subsequent open.
+async fn check_export(st: &AppState, pid: &str, file: &str, headers: &HeaderMap) -> Result<Option<std::fs::File>, Response> {
+    if !by_agent(headers) {
+        return Ok(None);
+    }
+    let denied = || refuse(StatusCode::FORBIDDEN, "private_export", "not a verified agent package or a render");
+    if !sp::is_pid(pid) || !safe_file(file) || !save_safety::valid_part(file) {
+        return Err(denied());
+    }
+    let workspace = st.workspace.clone();
+    let pid = pid.to_owned();
+    let name = file.to_owned();
+    joined(tokio::task::spawn_blocking(move || {
+        let mut pin = None;
+        let checked = reveal_export(&workspace, &pid, &name, |path| {
+            use std::io::Read;
+            let mut options = std::fs::File::options();
+            options.read(true);
+            #[cfg(windows)]
+            std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ);
+            let mut file = options.open(path)?;
+            let ext = path.extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
+            let allowed = if ext == "speechproj" {
+                crate::speech::package::agent_package(&mut file)?
+            } else if crate::audio::media::EXPORT_FORMATS.contains(&ext.as_str()) {
+                let mut signature = [0; 2];
+                file.read_exact(&mut signature)?;
+                &signature != b"PK"
+            } else {
+                false
+            };
+            if allowed {
+                pin = Some(file);
+            }
+            Ok(())
+        });
+        if matches!(checked, Some(Ok(()))) { pin } else { None }
+    }).await)?.map(Some).ok_or_else(denied)
+}
+
 /// GET /projects/{pid}/exports/{file} — файл экспорта (скачивание).
 pub async fn export_file(State(st): State<AppState>, AxPath((pid, file)): AxPath<(String, String)>, req: axum::http::Request<axum::body::Body>) -> Response {
+    let _pin = match check_export(&st, &pid, &file, req.headers()).await {
+        Ok(pin) => pin,
+        Err(response) => return response,
+    };
     if !sp::is_pid(&pid) || !safe_file(&file) {
         return refuse(StatusCode::BAD_REQUEST, "bad_request", file);
     }
@@ -63,12 +109,16 @@ pub async fn export_file(State(st): State<AppState>, AxPath((pid, file)): AxPath
 }
 
 /// POST /projects/{pid}/save-export {file, path} — копия файла экспорта туда, куда сказали (агент, «Сохранить как»).
-pub async fn save_export(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(body): Json<Value>) -> Response {
+pub async fn save_export(State(st): State<AppState>, AxPath(pid): AxPath<String>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
     let file = body.get("file").and_then(Value::as_str).unwrap_or("").to_string();
     let target = body.get("path").and_then(Value::as_str).map(str::trim).unwrap_or("").to_string();
     if !sp::is_pid(&pid) || !safe_file(&file) || !save_safety::valid_part(&file) || target.is_empty() {
         return refuse(StatusCode::BAD_REQUEST, "bad_request", "file and path are needed");
     }
+    let _pin = match check_export(&st, &pid, &file, &headers).await {
+        Ok(pin) => pin,
+        Err(response) => return response,
+    };
     save_safety::publish(st.workspace.clone(), pid, vec![file], Destination::Path(target.into())).await
 }
 
@@ -212,7 +262,11 @@ fn reveal_export(
 }
 
 /// POST /projects/{pid}/exports/{file}/reveal — показать файл в проводнике.
-pub async fn export_reveal(State(st): State<AppState>, AxPath((pid, file)): AxPath<(String, String)>) -> Response {
+pub async fn export_reveal(State(st): State<AppState>, AxPath((pid, file)): AxPath<(String, String)>, headers: HeaderMap) -> Response {
+    let _pin = match check_export(&st, &pid, &file, &headers).await {
+        Ok(pin) => pin,
+        Err(response) => return response,
+    };
     if !sp::is_pid(&pid) || !safe_file(&file) || !save_safety::valid_part(&file) {
         return refuse(StatusCode::NOT_FOUND, "no_file", file);
     }
@@ -378,7 +432,11 @@ mod tests {
 }
 
 /// POST /projects/{pid}/exports/{file}/save-as — системный диалог «Сохранить как» и копия туда; отмена — `{path: null}`.
-pub async fn export_save_as(State(st): State<AppState>, AxPath((pid, file)): AxPath<(String, String)>) -> Response {
+pub async fn export_save_as(State(st): State<AppState>, AxPath((pid, file)): AxPath<(String, String)>, headers: HeaderMap) -> Response {
+    let _pin = match check_export(&st, &pid, &file, &headers).await {
+        Ok(pin) => pin,
+        Err(response) => return response,
+    };
     if !save_safety::valid_part(&file) || export_path(&st, &pid, &file).is_none() {
         return refuse(StatusCode::NOT_FOUND, "no_file", file);
     }
@@ -391,7 +449,7 @@ pub async fn export_save_as(State(st): State<AppState>, AxPath((pid, file)): AxP
 
 /// POST /projects/{pid}/exports-to-folder {files, folder?} — копии файлов экспорта в папку (без `folder` — выбрать
 /// системным диалогом); `{folder: null}` — выбор отменён.
-pub async fn exports_to_folder(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(body): Json<Value>) -> Response {
+pub async fn exports_to_folder(State(st): State<AppState>, AxPath(pid): AxPath<String>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
     if !sp::is_pid(&pid) {
         return refuse(StatusCode::BAD_REQUEST, "bad_request", pid);
     }
@@ -399,10 +457,16 @@ pub async fn exports_to_folder(State(st): State<AppState>, AxPath(pid): AxPath<S
         return refuse(StatusCode::BAD_REQUEST, "bad_request", "files are needed");
     };
     let mut files = Vec::with_capacity(items.len());
+    let mut pins = Vec::new();
     for item in items {
         let Some(file) = item.as_str().filter(|f| save_safety::valid_part(f)) else {
             return refuse(StatusCode::BAD_REQUEST, "bad_request", "invalid export path");
         };
+        match check_export(&st, &pid, file, &headers).await {
+            Ok(Some(pin)) => pins.push(pin),
+            Ok(None) => {}
+            Err(response) => return response,
+        }
         files.push(file.to_owned());
     }
     let folder = match body.get("folder") {

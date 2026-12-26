@@ -85,7 +85,34 @@ pub fn voices_of(project: &SpeechProject) -> Vec<String> {
 
 /// Собрать `.speechproj` проекта в его папку экспорта; ответ — имя файла и размер.
 pub fn pack(p: &SpeechPaths, pid: &str, with_audio: bool) -> Result<(String, u64), String> {
-    let mut project = crate::speech::load(&p.workspace, pid)?;
+    let project = crate::speech::load(&p.workspace, pid)?;
+    pack_project(p, pid, project, with_audio, false)
+}
+
+// A file name (even an agent-generated one) is not evidence about its current bytes.
+static AGENT_PACKAGES: std::sync::Mutex<BTreeSet<[u8; 32]>> = std::sync::Mutex::new(BTreeSet::new());
+
+pub(super) fn agent_package(file: &mut std::fs::File) -> std::io::Result<bool> {
+    let mut digest = Sha256::new();
+    let mut buffer = [0; 16384];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        digest.update(&buffer[..read]);
+    }
+    let key: [u8; 32] = digest.finalize().into();
+    Ok(AGENT_PACKAGES.lock().map_err(|_| std::io::Error::other("package registry unavailable"))?.contains(&key))
+}
+
+pub(super) fn pack_for_agent(p: &SpeechPaths, pid: &str) -> Result<(String, u64), String> {
+    let project = crate::speech::load(&p.workspace, pid)?.agent_package_copy()?;
+    // Neither take labels nor a request for audio prove the origin of the recording.
+    pack_project(p, pid, project, false, true)
+}
+
+fn pack_project(p: &SpeechPaths, pid: &str, mut project: SpeechProject, with_audio: bool, agent: bool) -> Result<(String, u64), String> {
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     if !with_audio {
         for c in &mut project.chapters {
@@ -104,6 +131,9 @@ pub fn pack(p: &SpeechPaths, pid: &str, with_audio: bool) -> Result<(String, u64
         }
     }
     super::validate(&project)?;
+    if agent && (!voices_of(&project).is_empty() || !media::resources(&project, with_audio, VERSION)?.is_empty()) {
+        return Err("unverified resources in agent package".into());
+    }
     let voices = portable::library_names(p, &project)?;
     if !voices.is_empty() {
         files.push(("voices.zip".into(), crate::voices::http::export_zip(&p.voices_dir, &voices)?));
@@ -142,6 +172,16 @@ pub fn pack(p: &SpeechPaths, pid: &str, with_audio: bool) -> Result<(String, u64
     let bytes = buf.into_inner();
     let dir = p.workspace.join(pid).join("exports");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    if agent {
+        let name = format!("agent-{}.speechproj", sp::new_id());
+        let mut tmp = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
+        tmp.write_all(&bytes).map_err(|e| e.to_string())?;
+        let key = Sha256::digest(&bytes).into();
+        let mut approved = AGENT_PACKAGES.lock().map_err(|_| "package registry unavailable")?;
+        tmp.persist_noclobber(dir.join(&name)).map_err(|e| e.to_string())?;
+        approved.insert(key);
+        return Ok((name, bytes.len() as u64));
+    }
     let name = format!("{}.speechproj", crate::speech::jobs::file_stem(&project.name, None));
     std::fs::write(dir.join(&name), &bytes).map_err(|e| format!("{name}: {e}"))?;
     Ok((name, bytes.len() as u64))
@@ -236,6 +276,64 @@ mod tests {
             voices_dir: root.join("voices"),
             models_root: root.join("models"),
         }
+    }
+
+    #[test]
+    fn agent_archive_has_no_recordings_or_dependent_voice_files() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let dir = p.workspace.join("book");
+        for folder in [&p.voices_dir, &dir.join("refs"), &dir.join("takes")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        for name in ["closed-parent", "closed-variant"] {
+            std::fs::write(p.voices_dir.join(format!("{name}.wav")), b"closed-audio").unwrap();
+            std::fs::write(p.voices_dir.join(format!("{name}.words.json")), b"closed-words").unwrap();
+        }
+        crate::voices::write_card(&p.voices_dir, "closed-variant", &crate::voices::VoiceCard {
+            variant_of:"closed-parent".into(), variant:"closed-style".into(), ..Default::default()
+        }).unwrap();
+        let mut book = sp::from_text("Book", "Public prose.", "Reader");
+        book.settings.lang_voices.insert("en".into(), "closed-variant".into());
+        book.settings.cloud_values.insert("legacy_json".into(), serde_json::json!({"ipa":"closed-ipa","session":"closed-token"}));
+        let block = &mut book.chapters[0].blocks[0];
+        block.direction = "closed-direction".into();
+        block.note = "closed-note".into();
+        block.own_ref = Some(sp::OwnRef { file:"closed-ref.wav".into(), text:"closed-words".into(), whole:true });
+        block.active = Some(1);
+        block.takes.push(sp::Take { n:1, file:"closed-take.wav".into(), source:"own".into(), ..Default::default() });
+        for path in ["refs/closed-ref.wav", "takes/closed-take.wav"] {
+            std::fs::write(dir.join(path), b"closed-bytes").unwrap();
+        }
+        crate::speech::save(&p.workspace, "book", &book).unwrap();
+        let (local, _) = pack(&p, "book", true).unwrap();
+        let local = dir.join("exports").join(local);
+        let original = std::fs::read(&local).unwrap();
+        assert!(!agent_package(&mut std::fs::File::open(&local).unwrap()).unwrap());
+        let (name, _) = pack_for_agent(&p, "book").unwrap();
+        let path = dir.join("exports").join(name);
+        assert!(agent_package(&mut std::fs::File::open(&path).unwrap()).unwrap());
+        let bytes = std::fs::read(path).unwrap();
+        assert!(!bytes.windows(7).any(|w| w == b"closed-"));
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+        assert_eq!(zip.len(), 2);
+        for name in ["manifest.json", "project.json"] {
+            let mut data = String::new();
+            zip.by_name(name).unwrap().read_to_string(&mut data).unwrap();
+            assert!(!data.contains("closed-"));
+            if name == "manifest.json" {
+                let manifest: Manifest = serde_json::from_str(&data).unwrap();
+                assert!(!manifest.with_audio && manifest.voices.is_empty());
+                assert_eq!(manifest.assets.len(), 1);
+            }
+        }
+        let (id, added) = unpack(&p, &bytes).unwrap();
+        assert!(added.is_empty());
+        assert_eq!(crate::speech::load(&p.workspace, &id).unwrap().blocks().next().unwrap().text, "Public prose.");
+        assert_eq!(std::fs::read(local).unwrap(), original);
+        assert_eq!(crate::speech::load(&p.workspace, "book").unwrap(), book);
+        book.version += 1;
+        assert!(book.agent_package_copy().is_err());
     }
 
     #[test]

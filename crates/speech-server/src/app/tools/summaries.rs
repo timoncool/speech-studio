@@ -23,6 +23,7 @@ pub(super) fn job_rows(listed: &Value) -> Result<Vec<Value>, String> {
 /// A job as an agent follows it: what it is, where it got, what it made. A
 /// result that is a whole project is left to project_get.
 pub(super) fn compact_job(job: &Value) -> Value {
+    let job = redact(job.clone());
     let result = &job["result"];
     let result = if result.get("segments").is_some() {
         json!("the project, updated: project_get reads it")
@@ -48,6 +49,7 @@ pub(super) fn compact_job(job: &Value) -> Value {
 
 /// Where a running job is, in one line.
 pub(super) fn describe_job(job: &Value) -> String {
+    let job = redact(job.clone());
     let text = |key: &str| job[key].as_str().map(str::to_string).unwrap_or_default();
     let pct = job["pct"].as_f64().map(|pct| format!(" {pct:.0}%")).unwrap_or_default();
     format!(
@@ -104,7 +106,12 @@ fn field_name(key: &str) -> String {
 
 fn private_field(key: &str) -> bool {
     match key {
-        "performance" | "performances" | "performancejson" | "performanceplan" | "performancenotes"
+        "session" | "sessionid" | "sessiontoken" | "sessionparams" | "sessionparameters" | "sessiondata"
+        | "sessionconfig" | "sessionoptions" | "accesstoken" | "authtoken" | "grantsecret"
+        | "capability" | "capabilities" | "permission" | "permissions" | "rights"
+        | "ipamap" | "ipamapping" | "pronunciationmap" | "managedtake" | "recordingname"
+        | "privatevoice" | "recordingbytes" | "audiopayload" | "rawpcm" | "audioblob" => true,
+        "performance" | "performances" | "performancejson" | "performanceplan" | "performancenotes" | "performancestatus"
         | "readingrevision" | "readingrevisions" | "readingrevisionsjson" | "managedtakes" => true,
         "ipa" | "ipanotes" | "ipanote" | "ipaoverrides" | "ipatext" | "wordnote" | "wordnotes"
         | "manner" | "mannernote" | "mannernotes" | "stylenote" | "stylenotes"
@@ -118,7 +125,8 @@ fn private_field(key: &str) -> bool {
         | "listeningproof" | "listenproof" | "playbackproof" | "listeningevidence" | "listenevidence"
         | "auditionproof" | "listenreceipt" | "playbackreceipt" | "applycapability"
         | "applyright" | "applyrights" | "applypermission" | "applyallowed" | "canapply" | "applytoken" => true,
-        _ => key.ends_with("grant") || key.ends_with("nonce") || key.starts_with("performancev"),
+        _ => key.ends_with("grant") || key.ends_with("nonce") || key.starts_with("performancev")
+            || key.starts_with("managedtake") || key.starts_with("readingrevision"),
     }
 }
 
@@ -132,9 +140,56 @@ pub(super) fn speech_copy(mut value: Value) -> Value {
     value
 }
 
+impl crate::speech::SpeechProject {
+    pub(crate) fn agent_package_copy(self) -> Result<Self, String> {
+        if self.version != Self::default().version {
+            return Err("unsupported speech project version for agent export".into());
+        }
+        let value = speech_copy(serde_json::to_value(self).map_err(|e| e.to_string())?);
+        let mut copy: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        copy.key.clear();
+        copy.cast.clear();
+        copy.settings.voice = None;
+        copy.settings.lang_voices.clear();
+        copy.settings.cloud_voice.clear();
+        copy.settings.cloud_values.clear();
+        copy.settings.export_name.clear();
+        copy.settings.clip_name.clear();
+        copy.tracks.clear();
+        if let Some(book) = &mut copy.book {
+            book.cover = None;
+        }
+        for block in copy.chapters.iter_mut().flat_map(|chapter| &mut chapter.blocks) {
+            block.voice = None;
+            block.direction.clear();
+        }
+        Ok(copy)
+    }
+}
+
 pub(super) fn agent_text(mut text: String) -> String {
     project_text(&mut text, Scope::Result, 0, false);
     text
+}
+
+impl crate::app::journal::Line {
+    pub(in crate::app) fn project_content(&mut self) {
+        let mut row = json!({
+            "source": self.source, "tone": self.tone, "verb": self.verb,
+            "kind": self.kind, "target": self.target, "text": self.text
+        });
+        project(&mut row, Scope::Result, 0);
+        for (key, field) in [
+            ("source", &mut self.source), ("tone", &mut self.tone), ("verb", &mut self.verb),
+            ("kind", &mut self.kind), ("target", &mut self.target), ("text", &mut self.text),
+        ] {
+            if let Value::String(clean) = row[key].take() {
+                *field = clean;
+            } else {
+                field.clear();
+            }
+        }
+    }
 }
 
 // A legacy envelope can itself contain serialized JSON. Decode before a preview or
@@ -188,14 +243,16 @@ fn project(value: &mut Value, scope: Scope, depth: usize) -> bool {
                 return changed;
             }
             let tag = |key: &str| fields.get(key).and_then(Value::as_str);
-            let private = ["kind", "type"].iter().filter_map(|key| tag(key)).any(|kind| {
+            let private = ["kind", "type", "event", "stage", "changed", "verb"].iter().filter_map(|key| tag(key)).any(|kind| {
                 let kind = field_name(kind);
-                private_field(&kind) || matches!(kind.as_str(), "recording" | "referenceaudio")
+                private_field(&kind) || matches!(kind.as_str(), "recording" | "referenceaudio" | "private" | "managed")
             });
             let recording = matches!(tag("source"), Some("own" | "recording" | "private" | "managed"));
             let speech = tag("kind") != Some("listening")
                 && (scope != Scope::Result || tag("kind") == Some("speech") || fields.contains_key("chapters"));
             let block = scope == Scope::Block || speech && fields.contains_key("speaker") && fields.contains_key("text");
+            let sensitive = fields.keys().any(|key| private_field(&field_name(key)));
+            let service = fields.contains_key("stage") || fields.contains_key("progress") || fields.contains_key("status");
             if let Some(key) = fields.remove("or_key") {
                 let set = key.as_str().is_some_and(|key| !key.trim().is_empty());
                 fields.insert("or_key_set".into(), set.into());
@@ -213,6 +270,12 @@ fn project(value: &mut Value, scope: Scope, depth: usize) -> bool {
                     }
                 }
                 if private_field(field)
+                    || matches!(field, "label" | "stage" | "target" | "path") && (child.is_object() || child.is_array())
+                    || field == "progress" && !child.is_number()
+                    || service && matches!(field, "audio" | "wav" | "pcm" | "proof" | "token" | "words" | "plan" | "recording")
+                    || sensitive && matches!(field, "label" | "stage" | "target" | "error" | "progress" | "path"
+                        | "msg" | "detail" | "message" | "audio" | "pcm" | "wav" | "token" | "proof" | "hint")
+                    || sensitive && !block && !speech && field == "text"
                     || block && field == "note"
                     || matches!(field, "recording" | "recordings") && (child.is_object() || child.is_array())
                     || speech && matches!(field, "plan" | "plans" | "reference" | "recording" | "recordings"
@@ -233,7 +296,7 @@ fn project(value: &mut Value, scope: Scope, depth: usize) -> bool {
                         let (url, _) = crate::engines::models::split_proxy_password(text);
                         changed |= *text != url;
                         *text = url;
-                    } else if !(block && field == "text" || matches!(field, "name" | "speaker" | "title" | "find" | "say")) {
+                    } else if !(block && field == "text" || matches!(field, "speaker" | "find" | "say")) {
                         changed |= project_text(text, next, depth + 1, field.ends_with("json") || field == "legacy");
                     }
                 } else {
@@ -368,7 +431,7 @@ pub(super) async fn status_summary() -> Value {
         }
         Err(problem) => summary["url_downloads_error"] = problem.into(),
     }
-    summary
+    redact(summary)
 }
 
 /// A download by link runs beside the job queue like the models download: it is shown and waited for as work of

@@ -98,6 +98,7 @@ pub(super) const JOURNAL: &[(&str, &str, &str)] = &[
 /// The name a journal line gives what a tool changed: a name the agent passed, else the project's name, else the id it
 /// named. Taken before the call, while a project about to be deleted still has its name.
 pub(super) fn journal_target(args: &Value) -> String {
+    let args = redact(args.clone());
     const NAMED: &[&str] = &["name", "new_name", "title", "voice", "model"];
     const IDS: &[&str] = &["id", "key", "provider", "path", "pid", "project_id", "job_id", "fetch_id"];
     let text = |key: &&str| {
@@ -118,6 +119,7 @@ pub(super) fn journal_target(args: &Value) -> String {
         .find_map(text)
         .or_else(project)
         .or_else(|| IDS.iter().find_map(text))
+        .map(agent_text)
         .unwrap_or_default()
         .chars()
         .take(80)
@@ -146,7 +148,7 @@ pub(super) fn journal_call(name: &str, target: &str, answer: Option<&Value>) {
         _ if matches!(*kind, "key" | "proxy") => "",
         _ => target,
     };
-    crate::app::journal::agent_change(verb, kind, target);
+    crate::app::journal::agent_change(verb, kind, &agent_text(target.to_owned()));
 }
 
 // ---------------------------------------------------------------- origin and agent
@@ -172,7 +174,7 @@ pub(super) fn agent() -> &'static Agent {
 pub(super) const AGENT_PRESENT: Duration = Duration::from_secs(600);
 
 pub(crate) fn seen(what: &str) {
-    *agent().last_call.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((std::time::Instant::now(), what.to_string()));
+    *agent().last_call.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((std::time::Instant::now(), agent_text(what.into())));
     agent().calls.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -199,7 +201,7 @@ pub async fn status() -> Json<Value> {
 }
 
 pub(crate) fn name_agent(name: &str) {
-    *agent().name.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(name.chars().take(60).collect());
+    *agent().name.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(agent_text(name.into()).chars().take(60).collect());
 }
 
 #[cfg(test)]
@@ -207,6 +209,17 @@ mod tests {
     use super::*;
     use crate::app::journal;
     use axum::body::to_bytes;
+
+    #[test]
+    fn private_labels_never_become_short_targets_or_job_descriptions() {
+        let label = json!({"label":"closed-label".repeat(20),"session_key":"closed-key"}).to_string();
+        assert!(!journal_target(&json!({"name":label})).contains("closed-"));
+        let job = json!({"kind":"performance","stage":"closed-stage","msg":"closed-msg",
+            "error":"closed-error","result":{"path":"closed-path"},"status":"running"});
+        assert_eq!(compact_job(&job)["status"], "running");
+        assert!(!compact_job(&job).to_string().contains("closed-"));
+        assert!(!describe_job(&job).contains("closed-"));
+    }
 
     fn in_journal_child(test: &str) -> bool {
         const CHILD: &str = "SPEECH_TEST_JOURNAL_CHILD";

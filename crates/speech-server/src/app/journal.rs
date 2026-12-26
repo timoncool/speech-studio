@@ -86,6 +86,7 @@ pub(super) fn parse_rows(data: &[u8]) -> (Vec<Line>, Option<Vec<u8>>) {
         } else {
             replacement.extend_from_slice(row);
         }
+        line.project_content();
         lines.push(line);
     }
     (lines, (valid && changed).then_some(replacement))
@@ -174,6 +175,7 @@ pub fn note(line: Line) -> Result<Line, String> {
 
 fn note_in(j: &Journal, mut line: Line) -> Result<Line, String> {
     line.redact();
+    line.project_content();
     let line = {
         let mut lines = j.lines.lock().unwrap_or_else(|p| p.into_inner());
         let line = Line { id: j.next.fetch_add(1, Ordering::Relaxed), at: chrono::Utc::now().timestamp_millis(), ..line };
@@ -268,6 +270,25 @@ pub async fn remove(UrlPath(id): UrlPath<u64>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostics_and_new_lines_share_the_private_event_boundary() {
+        let root = tempfile::tempdir().unwrap();
+        let hidden = json!({"kind":"managed_take","label":"closed-label","path":"closed-path"});
+        let old = json!({"id":8,"source":"studio","tone":"error","text":hidden.to_string()});
+        let data = format!("{old}\n");
+        let (lines, rewrite) = parse_rows(data.as_bytes());
+        assert!(rewrite.is_none());
+        assert_eq!(lines[0].id, 8);
+        assert!(!encode_lines(&lines).unwrap().contains("closed-"));
+        let journal = load(root.path());
+        let added = note_in(&journal, Line {
+            source: "agent".into(), kind: "performance".into(), verb: "update".into(),
+            target: "closed-label".into(), text: "closed-error".into(), ..Default::default()
+        }).unwrap();
+        assert!(added.target.is_empty() && added.text.is_empty());
+        assert!(!std::fs::read_to_string(journal.path).unwrap().contains("closed-"));
+    }
 
     #[test]
     fn migration_preserves_order_metadata_and_unknown_fields_and_runs_once() {

@@ -93,10 +93,17 @@ pub async fn window_events() -> Response {
     open_windows().push(window);
     let hello = futures_util::stream::once(async move { Ok::<Event, Infallible>(Event::default().data(json!({ "window": window }).to_string())) });
     let commands = futures_util::stream::unfold((receiver, Listening(window)), |(mut receiver, listening)| async move {
-        match receiver.recv().await {
-            Ok(command) => Some((Ok(Event::default().data(command)), (receiver, listening))),
-            Err(RecvError::Lagged(missed)) => Some((Ok(Event::default().data(json!({ "changed": "everything", "missed": missed }).to_string())), (receiver, listening))),
-            Err(RecvError::Closed) => None,
+        loop {
+            let notice = match receiver.recv().await {
+                Ok(text) => match serde_json::from_str::<Value>(&text) {
+                    Ok(event) if event.get("command").is_some() && event["window"] != listening.0 => continue,
+                    Ok(event) => redact(event),
+                    Err(_) => json!({"changed":"everything","error":"invalid event"}),
+                },
+                Err(RecvError::Lagged(missed)) => json!({ "changed": "everything", "missed": missed }),
+                Err(RecvError::Closed) => return None,
+            };
+            return Some((Ok(Event::default().data(notice.to_string())), (receiver, listening)));
         }
     });
     Sse::new(futures_util::StreamExt::chain(hello, commands)).keep_alive(KeepAlive::default()).into_response()
@@ -117,8 +124,8 @@ pub async fn window_result(Json(answer): Json<WindowAnswer>) -> StatusCode {
     match waiting {
         Some((_, sender)) => {
             let _ = sender.send(match answer.error {
-                Some(error) => Err(error),
-                None => Ok(answer.result),
+                Some(error) => Err(agent_text(error)),
+                None => Ok(redact(answer.result)),
             });
             StatusCode::NO_CONTENT
         }
@@ -155,7 +162,15 @@ pub(super) async fn watch(args: &Value) -> Value {
     loop {
         match tokio::time::timeout_at(until, receiver.recv()).await {
             Err(_) | Ok(Err(RecvError::Closed)) => break,
-            Ok(Ok(text)) => told.push(serde_json::from_str(&text).unwrap_or(Value::String(text))),
+            Ok(Ok(text)) => match serde_json::from_str::<Value>(&text) {
+                Ok(mut event) => {
+                    if let Some(fields) = event.as_object_mut() {
+                        fields.remove("args");
+                    }
+                    told.push(redact(event));
+                }
+                Err(_) => told.push(json!({"error":"invalid event"})),
+            },
             Ok(Err(RecvError::Lagged(missed))) => told.push(json!({ "missed": missed })),
         }
     }
@@ -179,7 +194,7 @@ pub(super) fn drop_command(args: &Value) -> Result<Value, String> {
         return Err(format!("No command {id} is waiting for a window; windows_watch lists the waiting ones."));
     };
     let reason = args.get("reason").and_then(Value::as_str).filter(|reason| !reason.trim().is_empty()).unwrap_or("The agent gave this command up.");
-    let _ = sender.send(Err(reason.to_string()));
+    let _ = sender.send(Err(agent_text(reason.to_string())));
     Ok(json!({ "dropped": id }))
 }
 
@@ -196,7 +211,7 @@ pub(super) async fn ask_window(command: &str, args: Value, seconds: u64) -> Resu
         return Err(NO_WINDOW.into());
     }
     match tokio::time::timeout(Duration::from_secs(seconds), receiver).await {
-        Ok(Ok(answer)) => answer,
+        Ok(Ok(answer)) => answer.map(redact).map_err(agent_text),
         Ok(Err(_)) => Err(format!("The window dropped '{command}' without an answer.")),
         Err(_) => {
             pending().remove(&id);
@@ -363,6 +378,12 @@ pub(crate) async fn track(request: Request<Body>, next: Next) -> Response {
 
 async fn announce_route(method: &Method, path: &str, pid: Option<&str>, actor: &str, response: Response) -> Response {
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
+    if method == Method::PUT && matches!(parts.as_slice(), ["dictionary"]) {
+        if let Some(rev) = response.headers().get(crate::app::text_api::DICTIONARY_REV_HEADER).and_then(|v| v.to_str().ok()) {
+            tell_windows(json!({"changed":"dictionary", "rev":rev, "by":actor}));
+        }
+        return response;
+    }
     let what = match (method.as_str(), parts.as_slice()) {
         ("POST", ["projects"] | ["projects", _, "restore"]) | ("DELETE", ["projects", _]) => Some("projects"),
         ("POST", ["projects", _, "casting"]) => Some("casting"),
@@ -396,9 +417,10 @@ async fn announce_route(method: &Method, path: &str, pid: Option<&str>, actor: &
     let answer = serde_json::from_slice::<Value>(&bytes).ok();
     // an answer without a job_id started none: the result was ready (separate, detect-text)
     if let Some(job_id) = answer.as_ref().and_then(|answer| answer.get("job_id")).and_then(Value::as_str) {
-        let made = answer.as_ref().and_then(|answer| answer.get("project_id")).cloned().unwrap_or(Value::Null);
+        let made = answer.as_ref().and_then(|answer| answer.get("project_id")).and_then(Value::as_str)
+            .filter(|id| crate::platform::workspace::is_pid(id));
         tell_windows(json!({ "changed": "jobs", "job_id": job_id, "kind": kind, "pid": pid, "project_id": made, "by": actor }));
-        if made.is_string() && made.as_str() != pid {
+        if made.is_some() && made != pid {
             tell_windows(json!({ "changed": "projects", "pid": made, "by": actor }));
         }
     }
@@ -560,6 +582,33 @@ mod tests {
             if message["pid"] == pid || message["project_id"] == pid {
                 return message;
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn window_result_and_error_are_projected_before_delivery() {
+        let _turn = TURN.lock().await;
+        let mut page = events::subscribe();
+        let window = bridge().sequence.fetch_add(1, Ordering::Relaxed);
+        open_windows().push(window);
+        let _listening = Listening(window);
+        for failed in [false, true] {
+            let asked = tokio::spawn(ask_window("privacy_probe", json!({}), 5));
+            let command = loop {
+                let event = next(&mut page).await;
+                if event["command"] == "privacy_probe" {
+                    break event;
+                }
+            };
+            let result = json!({"type":"recording","label":"closed-name","path":"closed-path",
+                "audio":"closed-audio","status":"ready","progress":{"text":"closed-text"}});
+            let error = failed.then(|| format!("failed: {result}"));
+            let answer = WindowAnswer { id:command["id"].as_str().unwrap().into(), result, error };
+            assert_eq!(window_result(Json(answer)).await, StatusCode::NO_CONTENT);
+            let reply = asked.await.unwrap();
+            assert_eq!(reply.is_err(), failed);
+            assert!(!format!("{reply:?}").contains("closed-"));
+            assert!(format!("{reply:?}").contains("ready"));
         }
     }
 

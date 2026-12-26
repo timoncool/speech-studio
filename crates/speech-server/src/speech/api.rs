@@ -713,13 +713,22 @@ pub async fn direct_speech(Json(req): Json<DirectSpeechReq>) -> Response {
 }
 
 /// POST /projects/{pid}/package {audio} — файл проекта для переноса в папку экспорта проекта.
-pub async fn package(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(body): Json<Value>) -> Response {
+pub async fn package(State(st): State<AppState>, AxPath(pid): AxPath<String>, headers: axum::http::HeaderMap, Json(body): Json<Value>) -> Response {
     if !sp::is_pid(&pid) {
         return refuse(StatusCode::BAD_REQUEST, "bad_request", pid);
     }
     let audio = body.get("audio").and_then(Value::as_bool).unwrap_or(true);
     let p = paths(&st);
-    match joined(tokio::task::spawn_blocking(move || crate::speech::package::pack(&p, &pid, audio)).await) {
+    let agent = crate::app::agent::by_agent(&headers);
+    match joined(tokio::task::spawn_blocking(move || {
+        if agent {
+            crate::speech::package::pack_for_agent(&p, &pid)
+        } else {
+            crate::speech::package::pack(&p, &pid, audio)
+        }
+    }).await) {
+        Ok(Ok((file, bytes))) if agent => Json(json!({ "file": file, "bytes": bytes, "with_audio": false, "voices": [] })).into_response(),
+        Ok(Err(_)) if agent => refuse(StatusCode::BAD_REQUEST, "speechproj-failed", "cannot create a safe agent copy of this project"),
         Ok(Ok((file, bytes))) => Json(json!({ "file": file, "bytes": bytes })).into_response(),
         Ok(Err(e)) => refuse(StatusCode::BAD_REQUEST, "speechproj-failed", e),
         Err(r) => r,

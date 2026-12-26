@@ -592,6 +592,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dictionary_save_notifies_both_tabs_once_without_rules() {
+        if !isolated_router_test("dictionary_save_notifies_both_tabs_once_without_rules") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let app = dictionary_app(root.path());
+        let mut pages = [crate::app::events::subscribe(), crate::app::events::subscribe()];
+        let entries = [Entry { id:"rule".into(), find:"closed-word".into(), say:"closed-reading".into(),
+            note:"closed-note".into(), ..Default::default() }];
+        for path in [GLOBAL, PROJECT] {
+            let base = full(&app, path, "GET", &[], &[]).await;
+            let rev = full(&app, path, "PUT", &[&base], &entries).await;
+            let stale = window_request("PUT", path, json!({"entries":[]}), &[&base]);
+            assert_eq!(app.clone().oneshot(stale).await.unwrap().status(), StatusCode::CONFLICT);
+            let expected = if path == GLOBAL {
+                json!({"changed":"dictionary","rev":rev,"by":"window:dict-test"})
+            } else {
+                json!({"changed":"project","pid":"dictsnapshot","rev":rev.parse::<u64>().unwrap(),"by":"window:dict-test","job":false})
+            };
+            for page in &mut pages {
+                assert_eq!(serde_json::from_str::<Value>(&page.try_recv().unwrap()).unwrap(), expected);
+                assert!(page.is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn full_window_dictionary_round_trips_and_rejects_ambiguous_or_stale_bases() {
         if !isolated_router_test("full_window_dictionary_round_trips_and_rejects_ambiguous_or_stale_bases") {
             return;
