@@ -382,6 +382,40 @@ mod tests {
         assert_eq!(masked("block 12 voiced in 3.2 s"), "block 12 voiced in 3.2 s");
     }
 
+    #[tokio::test]
+    async fn finished_job_keeps_masked_fields_in_recent_log_and_report() {
+        use crate::jobs::{JobKind, JobMeta, JobQueue};
+        use std::io::Read;
+        use tracing_subscriber::layer::SubscriberExt;
+
+        const TOKEN: &str = "mock_123-456.789_tail";
+        let root = tempfile::tempdir().unwrap();
+        let queue = JobQueue::new();
+        let (_, result) = queue
+            .enqueue_awaitable(JobMeta::new(JobKind::Write, None), Box::new(|_| {
+                let subscriber = tracing_subscriber::registry().with(RecentLog);
+                tracing::subscriber::with_default(subscriber, || {
+                    tracing::info!(authorization = %format_args!("Bearer {TOKEN}"), "Глава {}/12: 98.5%", 7);
+                });
+                Ok(json!({"finished":true}))
+            }))
+            .await
+            .unwrap();
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(5), result).await.unwrap().unwrap();
+        assert_eq!(answer.unwrap(), json!({"finished":true}));
+
+        let expected = "Глава 7/12: 98.5% authorization=[key]";
+        let log = recent_log();
+        assert!(log.iter().any(|line| line.contains(expected)));
+        assert!(log.iter().all(|line| !line.contains("mock_123") && !line.contains("789_tail")));
+        let archive = pack(root.path(), json!({})).unwrap();
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(archive).unwrap()).unwrap();
+        let mut report = String::new();
+        zip.by_name("diagnostics.txt").unwrap().read_to_string(&mut report).unwrap();
+        assert!(report.contains(expected));
+        assert!(!report.contains("mock_123") && !report.contains("789_tail"));
+    }
+
     #[test]
     fn zip_redacts_unmigrated_journal_entries_and_omits_broken_rows() {
         use std::io::Read;
@@ -392,7 +426,7 @@ mod tests {
             json!({"id":1,"source":"agent","kind":"key","target":long,"text":"shortSecret"}).to_string(),
             r#"{"target":"brokenSecret""#.to_string(),
             json!({"id":2,"source":"agent","kind":"proxy","target":"socks5://user:proxySecret@host","text":"proxySecret"}).to_string(),
-            json!({"id":3,"source":"studio","text":"ordinary text sk-or-v1-abcdef1234567890"}).to_string(),
+            json!({"id":3,"source":"studio","text":"ordinary text sk-or-v1-abcdef1234567890 (Bearer mock_123-456.789_tail)"}).to_string(),
             json!({"id":4,"source":"agent","kind":"setting","target":"voice_speed"}).to_string(),
         ].join("\n");
         let path = root.path().join("journal.jsonl");
@@ -410,7 +444,7 @@ mod tests {
             assert_eq!(row["target"], "");
             assert_eq!(row["text"], "");
         }
-        assert_eq!(rows[2]["text"], "ordinary text [key]");
+        assert_eq!(rows[2]["text"], "ordinary text [key] ([key])");
         assert_eq!(rows[3]["target"], "voice_speed");
         assert_eq!(std::fs::read_to_string(path).unwrap(), data);
     }
@@ -424,7 +458,7 @@ mod tests {
         let logs = root.path().join("logs");
         std::fs::create_dir(&logs).unwrap();
         for name in [LOG_FILE_OLD, LOG_FILE] {
-            std::fs::write(logs.join(name), "ordinary log line").unwrap();
+            std::fs::write(logs.join(name), "ordinary log line: Bearer mock_123-456.789_tail").unwrap();
         }
         let report = json!({"version":"test-version"});
         let archive = pack(root.path(), report.clone()).unwrap();
@@ -437,8 +471,8 @@ mod tests {
         };
         assert_eq!(serde_json::from_str::<Value>(&read("diagnostics.json")).unwrap(), report);
         assert!(read("diagnostics.txt").contains("Speech Studio test-version"));
-        assert_eq!(read(LOG_FILE_OLD), "ordinary log line");
-        assert_eq!(read(LOG_FILE), "ordinary log line");
+        assert_eq!(read(LOG_FILE_OLD), "ordinary log line: [key]");
+        assert_eq!(read(LOG_FILE), "ordinary log line: [key]");
     }
 
     #[test]
