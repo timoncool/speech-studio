@@ -7,19 +7,20 @@ export function deferredSave(delay: number) {
   let timer: number | null = null;
   let waiting: (() => Promise<void>) | null = null;
   /** The save this saver started and has not seen finish, if any: a saver runs its saves one at a time. */
-  let running: Promise<void> | null = null;
+  let running: { promise: Promise<void>; task: () => Promise<void> } | null = null;
   /** The wait generation: `cancel` drops the failure of the save it canceled, so its stale snapshot is not retried. */
   let generation = 0;
 
   const run = async (): Promise<void> => {
-    if (running) {
+    while (running) {
+      const previous = running;
       try {
-        await running;
+        await previous.promise;
       } catch (e) {
         // A newer wait (an edit made while the failed save ran) is not lost with that failure: the failed save reports
         // it to its own caller, and this run goes on to save what waits now. With nothing waiting, the failure is this
         // run's answer too, so a closing flush still keeps the panel open.
-        if (!waiting) throw e;
+        if (!waiting || waiting === previous.task) throw e;
       }
     }
     if (timer !== null) {
@@ -30,10 +31,10 @@ export function deferredSave(delay: number) {
     waiting = null;
     if (!task) return;
     const attemptGeneration = generation;
-    const attempt = task();
+    const attempt = { promise: task(), task };
     running = attempt;
     try {
-      await attempt;
+      await attempt.promise;
     } catch (e) {
       // Несохранённая правка остаётся ждать: иначе следующее закрытие увидит пустой flush и закроет окно, бросив её.
       // Отменённая `cancel` правка — нет: её состояние уже не то, что надо сохранить.
