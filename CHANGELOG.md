@@ -8,6 +8,7 @@ release notes on GitHub are taken from the release's section.
 
 ### Added
 
+- **Component catalogue.** The local API can check for a signed catalogue update without applying it, then accept only the revision and digest you reviewed. These controls are for the studio window, not agent tools.
 - **Voice references.** The API can select a clip from the current or original recording, then save it as a separate voice. If the recording or transcript has changed since selection, the edit is refused.
 - **Assistant API.** Chat can use the configured local server without an OpenRouter key. Each request must identify the server that supplied the model list, so a settings change cannot silently redirect the conversation.
 

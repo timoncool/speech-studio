@@ -42,6 +42,7 @@ mod project_storage_tests;
 
 mod bootstrap;
 mod capabilities_api;
+mod catalogue;
 mod files;
 mod jobs_api;
 mod record_api;

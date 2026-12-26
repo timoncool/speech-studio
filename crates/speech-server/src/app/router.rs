@@ -33,6 +33,8 @@ pub fn build_router(state: AppState) -> Router {
     journal::open(&state.repo_root);
     tts_host::watch_idle(state.models_root.clone());
     hub::note_backend();
+    let catalogue_window = axum::middleware::from_fn(super::catalogue::window_only);
+    let catalogue_limit = axum::extract::DefaultBodyLimit::max(super::catalogue::BODY_LIMIT);
     let api = Router::new()
         .route("/health", get(service::health))
         .route("/engine/capabilities", get(capabilities))
@@ -72,8 +74,22 @@ pub fn build_router(state: AppState) -> Router {
         .route("/engine/server/models", get(endpoints::server_models))
         .route("/setup/status", get(setup_status))
         .route("/setup/catalogue", get(crate::components::catalogue_status))
-        .route("/setup/catalogue/refresh", post(crate::components::catalogue_refresh))
-        .route("/setup/catalogue/rollback", post(crate::components::catalogue_rollback))
+        .route(
+            "/setup/catalogue/check",
+            post(super::catalogue::check).layer(catalogue_limit.clone()).route_layer(catalogue_window.clone()),
+        )
+        .route(
+            "/setup/catalogue/accept",
+            post(super::catalogue::accept).layer(catalogue_limit).route_layer(catalogue_window.clone()),
+        )
+        .route(
+            "/setup/catalogue/refresh",
+            post(crate::components::catalogue_refresh).route_layer(catalogue_window.clone()),
+        )
+        .route(
+            "/setup/catalogue/rollback",
+            post(crate::components::catalogue_rollback).route_layer(catalogue_window),
+        )
         .route("/setup/download", post(setup_download))
         .route("/setup/cancel", post(setup_cancel))
         .route("/setup/remove", post(setup_remove))

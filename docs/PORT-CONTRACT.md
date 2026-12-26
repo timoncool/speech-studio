@@ -1,10 +1,21 @@
 # Signed component catalogue
 
-`GET /setup/catalogue` returns the state of the signed component channel: `revision`, `updated_at`, `source` (`built-in` or `downloaded`), `can_rollback`, `status`, and `overrides_count`. The catalogue overrides the pinned `url`, `size` and `sha256` of component files used by the setup manifest.
+`GET /setup/catalogue` reads the signed component channel without starting a check. All five routes return the same state on success (HTTP 200), not the file table:
 
-`POST /setup/catalogue/refresh` downloads `docs/components/1/components.json` and its minisign signature from the published channel addresses. The new catalogue is installed only when its signature verifies for Speech Studio, `product` is `speech-studio`, `schema` is `1`, and `revision` is strictly newer than the active one. On success the replaced verified snapshot is retained as `components.previous.snapshot`. A bad signature, another product, or a stale revision is an explicit error and leaves the active catalogue unchanged.
+- Active catalogue: `revision`, `digest` (SHA-256 of the signed JSON), `updated_at`, `source` (`built-in` or `downloaded`), `overrides_count`, `status` (`built-in`, `updated` or `error`), `can_rollback`, `built_in_revision` and `highest_revision` (highest confirmed revision).
+- Check: `check_status` (`idle`, `repaired`, `offline`, `current`, `available`, `unavailable`, `rejected`, `conflict` or `stale`), nullable `checked_at` (Unix seconds), `checked_url` (public channel address), `refresh_error` (diagnostic) and `candidate` (null or `{revision, digest, updated_at, overrides_count}`).
 
-`POST /setup/catalogue/rollback` restores the verified `components.previous.snapshot`. The snapshot being replaced becomes the previous one, so the rollback itself can be rolled back.
+All four POST actions are window controls, not agent tools. A request with any `x-speech-agent` header (even `0`) or a foreign Origin is refused with 403 before body parsing, including JSON requests. The normal local Host guard still applies.
+
+`POST /setup/catalogue/check` takes `{"offline": true}` for a strictly local check: no transport, no publication, and no clearing of the prior candidate or network diagnostics. With `{}` or `{"offline": false}`, the window explicitly checks the published channels for `components.json` and its matching minisign signature. A candidate must verify for `speech-studio`, schema 1, and be newer than **highest_revision**, not merely the active revision. A matching active copy is current. A check never activates a candidate. Read `check_status` and `refresh_error`: even `unavailable`, `rejected`, `conflict` and `stale` are check results (200), not successful updates.
+
+`POST /setup/catalogue/accept` takes exactly `{revision, digest}` from the reviewed candidate: a positive unsigned 64-bit integer and 64 lowercase hexadecimal characters. It publishes that verified pair without downloading again, saving the replaced snapshot for rollback. Repeating the exact active pair returns 200 without rewriting it. A missing or changed candidate, or a superseded check, returns 409 `catalogue_changed`; check again.
+
+Both actions require an `application/json` object of at most 1024 bytes, with no other fields (including addresses, paths, pins or commands). Errors use `{code, detail}`: 400 `bad_catalogue_request`, 413 `catalogue_body_too_large`, 415 `catalogue_json_required`, or for other check/accept failures respectively 502 `catalogue_check_failed` and 500 `catalogue_accept_failed`.
+
+`POST /setup/catalogue/refresh` (no body required) performs an online check and accepts an available candidate in one action, without review. A current catalogue needs no change. Failure returns 502 `catalogue_refresh_failed`.
+
+`POST /setup/catalogue/rollback` (no body required) swaps the active metadata with the verified `components.previous.snapshot`, so the swap itself can be reversed. It does not lower `highest_revision`. Missing previous metadata returns 409 `no_rollback`; other failures return 500 `rollback_failed`. These routes only affect catalogue metadata (the setup manifest's download URL, size and SHA-256 pins). They do not install or roll back binaries or models, or change the selected model.
 
 # Speech export
 

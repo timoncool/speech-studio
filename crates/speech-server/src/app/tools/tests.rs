@@ -256,6 +256,16 @@ const NOT_TOOLS: &[(&str, &str, &str)] = &[
     ),
     (
         "POST",
+        "/setup/catalogue/check",
+        "checking the signed component channel for a candidate is initiated by the person in the window",
+    ),
+    (
+        "POST",
+        "/setup/catalogue/accept",
+        "only the person in the window may confirm the exact catalogue revision and digest they reviewed",
+    ),
+    (
+        "POST",
         "/setup/catalogue/refresh",
         "refreshing the signed component catalogue changes the studio's pinned engine and model downloads, so it is not an agent action",
     ),
