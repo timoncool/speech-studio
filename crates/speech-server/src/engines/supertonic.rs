@@ -22,12 +22,16 @@ pub struct Model {
     cancel: AtomicBool,
 }
 
+pub(crate) fn inference_steps(steps: u32) -> u32 {
+    steps.max(1)
+}
+
 /// The model's request options: the preset voice, the flow steps, the speech speed and the noise seed. The model's
 /// seed is a u32, so the take's seed goes as its low 32 bits.
 fn request_options(voice: &str, steps: u32, speed: f64, seed: u64) -> Map<String, Value> {
     let mut options = Map::new();
     options.insert("voice_id".into(), json!(voice));
-    options.insert("num_inference_steps".into(), json!(steps.max(1)));
+    options.insert("num_inference_steps".into(), json!(inference_steps(steps)));
     options.insert("speed".into(), json!(speed));
     options.insert("seed".into(), json!((seed as u32).to_string()));
     options

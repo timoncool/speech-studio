@@ -424,10 +424,55 @@ mod tests {
 
 /// Отпечаток голоса для ключа: имя, размер и время звука, текст рефа.
 pub fn voice_tag(voices: &Path, name: Option<&str>) -> String {
-    let Some(name) = name else { return "base".into() };
-    let Some(audio) = crate::voices::audio_path(voices, name) else { return format!("missing:{name}") };
-    let meta = std::fs::metadata(&audio).ok();
-    let stamp = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
-    let transcript = crate::voices::read_transcript(voices, name).unwrap_or_default();
-    format!("{name}|{}|{stamp}|{}", meta.map(|m| m.len()).unwrap_or(0), blake3::hash(transcript.as_bytes()).to_hex())
+    VoiceTag::read(voices, name).current
+}
+
+pub(super) struct VoiceTag {
+    pub current: String,
+    file: Option<(String, u64)>,
+}
+
+impl VoiceTag {
+    pub fn preset(name: &str) -> Self {
+        Self { current: format!("preset:{name}"), file: None }
+    }
+
+    pub fn read(voices: &Path, name: Option<&str>) -> Self {
+        let Some(name) = name else { return Self { current: "base".into(), file: None } };
+        let missing = || Self { current: format!("missing:{name}"), file: None };
+        let Some(audio) = crate::voices::audio_path(voices, name) else { return missing() };
+        let (size, modified) = match std::fs::metadata(&audio).and_then(|m| Ok((m.len(), m.modified()?))) {
+            Ok(info) => info,
+            Err(e) => {
+                eprintln!("speech: {}: {e}", audio.display());
+                return missing();
+            }
+        };
+        let stamp = match modified.duration_since(std::time::UNIX_EPOCH) {
+            Ok(stamp) => stamp,
+            Err(e) => {
+                eprintln!("speech: {}: {e}", audio.display());
+                return missing();
+            }
+        };
+        let transcript = crate::voices::read_transcript(voices, name).unwrap_or_default();
+        let hash = blake3::hash(transcript.as_bytes());
+        let seconds = stamp.as_secs();
+        let legacy = format!("{name}|{size}|{seconds}|{hash}");
+        let current = if stamp.subsec_nanos() == 0 {
+            legacy.clone()
+        } else {
+            format!("{name}|{size}|{seconds}.{:09}|{hash}", stamp.subsec_nanos())
+        };
+        Self { current, file: Some((legacy, seconds)) }
+    }
+
+    pub fn legacy(&self, created: u64, own_ref: bool) -> Option<&str> {
+        // Take creation was truncated to seconds: ordering within that second is unknowable.
+        match &self.file {
+            Some((tag, seconds)) => (own_ref || *seconds < created).then_some(tag),
+            None if !own_ref && self.current.starts_with("missing:") => None,
+            None => Some(&self.current),
+        }
+    }
 }

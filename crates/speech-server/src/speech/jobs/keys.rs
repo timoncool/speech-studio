@@ -1,4 +1,10 @@
-type BlockKeys = std::collections::HashMap<String, (String, String)>;
+struct PreparedKey {
+    current: String,
+    fingerprint: String,
+    projection: std::cell::OnceCell<String>,
+}
+
+type BlockKeys = std::collections::HashMap<String, (String, PreparedKey)>;
 
 struct KeyBatch<'a> {
     paths: &'a SpeechPaths,
@@ -7,7 +13,7 @@ struct KeyBatch<'a> {
     sources: std::collections::HashMap<&'a str, (&'a Block, &'a Take)>,
     stress_model: std::cell::OnceCell<Option<String>>,
     limit: f64,
-    tags: BTreeMap<(String, Option<String>), String>,
+    tags: BTreeMap<(String, Option<String>), preparation::VoiceTag>,
     engines: BTreeMap<String, String>,
 }
 
@@ -26,14 +32,14 @@ impl<'a> KeyBatch<'a> {
         })
     }
 
-    fn key(&mut self, b: &Block, cache: Option<(&BlockKeys, &mut BlockKeys)>) -> String {
+    fn key(&mut self, b: &Block, cache: Option<(&mut BlockKeys, &mut BlockKeys)>) -> String {
         let (p, project) = (self.paths, self.project);
         let voice = project.voice_of(b);
         let own = project.engine_of(b);
         let engine = self.engines.entry(own.to_string()).or_insert_with(|| engine_tag(p, project, own));
         let tag = self.tags.entry((own.to_string(), voice.clone())).or_insert_with(|| match preset_of(own, voice.as_deref()) {
-            Some(preset) => format!("preset:{preset}"),
-            None => crate::speech::voice_tag(&p.voices_dir, voice.as_deref()),
+            Some(preset) => preparation::VoiceTag::preset(preset),
+            None => preparation::VoiceTag::read(&p.voices_dir, voice.as_deref()),
         });
         let stress = sp::stress_applies(project, b, &b.text);
         let opts = prep_opts(p, project, project.lang_of(b), own, voice.as_deref(), &[], stress);
@@ -53,7 +59,7 @@ impl<'a> KeyBatch<'a> {
             None
         };
         let source = self.sources.get(b.id.as_str()).copied();
-        let indexed = |prep: &str| sp::indexed_key(project, b, tag, engine, self.limit, prep, source);
+        let indexed = |prep: &str| sp::indexed_key(project, b, &tag.current, engine, self.limit, prep, source);
         let adapter = adapter_revision(own);
         let compute = || {
             #[cfg(test)]
@@ -66,19 +72,91 @@ impl<'a> KeyBatch<'a> {
             if own == crate::engines::models::DRAMA_TTS && drama_speech_changed(&b.text, &opts, &self.compiled) {
                 prep.push_str("|drama3-spoken-parentheses");
             }
-            indexed(&prep)
+            PreparedKey { current: indexed(&prep), fingerprint: prep, projection: std::cell::OnceCell::new() }
         };
-        let Some((known, stored)) = cache else { return compute() };
+        // Cache preparation, not the compatibility verdict: even a hit must check today's selected take and file time.
+        let selected = |prepared: &PreparedKey| {
+            let Some(take) = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n)) else {
+                return prepared.current.clone();
+            };
+            if take.key == prepared.current || take.key.len() != 20 {
+                return prepared.current.clone();
+            }
+            let own_ref = b.own_ref.as_ref().is_some_and(|r| !r.file.is_empty());
+            let Some(legacy_tag) = tag.legacy(take.created, own_ref) else { return prepared.current.clone() };
+            let legacy = sp::indexed_key_v1(project, b, legacy_tag, engine, self.limit, &prepared.fingerprint, source);
+            if take.key != legacy || !legacy_take_matches(project, b, take, engine, voice.as_deref()) {
+                return prepared.current.clone();
+            }
+            if let Some(words) = &take.spoken_text {
+                let projected = prepared.projection.get_or_init(|| {
+                    let draft = crate::text::prep::prepare_compiled(&b.text, &opts.rules(), &self.compiled);
+                    projected_words(&draft.prepared.text, &draft.lang, own)
+                });
+                if words != projected {
+                    return prepared.current.clone();
+                }
+            }
+            legacy
+        };
+        let Some((known, stored)) = cache else { return selected(&compute()) };
         // The base includes the effective reference but trims text; anchored rules see the original whitespace.
         let base = indexed("");
         let inputs = format!("{base}\u{1f}{own:?}\u{1f}{voice:?}\u{1f}{model:?}\u{1f}{adapter}\u{1f}{}", b.text);
-        let key = match known.get(&b.id) {
-            Some((before, key)) if *before == inputs => key.clone(),
+        let prepared = match known.remove(&b.id) {
+            Some((before, prepared)) if before == inputs => prepared,
             _ => compute(),
         };
-        stored.insert(b.id.clone(), (inputs, key.clone()));
+        let key = selected(&prepared);
+        stored.insert(b.id.clone(), (inputs, prepared));
         key
     }
+}
+
+fn legacy_take_matches(project: &SpeechProject, b: &Block, take: &Take, engine: &str, voice: Option<&str>) -> bool {
+    use crate::engines::supertonic;
+
+    let own = project.engine_of(b);
+    if take.text != b.text || take.direction.trim() != b.direction.trim()
+        || take.spoken_lang.as_ref().is_some_and(|lang| *lang != take_language(project, b))
+    {
+        return false;
+    }
+    if take.source == "own" {
+        return b.own_ref.is_some() && take.engine == own && take.voice == voice.unwrap_or_default();
+    }
+    if crate::engines::is_cloud(own) {
+        return match own {
+            "google" | "openrouter" => engine == format!("{}:{}", take.engine, take.voice),
+            _ => {
+                let settings = &project.settings;
+                let name = settings.cloud_values.iter().find(|(k, _)| k.to_lowercase().contains("voice"))
+                    .and_then(|(_, v)| v.as_str()).unwrap_or_default();
+                take.engine == format!("{own}:{}", settings.cloud_model.trim()) && take.voice == name
+            }
+        };
+    }
+    if take.engine != engine {
+        return false;
+    }
+    let preset = match voice {
+        Some(_) => preset_of(own, voice),
+        None => crate::engines::get(own).and_then(|e| e.presets.first().map(|p| p.id)),
+    };
+    let voice_matches = match b.own_ref.as_ref().filter(|r| preset.is_none() && !r.file.is_empty()) {
+        Some(r) => take.voice == format!("ref:{}", r.file),
+        None => take.voice == preset.or(voice).unwrap_or_default(),
+    };
+    let params = project.params_of(b);
+    if !voice_matches || (params.seed_mode != "random" && take.seed != take_params(params, take.n).seed) {
+        return false;
+    }
+    if own == supertonic::ENGINE {
+        // native_speed records cue acceleration relative to the base speed, not the requested speed.
+        return params.steps == supertonic::DEFAULT_STEPS && params.speed == supertonic::DEFAULT_SPEED;
+    }
+    take.temperature == params.temperature && take.top_k == params.top_k
+        && take.top_p == params.top_p && take.max_tokens == params.max_tokens
 }
 
 fn drama_speech_changed(text: &str, opts: &preparation::Opts, compiled: &crate::text::pron_dict::Compiled) -> bool {
@@ -159,6 +237,7 @@ pub fn keys(p: &SpeechPaths, project: &SpeechProject) -> BTreeMap<String, String
 pub(crate) fn key_for_text(p: &SpeechPaths, project: &SpeechProject, b: &Block, text: &str) -> String {
     let mut probe = b.clone();
     probe.text = text.to_string();
+    probe.active = None;
     block_key(p, project, &probe).unwrap_or_else(|_| {
         eprintln!("speech: synthesis key unavailable: dictionary read or validation failed");
         invalid_key(b)
@@ -213,14 +292,14 @@ fn keys_cached_in(p: &SpeechPaths, project: &SpeechProject, lru: &KeyLru) -> BTr
         let mut cache = lru.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         cache.iter().position(|(key, _)| *key == id).map(|at| cache.remove(at))
     };
-    let known = previous
+    let mut known = previous
         .filter(|(_, entry)| entry.settings == settings_sig && entry.entries == entries_sig)
         .map(|(_, entry)| entry.blocks)
         .unwrap_or_default();
     let mut out = BTreeMap::new();
     let mut stored = BlockKeys::with_capacity(project.blocks().count());
     for b in project.blocks() {
-        out.insert(b.id.clone(), batch.key(b, Some((&known, &mut stored))));
+        out.insert(b.id.clone(), batch.key(b, Some((&mut known, &mut stored))));
     }
     let entry = KeyCache { settings: settings_sig, entries: entries_sig, blocks: stored };
     // A racing reader can publish its own snapshot. Drop displaced block maps outside the lock and return only ours.
@@ -294,6 +373,175 @@ mod batch_tests {
             assert_eq!(all[&b.id], reference(p, project, b, &fingerprint));
         }
         all
+    }
+
+    #[test]
+    fn mixed_book_rechecks_the_selected_recording_and_reference_without_rewriting_either() {
+        use std::time::{Duration, UNIX_EPOCH};
+
+        const SECOND: u64 = 1_700_000_000;
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let pid = sp::new_id();
+        let dir = takes_dir(&p, &pid);
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&p.voices_dir).unwrap();
+        let audio = p.voices_dir.join("Anna.wav");
+        let transcript = p.voices_dir.join("Anna.txt");
+        fs::write(&transcript, " Reference. ").unwrap();
+        let replace = |seconds, nanos, bytes: &[u8]| {
+            fs::write(&audio, bytes).unwrap();
+            let time = UNIX_EPOCH + Duration::new(seconds, nanos);
+            fs::File::options().write(true).open(&audio).unwrap().set_modified(time).unwrap();
+            assert_eq!(fs::metadata(&audio).unwrap().modified().unwrap(), time);
+        };
+        replace(SECOND, 100, b"abcd");
+        let mut project = sp::from_lines("Mixed", "Hello.\nHello.", "Narrator");
+        project.settings.voice = Some("Anna".into());
+        let engine = engine_tag(&p, &project, "higgs");
+        let hash = blake3::hash(b"Reference.");
+        let legacy = blake3::hash(format!(
+            "speech-key-v1\x1fHello.\x1f\x1fAnna|4|{SECOND}|{hash}\x1f{engine}\x1f1.000|50|0.950|random|12.0\x1fauto\x1f"
+        ).as_bytes()).to_hex()[..20].to_string();
+        let modern = blake3::hash(format!(
+            "speech-key-v2\x1fHello.\x1f\x1fAnna|4|{SECOND}.000000100|{hash}\x1f{engine}\x1f1|50|0.95|0|random|12\x1fauto\x1f"
+        ).as_bytes()).to_hex()[..20].to_string();
+        for (index, b) in project.chapters[0].blocks.iter_mut().enumerate() {
+            let file = format!("{index}.flac");
+            fs::write(dir.join(&file), b"test").unwrap();
+            let take = Take {
+                n: 1, file, text: b.text.clone(), spoken_text: Some(b.text.clone()), spoken_lang: Some("auto".into()),
+                engine: engine.clone(), voice: "Anna".into(), seed: 777, temperature: 1.0, top_k: 50, top_p: 0.95,
+                key: if index == 0 { legacy.clone() } else { modern.clone() },
+                created: SECOND + 1, source: "synth".into(), native_speed: 1.0, ..Default::default()
+            };
+            b.takes = vec![take.clone(), Take { n: 2, created: SECOND, ..take }];
+            b.active = Some(1);
+        }
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        let path = crate::speech::project_path(&p.workspace, &pid);
+        let before = fs::read(&path).unwrap();
+        let check = |book: &SpeechProject, states: [&str; 2]| {
+            let all = keys(&p, book);
+            assert_eq!(keys_checked(&p, book).unwrap(), all);
+            assert_eq!(keys_cached(&p, book), all);
+            assert_eq!(keys_cached(&p, book), all);
+            assert_eq!(keys_cached_in(&p, book, &KeyLru::default()), all);
+            let mut problems = Vec::new();
+            for (b, state) in book.blocks().zip(states) {
+                let key = &all[&b.id];
+                assert_eq!(&block_key(&p, book, b).unwrap(), key);
+                assert_eq!(sp::status_for(book, b, key), state);
+                if state != "ready" {
+                    problems.push(json!({ "block": b.id, "state": state }));
+                }
+            }
+            assert_eq!(export_check(&p, &pid, book), problems);
+            all
+        };
+        let first = &project.chapters[0].blocks[0];
+        let initial = check(&project, ["ready", "ready"]);
+        assert_eq!(initial[&first.id], legacy);
+        assert_eq!(key_for_text(&p, &project, first, &first.text), modern);
+        let reopened = crate::speech::load(&p.workspace, &pid).unwrap();
+        assert_eq!(check(&reopened, ["ready", "ready"]), initial);
+        for change in 0..11 {
+            let mut edited = project.clone();
+            let b = &mut edited.chapters[0].blocks[0];
+            match change {
+                0 => b.active = Some(2),
+                1 => b.takes[0].key.replace_range(..1, "x"),
+                2 => b.takes[0].created = SECOND - 1,
+                3 => b.takes[0].spoken_text = Some("Different.".into()),
+                4 => b.takes[0].voice = "Other".into(),
+                5 => b.takes[0].engine = "higgs:other".into(),
+                6 => b.takes[0].text = "Different.".into(),
+                7 => b.params = Some(tts_host::Params { max_tokens: 512, ..Default::default() }),
+                8 => b.params = Some(tts_host::Params { temperature: 1.0001, ..Default::default() }),
+                9 => b.params = Some(tts_host::Params { top_p: 0.9501, ..Default::default() }),
+                _ => b.text = "Different.".into(),
+            }
+            assert_eq!(check(&edited, ["stale", "ready"])[&first.id],
+                key_for_text(&p, &edited, &edited.chapters[0].blocks[0], &edited.chapters[0].blocks[0].text));
+        }
+        let mut approved = project.clone();
+        let b = &mut approved.chapters[0].blocks[0];
+        b.review = "approved".into();
+        b.approved_take = Some(2);
+        b.active = Some(2);
+        check(&approved, ["ready", "ready"]);
+        replace(SECOND, 200, b"efgh");
+        check(&project, ["ready", "stale"]);
+        replace(SECOND, 0, b"abcd");
+        check(&project, ["ready", "stale"]);
+        replace(SECOND + 2, 0, b"efgh");
+        check(&project, ["stale", "stale"]);
+        check(&approved, ["ready", "stale"]);
+        approved.chapters[0].blocks[0].active = Some(1);
+        check(&approved, ["stale", "stale"]);
+        replace(SECOND, 100, b"abcd");
+        fs::write(&transcript, "Other.").unwrap();
+        check(&project, ["stale", "stale"]);
+        fs::write(&transcript, "Reference.").unwrap();
+        assert_eq!(check(&project, ["ready", "ready"]), initial);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(fs::read(&audio).unwrap(), b"abcd");
+        fs::remove_file(&audio).unwrap();
+        check(&project, ["stale", "stale"]);
+    }
+
+    #[test]
+    fn legacy_references_presets_and_attempt_seeds_use_recorded_evidence() {
+        use crate::engines::supertonic;
+
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let mut project = sp::from_text("Book", "Hello.", "Narrator");
+        let engine = engine_tag(&p, &project, "higgs");
+        let b = &mut project.chapters[0].blocks[0];
+        b.own_ref = Some(sp::OwnRef { file: "own.wav".into(), text: "Sample.".into(), whole: true });
+        let key = sp::indexed_key_v1(&project, &project.chapters[0].blocks[0], "base", &engine, 12.0, "", None);
+        let b = &mut project.chapters[0].blocks[0];
+        b.active = Some(2);
+        b.takes.push(Take {
+            n: 2, text: b.text.clone(), key, engine, voice: "ref:own.wav".into(), seed: 0,
+            temperature: 1.0, top_k: 50, top_p: 0.95, ..Default::default()
+        });
+        let state = |book: &SpeechProject| {
+            let b = &book.chapters[0].blocks[0];
+            let key = block_key(&p, book, b).unwrap();
+            assert_eq!(keys_cached(&p, book)[&b.id], key);
+            sp::status_for(book, b, &key)
+        };
+        assert_eq!(state(&project), "ready");
+        project.chapters[0].blocks[0].own_ref.as_mut().unwrap().whole = false;
+        assert_eq!(state(&project), "stale");
+        project.chapters[0].blocks[0].own_ref.as_mut().unwrap().whole = true;
+        for (mode, seed) in [("inc", tts_host::SEED_RANGE - 1), ("dec", 1)] {
+            project.settings.params.seed_mode = mode.into();
+            project.settings.params.seed = seed;
+            assert_eq!(state(&project), "ready");
+            project.settings.params.seed = 17;
+            assert_eq!(state(&project), "stale");
+        }
+        project.settings.params.seed_mode = "random".into();
+        assert_eq!(state(&project), "ready");
+        project.settings.engine = supertonic::ENGINE.into();
+        project.settings.voice = Some("F1".into());
+        project.chapters[0].blocks[0].own_ref = None;
+        let engine = engine_tag(&p, &project, supertonic::ENGINE);
+        let key = sp::indexed_key_v1(&project, &project.chapters[0].blocks[0], "preset:F1", &engine, 12.0, "", None);
+        let take = &mut project.chapters[0].blocks[0].takes[0];
+        take.voice = "F1".into();
+        take.engine = engine;
+        take.key = key;
+        take.native_speed = 1.0;
+        assert_eq!(state(&project), "ready");
+        project.settings.params.steps += 1;
+        assert_eq!(state(&project), "stale");
+        project.settings.params.steps = supertonic::DEFAULT_STEPS;
+        project.settings.params.speed += 0.0001;
+        assert_eq!(state(&project), "stale");
     }
 
     #[test]

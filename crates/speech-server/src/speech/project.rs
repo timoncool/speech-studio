@@ -19,7 +19,7 @@ pub(crate) use crate::platform::workspace::is_pid;
 
 pub const KIND: &str = "speech";
 /// Поднимать при смене правил текста или синтеза, меняющей звучание уже озвученного.
-const KEY_VERSION: &str = "speech-key-v1";
+const KEY_VERSION: &str = "speech-key-v2";
 
 #[cfg(test)]
 mod approval_tests;
@@ -1017,16 +1017,59 @@ pub(super) fn indexed_key(
     prep: &str,
     source: Option<(&Block, &Take)>,
 ) -> String {
+    use crate::engines::supertonic;
+
+    let own = project.engine_of(b);
+    let p = project.params_of(b);
+    let parameters = if crate::engines::is_cloud(own) {
+        String::new()
+    } else {
+        let seed = match p.seed_mode.as_str() {
+            "random" => "random".to_string(),
+            mode => format!("{mode}:{}", p.seed),
+        };
+        if own == supertonic::ENGINE {
+            format!("{}|{}|{seed}", supertonic::inference_steps(p.steps), p.speed)
+        } else {
+            format!("{}|{}|{}|{}|{seed}|{ref_limit}", p.temperature, p.top_k, p.top_p, p.max_tokens)
+        }
+    };
+    hash_key(project, b, KEY_VERSION, voice_tag, engine, &parameters, prep, source)
+}
+
+pub(super) fn indexed_key_v1(
+    project: &SpeechProject,
+    b: &Block,
+    voice_tag: &str,
+    engine: &str,
+    ref_limit: f64,
+    prep: &str,
+    source: Option<(&Block, &Take)>,
+) -> String {
     let p = project.params_of(b);
     let seed = if p.seed_mode == "fixed" { p.seed.to_string() } else { "random".into() };
+    let parameters = format!("{:.3}|{}|{:.3}|{seed}|{ref_limit:.1}", p.temperature, p.top_k, p.top_p);
+    hash_key(project, b, "speech-key-v1", voice_tag, engine, &parameters, prep, source)
+}
+
+fn hash_key(
+    project: &SpeechProject,
+    b: &Block,
+    version: &str,
+    voice_tag: &str,
+    engine: &str,
+    parameters: &str,
+    prep: &str,
+    source: Option<(&Block, &Take)>,
+) -> String {
     let mut h = blake3::Hasher::new();
     for part in [
-        KEY_VERSION,
+        version,
         b.text.trim(),
         b.direction.trim(),
         voice_tag,
         engine,
-        &format!("{:.3}|{}|{:.3}|{seed}|{ref_limit:.1}", p.temperature, p.top_k, p.top_p),
+        parameters,
         project.lang_of(b),
     ] {
         h.update(part.as_bytes());
@@ -1045,7 +1088,13 @@ pub(super) fn indexed_key(
         h.update(b"\x1f");
     }
     if let (true, Some(a), Some(z)) = (project.settings.timeline, b.start, b.end) {
-        h.update(format!("cue:{a:.3}:{z:.3}:{:.2}:{}\x1f", project.settings.max_stretch, project.settings.lead_into_silence).as_bytes());
+        let settings = &project.settings;
+        let cue = if version == "speech-key-v1" {
+            format!("cue:{a:.3}:{z:.3}:{:.2}:{}\x1f", settings.max_stretch, settings.lead_into_silence)
+        } else {
+            format!("cue:{a}:{z}:{}:{}\x1f", settings.max_stretch, settings.lead_into_silence)
+        };
+        h.update(cue.as_bytes());
     }
     h.finalize().to_hex()[..20].to_string()
 }
@@ -1354,8 +1403,10 @@ mod tests {
         );
         for prep in ["", "dictionary|adapter"] {
             let expected = original_key(project, b, prep, direct);
-            assert_eq!(indexed_key(project, b, "voice", "higgs:q8_0", 12.5, prep, source), expected, "{}", b.id);
-            assert_eq!(synth_key(project, b, "voice", "higgs:q8_0", 12.5, prep), expected, "{}", b.id);
+            assert_eq!(indexed_key_v1(project, b, "voice", "higgs:q8_0", 12.5, prep, source), expected, "{}", b.id);
+            let current = indexed_key(project, b, "voice", "higgs:q8_0", 12.5, prep, source);
+            assert_ne!(current, expected);
+            assert_eq!(synth_key(project, b, "voice", "higgs:q8_0", 12.5, prep), current, "{}", b.id);
         }
     }
 
@@ -1454,7 +1505,7 @@ mod tests {
             assert_eq!(source.unwrap().1.n, n);
             check_continuation(&project, &probe, source);
             let key = |block: &Block, source| indexed_key(&project, block, "voice", "higgs:q8_0", 12.5, "", source);
-            assert_eq!(key(b, None), original_key(&project, b, "", None));
+            assert_eq!(indexed_key_v1(&project, b, "voice", "higgs:q8_0", 12.5, "", None), original_key(&project, b, "", None));
             assert_ne!(key(b, None), key(b, source));
             assert_ne!(key(&probe, source), key(b, source));
             key(b, source)
@@ -1932,6 +1983,83 @@ mod tests {
         b.active = Some(1);
         b.hidden = true;
         assert_eq!(status(&b, "k2"), "skipped");
+    }
+
+    #[test]
+    fn v1_bytes_and_v2_sampling_distinguish_only_effective_inputs() {
+        let mut project = SpeechProject::default();
+        let mut block = Block { text: "  Hello. ".into(), direction: " calm ".into(), ..Default::default() };
+        let key = |project: &SpeechProject, b: &Block| {
+            let engine = project.engine_of(b);
+            let direct = synth_key(project, b, "voice", engine, 12.5, "");
+            assert_eq!(direct, indexed_key(project, b, "voice", engine, 12.5, "", None));
+            direct
+        };
+        let old = |project: &SpeechProject, b: &Block| indexed_key_v1(project, b, "voice", "higgs", 12.5, "", None);
+        let legacy = blake3::hash(b"speech-key-v1\x1fHello.\x1fcalm\x1fvoice\x1fhiggs\x1f1.000|50|0.950|random|12.5\x1fauto\x1f");
+        assert_eq!(old(&project, &block), legacy.to_hex()[..20]);
+        let plain = key(&project, &block);
+        assert_ne!(plain, old(&project, &block));
+        for params in [
+            Params { max_tokens: 512, ..Default::default() },
+            Params { temperature: 1.0001, ..Default::default() },
+            Params { top_p: 0.9501, ..Default::default() },
+        ] {
+            block.params = Some(params);
+            assert_eq!(old(&project, &block), legacy.to_hex()[..20]);
+            assert_ne!(key(&project, &block), plain);
+        }
+        block.params = None;
+        block.pause_ms = Some(700);
+        assert_eq!(key(&project, &block), plain);
+        block.lang = "en".into();
+        assert_ne!(key(&project, &block), plain);
+        block.lang.clear();
+        project.cast_params.insert(String::new(), Params { max_tokens: 256, ..Default::default() });
+        assert_ne!(key(&project, &block), plain);
+        block.params = Some(Params::default());
+        assert_eq!(key(&project, &block), plain);
+        block.params.as_mut().unwrap().max_tokens = 128;
+        assert_ne!(key(&project, &block), plain);
+        project.settings.one_voice = true;
+        assert_eq!(key(&project, &block), plain);
+    }
+
+    #[test]
+    fn local_seed_modes_and_supertonic_request_controls_are_independent() {
+        use crate::engines::supertonic;
+
+        let mut project = SpeechProject::default();
+        let block = Block { text: "Hello.".into(), ..Default::default() };
+        for engine in ["higgs", supertonic::ENGINE, "google"] {
+            project.settings.engine = engine.into();
+            let key = |params: Params| {
+                let b = Block { params: Some(params), ..block.clone() };
+                let direct = synth_key(&project, &b, "base", engine, 12.0, "");
+                assert_eq!(direct, indexed_key(&project, &b, "base", engine, 12.0, "", None));
+                direct
+            };
+            let base = key(Params::default());
+            for params in [
+                Params { steps: supertonic::DEFAULT_STEPS + 1, ..Default::default() },
+                Params { speed: supertonic::DEFAULT_SPEED + 0.0001, ..Default::default() },
+            ] {
+                assert_eq!(key(params) != base, engine == supertonic::ENGINE);
+            }
+            for params in [
+                Params { top_k: 20, ..Default::default() },
+                Params { max_tokens: 512, ..Default::default() },
+            ] {
+                assert_eq!(key(params) != base, engine == "higgs");
+            }
+            let mut modes = std::collections::HashSet::new();
+            for mode in ["fixed", "inc", "dec", "random"] {
+                let seeded = |seed| key(Params { seed_mode: mode.into(), seed, ..Default::default() });
+                modes.insert(seeded(42));
+                assert_eq!(seeded(42) != seeded(43), mode != "random" && engine != "google");
+            }
+            assert_eq!(modes.len(), if engine == "google" { 1 } else { 4 });
+        }
     }
 
     #[test]
