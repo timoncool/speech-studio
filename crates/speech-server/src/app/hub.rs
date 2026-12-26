@@ -384,3 +384,224 @@ mod tests {
         assert_eq!(render, ["tts:higgs-q8_0", "sep:roformer-fv6"]);
     }
 }
+
+#[cfg(test)]
+mod loopback_tests {
+    use super::*;
+    use std::net::SocketAddr;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::time::Duration;
+    use tokio::net::{TcpListener, TcpSocket};
+    use tower::ServiceExt;
+
+    const CASE: &str = "SPEECH_HUB_LOOPBACK_CASE";
+    const TEST: &str = "app::hub::loopback_tests::consent_and_delivery";
+
+    #[tokio::test]
+    async fn consent_and_delivery() {
+        if let Some(case) = std::env::var_os(CASE) {
+            let case = case.to_str().unwrap();
+            assert!(matches!(case, "ordinary" | "dnt" | "off"));
+            let root = std::env::current_dir().unwrap();
+            assert_eq!(std::env::var_os("TIMONCOOL_SHARED_DIR").as_deref(), Some(root.as_os_str()));
+            assert!(std::env::var_os("STUDIO_HUB_URL").is_none());
+            let (before, total) = run_case(&root.join("speech"), case != "ordinary").await;
+            std::fs::write(root.join("result"), format!("{case} {before} {total}")).unwrap();
+            return;
+        }
+
+        for (case, expected) in [("ordinary", 1), ("dnt", 0), ("off", 0)] {
+            let root = tempfile::tempdir().unwrap();
+            let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
+            child.args(["--exact", TEST, "--format", "pretty", "--color", "never"])
+                .current_dir(root.path())
+                .env(CASE, case)
+                .env("TIMONCOOL_SHARED_DIR", root.path())
+                .env_remove("STUDIO_HUB_URL")
+                .env_remove("DO_NOT_TRACK")
+                .env_remove("STUDIO_TELEMETRY")
+                .kill_on_drop(true);
+            if case == "dnt" {
+                child.env("DO_NOT_TRACK", "1");
+            } else if case == "off" {
+                child.env("STUDIO_TELEMETRY", "0");
+            }
+            let output = tokio::time::timeout(Duration::from_secs(30), child.output()).await.unwrap().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{case}: {}", output.status);
+            assert!(stdout.lines().any(|line| line == format!("test {TEST} ... ok")), "{case}");
+            assert!(stdout.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"), "{case}");
+            let result = std::fs::read_to_string(root.path().join("result")).unwrap();
+            assert_eq!(result, format!("{case} 0 {expected}"));
+        }
+    }
+
+    fn open(root: &Path, address: SocketAddr) -> Arc<StudioHub> {
+        assert!(address.ip().is_loopback() && address.port() != 0);
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(3))
+            .build().unwrap();
+        let hub = studio_hub_client::Hub::new(studio_hub_client::HubConfig {
+            app: "speech".into(),
+            version: "1.2.3".into(),
+            data_dir: root.to_owned(),
+            http,
+            os_label: "test os".into(),
+            gpu: studio_hub_client::Gpu {
+                vendor: "none".into(), vram_gb: "?".into(), backend: "cpu".into(),
+                compute: None, active: None,
+            },
+            ui_lang: "en".into(),
+            urls: vec![format!("http://{address}")],
+        }).unwrap();
+        StudioHub::open(hub, root)
+    }
+
+    async fn request(controller: &Arc<StudioHub>, path: &str, body: Option<Value>, status: StatusCode) -> Value {
+        let mut request = Request::builder().uri(path);
+        let body = match body {
+            None => Body::empty(),
+            Some(data) => {
+                request = request.method(Method::POST).header(header::CONTENT_TYPE, "application/json");
+                Body::from(data.to_string())
+            }
+        };
+        let response = controller.router::<()>().oneshot(request.body(body).unwrap()).await.unwrap();
+        assert_eq!(response.status(), status, "{path}");
+        serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap()).unwrap()
+    }
+
+    async fn choose(controller: &Arc<StudioHub>, telemetry: bool, news: bool) {
+        let choice = json!({"telemetry": telemetry, "news": news});
+        request(controller, "/v1/hub/privacy", Some(choice), StatusCode::OK).await;
+    }
+
+    async fn check_state(controller: &Arc<StudioHub>, disabled: bool, telemetry: bool, news: bool, session: u32) {
+        let state = request(controller, "/v1/hub/state", None, StatusCode::OK).await;
+        assert_eq!(state["session"], session);
+        assert_eq!(state["news"]["enabled"], news);
+        let stats = &state["telemetry"];
+        assert_eq!(stats["disabledByEnv"], disabled);
+        assert_eq!(stats["enabled"], telemetry);
+        assert_eq!(controller.exit_permit().is_some(), telemetry);
+        assert_eq!(controller.hub.telemetry_on(), telemetry);
+        let install = stats.get("install").unwrap();
+        if telemetry {
+            assert!(install.is_string());
+        } else {
+            assert!(install.is_null());
+            controller.hub.count("before_consent", 1);
+            request(controller, "/v1/hub/flush", Some(json!({})), StatusCode::FORBIDDEN).await;
+        }
+    }
+
+    fn check_days(root: &Path, dirty: Option<bool>) {
+        let state: Value = serde_json::from_slice(&std::fs::read(root.join("studio-hub.json")).unwrap()).unwrap();
+        let days = state["days"].as_object().unwrap();
+        match dirty {
+            None => assert!(days.is_empty()),
+            Some(expected) => {
+                assert_eq!(days.len(), 1);
+                let day = days.values().next().unwrap();
+                assert_eq!(day["dirty"], expected);
+                assert_eq!(day["counts"]["synth_done"], 3);
+            }
+        }
+    }
+
+    async fn valid_report(request: Request, address: SocketAddr) -> bool {
+        if request.method() != Method::POST || request.uri() != "/v1/report"
+            || request.headers().get(header::HOST).and_then(|host| host.to_str().ok()) != Some(address.to_string().as_str())
+        {
+            return false;
+        }
+        let Ok(bytes) = to_bytes(request.into_body(), 65536).await else { return false };
+        let Ok(raw) = std::str::from_utf8(&bytes) else { return false };
+        let Ok(report) = serde_json::from_slice::<Value>(&bytes) else { return false };
+        report["schema"] == 1 && report["app"] == "speech"
+            && report["install"].is_string()
+            && report.get("machine").is_none_or(Value::is_string)
+            && report["counts"]["synth_done"] == 3 && report["counts"]["setup_failed"] == 1
+            && report["counts"].get("before_consent").is_none()
+            && report["failures"] == json!([{"kind":"setup", "reason":"network <url>", "count":1}])
+            && !["private.invalid", "SecretPath", "PrivateText", "TestKey", "https://"].iter().any(|s| raw.contains(s))
+    }
+
+    async fn observe(listener: TcpListener, scenario: impl AsyncFnOnce(&AtomicUsize)) -> usize {
+        let address = listener.local_addr().unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let valid = Arc::new(AtomicUsize::new(0));
+        let received = requests.clone();
+        let accepted = valid.clone();
+        let app = axum::Router::new().fallback(move |request: Request| {
+            received.fetch_add(1, SeqCst);
+            let accepted = accepted.clone();
+            async move {
+                if !valid_report(request, address).await {
+                    return StatusCode::BAD_REQUEST;
+                }
+                accepted.fetch_add(1, SeqCst);
+                StatusCode::NO_CONTENT
+            }
+        });
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let server = axum::serve(listener, app).with_graceful_shutdown(async { stopped.await.unwrap() });
+        tokio::join!(async { server.await.unwrap() }, async {
+            scenario(&requests).await;
+            stop.send(()).unwrap();
+        });
+        let total = requests.load(SeqCst);
+        assert_eq!(valid.load(SeqCst), total, "unexpected request or unsanitized report");
+        total
+    }
+
+    async fn run_case(root: &Path, disabled: bool) -> (usize, usize) {
+        std::fs::create_dir(root).unwrap();
+        let legacy = json!({"acknowledged":true, "telemetry":true, "sessions":4, "seen":{}, "days":{}});
+        std::fs::write(root.join("studio-hub.json"), legacy.to_string()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let before = observe(listener, async |requests| {
+            let controller = open(root, address);
+            check_state(&controller, disabled, false, false, 5).await;
+            choose(&controller, false, true).await;
+            check_state(&controller, disabled, false, true, 5).await;
+            check_days(root, None);
+            assert_eq!(requests.load(SeqCst), 0);
+            choose(&controller, true, disabled).await;
+            if disabled {
+                check_state(&controller, true, false, true, 5).await;
+                check_days(root, None);
+            }
+        }).await;
+        assert_eq!(before, 0);
+        if disabled {
+            return (before, before);
+        }
+
+        // Keep the same port reserved during the failed flush and the retry.
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let controller = open(root, socket.local_addr().unwrap());
+        check_state(&controller, false, true, false, 6).await;
+        request(&controller, "/v1/hub/refresh", Some(json!({})), StatusCode::FORBIDDEN).await;
+        controller.hub.count("synth_done", 3);
+        controller.hub.setup_failed("network https://private.invalid/SecretPath?text=PrivateText&key=TestKey");
+        request(&controller, "/v1/hub/flush", Some(json!({})), StatusCode::OK).await;
+        check_days(root, Some(true));
+        let total = observe(socket.listen(8).unwrap(), async |requests| {
+            for _ in 0..2 {
+                request(&controller, "/v1/hub/flush", Some(json!({})), StatusCode::OK).await;
+                assert_eq!(requests.load(SeqCst), 1);
+                check_days(root, Some(false));
+            }
+            choose(&controller, false, false).await;
+            check_state(&controller, false, false, false, 6).await;
+            check_days(root, None);
+        }).await;
+        assert_eq!(total, 1);
+        (before, total)
+    }
+}
