@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Languages, Loader2, Save, X } from "lucide-react";
 import samples from "../../data/voiceTransferSamples.json";
@@ -24,7 +24,13 @@ function suggestedName(voice: string, lang: TransferLanguage) {
   return `${base} ${lang.toUpperCase()}`;
 }
 
-export default function VoiceTransfer({ source, onClose, onKept }: { source: VoiceEntry; onClose: () => void; onKept: (name: string) => void }) {
+type Props = { source: VoiceEntry; onClose: () => void; onKept: (name: string) => void };
+
+export default function VoiceTransfer(props: Props) {
+  return <TransferSession key={transferKey(props.source)} {...props} />;
+}
+
+function TransferSession({ source, onClose, onKept }: Props) {
   const { t, i18n } = useTranslation();
   const label = voiceLabel(source);
   const display = new Intl.DisplayNames([i18n.resolvedLanguage ?? i18n.language], { type: "language" });
@@ -42,6 +48,18 @@ export default function VoiceTransfer({ source, onClose, onKept }: { source: Voi
   const [stopping, setStopping] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState<{ detail: string; missingModel?: boolean } | null>(null);
+  const active = useRef(true);
+  const ownedJob = useRef<string | null>(null);
+  const cancelAbandonedJob = (id: string) => {
+    void api.cancelJob(id).catch((e: unknown) => console.warn("[voice transfer] cancellation failed:", errorText(e)));
+  };
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+      if (ownedJob.current) cancelAbandonedJob(ownedJob.current);
+    };
+  }, []);
   // Do not close this draft or the library underneath it when dismissing a native select.
   useEscapeLayer(() => {});
   useLayoutEffect(() => {
@@ -65,18 +83,26 @@ export default function VoiceTransfer({ source, onClose, onKept }: { source: Voi
     const jobLabel = t("jobs.kind.voice_transfer");
     try {
       const { job_id } = await api.voiceTransfer(source.name, lang, text.trim());
+      if (!active.current) {
+        cancelAbandonedJob(job_id);
+        return;
+      }
+      ownedJob.current = job_id;
       setJobId(job_id);
-      useStore.getState().setProgress(kind, "", null);
+      useStore.getState().setProgress(kind, "", null, job_id);
       const result = (await api.watchJob(job_id, (event) => {
+        if (!active.current) return;
         if (event.type === "progress" || event.type === "running" || event.type === "queued") {
-          useStore.getState().setProgress(event.stage || kind, event.msg || "", event.pct ?? null);
+          useStore.getState().setProgress(event.stage || kind, event.msg || "", event.pct ?? null, job_id);
           if (event.msg) setStatus(event.msg);
         }
       })) as { id: string };
-      useStore.getState().setProgress("done", t("bridge.jobDone", { kind: jobLabel }), null);
+      if (!active.current) return;
+      useStore.getState().setProgress("done", t("bridge.jobDone", { kind: jobLabel }), null, job_id);
       playSfx("success");
       setPreview(result.id);
     } catch (e) {
+      if (!active.current) return;
       if (e instanceof JobCancelledError) {
         const cancelled = t("jobs.cancelledKind", { kind: jobLabel });
         useStore.getState().setProgress("done", cancelled, null);
@@ -89,9 +115,12 @@ export default function VoiceTransfer({ source, onClose, onKept }: { source: Voi
         setError({ detail: errorText(e), missingModel: e instanceof ApiError && e.code === "transfer_model_missing" });
       }
     } finally {
-      setJobId(null);
-      setStopping(false);
-      setBusy(null);
+      ownedJob.current = null;
+      if (active.current) {
+        setJobId(null);
+        setStopping(false);
+        setBusy(null);
+      }
     }
   };
 
@@ -112,8 +141,10 @@ export default function VoiceTransfer({ source, onClose, onKept }: { source: Voi
     setError(null);
     try {
       const { voice } = await api.voiceTransferKeep(preview, name.trim());
-      dropTransferDraft(sourceKey);
-      onKept(voice.name);
+      if (active.current) {
+        dropTransferDraft(sourceKey);
+        onKept(voice.name);
+      }
     } catch (e) {
       setError({ detail: errorText(e) });
     } finally {

@@ -197,7 +197,7 @@ fn select_with_recognition(
     crate::audio::media::to_16k_mono(&input, &wav)?;
     let (samples, sr) = crate::audio::wavio::read_mono_f32(&wav)?;
     let max_len = crate::speech::ref_limit(&p.models_root);
-    let mut ranked: Vec<_> = ref_pick::bounded_candidates(&words, &samples, sr, (max_len * 0.4).min(5.0), max_len, 5)
+    let mut ranked: Vec<_> = ref_pick::bounded_candidates(&words, &samples, (sr, crate::audio::media::audio_rate(&input)?), (max_len * 0.4).min(5.0), max_len, 5)
         .into_iter().map(|piece| {
             let timed = words.iter().filter(|word| word.start >= piece.start && word.end <= piece.end && word.end > word.start && !word.word.trim().is_empty())
                 .map(|word| Word { word: word.word.clone(), start: word.start - piece.start, end: word.end - piece.start });
