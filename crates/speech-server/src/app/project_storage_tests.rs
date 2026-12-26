@@ -397,6 +397,105 @@ async fn successful_saves_publish_once_with_actor_revision_and_persisted_content
 }
 
 #[tokio::test]
+async fn reopening_and_renaming_preserves_project_identity_and_rejects_stale_writes() {
+    use crate::{listening, speech};
+
+    for kind in [Kind::Speech, Kind::Listening] {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path();
+        let id = pid();
+        let other = pid();
+        assert_ne!(id, other);
+        assert_saved_at(ws, &other, 0, || kind.save(ws, &other, "Сосед", true)).await;
+        let other_dir = ws.join(&other);
+        let untouched = contents(&other_dir);
+        let mut other_events = events::subscribe();
+
+        let dir = ws.join(&id);
+        match kind {
+            Kind::Speech => {
+                let original = speech::from_text("Книга", "Рассвет.", "Анна");
+                let chapter = &original.chapters[0];
+                let block = &chapter.blocks[0];
+                assert!(!chapter.id.is_empty() && !block.id.is_empty());
+                assert_saved_at(ws, &id, 0, || speech::save(ws, &id, &original)).await;
+
+                let mut edited = speech::load(ws, &id).unwrap();
+                assert_eq!(edited.name, "Книга");
+                edited.name = "Новое издание".into();
+                assert_saved_at(ws, &id, 1, || speech::save(ws, &id, &edited)).await;
+
+                let reopened = speech::load(ws, &id).unwrap();
+                assert_eq!(reopened.name, "Новое издание");
+                assert_eq!(reopened.chapters[0].id, chapter.id);
+                assert_eq!(reopened.chapters[0].blocks[0].id, block.id);
+                assert_eq!(reopened.chapters[0].blocks[0].text, "Рассвет.");
+                assert_conflict_at(ws, &id, 1, || speech::save(ws, &id, &original)).await;
+            }
+            Kind::Listening => {
+                let mut original = listening::ListenProject::new("Запись", "interview.wav", "recording");
+                original.lines.push(listening::Line {
+                    id: pid(),
+                    start: 0.25,
+                    end: 1.75,
+                    text: "Доброе утро.".into(),
+                    ..Default::default()
+                });
+                assert_saved_at(ws, &id, 0, || listening::save(ws, &id, &original)).await;
+
+                let mut edited = listening::load(ws, &id).unwrap();
+                assert_eq!(edited.name, "Запись");
+                edited.name = "Интервью".into();
+                assert_saved_at(ws, &id, 1, || listening::save(ws, &id, &edited)).await;
+
+                let reopened = listening::load(ws, &id).unwrap();
+                assert_eq!(reopened.name, "Интервью");
+                assert_eq!(reopened.source, "interview.wav");
+                assert_eq!(reopened.lines, original.lines);
+                assert_conflict_at(ws, &id, 1, || listening::save(ws, &id, &original)).await;
+            }
+        }
+        assert_conflict_at(ws, &id, 0, || kind.save(ws, &id, "Замена", true)).await;
+        assert_eq!(revisions::revision_at(&dir).unwrap(), 2);
+        assert_eq!(fs::read(dir.join(".project.rev")).unwrap(), b"2");
+        assert_eq!(contents(&other_dir), untouched);
+        assert_eq!(revisions::revision_at(&other_dir).unwrap(), 1);
+        assert!(changes(&mut other_events, &other).is_empty());
+    }
+}
+
+async fn assert_saved_at(ws: &Path, id: &str, base: u64, save: impl FnOnce() -> Result<(), String>) {
+    let mut rx = events::subscribe();
+    let request = RequestContext::new("window:reopen".into(), Some(base));
+    let outcome = request.outcome();
+    request.run(async { save() }).await.unwrap();
+    let rev = base + 1;
+    assert_eq!(outcome.saved_revision(), Some(rev));
+    assert!(!outcome.conflicted());
+    assert_eq!(changes(&mut rx, id), [
+        json!({"changed":"project", "pid":id, "rev":rev, "by":"window:reopen", "job":false})
+    ]);
+    let dir = ws.join(id);
+    assert_eq!(revisions::revision_at(&dir).unwrap(), rev);
+    assert_eq!(fs::read_to_string(dir.join(".project.rev")).unwrap(), rev.to_string());
+    assert!(!dir.join("save.pending").try_exists().unwrap());
+}
+
+async fn assert_conflict_at(ws: &Path, id: &str, base: u64, save: impl FnOnce() -> Result<(), String>) {
+    let dir = ws.join(id);
+    let before = contents(&dir);
+    let mut rx = events::subscribe();
+    let request = RequestContext::new("window:reopen".into(), Some(base));
+    let outcome = request.outcome();
+    let error = request.run(async { save() }).await.unwrap_err();
+    assert!(error.starts_with(revisions::PROJECT_CHANGED), "{error}");
+    assert!(outcome.conflicted());
+    assert_eq!(outcome.saved_revision(), None);
+    assert!(changes(&mut rx, id).is_empty());
+    assert_eq!(contents(&dir), before);
+}
+
+#[tokio::test]
 async fn revision_conflicts_keep_the_saved_bytes_and_emit_no_second_change() {
     let root = tempfile::tempdir().unwrap();
     for kind in [Kind::Speech, Kind::Listening] {
