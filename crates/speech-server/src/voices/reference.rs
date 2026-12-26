@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use super::{library, ref_pick};
 
-const CJK_CACHE_EPOCH: &str = "cjk-sentence-end-v3";
+const CJK_CACHE_EPOCH: &str = "cjk-sentence-end-v4";
 
 fn cache_tag(key: &str) -> String {
     blake3::hash(key.as_bytes()).to_hex()[..16].to_string()
@@ -90,7 +90,7 @@ pub(crate) fn prepare_reference(voices: &Path, name: &str, limit: f64, take: u32
         let pieces = ref_pick::candidates(
             words,
             &samples,
-            sr,
+            (sr, crate::audio::media::audio_rate(&audio)?),
             (limit * 0.4).min(5.0),
             limit,
             if lib.card.rotate { 4 } else { 1 },

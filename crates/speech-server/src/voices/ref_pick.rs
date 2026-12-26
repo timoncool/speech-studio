@@ -38,7 +38,7 @@ fn cjk_sentence_end(text: &str) -> bool {
     text.trim_end().trim_end_matches(['”', '’', '»', '」', '』', '）', '】', '"']).ends_with(['。', '！', '？', '；', '：', '｡', '．'])
 }
 
-pub(super) fn cjk_timed_reference(words: &[Word]) -> bool {
+pub(crate) fn cjk_timed_reference(words: &[Word]) -> bool {
     words.iter().any(|w| cjk_sentence_end(&w.word))
 }
 
@@ -85,7 +85,7 @@ pub(super) fn whole_words_in(words: &[Word], total: f64, start: f64, end: f64) -
     (!inside.is_empty()).then_some(inside)
 }
 
-pub(super) fn measured_words(words: &[Word], total: f64, start: f64, end: f64, wav: &std::path::Path, source_rate: u32) -> Result<Vec<Word>, String> {
+pub(crate) fn measured_words(words: &[Word], total: f64, start: f64, end: f64, wav: &std::path::Path, source_rate: u32) -> Result<Vec<Word>, String> {
     let error = || t!("voice-ref-incomplete-timed-window");
     let requested = whole_words_in(words, total, start, end).ok_or_else(error)?;
     let reader = hound::WavReader::open(wav).map_err(|_| error())?;
@@ -135,16 +135,16 @@ fn clipping(samples: &[f32], sr: u32, start: f64, end: f64) -> f64 {
 }
 
 /// Куски рефа длиной от `min_len` до `max_len` секунд, лучший первым, не больше `limit`, без сильных перекрытий.
-pub fn candidates(words: &[Word], samples: &[f32], sr: u32, min_len: f64, max_len: f64, limit: usize) -> Vec<Candidate> {
-    find_candidates(words, samples, sr, min_len, max_len, limit, false)
+pub fn candidates(words: &[Word], samples: &[f32], rates: (u32, u32), min_len: f64, max_len: f64, limit: usize) -> Vec<Candidate> {
+    find_candidates(words, samples, rates, min_len, max_len, limit, false)
 }
 
-pub(super) fn bounded_candidates(words: &[Word], samples: &[f32], sr: u32, min_len: f64, max_len: f64, limit: usize) -> Vec<Candidate> {
-    find_candidates(words, samples, sr, min_len, max_len, limit, true)
+pub(super) fn bounded_candidates(words: &[Word], samples: &[f32], rates: (u32, u32), min_len: f64, max_len: f64, limit: usize) -> Vec<Candidate> {
+    find_candidates(words, samples, rates, min_len, max_len, limit, true)
 }
 
-fn find_candidates(words: &[Word], samples: &[f32], sr: u32, min_len: f64, max_len: f64, limit: usize, bound_padding: bool) -> Vec<Candidate> {
-    if sr == 0 || limit == 0 {
+fn find_candidates(words: &[Word], samples: &[f32], (sr, native_rate): (u32, u32), min_len: f64, max_len: f64, limit: usize, bound_padding: bool) -> Vec<Candidate> {
+    if sr == 0 || native_rate == 0 || limit == 0 {
         return Vec::new();
     }
     let total = samples.len() as f64 / sr as f64;
@@ -157,8 +157,17 @@ fn find_candidates(words: &[Word], samples: &[f32], sr: u32, min_len: f64, max_l
     words.sort_by(|a, b| a.start.total_cmp(&b.start));
     let n = words.len();
     let mut max_end = 0.0_f64;
+    let mut terminal = false;
+    let mut terminals = Vec::with_capacity(n);
     let ends: Vec<f64> = words.iter().map(|w| {
-        max_end = if cjk { max_end.max(w.end) } else { w.end };
+        let is_terminal = w.word.trim_end().ends_with(['.', '!', '?', ':', ';', '…']) || cjk_sentence_end(&w.word);
+        if !cjk || w.end > max_end {
+            max_end = w.end;
+            terminal = is_terminal;
+        } else if w.end == max_end {
+            terminal |= is_terminal;
+        }
+        terminals.push(terminal);
         max_end
     }).collect();
     let gap_before = |i: usize| if i == 0 { words[0].start } else { (words[i].start - ends[i - 1]).max(0.0) };
@@ -167,19 +176,9 @@ fn find_candidates(words: &[Word], samples: &[f32], sr: u32, min_len: f64, max_l
         if cjk && words.get(j + 1).is_some_and(|next| next.start < ends[j]) {
             return false;
         }
-        let text = words[j].word.trim_end();
-        j + 1 == n || gap_after(j) >= BOUNDARY_GAP
-            || text.ends_with(['.', '!', '?', '…', ';', ':'])
-            || cjk_sentence_end(text)
+        j + 1 == n || gap_after(j) >= BOUNDARY_GAP || terminals[j]
     };
-    let mut all = Vec::new();
-    for i in (0..n).filter(|&i| i == 0 || boundary_after(i - 1)) {
-        let best_end = (i..n)
-            .filter(|&j| boundary_after(j))
-            .take_while(|&j| ends[j] - words[i].start <= max_len)
-            .filter(|&j| ends[j] - words[i].start >= min_len)
-            .last();
-        let Some(j) = best_end else { continue };
+    let window = |i: usize, j: usize| -> Option<(f64, f64)> {
         let spoken_start = words[i].start;
         let spoken_end = ends[j];
         let padding = if bound_padding || cjk { (max_len - (spoken_end - spoken_start)).max(0.0) } else { f64::INFINITY };
@@ -190,7 +189,7 @@ fn find_candidates(words: &[Word], samples: &[f32], sr: u32, min_len: f64, max_l
         // Never solve a floating-point padding overrun by shortening spoken audio.
         let (start, end) = if (cjk || bound_padding) && end - start > max_len { (spoken_start, spoken_end) } else { (start, end) };
         let (start, end) = if cjk {
-            let rate = f64::from(sr);
+            let rate = f64::from(native_rate);
             let floor = |value: f64| ((value * rate + TIME_EPS).floor()) / rate;
             let ceil = |value: f64| ((value * rate - TIME_EPS).ceil()) / rate;
             let before = if i == 0 { 0.0 } else { ends[i - 1] };
@@ -202,11 +201,22 @@ fn find_candidates(words: &[Word], samples: &[f32], sr: u32, min_len: f64, max_l
                 z = ceil(spoken_end).min(floor(after));
             }
             if a > spoken_start + TIME_EPS || z < spoken_end - TIME_EPS || z - a > max_len + TIME_EPS || z <= a {
-                continue;
+                return None;
             }
             (a, z)
         } else { (start, end) };
-        let max_pause = (i + 1..=j).map(|k| (words[k].start - words[k - 1].end).max(0.0)).fold(0.0, f64::max);
+        Some((start, end))
+    };
+    let mut all = Vec::new();
+    for i in (0..n).filter(|&i| i == 0 || boundary_after(i - 1)) {
+        let best = (i..n)
+            .filter(|&j| boundary_after(j))
+            .take_while(|&j| ends[j] - words[i].start <= max_len)
+            .filter(|&j| ends[j] - words[i].start >= min_len)
+            .filter_map(|j| window(i, j).map(|(start, end)| (j, start, end)))
+            .last();
+        let Some((j, start, end)) = best else { continue };
+        let max_pause = (i + 1..=j).map(|k| (words[k].start - ends[k - 1]).max(0.0)).fold(0.0, f64::max);
         let snr = snr_db(samples, sr, start, end);
         let clip = clipping(samples, sr, start, end);
         let duration = end - start;
@@ -262,6 +272,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn native_pcm_grid_tries_an_earlier_complete_window() {
+        let words = [
+            w("甲。", 0.2000625, 6.0),
+            w("乙。", 6.08, 12.2000625),
+        ];
+        let samples = vec![0.1; 13 * 16_000];
+        for pick in [candidates, bounded_candidates] {
+            let found = pick(&words, &samples, (16_000, 24_000), 4.8, 12.0, 5);
+            assert_eq!(found.len(), 2);
+            for candidate in found {
+                assert!(candidate.duration <= 12.0 + TIME_EPS);
+                for edge in [candidate.start, candidate.end] {
+                    assert!((edge * 24_000.0 - (edge * 24_000.0).round()).abs() < TIME_EPS);
+                }
+                assert_eq!(whole_words_in(&words, 13.0, candidate.start, candidate.end).unwrap().len(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn nested_unit_does_not_own_the_component_terminal() {
+        let samples = vec![0.1; 15_000];
+        let words = [
+            w("甲。", 0.2, 7.0),
+            w("乙", 5.0, 6.0),
+            w("丙。", 7.08, 14.0),
+        ];
+        assert_eq!(candidates(&words, &samples, (1000, 1000), 4.8, 12.0, 5).len(), 2);
+        let words = [
+            w("甲", 0.2, 7.0),
+            w("乙。", 5.0, 6.0),
+            w("丙。", 7.08, 14.0),
+        ];
+        assert!(candidates(&words, &samples, (1000, 1000), 4.8, 12.0, 5).is_empty());
+    }
+
+    #[test]
     fn mandarin_clause_timing_preserves_whole_units_with_short_gaps() {
         // Synthetic strings and timings only; the captured shape is four coarse units
         // with 80-ms gaps, two comma endings and two ideographic full stops.
@@ -273,8 +320,8 @@ mod tests {
         ];
         let sr = 16_000;
         let samples = vec![0.1; 287_138];
-        let legacy = candidates(&words, &samples, sr, 4.8, 12.0, 5);
-        let bounded = bounded_candidates(&words, &samples, sr, 4.8, 12.0, 5);
+        let legacy = candidates(&words, &samples, (sr, sr), 4.8, 12.0, 5);
+        let bounded = bounded_candidates(&words, &samples, (sr, sr), 4.8, 12.0, 5);
         for found in [legacy, bounded] {
             assert_eq!(found.len(), 2);
             assert!(found.iter().all(|c| c.duration >= 4.8 && c.duration <= 12.0));
@@ -296,7 +343,7 @@ mod tests {
         let samples = vec![0.1; 14_000];
         let pick = |left: &str, right_start: f64| {
             let words = [w(left, 0.2, 6.0), w("下一段", right_start, 13.5)];
-            bounded_candidates(&words, &samples, sr, 4.8, 12.0, 5)
+            bounded_candidates(&words, &samples, (sr, sr), 4.8, 12.0, 5)
         };
         for terminal in ['。', '！', '？', '；', '：', '｡', '．', '.', '!', '?', '…', ';', ':'] {
             let left = format!("前一段{terminal}  ");
@@ -320,8 +367,8 @@ mod tests {
             // while a previous whole timed unit is still speaking.
             [w("长句", 0.2, 13.0), w("内句", 5.0, 6.0), w("后句。", 7.0, 13.5)],
         ] {
-            assert!(candidates(&words, &samples, sr, 4.8, 12.0, 5).is_empty());
-            assert!(bounded_candidates(&words, &samples, sr, 4.8, 12.0, 5).is_empty());
+            assert!(candidates(&words, &samples, (sr, sr), 4.8, 12.0, 5).is_empty());
+            assert!(bounded_candidates(&words, &samples, (sr, sr), 4.8, 12.0, 5).is_empty());
         }
     }
 
@@ -329,7 +376,7 @@ mod tests {
     fn nested_units_leave_a_safe_suffix_start_after_their_maximum_end() {
         let words = [w("长句。", 0.2, 6.0), w("内句", 1.0, 2.0), w("后句。", 6.2, 13.5)];
         for pick in [candidates, bounded_candidates] {
-            let found = pick(&words, &vec![0.1; 14_000], 1000, 4.8, 12.0, 5);
+            let found = pick(&words, &vec![0.1; 14_000], (1000, 1000), 4.8, 12.0, 5);
             assert!(found.iter().any(|c| c.text == "后句。" && c.start >= 6.0));
             assert!(found.iter().all(|c| whole_words_in(&words, 14.0, c.start, c.end).is_some()));
         }
@@ -341,12 +388,12 @@ mod tests {
         let samples = vec![0.1; 14_000];
         for invalid in [w("夹层", 5.9, 14.01), w("夹层", f64::NAN, 9.0), w("夹层", 9.0, 5.9)] {
             let words = [w("一句。", 0.2, 6.0), invalid, w("后句", 6.08, 13.5)];
-            assert!(candidates(&words, &samples, sr, 4.8, 12.0, 5).is_empty());
-            assert!(bounded_candidates(&words, &samples, sr, 4.8, 12.0, 5).is_empty());
+            assert!(candidates(&words, &samples, (sr, sr), 4.8, 12.0, 5).is_empty());
+            assert!(bounded_candidates(&words, &samples, (sr, sr), 4.8, 12.0, 5).is_empty());
             assert!(whole_words_in(&words, 14.0, 0.1, 6.01).is_none());
         }
         let words = [w("First.", 0.2, 6.0), w("Old invalid", 5.9, 14.01), w("Last", 6.08, 13.5)];
-        assert_eq!(candidates(&words, &samples, sr, 4.8, 12.0, 5).len(), 2);
+        assert_eq!(candidates(&words, &samples, (sr, sr), 4.8, 12.0, 5).len(), 2);
     }
 
     #[test]
@@ -367,18 +414,18 @@ mod tests {
         let right = w("下一句。", 12.29, 18.5);
         let words = [w("第一句。", 0.2, 12.2), right.clone()];
         for pick in [candidates, bounded_candidates] {
-            let at_limit = pick(&words, &samples, sr, 4.8, 12.0, 5);
+            let at_limit = pick(&words, &samples, (sr, sr), 4.8, 12.0, 5);
             let longest = at_limit.iter().find(|c| c.text == "第一句。").unwrap();
             assert_eq!((longest.start, longest.end, longest.duration), (0.2, 12.2, 12.0));
             assert!(at_limit.iter().all(|c| c.duration <= 12.0));
             let over_limit = [w("第一句。", 0.2, 12.21), right.clone()];
-            let found = pick(&over_limit, &samples, sr, 4.8, 12.0, 5);
+            let found = pick(&over_limit, &samples, (sr, sr), 4.8, 12.0, 5);
             assert_eq!(found.len(), 1);
             assert_eq!(found[0].text, "下一句。");
         }
         // Keep the historical Latin runtime padding policy, not the CJK policy.
         let latin = [w("First.", 0.2, 12.2), w("Second.", 12.29, 18.5)];
-        let found = candidates(&latin, &samples, sr, 4.8, 12.0, 5);
+        let found = candidates(&latin, &samples, (sr, sr), 4.8, 12.0, 5);
         assert!(found.iter().any(|c| c.text == "First." && c.duration > 12.0));
     }
 
@@ -408,7 +455,7 @@ mod tests {
         words.extend(sentence(12.5, 10));
         let sr = 16_000;
         let x = audio(&words, 18.0, sr, 0.001);
-        let c = candidates(&words, &x, sr, 4.0, 12.0, 5);
+        let c = candidates(&words, &x, (sr, sr), 4.0, 12.0, 5);
         assert!(!c.is_empty());
         for k in &c {
             assert!(k.duration <= 12.0 + 0.4, "{k:?}");
@@ -416,7 +463,7 @@ mod tests {
         }
         assert!(c[0].duration > 9.0, "the best fills the limit: {:?}", c[0]);
         assert!(c[0].text.starts_with("w0"));
-        let bounded = bounded_candidates(&words, &x, sr, 4.0, 12.0, 5);
+        let bounded = bounded_candidates(&words, &x, (sr, sr), 4.0, 12.0, 5);
         assert!(bounded.iter().all(|piece| piece.duration <= 12.0 + 1e-9));
     }
 
@@ -428,7 +475,7 @@ mod tests {
         for v in x.iter_mut().step_by(50) {
             *v = 1.0;
         }
-        let c = candidates(&words, &x, sr, 4.0, 12.0, 3);
+        let c = candidates(&words, &x, (sr, sr), 4.0, 12.0, 3);
         assert!(c[0].issues.contains(&"noisy") && c[0].issues.contains(&"clipped"), "{:?}", c[0]);
     }
 
@@ -438,7 +485,7 @@ mod tests {
         words.extend(sentence(4.5, 6));
         let sr = 16_000;
         let x = audio(&words, 8.0, sr, 0.001);
-        let c = candidates(&words, &x, sr, 3.0, 12.0, 3);
+        let c = candidates(&words, &x, (sr, sr), 3.0, 12.0, 3);
         let whole = c.iter().find(|k| k.duration > 6.0).expect("the window across the pause");
         assert!(whole.issues.contains(&"long_pause") && whole.max_pause > 1.0);
     }
@@ -447,8 +494,8 @@ mod tests {
     fn nothing_fits_when_the_speech_is_shorter_than_the_minimum() {
         let words = sentence(0.2, 3);
         let x = audio(&words, 2.0, 16_000, 0.001);
-        assert!(candidates(&words, &x, 16_000, 4.0, 12.0, 3).is_empty());
-        assert!(candidates(&[], &x, 16_000, 4.0, 12.0, 3).is_empty());
+        assert!(candidates(&words, &x, (16_000, 16_000), 4.0, 12.0, 3).is_empty());
+        assert!(candidates(&[], &x, (16_000, 16_000), 4.0, 12.0, 3).is_empty());
     }
 
     #[test]
@@ -456,7 +503,7 @@ mod tests {
         let words = ["去", "银行", "。", "行走", "吗", "？」", "等", "一", "下"]
             .into_iter().enumerate().map(|(i, token)| w(token, i as f64, (i + 1) as f64)).collect::<Vec<_>>();
         let audio = audio(&words, 9., 16000, 0.001);
-        let pieces = candidates(&words, &audio, 16000, 2.5, 3., 4);
+        let pieces = candidates(&words, &audio, (16000, 16000), 2.5, 3., 4);
         assert_eq!(pieces.len(), 3);
         for text in ["去银行。", "行走吗？」", "等一下"] {
             assert!(pieces.iter().any(|p| p.text == text), "{pieces:?}");
@@ -473,7 +520,7 @@ mod tests {
             t += 0.32;
         }
         let x = audio(&words, t + 0.3, 16_000, 0.001);
-        let c = candidates(&words, &x, 16_000, 4.0, 12.0, 3);
+        let c = candidates(&words, &x, (16_000, 16_000), 4.0, 12.0, 3);
         assert!(!c.is_empty());
         assert!(c[0].text.ends_with('.') && c[0].duration <= 12.4, "{:?}", c[0]);
     }
