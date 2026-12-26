@@ -200,6 +200,25 @@ fn block_key(p: &SpeechPaths, project: &SpeechProject, b: &Block) -> Result<Stri
     Ok(KeyBatch::new(p, project)?.key(b, None))
 }
 
+fn render_preset(project: &SpeechProject, b: &Block) -> Option<String> {
+    let engine = project.engine_of(b);
+    match project.voice_of(b) {
+        Some(voice) => preset_of(engine, Some(&voice)).map(str::to_owned),
+        None => crate::engines::get(engine)?.presets.first().map(|p| p.id.to_string()),
+    }
+}
+
+fn attempt_key(p: &SpeechPaths, project: &SpeechProject, b: &Block) -> Result<(String, Result<Option<tts_host::RenderSnapshot>, String>), String> {
+    let mut batch = KeyBatch::new(p, project)?;
+    let own = project.engine_of(b);
+    let snapshot = tts_host::RenderSnapshot::capture(&p.models_root, own, render_preset(project, b));
+    // A ready or approved block can still be skipped when the weights are offline.
+    if let Ok(Some(selected)) = &snapshot {
+        batch.engines.insert(own.into(), selected.tag());
+    }
+    Ok((batch.key(b, None), snapshot))
+}
+
 fn selected_keys(
     p: &SpeechPaths,
     project: &SpeechProject,

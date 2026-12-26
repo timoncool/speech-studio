@@ -57,6 +57,14 @@ fn synth_block_with(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Blo
 }
 
 fn synth_block_with_spoken(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Block, n: u32, entries: &[crate::text::pron_dict::Entry], spoken: Option<&str>) -> Result<(Vec<f32>, Value, Take), String> {
+    let snapshot = tts_host::RenderSnapshot::capture(&p.models_root, project.engine_of(b), render_preset(project, b))?;
+    synth_local(p, pid, project, b, n, entries, spoken, snapshot.as_ref())
+}
+
+fn synth_local(
+    p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Block, n: u32,
+    entries: &[crate::text::pron_dict::Entry], spoken: Option<&str>, snapshot: Option<&tts_host::RenderSnapshot>,
+) -> Result<(Vec<f32>, Value, Take), String> {
     let own = project.engine_of(b);
     let drama = own == crate::engines::models::DRAMA_TTS;
     let manifest = crate::engines::get(own);
@@ -105,16 +113,16 @@ fn synth_block_with_spoken(p: &SpeechPaths, pid: &str, project: &SpeechProject, 
         });
     }
     crate::jobs::check_cancelled()?;
-    let engine = if drama {
+    let engine = if let Some(selected) = snapshot {
+        selected.bind(&p.repo_root, own, preset.as_deref())?
+    } else if drama {
         tts_host::drama(&p.models_root)?
     } else if own == crate::engines::supertonic::ENGINE {
         tts_host::supertonic(&p.repo_root, &p.models_root)?
-    } else if crate::engines::qwen_tts::is_engine(own) {
-        tts_host::qwen(&p.models_root, preset.is_none(), own == crate::engines::qwen_tts::ENGINE_STRESS)?
     } else if own == crate::engines::audio8::ENGINE {
         tts_host::audio8(&p.repo_root, &p.models_root)?
     } else {
-        tts_host::higgs(&p.repo_root, &p.models_root)?
+        return Err(t!("render-model-changed"));
     };
     crate::jobs::check_cancelled()?;
     let lang = match project.lang_of(b) {
@@ -280,7 +288,7 @@ fn synth_block_with_spoken(p: &SpeechPaths, pid: &str, project: &SpeechProject, 
         top_p: params.top_p,
         max_tokens: params.max_tokens,
         voice: b.own_ref.as_ref().filter(|r| clones && !r.file.is_empty()).map(|r| format!("ref:{}", r.file)).or_else(|| preset.clone()).or_else(|| voice.clone()).unwrap_or_default(),
-        engine: engine_tag(p, project, own),
+        engine: if snapshot.is_some() { engine.checked_tag(preset.as_deref())? } else { engine_tag(p, project, own) },
         fit_stretch: fitted.stretch,
         fit_lead: fitted.lead,
         fit_over: fitted.over,

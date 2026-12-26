@@ -9,10 +9,12 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use acpp_server::Backend;
+use acpp_server::asset::Build;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::engines::acpp::{PendingUnloads, UnloadPool, Unloading, PENDING_UNLOADS};
+use crate::engines::{acpp, models, qwen_tts};
 use crate::jobs::ENGINE_STUCK;
 
 const GUARD_GRACE_SECS: u64 = 20;
@@ -29,7 +31,7 @@ pub const SEED_RANGE: u64 = 1 << 31;
 
 /// Модель на видеокарте: одна на процесс — Higgs или Drama 3 (Drama 3 занимает почти всю карту 24 ГБ).
 #[derive(Clone)]
-pub struct Tts(Arc<Resident<Voice>>);
+pub struct Tts(Arc<Resident<Voice>>, Option<RenderSnapshot>);
 
 enum Voice {
     Higgs(crate::engines::acpp::Higgs),
@@ -66,12 +68,156 @@ impl Tts {
 struct Resident<T> {
     // Field order matters: the last owner drops the engine (registering its deferred unload) before the reservation.
     engine: T,
+    key: HostKey,
+    backend: Backend,
     retired: OnceLock<Unloading>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Talker {
+    Higgs,
+    Qwen { clone: bool, stress: bool },
+    Design,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Model {
+    root: PathBuf,
+    talker: Talker,
+    quant: String,
+    path: PathBuf,
+    choice: &'static str,
+    build: Build,
+}
+
+impl Model {
+    fn read(root: &Path, talker: Talker) -> Result<Self, String> {
+        let _selection = models::selection_writes();
+        let settings = models::try_load_selection(root).map_err(|_| t!("render-model-changed"))?;
+        let choice = models::server_choice(root, "tts_backend");
+        let (quant, path, build) = match talker {
+            Talker::Higgs => {
+                let (dir, quant) = models::resolve_tts(root, &settings);
+                let path = acpp::higgs_gguf(root);
+                // resolve_tts also serves discovery, where a neighbouring installed quant is acceptable.
+                if std::env::var_os("SPEECH_STUDIO_HIGGS_MODEL").is_none() {
+                    if let Some(requested) = settings.get("tts").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                        if requested != quant {
+                            let missing = root.join(format!("higgs-{requested}/{requested}.gguf"));
+                            return Err(t!("render-higgs-model-missing", path = missing.display().to_string()));
+                        }
+                    }
+                }
+                if path != dir.join(format!("{quant}.gguf")) {
+                    return Err(t!("render-model-changed"));
+                }
+                if !path.is_file() {
+                    return Err(t!("render-higgs-model-missing", path = path.display().to_string()));
+                }
+                (quant, path, acpp::build_for(choice)?)
+            }
+            Talker::Qwen { .. } | Talker::Design => {
+                let quant = models::qwen_quant(root);
+                if settings.get("qwen_tts_quant").is_some_and(|v| v.as_str() != Some(quant.as_str())) {
+                    return Err(t!("render-model-changed"));
+                }
+                let build = qwen_tts::build(root)?;
+                let path = match talker {
+                    Talker::Qwen { clone, stress } => {
+                        if !qwen_tts::installed(root, &quant, clone, stress) {
+                            return Err(match (clone, stress) {
+                                (_, true) => t!("render-qwen-stress-missing"),
+                                (true, false) => t!("render-qwen-clone-missing"),
+                                (false, false) => t!("render-qwen-missing"),
+                            });
+                        }
+                        qwen_tts::talker(root, &quant, clone).ok_or_else(|| t!("render-model-changed"))?
+                    }
+                    Talker::Design => {
+                        if !qwen_tts::design_installed(root, &quant) {
+                            return Err(t!("voice-design-missing"));
+                        }
+                        qwen_tts::design_talker(root, &quant)
+                    }
+                    Talker::Higgs => unreachable!(),
+                };
+                (quant, path, build)
+            }
+        };
+        Ok(Self { root: root.into(), talker, quant, path, choice, build })
+    }
+
+    fn check(&self) -> Result<(), String> {
+        crate::jobs::check_cancelled()?;
+        if Self::read(&self.root, self.talker).as_ref() != Ok(self) {
+            return Err(t!("render-model-changed"));
+        }
+        Ok(())
+    }
+
+    fn bind<T>(&self, host: &Mutex<Option<Slot<T>>>, pending: &PendingUnloads, load: impl FnOnce() -> Result<T, String>) -> Result<Arc<Resident<T>>, String> {
+        let resident = load_or_reuse(host, HostKey::Model(self.clone()), self.build.backend(), pending, || self.check(), load)?;
+        self.admit(&resident)?;
+        Ok(resident)
+    }
+
+    fn admit<T>(&self, resident: &Resident<T>) -> Result<(), String> {
+        self.check()?;
+        if !matches!(&resident.key, HostKey::Model(model) if model == self)
+            || resident.backend != self.build.backend() || resident.retired.get().is_some()
+        {
+            return Err(t!("render-model-changed"));
+        }
+        Ok(())
+    }
+
+    fn tag(&self) -> String {
+        let id = match self.talker {
+            Talker::Higgs => acpp::HIGGS,
+            Talker::Qwen { stress: true, .. } => qwen_tts::ENGINE_STRESS,
+            _ => qwen_tts::ENGINE,
+        };
+        format!("{id}:{}", self.quant)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RenderSnapshot {
+    model: Model,
+    preset: Option<String>,
+}
+
+impl RenderSnapshot {
+    pub(crate) fn capture(root: &Path, id: &str, preset: Option<String>) -> Result<Option<Self>, String> {
+        let talker = match id {
+            acpp::HIGGS => Talker::Higgs,
+            qwen_tts::ENGINE => Talker::Qwen { clone: preset.is_none(), stress: false },
+            qwen_tts::ENGINE_STRESS => Talker::Qwen { clone: true, stress: true },
+            _ => return Ok(None),
+        };
+        Ok(Some(Self { model: Model::read(root, talker)?, preset }))
+    }
+
+    pub(crate) fn tag(&self) -> String {
+        self.model.tag()
+    }
+
+    pub(crate) fn verify(&self, id: &str, preset: Option<String>, tag: &str) -> Result<(), String> {
+        crate::jobs::check_cancelled()?;
+        if tag != self.tag() || Self::capture(&self.model.root, id, preset)?.as_ref() != Some(self) {
+            return Err(t!("render-model-changed"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(PartialEq)]
+enum HostKey {
+    Model(Model),
+    Other(String),
+}
+
 struct Slot<T> {
-    key: String,
-    backend: Backend,
     pool: Arc<UnloadPool>,
     current: Arc<Resident<T>>,
 }
@@ -93,7 +239,7 @@ fn host() -> std::sync::MutexGuard<'static, Option<Slot<Voice>>> {
 }
 
 fn load_or_reuse<T>(
-    host: &Mutex<Option<Slot<T>>>, key: String, backend: Backend, pending: &PendingUnloads,
+    host: &Mutex<Option<Slot<T>>>, key: HostKey, backend: Backend, pending: &PendingUnloads,
     check: impl Fn() -> Result<(), String>, load: impl FnOnce() -> Result<T, String>,
 ) -> Result<Arc<Resident<T>>, String> {
     let pool = pending.pool(backend);
@@ -102,7 +248,7 @@ fn load_or_reuse<T>(
         let mut slot = host.lock().unwrap_or_else(|p| p.into_inner());
         check()?;
         if let Some(cached) = slot.as_ref() {
-            if cached.key == key && cached.backend == backend {
+            if cached.current.key == key && cached.current.backend == backend {
                 return Ok(cached.current.clone());
             }
         }
@@ -117,16 +263,16 @@ fn load_or_reuse<T>(
             continue;
         }
         check()?;
-        let current = Arc::new(Resident { engine: load()?, retired: OnceLock::new() });
-        *slot = Some(Slot { key, backend, pool: pool.clone(), current: current.clone() });
+        let current = Arc::new(Resident { engine: load()?, key, backend, retired: OnceLock::new() });
+        *slot = Some(Slot { pool: pool.clone(), current: current.clone() });
         return Ok(current);
     }
 }
 
 fn voice(key: String, backend: Backend, load: impl FnOnce() -> Result<Voice, String>) -> Result<Tts, String> {
-    let engine = load_or_reuse(&HOST, key, backend, &PENDING_UNLOADS, crate::jobs::check_cancelled, load)?;
+    let engine = load_or_reuse(&HOST, HostKey::Other(key), backend, &PENDING_UNLOADS, crate::jobs::check_cancelled, load)?;
     touch();
-    Ok(Tts(engine))
+    Ok(Tts(engine, None))
 }
 
 fn touch() {
@@ -185,9 +331,17 @@ pub fn watch_idle(models_root: PathBuf) {
 
 /// Higgs на сервере audio.cpp в выбранном кванте; другой квант или другая модель озвучки выгружаются.
 pub fn higgs(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
-    let build = crate::engines::acpp::build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
-    let key = format!("{}:{}", crate::engines::acpp::HIGGS, crate::engines::acpp::higgs_gguf(models_root).display());
-    voice(key, build.backend(), || {
+    Model::read(models_root, Talker::Higgs)?.higgs(repo_root)
+}
+
+impl Model {
+    fn higgs(&self, repo_root: &Path) -> Result<Tts, String> {
+        let engine = self.bind(&HOST, &PENDING_UNLOADS, || self.load_higgs(repo_root))?;
+        touch();
+        Ok(Tts(engine, None))
+    }
+
+    fn load_higgs(&self, repo_root: &Path) -> Result<Voice, String> {
         let gpu = crate::engines::hw::gpu_report();
         if gpu.nvidia && gpu.cuda_build.is_none() {
             let card = gpu.summary().unwrap_or_else(|| "-".to_string());
@@ -197,10 +351,20 @@ pub fn higgs(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
                 _ => t!("render-higgs-no-gpu", card = card),
             });
         }
-        let e = crate::engines::acpp::Higgs::load(repo_root, models_root)?;
-        tracing::info!("voicing: Higgs Audio v3 {} on audiocpp_server {:?}", crate::engines::acpp::higgs_gguf(models_root).display(), e.backend());
+        let e = acpp::Higgs::load(repo_root, &self.root)?;
+        self.check_higgs_server(e.backend())?;
+        tracing::info!("voicing: Higgs Audio v3 {} on audiocpp_server {:?}", self.path.display(), e.backend());
         Ok(Voice::Higgs(e))
-    })
+    }
+
+    fn check_higgs_server(&self, backend: Backend) -> Result<(), String> {
+        if backend != self.build.backend() || !acpp_server::SERVERS.running(backend).is_some_and(|server| {
+            server.config().models.iter().any(|m| m.id == acpp::HIGGS && m.path == self.path)
+        }) {
+            return Err(t!("render-model-changed"));
+        }
+        Ok(())
+    }
 }
 
 /// Строк промпта Drama 3 на одну фразу: реф (~22 кадра на секунду) + текст + сгенерированное.
@@ -252,7 +416,7 @@ static DRAMA_GATE: DramaGate = DramaGate(Mutex::new(Weak::new()));
 pub fn drama(models_root: &Path) -> Result<Tts, String> {
     let limit = crate::engines::models::drama_vram_limit_mb(models_root);
     let want = format!("{}:{limit}", crate::engines::models::DRAMA_TTS);
-    let engine = load_or_reuse(&HOST, want, Backend::Cuda, &PENDING_UNLOADS, || {
+    let engine = load_or_reuse(&HOST, HostKey::Other(want), Backend::Cuda, &PENDING_UNLOADS, || {
         crate::jobs::check_cancelled()?;
         DRAMA_GATE.available().map(drop)
     }, || {
@@ -260,7 +424,7 @@ pub fn drama(models_root: &Path) -> Result<Tts, String> {
         load_drama(models_root, limit)
     })?;
     touch();
-    Ok(Tts(engine))
+    Ok(Tts(engine, None))
 }
 
 fn load_drama(models_root: &Path, limit: u32) -> Result<Voice, String> {
@@ -339,27 +503,55 @@ pub fn audio8(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
 /// адаптером русских ударений (`stress`); другой квант, другой чекпоинт или другой движок выгружаются. На сборке
 /// устройства озвучки; другое устройство — после перезапуска, с причиной.
 pub fn qwen(models_root: &Path, clone: bool, stress: bool) -> Result<Tts, String> {
-    let quant = crate::engines::models::qwen_quant(models_root);
-    let talker = match (clone, stress) {
-        (_, true) => "base+ru-stress",
-        (true, false) => "base",
-        (false, false) => "custom",
-    };
-    let device = crate::engines::qwen_tts::build(models_root)?;
-    let key = format!("{}:{talker}:{quant}:{device:?}", crate::engines::qwen_tts::ENGINE);
-    voice(key, device.backend(), || {
-        if !crate::engines::qwen_tts::installed(models_root, &quant, clone || stress, stress) {
-            return Err(match (clone, stress) {
-                (_, true) => t!("render-qwen-stress-missing"),
-                (true, false) => t!("render-qwen-clone-missing"),
-                (false, false) => t!("render-qwen-missing"),
-            });
+    Model::read(models_root, Talker::Qwen { clone: clone || stress, stress })?.qwen()
+}
+
+impl Model {
+    fn qwen(&self) -> Result<Tts, String> {
+        let engine = self.bind(&HOST, &PENDING_UNLOADS, || {
+            let build = qwen_build(self.build)?;
+            let e = match self.talker {
+                Talker::Qwen { clone, stress } => qwen_tts::Engine::load(&self.root, build, &self.quant, clone, stress),
+                Talker::Design => qwen_tts::Engine::load_design(&self.root, build, &self.quant),
+                Talker::Higgs => return Err(t!("render-model-changed")),
+            }.map_err(|e| t!("render-qwen-load-failed", error = e))?;
+            tracing::info!("voicing: Qwen3-TTS {:?} {} on {} ({})", self.talker, self.quant, qwen_tts::device(build), e.version());
+            Ok(Voice::Qwen(e))
+        })?;
+        touch();
+        Ok(Tts(engine, None))
+    }
+}
+
+impl RenderSnapshot {
+    pub(crate) fn bind(&self, repo_root: &Path, id: &str, preset: Option<&str>) -> Result<Tts, String> {
+        self.verify(id, preset.map(str::to_owned), &self.tag())?;
+        let mut engine = match self.model.talker {
+            Talker::Higgs => self.model.higgs(repo_root)?,
+            _ => self.model.qwen()?,
+        };
+        engine.1 = Some(self.clone());
+        Ok(engine)
+    }
+}
+
+impl Tts {
+    fn admit(&self, preset: Option<&str>) -> Result<&Model, String> {
+        let HostKey::Model(actual) = &self.0.key else { return Err(t!("render-model-changed")) };
+        if let Some(snapshot) = &self.1 {
+            if preset != snapshot.preset.as_deref() {
+                return Err(t!("render-model-changed"));
+            }
+            snapshot.model.admit(&self.0)?;
+        } else {
+            actual.admit(&self.0)?;
         }
-        let build = qwen_build(device)?;
-        let e = crate::engines::qwen_tts::Engine::load(models_root, build, &quant, clone || stress, stress).map_err(|e| t!("render-qwen-load-failed", error = e))?;
-        tracing::info!("voicing: Qwen3-TTS {talker} {quant} on {} ({})", crate::engines::qwen_tts::device(build), e.version());
-        Ok(Voice::Qwen(e))
-    })
+        Ok(actual)
+    }
+
+    pub(crate) fn checked_tag(&self, preset: Option<&str>) -> Result<String, String> {
+        Ok(self.admit(preset)?.tag())
+    }
 }
 
 /// The build of Qwen for the voicing device, once the computer can run it: the processor's floor, and the CUDA 13 card
@@ -386,24 +578,13 @@ fn cuda13_ready() -> Result<(), String> {
 
 /// Qwen3-TTS VoiceDesign: голос по описанию, одна модель на процесс вместо прочих.
 pub fn qwen_design(models_root: &Path) -> Result<Tts, String> {
-    let quant = crate::engines::models::qwen_quant(models_root);
-    let device = crate::engines::qwen_tts::build(models_root)?;
-    let key = format!("{}:design:{quant}:{device:?}", crate::engines::qwen_tts::ENGINE);
-    voice(key, device.backend(), || {
-        if !crate::engines::qwen_tts::design_installed(models_root, &quant) {
-            return Err(t!("voice-design-missing"));
-        }
-        let build = qwen_build(device)?;
-        let e = crate::engines::qwen_tts::Engine::load_design(models_root, build, &quant).map_err(|e| t!("render-qwen-load-failed", error = e))?;
-        tracing::info!("voicing: Qwen3-TTS voice design {quant} on {}", crate::engines::qwen_tts::device(build));
-        Ok(Voice::Qwen(e))
-    })
+    Model::read(models_root, Talker::Design)?.qwen()
 }
 
 /// Выгрузить модель озвучки и освободить видеопамять.
 pub fn unload() {
     if let Some(slot) = host().take() {
-        Tts(slot.current.clone()).cancel();
+        Tts(slot.current.clone(), None).cancel();
     }
 }
 
@@ -858,6 +1039,7 @@ fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<cra
                 let sr = e.sample_rate();
                 let rewind = live.as_deref().map(LiveSink::retry_callback);
                 serde_json::from_str::<serde_json::Map<String, Value>>(&op).map_err(|e| e.to_string()).and_then(|opts| {
+                    let model = eng.admit(preset.as_deref())?;
                     e.speak(&t, rw.as_deref(), rt.as_deref(), opts, &mut |piece| {
                         if let Some(phrase) = &live {
                             phrase.chunk(piece, sr);
@@ -866,8 +1048,11 @@ fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<cra
                         if let Some(rewind) = &rewind {
                             rewind();
                         }
+                    }).and_then(|samples| {
+                        // Higgs refreshes the server inside speak; its id alone does not identify the GGUF.
+                        model.check_higgs_server(e.backend())?;
+                        Ok((samples, sr as i32))
                     })
-                    .map(|samples| (samples, sr as i32))
                 })
             }
             (Voice::Audio8(e), rw) => {
@@ -919,6 +1104,7 @@ fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<cra
                         };
                         streamed = live.is_some();
                         let sink = live.clone().map(|phrase| move |a: &[f32]| phrase.chunk(a, crate::engines::qwen_tts::SAMPLE_RATE));
+                        eng.admit(say.speaker)?;
                         e.speak(&say, sink.as_ref().map(|f| f as &(dyn Fn(&[f32]) + Sync))).map(|a| (a, crate::engines::qwen_tts::SAMPLE_RATE as i32))
                     }
                     Err(err) => Err(err),
@@ -1069,7 +1255,7 @@ pub(crate) fn synth_for(engine: &Tts, req: &Request, operation: Operation) -> Re
         let (mut samples, sr) = match ran {
             Ok(made) => made,
             // a later attempt failing leaves the take an earlier one kept: the block is not left without a voice
-            Err(e) if kept.is_some() && !e.starts_with(ENGINE_STUCK) && e != crate::jobs::CANCELLED => {
+            Err(e) if kept.is_some() && !e.starts_with(ENGINE_STUCK) && e != crate::jobs::CANCELLED && e != t!("render-model-changed") => {
                 tracing::warn!("voicing guard: {} {operation} attempt {} of {tries} failed; keeping the previous take", engine.name(), attempt + 1);
                 break;
             }
@@ -1109,6 +1295,9 @@ pub(crate) fn synth_for(engine: &Tts, req: &Request, operation: Operation) -> Re
     }
     if let Some((_, attempt, mut take)) = kept {
         crate::jobs::check_cancelled()?;
+        if matches!(engine.0.key, HostKey::Model(_)) {
+            engine.admit(req.preset)?;
+        }
         if attempt != latest {
             if let (Some(live), Some(mark)) = (&req.live, mark) {
                 live.rewind(mark);
@@ -1127,6 +1316,125 @@ pub(crate) mod tests {
     use super::*;
 
     const TEST_WAIT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn qwen_snapshot_checks_the_warm_talker_device_and_files_on_every_attempt() {
+        use std::fs;
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let dir = qwen_tts::dir(root);
+        fs::create_dir_all(&dir).unwrap();
+        for name in [qwen_tts::CODEC, qwen_tts::STRESS_LORA, qwen_tts::LIBRARY] {
+            fs::write(dir.join(name), b"marker").unwrap();
+        }
+        let select = |quant, backend| {
+            fs::write(root.join("active.json"), json!({"qwen_tts_quant":quant, "tts_backend":backend}).to_string()).unwrap();
+        };
+        for clone in [true, false] {
+            for quant in ["Q4_K_M", "Q8_0"] {
+                fs::write(qwen_tts::talker(root, quant, clone).unwrap(), b"marker").unwrap();
+            }
+        }
+        for (id, preset, clone, stress) in [
+            (qwen_tts::ENGINE, None, true, false),
+            (qwen_tts::ENGINE, Some("ryan".to_string()), false, false),
+            (qwen_tts::ENGINE_STRESS, None, true, true),
+        ] {
+            select("Q4_K_M", "cpu");
+            let capture = || RenderSnapshot::capture(root, id, preset.clone()).unwrap().unwrap();
+            let snapshot = capture();
+            assert_eq!(snapshot.model.talker, Talker::Qwen { clone, stress });
+            assert_eq!(snapshot.tag(), format!("{id}:Q4_K_M"));
+            let pending = PendingUnloads::default();
+            let host = Mutex::new(None);
+            let warm = snapshot.model.bind(&host, &pending, || Ok(1)).unwrap();
+            let reuse = || snapshot.model.bind(&host, &pending, || panic!("unexpected load"));
+            assert!(Arc::ptr_eq(&warm, &reuse().unwrap()));
+            let generated = std::cell::Cell::new(0);
+            let speak = |choice: &RenderSnapshot| -> Result<(), String> {
+                choice.model.admit(&warm)?;
+                generated.set(generated.get() + 1);
+                Ok(())
+            };
+            speak(&snapshot).unwrap();
+            snapshot.verify(id, preset.clone(), &snapshot.tag()).unwrap();
+            if !stress {
+                let other = RenderSnapshot::capture(root, id, clone.then(|| "ryan".into())).unwrap().unwrap();
+                assert_eq!(other.tag(), snapshot.tag());
+                assert!(speak(&other).is_err());
+            }
+            if !clone {
+                assert!(snapshot.verify(id, Some("serena".into()), &snapshot.tag()).is_err());
+            }
+            select("Q4_K_M", "vulkan");
+            assert!(speak(&snapshot).is_err());
+            select("Q4_K_M", "cpu");
+            let missing = if stress { dir.join(qwen_tts::STRESS_LORA) } else { snapshot.model.path.clone() };
+            fs::remove_file(&missing).unwrap();
+            assert!(reuse().is_err());
+            assert!(speak(&snapshot).is_err());
+            assert!(snapshot.verify(id, preset.clone(), &snapshot.tag()).is_err());
+            fs::write(missing, b"restored").unwrap();
+            select("Q8_0", "cpu");
+            assert!(speak(&snapshot).is_err());
+            assert!(reuse().is_err());
+            let next = capture();
+            assert!(speak(&next).is_err());
+            assert_eq!(generated.get(), 1);
+            assert!(snapshot.verify(id, preset.clone(), &snapshot.tag()).is_err());
+            drop(warm);
+            let new_voice = next.model.bind(&host, &pending, || Ok(2)).unwrap();
+            next.model.admit(&new_voice).unwrap();
+            next.verify(id, preset, &next.tag()).unwrap();
+            assert_eq!(new_voice.engine, 2);
+        }
+    }
+
+    #[test]
+    fn higgs_snapshot_rejects_another_path_retirement_and_a_neighbouring_quant() {
+        use std::fs;
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let select = |quant| {
+            fs::write(root.join("active.json"), json!({"tts":quant,"tts_backend":"cpu"}).to_string()).unwrap();
+        };
+        for quant in ["q8_0", "q6_k"] {
+            let dir = root.join(format!("higgs-{quant}"));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(format!("{quant}.gguf")), b"marker").unwrap();
+        }
+        select("q6_k");
+        let capture = || RenderSnapshot::capture(root, acpp::HIGGS, None);
+        let snapshot = capture().unwrap().unwrap();
+        let pending = PendingUnloads::default();
+        let host = Mutex::new(None);
+        let warm = snapshot.model.bind(&host, &pending, || Ok(())).unwrap();
+        snapshot.model.admit(&warm).unwrap();
+        let mut wrong = snapshot.clone();
+        wrong.model.path = root.join("elsewhere/q6_k.gguf");
+        assert_eq!(wrong.tag(), snapshot.tag());
+        assert!(wrong.model.admit(&warm).is_err());
+        let published = std::cell::Cell::new(0);
+        let publish = |choice: &RenderSnapshot| -> Result<(), String> {
+            choice.verify(acpp::HIGGS, None, &snapshot.tag())?;
+            published.set(published.get() + 1);
+            Ok(())
+        };
+        assert!(publish(&wrong).is_err());
+        select("q8_0");
+        assert!(publish(&snapshot).is_err());
+        assert!(snapshot.model.admit(&warm).is_err());
+        select("q6_k");
+        fs::remove_file(&snapshot.model.path).unwrap();
+        assert!(acpp::higgs_gguf(root).ends_with("q8_0.gguf"));
+        assert!(capture().is_err());
+        assert!(snapshot.model.bind(&host, &pending, || panic!("unexpected load")).is_err());
+        assert!(publish(&snapshot).is_err());
+        assert_eq!(published.get(), 0);
+        fs::write(&snapshot.model.path, b"restored").unwrap();
+        host.lock().unwrap().take();
+        assert!(snapshot.model.admit(&warm).is_err());
+    }
 
     #[test]
     fn guarded_retry_rewinds_only_this_operation_and_disconnects_late_callbacks() {
@@ -1332,7 +1640,7 @@ pub(crate) mod tests {
         let host = Arc::new(Mutex::new(None));
         let pending = Arc::new(PendingUnloads::default());
         let (started, unloading) = mpsc::channel();
-        let old = load_or_reuse(&host, "old".into(), Backend::Vulkan, &pending, || Ok(()), || {
+        let old = load_or_reuse(&host, HostKey::Other("old".into()), Backend::Vulkan, &pending, || Ok(()), || {
             Ok(FakeVoice { unload: Some((pending.pool(Backend::Vulkan).clone(), started)) })
         }).unwrap();
         let deadline = Duration::from_secs(5);
@@ -1348,7 +1656,7 @@ pub(crate) mod tests {
             std::thread::spawn(move || {
                 let start = Instant::now();
                 let entered = OnceLock::new();
-                let next = load_or_reuse(&host, "next".into(), Backend::Cuda, &pending, || {
+                let next = load_or_reuse(&host, HostKey::Other("next".into()), Backend::Cuda, &pending, || {
                     assert!(start.elapsed() < deadline);
                     if previous.upgrade().is_some_and(|voice| voice.retired.get().is_some()) {
                         entered.get_or_init(|| ready.send(()).unwrap());
@@ -1392,7 +1700,7 @@ pub(crate) mod tests {
                 let stop = stop.clone();
                 std::thread::spawn(move || {
                     let start = Instant::now();
-                    let attempted = load_or_reuse(&host, "blocked".into(), busy, &pending, || {
+                    let attempted = load_or_reuse(&host, HostKey::Other("blocked".into()), busy, &pending, || {
                         assert!(start.elapsed() < deadline);
                         ready.send(()).unwrap();
                         if stop.load(Ordering::SeqCst) {
@@ -1412,7 +1720,7 @@ pub(crate) mod tests {
                 let host = host.clone();
                 let pending = pending.clone();
                 std::thread::spawn(move || {
-                    let next = load_or_reuse(&host, "free".into(), free, &pending, || Ok(()), || Ok(42)).unwrap();
+                    let next = load_or_reuse(&host, HostKey::Other("free".into()), free, &pending, || Ok(()), || Ok(42)).unwrap();
                     loaded.send(next).unwrap();
                 });
             }
@@ -1423,7 +1731,7 @@ pub(crate) mod tests {
             assert!(!pending.pool(busy).is_idle());
             drop(unload);
             assert!(pending.pool(busy).is_idle());
-            let warm = load_or_reuse(&host, "free".into(), free, &pending, || Ok(()), || panic!("loaded twice")).unwrap();
+            let warm = load_or_reuse(&host, HostKey::Other("free".into()), free, &pending, || Ok(()), || panic!("loaded twice")).unwrap();
             assert!(Arc::ptr_eq(&warm, &next));
         }
     }
