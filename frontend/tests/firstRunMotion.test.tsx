@@ -11,10 +11,23 @@ const preference = matchMedia("(prefers-reduced-motion)");
 const originalLang = document.documentElement.lang;
 
 beforeAll(() => {
+  // Happy DOM calls onfinish(event) without a receiver. Browsers pass the
+  // Animation as `this`; keep the real timer, event, and Motion callback.
+  let prototype = window.Animation.prototype;
+  while (!Object.hasOwn(prototype, "onfinish")) prototype = Object.getPrototypeOf(prototype);
+  const setter = Object.getOwnPropertyDescriptor(prototype, "onfinish")!.set!;
+  vi.spyOn(prototype, "onfinish", "set").mockImplementation(function (this: Animation, fn) {
+    setter.call(this, fn?.bind(this) ?? null);
+  });
   vi.spyOn(window, "matchMedia").mockImplementation(query =>
     query === preference.media ? preference : matchMedia(query));
-  vi.stubGlobal("fetch", async (url: string) =>
-    Response.json(url.endsWith("/engine/presets") ? { presets: [], current: "" } : {}));
+  vi.stubGlobal("fetch", async (url: string) => {
+    if (url.includes("/v1/hub/state")) return Response.json({
+      items: [], privacyError: null, news: { enabled: false },
+      telemetry: { enabled: false, acknowledged: false, disabledByEnv: false, install: null },
+    });
+    return Response.json(url.endsWith("/engine/presets") ? { presets: [], current: "" } : {});
+  });
 });
 
 afterAll(() => {
