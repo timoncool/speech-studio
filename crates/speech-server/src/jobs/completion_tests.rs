@@ -25,17 +25,11 @@ async fn result(received: oneshot::Receiver<Result<Value, String>>) -> Result<Va
 fn gated(started: oneshot::Sender<()>, release: mpsc::Receiver<()>, cooperate: bool) -> JobFn {
     Box::new(move |_| {
         started.send(()).unwrap();
-        loop {
-            match release.recv_timeout(Duration::from_millis(10)) {
-                Ok(()) => return Ok(json!({"finished":true})),
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Err("test gate dropped".into()),
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if cooperate {
-                        check_cancelled()?;
-                    }
-                }
-            }
+        release.recv_timeout(DEADLINE).expect("job gate not released");
+        if cooperate {
+            check_cancelled()?;
         }
+        Ok(json!({"finished":true}))
     })
 }
 
@@ -84,13 +78,27 @@ async fn completions_preserve_results_errors_and_job_identity_once() {
 #[tokio::test]
 async fn queued_cancellation_is_not_reported_and_running_cancellation_is_reported_once() {
     let (queue, mut received) = observed_queue();
+    let root = tempfile::tempdir().unwrap();
     let (started, running) = oneshot::channel();
-    let (_release, gate) = mpsc::channel();
+    let (release, gate) = mpsc::channel();
     let (id, pending) = queue
-        .enqueue_awaitable(JobMeta::new(JobKind::Synth, Some("running")), gated(started, gate, true))
+        .enqueue_awaitable(
+            JobMeta::persistent(JobKind::Synth, "running", root.path().into(), json!({})),
+            gated(started, gate, true),
+        )
         .await
         .unwrap();
     tokio::time::timeout(DEADLINE, running).await.unwrap().unwrap();
+    let mut live = queue.subscribe(&id).await.unwrap();
+    assert!(!live.terminal);
+    let independent = JobQueue::new();
+    let (other_started, other_running) = oneshot::channel();
+    let (other_release, other_gate) = mpsc::channel();
+    let (other_id, other_pending) = independent
+        .enqueue_awaitable(JobMeta::new(JobKind::Write, None), gated(other_started, other_gate, true))
+        .await
+        .unwrap();
+    tokio::time::timeout(DEADLINE, other_running).await.unwrap().unwrap();
     let ran = Arc::new(AtomicBool::new(false));
     let ran_job = ran.clone();
     let (queued, cancelled_result) = queue
@@ -103,11 +111,24 @@ async fn queued_cancellation_is_not_reported_and_running_cancellation_is_reporte
         )
         .await
         .unwrap();
+    let mut waiting = queue.subscribe(&queued).await.unwrap();
     assert_eq!(queue.cancel(&queued).await.unwrap()["status"], "cancelled");
     assert_eq!(result(cancelled_result).await.unwrap_err(), CANCELLED);
+    let cancelled = json!({"type":"cancelled"});
+    assert_eq!(waiting.rx.try_recv().unwrap(), cancelled);
+    assert_eq!(queue.snapshot(&queued).await.unwrap()["status"], "cancelled");
     assert!(received.try_recv().is_err());
     assert_eq!(queue.cancel(&id).await.unwrap()["status"], "cancelling");
+    other_release.send(()).unwrap();
+    assert_eq!(result(other_pending).await.unwrap(), json!({"finished":true}));
+    assert_eq!(independent.snapshot(&other_id).await.unwrap()["status"], "done");
+    release.send(()).unwrap();
     assert_eq!(result(pending).await.unwrap_err(), CANCELLED);
+    assert_eq!(job_store::read(root.path()).unwrap().unwrap().state, job_store::STATE_CANCELLED);
+    assert_eq!(live.rx.try_recv().unwrap(), cancelled);
+    let history = queue.subscribe(&id).await.unwrap();
+    assert!(history.terminal);
+    assert_eq!(history.first.unwrap(), cancelled);
     let observed = completion(&mut received).await;
     assert_eq!(observed.job_id, id);
     assert_eq!(observed.status, JobStatus::Cancelled);
@@ -119,6 +140,9 @@ async fn queued_cancellation_is_not_reported_and_running_cancellation_is_reporte
     result(barrier).await.unwrap();
     assert_eq!(completion(&mut received).await.kind, JobKind::Write);
     assert!(received.try_recv().is_err());
+    for subscription in [&mut live, &mut waiting] {
+        assert_eq!(subscription.rx.try_recv(), Err(broadcast::error::TryRecvError::Empty));
+    }
     assert!(!ran.load(Ordering::SeqCst));
     assert_eq!(queue.cancel(&id).await, Err(CancelError::Finished));
 }
@@ -133,13 +157,26 @@ async fn late_cancellation_keeps_the_successful_result() {
         .await
         .unwrap();
     tokio::time::timeout(DEADLINE, running).await.unwrap().unwrap();
-    queue.cancel(&id).await.unwrap();
+    let mut live = queue.subscribe(&id).await.unwrap();
+    assert_eq!(queue.cancel(&id).await.unwrap()["status"], "cancelling");
     release.send(()).unwrap();
-    assert_eq!(result(pending).await.unwrap(), json!({"finished":true}));
+    let expected = json!({"finished":true});
+    assert_eq!(result(pending).await.unwrap(), expected);
+    assert_eq!(queue.cancel(&id).await, Err(CancelError::Finished));
     let observed = completion(&mut received).await;
+    assert_eq!(observed.job_id, id);
     assert_eq!(observed.status, JobStatus::Done);
     assert_eq!(observed.error, None);
-    assert_eq!(queue.snapshot(&id).await.unwrap()["status"], "done");
+    assert!(received.try_recv().is_err());
+    let snapshot = queue.snapshot(&id).await.unwrap();
+    assert_eq!(snapshot["status"], "done");
+    assert_eq!(snapshot["result"], expected);
+    let terminal = json!({"type":"done","result":expected});
+    assert_eq!(live.rx.try_recv().unwrap(), terminal);
+    assert_eq!(live.rx.try_recv(), Err(broadcast::error::TryRecvError::Empty));
+    let history = queue.subscribe(&id).await.unwrap();
+    assert!(history.terminal);
+    assert_eq!(history.first.unwrap(), terminal);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
