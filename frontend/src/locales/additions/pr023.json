@@ -1,0 +1,44 @@
+{
+  "en": {
+    "speech": {
+      "spellNumerals": "Spell out numbers",
+      "spellNumeralsDone": "Blocks with numbers converted to words: {{n}}",
+      "spellNumeralsNone": "No blocks were changed."
+    }
+  },
+  "ru": {
+    "speech": {
+      "spellNumerals": "Числа прописью",
+      "spellNumeralsDone": "Числа заменены в блоках: {{n}}",
+      "spellNumeralsNone": "Ни один блок не изменён"
+    }
+  },
+  "zh": {
+    "speech": {
+      "spellNumerals": "将数字转为文字",
+      "spellNumeralsDone": "已将 {{n}} 个文本块中的数字转为文字。",
+      "spellNumeralsNone": "未修改任何文本块。"
+    }
+  },
+  "es": {
+    "speech": {
+      "spellNumerals": "Escribir los números con letras",
+      "spellNumeralsDone": "Bloques en los que se han escrito los números con letras: {{n}}",
+      "spellNumeralsNone": "No se ha modificado ningún bloque."
+    }
+  },
+  "pt": {
+    "speech": {
+      "spellNumerals": "Escrever números por extenso",
+      "spellNumeralsDone": "Blocos em que os números foram escritos por extenso: {{n}}",
+      "spellNumeralsNone": "Nenhum bloco foi alterado."
+    }
+  },
+  "fr": {
+    "speech": {
+      "spellNumerals": "Écrire les nombres en toutes lettres",
+      "spellNumeralsDone": "Blocs où les nombres ont été écrits en toutes lettres : {{n}}",
+      "spellNumeralsNone": "Aucun bloc n’a été modifié."
+    }
+  }
+}
