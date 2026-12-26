@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect, useMemo } from "react";
 import { onTalkPrefs, talkPrefs, type TalkPrefs } from "./talkPrefs";
 import { BASE } from "./api";
 
@@ -34,10 +34,14 @@ function reconnect(): void {
   liveSource?.close();
   liveSource = null;
   if (!liveListeners.size) return;
-  liveSource = new EventSource(`${BASE}/speech/live${livePlayers > 0 ? "?aloud=1" : ""}`);
-  liveSource.onmessage = (msg: MessageEvent<string>) => {
+  const source = new EventSource(`${BASE}/speech/live${livePlayers > 0 ? "?aloud=1" : ""}`);
+  liveSource = source;
+  source.onmessage = (msg: MessageEvent<string>) => {
+    if (source !== liveSource) return;
     const ev = JSON.parse(msg.data) as LiveEvent;
-    for (const listen of [...liveListeners]) listen(ev);
+    for (const listen of [...liveListeners]) {
+      if (source === liveSource && liveListeners.has(listen)) listen(ev);
+    }
   };
 }
 
@@ -79,6 +83,7 @@ type Take = {
   block: string;
   attempt?: number;
   ended: boolean;
+  interrupted?: boolean;
   next: number;
   heard: number;
 };
@@ -189,7 +194,7 @@ export class LivePlayer {
     await ctx.setSinkId(this.sink);
   }
 
-  handle(ev: LiveEvent): void {
+  handle(ev: LiveEvent, reserved = false): void {
     if (ev.kind === "hello") { this.me = ev.id; return; }
     if (ev.kind === "duck") { if (this.pid === null) this.setDuck(ev.db); return; }
     if (ev.kind === "lagged" || ev.kind === "voice" || ev.kind === "chosen" || ev.kind === "asr" || !this.accepts(ev)) return;
@@ -202,6 +207,17 @@ export class LivePlayer {
     }
     const key = JSON.stringify([ev.project, ev.block]);
     let take = this.takes.get(key);
+    // A local stop retires the stream, including rewinds of its suffix. Only a new begin
+    // may reclaim that block; an unrelated block can still join mid-stream.
+    if (reserved || (take?.interrupted && ev.kind !== "start" && ev.kind !== "restart")) {
+      if (!take || (ev.attempt !== undefined && (take.attempt === undefined || ev.attempt > take.attempt))) {
+        this.takes.set(key, {
+          project: ev.project, block: ev.block, attempt: ev.attempt,
+          ended: true, interrupted: true, next: 0, heard: 0,
+        });
+      }
+      return;
+    }
     if (take?.attempt !== undefined) {
       if (ev.attempt === undefined || ev.attempt < take.attempt) return;
       if (ev.attempt === take.attempt && (take.ended || ev.kind === "restart" || ev.kind === "rewind")) return;
@@ -288,6 +304,14 @@ export class LivePlayer {
     });
   }
 
+  interrupt(): void {
+    for (const take of this.takes.values()) {
+      take.ended = true;
+      take.interrupted = true;
+    }
+    this.drop(() => true);
+  }
+
   stop(): void {
     this.drop(() => true);
     this.takes.clear();
@@ -303,17 +327,21 @@ export class LivePlayer {
 }
 
 /** Plays the blocks of project `pid` while the engine voices them, one after another, when the setting is on. */
-export function useLivePlayback(pid: string): void {
-  useEffect(() => {
-    const player = new LivePlayer(pid);
+export function useLivePlayback(pid: string, reserved?: () => boolean) {
+  const player = useMemo(() => new LivePlayer(pid), [pid]);
+  const controller = useMemo(() => ({
+    stop: () => player.interrupt(),
+    get speaking() { return player.speaking; },
+  }), [player]);
+  useLayoutEffect(() => {
     let off: (() => void) | null = null;
     const sync = () => {
       if (livePlaybackEnabled() && !off) {
-        off = onLiveEvents((ev) => player.handle(ev));
+        off = onLiveEvents((ev) => player.handle(ev, reserved?.()));
       } else if (!livePlaybackEnabled() && off) {
         off();
         off = null;
-        player.stop();
+        player.interrupt();
       }
     };
     sync();
@@ -323,7 +351,8 @@ export function useLivePlayback(pid: string): void {
       off?.();
       player.close();
     };
-  }, [pid]);
+  }, [player, reserved]);
+  return controller;
 }
 
 let aloudPlayer: LivePlayer | null = null;
