@@ -35,7 +35,7 @@ mod naming;
 mod storage;
 mod validation;
 pub(crate) use crate::platform::workspace::project_file as project_path;
-pub(crate) use project::KIND;
+pub(crate) use project::{SpeechProject, KIND};
 pub(crate) use preparation::voice_tag;
 pub(crate) use live::{playback_level, rms};
 pub(crate) use say::is_echo;
@@ -47,7 +47,7 @@ pub(crate) use floor::TEST_SLOT as FLOOR_SLOT;
 #[cfg(test)]
 pub(crate) use live::{level_for_test, unduck_for_test};
 #[cfg(test)]
-pub(crate) use project::{from_text, SpeechProject};
+pub(crate) use project::from_text;
 
 pub(crate) use director::{casting_rules, podcast_rules};
 
