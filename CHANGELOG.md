@@ -13,6 +13,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Retaking a phrase.** Speech Studio now checks that a selection maps to a distinct stretch of audio before splicing a take. If a repeated word is missing from the recording, the editor no longer guesses which occurrence to cut.
+
 - **Component updates.** If a file fails validation or you cancel during installation, Speech Studio keeps the previous installation. A retry can reuse verified downloads.
 
 - **Sentence repair.** A stage direction with several sentences no longer splits a line in the wrong place. Re-recording just one phrase keeps its delivery cues without borrowing them from a neighboring sentence.
