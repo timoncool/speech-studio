@@ -198,7 +198,7 @@ export const speechApi = {
   enrich: (pid: string, ids: string[] | null, mode: "tags" | "punctuation" | "rewrite" = "tags", instruction?: string) => postCoded<{ job_id: string }>(`/projects/${pid}/enrich`, { ...(ids ? { ids } : {}), mode, instruction }),
   /** The director writes what comes next in the project's script; the job's result is the lines to add. */
   extend: (pid: string, minutes: number, direction: string) => postCoded<{ job_id: string }>(`/projects/${pid}/extend`, { minutes, direction }),
-  create: (body: { name?: string; text: string; corpus?: "ru_hard" | "ru_acting" | "zh_acting" | "zh_acting_holdout" | "ru_prosody"; voice?: string | null; lang?: string; split?: "paragraphs" | "lines" | "blank" | "markers"; files?: { name: string; text: string }[]; engine?: string; key?: string }) => postCoded<{ project_id: string; project: SpeechProject }>("/projects", body),
+  create: (body: { name?: string; text: string; corpus?: "ru_hard" | "ru_acting" | "zh_acting" | "zh_acting_holdout" | "ru_prosody"; voice?: string | null; lang?: string; split?: "paragraphs" | "lines" | "blank" | "markers"; files?: { name: string; text: string }[]; engine?: string; key?: string; block_chars?: number }) => postCoded<{ project_id: string; project: SpeechProject }>("/projects", body),
   get: (pid: string) => getCoded<SpeechProject>(`/projects/${pid}`),
   /** The project as the server holds it, read to decide what to play: it does not become the window's copy and does not
    * move the revision that copy is at. The read goes around the wrapping fetch of `api` exactly so that its answer's
@@ -285,7 +285,7 @@ export const speechApi = {
   },
   bookChapter: (id: string, index: number, signal?: AbortSignal) =>
     apiFetch(`${BASE}/books/${id}/chapters/${index}`, { signal }).then(coded<{ title: string; text: string }>),
-  fromBook: (body: { id: string; name?: string; voice: string | null; chapters: { index: number; title?: string; text?: string }[]; names?: string[]; dialogue?: boolean; into?: string; dry_run?: boolean }, request = newBookRequest()) =>
+  fromBook: (body: { id: string; name?: string; voice: string | null; chapters: { index: number; title?: string; text?: string }[]; names?: string[]; dialogue?: boolean; into?: string; dry_run?: boolean; block_chars?: number }, request = newBookRequest()) =>
     apiFetch(`${BASE}/projects/from-book`, {
       method: "POST", signal: request.controller.signal,
       headers: { "Content-Type": "application/json", "x-book-import-id": request.id },

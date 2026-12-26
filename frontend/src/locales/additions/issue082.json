@@ -1,0 +1,74 @@
+{
+  "en": {
+    "speech": {
+      "blockTargetCustom": "Set a custom block length",
+      "blockTargetChars": "Target length in characters",
+      "blockTargetHint": "Paragraphs: aim for {{n}} characters per block. A long word stays whole and can exceed this target.",
+      "blockTargetInvalid": "Enter a whole number from 1 to {{max}}.",
+      "blockTargetStorage": "Could not read or save the block length on this device.",
+      "blockWholeLines": "Each line stays whole. The target length does not apply.",
+      "blockWholeBlank": "Text between blank lines stays whole. The target length does not apply.",
+      "emptyImportFile": "No text to import in {{name}}."
+    }
+  },
+  "ru": {
+    "speech": {
+      "blockTargetCustom": "Задать свою длину блока",
+      "blockTargetChars": "Целевая длина в символах",
+      "blockTargetHint": "Разбиение по абзацам: ориентир — {{n}} символов на блок. Длинное слово остаётся целым и может превысить эту длину.",
+      "blockTargetInvalid": "Введите целое число от 1 до {{max}}.",
+      "blockTargetStorage": "Не удалось прочитать или сохранить длину блока на устройстве.",
+      "blockWholeLines": "Каждая строка остаётся целой. Целевая длина не применяется.",
+      "blockWholeBlank": "Текст между пустыми строками остаётся целым. Целевая длина не применяется.",
+      "emptyImportFile": "В файле «{{name}}» нет текста для импорта."
+    }
+  },
+  "zh": {
+    "speech": {
+      "blockTargetCustom": "自定义文本块长度",
+      "blockTargetChars": "目标长度（字符数）",
+      "blockTargetHint": "按段落拆分，每块目标为 {{n}} 个字符。长单词不会拆开，因此可能超出目标长度。",
+      "blockTargetInvalid": "请输入 1 到 {{max}} 之间的整数。",
+      "blockTargetStorage": "无法在此设备上读取或保存文本块长度。",
+      "blockWholeLines": "每行保持完整，不使用目标长度。",
+      "blockWholeBlank": "空行之间的文本保持完整，不使用目标长度。",
+      "emptyImportFile": "文件 {{name}} 中没有可导入的文本。"
+    }
+  },
+  "es": {
+    "speech": {
+      "blockTargetCustom": "Personalizar la longitud del bloque",
+      "blockTargetChars": "Longitud deseada en caracteres",
+      "blockTargetHint": "Por párrafos: se intenta alcanzar {{n}} caracteres por bloque. Las palabras largas se mantienen enteras y pueden superar esa longitud.",
+      "blockTargetInvalid": "Introduce un entero entre 1 y {{max}}.",
+      "blockTargetStorage": "No se pudo leer o guardar la longitud del bloque en este dispositivo.",
+      "blockWholeLines": "Cada línea se mantiene entera. No se aplica la longitud deseada.",
+      "blockWholeBlank": "El texto entre líneas en blanco se mantiene entero. No se aplica la longitud deseada.",
+      "emptyImportFile": "No hay texto que importar en {{name}}."
+    }
+  },
+  "pt": {
+    "speech": {
+      "blockTargetCustom": "Personalizar o tamanho do bloco",
+      "blockTargetChars": "Tamanho desejado em caracteres",
+      "blockTargetHint": "Por parágrafos: a meta é de {{n}} caracteres por bloco. Palavras longas ficam inteiras e podem ultrapassar essa meta.",
+      "blockTargetInvalid": "Digite um número inteiro de 1 a {{max}}.",
+      "blockTargetStorage": "Não foi possível ler ou salvar o tamanho do bloco neste dispositivo.",
+      "blockWholeLines": "Cada linha permanece inteira. O tamanho desejado não se aplica.",
+      "blockWholeBlank": "O texto entre linhas em branco permanece inteiro. O tamanho desejado não se aplica.",
+      "emptyImportFile": "Não há texto para importar em {{name}}."
+    }
+  },
+  "fr": {
+    "speech": {
+      "blockTargetCustom": "Personnaliser la longueur des blocs",
+      "blockTargetChars": "Longueur cible en caractères",
+      "blockTargetHint": "Par paragraphes : la cible est de {{n}} caractères par bloc. Un mot long reste entier et peut dépasser cette cible.",
+      "blockTargetInvalid": "Saisissez un entier entre 1 et {{max}}.",
+      "blockTargetStorage": "Impossible de lire ou d’enregistrer la longueur des blocs sur cet appareil.",
+      "blockWholeLines": "Chaque ligne reste entière. La longueur cible ne s’applique pas.",
+      "blockWholeBlank": "Le texte entre deux lignes vides reste entier. La longueur cible ne s’applique pas.",
+      "emptyImportFile": "Aucun texte à importer dans {{name}}."
+    }
+  }
+}

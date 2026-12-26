@@ -1,7 +1,8 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AudioLines, Captions, Files, FlaskConical, FolderDown, FolderOpen, Library, Loader2, Mic2, MoreHorizontal, Plus, Sparkles, Trash2, Type } from "lucide-react";
-import BookImport from "./BookImport";
+import BookImport, { FileBlockField } from "./BookImport";
+import { blockOptions, readBlockLimit } from "../../lib/fileBlockLimit";
 import PodcastWriter from "./PodcastWriter";
 import { speechApi, type BookPreview, type ProjectCard } from "../../lib/speech";
 import { useBookPreview } from "../../lib/bookOperation";
@@ -90,6 +91,9 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
   // the files panel cuts each file into blocks, so it offers no chapter-mark mode; its own state keeps the text panel's
   // choice from deciding how an imported file is cut
   const [filesSplit, setFilesSplit] = useState<"paragraphs" | "lines" | "blank">("paragraphs");
+  const [limit, setLimit] = useState(() => readBlockLimit("files"));
+  const options = blockOptions(limit, filesSplit);
+  const importing = useRef(false);
   const txtFiles = useRef<HTMLInputElement>(null);
   const batchFiles = useRef<HTMLInputElement>(null);
   const [batch, setBatch] = useState<BatchItem[] | null>(null);
@@ -147,30 +151,55 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
     try { onOpen((await speechApi.importPackage(f)).project_id); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
 
+  const readText = async (file: File) => {
+    const content = await file.text();
+    if (!content.trim()) throw new Error(t("speech.emptyImportFile", { name: file.name }));
+    return content;
+  };
+  const createFileProject = async (body: Parameters<typeof speechApi.create>[0]) => {
+    const result = await speechApi.create(body);
+    if (typeof result?.project_id !== "string" || !result.project_id.trim()) throw new ApiError("invalid_response", "project_id");
+    return result.project_id;
+  };
   const createFromFiles = async (list: FileList) => {
+    if (!options || importing.current || busy || !list.length) return;
+    importing.current = true;
     setBusy(true);
     setError(null);
     try {
-      const files = await Promise.all([...list].map(async (f) => ({ name: f.name, text: await f.text() })));
-      const r = await speechApi.create({ name: name.trim() || undefined, text: "", voice, lang, files, split: filesSplit, engine });
-      onOpen(r.project_id);
-    } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+      const files = await Promise.all([...list].map(async (f) => ({ name: f.name, text: await readText(f) })));
+      onOpen(await createFileProject({ name: name.trim() || undefined, text: "", voice, lang, files, split: filesSplit, engine, ...options }));
+    } catch (e) { setError(errorText(e)); } finally {
+      importing.current = false;
+      setBusy(false);
+    }
   };
   /** Every text file becomes its own project with the settings above and is voiced, one after another. */
   const runBatch = async (list: FileList) => {
+    if (!options || importing.current || busy || !list.length) return;
     const files = [...list];
-    const provider = CLOUD_ENGINE_NAMES[engine];
-    if (provider && !(await askCloud("speech", provider))) return;
+    importing.current = true;
     setError(null);
-    setBatch(files.map((f) => ({ name: f.name, status: "queued", pct: 0, pid: null, files: [] })));
     setBatchRunning(true);
+    try {
+      const provider = CLOUD_ENGINE_NAMES[engine];
+      if (provider && !(await askCloud("speech", provider))) return;
+      setBatch(files.map((f) => ({ name: f.name, status: "queued", pct: 0, pid: null, files: [] })));
+      await voiceFiles(files, options);
+      void load();
+    } catch (e) { setError(errorText(e)); } finally {
+      importing.current = false;
+      setBatchRunning(false);
+    }
+  };
+  const voiceFiles = async (files: File[], target: { block_chars?: number }) => {
     for (const [i, f] of files.entries()) {
       const upd = (patch: Partial<BatchItem>) => setBatch((xs) => xs && xs.map((x, j) => (j === i ? { ...x, ...patch } : x)));
       try {
         upd({ status: "working", pct: 0 });
-        const r = await speechApi.create({ name: f.name.replace(/\.[^.]+$/, ""), text: await f.text(), voice, lang, split: filesSplit, engine });
-        upd({ pid: r.project_id });
-        const { job_id } = await speechApi.synth(r.project_id, {});
+        const pid = await createFileProject({ name: f.name.replace(/\.[^.]+$/, ""), text: await readText(f), voice, lang, split: filesSplit, engine, ...target });
+        upd({ pid });
+        const { job_id } = await speechApi.synth(pid, {});
         const result = (await api.watchJob(job_id, (e) => { if (e.type === "progress") upd({ pct: e.pct ?? 0, detail: e.msg || undefined }); })) as { failed?: { error: string }[] };
         if (result.failed?.length) upd({ status: "error", error: t("batch.blocksFailed", { n: result.failed.length, error: result.failed[0].error }) });
         else upd({ status: "done", pct: 100, detail: undefined });
@@ -178,8 +207,6 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
         upd({ status: "error", error: errorText(e) });
       }
     }
-    setBatchRunning(false);
-    void load();
   };
   /** Exports every voiced project of the batch in one format and copies the files into one folder. */
   const saveBatch = async () => {
@@ -294,10 +321,6 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
             )}
             {way === "files" && (
               <div className="space-y-3">
-                <div className="grid gap-2 sm:grid-cols-2">
-                  <button onClick={() => txtFiles.current?.click()} disabled={busy} className={start}><Files size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("speech.fromFiles")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("speech.fromFilesHint")}</span></span></button>
-                  <button onClick={() => batchFiles.current?.click()} disabled={busy || batchRunning} className={start}><FolderDown size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("batch.speechOpen")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("batch.speechHint")}</span></span></button>
-                </div>
                 <label className="block text-[11px] text-[var(--color-muted)] space-y-1">
                   <span>{t("speech.splitBy")} <Hint text={t("speech.filesChaptersHint")} /></span>
                   <select value={filesSplit} onChange={(e) => setFilesSplit(e.target.value === "lines" ? "lines" : e.target.value === "blank" ? "blank" : "paragraphs")} className={pick}>
@@ -306,6 +329,13 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
                     <option value="lines">{t("speech.splitLines")}</option>
                   </select>
                 </label>
+                {filesSplit === "paragraphs"
+                  ? <FileBlockField source="files" limit={limit} onChange={setLimit} />
+                  : <p className="text-[11px] text-[var(--color-muted)]">{filesSplit === "lines" ? t("speech.blockWholeLines") : t("speech.blockWholeBlank")}</p>}
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <button onClick={() => txtFiles.current?.click()} disabled={!options || busy || batchRunning} className={start}><Files size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("speech.fromFiles")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("speech.fromFilesHint")}</span></span></button>
+                  <button onClick={() => batchFiles.current?.click()} disabled={!options || busy || batchRunning} className={start}><FolderDown size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("batch.speechOpen")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("batch.speechHint")}</span></span></button>
+                </div>
               </div>
             )}
             {way === "book" && <BookStart onPreview={setBook} />}

@@ -1,14 +1,43 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { BookOpen, ChevronDown, Loader2, X } from "lucide-react";
 import { speechApi, type BookPreview, type RebuildStats } from "../../lib/speech";
 import { ApiError } from "../../lib/api";
 import { useBookOperation } from "../../lib/bookOperation";
+import { blockOptions, readBlockLimit, saveBlockLimit, type FileBlockLimit } from "../../lib/fileBlockLimit";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
 import VoicePicker from "./VoicePicker";
 import { Tip } from "../Hint";
 
+
+export function FileBlockField({ source, limit, onChange }: {
+  source: "files" | "book"; limit: FileBlockLimit; onChange: (limit: FileBlockLimit) => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const hint = useId();
+  const options = blockOptions(limit);
+  return (
+    <div className="space-y-1 text-[12px]">
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="flex items-center gap-2">
+          <input type="checkbox" checked={limit.enabled} aria-describedby={hint}
+            onChange={(e) => onChange(saveBlockLimit(source, { ...limit, enabled: e.target.checked }))} />
+          {t("speech.blockTargetCustom")}
+        </label>
+        {limit.enabled && <input inputMode="numeric" value={limit.value} aria-label={t("speech.blockTargetChars")}
+          aria-invalid={!options} aria-describedby={hint}
+          className="w-32 rounded-md border border-[var(--color-border)] aria-invalid:border-[var(--color-warn)] bg-[var(--color-surface-2)] px-2 py-1"
+          onChange={(e) => onChange(saveBlockLimit(source, { ...limit, value: e.target.value }))} />}
+      </div>
+      <div id={hint} className="text-[11px] text-[var(--color-muted)]">
+        {options ? t("speech.blockTargetHint", { n: (options.block_chars ?? 400).toLocaleString(i18n.language) })
+          : <span role="alert" className="text-[var(--color-warn)]">{t("speech.blockTargetInvalid", { max: Number.MAX_SAFE_INTEGER.toLocaleString(i18n.language) })}</span>}
+        {limit.storageError && <p role="alert">{t("speech.blockTargetStorage")}</p>}
+      </div>
+    </div>
+  );
+}
 
 type BookImportProps = {
   preview: BookPreview;
@@ -46,7 +75,9 @@ function BookForm({ preview, into, beforeSubmit, onClose, onCreated }: BookImpor
     names: new Set(preview.names.map((n) => n.name)),
     namesToDict: true,
     dialogue: false,
+    limit: readBlockLimit("book"),
   }));
+  const options = blockOptions(draft.limit);
   const { picked, titles, texts, name, voice, names, namesToDict, dialogue } = draft;
   const change = (patch: Partial<typeof draft>) => setDraft((previous) => ({ ...previous, ...patch }));
   const [open, setOpen] = useState<number | null>(null);
@@ -71,20 +102,20 @@ function BookForm({ preview, into, beforeSubmit, onClose, onCreated }: BookImpor
     }
   };
   const create = async (apply: boolean) => {
-    if (busy || created || !chosen.length || (into && apply && !counted)) return;
+    if (!options || busy || created || !chosen.length || (into && apply && !counted)) return;
     const result = await run(apply ? "apply" : "count", async (request) => {
       const r = await speechApi.fromBook({
         into, dry_run: into ? !apply : undefined,
         id: preview.id, name: name.trim() || undefined, voice,
         chapters: chosen.map((c) => ({ index: c.index, title: titles[c.index], text: texts[c.index] })),
         names: namesToDict ? preview.names.map((n) => n.name).filter((n) => names.has(n)) : [],
-        dialogue,
+        dialogue, ...options,
       }, request);
       if (into && !apply) {
         if (!r.stats) throw new ApiError("invalid_response", "stats");
         return { draft, stats: r.stats };
       }
-      if (!r.project_id) throw new ApiError("invalid_response", "project_id");
+      if (typeof r?.project_id !== "string" || !r.project_id.trim()) throw new ApiError("invalid_response", "project_id");
       return r.project_id;
     }, beforeSubmit);
     if (typeof result === "string") {
@@ -158,6 +189,9 @@ function BookForm({ preview, into, beforeSubmit, onClose, onCreated }: BookImpor
           <input type="checkbox" checked={dialogue} onChange={(e) => change({ dialogue: e.target.checked })} className="mt-0.5 w-3.5 h-3.5 accent-[var(--color-accent)]" />
           <span>{t("book.dialogue")}<span className="block text-[11px] text-[var(--color-muted)]">{t("book.dialogueHint")}</span></span>
         </label>
+        <div className="px-5 pb-2">
+          <FileBlockField source="book" limit={draft.limit} onChange={(limit) => change({ limit })} />
+        </div>
         </fieldset>
         <div className="flex flex-wrap items-center gap-3 px-5 py-3 border-t border-[var(--color-border)]">
           <span className="text-[12px] text-[var(--color-muted)]">{t("book.summary", { n: chosen.length, of: preview.chapters.length, time: duration(total) })}</span>
@@ -180,7 +214,7 @@ function BookForm({ preview, into, beforeSubmit, onClose, onCreated }: BookImpor
               </button>
             </>
           ) : (
-            <button onClick={() => void create(!into)} disabled={busy || created || !chosen.length} className="ml-auto inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
+            <button onClick={() => void create(!into)} disabled={!options || busy || created || !chosen.length} className="ml-auto inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
               {busy && !reading && <Loader2 size={14} className="animate-spin" />}{into ? t("book.rebuild") : t("book.create")}
             </button>
           )}
