@@ -6,8 +6,15 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+### Added
+
+- **Agent connections.** Copy separate settings for Claude Code, Cursor and OpenCode V2. When the server supports MCP profiles, you can choose one for a connection without changing the default.
+
 ### Fixed
 
+- **Playback.** With continuous playback off, Play stops at the end of the selected block. With it on, Play skips missing or outdated takes without starting a new synthesis job.
+- **Concurrent edits.** Moving a block or sound clip now keeps independent edits made in another window. Reusing a take number no longer transfers approval to a different recording.
+- **Project restore.** A late save no longer leaves an empty folder that prevents restoring a deleted speech or listening project.
 - **Exports.** Switching files or projects clears old save and share messages. A file still loading when you switch is no longer sent to the share sheet, and double-clicking an action starts it only once.
 - **Long projects.** Scrolling while pressing a control no longer interrupts the click or replaces the field you're editing. Escape closes one layer of help at a time.
 - **Project saves.** A late reply no longer replaces the revision number from a newer project or dictionary request. Speech Studio clears those numbers when it reconnects to the service.

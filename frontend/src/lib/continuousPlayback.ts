@@ -1,4 +1,17 @@
-import type { Block, SpeechProject } from "./speech";
+import type { Block, SpeechProject, Take } from "./speech";
+
+/** A failed QC check still has audio. A failed synthesis can leave an unrelated older take active. */
+export function currentPlaybackTake(project: SpeechProject, block: Block | null | undefined): Take | null {
+  if (!playable(block)) return null;
+  const status = project.status?.[block.id];
+  if (!status?.key || (status.state !== "ready" && status.state !== "failed")) return null;
+  const take = block.takes.find((candidate) => candidate.n === block.active);
+  if (!take?.file.trim() || take.key !== status.key || !(take.duration > 0)) return null;
+  if (take.cut && !(take.cut[1] > take.cut[0])) return null;
+  const qc = take.qc;
+  if (status.state === "failed" && !(qc && (qc.passed === false || qc.similar === false || qc.issues.length > 0))) return null;
+  return take;
+}
 
 /** The key the continuous player's setting is kept under: "1" runs the book as one, "0" plays block by block. */
 export const CONTINUOUS_KEY = "speech.continuous";
@@ -55,6 +68,7 @@ export function liveBlock(live: SpeechProject | null, id: string): Block | null 
  */
 export function withLiveBlocks(snapshot: SpeechProject, live: SpeechProject, ids: ReadonlySet<string>): SpeechProject {
   if (!ids.size) return snapshot;
+  const liveById = new Map(live.chapters.flatMap((chapter) => chapter.blocks.map((b) => [b.id, b] as const)));
   const status = snapshot.status ? { ...snapshot.status } : undefined;
   for (const id of ids) {
     // The run's eligibility comes from the status the live copy has for the block, not from the snapshot's: a block the
@@ -73,7 +87,7 @@ export function withLiveBlocks(snapshot: SpeechProject, live: SpeechProject, ids
       // over it describe what can still sound.
       blocks: chapter.blocks.flatMap((block) => {
         if (!ids.has(block.id)) return [block];
-        const mine = liveBlock(live, block.id);
+        const mine = liveById.get(block.id);
         return mine ? [mine] : [];
       }),
     })),
@@ -89,8 +103,11 @@ export function changedBlocks(snapshot: SpeechProject, live: SpeechProject): Rea
   for (const chapter of snapshot.chapters) {
     for (const block of chapter.blocks) {
       const mine = liveById.get(block.id);
-      if (!mine) continue;
+      if (!mine) { ids.add(block.id); continue; }
       if (
+        block.text !== mine.text ||
+        snapshot.status?.[block.id]?.key !== live.status?.[block.id]?.key ||
+        snapshot.status?.[block.id]?.state !== live.status?.[block.id]?.state ||
         JSON.stringify(block.takes) !== JSON.stringify(mine.takes) ||
         block.active !== mine.active ||
         block.pinned !== mine.pinned ||

@@ -30,8 +30,8 @@ import { showBlockRow } from "./blockRows";
 import { visibleBlocks, type ReviewFilter, type StatusFilter } from "../../lib/blockFilter";
 import { duplicateBlocks, insertBlock, removeBlocks } from "../../lib/blockEdits";
 import { timelineOf, pauseAfter, pausePosition, seekProject } from "../../lib/transportTimeline";
-import { playbackModel, skipTarget, QUEUE_POLL_MS, dropSkipped, pauseLeftNow, queueMove, startPause, type PauseWait } from "../../lib/playbackQueue";
-import { changedBlocks, withLiveBlocks, readContinuous, writeContinuous } from "../../lib/continuousPlayback";
+import { playbackModel, QUEUE_POLL_MS, dropSkipped, pauseLeftNow, queueMove, startPause, type PauseWait } from "../../lib/playbackQueue";
+import { changedBlocks, currentPlaybackTake, withLiveBlocks, readContinuous, writeContinuous } from "../../lib/continuousPlayback";
 import { renderEditor } from "./EditorView";
 
 /** Where the settings mend what keeps voicing from starting, by the studio's code for it. */
@@ -44,11 +44,10 @@ function blockList(p: SpeechProject): Block[] {
 /** The blocks as the player sees them: the kept part of the take each block sounds, and whether it sounds at all. */
 function transportOf(p: SpeechProject): TransportBlock[] {
   return p.chapters.flatMap((c) => c.blocks.map((b) => {
-    const take = p.status?.[b.id]?.state === "ready" ? activeTake(b) : null;
+    const take = currentPlaybackTake(p, b);
     // The player sounds the part of the take the block keeps: a take whose edges were moved counts from its cut.
     const duration = take ? (take.cut ? Math.max(0, take.cut[1] - take.cut[0]) : take.duration) : null;
-    // A hidden block never sounds: the player drops it from the queue, so the scale leaves it out too.
-    const skipped = (p.status?.[b.id]?.state ?? "pending") === "skipped";
+    const skipped = !take;
     return { id: b.id, speaker: b.speaker, text: b.text, duration, pauseAfter: b.pause_ms, from: take?.cut ? take.cut[0] : null, skipped, chapter: c.id };
   }));
 }
@@ -97,21 +96,12 @@ function useEditorModel(pid: string, onBack: () => void) {
   const [stoppingJob, setStoppingJob] = useState<string | null>(null);
   const latestProject = useRef(project);
   const latestJob = useRef(job);
-  // A run asked for here whose job has not reached setJob yet: the queue must wait for it instead of reading its
-  // unvoiced head as the end of the queue.
-  const runPending = useRef(false);
-  // The revision-neutral snapshot the completion autoplay read: the queue plays its remaining blocks from it while the
-  // editor's own copy may still be behind the takes the run wrote.
-  const autoplayFresh = useRef<SpeechProject | null>(null);
-  // The same snapshot as render state: the transport's own scale and the seek resolve from the data the queue plays.
-  const [autoplayView, setAutoplayView] = useState<SpeechProject | null>(null);
+  const listenRevision = useRef(0);
+  const waitingForJob = useRef<string | null>(null);
+  const [autoplayView, setAutoplayView] = useState<{ snapshot: SpeechProject; baseline: SpeechProject } | null>(null);
   // The queued blocks the window edited while the run owns playback: their live copies stand in for the snapshot's, so a
   // trim or a hidden toggle the reader made is what the run plays, while untouched queued blocks keep the job's fresh takes.
   const [editedIds, setEditedIds] = useState<ReadonlySet<string>>(() => new Set());
-  // The callbacks that schedule playback (the gap timers, seeks, snapshot navigation) run outside this render: they read
-  // the edited blocks through this ref so they play the same reconciled model the transport shows.
-  const editedIdsRef = useRef(editedIds);
-  useEffect(() => { editedIdsRef.current = editedIds; }, [editedIds]);
   useEffect(() => { latestProject.current = project; latestJob.current = job; }, [project, job]);
   // The player's setting is read before the editor's error state: a window whose storage refuses the read says why in
   // that state, and the setting then lasts for the session rather than being quietly off.
@@ -119,7 +109,7 @@ function useEditorModel(pid: string, onBack: () => void) {
   const [jobError, setJobError] = useState<string | null>(storedContinuous.error);
   const [playing, setPlaying] = useState<string | null>(null);
   const [playingTake, setPlayingTake] = useState<number | null>(null);
-  const playingTakeNow = useRef(playingTake);
+  const [preview, setPreview] = useState(false);
   const [queue, setQueue] = useState<string[]>([]);
   const [settings, setSettings] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -224,10 +214,6 @@ function useEditorModel(pid: string, onBack: () => void) {
   const lastPlayedId = useRef<string | null>(null);
   const seekTimer = useRef<number | null>(null);
   const seekWanted = useRef<number | null>(null);
-  // How much of the pause between two blocks a seek landed in is still to be waited: the queue waits that instead of
-  // the whole pause after the block that played. The pause is timed from the moment its wait began, and a held pause
-  // keeps what is left.
-  const pauseLeft = useRef<number | null>(null);
   const gapLeft = useRef<number | null>(null);
   // The pause being waited now and when it began: what is left of it is measured from the clock, never from a slice
   // counted before its timer ran.
@@ -348,42 +334,42 @@ function useEditorModel(pid: string, onBack: () => void) {
   // While a completion run's queue plays, its read snapshot is the player's model: the editor's copy may still be behind
   // the takes the run wrote, and the transport, its scale and seeks must all describe what is actually heard.
   const playbackProject = useMemo(() => {
-    const model = autoplayView && project && editedIds.size ? withLiveBlocks(autoplayView, project, editedIds) : playbackModel(autoplayView, project);
-    // The pause the window set its project to is what a listen going on waits: the run's snapshot may predate that edit,
-    // and the transport's scale must keep describing the pauses the queue really inserts.
-    return autoplayView && project && model
-      ? { ...model, settings: { ...model.settings, pause_same_ms: project.settings.pause_same_ms, pause_switch_ms: project.settings.pause_switch_ms } }
-      : model;
-  }, [autoplayView, project, editedIds]);
-  // The run's model as the callbacks outside this render see it: its snapshot with the blocks the window edited meanwhile,
-  // which is what playback, navigation and seeks must all resolve against.
-  const reconciledModel = useCallback(() => {
-    const snapshot = autoplayFresh.current;
-    const live = latestProject.current;
-    if (!snapshot) return live;
-    if (!live) return snapshot;
-    // The same model the transport shows: the window's edits over the run's snapshot, with its pause settings, so the
-    // queue's waits and the slider's scale cannot disagree.
+    if (!autoplayView || !project) return playbackModel(autoplayView?.snapshot ?? null, project);
+    const { snapshot, baseline } = autoplayView;
+    const changes = new Set([...changedBlocks(baseline, project), ...editedIds]);
     return {
-      ...withLiveBlocks(snapshot, live, editedIdsRef.current),
-      settings: { ...snapshot.settings, pause_same_ms: live.settings.pause_same_ms, pause_switch_ms: live.settings.pause_switch_ms },
+      ...withLiveBlocks(snapshot, project, changes),
+      settings: { ...snapshot.settings, pause_same_ms: project.settings.pause_same_ms, pause_switch_ms: project.settings.pause_switch_ms },
     };
-  }, []);
+  }, [autoplayView, project, editedIds]);
   const transportBlocks = useMemo<TransportBlock[]>(() => (playbackProject ? transportOf(playbackProject) : []), [playbackProject]);
   const playbackBlocks = useMemo(() => (playbackProject ? blockList(playbackProject) : []), [playbackProject]);
+  const playbackById = useMemo(() => new Map(playbackBlocks.map((b) => [b.id, b])), [playbackBlocks]);
   // An A/B audition or an older take is not the project's scale: it sounds on the block's own clock, as a stale-take
   // preview does.
-  const auditioning = !!playing && playingTake != null && (() => {
-    const b = playbackBlocks.find((x) => x.id === playing);
-    return !!b && activeTake(b)?.n !== playingTake;
-  })();
+  const auditioning = !!playing && (preview || !playbackProject || currentPlaybackTake(playbackProject, playbackById.get(playing))?.n !== playingTake);
   const timeline = useMemo(
     () => timelineOf(transportBlocks, { pause_same_ms: playbackProject?.settings.pause_same_ms ?? 300, pause_switch_ms: playbackProject?.settings.pause_switch_ms ?? 600 }, continuous),
     [transportBlocks, playbackProject?.settings.pause_same_ms, playbackProject?.settings.pause_switch_ms, continuous],
   );
+  const cancelSeek = useCallback(() => {
+    if (seekTimer.current !== null) window.clearTimeout(seekTimer.current);
+    seekTimer.current = null;
+    seekWanted.current = null;
+  }, []);
   const toggleContinuous = () => {
-    pauseLeft.current = null;
     const next = !continuous;
+    cancelSeek();
+    if (!next) {
+      if (!playing) stopAudio();
+      else {
+        waitingForJob.current = null;
+        setQueue([]);
+      }
+    } else if (playing && !auditioning && playbackProject && !queue.length) {
+      const at = playbackBlocks.findIndex((b) => b.id === playing);
+      setQueue(playbackBlocks.slice(at + 1).filter((b) => currentPlaybackTake(playbackProject, b)).map((b) => b.id));
+    }
     setContinuous(next);
     const problem = writeContinuous(() => window.localStorage, next);
     if (problem) setJobError(problem);
@@ -391,17 +377,12 @@ function useEditorModel(pid: string, onBack: () => void) {
   // The deferred seek reads the player's state when it runs, not the render that scheduled it: a pause pressed during
   // the wait, or a covering layer that paused the sound, must keep it paused.
   const pausedNow = useRef(paused);
-  const playingNow = useRef(playing);
-  const queueNow = useRef(queue);
   // The pause between two blocks is timed on the project's own scale, and a seek that runs later needs that scale as it
   // is now: reading it from the effect's dependencies would restart the pause on every edit.
-  const timelineNow = useRef(timeline);
+  const playbackNow = useRef({ timeline, playbackProject, playbackById, transportBlocks });
   useEffect(() => {
     pausedNow.current = paused;
-    playingNow.current = playing;
-    playingTakeNow.current = playingTake;
-    queueNow.current = queue;
-    timelineNow.current = timeline;
+    playbackNow.current = { timeline, playbackProject, playbackById, transportBlocks };
   });
   /** Jumps to a moment of the continuous player's scale: the block that holds it plays from its offset on. A drag sends
    * many moments, so the take restarts for the latest one rather than for every step of the slider. A seek while paused
@@ -415,52 +396,32 @@ function useEditorModel(pid: string, onBack: () => void) {
       const goal = seekWanted.current;
       seekWanted.current = null;
       if (goal === null) return;
-      // A completion run's queue plays from its read snapshot: the seek resolves against the same reconciled model the
-      // transport shows, so an edited take or a trim made to it is found at the coordinates the slider displays.
-      const snapshot = autoplayFresh.current;
-      const model = snapshot ? reconciledModel() : null;
-      const seekTimeline = model
-        ? timelineOf(transportOf(model), { pause_same_ms: model.settings.pause_same_ms ?? 300, pause_switch_ms: model.settings.pause_switch_ms ?? 600 }, continuous)
-        : timelineNow.current;
-      const hit = seekProject(seekTimeline.entries, goal);
-      if (!hit) { stopAudio(); return; }
-      // The refresh that brought this timeline may also have brought takes: resolve the order, the block and its take
-      // against the project as it is when the seek runs, not the render that scheduled it.
-      const live = model ?? latestProject.current;
-      const source = live ? blockList(live) : blocks;
-      const order = source.map((b) => b.id);
-      const from = order.indexOf(hit.id);
-      if (from < 0) return;
-      const block = source[from];
-      const take = activeTake(block);
-      if (!take) {
-        const next = source.slice(from).find((b) => activeTake(b));
-        if (next) playBlock(next, order.slice(order.indexOf(next.id) + 1), undefined, 0, pausedNow.current);
-        return;
-      }
+      const { timeline, playbackProject, playbackById } = playbackNow.current;
+      const hit = seekProject(timeline.entries, goal);
+      if (!hit || !playbackProject) { stopAudio(); return; }
+      const block = playbackById.get(hit.id);
+      const take = currentPlaybackTake(playbackProject, block);
+      if (!block || !take) { stopAudio(); return; }
+      const from = timeline.entries.findIndex((entry) => entry.id === hit.id);
+      const rest = timeline.entries.slice(from + 1).map((entry) => entry.id);
+      waitingForJob.current = null;
       // A seek into the pause after this block waits there instead of sounding the end of the block: the queue sets out
       // from the block after it, and the held listen stays held.
       if (continuous && hit.pauseLeft > 0) {
         audio.current?.pause();
+        audio.current = null;
         setPlaying(null);
         setPaused(pausedNow.current);
         gapWait.current = null;
         gapLeft.current = hit.pauseLeft * 1000;
-        pauseLeft.current = null;
         setWaitAt(goal);
-        setQueue(order.slice(from + 1));
+        setQueue(rest);
         return;
       }
-      const hold = pausedNow.current && (!!playingNow.current || queueNow.current.length > 0);
-      // A seek within the block that is auditioning another take keeps that take: only the position moves, so the seek's
-      // offset is put on that take's own trim rather than silently bringing the active take back.
-      const audition = playingNow.current === block.id && playingTakeNow.current != null ? playingTakeNow.current : null;
-      const heard = audition != null ? block.takes.find((tk) => tk.n === audition) ?? take : take;
-      playBlock(block, order.slice(from + 1), audition ?? undefined, (heard.cut ? heard.cut[0] : 0) + hit.offset, hold);
-      pauseLeft.current = hit.pauseLeft > 0 ? hit.pauseLeft : null;
+      startTake(block, take, rest, (take.cut?.[0] ?? 0) + hit.offset, pausedNow.current);
     }, SEEK_THROTTLE_MS);
   };
-  useEffect(() => () => { if (seekTimer.current !== null) window.clearTimeout(seekTimer.current); }, []);
+  useEffect(() => cancelSeek, [cancelSeek]);
   const counts = blocks.reduce<Record<string, number>>((acc, b) => { const s = stateOf(b); acc[s] = (acc[s] ?? 0) + 1; return acc; }, {});
   // A row the reader is working in stays drawn whatever the filter says of its block: a status the save brings in must
   // not unmount the field that holds newer keystrokes. A row just inserted joins them until the caret leaves it.
@@ -582,11 +543,11 @@ function useEditorModel(pid: string, onBack: () => void) {
       },
       play: ({ id, on, from, take }) => {
         if (from !== undefined) throw bridgeError("speech_from");
-        if (!id && playing && paused) return resumeAudio();
+        if (!id && paused && (playing || queue.length)) return resumeAudio();
         if (!id) throw bridgeError("missing", { command: "player_play", field: "id" });
         const b = blocks.find((x) => x.id === id);
         if (!b) throw bridgeError("no_line", { id });
-        if (on) return listenFrom(b.id);
+        if (on) return playFromHere(b.id);
         if (!activeTake(b)) throw bridgeError("no_take", { id });
         if (take === undefined) { playBlock(b, []); return; }
         if (!b.takes.some((tk) => tk.n === take)) throw bridgeError("no_such_take", { id, take });
@@ -612,22 +573,23 @@ function useEditorModel(pid: string, onBack: () => void) {
   // A stop ends the run of blocks: a new listen starts with no pause, not with the pause after the block that played
   // in the previous one. A seek asked for a moment ago is dropped too, so the slider cannot start the sound again.
   const stopAudio = useCallback(() => {
+    listenRevision.current++;
+    waitingForJob.current = null;
     audio.current?.pause();
+    audio.current = null;
     setPlaying(null);
+    setPlayingTake(null);
+    setPreview(false);
     setPaused(false);
     setQueue([]);
     lastPlayedId.current = null;
-    pauseLeft.current = null;
     gapLeft.current = null;
     gapWait.current = null;
-    autoplayFresh.current = null;
     setAutoplayView(null);
     setEditedIds(new Set());
     setWaitAt(null);
-    if (seekTimer.current !== null) window.clearTimeout(seekTimer.current);
-    seekTimer.current = null;
-    seekWanted.current = null;
-  }, []);
+    cancelSeek();
+  }, [cancelSeek]);
   // A pause between two blocks is part of the listen: with no block sounding the pause is the transport's to hold.
   const pauseAudio = () => {
     if (playing) audio.current?.pause();
@@ -698,17 +660,7 @@ function useEditorModel(pid: string, onBack: () => void) {
   }, [pid]);
   /** The next queued take, loading while the current one plays: the server renders a take's first play before it sends it. */
   const preloaded = useRef<{ src: string; el: HTMLAudioElement } | null>(null);
-  const playBlock = useCallback((b: Block, rest: string[], n?: number, at = 0, hold = false) => {
-    const take = (n == null ? null : b.takes.find((tk) => tk.n === n)) ?? activeTake(b);
-    if (!take) return;
-    // A tail of hidden, deleted or skipped blocks cannot sound: the run ends here, not only when the queue is empty. The
-    // live lookup is built once for the whole tail.
-    const liveNow = latestProject.current;
-    const liveMap = new Map(liveNow ? blockList(liveNow).map((x) => [x.id, x]) : []);
-    const hasTail = rest.some((id) => {
-      const lb = liveMap.get(id) ?? null;
-      return !!lb && !lb.hidden && (liveNow?.status?.[id]?.state ?? "pending") !== "skipped";
-    });
+  const startTake = useCallback((b: Block, take: Take, rest: string[], at = 0, hold = false) => {
     audio.current?.pause();
     const src = takeSrc(b, take);
     const a = preloaded.current?.src === src ? preloaded.current.el : new Audio(src);
@@ -720,34 +672,39 @@ function useEditorModel(pid: string, onBack: () => void) {
     const seekStart = () => { a.currentTime = Math.min(startAt, Math.max(0, a.duration - 0.05)); };
     if (startAt > 0 && a.readyState >= HTMLMediaElement.HAVE_METADATA) seekStart();
     else if (startAt > 0) a.addEventListener("loadedmetadata", seekStart, { once: true });
+    const finish = () => {
+      if (audio.current !== a) return;
+      audio.current = null;
+      setPlaying(null);
+      setPlayingTake(null);
+    };
     if (to < Infinity) a.addEventListener("timeupdate", () => {
-      if (a.currentTime >= to && !a.paused) {
-        a.pause();
-        if (audio.current !== a) return;
-        setPlaying(null);
-        // The take's own edge ended the listen, not its `onended`: the autoplay session is over too when nothing follows.
-        if (!rest.length || !hasTail) { autoplayFresh.current = null; setAutoplayView(null); setEditedIds(new Set()); }
-      }
+      if (a.currentTime < to || a.paused) return;
+      a.pause();
+      finish();
     });
     audio.current = a;
     setPlaying(b.id);
     setPlayingTake(take.n);
     setPaused(hold);
-    pauseLeft.current = null;
     gapWait.current = null;
     gapLeft.current = null;
     setWaitAt(null);
     lastPlayedId.current = b.id;
     setQueue(rest);
-    a.onended = () => {
-      setPlaying(null);
-      // The autoplay session ends with its last block: the editor's copy is the player's model again.
-      if (!rest.length || !hasTail) { autoplayFresh.current = null; setAutoplayView(null); setEditedIds(new Set()); }
-    };
+    a.onended = finish;
     // A seek made while paused loads and positions the take; the sound starts only when the reader resumes.
     if (hold) return;
-    a.play().catch((e: unknown) => { if (pausedBeforeStart(e)) return; setPlaying(null); setJobError(errorText(e)); });
+    a.play().catch((e: unknown) => { if (pausedBeforeStart(e)) return; finish(); setJobError(errorText(e)); });
   }, [takeSrc]);
+
+  const playBlock = (b: Block, rest: string[], n?: number, at = 0, hold = false) => {
+    const take = n == null ? activeTake(b) : b.takes.find((tk) => tk.n === n);
+    if (!take?.file.trim()) return;
+    stopAudio();
+    setPreview(true);
+    startTake(b, take, rest, at, hold);
+  };
 
   useEffect(() => {
     if (!job) return;
@@ -755,51 +712,34 @@ function useEditorModel(pid: string, onBack: () => void) {
     const timer = window.setInterval(tick, 2000);
     return () => window.clearInterval(timer);
   }, [job, pid]);
-  /** The pause the project gives between the block that played and the next of the queue, ms: a block's own pause
-   * after it wins; at the very start there is none. A seek into the pause carries what is left of it. The block is read
-   * from the project as it is now: its pause can be changed while it plays, and the next gap follows the change. */
-  const continuousPause = useCallback(() => {
-    const left = pauseLeft.current;
-    if (left !== null) return left * 1000;
-    // The scale is the transport's own: chapters are carried with the blocks, so a chapter boundary waits the same minimum
-    // silence the export places there, and the pauses come from the project the window has now.
-    const model = reconciledModel();
-    if (!model) return 0;
-    const scaled = transportOf(model);
-    const before = lastPlayedId.current ? scaled.find((b) => b.id === lastPlayedId.current) ?? null : null;
-    if (!before) return 0;
-    // The pause is measured to the next block that really sounds: a head the window hid, deleted, skipped or left
-    // unvoiced meanwhile is passed over, as the queue will pass it over.
-    const live = latestProject.current;
-    const liveMap = new Map(live ? blockList(live).map((b) => [b.id, b]) : []);
-    const nextId = queue.find((id) => {
-      const lb = liveMap.get(id);
-      if (live && (!lb || lb.hidden)) return false;
-      const b = scaled.find((x) => x.id === id) ?? null;
-      return !!b && b.duration != null && (model.status?.[id]?.state ?? "pending") !== "skipped";
-    }) ?? null;
-    const next = nextId ? scaled.find((b) => b.id === nextId) ?? null : null;
-    return pauseAfter(before, next, { pause_same_ms: model.settings.pause_same_ms, pause_switch_ms: model.settings.pause_switch_ms });
-  }, [queue, reconciledModel]);
   useEffect(() => {
     if (playing) return;
-    if (!queue.length) { autoplayFresh.current = null; return; }
-    const p = latestProject.current;
+    if (!queue.length) {
+      if (lastPlayedId.current) stopAudio();
+      return;
+    }
+    const { playbackProject: p, transportBlocks, timeline } = playbackNow.current;
     if (!p) return;
-    // A skipped block, or one gone elsewhere, takes no time: it leaves the queue before the pause to the next audible
-    // block is measured, so the pause after the block that played is waited once, not again for every hidden block.
-    const byId = new Map(blockList(p).map((x) => [x.id, x]));
-    const audible = dropSkipped(queue, (id) => {
-      const b = byId.get(id);
-      return !b || (p.status?.[id]?.state ?? "pending") === "skipped";
-    });
+    const resolve = (id: string) => {
+      const { playbackProject: model, playbackById } = playbackNow.current;
+      const b = playbackById.get(id);
+      const take = model && currentPlaybackTake(model, b);
+      const state = model?.status?.[id]?.state ?? "pending";
+      const following = waitingForJob.current !== null && waitingForJob.current === latestJob.current?.id;
+      const move = queueMove(b && !b.hidden ? { state, hasTake: !!take } : null, following, !following);
+      return { b, take, move };
+    };
+    const audible = dropSkipped(queue, (id) => resolve(id).move === "skip");
+    if (!audible.length) { stopAudio(); return; }
     if (audible.length !== queue.length) { setQueue([...audible]); return; }
     // The reader held the listen in the pause: the remainder waits with it, and the transport keeps its stop.
     if (paused) return;
     // The next block plays once the pause the project gives between the two has passed when the player is continuous.
     // While a voicing run may still give that block its take the queue looks at its head again instead of stopping:
     // the head has no timer of its own otherwise, and the queue would stall until something else moved it.
-    const pause = continuous ? Math.max(0, gapLeft.current ?? continuousPause()) : 0;
+    const before = transportBlocks.find((b) => b.id === lastPlayedId.current);
+    const next = transportBlocks.find((b) => b.id === queue[0]);
+    const pause = continuous ? gapLeft.current ?? (before && next ? pauseAfter(before, next, p.settings) : 0) : 0;
     gapLeft.current = pause;
     // The pause is timed from the moment its wait began; a slice only says when to look at the clock again, so the
     // heard silence is exactly the pause the scale shows, a late timer does not stretch it, and a hold keeps the rest.
@@ -807,35 +747,20 @@ function useEditorModel(pid: string, onBack: () => void) {
     const wait = startPause(pause, rate.current);
     gapWait.current = wait;
     // The transport draws its own slider through the pause: where the next block starts less what the pause still owes.
-    const nextEntry = timelineNow.current.entries.find((e) => e.id === queue[0]) ?? null;
+    const nextEntry = timeline.entries.find((e) => e.id === queue[0]) ?? null;
     const show = (left: number) => setWaitAt(continuous && nextEntry ? pausePosition(nextEntry, left) : null);
     show(pause);
     let timer = 0;
     const move = () => {
-      // The pause has been waited out: what a seek kept of it is spent.
-      pauseLeft.current = null;
-      const p = latestProject.current;
-      if (!p) return;
       const [next, ...rest] = queue;
-      // The block is resolved against the project as it is now, and its data against the run's reconciled model: a block
-      // deleted or hidden during the pause does not sound, and an edit made to it is what the queue plays.
-      const liveNext = blockList(p).find((x) => x.id === next) ?? null;
-      const model = reconciledModel();
-      if (!liveNext || liveNext.hidden || (p.status?.[next]?.state ?? "pending") === "skipped") { setQueue(rest); return; }
-      const b = model ? blockList(model).find((x) => x.id === next) ?? null : liveNext;
-      const state = model?.status?.[next]?.state ?? "pending";
-      const queued = queueMove(b ? { state, hasTake: !!activeTake(b) } : null, !!latestJob.current || runPending.current);
-      if (queued === "play" && b) playBlock(b, rest);
+      const { b, take, move: queued } = resolve(next);
+      if (queued === "play" && b && take) startTake(b, take, rest);
       else if (queued === "skip") setQueue(rest);
-      else if (queued === "stop") {
-        autoplayFresh.current = null;
-        setAutoplayView(null);
-        setEditedIds(new Set());
-        setQueue([]);
-      } else {
+      else if (queued === "stop") stopAudio();
+      else {
         // The head is still being voiced: the transport holds the position where it will start instead of falling back
         // to the end of the project while the queue polls.
-        const entry = timelineNow.current.entries.find((e) => e.id === next) ?? null;
+        const entry = playbackNow.current.timeline.entries.find((e) => e.id === next) ?? null;
         if (entry) setWaitAt(pausePosition(entry, 0));
         timer = window.setTimeout(move, QUEUE_POLL_MS);
       }
@@ -859,11 +784,11 @@ function useEditorModel(pid: string, onBack: () => void) {
     };
     timer = window.setTimeout(slice, Math.min(GAP_SLICE_MS, pause / rate.current));
     return () => window.clearTimeout(timer);
-  }, [playing, queue, playBlock, continuous, continuousPause, paused, reconciledModel]);
+  }, [playing, queue, startTake, continuous, paused, stopAudio]);
   useEffect(() => {
     const p = latestProject.current;
     const b = playing && queue.length && p ? blockList(p).find((x) => x.id === queue[0]) : undefined;
-    const take = b && p?.status?.[b.id]?.state === "ready" ? activeTake(b) : undefined;
+    const take = b && p?.status?.[b.id]?.state === "ready" ? currentPlaybackTake(p, b) : null;
     if (!b || !take) return;
     const src = takeSrc(b, take);
     if (preloaded.current?.src === src) return;
@@ -876,6 +801,7 @@ function useEditorModel(pid: string, onBack: () => void) {
     // The editor's copy when the run started: what changed while the completion read was on its way is a local edit, while
     // a take the read brings is the run's own work and must not be mistaken for one.
     const editorAtStart = latestProject.current;
+    const autoplayRevision = playing || queue.length ? null : listenRevision.current;
     setJobError(null);
     let startedJob: string | undefined;
     try {
@@ -895,6 +821,7 @@ function useEditorModel(pid: string, onBack: () => void) {
       const fromAt = scope.ids === undefined && scope.from !== undefined ? runOrder.indexOf(scope.from) : -1;
       setJob({ id: startedJob, ids: scope.ids ?? null, suffix: fromAt >= 0 ? runOrder.slice(fromAt) : null, forced: !!scope.force });
       await followJob(startedJob, "synth");
+      if (scope.from !== undefined || autoplayRevision !== listenRevision.current || !mounted.current) return;
       // The project can ask for the result to sound once the run ends: the block it voiced, or the whole book from the
       // first block that got a take. Nothing is started when nothing was voiced, and a run started to voice what a
       // listen already plays does not restart that listen: its queue goes on instead of jumping back to the first take.
@@ -910,35 +837,16 @@ function useEditorModel(pid: string, onBack: () => void) {
       const p = fresh ?? local;
       // The reader may have turned autoplay off while the read was in flight: the choice is the local project's now, not
       // the snapshot the read answered with.
-      if (p && latestProject.current?.settings.autoplay && scope.from === undefined && mounted.current && !coveringLayerOpen()) {
-        if (scope.ids?.length === 1) {
-          const b = blockList(p).find((x) => x.id === scope.ids![0]);
-          if (b && activeTake(b)) playBlock(b, []);
-        } else {
-          // The head and the queue come from the run's reconciled model: an edit that landed while the completion read was
-          // on its way stands in for the older answer, the read's fresh takes serve the blocks it did not touch, and a head
-          // the window hid, deleted or left without a ready take is passed over. Nothing starts when none is left.
-          const liveNow = latestProject.current;
-          const edits = editorAtStart && liveNow ? changedBlocks(editorAtStart, liveNow) : new Set<string>();
-          const model = liveNow ? withLiveBlocks(p, liveNow, edits) : p;
-          const liveMap = new Map(liveNow ? blockList(liveNow).map((b) => [b.id, b]) : []);
-          const usable = (id: string): Block | null => {
-            const lb = liveMap.get(id);
-            if (liveNow && (!lb || lb.hidden)) return null;
-            const mb = blockList(model).find((b) => b.id === id) ?? null;
-            return mb && activeTake(mb) && model.status?.[id]?.state === "ready" ? mb : null;
-          };
-          const queueOrder = blockList(model).map((b) => b.id);
-          const head = queueOrder.map((id) => usable(id)).find((b): b is Block => b !== null) ?? null;
-          if (head) {
-            stopAudio();
-            // The snapshot belongs to the queue that starts now: stopAudio clears the previous session's refs, so it is
-            // installed after the reset and serves the blocks after the head with the reconciled edits over it.
-            setEditedIds(edits);
-            autoplayFresh.current = p;
-            setAutoplayView(p);
-            playBlock(head, queueOrder.slice(queueOrder.indexOf(head.id) + 1));
-          }
+      const live = latestProject.current;
+      if (p && editorAtStart && live?.settings.autoplay && autoplayRevision === listenRevision.current && mounted.current && !coveringLayerOpen()) {
+        const model = withLiveBlocks(p, live, changedBlocks(editorAtStart, live));
+        const single = scope.ids?.length === 1 ? scope.ids[0] : null;
+        const [head, ...rest] = blockList(model).filter((b) => (!single || b.id === single) && currentPlaybackTake(model, b));
+        const take = currentPlaybackTake(model, head);
+        if (head && take) {
+          stopAudio();
+          setAutoplayView({ snapshot: p, baseline: editorAtStart });
+          startTake(head, take, rest.map((b) => b.id));
         }
       }
     } catch (e) {
@@ -952,7 +860,6 @@ function useEditorModel(pid: string, onBack: () => void) {
       if (mend) openSettings(mend);
       if (e instanceof ApiError && e.code === "no_model") setSettings(true);
     } finally {
-      runPending.current = false;
       if (startedJob) {
         setJob((current) => current?.id === startedJob ? null : current);
         setStoppingJob((current) => current === startedJob ? null : current);
@@ -1004,48 +911,32 @@ function useEditorModel(pid: string, onBack: () => void) {
     if (ids[0]) showBlock(ids[0]);
     setSelected(ids);
   };
-  /** Plays `to` inside an autoplay run's snapshot: the run owns playback, so its order and takes stay the source, but a
-   * block the window hid or deleted meanwhile is skipped rather than sounded from the snapshot, in the direction the
-   * navigation asked for. */
-  const playWithin = (snapshot: SpeechProject, to: string, step: 1 | -1 = 1) => {
-    const model = reconciledModel() ?? snapshot;
-    const live = latestProject.current;
-    const order = blockList(model).map((b) => b.id);
-    const liveMap = new Map(live ? blockList(live).map((x) => [x.id, x]) : []);
-    // A block the run may navigate to: the window still shows it, and the reconciled model has a ready take for it. A
-    // hidden, deleted, unvoiced or stale block is passed over in the direction the navigation asked for.
-    const usable = (id: string): Block | null => {
-      const lb = liveMap.get(id);
-      if (live && (!lb || lb.hidden)) return null;
-      const b = blockList(model).find((x) => x.id === id) ?? null;
-      return b && activeTake(b) && model.status?.[id]?.state === "ready" ? b : null;
-    };
-    const at = order.indexOf(to);
+  const playExisting = (id: string, mode: "single" | "existingOnly", step?: 1 | -1) => {
+    if (!playbackProject) return;
+    let at = playbackBlocks.findIndex((b) => b.id === id);
     if (at < 0) return;
-    let nextId: string | null = usable(to) ? to : null;
-    for (let i = at + step; nextId === null && i >= 0 && i < order.length; i += step) {
-      if (usable(order[i])) nextId = order[i];
+    if (step) at += step;
+    while (at >= 0 && at < playbackBlocks.length) {
+      const b = playbackBlocks[at];
+      const take = currentPlaybackTake(playbackProject, b);
+      if (take) {
+        const rest = mode === "single" ? [] : playbackBlocks.slice(at + 1)
+          .filter((block) => currentPlaybackTake(playbackProject, block)).map((block) => block.id);
+        cancelSeek();
+        listenRevision.current++;
+        waitingForJob.current = null;
+        setPreview(false);
+        startTake(b, take, rest, 0, !!step && paused);
+        return;
+      }
+      if (!step && mode === "single") break;
+      at += step ?? 1;
     }
-    if (!nextId) { stopAudio(); return; }
-    const b = blockList(model).find((x) => x.id === nextId);
-    if (!b) return;
-    const edits = editedIdsRef.current;
-    stopAudio();
-    // The queue that starts now keeps the run's reconciled edits: stopping the previous session must not put the older
-    // snapshot back under the blocks the window changed.
-    setEditedIds(new Set(edits));
-    autoplayFresh.current = snapshot;
-    setAutoplayView(snapshot);
-    playBlock(b, order.slice(order.indexOf(nextId) + 1));
+    if (!step) stopAudio();
   };
+  const listenFrom = (id: string) => playExisting(id, continuous ? "existingOnly" : "single");
   const skip = (step: 1 | -1) => {
-    const snapshot = autoplayFresh.current;
-    const source = snapshot ?? project;
-    if (!source) return;
-    const to = skipTarget(blockList(source).map((b) => b.id), playing, step);
-    if (!to) return;
-    if (snapshot) playWithin(snapshot, to, step);
-    else listenFrom(to);
+    if (playing) playExisting(playing, continuous ? "existingOnly" : "single", step);
   };
   const showBlock = (id: string) => {
     setSelected([id]);
@@ -1053,22 +944,20 @@ function useEditorModel(pid: string, onBack: () => void) {
     revealBlock(id);
   };
 
-  const listenFrom = (id: string) => {
-    if (!project) return;
-    // A completion run's snapshot owns playback: a block it holds is reached inside the run, not by rebuilding the queue
-    // from the editor's older copy. A block it does not hold falls through to the editor's copy.
-    const snapshot = autoplayFresh.current;
-    if (snapshot && blockList(snapshot).some((b) => b.id === id)) { playWithin(snapshot, id); return; }
-    const order = blockList(project).map((b) => b.id);
-    const from = order.indexOf(id);
-    const rest = order.slice(from);
-    const needs = rest.some((x) => { const b = blockList(project).find((y) => y.id === x); return b && ["pending", "stale", "failed"].includes(stateOf(b)); });
+  const playFromHere = (id: string) => {
+    if (!job || autoplayView) return playExisting(id, "existingOnly");
+    const from = blockIndex.get(id);
+    if (!project || from === undefined) return;
+    const scope = job.ids ?? job.suffix;
+    const covered = scope ? new Set(scope) : null;
+    const rest = blocks.slice(from).filter((b) => {
+      if (currentPlaybackTake(project, b)) return true;
+      const state = stateOf(b);
+      return !b.hidden && state !== "skipped" && state !== "ready" && (!covered || covered.has(b.id));
+    });
     stopAudio();
-    setQueue(rest);
-    if (needs && !job) {
-      runPending.current = true;
-      void runSynth({ from: id });
-    }
+    waitingForJob.current = job.id;
+    setQueue(rest.map((b) => b.id));
   };
 
   const [splitting, setSplitting] = useState(false);
@@ -1275,7 +1164,7 @@ function useEditorModel(pid: string, onBack: () => void) {
   // A block the run will still sound, edited while the run owns playback: its live copy replaces the snapshot's for it,
   // while every block the window did not touch keeps the fresh take the run read.
   const touchBlock = (id: string) => {
-    if (!autoplayFresh.current || (playing !== id && !queue.includes(id))) return;
+    if (!autoplayView || (playing !== id && !queue.includes(id))) return;
     setEditedIds((cur) => (cur.has(id) ? cur : new Set(cur).add(id)));
   };
   const actions = (b: Block): BlockActions => ({
@@ -1364,14 +1253,17 @@ function useEditorModel(pid: string, onBack: () => void) {
     cancel: () => void stopSynth(),
     play: () => {
       if (playing === b.id) { stopAudio(); return; }
-      const order = blocks.map((x) => x.id);
-      playBlock(b, order.slice(order.indexOf(b.id) + 1));
+      if (!continuous && project && !currentPlaybackTake(project, b)) {
+        if (!b.hidden && stateOf(b) !== "skipped") playBlock(b, []);
+        return;
+      }
+      listenFrom(b.id);
     },
     ab: (n) => {
       if (playing !== b.id) { playBlock(b, [], n); return; }
       playBlock(b, [], playingTake === n ? activeTake(b)?.n : n, audio.current?.currentTime ?? 0);
     },
-    playFrom: () => listenFrom(b.id),
+    playFrom: () => playFromHere(b.id),
     stress: () => void stressBlocks([b.id]),
     pick: (w, value) => pickVariant(b, w, value),
   });
