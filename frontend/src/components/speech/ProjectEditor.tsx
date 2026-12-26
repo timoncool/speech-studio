@@ -289,7 +289,15 @@ function useEditorModel(pid: string, onBack: () => void) {
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
   }, [selected, edit, project]);
-  useEffect(() => () => { audio.current?.pause(); }, []);
+  const detachTake = useRef<(() => void) | null>(null);
+  const releaseAudio = useCallback(() => {
+    const previous = audio.current;
+    audio.current = null;
+    detachTake.current?.();
+    detachTake.current = null;
+    previous?.pause();
+  }, []);
+  useEffect(() => releaseAudio, [releaseAudio]);
   // A voicing run followed after the editor went away must not start a sound no transport can stop.
   const mounted = useRef(true);
   useEffect(() => {
@@ -408,8 +416,7 @@ function useEditorModel(pid: string, onBack: () => void) {
       // A seek into the pause after this block waits there instead of sounding the end of the block: the queue sets out
       // from the block after it, and the held listen stays held.
       if (continuous && hit.pauseLeft > 0) {
-        audio.current?.pause();
-        audio.current = null;
+        releaseAudio();
         setPlaying(null);
         setPaused(pausedNow.current);
         gapWait.current = null;
@@ -575,8 +582,7 @@ function useEditorModel(pid: string, onBack: () => void) {
   const stopAudio = useCallback(() => {
     listenRevision.current++;
     waitingForJob.current = null;
-    audio.current?.pause();
-    audio.current = null;
+    releaseAudio();
     setPlaying(null);
     setPlayingTake(null);
     setPreview(false);
@@ -589,7 +595,7 @@ function useEditorModel(pid: string, onBack: () => void) {
     setEditedIds(new Set());
     setWaitAt(null);
     cancelSeek();
-  }, [cancelSeek]);
+  }, [cancelSeek, releaseAudio]);
   // A pause between two blocks is part of the listen: with no block sounding the pause is the transport's to hold.
   const pauseAudio = () => {
     if (playing) audio.current?.pause();
@@ -610,6 +616,15 @@ function useEditorModel(pid: string, onBack: () => void) {
     window.addEventListener(LAYER_OPENED, pause);
     return () => window.removeEventListener(LAYER_OPENED, pause);
   }, []);
+  const playAudio = useCallback((a: HTMLAudioElement) => {
+    a.play().catch((e: unknown) => {
+      if (audio.current !== a || pausedBeforeStart(e)) return;
+      releaseAudio();
+      setPlaying(null);
+      setPlayingTake(null);
+      setJobError(errorText(e));
+    });
+  }, [releaseAudio]);
   const resumeAudio = () => {
     if (!playing) {
       if (queue.length) setPaused(false);
@@ -617,7 +632,7 @@ function useEditorModel(pid: string, onBack: () => void) {
     }
     if (!audio.current) return;
     setPaused(false);
-    audio.current.play().catch((e: unknown) => { if (pausedBeforeStart(e)) return; setPlaying(null); setJobError(errorText(e)); });
+    playAudio(audio.current);
   };
   const editSpoken = () => {
     const b = playing ? blocks.find((x) => x.id === playing) : null;
@@ -658,32 +673,35 @@ function useEditorModel(pid: string, onBack: () => void) {
     const url = speechApi.takeUrl(pid, take.file, fx, b.mix, take.cut, latestProject.current?.settings.loudness);
     return `${url}${url.includes("?") ? "&" : "?"}n=${take.n}`;
   }, [pid]);
-  /** The next queued take, loading while the current one plays: the server renders a take's first play before it sends it. */
-  const preloaded = useRef<{ src: string; el: HTMLAudioElement } | null>(null);
   const startTake = useCallback((b: Block, take: Take, rest: string[], at = 0, hold = false) => {
-    audio.current?.pause();
-    const src = takeSrc(b, take);
-    const a = preloaded.current?.src === src ? preloaded.current.el : new Audio(src);
-    preloaded.current = null;
+    releaseAudio();
+    const a = new Audio(takeSrc(b, take));
+    audio.current = a;
     a.volume = volume.current;
     a.playbackRate = rate.current;
     const [from, to] = take.cut ?? [0, Infinity];
     const startAt = Math.max(at, from);
-    const seekStart = () => { a.currentTime = Math.min(startAt, Math.max(0, a.duration - 0.05)); };
+    const seekStart = () => {
+      if (audio.current === a) a.currentTime = Math.min(startAt, Math.max(0, a.duration - 0.05));
+    };
     if (startAt > 0 && a.readyState >= HTMLMediaElement.HAVE_METADATA) seekStart();
     else if (startAt > 0) a.addEventListener("loadedmetadata", seekStart, { once: true });
     const finish = () => {
       if (audio.current !== a) return;
-      audio.current = null;
+      releaseAudio();
       setPlaying(null);
       setPlayingTake(null);
     };
-    if (to < Infinity) a.addEventListener("timeupdate", () => {
-      if (a.currentTime < to || a.paused) return;
-      a.pause();
-      finish();
-    });
-    audio.current = a;
+    const checkCut = () => {
+      if (a.currentTime >= to && !a.paused) finish();
+    };
+    if (to < Infinity) a.addEventListener("timeupdate", checkCut);
+    a.onended = finish;
+    detachTake.current = () => {
+      a.onended = null;
+      a.removeEventListener("loadedmetadata", seekStart);
+      a.removeEventListener("timeupdate", checkCut);
+    };
     setPlaying(b.id);
     setPlayingTake(take.n);
     setPaused(hold);
@@ -692,11 +710,10 @@ function useEditorModel(pid: string, onBack: () => void) {
     setWaitAt(null);
     lastPlayedId.current = b.id;
     setQueue(rest);
-    a.onended = finish;
     // A seek made while paused loads and positions the take; the sound starts only when the reader resumes.
     if (hold) return;
-    a.play().catch((e: unknown) => { if (pausedBeforeStart(e)) return; finish(); setJobError(errorText(e)); });
-  }, [takeSrc]);
+    playAudio(a);
+  }, [playAudio, releaseAudio, takeSrc]);
 
   const playBlock = (b: Block, rest: string[], n?: number, at = 0, hold = false) => {
     const take = n == null ? activeTake(b) : b.takes.find((tk) => tk.n === n);
@@ -785,17 +802,6 @@ function useEditorModel(pid: string, onBack: () => void) {
     timer = window.setTimeout(slice, Math.min(GAP_SLICE_MS, pause / rate.current));
     return () => window.clearTimeout(timer);
   }, [playing, queue, startTake, continuous, paused, stopAudio]);
-  useEffect(() => {
-    const p = latestProject.current;
-    const b = playing && queue.length && p ? blockList(p).find((x) => x.id === queue[0]) : undefined;
-    const take = b && p?.status?.[b.id]?.state === "ready" ? currentPlaybackTake(p, b) : null;
-    if (!b || !take) return;
-    const src = takeSrc(b, take);
-    if (preloaded.current?.src === src) return;
-    const el = new Audio(src);
-    el.preload = "auto";
-    preloaded.current = { src, el };
-  }, [playing, queue, project, takeSrc]);
 
   const runSynth = async (scope: { ids?: string[]; from?: string; force?: boolean; seed?: number }) => {
     // The editor's copy when the run started: what changed while the completion read was on its way is a local edit, while

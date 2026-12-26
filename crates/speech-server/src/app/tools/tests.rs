@@ -324,6 +324,7 @@ fn samples(tool: &Tool, file: &std::path::Path) -> Vec<Value> {
             other => other.as_str().unwrap_or("string").to_string(),
         };
         match (kind.as_str(), name) {
+            ("integer", "from") if tool.name == "project_block_fragment" => json!(0),
             ("integer", _) => json!(1),
             ("number", _) => json!(1.5),
             ("boolean", _) => json!(true),

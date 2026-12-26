@@ -9,7 +9,7 @@ use acpp_server::{AcppError, Backend, Flow, ModelEntry, Server, ServerConfig, Sp
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 pub use speech_engines::acpp::*;
@@ -128,8 +128,8 @@ pub fn higgs_gguf(models_root: &Path) -> PathBuf {
 /// model's probability, finished when it is over `threshold`. The audio goes inline as Base64 WAV, no file on disk.
 pub fn turn_finished(repo_root: &Path, models_root: &Path, piece: &[f32], threshold: f64, stop: &AtomicBool, live_backend: Option<Backend>) -> Result<(bool, f64), String> {
     let build = build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
-    smart_turn_request(build.backend(), live_backend, stop, threshold, || {
-        let server = server(repo_root, models_root, build, SMART_TURN)?;
+    smart_turn_under_gate(build.backend(), live_backend, stop, threshold, |held| {
+        let server = server_under_gate(repo_root, models_root, build, SMART_TURN, held)?;
         let encoded = base64::engine::general_purpose::STANDARD.encode(crate::audio::wavio::encode_wav(piece, 16_000, 1));
         let answer = server
             .run_task(SMART_TURN, serde_json::json!({ "audio_base64": encoded, "options": { "threshold": threshold.to_string() } }), stop)
@@ -139,17 +139,24 @@ pub fn turn_finished(repo_root: &Path, models_root: &Path, piece: &[f32], thresh
     })
 }
 
+#[cfg(test)]
 pub(crate) fn smart_turn_request(
     backend: Backend, live_backend: Option<Backend>, stop: &AtomicBool, threshold: f64,
     request: impl FnOnce() -> Result<f64, String>,
+) -> Result<(bool, f64), String> {
+    smart_turn_under_gate(backend, live_backend, stop, threshold, |_| request())
+}
+
+fn smart_turn_under_gate(
+    backend: Backend, live_backend: Option<Backend>, stop: &AtomicBool, threshold: f64,
+    request: impl FnOnce(&MutexGuard<'_, ()>) -> Result<f64, String>,
 ) -> Result<(bool, f64), String> {
     let key = backend_key(backend);
     // The listener cannot release its own gate until this decision lets it finish the stream.
     if live_backend.map(backend_key) == Some(key) {
         return Err(format!("Live ASR ↔ Smart Turn · audio.cpp/{key}"));
     }
-    let _alone = one_at_a_time_or_cancel(key, stop)?;
-    let p = request()?;
+    let p = with_server_gate(backend, Some(stop), request)?;
     Ok((p > threshold, p))
 }
 
@@ -188,6 +195,34 @@ fn config(repo_root: &Path, models_root: &Path, build: Build) -> ServerConfig {
 /// on disk changed or the process ended. An error, before the program starts, when the processor lacks the build's
 /// floor, the program or its CUDA libraries are missing, or `model` is not on disk.
 pub fn server(repo_root: &Path, models_root: &Path, build: Build, model: &str) -> Result<Arc<Server>, String> {
+    server_or_cancel(repo_root, models_root, build, model, None)
+}
+
+pub(crate) fn server_or_cancel(
+    repo_root: &Path, models_root: &Path, build: Build, model: &str, stop: Option<&AtomicBool>,
+) -> Result<Arc<Server>, String> {
+    with_server_gate(build.backend(), stop, |held| server_under_gate(repo_root, models_root, build, model, held))
+}
+
+fn with_server_gate<T>(
+    backend: Backend, stop: Option<&AtomicBool>, request: impl FnOnce(&MutexGuard<'_, ()>) -> Result<T, String>,
+) -> Result<T, String> {
+    let key = backend_key(backend);
+    let held = match stop {
+        Some(stop) => one_at_a_time_or_cancel(key, stop)?,
+        None => one_at_a_time(key),
+    };
+    if stop.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+        return Err(crate::jobs::CANCELLED.to_string());
+    }
+    request(&held)
+}
+
+/// The caller owns the gate of `build.backend()` through the request. Reading the catalogue before taking
+/// that gate could replace a newer server with a configuration that went stale while waiting.
+pub(crate) fn server_under_gate(
+    repo_root: &Path, models_root: &Path, build: Build, model: &str, _held: &MutexGuard<'_, ()>,
+) -> Result<Arc<Server>, String> {
     let config = config(repo_root, models_root, build);
     if !config.exe.is_file() {
         return Err(t!("acpp-no-server", path = config.exe.display().to_string()));
@@ -306,15 +341,62 @@ fn out_of_memory(error: &str) -> bool {
     e.contains("failed to allocate") || e.contains("out of memory") || e.contains("cudamalloc")
 }
 
-/// Higgs Audio v3 on the server; dropping it frees its memory there.
-pub struct Higgs {
-    server: std::sync::Mutex<Arc<Server>>,
-    rate: u32,
-    cancel: AtomicBool,
-    /// Where its server is started again from when it ends mid-phrase.
+/// The build and model belong to the voice, but another user of the backend can replace its process
+/// between phrases. The cached handle is for unloading, not for choosing the next request's server.
+pub(super) struct SpeechServer<S = Server> {
     repo_root: PathBuf,
     models_root: PathBuf,
     build: Build,
+    model: &'static str,
+    current: Mutex<Arc<S>>,
+}
+
+impl SpeechServer {
+    pub(super) fn load(repo_root: &Path, models_root: &Path, model: &'static str) -> Result<(Self, u32), String> {
+        let build = build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
+        let server = server(repo_root, models_root, build, model)?;
+        let rate = server.speech_rate(model).map_err(|e| localize(&e))?;
+        Ok((Self {
+            repo_root: repo_root.to_path_buf(),
+            models_root: models_root.to_path_buf(),
+            build,
+            model,
+            current: Mutex::new(server),
+        }, rate))
+    }
+
+    pub(super) fn refresh(&self, held: &MutexGuard<'_, ()>, stop: &AtomicBool) -> Result<Arc<Server>, String> {
+        self.refresh_with(held, stop, server_under_gate)
+    }
+}
+
+impl<S> SpeechServer<S> {
+    pub(super) fn backend(&self) -> Backend {
+        self.build.backend()
+    }
+
+    pub(super) fn current(&self) -> Arc<S> {
+        self.current.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn refresh_with(
+        &self, held: &MutexGuard<'_, ()>, stop: &AtomicBool,
+        get: impl FnOnce(&Path, &Path, Build, &str, &MutexGuard<'_, ()>) -> Result<Arc<S>, String>,
+    ) -> Result<Arc<S>, String> {
+        if stop.load(Ordering::SeqCst) {
+            return Err(crate::jobs::CANCELLED.to_string());
+        }
+        let server = get(&self.repo_root, &self.models_root, self.build, self.model, held)?;
+        *self.current.lock().unwrap_or_else(|p| p.into_inner()) = server.clone();
+        Ok(server)
+    }
+}
+
+/// Higgs Audio v3 on the server; dropping it frees its memory there.
+pub struct Higgs {
+    connection: SpeechServer,
+    rate: u32,
+    cancel: AtomicBool,
 }
 
 /// `src` as Higgs's codec takes a reference (`media::ref_for_higgs`), a quiet one raised to speech level, kept in the
@@ -403,19 +485,17 @@ impl Higgs {
         if !gguf.is_file() {
             return Err(t!("render-higgs-model-missing", path = gguf.display().to_string()));
         }
-        let build = build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
-        let server = server(repo_root, models_root, build, HIGGS)?;
-        let rate = server.speech_rate(HIGGS).map_err(|e| localize(&e))?;
+        let (connection, rate) = SpeechServer::load(repo_root, models_root, HIGGS)?;
         prune_higgs_cache(&reference_cache(repo_root), HIGGS_CACHE_KEEPS);
-        Ok(Higgs { server: std::sync::Mutex::new(server), rate, cancel: AtomicBool::new(false), repo_root: repo_root.to_path_buf(), models_root: models_root.to_path_buf(), build })
+        Ok(Higgs { connection, rate, cancel: AtomicBool::new(false) })
     }
 
     fn server(&self) -> Arc<Server> {
-        self.server.lock().unwrap_or_else(|p| p.into_inner()).clone()
+        self.connection.current()
     }
 
     pub fn backend(&self) -> Backend {
-        self.server().config().backend
+        self.connection.backend()
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -437,8 +517,8 @@ impl Higgs {
         const ATTEMPTS: usize = 3;
         self.cancel.store(false, Ordering::SeqCst);
         // A cancel that arrives while the gate is held by someone else must not be thrown away when the gate opens.
-        let _speaking = one_at_a_time_or_cancel(backend_key(self.backend()), &self.cancel)?;
-        let reference = reference.map(|r| prepared_reference(&reference_cache(&self.repo_root), r)).transpose()?;
+        let speaking = one_at_a_time_or_cancel(backend_key(self.backend()), &self.cancel)?;
+        let reference = reference.map(|r| prepared_reference(&reference_cache(&self.connection.repo_root), r)).transpose()?;
         let req = SpeechRequest {
             model: HIGGS.to_string(),
             input: text.to_string(),
@@ -456,10 +536,11 @@ impl Higgs {
                 Flow::Continue
             })
         };
+        let mut server = self.connection.refresh(&speaking, &self.cancel)?;
         let mut attempt = 0;
         loop {
             attempt += 1;
-            let dropped = match ask(&self.server(), &mut all) {
+            let dropped = match ask(&server, &mut all) {
                 Ok(_) => return Ok(all),
                 Err(e) => e,
             };
@@ -476,15 +557,14 @@ impl Higgs {
                     rewind();
                 }
             }
-            match self.server().check_alive() {
+            match server.check_alive() {
                 // The server is gone: the next attempt needs it back, and its weights load again.
                 Err(died) => {
                     if attempt >= ATTEMPTS {
                         return Err(localize(&died));
                     }
                     tracing::warn!("audiocpp_server ended ({died}); started again for another try");
-                    let fresh = server(&self.repo_root, &self.models_root, self.build, HIGGS)?;
-                    *self.server.lock().unwrap_or_else(|p| p.into_inner()) = fresh;
+                    server = self.connection.refresh(&speaking, &self.cancel)?;
                 }
                 Ok(()) if attempt >= ATTEMPTS => return Err(localize(&dropped)),
                 Ok(()) => {}
@@ -504,6 +584,149 @@ impl Drop for Higgs {
 #[cfg(test)]
 mod tests {
     use super::out_of_memory;
+    use super::{backend_key, one_at_a_time, try_one_at_a_time, with_server_gate, AtomicBool, Backend, Build, Ordering};
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    use std::time::Duration;
+
+    #[test]
+    fn replacement_waits_for_both_cuda_builds_but_not_another_backend() {
+        let deadline = Duration::from_secs(5);
+        let catalogue = std::sync::atomic::AtomicUsize::new(1);
+        let (ready, waiting) = channel();
+        let (replaced, replacement) = channel();
+        let (other, independent) = channel();
+        std::thread::scope(|scope| {
+            let active = one_at_a_time(backend_key(Build::Cuda12.backend()));
+            scope.spawn(|| {
+                ready.send(()).unwrap();
+                let result = with_server_gate(Build::Cuda13.backend(), None, |_| {
+                    assert!(try_one_at_a_time(backend_key(Backend::Cuda)).is_none());
+                    Ok(catalogue.load(Ordering::SeqCst))
+                });
+                replaced.send(result).unwrap();
+            });
+            waiting.recv_timeout(deadline).unwrap();
+            scope.spawn(|| {
+                other.send(with_server_gate(Backend::Vulkan, None, |_| Ok(()))).unwrap();
+            });
+            let parallel = independent.recv_timeout(deadline);
+            let before_release = replacement.recv_timeout(Duration::from_millis(150));
+            catalogue.store(2, Ordering::SeqCst);
+            drop(active);
+            assert_eq!(parallel.unwrap(), Ok(()));
+            assert_eq!(before_release, Err(RecvTimeoutError::Timeout));
+            assert_eq!(replacement.recv_timeout(deadline).unwrap(), Ok(2));
+        });
+    }
+
+    #[test]
+    fn cancellation_before_and_during_server_wait_never_runs_the_constructor() {
+        let stop = AtomicBool::new(true);
+        let backend = Backend::Vulkan;
+        let open = || with_server_gate(backend, Some(&stop), |_| -> Result<(), String> {
+            panic!("a cancelled caller tried to replace the server")
+        });
+        assert_eq!(open().unwrap_err(), crate::jobs::CANCELLED);
+        stop.store(false, Ordering::SeqCst);
+        let (ready, waiting) = channel();
+        let (send, result) = channel();
+        let deadline = Duration::from_secs(5);
+        std::thread::scope(|scope| {
+            let active = one_at_a_time(backend_key(backend));
+            scope.spawn(|| {
+                ready.send(()).unwrap();
+                send.send(open()).unwrap();
+            });
+            waiting.recv_timeout(deadline).unwrap();
+            let before_stop = result.recv_timeout(Duration::from_millis(150));
+            stop.store(true, Ordering::SeqCst);
+            let cancelled = result.recv_timeout(deadline);
+            drop(active);
+            assert_eq!(before_stop, Err(RecvTimeoutError::Timeout));
+            assert_eq!(cancelled.unwrap().unwrap_err(), crate::jobs::CANCELLED);
+        });
+        stop.store(false, Ordering::SeqCst);
+        assert_eq!(with_server_gate(backend, Some(&stop), |_| Ok(1)), Ok(1));
+    }
+
+    #[test]
+    fn a_failed_or_panicking_constructor_releases_the_backend() {
+        let backend = Backend::Vulkan;
+        let failed = with_server_gate(backend, None, |_| Err::<(), _>("missing model".to_string()));
+        assert_eq!(failed.unwrap_err(), "missing model");
+        let panicked = std::panic::catch_unwind(|| {
+            with_server_gate(backend, None, |_| -> Result<(), String> { panic!("constructor") })
+        });
+        assert!(panicked.is_err());
+        let stop = AtomicBool::new(false);
+        let recovered = with_server_gate(backend, Some(&stop), |_| {
+            let gate = super::gate(backend_key(backend));
+            assert!(gate.is_poisoned());
+            gate.clear_poison();
+            Ok(())
+        });
+        assert_eq!(recovered, Ok(()));
+    }
+
+    #[test]
+    fn warm_speech_tracks_the_catalogue_and_reconnects_under_the_same_guard() {
+        use super::{Arc, Mutex, SpeechServer, HIGGS, SUPERTONIC};
+        use std::path::Path;
+
+        let mut running = Arc::new(vec![SUPERTONIC]);
+        let client = |model| SpeechServer {
+            repo_root: "studio".into(),
+            models_root: "weights".into(),
+            build: Build::Cpu,
+            model,
+            current: Mutex::new(running.clone()),
+        };
+        let supertonic = client(SUPERTONIC);
+        let stop = AtomicBool::new(false);
+        let speak = |client: &SpeechServer<Vec<&'static str>>, running: &Arc<Vec<&'static str>>| {
+            with_server_gate(client.backend(), Some(&stop), |held| {
+                let server = client.refresh_with(held, &stop, |repo, models, build, model, guard| {
+                    assert!(std::ptr::eq(held, guard));
+                    assert!(matches!(build, Build::Cpu));
+                    assert!(try_one_at_a_time(backend_key(build.backend())).is_none());
+                    assert_eq!((repo, models), (Path::new("studio"), Path::new("weights")));
+                    assert!(running.contains(&model));
+                    Ok(running.clone())
+                })?;
+                assert!(Arc::ptr_eq(&server, running));
+                assert!(Arc::ptr_eq(&client.current(), running));
+                Ok(())
+            }).unwrap();
+        };
+        speak(&supertonic, &running);
+        let old = supertonic.current();
+        let higgs = client(HIGGS);
+        with_server_gate(higgs.backend(), None, |held| {
+            running = Arc::new(vec![SUPERTONIC, HIGGS]);
+            higgs.refresh_with(held, &stop, |_, _, _, model, _| {
+                assert_eq!(model, HIGGS);
+                Ok(running.clone())
+            })?;
+            Ok(())
+        }).unwrap();
+        speak(&supertonic, &running);
+        assert!(!Arc::ptr_eq(&supertonic.current(), &old));
+        speak(&supertonic, &running);
+        with_server_gate(higgs.backend(), Some(&stop), |held| {
+            let failed = higgs.refresh_with(held, &stop, |_, _, _, _, _| Err("server ended".into()));
+            assert_eq!(failed.unwrap_err(), "server ended");
+            assert!(Arc::ptr_eq(&higgs.current(), &running));
+            stop.store(true, Ordering::SeqCst);
+            let cancelled = higgs.refresh_with(held, &stop, |_, _, _, _, _| panic!("restarted after cancellation"));
+            assert_eq!(cancelled.unwrap_err(), crate::jobs::CANCELLED);
+            stop.store(false, Ordering::SeqCst);
+            running = Arc::new(vec![SUPERTONIC, HIGGS]);
+            let fresh = higgs.refresh_with(held, &stop, |_, _, _, _, _| Ok(running.clone()))?;
+            assert!(Arc::ptr_eq(&fresh, &higgs.current()));
+            Ok(())
+        }).unwrap();
+        speak(&supertonic, &running);
+    }
 
     #[test]
     fn smart_turn_holds_the_gate_for_the_request_and_releases_it_on_error() {

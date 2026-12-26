@@ -103,23 +103,51 @@ fn ort_failure(error: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    /// Without working CUDA the processor build of ONNX Runtime is loaded, with it the GPU build as before; one build
-    /// on disk is loaded whatever it is, none is none.
+    use super::pick_ort;
+
     #[test]
-    fn the_processor_build_is_loaded_where_cuda_does_not_work() {
-        let dir = tempfile::tempdir().unwrap();
-        let candidates = dub_core::runtime::ort_candidates(dir.path());
-        assert_eq!(super::pick_ort(&candidates, false), None);
-        for c in &candidates {
-            std::fs::create_dir_all(c.parent().unwrap()).unwrap();
-            std::fs::write(c, b"MZ").unwrap();
+    fn no_candidates_means_no_runtime() {
+        for cuda in [false, true] {
+            assert_eq!(pick_ort(&[], cuda), None);
         }
-        assert_eq!(super::pick_ort(&candidates, true).as_ref(), candidates.first(), "CUDA works: the GPU build");
-        assert_eq!(super::pick_ort(&candidates, false).as_ref(), candidates.last(), "no CUDA: the processor build");
-        std::fs::remove_file(candidates.last().unwrap()).unwrap();
-        // a platform with one build of ONNX Runtime (a Mac) has none left; where there are two, the GPU build is
-        let left = (candidates.len() > 1).then(|| candidates.first()).flatten();
-        assert_eq!(super::pick_ort(&candidates, false).as_ref(), left, "the only build there");
+    }
+
+    #[test]
+    fn a_single_candidate_is_selected_only_once_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join(dub_core::runtime::ORT_LIBRARY);
+        let candidates = std::slice::from_ref(&library);
+        for cuda in [false, true] {
+            assert_eq!(pick_ort(candidates, cuda), None);
+        }
+        std::fs::write(&library, b"placeholder").unwrap();
+        for cuda in [false, true] {
+            assert_eq!(pick_ort(candidates, cuda).as_ref(), Some(&library));
+        }
+    }
+
+    #[test]
+    fn device_preference_only_breaks_a_tie_between_installed_builds() {
+        let dir = tempfile::tempdir().unwrap();
+        let candidates = [dir.path().join("gpu"), dir.path().join("cpu")];
+        let [gpu, cpu] = &candidates;
+        for cuda in [false, true] {
+            assert_eq!(pick_ort(&candidates, cuda), None);
+        }
+
+        std::fs::write(gpu, b"placeholder").unwrap();
+        for cuda in [false, true] {
+            assert_eq!(pick_ort(&candidates, cuda).as_ref(), Some(gpu));
+        }
+
+        std::fs::write(cpu, b"placeholder").unwrap();
+        assert_eq!(pick_ort(&candidates, true).as_ref(), Some(gpu));
+        assert_eq!(pick_ort(&candidates, false).as_ref(), Some(cpu));
+
+        std::fs::remove_file(gpu).unwrap();
+        for cuda in [false, true] {
+            assert_eq!(pick_ort(&candidates, cuda).as_ref(), Some(cpu));
+        }
     }
 
     /// A runtime that does not load is named by its file with what to do; another error of it is told as it is.

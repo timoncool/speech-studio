@@ -1,6 +1,8 @@
 //! MCP protocol adapter over the application's shared tools.
 
-use axum::http::{HeaderMap, StatusCode};
+use std::io::{self, Write};
+
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
@@ -11,6 +13,9 @@ use crate::app::agent::{
 
 const STUDIO: &str = "Speech Studio";
 const SERVER_NAME: &str = "speech-studio";
+pub(crate) const TRANSPORT_LIMIT: usize = 64 * 1024 * 1024;
+const CUT_MARKER: &str = "\n... (cut: see structuredContent)";
+const MINIMAL_PREVIEW: &str = "... (cut)";
 
 /// The protocol revisions the studio speaks: the stateless one, where every
 /// request carries its version, and the handshake ones older clients open
@@ -32,6 +37,67 @@ fn supported_versions() -> Vec<&'static str> {
     MODERN.iter().chain(LEGACY).copied().collect()
 }
 
+struct JsonBuffer {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+
+impl JsonBuffer {
+    fn new(limit: usize) -> Self {
+        Self { bytes: Vec::new(), limit }
+    }
+
+    fn encode(&mut self, value: &Value) -> serde_json::Result<()> {
+        self.bytes.clear();
+        serde_json::to_writer(self, value)
+    }
+}
+
+impl Write for JsonBuffer {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let count = data.len().min(self.limit - self.bytes.len());
+        // A closing quote after a large string must not double an almost-full buffer.
+        if self.bytes.capacity() > self.limit / 2 && self.bytes.len() + count > self.bytes.capacity() {
+            self.bytes.reserve_exact(self.limit - self.bytes.len());
+        }
+        self.bytes.extend_from_slice(&data[..count]);
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn exceeds_limit(error: &serde_json::Error) -> bool {
+    error.io_error_kind() == Some(io::ErrorKind::WriteZero)
+}
+
+fn rpc_response(status: StatusCode, mut envelope: Value) -> Response {
+    let mut wire = JsonBuffer::new(TRANSPORT_LIMIT);
+    let mut encoded = wire.encode(&envelope);
+    if encoded.as_ref().is_err_and(exceeds_limit) && envelope["result"].get("structuredContent").is_some() {
+        // Only the preview is expendable; the structured value is never split.
+        envelope["result"]["content"][0]["text"] = MINIMAL_PREVIEW.into();
+        encoded = wire.encode(&envelope);
+    }
+    if let Err(error) = encoded {
+        let message = if exceeds_limit(&error) {
+            "MCP response exceeds the 64 MiB transport limit. Request a smaller part.".into()
+        } else {
+            format!("Cannot encode MCP response: {error}")
+        };
+        let mut failure = json!({ "jsonrpc": "2.0", "error": { "code": -32603, "message": message } });
+        failure["id"] = envelope["id"].take();
+        drop(envelope);
+        if wire.encode(&failure).is_err() {
+            failure["id"] = Value::Null;
+            return (status, Json(failure)).into_response();
+        }
+    }
+    (status, [(header::CONTENT_TYPE, "application/json")], wire.bytes).into_response()
+}
+
 /// A complete result, signed with the server's identity.
 fn rpc(id: Value, mut result: Value) -> Response {
     if let Some(fields) = result.as_object_mut() {
@@ -39,7 +105,10 @@ fn rpc(id: Value, mut result: Value) -> Response {
         let meta = fields.entry("_meta").or_insert_with(|| json!({}));
         meta["io.modelcontextprotocol/serverInfo"] = server_info();
     }
-    Json(json!({ "jsonrpc": "2.0", "id": id, "result": result })).into_response()
+    let mut envelope = json!({ "jsonrpc": "2.0" });
+    envelope["id"] = id;
+    envelope["result"] = result;
+    rpc_response(StatusCode::OK, envelope)
 }
 
 fn rpc_error(id: Value, code: i64, message: String) -> Response {
@@ -47,11 +116,13 @@ fn rpc_error(id: Value, code: i64, message: String) -> Response {
 }
 
 fn rpc_failure(status: StatusCode, id: Value, code: i64, message: String, data: Option<Value>) -> Response {
-    let mut error = json!({ "code": code, "message": message });
+    let mut envelope = json!({ "jsonrpc": "2.0", "error": { "code": code } });
+    envelope["id"] = id;
+    envelope["error"]["message"] = message.into();
     if let Some(data) = data {
-        error["data"] = data;
+        envelope["error"]["data"] = data;
     }
-    (status, Json(json!({ "jsonrpc": "2.0", "id": id, "error": error }))).into_response()
+    rpc_response(status, envelope)
 }
 
 /// A list or a read a client may cache: the same for everyone, fresh for five minutes.
@@ -113,10 +184,10 @@ fn refused(headers: &HeaderMap, method: &str, params: &Value, version: &str) -> 
     }
 }
 
-/// A tool's answer: the text an agent reads, and the same data structured
-/// when it is JSON and whole.
+/// A tool's answer: a text preview and the complete structured data.
 fn tool_result(id: Value, text: String, structured: Option<Value>, error: bool) -> Response {
-    let mut result = json!({ "content": [{ "type": "text", "text": text }], "isError": error });
+    let mut result = json!({ "content": [{ "type": "text" }], "isError": error });
+    result["content"][0]["text"] = text.into();
     if let Some(structured) = structured.filter(|value| value.is_object() || value.is_array()) {
         result["structuredContent"] = structured;
     }
@@ -124,12 +195,30 @@ fn tool_result(id: Value, text: String, structured: Option<Value>, error: bool) 
 }
 
 fn tool_json(id: Value, value: Value) -> Response {
-    let text = serde_json::to_string_pretty(&value).unwrap_or_default();
-    if text.len() > LIMIT {
-        tool_result(id, cut(text), None, false)
-    } else {
-        tool_result(id, text, Some(value), false)
+    let structured = value.is_object() || value.is_array();
+    // Scalar text goes through cut, which needs one complete character beyond LIMIT.
+    let mut preview = JsonBuffer::new(if structured { LIMIT } else { LIMIT + 4 });
+    let mut truncated = false;
+    if let Err(error) = serde_json::to_writer_pretty(&mut preview, &value) {
+        if !exceeds_limit(&error) {
+            return rpc_error(id, -32603, format!("Cannot encode tool preview: {error}"));
+        }
+        truncated = true;
+        if structured {
+            preview.bytes.truncate(LIMIT - CUT_MARKER.len());
+        }
+        if let Err(error) = std::str::from_utf8(&preview.bytes) {
+            preview.bytes.truncate(error.valid_up_to());
+        }
     }
+    let mut text = String::from_utf8(preview.bytes).expect("JSON preview ends on a UTF-8 boundary");
+    if !structured {
+        return tool_result(id, cut(text), None, false);
+    }
+    if truncated {
+        text.push_str(CUT_MARKER);
+    }
+    tool_result(id, text, Some(value), false)
 }
 
 /// The window's answer as a tool's: a picture it took as an image the agent sees, text as text,
@@ -166,9 +255,11 @@ fn tool_title(name: &str) -> String {
 pub async fn handle(headers: HeaderMap, body: axum::body::Bytes) -> Response {
     // origin_guard (на всём роутере) уже сверил Host и источник; второй проверки здесь нет, чтобы локальный
     // агент со своим Origin и телом application/json доходил до MCP.
-    let Ok(message) = serde_json::from_slice::<Value>(&body) else {
+    let Ok(mut message) = serde_json::from_slice::<Value>(&body) else {
         return rpc_failure(StatusCode::BAD_REQUEST, Value::Null, -32700, "Parse error".into(), None);
     };
+    drop(body);
+    let id = message.get_mut("id").map(Value::take);
     let Some(method) = message.get("method").and_then(Value::as_str) else {
         return rpc_failure(
             StatusCode::BAD_REQUEST,
@@ -178,16 +269,15 @@ pub async fn handle(headers: HeaderMap, body: axum::body::Bytes) -> Response {
             None,
         );
     };
-    let id = message.get("id").cloned().unwrap_or(Value::Null);
-    let params = message.get("params").cloned().unwrap_or(Value::Null);
     // a notification is only acknowledged
-    if message.get("id").is_none() {
+    let Some(id) = id else {
         return StatusCode::ACCEPTED.into_response();
-    }
+    };
+    let params = &message["params"];
     // A request of the stateless revision says its version in _meta and is
     // checked against its headers; one without it is of the handshake era.
     if let Some(version) = params.get("_meta").and_then(|meta| meta.get(META_VERSION)).and_then(Value::as_str) {
-        if let Some((code, text, data)) = refused(&headers, method, &params, version) {
+        if let Some((code, text, data)) = refused(&headers, method, params, version) {
             return rpc_failure(StatusCode::BAD_REQUEST, id, code, text, data);
         }
     }
@@ -253,10 +343,10 @@ pub async fn handle(headers: HeaderMap, body: axum::body::Bytes) -> Response {
         }
         "prompts/get" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
-            let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
+            let arguments = &params["arguments"];
             let text = match name {
                 "studio" => Some(SKILL.to_string()),
-                other => guides::prompt(other, &arguments),
+                other => guides::prompt(other, arguments),
             };
             match text {
                 Some(text) => rpc(
@@ -273,11 +363,13 @@ pub async fn handle(headers: HeaderMap, body: axum::body::Bytes) -> Response {
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
             seen(name);
-            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let empty = json!({});
+            let args = params.get("arguments").unwrap_or(&empty);
             let Some(tool) = tools().iter().find(|tool| tool.name == name) else {
                 return rpc_error(id, -32602, format!("Unknown tool: {name}; tools/list names them all."));
             };
-            let answer = run_for_agent(tool, &args).await;
+            let answer = run_for_agent(tool, args).await;
+            drop(message);
             match answer {
                 Ok(Answer::Json(value)) => tool_json(id, value),
                 Ok(Answer::Text(text)) => tool_result(id, text, None, false),
@@ -297,8 +389,149 @@ pub async fn handle(headers: HeaderMap, body: axum::body::Bytes) -> Response {
 const INSTRUCTIONS: &str = "You drive Speech Studio on this computer: it voices text (Speech) and recognises speech and checks a voicing (Listening). Every tool runs the same code as a control of the studio, through the routes its window calls, and every change to projects, recordings, voices, models, keys and settings is written into its activity journal. Start with studio_status. Long work - voicing, export, recognition, downloads and link fetches - is a job: start it, then studio_wait with its job_id instead of polling. Look ids up instead of guessing them: voices_list, models_status, projects_list, url_fetches_list. Files on this computer are passed by path, and a sound a tool answers comes back as a file path. Before writing text for an engine read studio_guide: tags (each engine reads its own), podcast, audiobook. To work in front of the user, use the ui_* tools (ui_navigate opens speech or listening), editor_* for the open project and player_* to play it to the user; they need the window open, the rest works without it. studio_batch runs several tools in one call. The whole guide is the resource studio://skill (prompt 'studio'); prompts write_podcast and make_audiobook start those tasks.";
 
 #[cfg(test)]
+pub(crate) static LARGE_BODY_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::{to_bytes, Body, Bytes};
+    use axum::http::Request;
+    use axum::routing::post;
+    use axum::Router;
+    use tower::ServiceExt;
+
+    fn mcp_router() -> Router {
+        Router::new().route("/mcp", post(handle).layer(axum::extract::DefaultBodyLimit::max(TRANSPORT_LIMIT)))
+    }
+
+    #[tokio::test]
+    async fn mcp_post_limits_the_actual_body_before_dispatch() {
+        let _guard = LARGE_BODY_TEST.lock().await;
+        let api = mcp_router();
+        let limit = 64 * 1024 * 1024;
+        let notification = |size| {
+            let mut bytes = Vec::with_capacity(size);
+            bytes.extend_from_slice(br#"{"jsonrpc":"2.0","method":"notifications/initialized","params":{"padding":""#);
+            bytes.resize(size - 3, b'x');
+            bytes.extend_from_slice(br#""}}"#);
+            bytes
+        };
+        for size in [limit - 1, limit, limit + 1] {
+            let request = Request::post("/mcp")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::CONTENT_LENGTH, size)
+                .body(Body::from(notification(size)))
+                .unwrap();
+            let response = api.clone().oneshot(request).await.unwrap();
+            let expected = if size > limit { StatusCode::PAYLOAD_TOO_LARGE } else { StatusCode::ACCEPTED };
+            assert_eq!(response.status(), expected, "{size} bytes");
+            let body = to_bytes(response.into_body(), 1024).await.unwrap();
+            if size <= limit {
+                assert!(body.is_empty());
+            }
+        }
+
+        let chunks = [Ok::<_, io::Error>(Bytes::from(notification(limit))), Ok(Bytes::from_static(b" "))];
+        let request = Request::post("/mcp")
+            .header(header::TRANSFER_ENCODING, "chunked")
+            .body(Body::from_stream(futures_util::stream::iter(chunks)))
+            .unwrap();
+        assert!(!request.headers().contains_key(header::CONTENT_LENGTH));
+        let response = api.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        to_bytes(response.into_body(), 1024).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn mcp_post_preserves_handshake_and_stateless_version_checks() {
+        let api = mcp_router();
+        for (version, method_header, expected) in [
+            (None, "ping", None),
+            (Some(MODERN[0]), "ping", None),
+            (Some(MODERN[0]), "tools/list", Some(HEADER_MISMATCH)),
+            (Some(LEGACY[0]), "ping", Some(UNSUPPORTED_VERSION)),
+        ] {
+            let mut message = json!({"jsonrpc":"2.0","id":17,"method":"ping"});
+            let mut request = Request::post("/mcp");
+            if let Some(version) = version {
+                message["params"]["_meta"][META_VERSION] = version.into();
+                request = request.header("mcp-protocol-version", version).header("mcp-method", method_header);
+            }
+            let response = api.clone().oneshot(request.body(Body::from(message.to_string())).unwrap()).await.unwrap();
+            let status = response.status();
+            let reply: Value = serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+            assert_eq!(reply["id"], 17);
+            if let Some(code) = expected {
+                assert_eq!(status, StatusCode::BAD_REQUEST);
+                assert_eq!(reply["error"]["code"], code);
+            } else {
+                assert_eq!(status, StatusCode::OK);
+                assert_eq!(reply["result"]["resultType"], "complete");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn short_json_and_primitives_keep_their_pretty_text() {
+        for value in [
+            json!({"rev":12,"items":[1,2]}),
+            json!("text"),
+            Value::String("界".repeat(LIMIT)),
+            json!(42),
+            json!(false),
+            Value::Null,
+        ] {
+            let response = tool_json(json!(5), value.clone());
+            let reply: Value = serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap()).unwrap();
+            let result = &reply["result"];
+            assert_eq!(result["content"][0]["text"], cut(serde_json::to_string_pretty(&value).unwrap()));
+            assert_eq!(result.get("structuredContent"), value.as_object().map(|_| &value));
+        }
+    }
+
+    #[tokio::test]
+    async fn preview_cuts_only_text_not_unicode_revisions_or_array_tails() {
+        let page = json!({"items":[{"text":"界\"\\\n".repeat(12_000)}],"rev":"rev-17"});
+        let rows = Value::Array((0..10_000).map(|index| json!({"index":index})).collect());
+        for value in [page, rows] {
+            let response = tool_json(json!(6), value.clone());
+            let reply: Value = serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap()).unwrap();
+            let result = &reply["result"];
+            let preview = result["content"][0]["text"].as_str().unwrap();
+            assert!(preview.len() <= LIMIT);
+            let prefix = preview.strip_suffix(CUT_MARKER).unwrap();
+            assert!(serde_json::to_string_pretty(&value).unwrap().starts_with(prefix));
+            assert_eq!(result["structuredContent"], value);
+            assert_eq!(result["isError"], false);
+        }
+    }
+
+    #[tokio::test]
+    async fn wire_limit_includes_the_minimal_preview_and_rpc_metadata() {
+        let _guard = LARGE_BODY_TEST.lock().await;
+        let minimal = tool_result(json!(9), MINIMAL_PREVIEW.into(), Some(json!({"data":"","rev":37})), false);
+        let overhead = to_bytes(minimal.into_body(), 4096).await.unwrap().len();
+        let available = 64 * 1024 * 1024 - overhead;
+        for size in [available, available + 1] {
+            let mut value = json!({"rev":37});
+            value["data"] = Value::String("x".repeat(size));
+            let response = tool_json(json!(9), value);
+            let bytes = to_bytes(response.into_body(), TRANSPORT_LIMIT).await.unwrap();
+            if size == available {
+                assert_eq!(bytes.len(), TRANSPORT_LIMIT);
+                let body = std::str::from_utf8(&bytes).unwrap();
+                assert!(body.contains(MINIMAL_PREVIEW));
+                assert!(body.contains("\"rev\":37"));
+            } else {
+                assert!(bytes.len() < 1024);
+                let failure: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(failure["id"], 9);
+                assert_eq!(failure["error"]["code"], -32603);
+                assert!(failure["error"]["message"].as_str().unwrap().contains("64 MiB"));
+                assert!(failure.get("result").is_none());
+            }
+        }
+    }
 
     async fn request(method: &str, params: Value) -> Value {
         let body = json!({"jsonrpc":"2.0","id":7,"method":method,"params":params});

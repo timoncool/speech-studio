@@ -324,7 +324,9 @@ The .deb and the AppImage for Linux x86-64 are **experimental**: the same code w
 
 ### macOS (experimental)
 
-The .dmg for macOS 13 or newer on Apple silicon is **experimental** too: the macOS builds of the same engines on Metal, not run by the author on a real Mac. Drama 3 is not offered there, it runs on NVIDIA cards only. The app is signed ad hoc and not notarized, so macOS stops the first start: open it once from System Settings → Privacy & Security → **Open Anyway**. Models and engines go into `~/Library/Application Support/Speech Studio`.
+The .dmg for macOS 13 or newer on Apple silicon is **experimental** too: the macOS builds of the same engines on Metal, not run by the author on a real Mac. Drama 3 is not offered there, it runs on NVIDIA cards only. Models and engines go into `~/Library/Application Support/Speech Studio`.
+
+**Gatekeeper:** Speech Studio is signed ad hoc and not notarized. Only proceed if you’ve verified that your copy came from the [official releases](https://github.com/timoncool/speech-studio/releases). Try opening **Speech Studio** from Applications first. If macOS blocks it because it can’t verify the developer, go to **System Settings → Privacy & Security** and click **Open Anyway** next to the notice for **Speech Studio** only. Confirm the app name before opening it. Leave system-wide security settings unchanged.
 
 ## Anonymous statistics and news
 

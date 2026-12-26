@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ProjectEditor from "../src/components/speech/ProjectEditor";
 import { api } from "../src/lib/api";
 import { CONTINUOUS_KEY, currentPlaybackTake } from "../src/lib/continuousPlayback";
+import type { EditorPlayer } from "../src/lib/editorBridge";
 import { followJob } from "../src/lib/followJob";
 import { speechApi, type SpeechProject } from "../src/lib/speech";
 import type {} from "../src/locales/additions/fk003";
@@ -22,7 +23,7 @@ vi.mock("react-i18next", () => ({
 vi.mock("../src/lib/livePlayback", () => ({ useLivePlayback: vi.fn() }));
 vi.mock("../src/lib/followJob", () => ({ followJob: vi.fn() }));
 const { publish } = vi.hoisted(() => ({
-  publish: vi.fn<(editor: { player: { play: (args: { id: string; on: boolean }) => void } }) => void>(),
+  publish: vi.fn<(editor: { player: EditorPlayer }) => void>(),
 }));
 vi.mock("../src/lib/editorBridge", () => ({ usePublishEditor: publish }));
 vi.mock("../src/lib/engines", async (original) => ({
@@ -35,22 +36,30 @@ vi.mock("../src/lib/voices", async (original) => ({
 }));
 vi.mock("../src/components/speech/QualityReport", () => ({ QualityButton: () => null }));
 
+const created: FakeAudio[] = [];
 const played: FakeAudio[] = [];
+let metadataReady: boolean;
+let playResult: Promise<void>;
 class FakeAudio extends EventTarget {
   currentTime = 0;
   duration = 2;
-  readyState = HTMLMediaElement.HAVE_METADATA;
+  readyState = metadataReady ? HTMLMediaElement.HAVE_METADATA : HTMLMediaElement.HAVE_NOTHING;
+  volume = 1;
+  playbackRate = 1;
   paused = true;
   onended: (() => void) | null = null;
   readonly src: string;
   constructor(src: string) {
     super();
     this.src = src;
+    created.push(this);
   }
   play() {
     this.paused = false;
     played.push(this);
-    return Promise.resolve();
+    const result = playResult;
+    playResult = Promise.resolve();
+    return result;
   }
   pause() { this.paused = true; }
   end() {
@@ -59,11 +68,32 @@ class FakeAudio extends EventTarget {
   }
 }
 
+function deferPlay() {
+  let resolve!: () => void;
+  let reject!: (error: Error) => void;
+  playResult = new Promise<void>((done, fail) => { resolve = done; reject = fail; });
+  return { resolve, reject };
+}
+
 const pair = () => project([block("a", "one", [take(1)]), block("b", "two", [take(2)])], {
   status: { a: { state: "ready", key: "k1" }, b: { state: "ready", key: "k2" } },
 });
+function sixBlocks() {
+  const blocks = ["a", "b", "c", "d", "e", "f"].map((id, i) =>
+    block(id, id, [take(i + 1, { duration: 4 + i / 2 })], { speaker: i === 2 || i === 3 ? "Ben" : "Anna" }));
+  return project(blocks, {
+    status: Object.fromEntries(blocks.map((b) => [b.id, { state: "ready" as const, key: b.takes[0].key }])),
+  });
+}
+const player = () => publish.mock.lastCall![0].player;
 const order = () => played.map((a) => a.src);
+const sources = () => created.map((a) => a.src);
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+const seek = (position: string) => act(async () => {
+  const slider = document.querySelector<HTMLInputElement>('[aria-label="transport.position"]')!;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider, position);
+  slider.dispatchEvent(new Event("input", { bubbles: true }));
+});
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -74,6 +104,9 @@ beforeEach(() => {
   vi.spyOn(speechApi, "synth").mockResolvedValue({ job_id: "job" });
   vi.spyOn(speechApi, "queue").mockResolvedValue({ queue: [] });
   vi.spyOn(speechApi, "takeUrl").mockImplementation((_pid, file) => file);
+  metadataReady = true;
+  playResult = Promise.resolve();
+  created.length = 0;
   played.length = 0;
   localStorage.removeItem(CONTINUOUS_KEY);
 });
@@ -89,8 +122,8 @@ async function editor(book: SpeechProject, continuous = false) {
   const studio = createFakeStudio({ book });
   vi.mocked(speechApi.get).mockImplementation(studio.speechApi.get);
   vi.mocked(speechApi.put).mockImplementation(studio.speechApi.put);
-  const { container } = await mount(<ProjectEditor pid="book" onBack={vi.fn()} />);
-  return async (label: string, id?: string) => {
+  const { container, unmount } = await mount(<ProjectEditor pid="book" onBack={vi.fn()} />);
+  const click = async (label: string, id?: string) => {
     const scope = id ? container.querySelector(`#block-${id}`)! : container;
     const button = Array.from(scope.querySelectorAll("button")).find((b) =>
       b.getAttribute("aria-label") === label || b.textContent === label);
@@ -98,7 +131,211 @@ async function editor(book: SpeechProject, continuous = false) {
     expect(button!.disabled).toBe(false);
     await act(async () => button!.click());
   };
+  return Object.assign(click, { unmount });
 }
+
+it("creates only A while A plays", async () => {
+  const click = await editor(pair(), true);
+  await click("transport.fromStart");
+  expect(order()).toEqual(["take-1.flac?n=1"]);
+  expect(sources()).toEqual(["take-1.flac?n=1"]);
+});
+
+it("times six takes", async () => {
+  const book = sixBlocks();
+  const click = await editor(book, true);
+  await click("transport.fromStart");
+  const expected: string[] = [];
+  const gaps = [300, 600, 300, 600, 300];
+  for (const [i, b] of book.chapters[0].blocks.entries()) {
+    expected.push(`take-${i + 1}.flac?n=${i + 1}`);
+    expect(sources()).toEqual(expected);
+    expect(order()).toEqual(expected);
+    const current = created[i];
+    expect(created.filter((a) => !a.paused)).toEqual([current]);
+    expect(player().state().playing).toBe(b.id);
+    current.duration = b.takes[0].duration;
+    await advance(current.duration * 1000);
+    expect(current.paused).toBe(false);
+    current.currentTime = current.duration;
+    await act(async () => current.end());
+    expect(current.onended).toBeNull();
+    if (i < gaps.length) {
+      await advance(gaps[i] - 1);
+      expect(sources()).toEqual(expected);
+      expect(order()).toEqual(expected);
+      expect(created.every((a) => a.paused)).toBe(true);
+      await advance(1);
+    }
+  }
+  await advance(1000);
+  expect(sources()).toEqual(expected);
+  expect(order()).toEqual(expected);
+  expect(player().state()).toMatchObject({ playing: null, queued: [] });
+  expect(speechApi.synth).not.toHaveBeenCalled();
+});
+
+it("holds and cancels gaps", async () => {
+  const click = await editor(sixBlocks(), true);
+  await click("transport.fromStart");
+  await act(async () => created[0].end());
+  await advance(100);
+  await click("transport.pause");
+  await advance(1000);
+  await click("transport.resume");
+  await advance(199);
+  expect(sources()).toEqual(["take-1.flac?n=1"]);
+  await advance(1);
+  expect(order()).toEqual(["take-1.flac?n=1", "take-2.flac?n=2"]);
+  await act(async () => created[1].end());
+  await advance(599);
+  await click("transport.stop");
+  await advance(1000);
+  expect(created).toHaveLength(2);
+  expect(player().state()).toMatchObject({ playing: null, paused: false, queued: [] });
+  await click("transport.fromStart");
+  expect(created[2]).not.toBe(created[0]);
+  expect(order()).toEqual(["take-1.flac?n=1", "take-2.flac?n=2", "take-1.flac?n=1"]);
+});
+
+it("uses the new B", async () => {
+  const book = pair();
+  const b = book.chapters[0].blocks[1];
+  b.takes.push(take(7, { key: "k2", file: "new.flac", cut: [0.25, 1.75] }));
+  b.fx = "radio";
+  b.mix = { gain_db: -3, fade_in: 0.1, fade_out: 0.2 };
+  vi.mocked(speechApi.takeUrl).mockImplementation((_pid, file) => `${file}?fx=radio`);
+  const click = await editor(book, true);
+  await click("transport.fromStart");
+  await click("speech.blockPanel", "b");
+  const select = document.querySelector<HTMLSelectElement>('select[aria-label="speech.takes"]')!;
+  await act(async () => {
+    select.value = "7";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await act(async () => created[0].end());
+  await advance(299);
+  expect(created).toHaveLength(1);
+  await advance(1);
+  expect(sources()).toEqual(["take-1.flac?fx=radio&n=1", "new.flac?fx=radio&n=7"]);
+  expect(order()).toEqual(sources());
+  expect(speechApi.takeUrl).toHaveBeenCalledWith("book", "new.flac", "radio", b.mix, [0.25, 1.75], "video");
+  created[1].dispatchEvent(new Event("loadedmetadata"));
+  expect(player().state()).toMatchObject({ playing: "b", take: 7, position: 0.25 });
+});
+
+it("skips deleted B", async () => {
+  const click = await editor(sixBlocks(), true);
+  await click("transport.fromStart");
+  await click("speech.blockPanel", "b");
+  await click("speech.deleteBlock");
+  await act(async () => created[0].end());
+  await advance(599);
+  expect(created).toHaveLength(1);
+  await advance(1);
+  expect(sources()).toEqual(["take-1.flac?n=1", "take-3.flac?n=3"]);
+  expect(player().state()).toMatchObject({ playing: "c", queued: ["d", "e", "f"] });
+});
+
+it("seeks a held cut then skips", async () => {
+  const book = pair();
+  book.chapters[0].blocks[0].takes[0].cut = [0.25, 1.75];
+  const click = await editor(book, true);
+  await click("transport.fromStart");
+  await act(async () => player().set({ volume: 0.4, rate: 1.25 }));
+  await click("transport.pause");
+  await seek("0.5");
+  await advance(119);
+  expect(created).toHaveLength(1);
+  await advance(1);
+  expect(sources()).toEqual(["take-1.flac?n=1", "take-1.flac?n=1"]);
+  expect(played).toHaveLength(1);
+  const held = created[1];
+  held.dispatchEvent(new Event("loadedmetadata"));
+  expect(held).toMatchObject({ currentTime: 0.75, paused: true, volume: 0.4, playbackRate: 1.25 });
+  await click("transport.resume");
+  expect(played[1]).toBe(held);
+  expect(held.currentTime).toBe(0.75);
+  await click("transport.next");
+  expect(held.paused).toBe(true);
+  expect(held.onended).toBeNull();
+  expect(created[2]).toMatchObject({ src: "take-2.flac?n=2", paused: false, volume: 0.4, playbackRate: 1.25 });
+  expect(order()).toEqual(sources());
+});
+
+it.each(["C", "stop", "unmount"])("ignores late A: %s", async (target) => {
+  const book = sixBlocks();
+  book.chapters[0].blocks[0].takes[0].cut = [0.25, 1.5];
+  const click = await editor(book, true);
+  metadataReady = false;
+  const start = deferPlay();
+  await click("transport.fromStart");
+  const a = created[0];
+  await click("transport.pause");
+  const resume = deferPlay();
+  await click("transport.resume");
+  const pause = vi.spyOn(a, "pause");
+  const remove = vi.spyOn(a, "removeEventListener");
+  metadataReady = true;
+  if (target === "C") {
+    const next = deferPlay();
+    await click("transport.next");
+    await click("transport.next");
+    await act(async () => next.resolve());
+  } else {
+    await seek("1");
+    if (target === "stop") await click("transport.stop");
+    else await click.unmount();
+  }
+  expect(a.paused).toBe(true);
+  expect(pause).toHaveBeenCalledTimes(1);
+  expect(a.onended).toBeNull();
+  expect(remove).toHaveBeenCalledWith("loadedmetadata", expect.any(Function));
+  expect(remove).toHaveBeenCalledWith("timeupdate", expect.any(Function));
+  await act(async () => {
+    a.currentTime = 1.5;
+    a.dispatchEvent(new Event("loadedmetadata"));
+    a.dispatchEvent(new Event("timeupdate"));
+    a.dispatchEvent(new Event("error"));
+    a.dispatchEvent(new Event("ended"));
+    a.end();
+    start.reject(new Error("late start"));
+    resume.reject(new Error("late resume"));
+  });
+  await advance(1000);
+  expect(a.currentTime).toBe(1.5);
+  expect(document.body.textContent).not.toMatch(/late start|late resume/);
+  if (target === "C") {
+    expect(sources()).toEqual(["take-1.flac?n=1", "take-2.flac?n=2", "take-3.flac?n=3"]);
+    expect(created.filter((audio) => !audio.paused)).toEqual([created[2]]);
+    expect(player().state()).toMatchObject({ playing: "c", paused: false, queued: ["d", "e", "f"] });
+    await act(async () => created[2].end());
+    await advance(300);
+    expect(player().state()).toMatchObject({ playing: "d", queued: ["e", "f"] });
+  } else {
+    expect(created).toHaveLength(1);
+    expect(a.paused).toBe(true);
+    if (target === "stop") expect(player().state()).toMatchObject({ playing: null, queued: [] });
+    else expect(document.querySelector('[aria-label="transport.label"]')).toBeNull();
+  }
+});
+
+it("reports current errors except pause", async () => {
+  const click = await editor(pair());
+  const start = deferPlay();
+  await click("transport.fromStart");
+  await click("transport.pause");
+  await act(async () => start.reject(new DOMException("held start", "AbortError")));
+  expect(document.body.textContent).not.toContain("held start");
+  expect(player().state()).toMatchObject({ playing: "a", paused: true });
+  const resume = deferPlay();
+  await click("transport.resume");
+  expect(played[1]).toBe(created[0]);
+  await act(async () => resume.reject(new Error("cannot play")));
+  expect(document.body.textContent).toContain("cannot play");
+  expect(created[0].paused).toBe(true);
+  expect(player().state()).toMatchObject({ playing: null, queued: [] });
+});
 
 it("ends a row listen at the cut after holding and resuming with continuous off", async () => {
   const book = pair();

@@ -130,8 +130,58 @@ pub(super) fn tools() -> Vec<Tool> {
         Tool {
             name: "project_block_fragment",
             description: "Voice again only the words of a char range of one block: `text` replaces those characters of the block's text (Unicode scalar indices from its start; a range that cuts through a word takes the whole word) and is voiced in the block's voice and direction, put in place of the words it replaced in the block's active take by the word times the recognition check heard. A take not checked is checked first. The words are placed by the block's prepared reading: a word a dictionary rule or the number normalizer expands keeps the source characters it stands for, and the phrase inherits the delivery the prepared block gives that place and the source take's native engine tempo. A take voiced for another text, or a block whose text, voice or take was changed meanwhile, is refused whole. The result is a new take in the block and the corrected phrase in its text; `adopted` is false when the take in place was kept and the block's text was left as it was.",
-            schema: || object(json!({ "pid": pid(), "bid": { "type": "string", "description": "block id (project_get)" }, "from": { "type": "integer", "minimum": 0, "description": "first char to replace (Unicode scalar index)" }, "to": { "type": "integer", "minimum": 1, "description": "char after the last one to replace (Unicode scalar index)" }, "text": { "type": "string", "description": "the phrase as it should read; it replaces the chars from..to" } }), &["pid", "bid", "from", "to", "text"]),
-            call: |args| post(project_path(args, &format!("/blocks/{}/fragment", segment(&text(args, "bid")?)))?, body_without(args, &["pid", "bid"])),
+            schema: || {
+                let mut schema = object(json!({
+                    "pid": pid(),
+                    "bid": { "type": "string", "description": "block id (project_get)" },
+                    "from": { "type": "integer", "minimum": 0, "description": "first char to replace (Unicode scalar index)" },
+                    "to": { "type": "integer", "minimum": 1, "description": "exclusive end of the range (Unicode scalar index, greater than from)" },
+                    "text": { "type": "string", "minLength": 1, "description": "non-blank phrase to replace the chars from..to" },
+                    "expect_text": { "type": "string", "description": "Exact full block text used to measure the range. Send with expect_take to reject a stale snapshot. Omit both to snapshot the current text and active take before queuing." },
+                    "expect_take": { "type": ["integer", "null"], "minimum": 0, "maximum": u32::MAX, "description": "Active take number from the same snapshot as expect_text, or explicit null if there was no active take." }
+                }), &["pid", "bid", "from", "to", "text"]);
+                schema["dependentRequired"] = json!({ "expect_text": ["expect_take"], "expect_take": ["expect_text"] });
+                schema
+            },
+            call: |args| {
+                let id = |name: &str| {
+                    let value = text(args, name)?;
+                    if matches!(value.as_str(), "." | "..") {
+                        return Err(format!("'{name}' must not be a dot segment"));
+                    }
+                    Ok(segment(&value))
+                };
+                let path = format!("/projects/{}/blocks/{}/fragment", id("pid")?, id("bid")?);
+                let index = |name: &str| {
+                    args.get(name).and_then(Value::as_u64)
+                        .and_then(|value| usize::try_from(value).ok())
+                        .ok_or_else(|| format!("'{name}' must be a non-negative Unicode scalar index"))
+                };
+                let from = index("from")?;
+                let to = index("to")?;
+                if from >= to {
+                    return Err("'from' must be less than 'to'".into());
+                }
+                let phrase = args.get("text").and_then(Value::as_str)
+                    .filter(|value| !value.trim().is_empty()).ok_or("'text' must be a non-blank string")?;
+                let mut body = json!({ "from": from, "to": to, "text": phrase });
+                match (args.get("expect_text"), args.get("expect_take")) {
+                    (None, None) => {}
+                    (Some(source), Some(take)) => {
+                        let original = source.as_str().ok_or("'expect_text' must be a string")?;
+                        if to > original.chars().count() {
+                            return Err("'to' exceeds the Unicode scalar count of 'expect_text'".into());
+                        }
+                        if !take.is_null() && take.as_u64().and_then(|n| u32::try_from(n).ok()).is_none() {
+                            return Err("'expect_take' must be a u32 or null".into());
+                        }
+                        body["expect_text"] = source.clone();
+                        body["expect_take"] = take.clone();
+                    }
+                    _ => return Err("Provide both 'expect_text' and 'expect_take' or neither".into()),
+                }
+                post(path, body)
+            },
         },
         Tool {
             name: "project_text_replace",
@@ -793,4 +843,103 @@ pub(super) async fn live_files(read: Value) -> Result<Value, String> {
         files.push(json!({ "project": project, "block": block, "file": file.to_string_lossy(), "seconds": samples.len() as f64 / f64::from(rate) }));
     }
     Ok(json!({ "events": events, "files": files, "ended": read["ended"] }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fragment() -> &'static Tool {
+        super::super::tools().iter().find(|tool| tool.name == "project_block_fragment").unwrap()
+    }
+
+    fn assert_fragment(args: &Value, path: &str, expected: Value) {
+        let call = (fragment().call)(args).unwrap();
+        assert_eq!(call.method, Method::POST);
+        assert_eq!(call.path, path);
+        let Payload::Json(body) = call.payload else { panic!("expected JSON") };
+        assert_eq!(body, expected);
+    }
+
+    #[test]
+    fn fragment_schema_and_route_sample_require_a_nonempty_range() {
+        let tool = fragment();
+        let schema = (tool.schema)();
+        assert_eq!(schema["required"], json!(["pid", "bid", "from", "to", "text"]));
+        assert_eq!(schema["properties"]["expect_text"]["type"], "string");
+        let take = &schema["properties"]["expect_take"];
+        assert_eq!(take["type"], json!(["integer", "null"]));
+        assert_eq!(take["minimum"], 0);
+        assert_eq!(take["maximum"], u32::MAX);
+
+        let mut args = json!({
+            "pid": "x1", "bid": "x1", "from": 0, "to": 1, "text": "x1", "expect_text": "x1", "expect_take": 1
+        });
+        assert_fragment(
+            &args,
+            "/projects/x1/blocks/x1/fragment",
+            json!({"from": 0, "to": 1, "text": "x1", "expect_text": "x1", "expect_take": 1}),
+        );
+        args["from"] = json!(1);
+        assert!((tool.call)(&args).is_err());
+    }
+
+    #[test]
+    fn fragment_forwards_the_supplied_snapshot_for_server_staleness_checks() {
+        let original = " Я\u{1F600}кот";
+        for take in [Value::Null, json!(0), json!(u32::MAX)] {
+            let mut args = json!({
+                "pid": "p", "bid": "b", "from": 4, "to": 6, "text": " ит ",
+                "expect_text": original, "expect_take": take
+            });
+            assert_fragment(
+                &args,
+                "/projects/p/blocks/b/fragment",
+                json!({"from": 4, "to": 6, "text": " ит ", "expect_text": original, "expect_take": take}),
+            );
+            args["to"] = json!(7);
+            assert!((fragment().call)(&args).is_err());
+        }
+    }
+
+    #[test]
+    fn fragment_without_snapshot_escapes_ids_and_only_sends_the_edit() {
+        let args = json!({
+            "pid": "p/a", "bid": "b?#%", "from": 2, "to": 5, "text": "new",
+            "path": "/other", "file": "other.wav"
+        });
+        assert_fragment(
+            &args,
+            "/projects/p%2Fa/blocks/b%3F%23%25/fragment",
+            json!({"from": 2, "to": 5, "text": "new"}),
+        );
+    }
+
+    #[test]
+    fn fragment_rejects_invalid_arguments_before_routing() {
+        let call = fragment().call;
+        let valid = json!({
+            "pid": "p", "bid": "b", "from": 1, "to": 2, "text": "new", "expect_text": "old", "expect_take": null
+        });
+        for key in ["pid", "bid", "from", "to", "text", "expect_text", "expect_take"] {
+            let mut args = valid.clone();
+            args.as_object_mut().unwrap().remove(key);
+            assert!(call(&args).is_err(), "missing {key}");
+        }
+        for (key, invalid) in [
+            ("pid", json!(["", "..", null, 1])),
+            ("bid", json!([" ", ".", false])),
+            ("from", json!([-1, 0.5, "0", null, false, 3, u64::MAX])),
+            ("to", json!([0, -1, 2.5, "2", null, true, u64::MAX])),
+            ("text", json!(["", " \n\t", null, 1])),
+            ("expect_text", json!(["", null, 1, false, ["old"]])),
+            ("expect_take", json!([-1, 1.5, "1", true, {}, [], 4294967296u64, u64::MAX])),
+        ] {
+            for value in invalid.as_array().unwrap() {
+                let mut args = valid.clone();
+                args[key] = value.clone();
+                assert!(call(&args).is_err(), "{key} = {value}");
+            }
+        }
+    }
 }

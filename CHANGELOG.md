@@ -16,6 +16,12 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Voice previews.** A preview can be pinned to the recording you selected. A missing recording now returns a not-found response without creating a voice folder or a lock file.
+- **GPU detection.** The studio now matches visible NVIDIA devices to their own memory readings, even when two cards have the same name or the driver lists them in a different order.
+- **Playback.** The editor opens just the current take instead of preloading the next one. This avoids competing for a second decoder on Linux. Late events from the previous take no longer interrupt playback.
+- **Long timelines.** The editor calculates the space available for each line in one pass instead of scanning the whole book for every line.
+- **Speech engines.** Higgs and Supertonic reconnect to the current audio.cpp server between phrases. Switching models on a shared device now waits for the current request.
+- **Agent tools.** Large results retain their complete structured data even when the preview is shortened, up to a 64 MiB message limit. An agent replacing a phrase can also supply the text and take it selected, so that an intervening edit can be detected.
 - **Take checks.** After trimming, speech recognition and audio checks now listen only to the part you kept. A written pause only explains a gap in its own place. Cancelling a check or editing the source while it runs no longer publishes an outdated result.
 - **Live conversations.** Opening settings no longer starts a microphone recording. Start a test explicitly, then play it back. On narrow screens you can still reach the style picker, playback controls and all three settings tabs.
 - **Assistant and setup.** The assistant panel now fits the window at larger interface scales, and model preset choices stay readable on narrow screens.

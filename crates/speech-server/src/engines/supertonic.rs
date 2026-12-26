@@ -4,11 +4,10 @@
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::Duration;
 
-use acpp_server::asset::Build;
-use acpp_server::{Backend, Server, SpeechRequest};
+use crate::engines::acpp;
+use acpp_server::{Backend, SpeechRequest};
 use serde_json::{json, Map, Value};
 
 pub use speech_engines::supertonic::*;
@@ -18,9 +17,8 @@ const SPEECH_STALL: Duration = Duration::from_secs(120);
 
 /// Supertonic 3 on the audio.cpp server, which reads the installed folder as it is; dropping it frees its memory there.
 pub struct Model {
-    server: Arc<Server>,
+    connection: acpp::SpeechServer,
     rate: u32,
-    build: Build,
     cancel: AtomicBool,
 }
 
@@ -38,14 +36,12 @@ fn request_options(voice: &str, steps: u32, speed: f64, seed: u64) -> Map<String
 impl Model {
     /// On the build of the voicing device chosen in the settings (`tts_backend`; «auto» — see `acpp::build_for`).
     pub fn load(repo_root: &Path, models_root: &Path) -> Result<Model, String> {
-        let build = crate::engines::acpp::build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
-        let server = crate::engines::acpp::server(repo_root, models_root, build, crate::engines::acpp::SUPERTONIC)?;
-        let rate = server.speech_rate(crate::engines::acpp::SUPERTONIC).map_err(|e| crate::engines::acpp::localize(&e))?;
-        Ok(Model { server, rate, build, cancel: AtomicBool::new(false) })
+        let (connection, rate) = acpp::SpeechServer::load(repo_root, models_root, acpp::SUPERTONIC)?;
+        Ok(Model { connection, rate, cancel: AtomicBool::new(false) })
     }
 
     pub fn backend(&self) -> Backend {
-        self.server.config().backend
+        self.connection.backend()
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -64,9 +60,9 @@ impl Model {
         }
         // A cancel that arrives while the gate is held by another request must not be thrown away when the gate opens.
         self.cancel.store(false, Ordering::SeqCst);
-        let _speaking = crate::engines::acpp::one_at_a_time_or_cancel(crate::engines::acpp::backend_key(self.build.backend()), &self.cancel)?;
+        let speaking = acpp::one_at_a_time_or_cancel(acpp::backend_key(self.backend()), &self.cancel)?;
         let req = SpeechRequest {
-            model: crate::engines::acpp::SUPERTONIC.to_string(),
+            model: acpp::SUPERTONIC.to_string(),
             input: text.chars().filter(|c| !is_emoji(*c)).collect(),
             voice_ref: None,
             reference_text: None,
@@ -74,7 +70,8 @@ impl Model {
             options: request_options(voice, steps, speed, seed),
             stall: SPEECH_STALL,
         };
-        self.server.speech(&req, &self.cancel).map(|s| s.samples).map_err(|e| crate::engines::acpp::localize(&e))
+        let server = self.connection.refresh(&speaking, &self.cancel)?;
+        server.speech(&req, &self.cancel).map(|s| s.samples).map_err(|e| acpp::localize(&e))
     }
 }
 
@@ -87,7 +84,7 @@ impl Drop for Model {
     fn drop(&mut self) {
         // Supertonic is in the configuration of every build's server, but only the one it was loaded on carries its
         // weights: unloading it everywhere would wait for another stage's gate while tts_host holds the model swap.
-        crate::engines::acpp::defer_unload(self.server.clone(), &[crate::engines::acpp::SUPERTONIC]);
+        acpp::defer_unload(self.connection.current(), &[acpp::SUPERTONIC]);
     }
 }
 

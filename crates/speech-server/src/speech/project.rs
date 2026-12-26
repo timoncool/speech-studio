@@ -1104,9 +1104,32 @@ fn own_engine_ok(engine: &str, project_engine: &str, rules: &ValidationRules) ->
 /// Прогноз до синтеза для блока по таймкодам: `fits`, `tight` (уложится ускорением) или `impossible` — по
 /// оценке длины текста при темпе языка (механизм `dub_core::fit::verdict`).
 pub fn fit_forecast(project: &SpeechProject, b: &Block) -> Option<&'static str> {
+    forecast_with_next(project, b, || {
+        let mut timed = project.blocks().filter(|x| !x.hidden && x.start.is_some());
+        timed.find(|x| x.id == b.id)?;
+        timed.next()?.start
+    })
+}
+
+fn next_starts(project: &SpeechProject) -> HashMap<&str, f64> {
+    let mut starts = HashMap::new();
+    let mut next = None;
+    // В обратном порядке при повторе id остаётся сосед первого видимого вхождения.
+    for block in project.chapters.iter().rev().flat_map(|chapter| chapter.blocks.iter().rev()) {
+        #[cfg(test)]
+        tests::START_VISITS.with(|visits| visits.set(visits.get() + 1));
+        if let (false, Some(start)) = (block.hidden, block.start) {
+            if let Some(time) = next.replace(start) {
+                starts.insert(block.id.as_str(), time);
+            }
+        }
+    }
+    starts
+}
+
+fn forecast_with_next(project: &SpeechProject, b: &Block, next_start: impl FnOnce() -> Option<f64>) -> Option<&'static str> {
     let (true, Some(start), Some(end)) = (project.settings.timeline, b.start, b.end) else { return None };
-    let timed: Vec<&Block> = project.blocks().filter(|x| !x.hidden && x.start.is_some()).collect();
-    let next = timed.iter().position(|x| x.id == b.id).and_then(|i| timed.get(i + 1)).and_then(|x| x.start).unwrap_or(end + 3600.0);
+    let next = next_start().unwrap_or(end + 3600.0);
     let rules = dub_core::fit::FitRules { speech_rate_on: false, qc_duration: true, max_stretch: project.settings.max_stretch, lead_into_silence: false };
     let slot = dub_core::fit::slot(start, end, start, next, &rules);
     let lang = if project.settings.lang == "auto" { if crate::text::stress::is_russian(&b.text, "auto") { "ru" } else { "en" } } else { project.settings.lang.as_str() };
@@ -1120,6 +1143,7 @@ pub fn fit_forecast(project: &SpeechProject, b: &Block) -> Option<&'static str> 
 
 pub fn with_status(project: &SpeechProject, keys: &BTreeMap<String, String>) -> Value {
     let mut v = serde_json::to_value(project).unwrap_or(Value::Null);
+    let starts = project.settings.timeline.then(|| next_starts(project));
     let st: serde_json::Map<String, Value> = project
         .blocks()
         .map(|b| {
@@ -1127,7 +1151,7 @@ pub fn with_status(project: &SpeechProject, keys: &BTreeMap<String, String>) -> 
             let state = status_for(project, b, &key);
             let mut entry = json!({ "state": state, "key": key });
             if state != "skipped" {
-                if let Some(fit) = fit_forecast(project, b) {
+                if let Some(fit) = forecast_with_next(project, b, || starts.as_ref()?.get(b.id.as_str()).copied()) {
                     entry["fit"] = json!(fit);
                 }
             }
@@ -1141,6 +1165,129 @@ pub fn with_status(project: &SpeechProject, keys: &BTreeMap<String, String>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        pub(super) static START_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    fn direct_forecast(project: &SpeechProject, block: &Block, visits: &mut usize) -> Option<&'static str> {
+        let (true, Some(start), Some(end)) = (project.settings.timeline, block.start, block.end) else { return None };
+        let timed: Vec<&Block> = project.blocks()
+            .inspect(|_| *visits += 1)
+            .filter(|b| !b.hidden && b.start.is_some())
+            .collect();
+        let next = timed.iter().position(|b| b.id == block.id)
+            .and_then(|i| timed.get(i + 1))
+            .and_then(|b| b.start)
+            .unwrap_or(end + 3600.0);
+        let rules = dub_core::fit::FitRules { speech_rate_on: false, qc_duration: true, max_stretch: project.settings.max_stretch, lead_into_silence: false };
+        let slot = dub_core::fit::slot(start, end, start, next, &rules);
+        let lang = match project.settings.lang.as_str() {
+            "auto" if crate::text::stress::is_russian(&block.text, "auto") => "ru",
+            "auto" => "en",
+            lang => lang,
+        };
+        let est = dub_core::fit::estimate(&crate::speech::text::visible(&block.text), dub_core::fit::table_cps(lang));
+        Some(match dub_core::fit::verdict(est, &slot, &rules) {
+            dub_core::fit::Verdict::Fits => "fits",
+            dub_core::fit::Verdict::Tight => "tight",
+            dub_core::fit::Verdict::Impossible => "impossible",
+        })
+    }
+
+    fn direct_status(project: &SpeechProject, keys: &BTreeMap<String, String>) -> (Value, usize) {
+        let mut visits = 0;
+        let mut value = serde_json::to_value(project).unwrap();
+        let mut statuses = serde_json::Map::new();
+        for block in project.blocks() {
+            let key = keys.get(&block.id).map(String::as_str).unwrap_or_default();
+            let state = status_for(project, block, key);
+            let mut entry = json!({ "state": state, "key": key });
+            if state != "skipped" {
+                if let Some(fit) = direct_forecast(project, block, &mut visits) {
+                    entry["fit"] = json!(fit);
+                }
+            }
+            statuses.insert(block.id.clone(), entry);
+        }
+        value["status"] = Value::Object(statuses);
+        (value, visits)
+    }
+
+    #[test]
+    fn timeline_status_matches_direct_search_on_each_snapshot() {
+        let cue = |id: &str, text: &str, start, end| Block {
+            id: id.into(), text: text.into(), start, end, ..Default::default()
+        };
+        let first = vec![
+            cue("dup", "Раз.", Some(1.0), Some(1.5)),
+            cue("cross", "Across chapters.", Some(3.0), Some(3.5)),
+            Block { hidden: true, ..cue("hidden", "Скрытая реплика.", Some(3.1), Some(3.9)) },
+            cue("end", "Only end.", None, Some(4.0)),
+        ];
+        let second = vec![
+            cue("start", "Only start.", Some(3.0), None),
+            cue("late", "Later.", Some(8.0), Some(9.0)),
+            cue("early", "Раньше.", Some(2.0), Some(2.3)),
+            cue("dup", "A different line.", Some(4.0), Some(4.5)),
+            cue("last", "Конец.", Some(7.0), Some(7.1)),
+        ];
+        let mut project = SpeechProject::default();
+        project.settings.timeline = true;
+        project.settings.max_stretch = 1.6;
+        project.chapters = vec![
+            Chapter { id: "one".into(), blocks: first, ..Default::default() },
+            Chapter { id: "empty".into(), ..Default::default() },
+            Chapter { id: "two".into(), blocks: second, ..Default::default() },
+        ];
+        let keys = BTreeMap::from([("cross".into(), "known".into()), ("hidden".into(), "other".into())]);
+        let check = |project: &SpeechProject| {
+            START_VISITS.set(0);
+            assert_eq!(with_status(project, &keys), direct_status(project, &keys).0);
+            assert_eq!(START_VISITS.get(), if project.settings.timeline { project.blocks().count() } else { 0 });
+            for block in project.blocks() {
+                assert_eq!(fit_forecast(project, block), direct_forecast(project, block, &mut 0), "{}", block.id);
+            }
+        };
+        check(&project);
+        let starts = next_starts(&project);
+        assert_eq!(starts["dup"], 3.0);
+        assert_eq!(starts["cross"], 3.0);
+        assert_eq!(starts["late"], 2.0);
+        assert!(!starts.contains_key("last"));
+        assert!(fit_forecast(&project, &project.chapters[0].blocks[2]).is_some());
+
+        project.chapters[0].blocks[2].hidden = false;
+        project.chapters[2].blocks.swap(0, 1);
+        project.chapters[2].blocks[1].start = Some(6.0);
+        project.settings.lang = "fr".into();
+        check(&project);
+        project.settings.timeline = false;
+        check(&project);
+    }
+
+    #[test]
+    fn timeline_status_visits_boundaries_once_for_5000_blocks() {
+        const COUNT: usize = 5_000;
+        let blocks = (0..COUNT).map(|i| Block {
+            id: i.to_string(),
+            text: "A short line.".into(),
+            start: Some(i as f64),
+            end: Some(i as f64 + 0.5),
+            ..Default::default()
+        }).collect();
+        let mut project = SpeechProject::default();
+        project.settings.timeline = true;
+        project.chapters.push(Chapter { id: "book".into(), blocks, ..Default::default() });
+        let keys = BTreeMap::new();
+        let (expected, visits) = direct_status(&project, &keys);
+        assert_eq!(visits, COUNT * COUNT);
+        START_VISITS.set(0);
+        let actual = with_status(&project, &keys);
+        assert_eq!(START_VISITS.get(), COUNT);
+        assert_eq!(actual["status"].as_object().unwrap().len(), COUNT);
+        assert_eq!(actual, expected);
+    }
 
     #[test]
     fn a_paragraph_between_blank_lines_stays_one_block_when_asked() {

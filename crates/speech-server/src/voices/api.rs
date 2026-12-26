@@ -2,10 +2,10 @@
 //! очистка голоса и распознавание транскрипта задачами очереди.
 
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use axum::extract::{Multipart, Query, State};
-use axum::http::StatusCode;
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
@@ -90,19 +90,156 @@ pub async fn list(State(st): State<AppState>, Query(q): Query<std::collections::
     }
 }
 
-/// GET /voices/sample?name= — звук голоса с Range для `<audio>`.
+/// GET /voices/sample?name=&original=1&rev=&profile=1 — запись или её первые 12 секунд с Range.
 pub async fn sample(
     State(st): State<AppState>,
-    Query(q): Query<std::collections::HashMap<String, String>>,
     req: axum::http::Request<axum::body::Body>,
 ) -> Response {
-    let name = lib::sanitize(q.get("name").map(String::as_str).unwrap_or(""));
-    let original = q.get("original").is_some_and(|v| v == "1");
-    let path = if original { lib::original_path(&st.voices_dir, &name) } else { lib::audio_path(&st.voices_dir, &name) };
-    match path {
-        Some(p) => crate::app::serve_file_range(&p, req, None).await,
-        None => missing(&name),
+    sample_response(&st.voices_dir, req, crate::audio::media::slice_window).await
+}
+
+#[derive(serde::Deserialize)]
+struct SampleQuery {
+    name: String,
+    original: Option<String>,
+    rev: Option<String>,
+    profile: Option<String>,
+}
+
+enum Sample {
+    Live { path: PathBuf, _lock: std::fs::File },
+    Profile { path: PathBuf, _work: tempfile::TempDir },
+}
+
+async fn sample_response(
+    dir: &Path, req: axum::http::Request<axum::body::Body>,
+    slice: impl FnOnce(&Path, &Path, f64, f64, u32) -> Result<(), String> + Send + 'static,
+) -> Response {
+    let dir = dir.to_owned();
+    let uri = req.uri().clone();
+    let prepared = joined(tokio::task::spawn_blocking(move || {
+        let Query(query) = Query::<SampleQuery>::try_from_uri(&uri).map_err(|e| bad(e.to_string()))?;
+        prepare_sample(&dir, query, slice)
+    }).await);
+    let mut response = match prepared {
+        Ok(Ok(sample)) => {
+            // ServeFile открывает дескриптор до возврата ответа. Дальше ни замок, ни путь уже не нужны.
+            let path = match &sample {
+                Sample::Live { path, .. } | Sample::Profile { path, .. } => path,
+            };
+            crate::app::serve_file_range(path, req, None).await
+        }
+        Ok(Err(response)) | Err(response) => response,
+    };
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+fn reject_link(path: &Path) -> Result<(), Response> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(bad(e.to_string())),
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // FILE_ATTRIBUTE_REPARSE_POINT включает и junction, не только символьные ссылки.
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err(bad(t!("voices-bad-name")));
+        }
     }
+    if metadata.is_symlink() {
+        return Err(bad(t!("voices-bad-name")));
+    }
+    Ok(())
+}
+
+fn sample_source(dir: &Path, name: &str, original: bool) -> Result<(std::fs::File, PathBuf), Response> {
+    let locate = || -> Result<Option<PathBuf>, Response> {
+        if original {
+            reject_link(&dir.join(".originals"))?;
+            Ok(lib::original_path(dir, name))
+        } else {
+            Ok(lib::audio_path(dir, name))
+        }
+    };
+    // lock создаёт .work и файл блокировки даже для отсутствующего голоса.
+    if locate()?.is_none() {
+        return Err(missing(name));
+    }
+    let work = dir.join(lib::WORK);
+    reject_link(&work)?;
+    reject_link(&work.join(format!("{name}.lock")))?;
+    let guard = lib::lock(dir, name).map_err(bad)?;
+    let path = locate()?.ok_or_else(|| bad(lib::CHANGED))?;
+    reject_link(&path)?;
+    let resolved = path.canonicalize().map_err(|e| bad(e.to_string()))?;
+    if resolved.parent() != path.parent() || resolved.file_stem() != path.file_stem() {
+        return Err(bad(t!("voices-bad-name")));
+    }
+    Ok((guard, resolved))
+}
+
+fn prepare_sample(
+    dir: &Path, query: SampleQuery,
+    slice: impl FnOnce(&Path, &Path, f64, f64, u32) -> Result<(), String>,
+) -> Result<Sample, Response> {
+    use crate::audio::wavio;
+    const RATE: u32 = 16_000;
+    const SECONDS: usize = 12;
+
+    let name = lib::check_name(&query.name).map_err(bad)?;
+    if name != query.name {
+        return Err(bad(t!("voices-bad-name")));
+    }
+    let expected = match query.rev.as_deref() {
+        None => None,
+        Some(s) if s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()) => Some(s.to_ascii_lowercase()),
+        Some(s) if s.len() <= 20 && s.bytes().all(|c| c.is_ascii_digit()) && s.parse::<u64>().is_ok() => None,
+        _ => return Err(bad("invalid audio revision")),
+    };
+    let original = query.original.as_deref() == Some("1");
+    let dir = match dir.canonicalize() {
+        Ok(dir) => dir,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(missing(&name)),
+        Err(e) => return Err(bad(e.to_string())),
+    };
+    let (guard, path) = sample_source(&dir, &name, original)?;
+    if query.profile.as_deref() != Some("1") {
+        if let Some(expected) = expected {
+            if lib::audio_revision(&path).map_err(bad)? != expected {
+                return Err(bad(lib::CHANGED));
+            }
+        }
+        return Ok(Sample::Live { path, _lock: guard });
+    }
+
+    let work = tempfile::tempdir().map_err(|e| bad(e.to_string()))?;
+    let source = work.path().join("source").with_extension(path.extension().expect("audio extension"));
+    let length = std::fs::copy(&path, &source).map_err(|e| bad(e.to_string()))?;
+    drop(guard);
+    let revision = lib::audio_revision(&source).map_err(bad)?;
+    if expected.is_some_and(|value| value != revision) {
+        return Err(bad(lib::CHANGED));
+    }
+    if length == 0 {
+        return Err(bad(t!("voice-ref-invalid")));
+    }
+    let window = work.path().join("window.wav");
+    slice(&source, &window, 0.0, SECONDS as f64, RATE).map_err(bad)?;
+    let (samples, rate) = wavio::read_mono_f32_head(&window, RATE as usize * SECONDS).map_err(bad)?;
+    if rate != RATE || samples.is_empty() || samples.iter().any(|sample| !sample.is_finite()) {
+        return Err(bad(t!("voice-ref-invalid")));
+    }
+    std::fs::write(&window, wavio::encode_wav(&samples, RATE as i32, 1)).map_err(|e| bad(e.to_string()))?;
+    let (_guard, current) = sample_source(&dir, &name, original).map_err(|response| {
+        if response.status() == StatusCode::NOT_FOUND { bad(lib::CHANGED) } else { response }
+    })?;
+    if lib::audio_revision(&current).map_err(bad)? != revision {
+        return Err(bad(lib::CHANGED));
+    }
+    Ok(Sample::Profile { path: window, _work: work })
 }
 
 /// POST /voices/design {description, sample, lang?, count?} — кандидаты голоса по описанию задачей (VoiceDesign).
@@ -725,7 +862,300 @@ pub async fn import_zip_route(State(st): State<AppState>, mut multipart: Multipa
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::{to_bytes, Body};
+    use axum::http::Request;
+    use crate::audio::wavio;
     use ref_selection::tests::{convert_wav, cut_wav, fixture, selected};
+
+    async fn request_sample(
+        dir: &Path, query: &str, range: Option<&str>,
+        slice: impl FnOnce(&Path, &Path, f64, f64, u32) -> Result<(), String> + Send + 'static,
+    ) -> Response {
+        let mut request = Request::builder().uri(format!("/voices/sample?{query}"));
+        if let Some(range) = range {
+            request = request.header(header::RANGE, range);
+        }
+        let response = sample_response(dir, request.body(Body::empty()).unwrap(), slice).await;
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        response
+    }
+
+    async fn recording(dir: &Path, query: &str, range: Option<&str>) -> Response {
+        request_sample(dir, query, range, |_, _, _, _, _| panic!("unexpected decoder")).await
+    }
+
+    async fn assert_changed(response: Response) {
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = to_bytes(response.into_body(), 65536).await.unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({
+            "error": lib::CHANGED, "detail": t!("voice-source-changed"),
+        }));
+    }
+
+    #[tokio::test]
+    async fn missing_sample_does_not_create_a_library_or_lock_files() {
+        async fn assert_missing_samples(dir: &Path) {
+            for query in [
+                "name=A", "name=A&rev=0", "name=A&original=1&rev=0",
+                "name=A&profile=1", "name=B&original=1",
+            ] {
+                let response = recording(dir, query, None).await;
+                assert_eq!(response.status(), StatusCode::NOT_FOUND, "{query}");
+                let body = to_bytes(response.into_body(), 4096).await.unwrap();
+                assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["error"], "voice_missing");
+            }
+        }
+
+        let profile = tempfile::tempdir().unwrap();
+        let dir = profile.path().join("voices");
+        assert_missing_samples(&dir).await;
+        assert_eq!(std::fs::read_dir(profile.path()).unwrap().count(), 0);
+
+        std::fs::create_dir(&dir).unwrap();
+        assert_missing_samples(&dir).await;
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+
+        let work = dir.join(lib::WORK);
+        std::fs::create_dir(&work).unwrap();
+        std::fs::write(work.join("B.snapshot"), b"receipt").unwrap();
+        let wav = wavio::encode_wav(&[0.1; 800], 8000, 1);
+        std::fs::write(dir.join("B.wav"), &wav).unwrap();
+        assert_missing_samples(&dir).await;
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        assert_eq!(std::fs::read_dir(&work).unwrap().count(), 1);
+        assert_eq!(std::fs::read(work.join("B.snapshot")).unwrap(), b"receipt");
+        assert_eq!(std::fs::read(dir.join("B.wav")).unwrap(), wav);
+    }
+
+    #[tokio::test]
+    async fn sample_serves_exact_names_and_byte_ranges_without_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let name = "RU_MALE_Zadornov(koncert)";
+        let wav = wavio::encode_wav(&[0.25; 800], 8000, 1);
+        let other = wavio::encode_wav(&[-0.25; 800], 8000, 1);
+        std::fs::write(dir.join(format!("{name}.wav")), &wav).unwrap();
+        std::fs::write(dir.join(format!("{}.wav", lib::sanitize(name))), &other).unwrap();
+        std::fs::write(dir.join("Анна.wav"), &other).unwrap();
+        for suffix in ["", "&rev=0", "&rev=1644", "&rev=18446744073709551615"] {
+            let response = recording(dir, &format!("name={name}{suffix}"), None).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[header::ACCEPT_RANGES], "bytes");
+            assert_eq!(response.headers()[header::CONTENT_LENGTH], wav.len().to_string());
+            assert!(response.headers()[header::CONTENT_TYPE].to_str().unwrap().starts_with("audio/"));
+            assert_eq!(to_bytes(response.into_body(), 4096).await.unwrap(), wav);
+        }
+        let response = recording(dir, "name=%D0%90%D0%BD%D0%BD%D0%B0", None).await;
+        assert_eq!(to_bytes(response.into_body(), 4096).await.unwrap(), other);
+        let query = format!("name={name}");
+        let response = recording(dir, &query, Some("bytes=805-913")).await;
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(response.headers()[header::ACCEPT_RANGES], "bytes");
+        assert_eq!(response.headers()[header::CONTENT_RANGE], format!("bytes 805-913/{}", wav.len()));
+        assert_eq!(response.headers()[header::CONTENT_LENGTH], "109");
+        assert_eq!(&to_bytes(response.into_body(), 109).await.unwrap()[..], &wav[805..914]);
+        let response = recording(dir, &query, Some("bytes=9999-")).await;
+        assert_eq!(response.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(response.headers()[header::CONTENT_RANGE], format!("bytes */{}", wav.len()));
+        for absent in ["name=missing", &format!("{query}&original=1")] {
+            assert_eq!(recording(dir, absent, None).await.status(), StatusCode::NOT_FOUND);
+        }
+        for invalid in ["", "name=", "name=../A", "name=..%5CA", "name=C%3AA", &format!("name=+{name}"), &format!("{query}%20")] {
+            assert_eq!(recording(dir, invalid, None).await.status(), StatusCode::BAD_REQUEST);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sample_refuses_linked_audio_and_redirected_originals() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let voice = outside.path().join("A.wav");
+        std::fs::write(&voice, wavio::encode_wav(&[0.1; 64], 16000, 1)).unwrap();
+        symlink(&voice, tmp.path().join("A.wav")).unwrap();
+        symlink(outside.path(), tmp.path().join(".originals")).unwrap();
+        for query in ["name=A", "name=A&original=1", "name=A&profile=1", "name=A&original=1&profile=1"] {
+            assert_eq!(recording(tmp.path(), query, None).await.status(), StatusCode::BAD_REQUEST);
+        }
+    }
+
+    #[tokio::test]
+    async fn sample_revision_pins_the_open_file_across_equal_size_replacements() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let path = dir.join("A.wav");
+        wavio::write_mono_f32(&path, &[0.2; 800], 8000).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let rev = lib::audio_revision(&path).unwrap();
+        let query = format!("name=A&rev={}", rev.to_ascii_uppercase());
+        for invalid in ["", "1.0", "-1", "%2B1", "18446744073709551616", &"a".repeat(40), &"0".repeat(63),
+                        &"f".repeat(65), &"g".repeat(64), "bad&rev=0"] {
+            let response = recording(dir, &format!("name=A&rev={invalid}"), None).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{invalid}");
+        }
+        assert_changed(recording(dir, &format!("name=A&rev={}", "0".repeat(64)), None).await).await;
+        let guard = lib::lock(dir, "A").unwrap();
+        assert_changed(recording(dir, &query, None).await).await;
+        drop(guard);
+
+        let replace = || {
+            let source = lib::Snapshot::capture(dir, "A", None).unwrap();
+            let input = source.audio.clone();
+            source.replace_audio("A", &input, true, |_, dst| {
+                wavio::write_mono_f32(dst, &[-0.2; 800], 8000)
+            }, |_| unreachable!())
+        };
+        let pending = prepare_sample(dir, SampleQuery {
+            name: "A".into(), rev: Some(rev.clone()), original: None, profile: None,
+        }, |_, _, _, _, _| unreachable!()).unwrap();
+        assert_eq!(replace().unwrap_err(), lib::CHANGED);
+        drop(pending);
+        let opened = recording(dir, &query, Some("bytes=256-511")).await;
+        assert_eq!(opened.status(), StatusCode::PARTIAL_CONTENT);
+        let updated = replace().unwrap();
+        let after = std::fs::read(&path).unwrap();
+        assert_eq!(before.len(), after.len());
+        assert_ne!(updated["audio_revision"], rev);
+        assert_eq!(&to_bytes(opened.into_body(), 256).await.unwrap()[..], &before[256..512]);
+        assert_changed(recording(dir, &query, None).await).await;
+        assert_changed(recording(dir, &format!("{query}&profile=1"), None).await).await;
+        let current = format!("name=A&rev={}", updated["audio_revision"].as_str().unwrap());
+        assert_eq!(to_bytes(recording(dir, &current, None).await.into_body(), 4096).await.unwrap(), after);
+    }
+
+    fn copy_window(src: &Path, dst: &Path, start: f64, end: f64, rate: u32) -> Result<(), String> {
+        assert_eq!((start, end, rate), (0.0, 12.0, 16_000));
+        assert_eq!(dst.extension().unwrap(), "wav");
+        convert_wav(src, dst).map(|_| ())
+    }
+
+    #[tokio::test]
+    async fn sample_uses_each_selected_recording_not_the_bundle_or_word_timings() {
+        let (tmp, p) = fixture();
+        let dir = tmp.path();
+        let found = selected(&p, "current");
+        let first = &found["candidates"][0];
+        let request = json!({
+            "name":"A", "start":first["start"], "end":first["end"],
+            "source":found["source"], "expected_revision":found["revision"],
+        });
+        assert_eq!(apply_reference(&p, &request, convert_wav, cut_wav, |_| true).status(), StatusCode::OK);
+        let current = selected(&p, "current");
+        let original = selected(&p, "original");
+        assert_eq!(current["source"], "current");
+        assert_eq!(original["source"], "original");
+        assert_eq!(original["audio_revision"], found["audio_revision"]);
+        assert_eq!(current["audio_revision"], listing(dir)["voices"][0]["audio_revision"]);
+        assert_ne!(original["audio_revision"], current["audio_revision"]);
+        let bundle = lib::voice_revision(dir, "A").unwrap();
+        for (selection, other) in [(&current, &original), (&original, &current)] {
+            let (folder, query) = if selection["source"] == "original" {
+                (dir.join(".originals"), "name=A&original=1")
+            } else {
+                (dir.to_owned(), "name=A")
+            };
+            let path = folder.join("A.wav");
+            let audio = std::fs::read(&path).unwrap();
+            for wrong in [other["audio_revision"].as_str().unwrap(), selection["revision"].as_str().unwrap(), &bundle] {
+                assert_changed(recording(dir, &format!("{query}&rev={wrong}"), None).await).await;
+            }
+            let pinned = format!("{query}&rev={}", selection["audio_revision"].as_str().unwrap());
+            let response = recording(dir, &pinned, Some("bytes=600-729")).await;
+            assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+            assert_eq!(response.headers()[header::CONTENT_RANGE], format!("bytes 600-729/{}", audio.len()));
+            assert_eq!(&to_bytes(response.into_body(), 130).await.unwrap()[..], &audio[600..730]);
+            std::fs::remove_file(folder.join("A.words.json")).unwrap();
+            let response = recording(dir, &pinned, None).await;
+            assert_eq!(to_bytes(response.into_body(), audio.len()).await.unwrap(), audio);
+            lib::write_transcript(&folder, "A", "edited").unwrap();
+            let response = recording(dir, &pinned, None).await;
+            assert_eq!(to_bytes(response.into_body(), audio.len()).await.unwrap(), audio);
+            let profile = request_sample(dir, &format!("{pinned}&profile=1"), None, copy_window).await;
+            assert_eq!(profile.status(), StatusCode::OK);
+            let expected = wavio::encode_wav(&wavio::read_mono_f32(&path).unwrap().0, 16000, 1);
+            assert_eq!(to_bytes(profile.into_body(), expected.len()).await.unwrap(), expected);
+        }
+        assert!(!dir.join(".originals/.work").exists());
+    }
+
+    #[tokio::test]
+    async fn profile_caps_pcm_and_ranges_the_temporary_wav_not_the_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut audio = vec![0.25; 192_000];
+        let expected = wavio::encode_wav(&audio, 16000, 1);
+        audio.extend_from_slice(&[-0.5; 100]);
+        wavio::write_mono_f32(&dir.join("A.wav"), &audio, 16000).unwrap();
+        let query = "name=A&profile=1&rev=0";
+        let (send, paths) = std::sync::mpsc::channel();
+        let response = request_sample(dir, query, None, move |src, dst, start, end, rate| {
+            send.send((src.to_owned(), dst.to_owned())).unwrap();
+            copy_window(src, dst, start, end, rate)
+        }).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_LENGTH], "384044");
+        assert_eq!(to_bytes(response.into_body(), expected.len()).await.unwrap(), expected);
+        let (src, dst) = paths.try_recv().unwrap();
+        assert!(!src.exists() && !dst.exists());
+        let response = request_sample(dir, query, Some("bytes=384000-"), copy_window).await;
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes 384000-384043/384044");
+        assert_eq!(&to_bytes(response.into_body(), 44).await.unwrap()[..], &expected[384000..]);
+        let response = request_sample(dir, query, Some("bytes=384044-"), copy_window).await;
+        assert_eq!(response.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes */384044");
+    }
+
+    #[tokio::test]
+    async fn profile_rejects_invalid_windows_and_rechecks_the_unlocked_snapshot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let path = dir.join("A.wav");
+        let query = "name=A&profile=1";
+        std::fs::write(&path, []).unwrap();
+        assert_eq!(recording(dir, query, None).await.status(), StatusCode::BAD_REQUEST);
+        wavio::write_mono_f32(&path, &[0.2; 800], 16000).unwrap();
+        for (samples, rate) in [(vec![], 16000), (vec![f32::NAN], 16000), (vec![0.1], 8000)] {
+            let response = request_sample(dir, query, None, move |_, dst, _, _, _| {
+                wavio::write_mono_f32(dst, &samples, rate)
+            }).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+        let (send, paths) = std::sync::mpsc::channel();
+        let response = request_sample(dir, query, None, move |src, dst, _, _, _| {
+            std::fs::write(dst, b"partial").unwrap();
+            send.send((src.to_owned(), dst.to_owned())).unwrap();
+            Err("codec failed".into())
+        }).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = to_bytes(response.into_body(), 4096).await.unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["detail"], "codec failed");
+        let (src, dst) = paths.try_recv().unwrap();
+        assert!(!src.exists() && !dst.exists());
+
+        std::fs::create_dir(dir.join(".originals")).unwrap();
+        let original = dir.join(".originals/A.wav");
+        std::fs::copy(&path, &original).unwrap();
+        for (live, suffix) in [(path, ""), (original, "&original=1")] {
+            let before = std::fs::read(&live).unwrap();
+            let root = dir.to_owned();
+            let rev = lib::audio_revision(&live).unwrap();
+            let pinned = format!("{query}{suffix}&rev={rev}");
+            let (send, paths) = std::sync::mpsc::channel();
+            let response = request_sample(dir, &pinned, None, move |src, dst, start, end, rate| {
+                let _guard = lib::lock(&root, "A").unwrap();
+                wavio::write_mono_f32(&live, &[0.4; 800], 16000)?;
+                assert_eq!(std::fs::read(src).unwrap(), before);
+                send.send((src.to_owned(), dst.to_owned())).unwrap();
+                copy_window(src, dst, start, end, rate)
+            }).await;
+            assert_changed(response).await;
+            let (src, dst) = paths.try_recv().unwrap();
+            assert!(!src.exists() && !dst.exists());
+        }
+        assert!(!dir.join(".originals/.work").exists());
+    }
 
     #[tokio::test]
     async fn protected_reference_options_cannot_fall_through_to_a_manual_cut() {

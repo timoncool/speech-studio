@@ -79,9 +79,9 @@ pub(super) fn mime_of(response: &Response) -> String {
 pub(super) async fn reply_of(response: Response) -> Result<Reply, String> {
     let status = response.status();
     let mime = mime_of(&response);
-    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024 * 1024)
+    let bytes = axum::body::to_bytes(response.into_body(), crate::mcp::TRANSPORT_LIMIT)
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| format!("Cannot read the studio response (64 MiB limit): {error}"))?;
     Ok(Reply { status, mime, bytes })
 }
 
@@ -144,4 +144,24 @@ pub(super) fn streamed(parts: Vec<Part>) -> impl futures_util::Stream<Item = std
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Bytes;
+
+    #[tokio::test]
+    async fn reply_of_accepts_64_mib_but_not_a_prefix_of_a_larger_response() {
+        let _guard = crate::mcp::LARGE_BODY_TEST.lock().await;
+        let bytes = Bytes::from(vec![b'x'; 64 * 1024 * 1024]);
+        let reply = reply_of(Response::new(Body::from(bytes.clone()))).await.unwrap();
+        assert_eq!(reply.bytes.len(), bytes.len());
+        drop(reply);
+
+        let chunks = [Ok::<_, std::io::Error>(bytes), Ok(Bytes::from_static(b"!"))];
+        let response = Response::new(Body::from_stream(futures_util::stream::iter(chunks)));
+        let error = reply_of(response).await.err().expect("the extra byte must reject the entire reply");
+        assert!(error.contains("64 MiB"), "{error}");
+    }
 }
