@@ -1,3 +1,4 @@
+import "./support/initialLanguage";
 import { describe, expect, it } from "vitest";
 import { charOffset, sourceOffsets, spliceChars } from "../src/lib/speech";
 

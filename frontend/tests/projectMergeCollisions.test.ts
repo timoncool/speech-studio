@@ -1,3 +1,4 @@
+import "./support/initialLanguage";
 import { describe, expect, it } from "vitest";
 import { emptyBlock } from "../src/lib/blockEdits";
 import { planProjectMerge, rebaseProject } from "../src/lib/projectMerge";

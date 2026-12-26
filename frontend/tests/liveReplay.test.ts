@@ -1,3 +1,4 @@
+import "./support/initialLanguage";
 import { describe, expect, it, vi } from "vitest";
 import { LivePlayer } from "../src/lib/livePlayback";
 

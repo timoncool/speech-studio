@@ -1,3 +1,4 @@
+import "./support/initialLanguage";
 import { describe, expect, it } from "vitest";
 import { rebaseProject } from "../src/lib/projectMerge";
 import { cloneProject } from "../src/lib/blockEdits";

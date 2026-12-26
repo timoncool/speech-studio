@@ -1,3 +1,4 @@
+import "./support/initialLanguage";
 import { describe, expect, it } from "vitest";
 import { textareaSourceRange, textareaText } from "../src/lib/textareaSource";
 import { fromSelection, toSelection, type Focus } from "../src/lib/performance/ranges";
