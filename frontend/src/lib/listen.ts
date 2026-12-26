@@ -1,6 +1,7 @@
-import { ApiError, apiFetch, BASE, coded, getCoded, getCodedPolled, postCoded, putListening, snapshotRev } from "./api";
+import { ApiError, apiFetch, BASE, coded, getCoded, getCodedPolled, postCoded, putListening, recognitionGeneration, snapshotRev } from "./api";
 export { recognitionGeneration } from "./api";
 import type { Analysis, Cue, Revision } from "./subtitleBounds";
+import type { RangeRequest } from "./compareAsr";
 
 export type HallucinationFlag = "wordless" | "numeric" | "bracketed" | "credit" | "subtitle_word" | "shouted" | "known_phrase";
 export type ListenWord = { text: string; start: number; end: number; cut: boolean };
@@ -20,6 +21,7 @@ export const VAD_DEFAULTS: VadConfig = { threshold: 0.5, hysteresis: 0.15, min_s
 export type ListenFix = { heard: string; say: string };
 export type ListenMade = { by: string; at: number; lang: string; separated: boolean; hidden: number };
 export type ListenProject = {
+  speaker_marks?: { line_id: string; word_index: number }[];
   recognition_generation?: number;
   kind: "listening"; version: number; name: string; created: number; source: string; origin: string; duration: number;
   settings: ListenSettings; speakers: Record<string, string>; lines: ListenLine[]; fixes: ListenFix[]; reference: string; made: ListenMade | null;
@@ -88,6 +90,17 @@ export const listenApi = {
   cueBounds: (pid: string, { rev, recognition_generation }: Revision, cues: Cue[]) =>
     postCoded<Analysis>(`/listen/${pid}/aligned`, { mode: "cue_bounds", rev, recognition_generation, cues }),
   transcribe: (pid: string) => postCoded<{ job_id: string }>(`/listen/${pid}/transcribe`, {}),
+  rangePreview: (pid: string, { rev, recognition_generation, start, end, engine, lang }: RangeRequest) =>
+    postCoded<{ job_id: string }>(`/listen/${pid}/transcribe`, { mode: "range_preview", rev, recognition_generation, start, end, engine, lang }),
+  async checkRangeBase(pid: string, rev: number, project: ListenProject) {
+    // Decoding a second signed snapshot would supersede the editor's base even at the same revision.
+    const response = await apiFetch(`${BASE}/listen/${pid}`, { cache: "no-store" });
+    if (!response.ok) return coded<never>(response);
+    const current: ListenProject = await response.json();
+    return response.headers.get("x-project-rev") === String(rev) && current.source === project.source
+      && current.created === project.created && recognitionGeneration(current) === recognitionGeneration(project)
+      ? null : current;
+  },
   cut: (pid: string) => postCoded<{ job_id: string }>(`/listen/${pid}/cut`, {}),
   /** With `rules` (a broadcaster's, from subtitleRules) subtitles go onto screens by its rules; without, as recognised. */
   export: (pid: string, format: TranscriptFormat, speakers: boolean, times: boolean, rules = "", digits = false) => postCoded<{ file: string; text: string; too_fast: number | null; digits_unknown: number | null }>(`/listen/${pid}/export`, { format, speakers, times, rules: rules || undefined, digits: digits || undefined }),
@@ -125,7 +138,7 @@ export function cutSeconds(lines: ListenLine[]): number {
 const compactEnd = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー、。，！？：；「」『』（）【】《》]$/u;
 const compactStart = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー、。，！？：；「」『』（）【】《》]/u;
 
-function separator(left: string, right: string, spaced?: boolean): string {
+export function separator(left: string, right: string, spaced?: boolean): string {
   if (!left || !right || /^[\p{Pe}\p{Pf},.!?:;…%。，、！？：；]/u.test(right) || /[\p{Ps}\p{Pi}]$/u.test(left)) return "";
   const compactLeft = compactEnd.test(left);
   const compactRight = compactStart.test(right);

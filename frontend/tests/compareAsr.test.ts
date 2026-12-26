@@ -1,0 +1,224 @@
+import "./support/initialLanguage";
+import { act, createElement } from "react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { mount } from "./support/mounted";
+import i18n from "../src/lib/i18n";
+import { api, resetProjectRevisions } from "../src/lib/api";
+import { PROJECT_CHANGED } from "../src/lib/mcpBridge";
+import { applyTerms, compareTerms } from "../src/lib/compareAsr";
+import { listenApi, tokensOf, VAD_DEFAULTS, type ListenLine, type ListenProject } from "../src/lib/listen";
+
+function line(id: string, start: number, words: string[], speaker = "0"): ListenLine {
+  return { id, start, end: start + words.length, words: words.map((text, i) => ({
+    text, start: start + i, end: start + i + 1, cut: false,
+  })), text: words.join(" "), speaker, approx: false, flag: null, evidence: null, hidden: false };
+}
+
+function project(): ListenProject {
+  return {
+    kind: "listening", version: 1, name: "Test", created: 2, duration: 4, source: "a.wav", origin: "a",
+    settings: { engine: "whisper", lang: "ru", cloud_model: "", speakers: 0, separate: false, filter: false,
+      prompt: "", denoise: false, denoise_db: 18, vad: VAD_DEFAULTS },
+    recognition_generation: 3, speakers: { "0": "Anna", "1": "Tom" }, reference: "", fixes: [],
+    made: { at: 1, by: "test", lang: "ru", separated: false, hidden: 0 },
+    lines: [line("first", 0, ["Смирнова,", "hello"]), line("second", 2, ["there!", "outside"], "1")],
+  };
+}
+
+const range = { rev: 8, recognition_generation: 3, engine: "whisper", lang: "ru", start: 0, end: 3 } as const;
+const answer = { ...range, rev: 8, project_id: "p", speakers: { "0": "Unknown" },
+  lines: [line("second", 0, ["Смирнов,", "hi", "friend!"])] };
+const transport = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
+let saved: ListenProject;
+let revision: number;
+let writes: ListenProject[];
+const reply = () => Response.json(saved, { headers: { "x-project-rev": String(revision) } });
+
+beforeEach(async () => {
+  vi.stubGlobal("__APP_VERSION__", "0.3.5");
+  vi.spyOn(listenApi, "audioUrl").mockReturnValue("data:audio/wav;base64,UklGRg==");
+  resetProjectRevisions();
+  saved = project();
+  revision = 8;
+  writes = [];
+  vi.stubGlobal("fetch", transport.mockReset().mockImplementation(async (url, init) => {
+    if (url.endsWith("/settings/ui-lang")) return Response.json({});
+    if (url.endsWith("/transcribe")) return Response.json({ job_id: "job" });
+    if (init.method === "PUT") {
+      expect(new Headers(init.headers).get("x-project-rev")).toBe(String(revision));
+      saved = JSON.parse(String(init.body));
+      writes.push(saved);
+      revision++;
+    }
+    return reply();
+  }));
+  await i18n.changeLanguage("en");
+  vi.spyOn(api, "watchJob").mockResolvedValue(answer);
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+const button = (root: HTMLElement, label: string) => Array.from(root.querySelectorAll("button"))
+  .find(node => node.textContent === label || node.getAttribute("aria-label") === label)!;
+const click = async (node: HTMLElement) => act(async () => node.click());
+const posts = () => transport.mock.calls.filter(([url]) => url.endsWith("/transcribe"));
+
+async function open() {
+  const { default: ListenEditor } = await import("../src/components/listening/ListenEditor");
+  const view = (pid: string) => createElement(ListenEditor, { pid, onOpen: vi.fn(), onBack: vi.fn() });
+  const mounted = await mount(view("p"));
+  const root = mounted.container;
+  expect(button(root, i18n.t("idea07.title"))).toBeUndefined();
+  for (const index of [0, 2]) {
+    const token = root.querySelector<HTMLElement>('[data-token="' + index + '"]')!;
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(token);
+    await act(async () => {
+      token.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, shiftKey: index === 2 }));
+    });
+  }
+  await click(button(root, i18n.t("idea07.title")));
+  const dialog = root.querySelector("dialog")!;
+  const run = () => click(button(dialog, i18n.t("idea07.run")));
+  const choose = () => click(dialog.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[1]);
+  const apply = () => click(button(dialog, i18n.t("idea07.apply", { n: "1" })));
+  return { ...mounted, view, root, dialog, run, choose, apply };
+}
+
+it("compares a bilingual merge, saves just one checked term, then undoes in one step", async () => {
+  const { root, dialog, run, choose, apply } = await open();
+  await act(async () => { await i18n.changeLanguage("ru"); });
+  expect(dialog.textContent).toContain("Сравнить распознавание выделения");
+  await run();
+  expect(posts()).toHaveLength(1);
+  expect(posts()[0][0]).toMatch(/\/listen\/p\/transcribe$/);
+  expect(posts()[0][1].method).toBe("POST");
+  expect(JSON.parse(String(posts()[0][1].body))).toEqual({ mode: "range_preview", ...range });
+  expect(api.watchJob).toHaveBeenCalledWith("job", expect.any(Function));
+  for (const text of ["Смирнова,", "Смирнов,", "hello", "hi", "Tom", "Смена говорящего"]) expect(dialog.textContent).toContain(text);
+  expect(dialog.textContent).not.toContain("outside");
+  await choose();
+  vi.useFakeTimers();
+  await apply();
+  await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+  const expected = project();
+  expected.lines[0] = line("first", 0, ["Смирнова,", "hi"]);
+  expect(writes).toEqual([expected]);
+  await click(button(root, i18n.t("speech.undo")));
+  expect(writes).toEqual([expected, project()]);
+});
+
+it("discards the preview on close and reopen", async () => {
+  const { dialog, run, choose, unmount } = await open();
+  await run();
+  await choose();
+  await click(button(dialog, i18n.t("idea07.keep")));
+  await unmount();
+  expect((await open()).dialog.textContent).not.toContain("Смирнов,");
+  expect(writes).toEqual([]);
+});
+
+it("does not start before strict save succeeds", async () => {
+  const { root, run, dialog } = await open();
+  const input = root.querySelector("input")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "draft");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  transport.mockRejectedValue(new Error("offline"));
+  await run();
+  expect(dialog.querySelector('[role="alert"]')?.textContent).toContain("offline");
+  expect(posts()).toHaveLength(0);
+});
+
+it("uses the acknowledged revision and keeps a later local correction visible beside a late answer", async () => {
+  let finish!: (value: typeof answer) => void;
+  vi.mocked(api.watchJob).mockReturnValueOnce(new Promise<typeof answer>(resolve => { finish = resolve; }));
+  const { root, run, dialog } = await open();
+  async function correct(text: string) {
+    await click(button(root, i18n.t("listen.editLine")));
+    const field = root.querySelector("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, text);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      field.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    });
+  }
+  await correct("Smith, hello");
+  await run();
+  expect(writes[0].lines[0].text).toBe("Smith, hello");
+  expect(JSON.parse(String(posts()[0][1].body)).rev).toBe(9);
+  await correct("Smyth, hello");
+  await act(async () => finish({ ...answer, rev: 9 }));
+  expect(dialog.textContent).toContain("Smith,");
+  expect(dialog.textContent).toContain("Smyth,");
+  expect(dialog.textContent).toContain("Смирнов,");
+  expect(dialog.textContent).toContain(i18n.t("idea07.manual"));
+  expect(dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')?.disabled).toBe(true);
+});
+
+it.each(["edit", "project", "generation"])("handles a delayed result after %s", async scenario => {
+  let finish!: (value: typeof answer) => void;
+  vi.mocked(api.watchJob).mockReturnValueOnce(new Promise<typeof answer>(resolve => { finish = resolve; }));
+  const { root, dialog, run, view, rerender } = await open();
+  await run();
+  if (scenario === "project") await rerender(view("q"));
+  else {
+    saved.lines[0] = line("first", 0, ["Петрова,", "hello"]);
+    revision++;
+    if (scenario === "generation") saved.recognition_generation = 4;
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(PROJECT_CHANGED, { detail: { changed: "project", pid: "p", job: true } }));
+    });
+  }
+  await act(async () => finish(answer));
+  if (scenario === "project") expect(root.querySelector("dialog")).toBeNull();
+  else {
+    expect(dialog.querySelector('[role="alert"]')).toBeTruthy();
+    expect(dialog.textContent).toContain("Смирнов,");
+    if (scenario === "edit") expect(dialog.textContent).toContain("Петрова,");
+    expect(dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')?.disabled).toBe(true);
+  }
+  expect(writes).toEqual([]);
+});
+
+it("rechecks the exact server revision even without a change notice", async () => {
+  const { run, choose, apply, dialog } = await open();
+  await run();
+  await choose();
+  revision++;
+  saved.lines[0] = line("first", 0, ["Петрова,", "hello"]);
+  await apply();
+  expect(dialog.textContent).toContain("Петрова,");
+  expect(dialog.textContent).toContain("Смирнов,");
+  expect(writes).toEqual([]);
+});
+
+it("matches split and joined terms across different segmentation and protects cuts", () => {
+  const base = project();
+  base.lines = [line("a", 0, ["ice", "cream", "cannot", "tail"])];
+  base.lines[0].words[3].cut = true;
+  const next = line("b", 0, ["icecream", "can", "not", "end"]);
+  next.words = next.words.map((word, i) => ({ ...word, start: [0, 2, 2.5, 3][i], end: [2, 2.5, 3, 4][i] }));
+  const rows = compareTerms(base, tokensOf(base.lines), new Set(), { ...answer, end: 4, lines: [next] });
+  expect(rows.map(row => [row.original.length, row.repeat.length, row.blocked])).toEqual([[2, 1, false], [1, 2, false], [1, 1, true]]);
+  const result = applyTerms(base.lines, rows, new Set([0, 1, 2]));
+  expect(result[0].text).toBe("icecream can not tail");
+  expect(result[0].words[0]).toMatchObject({ start: 0, end: 2 });
+  expect(result[0].words[3]).toEqual(base.lines[0].words[3]);
+});
+
+it("preserves adjacent Han, punctuation, marked words and hidden speakers", () => {
+  const base = project();
+  base.lines[0] = { ...line("first", 0, ["你", "好", "！"]), text: "你好！" };
+  base.speaker_marks = [{ line_id: "first", word_index: 1 }];
+  const preview = { ...answer, lines: [line("a", 0, ["您", "坏", "！"])] };
+  const selected = tokensOf(base.lines).slice(0, 2);
+  const rows = compareTerms(base, selected, new Set(), preview);
+  expect(applyTerms(base.lines, rows, new Set([0, 1]))[0].text).toBe("您好！");
+  expect(compareTerms(base, selected, new Set(["0"]), preview).every(row => row.blocked)).toBe(true);
+});

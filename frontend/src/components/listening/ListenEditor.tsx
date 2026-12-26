@@ -27,6 +27,7 @@ import ListenExport from "./ListenExport";
 import ListenStats from "./ListenStats";
 import ReferenceCheck from "./ReferenceCheck";
 import SubtitleBounds from "./SubtitleBounds";
+import CompareAsr from "./CompareAsr";
 import { Captions } from "lucide-react";
 import Hint, { Tip } from "../Hint";
 
@@ -72,7 +73,8 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
-  const [dialog, setDialog] = useState<"settings" | "export" | "check" | "stats" | "bounds" | null>(null);
+  const [dialog, setDialog] = useState<"settings" | "export" | "check" | "stats" | "bounds" | "compare" | null>(null);
+  const [editedLines, setEditedLines] = useState(new Set<string>());
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
   const [match, setMatch] = useState(0);
@@ -202,7 +204,10 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
     }
     return { ...p, speakers, lines: p.lines.map((l, i) => (i === line ? { ...l, speaker: k } : l)) };
   }), [edit, t]);
-  const onText = useCallback((line: number, text: string) => lineEdit((ls) => ls.map((l, i) => (i === line ? setLineText(l, text) : l))), [lineEdit]);
+  const onText = useCallback((line: number, text: string) => {
+    setEditedLines(previous => new Set(previous).add(lines[line].id));
+    lineEdit((ls) => ls.map((l, i) => (i === line ? setLineText(l, text) : l)));
+  }, [lineEdit, lines]);
   const onHide = useCallback((line: number, hidden: boolean) => lineEdit((ls) => ls.map((l, i) => (i === line ? { ...l, hidden } : l))), [lineEdit]);
   const onMerge = useCallback((line: number) => lineEdit((ls) => mergeNext(ls, line)), [lineEdit]);
   const onToggleCut = useCallback(() => {
@@ -277,7 +282,7 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (dialog === "bounds") return;
+      if (dialog === "bounds" || dialog === "compare") return;
       const typing = typingIn(e.target) || (e.target instanceof HTMLSelectElement);
       if (matches(e, "search")) { e.preventDefault(); setSearching(true); setTimeout(() => searchBox.current?.focus(), 0); }
       else if (typing) return;
@@ -420,6 +425,7 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
               <span className="text-[12px] text-[var(--color-muted)]">{t("listen.selected", { n: selCount })}</span>
               <button onClick={onToggleCut} className={bar}><Scissors size={13} />{selCut ? t("listen.uncut") : t("listen.cut")}</button>
               <button onClick={onSplit} className={bar}>{t("listen.split")}</button>
+              <button onClick={() => setDialog("compare")} disabled={!!busy || !!conflict} className={bar}>{t("idea07.title")}</button>
               <button onClick={() => setSelection(null)} className="p-1 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("a11y.clearSelection"))}><X size={13} /></button>
             </>
           )}
@@ -438,6 +444,9 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
       {dialog === "settings" && <ListenSettings project={project} onChange={(p) => edit(() => p)} onClose={() => setDialog(null)} />}
       {dialog === "export" && <ListenExport pid={pid} onClose={() => setDialog(null)} />}
       {dialog === "bounds" && <SubtitleBounds pid={pid} editor={editor} onClose={() => setDialog(null)} />}
+      {dialog === "compare" && selection && <CompareAsr pid={pid} editor={editor} selection={selection}
+        hidden={hiddenSpeakers} editedLines={editedLines} onClose={() => setDialog(null)}
+        onApplied={() => { setDialog(null); setSelection(null); document.querySelector<HTMLElement>("ol[tabindex]")?.focus(); }} />}
       {dialog === "stats" && <ListenStats pid={pid} refresh={saving ? undefined : project} onClose={() => setDialog(null)} />}
       {dialog === "check" && <ReferenceCheck pid={pid} reference={project.reference} onReference={(reference) => edit((p) => ({ ...p, reference }))} onAlign={(lines) => edit((p) => ({ ...p, lines }))} onClose={() => setDialog(null)} />}
       <div role="region" aria-label={t("transport.label")} className="shrink-0 px-3 md:px-5 py-2 border-t border-[var(--color-border)] bg-[var(--color-surface)]/80 flex items-center gap-2 md:gap-3">

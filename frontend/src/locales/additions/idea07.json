@@ -1,0 +1,128 @@
+{
+  "en": {
+    "idea07": {
+      "title": "Compare recognition of selection",
+      "engine": "Local engine",
+      "language": "Language code (auto, en, …)",
+      "run": "Run comparison",
+      "wait": "Please wait…",
+      "stale": "The transcript changed. Review both versions and run the comparison again.",
+      "invalid": "The result does not match this request.",
+      "current": "Current version",
+      "hint": "Only checked changes will be applied. Speaker names stay as edited. Earlier manual edits may not be marked.",
+      "original": "As edited",
+      "repeat": "New recognition",
+      "speaker": "Speaker change",
+      "manual": "Manual edit",
+      "protected": "Protected or ambiguous",
+      "omitted": "Omitted — remove",
+      "keep": "Keep as is",
+      "apply": "Apply selected ({{n}})"
+    }
+  },
+  "ru": {
+    "idea07": {
+      "title": "Сравнить распознавание выделения",
+      "engine": "Локальный движок",
+      "language": "Код языка (auto, ru, …)",
+      "run": "Сравнить заново",
+      "wait": "Подождите…",
+      "stale": "Расшифровка изменилась. Проверьте обе версии и повторите сравнение.",
+      "invalid": "Результат не соответствует запросу.",
+      "current": "Текущая версия",
+      "hint": "Применятся только отмеченные изменения. Имена говорящих сохранятся. Старые ручные правки могут быть не помечены.",
+      "original": "Как исправлено",
+      "repeat": "Повтор",
+      "speaker": "Смена говорящего",
+      "manual": "Ручная правка",
+      "protected": "Защищено или неоднозначно",
+      "omitted": "Пропущено — удалить",
+      "keep": "Оставить как есть",
+      "apply": "Принять отмеченное ({{n}})"
+    }
+  },
+  "zh": {
+    "idea07": {
+      "title": "比较选中部分的识别结果",
+      "engine": "本地引擎",
+      "language": "语言代码（auto、zh 等）",
+      "run": "重新比较",
+      "wait": "请稍候…",
+      "stale": "转写已更改。请检查两个版本并重新比较。",
+      "invalid": "结果与请求不符。",
+      "current": "当前版本",
+      "hint": "仅应用勾选的更改。保留说话人姓名。之前的手动编辑可能未标记。",
+      "original": "编辑后",
+      "repeat": "重新识别",
+      "speaker": "说话人变化",
+      "manual": "手动编辑",
+      "protected": "受保护或有歧义",
+      "omitted": "已省略，删除",
+      "keep": "保持不变",
+      "apply": "应用所选更改（{{n}}）"
+    }
+  },
+  "es": {
+    "idea07": {
+      "title": "Comparar el reconocimiento de la selección",
+      "engine": "Motor local",
+      "language": "Código de idioma (auto, es, …)",
+      "run": "Volver a comparar",
+      "wait": "Espera…",
+      "stale": "La transcripción cambió. Revisa ambas versiones y vuelve a comparar.",
+      "invalid": "El resultado no corresponde a la solicitud.",
+      "current": "Versión actual",
+      "hint": "Solo se aplicarán los cambios marcados. Se conservan los nombres de los hablantes. Puede haber ediciones manuales anteriores sin marcar.",
+      "original": "Texto corregido",
+      "repeat": "Nuevo reconocimiento",
+      "speaker": "Cambio de hablante",
+      "manual": "Edición manual",
+      "protected": "Protegido o ambiguo",
+      "omitted": "Omitido: eliminar",
+      "keep": "Dejar como está",
+      "apply": "Aplicar selección ({{n}})"
+    }
+  },
+  "pt": {
+    "idea07": {
+      "title": "Comparar o reconhecimento da seleção",
+      "engine": "Motor local",
+      "language": "Código do idioma (auto, pt, …)",
+      "run": "Comparar novamente",
+      "wait": "Aguarde…",
+      "stale": "A transcrição mudou. Confira as duas versões e compare novamente.",
+      "invalid": "O resultado não corresponde à solicitação.",
+      "current": "Versão atual",
+      "hint": "Só serão aplicadas as alterações marcadas. Os nomes dos falantes serão mantidos. Edições manuais anteriores podem estar sem marcação.",
+      "original": "Texto corrigido",
+      "repeat": "Novo reconhecimento",
+      "speaker": "Mudança de falante",
+      "manual": "Edição manual",
+      "protected": "Protegido ou ambíguo",
+      "omitted": "Omitido: remover",
+      "keep": "Manter como está",
+      "apply": "Aplicar seleção ({{n}})"
+    }
+  },
+  "fr": {
+    "idea07": {
+      "title": "Comparer la reconnaissance de la sélection",
+      "engine": "Moteur local",
+      "language": "Code de langue (auto, fr, …)",
+      "run": "Comparer à nouveau",
+      "wait": "Veuillez patienter…",
+      "stale": "La transcription a changé. Vérifiez les deux versions et relancez la comparaison.",
+      "invalid": "Le résultat ne correspond pas à la demande.",
+      "current": "Version actuelle",
+      "hint": "Seules les modifications cochées seront appliquées. Les noms des intervenants seront conservés. Les anciennes corrections manuelles ne sont pas toujours signalées.",
+      "original": "Texte corrigé",
+      "repeat": "Nouvelle reconnaissance",
+      "speaker": "Changement d’intervenant",
+      "manual": "Correction manuelle",
+      "protected": "Protégé ou ambigu",
+      "omitted": "Omis : supprimer",
+      "keep": "Garder tel quel",
+      "apply": "Appliquer la sélection ({{n}})"
+    }
+  }
+}
