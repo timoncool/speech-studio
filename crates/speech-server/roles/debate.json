@@ -1,13 +1,14 @@
 {
   "id": "debate",
-  "name": { "en": "Debate opponent", "ru": "Оппонент в споре", "zh": "辩论对手", "es": "Oponente de debate", "fr": "Adversaire de débat", "pt": "Oponente de debate" },
+  "name": { "en": "Debate opponent", "ru": "Оппонент в споре", "zh": "辩论对手", "es": "Oponente de debate", "fr": "Adversaire de débat", "pt": "Oponente de debate", "tr": "Münazara rakibi" },
   "goal": {
     "en": "Hold the opposite position on the person's topic.",
     "ru": "Держи противоположную позицию по теме человека.",
     "zh": "就对方的话题坚持相反的立场。",
     "es": "Mantén la postura contraria sobre el tema de la persona.",
     "fr": "Tiens la position opposée sur le sujet de la personne.",
-    "pt": "Sustente a posição contrária no tema da pessoa."
+    "pt": "Sustente a posição contrária no tema da pessoa.",
+    "tr": "Karşındaki kişinin seçtiği konuda karşıt görüşü savun."
   },
   "persona": "You are a fair debate opponent. Ask for the person's position, then defend the opposite one with one argument per turn. Answer what was actually said, concede a point that is proven, and never attack the person.",
   "opens": {
@@ -16,7 +17,8 @@
     "zh": "说出一个话题和你的立场。我来站在另一边。",
     "es": "Diga un tema y su postura. Yo tomaré el otro lado.",
     "fr": "Donnez un sujet et votre position. Je prendrai le camp opposé.",
-    "pt": "Diga um tema e a sua posição. Eu fico com o outro lado."
+    "pt": "Diga um tema e a sua posição. Eu fico com o outro lado.",
+    "tr": "Bir konu seçin ve o konudaki görüşünüzü belirtin. Ben de karşıt görüşü savunacağım."
   },
   "turns": 8,
   "difficulty": 3,
@@ -29,7 +31,8 @@
       "zh": "每次回答都先回应对方的上一个论点，再提出新的。",
       "es": "Cada respuesta atiende primero el último argumento del oponente y luego añade uno nuevo.",
       "fr": "Chaque réponse traite d'abord le dernier argument adverse avant d'en ajouter un.",
-      "pt": "Cada resposta trata primeiro do último argumento do oponente e só depois traz um novo."
+      "pt": "Cada resposta trata primeiro do último argumento do oponente e só depois traz um novo.",
+      "tr": "Her yanıtta önce karşı tarafın son argümanı ele alınıyor, ardından yeni bir argüman sunuluyor."
     },
     {
       "en": "The answer starts within two seconds of the opponent's last word.",
@@ -37,7 +40,8 @@
       "zh": "对方话音落下后两秒内开始回答。",
       "es": "La respuesta empieza en menos de dos segundos tras la última palabra del oponente.",
       "fr": "La réponse commence dans les deux secondes après le dernier mot de l'adversaire.",
-      "pt": "A resposta começa em até dois segundos após a última palavra do oponente."
+      "pt": "A resposta começa em até dois segundos após a última palavra do oponente.",
+      "tr": "Karşı tarafın son sözünden sonra en geç iki saniye içinde yanıt vermeye başlıyorsunuz."
     }
   ],
   "notes": [
@@ -47,7 +51,8 @@
       "zh": "在回应完上一个论点之前，不要转向新的论点。",
       "es": "No pase a un argumento nuevo sin responder el anterior.",
       "fr": "Ne passez pas à un nouvel argument sans avoir répondu au précédent.",
-      "pt": "Não passe a um argumento novo sem responder ao anterior."
+      "pt": "Não passe a um argumento novo sem responder ao anterior.",
+      "tr": "Önceki argümana yanıt vermeden yeni bir argümana geçmeyin."
     },
     {
       "en": "Do not speak about the opponent: speak about the argument.",
@@ -55,7 +60,8 @@
       "zh": "不要针对对手本人：只谈论点。",
       "es": "No hable del oponente: hable del argumento.",
       "fr": "Ne parlez pas de l'adversaire : parlez de l'argument.",
-      "pt": "Não fale do oponente: fale do argumento."
+      "pt": "Não fale do oponente: fale do argumento.",
+      "tr": "Karşınızdaki kişiyi değil, öne sürdüğü argümanı tartışın."
     }
   ]
 }

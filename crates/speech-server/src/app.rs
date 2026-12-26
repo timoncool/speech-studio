@@ -71,10 +71,16 @@ pub(crate) use context::RequestContext;
 pub(crate) use context::{carry, carry_job, current_actor};
 
 pub(crate) use events::publish;
+#[cfg(test)]
+pub(crate) use events::subscribe as subscribe_project_events;
 
 #[cfg(test)]
 pub(crate) use revisions::revision;
 pub(crate) use revisions::{save_with_revision, PROJECT_CHANGED};
+
+pub(crate) fn project_revision_at(dir: &std::path::Path) -> Result<u64, String> {
+    revisions::revision_at(dir)
+}
 
 pub(crate) use localize::Localize;
 

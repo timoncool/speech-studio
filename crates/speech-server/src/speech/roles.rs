@@ -441,6 +441,81 @@ pub async fn role_review(State(st): State<AppState>, Json(body): Json<Value>) ->
 mod tests {
     use super::*;
 
+    fn turkish_texts(raw: &Value) -> Result<Map<String, Value>, String> {
+        let text = |field: &Value, path: &str| match field["tr"].as_str() {
+            Some(s) if !s.trim().is_empty() && field["en"] != s.trim() => Ok(json!(s)),
+            _ => Err(format!("{path}/tr")),
+        };
+        let mut texts = Map::new();
+        for key in ["name", "goal", "opens"] {
+            texts.insert(key.into(), text(&raw[key], &format!("/{key}"))?);
+        }
+        for key in ["checks", "notes"] {
+            let items = raw[key].as_array().filter(|items| items.len() == 2).ok_or_else(|| format!("/{key}"))?;
+            let mut translated = Vec::new();
+            for (index, item) in items.iter().enumerate() {
+                translated.push(text(item, &format!("/{key}/{index}"))?);
+            }
+            texts.insert(key.into(), Value::Array(translated));
+        }
+        Ok(texts)
+    }
+
+    #[test]
+    fn starters_list_and_resolve_their_explicit_turkish_texts() {
+        let dir = tempfile::tempdir().unwrap();
+        let roles = list(dir.path(), "tr").unwrap();
+        let mut expected_ids = std::collections::HashSet::from([
+            "interviewer", "investor", "client", "skeptic", "boss", "difficult_colleague", "stage", "language_partner", "debate",
+        ]);
+        assert_eq!(roles.len(), expected_ids.len());
+        for (id, body) in STARTERS {
+            assert!(expected_ids.remove(id), "unexpected or duplicate starter: {id}");
+            let raw: Value = serde_json::from_str(body).unwrap();
+            assert_eq!(raw["id"], id);
+            let expected = turkish_texts(&raw).unwrap_or_else(|path| panic!("{id}: invalid {path}"));
+            let direct = resolved(&raw, id, "tr").unwrap();
+            let listed = roles.iter().find(|role| role["id"] == id).unwrap();
+            assert!(raw["persona"].is_string());
+            assert_eq!(raw.get("voice"), Some(&Value::Null));
+            assert_eq!(raw["lang"], "auto");
+            for role in [&direct, listed] {
+                assert!(role["problem"].is_null(), "{role}");
+                assert_eq!(role["id"], id);
+                for (key, value) in &expected {
+                    assert_eq!(role.get(key), Some(value), "{id}: {key}");
+                }
+                assert_eq!(role["persona"], raw["persona"], "{id}");
+                assert_eq!(role.get("voice"), raw.get("voice"), "{id}");
+                assert_eq!(role["lang"], "tr", "{id}");
+            }
+        }
+        assert!(expected_ids.is_empty(), "missing starters: {expected_ids:?}");
+    }
+
+    #[test]
+    fn english_fallback_cannot_mask_missing_or_invalid_turkish_texts() {
+        let (id, body) = STARTERS[0];
+        let raw: Value = serde_json::from_str(body).unwrap();
+        turkish_texts(&raw).unwrap();
+        for path in ["/goal", "/checks/1"] {
+            let mut missing = raw.clone();
+            let field = missing.pointer_mut(path).unwrap().as_object_mut().unwrap();
+            field.remove("tr").unwrap();
+            let english = &raw.pointer(path).unwrap()["en"];
+            assert!(english.as_str().is_some_and(|s| !s.trim().is_empty()));
+            assert_eq!(field.get("en"), Some(english));
+            assert_eq!(resolved(&missing, id, "tr").unwrap().pointer(path), Some(english));
+            assert_eq!(turkish_texts(&missing).unwrap_err(), format!("{path}/tr"));
+
+            for invalid in [json!("   "), json!(42)] {
+                let mut broken = raw.clone();
+                broken.pointer_mut(path).unwrap()["tr"] = invalid;
+                assert_eq!(turkish_texts(&broken).unwrap_err(), format!("{path}/tr"));
+            }
+        }
+    }
+
     /// Nine roles come with the studio, each complete in every language of the window: a name, a goal, a first line,
     /// what counts as success and what to avoid.
     #[test]

@@ -8,6 +8,7 @@ pub(crate) mod ref_pick;
 mod ref_selection;
 mod reference;
 mod transfer;
+pub(crate) mod voxcpm_train;
 
 pub(crate) use library::{audio_path, rename};
 pub(crate) use reference::prepare_reference;

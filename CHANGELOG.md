@@ -16,6 +16,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Project recovery.** A speech project and its pronunciation dictionary now reopen as a matching pair after an interrupted save. Conflicting writes can no longer silently combine parts of two saves.
+- **Component updates.** A signed catalogue that disagrees with its mirror stays blocked even if the other mirror goes offline.
 - **Model storage.** Installed model files and their markers are now checked in the models folder you selected, not in another profile's default folder. Shared tools still use the app folder.
 - **Transcript editing.** Clients that send the revision they read now get a conflict instead of overwriting a newer change to a Listening project.
 - **Activity log.** The assistant now records restored projects, imported tracks and voices created from a recording, but skips read-only dictionary imports and reused voice exports.

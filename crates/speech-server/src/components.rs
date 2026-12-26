@@ -15,7 +15,11 @@ use speech_setup::{Component, Extract, FileSpec, Marker};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
+
+mod channel;
+pub(crate) use channel::ChannelState;
+use channel::STORE;
 
 /// The minisign public key of Speech Studio (`desktop/src-tauri/tauri.conf.json`).
 const PUBLIC_KEYS: &[&str] = &["RWSVxyAPjmHy43VYzW3RW/rNaiL1uzg1ZiCt5lpRCBpUAWGYlUMQpGOw"];
@@ -70,117 +74,22 @@ struct Loaded {
     source: &'static str,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub(crate) struct ChannelState {
-    pub revision: u64,
-    pub updated_at: String,
-    /// `built-in` or `downloaded`.
-    pub source: &'static str,
-    pub can_rollback: bool,
-    /// `updated`, `built-in` or `error`.
-    pub status: String,
-    pub overrides_count: usize,
-    pub built_in_revision: u64,
-    pub checked_at: Option<i64>,
-    pub checked_url: Option<&'static str>,
-    pub refresh_error: Option<String>,
-}
-
-struct CatalogueStore {
-    current: RwLock<Option<Arc<Loaded>>>,
-    publication: Mutex<()>,
-    checked: Mutex<Option<(i64, &'static str)>>,
-    refresh_error: Mutex<Option<String>>,
-}
-
-impl CatalogueStore {
-    const fn new() -> Self {
-        Self {
-            current: RwLock::new(None),
-            publication: Mutex::new(()),
-            checked: Mutex::new(None),
-            refresh_error: Mutex::new(None),
-        }
-    }
-
-    fn current(&self) -> Arc<Loaded> {
-        self.current.read().expect("component catalogue lock").clone().unwrap_or_else(built_in)
-    }
-
-    fn install(&self, loaded: Loaded) {
-        *self.current.write().expect("component catalogue lock") = Some(Arc::new(loaded));
-    }
-
-    /// Publish an already verified catalogue. Revisions that do not advance are refused before
-    /// anything is written; the replaced snapshot is kept for rollback.
-    fn publish(&self, root: &Path, json: &[u8], signature: &[u8], catalogue: Catalogue) -> Result<u64> {
-        let _publication = self.publication.lock().expect("component catalogue publication");
-        let active = self.current();
-        ensure!(
-            catalogue.revision > active.catalogue.revision,
-            "component catalogue revision {} is not newer than active revision {}",
-            catalogue.revision,
-            active.catalogue.revision
-        );
-        let dir = cache_dir(root);
-        std::fs::create_dir_all(&dir)?;
-        stage_snapshot(&dir, &active.json, &active.signature)?.persist(dir.join(PREVIOUS_SNAPSHOT))?;
-        stage_snapshot(&dir, json, signature)?.persist(dir.join(SNAPSHOT))?;
-        let revision = catalogue.revision;
-        self.install(Loaded { catalogue, json: json.to_vec(), signature: signature.to_vec(), source: "downloaded" });
-        *self.refresh_error.lock().expect("component refresh error") = None;
-        Ok(revision)
-    }
-
-    fn rollback(&self, root: &Path) -> Result<u64> {
-        let _publication = self.publication.lock().expect("component catalogue publication");
-        let dir = cache_dir(root);
-        let path = dir.join(PREVIOUS_SNAPSHOT);
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                bail!("there is no previous verified component catalogue")
-            }
-            Err(error) => return Err(anyhow::Error::new(error).context("the previous component catalogue cannot be read")),
-        };
-        let (json, signature) = snapshot_parts(&bytes)?;
-        let catalogue = verify(json, signature).context("the previous component catalogue does not verify")?;
-        let active = self.current();
-        std::fs::create_dir_all(&dir)?;
-        stage_snapshot(&dir, &active.json, &active.signature)?.persist(dir.join(PREVIOUS_SNAPSHOT))?;
-        stage_snapshot(&dir, json, signature)?.persist(dir.join(SNAPSHOT))?;
-        let source = if json == BUILT_IN { "built-in" } else { "downloaded" };
-        let revision = catalogue.revision;
-        self.install(Loaded { catalogue, json: json.to_vec(), signature: signature.to_vec(), source });
-        *self.refresh_error.lock().expect("component refresh error") = None;
-        Ok(revision)
-    }
-
-    fn load_cached(&self, root: &Path) -> Result<()> {
-        let dir = cache_dir(root);
-        let cached = read_snapshot(&dir.join(SNAPSHOT))?.or(read_snapshot(&dir.join(PREVIOUS_SNAPSHOT))?);
-        let Some((catalogue, json, signature)) = cached else {
-            return Ok(());
-        };
-        if catalogue.revision > self.current().catalogue.revision {
-            let source = if json == BUILT_IN { "built-in" } else { "downloaded" };
-            self.install(Loaded { catalogue, json, signature, source });
-        }
-        Ok(())
-    }
-}
-
-static STORE: CatalogueStore = CatalogueStore::new();
-
 fn valid_sha256(sha: &str) -> bool {
     sha.len() == 64 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn valid_url(url: &str) -> bool {
-    url.starts_with("https://")
+    let Some(rest) = url.strip_prefix("https://") else { return false };
+    let authority = rest.split(['/', '?', '#']).next().unwrap();
+    !authority.is_empty()
+        && !authority.contains('@')
+        && !url.contains('\\')
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+        && reqwest::Url::parse(url).is_ok_and(|parsed| parsed.has_host())
 }
 
 fn check_file(id: &str, file: &FileOverride) -> Result<()> {
+    ensure!(file.size > 0, "component {id}: size is zero");
     ensure!(valid_url(&file.url), "component {id}: url is not HTTPS");
     ensure!(file.mirrors.iter().all(|url| valid_url(url)), "component {id}: a mirror is not HTTPS");
     ensure!(valid_sha256(&file.sha256), "component {id}: no valid SHA-256");
@@ -224,6 +133,7 @@ fn verify(json: &[u8], signature: &[u8]) -> Result<Catalogue> {
 fn verify_with_keys(json: &[u8], signature: &[u8], keys: &[&str]) -> Result<Catalogue> {
     use base64::Engine;
     ensure!(json.len() <= LIMIT, "the component catalogue is larger than {LIMIT} bytes");
+    ensure!(signature.len() <= LIMIT, "the component catalogue signature is larger than {LIMIT} bytes");
     let decoded = base64::engine::general_purpose::STANDARD
         .decode(signature.trim_ascii())
         .context("the component catalogue signature is not base64")?;
@@ -274,85 +184,37 @@ fn snapshot_parts(bytes: &[u8]) -> Result<(&[u8], &[u8])> {
     Ok((json, signature))
 }
 
-fn read_snapshot(path: &Path) -> Result<Option<(Catalogue, Vec<u8>, Vec<u8>)>> {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-    let (json, signature) = match snapshot_parts(&bytes) {
-        Ok(parts) => parts,
-        Err(error) => {
-            tracing::warn!("[components] rejected cached snapshot {}: {error:#}", path.display());
-            return Ok(None);
-        }
-    };
-    match verify(json, signature) {
-        Ok(catalogue) => Ok(Some((catalogue, json.to_vec(), signature.to_vec()))),
-        Err(error) => {
-            tracing::warn!("[components] rejected cached snapshot {}: {error:#}", path.display());
-            Ok(None)
-        }
-    }
-}
-
-/// Use the newest verified catalogue already on this computer. A broken or stale snapshot is ignored;
-/// it never replaces the signed catalogue built into the binary.
 pub(crate) fn load_downloaded(root: &Path) {
-    if let Err(error) = STORE.load_cached(root) {
-        tracing::warn!("[components] the downloaded catalogue was rejected: {error:#}");
-        *STORE.refresh_error.lock().expect("component refresh error") = Some(format!("{error:#}"));
-    }
-}
-async fn fetch(client: &reqwest::Client, url: String) -> Result<Vec<u8>> {
-    let response = client
-        .get(&url)
-        .header("Cache-Control", "no-cache")
-        .send()
-        .await
-        .with_context(|| format!("download {url}"))?
-        .error_for_status()?;
-    let bytes = response.bytes().await?;
-    ensure!(bytes.len() <= LIMIT, "{url} is larger than {LIMIT} bytes");
-    Ok(bytes.to_vec())
+    STORE.load_cached(root);
 }
 
-/// Download and verify the published catalogue. A bad signature, another product, or a revision
-/// that does not advance is a refusal and leaves the active catalogue untouched.
-pub(crate) async fn refresh(root: &Path) -> Result<ChannelState> {
-    let client = reqwest::Client::builder().timeout(REFRESH_TIMEOUT).build()?;
-    let mut failures = Vec::new();
-    for &url in URLS {
-        let attempt = async {
-            let json = fetch(&client, url.to_owned()).await?;
-            let signature = fetch(&client, format!("{url}.sig")).await?;
-            let catalogue = verify(&json, &signature)?;
-            let active = STORE.current();
-            if catalogue.revision == active.catalogue.revision {
-                *STORE.refresh_error.lock().expect("component refresh error") = None;
-                return Ok(active.catalogue.revision);
-            }
-            STORE.publish(root, &json, &signature, catalogue)
-        };
-        match tokio::time::timeout(REFRESH_TIMEOUT, attempt).await {
-            Ok(Ok(_)) => {
-                *STORE.checked.lock().expect("component check") = Some((chrono::Utc::now().timestamp(), url));
-                return Ok(state(root));
-            }
-            Ok(Err(error)) => failures.push(format!("{url}: {error:#}")),
-            Err(_) => failures.push(format!("{url}: no answer in {} s", REFRESH_TIMEOUT.as_secs())),
-        }
+#[derive(Debug)]
+pub struct CandidateChanged;
+
+impl std::fmt::Display for CandidateChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the component catalogue candidate changed; check again")
     }
-    let error = format!("the component catalogue could not be refreshed: {}", failures.join("; "));
-    *STORE.refresh_error.lock().expect("component refresh error") = Some(error.clone());
-    bail!(error)
+}
+
+impl std::error::Error for CandidateChanged {}
+
+pub(crate) async fn check_candidate(root: &Path, offline: bool) -> Result<ChannelState> {
+    STORE.check(root, offline, false, channel::download_pair).await
+}
+
+pub(crate) fn accept_candidate(root: &Path, revision: u64, digest: &str) -> Result<ChannelState> {
+    STORE.accept(root, revision, digest)
+}
+
+pub(crate) async fn refresh(root: &Path) -> Result<ChannelState> {
+    STORE.check(root, false, true, channel::download_pair).await
 }
 
 /// Roll back to the previous verified snapshot. The replaced snapshot becomes the previous one,
 /// so a mistaken rollback can itself be rolled back.
 pub(crate) fn rollback(root: &Path) -> Result<ChannelState> {
-    STORE.rollback(root)?;
-    Ok(state(root))
+    STORE.rollback(root)
 }
 
 fn override_entries(catalogue: &Catalogue) -> usize {
@@ -368,28 +230,7 @@ fn override_entries(catalogue: &Catalogue) -> usize {
 
 /// Channel status for `GET /setup/catalogue`.
 pub(crate) fn state(root: &Path) -> ChannelState {
-    let loaded = current();
-    let checked = *STORE.checked.lock().expect("component check");
-    let refresh_error = STORE.refresh_error.lock().expect("component refresh error").clone();
-    let can_rollback = read_snapshot(&cache_dir(root).join(PREVIOUS_SNAPSHOT)).ok().flatten().is_some();
-    ChannelState {
-        revision: loaded.catalogue.revision,
-        updated_at: loaded.catalogue.updated_at.clone(),
-        source: loaded.source,
-        can_rollback,
-        status: if refresh_error.is_some() {
-            "error".into()
-        } else if loaded.source == "downloaded" {
-            "updated".into()
-        } else {
-            "built-in".into()
-        },
-        overrides_count: override_entries(&loaded.catalogue),
-        built_in_revision: built_in().catalogue.revision,
-        checked_at: checked.map(|(at, _)| at),
-        checked_url: checked.map(|(_, url)| url),
-        refresh_error,
-    }
+    STORE.state(root)
 }
 
 #[derive(Clone, Copy)]
@@ -633,19 +474,22 @@ mod tests {
 
     // A throwaway key generated only for these tests; it is not one of PUBLIC_KEYS.
     const TEST_PUBLIC_KEY: &str = "RWQ72uHf3eW0hiQ4U/2P9eAx90Yv1mgp6hmRAjrX02GpuW/ih+a3OP1l";
-    const TEST_JSON: &str = concat!(
+    pub(super) const TEST_KEYS: &[&str] = &[PUBLIC_KEYS[0], TEST_PUBLIC_KEY];
+    pub(super) const TEST_JSON: &str = concat!(
         r#"{"schema":1,"product":"speech-studio","revision":2,"updated_at":"2026-12-10","components":{"langid":{"url":"https://example.org/langid.onnx","size":123,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","mirrors":[]}}}"#,
         "\n"
     );
-    const TEST_SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRNzJ1SGYzZVcwaHV4SG5PcHVKRS9uNWFRMzJYOUpOVWNhd3hpUE9lSWw5MzV5U1VpckZCQ0JRYlc5akVSTDFPTnBnemtzQ0xyVVhIVFZsaWd6S3BzSk9YY0VucTdSdHdRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2OTMyMjYxCWZpbGU6dGVzdC1jYXRhbG9ndWUuanNvbgpkRDBwRUduTjRQdGFCV2Nrb2hCT0VPQS9JMFhYNk1HcmJmWTVDR21tWWZBUG94UUloT3NTZThpUzdJNzQ0M25xQnJRVkNsUDJ1dWtqVGltZThRZ3lDQT09Cg==";
+    pub(super) const TEST_SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRNzJ1SGYzZVcwaHV4SG5PcHVKRS9uNWFRMzJYOUpOVWNhd3hpUE9lSWw5MzV5U1VpckZCQ0JRYlc5akVSTDFPTnBnemtzQ0xyVVhIVFZsaWd6S3BzSk9YY0VucTdSdHdRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2OTMyMjYxCWZpbGU6dGVzdC1jYXRhbG9ndWUuanNvbgpkRDBwRUduTjRQdGFCV2Nrb2hCT0VPQS9JMFhYNk1HcmJmWTVDR21tWWZBUG94UUloT3NTZThpUzdJNzQ0M25xQnJRVkNsUDJ1dWtqVGltZThRZ3lDQT09Cg==";
 
-    #[test]
-    fn a_newer_signed_revision_is_published_and_the_previous_snapshot_is_kept() {
+    #[tokio::test]
+    async fn a_newer_signed_revision_is_published_and_the_previous_snapshot_is_kept() {
         let catalogue = verify_with_keys(TEST_JSON.as_bytes(), TEST_SIGNATURE.as_bytes(), &[TEST_PUBLIC_KEY]).unwrap();
         assert_eq!(catalogue.revision, 2);
         let root = tempfile::tempdir().unwrap();
-        let store = CatalogueStore::new();
-        store.publish(root.path(), TEST_JSON.as_bytes(), TEST_SIGNATURE.as_bytes(), catalogue).unwrap();
+        let store = channel::CatalogueStore::new(TEST_KEYS);
+        store.check(root.path(), false, true, |_| async {
+            Ok((TEST_JSON.as_bytes().to_vec(), TEST_SIGNATURE.as_bytes().to_vec()))
+        }).await.unwrap();
         assert_eq!(store.current().catalogue.revision, 2);
         let dir = root.path().join("components/1");
         assert!(dir.join(SNAPSHOT).is_file());
@@ -687,14 +531,21 @@ mod tests {
         assert!(error.to_string().contains("not speech-studio"), "{error:#}");
     }
 
-    #[test]
-    fn stale_revisions_are_refused_without_replacing_the_active_catalogue() {
+    #[tokio::test]
+    async fn stale_revisions_are_refused_without_replacing_the_active_catalogue() {
         let root = tempfile::tempdir().unwrap();
-        let store = CatalogueStore::new();
-        let error = store.publish(root.path(), BUILT_IN, BUILT_IN_SIGNATURE, built_in().catalogue.clone()).unwrap_err();
+        let store = channel::CatalogueStore::new(TEST_KEYS);
+        store.check(root.path(), false, true, |_| async {
+            Ok((TEST_JSON.as_bytes().to_vec(), TEST_SIGNATURE.as_bytes().to_vec()))
+        }).await.unwrap();
+        let path = cache_dir(root.path()).join(SNAPSHOT);
+        let before = std::fs::read(&path).unwrap();
+        let error = store.check(root.path(), false, true, |_| async {
+            Ok((BUILT_IN.to_vec(), BUILT_IN_SIGNATURE.to_vec()))
+        }).await.unwrap_err();
         assert!(error.to_string().contains("not newer"), "{error:#}");
-        assert_eq!(store.current().catalogue.revision, built_in().catalogue.revision);
-        assert!(!root.path().join("components/1").join(SNAPSHOT).exists());
+        assert_eq!(store.current().catalogue.revision, 2);
+        assert_eq!(std::fs::read(path).unwrap(), before);
     }
 
     #[test]
@@ -721,10 +572,10 @@ mod tests {
         let dir = cache_dir(root.path());
         std::fs::create_dir_all(&dir).unwrap();
         stage_snapshot(&dir, BUILT_IN, BUILT_IN_SIGNATURE).unwrap().persist(dir.join(PREVIOUS_SNAPSHOT)).unwrap();
-        let (catalogue, json, _) = read_snapshot(&dir.join(PREVIOUS_SNAPSHOT)).unwrap().unwrap();
-        assert_eq!(catalogue.revision, built_in().catalogue.revision);
-        assert_eq!(json, BUILT_IN);
-        let store = CatalogueStore::new();
+        let previous = channel::read_snapshot(&dir.join(PREVIOUS_SNAPSHOT), PUBLIC_KEYS).unwrap().unwrap();
+        assert_eq!(previous.catalogue.revision, built_in().catalogue.revision);
+        assert_eq!(previous.json, BUILT_IN);
+        let store = channel::CatalogueStore::new(PUBLIC_KEYS);
         assert!(store.rollback(root.path()).is_ok());
         std::fs::remove_file(dir.join(PREVIOUS_SNAPSHOT)).unwrap();
         let error = store.rollback(root.path()).unwrap_err();
