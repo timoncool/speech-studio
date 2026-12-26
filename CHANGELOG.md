@@ -8,6 +8,7 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Assistant.** When an external agent answers your questions, opening the chat no longer requires the OpenRouter model list. Cancelling a question also removes it from the agent's queue.
 - **Transcripts.** Chinese and Japanese words no longer have artificial gaps between them. Splitting and rejoining a line preserves spacing in mixed-language text and decimal numbers.
 - **Drama 3 status.** A line containing only stage directions or pauses no longer appears to be waiting for speech. Recorded and approved takes keep their existing status.
 - **macOS setup.** The video download tools now use the correct package size and Deno checksum.

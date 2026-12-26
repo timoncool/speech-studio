@@ -1,0 +1,354 @@
+{
+  "schema": 1,
+  "characters": [
+    {
+      "id": "a",
+      "speaker": "A",
+      "traits": [
+        "reserved"
+      ],
+      "defaultStyleRev": "contained@3",
+      "moods": {
+        "calm": "contained@3"
+      },
+      "locks": [
+        "voice"
+      ],
+      "speechLang": "ru",
+      "overrides": {},
+      "calibrations": []
+    }
+  ],
+  "styles": [
+    {
+      "id": "contained",
+      "rev": 3,
+      "name": "Сдержанно",
+      "sampleLang": "ru",
+      "purpose": "style",
+      "features": {
+        "pace": {
+          "low": 0.0,
+          "high": 0.0,
+          "confidence": 1.0,
+          "origin": "user",
+          "observations": []
+        }
+      },
+      "analyzerVersion": "1"
+    }
+  ],
+  "samples": [
+    {
+      "id": "demo-17",
+      "purpose": "line",
+      "rev": 1,
+      "assetId": "line-asset",
+      "audio": {
+        "hash": "661700f691eea38da6d1f58dcb31420e89fed849ea7c33a4d984725537bad75d",
+        "format": "pcm_s16le_mono",
+        "from": 48,
+        "to": 24048,
+        "sampleRate": 24000
+      },
+      "sampleLang": "ru",
+      "segments": [],
+      "transcript": {
+        "text": "Я же сказал, что вернусь",
+        "confirmed": true,
+        "rev": 1
+      },
+      "quality": [],
+      "storage": "project",
+      "consent": true,
+      "availability": "available",
+      "reading": {
+        "id": "b17",
+        "rev": 1,
+        "digest": "c11cc6b33aad30280dbd1898e4e0d23e2314b15bb499e1fcfa09bb72b7fb8841"
+      }
+    }
+  ],
+  "scenes": [
+    {
+      "id": "opening",
+      "chapter": "chapter-1",
+      "firstBlock": "b16",
+      "lastBlock": "b20",
+      "participants": [
+        "a",
+        "b"
+      ],
+      "addressees": [
+        "b"
+      ],
+      "intent": "hide hurt",
+      "changes": [
+        {
+          "blockId": "b17",
+          "characterId": "a",
+          "moodId": "calm",
+          "reset": false,
+          "origin": "user"
+        }
+      ],
+      "tempoMarks": [],
+      "transitions": [
+        "change-1",
+        "old-transition"
+      ],
+      "transitionDetails": [
+        {
+          "id": "change-1",
+          "blockId": "b17",
+          "steps": 3,
+          "untilBlock": "b19",
+          "action": "hide",
+          "strength": 0.65,
+          "addressee": "b"
+        }
+      ],
+      "reset": false,
+      "origin": "user"
+    }
+  ],
+  "bindings": [
+    {
+      "schema": 1,
+      "blockId": "b17",
+      "mode": "explicit",
+      "styleRev": "contained@3",
+      "intensity": 0.65,
+      "intent": "сдержать обиду",
+      "focus": [
+        {
+          "from": 5,
+          "to": 11,
+          "expected": "сказал"
+        }
+      ],
+      "pauses": [
+        {
+          "after": 12,
+          "ms": 240
+        }
+      ],
+      "sample": {
+        "id": "demo-17",
+        "purpose": "line"
+      },
+      "locks": [
+        "voice",
+        "words",
+        "focus"
+      ]
+    }
+  ],
+  "plans": [
+    {
+      "schema": 1,
+      "id": "plan-1",
+      "route": "tts_line",
+      "snapshot": {
+        "projectId": "example",
+        "revision": 1,
+        "blockId": "b17",
+        "reading": {
+          "original": {
+            "id": "b17",
+            "rev": 1,
+            "digest": "c11cc6b33aad30280dbd1898e4e0d23e2314b15bb499e1fcfa09bb72b7fb8841"
+          },
+          "selected": {
+            "id": "b17",
+            "rev": 1,
+            "digest": "c11cc6b33aad30280dbd1898e4e0d23e2314b15bb499e1fcfa09bb72b7fb8841"
+          },
+          "approved": true,
+          "requiresTranslation": false,
+          "preparedDigest": "c11cc6b33aad30280dbd1898e4e0d23e2314b15bb499e1fcfa09bb72b7fb8841"
+        },
+        "languagePlan": {
+          "sourceLang": {
+            "selected": "ru",
+            "effective": "ru",
+            "source": "block",
+            "engineCode": "ru"
+          },
+          "textLang": {
+            "selected": "ru",
+            "effective": "ru",
+            "source": "block",
+            "engineCode": "ru"
+          },
+          "speechLang": {
+            "selected": "ru",
+            "effective": "ru",
+            "source": "block",
+            "engineCode": "ru"
+          },
+          "voiceRefLang": {
+            "selected": "zh-Hans",
+            "effective": "zh-Hans",
+            "source": "character"
+          },
+          "sampleLang": {
+            "selected": "ru",
+            "effective": "ru",
+            "source": "block",
+            "engineCode": "ru"
+          },
+          "profile": {
+            "id": "ru",
+            "version": "1",
+            "rules": [
+              "identity"
+            ],
+            "segmenter": "scalar",
+            "alignmentUnit": "word",
+            "metricUnit": "word",
+            "pronunciation": []
+          },
+          "segments": []
+        },
+        "dictionaryHash": "6ab47d70854a8c690a0c2035be903f3d812cbab06f9e442e9b10ad70b1acd446",
+        "settingsHash": "cde0fb0dec1400c54a0f7e7eafa73624c53e4da258bbd34b3380a0defeba95c1",
+        "voiceFingerprint": "c57d7e92019708b614c90fa3685cd644f543a60153fb99ec9b67c381a245fb2a",
+        "references": [
+          "c282972656c01ef12e473c105bd295d5f9041c031c79e5d055053dc563f838e3"
+        ],
+        "selected": {
+          "review": "pending",
+          "trimHash": "657c97bf2df3f6e236969d30e1f0b4226220bb95947aeab2eda68d438136484d",
+          "qcHash": "997164d13810adf6cab52541447d083c4472e5ca6052cc6ddd9501318ac5730c",
+          "cueHash": "14da5d70daaa665ecfedd7e76c13706bbf00cc8ba7dc361555a78ce0cecc334a"
+        },
+        "neighborsHash": "27520c70d7dfbef9691f5bd7463b8d0bcc350b7eabb2b79cf3c74293012a55a9",
+        "transition": {
+          "mode": "off",
+          "source": "library",
+          "styleSource": "demo-17"
+        },
+        "referenceMode": "x_vector_only",
+        "mapVersion": "1",
+        "originalKey": "old-key",
+        "proposedKey": "new-key"
+      },
+      "engine": "qwen3-tts",
+      "voiceId": "voice-1",
+      "voiceKind": "clone",
+      "adapterVersion": "1",
+      "referencePolicy": {
+        "requested": "x_vector_only",
+        "effective": "x_vector_only",
+        "source": "library",
+        "audio": {
+          "hash": "c282972656c01ef12e473c105bd295d5f9041c031c79e5d055053dc563f838e3",
+          "format": "pcm_s16le_mono",
+          "from": 48,
+          "to": 24048,
+          "sampleRate": 24000
+        },
+        "voiceRefLang": "zh-Hans",
+        "speechLang": "ru"
+      },
+      "rangeMap": {
+        "version": "1",
+        "sn": {
+          "srcHash": "c11cc6b33aad30280dbd1898e4e0d23e2314b15bb499e1fcfa09bb72b7fb8841",
+          "dstHash": "c11cc6b33aad30280dbd1898e4e0d23e2314b15bb499e1fcfa09bb72b7fb8841",
+          "steps": [
+            {
+              "src": [
+                0,
+                24
+              ],
+              "dst": [
+                0,
+                24
+              ],
+              "kind": "copy",
+              "rule": "identity"
+            }
+          ]
+        },
+        "nu": {
+          "srcHash": "c11cc6b33aad30280dbd1898e4e0d23e2314b15bb499e1fcfa09bb72b7fb8841",
+          "dstHash": "c11cc6b33aad30280dbd1898e4e0d23e2314b15bb499e1fcfa09bb72b7fb8841",
+          "steps": [
+            {
+              "src": [
+                0,
+                24
+              ],
+              "dst": [
+                0,
+                24
+              ],
+              "kind": "copy",
+              "rule": "identity"
+            }
+          ]
+        },
+        "ue": {
+          "srcHash": "c11cc6b33aad30280dbd1898e4e0d23e2314b15bb499e1fcfa09bb72b7fb8841",
+          "dstHash": "c11cc6b33aad30280dbd1898e4e0d23e2314b15bb499e1fcfa09bb72b7fb8841",
+          "steps": [
+            {
+              "src": [
+                0,
+                24
+              ],
+              "dst": [
+                0,
+                24
+              ],
+              "kind": "copy",
+              "rule": "identity"
+            }
+          ]
+        }
+      },
+      "sample": {
+        "id": "demo-17",
+        "purpose": "line"
+      },
+      "commands": [],
+      "targets": {
+        "pace": 0.0
+      },
+      "constraints": [
+        "words"
+      ],
+      "losses": [
+        "direction"
+      ],
+      "provenance": {
+        "tempo": "user"
+      }
+    }
+  ],
+  "takes": [
+    {
+      "blockId": "b17",
+      "take": 1,
+      "planId": "plan-1",
+      "recipeHash": "e1d8e552330911f9f779f85b6f2c00a15e790dcc3fbb3b28f5da1d660a30c5b8",
+      "seed": "18446744073709551615",
+      "renderKey": "render",
+      "targetKey": "target",
+      "evaluatorVersion": "1",
+      "before": {
+        "tempo": 0.0
+      },
+      "after": {
+        "tempo": 0.0
+      },
+      "reasons": [
+        "manual"
+      ],
+      "qc": "pending",
+      "reproducible": true
+    }
+  ]
+}

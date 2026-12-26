@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
-    fs, io,
+    fs,
+    io::{self, Read},
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex, RwLock},
 };
@@ -9,6 +10,8 @@ use serde_json::json;
 
 use super::{context, events};
 use crate::platform::{fs::write_atomic, workspace::is_pid};
+
+mod floor;
 
 pub(crate) const PROJECT_CHANGED: &str = "project_changed";
 const MAX_REVISION: u64 = (1 << 53) - 1;
@@ -39,7 +42,7 @@ impl Saves {
     }
 
     fn observe(&mut self, files: &Files) -> Result<u64, String> {
-        if read_revision(&files.deleted)?.is_some() {
+        if files.floor()?.revision().is_some() {
             return Err(format!("{PROJECT_CHANGED}: deletion or restoration pending"));
         }
         let rev = files.current()?;
@@ -81,6 +84,7 @@ struct Files {
     marker: PathBuf,
     legacy: PathBuf,
     deleted: PathBuf,
+    index: floor::Index,
     state: Arc<Project>,
 }
 
@@ -95,12 +99,14 @@ impl Files {
         // The directory itself can be in the bin. Its lock must survive disappearance and re-creation.
         let root = dir.parent().ok_or("missing workspace")?;
         let root = root.canonicalize().map_err(|error| format!("{}: {error}", root.display()))?;
-        let key = if cfg!(windows) { root.join(pid.to_ascii_lowercase()) } else { root.join(pid) };
+        let canonical_pid = if cfg!(windows) { pid.to_ascii_lowercase() } else { pid.to_owned() };
+        let key = root.join(&canonical_pid);
         let state = REVISIONS.lock().unwrap_or_else(|p| p.into_inner()).entry(key).or_default().clone();
         Ok(Self {
             marker: dir.join(MARKER),
             legacy: root.join(format!(".{pid}.rev")),
             deleted: root.join(format!(".{pid}.deleted")),
+            index: floor::Index::open(&root, canonical_pid),
             state,
         })
     }
@@ -137,12 +143,76 @@ impl Files {
     }
 }
 
-fn read_revision(file: &Path) -> Result<Option<u64>, String> {
-    match fs::read(file) {
-        Ok(bytes) => parse_revision(&bytes).map(Some).ok_or_else(|| format!("{}: invalid project revision", file.display())),
+fn metadata(path: &Path) -> Result<Option<fs::Metadata>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(Some(metadata)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("{}: {error}", file.display())),
+        Err(error) => Err(format!("{}: {error}", path.display())),
     }
+}
+
+#[derive(PartialEq)]
+struct FileIdentity {
+    volume: u64,
+    index: u64,
+}
+
+fn open_regular_file(file: &Path) -> Result<Option<(fs::File, FileIdentity)>, String> {
+    let Some(info) = metadata(file)? else { return Ok(None) };
+    if !info.is_file() {
+        return Err(format!("{}: expected regular file", file.display()));
+    }
+    let mut options = fs::File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let failed = |error: io::Error| format!("{}: {error}", file.display());
+    let opened = options.open(file).map_err(failed)?;
+    #[cfg(windows)]
+    let identity = {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT,
+        };
+        let mut actual = BY_HANDLE_FILE_INFORMATION::default();
+        // The handle stays open and the output buffer is exclusively borrowed for the call.
+        if unsafe { GetFileInformationByHandle(opened.as_raw_handle(), &mut actual) } == 0 {
+            return Err(failed(io::Error::last_os_error()));
+        }
+        if actual.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 || actual.nNumberOfLinks != 1 {
+            return Err(format!("{}: unexpected file link", file.display()));
+        }
+        FileIdentity {
+            volume: u64::from(actual.dwVolumeSerialNumber),
+            index: (u64::from(actual.nFileIndexHigh) << 32) | u64::from(actual.nFileIndexLow),
+        }
+    };
+    #[cfg(unix)]
+    let identity = {
+        use std::os::unix::fs::MetadataExt;
+        let actual = opened.metadata().map_err(failed)?;
+        if actual.nlink() != 1 || actual.dev() != info.dev() || actual.ino() != info.ino() {
+            return Err(format!("{}: unexpected file link", file.display()));
+        }
+        FileIdentity { volume: actual.dev(), index: actual.ino() }
+    };
+    Ok(Some((opened, identity)))
+}
+
+fn read_metadata_file(file: &Path) -> Result<Option<Vec<u8>>, String> {
+    let Some((mut opened, _)) = open_regular_file(file)? else { return Ok(None) };
+    let mut bytes = Vec::new();
+    opened.read_to_end(&mut bytes).map_err(|error| format!("{}: {error}", file.display()))?;
+    Ok(Some(bytes))
+}
+
+fn read_revision(file: &Path) -> Result<Option<u64>, String> {
+    let Some(bytes) = read_metadata_file(file)? else { return Ok(None) };
+    parse_revision(&bytes).map(Some).ok_or_else(|| format!("{}: invalid project revision", file.display()))
 }
 
 fn remove(file: &Path) -> Result<(), String> {
@@ -163,6 +233,33 @@ pub(super) fn revision_at(dir: &Path) -> Result<u64, String> {
     saves.observe(&files)
 }
 
+#[derive(Debug)]
+pub(crate) enum RestoreError {
+    AlreadyExists(PathBuf),
+    Failed(String),
+}
+
+impl RestoreError {
+    pub(crate) fn is_already_exists(&self) -> bool {
+        matches!(self, Self::AlreadyExists(_))
+    }
+}
+
+impl From<String> for RestoreError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+impl std::fmt::Display for RestoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::AlreadyExists(document) => write!(f, "{}: project already exists", document.display()),
+            Self::Failed(message) => f.write_str(message),
+        }
+    }
+}
+
 impl super::AppState {
     pub(crate) fn delete_with_revision(dir: &Path, delete: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
         let files = Files::open(dir)?;
@@ -170,14 +267,22 @@ impl super::AppState {
         let mut saves = files.state.saves.lock().unwrap_or_else(|p| p.into_inner());
         let current = saves.observe(&files)?;
         let document = dir.join("project.json");
-        if !document.is_file() {
+        // Keep only the identity: a live file handle can prevent moving the directory on Windows.
+        let Some((_, original)) = open_regular_file(&document)? else {
             return Err(format!("{}: project not found", document.display()));
+        };
+        let pending = files.floor()?;
+        if pending.revision().is_some() {
+            return Err(format!("{PROJECT_CHANGED}: deletion or restoration pending"));
         }
-        files.migrate(current)?;
-        write_atomic(&files.deleted, current.to_string().as_bytes())?;
-        let result = delete();
-        if document.try_exists().map_err(|error| format!("{}: {error}", document.display()))? {
-            remove(&files.deleted)?;
+        pending.protect(current)?;
+        let result = files.migrate(current).and_then(|()| delete());
+        if let Some((_, present)) = open_regular_file(&document)? {
+            // Put Back can beat this check. Only a failed move with the original document
+            // and revision still in place is evidence for undoing our reservation.
+            if result.is_err() && present == original && files.current()? == current {
+                files.floor()?.rollback(current)?;
+            }
             result?;
             return Err(format!("{}: project was not deleted", document.display()));
         }
@@ -186,42 +291,50 @@ impl super::AppState {
     }
 
     pub(crate) fn restore_with_revision(dir: &Path, restore: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        Self::restore_with_revision_checked(dir, restore).map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn restore_with_revision_checked(
+        dir: &Path,
+        restore: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), RestoreError> {
         let files = Files::open(dir)?;
         let _moving = files.state.lifecycle.try_write().map_err(|_| format!("{PROJECT_CHANGED}: project is busy"))?;
         let mut saves = files.state.saves.lock().unwrap_or_else(|p| p.into_inner());
         let document = dir.join("project.json");
-        let deleted = read_revision(&files.deleted)?;
-        let returned = match fs::symlink_metadata(dir) {
-            Ok(metadata) if metadata.is_dir() => true,
-            Ok(_) => return Err(format!("{}: invalid restore destination", dir.display())),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
-            Err(error) => return Err(format!("{}: {error}", dir.display())),
+        let deleted = files.floor()?.revision();
+        let returned = match metadata(dir)? {
+            Some(info) if info.is_dir() => true,
+            Some(_) => return Err(format!("{}: invalid restore destination", dir.display()).into()),
+            None => false,
         };
         if returned && deleted.is_none() {
-            return Err(format!("{}: project already exists", document.display()));
+            return Err(RestoreError::AlreadyExists(document));
         }
-        let floor = saves.rev.max(deleted.unwrap_or(0)).max(files.current()?);
+        let disk = files.current()?;
+        let floor = saves.rev.max(deleted.unwrap_or(0)).max(disk);
         next(floor)?;
         // Only an explicit restore may finish Finder's Put Back or an interrupted return.
         // A reader cannot tell either from the interval just before deletion.
-        if deleted != Some(floor) {
-            write_atomic(&files.deleted, floor.to_string().as_bytes())?;
-        }
+        let floor = files.floor()?.protect(floor)?;
         if !returned {
             if let Err(error) = restore() {
-                if deleted.is_none() && !dir.try_exists().map_err(|e| format!("{}: {e}", dir.display()))? {
-                    remove(&files.deleted)?;
+                // A project moved outside the studio may have left its last revision only in memory.
+                if deleted.is_none() && saves.rev <= disk && metadata(dir)?.is_none() {
+                    files.floor()?.rollback(floor)?;
                 }
-                return Err(error);
+                return Err(error.into());
             }
         }
         validate_restored(dir, &document)?;
-        let rev = next(floor.max(files.current()?))?;
+        let current = floor.max(files.current()?);
+        let protected = files.floor()?.protect(current)?;
+        let rev = next(protected)?;
         write_atomic(&files.marker, rev.to_string().as_bytes())?;
         if read_revision(&files.legacy)?.is_some() {
             remove(&files.legacy)?;
         }
-        remove(&files.deleted)?;
+        files.floor()?.release(protected)?;
         saves.reset(rev);
         Ok(())
     }

@@ -1,0 +1,2291 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$ref": "#/$defs/Performance",
+  "$defs": {
+    "Purpose": {
+      "enum": [
+        "style",
+        "line"
+      ]
+    },
+    "Mode": {
+      "enum": [
+        "inherit",
+        "explicit",
+        "off"
+      ]
+    },
+    "Origin": {
+      "enum": [
+        "measured",
+        "user",
+        "proposed"
+      ]
+    },
+    "Storage": {
+      "enum": [
+        "session",
+        "project",
+        "parameters"
+      ]
+    },
+    "Availability": {
+      "enum": [
+        "available",
+        "deleted",
+        "detached",
+        "expired"
+      ]
+    },
+    "Route": {
+      "enum": [
+        "tts_style",
+        "tts_line",
+        "voice_conversion"
+      ]
+    },
+    "LineReviewStatus": {
+      "enum": [
+        "confirmed",
+        "lexical_mismatch",
+        "ambiguous_alignment",
+        "pronunciation_required",
+        "unavailable",
+        "stale"
+      ]
+    },
+    "Requested": {
+      "enum": [
+        "auto",
+        "in_context",
+        "x_vector_only"
+      ]
+    },
+    "Effective": {
+      "enum": [
+        "in_context",
+        "x_vector_only"
+      ]
+    },
+    "VoiceKind": {
+      "enum": [
+        "clone",
+        "preset",
+        "voice_design"
+      ]
+    },
+    "Source": {
+      "enum": [
+        "match_previous",
+        "own_ref",
+        "continuation",
+        "library"
+      ]
+    },
+    "MapKind": {
+      "enum": [
+        "copy",
+        "replace",
+        "insert",
+        "delete"
+      ]
+    },
+    "LanguageSource": {
+      "enum": [
+        "segment",
+        "block",
+        "character",
+        "project",
+        "auto",
+        "legacy",
+        "unknown"
+      ]
+    },
+    "LinkMode": {
+      "enum": [
+        "off",
+        "explicit",
+        "live",
+        "automatic"
+      ]
+    },
+    "Qc": {
+      "enum": [
+        "pending",
+        "passed",
+        "failed",
+        "unavailable"
+      ]
+    },
+    "ComparisonMode": {
+      "enum": [
+        "line",
+        "neighbors"
+      ]
+    },
+    "SceneAction": {
+      "enum": [
+        "hide",
+        "persuade",
+        "interrupt",
+        "ask",
+        "exclaim",
+        "unknown"
+      ]
+    },
+    "Selection": {
+      "enum": [
+        "listen_only",
+        "use_first",
+        "compare",
+        "approve"
+      ]
+    },
+    "Reason": {
+      "enum": [
+        "missing_source",
+        "stale_source",
+        "missing_voice",
+        "missing_translation",
+        "missing_consent",
+        "missing_text",
+        "wrong_language",
+        "ambiguous_language",
+        "ambiguous_range",
+        "missing_model",
+        "missing_profile",
+        "unsupported_mode",
+        "incompatible_recipe",
+        "changed_neighbor",
+        "protected_block",
+        "manual_conflict",
+        "failed_qc",
+        "unavailable_handler"
+      ]
+    },
+    "Feature": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "low",
+        "high",
+        "confidence",
+        "origin",
+        "observations"
+      ],
+      "properties": {
+        "low": {
+          "type": "number"
+        },
+        "high": {
+          "type": "number"
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "observations": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        }
+      }
+    },
+    "Calibration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "voiceFingerprint",
+        "speechLang",
+        "profile",
+        "features"
+      ],
+      "properties": {
+        "voiceFingerprint": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "maxLength": 64
+        },
+        "speechLang": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "profile": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "features": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Feature"
+          }
+        }
+      }
+    },
+    "CharacterProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "speaker",
+        "traits",
+        "moods",
+        "locks",
+        "overrides",
+        "calibrations"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "speaker": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "traits": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "defaultStyleRev": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "moods": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "locks": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "speechLang": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "overrides": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "calibrations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Calibration"
+          }
+        }
+      }
+    },
+    "StyleRevision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "rev",
+        "name",
+        "sampleLang",
+        "purpose",
+        "features",
+        "analyzerVersion"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "rev": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sampleLang": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "purpose": {
+          "$ref": "#/$defs/Purpose"
+        },
+        "features": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Feature"
+          }
+        },
+        "analyzerVersion": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "AudioSlice": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "hash",
+        "format",
+        "from",
+        "to",
+        "sampleRate"
+      ],
+      "properties": {
+        "hash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "maxLength": 64
+        },
+        "format": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "from": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "to": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "sampleRate": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        }
+      }
+    },
+    "AudioSegment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "to",
+        "sampleLang",
+        "confirmed"
+      ],
+      "properties": {
+        "from": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "to": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "sampleLang": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "confirmed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "TextRevision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "rev",
+        "digest"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "rev": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "maxLength": 64
+        }
+      }
+    },
+    "Transcript": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "text",
+        "rev",
+        "confirmed"
+      ],
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "rev": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "confirmed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "PerformanceSample": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "rev",
+        "purpose",
+        "audio",
+        "sampleLang",
+        "segments",
+        "quality",
+        "storage",
+        "consent",
+        "availability"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "rev": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "purpose": {
+          "$ref": "#/$defs/Purpose"
+        },
+        "assetId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "audio": {
+          "$ref": "#/$defs/AudioSlice"
+        },
+        "sampleLang": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "segments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AudioSegment"
+          }
+        },
+        "transcript": {
+          "$ref": "#/$defs/Transcript"
+        },
+        "quality": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "storage": {
+          "$ref": "#/$defs/Storage"
+        },
+        "consent": {
+          "type": "boolean"
+        },
+        "availability": {
+          "$ref": "#/$defs/Availability"
+        },
+        "reading": {
+          "$ref": "#/$defs/TextRevision"
+        }
+      }
+    },
+    "StateChange": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "blockId",
+        "characterId",
+        "reset",
+        "origin"
+      ],
+      "properties": {
+        "blockId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "characterId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "moodId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "reset": {
+          "type": "boolean"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        }
+      }
+    },
+    "SceneTransition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "blockId",
+        "steps",
+        "action",
+        "strength"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "blockId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "steps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "untilBlock": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "action": {
+          "$ref": "#/$defs/SceneAction"
+        },
+        "strength": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "addressee": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "ScenePlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "chapter",
+        "firstBlock",
+        "lastBlock",
+        "participants",
+        "addressees",
+        "intent",
+        "changes",
+        "tempoMarks",
+        "transitions",
+        "reset",
+        "origin"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "chapter": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "firstBlock": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "lastBlock": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "participants": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "addressees": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "intent": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StateChange"
+          }
+        },
+        "tempoMarks": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "transitions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "transitionDetails": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SceneTransition"
+          }
+        },
+        "reset": {
+          "type": "boolean"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        }
+      }
+    },
+    "Language": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "selected",
+        "effective",
+        "source"
+      ],
+      "properties": {
+        "selected": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "effective": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "source": {
+          "$ref": "#/$defs/LanguageSource"
+        },
+        "engineCode": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "pronunciation": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "ReadingProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "version",
+        "rules",
+        "segmenter",
+        "alignmentUnit",
+        "metricUnit",
+        "pronunciation"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "segmenter": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "alignmentUnit": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "metricUnit": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "pronunciation": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        }
+      }
+    },
+    "Segment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "to",
+        "expected",
+        "textLang",
+        "speechLang",
+        "profile"
+      ],
+      "properties": {
+        "from": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "to": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "expected": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "textLang": {
+          "$ref": "#/$defs/Language"
+        },
+        "speechLang": {
+          "$ref": "#/$defs/Language"
+        },
+        "profile": {
+          "$ref": "#/$defs/ReadingProfile"
+        }
+      }
+    },
+    "LanguagePlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sourceLang",
+        "textLang",
+        "speechLang",
+        "profile",
+        "segments"
+      ],
+      "properties": {
+        "sourceLang": {
+          "$ref": "#/$defs/Language"
+        },
+        "textLang": {
+          "$ref": "#/$defs/Language"
+        },
+        "speechLang": {
+          "$ref": "#/$defs/Language"
+        },
+        "voiceRefLang": {
+          "$ref": "#/$defs/Language"
+        },
+        "sampleLang": {
+          "$ref": "#/$defs/Language"
+        },
+        "directionLang": {
+          "$ref": "#/$defs/Language"
+        },
+        "profile": {
+          "$ref": "#/$defs/ReadingProfile"
+        },
+        "segments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Segment"
+          }
+        }
+      }
+    },
+    "Reading": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "original",
+        "selected",
+        "approved",
+        "requiresTranslation",
+        "preparedDigest"
+      ],
+      "properties": {
+        "original": {
+          "$ref": "#/$defs/TextRevision"
+        },
+        "selected": {
+          "$ref": "#/$defs/TextRevision"
+        },
+        "approved": {
+          "type": "boolean"
+        },
+        "requiresTranslation": {
+          "type": "boolean"
+        },
+        "preparedDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "maxLength": 64
+        }
+      }
+    },
+    "Focus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "to",
+        "expected"
+      ],
+      "properties": {
+        "from": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "to": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "expected": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "Pause": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "after",
+        "ms"
+      ],
+      "properties": {
+        "after": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        }
+      }
+    },
+    "SampleRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "purpose"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "purpose": {
+          "$ref": "#/$defs/Purpose"
+        }
+      }
+    },
+    "BlockBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "blockId",
+        "mode"
+      ],
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "blockId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "mode": {
+          "$ref": "#/$defs/Mode"
+        },
+        "styleRev": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "intensity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "intent": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "axes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          }
+        },
+        "locks": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "focus": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Focus"
+          }
+        },
+        "pauses": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Pause"
+          }
+        },
+        "sample": {
+          "$ref": "#/$defs/SampleRef"
+        },
+        "languagePlan": {
+          "$ref": "#/$defs/LanguagePlan"
+        },
+        "reading": {
+          "$ref": "#/$defs/Reading"
+        },
+        "referenceMode": {
+          "$ref": "#/$defs/Requested"
+        }
+      }
+    },
+    "MapStep": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "src",
+        "dst",
+        "kind",
+        "rule"
+      ],
+      "properties": {
+        "src": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "dst": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "kind": {
+          "$ref": "#/$defs/MapKind"
+        },
+        "rule": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "group": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "owner": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "minItems": 2,
+          "maxItems": 2
+        }
+      }
+    },
+    "TextMap": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "srcHash",
+        "dstHash",
+        "steps"
+      ],
+      "properties": {
+        "srcHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "maxLength": 64
+        },
+        "dstHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "maxLength": 64
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MapStep"
+          }
+        }
+      }
+    },
+    "RangeMap": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "sn",
+        "nu",
+        "ue"
+      ],
+      "properties": {
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sn": {
+          "$ref": "#/$defs/TextMap"
+        },
+        "nu": {
+          "$ref": "#/$defs/TextMap"
+        },
+        "ue": {
+          "$ref": "#/$defs/TextMap"
+        }
+      }
+    },
+    "LineReviewContext": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "projectId",
+        "blockId",
+        "sampleId",
+        "sampleRev",
+        "audio",
+        "transcriptRev",
+        "transcriptDigest",
+        "original",
+        "selected",
+        "preparedDigest",
+        "languagePlanDigest",
+        "languagePlanRev"
+      ],
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "blockId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sampleId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sampleRev": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "audio": {
+          "$ref": "#/$defs/AudioSlice"
+        },
+        "transcriptRev": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "transcriptDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "maxLength": 64
+        },
+        "original": {
+          "$ref": "#/$defs/TextRevision"
+        },
+        "selected": {
+          "$ref": "#/$defs/TextRevision"
+        },
+        "preparedDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "maxLength": 64
+        },
+        "languagePlanDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "maxLength": 64
+        },
+        "languagePlanRev": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "LineLexicalUnit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "transcript",
+        "frames",
+        "speechLang"
+      ],
+      "properties": {
+        "source": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "transcript": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "frames": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "speechLang": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "LineAnchor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "after",
+        "frame"
+      ],
+      "properties": {
+        "after": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "frame": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        }
+      }
+    },
+    "LineReviewReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "context",
+        "units",
+        "pronunciationConfirmed",
+        "anchors"
+      ],
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "context": {
+          "$ref": "#/$defs/LineReviewContext"
+        },
+        "units": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LineLexicalUnit"
+          }
+        },
+        "pronunciationConfirmed": {
+          "type": "boolean"
+        },
+        "anchors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LineAnchor"
+          }
+        }
+      }
+    },
+    "LineReviewOutcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "status"
+      ],
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "status": {
+          "$ref": "#/$defs/LineReviewStatus"
+        }
+      }
+    },
+    "ReferencePolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requested",
+        "effective",
+        "source",
+        "audio",
+        "voiceRefLang",
+        "speechLang"
+      ],
+      "properties": {
+        "requested": {
+          "$ref": "#/$defs/Requested"
+        },
+        "effective": {
+          "$ref": "#/$defs/Effective"
+        },
+        "source": {
+          "$ref": "#/$defs/Source"
+        },
+        "audio": {
+          "$ref": "#/$defs/AudioSlice"
+        },
+        "voiceRefLang": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "speechLang": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "transcriptHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "maxLength": 64
+        }
+      }
+    },
+    "MatchPrevious": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "block",
+        "take"
+      ],
+      "properties": {
+        "block": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "take": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        }
+      }
+    },
+    "FrozenTake": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "block",
+        "take",
+        "audio",
+        "recipeHash",
+        "voiceFingerprint",
+        "speechLang",
+        "profile",
+        "characterId"
+      ],
+      "properties": {
+        "block": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "take": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "audio": {
+          "$ref": "#/$defs/AudioSlice"
+        },
+        "recipeHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "maxLength": 64
+        },
+        "voiceFingerprint": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "maxLength": 64
+        },
+        "speechLang": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "profile": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "characterId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sceneId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "moodId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "styleRev": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "TransitionSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "source"
+      ],
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/LinkMode"
+        },
+        "source": {
+          "$ref": "#/$defs/Source"
+        },
+        "previous": {
+          "$ref": "#/$defs/FrozenTake"
+        },
+        "styleSource": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "unavailable": {
+          "$ref": "#/$defs/Reason"
+        }
+      }
+    },
+    "SelectionSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "trimHash",
+        "qcHash",
+        "cueHash"
+      ],
+      "properties": {
+        "active": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "approved": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "pinned": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "review": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "trimHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "maxLength": 64
+        },
+        "qcHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "maxLength": 64
+        },
+        "cueHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "maxLength": 64
+        }
+      }
+    },
+    "JobSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "projectId",
+        "revision",
+        "blockId",
+        "reading",
+        "languagePlan",
+        "dictionaryHash",
+        "settingsHash",
+        "voiceFingerprint",
+        "references",
+        "selected",
+        "neighborsHash",
+        "transition",
+        "referenceMode",
+        "mapVersion",
+        "originalKey",
+        "proposedKey"
+      ],
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "blockId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "reading": {
+          "$ref": "#/$defs/Reading"
+        },
+        "languagePlan": {
+          "$ref": "#/$defs/LanguagePlan"
+        },
+        "dictionaryHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "maxLength": 64
+        },
+        "settingsHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "maxLength": 64
+        },
+        "voiceFingerprint": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "maxLength": 64
+        },
+        "references": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "maxLength": 64
+          }
+        },
+        "selected": {
+          "$ref": "#/$defs/SelectionSnapshot"
+        },
+        "neighborsHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "maxLength": 64
+        },
+        "transition": {
+          "$ref": "#/$defs/TransitionSnapshot"
+        },
+        "referenceMode": {
+          "$ref": "#/$defs/Requested"
+        },
+        "mapVersion": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "originalKey": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "proposedKey": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "Conversion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sampleId",
+        "sampleRev",
+        "input",
+        "target",
+        "voiceRev",
+        "consent",
+        "storage",
+        "fullLine",
+        "transcriptConfirmed",
+        "graphVersion",
+        "preparationVersion",
+        "postprocessVersion"
+      ],
+      "properties": {
+        "sampleId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sampleRev": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "input": {
+          "$ref": "#/$defs/AudioSlice"
+        },
+        "target": {
+          "$ref": "#/$defs/AudioSlice"
+        },
+        "voiceRev": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "consent": {
+          "type": "boolean"
+        },
+        "storage": {
+          "$ref": "#/$defs/Storage"
+        },
+        "fullLine": {
+          "type": "boolean"
+        },
+        "transcriptConfirmed": {
+          "type": "boolean"
+        },
+        "graphVersion": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "preparationVersion": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "postprocessVersion": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "PerformancePlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "id",
+        "route",
+        "snapshot",
+        "engine",
+        "voiceId",
+        "voiceKind",
+        "adapterVersion",
+        "rangeMap",
+        "commands",
+        "targets",
+        "constraints",
+        "losses",
+        "provenance"
+      ],
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "route": {
+          "$ref": "#/$defs/Route"
+        },
+        "snapshot": {
+          "$ref": "#/$defs/JobSnapshot"
+        },
+        "engine": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "voiceId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "voiceKind": {
+          "$ref": "#/$defs/VoiceKind"
+        },
+        "adapterVersion": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "referencePolicy": {
+          "$ref": "#/$defs/ReferencePolicy"
+        },
+        "rangeMap": {
+          "$ref": "#/$defs/RangeMap"
+        },
+        "sample": {
+          "$ref": "#/$defs/SampleRef"
+        },
+        "conversion": {
+          "$ref": "#/$defs/Conversion"
+        },
+        "commands": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "targets": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          }
+        },
+        "constraints": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "losses": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "provenance": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        }
+      }
+    },
+    "Fit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "afterMs"
+      ],
+      "properties": {
+        "beforeMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "multiplier": {
+          "type": "number"
+        },
+        "afterMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "unavailable": {
+          "$ref": "#/$defs/Reason"
+        }
+      }
+    },
+    "TakePerformance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "blockId",
+        "take",
+        "planId",
+        "recipeHash",
+        "renderKey",
+        "targetKey",
+        "evaluatorVersion",
+        "before",
+        "after",
+        "reasons",
+        "qc",
+        "reproducible"
+      ],
+      "properties": {
+        "blockId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "take": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "planId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "recipeHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "maxLength": 64
+        },
+        "seed": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$",
+          "maxLength": 20
+        },
+        "renderKey": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "targetKey": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "alignmentId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "evaluatorVersion": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "before": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          }
+        },
+        "after": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          }
+        },
+        "fit": {
+          "$ref": "#/$defs/Fit"
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "qc": {
+          "$ref": "#/$defs/Qc"
+        },
+        "reproducible": {
+          "type": "boolean"
+        }
+      }
+    },
+    "Performance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema"
+      ],
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "characters": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CharacterProfile"
+          }
+        },
+        "styles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StyleRevision"
+          }
+        },
+        "samples": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PerformanceSample"
+          }
+        },
+        "scenes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ScenePlan"
+          }
+        },
+        "bindings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BlockBinding"
+          }
+        },
+        "plans": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PerformancePlan"
+          }
+        },
+        "takes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TakePerformance"
+          }
+        }
+      }
+    },
+    "PackageReview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dependencies",
+        "conflicts",
+        "unavailable",
+        "includeSamples",
+        "preserveRecipe"
+      ],
+      "properties": {
+        "dependencies": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "conflicts": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "unavailable": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Reason"
+          }
+        },
+        "includeSamples": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "preserveRecipe": {
+          "type": "boolean"
+        }
+      }
+    },
+    "Failure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "status",
+        "reason"
+      ],
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "status": {
+          "enum": [
+            400,
+            409,
+            422
+          ]
+        },
+        "reason": {
+          "$ref": "#/$defs/Reason"
+        },
+        "blockId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "range": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "minItems": 2,
+          "maxItems": 2
+        }
+      }
+    },
+    "CandidatePerformance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "plan_id",
+        "route",
+        "variant",
+        "budget"
+      ],
+      "properties": {
+        "plan_id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "route": {
+          "$ref": "#/$defs/Route"
+        },
+        "variant": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "seed": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$",
+          "maxLength": 20
+        },
+        "budget": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        }
+      }
+    },
+    "Candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request_id",
+        "expected_revision",
+        "performance"
+      ],
+      "properties": {
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "performance": {
+          "$ref": "#/$defs/CandidatePerformance"
+        },
+        "match_previous": {
+          "$ref": "#/$defs/MatchPrevious"
+        },
+        "voice": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "rate": {
+          "type": "number"
+        },
+        "check": {
+          "type": "boolean"
+        }
+      }
+    },
+    "Apply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request_id",
+        "expected_revision",
+        "plan_id",
+        "selected_ids",
+        "accepted_losses"
+      ],
+      "properties": {
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "plan_id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "selected_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "accepted_losses": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        }
+      }
+    },
+    "Compare": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "plan_id",
+        "candidate_take"
+      ],
+      "properties": {
+        "plan_id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "candidate_take": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "mode": {
+          "$ref": "#/$defs/ComparisonMode"
+        },
+        "baseline_chapter": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "Accept": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request_id",
+        "expected_revision",
+        "plan_id",
+        "candidate_take",
+        "selection",
+        "confirmed"
+      ],
+      "properties": {
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "plan_id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "candidate_take": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "approved_take": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "fingerprint": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "mode": {
+          "$ref": "#/$defs/ComparisonMode"
+        },
+        "comparison": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "selection": {
+          "$ref": "#/$defs/Selection"
+        },
+        "confirmed": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}
