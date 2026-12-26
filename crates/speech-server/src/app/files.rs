@@ -1,7 +1,10 @@
 use crate::platform::process_group;
 use axum::{response::Response, Json};
 use serde_json::{json, Value};
+use std::ffi::{OsStr, OsString};
+use std::io;
 use std::path::Path;
+use std::process::Command;
 
 #[cfg(test)]
 mod tests;
@@ -27,30 +30,93 @@ pub(super) async fn pick_folder() -> Json<Value> {
     Json(json!({ "dir": dir.map(|d| d.to_string_lossy().into_owned()) }))
 }
 
-/// Открыть проводник/файловый менеджер с ВЫДЕЛЕННЫМ файлом (не плеер). Windows: explorer /select.
+fn explorer_path(path: &OsStr) -> OsString {
+    let Some(rest) = path.as_encoded_bytes().strip_prefix(br"\\?\") else {
+        return path.to_owned();
+    };
+    let (mut plain, suffix) = if rest.get(..4).is_some_and(|s| s.eq_ignore_ascii_case(br"UNC\")) {
+        (OsString::from(r"\\"), &rest[4..])
+    } else {
+        (OsString::new(), rest)
+    };
+    // SAFETY: the suffix is from this OsStr, split immediately after an ASCII backslash.
+    plain.push(unsafe { OsStr::from_encoded_bytes_unchecked(suffix) });
+    plain
+}
+
+fn reveal_command(os: &str, path: &Path) -> io::Result<Command> {
+    match os {
+        "windows" => {
+            let mut command = Command::new("explorer.exe");
+            process_group::detach_from_group(&mut command).arg("/select,").arg(explorer_path(path.as_os_str()));
+            Ok(command)
+        }
+        "macos" => {
+            let mut command = dub_core::proc::host_command("open");
+            command.arg("-R").arg(path);
+            Ok(command)
+        }
+        _ => {
+            let parent = path.parent().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing parent directory"))?;
+            let mut command = dub_core::proc::host_command("xdg-open");
+            command.arg(parent);
+            Ok(command)
+        }
+    }
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static REVEAL_SPAWN: std::sync::Arc<dyn Fn(Command) -> io::Result<()> + Send + Sync>;
+}
+
+pub(crate) fn file_revealer() -> impl FnOnce(&Path) -> io::Result<()> {
+    #[cfg(test)]
+    let spawn = REVEAL_SPAWN.with(Clone::clone);
+    #[cfg(not(test))]
+    let spawn = |mut command: Command| command.spawn().map(|_| ());
+    move |path| spawn(reveal_command(std::env::consts::OS, path)?)
+}
+
 pub(crate) fn reveal_in_explorer(path: String) {
+    let reveal = file_revealer();
     tokio::task::spawn_blocking(move || {
-        #[cfg(windows)]
-        {
-            // explorer /select,"<path>" — выделяет файл в открытом каталоге. Один аргумент.
-            let _ = process_group::detach_from_group(&mut std::process::Command::new("explorer"))
-                .arg(format!("/select,{path}"))
-                .spawn();
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let _ = dub_core::proc::host_command("open").arg("-R").arg(&path).spawn();
-        }
-        #[cfg(all(not(windows), not(target_os = "macos")))]
-        {
-            // прочие ОС: открыть родительский каталог (выделение файла непортабельно).
-            let parent = std::path::Path::new(&path)
-                .parent()
-                .map(|p| p.to_path_buf())
-                .unwrap_or_else(|| std::path::PathBuf::from("."));
-            let _ = dub_core::proc::host_command("xdg-open").arg(parent).spawn();
+        if let Err(error) = reveal(Path::new(&path)) {
+            tracing::warn!("Could not reveal report: {error}");
         }
     });
+}
+
+#[cfg(test)]
+mod reveal_tests {
+    use super::*;
+
+    #[test]
+    fn explorer_selects_drive_and_unc_paths() {
+        for (input, plain) in [
+            (r"C:\My exports", r"C:\My exports"),
+            (r"\\?\C:\My exports", r"C:\My exports"),
+            (r"\\server\share\exports", r"\\server\share\exports"),
+            (r"\\?\UNC\server\share\exports", r"\\server\share\exports"),
+        ] {
+            let path = format!(r"{input}\Диктор 2, Intro.part.wav");
+            let expected = format!(r"{plain}\Диктор 2, Intro.part.wav");
+            let command = reveal_command("windows", Path::new(&path)).unwrap();
+            assert_eq!(command.get_program(), "explorer.exe");
+            assert_eq!(command.get_args().collect::<Vec<_>>(), ["/select,", expected.as_str()]);
+        }
+    }
+
+    #[test]
+    fn finder_reveals_file_and_linux_opens_directory() {
+        let path = Path::new("/tmp/My exports/Диктор 2, Intro.part.wav");
+        let finder = reveal_command("macos", path).unwrap();
+        assert_eq!(finder.get_program(), "open");
+        assert_eq!(finder.get_args().collect::<Vec<_>>(), [OsStr::new("-R"), path.as_os_str()]);
+        let linux = reveal_command("linux", path).unwrap();
+        assert_eq!(linux.get_program(), "xdg-open");
+        assert_eq!(linux.get_args().collect::<Vec<_>>(), ["/tmp/My exports"]);
+    }
 }
 
 /// Отдать файл с поддержкой Range (для <video> seek). Используем tower-http ServeFile — он

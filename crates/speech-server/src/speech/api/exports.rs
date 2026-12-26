@@ -161,14 +161,219 @@ pub async fn renders(State(st): State<AppState>) -> Response {
     }
 }
 
+fn reveal_export(
+    workspace: &Path,
+    pid: &str,
+    file: &str,
+    reveal: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Option<std::io::Result<()>> {
+    let workspace = std::path::absolute(workspace).ok()?;
+    let project = workspace.join(pid);
+    let exports = project.join("exports");
+    let path = exports.join(file);
+    #[cfg(windows)]
+    let mut pins = Vec::new();
+    for (entry, directory) in [(&workspace, true), (&project, true), (&exports, true), (&path, false)] {
+        #[cfg(windows)]
+        {
+            use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+            use windows_sys::Win32::Storage::FileSystem::{
+                GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            };
+            // Keep each component pinned against renames until Explorer has been started.
+            let handle = std::fs::File::options().access_mode(0)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(entry).ok()?;
+            let mut info = BY_HANDLE_FILE_INFORMATION::default();
+            // SAFETY: handle and info are live for the duration of the call.
+            if unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &mut info) } == 0
+                || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0) != directory
+                || (!directory && info.nNumberOfLinks != 1)
+            {
+                return None;
+            }
+            pins.push(handle);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let metadata = entry.symlink_metadata().ok()?;
+            if (directory && !metadata.is_dir()) || (!directory && (!metadata.is_file() || metadata.nlink() != 1)) {
+                return None;
+            }
+        }
+    }
+    let expected = workspace.canonicalize().ok()?.join(pid).join("exports").join(file);
+    let actual = path.canonicalize().ok()?;
+    (actual == expected).then(|| reveal(&actual))
+}
+
 /// POST /projects/{pid}/exports/{file}/reveal — показать файл в проводнике.
 pub async fn export_reveal(State(st): State<AppState>, AxPath((pid, file)): AxPath<(String, String)>) -> Response {
-    match export_path(&st, &pid, &file) {
-        Some(p) => {
-            crate::app::reveal_in_explorer(p.to_string_lossy().into_owned());
-            Json(json!({ "ok": true })).into_response()
+    if !sp::is_pid(&pid) || !safe_file(&file) || !save_safety::valid_part(&file) {
+        return refuse(StatusCode::NOT_FOUND, "no_file", file);
+    }
+    let reveal = crate::app::file_revealer();
+    let name = file.clone();
+    let result = tokio::task::spawn_blocking(move || reveal_export(&st.workspace, &pid, &name, reveal)).await;
+    let reason = match result {
+        Ok(None) => return refuse(StatusCode::NOT_FOUND, "no_file", file),
+        Ok(Some(Ok(()))) => return Json(json!({ "ok": true })).into_response(),
+        Ok(Some(Err(error))) => error.to_string(),
+        Err(error) => error.to_string(),
+    };
+    refuse(StatusCode::INTERNAL_SERVER_ERROR, "reveal_failed", t!("speech-reveal-failed", reason = reason))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::{to_bytes, Body};
+    use axum::http::{header, Request};
+    use std::fs;
+    use std::io;
+    use std::process::Command;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    const FILE: &str = "Диктор 2, Intro.part.wav";
+
+    struct Studio {
+        root: tempfile::TempDir,
+        exports: PathBuf,
+        router: axum::Router,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl Studio {
+        fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let state = AppState::new(root.path());
+            let exports = state.workspace.join("book1").join("exports");
+            fs::create_dir_all(&exports).unwrap();
+            fs::write(exports.join(FILE), b"RIFF").unwrap();
+            Self { root, exports, router: crate::build_router(state), calls: Arc::new(AtomicUsize::new(0)) }
         }
-        None => refuse(StatusCode::NOT_FOUND, "no_file", file),
+
+        async fn reveal(&self, pid: &str, file: &str, spawn: impl Fn(Command) -> io::Result<()> + Send + Sync + 'static) -> (StatusCode, Value) {
+            let encoded = percent_encoding::utf8_percent_encode(file, percent_encoding::NON_ALPHANUMERIC);
+            let request = Request::post(format!("/projects/{pid}/exports/{encoded}/reveal"))
+                .header(header::HOST, "127.0.0.1:8797")
+                .body(Body::empty()).unwrap();
+            let calls = self.calls.clone();
+            let fake = Arc::new(move |command| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                spawn(command)
+            });
+            let response = crate::app::REVEAL_SPAWN.scope(fake, self.router.clone().oneshot(request)).await.unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            (status, serde_json::from_slice(&bytes).unwrap())
+        }
+
+        async fn rejected(&self, pid: &str, file: &str) {
+            let (status, body) = self.reveal(pid, file, |_| Ok(())).await;
+            assert_eq!(self.calls.load(Ordering::SeqCst), 0);
+            assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+            assert_eq!(body["error"], "no_file");
+        }
+    }
+
+    #[tokio::test]
+    async fn reveal_missing_file() {
+        Studio::new().rejected("book1", "missing.wav").await;
+    }
+
+    #[tokio::test]
+    async fn reveal_invalid_names() {
+        let studio = Studio::new();
+        for name in ["../outside.wav", r"..\outside.wav", "file:stream", "a/b.wav"] {
+            studio.rejected("book1", name).await;
+        }
+        studio.rejected("bad-id", FILE).await;
+    }
+
+    #[tokio::test]
+    async fn reveal_links() {
+        #[cfg(unix)]
+        use std::os::unix::fs::{symlink as symlink_file, symlink as symlink_dir};
+        #[cfg(windows)]
+        use std::os::windows::fs::{symlink_dir, symlink_file};
+
+        let studio = Studio::new();
+        let outside = studio.root.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join(FILE), b"outside").unwrap();
+        fs::hard_link(outside.join(FILE), studio.exports.join("alias.wav")).unwrap();
+        studio.rejected("book1", "alias.wav").await;
+        let link = studio.exports.join("link.wav");
+        let result = symlink_file(outside.join(FILE), &link);
+        #[cfg(windows)]
+        if result.as_ref().is_err_and(|e| e.raw_os_error() == Some(1314)) {
+            eprintln!("symlink_file: {}", result.unwrap_err());
+            return;
+        }
+        result.unwrap();
+        studio.rejected("book1", "link.wav").await;
+        let project = studio.exports.parent().unwrap();
+        symlink_dir(project, project.with_file_name("book2")).unwrap();
+        studio.rejected("book2", FILE).await;
+        fs::rename(&studio.exports, studio.root.path().join("original")).unwrap();
+        symlink_dir(&outside, &studio.exports).unwrap();
+        studio.rejected("book1", FILE).await;
+    }
+
+    #[tokio::test]
+    async fn reveal_start_failure() {
+        let _language = crate::i18n::test_language("ru");
+        let studio = Studio::new();
+        let (status, body) = studio.reveal("book1", FILE, |_| Err(io::Error::other("mock refusal"))).await;
+        assert_eq!(studio.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body["error"], "reveal_failed");
+        assert_eq!(body["detail"], t!("speech-reveal-failed", reason = "mock refusal"));
+        assert!(body["detail"].as_str().unwrap().contains("mock refusal"));
+    }
+
+    #[tokio::test]
+    async fn reveal_join_failure() {
+        let studio = Studio::new();
+        let (status, body) = studio.reveal("book1", FILE, |_| panic!("mock join failure")).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body["error"], "reveal_failed");
+        assert!(body["detail"].as_str().unwrap().contains("mock join failure"));
+    }
+
+    #[tokio::test]
+    async fn reveal_success() {
+        let studio = Studio::new();
+        let path = studio.exports.join(FILE);
+        let (status, body) = studio.reveal("book1", FILE, move |command| {
+            let args = command.get_args().collect::<Vec<_>>();
+            #[cfg(windows)]
+            {
+                assert_eq!(command.get_program(), "explorer.exe");
+                assert_eq!(args, [std::ffi::OsStr::new("/select,"), path.as_os_str()]);
+            }
+            #[cfg(target_os = "macos")]
+            {
+                assert_eq!(command.get_program(), "open");
+                assert_eq!(args, [std::ffi::OsStr::new("-R"), path.canonicalize().unwrap().as_os_str()]);
+            }
+            #[cfg(all(not(windows), not(target_os = "macos")))]
+            {
+                assert_eq!(command.get_program(), "xdg-open");
+                assert_eq!(args, [path.parent().unwrap().canonicalize().unwrap().as_os_str()]);
+            }
+            Ok(())
+        }).await;
+        assert_eq!(studio.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body, json!({ "ok": true }));
     }
 }
 
