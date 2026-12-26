@@ -3,7 +3,7 @@
 //! Голоса без карточки получают её по имени (`RU_Female_…` войспака: язык и пол).
 //! Исходник голоса до очистки хранится в `voices/.originals/`, чтобы очистку можно было отменить.
 
-use std::path::{Path, PathBuf};
+use std::{io, path::{Path, PathBuf}};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -320,10 +320,96 @@ impl AudioRevision {
 
 pub(crate) fn audio_revision(audio: &Path) -> Result<AudioRevision, String> {
     let meta = audio.metadata().map_err(|e| format!("{}: {e}", audio.display()))?;
+    audio_revision_from_metadata(audio, &meta)
+}
+
+fn audio_revision_from_metadata(audio: &Path, meta: &std::fs::Metadata) -> Result<AudioRevision, String> {
     let modified = meta.modified().map_err(|e| format!("{}: {e}", audio.display()))?;
     let stamp = modified.duration_since(std::time::UNIX_EPOCH).unwrap_or_else(|e| e.duration());
     let ext = audio.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
     Ok(AudioRevision { ext, bytes: meta.len(), nanos: stamp.as_nanos() })
+}
+
+pub(super) struct ReferenceSnapshot {
+    audio: PathBuf,
+    file: std::fs::File,
+    captured_len: u64,
+    captured_modified: std::time::SystemTime,
+    pub voice: Voice,
+    pub words: Option<Vec<crate::voices::ref_pick::Word>>,
+}
+
+impl ReferenceSnapshot {
+    pub(super) fn path(&self) -> &Path {
+        &self.audio
+    }
+
+    /// The selected voice name may now resolve to a different file. Copy from the opened file,
+    /// not from the path; reserve at most the length observed on that handle. The publication lock
+    /// was released before the copy or any decoding.
+    pub(super) fn stage_audio(&mut self, work: &Path) -> Result<tempfile::NamedTempFile, String> {
+        let mut stage = tempfile::Builder::new().prefix("ref-source-").suffix(&format!(".{}", self.voice.audio))
+            .tempfile_in(work).map_err(|e| e.to_string())?;
+        self.read_audio(stage.as_file_mut())?;
+        Ok(stage)
+    }
+
+    pub(super) fn sha256(&mut self) -> Result<String, String> {
+        use sha2::Digest;
+        struct ShaWriter(sha2::Sha256);
+        impl io::Write for ShaWriter {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.update(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> { Ok(()) }
+        }
+        let mut output = ShaWriter(sha2::Sha256::new());
+        self.read_audio(&mut output)?;
+        Ok(output.0.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+    }
+
+    fn read_audio(&mut self, output: &mut impl io::Write) -> Result<(), String> {
+        use io::{Read, Seek};
+        let initial = self.file.metadata().map_err(|e| e.to_string())?;
+        let initial_time = initial.modified().map_err(|e| e.to_string())?;
+        if initial.len() != self.captured_len || initial_time != self.captured_modified {
+            return Err(t!("voice-ref-source-changed"));
+        }
+        self.file.rewind().map_err(|e| e.to_string())?;
+        let mut remaining = initial.len();
+        let mut data = [0; 65536];
+        while remaining != 0 {
+            crate::jobs::check_cancelled()?;
+            let n = remaining.min(data.len() as u64) as usize;
+            self.file.read_exact(&mut data[..n]).map_err(|e| e.to_string())?;
+            output.write_all(&data[..n]).map_err(|e| e.to_string())?;
+            remaining -= n as u64;
+        }
+        let after = self.file.metadata().map_err(|e| e.to_string())?;
+        if after.len() != initial.len() || after.modified().map_err(|e| e.to_string())? != initial_time {
+            return Err("voice audio changed during the read; retry".into());
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn reference_snapshot(
+    dir: &Path,
+    name: &str,
+    _guard: &std::sync::MutexGuard<'_, ()>,
+) -> Result<ReferenceSnapshot, String> {
+    let voice = get(dir, name)?;
+    let audio = dir.join(format!("{name}.{}", voice.audio));
+    let file = std::fs::File::open(&audio).map_err(|e| e.to_string())?;
+    let captured = file.metadata().map_err(|e| e.to_string())?;
+    let captured_len = captured.len();
+    let captured_modified = captured.modified().map_err(|e| e.to_string())?;
+    if audio_revision_from_metadata(&audio, &captured)?.cache_key() != voice.audio_revision {
+        return Err(t!("voice-ref-source-changed"));
+    }
+    // Never follow a different name later, even when the file is unlinked or renamed.
+    Ok(ReferenceSnapshot { audio, file, captured_len, captured_modified, voice, words: read_words(dir, name) })
 }
 
 pub fn get(dir: &Path, name: &str) -> Result<Voice, String> {
@@ -892,6 +978,39 @@ pub fn restore_original(dir: &Path, name: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reference_snapshot_rejects_in_place_edits_before_staging() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let audio = dir.join("Actor.wav");
+        std::fs::write(&audio, b"selected bytes").unwrap();
+        let mut reference = reference_snapshot(dir, "Actor", &AUDIO_COMMIT.lock().unwrap()).unwrap();
+        std::fs::write(&audio, b"new bytes with a different length").unwrap();
+        assert!(reference.stage_audio(dir).is_err());
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn opened_voice_reference_cannot_follow_a_reclaimed_name() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        std::fs::write(dir.join("Actor.wav"), b"the originally selected bytes").unwrap();
+        std::fs::write(dir.join("Actor.txt"), "original transcript").unwrap();
+        let mut reference = reference_snapshot(dir, "Actor", &AUDIO_COMMIT.lock().unwrap()).unwrap();
+        let hash = reference.sha256().unwrap();
+        // Simulate ordinary rename/removal followed by a new file under the old flat name.
+        std::fs::rename(dir.join("Actor.wav"), dir.join("Renamed.wav")).unwrap();
+        std::fs::write(dir.join("Actor.wav"), b"a newly claimed name").unwrap();
+        std::fs::write(dir.join("Actor.txt"), "new transcript").unwrap();
+        assert_eq!(reference.voice.transcript.as_deref(), Some("original transcript"));
+        let frozen = reference.stage_audio(dir).unwrap();
+        assert_eq!(std::fs::read(frozen.path()).unwrap(), b"the originally selected bytes");
+        assert_eq!(reference.sha256().unwrap(), hash);
+        let mut new_reference = reference_snapshot(dir, "Actor", &AUDIO_COMMIT.lock().unwrap()).unwrap();
+        assert_ne!(new_reference.sha256().unwrap(), hash);
+        assert_eq!(new_reference.voice.transcript.as_deref(), Some("new transcript"));
+    }
     use serde_json::json;
 
     #[test]

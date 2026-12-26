@@ -330,6 +330,36 @@ fn cjk_pair_never_reads_an_orphan_and_keeps_a_concurrent_complete_pair() {
 }
 
 #[test]
+fn incomplete_cache_cannot_silently_switch_the_clone_to_speaker_only() {
+    let (dir, _) = timed_voice(false);
+    let (path, text) = prepare_reference(dir.path(), NAME, 3., 1).unwrap();
+    fs::remove_file(path.with_extension("txt")).unwrap();
+    assert_eq!(prepare_reference(dir.path(), NAME, 3., 1).unwrap().1, text);
+}
+
+#[test]
+fn parallel_reference_preparation_publishes_one_complete_cache_pair() {
+    let (dir, _) = timed_voice(false);
+    let path = dir.path();
+    let barrier = std::sync::Barrier::new(3);
+    let (left, right) = std::thread::scope(|scope| {
+        let render = || {
+            barrier.wait();
+            prepare_reference(path, NAME, 3., 1).unwrap()
+        };
+        let a = scope.spawn(render);
+        let b = scope.spawn(render);
+        barrier.wait();
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    assert_eq!(left, right);
+    assert_eq!(left.1.as_deref(), Some("Best."));
+    assert!(left.0.is_file());
+    assert_eq!(fs::read_to_string(left.0.with_extension("txt")).unwrap(), "Best.");
+    assert_eq!(fs::read_dir(path.join(".work/refs")).unwrap().count(), 2);
+}
+
+#[test]
 fn missing_voice_returns_the_original_error_without_creating_a_cache() {
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(
