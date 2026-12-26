@@ -364,7 +364,7 @@ pub(crate) async fn track(request: Request<Body>, next: Next) -> Response {
 async fn announce_route(method: &Method, path: &str, pid: Option<&str>, actor: &str, response: Response) -> Response {
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
     let what = match (method.as_str(), parts.as_slice()) {
-        ("POST", ["projects"]) | ("DELETE", ["projects", _]) => Some("projects"),
+        ("POST", ["projects"] | ["projects", _, "restore"]) | ("DELETE", ["projects", _]) => Some("projects"),
         ("POST", ["projects", _, "casting"]) => Some("casting"),
         ("POST", ["projects", _, "casting", "library"]) | ("DELETE", ["casting", "library", _]) => Some("casting_library"),
         ("POST", ["voices", "get" | "rename" | "delete"]) | ("POST", ["projects", _, "speaker-voice"]) | ("POST", ["record", "stop"]) => Some("voices"),
@@ -1294,6 +1294,26 @@ mod tests {
         assert_eq!(send(&router, Method::PUT, "/projects/revtest2", &with("99")).await.status(), StatusCode::CONFLICT, "a revision the studio never reached");
         let other = send(&router, Method::PUT, "/projects/revtest2", &[(WINDOW_HEADER, "tab-2"), (REV_HEADER, "5")]).await;
         assert_eq!(status(other), (StatusCode::OK, Some("7".into())), "the other window undoes its own edit");
+    }
+
+    #[tokio::test]
+    async fn only_a_successful_restore_announces_the_decoded_project_to_both_windows() {
+        let router = Router::new()
+            .route("/projects/{pid}/restore", axum::routing::post(|headers: HeaderMap| async move {
+                if headers[WINDOW_HEADER] == "one" { StatusCode::CONFLICT } else { StatusCode::OK }
+            }))
+            .layer(axum::middleware::from_fn(track));
+        let mut pages = [events::subscribe(), events::subscribe()];
+        let path = "/projects/notice%31/restore";
+        assert_eq!(send(&router, Method::POST, path, &[(WINDOW_HEADER, "one")]).await.status(), StatusCode::CONFLICT);
+        assert_eq!(send(&router, Method::POST, path, &[(WINDOW_HEADER, "two")]).await.status(), StatusCode::OK);
+        for page in &mut pages {
+            assert_eq!(next_about(page, "notice1").await, json!({"changed":"projects", "pid":"notice1", "by":"window:two"}));
+            while !page.is_empty() {
+                let event: Value = serde_json::from_str(&page.try_recv().unwrap()).unwrap();
+                assert_ne!(event["pid"], "notice1");
+            }
+        }
     }
 
     #[tokio::test]

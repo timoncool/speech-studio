@@ -3,8 +3,10 @@
 
 pub(crate) use super::naming::safe_file;
 
-use crate::app::{refuse, joined};
+use super::storage::with_project_lock;
+use crate::app::{joined, project_revision_at, refuse, PROJECT_CHANGED};
 use std::collections::HashMap;
+use std::io::{ErrorKind, Read};
 use std::path::Path;
 
 use axum::extract::{Path as AxPath, Query, State};
@@ -52,79 +54,131 @@ fn shown(p: &SpeechPaths, project: &SpeechProject) -> Value {
     sp::with_status(&thin, &keys)
 }
 
+fn read_snapshot(
+    workspace: &Path,
+    pid: &str,
+    render: impl FnOnce(Value, std::fs::Metadata) -> Result<Option<Value>, String>,
+) -> Result<Option<Value>, String> {
+    with_project_lock(workspace, pid, || {
+        let dir = workspace.join(pid);
+        let before = project_revision_at(&dir)?;
+        let path = crate::speech::project_path(workspace, pid);
+        let failed = |error: std::io::Error| format!("{}: {error}", path.display());
+        let mut file = match std::fs::File::open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(failed(error)),
+        };
+        let mut text = String::new();
+        file.read_to_string(&mut text).map_err(failed)?;
+        let metadata = file.metadata().map_err(failed)?;
+        // An open handle can block a concurrent Listening replacement on Windows.
+        drop(file);
+        let value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        let snapshot = render(value, metadata)?;
+        // Listening saves use revisions but do not take the Speech writer.
+        if project_revision_at(&dir)? != before {
+            return Err(format!("{PROJECT_CHANGED}: project {pid} changed during read"));
+        }
+        Ok(snapshot)
+    })
+}
+
 /// Карточка проекта для списка: вид, имя, время, число блоков и готовых.
-fn summary(p: &SpeechPaths, dir: &Path) -> Option<Value> {
-    let pid = dir.file_name()?.to_str()?.to_string();
-    let text = std::fs::read_to_string(dir.join("project.json")).ok()?;
-    let v: Value = serde_json::from_str(&text).ok()?;
-    let mtime = std::fs::metadata(dir.join("project.json")).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-    let kind = v.get("kind").and_then(Value::as_str).unwrap_or("").to_string();
-    let mut card = json!({ "pid": pid, "kind": kind, "mtime": mtime });
-    if kind == sp::KIND {
-        let mut project: SpeechProject = serde_json::from_value(v).ok()?;
-        // словарь проекта лежит рядом отдельным файлом: без него ключ дубля не совпадёт и готовый блок выглядел бы
-        // устаревшим. Нечитаемый словарь не прячет проект из списка: карточка остаётся, а причина видна в её поле —
-        // счёт «готовых» при этом может быть занижен.
-        if let Err(e) = crate::speech::attach_dictionary(&p.workspace, &pid, &mut project) {
-            card["dictionary_error"] = json!(e);
+fn summary(p: &SpeechPaths, pid: &str) -> Result<Option<Value>, String> {
+    read_snapshot(&p.workspace, pid, |v, metadata| {
+        let modified = metadata.modified().map_err(|e| e.to_string())?;
+        let mtime = modified.duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs();
+        let kind = v.get("kind").and_then(Value::as_str).unwrap_or("").to_string();
+        let mut card = json!({ "pid": pid, "kind": kind, "mtime": mtime });
+        if kind == sp::KIND {
+            let mut project: SpeechProject = serde_json::from_value(v).map_err(|e| e.to_string())?;
+            // Нечитаемый словарь не прячет проект из списка, но счёт готовых может быть занижен.
+            if let Err(e) = crate::speech::attach_dictionary(&p.workspace, pid, &mut project) {
+                card["dictionary_error"] = json!(e);
+            }
+            let keys = speech_jobs::keys_cached(p, &project);
+            let total = project.blocks().filter(|b| !b.hidden && !sp::says_nothing(&b.text)).count();
+            let ready = project.blocks().filter(|b| sp::status(b, keys.get(&b.id).map(String::as_str).unwrap_or("")) == "ready").count();
+            card["name"] = json!(project.name);
+            card["created"] = json!(project.created);
+            card["blocks"] = json!(total);
+            card["ready"] = json!(ready);
+        } else if kind == crate::listening::KIND {
+            let project: crate::listening::ListenProject = serde_json::from_value(v).map_err(|e| e.to_string())?;
+            if let Value::Object(extra) = crate::listening::summary(&project) {
+                card.as_object_mut().expect("project card is an object").extend(extra);
+            }
+        } else {
+            return Ok(None);
         }
-        let keys = speech_jobs::keys_cached(p, &project);
-        let total = project.blocks().filter(|b| !b.hidden && !sp::says_nothing(&b.text)).count();
-        let ready = project.blocks().filter(|b| sp::status(b, keys.get(&b.id).map(String::as_str).unwrap_or("")) == "ready").count();
-        card["name"] = json!(project.name);
-        card["created"] = json!(project.created);
-        card["blocks"] = json!(total);
-        card["ready"] = json!(ready);
-    } else if kind == crate::listening::KIND {
-        let project: crate::listening::ListenProject = serde_json::from_value(v).ok()?;
-        if let Value::Object(extra) = crate::listening::summary(&project) {
-            card.as_object_mut()?.extend(extra);
-        }
-    } else {
-        return None;
-    }
-    Some(card)
+        Ok(Some(card))
+    })
 }
 
 /// GET /projects — проекты Speech и Listening, новые первыми.
 pub async fn list(State(st): State<AppState>) -> Response {
     let p = paths(&st);
-    let res = joined(tokio::task::spawn_blocking(move || {
-        let mut out: Vec<Value> = std::fs::read_dir(&p.workspace)
-            .map(|rd| rd.flatten().map(|e| e.path()).filter(|d| d.join("project.json").is_file()).filter_map(|d| summary(&p, &d)).collect())
-            .unwrap_or_default();
+    let res = joined(tokio::task::spawn_blocking(move || -> Result<Value, String> {
+        let mut out = Vec::new();
+        let mut errors = Vec::new();
+        let entries = match std::fs::read_dir(&p.workspace) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(json!({ "projects": [] })),
+            Err(e) => return Err(format!("{}: {e}", p.workspace.display())),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let name = entry.file_name();
+            let Some(pid) = name.to_str().filter(|id| sp::is_pid(id)) else { continue };
+            if !entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+                continue;
+            }
+            match summary(&p, pid) {
+                Ok(Some(card)) => out.push(card),
+                Ok(None) => {}
+                Err(error) if error.starts_with(PROJECT_CHANGED) => {}
+                Err(error) => errors.push(json!({ "pid": pid, "detail": error })),
+            }
+        }
         out.sort_by_key(|v| std::cmp::Reverse(v["mtime"].as_u64().unwrap_or(0)));
-        out
+        let mut response = json!({ "projects": out });
+        if !errors.is_empty() {
+            response["errors"] = Value::Array(errors);
+        }
+        Ok(response)
     })
     .await);
     match res {
-        Ok(v) => Json(json!({ "projects": v })).into_response(),
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "list_failed", e),
         Err(r) => r,
     }
 }
 
 /// GET /projects/{pid} — проект Speech со статусами блоков (Listening — как записан).
 pub async fn get(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Response {
+    if !sp::is_pid(&pid) {
+        return refuse(StatusCode::BAD_REQUEST, "no_project", format!("bad project id {pid}"));
+    }
     let p = paths(&st);
-    let res = joined(tokio::task::spawn_blocking(move || -> Result<Value, (StatusCode, String)> {
-        if !sp::is_pid(&pid) {
-            return Err((StatusCode::BAD_REQUEST, format!("bad project id {pid}")));
-        }
-        let file = crate::speech::project_path(&p.workspace, &pid);
-        let text = std::fs::read_to_string(&file).map_err(|_| (StatusCode::NOT_FOUND, t!("speech-no-project", pid = pid.clone())))?;
-        let v: Value = serde_json::from_str(&text).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{}: {e}", file.display())))?;
-        if v.get("kind").and_then(Value::as_str) == Some(sp::KIND) {
-            let mut project: SpeechProject = serde_json::from_value(v).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-            crate::speech::attach_dictionary(&p.workspace, &pid, &mut project)
-                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-            return Ok(shown(&p, &project));
-        }
-        Ok(v)
+    let id = pid.clone();
+    let res = joined(tokio::task::spawn_blocking(move || {
+        read_snapshot(&p.workspace, &id, |v, _| {
+            if v.get("kind").and_then(Value::as_str) != Some(sp::KIND) {
+                return Ok(Some(v));
+            }
+            let mut project: SpeechProject = serde_json::from_value(v).map_err(|e| e.to_string())?;
+            crate::speech::attach_dictionary(&p.workspace, &id, &mut project)?;
+            Ok(Some(shown(&p, &project)))
+        })
     })
     .await);
     match res {
-        Ok(Ok(v)) => Json(v).into_response(),
-        Ok(Err((status, e))) => refuse(status, "no_project", e),
+        Ok(Ok(Some(v))) => Json(v).into_response(),
+        Ok(Ok(None)) => refuse(StatusCode::NOT_FOUND, "no_project", t!("speech-no-project", pid = pid)),
+        Ok(Err(e)) if e.starts_with(PROJECT_CHANGED) => refuse(StatusCode::CONFLICT, PROJECT_CHANGED, e),
+        Ok(Err(e)) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "no_project", e),
         Err(r) => r,
     }
 }
@@ -162,49 +216,100 @@ pub async fn put(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(b
     }
 }
 
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct TestBin {
+    delete: fn(&Path) -> Result<(), String>,
+    restore: fn(&Path) -> Result<(), String>,
+}
+
 /// DELETE /projects/{pid} — проект в корзину системы (восстанавливается оттуда).
-pub async fn delete(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Response {
+pub async fn delete(
+    State(st): State<AppState>,
+    AxPath(pid): AxPath<String>,
+    #[cfg(test)] bin: Option<axum::Extension<TestBin>>,
+) -> Response {
     if !sp::is_pid(&pid) {
         return refuse(StatusCode::BAD_REQUEST, "bad_request", format!("bad project id {pid}"));
     }
-    let dir = st.workspace.join(&pid);
-    if !dir.join("project.json").is_file() {
-        return refuse(StatusCode::NOT_FOUND, "no_project", t!("speech-no-project", pid = pid));
-    }
-    match joined(tokio::task::spawn_blocking(move || trash::delete(&dir).map_err(|e| e.to_string())).await) {
-        Ok(Ok(())) => {
+    let id = pid.clone();
+    let res = joined(tokio::task::spawn_blocking(move || {
+        with_project_lock(&st.workspace, &id, || {
+            let dir = st.workspace.join(&id);
+            let document = dir.join("project.json");
+            if !document.try_exists().map_err(|e| format!("{}: {e}", document.display()))? {
+                return Ok(None);
+            }
+            AppState::delete_with_revision(&dir, || {
+                #[cfg(test)]
+                return (bin.expect("test recycle bin").delete)(&dir);
+                #[cfg(not(test))]
+                trash::delete(&dir).map_err(|e| e.to_string())
+            })?;
+            Ok(Some(()))
+        })
+    }).await);
+    match res {
+        Ok(Ok(Some(()))) => {
             let by = crate::app::current_actor();
             crate::app::publish(json!({ "changed": "project", "pid": pid, "deleted": true, "by": by }));
             Json(json!({ "deleted": pid })).into_response()
         }
+        Ok(Ok(None)) => refuse(StatusCode::NOT_FOUND, "no_project", t!("speech-no-project", pid = pid)),
+        Ok(Err(e)) if e.starts_with(PROJECT_CHANGED) => refuse(StatusCode::CONFLICT, PROJECT_CHANGED, e),
         Ok(Err(e)) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "delete_failed", e),
         Err(r) => r,
     }
 }
 
 /// POST /projects/{pid}/restore — the project deleted last under this id taken back from the system's recycle bin.
-pub async fn restore(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Response {
+pub async fn restore(
+    State(st): State<AppState>,
+    AxPath(pid): AxPath<String>,
+    #[cfg(test)] bin: Option<axum::Extension<TestBin>>,
+) -> Response {
     if !sp::is_pid(&pid) {
         return refuse(StatusCode::BAD_REQUEST, "bad_request", format!("bad project id {pid}"));
     }
-    let dir = st.workspace.join(&pid);
-    if dir.join("project.json").is_file() {
-        return refuse(StatusCode::CONFLICT, "project_exists", t!("speech-restore-exists"));
-    }
-    let res = joined(tokio::task::spawn_blocking(move || restore_from_bin(&dir)).await);
+    let id = pid.clone();
+    let res = joined(tokio::task::spawn_blocking(move || {
+        with_project_lock(&st.workspace, &id, || {
+            let dir = st.workspace.join(&id);
+            let mut bin_failed = false;
+            let restored = AppState::restore_with_revision_checked(&dir, || {
+                #[cfg(test)]
+                let result = (bin.expect("test recycle bin").restore)(&dir);
+                #[cfg(not(test))]
+                let result = restore_from_bin(&dir);
+                bin_failed = result.is_err();
+                result
+            });
+            Ok((restored, bin_failed))
+        })
+    }).await);
     match res {
-        Ok(Ok(())) => {
+        Ok(Ok((Ok(()), _))) => {
             let by = crate::app::current_actor();
             crate::app::publish(json!({ "changed": "project", "pid": pid, "restored": true, "by": by }));
             Json(json!({ "restored": pid })).into_response()
         }
-        Ok(Err(e)) => refuse(StatusCode::NOT_FOUND, "restore_failed", e),
+        Ok(Ok((Err(e), _))) if e.is_already_exists() => refuse(StatusCode::CONFLICT, "project_exists", t!("speech-restore-exists")),
+        Ok(Ok((Err(e), bin_failed))) => {
+            let detail = e.to_string();
+            if detail.starts_with(PROJECT_CHANGED) {
+                return refuse(StatusCode::CONFLICT, PROJECT_CHANGED, detail);
+            }
+            let status = if bin_failed { StatusCode::NOT_FOUND } else { StatusCode::INTERNAL_SERVER_ERROR };
+            refuse(status, "restore_failed", detail)
+        }
+        Ok(Err(e)) if e.starts_with(PROJECT_CHANGED) => refuse(StatusCode::CONFLICT, PROJECT_CHANGED, e),
+        Ok(Err(e)) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "restore_failed", e),
         Err(r) => r,
     }
 }
 
 /// The item of the system's recycle bin deleted last from `dir`, put back where it was.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(test, target_os = "macos")))]
 fn restore_from_bin(dir: &std::path::Path) -> Result<(), String> {
     let item = trash::os_limited::list()
         .map_err(|e| e.to_string())?
@@ -216,7 +321,7 @@ fn restore_from_bin(dir: &std::path::Path) -> Result<(), String> {
 }
 
 /// macOS gives programs no way to list the Bin or put an item back from it; Finder's Put Back does it.
-#[cfg(target_os = "macos")]
+#[cfg(all(not(test), target_os = "macos"))]
 fn restore_from_bin(_dir: &std::path::Path) -> Result<(), String> {
     Err(t!("speech-restore-finder"))
 }
@@ -291,6 +396,33 @@ mod summary_tests {
     use crate::text::pron_dict::Entry;
 
     #[tokio::test]
+    async fn a_listening_save_between_document_and_metadata_invalidates_the_snapshot() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path();
+        let pid = "changing";
+        let mut recording = crate::listening::ListenProject::new("Before", "source.wav", "recording");
+        crate::listening::save(ws, pid, &recording).unwrap();
+        let path = crate::speech::project_path(ws, pid);
+        let original = path.metadata().unwrap().len();
+        recording.name = "A different recording name".into();
+        let result = read_snapshot(ws, pid, |value, metadata| {
+            assert_eq!(value["name"], "Before");
+            std::thread::scope(|scope| {
+                scope.spawn(|| crate::listening::save(ws, pid, &recording)).join().unwrap().unwrap();
+            });
+            assert_ne!(path.metadata().unwrap().len(), original);
+            assert_eq!(metadata.len(), original);
+            Ok(Some(value))
+        });
+        assert!(result.unwrap_err().starts_with(PROJECT_CHANGED));
+        let current = read_snapshot(ws, pid, |value, metadata| {
+            assert_eq!(metadata.len(), path.metadata().unwrap().len());
+            Ok(Some(value))
+        }).unwrap().unwrap();
+        assert_eq!(current["name"], recording.name);
+    }
+
+    #[tokio::test]
     async fn a_project_card_counts_ready_blocks_by_the_side_dictionary() {
         let root = tempfile::tempdir().unwrap();
         let state = crate::AppState::new(root.path());
@@ -307,7 +439,7 @@ mod summary_tests {
         project.chapters[0].blocks[0].takes.push(sp::Take { n: 1, file: "take.flac".into(), duration: 1.0, created: 1, key, ..Default::default() });
         let pid = "card1";
         crate::speech::save(&p.workspace, pid, &project).unwrap();
-        let card = summary(&p, &p.workspace.join(pid)).unwrap();
+        let card = summary(&p, pid).unwrap().unwrap();
         assert_eq!((card["blocks"].clone(), card["ready"].clone()), (json!(1), json!(1)));
     }
 
@@ -366,7 +498,7 @@ mod summary_tests {
         let pid = "card2";
         crate::speech::save(&p.workspace, pid, &project).unwrap();
         std::fs::write(p.workspace.join(pid).join("dictionary.json"), b"{ not a dictionary").unwrap();
-        let card = summary(&p, &p.workspace.join(pid)).expect("the project stays in the list");
+        let card = summary(&p, pid).unwrap().expect("the project stays in the list");
         assert_eq!((card["blocks"].clone(), card["name"].clone()), (json!(1), json!("P")));
         let error = card["dictionary_error"].as_str().expect("the card names the unreadable dictionary");
         assert!(error.contains("dictionary.json"), "{error}");
@@ -522,6 +654,192 @@ mod route_tests {
         let status = response.status();
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    fn move_to_bin(dir: &Path) -> Result<(), String> {
+        std::fs::rename(dir, dir.with_extension("bin")).map_err(|e| e.to_string())
+    }
+
+    fn return_from_bin(dir: &Path) -> Result<(), String> {
+        std::fs::rename(dir.with_extension("bin"), dir).map_err(|e| e.to_string())
+    }
+
+    fn window_request(method: &str, path: &str, window: &str, body: Value) -> Request<Body> {
+        let mut req = request(method, path, body);
+        req.headers_mut().insert("x-speech-window", window.parse().unwrap());
+        req
+    }
+
+    fn changes(page: &mut tokio::sync::broadcast::Receiver<String>, pid: &str) -> Vec<Value> {
+        let mut changes = Vec::new();
+        while !page.is_empty() {
+            let event: Value = serde_json::from_str(&page.try_recv().unwrap()).unwrap();
+            if event["pid"] == pid {
+                changes.push(event);
+            }
+        }
+        changes
+    }
+
+    async fn listed(app: &Router) -> Vec<Value> {
+        let (status, result) = send(app, request("GET", "/projects", Value::Null)).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert!(result.get("errors").is_none(), "{result}");
+        result["projects"].as_array().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn project_routes_move_restore_and_reject_stale_windows_without_extra_notices() {
+        let root = tempfile::tempdir().unwrap();
+        let pid = saved_project(root.path());
+        let state = AppState::new(root.path());
+        let dir = state.workspace.join(&pid);
+        let path = format!("/projects/{pid}");
+        let restore = format!("{path}/restore");
+        let router = crate::build_router(state);
+        let app = router.clone().layer(axum::Extension(TestBin { delete: move_to_bin, restore: return_from_bin }));
+        let denied = router.layer(axum::Extension(TestBin {
+            delete: |_| Err("delete denied".into()),
+            restore: |_| Err("no item".into()),
+        }));
+        let mut pages = [crate::app::subscribe_project_events(), crate::app::subscribe_project_events()];
+        let (status, original) = send(&app, window_request("GET", &path, "one", Value::Null)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(original["name"], "Книга");
+        let stale = || window_request("PUT", &format!("{path}?rev=1"), "one", original.clone());
+        let delete = || window_request("DELETE", &path, "two", Value::Null);
+        let undo = || window_request("POST", &restore, "two", Value::Null);
+        let (status, error) = send(&denied, delete()).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(error["detail"], "delete denied");
+        assert_eq!(send(&app, request("GET", &path, Value::Null)).await.1, original);
+        assert_eq!(send(&app, delete()).await, (StatusCode::OK, json!({"deleted":pid})));
+        assert!(!dir.exists());
+        assert!(dir.with_extension("bin").join("takes/saved.wav").is_file());
+        assert_eq!(send(&app, delete()).await.0, StatusCode::NOT_FOUND);
+        let (status, error) = send(&denied, undo()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(error["error"], "restore_failed");
+        assert_eq!(send(&app, stale()).await.0, StatusCode::CONFLICT);
+        assert!(!dir.exists());
+        assert!(listed(&app).await.is_empty());
+        for page in &mut pages {
+            assert_eq!(changes(page, &pid), [
+                json!({"changed":"project", "pid":pid, "by":"window:two", "deleted":true}),
+                json!({"changed":"projects", "pid":pid, "by":"window:two"}),
+            ]);
+        }
+        assert_eq!(send(&app, undo()).await, (StatusCode::OK, json!({"restored":pid})));
+        let (status, error) = send(&app, undo()).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(error["error"], "project_exists");
+        let (status, error) = send(&app, stale()).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(error["error"], PROJECT_CHANGED);
+        let read = app.clone().oneshot(request("GET", &path, Value::Null)).await.unwrap();
+        assert_eq!(read.headers()["x-project-rev"], "2");
+        assert_eq!(serde_json::from_slice::<Value>(&to_bytes(read.into_body(), usize::MAX).await.unwrap()).unwrap(), original);
+        assert_eq!(std::fs::read(dir.join("takes/saved.wav")).unwrap(), b"RIFF");
+        assert_eq!(listed(&app).await[0]["pid"], pid);
+        for page in &mut pages {
+            assert_eq!(changes(page, &pid), [
+                json!({"changed":"project", "pid":pid, "by":"window:two", "restored":true}),
+                json!({"changed":"projects", "pid":pid, "by":"window:two"}),
+            ]);
+        }
+    }
+
+    #[tokio::test]
+    async fn put_back_and_interrupted_listening_restore_need_an_explicit_retry_on_the_same_path() {
+        for interrupted in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let neighbor = saved_project(root.path());
+            let state = AppState::new(root.path());
+            let pid = sp::new_id();
+            let dir = state.workspace.join(&pid);
+            let path = format!("/projects/{pid}");
+            let recording = crate::listening::ListenProject::new("Audio", "source.wav", "recording");
+            crate::listening::save(&state.workspace, &pid, &recording).unwrap();
+            std::fs::write(dir.join("source.wav"), b"audio").unwrap();
+            let mut data = serde_json::to_value(recording).unwrap();
+            data["legacy"] = json!({"kept":true});
+            std::fs::write(dir.join("project.json"), data.to_string()).unwrap();
+            let app = crate::build_router(state).layer(axum::Extension(TestBin {
+                delete: move_to_bin,
+                restore: |dir| {
+                    return_from_bin(dir)?;
+                    Err("interrupted after move".into())
+                },
+            }));
+            let get = || request("GET", &path, Value::Null);
+            let retry = || request("POST", &format!("{path}/restore"), Value::Null);
+            assert_eq!(send(&app, get()).await, (StatusCode::OK, data.clone()));
+            assert_eq!(listed(&app).await.len(), 2);
+            assert_eq!(send(&app, request("DELETE", &path, Value::Null)).await.0, StatusCode::OK);
+            let mut page = crate::app::subscribe_project_events();
+            if interrupted {
+                let (status, error) = send(&app, retry()).await;
+                assert!(!status.is_success());
+                assert_eq!(error["detail"], "interrupted after move");
+            } else {
+                return_from_bin(&dir).unwrap();
+            }
+            assert_eq!(send(&app, get()).await.0, StatusCode::CONFLICT);
+            let cards = listed(&app).await;
+            assert_eq!(cards.len(), 1);
+            assert_eq!(cards[0]["pid"], neighbor);
+            let source = dir.join("source.wav");
+            std::fs::rename(&source, dir.join("missing")).unwrap();
+            let (status, error) = send(&app, retry()).await;
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(error["error"], "restore_failed");
+            assert_eq!(std::fs::read_to_string(dir.join("project.json")).unwrap(), data.to_string());
+            assert_eq!(send(&app, get()).await.0, StatusCode::CONFLICT);
+            assert!(changes(&mut page, &pid).is_empty());
+            std::fs::rename(dir.join("missing"), source).unwrap();
+            assert_eq!(send(&app, retry()).await, (StatusCode::OK, json!({"restored":pid})));
+            assert_eq!(send(&app, get()).await, (StatusCode::OK, data));
+            let cards = listed(&app).await;
+            assert_eq!(cards.len(), 2);
+            assert!(cards.iter().any(|v| v["pid"] == pid && v["kind"] == crate::listening::KIND));
+            assert_eq!(changes(&mut page, &pid), [
+                json!({"changed":"project", "pid":pid, "by":"api", "restored":true}),
+                json!({"changed":"projects", "pid":pid, "by":"api"}),
+            ]);
+        }
+    }
+
+    #[tokio::test]
+    async fn broken_pending_blocks_reads_and_moves_but_a_dictionary_error_keeps_its_card() {
+        let root = tempfile::tempdir().unwrap();
+        let pid = saved_project(root.path());
+        let neighbor = saved_project(root.path());
+        let state = AppState::new(root.path());
+        let pending = state.workspace.join(&pid).join("save.pending");
+        std::fs::write(&pending, b"invalid").unwrap();
+        std::fs::write(state.workspace.join(&neighbor).join("dictionary.json"), b"{").unwrap();
+        let app = crate::build_router(state).layer(axum::Extension(TestBin {
+            delete: |_| panic!("cannot delete a broken snapshot"),
+            restore: |_| panic!("cannot restore a broken snapshot"),
+        }));
+        let mut page = crate::app::subscribe_project_events();
+        for (method, suffix) in [("GET", ""), ("DELETE", ""), ("POST", "/restore")] {
+            let (status, error) = send(&app, request(method, &format!("/projects/{pid}{suffix}"), Value::Null)).await;
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert!(error["detail"].as_str().unwrap().contains("save.pending"), "{error}");
+        }
+        let (status, result) = send(&app, request("GET", "/projects", Value::Null)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(result["projects"].as_array().unwrap().len(), 1);
+        assert_eq!(result["projects"][0]["pid"], neighbor);
+        assert!(result["projects"][0]["dictionary_error"].as_str().unwrap().contains("dictionary.json"));
+        assert_eq!(result["errors"][0]["pid"], pid);
+        assert!(result["errors"][0]["detail"].as_str().unwrap().contains("save.pending"));
+        let (status, error) = send(&app, request("GET", &format!("/projects/{neighbor}"), Value::Null)).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(error["detail"].as_str().unwrap().contains("dictionary.json"));
+        assert_eq!(std::fs::read(pending).unwrap(), b"invalid");
+        assert!(changes(&mut page, &pid).is_empty());
     }
 
     /// A project as the window saved it: a name, settings, a cast, characters and a block whose take is on disk.
