@@ -16,6 +16,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Floating monitor.** The panel and its return button stay on screen when you drag it, resize the window or change the interface scale. You can dock it again with the keyboard.
+- **Help.** The close button stays visible on narrow screens, including when the monitor floats over the editor. Scroll the article and its engine table separately.
 - **Voice previews.** A preview can be pinned to the recording you selected. A missing recording now returns a not-found response without creating a voice folder or a lock file.
 - **GPU detection.** The studio now matches visible NVIDIA devices to their own memory readings, even when two cards have the same name or the driver lists them in a different order.
 - **Playback.** The editor opens just the current take instead of preloading the next one. This avoids competing for a second decoder on Linux. Late events from the previous take no longer interrupt playback.
