@@ -1172,6 +1172,36 @@ mod tests {
         assert_eq!(defect(&touched, sr, 25, "ru", 1.0, 0.0), None, "a few samples at full scale are not heard");
     }
 
+    #[test]
+    fn tail_click_measures_the_resampled_step_and_ratio_only_in_the_last_30_ms() {
+        let sr = 48_000;
+        let len = sr / 2;
+        let mut take: Vec<f32> = (0..len)
+            .map(|i| (0.06 * (std::f64::consts::TAU * 200.0 * i as f64 / sr as f64).sin()) as f32)
+            .collect();
+        // At 24 kHz the tone steps by at most 0.00314 and its RMS is 0.06 / sqrt(2).
+        let (ratio, jump) = tail_click(&take, sr);
+        assert!((0.05..0.14).contains(&ratio), "clean ratio {ratio}");
+        assert!((0.002..0.006).contains(&jump), "clean step {jump}");
+
+        let mut earlier = take.clone();
+        earlier[len - sr * 40 / 1000 - 1] = 0.9;
+        let (early_ratio, early_jump) = tail_click(&earlier, sr);
+        assert!((0.05..0.14).contains(&early_ratio), "early ratio {early_ratio}");
+        assert!((0.002..0.006).contains(&early_jump), "early step {early_jump}");
+
+        // Halving the bandwidth roughly halves an isolated impulse aligned to an output frame.
+        take[len - sr / 100 - 1] = 0.9;
+        let (click_ratio, click_jump) = tail_click(&take, sr);
+        assert!((7.0..12.0).contains(&click_ratio) && click_ratio > CLICK_RATIO, "click ratio {click_ratio}");
+        assert!((0.3..0.5).contains(&click_jump), "click step {click_jump}");
+
+        let window = sr * 230 / 1000 + 1;
+        assert_eq!(tail_click(&take[len - window + 1..], sr), (0.0, 0.0));
+        let (at_ratio, at_jump) = tail_click(&take[len - window..], sr);
+        assert!((at_ratio - click_ratio).abs() < 0.001 && (at_jump - click_jump).abs() < 0.0001);
+    }
+
     /// A click at the end of a take is faded out and the take is kept, at any sample rate; a take that ends clean is
     /// left as the engine gave it.
     #[test]

@@ -1,8 +1,9 @@
-//! Studio Hub in Speech Studio: anonymous statistics (only after the first-run screen showed its checkbox, off under
-//! DO_NOT_TRACK or STUDIO_TELEMETRY=0) and the news feed shown on top of the bundled news.
+//! Studio Hub in Speech Studio: independent opt-ins for anonymous statistics and external news.
+
+mod privacy;
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use axum::extract::Json;
 use axum::http::StatusCode;
@@ -13,7 +14,17 @@ use studio_hub_client::problems::{ProblemKind, ProblemReport, ReportError};
 
 use crate::jobs::{JobCompletion, JobKind, JobStatus};
 
-static HUB: OnceLock<Option<studio_hub_client::Hub>> = OnceLock::new();
+type StudioHub = privacy::Controller<studio_hub_client::Hub>;
+static HUB: OnceLock<Option<Arc<StudioHub>>> = OnceLock::new();
+
+fn controller() -> Option<&'static Arc<StudioHub>> {
+    HUB.get().and_then(Option::as_ref)
+}
+
+fn client() -> Option<&'static studio_hub_client::Hub> {
+    controller().map(|controller| &controller.hub)
+}
+
 /// The models folder, whose active.json says what a job ran on.
 static MODELS: OnceLock<PathBuf> = OnceLock::new();
 /// The projects folder, whose project says which engines voiced it.
@@ -69,13 +80,14 @@ pub fn start(repo_root: &Path, workspace: &Path) {
         };
         match studio_hub_client::Hub::new(config) {
             Ok(hub) => {
-                hub.spawn();
+                let controller = StudioHub::open(hub, repo_root);
                 if let Some(root) = MODELS.get() {
                     if let Some(backend) = chosen_backend(root) {
-                        hub.computes_on(backend);
+                        controller.hub.computes_on(backend);
                     }
                 }
-                Some(hub)
+                controller.start();
+                Some(controller)
             }
             Err(e) => {
                 eprintln!("[ERROR] Studio Hub is off for this run, its state file cannot be read: {e}");
@@ -87,9 +99,10 @@ pub fn start(repo_root: &Path, workspace: &Path) {
 
 /// The day's statistics, sent as the studio closes instead of at its next start; at most a few seconds.
 pub fn flush_on_exit() {
-    let Some(hub) = HUB.get().and_then(Option::as_ref).cloned() else { return };
+    let Some(hub) = controller() else { return };
+    let Some(permit) = hub.exit_permit() else { return };
     match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-        Ok(runtime) => runtime.block_on(hub.flush(std::time::Duration::from_secs(8))),
+        Ok(runtime) => runtime.block_on(hub.flush_on_exit(permit)),
         Err(e) => eprintln!("[ERROR] the statistics were not sent at exit, no runtime: {e}"),
     }
 }
@@ -97,7 +110,7 @@ pub fn flush_on_exit() {
 /// Counts every call of the program's own API by its route template, an agent's calls included; unchanged when the
 /// hub did not start.
 pub fn track(router: axum::Router) -> axum::Router {
-    match HUB.get().and_then(Option::as_ref) {
+    match client() {
         Some(hub) => hub.track(router),
         None => router,
     }
@@ -106,26 +119,28 @@ pub fn track(router: axum::Router) -> axum::Router {
 /// The hub's routes for the window (`/v1/hub/*`) and the studio's own `POST /hub/report-problem`; none when the hub
 /// did not start.
 pub fn router<S: Clone + Send + Sync + 'static>() -> axum::Router<S> {
-    HUB.get().and_then(Option::as_ref).map(|hub| hub.router().route("/hub/report-problem", post(report_problem))).unwrap_or_default()
+    controller().map(|hub| hub.router().route("/hub/report-problem", post(report_problem))).unwrap_or_default()
 }
 
 /// The other programs of timoncool's on this computer and their data folders, to take models from.
 pub fn neighbors() -> Vec<(String, std::path::PathBuf)> {
-    HUB.get().and_then(Option::as_ref).map(|hub| hub.neighbors().into_iter().map(|n| (n.app, n.data_dir)).collect()).unwrap_or_default()
+    client().map(|hub| hub.neighbors().into_iter().map(|n| (n.app, n.data_dir)).collect()).unwrap_or_default()
 }
 
 /// A model download finished: the step between installing the studio and the first voicing.
 pub fn setup_ready() {
-    if let Some(hub) = HUB.get().and_then(Option::as_ref) {
-        hub.setup_ready();
+    if let Some(controller) = controller() {
+        controller.hub.setup_ready();
+        controller.recorded();
     }
 }
 
 /// A model download failed: its error code (network, disk_space, hash_mismatch...), the components and the host it
 /// failed on. The detail itself is in the window's language and would split one cause into rows per language.
 pub fn setup_failed(code: &str, ids: &[String], detail: &str) {
-    if let Some(hub) = HUB.get().and_then(Option::as_ref) {
-        hub.setup_failed(&setup_failure(code, ids, detail));
+    if let Some(controller) = controller() {
+        controller.hub.setup_failed(&setup_failure(code, ids, detail));
+        controller.recorded();
     }
 }
 
@@ -148,15 +163,16 @@ fn synth_set() -> Option<String> {
 /// The same work counted for the model set it ran on (`set`: a ready-made set's name, empty for one put together by
 /// hand): the totals as [`worked`], and the seconds of this set beside them, so the hub compares sets on one card.
 pub(crate) fn worked_on(kind: &str, set: &str, media_secs: f64, work: std::time::Duration) {
-    let Some(hub) = HUB.get().and_then(Option::as_ref) else { return };
+    let Some(controller) = controller() else { return };
     let named = (!set.is_empty()).then(|| set);
-    hub.worked_on(kind, named, media_secs, work);
+    controller.hub.worked_on(kind, named, media_secs, work);
+    controller.recorded();
 }
 
 /// The backend the engine said it computes on, as its own log names it ("CUDA0", "Vulkan0", "CPU"): kept for the day
 /// as the backend alone, so the hub tells a card that computes from one whose backend did not load.
 pub(crate) fn computes_on(backend: &str) {
-    if let Some(hub) = HUB.get().and_then(Option::as_ref) {
+    if let Some(hub) = client() {
         hub.computes_on(backend);
     }
 }
@@ -181,7 +197,7 @@ fn chosen_backend(root: &Path) -> Option<&'static str> {
 /// `{"kind":"bug"|"idea"|"question","what","steps?","expected?","models?","log?"}`; the log tail is scrubbed of paths,
 /// addresses and ids by the client before it leaves. A refusal comes back as an HTTP error with its reason.
 pub async fn report_problem(Json(body): Json<Value>) -> Response {
-    let Some(hub) = HUB.get().and_then(Option::as_ref) else { return StatusCode::SERVICE_UNAVAILABLE.into_response() };
+    let Some(hub) = client() else { return StatusCode::SERVICE_UNAVAILABLE.into_response() };
     let text = |key: &str| body.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let kind = match body.get("kind").and_then(Value::as_str) {
         Some("idea") => ProblemKind::Idea,
@@ -223,7 +239,12 @@ fn setup_failure(code: &str, ids: &[String], detail: &str) -> String {
 /// A finished job, counted as `<kind>_done`, `<kind>_failed` or `<kind>_cancelled` (frame previews are not counted);
 /// a failure keeps its reason, which the hub client scrubs, and finished work names the models it ran on.
 pub(crate) fn job_ended(completion: &JobCompletion) {
-    record_job(HUB.get().and_then(Option::as_ref), completion);
+    if let Some(controller) = controller() {
+        record_job(Some(&controller.hub), completion);
+        if completion.kind != JobKind::Frame {
+            controller.recorded();
+        }
+    }
 }
 
 fn completion_counter(kind: JobKind, status: JobStatus) -> Option<String> {

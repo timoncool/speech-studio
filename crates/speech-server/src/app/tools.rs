@@ -441,40 +441,62 @@ async fn run_tool(tool: &'static Tool, args: &Value, caller: Caller) -> Result<A
             if QUEUED_BEHIND_JOBS.contains(&name) {
                 graphics_card_free().await?;
             }
-            let asked = call.path.clone();
-            let response = respond(call).await?;
-            if response.status().is_success() && is_file_answer(&mime_of(&response)) {
-                let file = keep_file(name, &asked, response).await?;
-                journal_call(name, &target, None);
-                return Ok(Answer::Json(file));
-            }
-            let reply = reply_of(response).await?;
-            if !reply.status.is_success() {
-                return Err(reply_text(&reply));
-            }
-            if reply.mime.starts_with("image/") {
-                use base64::Engine;
-                let mime = reply.mime.split(';').next().unwrap_or_default().trim().to_string();
-                Answer::Image {
-                    data: base64::engine::general_purpose::STANDARD.encode(&reply.bytes),
-                    mime,
-                    text: format!("The picture {name} answered with."),
-                }
-            } else {
-                let text = reply_text(&reply);
-                match serde_json::from_str::<Value>(&text) {
-                    Ok(value) => {
-                        journal_call(name, &target, Some(&value));
-                        Answer::Json(shape(name, args, redact(value)))
-                    }
-                    Err(_) => {
-                        journal_call(name, &target, None);
-                        Answer::Text(text)
-                    }
-                }
-            }
+            route_answer(studio_api()?, call, name, args, |answer| journal_call(name, &target, answer)).await?
         }
     })
+}
+
+async fn route_answer(
+    api: Router,
+    call: Call,
+    name: &str,
+    args: &Value,
+    journal: impl FnOnce(Option<&Value>),
+) -> Result<Answer, String> {
+    let asked = call.path.clone();
+    let response = respond_with(api, call).await?;
+    if !response.status().is_success() {
+        return Err(reply_text(&reply_of(response).await?));
+    }
+    let read_tool = match name {
+        "project_get" | "project_update" => Some("project_get"),
+        "dictionary_get" | "dictionary_set" => Some("dictionary_get"),
+        "project_dictionary_get" | "project_dictionary_set" => Some("project_dictionary_get"),
+        _ => None,
+    };
+    let value = if let Some(read) = read_tool {
+        let writing = name != read;
+        speech_tools::snapshot(response, read, writing).await.map_err(|error| {
+            if writing {
+                format!("{name}: {error}. The write may have succeeded; read again with {read} before making further changes.")
+            } else {
+                format!("{name}: {error}")
+            }
+        })?
+    } else if is_file_answer(&mime_of(&response)) {
+        let file = keep_file(name, &asked, response).await?;
+        journal(None);
+        return Ok(Answer::Json(file));
+    } else {
+        let reply = reply_of(response).await?;
+        if reply.mime.starts_with("image/") {
+            use base64::Engine;
+            let mime = reply.mime.split(';').next().unwrap_or_default().trim().to_string();
+            return Ok(Answer::Image {
+                data: base64::engine::general_purpose::STANDARD.encode(&reply.bytes),
+                mime,
+                text: format!("The picture {name} answered with."),
+            });
+        }
+        let text = reply_text(&reply);
+        let Ok(value) = serde_json::from_str::<Value>(&text) else {
+            journal(None);
+            return Ok(Answer::Text(text));
+        };
+        value
+    };
+    journal(Some(&value));
+    Ok(Answer::Json(shape(name, args, redact(value))))
 }
 
 /// The tools allowed for the Assistant panel, as OpenAI-style functions.

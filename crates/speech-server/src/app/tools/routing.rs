@@ -19,7 +19,10 @@ pub(super) struct Reply {
 /// Builds the route's request and calls it inside the process. A page instead of an answer means the route is not
 /// there.
 pub(super) async fn respond(call: Call) -> Result<Response, String> {
-    let api = studio_api()?;
+    respond_with(studio_api()?, call).await
+}
+
+pub(super) async fn respond_with(api: Router, call: Call) -> Result<Response, String> {
     let asked = format!("{} {}", call.method, call.path);
     let mut builder = Request::builder()
         .method(call.method)

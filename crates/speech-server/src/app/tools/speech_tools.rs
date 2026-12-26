@@ -3,9 +3,11 @@
 use std::path::PathBuf;
 
 use axum::http::Method;
+use axum::response::Response;
 use serde_json::{json, Value};
 
 use super::{body_without, get, object, pid, post, project_only, project_path, query, segment, send, text, Call, Payload, Tool};
+use crate::app::{revisions::parse_revision, text_api::DICTIONARY_REV_HEADER};
 
 fn listen_pid() -> Value {
     json!({ "type": "string", "description": "recording id (listen_create_from_file, projects_list with kind listening)" })
@@ -141,6 +143,46 @@ impl Dictionary {
     }
 }
 
+pub(super) async fn snapshot(response: Response, read: &str, writing: bool) -> Result<Value, String> {
+    let global = read == "dictionary_get";
+    let header = if global { DICTIONARY_REV_HEADER } else { super::REV_HEADER };
+    let mut headers = response.headers().get_all(header).into_iter();
+    let raw = headers.next().ok_or_else(|| format!("missing {header}"))?;
+    if headers.next().is_some() {
+        return Err(format!("repeated {header}"));
+    }
+    let invalid = || format!("invalid {header}");
+    let revision = if global {
+        let token = raw.to_str().map_err(|_| invalid())?;
+        if token.len() != 64 || !token.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err(invalid());
+        }
+        Value::from(token)
+    } else {
+        Value::from(parse_revision(raw.as_bytes()).ok_or_else(invalid)?)
+    };
+
+    let reply = super::reply_of(response).await?;
+    let mut value: Value = serde_json::from_slice(&reply.bytes).map_err(|error| format!("invalid snapshot JSON: {error}"))?;
+    let fields = value.as_object_mut().ok_or("expected a snapshot object")?;
+    let key = if read == "project_get" {
+        "_studio_rev"
+    } else {
+        if !fields.get("entries").is_some_and(Value::is_array) {
+            return Err("expected dictionary entries".into());
+        }
+        if !writing && !fields.contains_key("rev") {
+            return Err("missing dictionary page revision".into());
+        }
+        "rev"
+    };
+    if fields.get(key).is_some_and(|body| *body != revision) {
+        return Err(format!("{key} does not match {header}"));
+    }
+    fields.insert(key.into(), revision);
+    Ok(value)
+}
+
 pub(super) fn tools() -> Vec<Tool> {
     vec![
         // ---------------------------------------------------------------- Speech projects
@@ -164,15 +206,33 @@ pub(super) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "project_get",
-            description: "A Speech project whole: settings, cast (speaker -> voice), chapters with blocks, each block with its text, speaker, voice, direction, takes (with their check: WER, similarity, issues) and status (new, stale, ready, error). The project's pronunciation dictionary is not part of it: project_dictionary_get reads its rules.",
+            description: "A Speech project whole: settings, cast (speaker -> voice), chapters with blocks, each block with its text, speaker, voice, direction, takes (with their check: WER, similarity, issues) and status (new, stale, ready, error). Keep _studio_rev with this snapshot for project_update. The project's pronunciation dictionary is not part of it: project_dictionary_get reads its rules.",
             schema: project_only,
             call: |args| get(project_path(args, "")?),
         },
         Tool {
             name: "project_update",
-            description: "Save a Speech project as edited: send the whole project as project_get gave it with your changes (texts, speakers, cast, settings, blocks added or removed). Changed blocks go stale by themselves. The project's pronunciation dictionary is left as stored: its rules are changed with project_dictionary_set. Refused with project_changed when the window saved it meanwhile: read it again.",
-            schema: || object(json!({ "pid": pid(), "project": { "type": "object" } }), &["pid", "project"]),
-            call: |args| send(Method::PUT, project_path(args, "")?, args.get("project").cloned().ok_or("'project' is required")?),
+            description: "Save the whole Speech project from project_get with your edits. Keep project._studio_rev or pass it as base_rev to reject intervening saves; omitting both disables this check. On project_changed read again and reapply your edits. Returns the saved project with its new _studio_rev. Changed blocks go stale automatically. Only project_dictionary_set changes the project's pronunciation dictionary.",
+            schema: || object(json!({
+                "pid": pid(),
+                "project": { "type": "object" },
+                "base_rev": { "type": "integer", "minimum": 0, "maximum": MAX_SAFE_INTEGER,
+                    "description": "Revision of the snapshot you edited. Must match project._studio_rev if both are supplied." }
+            }), &["pid", "project"]),
+            call: |args| {
+                let path = project_path(args, "")?;
+                if args.get("rev").is_some() {
+                    return Err("Use 'base_rev', not 'rev', for project_update".into());
+                }
+                let project = args.get("project").filter(|value| value.is_object()).ok_or("'project' must be an object")?;
+                let embedded = dictionary_number(project, "_studio_rev", 0)?;
+                let explicit = dictionary_number(args, "base_rev", 0)?;
+                if embedded.is_some() && explicit.is_some() && embedded != explicit {
+                    return Err("'base_rev' and 'project._studio_rev' must match".into());
+                }
+                let snapshot = query(&[("rev", embedded.or(explicit).map(|rev| rev.to_string()))]);
+                send(Method::PUT, format!("{path}{snapshot}"), body_without(project, &["_studio_rev"]))
+            },
         },
         Tool {
             name: "project_delete",
@@ -450,9 +510,200 @@ pub(super) fn tools() -> Vec<Tool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::{route_answer, track, Answer, REV_HEADER};
+    use axum::body::Body;
+    use axum::extract::State;
+    use axum::http::{header, Request, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::{Extension, Json, Router};
+    use crate::app::revisions::{revision_at, save_with_revision, Workspace};
+    use tower::ServiceExt;
 
     fn tool(name: &str) -> &'static Tool {
         super::super::tools().iter().find(|tool| tool.name == name).unwrap()
+    }
+
+    async fn invoke(api: &Router, name: &str, args: &Value) -> Result<Value, String> {
+        let call = (tool(name).call)(args)?;
+        let mut journaled = false;
+        let result = route_answer(api.clone(), call, name, args, |answer| {
+            assert!(answer.is_some());
+            journaled = true;
+        }).await;
+        assert_eq!(journaled, result.is_ok(), "{name}");
+        let Answer::Json(value) = result? else { panic!("{name} must return JSON") };
+        Ok(value)
+    }
+
+    #[test]
+    fn project_update_accepts_only_one_consistent_safe_base() {
+        let update = tool("project_update");
+        let schema = (update.schema)();
+        assert_eq!(schema["required"], json!(["pid", "project"]));
+        let base = &schema["properties"]["base_rev"];
+        assert_eq!(base["type"], "integer");
+        assert_eq!(base["minimum"], 0);
+        assert_eq!(base["maximum"], MAX_SAFE_INTEGER);
+        for (args, expected) in [
+            (json!({"pid":"p", "project":{}}), "/projects/p"),
+            (json!({"pid":"p", "project":{"_studio_rev":0}}), "/projects/p?rev=0"),
+            (json!({"pid":"p", "project":{}, "base_rev":MAX_SAFE_INTEGER}), "/projects/p?rev=9007199254740991"),
+            (json!({"pid":"p", "project":{"_studio_rev":5}, "base_rev":5}), "/projects/p?rev=5"),
+        ] {
+            let call = (update.call)(&args).unwrap();
+            assert_eq!(call.method, Method::PUT);
+            assert_eq!(call.path, expected);
+            let Payload::Json(body) = call.payload else { panic!("expected JSON") };
+            assert_eq!(body, json!({}));
+        }
+        for args in [
+            json!({"pid":"p", "project":null}),
+            json!({"pid":"p", "project":[]}),
+            json!({"pid":"p", "project":{}, "rev":0}),
+            json!({"pid":"p", "project":{"_studio_rev":0}, "base_rev":1}),
+        ] {
+            assert!((update.call)(&args).is_err(), "{args}");
+        }
+        for bad in [json!(null), json!("0"), json!(false), json!(-1), json!(0.5), json!([]), json!({}), json!(MAX_SAFE_INTEGER + 1)] {
+            assert!((update.call)(&json!({"pid":"p", "project":{"_studio_rev":bad}, "base_rev":0})).is_err());
+            assert!((update.call)(&json!({"pid":"p", "project":{"_studio_rev":0}, "base_rev":bad})).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn dictionary_replacements_return_their_own_revision_and_keep_server_chunks() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::AppState::new(root.path());
+        let workspace = state.workspace.clone();
+        crate::speech::save(&workspace, "mcpdict", &crate::speech::from_text("Book", "Hello", "Reader")).unwrap();
+        let api = crate::app::text_api::router()
+            .with_state(state)
+            .layer(axum::middleware::from_fn(track))
+            .layer(Extension(Workspace(workspace)));
+        let entries = json!([{"id":"rule", "find":"cat", "say":"kitten", "note":"x".repeat(70_000)}]);
+        for (read, write, args, conflict) in [
+            ("dictionary_get", "dictionary_set", json!({}), "dictionary_changed"),
+            ("project_dictionary_get", "project_dictionary_set", json!({"pid":"mcpdict"}), "project_changed"),
+        ] {
+            let first = invoke(&api, read, &args).await.unwrap();
+            let mut replace = args.clone();
+            replace["entries"] = entries.clone();
+            replace["rev"] = first["rev"].clone();
+            let saved = invoke(&api, write, &replace).await.unwrap();
+            assert_eq!(saved["entries"][0]["note"], entries[0]["note"]);
+            assert_ne!(saved["rev"], first["rev"]);
+            if read == "dictionary_get" {
+                let token = saved["rev"].as_str().unwrap();
+                assert_eq!(token.len(), 64);
+                assert!(token.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+            } else {
+                assert_eq!(saved["rev"], first["rev"].as_u64().unwrap() + 1);
+            }
+            replace["entries"] = json!([]);
+            let error = invoke(&api, write, &replace).await.unwrap_err();
+            assert_eq!(serde_json::from_str::<Value>(&error).unwrap()["error"], conflict);
+            let mut page = args;
+            page["rev"] = saved["rev"].clone();
+            page["offset"] = json!(100);
+            let chunk = invoke(&api, read, &page).await.unwrap();
+            assert_eq!(chunk["rev"], saved["rev"]);
+            assert_eq!(chunk["entries"], json!([]));
+            assert_eq!(chunk["total"], 1);
+            assert_eq!(chunk["next"], 0);
+            assert_eq!(chunk["more"], true);
+            assert_eq!(chunk["chunk"]["offset"], 100);
+            let raw = super::super::respond_with(api.clone(), (tool(read).call)(&page).unwrap()).await.unwrap();
+            let reply = super::super::reply_of(raw).await.unwrap();
+            assert_eq!(chunk, serde_json::from_slice::<Value>(&reply.bytes).unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_snapshots_and_unconfirmed_writes_are_not_successes() {
+        let digest = "ab".repeat(32);
+        for (read, write, args, header, valid, invalid) in [
+            ("project_get", "project_update", json!({"pid":"p", "project":{}}), REV_HEADER, "0", "9007199254740992"),
+            ("project_dictionary_get", "project_dictionary_set", json!({"pid":"p", "entries":[]}), REV_HEADER, "0", "-1"),
+            ("dictionary_get", "dictionary_set", json!({"entries":[]}), DICTIONARY_REV_HEADER, digest.as_str(), "ABC"),
+        ] {
+            for (headers, body) in [
+                (vec![], r#"{"entries":[]}"#),
+                (vec![invalid], r#"{"entries":[]}"#),
+                (vec![valid, valid], r#"{"entries":[]}"#),
+                (vec![valid], "null"),
+                (vec![valid], "{"),
+                (vec![valid], r#"{"entries":[],"rev":1,"_studio_rev":1}"#),
+            ] {
+                let headers: Vec<_> = headers.into_iter().map(str::to_owned).collect();
+                let api = Router::new().fallback(move || async move {
+                    let mut response = Response::builder().header(header::CONTENT_TYPE, "application/json");
+                    for value in headers {
+                        response = response.header(header, value);
+                    }
+                    response.body(Body::from(body)).unwrap()
+                });
+                assert!(invoke(&api, read, &args).await.is_err());
+                let error = invoke(&api, write, &args).await.unwrap_err();
+                assert!(error.contains("may have succeeded") && error.contains(read), "{error}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn project_snapshots_are_exact_across_agents_and_window_edits() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("mcpsnapshot");
+        let file = dir.join("project.json");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(&file, br#"{"name":"original","settings":{"or_key":"synthetic"}}"#).unwrap();
+        let api = Router::new()
+            .route("/projects/{pid}", axum::routing::get(|State(dir): State<PathBuf>| async move {
+                Json(serde_json::from_slice::<Value>(&std::fs::read(dir.join("project.json")).unwrap()).unwrap())
+            }).put(|State(dir): State<PathBuf>, Json(body): Json<Value>| async move {
+                assert!(body.get("_studio_rev").is_none());
+                let saved = save_with_revision(&dir, || {
+                    std::fs::write(dir.join("project.json"), body.to_string()).map_err(|error| error.to_string())
+                });
+                match saved {
+                    Ok(()) => Json(body).into_response(),
+                    Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error).into_response(),
+                }
+            }))
+            .with_state(dir.clone())
+            .layer(axum::middleware::from_fn(track))
+            .layer(Extension(Workspace(root.path().to_owned())));
+        let args = json!({"pid":"mcpsnapshot"});
+        let mut a = invoke(&api, "project_get", &args).await.unwrap();
+        let b = invoke(&api, "project_get", &args).await.unwrap();
+        assert_eq!(a, json!({"name":"original", "settings":{"or_key_set":true}, "_studio_rev":0}));
+        assert_eq!(b, a);
+        a["name"] = json!("A");
+        let saved = invoke(&api, "project_update", &json!({"pid":"mcpsnapshot", "project":a})).await.unwrap();
+        assert_eq!(saved["_studio_rev"], 1);
+        let before = std::fs::read(&file).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&before).unwrap(), json!({"name":"A", "settings":{"or_key_set":true}}));
+        let error = invoke(&api, "project_update", &json!({"pid":"mcpsnapshot", "project":b})).await.unwrap_err();
+        assert_eq!(serde_json::from_str::<Value>(&error).unwrap()["error"], "project_changed");
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        assert_eq!(revision_at(&dir).unwrap(), 1);
+        let fresh = invoke(&api, "project_get", &args).await.unwrap();
+        assert_eq!(fresh, saved);
+        let edit = json!({"pid":"mcpsnapshot", "project":fresh, "base_rev":1});
+        let updated = invoke(&api, "project_update", &edit).await.unwrap();
+        assert_eq!(updated["_studio_rev"], 2);
+
+        let window = Request::put("/projects/mcpsnapshot")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-speech-window", "editor")
+            .header(REV_HEADER, "2")
+            .body(Body::from(r#"{"name":"window"}"#)).unwrap();
+        let response = api.clone().oneshot(window).await.unwrap();
+        assert_eq!(response.headers()[REV_HEADER], "3");
+        let stale = json!({"pid":"mcpsnapshot", "project":updated});
+        assert!(invoke(&api, "project_update", &stale).await.unwrap_err().contains("project_changed"));
+        assert_eq!(invoke(&api, "project_get", &args).await.unwrap(), json!({"name":"window", "_studio_rev":3}));
+        let legacy = json!({"pid":"mcpsnapshot", "project":{"name":"legacy"}});
+        assert_eq!(invoke(&api, "project_update", &legacy).await.unwrap(), json!({"name":"legacy", "_studio_rev":4}));
     }
 
     #[test]

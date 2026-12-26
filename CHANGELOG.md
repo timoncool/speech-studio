@@ -17,6 +17,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Privacy.** Anonymous usage statistics and online news now require separate choices. Both start off, even after upgrading from a version with one shared setting. Manual problem reports remain available.
+- **Editing through MCP.** Project and pronunciation dictionary tools now return the revision they read or saved. Editing that revision detects newer changes instead of overwriting them.
 - **Editor drag and speech queue.** Reordering keeps offscreen rows unloaded and preserves selection and undo. Silent Drama cues no longer require a voice or a model; existing recordings remain available for export.
 - **Release checks.** Verify the Windows updater signature before staging its installer and exercise paired media tools offline.
 - **Speech projects.** Projects created from registered corpora keep their imported text without assigning a voice automatically.

@@ -1013,6 +1013,96 @@ mod tests {
 }
 
 #[cfg(test)]
+mod pdf_checks {
+    use super::{parse, Chapter};
+    use lopdf::{dictionary, Bookmark, Document, Object, Stream};
+
+    enum Outline {
+        Present,
+        Missing,
+        Broken,
+    }
+
+    fn pdf_fixture(outline: Outline) -> Vec<u8> {
+        let mut doc = Document::with_version("1.5");
+        let pages = doc.new_object_id();
+        let font = doc.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+        });
+        let mut kids = Vec::new();
+        for line in ["A short preface.", "We set sail.", "The wind rose.", "Land appeared.", "We reached home."] {
+            let content = format!("BT /F1 12 Tf 72 720 Td ({line}) Tj ET");
+            let stream = doc.add_object(Stream::new(dictionary! {}, content.into_bytes()));
+            kids.push(doc.add_object(dictionary! {
+                "Type" => "Page", "Parent" => pages, "Contents" => stream,
+            }));
+        }
+        doc.objects.insert(pages, dictionary! {
+            "Type" => "Pages",
+            "Kids" => kids.iter().copied().map(Object::Reference).collect::<Vec<_>>(),
+            "Count" => kids.len() as i64,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
+        }.into());
+        let mut catalog = dictionary! { "Type" => "Catalog", "Pages" => pages };
+        if !matches!(outline, Outline::Missing) {
+            let bookmark = |title: &str, page: usize| Bookmark::new(title.into(), [0.0; 3], 0, kids[page - 1]);
+            doc.add_bookmark(bookmark("帰港", 4), None);
+            let voyage = doc.add_bookmark(bookmark("В пути", 2), None);
+            doc.add_bookmark(bookmark("La tempête", 3), Some(voyage));
+            doc.add_bookmark(bookmark("Duplicate", 2), None);
+            let root = doc.build_outline().unwrap();
+            if matches!(outline, Outline::Broken) {
+                doc.get_dictionary_mut(root).unwrap().set("First", 42);
+            }
+            catalog.set("Outlines", root);
+        }
+        let catalog_id = doc.add_object(catalog);
+        doc.trailer.set("Root", catalog_id);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn top_level_bookmarks_keep_the_preface_and_first_title_per_page_in_reading_order() {
+        let bytes = pdf_fixture(Outline::Present);
+        let book = parse("book.pdf", &bytes).unwrap();
+        assert_eq!(book.chapters, [
+            Chapter { title: String::new(), text: "A short preface.".into(), skip: None },
+            Chapter { title: "В пути".into(), text: "We set sail.\n\nThe wind rose.".into(), skip: None },
+            Chapter { title: "帰港".into(), text: "Land appeared.\n\nWe reached home.".into(), skip: None },
+        ]);
+    }
+
+    fn assert_whole_book(bytes: &[u8]) {
+        let book = parse("book.pdf", bytes).unwrap();
+        assert_eq!(book.title, "book");
+        assert_eq!(book.chapters, [Chapter {
+            title: String::new(),
+            text: "A short preface.\n\nWe set sail.\n\nThe wind rose.\n\nLand appeared.\n\nWe reached home.".into(),
+            skip: None,
+        }]);
+    }
+
+    #[test]
+    fn missing_outline_keeps_all_pages_in_one_chapter() {
+        assert_whole_book(&pdf_fixture(Outline::Missing));
+    }
+
+    #[test]
+    fn invalid_first_outline_reference_keeps_all_pages_in_one_chapter() {
+        assert_whole_book(&pdf_fixture(Outline::Broken));
+    }
+
+    #[test]
+    fn truncated_pdf_is_rejected() {
+        let bytes = pdf_fixture(Outline::Present);
+        assert!(parse("book.pdf", &bytes[..16]).is_err());
+    }
+}
+
+#[cfg(test)]
 mod live {
     /// Разбор настоящего PDF: `BOOK_PDF` — путь к файлу.
     #[test]
