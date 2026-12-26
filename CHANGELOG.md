@@ -17,6 +17,7 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Privacy choices.** First run and Settings offer separate choices for Hub news and anonymous statistics. Downloading a model or continuing setup no longer confirms either choice.
 - **Project text API.** Replace the script with chapters from several files, or use chapter markers in one text. Invalid files no longer risk clearing the previous script.
 - **Book projects.** Reordering chapters retains their own recordings and approvals, even when two chapters contain the same paragraph.
 - **Dictionary tools.** Agents can read long dictionaries in pages. A replacement request that omits its list of rules is rejected rather than emptying the dictionary.

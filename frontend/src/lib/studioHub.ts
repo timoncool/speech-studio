@@ -1,5 +1,5 @@
 // Studio Hub в окне: анонимная статистика (выбор и что уходит) и новости хаба поверх вшитых.
-import { useEffect, useState } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { BASE } from "./api";
 import { openSettings } from "./settingsNav";
 
@@ -25,6 +25,8 @@ export interface HubItem {
 export type HubTheme = "sunset" | "orchid" | "lime" | "graphite";
 export interface HubState {
   telemetry: { enabled: boolean; acknowledged: boolean; disabledByEnv: boolean; install: string | null };
+  news: { enabled: boolean };
+  privacyError: string | null;
   source: string | null;
   fetchedAt: number | null;
   lastError: string | null;
@@ -41,46 +43,104 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const hubChanged = (): void => { window.dispatchEvent(new Event(CHANGED)); };
 
-export const setTelemetry = (enabled: boolean, acknowledge = false) =>
-  call<HubState["telemetry"]>("/v1/hub/telemetry", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled, acknowledge }) });
 export const telemetryPreview = () => call<{ enabled: boolean; report: unknown }>("/v1/hub/telemetry/preview");
 export const resetInstall = () => call<unknown>("/v1/hub/telemetry/reset", { method: "POST" });
-export const refreshHub = () => call<unknown>("/v1/hub/refresh", { method: "POST" });
+export const refreshHub = async () => {
+  if (!state?.news.enabled) throw new Error("Hub news disabled");
+  return call<unknown>("/v1/hub/refresh", { method: "POST" });
+};
 /** `button` names a click: `b0`, `b1`... the notice's buttons in order, `link` a link in its text. */
 export const reportNotice = (id: string, event: "shown" | "clicked" | "dismissed", button?: string) =>
   call<{ ok: true }>(`/v1/hub/notices/${encodeURIComponent(id)}/${event}${button ? `?button=${encodeURIComponent(button)}` : ""}`, { method: "POST" });
 
 /** Состояние хаба для языка окна: один опрос на окно раз в минуту и после любого изменения выбора. */
-const listeners = new Set<(state: HubState) => void>();
-let shared: { lang: string; state: HubState | null; timer: number } | null = null;
+type Privacy = Pick<HubState, "telemetry" | "news">;
+type Choice = { telemetry: boolean; news: boolean };
+type Snapshot = HubState & { saving?: boolean; failedChoice?: Choice };
+const listeners = new Set<() => void>();
+let state: Snapshot | null = null;
+let language: string | undefined;
+let generation = 0;
 
-function load(lang: string): void {
-  call<HubState>(`/v1/hub/state?lang=${encodeURIComponent(lang)}`)
-    .then((state) => {
-      if (shared?.lang !== lang) return;
-      shared.state = state;
-      listeners.forEach((listener) => listener(state));
-    })
-    .catch((e: Error) => console.warn("[hub]", e.message));
+function publish(next: Snapshot | null) {
+  state = next;
+  listeners.forEach((listener) => listener());
 }
 
-if (typeof window !== "undefined") window.addEventListener(CHANGED, () => { if (shared) load(shared.lang); });
+function confirmed({ telemetry, news }: Privacy): Privacy {
+  if (typeof news?.enabled !== "boolean" || typeof telemetry?.enabled !== "boolean" ||
+      typeof telemetry.acknowledged !== "boolean" || typeof telemetry.disabledByEnv !== "boolean" ||
+      !(telemetry.install === null || typeof telemetry.install === "string")) {
+    throw new Error("Invalid Hub privacy state");
+  }
+  return { news, telemetry: { ...telemetry, enabled: telemetry.enabled && telemetry.acknowledged && !telemetry.disabledByEnv } };
+}
 
-export function useHubState(lang: string): HubState | null {
-  const [state, setState] = useState<HubState | null>(shared?.lang === lang ? shared.state : null);
+const emptyFeed = { source: null, fetchedAt: null, lastError: null, items: [] };
+
+async function load() {
+  if (!language || state?.saving || state?.failedChoice) return;
+  const request = ++generation;
+  try {
+    const data = await call<HubState>(`/v1/hub/state?lang=${encodeURIComponent(language)}`);
+    if (request !== generation) return;
+    if (data.privacyError !== null || !Array.isArray(data.items)) throw new Error(data.privacyError || "Invalid Hub state");
+    const privacy = confirmed(data);
+    publish({ ...data, ...privacy, ...(privacy.news.enabled ? {} : emptyFeed) });
+  } catch (error) {
+    if (request !== generation) return;
+    console.warn("[hub]", error);
+    publish({
+      ...emptyFeed, privacyError: String(error),
+      telemetry: { enabled: false, acknowledged: false, disabledByEnv: false, install: null },
+      news: { enabled: false },
+    });
+  }
+}
+
+export async function savePrivacy(choice: Choice) {
+  if (!state || state.saving || state.privacyError !== null) return;
+  const telemetry = choice.telemetry && !state.telemetry.disabledByEnv;
+  const news = choice.news;
+  // Revoke locally before the POST; neither an outstanding poll nor a failed write can restore the feed.
+  ++generation;
+  const pending = {
+    ...state, saving: true, failedChoice: undefined,
+    telemetry: { ...state.telemetry, enabled: state.telemetry.enabled && telemetry },
+    news: { enabled: state.news.enabled && news },
+    ...(!news ? emptyFeed : {}),
+  };
+  publish(pending);
+  try {
+    const applied = confirmed(await call<Privacy>("/v1/hub/privacy", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ telemetry, news }),
+    }));
+    if ((!news && applied.news.enabled) || (!telemetry && applied.telemetry.enabled)) throw new Error("Hub revocation refused");
+    publish({ ...state, ...applied, saving: false, ...(!applied.news.enabled ? emptyFeed : {}) });
+    hubChanged();
+  } catch (error) {
+    console.warn("[hub]", error);
+    publish({ ...state, saving: false, failedChoice: { telemetry, news } });
+  }
+}
+
+if (typeof window !== "undefined") window.addEventListener(CHANGED, load);
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+export function useHubState(lang: string): Snapshot | null {
+  const snapshot = useSyncExternalStore(subscribe, () => state);
   useEffect(() => {
-    if (shared?.lang !== lang) {
-      if (shared) window.clearInterval(shared.timer);
-      shared = { lang, state: null, timer: window.setInterval(() => load(lang), 60_000) };
-      load(lang);
-    } else if (shared.state) {
-      const current = shared.state;
-      void Promise.resolve().then(() => setState(current));
-    }
-    listeners.add(setState);
-    return () => { listeners.delete(setState); };
+    if (language === lang) return;
+    if (!language) window.setInterval(load, 60_000);
+    language = lang;
+    if (state) publish({ ...state, ...emptyFeed });
+    void load();
   }, [lang]);
-  return state;
+  return language === lang ? snapshot : null;
 }
 
 /** A strip or a popup shows now: the hub allows it in this launch, its delay from the window being ready has passed and
@@ -91,6 +151,7 @@ export function showsNow(item: HubItem, elapsed: number, view: HubView): boolean
 
 /** A notice's picture: a hub media key, served by the studio, or a full address. */
 export function hubMediaUrl(image: string): string {
+  if (!state?.news.enabled) return "about:blank";
   return /^https?:\/\//.test(image) ? image : `${BASE}/v1/hub/media/${encodeURIComponent(image)}`;
 }
 

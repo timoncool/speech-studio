@@ -1,10 +1,40 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { hubChanged, refreshHub, resetInstall, setTelemetry, useHubState } from "../../lib/studioHub";
+import { hubChanged, refreshHub, resetInstall, savePrivacy, useHubState } from "../../lib/studioHub";
 import HubTelemetryPreview from "../HubTelemetryPreview";
 import PrivacyRoutes from "./PrivacyRoutes";
 
-// «Анонимная статистика»: галочка, что уходит, новый id установки и откуда пришли новости.
+export function HubPrivacyChoices({ busy = false }: { busy?: boolean }) {
+  const { t, i18n } = useTranslation();
+  const hub = useHubState(i18n.language);
+  const telemetry = Boolean(hub?.telemetry.enabled);
+  const news = Boolean(hub?.news.enabled);
+  const disabled = busy || !hub || hub.saving || hub.privacyError !== null;
+  return (
+    <div className="space-y-2">
+      <label className="flex items-center gap-2.5 cursor-pointer">
+        <input type="checkbox" className="h-4 w-4 accent-[var(--color-accent)]" checked={telemetry}
+          disabled={disabled || hub?.telemetry.disabledByEnv}
+          onChange={(e) => savePrivacy({ telemetry: e.target.checked, news })} />
+        <span>{t("hub.checkbox")}</span>
+      </label>
+      {hub?.telemetry.disabledByEnv && <p className="text-[var(--color-warn)]">{t("hub.byEnv")}</p>}
+      <label className="flex items-center gap-2.5 cursor-pointer">
+        <input type="checkbox" className="h-4 w-4 accent-[var(--color-accent)]" checked={news} disabled={disabled}
+          onChange={(e) => savePrivacy({ telemetry, news: e.target.checked })} />
+        <span>{t("hub.newsCheckbox")}</span>
+      </label>
+      {(hub?.privacyError || hub?.failedChoice) && (
+        <p role="alert" className="text-[var(--color-warn)]">
+          {t(hub.failedChoice ? "hub.saveFailed" : "hub.consentUnavailable")}{" "}
+          <button type="button" className="underline" disabled={busy}
+            onClick={() => hub.failedChoice ? savePrivacy(hub.failedChoice) : hubChanged()}>{t("url.retry")}</button>
+        </p>
+      )}
+    </div>
+  );
+}
+
 export default function PrivacySection() {
   const { t, i18n } = useTranslation();
   const hub = useHubState(i18n.language);
@@ -23,15 +53,7 @@ export default function PrivacySection() {
       <PrivacyRoutes />
       <section className="space-y-3">
         <p className="leading-relaxed text-[var(--color-muted)]">{t("hub.why")}</p>
-        {tel?.disabledByEnv
-          ? <p className="text-[var(--color-warn)]">{t("hub.byEnv")}</p>
-          : (
-            <label className="flex items-center gap-2.5 cursor-pointer">
-              <input type="checkbox" className="h-4 w-4 accent-[var(--color-accent)]" checked={Boolean(tel?.enabled)} disabled={!tel || busy}
-                onChange={(e) => run(() => setTelemetry(e.target.checked, true))} />
-              <span>{t("hub.checkbox")}</span>
-            </label>
-          )}
+        <HubPrivacyChoices busy={busy} />
         <div className="flex flex-wrap gap-2">
           <button type="button" className={btn} onClick={() => setPreview(true)}>{t("hub.what")}</button>
           <button type="button" className={btn} onClick={() => window.open("https://timoncool.github.io/speech-studio/stats.html", "_blank", "noreferrer")}>{t("hub.stats")}</button>
@@ -42,7 +64,7 @@ export default function PrivacySection() {
         <p className="text-[var(--color-muted)]">
           {hub?.source ? `${t("hub.feedSource")} ${hub.source} · ${new Date((hub.fetchedAt ?? 0) * 1000).toLocaleString(i18n.language)}` : t("hub.feedNever")}
         </p>
-        <button type="button" className={btn} disabled={busy} onClick={() => run(refreshHub)}>{t("hub.refresh")}</button>
+        <button type="button" className={btn} disabled={busy || !hub?.news.enabled || hub.saving} onClick={() => run(refreshHub)}>{t("hub.refresh")}</button>
       </section>
       {error && <p role="alert" className="text-[12px] text-[var(--color-warn)]">{error}</p>}
       {preview && <HubTelemetryPreview onClose={() => setPreview(false)} />}

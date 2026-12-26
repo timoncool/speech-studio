@@ -8,7 +8,7 @@ import { playSfx } from "../../lib/sfx";
 import { useSetupStatus } from "../../lib/useSetupStatus";
 import { useDownloadErrorText } from "../../lib/setupText";
 import { fmtBytes } from "../../lib/format";
-import { setTelemetry } from "../../lib/studioHub";
+import { HubPrivacyChoices } from "../settings/PrivacySection";
 import GpuNotice from "../GpuNotice";
 import DownloadProgress from "../DownloadProgress";
 import ModelsFolder from "../ModelsFolder";
@@ -79,10 +79,7 @@ function owedNames(s: SetupStatus): string {
 
 export default function FirstRun() {
   const { t } = useTranslation();
-  // Галочка статистики «Первого запуска»: включена, уходит с первой закачкой или «Продолжить» (выбор увиден).
-  const [telemetryOn, setTelemetryOn] = useState(true);
   const [telemetryPreview, setTelemetryPreview] = useState(false);
-  const sendTelemetryChoice = () => setTelemetry(telemetryOn, true).catch((e: Error) => console.warn("[hub] the statistics choice was not saved:", e.message));
   const errText = useDownloadErrorText();
   const setStage = useStore((s) => s.setStage);
   // Выбор пользователя; null — ещё не трогал, берём преселект из текущего статуса (опрос его не сбрасывает).
@@ -309,7 +306,7 @@ export default function FirstRun() {
 
         <div className="mt-6 flex items-center gap-3">
           {status && !status.ready && (
-            <button onClick={() => { sendTelemetryChoice(); download(selectedComps.map((c) => c.id)); }} disabled={busy || selectedComps.length === 0 || noSpace} title={noSpace ? t("downloads.noSpace", { need: fmtBytes(selectedSpace), free: fmtBytes(status.freeBytes ?? 0) }) : undefined}
+            <button onClick={() => download(selectedComps.map((c) => c.id))} disabled={busy || selectedComps.length === 0 || noSpace} title={noSpace ? t("downloads.noSpace", { need: fmtBytes(selectedSpace), free: fmtBytes(status.freeBytes ?? 0) }) : undefined}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-sm font-semibold disabled:opacity-40 hover:brightness-105">
               {busy ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
               {t("setup.download")} {selectedBytes > 0 && <span className="opacity-80">· {fmtBytes(selectedBytes)}</span>}
@@ -327,17 +324,14 @@ export default function FirstRun() {
               <FolderDown size={14} />{t("settings.browseFolder")}</button>
           )}
           {status?.ready && !busy && (
-            <button onClick={() => { sendTelemetryChoice(); setStage("ready"); }}
+            <button onClick={() => setStage("ready")}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-sm font-semibold hover:brightness-105">
               <Check size={16} />{t("setup.continue")}</button>
           )}
         </div>
         {owed && !busy && <div className="mt-3 text-[13px] leading-snug text-[var(--color-text)]">{t("setup.owed", { list: owed })}</div>}
         <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-[var(--color-muted)]">
-          <label className="inline-flex items-center gap-2 cursor-pointer">
-            <input type="checkbox" className="h-4 w-4 accent-[var(--color-accent)]" checked={telemetryOn} onChange={(e) => { setTelemetryOn(e.target.checked); setTelemetry(e.target.checked, true).catch((err: Error) => console.warn("[hub] the statistics choice was not saved:", err.message)); }} />
-            {t("hub.checkbox")}
-          </label>
+          <HubPrivacyChoices />
           <button type="button" onClick={() => setTelemetryPreview(true)} className="text-[13px] leading-5 text-[var(--color-muted)] underline underline-offset-2 hover:text-[var(--color-text)]">{t("hub.what")}</button>
           {telemetryPreview && <HubTelemetryPreview onClose={() => setTelemetryPreview(false)} />}
         </div>
