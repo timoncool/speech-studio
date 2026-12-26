@@ -1,5 +1,6 @@
 //! Shared synthesis markup syntax and its visible text projection, independent of projects and engines.
 
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -14,81 +15,55 @@ pub static PHONEMES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\[([^\[\]
 pub static ANGLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^<>\n]{1,48}>").expect("angle"));
 pub static STRESS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\+([АаЕеЁёИиОоУуЫыЭэЮюЯяAaEeIiOoUuYy])").expect("stress"));
 
+fn visible_projection<'a>(text: &'a str, mut offsets: Option<&mut Vec<usize>>) -> Cow<'a, str> {
+    let mut projected = Cow::Borrowed(text);
+    for (pattern, replacement) in [
+        (&*PAUSE, " "),
+        (&*ACCENT, "$1"),
+        (&*ACCENT_MARK, ""),
+        (&*PHONEMES, "$1"),
+        (&*STRESS, "$1"),
+        (&*ANGLE, " "),
+    ] {
+        let Cow::Owned(next) = pattern.replace_all(&projected, replacement) else { continue };
+        // Removing one layer can expose another (e.g. +**а**). Map each layer against its own input.
+        if let Some(offsets) = offsets.as_deref_mut() {
+            let mut kept = Vec::with_capacity(offsets.len());
+            let (mut byte, mut scalar) = (0, 0);
+            for captures in pattern.captures_iter(&projected) {
+                let whole = captures.get(0).expect("whole match");
+                let start = scalar + projected[byte..whole.start()].chars().count();
+                kept.extend_from_slice(&offsets[scalar..start]);
+                if replacement == "$1" {
+                    let inner = captures.get(1).expect("visible content");
+                    let first = start + projected[whole.start()..inner.start()].chars().count();
+                    kept.extend_from_slice(&offsets[first..first + inner.as_str().chars().count()]);
+                } else if replacement == " " {
+                    kept.push(offsets[start]);
+                }
+                byte = whole.end();
+                scalar = start + whole.as_str().chars().count();
+            }
+            kept.extend_from_slice(&offsets[scalar..]);
+            *offsets = kept;
+        }
+        projected = Cow::Owned(next);
+    }
+    projected
+}
+
 /// Видимый текст без разметки синтеза: для субтитров, глав и поиска.
 pub fn visible(text: &str) -> String {
-    let t = PAUSE.replace_all(text, " ");
-    let t = ACCENT.replace_all(&t, "$1");
-    let t = ACCENT_MARK.replace_all(&t, "");
-    let t = PHONEMES.replace_all(&t, "$1");
-    let t = STRESS.replace_all(&t, "$1");
-    let t = ANGLE.replace_all(&t, " ");
-    t.split_whitespace().collect::<Vec<_>>().join(" ")
+    visible_projection(text, None).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The chars `visible` keeps of `text`, each with the char index it has in the source, and a space where a markup span
 /// stands for one in it: a word read from this never runs through a tag, and a range widened to its words still names
 /// the chars of the block the person selected.
 pub fn visible_chars(text: &str) -> Vec<(char, usize)> {
-    // what `visible` does to each source char: 0 — heard, 1 — dropped, 2 — dropped as the space it puts there
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
-    let mut state = vec![0u8; chars.len()];
-    let at = |m: &std::ops::Range<usize>| {
-        let start = chars.partition_point(|(b, _)| *b < m.start);
-        let end = chars.partition_point(|(b, _)| *b < m.end);
-        start..end
-    };
-    for m in PAUSE.find_iter(text) {
-        for i in at(&m.range()) {
-            state[i] = 2;
-        }
-    }
-    for c in ACCENT.captures_iter(text) {
-        let keep = c.get(1).map(|g| at(&g.range()));
-        for i in at(&c.get(0).expect("whole match").range()) {
-            if !keep.as_ref().is_some_and(|k| k.contains(&i)) && state[i] == 0 {
-                state[i] = 1;
-            }
-        }
-    }
-    for m in ACCENT_MARK.find_iter(text) {
-        for i in at(&m.range()) {
-            if state[i] == 0 {
-                state[i] = 1;
-            }
-        }
-    }
-    for c in PHONEMES.captures_iter(text) {
-        let keep = c.get(1).map(|g| at(&g.range()));
-        for i in at(&c.get(0).expect("whole match").range()) {
-            if !keep.as_ref().is_some_and(|k| k.contains(&i)) && state[i] == 0 {
-                state[i] = 1;
-            }
-        }
-    }
-    for c in STRESS.captures_iter(text) {
-        let keep = c.get(1).map(|g| at(&g.range()));
-        for i in at(&c.get(0).expect("whole match").range()) {
-            if !keep.as_ref().is_some_and(|k| k.contains(&i)) && state[i] == 0 {
-                state[i] = 1;
-            }
-        }
-    }
-    for m in ANGLE.find_iter(text) {
-        for i in at(&m.range()) {
-            if state[i] == 0 {
-                state[i] = 2;
-            }
-        }
-    }
-    chars
-        .iter()
-        .enumerate()
-        .filter_map(|(i, (_, c))| match state[i] {
-            1 => None,
-            2 => Some((' ', i)),
-            _ => Some((*c, i)),
-        })
-        .collect()
+    let mut offsets: Vec<usize> = (0..text.chars().count()).collect();
+    let projected = visible_projection(text, Some(&mut offsets));
+    projected.chars().zip(offsets).collect()
 }
 
 /// The tempo `[rate:x]` in force at char `at` of the text: 1 where no tag set one before it.
@@ -354,7 +329,7 @@ pub fn phrases(text: &str, max: usize) -> Vec<(String, u32)> {
         .collect()
 }
 
-/// Предложения: конец — `.`, `!`, `?` или `…` с пробелом после, кроме сокращений.
+/// Предложения: конец — `.`, `!`, `?` или `…` вне скобок перед пробелом, возможно через кавычку, кроме сокращений.
 pub fn sentences(text: &str) -> Vec<&str> {
     const ABBREVIATIONS: &[&str] = &[
         "Dr.", "Mr.", "Mrs.", "Ms.", "Prof.", "Sr.", "Jr.", "St.", "etc.", "vs.", "i.e.", "e.g.", "т.е.", "т.д.", "т.п.", "др.", "г.",
@@ -362,12 +337,24 @@ pub fn sentences(text: &str) -> Vec<&str> {
     ];
     let mut out = Vec::new();
     let mut start = 0;
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
-    for (i, &(at, c)) in chars.iter().enumerate() {
-        if !matches!(c, '.' | '!' | '?' | '…') || !chars.get(i + 1).is_some_and(|&(_, n)| n.is_whitespace()) {
+    let mut closing = Vec::new();
+    for (at, c) in text.char_indices() {
+        match c {
+            '(' => closing.push(')'),
+            '（' => closing.push('）'),
+            ')' | '）' if closing.last() == Some(&c) => {
+                closing.pop();
+            }
+            _ => {}
+        }
+        if !closing.is_empty() || !matches!(c, '.' | '!' | '?' | '…') {
             continue;
         }
         let end = at + c.len_utf8();
+        let tail = text[end..].trim_start_matches(['"', '”', '»', '’', '›', '\'']);
+        if !tail.starts_with(char::is_whitespace) {
+            continue;
+        }
         let head = &text[start..end];
         if c == '.'
             && ABBREVIATIONS
@@ -376,8 +363,9 @@ pub fn sentences(text: &str) -> Vec<&str> {
         {
             continue;
         }
-        out.push(head);
-        start = end;
+        let boundary = text.len() - tail.len();
+        out.push(&text[start..boundary]);
+        start = boundary;
     }
     if start < text.len() {
         out.push(&text[start..]);
@@ -449,6 +437,76 @@ pub fn markup_problems(text: &str) -> Vec<(&'static str, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sentences_keep_parentheses_and_raw_offsets() {
+        let source = "Hello.(with anger. Very upset) Get out now. Good night.";
+        let first = "Hello.(with anger. Very upset) Get out now.";
+        assert_eq!(sentences(source), [first, " Good night."]);
+        for (text, parts) in [
+            (source, vec![first, " Good night."]),
+            ("Тихо. （шёпотом. устало） Иди.", vec!["Тихо.", " （шёпотом. устало） Иди."]),
+            ("  «Стой!»\r\n(Что? （Да! Нет…） Всё. Жди) Иду.", vec!["  «Стой!»", "\r\n(Что? （Да! Нет…） Всё. Жди) Иду."]),
+            ("() （）.  )Лишняя）! Конец", vec!["() （）.", "  )Лишняя）!", " Конец"]),
+            ("Раз. (Без конца. （Да!） Два. Три?", vec!["Раз.", " (Без конца. （Да!） Два. Три?"]),
+            ("（Не закрыто) ещё. Слова.", vec!["（Не закрыто) ещё. Слова."]),
+            ("Go. (One. Two)", vec!["Go.", " (One. Two)"]),
+            ("Dr. Lee, i.e. 3.14... г. Омск и т.д. тут… Да.", vec!["Dr. Lee, i.e. 3.14...", " г. Омск и т.д. тут…", " Да."]),
+            ("**Да** (тихо. [pause 50] ещё) [[тут]].\n", vec!["**Да** (тихо. [pause 50] ещё) [[тут]].", "\n"]),
+            ("", vec![]),
+        ] {
+            let actual = sentences(text);
+            assert_eq!(actual, parts, "{text}");
+            assert_eq!(actual.concat(), text);
+            let mut start = 0;
+            for part in parts {
+                let end = start + part.chars().count();
+                for at in start..end {
+                    assert_eq!(sentence_start(text, at), start, "{text} at {at}");
+                }
+                start = end;
+            }
+        }
+    }
+
+    #[test]
+    fn visible_words_keep_their_source_scalar_indices() {
+        for (source, expected, indices) in [
+            ("**З+амок** [[café]] <[accented]><whisper>你好</whisper>", "Замок café 你好", vec![2, 4, 5, 6, 7, 13, 14, 15, 16, 41, 42]),
+            ("\u{1f600}Я<laugh>ты", "\u{1f600}Я ты", vec![0, 1, 9, 10]),
+            ("Say pause [pause 500] now", "Say pause now", vec![0, 1, 2, 4, 5, 6, 7, 8, 22, 23, 24]),
+            ("+**а**[rate:1,2]б", "а б", vec![3, 16]),
+        ] {
+            let chars = visible_chars(source);
+            let raw: String = chars.iter().map(|&(ch, _)| ch).collect();
+            assert_eq!(raw.split_whitespace().collect::<Vec<_>>().join(" "), visible(source));
+            assert_eq!(visible(source), expected);
+            let real: Vec<_> = chars.into_iter().filter(|(ch, _)| !ch.is_whitespace()).collect();
+            assert_eq!(real, expected.chars().filter(|ch| !ch.is_whitespace()).zip(indices).collect::<Vec<_>>());
+            for (ch, at) in real {
+                assert_eq!(source.chars().nth(at), Some(ch), "{source} at {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_completed_rate_tags_apply_at_a_scalar_offset() {
+        let mut text = String::from("\u{1f600}Я");
+        let mut previous = 1.0;
+        for (tag, rate) in [("[rate:0,8]", 0.8), ("[rate:9]", 4.0), ("[rate:0.1]", 0.25), ("[rate:1]", 1.0)] {
+            let start = text.chars().count();
+            text.push_str(tag);
+            let end = text.chars().count();
+            text.push('я');
+            for at in start..end {
+                assert_eq!(rate_at(&text, at), previous, "{text} at {at}");
+            }
+            assert_eq!(rate_at(&text, end), rate);
+            previous = rate;
+        }
+        text.push_str("[rate:2");
+        assert_eq!(rate_at(&text, text.chars().count()), previous);
+    }
 
     #[test]
     fn markup_that_would_not_work_is_named() {

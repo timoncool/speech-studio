@@ -189,7 +189,9 @@ pub fn sentence_tags_at(text: &str, from: usize) -> Vec<String> {
             let h = HIGGS_TAG.captures(tag)?;
             let category = h.get(1)?.as_str();
             let value = h.get(2)?.as_str();
-            (HIGGS_SENTENCE_TAGS.contains(&category) || HIGGS_SENTENCE_TAGS.contains(&value)).then(|| tag.to_string())
+            (higgs_tag_known(category, value)
+                && (HIGGS_SENTENCE_TAGS.contains(&category) || HIGGS_SENTENCE_TAGS.contains(&value)))
+                .then(|| tag.to_string())
         })
         .collect()
 }
@@ -198,10 +200,8 @@ pub fn sentence_tags_at(text: &str, from: usize) -> Vec<String> {
 /// of `text`, outermost first: a phrase voiced on its own inside them would otherwise lose the delivery the block asks.
 pub fn in_scopes(phrase: &str, text: &str, from: usize) -> String {
     let mut open: Vec<String> = Vec::new();
-    for m in DRAMA_SCOPE.find_iter(text) {
-        if text[..m.start()].chars().count() >= from {
-            break;
-        }
+    let end = text.char_indices().nth(from).map_or(text.len(), |(byte, _)| byte);
+    for m in DRAMA_SCOPE.find_iter(&text[..end]) {
         let tag = m.as_str();
         match tag.strip_prefix("</") {
             Some(name) => {
@@ -347,6 +347,54 @@ pub fn for_plain(say: &str, lang: &str, acute: bool, own: &[&str]) -> (String, I
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drama_classifies_a_multi_sentence_remark_once_and_keeps_authored_text() {
+        let text = "Hello.(with anger. Very upset) Get out now. Good night.";
+        let parts = crate::markup::sentences(text);
+        assert_eq!(parts, ["Hello.(with anger. Very upset) Get out now.", " Good night."]);
+        let (first, ignored) = for_drama(parts[0], "en");
+        assert_eq!(first, "Hello. Get out now.");
+        assert_eq!(ignored.remarks, ["(with anger. Very upset)"]);
+        let (second, other) = for_drama(parts[1], "en");
+        assert_eq!(second, "Good night.");
+        assert_eq!(other, Ignored::default());
+        assert_eq!(for_drama(text, "en"), (format!("{first} {second}"), ignored));
+
+        let authored = "Тихо. （шёпотом. устало） Иди.";
+        let parts = crate::markup::sentences(authored);
+        assert_eq!(parts, ["Тихо.", " （шёпотом. устало） Иди."]);
+        assert_eq!(for_drama(parts[1], "ru"), (parts[1].trim().to_string(), Ignored::default()));
+        assert_eq!(for_drama(authored, "ru"), (authored.to_string(), Ignored::default()));
+    }
+
+    #[test]
+    fn a_repeated_word_inherits_only_scopes_open_at_its_position() {
+        let text = "\u{1f600}Да <slow>Да <whisper>Да</whisper> Да</slow> Да";
+        let at = |prefix: &str| in_scopes("Да", text, prefix.chars().count());
+        assert_eq!(at("\u{1f600}Да <slo"), "Да");
+        assert_eq!(at("\u{1f600}Да <slow>Да <whisper"), "<slow>Да</slow>");
+        let words: Vec<_> = text.match_indices("Да").map(|(byte, _)| at(&text[..byte])).collect();
+        assert_eq!(words, ["Да", "<slow>Да</slow>", "<slow><whisper>Да</whisper></slow>", "<slow>Да</slow>", "Да"]);
+    }
+
+    #[test]
+    fn higgs_inherits_only_known_sentence_tags_after_the_last_boundary() {
+        let previous = "\u{1f600}<|style:singing|>«Стой!» ";
+        let lead = format!("{previous}<|emotion:anger|>");
+        let first = format!(
+            "{lead}<|emotion:rage|><|sfx:sigh|><|prosody:pause|><|other:speed_fast|>\
+             <|prosody:speed_slow|><|style:whispering|>Да (Что? Ещё.) "
+        );
+        let text = format!("{first}Да. Да.");
+        assert!(sentence_tags_at(&text, lead.chars().count() - 1).is_empty());
+        assert_eq!(sentence_tags_at(&text, lead.chars().count()), ["<|emotion:anger|>"]);
+        assert_eq!(
+            sentence_tags_at(&text, first.chars().count()),
+            ["<|emotion:anger|>", "<|prosody:speed_slow|>", "<|style:whispering|>"]
+        );
+        assert!(sentence_tags_at(&text, first.chars().count() + 4).is_empty());
+    }
 
     #[test]
     fn drama_keeps_authored_parentheses_even_when_they_sound_like_cues() {

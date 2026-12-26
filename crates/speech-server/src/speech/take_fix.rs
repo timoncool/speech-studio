@@ -619,6 +619,57 @@ mod tests {
     }
 
     #[test]
+    fn a_drama_remark_does_not_shift_the_sentence_to_revoice() {
+        use crate::engines::models::DRAMA_TTS;
+        use crate::speech::text::{projected_speech, sentences};
+
+        let source = "Hello.(with anger. Very upset) Get out now. Good night.";
+        let opts = speech_engines::prepare::Opts {
+            lang: "en",
+            engine: DRAMA_TTS,
+            voice: None,
+            entries: &[],
+            normalize: true,
+            normalize_off: &[],
+            stress: false,
+        };
+        let prepare = |text: &str| speech_engines::prepare::prepare(text, &opts, |_| panic!("unexpected stress inference")).unwrap();
+        let prepared = prepare(source);
+        assert_eq!(prepared.text, source);
+        let with_silent = format!("{source} (whispering) ");
+        let prepared_silent = prepare(&with_silent);
+        let c = check(
+            &[
+                ("Hello", 0.0, 0.4), ("Get", 0.4, 0.7), ("out", 0.7, 1.0),
+                ("now", 1.0, 1.4), ("Good", 1.45, 1.8), ("day", 1.8, 2.2),
+            ],
+            false,
+            &[],
+        );
+        for checking in [false, true] {
+            let project = |text: &str| projected_speech(text, opts.lang, DRAMA_TTS, checking);
+            let by_sentence = |text: &str| {
+                sentences(text).into_iter().map(str::trim).filter(|s| !s.is_empty()).map(project).collect::<Vec<_>>()
+            };
+            let alignment = by_sentence(&prepared.text);
+            assert_eq!(alignment, ["Hello. Get out now.", "Good night."]);
+            assert_eq!(alignment.join(" "), project(&prepared.text));
+            let plan = plan_projected(source, &alignment, opts.lang, &c, 2.5, 0.0, 0.0);
+            assert!(!plan.whole);
+            assert_eq!(plan.sentences, ["Hello.(with anger. Very upset) Get out now.", "Good night."]);
+            assert_eq!(plan.edits, [Edit::Revoice { sentence: 1, from: 1.4, to: 2.5 }]);
+
+            let alignment = by_sentence(&prepared_silent.text);
+            assert_eq!(alignment, ["Hello. Get out now.", "Good night.", ""]);
+            let plan = plan_projected(&with_silent, &alignment, opts.lang, &c, 2.5, 0.0, 0.0);
+            assert!(!plan.whole);
+            assert!(matches!(plan.edits.as_slice(), [Edit::Revoice { sentence: 1, .. }]));
+            let mismatch = plan_projected(&with_silent, &alignment[..2], opts.lang, &c, 2.5, 0.0, 0.0);
+            assert!(mismatch.whole && mismatch.edits.is_empty());
+        }
+    }
+
+    #[test]
     fn a_lexical_acute_is_aligned_like_the_expected_words() {
         // Vietnamese written decomposed: the acute is the tone of the word, so both sides must keep it and a right word
         // is not a substitution that makes the whole block be voiced again
