@@ -5,6 +5,7 @@ use super::{
     GpuCard, GpuReport, CUDA13_DRIVER, CUDA13_OLDEST,
 };
 use nvml_wrapper::{error::NvmlError, Device, Nvml};
+use std::{ffi::OsString, process::Command};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -43,6 +44,106 @@ pub struct Card {
     pub reason: Option<&'static str>,
     pub total_bytes: Option<u64>,
     pub free_bytes: Option<u64>,
+    physical: Result<Physical, Error>,
+}
+
+#[derive(PartialEq, Eq)]
+struct Physical {
+    id: CardId,
+    pci: Option<PciId>,
+}
+
+impl Inventory {
+    /// The caller checks uniqueness in its own visible Vulkan enumeration.
+    pub fn match_vulkan(&self, uuid: [u8; 16], pci: Option<(u32, u8, u8, u8)>) -> Result<&CardId, Error> {
+        if uuid == [0; 16] || pci.is_some_and(|(_, _, slot, function)| slot >= 32 || function >= 8) {
+            return Err(Error::UnknownIdentity);
+        }
+        if !self.complete {
+            return Err(Error::Ambiguous);
+        }
+        let mut matches = self.cards.iter().filter(|card| card.id.as_ref().is_some_and(|id| id.0 == uuid));
+        let card = matches.next().ok_or(Error::Missing)?;
+        let physical = card.physical.as_ref().map_err(|e| *e)?;
+        if matches.next().is_some() || physical.id.0 != uuid
+            || pci.zip(physical.pci).is_some_and(|(a, b)| a != b)
+            || self.cards.iter().any(|other| other.physical.as_ref().is_ok_and(|p| {
+                p.id != physical.id && pci.is_some() && p.pci == pci
+            }))
+        {
+            return Err(Error::Ambiguous);
+        }
+        Ok(&physical.id)
+    }
+}
+
+const CUDA_MASK: &str = "CUDA_VISIBLE_DEVICES";
+
+#[derive(PartialEq, Eq)]
+struct Restrictions {
+    mask: Option<OsString>,
+    order: Option<OsString>,
+}
+
+impl Restrictions {
+    fn current() -> Self {
+        Self { mask: std::env::var_os(CUDA_MASK), order: std::env::var_os("CUDA_DEVICE_ORDER") }
+    }
+
+    fn visibility(&self) -> Visibility {
+        let mask = match &self.mask {
+            None => Err(std::env::VarError::NotPresent),
+            Some(value) => value.clone().into_string().map_err(std::env::VarError::NotUnicode),
+        };
+        Visibility::parse(mask, self.order.as_deref() == Some("PCI_BUS_ID".as_ref()))
+    }
+}
+
+/// A process-local, revalidated assignment. Never expose the selector as metadata.
+pub struct ChildMask {
+    physical: Physical,
+    parent: Restrictions,
+}
+
+pub fn child_mask(id: &CardId) -> Result<ChildMask, Error> {
+    let parent = Restrictions::current();
+    scan(parent.visibility())?.prepare_child(id, parent)
+}
+
+impl ChildMask {
+    pub fn apply_to(&self, command: &mut Command) -> Result<(), Error> {
+        let parent = Restrictions::current();
+        self.apply(command, parent, scan)
+    }
+
+    fn apply<D>(
+        &self,
+        command: &mut Command,
+        parent: Restrictions,
+        read: impl FnOnce(Visibility) -> Result<Scan<D>, Error>,
+    ) -> Result<(), Error> {
+        if self.parent != parent || command.get_envs().any(|(key, _)| key.eq_ignore_ascii_case(CUDA_MASK)) {
+            return Err(Error::Ambiguous);
+        }
+        let current = read(parent.visibility())?.prepare_child(&self.physical.id, parent)?;
+        if current.physical != self.physical {
+            return Err(Error::Ambiguous);
+        }
+        command.env(CUDA_MASK, selector(&current.physical.id));
+        Ok(())
+    }
+}
+
+fn selector(id: &CardId) -> String {
+    use std::fmt::Write;
+    let mut value = String::from("GPU-");
+    for (index, byte) in id.0.iter().enumerate() {
+        if matches!(index, 4 | 6 | 8 | 10) {
+            value.push('-');
+        }
+        write!(value, "{byte:02x}").expect("writing to a String");
+    }
+    value
 }
 
 pub fn inventory() -> Result<Inventory, Error> {
@@ -121,7 +222,7 @@ enum Visibility {
 
 impl Visibility {
     fn current() -> Self {
-        Self::parse(std::env::var("CUDA_VISIBLE_DEVICES"), std::env::var("CUDA_DEVICE_ORDER").as_deref() == Ok("PCI_BUS_ID"))
+        Restrictions::current().visibility()
     }
 
     fn parse(mask: Result<String, std::env::VarError>, pci_order: bool) -> Self {
@@ -201,9 +302,12 @@ fn management<'a>(n: &'a Nvml) -> Result<Management<Device<'a>>, Error> {
         };
         let pci = parent.pci_info().ok().and_then(|info| pci_id(&info.bus_id));
         let mut push = |device: Device<'a>, partition| {
+            let uuid = device.uuid().ok().filter(|value| {
+                value.starts_with(if partition { "MIG-" } else { "GPU-" })
+            });
             adapters.push(Adapter {
                 index, pci, partition,
-                uuid: device.uuid().ok().as_deref().and_then(nvml_uuid),
+                uuid: uuid.as_deref().and_then(nvml_uuid),
                 name: device.name().ok(),
                 device,
             });
@@ -289,6 +393,69 @@ impl<D> Scan<D> {
         Ok(adapter)
     }
 
+    fn physical(&self, device: &CudaDevice, adapter: &Adapter<D>) -> Result<Physical, Error> {
+        let management = self.management.as_ref().map_err(|e| *e)?;
+        let uuid = device.uuid.ok_or(Error::UnknownIdentity)?;
+        if uuid == [0; 16] || adapter.partition || adapter.uuid != Some(uuid) {
+            return Err(Error::UnknownIdentity);
+        }
+        let pci = device.pci.or(adapter.pci);
+        if !self.cuda.complete || !management.complete
+            || self.cuda.devices.iter().any(|other| {
+                other.ordinal != device.ordinal && (other.uuid == Some(uuid) || (pci.is_some() && other.pci == pci))
+            })
+            || management.adapters.iter().any(|other| {
+                !std::ptr::eq(other, adapter) && (other.index == adapter.index || (pci.is_some() && other.pci == pci))
+            })
+        {
+            return Err(Error::Ambiguous);
+        }
+        Ok(Physical { id: CardId(uuid), pci })
+    }
+
+    fn prepare_child(&self, id: &CardId, parent: Restrictions) -> Result<ChildMask, Error> {
+        let mut matches = self.cuda.devices.iter().filter(|d| d.uuid == Some(id.0));
+        let device = matches.next().ok_or(Error::Missing)?;
+        if matches.next().is_some() {
+            return Err(Error::Ambiguous);
+        }
+        let physical = self.physical(device, self.matched(device)?)?;
+        if let Some(mask) = &parent.mask {
+            let mask = mask.to_str().ok_or(Error::UnknownIdentity)?;
+            let fields: Vec<_> = mask.split(',').collect();
+            if fields.len() != self.cuda.devices.len() {
+                return Err(Error::Ambiguous);
+            }
+            // Numeric selectors belong to the CUDA driver, not to NVML or the masked ordinals.
+            let mut indices = std::collections::HashSet::new();
+            for (ordinal, field) in fields.iter().enumerate() {
+                let row = &self.cuda.devices[ordinal];
+                if row.ordinal as usize != ordinal || field.is_empty() {
+                    return Err(Error::Ambiguous);
+                }
+                if field.starts_with("GPU-") {
+                    let board = self.physical(row, self.matched(row)?)?;
+                    let prefix = field.to_ascii_lowercase();
+                    if field.len() <= 4 || !selector(&board.id).to_ascii_lowercase().starts_with(&prefix) {
+                        return Err(Error::Missing);
+                    }
+                    let management = self.management.as_ref().map_err(|e| *e)?;
+                    if management.adapters.iter().filter(|a| !a.partition).any(|a| {
+                        a.uuid.is_none_or(|other| other != board.id.0
+                            && selector(&CardId(other)).to_ascii_lowercase().starts_with(&prefix))
+                    }) {
+                        return Err(Error::Ambiguous);
+                    }
+                } else if !field.bytes().all(|b| b.is_ascii_digit())
+                    || !indices.insert(field.parse::<u32>().map_err(|_| Error::UnknownIdentity)?)
+                {
+                    return Err(Error::Ambiguous);
+                }
+            }
+        }
+        Ok(ChildMask { physical, parent })
+    }
+
     fn legacy_index(&self, device: &CudaDevice) -> Option<u32> {
         if !self.cuda.complete {
             return None;
@@ -334,6 +501,7 @@ impl<D> Scan<D> {
                 reason,
                 total_bytes: device.total_bytes,
                 free_bytes: None,
+                physical: matched.and_then(|adapter| self.physical(device, adapter)),
             };
             (card, matched.map(|a| &a.device))
         })

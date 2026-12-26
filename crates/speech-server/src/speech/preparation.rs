@@ -40,8 +40,12 @@ impl<'a> Opts<'a> {
         }
     }
 
-    fn rules(&self) -> prep::Opts<'a> {
+    pub(super) fn rules(&self) -> prep::Opts<'a> {
         self.core().rules()
+    }
+
+    pub(super) fn uses_stress_model(&self, text: &str) -> bool {
+        self.stress && crate::engines::get(self.engine).is_some_and(|e| e.reads.stress) && prep::block_lang(text, self.lang) == "ru"
     }
 }
 
@@ -75,9 +79,12 @@ fn prepare_with(text: &str, o: &Opts, annotate: impl FnOnce(&str) -> Result<stre
 }
 
 pub(super) fn fingerprint(text: &str, o: &Opts) -> String {
-    let model = (prep::block_lang(text, o.lang) == "ru" && o.stress && crate::engines::get(o.engine).is_some_and(|e| e.reads.stress))
-        .then(|| stress_engine::omograph_model(o.models_root));
-    prep::fingerprint(text, &o.rules(), model.as_deref())
+    let model = o.uses_stress_model(text).then(|| stress_engine::omograph_model(o.models_root));
+    fingerprint_compiled(text, o, model.as_deref(), &pron_dict::compiled(o.entries))
+}
+
+pub(super) fn fingerprint_compiled(text: &str, o: &Opts, model: Option<&str>, compiled: &pron_dict::Compiled) -> String {
+    prep::fingerprint_compiled(text, &o.rules(), model, compiled)
 }
 
 pub(crate) struct PrepareText {

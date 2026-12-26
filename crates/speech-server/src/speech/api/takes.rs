@@ -312,6 +312,188 @@ fn take_as_played(samples: Vec<f32>, sr: u32, fx: Option<&str>, mix: &sp::Mix, c
 #[cfg(test)]
 mod take_tests {
     use super::*;
+    use axum::http::{header, Request};
+
+    const WEBKIT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15";
+    const CHROME: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36";
+
+    async fn play(path: &Path, linux: bool, ua: &str, query: &str, range: Option<&str>) -> Response {
+        let file = path.file_name().unwrap().to_str().unwrap();
+        let mut request = Request::builder().uri(format!("/projects/p/takes/{file}?{query}"));
+        if !ua.is_empty() {
+            request = request.header(header::USER_AGENT, ua);
+        }
+        if let Some(range) = range {
+            request = request.header(header::RANGE, range);
+        }
+        let req = request.body(axum::body::Body::empty()).unwrap();
+        let axum::extract::Query(q) = axum::extract::Query::try_from_uri(req.uri()).unwrap();
+        serve_take(path.parent().unwrap(), file.into(), q, req, linux).await
+    }
+
+    async fn body(response: Response, status: StatusCode) -> Vec<u8> {
+        let actual = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(actual, status, "{}", String::from_utf8_lossy(&bytes));
+        bytes.to_vec()
+    }
+
+    fn assert_centered(bytes: &[u8], sr: u32, expected: &[f32]) {
+        let mut reader = hound::WavReader::new(bytes).unwrap();
+        assert_eq!((reader.spec().channels, reader.spec().sample_rate, reader.duration()), (2, sr, expected.len() as u32));
+        assert!(expected.iter().any(|&s| s != 0.0));
+        let mut samples = reader.samples::<f32>();
+        for &s in expected {
+            assert_eq!(samples.next().unwrap().unwrap(), s);
+            assert_eq!(samples.next().unwrap().unwrap(), s);
+        }
+        assert!(samples.next().is_none());
+    }
+
+    #[tokio::test]
+    async fn only_linux_webkit_gets_centered_mono_and_ranges_of_the_same_wav() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("voice.wav");
+        let raw = [0.25, -0.875, 0.0, 0.125, -0.5];
+        crate::audio::wavio::write_mono_f32(&path, &raw, 48_000).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        for (linux, ua) in [(false, WEBKIT), (true, CHROME), (true, ""), (true, "Linux AppleWebKit/605.1.15"), (true, "unknown")] {
+            let bytes = body(play(&path, linux, ua, "", None).await, StatusCode::OK).await;
+            assert_eq!(bytes, original);
+        }
+        let cache = dir.path().join(".fx");
+        assert!(!cache.exists());
+        let (response, concurrent) = tokio::join!(play(&path, true, WEBKIT, "n=1", None), play(&path, true, WEBKIT, "n=1", None));
+        assert_eq!(response.headers()[header::VARY], "User-Agent");
+        let full = body(response, StatusCode::OK).await;
+        assert_eq!(body(concurrent, StatusCode::OK).await, full);
+        assert_centered(&full, 48_000, &raw);
+        let cached = std::fs::read_dir(&cache).unwrap().next().unwrap().unwrap().path();
+        let stamp = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&cached).unwrap().set_modified(stamp).unwrap();
+        let modified = std::fs::metadata(&cached).unwrap().modified().unwrap();
+        for _ in 0..2 {
+            let partial = play(&path, true, WEBKIT, "n=1", Some("bytes=-16")).await;
+            assert_eq!(partial.headers()[header::CONTENT_RANGE], format!("bytes {}-{}/{}", full.len() - 16, full.len() - 1, full.len()));
+            assert_eq!(body(partial, StatusCode::PARTIAL_CONTENT).await, &full[full.len() - 16..]);
+        }
+        assert_eq!(std::fs::metadata(cached).unwrap().modified().unwrap(), modified);
+        assert_eq!(std::fs::read_dir(cache).unwrap().count(), 1);
+        assert_eq!(blake3::hash(&std::fs::read(path).unwrap()), blake3::hash(&original));
+    }
+
+    #[tokio::test]
+    async fn concurrent_mixed_ranges_share_one_complete_preview_per_recipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("voice.wav");
+        let raw = [0.25, -0.5, 0.125, -0.25].repeat(1200);
+        crate::audio::wavio::write_mono_f32(&path, &raw, 24_000).unwrap();
+        let cache = dir.path().join(".fx");
+        for (ua, channels) in [(CHROME, 1), (WEBKIT, 2)] {
+            let (first, second) = tokio::join!(
+                play(&path, true, ua, "gain=3", Some("bytes=100-199")),
+                play(&path, true, ua, "gain=3", Some("bytes=100-199")),
+            );
+            let full = body(play(&path, true, ua, "gain=3", None).await, StatusCode::OK).await;
+            let wav = hound::WavReader::new(&full[..]).unwrap();
+            assert_eq!(wav.spec().channels, channels);
+            assert_eq!(wav.duration() as usize, raw.len());
+            for response in [first, second] {
+                assert_eq!(body(response, StatusCode::PARTIAL_CONTENT).await, &full[100..200]);
+            }
+            assert_eq!(std::fs::read_dir(&cache).unwrap().count(), channels as usize);
+        }
+    }
+
+    #[tokio::test]
+    async fn only_complete_fresh_previews_are_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("voice.wav");
+        crate::audio::wavio::write_mono_f32(&path, &[0.25; 120], 24_000).unwrap();
+        let cache = dir.path().join(".fx");
+        let full = body(play(&path, true, WEBKIT, "", None).await, StatusCode::OK).await;
+        let out = std::fs::read_dir(&cache).unwrap().next().unwrap().unwrap().path();
+        let mono = std::fs::read(&path).unwrap();
+        for damaged in [&full[..0], &full[..full.len() - 8], &mono[..]] {
+            std::fs::write(&out, damaged).unwrap();
+            let (first, second) = tokio::join!(play(&path, true, WEBKIT, "", None), play(&path, true, WEBKIT, "", None));
+            for response in [first, second] {
+                assert_eq!(body(response, StatusCode::OK).await, full);
+            }
+            assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 1);
+        }
+        crate::audio::wavio::write_dual_mono_f32(&out, &[0.5; 120], 24_000).unwrap();
+        std::fs::File::options().write(true).open(&out).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+        assert_eq!(body(play(&path, true, WEBKIT, "", None).await, StatusCode::OK).await, full);
+        std::fs::remove_file(&out).unwrap();
+        std::fs::create_dir(&out).unwrap();
+        assert_eq!(play(&path, true, WEBKIT, "", None).await.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(std::fs::read_dir(cache).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn webkit_duplicates_the_final_mix_and_keeps_the_ordinary_cache_mono() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("voice.wav");
+        let sr = 24_000;
+        let raw = quiet_speech(sr);
+        crate::audio::wavio::write_mono_f32(&path, &raw, sr).unwrap();
+        let hash = blake3::hash(&std::fs::read(&path).unwrap());
+        let query = "gain=3&fin=0.15&fout=0.2&a=0.5&z=2&level=video";
+        let mix = sp::Mix { gain_db: 3.0, fade_in: 0.15, fade_out: 0.2 };
+        let (target, peak, _) = speech_jobs::loudness("video").unwrap();
+        let expected = take_as_played(raw.clone(), sr, None, &mix, Some([0.5, 2.0]), Some((target, peak, true))).unwrap();
+        assert_ne!(expected, raw);
+        let ordinary = body(play(&path, true, CHROME, query, None).await, StatusCode::OK).await;
+        assert_eq!(hound::WavReader::new(&ordinary[..]).unwrap().spec().channels, 1);
+        let mixed = body(play(&path, true, WEBKIT, query, None).await, StatusCode::OK).await;
+        assert_centered(&mixed, sr, &expected);
+        let plain = body(play(&path, true, WEBKIT, "", None).await, StatusCode::OK).await;
+        assert_centered(&plain, sr, &raw);
+        let partial = play(&path, true, WEBKIT, query, Some("bytes=100-199")).await;
+        assert_eq!(body(partial, StatusCode::PARTIAL_CONTENT).await, &mixed[100..200]);
+        assert_eq!(body(play(&path, false, WEBKIT, query, None).await, StatusCode::OK).await, ordinary);
+        assert_eq!(blake3::hash(&std::fs::read(path).unwrap()), hash);
+    }
+
+    #[tokio::test]
+    async fn webkit_never_folds_stereo_or_fills_an_intentionally_empty_channel() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stereo.wav");
+        for right in [-0.125, 0.0] {
+            let original = crate::audio::wavio::encode_wav(&[0.5, right, -0.75, -right], 44_100, 2);
+            std::fs::write(&path, &original).unwrap();
+            for query in ["", "gain=3&level=video&a=0&z=1"] {
+                let bytes = body(play(&path, true, WEBKIT, query, None).await, StatusCode::OK).await;
+                assert_eq!(bytes, original);
+            }
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+        }
+        assert!(!dir.path().join(".fx").exists());
+    }
+
+    #[tokio::test]
+    async fn a_mono_flac_take_plays_centered_without_changing_its_samples() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("voice.flac");
+        let raw = [0.25, -0.875, 0.0, 0.125, -0.5].repeat(1000);
+        speech_jobs::write_flac(&raw, &path).unwrap();
+        let hash = blake3::hash(&std::fs::read(&path).unwrap());
+        let bytes = body(play(&path, true, WEBKIT, "", None).await, StatusCode::OK).await;
+        assert_centered(&bytes, speech_jobs::SR, &raw);
+        assert_eq!(blake3::hash(&std::fs::read(path).unwrap()), hash);
+    }
+
+    #[tokio::test]
+    async fn unknown_and_broken_inputs_never_publish_a_stereo_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("voice.wav");
+        std::fs::write(&path, b"unknown").unwrap();
+        assert_eq!(body(play(&path, true, WEBKIT, "", None).await, StatusCode::OK).await, b"unknown");
+        std::fs::write(&path, b"RIFFbroken").unwrap();
+        assert_eq!(play(&path, true, WEBKIT, "", None).await.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(!dir.path().join(".fx").exists());
+    }
 
     fn quiet_speech(sr: u32) -> Vec<f32> {
         (0..sr as usize * 3)
@@ -534,7 +716,69 @@ pub async fn take_file(State(st): State<AppState>, AxPath((pid, file)): AxPath<(
     if !sp::is_pid(&pid) || !safe_file(&file) {
         return refuse(StatusCode::BAD_REQUEST, "bad_request", file);
     }
-    let path = st.workspace.join(&pid).join("takes").join(&file);
+    serve_take(&st.workspace.join(pid).join("takes"), file, q, req, cfg!(target_os = "linux")).await
+}
+
+fn webkit_gtk(headers: &axum::http::HeaderMap) -> bool {
+    let Some(ua) = headers.get(axum::http::header::USER_AGENT).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    ua.contains("Linux")
+        && ua.contains("AppleWebKit/")
+        && (ua.contains("WebKitGTK/") || (ua.contains("Version/") && ua.contains("Safari/")))
+        && !["Chrome/", "Chromium/", "Edg/", "OPR/", "Android"].iter().any(|token| ua.contains(token))
+}
+
+fn decode_mono_flac(path: &Path) -> Result<(Vec<f32>, u32), String> {
+    let tmp = tempfile::Builder::new().prefix("take-flac-").tempdir().map_err(|e| e.to_string())?;
+    let wav = tmp.path().join("take.wav");
+    // No -ac or -ar: keep the native rate and verify the actual decoder output before any downmix.
+    let output = dub_core::proc::output(dub_core::proc::host_command("ffmpeg")
+        .args(["-v", "error", "-xerror", "-i"]).arg(path)
+        .args(["-map", "0:a:0", "-c:a", "pcm_f32le"]).arg(&wav))
+        .map_err(|e| t!("common-ffmpeg-start", error = e.to_string()))?;
+    if !output.status.success() {
+        return Err(t!("common-ffmpeg-exit", code = format!("{:?}", output.status.code()), tail = String::from_utf8_lossy(&output.stderr).into_owned()));
+    }
+    if crate::audio::wavio::take_audio(&wav)? != crate::audio::wavio::TakeAudio::Wav(1) {
+        return Err(format!("expected mono FLAC: {}", path.display()));
+    }
+    crate::audio::wavio::read_mono_f32(&wav)
+}
+
+fn fresh_preview(path: &Path, modified: std::time::SystemTime, channels: u16) -> Result<bool, String> {
+    use std::io::{ErrorKind, Seek};
+
+    let error = |e: std::io::Error| format!("{}: {e}", path.display());
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(error(e)),
+    };
+    let meta = file.metadata().map_err(error)?;
+    if !meta.is_file() {
+        return Err(format!("not a preview file: {}", path.display()));
+    }
+    if meta.len() < 44 || meta.modified().map_err(error)? < modified {
+        return Ok(false);
+    }
+    let reader = match hound::WavReader::new(&mut file) {
+        Ok(reader) => reader,
+        Err(hound::Error::IoError(e)) if e.kind() != ErrorKind::UnexpectedEof => return Err(error(e)),
+        Err(_) => return Ok(false),
+    };
+    let spec = reader.spec();
+    let samples = reader.len();
+    // The header can still advertise a complete data chunk after a truncated write.
+    Ok(spec.channels == channels && spec.sample_rate > 0 && spec.sample_format == hound::SampleFormat::Float
+        && spec.bits_per_sample == 32 && samples > 0 && samples % u32::from(channels) == 0
+        && file.stream_position().map_err(error)? + u64::from(samples) * 4 == meta.len())
+}
+
+async fn serve_take(dir: &Path, file: String, q: std::collections::HashMap<String, String>, req: axum::http::Request<axum::body::Body>, linux: bool) -> Response {
+    use crate::audio::wavio::{self, TakeAudio};
+
+    let path = dir.join(&file);
     if !path.is_file() {
         return refuse(StatusCode::NOT_FOUND, "no_file", file);
     }
@@ -570,36 +814,77 @@ pub async fn take_file(State(st): State<AppState>, AxPath((pid, file)): AxPath<(
             None => return refuse(StatusCode::BAD_REQUEST, "bad_request", format!("level {preset}")),
         },
     };
-    if fx.is_none() && mix.is_flat() && level.is_none() {
-        return crate::app::serve_file_range(&path, req, None).await;
+    let webkit = linux && webkit_gtk(req.headers());
+    let serve = |path: std::path::PathBuf| async move {
+        let mut response = crate::app::serve_file_range(&path, req, None).await;
+        if linux {
+            response.headers_mut().append(axum::http::header::VARY, axum::http::HeaderValue::from_static("User-Agent"));
+        }
+        response
+    };
+    if !webkit && fx.is_none() && mix.is_flat() && level.is_none() {
+        return serve(path).await;
     }
     let rendered = joined(
         tokio::task::spawn_blocking(move || -> Result<std::path::PathBuf, String> {
-            let dir = path.parent().unwrap_or(Path::new(".")).join(".fx");
-            let recipe = match level {
-                Some(level) => format!("{fx:?} {mix:?} {cut:?} {level:?}"),
-                None => format!("{fx:?} {mix:?} {cut:?}"),
+            let source_stamp = || -> Result<(std::time::SystemTime, u64), String> {
+                let meta = std::fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                Ok((meta.modified().map_err(|e| format!("{}: {e}", path.display()))?, meta.len()))
             };
-            let out = dir.join(format!("{file}.{}.wav", &blake3::hash(recipe.as_bytes()).to_hex()[..16]));
-            let fresh = |o: &Path| std::fs::metadata(o).and_then(|m| m.modified()).ok() >= std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-            if out.is_file() && fresh(&out) {
-                return Ok(out);
+            let stamp = source_stamp()?;
+            let source = webkit.then(|| wavio::take_audio(&path)).transpose()?;
+            let dir = path.parent().unwrap_or(Path::new(".")).join(".fx");
+            let channels = if webkit { 2 } else { 1 };
+            let recipe = format!("take-v2 {source:?}->{channels} {stamp:?} {fx:?} {mix:?} {cut:?} {level:?}");
+            let key = blake3::hash(recipe.as_bytes());
+            let out = dir.join(format!("{file}.{}.wav", &key.to_hex()[..16]));
+            // Windows cannot replace an open file. The recipe stripe protects the header
+            // checks and publication, never decoding, rendering or serving.
+            static PUBLISH: [std::sync::Mutex<()>; 256] = [const { std::sync::Mutex::new(()) }; 256];
+            let publication = &PUBLISH[key.as_bytes()[0] as usize];
+            {
+                let _guard = publication.lock().map_err(|e| e.to_string())?;
+                if fresh_preview(&out, stamp.0, channels)? {
+                    return Ok(out);
+                }
+            }
+            let (samples, sr) = match source {
+                Some(TakeAudio::Wav(1)) => wavio::read_mono_f32(&path)?,
+                Some(TakeAudio::Flac(1)) => decode_mono_flac(&path)?,
+                Some(_) => return Ok(path),
+                None => {
+                    let tmp = tempfile::Builder::new().prefix("take-fx-").tempdir().map_err(|e| e.to_string())?;
+                    let wav = tmp.path().join("take.wav");
+                    crate::audio::media::extract_audio(&path, &wav, crate::speech::jobs::SR, 1)?;
+                    wavio::read_mono_f32(&wav)?
+                }
+            };
+            let done = take_as_played(samples, sr, fx.as_deref(), &mix, cut, level)?;
+            if done.is_empty() {
+                return Err(format!("empty preview: {}", path.display()));
             }
             std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-            let tmp = tempfile::Builder::new().prefix("take-fx-").tempdir().map_err(|e| e.to_string())?;
-            let wav = tmp.path().join("take.wav");
-            crate::audio::media::extract_audio(&path, &wav, crate::speech::jobs::SR, 1)?;
-            let (samples, sr) = crate::audio::wavio::read_mono_f32(&wav)?;
-            let done = take_as_played(samples, sr, fx.as_deref(), &mix, cut, level)?;
-            let part = out.with_extension("wav.part");
-            crate::audio::wavio::write_mono_f32(&part, &done, sr)?;
-            std::fs::rename(&part, &out).map_err(|e| format!("{}: {e}", out.display()))?;
+            let part = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?.into_temp_path();
+            if webkit {
+                wavio::write_dual_mono_f32(&part, &done, sr)?;
+            } else {
+                wavio::write_mono_f32(&part, &done, sr)?;
+            }
+            let _guard = publication.lock().map_err(|e| e.to_string())?;
+            if source_stamp()? != stamp {
+                return Err(format!("take changed during rendering: {}", path.display()));
+            }
+            if fresh_preview(&out, stamp.0, channels)? {
+                part.close().map_err(|e| format!("discard duplicate preview: {e}"))?;
+            } else {
+                part.persist(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+            }
             Ok(out)
         })
         .await,
     );
     match rendered {
-        Ok(Ok(out)) => crate::app::serve_file_range(&out, req, None).await,
+        Ok(Ok(out)) => serve(out).await,
         Ok(Err(e)) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "fx_failed", e),
         Err(r) => r,
     }

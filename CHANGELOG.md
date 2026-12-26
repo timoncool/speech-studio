@@ -17,6 +17,9 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Linux playback.** Centered mono take previews in WebKit keep the original file untouched and support repeated and parallel range requests.
+- **Synthesis keys.** A batch shares one pronunciation dictionary snapshot. Drama takes are refreshed for newly spoken parentheticals without invalidating unchanged numeric years.
+- **Device discovery.** Vulkan discovery distinguishes physical adapters from visible GGML slots and rejects ambiguous identities.
 - **Job progress.** Take notifications no longer replace the overall stage and percentage for late listeners. Progress callbacks cannot overwrite a finished job.
 - **Practice projects.** Built-in acting and prosody exercises preserve the original lines and keep Mandarin holdouts separate from practice.
 - **Live speech recognition.** GigaAM reconnects to the current audio server at the start of each phrase. A server restart between phrases no longer leaves the listener tied to the previous process.

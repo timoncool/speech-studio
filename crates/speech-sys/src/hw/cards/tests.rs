@@ -262,3 +262,121 @@ fn missing_symbols_and_filtered_devices_do_not_renumber_survivors() {
     assert_eq!(inventory.cards[1].reason, Some("cuda_init"));
     assert!(inventory.cards[1].cuda_build.is_none());
 }
+
+fn parent(mask: Option<&str>) -> Restrictions {
+    Restrictions { mask: mask.map(Into::into), order: Some("PCI_BUS_ID".into()) }
+}
+
+fn single() -> Scan<u64> {
+    readings(Visibility::Selected(5), vec![device(0, 10, (8, 0))], vec![adapter(3, 10, 7)])
+}
+
+fn assigned(command: &Command, expected: &str) -> bool {
+    command.get_envs().any(|(name, value)| name == CUDA_MASK && value == Some(expected.as_ref()))
+}
+
+#[test]
+fn child_narrows_selected_five_to_a_full_uuid_only_on_the_command() {
+    let before = Restrictions::current();
+    let inventory = single().inventory(bytes);
+    let id = inventory.cards[0].id.as_ref().unwrap();
+    assert!(inventory.match_vulkan([10; 16], Some((0, 10, 0, 0))) == Ok(id));
+    let assignment = single().prepare_child(id, parent(Some("5"))).unwrap();
+    let mut command = Command::new("unused");
+    command.env("OTHER", "keep");
+    assignment.apply(&mut command, parent(Some("5")), |_| Ok(single())).unwrap();
+    assert!(assigned(&command, "GPU-0a0a0a0a-0a0a-0a0a-0a0a-0a0a0a0a0a0a"));
+    assert!(command.get_envs().any(|(k, v)| k == "OTHER" && v == Some("keep".as_ref())));
+    assert!(before == Restrictions::current());
+}
+
+#[test]
+fn independent_commands_follow_identity_across_ordinals_and_uuid_restrictions() {
+    let before = Restrictions::current();
+    let two = |a, b| readings(Visibility::Unmasked,
+        vec![device(0, a, (8, 0)), device(1, b, (8, 0))],
+        vec![adapter(0, b, 2), adapter(1, a, 1)]);
+    let inventory = two(1, 2).inventory(bytes);
+    let first = inventory.match_vulkan([1; 16], None).unwrap();
+    let second = inventory.match_vulkan([2; 16], Some((0, 2, 0, 0))).unwrap();
+    let a = two(1, 2).prepare_child(first, parent(None)).unwrap();
+    let mask = Some("GPU-02020202,GPU-01010101");
+    let b = two(2, 1).prepare_child(second, parent(mask)).unwrap();
+    let mut left = Command::new("unused");
+    let mut right = Command::new("unused");
+    a.apply(&mut left, parent(None), |_| Ok(two(2, 1))).unwrap();
+    b.apply(&mut right, parent(mask), |_| Ok(two(2, 1))).unwrap();
+    assert!(assigned(&left, "GPU-01010101-0101-0101-0101-010101010101"));
+    assert!(assigned(&right, "GPU-02020202-0202-0202-0202-020202020202"));
+    assert!(two(1, 2).prepare_child(first, parent(mask)).is_err());
+    assert!(before == Restrictions::current());
+}
+
+#[test]
+fn changed_parent_or_competing_command_never_rewrites_the_environment() {
+    let assignment = single().prepare_child(&CardId([10; 16]), parent(Some("5"))).unwrap();
+    for restriction in [Some(""), Some("2"), Some("GPU-0303"), None] {
+        let mut command = Command::new("unused");
+        assert!(assignment.apply(&mut command, parent(restriction), |_| Ok(single())).is_err());
+        assert_eq!(command.get_envs().count(), 0);
+    }
+    for mask in ["", "-1", "5,", "GPU-", "GPU-0303", "MIG-0101"] {
+        assert!(single().prepare_child(&CardId([10; 16]), parent(Some(mask))).is_err());
+    }
+    let mut command = Command::new("unused");
+    command.env(CUDA_MASK, "2");
+    assert!(assignment.apply(&mut command, parent(Some("5")), |_| Ok(single())).is_err());
+    assert!(assigned(&command, "2"));
+    command.env_remove(CUDA_MASK);
+    assert!(assignment.apply(&mut command, parent(Some("5")), |_| Ok(single())).is_err());
+    assert!(command.get_envs().any(|(k, v)| k == CUDA_MASK && v.is_none()));
+}
+
+#[test]
+fn uncertain_or_replaced_device_refuses_both_joins_and_child_application() {
+    let id = CardId([10; 16]);
+    let assignment = single().prepare_child(&id, parent(Some("5"))).unwrap();
+    let mut gone = single();
+    gone.cuda.devices.clear();
+    let mut replaced = single();
+    replaced.cuda.devices[0] = device(0, 11, (8, 0));
+    let mut conflict = single();
+    conflict.cuda.devices[0].pci = Some((0, 9, 0, 0));
+    let mut duplicate = single();
+    duplicate.cuda.devices.push(device(1, 10, (8, 0)));
+    let mut duplicate_board = single();
+    duplicate_board.management.as_mut().unwrap().adapters.push(adapter(2, 10, 4));
+    let mut incomplete = single();
+    incomplete.cuda.complete = false;
+    let mut unverified = single();
+    unverified.management.as_mut().unwrap().complete = false;
+    let mut pci_only = single();
+    pci_only.cuda.devices[0].uuid = None;
+    let mut partition = single();
+    partition.management.as_mut().unwrap().adapters[0].partition = true;
+    let mut siblings = single();
+    let boards = &mut siblings.management.as_mut().unwrap().adapters;
+    boards[0].partition = true;
+    let mut sibling = adapter(3, 11, 2);
+    sibling.partition = true;
+    sibling.pci = boards[0].pci;
+    boards.push(sibling);
+    assert!(siblings.prepare_child(&CardId([11; 16]), parent(None)).is_err());
+    for scan in [gone, replaced, conflict, duplicate, duplicate_board, incomplete, unverified, pci_only, partition, siblings] {
+        assert!(scan.inventory(bytes).match_vulkan([10; 16], None).is_err());
+        assert!(scan.prepare_child(&id, parent(None)).is_err());
+        let mut command = Command::new("unused");
+        assert!(assignment.apply(&mut command, parent(Some("5")), |_| Ok(scan)).is_err());
+        assert_eq!(command.get_envs().count(), 0);
+    }
+    let inventory = single().inventory(bytes);
+    assert!(inventory.match_vulkan([10; 16], Some((0, 9, 0, 0))).is_err());
+    assert!(inventory.match_vulkan([11; 16], Some((0, 10, 0, 0))).is_err());
+    assert!(inventory.match_vulkan([0; 16], None).is_err());
+    let mut moved = single();
+    moved.cuda.devices[0].pci = Some((0, 9, 0, 0));
+    moved.management.as_mut().unwrap().adapters[0].pci = Some((0, 9, 0, 0));
+    let mut command = Command::new("unused");
+    assert!(assignment.apply(&mut command, parent(Some("5")), |_| Ok(moved)).is_err());
+    assert_eq!(command.get_envs().count(), 0);
+}

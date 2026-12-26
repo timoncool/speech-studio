@@ -112,7 +112,7 @@ mod tests {
         project.settings.params.temperature = 0.7;
         let settings_changed = keys_cached(&p, &project);
         assert_ne!(settings_changed[&first], before[&first], "a changed setting reaches every block");
-        project.dictionary.push(crate::text::pron_dict::Entry { find: "First".into(), say: "First!".into(), ..Default::default() });
+        project.dictionary.push(crate::text::pron_dict::Entry { id: "first".into(), find: "First".into(), say: "First!".into(), ..Default::default() });
         let dict_changed = keys_cached(&p, &project);
         assert_ne!(dict_changed[&first], settings_changed[&first], "a changed dictionary reaches the blocks it speaks in");
     }
@@ -122,7 +122,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"), voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
         let mut project = sp::from_text("t", "cot", "Narrator");
-        project.dictionary.push(crate::text::pron_dict::Entry { kind: "regex".into(), find: "^cot$".into(), say: "cat".into(), ..Default::default() });
+        project.dictionary.push(crate::text::pron_dict::Entry { id: "cot".into(), kind: "regex".into(), find: "^cot$".into(), say: "cat".into(), ..Default::default() });
         let block = project.chapters[0].blocks[0].id.clone();
         let before = keys_cached(&p, &project);
         // Preparation anchors the rule to the raw text, where the leading space breaks the match; the key alone hashes

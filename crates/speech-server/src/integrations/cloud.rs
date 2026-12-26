@@ -9,6 +9,8 @@ pub(crate) struct Client {
 }
 
 #[cfg(test)]
+mod retry_tests;
+#[cfg(test)]
 mod tests;
 
 pub(crate) fn block<F: std::future::Future>(work: F) -> F::Output {

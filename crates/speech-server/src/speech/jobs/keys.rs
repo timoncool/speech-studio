@@ -1,50 +1,146 @@
+type BlockKeys = std::collections::HashMap<String, (String, String)>;
+
+struct KeyBatch<'a> {
+    paths: &'a SpeechPaths,
+    project: &'a SpeechProject,
+    compiled: std::sync::Arc<crate::text::pron_dict::Compiled>,
+    stress_model: std::cell::OnceCell<Option<String>>,
+    limit: f64,
+    tags: BTreeMap<(String, Option<String>), String>,
+    engines: BTreeMap<String, String>,
+}
+
+impl<'a> KeyBatch<'a> {
+    fn new(paths: &'a SpeechPaths, project: &'a SpeechProject) -> Result<Self, String> {
+        let compiled = crate::text::pron_dict::compiled_with_global(&paths.repo_root, &project.dictionary)?;
+        Ok(Self {
+            paths,
+            project,
+            compiled,
+            stress_model: std::cell::OnceCell::new(),
+            limit: ref_limit(&paths.models_root),
+            tags: BTreeMap::new(),
+            engines: BTreeMap::new(),
+        })
+    }
+
+    fn key(&mut self, b: &Block, cache: Option<(&BlockKeys, &mut BlockKeys)>) -> String {
+        let (p, project) = (self.paths, self.project);
+        let voice = project.voice_of(b);
+        let own = project.engine_of(b);
+        let engine = self.engines.entry(own.to_string()).or_insert_with(|| engine_tag(p, project, own));
+        let tag = self.tags.entry((own.to_string(), voice.clone())).or_insert_with(|| match preset_of(own, voice.as_deref()) {
+            Some(preset) => format!("preset:{preset}"),
+            None => crate::speech::voice_tag(&p.voices_dir, voice.as_deref()),
+        });
+        let stress = sp::stress_applies(project, b, &b.text);
+        let opts = prep_opts(p, project, project.lang_of(b), own, voice.as_deref(), &[], stress);
+        let model = if opts.uses_stress_model(&b.text) {
+            self.stress_model.get_or_init(|| {
+                let model = crate::engines::stress::omograph_model(&p.models_root);
+                // RUAccent names tiny2 even when neither model is installed.
+                if model == "tiny2" {
+                    let tiny = p.models_root.join("ruaccent/nn/nn_omograph/tiny2");
+                    if !tiny.join("model.onnx").is_file() || !tiny.join("tokenizer.json").is_file() {
+                        return None;
+                    }
+                }
+                Some(model)
+            }).as_deref()
+        } else {
+            None
+        };
+        let compute = || {
+            let mut prep = preparation::fingerprint_compiled(&b.text, &opts, model, &self.compiled);
+            let adapter = adapter_revision(own);
+            if !adapter.is_empty() {
+                prep.push('|');
+                prep.push_str(adapter);
+            }
+            if own == crate::engines::models::DRAMA_TTS && drama_speech_changed(&b.text, &opts, &self.compiled) {
+                prep.push_str("|drama3-spoken-parentheses");
+            }
+            sp::synth_key(project, b, tag, engine, self.limit, &prep)
+        };
+        let Some((known, stored)) = cache else { return compute() };
+        // synth_key trims text, while anchored dictionary rules see the original whitespace.
+        let base = sp::synth_key(project, b, tag, engine, self.limit, "");
+        let inputs = format!("{base}\u{1f}{own:?}\u{1f}{voice:?}\u{1f}{model:?}\u{1f}{}", b.text);
+        let key = match known.get(&b.id) {
+            Some((before, key)) if *before == inputs => key.clone(),
+            _ => compute(),
+        };
+        stored.insert(b.id.clone(), (inputs, key.clone()));
+        key
+    }
+}
+
+fn drama_speech_changed(text: &str, opts: &preparation::Opts, compiled: &crate::text::pron_dict::Compiled) -> bool {
+    fn parentheticals(text: &str) -> impl Iterator<Item = &str> {
+        static PAIRS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"\(([^()（）]+)\)|（([^()（）]+)）").expect("paired Drama parentheses")
+        });
+        PAIRS.captures_iter(text).map(|pair| {
+            let (_, [words]) = pair.extract();
+            words
+        })
+    }
+
+    let mut rules = opts.rules();
+    let draft = crate::text::prep::prepare_compiled(text, &rules, compiled);
+    let normalized = draft.prepared.steps.iter().any(|step| step.layer == "normalizer");
+    let spoken = draft.finish(speech_engines::prepare::adapter(opts.engine)).engine_text;
+    if !spoken.contains(['(', '（']) {
+        return false;
+    }
+
+    // The old rule removed at most 60 characters, but letters introduced by spelling
+    // out a number did not turn it into a remark. Compare each surviving pair separately.
+    let original = normalized.then(|| {
+        rules.normalize = false;
+        crate::text::prep::prepare_compiled(text, &rules, compiled)
+            .finish(speech_engines::prepare::adapter(opts.engine))
+            .engine_text
+    });
+    let authored = original.as_deref().unwrap_or(&spoken);
+    let mut pairs = parentheticals(&spoken).zip(parentheticals(authored));
+    pairs.any(|(now, before)| now.chars().count() <= 60 && before.chars().any(char::is_alphabetic))
+}
+
+pub(crate) fn keys_checked(p: &SpeechPaths, project: &SpeechProject) -> Result<BTreeMap<String, String>, String> {
+    let mut batch = KeyBatch::new(p, project)?;
+    Ok(project.blocks().map(|b| (b.id.clone(), batch.key(b, None))).collect())
+}
+
+fn invalid_key(b: &Block) -> String {
+    let mut marker = String::from("!dictionary-error");
+    while b.takes.iter().any(|take| take.key == marker) {
+        marker.push('!');
+    }
+    marker
+}
+
+fn invalid_keys(project: &SpeechProject) -> BTreeMap<String, String> {
+    eprintln!("speech: synthesis keys unavailable: dictionary read or validation failed");
+    project.blocks().map(|b| (b.id.clone(), invalid_key(b))).collect()
+}
+
 /// Ключи синтеза всех блоков проекта при нынешних голосах и настройках.
 pub fn keys(p: &SpeechPaths, project: &SpeechProject) -> BTreeMap<String, String> {
-    let limit = ref_limit(&p.models_root);
-    let entries = dictionary(p, project);
-    let mut tags: BTreeMap<(String, Option<String>), String> = BTreeMap::new();
-    let mut engines: BTreeMap<String, String> = BTreeMap::new();
-    project
-        .blocks()
-        .map(|b| {
-            let voice = project.voice_of(b);
-            let own = project.engine_of(b);
-            let engine = engines.entry(own.to_string()).or_insert_with(|| engine_tag(p, project, own)).clone();
-            let tag = tags
-                .entry((own.to_string(), voice.clone()))
-                .or_insert_with(|| match preset_of(own, voice.as_deref()) {
-                    Some(preset) => format!("preset:{preset}"),
-                    None => crate::speech::voice_tag(&p.voices_dir, voice.as_deref()),
-                })
-                .clone();
-            let prep = preparation::fingerprint(&b.text, &prep_opts(p, project, project.lang_of(b), own, voice.as_deref(), &entries, sp::stress_applies(project, b, &b.text)));
-            // движок дообрабатывает фразу адаптером после подготовки: ревизия адаптера тоже меняет звук
-            let adapter = adapter_revision(own);
-            let prep = if adapter.is_empty() { prep } else { format!("{prep}|{adapter}") };
-            (b.id.clone(), sp::synth_key(project, b, &tag, &engine, limit, &prep))
-        })
-        .collect()
+    keys_checked(p, project).unwrap_or_else(|_| invalid_keys(project))
 }
 
 /// The synthesis key this block would have if its text were `text`, everything else of the project kept as it is. A
 /// fragment or an imported recording is written keyed for the corrected text before the block holds that text, so a
 /// failed write cannot leave a corrected script beside a take of the old one.
 pub(crate) fn key_for_text(p: &SpeechPaths, project: &SpeechProject, b: &Block, text: &str) -> String {
+    let Ok(mut batch) = KeyBatch::new(p, project) else {
+        eprintln!("speech: synthesis key unavailable: dictionary read or validation failed");
+        return invalid_key(b);
+    };
     let mut probe = b.clone();
     probe.text = text.to_string();
-    let limit = ref_limit(&p.models_root);
-    let entries = dictionary(p, project);
-    let voice = project.voice_of(&probe);
-    let own = project.engine_of(&probe);
-    let engine = engine_tag(p, project, own);
-    let tag = match preset_of(own, voice.as_deref()) {
-        Some(preset) => format!("preset:{preset}"),
-        None => crate::speech::voice_tag(&p.voices_dir, voice.as_deref()),
-    };
-    let prep = preparation::fingerprint(&probe.text, &prep_opts(p, project, project.lang_of(&probe), own, voice.as_deref(), &entries, sp::stress_applies(project, &probe, &probe.text)));
-    let adapter = adapter_revision(own);
-    let prep = if adapter.is_empty() { prep } else { format!("{prep}|{adapter}") };
-    sp::synth_key(project, &probe, &tag, &engine, limit, &prep)
+    batch.key(&probe, None)
 }
 
 /// Ревизия того, что движок делает с фразой после подготовки: адаптер снимает разметку, которой движок не понимает.
@@ -61,7 +157,7 @@ fn adapter_revision(engine: &str) -> &'static str {
 struct KeyCache {
     settings: String,
     entries: String,
-    blocks: std::collections::HashMap<String, (String, String)>,
+    blocks: BlockKeys,
 }
 
 /// How many projects keep their keys: the window walks a handful of books in a row.
@@ -75,6 +171,7 @@ fn keys_cache() -> &'static std::sync::Mutex<Vec<(String, KeyCache)>> {
 /// Keeps the answer just read and forgets the one read longest ago. The newest answer must stay: a fifth project that
 /// pushed itself out at once would walk all its blocks on every read again.
 fn remember_keys(cache: &mut Vec<(String, KeyCache)>, id: String, entry: KeyCache) {
+    cache.retain(|(key, _)| *key != id);
     cache.push((id, entry));
     while cache.len() > KEYS_CACHE_PROJECTS {
         cache.remove(0);
@@ -89,57 +186,281 @@ pub fn keys_cached(p: &SpeechPaths, project: &SpeechProject) -> BTreeMap<String,
     if project.settings.continuation {
         return keys(p, project);
     }
-    let limit = ref_limit(&p.models_root);
-    let entries = dictionary(p, project);
-    let selection = serde_json::to_string(&crate::engines::models::load_selection(&p.models_root)).unwrap_or_default();
-    // RUAccent picks tiny2 or big_poetry by what is installed, not by active.json: that choice is in the preparation
-    // fingerprint of a Russian block, so a download or a removal has to invalidate the cached keys too.
-    let stress_model = crate::engines::stress::omograph_model(&p.models_root);
-    let settings_sig = format!("{selection}\u{1f}{stress_model}\u{1f}{}", serde_json::to_string(&project.settings).unwrap_or_default());
-    let entries_sig = serde_json::to_string(&entries).unwrap_or_default();
+    let Ok(mut batch) = KeyBatch::new(p, project) else { return invalid_keys(project) };
+    let selection = crate::engines::models::load_selection(&p.models_root);
+    let settings_sig = serde_json::to_string(&(selection, &project.settings)).expect("serializable synthesis settings");
+    let entries_sig = batch.compiled.content_key().to_string();
     let id = format!("{}|{}|{}|{}", p.workspace.display(), project.kind, project.created, project.name);
-    let mut cache = keys_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let known = cache
-        .iter()
-        .position(|(key, _)| *key == id)
-        .map(|at| cache.remove(at))
+    let previous = {
+        let mut cache = keys_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        cache.iter().position(|(key, _)| *key == id).map(|at| cache.remove(at))
+    };
+    let known = previous
         .filter(|(_, entry)| entry.settings == settings_sig && entry.entries == entries_sig)
         .map(|(_, entry)| entry.blocks)
         .unwrap_or_default();
-    let mut tags: BTreeMap<(String, Option<String>), String> = BTreeMap::new();
-    let mut engines: BTreeMap<String, String> = BTreeMap::new();
     let mut out = BTreeMap::new();
-    let mut stored = std::collections::HashMap::with_capacity(project.blocks().count());
+    let mut stored = BlockKeys::with_capacity(project.blocks().count());
     for b in project.blocks() {
-        let voice = project.voice_of(b);
-        let own = project.engine_of(b);
-        let engine = engines.entry(own.to_string()).or_insert_with(|| engine_tag(p, project, own)).clone();
-        let tag = tags
-            .entry((own.to_string(), voice.clone()))
-            .or_insert_with(|| match preset_of(own, voice.as_deref()) {
-                Some(preset) => format!("preset:{preset}"),
-                None => crate::speech::voice_tag(&p.voices_dir, voice.as_deref()),
-            })
-            .clone();
-        // The key without what preparation adds: cheap, and it says whether the block's sound inputs changed at all.
-        // The raw text joins it: preparation matches the dictionary rules against the untrimmed text, so a leading space
-        // can change what is spoken while the trimmed text the key hashes stays the same.
-        let inputs = format!("{}\u{1f}{}", sp::synth_key(project, b, &tag, &engine, limit, ""), b.text);
-        let key = match known.get(&b.id) {
-            Some((before, key)) if *before == inputs => key.clone(),
-            _ => {
-                let prep = preparation::fingerprint(&b.text, &prep_opts(p, project, project.lang_of(b), own, voice.as_deref(), &entries, sp::stress_applies(project, b, &b.text)));
-                // движок дообрабатывает фразу адаптером после подготовки: ревизия адаптера тоже меняет звук
-                let adapter = adapter_revision(own);
-                let prep = if adapter.is_empty() { prep } else { format!("{prep}|{adapter}") };
-                sp::synth_key(project, b, &tag, &engine, limit, &prep)
-            }
-        };
-        stored.insert(b.id.clone(), (inputs, key.clone()));
-        out.insert(b.id.clone(), key);
+        out.insert(b.id.clone(), batch.key(b, Some((&known, &mut stored))));
     }
+    let mut cache = keys_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     remember_keys(&mut cache, id, KeyCache { settings: settings_sig, entries: entries_sig, blocks: stored });
     out
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+    use crate::text::{prep, pron_dict::{self, Entry}};
+    use std::fs;
+
+    fn paths(root: &Path) -> SpeechPaths {
+        SpeechPaths {
+            repo_root: root.into(),
+            workspace: root.join("workspace"),
+            voices_dir: root.join("voices"),
+            models_root: root.join("models"),
+        }
+    }
+
+    fn rule(id: &str, find: &str, say: &str) -> Entry {
+        Entry { id: id.into(), find: find.into(), say: say.into(), ..Default::default() }
+    }
+
+    fn checked(p: &SpeechPaths, project: &SpeechProject) -> BTreeMap<String, String> {
+        let all = keys_checked(p, project).unwrap();
+        assert_eq!(all.len(), project.blocks().count());
+        assert_eq!(keys(p, project), all);
+        assert_eq!(keys_cached(p, project), all);
+        for b in project.blocks() {
+            let key = &all[&b.id];
+            assert_eq!(key.len(), 20);
+            assert!(key.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')));
+            assert_eq!(&key_for_text(p, project, b, &b.text), key);
+        }
+        all
+    }
+
+    fn reference(p: &SpeechPaths, project: &SpeechProject, b: &Block, fingerprint: &str) -> String {
+        let voice = crate::speech::voice_tag(&p.voices_dir, project.voice_of(b).as_deref());
+        let engine = engine_tag(p, project, project.engine_of(b));
+        sp::synth_key(project, b, &voice, &engine, ref_limit(&p.models_root), fingerprint)
+    }
+
+    fn checked_plain(p: &SpeechPaths, project: &SpeechProject, entries: &[Entry]) -> BTreeMap<String, String> {
+        assert!(!project.settings.auto_stress);
+        let all = checked(p, project);
+        for b in project.blocks() {
+            let voice = project.voice_of(b);
+            let opts = prep_opts(p, project, project.lang_of(b), project.engine_of(b), voice.as_deref(), entries, false);
+            let fingerprint = prep::fingerprint(&b.text, &opts.rules(), None);
+            assert_eq!(all[&b.id], reference(p, project, b, &fingerprint));
+        }
+        all
+    }
+
+    #[test]
+    fn first_changes_only_the_matching_paragraph_with_a_valid_dictionary() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let mut project = sp::from_text("t", "First paragraph.\n\nSecond paragraph.", "Narrator");
+        project.settings.auto_stress = false;
+        let before = checked_plain(&p, &project, &[]);
+        project.dictionary.push(rule("first", "First", "First!"));
+        let after = checked_plain(&p, &project, &project.dictionary);
+        let blocks = &project.chapters[0].blocks;
+        assert_ne!(before[&blocks[0].id], after[&blocks[0].id]);
+        assert_eq!(before[&blocks[1].id], after[&blocks[1].id]);
+        assert_eq!(checked_plain(&p, &project.clone(), &project.dictionary), after);
+    }
+
+    #[test]
+    fn leading_space_in_a_correction_breaks_the_anchor_only_for_that_block() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let mut project = sp::from_text("t", "cot\n\nOther.", "Narrator");
+        project.settings.auto_stress = false;
+        project.dictionary.push(Entry { kind: "regex".into(), ..rule("cot", "^cot$", "cat") });
+        let before = checked_plain(&p, &project, &project.dictionary);
+        let corrected = key_for_text(&p, &project, &project.chapters[0].blocks[0], " cot");
+        project.chapters[0].blocks[0].text = " cot".into();
+        let after = checked_plain(&p, &project, &project.dictionary);
+        let blocks = &project.chapters[0].blocks;
+        assert_eq!(corrected, after[&blocks[0].id]);
+        assert_eq!(corrected, reference(&p, &project, &blocks[0], ""));
+        assert_ne!(before[&blocks[0].id], corrected);
+        assert_eq!(before[&blocks[1].id], after[&blocks[1].id]);
+    }
+
+    #[test]
+    fn one_snapshot_keeps_unicode_matches_and_project_priority_until_the_next_batch() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let mut project = sp::from_text("t", "α\u{345}\n\nα\u{345}\n\nOther.", "Narrator");
+        project.settings.auto_stress = false;
+        project.dictionary = vec![rule("same", "αι", "first"), rule("second", "αι", "second")];
+        let mut global = rule("same", "αι", "one");
+        let path = pron_dict::global_path(&p.repo_root);
+        pron_dict::save_global(&p.repo_root, std::slice::from_ref(&global)).unwrap();
+        let original_len = fs::metadata(&path).unwrap().len();
+        let before = checked_plain(&p, &project, &dictionary(&p, &project));
+        let blocks = &project.chapters[0].blocks;
+        let mut batch = KeyBatch::new(&p, &project).unwrap();
+        let opts = prep_opts(&p, &project, "auto", "higgs", None, &[], false);
+        assert_eq!(prep::prepare_compiled(&blocks[0].text, &opts.rules(), &batch.compiled).prepared.text, "first");
+        assert_eq!(batch.key(&blocks[0], None), before[&blocks[0].id]);
+        global.say = "two".into();
+        pron_dict::save_global(&p.repo_root, &[global]).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().len(), original_len);
+        assert_eq!(batch.key(&blocks[1], None), before[&blocks[1].id]);
+        let changed = checked_plain(&p, &project, &dictionary(&p, &project));
+        assert_ne!(changed[&blocks[1].id], before[&blocks[1].id]);
+        assert_eq!(changed[&blocks[2].id], before[&blocks[2].id]);
+        project.dictionary.swap(0, 1);
+        let reordered = checked_plain(&p, &project, &dictionary(&p, &project));
+        assert_ne!(reordered[&blocks[0].id], changed[&blocks[0].id]);
+        assert_eq!(reordered[&blocks[2].id], changed[&blocks[2].id]);
+    }
+
+    #[test]
+    fn a_bad_dictionary_cannot_return_a_cached_or_ready_take_and_recovers_in_place() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let mut project = sp::from_text("t", "cat\n\nOther.", "Narrator");
+        project.settings.auto_stress = false;
+        pron_dict::save_global(&p.repo_root, &[rule("cat", "cat", "one")]).unwrap();
+        let before = checked(&p, &project);
+        for b in &mut project.chapters[0].blocks {
+            b.takes.push(Take { n: 1, key: before[&b.id].clone(), ..Default::default() });
+            b.takes.push(Take { n: 2, ..Default::default() });
+            b.active = Some(1);
+        }
+        let path = pron_dict::global_path(&p.repo_root);
+        fs::write(&path, "{").unwrap();
+        assert!(keys_checked(&p, &project).unwrap_err().contains(&path.display().to_string()));
+        let failed = keys_cached(&p, &project);
+        for b in &mut project.chapters[0].blocks {
+            assert_eq!(sp::status(b, &failed[&b.id]), "stale");
+            b.takes.push(Take { n: 3, key: failed[&b.id].clone(), ..Default::default() });
+            b.active = Some(3);
+        }
+        let direct = keys(&p, &project);
+        let cached = keys_cached(&p, &project);
+        for b in project.blocks() {
+            for marker in [&direct[&b.id], &cached[&b.id], &key_for_text(&p, &project, b, "corrected")] {
+                assert!(!marker.is_empty() && !marker.bytes().all(|byte| byte.is_ascii_hexdigit()));
+                assert!(b.takes.iter().all(|take| &take.key != marker));
+                assert_eq!(sp::status_for(&project, b, marker), "stale");
+            }
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{");
+        assert!(!p.workspace.exists());
+        let repaired = rule("cat", "cat", "two");
+        pron_dict::save_global(&p.repo_root, std::slice::from_ref(&repaired)).unwrap();
+        let after = checked_plain(&p, &project, &[repaired]);
+        let blocks = &project.chapters[0].blocks;
+        assert_ne!(before[&blocks[0].id], after[&blocks[0].id]);
+        assert_eq!(before[&blocks[1].id], after[&blocks[1].id]);
+        project.dictionary.push(rule("", "cat", "invalid"));
+        assert!(keys_checked(&p, &project).is_err());
+        assert_ne!(keys_cached(&p, &project), after);
+    }
+
+    #[test]
+    fn only_a_russian_stress_reader_follows_complete_model_pairs() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let mut project = sp::from_text("t", "Замок.\n\nЗамок.\n\nЗамок.\n\nЗамок.", "Narrator");
+        project.settings.engine = crate::engines::qwen_tts::ENGINE_STRESS.into();
+        project.chapters[0].blocks[1].engine = Some(crate::engines::qwen_tts::ENGINE.into());
+        project.chapters[0].blocks[2].lang = "en".into();
+        project.chapters[0].blocks[3].engine = Some(crate::engines::models::DRAMA_TTS.into());
+        let mut off = project.clone();
+        off.settings.auto_stress = false;
+        let disabled = checked(&p, &off);
+        let missing = checked(&p, &project);
+        let blocks = &project.chapters[0].blocks;
+        assert_ne!(missing[&blocks[1].id], disabled[&blocks[1].id], "base auto-stress flag");
+        assert_eq!(missing[&blocks[2].id], disabled[&blocks[2].id]);
+        let models = p.models_root.join("ruaccent/nn/nn_omograph");
+        let tiny = models.join("tiny2");
+        let big = models.join("big_poetry");
+        fs::create_dir_all(&tiny).unwrap();
+        fs::write(tiny.join("model.onnx"), b"").unwrap();
+        assert_eq!(checked(&p, &project), missing);
+        let mut batch = KeyBatch::new(&p, &project).unwrap();
+        assert_eq!(batch.key(&blocks[0], None), missing[&blocks[0].id]);
+        fs::write(tiny.join("tokenizer.json"), b"").unwrap();
+        assert_eq!(batch.key(&blocks[0], None), missing[&blocks[0].id]);
+        let small = checked(&p, &project);
+        fs::create_dir_all(&big).unwrap();
+        fs::write(big.join("tokenizer.json"), b"").unwrap();
+        assert_eq!(checked(&p, &project), small);
+        fs::write(big.join("model.onnx"), b"").unwrap();
+        let large = checked(&p, &project);
+        assert_eq!(checked(&p, &off), disabled);
+        assert_ne!(small[&blocks[0].id], missing[&blocks[0].id]);
+        assert_ne!(large[&blocks[0].id], small[&blocks[0].id]);
+        for b in &blocks[1..] {
+            assert_eq!(small[&b.id], missing[&b.id]);
+            assert_eq!(large[&b.id], missing[&b.id]);
+        }
+        fs::remove_file(big.join("tokenizer.json")).unwrap();
+        assert_eq!(checked(&p, &project), small);
+        fs::remove_file(tiny.join("model.onnx")).unwrap();
+        assert_eq!(checked(&p, &project), missing);
+    }
+
+    #[test]
+    fn drama_keeps_the_remark_revision_except_where_words_are_now_spoken() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let mut project = sp::from_text("t", "До и после.\n\nДо (тихо) и после.\n\nДо (громкий голос) и после.", "Narrator");
+        project.settings.engine = crate::engines::models::DRAMA_TTS.into();
+        project.settings.auto_stress = false;
+        let all = checked(&p, &project);
+        for (index, b) in project.blocks().enumerate() {
+            let previous = reference(&p, &project, b, "|drama3-remark-v1");
+            assert_ne!(all[&b.id], reference(&p, &project, b, ""));
+            assert_eq!(all[&b.id] != previous, index == 2);
+        }
+    }
+
+    #[test]
+    fn drama_preserves_already_spoken_numbers_and_long_parentheticals() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let engine = crate::engines::models::DRAMA_TTS;
+        let mut project = sp::from_text("t", "Текст.", "Narrator");
+        project.settings.engine = engine.into();
+        project.settings.auto_stress = false;
+        project.settings.lang = "ru".into();
+        let sixty = "слово ".repeat(9) + "голоса";
+        assert_eq!(sixty.chars().count(), 60);
+        for (text, changed) in [
+            ("В 2020 (2020) году.".to_string(), false),
+            ("В 2020 （2020） году.".to_string(), false),
+            ("В (2020) году (тихо) сказал.".to_string(), false),
+            (format!("До ({sixty}а) и после."), false),
+            (format!("До （{sixty}а） и после."), false),
+            (format!("До ({sixty}) и после."), true),
+            ("До （громкий голос） и после.".to_string(), true),
+            ("В (2020) году (громкий голос) сказал.".to_string(), true),
+            ("До (громкий голос 2020) и после.".to_string(), true),
+        ] {
+            project.chapters[0].blocks[0].text = text;
+            for normalize in [false, true] {
+                project.settings.normalize = normalize;
+                let b = &project.chapters[0].blocks[0];
+                let opts = prep_opts(&p, &project, "ru", engine, None, &[], false);
+                let fingerprint = prep::fingerprint(&b.text, &opts.rules(), None);
+                let previous = reference(&p, &project, b, &format!("{fingerprint}|drama3-remark-v1"));
+                let current = checked(&p, &project);
+                assert_eq!(current[&b.id] != previous, changed, "{} normalize={normalize}", b.text);
+            }
+        }
+    }
 }
 
 /// Renames a library voice (`rename` moves its files) and the Speech projects that speak with it follow: they name
