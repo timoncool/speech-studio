@@ -17,6 +17,7 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Voice selection.** Each block shows which voice or reference the selected engine will use. Language and transcript warnings leave the saved choice intact. Use the arrow keys to switch variants.
 - **Show exported files.** Speech Studio now reports when the file manager cannot start and refuses to reveal links outside the export folder.
 - **Assistant.** Choose between a connected agent, your own model server and OpenRouter. Server model selection is separate from the director. Chats stay with their recipient, and failed model lists can be retried without sending a message.
 - **Model storage.** Installation, repair and removal now use the selected library consistently, even when it is on a different drive. Removing an archive preserves unrelated files next to it.

@@ -1,0 +1,50 @@
+{
+  "en": {
+    "speech": {
+      "blockRefPriority": "The block’s own reference takes priority over the selected library voice and its variants.",
+      "blockRefInactive": "The block’s reference is saved but not used with this selection.",
+      "voiceLanguageMismatch": "The block language is {{lang}}, but the voice language is {{voiceLang}}. You can keep this voice.",
+      "voiceTranscriptRequired": "This engine needs a transcript of the reference. None is available yet."
+    }
+  },
+  "ru": {
+    "speech": {
+      "blockRefPriority": "Вместо выбранного голоса библиотеки и его вариантов используется образец блока.",
+      "blockRefInactive": "Образец блока сохранён, но при таком выборе не используется.",
+      "voiceLanguageMismatch": "Язык блока — {{lang}}, а язык голоса — {{voiceLang}}. Можно оставить этот голос.",
+      "voiceTranscriptRequired": "Движку нужен текст образца. Расшифровки пока нет."
+    }
+  },
+  "zh": {
+    "speech": {
+      "blockRefPriority": "此文本块优先使用自己的参考音频，而不是所选的语音库音色或其变体。",
+      "blockRefInactive": "此文本块的参考音频已保存，但当前选择不会使用它。",
+      "voiceLanguageMismatch": "文本块的语言为 {{lang}}，音色的语言为 {{voiceLang}}。你可以继续使用此音色。",
+      "voiceTranscriptRequired": "此引擎需要参考音频的转写文本，目前还没有。"
+    }
+  },
+  "es": {
+    "speech": {
+      "blockRefPriority": "La muestra del bloque tiene prioridad sobre la voz elegida de la biblioteca y sus variantes.",
+      "blockRefInactive": "La muestra del bloque se conserva, pero no se usa con esta selección.",
+      "voiceLanguageMismatch": "El idioma del bloque es {{lang}} y el de la voz es {{voiceLang}}. Puedes conservar esta voz.",
+      "voiceTranscriptRequired": "Este motor necesita la transcripción de la muestra. Aún no está disponible."
+    }
+  },
+  "pt": {
+    "speech": {
+      "blockRefPriority": "A amostra do bloco tem prioridade sobre a voz selecionada na biblioteca e suas variantes.",
+      "blockRefInactive": "A amostra do bloco está salva, mas não é usada com esta seleção.",
+      "voiceLanguageMismatch": "O idioma do bloco é {{lang}} e o da voz é {{voiceLang}}. Você pode manter esta voz.",
+      "voiceTranscriptRequired": "Este mecanismo precisa da transcrição da amostra. Ela ainda não está disponível."
+    }
+  },
+  "fr": {
+    "speech": {
+      "blockRefPriority": "L’échantillon du bloc a priorité sur la voix choisie dans la bibliothèque et ses variantes.",
+      "blockRefInactive": "L’échantillon du bloc est conservé, mais il n’est pas utilisé avec cette sélection.",
+      "voiceLanguageMismatch": "La langue du bloc est {{lang}} et celle de la voix est {{voiceLang}}. Vous pouvez garder cette voix.",
+      "voiceTranscriptRequired": "Ce moteur nécessite la transcription de l’échantillon. Elle n’est pas encore disponible."
+    }
+  }
+}

@@ -9,6 +9,7 @@ import { RowHold, useRowRetention } from "../../lib/rowRetention";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import VoicePicker from "./VoicePicker";
+import type { VariantChoices } from "./VoiceVariants";
 import OwnParams from "./OwnParams";
 import { LANG_CHOICES } from "./langs";
 import EngineSelect from "./EngineSelect";
@@ -251,7 +252,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
   /** The sampling the block gets from its speaker or the project when it has none of its own. */
   inheritedParams: SpeechParams;
   /** The character's variants this block can speak with: its base voice, the voice it gets from its speaker, and each variant. */
-  variants: { base: string; inherited: string | null; list: { name: string; variant: string }[] } | null;
+  variants: VariantChoices | null;
   tint: string;
   a: BlockActions;
 }) {
@@ -302,6 +303,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
     else insertTag(tag, "inline");
   };
   const caps = useEngines()?.find((e) => e.id === engine);
+  const lang = block.lang || projectLang;
   const shown: BlockState | "rendering" = rendering ? "rendering" : state;
   const icon = "p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-30";
   // Focusing the row can move an open side panel here before click. Keep the focused button mounted.
@@ -329,12 +331,11 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         </div>
       )}
       <div className="grid gap-2 @md:grid-cols-2 @2xl:grid-cols-4">
-        <label className="text-[11px] text-[var(--color-muted)]">{t("speech.blockVoice")}
-          <VoicePicker engine={engine} value={block.voice} onChange={(v) => a.patch({ voice: v })} inherit={t("speech.voiceAsCast")} label={t("speech.blockVoice")}
-            className="mt-1 w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]" />
-        </label>
+        <VoicePicker engine={engine} value={block.voice} onChange={(v) => a.patch({ voice: v })} inherit={t("speech.voiceAsCast")} label={t("speech.blockVoice")}
+          block={{ voice, lang, ownRef: block.own_ref, variants }}
+          className="mt-1 w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]" />
         <label className="text-[11px] text-[var(--color-muted)]">{t("speech.blockEngine")}
-          <EngineSelect value={block.engine ?? null} projectEngine={projectEngine} inheritEngine={speakerEngine ?? projectEngine} voice={voice} lang={block.lang || projectLang} onChange={(e, v) => a.patch(v === undefined ? { engine: e } : { engine: e, voice: v })}
+          <EngineSelect value={block.engine ?? null} projectEngine={projectEngine} inheritEngine={speakerEngine ?? projectEngine} voice={voice} lang={lang} onChange={(engine) => a.patch({ engine })}
             inherit={speakerEngine ? t("speech.engineAsSpeaker") : t("speech.engineAsProject")} label={t("speech.blockEngine")}
             className="mt-1 w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]" />
         </label>
@@ -342,7 +343,8 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
           <select value={block.lang ?? ""} onChange={(e) => a.patch({ lang: e.target.value })} aria-label={t("speech.blockLang")}
             className="mt-1 w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]">
             <option value="">{t("speech.blockLangProject")}</option>
-            {LANG_CHOICES.filter((l) => l !== "auto").map((l) => <option key={l} value={l}>{l.toUpperCase()}</option>)}
+            {block.lang && !LANG_CHOICES.some((l) => l === block.lang) && <option value={block.lang}>{block.lang.toUpperCase()}</option>}
+            {LANG_CHOICES.map((l) => <option key={l} value={l}>{l === "auto" ? t("speech.langAuto") : l.toUpperCase()}</option>)}
           </select>
         </label>
         <label className="text-[11px] text-[var(--color-muted)]">{t("speech.voiceFx")} <Hint text={t("hint.voiceFx")} />
@@ -369,18 +371,6 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
               className={`p-1 rounded-md ${block.pinned != null && block.pinned === block.active ? "text-[var(--color-accent)]" : "text-[var(--color-muted)]"} hover:text-[var(--color-text)] disabled:opacity-30`} {...named(t("speech.pinTake"))}><Pin size={13} /></button>
           </div>
         </label>
-        {variants && (
-          <div role="radiogroup" aria-label={t("speech.voiceVariant")} className="col-span-full flex flex-wrap items-center gap-1 text-[11px]">
-            <span className="text-[var(--color-muted)] mr-1">{t("speech.voiceVariant")} <Hint text={t("hint.voiceVariant")} /></span>
-            {[{ name: variants.base, variant: t("speech.variantBase") }, ...variants.list].map((v) => {
-              const on = voice === v.name;
-              return (
-                <button key={v.name} role="radio" aria-checked={on} onClick={() => a.patch({ voice: v.name === variants.inherited ? null : v.name })}
-                  className={`px-2 py-0.5 rounded-md border ${on ? "border-[var(--color-accent)] text-[var(--color-text)]" : "border-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}>{v.variant}</button>
-              );
-            })}
-          </div>
-        )}
         {!simple && (
           <div className="col-span-full">
             <OwnParams engine={engine} value={block.params} inherited={inheritedParams} label={t("speech.ownParamsBlock")} onChange={(v) => a.patch({ params: v })} />
