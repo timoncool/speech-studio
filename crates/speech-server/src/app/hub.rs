@@ -1,12 +1,17 @@
 //! Studio Hub in Speech Studio: independent opt-ins for anonymous statistics and external news.
 
 mod privacy;
+#[cfg(test)]
+mod notice_tests;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use axum::extract::Json;
-use axum::http::StatusCode;
+use axum::body::{to_bytes, Body};
+use axum::extract::{Json, Request};
+use axum::http::{header, Method, StatusCode};
+use axum::middleware::{from_fn, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use serde_json::{json, Value};
@@ -16,6 +21,7 @@ use crate::jobs::{JobCompletion, JobKind, JobStatus};
 
 type StudioHub = privacy::Controller<studio_hub_client::Hub>;
 static HUB: OnceLock<Option<Arc<StudioHub>>> = OnceLock::new();
+static BUSY: AtomicBool = AtomicBool::new(false);
 
 fn controller() -> Option<&'static Arc<StudioHub>> {
     HUB.get().and_then(Option::as_ref)
@@ -87,6 +93,11 @@ pub fn start(repo_root: &Path, workspace: &Path) {
                     }
                 }
                 controller.start();
+                let activity = controller.clone();
+                crate::jobs::observe_activity(move |running| {
+                    activity.hub.task_running(running);
+                    publish_activity(running, crate::app::publish);
+                });
                 Some(controller)
             }
             Err(e) => {
@@ -119,7 +130,39 @@ pub fn track(router: axum::Router) -> axum::Router {
 /// The hub's routes for the window (`/v1/hub/*`) and the studio's own `POST /hub/report-problem`; none when the hub
 /// did not start.
 pub fn router<S: Clone + Send + Sync + 'static>() -> axum::Router<S> {
-    controller().map(|hub| hub.router().route("/hub/report-problem", post(report_problem))).unwrap_or_default()
+    controller().map(|hub| {
+        hub.router().layer(from_fn(with_activity)).route("/hub/report-problem", post(report_problem))
+    }).unwrap_or_default()
+}
+
+fn publish_activity(running: bool, publish: impl FnOnce(Value) -> bool) {
+    BUSY.store(running, Ordering::SeqCst);
+    publish(json!({ "changed": "jobs", "busy": running }));
+}
+
+async fn with_activity(request: Request, next: Next) -> Response {
+    let state = request.method() == Method::GET && request.uri().path() == "/v1/hub/state";
+    let response = next.run(request).await;
+    if !state || !response.status().is_success() {
+        return response;
+    }
+    let (mut parts, body) = response.into_parts();
+    parts.headers.remove(header::CONTENT_LENGTH);
+    let data = to_bytes(body, usize::MAX).await
+        .map_err(|error| error.to_string())
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Map<String, Value>>(&bytes).map_err(|error| error.to_string()));
+    let body = match data {
+        Ok(mut state) => {
+            state.insert("busy".into(), json!(BUSY.load(Ordering::SeqCst)));
+            Value::Object(state)
+        }
+        Err(error) => {
+            tracing::error!("Hub state: {error}");
+            parts.status = StatusCode::INTERNAL_SERVER_ERROR;
+            json!({ "error": "hub_invalid_state" })
+        }
+    };
+    Response::from_parts(parts, Body::from(body.to_string()))
 }
 
 /// The other programs of timoncool's on this computer and their data folders, to take models from.

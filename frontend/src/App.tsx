@@ -1,10 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { Loader2 } from "lucide-react";
 import { api, SELECTION_CHANGED } from "./lib/api";
 import { SETTINGS_CHANGED } from "./lib/mcpBridge";
 import { useStore } from "./store";
-import { hubChanged, showsNow, useHubState, type HubView } from "./lib/studioHub";
+import { showsNow, useHubState, type HubView } from "./lib/studioHub";
 import { HubBars } from "./components/HubBars";
 import HubPopup from "./components/HubPopup";
 import ServerOffline from "./components/ServerOffline";
@@ -17,7 +17,7 @@ import FirstRun from "./components/setup/FirstRun";
 import ListeningPage from "./components/listening/ListeningPage";
 import SpeechPage from "./components/speech/SpeechPage";
 import TalkPage from "./components/talk/TalkPage";
-import { aloudPlayback, useAloudPlayback } from "./lib/livePlayback";
+import { aloudPlayback, onLiveEvents, useAloudPlayback } from "./lib/livePlayback";
 import { serveTalkFeed } from "./lib/talkFeed";
 import { applyUiScale, scaleForKey, setUiScale, storedUiScale, UI_SCALE_EVENT } from "./lib/uiScale";
 
@@ -30,6 +30,7 @@ export default function App() {
   const setStage = useStore((s) => s.setStage);
   const hub = useHubState(i18n.language);
   useAloudPlayback();
+  const speaking = useSyncExternalStore(onLiveEvents, () => !!aloudPlayback()?.speaking);
   useEffect(serveTalkFeed, []);
   // The interface scale kept from the last session, and Ctrl with plus, minus, nought or the wheel to change it.
   useEffect(() => {
@@ -100,7 +101,7 @@ export default function App() {
   const overlay = useStore((s) => s.overlay);
   const progress = useStore((s) => s.progress);
   const view: HubView = overlay ?? (mode === "speech" ? "create" : "tools");
-  const busy = progress.pct != null || (!!progress.stage && !["", "done", "error"].includes(progress.stage));
+  const busy = !["done", "error", "cancelled"].includes(progress.stage) && (progress.pct != null || !!progress.stage);
   const ready = stage === "ready";
   const [elapsed, setElapsed] = useState(0);
   useEffect(() => {
@@ -111,12 +112,11 @@ export default function App() {
   }, [ready]);
   const [popupClosed, setPopupClosed] = useState<Set<string>>(() => new Set());
   // a popup waits while something is being made: a job, or the agent's turn said aloud
-  const popup = ready && hub && !busy && !aloudPlayback()?.speaking
+  const popup = ready && hub?.busy === false && !busy && !speaking
     ? hub.items.find((item) => item.kind === "popup" && !popupClosed.has(item.id) && showsNow(item, elapsed, view))
     : undefined;
   const closePopup = (id: string) => {
     setPopupClosed((previous) => new Set(previous).add(id));
-    hubChanged();
   };
   return (
     <div className="h-full flex flex-col">

@@ -17,7 +17,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, oneshot, Mutex};
 
@@ -233,6 +233,35 @@ pub(crate) struct JobCompletion {
 }
 
 type CompletionObserver = Arc<dyn Fn(&JobCompletion) + Send + Sync>;
+type ActivityObserver = Arc<dyn Fn(bool) + Send + Sync>;
+static ACTIVITY: OnceLock<ActivityObserver> = OnceLock::new();
+
+pub(crate) fn observe_activity(observer: impl Fn(bool) + Send + Sync + 'static) {
+    assert!(ACTIVITY.set(Arc::new(observer)).is_ok());
+}
+
+// One matched pair for a whole FIFO run, even if the worker exits or the running job is removed.
+struct Busy(ActivityObserver);
+
+impl Busy {
+    fn begin(observer: ActivityObserver) -> Self {
+        let busy = Self(observer);
+        busy.notify(true);
+        busy
+    }
+
+    fn notify(&self, running: bool) {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.0)(running))).is_err() {
+            tracing::error!(running, "job activity observer panicked");
+        }
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.notify(false);
+    }
+}
 
 fn notify_completion(observer: Option<&CompletionObserver>, completion: &JobCompletion) {
     let Some(observer) = observer else { return };
@@ -614,17 +643,20 @@ pub struct JobQueue {
 impl JobQueue {
     /// Создать очередь и запустить единственный воркер.
     pub fn new() -> Self {
-        Self::start(None)
+        Self::start(None, || None)
     }
 
     /// Observes work that ran, after its terminal event and before result delivery.
     /// Queued cancellations never reach the worker and do not notify this observer.
     /// Runs synchronously outside the queue lock; the worker continues when it returns.
     pub(crate) fn with_completion_observer(observer: impl Fn(&JobCompletion) + Send + Sync + 'static) -> Self {
-        Self::start(Some(Arc::new(observer)))
+        Self::start(Some(Arc::new(observer)), || ACTIVITY.get().cloned())
     }
 
-    fn start(observer: Option<CompletionObserver>) -> Self {
+    pub(crate) fn start(
+        observer: Option<CompletionObserver>,
+        activity: impl Fn() -> Option<ActivityObserver> + Send + 'static,
+    ) -> Self {
         dub_core::proc::set_hook(child_hook);
         dub_core::proc::set_carry(carry_current);
         let inner: Arc<Mutex<Inner>> = Arc::new(Mutex::new(Inner::default()));
@@ -632,6 +664,7 @@ impl JobQueue {
 
         let worker_inner = inner.clone();
         tokio::spawn(async move {
+            let mut busy = None;
             while let Some((job_id, fn_)) = submit_rx.recv().await {
                 let (ctl, kind) = {
                     let mut g = worker_inner.lock().await;
@@ -645,11 +678,20 @@ impl JobQueue {
                         }
                         _ => None, // отменена в очереди или удалена
                     };
-                    let Some(picked) = picked else { continue };
+                    let Some(picked) = picked else {
+                        if g.queue.is_empty() {
+                            drop(g);
+                            busy = None;
+                        }
+                        continue;
+                    };
                     g.running = Some(job_id.clone());
                     g.announce_positions();
                     picked
                 };
+                if busy.is_none() {
+                    busy = activity().map(Busy::begin);
+                }
                 ctl.store_running();
 
                 let ctl_p = ctl.clone();
@@ -725,6 +767,10 @@ impl JobQueue {
                 }
                 g.announce_positions();
                 g.prune();
+                if g.queue.is_empty() {
+                    drop(g);
+                    busy = None;
+                }
             }
         });
 

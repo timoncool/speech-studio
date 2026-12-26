@@ -1,7 +1,7 @@
 import { useCallback, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { X } from "lucide-react";
-import { HUB_GRADIENTS, HUB_TEXT, hubMediaUrl, hubText, openHubTarget, reportNotice, stackTheme, type HubButton, type HubItem } from "../lib/studioHub";
+import { HUB_GRADIENTS, HUB_TEXT, hubMediaUrl, hubText, openHubTarget, reportHubLink, reportNotice, stackTheme, type HubButton, type HubItem } from "../lib/studioHub";
 import { useEscapeLayer } from "../lib/escape";
 import { NewsBody } from "./WhatsNew";
 
@@ -35,7 +35,7 @@ export default function HubPopup({ item, onClose }: { item: HubItem; onClose: ()
       <div role="dialog" aria-modal="true" aria-labelledby={`hub-${item.id}`} className="w-[min(92vw,460px)] max-h-[86vh] overflow-y-auto rounded-xl glass-panel anim-pop"
         onClick={(e) => {
           e.stopPropagation();
-          if ((e.target as HTMLElement).closest("a")) reportNotice(item.id, "clicked", "link").catch((err: Error) => console.warn("[hub] popup link not recorded:", err.message));
+          reportHubLink(item.id, e.target);
         }}>
         <div className="flex items-center justify-between gap-3 px-5 py-3.5 rounded-t-xl" style={{ background: HUB_GRADIENTS[theme], color: HUB_TEXT[theme] }}>
           <h2 id={`hub-${item.id}`} className="text-[15px] font-semibold leading-snug">{content.title}</h2>

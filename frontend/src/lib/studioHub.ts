@@ -2,6 +2,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import i18next from "i18next";
 import { BASE } from "./api";
+import { JOBS_CHANGED, SETTINGS_CHANGED } from "./mcpBridge";
 import { openSettings } from "./settingsNav";
 
 /** Where an `open` button leads: the studio's news, settings, models or update screen. */
@@ -25,6 +26,7 @@ export interface HubItem {
 }
 export type HubTheme = "sunset" | "orchid" | "lime" | "graphite";
 export interface HubState {
+  busy: boolean;
   telemetry: { enabled: boolean; acknowledged: boolean; disabledByEnv: boolean; install: string | null };
   news: { enabled: boolean };
   privacyError: string | null;
@@ -47,14 +49,43 @@ export const hubChanged = (): void => { window.dispatchEvent(new Event(CHANGED))
 export const telemetryPreview = () => call<{ enabled: boolean; report: unknown }>("/v1/hub/telemetry/preview");
 export const resetInstall = () => call<unknown>("/v1/hub/telemetry/reset", { method: "POST" });
 export const refreshHub = async () => {
-  if (!state?.news.enabled) {
+  if (!state?.news.enabled || state.saving || state.failedChoice) {
     throw Object.assign(new Error(i18next.t("common.error")), { code: "hub_news_disabled" });
   }
   return call<unknown>("/v1/hub/refresh", { method: "POST" });
 };
-/** `button` names a click: `b0`, `b1`... the notice's buttons in order, `link` a link in its text. */
-export const reportNotice = (id: string, event: "shown" | "clicked" | "dismissed", button?: string) =>
-  call<{ ok: true }>(`/v1/hub/notices/${encodeURIComponent(id)}/${event}${button ? `?button=${encodeURIComponent(button)}` : ""}`, { method: "POST" });
+const shown = new Set<string>();
+
+export async function reportNotice(id: string, event: "shown" | "clicked" | "dismissed", button?: `b${number}` | `u${string}`) {
+  if (!state?.news.enabled || state.saving || state.failedChoice) return;
+  if (event === "shown") {
+    if (shown.has(id)) return;
+    shown.add(id);
+  } else {
+    ++generation;
+  }
+  try {
+    if (event === "clicked" && !state.telemetry.enabled) return;
+    await call<{ ok: true }>(`/v1/hub/notices/${encodeURIComponent(id)}/${event}${button ? `?button=${encodeURIComponent(button)}` : ""}`, { method: "POST" });
+  } catch (error) {
+    if (event === "shown") shown.delete(id);
+    throw error;
+  } finally {
+    if (event !== "shown") hubChanged();
+  }
+}
+
+export function reportHubLink(id: string, target: EventTarget) {
+  const address = target instanceof Element && target.closest("a")?.getAttribute("href");
+  if (!address) return;
+  // Hub FNV-1a uses the author's UTF-8 bytes, before browser URL normalization.
+  let hash = 0x811c9dc5;
+  for (const byte of new TextEncoder().encode(address)) {
+    hash = Math.imul(hash ^ byte, 0x01000193);
+  }
+  reportNotice(id, "clicked", `u${(hash >>> 0).toString(16).padStart(8, "0")}`)
+    .catch((error: unknown) => console.warn("[hub] link not recorded:", error));
+}
 
 /** Состояние хаба для языка окна: один опрос на окно раз в минуту и после любого изменения выбора. */
 type Privacy = Pick<HubState, "telemetry" | "news">;
@@ -94,7 +125,7 @@ async function load() {
     if (request !== generation) return;
     console.warn("[hub]", error);
     publish({
-      ...emptyFeed, privacyError: String(error),
+      ...emptyFeed, busy: true, privacyError: String(error),
       telemetry: { enabled: false, acknowledged: false, disabledByEnv: false, install: null },
       news: { enabled: false },
     });
@@ -111,7 +142,7 @@ export async function savePrivacy(choice: Choice) {
     ...state, saving: true, failedChoice: undefined,
     telemetry: { ...state.telemetry, enabled: state.telemetry.enabled && telemetry },
     news: { enabled: state.news.enabled && news },
-    ...(!news ? emptyFeed : {}),
+    ...emptyFeed,
   };
   publish(pending);
   try {
@@ -127,7 +158,21 @@ export async function savePrivacy(choice: Choice) {
   }
 }
 
-if (typeof window !== "undefined") window.addEventListener(CHANGED, load);
+if (typeof window !== "undefined") {
+  window.addEventListener(CHANGED, load);
+  window.addEventListener(JOBS_CHANGED, (event) => {
+    const busy = (event as CustomEvent<{ busy?: boolean }>).detail?.busy;
+    if (typeof busy !== "boolean") return;
+    ++generation;
+    if (state) publish({ ...state, busy: true });
+    if (!busy || !state) hubChanged();
+  });
+  window.addEventListener(SETTINGS_CHANGED, (event) => {
+    if ((event as CustomEvent<{ changed: string }>).detail?.changed !== "everything") return;
+    if (state) publish({ ...state, busy: true, ...emptyFeed });
+    hubChanged();
+  });
+}
 
 function subscribe(listener: () => void) {
   listeners.add(listener);
@@ -154,7 +199,7 @@ export function showsNow(item: HubItem, elapsed: number, view: HubView): boolean
 
 /** A notice's picture: a hub media key, served by the studio, or a full address. */
 export function hubMediaUrl(image: string): string {
-  if (!state?.news.enabled) return "about:blank";
+  if (!state?.news.enabled || state.saving || state.failedChoice) return "about:blank";
   return /^https?:\/\//.test(image) ? image : `${BASE}/v1/hub/media/${encodeURIComponent(image)}`;
 }
 
