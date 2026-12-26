@@ -113,6 +113,7 @@ fn synth_block_with_spoken(p: &SpeechPaths, pid: &str, project: &SpeechProject, 
         let mut out: Vec<f32> = Vec::new();
         let (mut seed, mut temperature) = (0u64, params.temperature);
         let mut rate = 1.0f64;
+        let mut phrase_number = 0;
         for (k, piece) in stx::pieces(&text).into_iter().enumerate() {
             match piece {
                 Piece::Pause(ms) => {
@@ -142,23 +143,23 @@ fn synth_block_with_spoken(p: &SpeechPaths, pid: &str, project: &SpeechProject, 
                             }
                             out.extend(std::iter::repeat_n(0.0, (SR * gap / 1000) as usize));
                         }
-                        // Drama 3 читает указание стилевой приставкой строки: `[тихо и устало] текст`
-                        let styled = Some(b.direction.trim()).filter(|d| drama && !d.is_empty()).map(|d| format!("[{d}] {phrase}"));
                         let recommended = crate::engines::recommended_sampling(own, params);
                         let req = tts_host::Request {
                             pace: if speeds { tts_host::pace_of(params.speed) } else { 1.0 },
-                            text: styled.as_deref().unwrap_or(phrase),
+                            text: phrase,
                             lang,
                             ref_wav: reference.as_ref().map(|(w, _)| w.as_path()),
                             ref_text: reference.as_ref().and_then(|(_, t)| t.as_deref()),
                             preset: preset.as_deref(),
-                            instruct: Some(b.direction.trim()).filter(|d| !d.is_empty() && crate::engines::qwen_tts::is_engine(own)),
+                            instruct: Some(b.direction.trim()).filter(|d| !d.is_empty() && (drama || crate::engines::qwen_tts::is_engine(own))),
                             params,
                             recommended: &recommended,
                             fresh_seed: fresh.wrapping_add(salt).wrapping_add(k as u64).wrapping_add((j as u64) << 32),
                             live: live.filter(|_| !retimed).cloned(),
                         };
-                        let s = tts_host::synth(&engine, &req)?;
+                        phrase_number += 1;
+                        let operation = tts_host::Operation::Block { phrase: phrase_number, joined: joined || joins_next };
+                        let s = tts_host::synth_for(&engine, &req, operation)?;
                         if (k == 0 && j == 0) || seed == 0 {
                             seed = s.seed;
                             temperature = s.temperature;
@@ -167,10 +168,10 @@ fn synth_block_with_spoken(p: &SpeechPaths, pid: &str, project: &SpeechProject, 
                         retried.extend(s.defects.iter().map(|d| d.to_string()));
                         flawed.extend(s.flawed.map(str::to_string).filter(|d| !flawed.contains(d)));
                         let mut samples = resample_to(s.samples, s.sr);
-                        if joined || joins_next {
-                            samples = crate::audio::trim::trim_edges(&samples, SR).0;
-                        } else {
+                        if !(joined || joins_next) {
                             fade_edges(&mut samples, SR);
+                        } else if !drama {
+                            samples = crate::audio::trim::trim_edges(&samples, SR).0;
                         }
                         let samples = if retimed { at_rate(&samples, rate)? } else { samples };
                         if retimed {

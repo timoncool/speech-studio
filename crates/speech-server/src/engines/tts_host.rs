@@ -5,7 +5,7 @@
 //! с другой температурой, потому что сид движок может не учитывать.
 
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use acpp_server::Backend;
@@ -206,10 +206,61 @@ pub fn higgs(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
 /// Строк промпта Drama 3 на одну фразу: реф (~22 кадра на секунду) + текст + сгенерированное.
 const DRAMA_MAX_LEN: u32 = 2048;
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Operation {
+    Load,
+    Synth,
+    Block { phrase: usize, joined: bool },
+    Transfer(usize),
+}
+
+impl std::fmt::Display for Operation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Load => f.write_str("load"),
+            Self::Synth => f.write_str("synth"),
+            Self::Block { phrase, .. } => write!(f, "synth phrase #{phrase}"),
+            Self::Transfer(number) => write!(f, "transfer #{number}"),
+        }
+    }
+}
+
+// Both the native thread and its watchdog own the same reservation. Neither can admit
+// a successor while the other is still speaking, cancelling or retiring this call.
+#[derive(Default)]
+struct DramaGate(Mutex<Weak<Operation>>);
+
+impl DramaGate {
+    fn available(&self) -> Result<std::sync::MutexGuard<'_, Weak<Operation>>, String> {
+        let active = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(operation) = active.upgrade() {
+            return Err(format!("{ENGINE_STUCK}: Drama 3 ({operation})"));
+        }
+        Ok(active)
+    }
+
+    fn reserve(&self, operation: Operation) -> Result<Arc<Operation>, String> {
+        let mut active = self.available()?;
+        let lease = Arc::new(operation);
+        *active = Arc::downgrade(&lease);
+        Ok(lease)
+    }
+}
+
+static DRAMA_GATE: DramaGate = DramaGate(Mutex::new(Weak::new()));
+
 pub fn drama(models_root: &Path) -> Result<Tts, String> {
     let limit = crate::engines::models::drama_vram_limit_mb(models_root);
     let want = format!("{}:{limit}", crate::engines::models::DRAMA_TTS);
-    voice(want, Backend::Cuda, || load_drama(models_root, limit))
+    let engine = load_or_reuse(&HOST, want, Backend::Cuda, &PENDING_UNLOADS, || {
+        crate::jobs::check_cancelled()?;
+        DRAMA_GATE.available().map(drop)
+    }, || {
+        let _lease = DRAMA_GATE.reserve(Operation::Load)?;
+        load_drama(models_root, limit)
+    })?;
+    touch();
+    Ok(Tts(engine))
 }
 
 fn load_drama(models_root: &Path, limit: u32) -> Result<Voice, String> {
@@ -620,7 +671,7 @@ pub struct Request<'a> {
     pub ref_text: Option<&'a str>,
     /// Голос движка без клона (Supertonic, Qwen3-TTS).
     pub preset: Option<&'a str>,
-    /// Как говорить — указание движку, который его читает (Qwen3-TTS).
+    /// Как говорить — указание движку, который его читает (Qwen3-TTS, Drama 3).
     pub instruct: Option<&'a str>,
     pub params: &'a Params,
     /// Рекомендуемые дефолты движка — на них идёт повтор после дефектного дубля (см. `synth`).
@@ -653,13 +704,144 @@ fn played_aloud(live: &Option<Arc<crate::speech::stream::Phrase>>) -> bool {
     live.as_ref().is_some_and(|phrase| phrase.is_aloud())
 }
 
-fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<crate::speech::stream::Phrase>>) -> Result<(Vec<f32>, i32), String> {
-    crate::jobs::check_cancelled()?;
-    let started = Instant::now();
-    let (tx, rx) = mpsc::channel();
+struct LiveSink(Mutex<Option<Arc<crate::speech::stream::Phrase>>>);
+
+impl LiveSink {
+    fn chunk(&self, samples: &[f32], sr: u32) {
+        if let Some(phrase) = self.0.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+            phrase.chunk(samples, sr);
+        }
+    }
+
+    fn restart(&self) {
+        if let Some(phrase) = self.0.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+            phrase.restart();
+        }
+    }
+
+    fn close(&self) {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).take();
+    }
+}
+
+fn native_text(text: String, instruct: Option<&str>, drama: bool) -> String {
+    let Some(direction) = instruct.filter(|_| drama) else { return text };
+    let style = direction
+        .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '\'')
+        .filter(|part| part.chars().any(char::is_alphanumeric))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if style.is_empty() { text } else { format!("[{style}] {text}") }
+}
+
+fn drama_phrase(
+    text: &str, sr: u32, joined: bool, stream: Option<&LiveSink>,
+    speak: impl FnOnce(&str) -> Result<Vec<f32>, drama::DramaError>,
+    speak_stream: impl FnOnce(&str, &LiveSink) -> Result<Vec<f32>, drama::DramaError>,
+) -> Result<(Vec<f32>, i32), String> {
+    let mut samples = match stream {
+        Some(sink) => speak_stream(text, sink),
+        None => speak(text),
+    }.map_err(|err| match err {
+        drama::DramaError::Cancelled => crate::jobs::CANCELLED.to_string(),
+        other => other.to_string(),
+    })?;
+    if joined {
+        samples = crate::audio::trim::trim_edges(&samples, sr).0;
+    } else {
+        crate::audio::trim::limit_padding(&mut samples, sr);
+    }
+    Ok((samples, sr as i32))
+}
+
+struct Guard<'a> {
+    name: &'static str,
+    operation: Operation,
+    drama: Option<&'a DramaGate>,
+    timeout: Duration,
+    grace: Duration,
+    poll: Duration,
+}
+
+impl Guard<'_> {
+    fn run<T: Send + 'static>(
+        &self, live: Option<Arc<crate::speech::stream::Phrase>>, cancelled: impl Fn() -> bool,
+        cancel: impl Fn(), retire: impl FnOnce(),
+        work: impl FnOnce(Option<Arc<LiveSink>>) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        if cancelled() {
+            return Err(crate::jobs::CANCELLED.into());
+        }
+        let operation = self.operation;
+        let lease = self.drama.map(|gate| gate.reserve(operation)).transpose()?;
+        let worker_lease = lease.clone();
+        let live = live.map(|phrase| Arc::new(LiveSink(Mutex::new(Some(phrase)))));
+        let sink = live.clone();
+        let started = Instant::now();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let sender = tx;
+            let reservation = worker_lease;
+            let result = work(sink);
+            drop(reservation);
+            let _ = sender.send(result);
+        });
+
+        let mut deadline = started + self.timeout;
+        let mut stopping = false;
+        loop {
+            let stop_requested = cancelled();
+            if !stopping && (stop_requested || Instant::now() >= deadline) {
+                if let Some(sink) = &live {
+                    sink.close();
+                }
+                let reason = if stop_requested { "stop requested" } else { "phrase timed out" };
+                tracing::warn!("voicing guard: asking {} ({operation}) to stop after {:.1}s ({reason})", self.name, started.elapsed().as_secs_f64());
+                stopping = true;
+                deadline = Instant::now() + self.grace;
+            }
+            if stopping {
+                // A native call can clear its stop flag as it starts.
+                cancel();
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(left.min(self.poll)) {
+                Err(mpsc::RecvTimeoutError::Timeout) if stopping && left.is_zero() => {
+                    let error = t!("render-engine-stuck", engine = self.name, seconds = started.elapsed().as_secs());
+                    tracing::error!("voicing guard: {error} ({operation})");
+                    retire();
+                    return Err(format!("{ENGINE_STUCK}: {error} ({operation})"));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                _ if stop_requested || cancelled() => return Err(crate::jobs::CANCELLED.into()),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(format!("{} ({operation})", t!("render-synth-thread-ended"))),
+                Ok(_) if stopping => {
+                    let error = t!("render-synth-timeout", engine = self.name, seconds = self.timeout.as_secs());
+                    return Err(format!("{error} ({operation})"));
+                }
+                Ok(result) => return result,
+            }
+        }
+    }
+}
+
+fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<crate::speech::stream::Phrase>>, operation: Operation) -> Result<(Vec<f32>, i32), String> {
+    let drama = matches!(engine.0.engine, Voice::Drama(_));
+    let guard = Guard {
+        name: engine.name(), operation, drama: drama.then_some(&DRAMA_GATE),
+        timeout, grace: Duration::from_secs(GUARD_GRACE_SECS), poll: GUARD_POLL,
+    };
+    let aloud = played_aloud(&live);
     let eng = engine.clone();
-    std::thread::spawn(move || {
+    let retire = || {
+        let mut slot = host();
+        if slot.as_ref().is_some_and(|s| Arc::ptr_eq(&s.current, &engine.0)) {
+            *slot = None;
+        }
+    };
+    guard.run(live, crate::jobs::cancelled, || engine.cancel(), retire, move |live| {
         let Call { text: t, lang, ref_wav: rw, ref_text: rt, preset, instruct, opts: op, drama: dp, max_tokens, steps, speed, seed } = call;
+        let t = native_text(t, instruct.as_deref(), drama);
         // an engine that does not stream gives the window the whole take once it is done
         let mut streamed = false;
         let r = match (&eng.0.engine, rw) {
@@ -671,7 +853,7 @@ fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<cra
                         if let Some(phrase) = &live {
                             phrase.chunk(piece, sr);
                         }
-                    }, played_aloud(&live), &|| {
+                    }, aloud, &|| {
                         // The phrase stream has no block-local rewind in this tree: restarting it takes back the pieces
                         // of the dropped take before it is asked again.
                         if let Some(phrase) = &live {
@@ -696,17 +878,13 @@ fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<cra
             (Voice::Drama(e), Some(rw)) => match rt.as_deref().filter(|t| !t.trim().is_empty()) {
                 Some(rt) => {
                     let sr = e.sample_rate();
-                    let spoken = match &live {
-                        Some(phrase) if e.supports_streaming() => {
-                            streamed = true;
-                            e.speak_stream(&t, &rw, rt, &dp, &|a: &[f32]| phrase.chunk(a, sr))
-                        }
-                        _ => e.speak(&t, &rw, rt, &dp),
-                    };
-                    spoken.map(|a| (a, sr as i32)).map_err(|err| match err {
-                        drama::DramaError::Cancelled => crate::jobs::CANCELLED.to_string(),
-                        other => other.to_string(),
-                    })
+                    let stream = live.as_deref().filter(|_| e.supports_streaming());
+                    streamed = stream.is_some();
+                    let joined = matches!(operation, Operation::Block { joined: true, .. });
+                    drama_phrase(&t, sr, joined, stream,
+                        |text| e.speak(text, &rw, rt, &dp),
+                        |text, sink| e.speak_stream(text, &rw, rt, &dp, &|a: &[f32]| sink.chunk(a, sr)),
+                    )
                 }
                 None => Err(t!("render-drama-no-ref-text")),
             },
@@ -743,49 +921,8 @@ fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<cra
         if let (Some(phrase), Ok((samples, sr)), false) = (&live, &r, streamed) {
             phrase.chunk(samples, *sr as u32);
         }
-        let _ = tx.send(r);
-    });
-    let deadline = started + timeout;
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if crate::jobs::cancelled() || left.is_zero() {
-            break;
-        }
-        match rx.recv_timeout(left.min(GUARD_POLL)) {
-            Ok(r) => {
-                crate::jobs::check_cancelled()?;
-                return r;
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(t!("render-synth-thread-ended")),
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-        }
-    }
-    let reason = if crate::jobs::cancelled() { "stop requested" } else { "phrase timed out" };
-    tracing::warn!("voicing guard: asking {} to stop after {:.1}s ({reason})", engine.name(), started.elapsed().as_secs_f64());
-    let stop_deadline = Instant::now() + Duration::from_secs(GUARD_GRACE_SECS);
-    loop {
-        let left = stop_deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            break;
-        }
-        // Native engines can clear their stop flag as a call starts, including after the guard's first request.
-        engine.cancel();
-        match rx.recv_timeout(left.min(GUARD_POLL)) {
-            Ok(_) => {
-                crate::jobs::check_cancelled()?;
-                return Err(t!("render-synth-timeout", engine = engine.name(), seconds = timeout.as_secs()));
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                crate::jobs::check_cancelled()?;
-                return Err(t!("render-synth-thread-ended"));
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-        }
-    }
-    let error = t!("render-engine-stuck", engine = engine.name(), seconds = started.elapsed().as_secs());
-    tracing::error!("voicing guard: {error}");
-    unload();
-    Err(format!("{ENGINE_STUCK}: {error}"))
+        r
+    })
 }
 
 
@@ -863,6 +1000,10 @@ fn note_pace(engine: &str, expected: f64, took: Duration, finished: bool) {
 /// дефолтах движка: на совсем низкой температуре движок уходит за конец фразы каждый раз. Фраза, которая звучит вслух
 /// по мере синтеза (агент говорит), — одна попытка, принятая и с дефектом: её уже услышали, повтор прозвучал бы второй раз.
 pub fn synth(engine: &Tts, req: &Request) -> Result<Synth, String> {
+    synth_for(engine, req, Operation::Synth)
+}
+
+pub(crate) fn synth_for(engine: &Tts, req: &Request, operation: Operation) -> Result<Synth, String> {
     req.params.checked()?;
     let expected = expected_secs(req.text, req.lang);
     let chars = req.text.chars().filter(|c| c.is_alphanumeric()).count();
@@ -910,7 +1051,7 @@ pub fn synth(engine: &Tts, req: &Request) -> Result<Synth, String> {
         let first_phrase = PACE.lock().unwrap_or_else(|p| p.into_inner()).iter().all(|(e, _)| e != engine.name());
         let timeout = guard_timeout(engine.name(), expected) + if first_phrase { Duration::from_secs(WEIGHTS_LOAD_SECS) } else { Duration::ZERO };
         let started = Instant::now();
-        let ran = run_guarded(engine, call, timeout, req.live.clone());
+        let ran = run_guarded(engine, call, timeout, req.live.clone(), operation);
         if ran.is_ok() || started.elapsed() >= timeout {
             note_pace(engine.name(), expected, started.elapsed(), ran.is_ok());
         }
@@ -918,7 +1059,7 @@ pub fn synth(engine: &Tts, req: &Request) -> Result<Synth, String> {
             Ok(made) => made,
             // a later attempt failing leaves the take an earlier one kept: the block is not left without a voice
             Err(e) if kept.is_some() && !e.starts_with(ENGINE_STUCK) && e != crate::jobs::CANCELLED => {
-                tracing::warn!("voicing guard: {} attempt {} of {tries} failed: {e}", engine.name(), attempt + 1);
+                tracing::warn!("voicing guard: {} {operation} attempt {} of {tries} failed; keeping the previous take", engine.name(), attempt + 1);
                 break;
             }
             Err(e) => return Err(e),
@@ -964,8 +1105,159 @@ pub fn synth(engine: &Tts, req: &Request) -> Result<Synth, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    const TEST_WAIT: Duration = Duration::from_secs(5);
+
+    fn test_guard(gate: &DramaGate) -> Guard<'_> {
+        Guard {
+            name: "Drama 3",
+            operation: Operation::Block { phrase: 7, joined: false },
+            drama: Some(gate),
+            timeout: TEST_WAIT,
+            grace: Duration::from_millis(20),
+            poll: Duration::from_millis(1),
+        }
+    }
+
+    pub(crate) fn simulate_stall(name: &'static str, operation: Operation, drama: bool) -> String {
+        let gate = DramaGate::default();
+        let guard = Guard {
+            name, operation, drama: drama.then_some(&gate), timeout: Duration::ZERO,
+            ..test_guard(&gate)
+        };
+        let phrase = Arc::new(crate::speech::stream::Phrase::begin("guard-test", "late"));
+        let (release, wait) = mpsc::channel();
+        let (started, ready) = mpsc::channel();
+        let (finished, done) = mpsc::channel();
+        let cancellation = OnceLock::new();
+        let retired = std::cell::Cell::new(false);
+        let error = guard.run(Some(phrase.clone()), || false, || {
+            cancellation.get_or_init(|| ready.recv_timeout(TEST_WAIT).unwrap());
+        }, || retired.set(true), move |sink| {
+            started.send(()).unwrap();
+            wait.recv_timeout(TEST_WAIT).unwrap();
+            sink.unwrap().chunk(&[0.3; 480], 24_000);
+            finished.send(()).unwrap();
+            Ok(())
+        }).unwrap_err();
+        assert!(retired.get() && error.starts_with(ENGINE_STUCK), "{error}");
+        let retry = Guard { timeout: TEST_WAIT, ..guard };
+        if drama {
+            assert!(gate.available().unwrap_err().starts_with(ENGINE_STUCK));
+            assert!(gate.reserve(Operation::Load).unwrap_err().starts_with(ENGINE_STUCK));
+            let blocked = retry.run::<()>(None, || false, || {}, || {}, |_| panic!("alias entered native code")).unwrap_err();
+            assert!(blocked.starts_with(ENGINE_STUCK) && blocked.contains("synth phrase #7"), "{blocked}");
+        }
+        let independent = Guard { name: "Qwen3-TTS", drama: None, ..retry };
+        assert_eq!(independent.run(None, || false, || {}, || {}, |_| Ok(42)), Ok(42));
+        release.send(()).unwrap();
+        done.recv_timeout(TEST_WAIT).unwrap();
+        assert_eq!(phrase.first_ms(), None);
+        let deadline = Instant::now() + TEST_WAIT;
+        while gate.available().is_err() {
+            assert!(Instant::now() < deadline, "late completion did not release Drama");
+            std::thread::yield_now();
+        }
+        assert_eq!(retry.run(None, || false, || {}, || {}, |_| Ok(17)), Ok(17));
+        error
+    }
+
+    #[test]
+    fn stuck_drama_blocks_load_and_alias_until_native_exit_but_not_another_engine() {
+        let error = simulate_stall("Drama 3", Operation::Block { phrase: 7, joined: false }, true);
+        assert!(error.contains("synth phrase #7"), "{error}");
+    }
+
+    #[test]
+    fn completion_during_retirement_cannot_expose_a_new_call_to_old_cleanup() {
+        let gate = DramaGate::default();
+        let guard = Guard { timeout: Duration::ZERO, ..test_guard(&gate) };
+        let (release, wait) = mpsc::channel();
+        let result = guard.run(None, || false, || {}, || {
+            release.send(()).unwrap();
+            let deadline = Instant::now() + TEST_WAIT;
+            while gate.0.lock().unwrap().strong_count() > 1 {
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            assert!(gate.reserve(Operation::Synth).is_err(), "old watchdog still retiring");
+        }, move |_| {
+            wait.recv_timeout(TEST_WAIT).unwrap();
+            Ok(())
+        });
+        assert!(result.unwrap_err().starts_with(ENGINE_STUCK));
+        let next = gate.reserve(Operation::Block { phrase: 8, joined: false }).unwrap();
+        assert!(gate.reserve(Operation::Synth).unwrap_err().contains("phrase #8"));
+        drop(next);
+        assert!(gate.available().is_ok());
+    }
+
+    #[test]
+    fn timeout_user_stop_panic_and_native_error_are_distinct_and_release_drama() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let gate = DramaGate::default();
+        for user_stop in [false, true] {
+            let guard = Guard {
+                timeout: if user_stop { TEST_WAIT } else { Duration::ZERO },
+                grace: TEST_WAIT, ..test_guard(&gate)
+            };
+            let stop = Arc::new(AtomicBool::new(false));
+            let request = stop.clone();
+            let (release, wait) = mpsc::channel();
+            let sent = OnceLock::new();
+            let error = guard.run(None, || stop.load(Ordering::Acquire), || {
+                sent.get_or_init(|| release.send(()).unwrap());
+            }, || panic!("cooperative stop retired the engine"), move |_| {
+                request.store(user_stop, Ordering::Release);
+                wait.recv_timeout(TEST_WAIT).unwrap();
+                Ok(())
+            }).unwrap_err();
+            if user_stop {
+                assert_eq!(error, crate::jobs::CANCELLED);
+            } else {
+                assert!(error.contains("synth phrase #7") && !error.starts_with(ENGINE_STUCK), "{error}");
+            }
+        }
+        let guard = test_guard(&gate);
+        let panic = guard.run::<()>(None, || false, || {}, || {}, |_| panic!("native panic")).unwrap_err();
+        assert!(panic.contains(&t!("render-synth-thread-ended")) && panic.contains("phrase #7"));
+        let failed = guard.run::<()>(None, || false, || {}, || {}, |_| Err("native failure".into()));
+        assert_eq!(failed.unwrap_err(), "native failure");
+        assert_eq!(guard.run(None, || false, || {}, || {}, |_| Ok(12)), Ok(12));
+    }
+
+    #[test]
+    fn only_drama_gets_one_style_prefix_and_both_native_paths_clean_the_raw_phrase() {
+        let line = "— «Здравствуйте!» (2020) [laughs] (его слова).";
+        let direction = "[тихо.]\r\n (с грустью) ] Ещё… 稍慢。";
+        assert_eq!(native_text(line.into(), Some(direction), false), line, "Qwen keeps text and instruct separate");
+        for empty in [None, Some(""), Some(" \n [.] !? - ")] {
+            assert_eq!(native_text(line.into(), empty, true), line);
+        }
+        let text = native_text(line.into(), Some(direction), true);
+        let sr = 24_000;
+        let body = speech(1.0, sr);
+        let mut raw = vec![0.0; sr as usize * 3];
+        raw.extend_from_slice(&body);
+        let sink = LiveSink(Mutex::new(None));
+        for streaming in [false, true] {
+            for joined in [false, true] {
+                let expected = if joined { crate::audio::trim::trim_edges(&raw, sr as u32).0 } else { raw[sr as usize * 3 - 1440..].to_vec() };
+                let synth = |input: &str| {
+                    assert_eq!(input, format!("[тихо с грустью Ещё 稍慢] {line}"));
+                    Ok(raw.clone())
+                };
+                let (samples, rate) = drama_phrase(&text, sr as u32, joined, streaming.then_some(&sink),
+                    |input| { assert!(!streaming); synth(input) },
+                    |input, _| { assert!(streaming); synth(input) },
+                ).unwrap();
+                assert_eq!(rate, sr);
+                assert_eq!(samples, expected);
+            }
+        }
+    }
 
     #[test]
     fn eviction_waits_for_the_last_owner_and_its_unload_then_reuses_the_replacement() {

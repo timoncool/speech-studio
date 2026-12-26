@@ -14,6 +14,7 @@ const PREVIEW_ID_LEN: usize = 20;
 const PREVIEW_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 const AUDIO_FILE: &str = "sample.wav";
 const METADATA_FILE: &str = "sample.json";
+const TRANSFER: tts_host::Operation = tts_host::Operation::Transfer(1);
 
 #[derive(Deserialize, Serialize)]
 struct Preview {
@@ -95,7 +96,7 @@ pub(super) fn generate(
     let engine = tts_host::qwen(models, true, false)?;
     let params =
         crate::engines::recommended_sampling(qwen_tts::ENGINE, &tts_host::Params::default());
-    let audio = tts_host::synth(
+    let audio = tts_host::synth_for(
         &engine,
         &tts_host::Request {
             pace: 1.0,
@@ -111,6 +112,7 @@ pub(super) fn generate(
             fresh_seed: uuid::Uuid::new_v4().as_u128() as u64,
             live: None,
         },
+        TRANSFER,
     )?;
     if let Some(defect) = audio.flawed {
         return Err(tts_host::defect_name(defect));
@@ -210,4 +212,16 @@ pub(super) fn keep(voices: &Path, id: &str, name: &str) -> Result<lib::Voice, St
         return Err(error);
     }
     lib::get(voices, name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stalled_qwen_transfer_names_its_operation_not_a_block() {
+        let error = tts_host::tests::simulate_stall("Qwen3-TTS", TRANSFER, false);
+        assert!(error.starts_with(crate::jobs::ENGINE_STUCK));
+        assert!(error.contains("transfer #1") && !error.contains("synth phrase"), "{error}");
+    }
 }
