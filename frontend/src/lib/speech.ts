@@ -1,4 +1,4 @@
-import { BASE, WINDOW_ID, coded, postCoded, sendCoded, getCoded, getCodedPolled, type VoiceAge, type VoiceGender } from "./api";
+import { BASE, WINDOW_ID, coded, postCoded, putDictionary, sendCoded, getCoded, getCodedPolled, type VoiceAge, type VoiceGender } from "./api";
 
 export type Take = {
   n: number; file: string; duration: number; seed: number; temperature: number; key: string; created: number;
@@ -282,8 +282,8 @@ export const speechApi = {
   prepare: (text: string, pid?: string, block?: string, engine?: string) => postCoded<{ prepared: Prepared; stress_applied: boolean; stress_missing: boolean }>("/text/prepare", { text, pid, block, engine }),
   dictionary: () => getCoded<{ entries: DictEntry[] }>("/dictionary"),
   projectDictionary: (pid: string) => getCoded<{ entries: DictEntry[] }>(`/projects/${pid}/dictionary`),
-  saveProjectDictionary: (pid: string, entries: DictEntry[]) => sendCoded<{ entries: DictEntry[] }>("PUT", `/projects/${pid}/dictionary`, { entries }),
-  saveDictionary: (entries: DictEntry[]) => sendCoded<{ entries: DictEntry[] }>("PUT", "/dictionary", { entries }),
+  saveProjectDictionary: (pid: string, entries: DictEntry[], base?: number) => putDictionary(pid, entries, base),
+  saveDictionary: (entries: DictEntry[], base?: string) => putDictionary(null, entries, base),
   importDictionary: (file: File) => {
     const form = new FormData();
     form.append("file", file, file.name);
