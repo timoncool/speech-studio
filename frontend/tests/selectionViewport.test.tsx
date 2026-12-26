@@ -1,14 +1,14 @@
 import { act } from "react";
 import { afterAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import ProjectEditor from "../src/components/speech/ProjectEditor";
-import { api, JobCancelledError } from "../src/lib/api";
+import { api, JobCancelledError, journalApi } from "../src/lib/api";
 import { openEditor } from "../src/lib/editorBridge";
 import { coveringLayerOpen, LAYER_OPENED } from "../src/lib/escape";
 import i18n from "../src/lib/i18n";
 import { speechApi } from "../src/lib/speech";
 import { applyUiScale, UI_SCALE_EVENT } from "../src/lib/uiScale";
 import type {} from "../src/locales/additions/viewportselection";
-import { block, project } from "./support/factories";
+import { block, project, take } from "./support/factories";
 import { mount } from "./support/mounted";
 
 vi.hoisted(() => {
@@ -219,6 +219,14 @@ it("voices only current IDs once and disables voicing during a job", async () =>
 });
 
 it("applies emotion, approval, stress and visibility to the group", async () => {
+  vi.spyOn(journalApi, "write").mockImplementation(async (tone, text) => ({
+    id: 1, at: Date.now(), source: "studio", tone, text, verb: "", kind: "", target: "",
+  }));
+  vi.mocked(speechApi.get).mockResolvedValueOnce(project([
+    block("a", "one", [take(1)]),
+    block("b", "two", [take(2, { text: "two" })]),
+    block("c", "three", [], { engine: "other" }),
+  ]));
   await mount(<ProjectEditor pid="p" onBack={vi.fn()} />);
   select("c");
   touch(trigger()!);
@@ -245,6 +253,7 @@ it("applies emotion, approval, stress and visibility to the group", async () => 
   await act(async () => { await vi.advanceTimersByTimeAsync(550); });
   const saved = vi.mocked(speechApi.put).mock.lastCall![1];
   expect(saved.chapters[0].blocks.map((b) => b.review)).toEqual(["approved", "approved", undefined]);
+  expect(saved.chapters[0].blocks.map((b) => b.approved_take)).toEqual([1, 2, undefined]);
 });
 
 it("remeasures translations, clears selection and restores a blank last row", async () => {

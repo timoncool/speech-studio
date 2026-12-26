@@ -9,7 +9,10 @@ import { useSpeechProject } from "../src/lib/useSpeechProject";
 
 /** The saves of the window, driven by the test: `get` answers with the server's copy, `put` records what was sent. */
 const speech = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn() }));
-vi.mock("../src/lib/speech", () => ({ speechApi: { get: speech.get, put: speech.put }, engineOf: () => "higgs" }));
+vi.mock("../src/lib/speech", async (importOriginal) => {
+  const { sameRecording } = await importOriginal<typeof import("../src/lib/speech")>();
+  return { sameRecording, speechApi: { get: speech.get, put: speech.put }, engineOf: () => "higgs" };
+});
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
