@@ -67,8 +67,9 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
         let out = crate::speech::take_fix::splice(&x, sr, &plan.edits, &pieces);
         // the patch's sound carries the predecessor's inserted silence less what its cuts took away
         let surviving = surviving_inserted(&old, pauses, &plan.edits);
-        crate::speech::edit(&p.workspace, pid, |fresh| -> Result<u32, String> {
-            let key = keys(p, fresh).remove(id).unwrap_or_default();
+        crate::speech::storage::try_edit(&p.workspace, pid, |fresh| {
+            let current = fresh.blocks().find(|b| b.id == id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
+            let key = block_key(p, fresh, current)?;
             let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
             let n = block.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
             let file = format!("{id}-{n}.flac");
@@ -93,7 +94,7 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
                 block.active = Some(n);
             }
             Ok(n)
-        })??
+        })?
     };
     let failed = check_takes(p, pid, &BTreeMap::from([(id.to_string(), vec![n])]), true, progress)?;
     let rank = |c: &crate::audio::qc::Check| (!c.ok(), c.wer, c.issues.len());
@@ -239,7 +240,7 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     let was_review = b.review.clone();
     let old = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n)).cloned().ok_or_else(|| t!("speech-fragment-no-take"))?;
     let old_key = old.key.clone();
-    if old_key != keys(p, &project).remove(id).unwrap_or_default() {
+    if old_key != block_key(p, &project, &b)? {
         return Err(t!("speech-fragment-stale"));
     }
     if !old.qc.as_ref().is_some_and(|c| c.text_checked) || old.qc.as_ref().is_none_or(|c| c.timed.is_empty()) {
@@ -323,24 +324,23 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
     let fitted = fit_to_cue_clip(&project, &b, out, clip, already)?;
     let stretch = fitted.stretch;
     let out = fitted.samples;
-    let n = crate::speech::edit(&p.workspace, pid, |fresh| -> Result<u32, String> {
+    let n = crate::speech::storage::try_edit(&p.workspace, pid, |fresh| {
         // the key names the text, voice, direction, engine and params the take was voiced with: any of them changed
         // meanwhile and this fragment is not the block's to overwrite
-        let current_key = keys(p, fresh).remove(id).unwrap_or_default();
-        let probe = {
-            let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
-            if !fragment_on_same_take(block, &current_key, &origin_text, &old) {
-                return Err(t!("speech-fragment-edited"));
-            }
-            block.clone()
-        };
+        let block = fresh.blocks().find(|b| b.id == id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
+        let current_key = block_key(p, fresh, block)?;
+        if !fragment_on_same_take(block, &current_key, &origin_text, &old) {
+            return Err(t!("speech-fragment-edited"));
+        }
         // the key names the text: it is taken for the corrected phrase before the block holds it, so a take write that
         // fails leaves the block with the text and take it had
-        let key = key_for_text(p, fresh, &probe, &new_text);
+        let mut probe = block.clone();
+        probe.text = new_text.clone();
+        let key = block_key(p, fresh, &probe)?;
         // the trim the block has now: another window may have moved the take's edges while the phrase was voiced. The fit
         // above was measured over the trim the take had then, so a trim changed meanwhile is refused rather than saved
         // unfitted for the part the project now keeps
-        if !trim_unchanged(&probe, &old) {
+        if !trim_unchanged(block, &old) {
             return Err(t!("speech-fragment-edited"));
         }
         let cut = fit_cut.map(|[a, z]| [a / stretch, z / stretch]);
@@ -362,7 +362,7 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
             block.review.clear();
         }
         Ok(n)
-    })??;
+    })?;
     // a check that fails outright (a model cannot load, recognition errors) must not leave a pinned block with the corrected
     // script beside the original pinned take and its key: the source text comes back when the candidate never became active
     let failed = match check_takes(p, pid, &BTreeMap::from([(id.to_string(), vec![n])]), true, progress) {

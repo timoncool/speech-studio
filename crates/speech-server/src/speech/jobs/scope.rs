@@ -42,9 +42,12 @@ pub fn synth(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Value)
 
 /// The blocks `scope` voices, in order.
 pub(crate) fn wanted(project: &SpeechProject, scope: &Scope) -> Vec<String> {
-    let order: Vec<String> = project.blocks().map(|b| b.id.clone()).collect();
-    let start = scope.from.as_ref().and_then(|f| order.iter().position(|id| id == f)).unwrap_or(0);
-    order[start..].iter().filter(|id| scope.ids.as_ref().is_none_or(|ids| ids.contains(id))).cloned().collect()
+    let start = scope.from.as_ref().and_then(|from| project.blocks().position(|b| &b.id == from)).unwrap_or(0);
+    let selected = scope.ids.as_ref().map(|ids| ids.iter().collect::<std::collections::HashSet<_>>());
+    project.blocks().skip(start)
+        .filter(|b| selected.as_ref().is_none_or(|ids| ids.contains(&b.id)))
+        .map(|b| b.id.clone())
+        .collect()
 }
 
 struct SpeechSelection<'a> {
@@ -86,9 +89,19 @@ pub(crate) fn silent_ids(p: &SpeechPaths, project: &SpeechProject, ids: &[String
     Ok(speech_selection(p, project, ids)?.silent)
 }
 
-fn keep_approval(b: &Block, scope: &Scope) -> bool {
+fn approved_take(b: &Block) -> bool {
     b.review == "approved" && b.active.is_some_and(|n| b.takes.iter().any(|t| t.n == n))
-        && !(scope.force && scope.ids.as_ref().is_some_and(|ids| ids.contains(&b.id)))
+}
+
+fn keep_approval(b: &Block, scope: &Scope) -> bool {
+    approved_take(b) && !(scope.force && scope.ids.as_ref().is_some_and(|ids| ids.contains(&b.id)))
+}
+
+fn synthesis_candidates<'a>(p: &SpeechPaths, project: &'a SpeechProject, ids: &[String], scope: &Scope) -> Result<Vec<(usize, &'a Block)>, String> {
+    let mut blocks = speech_selection(p, project, ids)?.render;
+    let forced: std::collections::HashSet<_> = scope.ids.iter().filter(|_| scope.force).flatten().collect();
+    blocks.retain(|(_, b)| !approved_take(b) || forced.contains(&b.id));
+    Ok(blocks)
 }
 
 fn needs_synthesis(project: &SpeechProject, b: &Block, key: &str, scope: &Scope) -> bool {
@@ -100,11 +113,11 @@ fn needs_synthesis(project: &SpeechProject, b: &Block, key: &str, scope: &Scope)
 }
 
 fn planned_blocks<'a>(p: &SpeechPaths, project: &'a SpeechProject, ids: &[String], scope: &Scope) -> Result<Vec<(usize, &'a Block)>, String> {
-    let mut blocks = speech_selection(p, project, ids)?.render;
-    blocks.retain(|(_, b)| !keep_approval(b, scope));
+    let mut blocks = synthesis_candidates(p, project, ids, scope)?;
     // A preceding take can change the continuation key before this block's turn.
     if !project.settings.continuation && !scope.force && blocks.iter().any(|(_, b)| b.active.is_some()) {
-        let keys = keys_checked(p, project)?;
+        let selected = blocks.iter().map(|(_, b)| b.id.as_str()).collect();
+        let keys = selected_keys(p, project, &selected)?;
         blocks.retain(|(_, b)| needs_synthesis(project, b, &keys[&b.id], scope));
     }
     Ok(blocks)
@@ -290,7 +303,7 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
             skipped += 1;
             continue;
         };
-        if !needs_synthesis(&project, b, &keys_checked(p, &project)?[id], scope) {
+        if !needs_synthesis(&project, b, &block_key(p, &project, b)?, scope) {
             skipped += 1;
             continue;
         }
@@ -411,6 +424,112 @@ mod silent_scope_tests {
         panic!("unexpected progress: {event}");
     }
 
+    fn measured<T>(stage: &str, expected: usize, run: impl FnOnce() -> T) -> T {
+        use std::io::Write;
+
+        batch_tests::COMPUTATIONS.set(0);
+        let start = std::time::Instant::now();
+        let result = run();
+        let elapsed = start.elapsed();
+        let count = batch_tests::COMPUTATIONS.get();
+        writeln!(std::io::stderr().lock(), "{stage}: {count} fingerprints in {elapsed:?}").unwrap();
+        assert_eq!(count, expected, "{stage}");
+        result
+    }
+
+    #[test]
+    fn selective_jobs_on_4500_blocks_follow_the_current_continuation() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let pid = sp::new_id();
+        fs::create_dir_all(&p.models_root).unwrap();
+        fs::write(p.models_root.join("active.json"), r#"{"tts_keep_loaded":"1","sep_backend":"cpu","asr_backend":"cpu"}"#).unwrap();
+        let mut project = SpeechProject::default();
+        project.settings.lang = "en".into();
+        project.settings.auto_stress = false;
+        project.settings.continuation = true;
+        project.settings.qc.heuristics.clear();
+        let paragraph = "The narrator reads a passage from the book. ".repeat(6);
+        for chapter in 0..9 {
+            let blocks = (0..500).map(|row| {
+                let id = (chapter * 500 + row).to_string();
+                Block { text: format!("{paragraph}{id}."), id, ..Default::default() }
+            }).collect();
+            project.chapters.push(sp::Chapter { id: chapter.to_string(), blocks, ..Default::default() });
+        }
+        project.block_mut("11").unwrap().hidden = true;
+        project.block_mut("12").unwrap().text.clear();
+        assert!(project.blocks().map(|b| b.text.chars().count()).sum::<usize>() >= 1_000_000);
+        let source = project.block_mut("3999").unwrap();
+        source.takes = [1, 2].map(|n| Take { n, file: format!("source-{n}.wav"), ..Default::default() }).into();
+        source.active = Some(1);
+        let all = measured("full book", 4500, || keys(&p, &project));
+        assert_eq!(all.len(), 4500);
+        let last = project.chapters.last().unwrap().blocks.iter().map(|b| b.id.as_str()).collect();
+        for ids in [vec!["4000"], vec!["4499", "9", "4000", "10"], last, vec![]] {
+            let selected = ids.iter().copied().collect();
+            let actual = measured("selected", ids.len(), || selected_keys(&p, &project, &selected).unwrap());
+            assert_eq!(actual, ids.iter().map(|&id| (id.to_string(), all[id].clone())).collect());
+        }
+
+        let target = project.block_mut("4000").unwrap();
+        target.takes.push(Take { n: 1, key: all["4000"].clone(), text: target.text.clone(), ..Default::default() });
+        target.active = Some(1);
+        let scope = Scope { ids: Some(vec!["4000".into()]), ..Default::default() };
+        let ids = wanted(&project, &scope);
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        let skipped = json!({"done":0, "skipped":1, "failed":[], "qc_failed":[]});
+        assert_eq!(measured("synth_scope ready", 1, || synth_scope(&p, &pid, &scope, &unexpected).unwrap()), skipped);
+        let made = BTreeMap::from([("4000".into(), vec![1]), ("absent".into(), vec![1])]);
+        let checked = measured("check_takes and save", 2, || {
+            check_takes(&p, &pid, &made, false, &|ev| assert_eq!(ev["stage"], "speech_qc")).unwrap()
+        });
+        assert!(checked.is_empty());
+        measured("voice_block_in_scope", 1, || {
+            assert!(voice_block_in_scope(&p, &pid, "4000", 2, "multitake", &unexpected, Some(&scope)).unwrap().is_empty());
+        });
+        crate::speech::edit(&p.workspace, &pid, |fresh| fresh.block_mut("3999").unwrap().active = Some(2)).unwrap();
+        measured("check_takes stale", 1, || {
+            assert!(check_takes(&p, &pid, &made, false, &unexpected).unwrap().is_empty());
+        });
+        measured("mark_checked stale", 1, || mark_checked(&p, &pid, &ids, &ids).unwrap());
+        let remove = |event: Value| {
+            assert_eq!(event["stage"], "speech_synth");
+            crate::speech::edit(&p.workspace, &pid, |fresh| {
+                let removed = fresh.chapters[8].blocks.remove(0);
+                assert_eq!(removed.id, "4000");
+                assert!(removed.error.is_none() && removed.takes[0].qc.is_some());
+            }).unwrap();
+        };
+        assert_eq!(measured("synth_scope changed", 1, || synth_scope(&p, &pid, &scope, &remove).unwrap()), skipped);
+        let fresh = crate::speech::load(&p.workspace, &pid).unwrap();
+        assert_eq!(fresh.chapters[8].blocks[0].id, "4001");
+        assert!(fresh.chapters[8].blocks[0].takes.is_empty());
+        assert!(wanted(&fresh, &scope).is_empty());
+        assert!(!takes_dir(&p, &pid).exists());
+
+        project.settings.continuation = false;
+        project.settings.engine = "google".into();
+        project.settings.cloud_model = "unknown-model".into();
+        let key = block_key(&p, &project, &project.chapters[0].blocks[9]).unwrap();
+        let b = project.block_mut("9").unwrap();
+        b.active = Some(1);
+        b.takes.push(Take { n: 1, key, ..Default::default() });
+        let scope = Scope {
+            from: Some("9".into()),
+            ids: Some(["12", "11", "10", "absent", "9", "10", "8"].map(String::from).into()),
+            ..Default::default()
+        };
+        let ids = wanted(&project, &scope);
+        assert_eq!(ids, ["9", "10", "11", "12"]);
+        let plan = measured("planned_blocks", 2, || planned_blocks(&p, &project, &ids, &scope).unwrap());
+        assert_eq!(plan.iter().map(|(n, _)| *n).collect::<Vec<_>>(), [10]);
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        let google_ids = ["12", "11", "9", "9", "absent"].map(String::from);
+        measured("google_prefetch", 1, || google_prefetch(&p, &pid, &google_ids, &scope, 2, &unexpected).unwrap());
+        assert!(!p.workspace.join(&pid).join("cloud").exists());
+    }
+
     #[test]
     fn silent_job() {
         let root = tempfile::tempdir().unwrap();
@@ -513,6 +632,9 @@ mod silent_scope_tests {
         assert_eq!(not_ready(&p, &project, &ids), Some(("dictionary_error", error.clone())));
         assert_eq!(synth_scope(&p, &pid, &Scope::default(), &unexpected).unwrap_err(), error);
         assert_eq!(voice_block(&p, &pid, "0", 1, "patch", &unexpected).unwrap_err(), error);
+        assert_eq!(google_prefetch(&p, &pid, &ids, &Scope::default(), 1, &unexpected).unwrap_err(), error);
+        let made = BTreeMap::from([("0".into(), vec![1])]);
+        assert_eq!(check_takes(&p, &pid, &made, false, &unexpected).unwrap_err(), error);
         let queue = crate::jobs::JobQueue::new();
         let response = crate::speech::synthesis::enqueue(&p, &queue, pid, json!({})).await;
         assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);

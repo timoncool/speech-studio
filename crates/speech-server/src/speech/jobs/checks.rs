@@ -460,8 +460,10 @@ fn judge_input(
 /// `recognise` checks the text by recognition whatever the project's settings say.
 pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, recognise: bool, progress: &dyn Fn(Value)) -> Result<Vec<String>, String> {
     crate::jobs::check_cancelled()?;
-    tts_host::make_room(&p.models_root);
     let project_at_check = crate::speech::load(&p.workspace, pid)?;
+    let ids = made.keys().map(String::as_str).collect();
+    let current_keys = selected_keys(p, &project_at_check, &ids)?;
+    tts_host::make_room(&p.models_root);
     let settings = project_at_check.settings.clone();
     let asr_on = recognise || settings.qc.asr_check || settings.qc.takes > 1;
     let sim_on = settings.qc.similarity;
@@ -486,7 +488,6 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
         None
     };
     let project = &project_at_check;
-    let current_keys = keys(p, project);
     let mut refs: BTreeMap<String, Vec<f32>> = BTreeMap::new();
     let mut failed = Vec::new();
     let blocks: Vec<_> = made.iter().enumerate().collect();
@@ -591,7 +592,7 @@ fn save_checks(
         let changed = || format!("{id}: block changed during check");
         let block = fresh.blocks().find(|block| &block.id == id).ok_or_else(changed)?;
         if block.text != b.text || block.review != b.review || block.active != b.active || block.pinned != b.pinned
-            || key_for_text(p, fresh, block, &block.text) != current_key
+            || block_key(p, fresh, block)? != current_key
         {
             return Err(changed());
         }

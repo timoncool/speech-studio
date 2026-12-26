@@ -116,13 +116,13 @@ fn synth_block_cloud(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Bl
 /// `synth_block_cloud`, с номерами дублей, которые получат блоки (`takes` на блок при нескольких дублях).
 fn google_prefetch(p: &SpeechPaths, pid: &str, ids: &[String], scope: &Scope, takes: u32, progress: &dyn Fn(Value)) -> Result<(), String> {
     let project = crate::speech::load(&p.workspace, pid)?;
-    let mut blocks = speech_selection(p, &project, ids)?.render;
-    blocks.retain(|(_, b)| project.engine_of(b) == "google" && !keep_approval(b, scope));
-    if blocks.is_empty() {
-        return Ok(());
+    let mut blocks = synthesis_candidates(p, &project, ids, scope)?;
+    blocks.retain(|(_, b)| project.engine_of(b) == "google");
+    if !scope.force && !blocks.is_empty() {
+        let selected = blocks.iter().map(|(_, b)| b.id.as_str()).collect();
+        let keys = selected_keys(p, &project, &selected)?;
+        blocks.retain(|(_, b)| needs_synthesis(&project, b, &keys[&b.id], scope));
     }
-    let keys = keys_checked(p, &project)?;
-    blocks.retain(|(_, b)| needs_synthesis(&project, b, &keys[&b.id], scope));
     if blocks.is_empty() {
         return Ok(());
     }

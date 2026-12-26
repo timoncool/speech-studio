@@ -65,7 +65,7 @@ fn voice_block_in_scope(p: &SpeechPaths, pid: &str, id: &str, count: u32, source
         crate::jobs::check_cancelled()?;
         let project = crate::speech::load(&p.workspace, pid)?;
         let Some((_, b)) = speech_selection(p, &project, &ids)?.render.pop() else { return Ok(made) };
-        let key = keys_checked(p, &project)?.remove(id).ok_or_else(|| format!("missing synthesis key for block {id}"))?;
+        let key = block_key(p, &project, b)?;
         if let Some(scope) = scope {
             // A take in this series makes the block ready, not the series complete.
             if keep_approval(b, scope) || (made.is_empty() && source != "retry" && !needs_synthesis(&project, b, &key, scope)) {

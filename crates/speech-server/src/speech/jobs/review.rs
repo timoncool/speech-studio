@@ -21,7 +21,7 @@ pub fn ab_takes(p: &SpeechPaths, pid: &str, id: &str, sides: &[sp::AbSide], prog
             block.voice = side.voice.clone();
         }
         let b = block.clone();
-        let key = keys(p, &project).remove(id).unwrap_or_default();
+        let key = block_key(p, &project, &b)?;
         // the number seeds and caches the synthesis; the take it makes is numbered under the commit lock, where a
         // recording imported meanwhile is numbered too
         let attempt = b.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
@@ -46,18 +46,23 @@ pub fn ab_takes(p: &SpeechPaths, pid: &str, id: &str, sides: &[sp::AbSide], prog
 }
 
 fn mark_checked(p: &SpeechPaths, pid: &str, checked: &[String], failed: &[String]) -> Result<(), String> {
-    crate::speech::edit(&p.workspace, pid, |fresh| {
-        let keys = keys(p, fresh);
-        for id in checked {
-            let key = keys.get(id).cloned().unwrap_or_default();
-            let Some(block) = fresh.block_mut(id) else { continue };
-            if !failed.contains(id) {
-                if block.error.as_ref().is_some_and(|e| e.key == key) {
+    crate::speech::storage::try_edit(&p.workspace, pid, |fresh| {
+        let ids = checked.iter().map(String::as_str).collect();
+        let keys = selected_keys(p, fresh, &ids)?;
+        let failed: std::collections::HashSet<_> = failed.iter().collect();
+        for block in fresh.chapters.iter_mut().flat_map(|chapter| &mut chapter.blocks) {
+            let Some(key) = keys.get(&block.id) else { continue };
+            let Some(take) = block.active.and_then(|n| block.takes.iter().find(|t| t.n == n)) else { continue };
+            if stale(take, key) {
+                continue;
+            }
+            if !failed.contains(&block.id) {
+                if block.error.as_ref().is_some_and(|e| &e.key == key) {
                     block.error = None;
                 }
                 continue;
             }
-            let qc = block.active.and_then(|n| block.takes.iter().find(|t| t.n == n)).and_then(|t| t.qc.clone()).unwrap_or_default();
+            let qc = take.qc.clone().unwrap_or_default();
             let text = if qc.text_checked && !qc.passed {
                 t!("speech-qc-failed", heard = qc.heard.clone())
             } else if qc.similar == Some(false) {
@@ -65,24 +70,25 @@ fn mark_checked(p: &SpeechPaths, pid: &str, checked: &[String], failed: &[String
             } else {
                 t!("speech-qc-defects", list = crate::audio::qc::issue_names(&qc.issues))
             };
-            block.error = Some(sp::BlockError { key, text });
+            block.error = Some(sp::BlockError { key: key.clone(), text });
         }
+        Ok(())
     })
 }
 
 /// The ready blocks' takes checked by recognition after the fact: those of `ids`, or every one not checked yet.
 pub fn check_ready(p: &SpeechPaths, pid: &str, ids: Option<&[String]>, progress: &dyn Fn(Value)) -> Result<Value, String> {
     let project = crate::speech::load(&p.workspace, pid)?;
-    let keys = keys(p, &project);
+    let keys = match ids {
+        Some(ids) => selected_keys(p, &project, &ids.iter().map(String::as_str).collect())?,
+        None => keys_checked(p, &project)?,
+    };
     let made: BTreeMap<String, Vec<u32>> = project
         .blocks()
         .filter_map(|b| {
-            let key = keys.get(&b.id).map(String::as_str).unwrap_or_default();
+            let key = keys.get(&b.id)?;
             let take = voiced(b, sp::status(b, key), key)?;
-            let wanted = match ids {
-                Some(ids) => ids.contains(&b.id),
-                None => !take.qc.as_ref().is_some_and(|c| c.text_checked),
-            };
+            let wanted = ids.is_some() || !take.qc.as_ref().is_some_and(|c| c.text_checked);
             wanted.then(|| (b.id.clone(), vec![take.n]))
         })
         .collect();
