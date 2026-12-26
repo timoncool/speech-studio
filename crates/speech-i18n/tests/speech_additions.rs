@@ -1,9 +1,9 @@
-use speech_i18n::fluent_templates::fluent_bundle::{FluentArgs, FluentBundle, FluentResource};
-use speech_i18n::{test_language, text, CATALOGUES, LANGUAGES};
+use speech_i18n::fluent_templates::fluent_bundle::{FluentArgs, FluentBundle, FluentResource, FluentValue};
+use speech_i18n::{test_language, text, tr, CATALOGUES, LANGUAGES};
 use std::collections::BTreeSet;
 use std::path::Path;
 
-const CODES: [&str; 6] = ["en", "ru", "es", "fr", "pt", "zh"];
+const CODES: [&str; 7] = ["en", "ru", "es", "fr", "pt", "zh", "tr"];
 const MESSAGES: [(&str, &[&str]); 37] = [
     ("listen-recognition-changed", &[]),
     ("director-cue-mismatch", &[]),
@@ -91,7 +91,7 @@ fn validate(code: &str, source: &str) -> Result<FluentBundle<FluentResource>, St
 }
 
 #[test]
-fn loader_matches_all_222_local_forms() {
+fn loader_matches_all_259_local_forms() {
     assert_eq!(LANGUAGES, CODES);
     let mut checked = 0;
     for code in CODES {
@@ -116,13 +116,42 @@ fn loader_matches_all_222_local_forms() {
                 assert!(local.contains(value.as_str()), "{code} {key}: missing ${name} in {local}");
             }
             assert_eq!(text(key, &args), local, "{code} {key}");
+            for number in [1, 3, 5, 21] {
+                let mut numeric = FluentArgs::new();
+                for &name in names {
+                    numeric.set(name, number);
+                }
+                let local = bundle.format_pattern(pattern, Some(&numeric), &mut errors);
+                assert!(errors.is_empty(), "{code} {key}: {errors:?}");
+                let args = names.iter().map(|&name| (name, FluentValue::from(number))).collect();
+                assert_eq!(tr(key, args), local, "{code} {key} {number}");
+            }
             checked += 1;
         }
-        let original = FluentResource::try_new(read(code, "server.ftl"))
-            .unwrap_or_else(|(_, errors)| panic!("{code}: {errors:?}"));
-        bundle.add_resource(original).unwrap_or_else(|errors| panic!("{code}: {errors:?}"));
+        for file in ["server.ftl", "reference_asr.ftl"] {
+            let other = FluentResource::try_new(read(code, file))
+                .unwrap_or_else(|(_, errors)| panic!("{code} {file}: {errors:?}"));
+            bundle.add_resource(other).unwrap_or_else(|errors| panic!("{code} {file}: {errors:?}"));
+        }
     }
-    assert_eq!(checked, 222);
+    assert_eq!(checked, 259);
+}
+
+#[test]
+fn rejects_invalid_turkish_additions_without_english_fallback() {
+    let source = read("tr", "speech_additions.ftl");
+    let line = source.lines().find(|line| line.starts_with("higgs-merge-failed =")).unwrap();
+    for replacement in [
+        String::new(),
+        "higgs-merge-failed =".to_owned(),
+        format!("{line}\n{line}"),
+        line.replace("merge-failed", "merge-renamed"),
+        line.replace("{ $detail }", ""),
+        line.replace("$detail", "$reason"),
+        format!("{line} {{ $reason }}"),
+    ] {
+        assert!(validate("tr", &source.replace(line, &replacement)).is_err(), "{replacement}");
+    }
 }
 
 #[test]
