@@ -19,6 +19,10 @@ fn refuse(status: StatusCode, code: &str, detail: impl Into<String>) -> Response
 }
 
 fn bad(detail: impl Into<String>) -> Response {
+    let detail = detail.into();
+    if detail == lib::CHANGED {
+        return refuse(StatusCode::CONFLICT, lib::CHANGED, t!("voice-source-changed"));
+    }
     refuse(StatusCode::BAD_REQUEST, "bad_request", detail)
 }
 
@@ -49,9 +53,28 @@ fn new_name(body: &Value, key: &str) -> Result<String, String> {
 }
 
 pub fn listing(dir: &Path) -> Value {
-    let (voices, broken) = lib::list(dir);
+    list_payload(dir, false)
+}
+
+fn list_payload(dir: &Path, brief: bool) -> Value {
+    let (voices, mut broken) = lib::list(dir);
+    let mut items = Vec::new();
+    for voice in voices {
+        if brief {
+            items.push(json!({
+                "name": voice.name,
+                "card": { "kind": voice.card.kind, "lang": voice.card.lang, "gender": voice.card.gender },
+            }));
+        } else {
+            let snapshot = lib::lock(dir, &voice.name).and_then(|_guard| lib::versioned(dir, &voice.name));
+            match snapshot {
+                Ok(value) => items.push(value),
+                Err(error) => broken.push((voice.name, error)),
+            }
+        }
+    }
     json!({
-        "voices": voices,
+        "voices": items,
         "broken": broken.into_iter().map(|(name, error)| json!({ "name": name, "error": error })).collect::<Vec<_>>(),
     })
 }
@@ -61,15 +84,7 @@ pub fn listing(dir: &Path) -> Value {
 pub async fn list(State(st): State<AppState>, Query(q): Query<std::collections::HashMap<String, String>>) -> Response {
     let dir = st.voices_dir.clone();
     let brief = q.get("brief").is_some_and(|v| v == "true" || v == "1");
-    match joined(tokio::task::spawn_blocking(move || listing(&dir)).await) {
-        Ok(v) if brief => Json(json!({
-            "voices": v["voices"].as_array().into_iter().flatten().map(|voice| json!({
-                "name": voice["name"],
-                "card": { "kind": voice["card"]["kind"], "lang": voice["card"]["lang"], "gender": voice["card"]["gender"] },
-            })).collect::<Vec<_>>(),
-            "broken": v["broken"],
-        }))
-        .into_response(),
+    match joined(tokio::task::spawn_blocking(move || list_payload(&dir, brief)).await) {
         Ok(v) => Json(v).into_response(),
         Err(r) => r,
     }
@@ -131,10 +146,9 @@ pub async fn design_keep(State(st): State<AppState>, Json(body): Json<Value>) ->
     let text = |k: &str| body.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
     let k = body.get("k").and_then(Value::as_u64).unwrap_or(0) as u32;
     let p = paths(&st);
-    let dir = st.voices_dir.clone();
     let (id, name, description, sample, lang) = (text("id"), text("name"), text("description"), text("sample"), text("lang"));
     let name = if name.trim().is_empty() { t!("voice-design-name") } else { name };
-    match joined(tokio::task::spawn_blocking(move || voice_jobs::design_keep(&p, &id, k, &name, &description, &sample, if lang.is_empty() { "auto" } else { &lang }).and_then(|made| lib::get(&dir, &made))).await) {
+    match joined(tokio::task::spawn_blocking(move || voice_jobs::design_keep(&p, &id, k, &name, &description, &sample, if lang.is_empty() { "auto" } else { &lang })).await) {
         Ok(Ok(v)) => {
             crate::app::publish(json!({ "changed": "voices" }));
             Json(json!({ "voice": v })).into_response()
@@ -191,7 +205,11 @@ pub async fn transfer_keep(State(st): State<AppState>, Json(body): Json<Value>) 
         return bad(t!("voice-transfer-name"));
     }
     let dir = st.voices_dir.clone();
-    match joined(tokio::task::spawn_blocking(move || voice_transfer::keep(&dir, &id, &name)).await) {
+    match joined(tokio::task::spawn_blocking(move || {
+        let _guard = lib::lock(&dir, &name)?;
+        voice_transfer::keep(&dir, &id, &name)?;
+        lib::versioned(&dir, &name)
+    }).await) {
         Ok(Ok(voice)) => {
             crate::app::publish(json!({ "changed": "voices" }));
             Json(json!({ "voice": voice })).into_response()
@@ -236,7 +254,11 @@ pub async fn set_photo(State(st): State<AppState>, mut multipart: Multipart) -> 
     let Some((bytes, ext)) = file else { return bad("no photo file") };
     let dir = st.voices_dir.clone();
     let n = name.clone();
-    match joined(tokio::task::spawn_blocking(move || lib::set_photo(&dir, &n, &bytes, &ext).and_then(|_| lib::get(&dir, &n))).await) {
+    match joined(tokio::task::spawn_blocking(move || {
+        let _guard = lib::lock(&dir, &n)?;
+        lib::set_photo(&dir, &n, &bytes, &ext)?;
+        lib::versioned(&dir, &n)
+    }).await) {
         Ok(Ok(v)) => {
             crate::app::publish(json!({ "changed": "voices" }));
             Json(json!({ "voice": v })).into_response()
@@ -246,70 +268,114 @@ pub async fn set_photo(State(st): State<AppState>, mut multipart: Multipart) -> 
     }
 }
 
+enum Edit {
+    Card,
+    Transcript,
+}
+
+fn edit_voice(dir: &Path, body: &Value, edit: Edit, publish: impl FnOnce(Value) -> bool) -> Response {
+    let name = match exact_name(body, "name") { Ok(n) => n, Err(e) => return bad(e) };
+    let expected = match body.get("expected_revision") {
+        None => None,
+        Some(Value::String(s)) if s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()) => Some(s.to_ascii_lowercase()),
+        _ => return bad("expected_revision must be a 64-digit hexadecimal string"),
+    };
+    if expected.is_none() && lib::audio_path(dir, &name).is_none() {
+        return bad(t!("voice-missing", name = name));
+    }
+    let current = match lib::voice_revision(dir, &name) {
+        Ok(value) => value,
+        Err(e) => return bad(e),
+    };
+    if expected.is_some_and(|v| v != current) {
+        return bad(lib::CHANGED);
+    }
+    let result = match edit {
+        Edit::Card => lib::patch_card(dir, &name, &current, &body["card"]),
+        Edit::Transcript => {
+            let Some(text) = body.get("text").and_then(Value::as_str) else { return bad("text must be a string") };
+            if !text.is_empty() && text.trim().is_empty() {
+                return bad("use an empty string to remove the transcript");
+            }
+            lib::save_transcript(dir, &name, &current, text, None, false)
+        }
+    };
+    match result {
+        Ok(voice) => {
+            publish(json!({ "changed": "voices" }));
+            Json(json!({ "voice": voice })).into_response()
+        }
+        Err(e) => bad(e),
+    }
+}
+
 /// POST /voices/card {name, card: {...}} — поменять карточку персоны.
 pub async fn set_card(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
-    let name = match exact_name(&body, "name") { Ok(n) => n, Err(e) => return bad(e) };
-    let patch = body.get("card").cloned().unwrap_or(Value::Null);
     let dir = st.voices_dir.clone();
-    let res = joined(tokio::task::spawn_blocking(move || -> Result<lib::Voice, String> {
-        lib::audio_path(&dir, &name).ok_or_else(|| t!("voice-missing", name = name.clone()))?;
-        let mut card = lib::read_card(&dir, &name)?;
-        lib::apply_patch(&mut card, &patch)?;
-        lib::check_variant(&dir, &name, &card)?;
-        lib::write_card(&dir, &name, &card)?;
-        lib::get(&dir, &name)
-    })
-    .await);
-    match res {
-        Ok(Ok(v)) => Json(json!({ "voice": v })).into_response(),
-        Ok(Err(e)) => bad(e),
-        Err(r) => r,
-    }
+    joined(tokio::task::spawn_blocking(move || edit_voice(&dir, &body, Edit::Card, crate::app::publish)).await)
+        .unwrap_or_else(|response| response)
 }
 
 /// POST /voices/transcript {name, text} — транскрипт рефа рукой: пустой текст убирает его.
 pub async fn set_transcript(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
-    let name = match exact_name(&body, "name") { Ok(n) => n, Err(e) => return bad(e) };
-    let text = body.get("text").and_then(Value::as_str).unwrap_or("").to_string();
     let dir = st.voices_dir.clone();
-    let res = joined(tokio::task::spawn_blocking(move || -> Result<lib::Voice, String> {
-        lib::audio_path(&dir, &name).ok_or_else(|| t!("voice-missing", name = name.clone()))?;
-        lib::write_transcript(&dir, &name, &text)?;
-        let mut card = lib::read_card(&dir, &name)?;
-        card.transcript_auto = false;
-        lib::write_card(&dir, &name, &card)?;
-        lib::get(&dir, &name)
-    })
-    .await);
-    match res {
-        Ok(Ok(v)) => Json(json!({ "voice": v })).into_response(),
-        Ok(Err(e)) => bad(e),
-        Err(r) => r,
-    }
+    joined(tokio::task::spawn_blocking(move || edit_voice(&dir, &body, Edit::Transcript, crate::app::publish)).await)
+        .unwrap_or_else(|response| response)
 }
 
 pub(crate) async fn enqueue(p: VoicePaths, queue: &jobs::JobQueue, kind: jobs::JobKind, name: String, then_transcribe: bool) -> Response {
     if lib::audio_path(&p.voices_dir, &name).is_none() {
         return missing(&name);
     }
+    let dir = p.voices_dir.clone();
+    let n = name.clone();
+    let expected = match joined(tokio::task::spawn_blocking(move || lib::voice_revision(&dir, &n)).await) {
+        Ok(Ok(rev)) => rev,
+        Ok(Err(e)) => return bad(e),
+        Err(r) => return r,
+    };
+    enqueue_expected(p, queue, kind, name, then_transcribe, expected).await
+}
+
+async fn enqueue_expected(
+    p: VoicePaths, queue: &jobs::JobQueue, kind: jobs::JobKind, name: String, then_transcribe: bool, expected: String,
+) -> Response {
     if kind == jobs::JobKind::VoiceClean && !voice_jobs::clean_ready(&p) {
         return refuse(StatusCode::CONFLICT, "clean_missing", t!("voice-clean-missing"));
     }
     let key = format!("voice:{name}");
     let job: jobs::JobFn = Box::new(move |progress: jobs::ProgressFn| {
         let cb = |ev: Value| progress(ev);
-        let res = match kind {
-            jobs::JobKind::VoiceClean => voice_jobs::clean(&p, &name, &cb).and_then(|cleaned| {
-                if then_transcribe { voice_jobs::transcribe(&p, &name, &cb).map(|t| json!({ "cleaned": cleaned, "transcript": t })) } else { Ok(cleaned) }
-            }),
-            _ => voice_jobs::transcribe(&p, &name, &cb),
-        };
-        crate::app::publish(json!({ "changed": "voices" }));
-        res
+        run_job(kind, then_transcribe, &expected,
+            |rev| voice_jobs::clean_expected(&p, &name, Some(rev), &cb),
+            |rev| voice_jobs::transcribe_expected(&p, &name, "", Some(rev), &cb),
+            crate::app::publish)
     });
     match queue.enqueue(jobs::JobMeta::new(kind, Some(&key)), job).await {
         Ok(job_id) => Json(json!({ "job_id": job_id })).into_response(),
         Err(e) => crate::app::enqueue_error(e),
+    }
+}
+
+fn run_job(
+    kind: jobs::JobKind, then_transcribe: bool, expected: &str,
+    clean: impl FnOnce(&str) -> Result<(Value, String), String>,
+    transcribe: impl FnOnce(&str) -> Result<Value, String>,
+    mut publish: impl FnMut(Value) -> bool,
+) -> Result<Value, String> {
+    if kind == jobs::JobKind::VoiceClean {
+        let (cleaned, revision) = clean(expected)?;
+        publish(json!({ "changed": "voices" }));
+        if !then_transcribe {
+            return Ok(cleaned);
+        }
+        let transcript = transcribe(&revision)?;
+        publish(json!({ "changed": "voices" }));
+        Ok(json!({ "cleaned": cleaned, "transcript": transcript }))
+    } else {
+        let result = transcribe(expected)?;
+        publish(json!({ "changed": "voices" }));
+        Ok(result)
     }
 }
 
@@ -338,12 +404,13 @@ pub async fn denoise(State(st): State<AppState>, Json(body): Json<Value>) -> Res
         return missing(&name);
     }
     let limit = body.get("db").and_then(Value::as_f64).filter(|d| *d > 0.0).map(|d| d.min(100.0) as f32);
+    let expected = match lib::voice_revision(&p.voices_dir, &name) { Ok(v) => v, Err(e) => return bad(e) };
     let key = format!("voice:{name}");
     let job: jobs::JobFn = Box::new(move |progress: jobs::ProgressFn| {
         let cb = |ev: Value| progress(ev);
-        let res = voice_jobs::denoise(&p, &name, limit, &cb);
+        let res = voice_jobs::denoise_expected(&p, &name, limit, Some(&expected), &cb)?;
         crate::app::publish(json!({ "changed": "voices" }));
-        res
+        Ok(res)
     });
     match st.jobs.enqueue(jobs::JobMeta::new(jobs::JobKind::VoiceClean, Some(&key)), job).await {
         Ok(job_id) => Json(json!({ "job_id": job_id })).into_response(),
@@ -364,9 +431,7 @@ pub async fn level(State(st): State<AppState>, Json(body): Json<Value>) -> Respo
     let n = name.clone();
     match joined(tokio::task::spawn_blocking(move || if measure { lib::measure_level(&dir, &n) } else { lib::level_voice(&dir, &n) }).await) {
         Ok(Ok(lufs)) => {
-            if !measure {
-                crate::app::publish(json!({ "changed": "voices" }));
-            }
+            crate::app::publish(json!({ "changed": "voices" }));
             Json(json!({ "name": name, "lufs": lufs, "quiet": lufs < lib::QUIET_LUFS })).into_response()
         }
         Ok(Err(e)) => bad(e),
@@ -378,8 +443,11 @@ pub async fn level(State(st): State<AppState>, Json(body): Json<Value>) -> Respo
 pub async fn restore(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
     let name = match exact_name(&body, "name") { Ok(n) => n, Err(e) => return bad(e) };
     let dir = st.voices_dir.clone();
-    match joined(tokio::task::spawn_blocking(move || lib::restore_original(&dir, &name).and_then(|_| lib::get(&dir, &name))).await) {
-        Ok(Ok(v)) => Json(json!({ "voice": v })).into_response(),
+    match joined(tokio::task::spawn_blocking(move || lib::restore(&dir, &name)).await) {
+        Ok(Ok(v)) => {
+            crate::app::publish(json!({ "changed": "voices" }));
+            Json(json!({ "voice": v })).into_response()
+        }
         Ok(Err(e)) => bad(e),
         Err(r) => r,
     }
@@ -483,7 +551,7 @@ pub async fn import(State(st): State<AppState>, mut multipart: Multipart) -> Res
     }
     let dir = st.voices_dir.clone();
     let single = files.len() == 1;
-    let res = joined(tokio::task::spawn_blocking(move || -> Result<Vec<String>, String> {
+    let res = joined(tokio::task::spawn_blocking(move || -> Result<Vec<(String, String)>, String> {
         let mut names = Vec::new();
         for (fname, data) in files {
             let path = Path::new(&fname);
@@ -497,24 +565,27 @@ pub async fn import(State(st): State<AppState>, mut multipart: Multipart) -> Res
             let src = work.path().join(format!("in.{ext}"));
             std::fs::write(&src, &data).map_err(|e| format!("{}: {e}", src.display()))?;
             let card = lib::VoiceCard { source: "file".into(), ..lib::guess_card(&name) };
-            names.push(lib::import_audio(&dir, &name, &src, card)?);
+            let voice = lib::import_reference(&dir, &name, &src, card, "")?;
+            names.push((voice["name"].as_str().expect("voice name").into(), voice["revision"].as_str().expect("voice revision").into()));
+            crate::app::publish(json!({ "changed": "voices" }));
         }
         Ok(names)
     })
     .await);
-    let names = match res {
+    let imported = match res {
         Ok(Ok(n)) => n,
         Ok(Err(e)) => return bad(e),
         Err(r) => return r,
     };
-    crate::app::publish(json!({ "changed": "voices" }));
+    let mut names = Vec::new();
     let mut jobs_started = Vec::new();
-    for n in &names {
+    for (n, revision) in imported {
         if want_clean {
-            jobs_started.push(job_id(enqueue(paths(&st), &st.jobs, jobs::JobKind::VoiceClean, n.clone(), want_transcribe).await).await);
+            jobs_started.push(job_id(enqueue_expected(paths(&st), &st.jobs, jobs::JobKind::VoiceClean, n.clone(), want_transcribe, revision).await).await);
         } else if want_transcribe {
-            jobs_started.push(job_id(enqueue(paths(&st), &st.jobs, jobs::JobKind::VoiceTranscript, n.clone(), false).await).await);
+            jobs_started.push(job_id(enqueue_expected(paths(&st), &st.jobs, jobs::JobKind::VoiceTranscript, n.clone(), false, revision).await).await);
         }
+        names.push(n);
     }
     Json(json!({ "names": names, "jobs": jobs_started })).into_response()
 }
@@ -561,6 +632,7 @@ pub fn import_zip(dir: &Path, bytes: &[u8]) -> Result<(Vec<String>, Vec<String>)
 pub fn import_zip_mapped(dir: &Path, bytes: &[u8]) -> Result<(Vec<(String, String)>, Vec<String>), String> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
     let mut groups: std::collections::BTreeMap<String, Vec<(String, Vec<u8>)>> = Default::default();
+    let mut stems = std::collections::HashMap::new();
     for i in 0..archive.len() {
         let mut f = archive.by_index(i).map_err(|e| e.to_string())?;
         if f.is_dir() {
@@ -574,6 +646,9 @@ pub fn import_zip_mapped(dir: &Path, bytes: &[u8]) -> Result<(Vec<(String, Strin
         if name.is_empty() || !known {
             continue;
         }
+        if stems.insert(name.to_lowercase(), stem.to_owned()).is_some_and(|old| old != stem) {
+            return Err(format!("ambiguous voice name in archive: {name}"));
+        }
         let mut data = Vec::new();
         f.read_to_end(&mut data).map_err(|e| e.to_string())?;
         groups.entry(name).or_default().push((ext, data));
@@ -581,23 +656,15 @@ pub fn import_zip_mapped(dir: &Path, bytes: &[u8]) -> Result<(Vec<(String, Strin
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let (mut added, mut same) = (Vec::new(), Vec::new());
     for (name, files) in groups {
-        let Some((audio_ext, audio)) = files.iter().find(|(e, _)| lib::AUDIO_EXTS.contains(&e.as_str())) else { continue };
+        let Some((_, audio)) = files.iter().find(|(e, _)| lib::AUDIO_EXTS.contains(&e.as_str())) else { continue };
         if let Some(existing) = lib::audio_path(dir, &name) {
-            if std::fs::read(&existing).ok().as_deref() == Some(audio.as_slice()) {
+            if std::fs::read(&existing).map_err(|e| format!("{}: {e}", existing.display()))? == *audio {
                 same.push(name);
                 continue;
             }
         }
         let target = lib::free_name(dir, &name);
-        std::fs::write(dir.join(format!("{target}.{audio_ext}")), audio).map_err(|e| format!("{target}: {e}"))?;
-        for (ext, data) in files.iter().filter(|(e, _)| !lib::AUDIO_EXTS.contains(&e.as_str())) {
-            if ext == "json" {
-                let card: lib::VoiceCard = serde_json::from_slice(data).map_err(|e| format!("{name}.json: {e}"))?;
-                lib::write_card(dir, &target, &card)?;
-            } else {
-                std::fs::write(dir.join(format!("{target}.{ext}")), data).map_err(|e| format!("{target}: {e}"))?;
-            }
-        }
+        lib::import_files(dir, &target, &files)?;
         added.push((name, target));
     }
     Ok((added, same))
@@ -645,7 +712,9 @@ pub async fn import_zip_route(State(st): State<AppState>, mut multipart: Multipa
     let dir = st.voices_dir.clone();
     match joined(tokio::task::spawn_blocking(move || import_zip(&dir, &bytes)).await) {
         Ok(Ok((added, same))) => {
-            crate::app::publish(json!({ "changed": "voices" }));
+            if !added.is_empty() {
+                crate::app::publish(json!({ "changed": "voices" }));
+            }
             Json(json!({ "added": added, "already": same })).into_response()
         }
         Ok(Err(e)) => bad(e),
@@ -656,6 +725,146 @@ pub async fn import_zip_route(State(st): State<AppState>, mut multipart: Multipa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn manual_edits_validate_before_publication_and_return_the_committed_revisions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        crate::audio::wavio::write_mono_f32(&dir.join("A.wav"), &[0.2; 800], 8000).unwrap();
+        let card = lib::VoiceCard {
+            consent: "own".into(), favorite: true, source_revision: Some("f".repeat(40)),
+            tags: vec!["warm".into()], transcript_auto: true, ..Default::default()
+        };
+        lib::write_card(dir, "A", &card).unwrap();
+        lib::write_transcript(dir, "A", "old").unwrap();
+        lib::write_words(dir, "A", &[]).unwrap();
+        std::fs::create_dir(dir.join(".work")).unwrap();
+        let receipt = dir.join(".work/A.snapshot");
+        std::fs::write(&receipt, b"catalogue").unwrap();
+        let initial = listing(dir)["voices"][0].clone();
+        assert_eq!(initial["revision"], lib::voice_revision(dir, "A").unwrap());
+        assert_eq!(initial["audio_revision"], lib::audio_revision(&dir.join("A.wav")).unwrap());
+        assert_eq!(list_payload(dir, true), json!({"voices":[{"name":"A","card":{"kind":"clone","lang":"","gender":""}}],"broken":[]}));
+        let mut events = Vec::new();
+        let mut send = |event| { events.push(event); true };
+        for invalid in [
+            json!({"name":"A"}), json!({"name":"A","text":null}), json!({"name":"A","text":5}),
+            json!({"name":"A","text":" "}), json!({"name":"A","text":false}),
+        ] {
+            assert_eq!(edit_voice(dir, &invalid, Edit::Transcript, &mut send).status(), StatusCode::BAD_REQUEST);
+        }
+        for invalid in [json!(null), json!(true), json!(""), json!("a".repeat(40)), json!("z".repeat(64))] {
+            let body = json!({"name":"A","text":"","card":{"favorite":false},"expected_revision":invalid});
+            for edit in [Edit::Card, Edit::Transcript] {
+                assert_eq!(edit_voice(dir, &body, edit, &mut send).status(), StatusCode::BAD_REQUEST);
+            }
+        }
+        assert_eq!(listing(dir)["voices"][0], initial);
+        let old_client = json!({"name":"A", "text":"mine"});
+        let result = edit_voice(dir, &old_client, Edit::Transcript, &mut send);
+        assert_eq!(result.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(result.into_body(), 65536).await.unwrap();
+        let updated = serde_json::from_slice::<Value>(&body).unwrap()["voice"].clone();
+        assert_eq!(updated, listing(dir)["voices"][0]);
+        assert_ne!(updated["revision"], initial["revision"]);
+        assert_eq!(updated["audio_revision"], initial["audio_revision"]);
+        assert_eq!(updated["transcript"], "mine");
+        assert!(lib::read_words(dir, "A").is_none());
+        assert_eq!(lib::read_card(dir, "A").unwrap(), lib::VoiceCard { transcript_auto: false, ..card });
+        let stale = json!({"name":"A","text":"","card":{"favorite":false},"expected_revision":initial["revision"]});
+        for edit in [Edit::Transcript, Edit::Card] {
+            let conflict = edit_voice(dir, &stale, edit, &mut send);
+            assert_eq!(conflict.status(), StatusCode::CONFLICT);
+            let body = axum::body::to_bytes(conflict.into_body(), 65536).await.unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["error"], "voice_source_changed");
+        }
+        assert_eq!(listing(dir)["voices"][0], updated);
+        let patch = json!({"name":"A","card":{"favorite":false},"expected_revision":updated["revision"]});
+        let result = edit_voice(dir, &patch, Edit::Card, &mut send);
+        assert_eq!(result.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(result.into_body(), 65536).await.unwrap();
+        let saved = serde_json::from_slice::<Value>(&body).unwrap()["voice"].clone();
+        assert_eq!(saved, listing(dir)["voices"][0]);
+        assert_eq!(saved["card"]["favorite"], false);
+        assert_eq!(saved["card"]["source_revision"], "f".repeat(40));
+        std::fs::write(dir.join("A.lab"), "pack").unwrap();
+        std::fs::write(dir.join("A.WAV.txt"), "pack").unwrap();
+        lib::write_words(dir, "A", &[]).unwrap();
+        let clear = json!({"name":"A","text":"","expected_revision":lib::voice_revision(dir,"A").unwrap()});
+        assert_eq!(edit_voice(dir, &clear, Edit::Transcript, &mut send).status(), StatusCode::OK);
+        assert!(lib::read_transcript(dir, "A").is_none() && lib::read_words(dir, "A").is_none());
+        assert!(!dir.join("A.WAV.txt").exists() && !dir.join("A.lab").exists());
+        assert_eq!(events, vec![json!({"changed":"voices"}); 3]);
+        assert_eq!(std::fs::read(receipt).unwrap(), b"catalogue");
+    }
+
+    #[test]
+    fn full_listing_cannot_read_through_a_voice_commit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        for name in ["A", "B"] {
+            crate::audio::wavio::write_mono_f32(&dir.join(format!("{name}.wav")), &[0.1; 800], 8000).unwrap();
+        }
+        let guard = lib::lock(dir, "A").unwrap();
+        let full = listing(dir);
+        assert_eq!(full["voices"].as_array().unwrap().len(), 1);
+        assert_eq!(full["voices"][0]["name"], "B");
+        assert_eq!(full["broken"], json!([{"name":"A","error":lib::CHANGED}]));
+        let brief = list_payload(dir, true);
+        assert_eq!(brief["voices"].as_array().unwrap().len(), 2);
+        assert!(brief["voices"][0].get("revision").is_none());
+        drop(guard);
+        let rev = lib::voice_revision(dir, "A").unwrap();
+        lib::commit_transcript(dir, "A", &rev, "new", None, false).unwrap();
+        let full = listing(dir);
+        assert_eq!(full["voices"][0]["revision"], lib::voice_revision(dir, "A").unwrap());
+        assert_eq!(full["voices"][0]["transcript"], "new");
+        assert_eq!(full["broken"], json!([]));
+    }
+
+    #[test]
+    fn clean_then_recognise_inherits_the_exact_commit_and_reports_only_publications() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        crate::audio::wavio::write_mono_f32(&dir.join("A.wav"), &[0.2; 800], 8000).unwrap();
+        let initial = lib::voice_revision(dir, "A").unwrap();
+        let mut events = Vec::new();
+        let result = run_job(jobs::JobKind::VoiceClean, true, &initial, |expected| {
+            let source = lib::Snapshot::capture(dir, "A", Some(expected))?;
+            let input = source.audio.clone();
+            let saved = source.replace_audio("A", &input, true, |_, dst| {
+                crate::audio::wavio::write_mono_f32(dst, &[0.3; 800], 8000)
+            }, |_| unreachable!())?;
+            Ok((json!({"cleaned":true}), saved["revision"].as_str().unwrap().into()))
+        }, |revision| {
+            assert_ne!(revision, initial);
+            voice_jobs::transcribe_with(dir, "A", Some(revision), |_| panic!("must not recognise another version"))
+        }, |event| {
+            events.push(event);
+            let cleaned = lib::voice_revision(dir, "A").unwrap();
+            lib::commit_transcript(dir, "A", &cleaned, "mine", None, false).unwrap();
+            true
+        });
+        assert_eq!(result.unwrap_err(), lib::CHANGED);
+        assert_eq!(events, [json!({"changed":"voices"})]);
+        assert_eq!(lib::read_transcript(dir, "A").as_deref(), Some("mine"));
+        assert!(lib::read_card(dir, "A").unwrap().cleaned);
+        assert!(!dir.join(".work/A.snapshot").exists());
+    }
+
+    #[test]
+    fn an_invalid_or_colliding_import_cannot_publish_partial_audio() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut files = vec![("mp3".into(), b"audio".to_vec()), ("json".into(), b"{".to_vec())];
+        assert!(lib::import_files(dir, "A", &files).is_err());
+        assert!(lib::audio_path(dir, "A").is_none());
+        files.pop();
+        std::fs::write(dir.join("A.txt"), "other").unwrap();
+        assert!(lib::import_files(dir, "A", &files).is_err());
+        assert!(lib::audio_path(dir, "A").is_none());
+        assert_eq!(lib::read_transcript(dir, "A").as_deref(), Some("other"));
+    }
 
     #[test]
     fn an_exported_voice_comes_back_whole_and_a_second_import_is_recognised() {
@@ -699,6 +908,7 @@ pub async fn ref_candidates(State(st): State<AppState>, Json(body): Json<Value>)
     let p = paths(&st);
     match joined(tokio::task::spawn_blocking(move || voice_jobs::ref_candidates(&p, &name)).await) {
         Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) if e == lib::CHANGED => bad(e),
         Ok(Err(e)) => refuse(StatusCode::CONFLICT, "no_candidates", e),
         Err(r) => r,
     }
@@ -711,7 +921,7 @@ pub async fn ref_apply(State(st): State<AppState>, Json(body): Json<Value>) -> R
         return bad("start and end are seconds");
     };
     let dir = st.voices_dir.clone();
-    match joined(tokio::task::spawn_blocking(move || lib::apply_ref(&dir, &name, start, end).and_then(|_| lib::get(&dir, &name))).await) {
+    match joined(tokio::task::spawn_blocking(move || lib::trim(&dir, &name, start, end, crate::audio::media::trim_ref)).await) {
         Ok(Ok(v)) => {
             crate::app::publish(json!({ "changed": "voices" }));
             Json(json!({ "voice": v })).into_response()

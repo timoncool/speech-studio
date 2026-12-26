@@ -9,19 +9,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::platform::fs::write_atomic;
+use crate::voices::ref_pick::Word;
+
+mod transaction;
+use transaction::{Change, Transaction, regular};
+pub(super) use transaction::{Snapshot, lock};
 
 pub const AUDIO_EXTS: [&str; 5] = ["wav", "mp3", "flac", "m4a", "ogg"];
 pub const PHOTO_EXTS: [&str; 3] = ["jpg", "png", "webp"];
 const ORIGINALS: &str = ".originals";
 pub(super) const WORK: &str = ".work";
 
-/// Временный WAV для звука, который пишет ffmpeg: формат он берёт из расширения, поэтому `.wav` в конце, а папка
-/// служебная, чтобы недописанный файл не попал в список голосов.
-fn staging_wav(dir: &Path, name: &str) -> Result<PathBuf, String> {
-    let work = dir.join(WORK);
-    std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
-    Ok(work.join(format!("{name}-{}.wav", uuid::Uuid::new_v4().simple())))
-}
+pub(super) const CHANGED: &str = "voice_source_changed";
 pub const GENDERS: [&str; 3] = ["", "female", "male"];
 pub const AGES: [&str; 5] = ["", "child", "teen", "adult", "senior"];
 pub const CONSENTS: [&str; 4] = ["", "own", "permitted", "public"];
@@ -241,13 +240,77 @@ pub fn apply_patch(card: &mut VoiceCard, patch: &Value) -> Result<(), String> {
 /// Транскрипт рефа: `<имя>.txt`, а у голосов войспака бывает и `<имя>.MP3.txt` и `<имя>.lab`.
 fn transcript_paths<'a>(dir: &'a Path, name: &'a str) -> impl Iterator<Item = PathBuf> + 'a {
     let direct = std::iter::once(dir.join(format!("{name}.txt")));
-    let doubled = AUDIO_EXTS.iter().flat_map(move |e| [dir.join(format!("{name}.{e}.txt")), dir.join(format!("{name}.{}.txt", e.to_ascii_uppercase()))]);
+    let doubled = AUDIO_EXTS.iter().flat_map(move |e| [
+        dir.join(format!("{name}.{e}.txt")),
+        dir.join(format!("{name}.{}.txt", e.to_ascii_uppercase())),
+    ]);
     let lab = std::iter::once(dir.join(format!("{name}.lab")));
     direct.chain(doubled).chain(lab)
 }
 
+// Successful lookups of both spellings do not prove that there are two entries.
+// Prefer exact names so that distinct files (including hard links) move independently.
+fn resolve_transcript_entries(candidates: &[PathBuf], entries: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    let mut paths = Vec::new();
+    for candidate in candidates {
+        let actual = if entries.contains(candidate) {
+            candidate
+        } else {
+            let mut aliases = entries.iter().filter(|p| p.as_os_str().eq_ignore_ascii_case(candidate.as_os_str()));
+            let entry = aliases.next().ok_or(CHANGED)?;
+            if aliases.next().is_some() {
+                return Err(format!("{}: ambiguous transcript", candidate.display()));
+            }
+            entry
+        };
+        if !paths.contains(actual) {
+            paths.push(actual.clone());
+        }
+    }
+    Ok(paths)
+}
+
+fn transcript_files(dir: &Path, name: &str) -> Result<Vec<PathBuf>, String> {
+    let mut candidates = Vec::new();
+    for path in transcript_paths(dir, name) {
+        if regular(&path)? {
+            candidates.push(path);
+        }
+    }
+    if !candidates.windows(2).any(|pair| pair[0].as_os_str().eq_ignore_ascii_case(pair[1].as_os_str())) {
+        return Ok(candidates);
+    }
+    let mut entries = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let path = entry.map_err(|e| format!("{}: {e}", dir.display()))?.path();
+        if candidates.iter().any(|p| p.as_os_str().eq_ignore_ascii_case(path.as_os_str())) {
+            entries.push(path);
+        }
+    }
+    resolve_transcript_entries(&candidates, &entries)
+}
+
 pub fn read_transcript(dir: &Path, name: &str) -> Option<String> {
     transcript_paths(dir, name).find_map(|p| std::fs::read_to_string(p).ok()).map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+}
+
+pub(super) fn audio_revision(path: &Path) -> Result<String, String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut hash = blake3::Hasher::new();
+    hash.update_reader(file).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(hash.finalize().to_hex().to_string())
+}
+
+pub(super) fn voice_revision(dir: &Path, name: &str) -> Result<String, String> {
+    Ok(transaction::revisions(dir, name)?.0)
+}
+
+pub(super) fn versioned(dir: &Path, name: &str) -> Result<Value, String> {
+    let (revision, audio) = transaction::revisions(dir, name)?;
+    let mut voice = serde_json::to_value(get(dir, name)?).map_err(|e| e.to_string())?;
+    voice["revision"] = Value::String(revision);
+    voice["audio_revision"] = Value::String(audio);
+    Ok(voice)
 }
 
 // Word timings are derived locally, not part of the downloaded set. A missing transcript
@@ -275,12 +338,7 @@ pub(super) fn publish_download(
     incoming: &[String],
     mut move_file: impl FnMut(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<(), String> {
-    let regular = |path: &Path| match std::fs::symlink_metadata(path) {
-        Ok(m) if m.is_file() => Ok(true),
-        Ok(_) => Err(format!("{}: not a regular file", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(format!("{}: {e}", path.display())),
-    };
+    transaction::check_slots(dir, name)?;
     let conflict = || format!("refusing to replace a local voice or its edits: {name}");
     // A doubled transcript could also be the direct transcript of another voice.
     for path in transcript_paths(dir, name).skip(1) {
@@ -338,34 +396,53 @@ pub(super) fn publish_download(
         .chain(has_receipt.then(|| (receipt.clone(), backup.join("receipt"))));
     let install = std::iter::once((staged_receipt, receipt))
         .chain(incoming.iter().map(|file| (pending.join(file), dir.join(file))));
-    let mut undo: Vec<(PathBuf, PathBuf)> = Vec::new();
-    for (from, to) in save.chain(install) {
-        if let Err(e) = move_file(&from, &to) {
-            let mut error = format!("{} -> {}: {e}", from.display(), to.display());
-            let mut failed = false;
-            for (src, dst) in undo.into_iter().rev() {
-                if let Err(e) = move_file(&src, &dst) {
-                    failed = true;
-                    error.push_str(&format!("; rollback {} -> {}: {e}", src.display(), dst.display()));
-                }
-            }
-            if failed {
-                error.push_str(&format!("; recovery: {}", stage.keep().display()));
-            }
-            return Err(error);
-        }
-        undo.push((to, from));
-    }
-    Ok(())
+    transaction::publish(stage, save.chain(install), &mut move_file, || Ok(()))
 }
 
-/// Транскрипт рефа: пустой текст убирает файл (движок клонирует без текста рефа) вместе с `.lab` войспака, который
-/// иначе вернул бы старый текст.
+pub(super) fn commit_transcript(
+    dir: &Path, name: &str, expected: &str, text: &str, words: Option<&[Word]>, automatic: bool,
+) -> Result<(), String> {
+    save_transcript(dir, name, expected, text, words, automatic).map(|_| ())
+}
+
+pub(super) fn save_transcript(
+    dir: &Path, name: &str, expected: &str, text: &str, words: Option<&[Word]>, automatic: bool,
+) -> Result<Value, String> {
+    let tx = Transaction::new(dir, name, expected)?;
+    let mut card = read_card(dir, name)?;
+    let text = text.trim();
+    card.transcript_auto = automatic && !text.is_empty();
+    write_card(&tx.next, name, &card)?;
+    if !text.is_empty() {
+        write_transcript(&tx.next, name, text)?;
+        if let Some(words) = words.filter(|w| !w.is_empty()) {
+            write_words(&tx.next, name, words)?;
+        }
+    }
+    tx.commit(Change::Transcript)
+}
+
+pub(super) fn commit_words(dir: &Path, name: &str, expected: &str, words: &[Word]) -> Result<(), String> {
+    let tx = Transaction::new(dir, name, expected)?;
+    write_words(&tx.next, name, words)?;
+    tx.commit(Change::Words).map(|_| ())
+}
+
+pub(super) fn patch_card(dir: &Path, name: &str, expected: &str, patch: &Value) -> Result<Value, String> {
+    let tx = Transaction::new(dir, name, expected)?;
+    let mut card = read_card(dir, name)?;
+    apply_patch(&mut card, patch)?;
+    check_variant(dir, name, &card)?;
+    write_card(&tx.next, name, &card)?;
+    tx.commit(Change::Card)
+}
+
 pub fn write_transcript(dir: &Path, name: &str, text: &str) -> Result<(), String> {
     let p = dir.join(format!("{name}.txt"));
     let text = text.trim();
     if text.is_empty() {
-        for p in [p, dir.join(format!("{name}.lab"))] {
+        transaction::check_slots(dir, name)?;
+        for p in transcript_files(dir, name)?.into_iter().chain(std::iter::once(dir.join(format!("{name}.words.json")))) {
             match std::fs::remove_file(&p) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {e}", p.display())),
                 _ => {}
@@ -432,9 +509,8 @@ pub fn default_voice(dir: &Path, lang: &str, needs_text: bool) -> Option<String>
 }
 
 /// Файлы голоса и их суффиксы после имени (`.wav`, `.words.json`, `.MP3.txt` …), в папке и в `.originals`.
-fn sidecars(dir: &Path, name: &str) -> Vec<(PathBuf, String)> {
-    let mut suffixes: Vec<String> = AUDIO_EXTS.iter().chain(PHOTO_EXTS.iter()).chain(["txt", "lab", "json", "words.json"].iter()).map(|e| format!(".{e}")).collect();
-    suffixes.extend(AUDIO_EXTS.iter().flat_map(|e| [format!(".{e}.txt"), format!(".{}.txt", e.to_ascii_uppercase())]));
+fn sidecars(dir: &Path, name: &str) -> Result<Vec<(PathBuf, String)>, String> {
+    let suffixes: Vec<String> = AUDIO_EXTS.iter().chain(PHOTO_EXTS.iter()).chain(["json", "words.json"].iter()).map(|e| format!(".{e}")).collect();
     let mut all = Vec::new();
     for folder in [dir.to_path_buf(), dir.join(ORIGINALS)] {
         for suffix in &suffixes {
@@ -443,8 +519,13 @@ fn sidecars(dir: &Path, name: &str) -> Vec<(PathBuf, String)> {
                 all.push((p, suffix.clone()));
             }
         }
+        for path in transcript_files(&folder, name)? {
+            let suffix = path.file_name().and_then(|s| s.to_str()).and_then(|s| s.strip_prefix(name))
+                .ok_or_else(|| format!("{}: unexpected transcript name", path.display()))?.to_owned();
+            all.push((path, suffix));
+        }
     }
-    all
+    Ok(all)
 }
 
 pub fn rename(dir: &Path, from: &str, to: &str) -> Result<(), String> {
@@ -458,7 +539,7 @@ pub fn rename(dir: &Path, from: &str, to: &str) -> Result<(), String> {
     if audio_path(dir, to).is_some() {
         return Err(format!("a voice named {to} already exists"));
     }
-    for (p, suffix) in sidecars(dir, from) {
+    for (p, suffix) in sidecars(dir, from)? {
         let target = p.with_file_name(format!("{to}{suffix}"));
         std::fs::rename(&p, &target).map_err(|e| format!("{} -> {}: {e}", p.display(), target.display()))?;
     }
@@ -503,7 +584,7 @@ pub fn check_variant(dir: &Path, name: &str, card: &VoiceCard) -> Result<(), Str
 
 pub fn delete(dir: &Path, name: &str) -> Result<(), String> {
     audio_path(dir, name).ok_or_else(|| format!("no voice named {name}"))?;
-    for (p, _) in sidecars(dir, name) {
+    for (p, _) in sidecars(dir, name)? {
         std::fs::remove_file(&p).map_err(|e| format!("{}: {e}", p.display()))?;
     }
     relink_variants(dir, name, None)
@@ -536,17 +617,35 @@ pub fn free_name(dir: &Path, base: &str) -> String {
 
 /// Новый голос из звукового файла: WAV с громкостью рефа -20 LUFS (пик -2 dBTP), под свободным именем.
 pub fn import_audio(dir: &Path, base: &str, src: &Path, card: VoiceCard) -> Result<String, String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    import_reference(dir, base, src, card, "").map(|v| v["name"].as_str().expect("voice name").to_owned())
+}
+
+pub(super) fn import_reference(dir: &Path, base: &str, src: &Path, card: VoiceCard, text: &str) -> Result<Value, String> {
     let name = free_name(dir, base);
-    let target = dir.join(format!("{name}.wav"));
-    let part = staging_wav(dir, &name)?;
-    let made = normalize_reference(src, &part).and_then(|_| std::fs::rename(&part, &target).map_err(|e| format!("{}: {e}", target.display())));
-    if let Err(e) = made {
-        let _ = std::fs::remove_file(&part);
-        return Err(e);
+    let tx = Transaction::new(dir, &name, "")?;
+    normalize_reference(src, &tx.next.join(format!("{name}.wav")))?;
+    write_card(&tx.next, &name, &card)?;
+    if !text.trim().is_empty() {
+        write_transcript(&tx.next, &name, text)?;
     }
-    write_card(dir, &name, &card)?;
-    Ok(name)
+    tx.commit(Change::Import)
+}
+
+pub(super) fn import_files(dir: &Path, name: &str, files: &[(String, Vec<u8>)]) -> Result<(), String> {
+    let tx = Transaction::new(dir, name, "")?;
+    for (ext, data) in files {
+        let path = tx.next.join(format!("{name}.{ext}"));
+        if regular(&path)? {
+            return Err(format!("duplicate voice file: {name}.{ext}"));
+        }
+        if ext == "json" {
+            let card = serde_json::from_slice(data).map_err(|e| format!("{name}.json: {e}"))?;
+            write_card(&tx.next, name, &card)?;
+        } else {
+            std::fs::write(&path, data).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+    }
+    tx.commit(Change::Import).map(|_| ())
 }
 
 pub(super) fn normalize_reference(src: &Path, dst: &Path) -> Result<(), String> {
@@ -556,11 +655,8 @@ pub(super) fn normalize_reference(src: &Path, dst: &Path) -> Result<(), String> 
 /// Заменить звук голоса очищенным, сохранив исходник в `.originals` (только первый: повторная очистка не
 /// затирает настоящий исходник уже очищенным звуком).
 pub fn replace_with_cleaned(dir: &Path, name: &str, cleaned: &Path) -> Result<(), String> {
-    replace_audio(dir, name, cleaned)?;
-    let mut card = read_card(dir, name)?;
-    card.cleaned = true;
-    card.lufs = None;
-    write_card(dir, name, &card)
+    let snapshot = Snapshot::capture(dir, name, None)?;
+    snapshot.replace_audio(name, cleaned, true, normalize_reference, loudness).map(|_| ())
 }
 
 /// A reference quieter than this (LUFS) is offered to be levelled: 6 dB under the −20 a voice added from a file gets.
@@ -570,49 +666,45 @@ pub const QUIET_LUFS: f64 = -26.0;
 /// `.originals` as a cleaning keeps it. Answers the loudness it has now. A sound with too little speech to measure is
 /// refused untouched: raised to the target, its noise would be.
 pub fn level_voice(dir: &Path, name: &str) -> Result<f64, String> {
-    measure_level(dir, name)?;
-    let audio = audio_path(dir, name).ok_or_else(|| format!("no voice named {name}"))?;
-    let work = tempfile::Builder::new().prefix("level-").tempdir().map_err(|e| e.to_string())?;
-    let source = work.path().join(audio.file_name().expect("a file name"));
-    std::fs::copy(&audio, &source).map_err(|e| format!("{}: {e}", source.display()))?;
-    replace_audio(dir, name, &source)?;
-    measure_level(dir, name)
+    let snapshot = Snapshot::capture(dir, name, None)?;
+    loudness(&snapshot.audio)?;
+    let source = snapshot.audio.clone();
+    let voice = snapshot.replace_audio(name, &source, false, normalize_reference, loudness)?;
+    voice["card"]["lufs"].as_f64().ok_or_else(|| t!("media-loudnorm-silent"))
 }
 
 /// The voice's loudness (LUFS of its reference), measured and kept on its card.
 pub fn measure_level(dir: &Path, name: &str) -> Result<f64, String> {
-    let audio = audio_path(dir, name).ok_or_else(|| format!("no voice named {name}"))?;
-    let work = tempfile::Builder::new().prefix("lufs-").tempdir().map_err(|e| e.to_string())?;
-    let wav = work.path().join("ref.wav");
-    crate::audio::media::extract_audio(&audio, &wav, 24_000, 1)?;
-    let (x, sr) = crate::audio::wavio::read_mono_f32(&wav)?;
-    let lufs = crate::audio::loudness::integrated_lufs(&x, sr).ok_or_else(|| t!("media-loudnorm-silent"))?;
-    let lufs = (lufs * 10.0).round() / 10.0;
-    let mut card = read_card(dir, name)?;
-    card.lufs = Some(lufs);
-    write_card(dir, name, &card)?;
+    let mut snapshot = Snapshot::capture(dir, name, None)?;
+    let lufs = loudness(&snapshot.audio)?;
+    snapshot.card.lufs = Some(lufs);
+    write_card(&snapshot.tx.next, name, &snapshot.card)?;
+    snapshot.tx.commit(Change::Card)?;
     Ok(lufs)
 }
 
-/// The voice's sound replaced by `src` brought to −20 LUFS, the first sound it had kept in `.originals`.
-fn replace_audio(dir: &Path, name: &str, src: &Path) -> Result<(), String> {
-    let audio = audio_path(dir, name).ok_or_else(|| format!("no voice named {name}"))?;
-    let originals = dir.join(ORIGINALS);
-    std::fs::create_dir_all(&originals).map_err(|e| format!("{}: {e}", originals.display()))?;
-    if original_path(dir, name).is_none() {
-        let keep = originals.join(audio.file_name().expect("a file name"));
-        std::fs::copy(&audio, &keep).map_err(|e| format!("{}: {e}", keep.display()))?;
+pub(super) fn loudness(audio: &Path) -> Result<f64, String> {
+    let work = tempfile::Builder::new().prefix("lufs-").tempdir().map_err(|e| e.to_string())?;
+    let wav = work.path().join("ref.wav");
+    crate::audio::media::extract_audio(audio, &wav, 24_000, 1)?;
+    let (x, sr) = crate::audio::wavio::read_mono_f32(&wav)?;
+    let lufs = crate::audio::loudness::integrated_lufs(&x, sr).ok_or_else(|| t!("media-loudnorm-silent"))?;
+    Ok((lufs * 10.0).round() / 10.0)
+}
+
+impl Snapshot {
+    pub(super) fn replace_audio(
+        mut self, name: &str, src: &Path, cleaned: bool,
+        normalize: impl FnOnce(&Path, &Path) -> Result<(), String>,
+        measure: impl FnOnce(&Path) -> Result<f64, String>,
+    ) -> Result<Value, String> {
+        let target = self.tx.next.join(format!("{name}.wav"));
+        normalize(src, &target)?;
+        self.card.cleaned |= cleaned;
+        self.card.lufs = if cleaned { None } else { Some(measure(&target)?) };
+        write_card(&self.tx.next, name, &self.card)?;
+        self.tx.commit(Change::Audio)
     }
-    let target = dir.join(format!("{name}.wav"));
-    let part = staging_wav(dir, name)?;
-    if let Err(e) = crate::audio::media::loudnorm(src, &part, -20.0, -2.0, 11.0) {
-        let _ = std::fs::remove_file(&part);
-        return Err(e);
-    }
-    if audio != target {
-        std::fs::remove_file(&audio).map_err(|e| format!("{}: {e}", audio.display()))?;
-    }
-    std::fs::rename(&part, &target).map_err(|e| format!("{}: {e}", target.display()))
 }
 
 pub fn read_words(dir: &Path, name: &str) -> Option<Vec<crate::voices::ref_pick::Word>> {
@@ -624,74 +716,55 @@ pub fn write_words(dir: &Path, name: &str, words: &[crate::voices::ref_pick::Wor
     write_atomic(&dir.join(format!("{name}.words.json")), text.as_bytes())
 }
 
-/// Сохранить текст и тайминги до правки рефа в `.originals` (только первые, как и звук); текст войспака из `.lab`
-/// сохраняется как `.txt`.
-fn keep_original_text(dir: &Path, name: &str) -> Result<(), String> {
-    let originals = dir.join(ORIGINALS);
-    std::fs::create_dir_all(&originals).map_err(|e| format!("{}: {e}", originals.display()))?;
-    for suffix in [".txt", ".words.json"] {
-        let mut src = dir.join(format!("{name}{suffix}"));
-        if suffix == ".txt" && !src.is_file() {
-            src = dir.join(format!("{name}.lab"));
-        }
-        let keep = originals.join(format!("{name}{suffix}"));
-        if src.is_file() && !keep.is_file() {
-            std::fs::copy(&src, &keep).map_err(|e| format!("{}: {e}", keep.display()))?;
-        }
-    }
-    Ok(())
-}
-
 /// Оставить от рефа кусок `start..end`: звук обрезается, текст и тайминги — по словам куска; исходник со всем
 /// его текстом остаётся в `.originals`.
 pub fn apply_ref(dir: &Path, name: &str, start: f64, end: f64) -> Result<(), String> {
-    if !(end > start && start >= 0.0) {
+    trim(dir, name, start, end, crate::audio::media::trim_ref).map(|_| ())
+}
+
+pub(super) fn trim(
+    dir: &Path, name: &str, start: f64, end: f64,
+    cut: impl FnOnce(&Path, &Path, f64, f64) -> Result<(), String>,
+) -> Result<Value, String> {
+    if !(end.is_finite() && end > start && start >= 0.0) {
         return Err(format!("bad window {start}..{end}"));
     }
-    let audio = audio_path(dir, name).ok_or_else(|| format!("no voice named {name}"))?;
-    let words = read_words(dir, name).ok_or_else(|| format!("{name} has no word timings: recognise its text first"))?;
-    let originals = dir.join(ORIGINALS);
-    std::fs::create_dir_all(&originals).map_err(|e| format!("{}: {e}", originals.display()))?;
-    if original_path(dir, name).is_none() {
-        let keep = originals.join(audio.file_name().expect("a file name"));
-        std::fs::copy(&audio, &keep).map_err(|e| format!("{}: {e}", keep.display()))?;
-    }
-    keep_original_text(dir, name)?;
-    let part = staging_wav(dir, name)?;
-    if let Err(e) = crate::audio::media::trim_ref(&audio, &part, start, end) {
-        let _ = std::fs::remove_file(&part);
-        return Err(e);
-    }
-    let target = dir.join(format!("{name}.wav"));
-    if audio != target {
-        std::fs::remove_file(&audio).map_err(|e| format!("{}: {e}", audio.display()))?;
-    }
-    std::fs::rename(&part, &target).map_err(|e| format!("{}: {e}", target.display()))?;
+    let Snapshot { tx, audio, mut card, .. } = Snapshot::capture(dir, name, None)?;
+    let words = read_words(audio.parent().expect("source folder"), name)
+        .ok_or_else(|| format!("{name} has no word timings: recognise its text first"))?;
     let inside = crate::voices::ref_pick::words_within(&words, start, end);
-    write_words(dir, name, &inside)?;
     let text = inside.iter().map(|w| w.word.trim()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
-    write_transcript(dir, name, &text)
+    cut(&audio, &tx.next.join(format!("{name}.wav")), start, end)?;
+    if !text.is_empty() {
+        write_words(&tx.next, name, &inside)?;
+        write_transcript(&tx.next, name, &text)?;
+    }
+    card.transcript_auto = !text.is_empty();
+    card.lufs = None;
+    card.duration_s = Some(end - start);
+    write_card(&tx.next, name, &card)?;
+    tx.commit(Change::Trim)
 }
 
 /// Вернуть исходник вместо очищенного звука.
 pub fn restore_original(dir: &Path, name: &str) -> Result<(), String> {
-    let orig = original_path(dir, name).ok_or_else(|| format!("{name} has no original kept"))?;
-    if let Some(cur) = audio_path(dir, name) {
-        std::fs::remove_file(&cur).map_err(|e| format!("{}: {e}", cur.display()))?;
-    }
-    let target = dir.join(orig.file_name().expect("a file name"));
-    std::fs::rename(&orig, &target).map_err(|e| format!("{}: {e}", target.display()))?;
-    for suffix in [".txt", ".words.json"] {
-        let kept = dir.join(ORIGINALS).join(format!("{name}{suffix}"));
-        if kept.is_file() {
-            let back = dir.join(format!("{name}{suffix}"));
-            std::fs::rename(&kept, &back).map_err(|e| format!("{}: {e}", back.display()))?;
-        }
-    }
+    restore(dir, name).map(|_| ())
+}
+
+pub(super) fn restore(dir: &Path, name: &str) -> Result<Value, String> {
+    let tx = Transaction::new(dir, name, &voice_revision(dir, name)?)?;
+    let originals = dir.join(ORIGINALS);
+    original_path(dir, name).ok_or_else(|| format!("{name} has no original kept"))?;
+    let original = voice_revision(&originals, name)?;
+    tx.copy_bundle(&originals, &tx.next, &original)?;
+    let old = read_card(&tx.next, name)?;
     let mut card = read_card(dir, name)?;
     card.cleaned = false;
     card.lufs = None;
-    write_card(dir, name, &card)
+    card.transcript_auto = old.transcript_auto && read_transcript(&tx.next, name).is_some();
+    card.duration_s = old.duration_s;
+    write_card(&tx.next, name, &card)?;
+    tx.commit(Change::Restore(original))
 }
 
 #[cfg(test)]
@@ -701,6 +774,230 @@ mod tests {
 
     fn voice(dir: &Path, name: &str, ext: &str) {
         std::fs::write(dir.join(format!("{name}.{ext}")), b"RIFF").unwrap();
+    }
+
+    fn wav(dir: &Path, name: &str, value: f32) {
+        crate::audio::wavio::write_mono_f32(&dir.join(format!("{name}.wav")), &[value; 8000], 8000).unwrap();
+    }
+
+    fn timed_voice(dir: &Path) {
+        wav(dir, "A", 0.25);
+        std::fs::write(dir.join("A.MP3.txt"), "first last").unwrap();
+        std::fs::write(dir.join("A.lab"), "backup").unwrap();
+        write_words(dir, "A", &[
+            Word { word: "first".into(), start: 0.0, end: 0.3 },
+            Word { word: "last".into(), start: 0.6, end: 0.9 },
+        ]).unwrap();
+        write_card(dir, "A", &VoiceCard {
+            source_revision: Some("a".repeat(40)), duration_s: Some(1.0), consent: "own".into(), ..Default::default()
+        }).unwrap();
+    }
+
+    #[test]
+    fn two_successful_lookups_can_refer_to_one_or_two_directory_entries() {
+        let lower = PathBuf::from("A.mp3.txt");
+        let upper = PathBuf::from("A.MP3.txt");
+        let both = [lower.clone(), upper.clone()];
+        for actual in [&lower, &upper] {
+            let entries = [actual.clone(), PathBuf::from("A.extra.mp3.txt")];
+            assert_eq!(resolve_transcript_entries(&both, &entries).unwrap(), [actual.clone()]);
+        }
+        let distinct = [upper.clone(), lower.clone(), PathBuf::from("a.mp3.txt")];
+        assert_eq!(resolve_transcript_entries(&both, &distinct).unwrap(), both);
+        assert!(resolve_transcript_entries(&both, &[]).is_err());
+    }
+
+    #[test]
+    fn repeated_trim_restore_and_rename_preserve_actual_pack_entries() {
+        for add_lowercase in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            timed_voice(dir);
+            let mut expected = vec![(".MP3.txt".to_string(), b"first last".to_vec())];
+            if add_lowercase {
+                use std::io::Write;
+                match std::fs::File::create_new(dir.join("A.mp3.txt")) {
+                    Ok(mut file) => {
+                        file.write_all(b"second spelling").unwrap();
+                        expected.push((".mp3.txt".to_string(), b"second spelling".to_vec()));
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(e) => panic!("{e}"),
+                }
+            }
+            let entries = |folder: &Path, name: &str| {
+                let mut files = Vec::new();
+                for entry in std::fs::read_dir(folder).unwrap() {
+                    let entry = entry.unwrap();
+                    let actual = entry.file_name().into_string().unwrap();
+                    if let Some(suffix) = actual.strip_prefix(name) {
+                        if suffix.eq_ignore_ascii_case(".mp3.txt") {
+                            files.push((suffix.to_string(), std::fs::read(entry.path()).unwrap()));
+                        }
+                    }
+                }
+                files.sort();
+                files
+            };
+            let before = voice_revision(dir, "A").unwrap();
+            for _ in 0..2 {
+                trim(dir, "A", 0.5, 1.0, |_, dst, _, _| {
+                    crate::audio::wavio::write_mono_f32(dst, &[0.25; 4000], 8000)
+                }).unwrap();
+                assert!(entries(dir, "A").is_empty());
+                assert_eq!(entries(&dir.join(ORIGINALS), "A"), expected);
+                restore_original(dir, "A").unwrap();
+                assert_eq!(entries(dir, "A"), expected);
+                assert_eq!(voice_revision(dir, "A").unwrap(), before);
+            }
+            rename(dir, "A", "B").unwrap();
+            assert_eq!(entries(dir, "B"), expected);
+            delete(dir, "B").unwrap();
+            assert!(entries(dir, "B").is_empty());
+        }
+    }
+
+    #[test]
+    fn trimming_twice_cleaning_and_levelling_keep_one_complete_original() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        timed_voice(dir);
+        let original = voice_revision(dir, "A").unwrap();
+        let cut = |src: &Path, dst: &Path, start: f64, end: f64| {
+            let (samples, sr) = crate::audio::wavio::read_mono_f32(src)?;
+            crate::audio::wavio::write_mono_f32(dst, &samples[(start * sr as f64) as usize..(end * sr as f64) as usize], sr)
+        };
+        for (start, end, offset) in [(0.5, 1.0, 0.1), (0.05, 0.45, 0.05)] {
+            trim(dir, "A", start, end, cut).unwrap();
+            assert_eq!(read_transcript(dir, "A").as_deref(), Some("last"));
+            let words = read_words(dir, "A").unwrap();
+            assert_eq!(words.len(), 1);
+            assert!((words[0].start - offset).abs() < 1e-6);
+            assert!(!dir.join("A.MP3.txt").exists() && !dir.join("A.lab").exists());
+            assert_eq!(voice_revision(&dir.join(ORIGINALS), "A").unwrap(), original);
+        }
+        for clean in [true, false] {
+            let source = Snapshot::capture(dir, "A", None).unwrap();
+            let input = source.audio.clone();
+            source.replace_audio("A", &input, clean, |src, dst| {
+                let (mut samples, sr) = crate::audio::wavio::read_mono_f32(src)?;
+                samples[0] += 0.1;
+                crate::audio::wavio::write_mono_f32(dst, &samples, sr)
+            }, |_| Ok(-20.0)).unwrap();
+            let card = read_card(dir, "A").unwrap();
+            assert!(card.cleaned && card.transcript_auto);
+            assert_eq!(card.lufs, (!clean).then_some(-20.0));
+            assert_eq!(voice_revision(&dir.join(ORIGINALS), "A").unwrap(), original);
+            assert!((read_words(dir, "A").unwrap()[0].start - 0.05).abs() < 1e-6);
+        }
+        patch_card(dir, "A", &voice_revision(dir, "A").unwrap(), &json!({"favorite": true})).unwrap();
+        restore_original(dir, "A").unwrap();
+        let card = read_card(dir, "A").unwrap();
+        assert!(card.favorite && !card.cleaned && !card.transcript_auto);
+        assert_eq!(card.duration_s, Some(1.0));
+        assert_eq!(card.consent, "own");
+        assert_eq!(card.source_revision, Some("a".repeat(40)));
+        assert_eq!(read_transcript(dir, "A").as_deref(), Some("first last"));
+        assert_eq!(read_words(dir, "A").unwrap().len(), 2);
+        assert_eq!(std::fs::read(dir.join("A.lab")).unwrap(), b"backup");
+        assert_eq!(crate::audio::wavio::read_mono_f32(&dir.join("A.wav")).unwrap().0.len(), 8000);
+        assert!(original_path(dir, "A").is_none());
+        let restored = voice_revision(dir, "A").unwrap();
+        trim(dir, "A", 0.0, 0.4, cut).unwrap();
+        restore_original(dir, "A").unwrap();
+        assert_eq!(voice_revision(dir, "A").unwrap(), restored);
+    }
+
+    #[test]
+    fn restoring_a_bare_recording_drops_later_transcript_and_timings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        wav(dir, "A", 0.1);
+        let snapshot = Snapshot::capture(dir, "A", None).unwrap();
+        let input = snapshot.audio.clone();
+        snapshot.replace_audio("A", &input, true, |src, dst| {
+            std::fs::copy(src, dst).map(|_| ()).map_err(|e| e.to_string())
+        }, |_| unreachable!()).unwrap();
+        let words = [Word { word: "new".into(), start: 0.0, end: 0.4 }];
+        commit_transcript(dir, "A", &voice_revision(dir, "A").unwrap(), "new", Some(&words), true).unwrap();
+        restore_original(dir, "A").unwrap();
+        assert!(read_words(dir, "A").is_none() && read_transcript(dir, "A").is_none());
+        assert!(!read_card(dir, "A").unwrap().transcript_auto);
+    }
+
+    #[test]
+    fn every_bundle_move_rolls_back_or_identifies_recoverable_files() {
+        let old = ["A.wav", "A.MP3.txt", "A.lab", "A.words.json", "A.json"];
+        let moves = old.len() * 2 + 4;
+        for (fail, rollback) in (0..moves).map(|i| (i, None))
+            .chain((moves..2 * moves - 1).map(|i| (moves - 1, Some(i))))
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            timed_voice(dir);
+            let before = old.map(|file| std::fs::read(dir.join(file)).unwrap());
+            let snapshot = Snapshot::capture(dir, "A", None).unwrap();
+            let staged = &snapshot.tx.next;
+            let recovery = staged.parent().unwrap().to_path_buf();
+            wav(staged, "A", 0.5);
+            write_words(staged, "A", &[]).unwrap();
+            write_transcript(staged, "A", "new").unwrap();
+            write_card(staged, "A", &VoiceCard::default()).unwrap();
+            let mut index = 0;
+            let error = snapshot.tx.commit_with(Change::Trim, |from, to| {
+                let i = index;
+                index += 1;
+                if i == fail || Some(i) == rollback {
+                    return Err(std::io::Error::other(format!("move {i}")));
+                }
+                std::fs::rename(from, to)
+            }).unwrap_err();
+            assert!(error.contains(&format!("move {fail}")), "{error}");
+            assert_eq!(index, fail * 2 + 1);
+            if let Some(i) = rollback {
+                assert!(error.contains("rollback") && error.contains(&format!("move {i}")), "{error}");
+                assert!(error.contains(&recovery.display().to_string()) && recovery.is_dir());
+            } else {
+                assert!(!recovery.exists() && original_path(dir, "A").is_none());
+                assert!(!dir.join("A.txt").exists());
+            }
+            for (file, bytes) in old.into_iter().zip(before) {
+                let backup = recovery.join("previous").join(file);
+                let path = if backup.is_file() { backup } else { dir.join(file) };
+                assert_eq!(std::fs::read(path).unwrap(), bytes, "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn locks_are_per_voice_and_ambiguous_sidecars_are_never_taken() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        timed_voice(dir);
+        wav(dir, "B", 0.1);
+        let revision = voice_revision(dir, "A").unwrap();
+        let guard = lock(dir, "A").unwrap();
+        assert_eq!(commit_transcript(dir, "A", &revision, "", None, false).unwrap_err(), CHANGED);
+        std::thread::scope(|scope| {
+            scope.spawn(|| commit_transcript(dir, "B", &voice_revision(dir, "B").unwrap(), "mine", None, false)).join().unwrap().unwrap();
+        });
+        drop(guard);
+        assert!(dir.join(WORK).join("A.lock").is_file());
+        assert_eq!(read_transcript(dir, "B").as_deref(), Some("mine"));
+        for other in ["A.words", "A.MP3"] {
+            wav(dir, other, 0.6);
+            let other_revision = voice_revision(dir, other).unwrap();
+            assert!(commit_transcript(dir, "A", &revision, "", None, false).is_err());
+            assert!(commit_transcript(dir, other, &other_revision, "edit", None, false).is_err());
+            assert_eq!(voice_revision(dir, "A").unwrap(), revision);
+            assert_eq!(voice_revision(dir, other).unwrap(), other_revision);
+            std::fs::remove_file(dir.join(format!("{other}.wav"))).unwrap();
+        }
+        wav(dir, "A.extra", 0.4);
+        let extra = voice_revision(dir, "A.extra").unwrap();
+        commit_transcript(dir, "A", &revision, "", None, false).unwrap();
+        assert_eq!(voice_revision(dir, "A.extra").unwrap(), extra);
+        assert!(read_transcript(dir, "A").is_none() && read_words(dir, "A").is_none());
     }
 
     #[test]
@@ -934,8 +1231,8 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         voice(d.path(), "A", "wav");
         write_transcript(d.path(), "A", "весь текст").unwrap();
-        keep_original_text(d.path(), "A").unwrap();
         std::fs::create_dir_all(d.path().join(".originals")).unwrap();
+        write_transcript(&d.path().join(".originals"), "A", "весь текст").unwrap();
         voice(&d.path().join(".originals"), "A", "mp3");
         write_transcript(d.path(), "A", "кусок").unwrap();
         restore_original(d.path(), "A").unwrap();

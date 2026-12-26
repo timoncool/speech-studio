@@ -12,6 +12,7 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Voice library.** A late transcription can no longer replace your edits. Restoring a trimmed voice also restores its original text and word timings.
 - **Playback.** With continuous playback off, Play stops at the end of the selected block. With it on, Play skips missing or outdated takes without starting a new synthesis job.
 - **Concurrent edits.** Moving a block or sound clip now keeps independent edits made in another window. Reusing a take number no longer transfers approval to a different recording.
 - **Project restore.** A late save no longer leaves an empty folder that prevents restoring a deleted speech or listening project.

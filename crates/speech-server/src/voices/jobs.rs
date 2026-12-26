@@ -71,49 +71,65 @@ pub fn transcribe(p: &VoicePaths, name: &str, progress: &dyn Fn(Value)) -> Resul
 /// `transcribe` for a voice that speaks `lang` (a project's language; empty or «auto» — not known): a voice whose card
 /// names no language is recognised in it rather than in the language heard in it.
 pub fn transcribe_in(p: &VoicePaths, name: &str, lang: &str, progress: &dyn Fn(Value)) -> Result<Value, String> {
-    let audio = lib::audio_path(&p.voices_dir, name).ok_or_else(|| t!("voice-missing", name = name.to_string()))?;
-    let card = lib::read_card(&p.voices_dir, name)?;
-    let shown = if card.display.is_empty() { name.to_string() } else { card.display.clone() };
-    progress(json!({ "type": "progress", "stage": "voice_transcript", "msg": t!("voice-transcribing", name = shown) }));
-    crate::engines::tts_host::make_room(&p.models_root);
-    crate::app::ensure_job_components(&p.repo_root, &p.models_root, false, false, &|ev| progress(ev))?;
-    let heard = recognise_reference(p, &audio, &card.lang, lang, name, &|ev| progress(ev))?;
-    let text = heard.text;
+    transcribe_expected(p, name, lang, None, progress)
+}
+
+pub(super) fn transcribe_expected(
+    p: &VoicePaths, name: &str, lang: &str, expected: Option<&str>, progress: &dyn Fn(Value),
+) -> Result<Value, String> {
+    transcribe_with(&p.voices_dir, name, expected, |source| {
+        let shown = if source.card.display.is_empty() { name.to_string() } else { source.card.display.clone() };
+        progress(json!({ "type": "progress", "stage": "voice_transcript", "msg": t!("voice-transcribing", name = shown) }));
+        crate::engines::tts_host::make_room(&p.models_root);
+        crate::app::ensure_job_components(&p.repo_root, &p.models_root, false, false, &|ev| progress(ev))?;
+        recognise_reference(p, &source.audio, &source.card.lang, lang, name, progress)
+    })
+}
+
+pub(super) fn transcribe_with(
+    dir: &Path, name: &str, expected: Option<&str>,
+    recognise: impl FnOnce(&lib::Snapshot) -> Result<crate::app::recognition::Heard, String>,
+) -> Result<Value, String> {
+    let source = lib::Snapshot::capture(dir, name, expected)?;
+    let heard = recognise(&source)?;
+    let text = heard.text.trim();
     if text.is_empty() {
         return Err(t!("voice-no-speech", name = name.to_string()));
     }
-    lib::write_transcript(&p.voices_dir, name, &text)?;
-    lib::write_words(&p.voices_dir, name, &heard.words)?;
-    let mut card = lib::read_card(&p.voices_dir, name)?;
-    card.transcript_auto = true;
-    lib::write_card(&p.voices_dir, name, &card)?;
+    lib::commit_transcript(dir, name, &source.revision, text, Some(&heard.words), true)?;
     Ok(json!({ "name": name, "transcript": text }))
 }
 
 /// Тайминги слов рефа длиннее `limit`, если их нет: по ним из длинного рефа берётся кусок с его текстом, без них —
 /// первые `limit` секунд без текста, а Drama 3 без текста не клонирует. Расшифровку голоса не трогает.
 pub fn ensure_words(p: &VoicePaths, name: &str, limit: f64) -> Result<(), String> {
+    let revision = lib::voice_revision(&p.voices_dir, name)?;
     if lib::read_words(&p.voices_dir, name).is_some() {
         return Ok(());
     }
-    let audio = lib::audio_path(&p.voices_dir, name).ok_or_else(|| t!("voice-missing", name = name.to_string()))?;
-    if crate::audio::media::duration(&audio)? <= limit + 0.5 {
+    let source = lib::Snapshot::capture(&p.voices_dir, name, Some(&revision))?;
+    if crate::audio::media::duration(&source.audio)? <= limit + 0.5 {
         return Ok(());
     }
-    let card = lib::read_card(&p.voices_dir, name)?;
     // распознавание рядом с целой моделью озвучки не входит и в 24 ГБ
     crate::engines::tts_host::unload();
     crate::app::ensure_job_components(&p.repo_root, &p.models_root, false, false, &|_| {})?;
-    let heard = recognise_reference(p, &audio, &card.lang, "", name, &|_| {})?;
+    let heard = recognise_reference(p, &source.audio, &source.card.lang, "", name, &|_| {})?;
     if heard.words.is_empty() {
         return Err(t!("voice-no-speech", name = name.to_string()));
     }
-    lib::write_words(&p.voices_dir, name, &heard.words)
+    lib::commit_words(&p.voices_dir, name, &revision, &heard.words)
 }
 
 /// Голос без музыки и шума: Roformer отделяет вокал, он заменяет звук голоса, исходник остаётся в `.originals`.
 pub fn clean(p: &VoicePaths, name: &str, progress: &dyn Fn(Value)) -> Result<Value, String> {
-    let audio = lib::audio_path(&p.voices_dir, name).ok_or_else(|| t!("voice-missing", name = name.to_string()))?;
+    clean_expected(p, name, None, progress).map(|(result, _)| result)
+}
+
+pub(super) fn clean_expected(
+    p: &VoicePaths, name: &str, expected: Option<&str>, progress: &dyn Fn(Value),
+) -> Result<(Value, String), String> {
+    let source = lib::Snapshot::capture(&p.voices_dir, name, expected)?;
     crate::engines::tts_host::make_room(&p.models_root);
     crate::app::ensure_job_components(&p.repo_root, &p.models_root, false, false, &|ev| progress(ev))?;
     crate::app::ensure_components(&p.repo_root, &crate::engines::models::sep_components(&p.models_root)?, &|ev| progress(ev))?;
@@ -127,23 +143,29 @@ pub fn clean(p: &VoicePaths, name: &str, progress: &dyn Fn(Value)) -> Result<Val
     let wav = work.path().join("mix.wav");
     progress(json!({ "type": "progress", "stage": "voice_clean", "msg": t!("voice-cleaning", name = name.to_string()) }));
     // the separator takes 44.1 kHz only and refuses a voice recorded at 48 or 24 kHz
-    crate::audio::media::extract_audio(&audio, &wav, 44_100, 2)?;
+    crate::audio::media::extract_audio(&source.audio, &wav, 44_100, 2)?;
     let stems = work.path().join("stems");
     tracing::info!("separation: {} ({})", cli.display(), crate::engines::models::server_choice(&p.models_root, "sep_backend"));
     let res = dub_sep::separate(&wav, &stems, &cli, &model).map_err(|e| e.localize())?;
-    lib::replace_with_cleaned(&p.voices_dir, name, &res.vocals)?;
-    Ok(json!({ "name": name, "cleaned": true }))
+    let saved = source.replace_audio(name, &res.vocals, true, lib::normalize_reference, lib::loudness)?;
+    Ok((json!({ "name": name, "cleaned": true }), saved["revision"].as_str().expect("voice revision").into()))
 }
 
 /// Голос без шума (DPDFNet): `limit_db` — предел подавления, `None` — без предела. Исходник остаётся в `.originals`.
 pub fn denoise(p: &VoicePaths, name: &str, limit_db: Option<f32>, progress: &dyn Fn(Value)) -> Result<Value, String> {
-    let audio = lib::audio_path(&p.voices_dir, name).ok_or_else(|| t!("voice-missing", name = name.to_string()))?;
+    denoise_expected(p, name, limit_db, None, progress)
+}
+
+pub(super) fn denoise_expected(
+    p: &VoicePaths, name: &str, limit_db: Option<f32>, expected: Option<&str>, progress: &dyn Fn(Value),
+) -> Result<Value, String> {
+    let source = lib::Snapshot::capture(&p.voices_dir, name, expected)?;
     crate::app::ensure_components(&p.repo_root, &["dpdfnet"], &|ev| progress(ev))?;
     let work = work_dir(&p.voices_dir, name, "denoise")?;
     let out = work.path().join("denoised.wav");
     let msg = t!("voice-denoising", name = name.to_string());
-    crate::engines::denoise::denoise_file(&p.models_root, &audio, &out, limit_db, &|f| progress(json!({ "type": "progress", "stage": "voice_clean", "msg": msg, "pct": (f * 100.0) as i64 })))?;
-    lib::replace_with_cleaned(&p.voices_dir, name, &out)?;
+    crate::engines::denoise::denoise_file(&p.models_root, &source.audio, &out, limit_db, &|f| progress(json!({ "type": "progress", "stage": "voice_clean", "msg": msg, "pct": (f * 100.0) as i64 })))?;
+    source.replace_audio(name, &out, true, lib::normalize_reference, lib::loudness)?;
     Ok(json!({ "name": name, "denoised": true }))
 }
 
@@ -209,7 +231,7 @@ fn drop_old_designs(voices: &Path) {
 }
 
 /// Кандидат дизайна — голос библиотеки: звук с громкостью рефа, текст образца — его транскрипт, описание — источник.
-pub fn design_keep(p: &VoicePaths, id: &str, k: u32, name: &str, description: &str, sample: &str, lang: &str) -> Result<String, String> {
+pub fn design_keep(p: &VoicePaths, id: &str, k: u32, name: &str, description: &str, sample: &str, lang: &str) -> Result<Value, String> {
     if !id.chars().all(|c| c.is_ascii_hexdigit()) || id.is_empty() {
         return Err(t!("voice-design-gone"));
     }
@@ -218,9 +240,7 @@ pub fn design_keep(p: &VoicePaths, id: &str, k: u32, name: &str, description: &s
         return Err(t!("voice-design-gone"));
     }
     let card = lib::VoiceCard { kind: "design".into(), source: description.trim().to_string(), lang: if lang == "auto" { String::new() } else { lang.to_string() }, ..Default::default() };
-    let made = lib::import_audio(&p.voices_dir, &lib::sanitize(name), &file, card)?;
-    lib::write_transcript(&p.voices_dir, &made, sample.trim())?;
-    Ok(made)
+    lib::import_reference(&p.voices_dir, &lib::sanitize(name), &file, card, sample)
 }
 
 /// Можно ли чистить голос сейчас: движок и модель Roformer на месте.
@@ -232,21 +252,93 @@ pub fn clean_ready(p: &VoicePaths) -> bool {
 
 /// Куски рефа по словам распознавания, не длиннее лимита рефа движка (настройка `higgs_ref_secs`, 12 с).
 pub fn ref_candidates(p: &VoicePaths, name: &str) -> Result<Value, String> {
-    let audio = lib::audio_path(&p.voices_dir, name).ok_or_else(|| t!("voice-missing", name = name.to_string()))?;
-    let words = lib::read_words(&p.voices_dir, name).ok_or_else(|| t!("voice-no-words", name = name.to_string()))?;
+    let source = lib::Snapshot::capture(&p.voices_dir, name, None)?;
+    let words = lib::read_words(source.audio.parent().expect("source folder"), name)
+        .ok_or_else(|| t!("voice-no-words", name = name.to_string()))?;
     let sel = crate::engines::models::load_selection(&p.models_root);
     let max_len = sel.get("higgs_ref_secs").and_then(Value::as_str).and_then(|v| v.parse::<f64>().ok()).unwrap_or(12.0);
     let work = work_dir(&p.voices_dir, name, "pick")?;
     let wav = work.path().join("ref-16k.wav");
-    crate::audio::media::to_16k_mono(&audio, &wav)?;
+    crate::audio::media::to_16k_mono(&source.audio, &wav)?;
     let (samples, sr) = crate::audio::wavio::read_mono_f32(&wav)?;
     let found = crate::voices::ref_pick::candidates(&words, &samples, sr, (max_len * 0.4).min(5.0), max_len, 5);
+    if lib::voice_revision(&p.voices_dir, name)? != source.revision {
+        return Err(lib::CHANGED.into());
+    }
     Ok(json!({ "name": name, "max_len": max_len, "duration": samples.len() as f64 / sr.max(1) as f64, "candidates": found }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn heard() -> crate::app::recognition::Heard {
+        crate::app::recognition::Heard {
+            text: "heard".into(),
+            words: vec![crate::voices::ref_pick::Word { word: "heard".into(), start: 0.0, end: 0.1 }],
+        }
+    }
+
+    #[test]
+    fn recognition_uses_a_frozen_recording_and_rejects_edits_before_and_during_work() {
+        for edit in ["text", "delete", "favorite", "audio"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            let audio = dir.join("A.wav");
+            crate::audio::wavio::write_mono_f32(&audio, &[0.1; 1600], 16000).unwrap();
+            transcribe_with(dir, "A", None, |_| Ok(heard())).unwrap();
+            let queued = lib::voice_revision(dir, "A").unwrap();
+            let mut saved = String::new();
+            let error = transcribe_with(dir, "A", Some(&queued), |source| {
+                assert!(source.audio.starts_with(dir.join(".work")));
+                let before = std::fs::read(&source.audio).unwrap();
+                match edit {
+                    "text" => lib::commit_transcript(dir, "A", &queued, "mine", None, false)?,
+                    "delete" => lib::commit_transcript(dir, "A", &queued, "", None, false)?,
+                    "favorite" => { lib::patch_card(dir, "A", &queued, &json!({"favorite": true}))?; }
+                    _ => {
+                        crate::audio::wavio::write_mono_f32(&audio, &[0.2; 1600], 16000)?;
+                        assert_eq!(std::fs::metadata(&audio).unwrap().len(), before.len() as u64);
+                        assert_eq!(std::fs::read(&source.audio).unwrap(), before);
+                    }
+                }
+                saved = lib::voice_revision(dir, "A")?;
+                Ok(heard())
+            }).unwrap_err();
+            assert_eq!(error, lib::CHANGED);
+            assert_eq!(lib::voice_revision(dir, "A").unwrap(), saved);
+            assert_eq!(transcribe_with(dir, "A", Some(&queued), |_| panic!("stale queue entry")).unwrap_err(), lib::CHANGED);
+            assert_eq!(lib::commit_words(dir, "A", &queued, &heard().words).unwrap_err(), lib::CHANGED);
+            assert_eq!(lib::voice_revision(dir, "A").unwrap(), saved);
+            match edit {
+                "text" => {
+                    lib::commit_words(dir, "A", &saved, &heard().words).unwrap();
+                    assert_eq!(lib::read_transcript(dir, "A").as_deref(), Some("mine"));
+                    assert!(!lib::read_card(dir, "A").unwrap().transcript_auto);
+                }
+                "delete" => assert!(lib::read_transcript(dir, "A").is_none() && lib::read_words(dir, "A").is_none()),
+                "favorite" => assert!(lib::read_card(dir, "A").unwrap().favorite),
+                _ => assert_ne!(queued, saved),
+            }
+        }
+    }
+
+    #[test]
+    fn a_late_transcription_cannot_overwrite_the_cleaned_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        crate::audio::wavio::write_mono_f32(&dir.join("A.wav"), &[0.1; 1600], 16000).unwrap();
+        let error = transcribe_with(dir, "A", None, |source| {
+            let clean = lib::Snapshot::capture(dir, "A", Some(&source.revision))?;
+            clean.replace_audio("A", &source.audio, true, |_, dst| {
+                crate::audio::wavio::write_mono_f32(dst, &[0.3; 1600], 16000)
+            }, |_| unreachable!())?;
+            Ok(heard())
+        }).unwrap_err();
+        assert_eq!(error, lib::CHANGED);
+        assert!(lib::read_card(dir, "A").unwrap().cleaned);
+        assert!(lib::read_transcript(dir, "A").is_none() && lib::read_words(dir, "A").is_none());
+    }
 
     /// The language on a voice's card comes before its project's and before what is heard in it.
     #[test]
