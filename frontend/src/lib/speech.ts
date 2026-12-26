@@ -34,6 +34,8 @@ export type Block = {
   word_notes?: WordNote[];
   /** Review: approved (its text closed, "voice all again" keeps it) or to fix; empty — not reviewed. */
   review?: Review;
+  approved_take?: number | null;
+  approved_take_inferred?: boolean;
   /** The block's language when it is not the project's; empty — the project's. */
   lang?: string;
   /** The block's own sampling, over its speaker's and the project's. */
@@ -344,6 +346,16 @@ export const speechApi = {
 };
 
 export const activeTake = (b: Block): Take | null => (b.active == null ? null : b.takes.find((t) => t.n === b.active) ?? null);
+
+export function sameRecording(a: Take | null | undefined, b: Take | null | undefined): boolean {
+  return !!a && !!b && a.n === b.n && !!a.file?.trim() && a.file === b.file && a.key === b.key && a.created === b.created;
+}
+
+export function reviewableTake(block: Block): Take | null {
+  if (block.pinned != null && block.pinned !== block.active) return null;
+  const matches = block.takes.filter(take => take.n === block.active);
+  return matches.length === 1 && matches[0].file?.trim() ? matches[0] : null;
+}
 
 export const newId = () => crypto.randomUUID().replace(/-/g, "").slice(0, 10);
 

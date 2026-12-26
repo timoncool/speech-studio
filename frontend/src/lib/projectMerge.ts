@@ -1,5 +1,5 @@
 import type { Block, Chapter, DictEntry, SpeechProject, Take, Track, TrackClip } from "./speech";
-import { engineOf } from "./speech";
+import { engineOf, sameRecording } from "./speech";
 
 type Conflicts = Set<string>;
 type Identified = { id: string };
@@ -293,6 +293,17 @@ function mergeTakes(base: TakeIndex, local: TakeIndex, server: TakeIndex, path: 
   return merged;
 }
 
+function decision(block: Block, base?: Block): Pick<Block, "review" | "approved_take" | "approved_take_inferred"> {
+  if (block.review !== "approved") return { review: block.review };
+  // An old writer can repeat the review after ranking another take. Only a numbered decision can change its target.
+  const source = (block.approved_take == null || block.approved_take_inferred) && base?.review === "approved" ? base : block;
+  return {
+    review: block.review,
+    approved_take: source.approved_take ?? source.active,
+    approved_take_inferred: source.approved_take == null || source.approved_take_inferred === true,
+  };
+}
+
 function mergeBlock(
   base: Block | undefined, local: Block | undefined, server: Block | undefined, path: string, conflicts: Conflicts,
   indices: Map<Block, TakeIndex>,
@@ -302,14 +313,15 @@ function mergeBlock(
   const mine = index(local);
   const theirs = index(server);
   const both = base !== undefined && local !== undefined && server !== undefined;
-  const out = both ? mergeFields(base, local, server, path, conflicts, ["takes"], ["params", "mix"]) : { ...(local ?? server!) };
+  const out = both ? mergeFields(base, local, server, path, conflicts,
+    ["takes", "review", "approved_take", "approved_take_inferred"], ["params", "mix"]) : { ...(local ?? server!) };
   const takes = both ? mergeTakes(before, mine, theirs, path, conflicts) : local ? mine : theirs;
   out.takes = [...takes.values()].sort((a, b) => a.n - b.n);
 
   // A number alone does not prove that a choice or review refers to the same recording.
   function valid(n: number | null, source: TakeIndex) {
     return n !== null && !conflicts.has("invalid:" + path + ".take." + n + ".duplicate")
-      && takes.has(n) && source.has(n) && takes.get(n)!.file === source.get(n)!.file;
+      && sameRecording(takes.get(n), source.get(n));
   }
   const localChoice = (field: "active" | "pinned" | "ab") =>
     local && (!base || !server || !same(local[field], base[field]));
@@ -329,16 +341,47 @@ function mergeBlock(
       return false;
     });
   }
-  const approvedHere = local?.review === "approved" && base?.review !== "approved";
-  if (local && approvedHere && valid(local.active, mine)) out.active = local.active;
+  const original = base && decision(base);
+  const left = local && decision(local, base);
+  const right = server && decision(server, base);
+  const changedHere = left && !same(left, original);
+  const changedThere = right && !same(right, original);
+  let source = changedHere ? local! : changedThere ? server! : base!;
+  if (changedHere && changedThere && !same(left, right)) {
+    if (!!left.approved_take_inferred === !!right.approved_take_inferred) conflicts.add(path + ".review");
+    else if (left.approved_take_inferred) source = server!;
+  }
+  const review = decision(source, base);
   if (local && localChoice("pinned") && valid(local.pinned, mine)) out.active = local.pinned;
-  if (out.review === "approved") {
-    const approved = approvedHere ? local : base?.review === "approved" ? base : server;
-    const source = approved === local ? mine : approved === base ? before : theirs;
-    if (!approved || approved.active !== out.active || !valid(out.active, source)) {
-      conflicts.add(path + ".review");
-      out.review = "";
+  if (review.review !== "approved") {
+    if (review.review === undefined) delete out.review;
+    else out.review = review.review;
+    if (source.approved_take !== undefined || source.approved_take_inferred !== undefined || base?.review === "approved") {
+      out.approved_take = null;
+      out.approved_take_inferred = false;
+    } else {
+      delete out.approved_take;
+      delete out.approved_take_inferred;
     }
+    return out;
+  }
+  const n = review.approved_take;
+  const consistent = n != null && source.active === n && valid(n, index(source))
+    && (source.pinned == null || source.pinned === n)
+    && (out.pinned == null || out.pinned === n);
+  if (consistent && (source === local || source === base && !localChoice("active"))) out.active = n;
+  if (!consistent || out.active !== n) {
+    conflicts.add(path + ".review");
+    out.review = "";
+    out.approved_take = null;
+    out.approved_take_inferred = false;
+  } else if (source.approved_take == null && conflicts.has(path + ".take." + n + ".added")) {
+    // Keep the local legacy proposal verbatim until the recording collision is resolved.
+    out.review = "approved";
+    delete out.approved_take;
+    delete out.approved_take_inferred;
+  } else {
+    Object.assign(out, review);
   }
   return out;
 }

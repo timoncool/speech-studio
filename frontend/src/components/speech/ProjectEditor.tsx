@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { useTranslation } from "react-i18next";
 import { api, ApiError, isObsoleteSnapshot, JobCancelledError, projectRev } from "../../lib/api";
 import type { VoiceAge, VoiceGender } from "../../lib/api";
-import { activeTake, engineOf, fxOf, newId, spliceChars, SPEAKER_TINTS, speechApi, stressDoubts, voiceOf, type Block, type BlockState, type Take, type SpeechProject, type QueuedSynth, type StressWord, type BookPreview } from "../../lib/speech";
+import { activeTake, engineOf, fxOf, newId, reviewableTake, sameRecording, spliceChars, SPEAKER_TINTS, speechApi, stressDoubts, voiceOf, type Block, type BlockState, type Take, type SpeechProject, type QueuedSynth, type StressWord, type BookPreview } from "../../lib/speech";
 import { openSettings } from "../../lib/settingsNav";
 import { useSpeechProject } from "../../lib/useSpeechProject";
 import { savedProjectAction } from "../../lib/savedProjectAction";
@@ -33,7 +33,7 @@ import { applyBlockDrop, currentPointerDrop } from "./blockDrop";
 import { createDragNeighborhood, dragNeighborhood } from "./dragNeighborhood";
 import { useRowRetention } from "../../lib/rowRetention";
 import { visibleBlocks, type ReviewFilter, type StatusFilter } from "../../lib/blockFilter";
-import { cloneProject, duplicateBlocks, insertBlock, planSpeechSplit, removeBlocks } from "../../lib/blockEdits";
+import { cloneProject, duplicateBlocks, insertBlock, patchReviewedBlock, planSpeechSplit, removeBlocks, unvoicedCopy } from "../../lib/blockEdits";
 import { timelineOf, pauseAfter, pausePosition, seekProject } from "../../lib/transportTimeline";
 import { QUEUE_POLL_MS, pauseLeftNow, queueMove, startPause, type PauseWait } from "../../lib/playbackQueue";
 import { currentPlaybackTake, readContinuous, writeContinuous } from "../../lib/continuousPlayback";
@@ -46,6 +46,12 @@ const NOT_READY_SETTINGS: Record<string, string> = { no_key: "cloud:key", model_
 
 function blockList(p: SpeechProject): Block[] {
   return p.chapters.flatMap((c) => c.blocks);
+}
+
+function patchFromRow(current: Block, shown: Block, change: Partial<Block>) {
+  if (change.review === "approved" && (shown.id !== current.id || shown.pinned !== current.pinned
+    || !sameRecording(reviewableTake(shown), reviewableTake(current)))) return;
+  patchReviewedBlock(current, change);
 }
 
 /** The blocks as the player sees them: the kept part of the take each block sounds, and whether it sounds at all. */
@@ -1336,7 +1342,11 @@ function useEditorModel(pid: string, onBack: () => void) {
     setSelected([]);
   };
   const markReview = (ids: string[], review: "approved" | "fix") => edit((p) => {
-    for (const b of blockList(p)) if (ids.includes(b.id)) b.review = review;
+    const selected = new Set(ids);
+    for (const b of blockList(p)) {
+      const index = blockIndex.get(b.id);
+      if (index !== undefined && selected.has(b.id)) patchFromRow(b, blocks[index], { review });
+    }
     return p;
   });
   const touchBlock = (id: string) => {
@@ -1371,7 +1381,7 @@ function useEditorModel(pid: string, onBack: () => void) {
     fragment: () => void afterSave("fragment", () => setFragment(b.id)),
     patch: (change) => {
       touchBlock(b.id);
-      edit((p) => { const at = locate(p, b.id); if (at) Object.assign(p.chapters[at[0]].blocks[at[1]], change); return p; });
+      edit((p) => { const at = locate(p, b.id); if (at) patchFromRow(p.chapters[at[0]].blocks[at[1]], b, change); return p; });
     },
     compare: () => void afterSave("compare", () => setComparing(b.id)),
     split: (pos) => edit((p) => {
@@ -1382,7 +1392,7 @@ function useEditorModel(pid: string, onBack: () => void) {
       const tail = src.text.slice(pos).trim();
       if (!head || !tail) return p;
       src.text = head;
-      p.chapters[at[0]].blocks.splice(at[1] + 1, 0, { ...src, id: newId(), text: tail, takes: [], active: null, pinned: null, error: null, note: "", marker: "", start: null, end: null });
+      p.chapters[at[0]].blocks.splice(at[1] + 1, 0, { ...unvoicedCopy(src, newId()), text: tail, word_notes: [] });
       return p;
     }),
     mergeNext: () => edit((p) => {

@@ -7,7 +7,7 @@ import { openSettings } from "../../lib/settingsNav";
 import { followJob } from "../../lib/followJob";
 import { named } from "../../lib/a11y";
 import { STATUS_FILTERS, type StatusFilter } from "../../lib/blockFilter";
-import { chapterVoiceEngine, chapterVoiceOf, setChapterVoice } from "../../lib/blockEdits";
+import { chapterVoiceEngine, chapterVoiceOf, patchReviewedBlock, setChapterVoice } from "../../lib/blockEdits";
 import { runCovers } from "../../lib/playbackQueue";
 import EditorMore from "../EditorMore";
 import ErrorNote from "../ErrorNote";
@@ -442,7 +442,7 @@ export function renderEditor(model: EditorModel) {
         onReplace={async (body) => { await replace(() => speechApi.replaceText(pid, body)); setTextDialog(false); setSelected([]); }} />}
       {comparing && blockList(project).some((b) => b.id === comparing) && (
         <EngineAB pid={pid} project={project} block={blockList(project).find((b) => b.id === comparing)!} onClose={() => setComparing(null)} onReload={reload}
-          onPick={(change) => { touchBlock(comparing); edit((p) => { const at = locate(p, comparing); if (at) Object.assign(p.chapters[at[0]].blocks[at[1]], change); return p; }); }} />
+          onPick={(change) => { touchBlock(comparing); edit((p) => { const at = locate(p, comparing); if (at) patchReviewedBlock(p.chapters[at[0]].blocks[at[1]], change); return p; }); }} />
       )}
       {quality && <QualityReport pid={pid} blocks={blocks} onClose={() => setQuality(false)} onChanged={reload}
         diagnosticStatus={project.status} diagnosticActivity={model.diagnosticActivity} isDiagnosticCurrent={model.isDiagnosticCurrent}

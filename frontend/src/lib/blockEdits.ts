@@ -1,7 +1,50 @@
 import { baseBundles } from "../locales/additions";
 import { ApiError } from "./api";
 import { isCloudEngine } from "./engines";
-import { engineOf, type Block, type Chapter, type SpeechProject, type speechApi } from "./speech";
+import { engineOf, reviewableTake, sameRecording, type Block, type Chapter, type SpeechProject, type speechApi } from "./speech";
+
+export function patchReviewedBlock(block: Block, change: Partial<Block>): void {
+  const id = block.id;
+  const previous = block.review === "approved" ? reviewableTake(block) : null;
+  const { review, approved_take, ...fields } = change;
+  delete fields.approved_take_inferred;
+  Object.assign(block, fields);
+  if (review === "" || review === "fix") {
+    block.review = review;
+    block.approved_take = null;
+    block.approved_take_inferred = false;
+    return;
+  }
+  if (review === "approved") {
+    const selected = reviewableTake(block);
+    if (selected && block.id === id && (approved_take == null || approved_take === selected.n)) {
+      block.review = review;
+      block.approved_take = selected.n;
+      block.approved_take_inferred = false;
+      return;
+    }
+  }
+  if (block.review !== "approved") return;
+  if (previous && block.id === id && (block.approved_take == null || block.approved_take === previous.n)
+    && sameRecording(previous, reviewableTake(block))) {
+    if (block.approved_take == null) {
+      block.approved_take = previous.n;
+      block.approved_take_inferred = true;
+    }
+    return;
+  }
+  block.review = "";
+  block.approved_take = null;
+  block.approved_take_inferred = false;
+}
+
+export function unvoicedCopy(block: Block, id: string): Block {
+  return {
+    ...block, id, takes: [], active: null, pinned: null, error: null, note: "", marker: "", start: null, end: null,
+    ab: undefined, review: undefined, approved_take: undefined, approved_take_inferred: undefined,
+    mix: undefined, cut_previous: undefined,
+  };
+}
 
 /** A copy deep enough for an edit: a project of thousands of blocks is copied on every keystroke, so a full
  * structuredClone is too heavy вЂ” the chapters, the blocks and their takes are copied, and so are the containers an
@@ -95,11 +138,8 @@ export async function planSpeechSplit(project: SpeechProject, ids: readonly stri
         const parts = cuts.get(block.id);
         if (!parts) return [block];
         return parts.map((part, index) => {
-          const next: Block = { ...block, ...part, pause_ms: index === parts.length - 1 ? block.pause_ms : null };
-          if (index > 0) {
-            Object.assign(next, { takes: [], active: null, pinned: null, error: null, note: "", marker: "", word_notes: [],
-              ab: undefined, mix: undefined, cut_previous: undefined });
-          }
+          const source = index === 0 ? block : { ...unvoicedCopy(block, part.id), word_notes: [] };
+          const next: Block = { ...source, ...part, pause_ms: index === parts.length - 1 ? block.pause_ms : null };
           if (part.speaker !== block.speaker) {
             next.voice = null;
             next.engine = undefined;
@@ -141,10 +181,7 @@ export function duplicateBlocks(project: SpeechProject, ids: readonly string[], 
     for (const b of c.blocks) {
       out.push(b);
       if (!wanted.has(b.id)) continue;
-      const copy: Block = {
-        ...b, id: makeId(), takes: [], active: null, pinned: null, error: null,
-        note: "", marker: "", start: null, end: null, ab: undefined, review: undefined, mix: undefined, cut_previous: undefined,
-      };
+      const copy = unvoicedCopy(b, makeId());
       made.push(copy.id);
       out.push(copy);
     }
