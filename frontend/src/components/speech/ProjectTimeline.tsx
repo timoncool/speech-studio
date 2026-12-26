@@ -6,6 +6,7 @@ import { errorText } from "../../lib/voices";
 import { named } from "../../lib/a11y";
 import { Tip } from "../Hint";
 import { pageZoom } from "../../lib/uiScale";
+import DirectorReviewPanel from "./DirectorReviewPanel";
 
 export type OverlapChoice = "cut" | "join" | "keep";
 /** What the track editor changed on a clip: the part of the take kept, its gain and fades, or where it sounds — the
@@ -115,6 +116,8 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
   const [zoom, setZoom] = useState(2);
   const [open, setOpen] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [markers, setMarkers] = useState<HTMLDivElement | null>(null);
   const [peaks, setPeaks] = useState(() => new Map<string, PeakResult>());
   const [drag, setDrag] = useState<Drag | null>(null);
   const [live, setLive] = useState<{ block: string; value: Live } | null>(null);
@@ -126,6 +129,7 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
     setSaved(savedSources(pid, refresh, tracks, saved));
     setError(null);
     if (saved.pid !== pid) {
+      setReviewOpen(false);
       setLayout(null);
       setLive(null);
       setDrag(null);
@@ -342,6 +346,10 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
         <span className="text-[11px] text-[var(--color-muted)] tabnum">{clock(total)}{overlaps.length ? ` · ${t("timeline.overlaps", { n: overlaps.length })}` : ""}</span>
         {readout && <span className="text-[11px] tabnum text-[var(--color-accent)]">{readout}</span>}
         <div className="ml-auto flex items-center gap-1">
+          <button aria-expanded={reviewOpen} onClick={() => setReviewOpen(!reviewOpen)}
+            className="rounded-md border border-[var(--color-border)] px-2 py-1 text-[11px]">
+            {t("directorReviewUi.open")}
+          </button>
           {editing && (
             <>
               <Tip text={t("tracks.addFilesHint")}><button onClick={() => pick(false, null)} className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--color-border)] text-[11px] text-[var(--color-muted)] hover:text-[var(--color-text)]"><FileAudio size={12} />{t("tracks.addFiles")}</button></Tip>
@@ -365,10 +373,12 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
       </div>
       {editing && <p className="text-[11px] text-[var(--color-muted)]">{t("timeline.montageHelp")}</p>}
       {error && <p role="alert" className="text-[12px] text-[var(--color-warn)]">{error}</p>}
+      {reviewOpen && <DirectorReviewPanel key={pid} pid={pid} refresh={refresh} textOf={textOf}
+        onJump={onJump} onClose={() => setReviewOpen(false)} markers={markers} pps={pps} />}
       {peakError && <p role="alert" className="text-[12px] text-[var(--color-warn)]">{peakError}</p>}
       {rows && (
         <div className="flex">
-          <div className={`shrink-0 ${editing ? "w-36" : "w-24"}`} style={{ paddingTop: RULER }}>
+          <div className={`shrink-0 ${editing ? "w-36" : "w-24"}`} style={{ paddingTop: RULER + (reviewOpen ? 20 : 0) }}>
             {lanes.map((s) => {
               const track = tracks.find((tr) => trackLane(tr.id) === s);
               if (!track) return <div key={s} style={{ height: lane, lineHeight: `${lane}px`, color: tintOf(s) }} className="text-[11px] font-semibold truncate pr-2" title={s}>{s}</div>;
@@ -389,6 +399,7 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
             })}
           </div>
           <div ref={scroller} onWheel={wheel} className="relative flex-1 min-w-0 overflow-x-auto pb-1">
+            {reviewOpen && <div ref={setMarkers} className="relative h-5" />}
             <div className="relative" style={{ width: total * pps + 40, height: RULER + lanes.length * lane }}>
               {Array.from({ length: Math.floor(total / ticks) + 1 }, (_, k) => (
                 <span key={k} className="absolute top-0 text-[9px] tabnum text-[var(--color-muted)] border-l border-[var(--color-border)] pl-0.5 h-full" style={{ left: k * ticks * pps }}>{clock(k * ticks)}</span>
