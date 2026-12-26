@@ -1,8 +1,11 @@
 //! Studio Hub in Speech Studio: independent opt-ins for anonymous statistics and external news.
 
 mod privacy;
+mod reports;
 #[cfg(test)]
 mod notice_tests;
+#[cfg(test)]
+mod report_tests;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,9 +16,9 @@ use axum::extract::{Json, Request};
 use axum::http::{header, Method, StatusCode};
 use axum::middleware::{from_fn, Next};
 use axum::response::{IntoResponse, Response};
+#[cfg(test)]
 use axum::routing::post;
 use serde_json::{json, Value};
-use studio_hub_client::problems::{ProblemKind, ProblemReport, ReportError};
 
 use crate::jobs::{JobCompletion, JobKind, JobStatus};
 
@@ -127,12 +130,15 @@ pub fn track(router: axum::Router) -> axum::Router {
     }
 }
 
-/// The hub's routes for the window (`/v1/hub/*`) and the studio's own `POST /hub/report-problem`; none when the hub
-/// did not start.
 pub fn router<S: Clone + Send + Sync + 'static>() -> axum::Router<S> {
-    controller().map(|hub| {
-        hub.router().layer(from_fn(with_activity)).route("/hub/report-problem", post(report_problem))
-    }).unwrap_or_default()
+    window_router(controller().cloned())
+}
+
+fn window_router<S: Clone + Send + Sync + 'static, H: reports::Client>(
+    controller: Option<Arc<privacy::Controller<H>>>,
+) -> axum::Router<S> {
+    let routes = controller.as_ref().map(|hub| hub.router().layer(from_fn(with_activity))).unwrap_or_default();
+    reports::mount(routes, controller)
 }
 
 fn publish_activity(running: bool, publish: impl FnOnce(Value) -> bool) {
@@ -233,45 +239,6 @@ pub fn note_backend() {
 fn chosen_backend(root: &Path) -> Option<&'static str> {
     let build = crate::engines::acpp::build_for(crate::engines::models::server_choice(root, "tts_backend")).ok()?;
     Some(crate::engines::acpp::backend_key(build.backend()))
-}
-
-/// POST /hub/report-problem files a problem report through the hub, no GitHub account of the person needed: the hub
-/// makes an issue in the program's repository and answers its number and link. The body is
-/// `{"kind":"bug"|"idea"|"question","what","steps?","expected?","models?","log?"}`; the log tail is scrubbed of paths,
-/// addresses and ids by the client before it leaves. A refusal comes back as an HTTP error with its reason.
-pub async fn report_problem(Json(body): Json<Value>) -> Response {
-    let Some(hub) = client() else { return StatusCode::SERVICE_UNAVAILABLE.into_response() };
-    let text = |key: &str| body.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-    let kind = match body.get("kind").and_then(Value::as_str) {
-        Some("idea") => ProblemKind::Idea,
-        Some("question") => ProblemKind::Question,
-        _ => ProblemKind::Bug,
-    };
-    let report = ProblemReport {
-        kind,
-        what: text("what").unwrap_or_default(),
-        steps: text("steps"),
-        expected: text("expected"),
-        models: text("models"),
-        log: text("log"),
-    };
-    match hub.report_problem(report).await {
-        Ok(filed) => Json(filed).into_response(),
-        Err(e) => {
-            let (status, code, retry_after_s) = match &e {
-                ReportError::Field(_) => (StatusCode::BAD_REQUEST, "report_refused", None),
-                ReportError::Rate { retry_after_s } => (StatusCode::TOO_MANY_REQUESTS, "report_rate_limited", Some(*retry_after_s)),
-                ReportError::NotConfigured => (StatusCode::SERVICE_UNAVAILABLE, "hub_not_configured", None),
-                ReportError::Busy => (StatusCode::SERVICE_UNAVAILABLE, "hub_busy", None),
-                ReportError::Unreachable(_) => (StatusCode::BAD_GATEWAY, "hub_unreachable", None),
-            };
-            let mut payload = json!({ "error": code, "detail": e.to_string() });
-            if let Some(seconds) = retry_after_s {
-                payload["retry_after_s"] = json!(seconds);
-            }
-            (status, Json(payload)).into_response()
-        }
-    }
 }
 
 fn setup_failure(code: &str, ids: &[String], detail: &str) -> String {

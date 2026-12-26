@@ -226,6 +226,42 @@ fn recent_log() -> Vec<String> {
     LOG.lock().unwrap_or_else(|p| p.into_inner()).iter().cloned().collect()
 }
 
+pub(super) fn report_log() -> Option<String> {
+    stage_excerpt(&recent_log())
+}
+
+fn stage_excerpt(lines: &[String]) -> Option<String> {
+    // A tracing event may contain arbitrary multiline user text. Only its structured prefix is trusted.
+    static EVENT: OnceLock<regex::Regex> = OnceLock::new();
+    let event = EVENT.get_or_init(|| regex::Regex::new(concat!(
+        r"^[0-9-]{10} [0-9:]{8}  (?:",
+        r"INFO speech_server::jobs: \[([a-z_]+)\] (?:([0-9]{1,2}|100)%$)?|",
+        r"WARN speech_server::jobs: \[ERROR\] job [0-9a-f]{12} \(",
+        r"(Analyze|Retranslate|Remix|DubAudio|Render|ExportLang|Download|VoicesPack|Frame|Align|Separate|",
+        r"DetectText|Shorten|Glossary|VoiceTranscript|VoiceClean|VoiceDesign|VoiceTransfer|Synth|Export|Write|Cast|Enrich|Music)",
+        r"\) failed: )"
+    )).expect("job log prefix"));
+    let mut excerpt = Vec::new();
+    for line in lines {
+        let Some(fields) = event.captures(line) else { continue };
+        if let Some(kind) = fields.get(3) {
+            excerpt.push(format!("stage={} error=job_failed", kind.as_str()));
+            continue;
+        }
+        let stage = &fields[1];
+        if crate::jobs::JobKind::parse(stage).is_none() && !matches!(stage, "asr" | "tts" | "sep" | "llm" | "diar" | "vision") {
+            continue;
+        }
+        let mut entry = format!("stage={stage}");
+        if let Some(percent) = fields.get(2) {
+            entry.push_str(&format!(" progress={}%", percent.as_str()));
+        }
+        excerpt.push(entry);
+    }
+    excerpt.dedup();
+    (!excerpt.is_empty()).then(|| excerpt[excerpt.len().saturating_sub(40)..].join("\n"))
+}
+
 /// The diagnostics as data.
 fn report(root: &Path) -> Value {
     let gpu = crate::engines::hw::gpu_report();
@@ -373,6 +409,24 @@ pub async fn reveal_logs(State(st): State<AppState>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_excerpt_reconstructs_only_job_codes_and_bounded_progress() {
+        let prefix = "2026-12-25 12:34:56  INFO speech_server::jobs: ";
+        let private = r"Book text Alice project voice.wav \\host\share C:\Users\Bob /home/user 10.0.0.1 https://user:pass@host/?key=secret sk-or-token";
+        let lines = [
+            format!("{prefix}[tts] {private}\n{prefix}[asr] 15%"),
+            format!("{prefix}[Bob] 90%"),
+            format!("{prefix}[project] {private}"),
+            format!("{prefix}[render] 99%"),
+            format!("{prefix}[asr] 101%"),
+            format!("{prefix}[llm] 10% {private}"),
+            format!("2026-12-25 12:34:56  WARN speech_server::jobs: [ERROR] job abc012345678 (Synth) failed: {private}"),
+            format!("2026-12-25 12:34:56  INFO other: [tts] {private}"),
+        ];
+        assert_eq!(stage_excerpt(&lines).as_deref(), Some("stage=tts\nstage=render progress=99%\nstage=asr\nstage=llm\nstage=Synth error=job_failed"));
+        assert!(stage_excerpt(&lines[1..3]).is_none());
+    }
 
     #[test]
     fn keys_are_masked_in_the_log() {
