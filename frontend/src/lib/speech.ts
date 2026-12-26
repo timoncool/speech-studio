@@ -1,4 +1,4 @@
-import { BASE, WINDOW_ID, coded, postCoded, putDictionary, sendCoded, getCoded, getCodedPolled, type VoiceAge, type VoiceGender } from "./api";
+import { ApiError, BASE, WINDOW_ID, apiFetch, coded, postCoded, putDictionary, sendCoded, getCoded, getCodedPolled, type VoiceAge, type VoiceGender } from "./api";
 
 export type Take = {
   n: number; file: string; duration: number; seed: number; temperature: number; key: string; created: number;
@@ -147,6 +147,8 @@ export type BookPreview = {
   /** The names the text shows, the most frequent first. */
   names: { name: string; count: number }[];
 };
+export const newBookRequest = () => ({ id: crypto.randomUUID(), controller: new AbortController() });
+export type BookRequest = ReturnType<typeof newBookRequest>;
 export type HistoryTake = {
   pid: string; project: string; block: string; speaker: string; text: string; n: number; file: string; created: number;
   duration: number; synth_secs: number; rtf: number; seed: number; temperature: number; top_k: number; top_p: number; max_tokens: number;
@@ -258,14 +260,44 @@ export const speechApi = {
     if (keep) form.append("keep", "1");
     return fetch(`${BASE}/projects/${pid}/blocks/${block}/ref`, { method: "POST", body: form }).then(coded<SpeechProject>);
   },
-  bookPreview: (file: File) => {
+  bookPreview: (file: File, request = newBookRequest(), uploaded?: () => void) => {
     const form = new FormData();
     form.append("file", file, file.name);
-    return fetch(`${BASE}/books/preview`, { method: "POST", body: form }).then(coded<BookPreview>);
+    const { signal } = request.controller;
+    const xhr = new XMLHttpRequest();
+    const abort = () => xhr.abort();
+    return new Promise<Response>((resolve, reject) => {
+      signal.throwIfAborted();
+      xhr.open("POST", `${BASE}/books/preview`);
+      xhr.setRequestHeader("x-speech-window", WINDOW_ID);
+      xhr.setRequestHeader("x-book-import-id", request.id);
+      xhr.upload.onload = () => uploaded?.();
+      xhr.onload = () => {
+        try {
+          resolve(new Response(xhr.responseText, { status: xhr.status }));
+        } catch (error) { reject(error); }
+      };
+      xhr.onerror = xhr.ontimeout = () => reject(new ApiError("network", ""));
+      xhr.onabort = () => reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+      xhr.send(form);
+    }).finally(() => signal.removeEventListener("abort", abort)).then(coded<BookPreview>);
   },
-  bookChapter: (id: string, index: number) => getCoded<{ title: string; text: string }>(`/books/${id}/chapters/${index}`),
-  fromBook: (body: { id: string; name?: string; voice: string | null; chapters: { index: number; title?: string; text?: string }[]; names?: string[]; dialogue?: boolean; into?: string; dry_run?: boolean }) =>
-    postCoded<{ project_id: string; project?: SpeechProject; stats?: RebuildStats; backup?: string }>("/projects/from-book", body),
+  bookChapter: (id: string, index: number, signal?: AbortSignal) =>
+    apiFetch(`${BASE}/books/${id}/chapters/${index}`, { signal }).then(coded<{ title: string; text: string }>),
+  fromBook: (body: { id: string; name?: string; voice: string | null; chapters: { index: number; title?: string; text?: string }[]; names?: string[]; dialogue?: boolean; into?: string; dry_run?: boolean }, request = newBookRequest()) =>
+    apiFetch(`${BASE}/projects/from-book`, {
+      method: "POST", signal: request.controller.signal,
+      headers: { "Content-Type": "application/json", "x-book-import-id": request.id },
+      body: JSON.stringify({ ...body, summary_only: true }),
+    }).then(coded<{ project_id: string; project?: SpeechProject; stats?: RebuildStats; backup?: string }>),
+  cancelBookImport: async (id: string) => {
+    const response = await apiFetch(`${BASE}/books/imports/${encodeURIComponent(id)}/cancel`, {
+      method: "POST", signal: AbortSignal.timeout(10_000),
+    });
+    const result = await coded<{ cancelled: boolean }>(response);
+    if (response.status !== 200 || result?.cancelled !== true) throw new ApiError("invalid_response", "cancelled");
+  },
   renders: () => getCoded<{ renders: Render[] }>("/renders"),
   exports: (pid: string) => getCoded<{ files: { file: string; bytes: number; mtime: number }[]; dir: string }>(`/projects/${pid}/exports`),
   revealExport: (pid: string, file: string) => postCoded<{ ok: boolean }>(`/projects/${pid}/exports/${encodeURIComponent(file)}/reveal`, {}),
