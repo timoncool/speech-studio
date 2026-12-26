@@ -1,5 +1,5 @@
 //! Очередь джоб: ОДИН воркер обрабатывает GPU-задачи строго последовательно (GPU не трогается
-//! конкурентно — как в backend/app.py). Прогресс стримится по SSE; последнее событие хранится на джобе
+//! конкурентно — как в backend/app.py). Прогресс стримится по SSE; последнее общее событие хранится на джобе
 //! и отдаётся первым позднему подписчику. Завершённые джобы остаются в истории (TTL + ограниченный
 //! хвост), поэтому результат не теряется, если его первым прочитал кто-то другой.
 //!
@@ -250,7 +250,7 @@ fn notify_completion(observer: Option<&CompletionObserver>, completion: &JobComp
 pub struct JobCtl {
     cancel: AtomicBool,
     children: std::sync::Mutex<HashSet<u32>>,
-    last: std::sync::Mutex<Option<Value>>,
+    publication: std::sync::Mutex<Publication>,
     tx: broadcast::Sender<Value>,
     /// Каталог проекта и id джобы для job.json (обновляется, только пока запись принадлежит этой джобе).
     store: Option<(PathBuf, String)>,
@@ -258,8 +258,14 @@ pub struct JobCtl {
 }
 
 #[derive(Default)]
-struct StageWrite {
+struct Publication {
+    last: Option<Value>,
     stage: String,
+    finished: bool,
+}
+
+#[derive(Default)]
+struct StageWrite {
     written: String,
     at: Option<Instant>,
 }
@@ -270,7 +276,7 @@ impl JobCtl {
         JobCtl {
             cancel: AtomicBool::new(false),
             children: std::sync::Mutex::new(HashSet::new()),
-            last: std::sync::Mutex::new(None),
+            publication: std::sync::Mutex::new(Publication::default()),
             tx,
             store,
             stage_write: std::sync::Mutex::new(StageWrite::default()),
@@ -292,8 +298,8 @@ impl JobCtl {
 
     /// Событие, которое становится «последним» (его первым получит поздний подписчик).
     fn publish_last(&self, ev: Value) {
-        let mut last = self.last.lock().unwrap_or_else(|p| p.into_inner());
-        *last = Some(ev.clone());
+        let mut publication = self.publication.lock().unwrap_or_else(|p| p.into_inner());
+        publication.last = Some(ev.clone());
         let _ = self.tx.send(ev);
     }
 
@@ -307,42 +313,61 @@ impl JobCtl {
             }
         };
         obj.insert("type".into(), json!("progress"));
-        let stage = obj.get("stage").and_then(Value::as_str).map(str::to_string);
-        // each new step goes to the log: after a crash its last line says where the work was
-        if let Some(msg) = obj.get("msg").and_then(Value::as_str).filter(|m| !m.is_empty()) {
-            let before = self.last.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|l| l.get("msg").and_then(Value::as_str).map(str::to_string));
-            if before.as_deref() != Some(msg) {
-                tracing::info!("[{}] {msg}", stage.as_deref().unwrap_or("job"));
+        let stage = obj.get("stage").and_then(Value::as_str).map(str::to_owned);
+        let message = {
+            let mut publication = self.publication.lock().unwrap_or_else(|p| p.into_inner());
+            if publication.finished {
+                return;
             }
+            // Завершение дубля нужно только живым подписчикам, это не стадия задания.
+            if stage.as_deref() == Some("speech_block_done") {
+                let _ = self.tx.send(Value::Object(obj));
+                return;
+            }
+            if let Some(stage) = &stage {
+                publication.stage.clone_from(stage);
+            }
+            let before = publication.last.as_ref().and_then(|v| v.get("msg")).and_then(Value::as_str);
+            let message = obj.get("msg").and_then(Value::as_str)
+                .filter(|&msg| !msg.is_empty() && Some(msg) != before)
+                .map(str::to_owned);
+            let ev = Value::Object(obj);
+            publication.last = Some(ev.clone());
+            let _ = self.tx.send(ev);
+            message
+        };
+        if let Some(msg) = message {
+            tracing::info!("[{}] {msg}", stage.as_deref().unwrap_or("job"));
         }
-        self.publish_last(Value::Object(obj));
-        if let Some(stage) = stage {
-            self.note_stage(&stage);
+        if stage.is_some() {
+            self.note_stage();
         }
     }
 
-    fn note_stage(&self, stage: &str) {
+    fn note_stage(&self) {
         let Some((dir, id)) = &self.store else { return };
         let mut sw = self.stage_write.lock().unwrap_or_else(|p| p.into_inner());
-        sw.stage = stage.to_string();
-        if sw.written == sw.stage {
-            return;
-        }
         if sw.at.is_some_and(|t| t.elapsed() < STAGE_WRITE_EVERY) {
             return;
         }
-        match job_store::update_owned(dir, id, |r| r.stage = stage.to_string()) {
+        // Читаем актуальную стадию после захвата права записи: колбэки могут прийти из разных потоков.
+        let stage = {
+            let publication = self.publication.lock().unwrap_or_else(|p| p.into_inner());
+            if publication.finished || publication.stage == sw.written {
+                return;
+            }
+            publication.stage.clone()
+        };
+        match job_store::update_owned(dir, id, |r| r.stage = stage.clone()) {
             Ok(()) => {
-                sw.written = sw.stage.clone();
+                sw.written = stage;
                 sw.at = Some(Instant::now());
             }
             Err(e) => eprintln!("[jobs] job.json stage: {e}"),
         }
     }
 
-    fn mark_running(&self) {
-        *self.last.lock().unwrap_or_else(|p| p.into_inner()) = None;
-        let _ = self.tx.send(json!({ "type": "running" }));
+    fn store_running(&self) {
         if let Some((dir, id)) = &self.store {
             if let Err(e) = job_store::update_owned(dir, id, |r| r.state = job_store::STATE_RUNNING.into()) {
                 eprintln!("[jobs] job.json running: {e}");
@@ -352,8 +377,14 @@ impl JobCtl {
 
     /// Терминал: job.json (состояние + последняя стадия + ошибка) и событие подписчикам.
     fn finish(&self, status: JobStatus, error: Option<&str>, ev: Value) {
+        let stage = {
+            let mut publication = self.publication.lock().unwrap_or_else(|p| p.into_inner());
+            publication.finished = true;
+            std::mem::take(&mut publication.stage)
+        };
         if let Some((dir, id)) = &self.store {
-            let stage = self.stage_write.lock().map(|s| s.stage.clone()).unwrap_or_default();
+            // Дождаться уже начатой записи, не удерживая замок публикации.
+            drop(self.stage_write.lock().unwrap_or_else(|p| p.into_inner()));
             let state = match status {
                 JobStatus::Done => job_store::STATE_DONE,
                 JobStatus::Cancelled => job_store::STATE_CANCELLED,
@@ -524,7 +555,7 @@ impl Inner {
 
     fn snapshot(&self, id: &str) -> Option<Value> {
         let j = self.jobs.get(id)?;
-        let last = j.ctl.last.lock().map(|l| l.clone()).unwrap_or(None);
+        let last = j.ctl.publication.lock().unwrap_or_else(|p| p.into_inner()).last.clone();
         let field = |k: &str| {
             last.as_ref()
                 .filter(|v| v.get("type").and_then(Value::as_str) == Some("progress"))
@@ -609,6 +640,7 @@ impl JobQueue {
                         Some(j) if j.status == JobStatus::Queued => {
                             j.status = JobStatus::Running;
                             j.started_at = Some(now_ms());
+                            j.ctl.publish_last(json!({ "type": "running" }));
                             Some((j.ctl.clone(), j.kind))
                         }
                         _ => None, // отменена в очереди или удалена
@@ -618,7 +650,7 @@ impl JobQueue {
                     g.announce_positions();
                     picked
                 };
-                ctl.mark_running();
+                ctl.store_running();
 
                 let ctl_p = ctl.clone();
                 let progress: ProgressFn = Arc::new(move |ev: Value| ctl_p.progress(ev));
@@ -773,9 +805,9 @@ impl JobQueue {
         if let Some(ev) = g.terminal_event(job_id) {
             return Some(Subscription { first: Some(ev), terminal: true, rx: j.ctl.tx.subscribe() });
         }
-        let last = j.ctl.last.lock().unwrap_or_else(|p| p.into_inner());
+        let publication = j.ctl.publication.lock().unwrap_or_else(|p| p.into_inner());
         let rx = j.ctl.tx.subscribe();
-        Some(Subscription { first: last.clone(), terminal: false, rx })
+        Some(Subscription { first: publication.last.clone(), terminal: false, rx })
     }
 
     pub async fn snapshot(&self, job_id: &str) -> Option<Value> {
@@ -1039,5 +1071,172 @@ mod tests {
         tx.send(()).unwrap();
         let snap = q.wait(&id, 5).await.unwrap();
         assert_eq!(snap["status"], "done");
+    }
+
+    fn controlled_job(cooperate: bool) -> (JobFn, oneshot::Receiver<ProgressFn>, mpsc::Sender<()>) {
+        let (started, progress) = oneshot::channel();
+        let (release, gate) = mpsc::channel();
+        let job: JobFn = Box::new(move |report| {
+            assert!(started.send(report.clone()).is_ok(), "progress receiver dropped");
+            gate.recv_timeout(Duration::from_secs(5)).expect("job not released");
+            if cooperate {
+                check_cancelled()?;
+            }
+            Ok(json!({"done": 2}))
+        });
+        (job, progress, release)
+    }
+
+    #[tokio::test]
+    async fn takes_are_live_only_and_qc_replaces_synth_progress() {
+        let root = tempfile::tempdir().unwrap();
+        let q = JobQueue::new();
+        let (job, started, release) = controlled_job(true);
+        let meta = JobMeta::persistent(JobKind::Synth, "p1", root.path().into(), json!({}));
+        let (id, result) = q.enqueue_awaitable(meta, job).await.unwrap();
+        let progress = started.await.unwrap();
+        let mut live = q.subscribe(&id).await.unwrap();
+        let started_at = q.snapshot(&id).await.unwrap()["started_at"].as_u64().unwrap();
+        let synth = json!({"type":"progress", "stage":"speech_synth", "msg":"block 4", "pct":37});
+        progress(synth.clone());
+        assert_eq!(live.rx.try_recv().unwrap(), synth);
+        for ignored in [json!({}), json!({"stress":true})] {
+            let take = json!({"type":"progress", "stage":"speech_block_done", "block":"b4", "ignored":ignored});
+            progress(take.clone());
+            assert_eq!(live.rx.try_recv().unwrap(), take);
+        }
+        let other = q.enqueue(JobMeta::new(JobKind::Synth, Some("p2")), Box::new(|_| Ok(json!(1)))).await.unwrap();
+        assert_eq!(q.subscribe(&other).await.unwrap().first.unwrap(), json!({"type":"queued","position":1}));
+        let mut late = q.subscribe(&id).await.unwrap();
+        assert!(!late.terminal);
+        assert_eq!(late.first.unwrap(), synth);
+        for snap in [q.snapshot(&id).await.unwrap(), q.list(Some("p1")).await.remove(0), q.wait(&id, 0).await.unwrap()] {
+            assert_eq!(snap["id"], id);
+            assert_eq!(snap["status"], "running");
+            assert_eq!(snap["started_at"], started_at);
+            for key in ["stage", "msg", "pct"] {
+                assert_eq!(snap[key], synth[key]);
+            }
+        }
+        assert_eq!(job_store::read(root.path()).unwrap().unwrap().stage, "speech_synth");
+        for qc in [
+            json!({"type":"progress", "stage":"speech_qc", "msg":"checking"}),
+            json!({"type":"progress", "stage":"speech_qc", "msg":"check 1", "pct":0}),
+        ] {
+            progress(qc.clone());
+            assert_eq!(live.rx.try_recv().unwrap(), qc);
+            assert_eq!(late.rx.try_recv().unwrap(), qc);
+            assert_eq!(q.subscribe(&id).await.unwrap().first.unwrap(), qc);
+            let snap = q.snapshot(&id).await.unwrap();
+            assert_eq!(snap["started_at"], started_at);
+            assert_eq!(snap["stage"], "speech_qc");
+            assert_eq!(snap["msg"], qc["msg"]);
+            assert_eq!(snap.get("pct").unwrap(), &qc["pct"]);
+        }
+        release.send(()).unwrap();
+        let done = json!({"type":"done","result":result.await.unwrap().unwrap()});
+        assert_eq!(live.rx.try_recv().unwrap(), done);
+        assert_eq!(late.rx.try_recv().unwrap(), done);
+        let history = q.subscribe(&id).await.unwrap();
+        assert!(history.terminal);
+        assert_eq!(history.first.unwrap(), done);
+        assert_eq!(job_store::read(root.path()).unwrap().unwrap().stage, "speech_qc");
+    }
+
+    #[tokio::test]
+    async fn running_replays_before_general_progress_and_stages_need_no_percentage() {
+        let q = JobQueue::new();
+        let root = tempfile::tempdir().unwrap();
+        let (job, started, release) = controlled_job(true);
+        let meta = JobMeta::persistent(JobKind::Synth, "p1", root.path().into(), json!({}));
+        let (id, result) = q.enqueue_awaitable(meta, job).await.unwrap();
+        let mut live = q.subscribe(&id).await.unwrap();
+        assert_eq!(live.first.unwrap(), json!({"type":"queued","position":0}));
+        let progress = started.await.unwrap();
+        let running = json!({"type":"running"});
+        assert_eq!(live.rx.try_recv().unwrap(), running);
+        let mut late = q.subscribe(&id).await.unwrap();
+        assert_eq!(late.first.unwrap(), running);
+        let take = json!({"type":"progress","stage":"speech_block_done","block":"b1","ignored":{}});
+        progress(take.clone());
+        assert_eq!(live.rx.try_recv().unwrap(), take);
+        assert_eq!(late.rx.try_recv().unwrap(), take);
+        assert_eq!(q.subscribe(&id).await.unwrap().first.unwrap(), running);
+        let snap = q.snapshot(&id).await.unwrap();
+        for key in ["stage", "msg", "pct"] {
+            assert_eq!(snap.get(key), Some(&Value::Null));
+        }
+        assert!(job_store::read(root.path()).unwrap().unwrap().stage.is_empty());
+        release.send(()).unwrap();
+        result.await.unwrap().unwrap();
+        progress(json!({"stage":"speech_synth","pct":10}));
+        assert!(job_store::read(root.path()).unwrap().unwrap().stage.is_empty());
+
+        let (job, started, release) = controlled_job(true);
+        let (id, result) = q.enqueue_awaitable(JobMeta::new(JobKind::Render, Some("p2")), job).await.unwrap();
+        let progress = started.await.unwrap();
+        progress(json!({"stage":"tts","pct":88}));
+        let mix = json!({"type":"progress","stage":"mix","msg":"mixing"});
+        progress(mix.clone());
+        assert_eq!(q.subscribe(&id).await.unwrap().first.unwrap(), mix);
+        let snap = q.snapshot(&id).await.unwrap();
+        assert_eq!(snap["stage"], "mix");
+        assert_eq!(snap["msg"], "mixing");
+        assert_eq!(snap.get("pct"), Some(&Value::Null));
+        release.send(()).unwrap();
+        result.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn retained_progress_cannot_follow_either_running_cancellation_outcome() {
+        for cooperate in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let (observed, mut completions) = tokio::sync::mpsc::unbounded_channel();
+            let q = JobQueue::with_completion_observer(move |completion| {
+                observed.send(completion.clone()).unwrap();
+            });
+            let (job, started, release) = controlled_job(cooperate);
+            let meta = JobMeta::persistent(JobKind::Synth, "p1", root.path().into(), json!({}));
+            let (id, result) = q.enqueue_awaitable(meta, job).await.unwrap();
+            let progress = started.await.unwrap();
+            progress(json!({"stage":"speech_synth","msg":"block 2","pct":42}));
+            let before = q.snapshot(&id).await.unwrap();
+            let take = json!({"type":"progress","stage":"speech_block_done","block":"b2","ignored":{}});
+            progress(take.clone());
+            let mut live = q.subscribe(&id).await.unwrap();
+            assert_eq!(q.cancel(&id).await.unwrap()["status"], "cancelling");
+            release.send(()).unwrap();
+            let (status, state, terminal) = if cooperate {
+                assert_eq!(result.await.unwrap().unwrap_err(), CANCELLED);
+                (JobStatus::Cancelled, job_store::STATE_CANCELLED, json!({"type":"cancelled"}))
+            } else {
+                assert_eq!(result.await.unwrap().unwrap(), json!({"done":2}));
+                (JobStatus::Done, job_store::STATE_DONE, json!({"type":"done","result":{"done":2}}))
+            };
+            assert_eq!(live.rx.try_recv().unwrap(), terminal);
+            let record = job_store::read(root.path()).unwrap().unwrap();
+            assert_eq!(record.state, state);
+            assert_eq!(record.stage, "speech_synth");
+            let finished = q.snapshot(&id).await.unwrap();
+            assert_eq!(finished["status"], status.as_str());
+            for key in ["stage", "msg", "pct", "started_at"] {
+                assert_eq!(finished[key], before[key]);
+            }
+            progress(take);
+            progress(json!({"stage":"speech_qc","msg":"late","pct":99}));
+            assert_eq!(live.rx.try_recv(), Err(broadcast::error::TryRecvError::Empty));
+            let mut history = q.subscribe(&id).await.unwrap();
+            assert!(history.terminal);
+            assert_eq!(history.first.unwrap(), terminal);
+            assert_eq!(history.rx.try_recv(), Err(broadcast::error::TryRecvError::Empty));
+            assert_eq!(q.snapshot(&id).await.unwrap(), finished);
+            let after = job_store::read(root.path()).unwrap().unwrap();
+            assert_eq!(after.state, state);
+            assert_eq!(after.stage, record.stage);
+            let completion = completions.try_recv().unwrap();
+            assert_eq!(completion.job_id, id);
+            assert_eq!(completion.status, status);
+            assert!(completions.try_recv().is_err());
+        }
     }
 }

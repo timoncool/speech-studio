@@ -17,6 +17,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Job progress.** Take notifications no longer replace the overall stage and percentage for late listeners. Progress callbacks cannot overwrite a finished job.
+- **Practice projects.** Built-in acting and prosody exercises preserve the original lines and keep Mandarin holdouts separate from practice.
 - **Live speech recognition.** GigaAM reconnects to the current audio server at the start of each phrase. A server restart between phrases no longer leaves the listener tied to the previous process.
 - **Editing with filters.** Holding the play button on a neighbouring row no longer makes the row jump before the click lands. Undo and switching projects no longer bring back obsolete edit panels.
 - **Privacy choices.** First run and Settings offer separate choices for Hub news and anonymous statistics. Downloading a model or continuing setup no longer confirms either choice.
