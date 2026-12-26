@@ -12,6 +12,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$setupGate = Join-Path $PSScriptRoot 'Invoke-SpeechSetupGate.ps1'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $desktopRoot = Join-Path $repoRoot 'desktop'
@@ -100,16 +101,20 @@ $releaseDir = Join-Path $repoRoot "release\$Version"
 $targetRoot = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $tauriRoot 'target' }
 $bundleRoot = Join-Path $targetRoot 'release\bundle'
 
-$bundledRuntime = 'MSVCP140.dll', 'MSVCP140_1.dll', 'VCOMP140.DLL', 'VCRUNTIME140.dll', 'VCRUNTIME140_1.dll'
+# Update the VC145 x64 CRT and OpenMP pins together with vcruntime.size in speech-setup.
+$bundledRuntime = [ordered]@{
+    'MSVCP140.dll'             = @{ Size = 652136; Sha256 = '59d325227321d52b9a523ea401ce6787a5d59f78229a0ff3a6f124e5d3445685' }
+    'MSVCP140_1.dll'           = @{ Size = 35696;  Sha256 = '1c6522f4d005539109aa040f063659704bfda94a224142f50942573cfbcf7ec9' }
+    'MSVCP140_ATOMIC_WAIT.dll' = @{ Size = 58736;  Sha256 = '8b10c6bd4c3c427ce7c8be96ef0fef0f8187bc236962be62a03caef834b37dcd' }
+    'VCOMP140.DLL'             = @{ Size = 213864; Sha256 = '294397f642d824a97de354aa625f993a97f34d729eca1bde56d5a897ae574888' }
+    'VCRUNTIME140.dll'         = @{ Size = 176488; Sha256 = 'eb1ee979bf02324712346e5bdbfc59c785388bc50d18cc2688aae4b0734915a0' }
+    'VCRUNTIME140_1.dll'       = @{ Size = 50544;  Sha256 = 'a14b4a42a2c6df04d6d53a8340816023d953406f7f3d94996c7cab30c414ff63' }
+}
 
 if ([string]::IsNullOrWhiteSpace($ModelsSource)) { $ModelsSource = $repoRoot }
-$modelsRoot = Join-Path $ModelsSource 'models'
-
-$missing = @()
-foreach ($file in $bundledRuntime) { if (-not (Test-Path (Join-Path $modelsRoot "higgs-engine\$file"))) { $missing += "models\higgs-engine\$file" } }
-if ($missing.Count -gt 0) {
-    Fail ("bundled files are missing under $ModelsSource (and the repository):`n  " + ($missing -join "`n  ") + "`nPass -ModelsSource <folder containing models\higgs-engine>, for example the installed application.")
-}
+$sourceHiggs = Join-Path $ModelsSource 'models\higgs-engine'
+& $setupGate -Directory $sourceHiggs -Expected $bundledRuntime
+$sourceHiggs = (Resolve-Path -LiteralPath $sourceHiggs).Path
 
 # Key: environment first, then the key file beside the user's Tauri settings.
 $keyFile = if ($env:SPEECH_STUDIO_KEY_FILE) { $env:SPEECH_STUDIO_KEY_FILE } else { Join-Path $env:USERPROFILE '.tauri\speech-studio-updater.key' }
@@ -138,7 +143,7 @@ else {
 }
 
 Write-Host "[INFO] version $Version, binary $binaryName.exe, release dir $releaseDir"
-Write-Host "[INFO] bundled files from $modelsRoot and the repository"
+Write-Host "[INFO] bundled VC145 x64 runtime from $sourceHiggs"
 if ($keyProblem) {
     if ($DryRun) { Write-Host "[WARN] $keyProblem`n$whereTheKeyIs" }
     else { Fail "$keyProblem`n`n$whereTheKeyIs" }
@@ -155,6 +160,7 @@ if ($DryRun) {
     Write-Host '[PLAN] cargo test --workspace'
     Write-Host '[PLAN] cargo test --manifest-path desktop/src-tauri/Cargo.toml'
     Write-Host "[PLAN] stage into $stagingRoot"
+    Write-Host '[PLAN] verify staged VC145 files and run the exact speech-setup staging test'
     Write-Host "[PLAN] tauri build --config $bundleConfigPath (NSIS, signed)"
     Write-Host '[PLAN] verify NSIS updater signature offline before replacing release files'
     Write-Host "[PLAN] release\${Version}: setup.exe (+.sig), portable zip, latest.json, SHA256SUMS.txt"
@@ -183,18 +189,13 @@ try {
 
     if (Test-Path $stagingRoot) { Remove-Item -LiteralPath $stagingRoot -Recurse -Force }
     $stagedHiggs = Join-Path $stagingRoot 'models\higgs-engine'
-        New-Item -ItemType Directory -Force -Path $stagedHiggs | Out-Null
+    New-Item -ItemType Directory -Force -Path $stagedHiggs | Out-Null
     # The server is compiled into the desktop executable: no speech-server.exe goes into the bundle.
     Copy-Item -LiteralPath (Join-Path $frontendRoot 'dist') -Destination (Join-Path $stagingRoot 'frontend\dist') -Recurse
-    foreach ($file in $bundledRuntime) { Copy-Required (Join-Path $modelsRoot "higgs-engine\$file") $stagedHiggs }
+    foreach ($file in $bundledRuntime.Keys) { Copy-Required (Join-Path $sourceHiggs $file) $stagedHiggs }
+    & $setupGate -Directory $stagedHiggs -Expected $bundledRuntime
+    & $setupGate -Gate Release -StagingRoot $stagingRoot
     Write-Host "[OK] bundle staged in $stagingRoot"
-    $env:SPEECH_RELEASE_STAGING = $stagingRoot
-    try {
-        Invoke-Step 'bundle check against the manifest' { cargo test -p speech-server --lib setup::tests::the_release_staging_carries_every_bundled_file -- --ignored }
-    }
-    finally {
-        Remove-Item Env:SPEECH_RELEASE_STAGING
-    }
 
     if ($StopAfterStaging) {
         Write-Host '[OK] stopped after staging'
