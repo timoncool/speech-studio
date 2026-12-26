@@ -1,5 +1,5 @@
 //! Маршруты режиссёра-LLM: сценарий подкаста — новый проект Speech с репликами спикеров; разметка главы по
-//! персонажам — блоки главы заменяются репликами рассказчика и персонажей. Обе задачи идут общей очередью: модель
+//! персонажам — назначение ролей с нарезкой только чистого текста. Обе задачи идут общей очередью: модель
 //! (своя Gemma, сервер пользователя или OpenRouter — как выбрано в настройках) занимает видеокарту, поэтому озвучка
 //! перед ней выгружается.
 
@@ -97,7 +97,114 @@ pub struct CastReq {
     chapter: String,
 }
 
-/// POST /projects/{pid}/cast {chapter} — разметить главу на рассказчика и персонажей задачей; блоки главы заменяются.
+fn cast_text(chapter: &sp::Chapter) -> String {
+    chapter.blocks.iter().filter(|b| !b.hidden).map(|b| b.text.trim()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n")
+}
+
+fn cast_blocks(chapter: &sp::Chapter, lines: &[director::Line], narrator: &str) -> Result<Vec<Block>, String> {
+    let mismatch = || t!("director-cue-mismatch");
+    if lines.iter().any(|line| line.text.trim().is_empty() || line.speaker.trim().is_empty()) {
+        return Err(mismatch());
+    }
+    let neutral = |b: &Block| b.speaker.trim().is_empty() || b.speaker.trim() == narrator;
+    // Любое дополнительное поле, в том числе одна граница Some(0.0), привязывает разметку к исходным блокам.
+    let plain = chapter.blocks.iter().all(|b| {
+        neutral(b) && !b.text.trim().is_empty()
+            && *b == Block { id: b.id.clone(), speaker: b.speaker.clone(), text: b.text.clone(), ..Default::default() }
+    });
+    let mut words = lines.iter().flat_map(|line| {
+        line.text.split_whitespace().enumerate().map(move |(i, word)| (line, i, word))
+    });
+    let mut blocks = Vec::with_capacity(if plain { lines.len() } else { chapter.blocks.len() });
+    for block in &chapter.blocks {
+        if block.hidden || block.text.trim().is_empty() {
+            blocks.push(block.clone());
+            continue;
+        }
+        let mut speaker = "";
+        let mut direction = "";
+        for word in block.text.split_whitespace() {
+            let mut rest = word;
+            while !rest.is_empty() {
+                let (line, index, part) = words.next().ok_or_else(mismatch)?;
+                // Граница реплик возможна и без пробела (например, в китайском), но пробел внутри строки значим.
+                if rest.len() != word.len() && index != 0 {
+                    return Err(mismatch());
+                }
+                rest = rest.strip_prefix(part).ok_or_else(mismatch)?;
+                if plain {
+                    continue;
+                }
+                let who = line.speaker.trim();
+                let how = line.direction.trim();
+                if (!speaker.is_empty() && speaker != who) || (!direction.is_empty() && !how.is_empty() && direction != how) {
+                    return Err(mismatch());
+                }
+                speaker = who;
+                if !how.is_empty() {
+                    direction = how;
+                }
+            }
+        }
+        if !plain {
+            let mut marked = block.clone();
+            if neutral(block) {
+                marked.speaker = speaker.to_string();
+            }
+            if block.direction.trim().is_empty() && !direction.is_empty() {
+                marked.direction = direction.to_string();
+            }
+            blocks.push(marked);
+        }
+    }
+    if words.next().is_some() {
+        return Err(mismatch());
+    }
+    if plain {
+        blocks.extend(lines.iter().map(|line| Block {
+            id: sp::new_id(),
+            speaker: line.speaker.trim().to_string(),
+            text: line.text.trim().to_string(),
+            direction: line.direction.trim().to_string(),
+            ..Default::default()
+        }));
+    }
+    Ok(blocks)
+}
+
+fn commit_cast(
+    workspace: &std::path::Path,
+    pid: &str,
+    snapshot: &sp::Chapter,
+    narrator: &str,
+    lines: &[director::Line],
+    people: Vec<director::Person>,
+) -> Result<usize, String> {
+    let blocks = cast_blocks(snapshot, lines, narrator)?;
+    let accepted = blocks.iter().filter(|b| !b.hidden && !b.text.trim().is_empty());
+    let made = accepted.clone().count();
+    let speakers: std::collections::HashSet<_> = accepted.map(|b| b.speaker.as_str()).collect();
+    let people: Vec<_> = people.into_iter().filter(|p| {
+        speakers.contains(p.name.as_str()) && (!p.gender.is_empty() || !p.age.is_empty())
+    }).collect();
+    super::storage::try_edit(workspace, pid, |fresh| {
+        let chapter = fresh.chapters.iter_mut().find(|c| c.id == snapshot.id)
+            .filter(|c| **c == *snapshot).ok_or_else(|| t!("director-cue-changed"))?;
+        chapter.blocks = blocks;
+        for p in people {
+            let c = fresh.characters.entry(p.name).or_default();
+            if c.gender.is_empty() {
+                c.gender = p.gender;
+            }
+            if c.age.is_empty() {
+                c.age = p.age;
+            }
+        }
+        Ok(made)
+    })
+}
+
+/// POST /projects/{pid}/cast {chapter} — разметить главу на рассказчика и персонажей задачей.
 pub async fn cast(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(req): Json<CastReq>) -> Response {
     let project = match crate::speech::load(&st.workspace, &pid) {
         Ok(p) => p,
@@ -112,7 +219,7 @@ pub async fn cast(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(
         let cb = |ev: Value| progress(ev);
         let project = crate::speech::load(&p.workspace, &pid2)?;
         let chapter = project.chapters.iter().find(|c| c.id == req.chapter).ok_or_else(|| req.chapter.clone())?;
-        let text = chapter.blocks.iter().filter(|b| !b.hidden).map(|b| b.text.trim()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
+        let text = cast_text(chapter);
         let narrator = t!("speech-narrator");
         let mut known: Vec<director::Person> = Vec::new();
         for (name, c) in &project.characters {
@@ -127,21 +234,7 @@ pub async fn cast(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(
         let (lines, people) = director::cast_audiobook(provider.client(), &text, &narrator, &known, &project.settings.lang, &|n, of| {
             step(&cb, t!("director-casting", n = n as i64, total = of as i64), (5 + n * 90 / of.max(1)) as i64);
         })?;
-        let made = lines.len();
-        crate::speech::edit(&p.workspace, &pid2, |fresh| {
-            if let Some(ch) = fresh.chapters.iter_mut().find(|c| c.id == req.chapter) {
-                ch.blocks = lines.into_iter().map(|l| Block { id: sp::new_id(), speaker: l.speaker, text: l.text.trim().to_string(), direction: l.direction.trim().to_string(), ..Default::default() }).collect();
-            }
-            for p in people.into_iter().filter(|p| !p.gender.is_empty() || !p.age.is_empty()) {
-                let c = fresh.characters.entry(p.name).or_default();
-                if c.gender.is_empty() {
-                    c.gender = p.gender;
-                }
-                if c.age.is_empty() {
-                    c.age = p.age;
-                }
-            }
-        })?;
+        let made = commit_cast(&p.workspace, &pid2, chapter, &narrator, &lines, people)?;
         step(&cb, t!("director-done"), 100);
         Ok(json!({ "blocks": made }))
     });
@@ -271,5 +364,230 @@ pub async fn enrich(State(st): State<AppState>, AxPath(pid): AxPath<String>, Jso
     match st.jobs.enqueue(jobs::JobMeta::new(jobs::JobKind::Enrich, Some(&pid)), job).await {
         Ok(job_id) => Json(json!({ "job_id": job_id })).into_response(),
         Err(e) => crate::app::enqueue_error(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::speech::{load, project_path, save};
+    use crate::text::subimport::parse;
+    use std::path::Path;
+
+    fn line(speaker: &str, text: &str, direction: &str) -> director::Line {
+        director::Line { speaker: speaker.into(), text: text.into(), direction: direction.into() }
+    }
+
+    fn saved(mut project: sp::SpeechProject) -> (tempfile::TempDir, String, sp::SpeechProject) {
+        let root = tempfile::tempdir().unwrap();
+        let pid = sp::new_id();
+        project.dictionary.push(crate::text::pron_dict::Entry {
+            id: sp::new_id(), find: "замок".into(), say: "з+амок".into(), ..Default::default()
+        });
+        save(root.path(), &pid, &project).unwrap();
+        let snapshot = load(root.path(), &pid).unwrap();
+        assert_eq!(snapshot, project);
+        (root, pid, snapshot)
+    }
+
+    #[test]
+    fn ass_cast_keeps_names_audio_and_edits_across_repeated_commits() {
+        let narrator = t!("speech-narrator");
+        let cues = parse(concat!(
+            "[Events]\nFormat: Start, End, Style, Actor, Name, Text\n",
+            "Dialogue: 0:00:00.00,0:00:02.25,Red,Иван,Анна,[Борис] Привет, друг!\n",
+            "Dialogue: 0:00:01.50,0:00:03.00,Green,Борис, ,Да.\n",
+            "Dialogue: 0:00:04.00,0:00:05.00,Blue,,Анна,Скрыто.\n",
+            "Dialogue: 0:00:06.00,0:00:08.00,Red,,,Без имени.\n",
+            "Dialogue: 0:00:09.00,0:00:10.00,Blue,,,Да."
+        ), "ass");
+        let mut project = sp::from_cues("ASS", &cues, &narrator);
+        assert!(project.settings.timeline);
+        let blocks = &mut project.chapters[0].blocks;
+        assert_eq!(blocks[0].speaker, "Анна");
+        assert_eq!(blocks[0].text, "[Борис] Привет, друг!");
+        assert_eq!(blocks[1].speaker, "Борис");
+        assert_eq!(blocks[3].speaker, narrator);
+        assert_eq!(blocks[4].speaker, narrator);
+        blocks[2].hidden = true;
+        let edited = &mut blocks[3];
+        edited.text = "  Без\n\u{a0}имени.  ".into();
+        edited.note = "Проверено".into();
+        edited.direction = "  шёпотом  ".into();
+        edited.review = "approved".into();
+        edited.voice = Some("Voice".into());
+        edited.own_ref = Some(sp::OwnRef { file: "ref.wav".into(), text: "Да.".into(), whole: true });
+        edited.takes.push(sp::Take { n: 7, file: "take.wav".into(), duration: 1.5, text: "Без имени.".into(), ..Default::default() });
+        edited.active = Some(7);
+        edited.pinned = Some(7);
+        blocks.push(Block { id: sp::new_id(), text: " \t".into(), ..Default::default() });
+        project.cast.insert("Анна".into(), "Voice".into());
+        project.characters.insert("Анна".into(), sp::Character { gender: "female".into(), age: "adult".into() });
+        let (root, pid, snapshot) = saved(project);
+        let ws = root.path();
+        let chapter = &snapshot.chapters[0];
+        assert_eq!(cast_text(chapter), "[Борис] Привет, друг!\n\nДа.\n\nБез\n\u{a0}имени.\n\nДа.");
+        let lines = [
+            line("Иван", "[Борис] Привет, друг! Да.", ""),
+            line("Оля", "Без имени.", "громко"),
+            line("Пётр", "Да.", "тихо"),
+        ];
+        let people = vec![
+            director::Person { name: "Иван".into(), gender: "male".into(), age: "adult".into() },
+            director::Person { name: "Анна".into(), gender: "male".into(), age: "child".into() },
+            director::Person { name: "Оля".into(), gender: "female".into(), age: "teen".into() },
+        ];
+        let revision = crate::app::project_revision_at(&ws.join(&pid)).unwrap();
+        assert_eq!(commit_cast(ws, &pid, chapter, &narrator, &lines, people).unwrap(), 4);
+        assert_eq!(crate::app::project_revision_at(&ws.join(&pid)).unwrap(), revision + 1);
+        let mut expected = snapshot.clone();
+        expected.chapters[0].blocks[3].speaker = "Оля".into();
+        expected.chapters[0].blocks[4].speaker = "Пётр".into();
+        expected.chapters[0].blocks[4].direction = "тихо".into();
+        expected.characters.insert("Оля".into(), sp::Character { gender: "female".into(), age: "teen".into() });
+        let reopened = load(ws, &pid).unwrap();
+        assert_eq!(reopened, expected);
+        let again = [line("Иван", &cast_text(&reopened.chapters[0]), "")];
+        assert_eq!(commit_cast(ws, &pid, &reopened.chapters[0], &narrator, &again, vec![]).unwrap(), 4);
+        assert_eq!(load(ws, &pid).unwrap(), expected);
+    }
+
+    #[test]
+    fn signed_srt_keeps_equal_starts_overlaps_and_repeated_words_without_timeline() {
+        let narrator = t!("speech-narrator");
+        let cues = parse(concat!(
+            "00:00:00,000 --> 00:00:02,125\nАнна: Да.\n\n",
+            "00:00:00,000 --> 00:00:01,000\nБорис: Да.\n\n",
+            "00:00:01,000 --> 00:00:03,750\nАнна: Да.\n\n",
+            "00:00:05,000 --> 00:00:07,000\nБез имени.\n\n",
+            "00:00:08,000 --> 00:00:09,000\nБез имени."
+        ), "srt");
+        let mut project = sp::from_cues("SRT", &cues, &narrator);
+        project.settings.timeline = false;
+        let (root, pid, snapshot) = saved(project);
+        let chapter = &snapshot.chapters[0];
+        let turns: Vec<_> = chapter.blocks.iter().map(|b| (b.speaker.as_str(), b.text.as_str(), b.start, b.end)).collect();
+        assert_eq!(turns, [
+            ("Анна", "Да.", Some(0.0), Some(2.125)),
+            ("Борис", "Да.", Some(0.0), Some(1.0)),
+            ("Анна", "Да.", Some(1.0), Some(3.75)),
+            (&narrator, "Без имени.", Some(5.0), Some(7.0)),
+            (&narrator, "Без имени.", Some(8.0), Some(9.0)),
+        ]);
+        assert_ne!(chapter.blocks[0].id, chapter.blocks[1].id);
+        let lines = [
+            line("Нина", "Да. Да. Да.", ""),
+            line("Пётр", "Без", ""),
+            line("Пётр", "имени.", "тихо"),
+            line("Нина", "Без имени.", ""),
+        ];
+        assert_eq!(commit_cast(root.path(), &pid, chapter, &narrator, &lines, vec![]).unwrap(), 5);
+        let mut expected = snapshot;
+        expected.chapters[0].blocks[3].speaker = "Пётр".into();
+        expected.chapters[0].blocks[3].direction = "тихо".into();
+        expected.chapters[0].blocks[4].speaker = "Нина".into();
+        assert_eq!(load(root.path(), &pid).unwrap(), expected);
+    }
+
+    fn assert_refused(ws: &Path, pid: &str, chapter: &sp::Chapter, lines: &[director::Line], error: String) {
+        let state = || (
+            std::fs::read(project_path(ws, pid)).unwrap(),
+            std::fs::read(ws.join(pid).join("dictionary.json")).unwrap(),
+            crate::app::project_revision_at(&ws.join(pid)).unwrap(),
+        );
+        let saved = load(ws, pid).unwrap();
+        let people = vec![director::Person { name: "Оля".into(), gender: "female".into(), age: "adult".into() }];
+        let before = state();
+        let result = commit_cast(ws, pid, chapter, &t!("speech-narrator"), lines, people);
+        assert_eq!(result.unwrap_err(), error);
+        assert_eq!(state(), before);
+        assert_eq!(load(ws, pid).unwrap(), saved);
+    }
+
+    #[test]
+    fn timed_unlabelled_cues_reject_ambiguous_or_incomplete_casts_without_writing() {
+        let narrator = t!("speech-narrator");
+        let cues = parse("00:00.000 --> 00:01.500\nРаз два.\n\n00:02.000 --> 00:03.000\nТри.", "vtt");
+        let mut project = sp::from_cues("VTT", &cues, &narrator);
+        project.settings.timeline = false;
+        let (root, pid, snapshot) = saved(project);
+        let chapter = &snapshot.chapters[0];
+        for lines in [
+            vec![line("Оля", "Раз", ""), line("Иван", "два. Три.", "")],
+            vec![line("Оля", "Раз", "тихо"), line("Оля", "два. Три.", "громко")],
+            vec![line("Оля", "Раз два.", "")],
+            vec![line("Оля", "Раз три. Три.", "")],
+            vec![line("Оля", "Три. Раз два.", "")],
+            vec![line("Оля", "Раз два. Три. Ещё.", "")],
+            vec![line("Оля", "Раздва. Три.", "")],
+        ] {
+            assert_refused(root.path(), &pid, chapter, &lines, t!("director-cue-mismatch"));
+        }
+        let lines = [line("Оля", "Раз  два.\nТри.", "")];
+        assert_eq!(commit_cast(root.path(), &pid, chapter, &narrator, &lines, vec![]).unwrap(), 2);
+        let mut expected = snapshot;
+        for b in &mut expected.chapters[0].blocks {
+            b.speaker = "Оля".into();
+        }
+        assert_eq!(load(root.path(), &pid).unwrap(), expected);
+    }
+
+    #[test]
+    fn only_a_change_to_the_cast_chapter_invalidates_the_snapshot() {
+        let narrator = t!("speech-narrator");
+        let cues = parse("00:00.000 --> 00:01.000\nРаз.\n\n00:02.000 --> 00:03.000\nДва.", "srt");
+        let mut project = sp::from_cues("P", &cues, &narrator);
+        project.chapters.extend(sp::from_text("P", "Соседняя глава.", &narrator).chapters);
+        let (root, pid, snapshot) = saved(project);
+        let ws = root.path();
+        let chapter = &snapshot.chapters[0];
+        let lines = [line("Оля", "Раз. Два.", "")];
+        for change in 0..6 {
+            let mut fresh = snapshot.clone();
+            let blocks = &mut fresh.chapters[0].blocks;
+            match change {
+                0 => blocks.swap(0, 1),
+                1 => blocks[0].speaker = "Иван".into(),
+                2 => blocks[0].takes.push(sp::Take { n: 1, file: "one.wav".into(), ..Default::default() }),
+                3 => blocks[0].end = Some(1.5),
+                4 => blocks[1].text = "Изменение.".into(),
+                _ => { fresh.chapters.remove(0); }
+            }
+            save(ws, &pid, &fresh).unwrap();
+            assert_refused(ws, &pid, chapter, &lines, t!("director-cue-changed"));
+        }
+        let mut fresh = snapshot.clone();
+        fresh.chapters[1].blocks[0].text = "Правка соседней главы.".into();
+        save(ws, &pid, &fresh).unwrap();
+        assert_eq!(commit_cast(ws, &pid, chapter, &narrator, &lines, vec![]).unwrap(), 2);
+        for block in &mut fresh.chapters[0].blocks {
+            block.speaker = "Оля".into();
+        }
+        assert_eq!(load(ws, &pid).unwrap(), fresh);
+    }
+
+    #[test]
+    fn plain_prose_can_still_split_into_several_lines() {
+        let narrator = t!("speech-narrator");
+        let (root, pid, snapshot) = saved(sp::from_text("P", "— Стой! — сказала Оля.", &narrator));
+        let chapter = &snapshot.chapters[0];
+        assert_eq!(chapter.blocks.len(), 1);
+        let lines = [line("Оля", "— Стой!", "громко"), line(&narrator, "— сказала Оля.", "")];
+        assert_eq!(commit_cast(root.path(), &pid, chapter, &narrator, &lines, vec![]).unwrap(), 2);
+        let reopened = load(root.path(), &pid).unwrap();
+        let parts: Vec<_> = reopened.blocks().map(|b| (b.speaker.as_str(), b.text.as_str(), b.direction.as_str())).collect();
+        assert_eq!(parts, [("Оля", "— Стой!", "громко"), (&narrator, "— сказала Оля.", "")]);
+    }
+
+    #[test]
+    fn signed_untimed_dialogue_keeps_its_actors() {
+        let narrator = t!("speech-narrator");
+        let (root, pid, snapshot) = saved(sp::from_text("P", "Анна: Да.\nБорис: Нет.", &narrator));
+        let chapter = &snapshot.chapters[0];
+        assert_eq!(chapter.blocks[0].speaker, "Анна");
+        assert_eq!(chapter.blocks[1].speaker, "Борис");
+        let lines = [line(&narrator, "Да. Нет.", "")];
+        assert_eq!(commit_cast(root.path(), &pid, chapter, &narrator, &lines, vec![]).unwrap(), 2);
+        assert_eq!(load(root.path(), &pid).unwrap(), snapshot);
     }
 }
