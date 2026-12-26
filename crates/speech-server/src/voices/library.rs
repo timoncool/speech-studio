@@ -608,11 +608,59 @@ pub fn set_photo(dir: &Path, name: &str, bytes: &[u8], ext: &str) -> Result<(), 
 
 /// Имя, свободное в папке: `base`, затем `base 2`, `base 3`…
 pub fn free_name(dir: &Path, base: &str) -> String {
-    let base = if base.is_empty() { "Voice".to_string() } else { base.to_string() };
-    if audio_path(dir, &base).is_none() {
-        return base;
+    let occupied = match occupied_names(dir) {
+        Ok(names) => names,
+        Err(error) => {
+            eprintln!("voice library: {error}");
+            return String::new();
+        }
+    };
+    available_name(base, &occupied)
+}
+
+pub(super) fn available_name(base: &str, occupied: &std::collections::BTreeSet<String>) -> String {
+    let base = if base.is_empty() { "Voice" } else { base };
+    std::iter::once(base.to_string()).chain((2..).map(|i| format!("{base} {i}")))
+        .find(|n| !occupied.contains(&n.to_lowercase())).expect("an unused name")
+}
+
+pub(super) fn occupied_names(dir: &Path) -> Result<std::collections::BTreeSet<String>, String> {
+    let mut names = std::collections::BTreeSet::new();
+    for folder in [dir.to_owned(), dir.join(ORIGINALS)] {
+        let entries = match std::fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("{}: {e}", folder.display())),
+        };
+        for entry in entries {
+            let file = entry.map_err(|e| e.to_string())?.file_name().to_string_lossy().to_lowercase();
+            let Some((name, ext)) = file.rsplit_once('.') else { continue };
+            if AUDIO_EXTS.contains(&ext) || PHOTO_EXTS.contains(&ext) || matches!(ext, "txt" | "lab" | "json") {
+                names.insert(name.to_owned());
+                if let Some((parent, suffix)) = name.rsplit_once('.') {
+                    if AUDIO_EXTS.contains(&suffix) || suffix == "words" {
+                        names.insert(parent.to_owned());
+                    }
+                }
+            }
+        }
     }
-    (2..).map(|i| format!("{base} {i}")).find(|n| audio_path(dir, n).is_none()).expect("an unused name")
+    Ok(names)
+}
+
+pub(super) fn matches_reference(dir: &Path, name: &str, audio: &[u8], text: &str, card: &VoiceCard) -> Result<bool, String> {
+    let Some(path) = audio_path(dir, name) else { return Ok(false) };
+    if AUDIO_EXTS.iter().filter(|ext| dir.join(format!("{name}.{ext}")).is_file()).count() != 1 {
+        return Err(format!("{name}: multiple audio files"));
+    }
+    if !regular(&path)? || std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))? != audio {
+        return Ok(false);
+    }
+    let files = transcript_files(dir, name)?;
+    let local = files.first().map(|file| std::fs::read_to_string(file)).transpose().map_err(|e| format!("{name}: {e}"))?;
+    let existing = read_card(dir, name)?;
+    Ok(local.as_deref().unwrap_or_default().trim() == text.trim() && existing.kind == card.kind
+        && existing.variant_of == card.variant_of && existing.variant == card.variant && existing.rotate == card.rotate)
 }
 
 /// Новый голос из звукового файла: WAV с громкостью рефа -20 LUFS (пик -2 dBTP), под свободным именем.
@@ -1432,6 +1480,28 @@ mod tests {
         write_transcript(d.path(), "A", " ").unwrap();
         assert!(!d.path().join("A.txt").exists());
         write_transcript(d.path(), "A", "").unwrap();
+    }
+
+    #[test]
+    fn batch_reserves_original_names_and_orphan_sidecars() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        for name in ["Анна", "Анна 2"] {
+            voice(a.path(), name, "wav");
+            write_transcript(a.path(), name, "incoming").unwrap();
+        }
+        voice(b.path(), "Анна", "wav");
+        write_transcript(b.path(), "Анна", "local").unwrap();
+        voice(b.path(), "АННА 3", "jpg");
+        let bytes = crate::voices::http::export_zip(a.path(), &["Анна".into(), "Анна 2".into()]).unwrap();
+        let (added, same) = crate::voices::http::import_zip_mapped(b.path(), &bytes).unwrap();
+        assert!(same.is_empty());
+        assert_eq!(added, [("Анна".into(), "Анна 4".into()), ("Анна 2".into(), "Анна 2".into())]);
+        assert_eq!(read_transcript(b.path(), "Анна").unwrap(), "local");
+        assert_eq!(read_transcript(b.path(), "Анна 4").unwrap(), "incoming");
+        assert_eq!(free_name(b.path(), "анна"), "анна 5");
+        let (_, same) = crate::voices::http::import_zip_mapped(a.path(), &bytes).unwrap();
+        assert_eq!(same, ["Анна", "Анна 2"]);
     }
 
     #[test]

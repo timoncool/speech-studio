@@ -14,9 +14,10 @@ use crate::speech::project as sp;
 use crate::speech::project::SpeechProject;
 
 pub const FORMAT: &str = "speechproj";
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 mod media;
+mod portable;
 
 #[cfg(test)]
 mod boundary_tests;
@@ -65,6 +66,8 @@ pub struct Manifest {
     pub with_audio: bool,
     pub voices: Vec<String>,
     pub assets: Vec<Asset>,
+    #[serde(default)]
+    portable: portable::Evidence,
 }
 
 fn sha(bytes: &[u8]) -> String {
@@ -73,23 +76,17 @@ fn sha(bytes: &[u8]) -> String {
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Голоса, на которые ссылается проект: голос проекта, состав и голоса блоков.
+/// Библиотечные ссылки экспортируемой копии, включая историю дублей.
 pub fn voices_of(project: &SpeechProject) -> Vec<String> {
-    let mut set: BTreeSet<String> = BTreeSet::new();
-    set.extend(project.settings.voice.iter().cloned());
-    set.extend(project.cast.values().cloned());
-    set.extend(project.blocks().filter_map(|b| b.voice.clone()));
-    set.into_iter().filter(|v| !v.is_empty()).collect()
+    let mut set = BTreeSet::new();
+    portable::visit(&mut project.clone(), |name| { set.insert(name.clone()); });
+    set.into_iter().collect()
 }
 
 /// Собрать `.speechproj` проекта в его папку экспорта; ответ — имя файла и размер.
 pub fn pack(p: &SpeechPaths, pid: &str, with_audio: bool) -> Result<(String, u64), String> {
     let mut project = crate::speech::load(&p.workspace, pid)?;
-    let voices: Vec<String> = voices_of(&project).into_iter().filter(|v| crate::voices::audio_path(&p.voices_dir, v).is_some()).collect();
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
-    if !voices.is_empty() {
-        files.push(("voices.zip".into(), crate::voices::http::export_zip(&p.voices_dir, &voices)?));
-    }
     if !with_audio {
         for c in &mut project.chapters {
             for b in &mut c.blocks {
@@ -107,10 +104,15 @@ pub fn pack(p: &SpeechPaths, pid: &str, with_audio: bool) -> Result<(String, u64
         }
     }
     super::validate(&project)?;
+    let voices = portable::library_names(p, &project)?;
+    if !voices.is_empty() {
+        files.push(("voices.zip".into(), crate::voices::http::export_zip(&p.voices_dir, &voices)?));
+    }
     for (path, local) in media::resources(&project, with_audio, VERSION)? {
         files.push((path, media::read(&p.workspace.join(pid), &local)?));
     }
     files.push(("project.json".into(), serde_json::to_vec_pretty(&project).map_err(|e| e.to_string())?));
+    let assets: Vec<_> = files.iter().map(|(path, b)| Asset { path: path.clone(), size: b.len() as u64, sha256: sha(b) }).collect();
     let manifest = Manifest {
         format: FORMAT.into(),
         version: VERSION,
@@ -119,8 +121,9 @@ pub fn pack(p: &SpeechPaths, pid: &str, with_audio: bool) -> Result<(String, u64
         name: project.name.clone(),
         engines: engines_of(&project, crate::speech::jobs::engine_tag(p, &project, &project.settings.engine)),
         with_audio,
+        portable: portable::evidence(p, &project, &voices, &assets)?,
         voices,
-        assets: files.iter().map(|(path, b)| Asset { path: path.clone(), size: b.len() as u64, sha256: sha(b) }).collect(),
+        assets,
     };
     let mut buf = std::io::Cursor::new(Vec::new());
     {
@@ -204,25 +207,15 @@ pub fn unpack(p: &SpeechPaths, bytes: &[u8]) -> Result<(String, Vec<String>), St
             return Err(t!("speechproj-bad-path", path = path.clone()));
         }
     }
-    if let Some(bytes) = entries.get("voices.zip") {
-        let mut voices = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
-        voices.validate_header_consistency().map_err(|e| e.to_string())?;
-        let mut names = BTreeSet::new();
-        for i in 0..voices.len() {
-            let file = voices.by_index(i).map_err(|e| e.to_string())?;
-            let name = file.name().map_err(|e| e.to_string())?.to_string();
-            if file.is_symlink() || name.contains(['/', '\\', ':']) || !names.insert(name.to_uppercase()) {
-                return Err(t!("speechproj-bad-path", path = name));
-            }
-        }
-    }
+    let zip = entries.get("voices.zip").map(Vec::as_slice);
+    let verified = portable::verify(p, &project, &manifest, zip)?;
     let pid = sp::new_id();
     let root = p.workspace.join(&pid);
     std::fs::create_dir_all(&p.workspace).map_err(|e| format!("{}: {e}", p.workspace.display()))?;
     std::fs::create_dir(&root).map_err(|e| format!("{}: {e}", root.display()))?;
     let result = (|| {
         media::prepare(&root, &resources, &entries)?;
-        let added = import_voices(p, &mut project, entries.get("voices.zip").map(Vec::as_slice))?;
+        let added = portable::restore(p, &mut project, zip, verified)?;
         crate::speech::save(&p.workspace, &pid, &project)?;
         Ok((pid, added))
     })();
@@ -232,37 +225,11 @@ pub fn unpack(p: &SpeechPaths, bytes: &[u8]) -> Result<(String, Vec<String>), St
     result
 }
 
-fn import_voices(p: &SpeechPaths, project: &mut SpeechProject, zip: Option<&[u8]>) -> Result<Vec<String>, String> {
-    let mut added = Vec::new();
-    if let Some(zip) = zip {
-        let (mapped, _same) = crate::voices::http::import_zip_mapped(&p.voices_dir, zip)?;
-        let rename: BTreeMap<String, String> = mapped.into_iter().filter(|(from, to)| from != to).collect();
-        added = rename.values().cloned().collect();
-        let swap = |v: &mut Option<String>| {
-            if let Some(name) = v.as_ref().and_then(|n| rename.get(n)) {
-                *v = Some(name.clone());
-            }
-        };
-        swap(&mut project.settings.voice);
-        for v in project.cast.values_mut() {
-            if let Some(name) = rename.get(v) {
-                *v = name.clone();
-            }
-        }
-        for c in &mut project.chapters {
-            for b in &mut c.blocks {
-                swap(&mut b.voice);
-            }
-        }
-    }
-    Ok(added)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn paths(root: &std::path::Path) -> SpeechPaths {
+    pub(super) fn paths(root: &std::path::Path) -> SpeechPaths {
         SpeechPaths {
             repo_root: root.to_path_buf(),
             workspace: root.join("workspace"),

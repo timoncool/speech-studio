@@ -746,6 +746,12 @@ pub fn export_zip(dir: &Path, names: &[String]) -> Result<Vec<u8>, String> {
             for ext in exts {
                 let p = dir.join(format!("{name}.{ext}"));
                 if !p.is_file() {
+                    if ext == "txt" {
+                        if let Some(text) = lib::read_transcript(dir, name) {
+                            zip.start_file(format!("{name}.txt"), opts).map_err(|e| e.to_string())?;
+                            zip.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+                        }
+                    }
                     continue;
                 }
                 let bytes = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
@@ -767,42 +773,110 @@ pub fn import_zip(dir: &Path, bytes: &[u8]) -> Result<(Vec<String>, Vec<String>)
 
 /// То же, что `import_zip`, с исходным именем каждого добавленного голоса: `(как звался в архиве, как назван здесь)`.
 pub fn import_zip_mapped(dir: &Path, bytes: &[u8]) -> Result<(Vec<(String, String)>, Vec<String>), String> {
+    use std::collections::{BTreeMap, BTreeSet};
+    #[derive(Default)]
+    struct Bundle {
+        files: BTreeMap<String, Vec<u8>>,
+        card: lib::VoiceCard,
+    }
+
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
-    let mut groups: std::collections::BTreeMap<String, Vec<(String, Vec<u8>)>> = Default::default();
-    let mut stems = std::collections::HashMap::new();
+    archive.validate_header_consistency().map_err(|e| e.to_string())?;
+    let mut groups = BTreeMap::<String, Bundle>::new();
+    let mut stems = BTreeMap::new();
     for i in 0..archive.len() {
         let mut f = archive.by_index(i).map_err(|e| e.to_string())?;
-        if f.is_dir() {
-            continue;
+        let entry = f.name().map_err(|e| e.to_string())?.to_string();
+        if f.is_dir() || f.is_symlink() || entry.contains(['/', '\\', ':']) || entry.as_bytes() != f.name_raw() {
+            return Err(format!("invalid voice entry: {entry}"));
         }
-        let entry = Path::new(f.name().map_err(|e| e.to_string())?.as_ref()).file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
-        let Some((stem, ext)) = entry.strip_suffix(".words.json").map(|stem| (stem, "words.json")).or_else(|| entry.rsplit_once('.')) else { continue };
+        let (stem, ext) = entry.strip_suffix(".words.json").map(|stem| (stem, "words.json"))
+            .or_else(|| entry.rsplit_once('.')).ok_or_else(|| format!("invalid voice entry: {entry}"))?;
         let name = lib::sanitize(stem);
         let ext = ext.to_ascii_lowercase();
-        let known = lib::AUDIO_EXTS.contains(&ext.as_str()) || lib::PHOTO_EXTS.contains(&ext.as_str()) || ext == "txt" || ext == "json" || ext == "words.json";
-        if name.is_empty() || !known {
-            continue;
+        if name.is_empty() || lib::check_name(stem)? != stem {
+            return Err(format!("invalid voice entry: {entry}"));
         }
         if stems.insert(name.to_lowercase(), stem.to_owned()).is_some_and(|old| old != stem) {
             return Err(format!("ambiguous voice name in archive: {name}"));
         }
         let mut data = Vec::new();
         f.read_to_end(&mut data).map_err(|e| e.to_string())?;
-        groups.entry(name).or_default().push((ext, data));
+        let bundle = groups.entry(stem.to_owned()).or_default();
+        if data.len() as u64 != f.size() || bundle.files.contains_key(&ext) {
+            return Err(format!("damaged or duplicate voice entry: {entry}"));
+        }
+        match ext.as_str() {
+            "json" => bundle.card = serde_json::from_slice(&data).map_err(|e| format!("{entry}: {e}"))?,
+            "txt" => { std::str::from_utf8(&data).map_err(|e| format!("{entry}: {e}"))?; }
+            "words.json" => {
+                serde_json::from_slice::<Vec<crate::voices::ref_pick::Word>>(&data).map_err(|e| format!("{entry}: {e}"))?;
+            }
+            e if lib::AUDIO_EXTS.contains(&e) || lib::PHOTO_EXTS.contains(&e) => {}
+            _ => return Err(format!("unknown voice entry: {entry}")),
+        }
+        bundle.files.insert(ext, data);
     }
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let (mut added, mut same) = (Vec::new(), Vec::new());
-    for (name, files) in groups {
-        let Some((_, audio)) = files.iter().find(|(e, _)| lib::AUDIO_EXTS.contains(&e.as_str())) else { continue };
-        if let Some(existing) = lib::audio_path(dir, &name) {
-            if std::fs::read(&existing).map_err(|e| format!("{}: {e}", existing.display()))? == *audio {
-                same.push(name);
-                continue;
+    if groups.is_empty() {
+        return Err("empty voice archive".into());
+    }
+    let occupied = lib::occupied_names(dir)?;
+    let mut reserved = occupied.clone();
+    reserved.extend(stems.into_keys());
+    let mut targets = BTreeMap::<String, String>::new();
+    let mut same = Vec::new();
+    // Resolve parents before variants, but publish and report in source name order.
+    let mut order: Vec<_> = groups.keys().cloned().collect();
+    for (stem, bundle) in &groups {
+        let parent = &bundle.card.variant_of;
+        if !parent.is_empty() && (bundle.card.variant.is_empty()
+            || groups.get(parent).is_some_and(|group| !group.card.variant_of.is_empty())) {
+            return Err(format!("{stem}: invalid variant"));
+        }
+    }
+    order.sort_by_key(|name| !groups[name].card.variant_of.is_empty());
+    for stem in order {
+        let bundle = groups.get_mut(&stem).unwrap();
+        let name = lib::sanitize(&stem);
+        let mut candidates = bundle.files.iter().filter(|(ext, _)| lib::AUDIO_EXTS.contains(&ext.as_str()));
+        let (_, audio) = candidates.next().ok_or_else(|| format!("{stem}: no audio"))?;
+        if audio.is_empty() || candidates.next().is_some()
+            || bundle.files.keys().filter(|ext| lib::PHOTO_EXTS.contains(&ext.as_str())).count() > 1 {
+            return Err(format!("{stem}: ambiguous or empty voice files"));
+        }
+        let text = bundle.files.get("txt").map(|v| std::str::from_utf8(v)).transpose().map_err(|e| e.to_string())?.unwrap_or_default();
+        let parent = &mut bundle.card.variant_of;
+        if !parent.is_empty() {
+            if let Some(target) = targets.get(parent) {
+                *parent = String::clone(target);
+            } else if lib::check_name(parent)? != *parent || lib::audio_path(dir, parent).is_none()
+                || !lib::read_card(dir, parent)?.variant_of.is_empty() {
+                return Err(format!("{stem}: missing variant parent {parent}"));
             }
         }
-        let target = lib::free_name(dir, &name);
-        lib::import_files(dir, &target, &files)?;
-        added.push((name, target));
+        let target = if lib::matches_reference(dir, &name, audio, text, &bundle.card)? {
+            same.push(stem.clone());
+            name
+        } else if occupied.contains(&name.to_lowercase()) {
+            lib::available_name(&name, &reserved)
+        } else {
+            name
+        };
+        reserved.insert(target.to_lowercase());
+        targets.insert(stem, target);
+    }
+    same.sort();
+    let mut added = Vec::new();
+    for (stem, mut bundle) in groups {
+        if same.binary_search(&stem).is_ok() {
+            continue;
+        }
+        let target = &targets[&stem];
+        if !bundle.card.variant_of.is_empty() {
+            bundle.files.insert("json".into(), serde_json::to_vec(&bundle.card).map_err(|e| e.to_string())?);
+        }
+        lib::import_files(dir, target, &bundle.files.into_iter().collect::<Vec<_>>())?;
+        added.push((stem, target.clone()));
     }
     Ok((added, same))
 }
