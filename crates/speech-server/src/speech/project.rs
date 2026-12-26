@@ -22,6 +22,8 @@ pub const KIND: &str = "speech";
 const KEY_VERSION: &str = "speech-key-v1";
 
 #[cfg(test)]
+mod approval_tests;
+#[cfg(test)]
 mod boundary_tests;
 /// Длиннее этого блок режется по предложениям: длинный текст Higgs читает хуже и дольше ждать ошибку.
 pub const BLOCK_CHARS: usize = 400;
@@ -203,6 +205,10 @@ pub struct Block {
     /// Ревью блока: `approved` — утверждён (текст закрыт, «озвучить всё» его не трогает), `fix` — на исправление.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub review: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approved_take: Option<u32>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub approved_take_inferred: bool,
     /// Заметки к словам блока: цитата, заметка и цвет маркера (вслух не читаются).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub word_notes: Vec<WordNote>,
@@ -596,8 +602,19 @@ impl SpeechProject {
                 if b.id.is_empty() || !seen.insert(format!("b:{}", b.id)) {
                     return Err(format!("block id {:?} is empty or repeated", b.id));
                 }
-                for n in [b.active, b.pinned].into_iter().flatten() {
-                    if !b.takes.iter().any(|t| t.n == n) {
+                let mut numbers = std::collections::HashSet::new();
+                for take in &b.takes {
+                    if !numbers.insert(take.n) {
+                        return Err(format!("block {} repeats take {}", b.id, take.n));
+                    }
+                }
+                if (b.approved_take_inferred && b.approved_take.is_none())
+                    || (b.approved_take.is_some() && b.review != "approved")
+                {
+                    return Err(format!("block {}: inconsistent take approval", b.id));
+                }
+                for n in [b.active, b.pinned, b.approved_take].into_iter().flatten() {
+                    if !numbers.contains(&n) {
                         return Err(format!("block {} points at take {n}, which it does not have", b.id));
                     }
                 }
@@ -1037,10 +1054,12 @@ pub(super) fn indexed_key(
 /// active block's failure goes with that verdict: trimming a repaired tail away would otherwise leave the block failed
 /// with a take no check can be asked for, so a person could not have it checked again.
 pub fn reset_moved_checks(project: &mut SpeechProject, was: &SpeechProject) {
+    let previous: HashMap<_, _> = was.blocks().map(|b| (b.id.as_str(), b)).collect();
     let cuts: std::collections::BTreeMap<(&str, u32), Option<[f64; 2]>> =
         was.blocks().flat_map(|b| b.takes.iter().map(move |t| ((b.id.as_str(), t.n), t.cut))).collect();
     for chapter in &mut project.chapters {
         for block in &mut chapter.blocks {
+            reconcile_approval(block, previous.get(block.id.as_str()).copied());
             let id = block.id.clone();
             let active = block.active;
             let mut active_moved = false;
@@ -1059,6 +1078,82 @@ pub fn reset_moved_checks(project: &mut SpeechProject, was: &SpeechProject) {
     }
 }
 
+pub fn approved_number(b: &Block) -> Option<u32> {
+    if b.review != "approved" || (b.approved_take_inferred && b.approved_take.is_none()) {
+        return None;
+    }
+    let n = b.approved_take.or(b.active)?;
+    (b.takes.iter().filter(|t| t.n == n).count() == 1).then_some(n)
+}
+
+pub fn active_approved(b: &Block) -> bool {
+    b.active.is_some() && approved_number(b) == b.active
+}
+
+pub(super) fn infer_approvals(project: &mut SpeechProject) {
+    for block in project.chapters.iter_mut().flat_map(|c| &mut c.blocks) {
+        if block.approved_take.is_none() {
+            block.approved_take = approved_number(block);
+            if block.approved_take.is_some() {
+                block.approved_take_inferred = true;
+            }
+        }
+    }
+}
+
+fn reconcile_approval(block: &mut Block, previous: Option<&Block>) {
+    if matches!(block.review.as_str(), "" | "fix") {
+        block.approved_take = None;
+        block.approved_take_inferred = false;
+        return;
+    }
+    if block.review != "approved" || (block.approved_take_inferred && block.approved_take.is_none()) {
+        return;
+    }
+    let Some(old) = previous else {
+        // A copied block with a new id has no review history.
+        block.review.clear();
+        block.approved_take = None;
+        block.approved_take_inferred = false;
+        return;
+    };
+    let prior = approved_number(old);
+    if old.review == "approved" && prior.is_none() && (old.approved_take.is_some() || old.approved_take_inferred) {
+        block.review.clear();
+        block.approved_take = None;
+        block.approved_take_inferred = false;
+        return;
+    }
+    if old.review != "approved" || (block.approved_take.is_some() && block.approved_take != prior) {
+        if block.approved_take.is_none() {
+            block.approved_take = block.active;
+        }
+        if block.active.is_some() && block.approved_take == block.active {
+            block.approved_take_inferred = false;
+        } else {
+            // Leave an inconsistent pair for validation rather than approving an unselected take.
+            block.review.clear();
+        }
+        return;
+    }
+    if let Some(n) = prior {
+        let before = old.takes.iter().find(|t| t.n == n).expect("approved take");
+        if block.takes.iter().any(|t| t.n == n && t.file == before.file && t.cut == before.cut
+            && t.source == before.source && t.created == before.created && t.bytes == before.bytes)
+        {
+            block.approved_take = Some(n);
+            block.approved_take_inferred = old.approved_take_inferred || old.approved_take.is_none();
+            return;
+        }
+    } else if block.active.is_none() {
+        return;
+    }
+    // Leaving only "approved" would re-infer a different recording on reopen.
+    block.review.clear();
+    block.approved_take = None;
+    block.approved_take_inferred = false;
+}
+
 pub fn silent_for(project: &SpeechProject, b: &Block) -> bool {
     if says_nothing(&b.text) {
         return true;
@@ -1068,7 +1163,7 @@ pub fn silent_for(project: &SpeechProject, b: &Block) -> bool {
         return false;
     }
     // A recording or an approved take can carry sound even when Drama would have nothing to synthesize.
-    if active_take(b).is_some_and(|take| take.source == "own" || b.review == "approved") {
+    if active_take(b).is_some_and(|take| take.source == "own") || active_approved(b) {
         return false;
     }
     let speech = super::text::projected_speech(&b.text, project.lang_of(b), engine, false);
@@ -1097,7 +1192,7 @@ fn take_status(b: &Block, key: &str) -> &'static str {
     let active = active_take(b);
     // A take the person listened to and approved is the block's voice: the check and the text having changed since do
     // not take it away — the approval is the reader's decision, and that take is what they want exported.
-    if b.review == "approved" && active.is_some() {
+    if active_approved(b) {
         return "ready";
     }
     if b.error.as_ref().is_some_and(|e| e.key == key) {
@@ -1106,7 +1201,7 @@ fn take_status(b: &Block, key: &str) -> &'static str {
     match active {
         None if b.takes.is_empty() => "pending",
         None => "stale",
-        Some(t) if t.key == key => "ready",
+        Some(t) if t.key == key && !key.starts_with("!dictionary-error") => "ready",
         Some(_) => "stale",
     }
 }

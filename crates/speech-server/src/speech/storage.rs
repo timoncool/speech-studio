@@ -276,6 +276,7 @@ pub fn attach_dictionary(workspace: &Path, pid: &str, project: &mut SpeechProjec
             project.dictionary = entries;
         }
     }
+    super::project::infer_approvals(project);
     Ok(())
 }
 
@@ -332,7 +333,22 @@ pub(crate) fn try_edit<R>(
 ) -> Result<R, String> {
     with_project_lock(workspace, pid, || {
         let mut project = load_locked(workspace, pid)?;
+        let approvals: HashMap<_, _> = project.blocks()
+            .filter(|b| b.review == "approved")
+            .map(|b| (b.id.clone(), b.approved_take))
+            .collect();
         let out = change(&mut project)?;
+        for block in project.chapters.iter_mut().flat_map(|c| &mut c.blocks) {
+            let Some(&number) = approvals.get(&block.id) else { continue };
+            if matches!(block.review.as_str(), "" | "fix") && block.approved_take == number {
+                block.approved_take = None;
+                block.approved_take_inferred = false;
+            } else if block.review == "approved" && number.is_none() && block.active.is_some()
+                && block.approved_take.is_none() && !block.approved_take_inferred
+            {
+                block.review.clear();
+            }
+        }
         save_locked(workspace, pid, &project)?;
         Ok(out)
     })
