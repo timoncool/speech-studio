@@ -11,6 +11,8 @@ export const WINDOW_ID = crypto.randomUUID();
 // проекта, чей снимок ещё старый, иначе PUT проекта обойдёт проверку и затрёт чужое сохранение.
 type Revision = { order: number; rev: number };
 const revisions = new Map<string, Revision>();
+const listenRevisions = new Map<string, Revision>();
+const LISTEN_ROUTE = /^\/listen\/(?!(?:watch|upload)$)([A-Za-z0-9]{1,40})$/;
 const dictionaryRevisions = new Map<string, Revision>();
 let globalDictionaryRevision: { order: number; rev: string } | undefined;
 const REV_HEADER = "x-project-rev";
@@ -20,6 +22,7 @@ const PROJECT_ROUTE = /^\/projects\/([A-Za-z0-9]{1,40})(?:\/(dictionary|text))?$
 let generation = 0;
 let requestOrder = 0;
 type SnapshotRequest = {
+  listening: boolean;
   pid: string | null; dictionary: boolean; generation: number; order: number;
   method: string; base: number | undefined;
 };
@@ -31,6 +34,7 @@ const dictionarySources = new WeakMap<unknown[], Snapshot>();
 export function resetProjectRevisions(): void {
   generation++;
   revisions.clear();
+  listenRevisions.clear();
   dictionaryRevisions.clear();
   globalDictionaryRevision = undefined;
 }
@@ -60,7 +64,7 @@ export function isObsoleteSnapshot(value: unknown): boolean {
   if (!snapshot) return false;
   if (snapshot.generation !== generation) return true;
   if (snapshot.pid === null) return globalDictionaryRevision !== undefined && snapshot.order < globalDictionaryRevision.order;
-  const current = (snapshot.dictionary ? dictionaryRevisions : revisions).get(snapshot.pid);
+  const current = (snapshot.listening ? listenRevisions : snapshot.dictionary ? dictionaryRevisions : revisions).get(snapshot.pid);
   return current !== undefined && (snapshot.order < current.order || (typeof snapshot.rev === "number" && snapshot.rev < current.rev));
 }
 
@@ -77,10 +81,37 @@ function recordSnapshot(value: object, request: SnapshotRequest, rev: string | n
   return !isObsoleteSnapshot(value);
 }
 
+export function recognitionGeneration(project: unknown): number {
+  if (!project || typeof project !== "object" || !("kind" in project) || project.kind !== "listening") {
+    throw new ApiError("invalid_response", "kind");
+  }
+  if (!("recognition_generation" in project)) return 0;
+  const value = project.recognition_generation;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new ApiError("invalid_response", "recognition_generation");
+  }
+  return value;
+}
+
+export async function putListening<T extends object>(pid: string, project: T, base?: number): Promise<T> {
+  recognitionGeneration(project);
+  const path = `/listen/${pid}`;
+  const source = snapshotOf(project);
+  if (!LISTEN_ROUTE.test(path) || (source && (!source.listening || source.pid !== pid || source.generation !== generation))) {
+    throw new ApiError("invalid_revision", REV_HEADER);
+  }
+  const revision = base === undefined ? source?.rev ?? listenRevisions.get(pid)?.rev : base;
+  if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0) {
+    throw new ApiError("invalid_revision", REV_HEADER);
+  }
+  return sendCoded("PUT", path, project, { [REV_HEADER]: String(revision) });
+}
+
 async function decodeJson<T>(response: Response): Promise<T> {
   const value: T = await response.json();
   const request = requests.get(response);
   if (!request) return value;
+  if (request.listening) recognitionGeneration(value);
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     if (request.dictionary) throw new ApiError("invalid_response", "entries");
     return value;
@@ -105,10 +136,14 @@ async function decodeJson<T>(response: Response): Promise<T> {
     if (recordSnapshot(value, request, raw, entries)) globalDictionaryRevision = { order, rev: raw };
     return value;
   }
-  if (raw === null && !dictionary && !("kind" in value && value.kind === "speech")) return value;
+  if (raw === null && !request.listening && !dictionary && !("kind" in value && value.kind === "speech")) return value;
   const rev = parseRevision(raw);
   if (rev === undefined) throw new ApiError("invalid_revision", header);
   if (!recordSnapshot(value, request, rev, entries)) return value;
+  if (request.listening) {
+    listenRevisions.set(pid, { order, rev });
+    return value;
+  }
   const copies = dictionary ? dictionaryRevisions : revisions;
   copies.set(pid, { order, rev });
 
@@ -137,21 +172,22 @@ function fetch(input: string, init: RequestInit = {}, projectPatch = false): Pro
   const url = new URL(input, window.location.href);
   const route = PROJECT_ROUTE.exec(url.pathname);
   const method = init.method?.toUpperCase() ?? "GET";
+  const listen = method === "GET" || method === "PUT" ? LISTEN_ROUTE.exec(url.pathname) : null;
   const globalDictionary = url.pathname === "/dictionary";
   const dictionary = globalDictionary || route?.[2] === "dictionary";
   const documentMethod = route?.[2] === "text" ? method === "POST" : method === "GET" || method === "PUT" || projectPatch;
   const explicit = url.searchParams.getAll("rev");
-  const pid = route?.[1] ?? null;
+  const pid = listen?.[1] ?? route?.[1] ?? null;
   if (dictionary && method === "PUT") {
     const header = pid === null ? DICTIONARY_HEADER : REV_HEADER;
     const current = pid === null ? globalDictionaryRevision : dictionaryRevisions.get(pid);
     if (!current || url.searchParams.size !== 0) return Promise.reject(new ApiError("invalid_revision", header));
     if (!headers.has(header)) headers.set(header, String(current.rev));
   }
-  if ((!route && !globalDictionary) || !documentMethod || (dictionary && url.searchParams.size !== 0)) {
+  if ((!route && !globalDictionary && !listen) || !documentMethod || (dictionary && url.searchParams.size !== 0)) {
     return globalThis.fetch(input, { ...init, headers });
   }
-  const known = pid === null ? undefined : (dictionary ? dictionaryRevisions : revisions).get(pid)?.rev;
+  const known = pid === null ? undefined : (listen ? listenRevisions : dictionary ? dictionaryRevisions : revisions).get(pid)?.rev;
   let base = known;
   if (method === "PUT" && pid !== null) {
     const header = headers.get(REV_HEADER);
@@ -162,7 +198,7 @@ function fetch(input: string, init: RequestInit = {}, projectPatch = false): Pro
       headers.set(REV_HEADER, String(known));
     }
   }
-  const request = { pid, dictionary, generation, order: ++requestOrder, method, base };
+  const request = { pid, dictionary, listening: !!listen, generation, order: ++requestOrder, method, base };
   return globalThis.fetch(input, { ...init, headers }).then(response => {
     if (response.ok) requests.set(response, request);
     return response;

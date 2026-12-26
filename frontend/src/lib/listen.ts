@@ -1,4 +1,5 @@
-import { BASE, coded, getCoded, getCodedPolled, postCoded, sendCoded } from "./api";
+import { ApiError, apiFetch, BASE, coded, getCoded, getCodedPolled, postCoded, putListening, snapshotRev } from "./api";
+export { recognitionGeneration } from "./api";
 
 export type HallucinationFlag = "wordless" | "numeric" | "bracketed" | "credit" | "subtitle_word" | "shouted" | "known_phrase";
 export type ListenWord = { text: string; start: number; end: number; cut: boolean };
@@ -18,6 +19,7 @@ export const VAD_DEFAULTS: VadConfig = { threshold: 0.5, hysteresis: 0.15, min_s
 export type ListenFix = { heard: string; say: string };
 export type ListenMade = { by: string; at: number; lang: string; separated: boolean; hidden: number };
 export type ListenProject = {
+  recognition_generation?: number;
   kind: "listening"; version: number; name: string; created: number; source: string; origin: string; duration: number;
   settings: ListenSettings; speakers: Record<string, string>; lines: ListenLine[]; fixes: ListenFix[]; reference: string; made: ListenMade | null;
 };
@@ -72,14 +74,14 @@ export const listenApi = {
   upload: (file: File) => {
     const form = new FormData();
     form.append("file", file, file.name);
-    return fetch(`${BASE}/listen/upload`, { method: "POST", body: form }).then(coded<{ pid: string; project: ListenProject }>);
+    return apiFetch(`${BASE}/listen/upload`, { method: "POST", body: form }).then(coded<{ pid: string; project: ListenProject }>);
   },
   /** With `live` the recording is recognised phrase by phrase while it records (recordLive), in `lang`. */
   recordStart: (device?: string, live = false, lang = "auto") => postCoded<{ pid: string }>("/listen/record/start", { device: device ?? "", live, lang }),
   recordLive: () => getCodedPolled<{ running: boolean; lines: { start: number; end: number; text: string }[]; partial: { start: number; text: string } | null; error: string | null }>("/listen/record/live"),
   recordStop: () => postCoded<{ pid: string; project: ListenProject }>("/listen/record/stop", {}),
   get: (pid: string) => getCoded<ListenProject>(`/listen/${pid}`),
-  put: (pid: string, project: ListenProject) => sendCoded<ListenProject>("PUT", `/listen/${pid}`, project),
+  put: (pid: string, project: ListenProject, base?: number) => putListening(pid, project, base),
   audioUrl: (pid: string) => `${BASE}/listen/${pid}/audio`,
   aligned: (pid: string, reference: string) => postCoded<{ lines: ListenLine[] }>(`/listen/${pid}/aligned`, { reference }),
   transcribe: (pid: string) => postCoded<{ job_id: string }>(`/listen/${pid}/transcribe`, {}),
@@ -239,5 +241,9 @@ export type Start = { engine: ListenEngine; lang: string };
 /** A new recording takes the start's recogniser and language, unless it was made already. */
 export async function prepare(pid: string, project: ListenProject, start: Start): Promise<void> {
   if (project.made || (project.settings.engine === start.engine && project.settings.lang === start.lang)) return;
-  await listenApi.put(pid, { ...project, settings: { ...project.settings, engine: start.engine, lang: start.lang } });
+  const fresh = await listenApi.get(pid);
+  if (fresh.made || (fresh.settings.engine === start.engine && fresh.settings.lang === start.lang)) return;
+  const base = snapshotRev(fresh);
+  if (base === undefined) throw new ApiError("invalid_revision", "x-project-rev");
+  await listenApi.put(pid, { ...fresh, settings: { ...fresh.settings, engine: start.engine, lang: start.lang } }, base);
 }

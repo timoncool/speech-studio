@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowLeft, AudioLines, ChartPie, Repeat1, ChevronDown, ChevronUp, Download, Eye, EyeOff, FileCheck2, Loader2, Pause, Play, Redo2, RotateCcw, RotateCw, Scissors, Search, Settings2, Undo2, UserPlus, UserSearch, Fingerprint, Users, Wand2, X } from "lucide-react";
 import { useListenProject } from "../../lib/useSpeechProject";
+import { recognitionGeneration } from "../../lib/listen";
+import VersionConflict from "../VersionConflict";
 import { askCloneTerms } from "../../lib/cloudConsent";
 import { comboOf, matches, typingIn } from "../../lib/shortcuts";
 import {
@@ -28,9 +30,34 @@ import Hint, { Tip } from "../Hint";
 
 
 /** A recording and its transcript: playback, recognition, speakers, editing, cutting by text, exports. */
-export default function ListenEditor({ pid, onBack, onOpen }: { pid: string; onBack: () => void; onOpen: (pid: string) => void }) {
+type EditorProps = { pid: string; onBack: () => void; onOpen: (pid: string) => void };
+
+export default function ListenEditor(props: EditorProps) {
   const { t } = useTranslation();
-  const { project, error, saving, edit, undo, redo, canUndo, canRedo } = useListenProject(pid);
+  const editor = useListenProject(props.pid);
+  const project = editor.project;
+  const [detached, setDetached] = useState<{ pid: string; text: string } | null>(null);
+  const key = project ? JSON.stringify([props.pid, project.source, project.created, recognitionGeneration(project)]) : props.pid;
+  const resolveConflict: typeof editor.resolveConflict = async choice => {
+    await editor.resolveConflict(choice);
+    if (choice === "server" && project && !editor.conflict?.canKeepLocal) {
+      setDetached({ pid: props.pid, text: project.lines.map(line => line.text).join("\n") });
+    }
+  };
+  return <>
+    {detached?.pid === props.pid && (
+      <div className="flex gap-2 p-2">
+        <textarea readOnly aria-label={t("listen.copy")} value={detached.text} onFocus={e => e.currentTarget.select()} className="flex-1" />
+        <button {...named(t("a11y.close"))} onClick={() => setDetached(null)}><X size={14} /></button>
+      </div>
+    )}
+    <Recording key={key} {...props} editor={{ ...editor, resolveConflict }} />
+  </>;
+}
+
+function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: ReturnType<typeof useListenProject> }) {
+  const { t } = useTranslation();
+  const { project, error, saving, edit, undo, redo, canUndo, canRedo, flushStrict, conflict, resolveConflict } = editor;
   const audio = useRef<HTMLAudioElement>(null);
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -196,11 +223,17 @@ export default function ListenEditor({ pid, onBack, onOpen }: { pid: string; onB
       if (what === "transcribe") {
         const provider = project ? CLOUD_ENGINE_NAMES[project.settings.engine] : undefined;
         if (provider && !(await askCloud("listening", provider))) return;
+        await flushStrict();
+        const track = editor.trackJob();
         const { job_id } = await listenApi.transcribe(pid);
+        track(job_id);
         await followJob(job_id, "analyze");
+        editor.reload();
       } else {
+        await flushStrict();
         const { job_id } = await listenApi.cut(pid);
         const r = (await followJob(job_id, "remix")) as { pid: string };
+        await flushStrict();
         onOpen(r.pid);
       }
     } catch (e) { setFailure(errorText(e)); } finally { setBusy(null); }
@@ -208,7 +241,9 @@ export default function ListenEditor({ pid, onBack, onOpen }: { pid: string; onB
   const toSpeech = async () => {
     setBusy("speech");
     try {
+      await flushStrict();
       const r = await listenApi.toSpeech(pid);
+      await flushStrict();
       try { localStorage.setItem("speech-studio:speech-project", r.pid); } catch { /* Speech opens on its start screen then */ }
       useStore.getState().setMode("speech");
     } catch (e) { setFailure(errorText(e)); } finally { setBusy(null); }
@@ -283,7 +318,7 @@ export default function ListenEditor({ pid, onBack, onOpen }: { pid: string; onB
     <main className="flex-1 min-h-0 flex flex-col" data-mcp-page={`Listening: ${project.name}`}>
       <header className="px-3 md:px-5 pt-3 pb-2 border-b border-[var(--color-border)] space-y-2">
         <div className="flex items-center gap-2">
-          <button onClick={onBack} className="p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("listen.back"))}><ArrowLeft size={16} /></button>
+          <button onClick={() => void flushStrict().then(onBack, e => setFailure(errorText(e)))} className="p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("listen.back"))}><ArrowLeft size={16} /></button>
           <input value={project.name} onChange={(e) => edit((p) => ({ ...p, name: e.target.value }))} aria-label={t("speech.name")}
             className="min-w-0 flex-1 bg-transparent text-[15px] font-semibold rounded px-1 border border-transparent hover:border-[var(--color-border)] focus:border-[var(--color-accent)] focus:outline-none" />
           <span className="hidden sm:inline text-[11px] text-[var(--color-muted)] tabnum whitespace-nowrap">
@@ -353,6 +388,7 @@ export default function ListenEditor({ pid, onBack, onOpen }: { pid: string; onB
         </div>
       )}
 
+      {conflict && <VersionConflict conflict={conflict} onResolve={resolveConflict} />}
       {notice && <p role="status" className="px-5 py-1.5 text-[12px] text-[var(--color-muted)] border-b border-[var(--color-border)] break-words">{notice}</p>}
       {(failure || error) && <div className="px-5 pt-2"><ErrorNote text={(failure || error) ?? ""} onClose={failure ? () => setFailure(null) : undefined} /></div>}
 

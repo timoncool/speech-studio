@@ -6,6 +6,7 @@ import { cloneProject } from "./blockEdits";
 import { planProjectMerge } from "./projectMerge";
 import { readableProject, rejectedBeforeWrite, type ConflictChoice, type ProjectConflict } from "./saveRecovery";
 import { listenApi, type ListenProject } from "./listen";
+import { differentTranscript, planListening, readableListening } from "./listenRecovery";
 import { PROJECT_CHANGED, isMine, useChanged, type ChangeNotice } from "./mcpBridge";
 import { errorText } from "./voices";
 
@@ -17,13 +18,14 @@ type Doc<T> = {
   /** `base` is the revision the state was read at: the studio refuses the save when someone else saved after it. */
   put: (pid: string, project: T, base?: number) => Promise<T>;
   /** What of the saved answer the window takes while newer local edits wait to be saved. */
-  keep: (cur: T, saved: T) => T;
+  keep?: (cur: T, saved: T) => T;
   /** A copy an edit may change: cheap for a book of thousands of blocks. */
   clone?: (project: T) => T;
   /** The window's edits put on top of an answer another author saved meanwhile (a job voiced a block): what this
    * window did not change comes from the server. */
   plan: (base: T, local: T, server: T) => { project: T; conflicts: string[] };
   readable?: (project: T) => boolean;
+  boundary?: (before: T, server: T) => boolean;
 };
 
 const SPEECH: Doc<SpeechProject> = {
@@ -31,8 +33,8 @@ const SPEECH: Doc<SpeechProject> = {
   plan: planProjectMerge, clone: cloneProject, readable: readableProject,
 };
 const LISTEN: Doc<ListenProject> = {
-  get: listenApi.get, put: listenApi.put, keep: (cur) => cur,
-  plan: (base, local, server) => ({ project: mergeRead(base, local, server), conflicts: [] }),
+  get: listenApi.get, put: listenApi.put,
+  plan: planListening, readable: readableListening, boundary: differentTranscript,
 };
 
 /**
@@ -46,7 +48,8 @@ export function useSpeechProject(pid: string) {
 
 /** The same for a Listening project. */
 export function useListenProject(pid: string) {
-  return useEditedProject(pid, LISTEN).editor;
+  const { editor, recovery, trackJob } = useEditedProject(pid, LISTEN);
+  return { ...editor, ...recovery, trackJob };
 }
 
 function useEditedProject<T>(pid: string, doc: Doc<T>) {
@@ -57,10 +60,12 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   useChanged(PROJECT_CHANGED, editor.changed);
   const current = view?.pid === pid ? view : null;
   return {
+    trackJob: editor.trackJob,
     editor: {
       project: current ? current.project : null, error: current ? current.error : null,
       saving: !!current?.saving, canUndo: !!current?.canUndo, canRedo: !!current?.canRedo,
       ...editor.actions,
+      edit: doc.boundary ? (change: (p: T) => T) => editor.actions.edit(change, current?.project) : editor.actions.edit,
     },
     recovery: {
       diagnosticActivity: editor.diagnosticActivity,
@@ -95,6 +100,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
   let read = 0;
   let reading: Promise<T> | null = null;
   let missed = false;
+  let ownJob: { id: string; before: T } | null = null;
   const listeners = new Set<() => void>();
 
   function isBusy() {
@@ -154,7 +160,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
     error = null;
   }
 
-  function load(retryObsolete = true) {
+  function load(retryObsolete = true, expected?: ChangeNotice) {
     if (!active || conflict) return;
     missed = true;
     notifyActivity();
@@ -168,7 +174,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
         reading = null;
         if (stale(answer)) {
           if (retryObsolete) {
-            load(false);
+            load(false, expected);
             return;
           }
           error = i18n.t("speech.changedElsewhere");
@@ -176,6 +182,16 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
           return;
         }
         let current = answer;
+        if (before && latest && doc.boundary?.(before, answer)) {
+          const own = expected && ownJob && expected.job_id === ownJob.id && expected.rev === snapshotRev(answer)
+            && before === ownJob.before && before === latest;
+          ownJob = null;
+          const plan = doc.plan(before, latest, answer);
+          if (!own || plan.conflicts.includes("invalid:source")) {
+            hold("recognitionChanged", answer, plan.conflicts);
+            return;
+          }
+        }
         if (before && latest && latest !== before) {
           const plan = doc.plan(before, latest, answer);
           if (plan.conflicts.length) {
@@ -198,6 +214,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
   }
 
   function hold(kind: ProjectConflict["kind"], server: T | null, conflicts: string[], busy = false) {
+    if (server && lastSaved && doc.boundary?.(lastSaved, server)) kind = "recognitionChanged";
     cancelTimer();
     invalidateRead();
     candidate = server;
@@ -206,7 +223,8 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
       kind, busy, canUseServer: verified,
       canKeepLocal: verified && !conflicts.some(path => path.startsWith("invalid:")),
     };
-    error = i18n.t(kind === "unknownWrite" ? "speech.conflictUnknownWrite" : "speech.conflictMerge");
+    error = i18n.t(kind === "recognitionChanged" ? "speech.conflictRecognitionChanged"
+      : kind === "unknownWrite" ? "speech.conflictUnknownWrite" : "speech.conflictMerge");
     show();
   }
 
@@ -254,7 +272,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
       const server = candidate;
       candidate = null;
       conflict = null;
-      install(server);
+      install(server, true);
       return;
     }
     const plan = doc.plan(lastSaved, latest, candidate);
@@ -323,6 +341,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
               missed = false;
             } else if (doc.readable) {
               const plan = doc.plan(lastSaved, snapshot, lastSaved);
+              if (doc.boundary) body = plan.project;
               if (plan.conflicts.some(path => path.startsWith("invalid:"))) {
                 hold("merge", lastSaved, plan.conflicts);
                 return;
@@ -339,6 +358,10 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
               missed = true;
               continue;
             }
+            if (doc.boundary?.(body, saved)) {
+              hold("recognitionChanged", saved, doc.plan(lastSaved, latest, saved).conflicts);
+              return;
+            }
             if (decision) {
               decision = undefined;
               candidate = null;
@@ -346,7 +369,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
             }
             let current: T = saved;
             if (latest !== snapshot) {
-              if (merging) {
+              if (merging || !doc.keep) {
                 const plan = doc.plan(snapshot, latest, saved);
                 if (plan.conflicts.length) {
                   lastSaved = snapshot;
@@ -384,7 +407,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
               missed = true;
               continue;
             }
-            if (rejectedBase && recoveryRead !== undefined) {
+            if ((rejectedBase || doc.boundary) && recoveryRead !== undefined) {
               hold("merge", null, []);
               error = errorText(problem);
               return;
@@ -412,13 +435,17 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
     const generation = epoch;
     // Only entry retries an earlier failure. Subsequent passes must have new work, not just a failed draft.
     await save();
+    if (doc.boundary && reading) await reading;
     while (active && !conflict && generation === epoch && (timer !== null || pending)) await save();
     if (!active || generation !== epoch || conflict || replacing) throw new Error(error ?? i18n.t("speech.changedElsewhere"));
     if (error !== null) throw new Error(error);
+    if (doc.boundary && (missed || !latest || latest !== lastSaved || snapshotRev(latest) === undefined)) {
+      throw new Error(i18n.t("speech.changedElsewhere"));
+    }
   }
 
-  function edit(change: (p: T) => T) {
-    if (!active || !latest) return;
+  function edit(change: (p: T) => T, from?: T | null) {
+    if (!active || !latest || (doc.boundary && (!from || doc.boundary(from, latest)))) return;
     // One full history copy per typing burst, not per keystroke.
     if (timer === null && !conflict && !replacing) {
       past.push(structuredClone(latest));
@@ -444,12 +471,17 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
     show();
   }
 
-  function install(fresh: T) {
+  function install(fresh: T, confirmed = false) {
     if (!active || conflict) return;
     if (stale(fresh)) {
       load();
       return;
     }
+    if (!confirmed && lastSaved && latest && doc.boundary?.(lastSaved, fresh)) {
+      hold("recognitionChanged", fresh, doc.plan(lastSaved, latest, fresh).conflicts);
+      return;
+    }
+    ownJob = null;
     epoch++;
     invalidateRead();
     cancelTimer();
@@ -474,7 +506,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
         throw new Error(i18n.t("speech.changedElsewhere"));
       }
       // Merge the delta by identity. Replaying callbacks can allocate ids twice or target a different chapter.
-      const plan = before === latest ? null : doc.plan(before, latest, fresh);
+      const plan = before === latest && !doc.boundary?.(before, fresh) ? null : doc.plan(before, latest, fresh);
       if (plan?.conflicts.length) {
         hold("merge", fresh, plan.conflicts);
         throw new Error(i18n.t("speech.changedElsewhere"));
@@ -518,7 +550,10 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
       return;
     }
     if (!reconnect && isMine(notice) && !notice.job) return;
-    if (reconnect) session++;
+    if (reconnect) {
+      session++;
+      ownJob = null;
+    }
     if (conflict) {
       missed = true;
       hold(conflict.kind, null, []);
@@ -527,8 +562,8 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
     invalidateRead();
     missed = true;
     clearHistory();
-    if (latest === lastSaved) load();
-    else if (reconnect && !pending && !replacing) void save();
+    if (latest === lastSaved) load(true, notice.job ? notice : undefined);
+    else if ((reconnect || doc.boundary) && !pending && !replacing) void save();
   }
 
   function mount() {
@@ -547,211 +582,18 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
 
   return {
     mount, changed, resolveConflict, diagnosticActivity, isDiagnosticCurrent,
+    trackJob() {
+      const before = latest;
+      return (id: string) => {
+        if (before && before === latest && !isBusy()) ownJob = { id, before };
+      };
+    },
     actions: {
       edit, undo: () => step(past, future), redo: () => step(future, past),
-      reload: () => load(), clearHistory, install, replace, flush: () => save(), flushStrict: settle,
+      reload: () => { if (!doc.boundary || !reading) load(); },
+      clearHistory, install: (fresh: T) => install(fresh), replace, flush: () => save(), flushStrict: settle,
     },
   };
 }
 
-/**
- * A three-way merge for a document the window edits locally while the studio (a job, an agent, another window) writes
- * it: `before` is the state a read started from, `cur` the state after the local edits, `read` the answer of that read.
- * A value left as `before` takes the server's newer `read`; a value changed locally is kept. Arrays of objects with an
- * `id` (or a take's `n`) merge element by element, and an object with an `id` is merged with its counterpart wherever it
- * sits in the document, so a block moved to another chapter still gets the server's takes. Each block goes to the one
- * chapter its resolved move names, so a block both sides dragged is never in two. An array the person reordered keeps the
- * local order; one they did not follows the server's order. Omitted optional containers count as empty, so a local map
- * entry and a server one are both kept. Primitives changed on both sides are local.
- */
-function mergeRead<T>(before: T, cur: T, read: T): T {
-  const context: MergeContext = { before: byId(before), read: byId(read), destination: blockDestination(before, cur, read) };
-  return mergeValue(before, cur, read, context) as T;
-}
-
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
-const objectLike = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
-
-function idOf(value: unknown): string | null {
-  if (!objectLike(value)) return null;
-  const id = value.id;
-  return typeof id === "string" && id ? id : null;
-}
-
-function keyOf(value: unknown): string | null {
-  const id = idOf(value);
-  if (id) return `id:${id}`;
-  if (objectLike(value)) {
-    const n = value.n;
-    if (typeof n === "number") return `n:${n}`;
-  }
-  return null;
-}
-
-function byId(document: unknown): Map<string, unknown> {
-  const out = new Map<string, unknown>();
-  const walk = (value: unknown) => {
-    if (Array.isArray(value)) {
-      for (const item of value) walk(item);
-      return;
-    }
-    if (!objectLike(value)) return;
-    const id = idOf(value);
-    if (id && !out.has(id)) out.set(id, value);
-    for (const child of Object.values(value)) walk(child);
-  };
-  walk(document);
-  return out;
-}
-
-type Chaptered = { chapters?: { id?: string; blocks?: { id?: string }[] }[] };
-
-/** The chapter of each block in one document, by block id. */
-function chaptersOf(document: unknown): Map<string, string> {
-  const out = new Map<string, string>();
-  const chapters = (objectLike(document) ? (document as Chaptered).chapters : undefined) ?? [];
-  for (const chapter of chapters) {
-    for (const block of chapter.blocks ?? []) {
-      if (chapter.id && block.id) out.set(block.id, chapter.id);
-    }
-  }
-  return out;
-}
-
-/** Where each block belongs after resolving both moves: the server's move is the newer, then the person's. */
-function blockDestination(before: unknown, cur: unknown, read: unknown): Map<string, string> {
-  const was = chaptersOf(before);
-  const now = chaptersOf(cur);
-  const served = chaptersOf(read);
-  const out = new Map<string, string>();
-  for (const block of new Set([...was.keys(), ...now.keys(), ...served.keys()])) {
-    const here = was.get(block);
-    const local = now.get(block);
-    const server = served.get(block);
-    const destination = server !== undefined && server !== here ? server : local !== undefined && local !== here ? local : server ?? local ?? here;
-    if (destination !== undefined) out.set(block, destination);
-  }
-  return out;
-}
-
-function indexByIdentity(values: readonly unknown[]): Map<string, unknown> | null {
-  const out = new Map<string, unknown>();
-  for (const value of values) {
-    const key = keyOf(value);
-    if (!key) return null;
-    out.set(key, value);
-  }
-  return out;
-}
-
-/** The order of the identities both lists share: equal means the person did not reorder the array. */
-function sameOrder(before: readonly string[], cur: readonly string[]): boolean {
-  const common = new Set(before.filter((key) => cur.includes(key)));
-  const beforeCommon = before.filter((key) => common.has(key));
-  const curCommon = cur.filter((key) => common.has(key));
-  return beforeCommon.length === curCommon.length && beforeCommon.every((key, at) => key === curCommon[at]);
-}
-
-function mergeArray(before: readonly unknown[], cur: readonly unknown[], read: readonly unknown[], context: MergeContext, owner?: string): unknown[] {
-  const old = indexByIdentity(before);
-  const local = indexByIdentity(cur);
-  const server = indexByIdentity(read);
-  if (!old || !local || !server) return cur.slice();
-  const belongsHere = (id: string | null): boolean => {
-    if (!owner || !id) return true;
-    const destination = context.destination.get(id);
-    return destination === undefined || destination === owner;
-  };
-  const merged = (key: string) => {
-    const localItem = local.get(key);
-    if (localItem === undefined) return undefined;
-    const id = idOf(localItem);
-    // a block the person moved to another chapter is gone from this array but still itself in the document: merge it with
-    // its own before/read image wherever the server has it
-    if (!belongsHere(id)) return undefined;
-    const beforeItem = old.get(key) ?? (id ? context.before.get(id) : undefined);
-    const serverItem = server.get(key);
-    if (serverItem === undefined) {
-      const image = id ? context.read.get(id) : undefined;
-      if (image !== undefined) return mergeValue(beforeItem, localItem, image, context);
-      return beforeItem !== undefined && same(localItem, beforeItem) ? undefined : localItem;
-    }
-    return mergeValue(beforeItem, localItem, serverItem, context);
-  };
-  const out: unknown[] = [];
-  // a reordered array keeps the local order: a drag or a split by the person is newer than the server's order
-  if (!sameOrder([...old.keys()], [...local.keys()])) {
-    for (const key of local.keys()) {
-      const item = merged(key);
-      if (item !== undefined) out.push(item);
-    }
-  } else {
-    // the person did not reorder it: the server's order wins (another window may have dragged a block)
-    for (const key of server.keys()) {
-      const item = merged(key);
-      if (item !== undefined) out.push(item);
-    }
-  }
-  const place = () => new Map(out.map((item, at) => [keyOf(item) ?? `${at}`, at]));
-  const afterNeighbour = (list: readonly unknown[], item: unknown): number => {
-    const positions = place();
-    for (let at = list.indexOf(item) - 1; at >= 0; at--) {
-      const previous = keyOf(list[at]);
-      if (previous !== null && positions.has(previous)) return positions.get(previous)!;
-    }
-    return -1;
-  };
-  // additions only the person made keep their place after the element they follow locally
-  for (const [key, item] of local) {
-    if (old.has(key) || server.has(key)) continue;
-    // one the read already placed here (a block the server moved in) or that the reordered branch above emitted
-    if (out.some((present) => keyOf(present) === key)) continue;
-    const id = idOf(item);
-    if (!belongsHere(id)) continue;
-    const image = id ? context.read.get(id) : undefined;
-    const value = image === undefined ? item : mergeValue(id ? context.before.get(id) : undefined, item, image, context);
-    out.splice(afterNeighbour(cur, item) + 1, 0, value);
-  }
-  // additions only the server made go after the read element they follow
-  for (const item of read) {
-    const key = keyOf(item);
-    if (!key || old.has(key) || local.has(key) || out.some((present) => keyOf(present) === key)) continue;
-    if (!belongsHere(idOf(item))) continue;
-    out.splice(afterNeighbour(read, item) + 1, 0, item);
-  }
-  return out;
-}
-
-type MergeContext = { before: Map<string, unknown>; read: Map<string, unknown>; destination: Map<string, string> };
-
-function mergeValue(before: unknown, cur: unknown, read: unknown, context: MergeContext, owner?: string): unknown {
-  // an object with an id is merged with its own counterpart wherever it sits: a block moved to another chapter still gets
-  // the server's takes
-  const id = idOf(cur);
-  if (id) {
-    before = context.before.get(id) ?? before;
-    read = context.read.get(id) ?? read;
-  }
-  // nothing local changed since the read started: the server's value is the newer one
-  if (same(cur, before)) return read;
-  if (same(cur, read)) return cur;
-  if (Array.isArray(cur) && Array.isArray(read) && (before === undefined || Array.isArray(before))) {
-    return mergeArray((before ?? []) as readonly unknown[], cur, read, context, owner);
-  }
-  if (objectLike(cur) && objectLike(read) && (before === undefined || objectLike(before))) {
-    const beforeRecord = (before ?? {}) as Record<string, unknown>;
-    const out: Record<string, unknown> = { ...read };
-    for (const key of new Set([...Object.keys(cur), ...Object.keys(read)])) {
-      const oldValue = beforeRecord[key];
-      const localValue = cur[key];
-      if (same(localValue, oldValue)) out[key] = read[key];
-      else if (same(localValue, read[key])) out[key] = localValue;
-      else if (key in cur && !(key in read) && !(key in beforeRecord)) out[key] = localValue;
-      // a chapter's blocks know their owner so a block both sides dragged is placed once
-      else if (key === "blocks" && id) out[key] = mergeValue(oldValue, localValue, read[key], context, id);
-      else out[key] = mergeValue(oldValue, localValue, read[key], context);
-    }
-    return out;
-  }
-  return cur;
-}
