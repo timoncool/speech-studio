@@ -412,23 +412,78 @@ unsafe extern "C" fn cancel_trampoline(user: *mut c_void) -> bool {
     !user.is_null() && (*(user as *const AtomicBool)).load(Ordering::Relaxed)
 }
 
+fn init_native<T>(
+    build: Build, talker: &CStr, codec: &CStr, lora: Option<&CStr>,
+    defaults: impl FnOnce(&mut InitParams), report: impl FnOnce() -> speech_sys::hw::GpuReport,
+    init: impl FnOnce(&InitParams) -> T,
+) -> Result<T, String> {
+    let device = cstring(device(build), "device")?;
+    let mut p: InitParams = unsafe { std::mem::zeroed() };
+    defaults(&mut p);
+    p.abi_version = ABI_VERSION;
+    p.talker_path = talker.as_ptr();
+    p.codec_path = codec.as_ptr();
+    p.device = device.as_ptr();
+    if let Some(lora) = lora {
+        p.lora_path = lora.as_ptr();
+        p.lora_scale = STRESS_LORA_SCALE;
+    }
+    // CUDA0 is process ordinal zero, not the first card left in a partial inventory.
+    let compute = match build {
+        Build::Cuda12 | Build::Cuda13 => report().compute.and_then(|cc| {
+            let (major, minor) = cc.split_once('.')?;
+            if !major.bytes().chain(minor.bytes()).all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let major = major.parse::<u32>().ok()?;
+            let minor = minor.parse::<u32>().ok()?;
+            (major > 0).then_some((major, minor))
+        }),
+        _ => None,
+    };
+    // qwentts.cpp 0.2.1/0.2.2 defaults to false; this guards predictor intermediates, not PCM.
+    let required = build == Build::Vulkan || compute.is_some_and(|cc| cc < (8, 0));
+    if required {
+        p.clamp_fp16 = true;
+    }
+    tracing::info!(?build, ?compute, required, clamp_fp16 = p.clamp_fp16, "qwen3-tts native init");
+    Ok(init(&p))
+}
+
+#[derive(Clone, Copy)]
+enum Talker {
+    Base,
+    CustomVoice,
+    VoiceDesign,
+}
+
 impl Engine {
     /// The talker of `quant`: Base when `clone` — on the audio.cpp server, with the Russian stress adapter when
     /// `stress` — else the native CustomVoice library.
     pub fn load(models_root: &Path, build: Build, quant: &str, clone: bool, stress: bool) -> Result<Engine, String> {
-        if stress && !clone {
-            return Err("qwen3-tts: the stress adapter is trained on the Base talker".into());
+        let kind = if clone { Talker::Base } else { Talker::CustomVoice };
+        Self::load_with(models_root, build, quant, kind, stress, Self::open_server, Self::open_native)
+    }
+
+    fn load_with<T>(
+        models_root: &Path, build: Build, quant: &str, kind: Talker, stress: bool,
+        server: impl FnOnce(&Path, Build, &str, bool) -> Result<T, String>,
+        native: impl FnOnce(&Path, Build, &Path, bool, &str) -> Result<T, String>,
+    ) -> Result<T, String> {
+        match kind {
+            Talker::Base => server(models_root, build, quant, stress),
+            _ if stress => Err("qwen3-tts: the stress adapter is trained on the Base talker".into()),
+            Talker::CustomVoice => {
+                let talker = talker(models_root, quant, false).ok_or_else(|| format!("qwen3-tts: no quantisation {quant}"))?;
+                native(models_root, build, &talker, false, "custom_voice")
+            }
+            Talker::VoiceDesign => native(models_root, build, &design_talker(models_root, quant), false, "voice_design"),
         }
-        if clone {
-            return Engine::open_server(models_root, build, quant, stress);
-        }
-        let talker = talker(models_root, quant, false).ok_or_else(|| format!("qwen3-tts: no quantisation {quant}"))?;
-        Engine::open_native(models_root, build, &talker, false, "custom_voice")
     }
 
     /// The VoiceDesign talker: a voice made from the description in `Say::instruct`, no speaker, no reference.
     pub fn load_design(models_root: &Path, build: Build, quant: &str) -> Result<Engine, String> {
-        Engine::open_native(models_root, build, &design_talker(models_root, quant), false, "voice_design")
+        Self::load_with(models_root, build, quant, Talker::VoiceDesign, false, Self::open_server, Self::open_native)
     }
 
     /// The Base talker of `quant` on the audio.cpp server of the voicing device: `qwen3-tts` plain, `qwen3-tts-ru`
@@ -438,6 +493,8 @@ impl Engine {
         let stop = AtomicBool::new(false);
         let held = acpp::one_at_a_time(acpp::backend_key(build.backend()));
         engine.resolve(&held, &stop, acpp::server_under_gate)?;
+        // audio.cpp b257ecbf exposes no clamp control; its internal precision is not reported.
+        tracing::info!(?build, stress, "qwen3-tts audio.cpp Base: clamp_fp16 not client-controlled");
         Ok(Engine { inner: Inner::Server(engine), stop })
     }
 
@@ -453,18 +510,11 @@ impl Engine {
         let api = library(&lib)?;
         let (t, c) = (cstring(&talker.to_string_lossy(), "talker path")?, cstring(&d.join(CODEC).to_string_lossy(), "codec path")?);
         let lora = if stress { Some(cstring(&d.join(STRESS_LORA).to_string_lossy(), "adapter path")?) } else { None };
-        let device = cstring(device(build), "device")?;
-        let mut p: InitParams = unsafe { std::mem::zeroed() };
-        unsafe { (api.init_default)(&mut p) };
-        p.abi_version = ABI_VERSION;
-        p.talker_path = t.as_ptr();
-        p.codec_path = c.as_ptr();
-        p.device = device.as_ptr();
-        if let Some(lora) = &lora {
-            p.lora_path = lora.as_ptr();
-            p.lora_scale = STRESS_LORA_SCALE;
-        }
-        let raw = unsafe { (api.init)(&p) };
+        let raw = init_native(
+            build, &t, &c, lora.as_deref(),
+            |p| unsafe { (api.init_default)(p) }, speech_sys::hw::gpu_report,
+            |p| unsafe { (api.init)(p) },
+        )?;
         if raw.is_null() {
             return Err(format!("qwen3-tts: {}", unsafe { last_error(&api) }));
         }
@@ -570,7 +620,7 @@ impl Engine {
         }
     }
 
-    fn speak_server(&self, engine: &ServerSide, say: &Say, on_chunk: Option<&(dyn Fn(&[f32]) + Sync)>) -> Result<Vec<f32>, String> {
+    fn server_request(id: &str, say: &Say) -> Result<SpeechRequest, String> {
         if let Some(speaker) = say.speaker {
             return Err(format!("qwen3-tts: the audio.cpp Base talker clones a reference and has no speaker {speaker}"));
         }
@@ -581,15 +631,19 @@ impl Engine {
             return Err("qwen3-tts: the reference to clone is empty".into());
         }
         let reference_text = reference_text.filter(|t| !t.trim().is_empty());
-        let req = SpeechRequest {
-            model: engine.id.to_string(),
+        Ok(SpeechRequest {
+            model: id.to_string(),
             input: say.text.to_string(),
             voice_ref: Some(ServerVoiceRef::Wav(crate::audio::wavio::encode_wav(reference, SAMPLE_RATE as i32, 1))),
             reference_text: reference_text.map(str::to_string),
             language: lang_name(say.lang).map(str::to_string),
             options: server_request_options(say, reference_text.is_none()),
             stall: SPEECH_STALL,
-        };
+        })
+    }
+
+    fn speak_server(&self, engine: &ServerSide, say: &Say, on_chunk: Option<&(dyn Fn(&[f32]) + Sync)>) -> Result<Vec<f32>, String> {
+        let req = Self::server_request(engine.id, say)?;
         // A cancel that arrives while the gate is held by someone else must not be thrown away when the gate opens.
         self.stop.store(false, Ordering::SeqCst);
         let mut gathered = Vec::new();
@@ -687,6 +741,102 @@ mod tests {
             std::fs::File::create(folder.join(file)).unwrap();
         }
         root
+    }
+
+    #[test]
+    fn native_init_guards_only_the_selected_device_and_preserves_defaults() {
+        use speech_sys::hw::{GpuCard, GpuReport};
+
+        let root = Path::new("models");
+        for kind in [Talker::CustomVoice, Talker::VoiceDesign] {
+            for default in [false, true] {
+                let check = |build, name: &str, cc: Option<&str>, required| {
+                    Engine::load_with(root, build, "Q4_K_M", kind, false,
+                        |_, _, _, _| panic!("native routed to server"),
+                        |_, selected, path, stress, expected| {
+                            assert_eq!(selected, build);
+                            assert!(!stress);
+                            if matches!(kind, Talker::CustomVoice) {
+                                assert_eq!(expected, "custom_voice");
+                                assert!(path.ends_with(QUANTS[0].1));
+                            } else {
+                                assert_eq!(expected, "voice_design");
+                                assert_eq!(path, design_talker(root, "Q4_K_M"));
+                            }
+                            let talker = cstring(&path.to_string_lossy(), "talker")?;
+                            init_native(selected, &talker, c"codec", None, |p| {
+                                p.clamp_fp16 = default;
+                                p.use_fa = !default;
+                                p.max_batch = 13;
+                                p.codec_chunk_sec = 2.5;
+                                p.lora_scale = 0.75;
+                            }, || {
+                                assert!(matches!(selected, Build::Cuda12 | Build::Cuda13));
+                                GpuReport {
+                                    compute: cc.map(str::to_string),
+                                    cards: vec![GpuCard { index: 1, name: "Turing".into(), memory_mb: 8192 }],
+                                    ..GpuReport::default()
+                                }
+                            }, |p| {
+                                assert_eq!(p.abi_version, 7);
+                                assert_eq!(p.talker_path, talker.as_ptr());
+                                assert_eq!(unsafe { CStr::from_ptr(p.codec_path) }, c"codec");
+                                assert_eq!(unsafe { CStr::from_ptr(p.device) }.to_bytes(), name.as_bytes());
+                                assert_eq!(p.clamp_fp16, default || required, "{selected:?} {cc:?}");
+                                assert_eq!(p.use_fa, !default);
+                                assert_eq!((p.max_batch, p.codec_chunk_sec), (13, 2.5));
+                                assert!(p.lora_path.is_null());
+                                assert_eq!(p.lora_scale, 0.75);
+                            })
+                        },
+                    ).unwrap();
+                };
+                check(Build::Vulkan, "Vulkan0", None, true);
+                check(Build::Cpu, "CPU", None, false);
+                check(Build::Metal, "MTL0", None, false);
+                for build in [Build::Cuda12, Build::Cuda13] {
+                    check(build, "CUDA0", Some("7.5"), true);
+                    for cc in [Some("8.0"), Some("10.0"), None, Some("7"), Some("7.x"), Some("7.5.1"), Some("0.0")] {
+                        check(build, "CUDA0", cc, false);
+                    }
+                    check(build, "CUDA0", Some("7.5"), true);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn base_requests_stay_on_the_selected_server_without_native_precision_options() {
+        let root = base_files();
+        let reference = [0.25, -0.25];
+        for build in [Build::Vulkan, Build::Cuda12, Build::Cuda13, Build::Cpu, Build::Metal] {
+            for stress in [false, true] {
+                let client = Engine::load_with(root.path(), build, "Q4_K_M", Talker::Base, stress,
+                    ServerSide::<FakeServer>::new, |_, _, _, _, _| panic!("Base routed to native"),
+                ).unwrap();
+                let id = if stress { ENGINE_STRESS } else { ENGINE };
+                assert_eq!(client.build, build);
+                assert_eq!(client.id, id);
+                for transcript in [None, Some("пример")] {
+                    let say = Say {
+                        text: "Текст.", lang: "ru", speaker: None, reference: Some((&reference, transcript)),
+                        instruct: None, seed: u32::MAX as u64 + 8, temperature: 0.7, top_k: 50, top_p: 0.9, max_new_tokens: 300,
+                    };
+                    let req = Engine::server_request(client.id, &say).unwrap();
+                    assert_eq!(req.model, id);
+                    assert_eq!(req.input, say.text);
+                    assert_eq!(req.language.as_deref(), Some("russian"));
+                    assert_eq!(req.reference_text.as_deref(), transcript);
+                    let Some(ServerVoiceRef::Wav(wav)) = req.voice_ref else { panic!("missing reference") };
+                    assert_eq!(wav, crate::audio::wavio::encode_wav(&reference, SAMPLE_RATE as i32, 1));
+                    let mut options = json!({"seed":"7", "temperature":0.7f32, "top_k":50, "top_p":0.9f32, "max_tokens":300});
+                    if transcript.is_none() {
+                        options["x_vector_only_mode"] = json!(true);
+                    }
+                    assert_eq!(Value::Object(req.options), options);
+                }
+            }
+        }
     }
 
     #[test]
@@ -862,6 +1012,42 @@ mod tests {
 
         assert!(installed(root.path(), "Q4_K_M", true, false));
         assert!(!installed(root.path(), "Q4_K_M", false, false));
+    }
+
+    /// Run separately on each voicing backend selected in QWEN_ROOT, with a 24 kHz QWEN_REF.
+    #[test]
+    #[ignore = "needs all four Qwen talkers, native library and audio.cpp server"]
+    fn live_qwen_takes_are_finite_and_nonzero() {
+        struct StopServers;
+        impl Drop for StopServers {
+            fn drop(&mut self) {
+                acpp_server::SERVERS.stop_all();
+            }
+        }
+        let _servers = StopServers;
+        let root = PathBuf::from(std::env::var("QWEN_ROOT").expect("QWEN_ROOT"));
+        let build = build(&root).unwrap();
+        let quant = crate::engines::models::qwen_quant(&root);
+        let (reference, rate) = crate::audio::wavio::read_mono_f32(Path::new(&std::env::var("QWEN_REF").expect("QWEN_REF"))).unwrap();
+        assert_eq!(rate, SAMPLE_RATE);
+        let mut say = Say {
+            text: "Сегодня вечером мы встретимся у моста.", lang: "ru", speaker: Some("ryan"), reference: None,
+            instruct: None, seed: 42, temperature: 0.7, top_k: 50, top_p: 0.9, max_new_tokens: 0,
+        };
+        let check = |engine: Engine, say: &Say| {
+            let pcm = engine.speak(say, None).unwrap();
+            assert!(pcm.iter().all(|s| s.is_finite()), "{build:?}: non-finite PCM");
+            assert!(pcm.iter().any(|&s| s != 0.0), "{build:?}: empty or silent PCM");
+        };
+        check(Engine::load(&root, build, &quant, false, false).unwrap(), &say);
+        say.speaker = None;
+        say.instruct = Some("A calm low male voice.");
+        check(Engine::load_design(&root, build, &quant).unwrap(), &say);
+        say.instruct = None;
+        say.reference = Some((&reference, None));
+        for stress in [false, true] {
+            check(Engine::load(&root, build, &quant, true, stress).unwrap(), &say);
+        }
     }
 
     /// The real library and weights: `QWEN_ROOT` is a models root holding `qwen3-tts/` (qwen.dll, the codec and the

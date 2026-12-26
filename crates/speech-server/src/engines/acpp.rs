@@ -952,11 +952,15 @@ pub(super) mod tests {
         for id in [speech_engines::qwen::ENGINE, speech_engines::qwen::ENGINE_STRESS] {
             let model = models.iter().find(|m| m.id == id).expect(id);
             assert_eq!(model.family, "qwen3_tts");
+            assert!(model.load_options.is_empty());
+            assert!(model.default_request_options.is_empty());
+            assert_eq!(model.session_options.len(), if id == speech_engines::qwen::ENGINE_STRESS { 4 } else { 2 });
             assert_eq!(model.session_options["qwen3_tts.perf_mode"], serde_json::json!("cuda_perf"));
             assert_eq!(model.session_options["qwen3_tts.voice_prompt_cache_slots"], serde_json::json!("64"));
         }
         let stress = models.iter().find(|m| m.id == speech_engines::qwen::ENGINE_STRESS).unwrap();
         assert!(stress.session_options.contains_key("qwen3_tts.lora"));
+        assert_eq!(stress.session_options["qwen3_tts.lora_scale"], serde_json::json!("2"));
         let plain = models.iter().find(|m| m.id == speech_engines::qwen::ENGINE).unwrap();
         assert!(!plain.session_options.contains_key("qwen3_tts.lora"));
 
