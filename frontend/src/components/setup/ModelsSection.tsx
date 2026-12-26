@@ -22,6 +22,7 @@ import ConfirmDialog from "../ConfirmDialog";
 import Hint from "../Hint";
 import { takenFromLabel } from "../../lib/programs";
 import HiggsModel from "./HiggsModel";
+import { FishBatchTool } from "./AudioTools";
 
 // Модели и компоненты в настройках: список из /setup/status с кнопками скачки/докачки и прогрессом.
 // part="cloud" — раздел «Облако» (ключ OpenRouter и потоки) на том же состоянии выбора.
@@ -370,6 +371,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
     } catch (e) { setupErr(e); }
   };
   const driverUrl = get("nvidia-driver")?.externalUrl;
+  const fish = get("fish-audio");
 
   return (
     <div>
@@ -537,6 +539,10 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
           </>
         )}
       </>)}
+      {fish && <div className="mb-3 space-y-1.5">
+        {rowOf("fish-audio")}
+        <FishBatchTool installed={fish.installed} cudaBuild={status.gpu.cudaBuild} capabilities={cap} loadError={capError} />
+      </div>}
       {group(t("settings.roleText"), <>{rowOf("ruaccent")}{rowOf("ruaccent-omograph-big")}</>)}
       {group(t("settings.roleAsr"), <>
         {/* Модель ASR — одна кнопка на модель: Parakeet-TDT и Nemotron 3.5 на transcribe.cpp, CrisperWhisper в audiocpp_server, OpenRouter (облако). */}
