@@ -40,7 +40,10 @@ export function patchReviewedBlock(block: Block, change: Partial<Block>): void {
 
 export function unvoicedCopy(block: Block, id: string): Block {
   return {
-    ...block, id, takes: [], active: null, pinned: null, error: null, note: "", marker: "", start: null, end: null,
+    ...emptyBlock(id, block.speaker, block.text),
+    voice: block.voice, engine: block.engine, lang: block.lang, fx: block.fx,
+    direction: block.direction, hidden: block.hidden, word_notes: [],
+    params: block.params ? { ...block.params } : block.params,
     ab: undefined, review: undefined, approved_take: undefined, approved_take_inferred: undefined,
     mix: undefined, cut_previous: undefined,
   };
@@ -138,7 +141,7 @@ export async function planSpeechSplit(project: SpeechProject, ids: readonly stri
         const parts = cuts.get(block.id);
         if (!parts) return [block];
         return parts.map((part, index) => {
-          const source = index === 0 ? block : { ...unvoicedCopy(block, part.id), word_notes: [] };
+          const source = index === 0 ? block : unvoicedCopy(block, part.id);
           const next: Block = { ...source, ...part, pause_ms: index === parts.length - 1 ? block.pause_ms : null };
           if (part.speaker !== block.speaker) {
             next.voice = null;
@@ -176,23 +179,29 @@ export function insertBlock(project: SpeechProject, target: string, where: "abov
 export function duplicateBlocks(project: SpeechProject, ids: readonly string[], makeId: () => string): string[] {
   const wanted = new Set(ids);
   const made: string[] = [];
+  const used = new Set(project.chapters.flatMap(c => c.blocks.map(b => b.id)));
+  const replacements = new Map<Chapter, Block[]>();
   for (const c of project.chapters) {
     const out: Block[] = [];
     for (const b of c.blocks) {
       out.push(b);
       if (!wanted.has(b.id)) continue;
       const copy = unvoicedCopy(b, makeId());
+      if (!copy.id.trim() || used.has(copy.id)) throw new ApiError("invalid_response", "block.id");
+      used.add(copy.id);
       made.push(copy.id);
       out.push(copy);
     }
-    c.blocks = out;
+    if (out.length !== c.blocks.length) replacements.set(c, out);
   }
+  for (const [chapter, blocks] of replacements) chapter.blocks = blocks;
   return made;
 }
 
 /** Removes the blocks with the given ids from every chapter; answers how many were removed. */
 export function removeBlocks(project: SpeechProject, ids: readonly string[]): number {
   const wanted = new Set(ids);
+  if (!project.chapters.some(c => c.blocks.some(b => !wanted.has(b.id)))) return 0;
   let removed = 0;
   for (const c of project.chapters) {
     c.blocks = c.blocks.filter((b) => {
@@ -206,9 +215,13 @@ export function removeBlocks(project: SpeechProject, ids: readonly string[]): nu
 
 /** The voice every block of a chapter speaks with, or null when they differ (or inherit from the cast): what the chapter
  * picker shows. */
-export function chapterVoiceOf(chapter: Chapter): string | null {
+export function chapterVoiceMixed(chapter: Chapter): boolean {
   const first = chapter.blocks[0]?.voice ?? null;
-  return chapter.blocks.every((b) => (b.voice ?? null) === first) ? first : null;
+  return chapter.blocks.some((b) => (b.voice ?? null) !== first);
+}
+
+export function chapterVoiceOf(chapter: Chapter): string | null {
+  return chapterVoiceMixed(chapter) ? null : chapter.blocks[0]?.voice ?? null;
 }
 
 /** The engine a whole-chapter voice would apply to, or null when no single voice fits the chapter: its blocks do not all
@@ -216,19 +229,29 @@ export function chapterVoiceOf(chapter: Chapter): string | null {
  * (a cloud provider), so setting a block voice would change nothing while making the chapter's takes stale. */
 export function chapterVoiceEngine(project: SpeechProject, chapter: Chapter): string | null {
   const first = chapter.blocks[0];
-  if (!first) return null;
+  if (!first || project.settings.one_voice) return null;
   const engine = engineOf(project, first);
-  if (isCloudEngine(engine)) return null;
+  if (!engine.trim() || isCloudEngine(engine)) return null;
   return chapter.blocks.every((block) => engineOf(project, block) === engine) ? engine : null;
 }
 
 /** Sets the voice of every block of a chapter at once (null — back to the cast's voice): a whole chapter of the book
  * spoken by another narrator, without a block-by-block edit. */
-export function setChapterVoice(chapter: Chapter, voice: string | null): number {
+export function setChapterVoice(chapter: Chapter, voice: string | null,
+  context?: { project: SpeechProject; engine: string; available: ReadonlySet<string> | null }): number {
+  if (voice !== null && (typeof voice !== "string" || !voice.trim() || voice.trim() !== voice)) return 0;
+  if (context) {
+    if (chapterVoiceEngine(context.project, chapter) !== context.engine
+      || (voice !== null && !context.available?.has(voice))) return 0;
+  } else {
+    const explicit = new Set(chapter.blocks.map(b => b.engine).filter((id): id is string => !!id));
+    if (explicit.size > 1 || [...explicit].some(isCloudEngine)) return 0;
+  }
   let changed = 0;
   for (const block of chapter.blocks) {
-    if ((block.voice ?? null) !== voice) changed++;
+    if (block.own_ref || block.pinned != null || block.review === "approved" || (block.voice ?? null) === voice) continue;
     block.voice = voice;
+    changed++;
   }
   return changed;
 }

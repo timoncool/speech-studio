@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { useTranslation } from "react-i18next";
 import { api, ApiError, isObsoleteSnapshot, JobCancelledError, projectRev } from "../../lib/api";
 import type { VoiceAge, VoiceGender } from "../../lib/api";
-import { activeTake, engineOf, fxOf, newId, reviewableTake, sameRecording, spliceChars, SPEAKER_TINTS, speechApi, stressDoubts, voiceOf, type Block, type BlockState, type Take, type SpeechProject, type QueuedSynth, type StressWord, type BookPreview } from "../../lib/speech";
+import { activeTake, engineOf, fxOf, newId, reviewableTake, sameRecording, sourceOffsets, spliceChars, SPEAKER_TINTS, speechApi, stressDoubts, voiceOf, type Block, type BlockState, type Take, type SpeechProject, type QueuedSynth, type StressWord, type BookPreview } from "../../lib/speech";
 import { openSettings } from "../../lib/settingsNav";
 import { useSpeechProject } from "../../lib/useSpeechProject";
 import { savedProjectAction } from "../../lib/savedProjectAction";
@@ -16,7 +16,7 @@ import { errorText } from "../../lib/voices";
 import { useSimpleMode } from "../../lib/simpleMode";
 import { useVoices } from "../../lib/voices";
 import { comboOf, matches, modalOpen, typingIn, unclaimedDelete, useShortcuts } from "../../lib/shortcuts";
-import { currentUiZoom, menuPlacement } from "../../lib/uiScale";
+import { currentUiZoom, menuPlacement, UI_SCALE_EVENT } from "../../lib/uiScale";
 import type { EnrichChange, EnrichMode } from "./EnrichDialog";
 import { cloudApi } from "../../lib/cloud";
 import type { TransportBlock } from "./Transport";
@@ -298,9 +298,19 @@ function useEditorModel(pid: string, onBack: () => void) {
   useEscapeLayer(() => setMenu(null), menu !== null, false);
   useEffect(() => {
     if (!menu) return;
-    const scrolled = () => setMenu(null);
+    const close = () => setMenu(null);
+    const scrolled = (event: Event) => {
+      if (event.target instanceof Node && menuRef.current?.contains(event.target)) return;
+      close();
+    };
     window.addEventListener("scroll", scrolled, true);
-    return () => window.removeEventListener("scroll", scrolled, true);
+    window.addEventListener("resize", close);
+    window.addEventListener(UI_SCALE_EVENT, close);
+    return () => {
+      window.removeEventListener("scroll", scrolled, true);
+      window.removeEventListener("resize", close);
+      window.removeEventListener(UI_SCALE_EVENT, close);
+    };
   }, [menu]);
   // The menu takes the place of the browser's own context menu, so it takes the keyboard's focus and gives it back when
   // it closes: Shift+F10 on a row's button must reach the items instead of Enter toggling the panel underneath.
@@ -326,7 +336,9 @@ function useEditorModel(pid: string, onBack: () => void) {
       e.preventDefault();
       // the last block stays, as in the menu and the row: a selection that would empty the project keeps itself
       if (held.size <= present.length) return;
-      edit((p) => { removeBlocks(p, present); return p; });
+      let removed = 0;
+      edit((p) => { removed = removeBlocks(p, present); return p; });
+      if (!removed) return;
       // The stored retention list is pruned where it is declared: this effect runs before those declarations.
       window.dispatchEvent(new CustomEvent(FORGET_ROWS, { detail: present }));
       setSelected([]);
@@ -514,8 +526,9 @@ function useEditorModel(pid: string, onBack: () => void) {
     if (removed.length) forgetRows(removed);
     if (panel !== null && gone(panel)) setPanel(null);
     if (anchor !== null && gone(anchor)) setAnchor(null);
+    if (menu && (previous.pid !== pid || !blockIndex.has(menu.id))) setMenu(null);
     if (selectedIds.some(gone)) setSelected(selectedIds.filter((id) => !gone(id)));
-  }, [pid, blockIndex, keptRows, forgetRows, panel, anchor, selectedIds]);
+  }, [pid, blockIndex, keptRows, forgetRows, panel, anchor, selectedIds, menu]);
   const keptIds = useMemo(() => new Set(keptRows.filter((id) => blockIndex.has(id))), [keptRows, blockIndex]);
   useEffect(() => {
     const h = (e: Event) => forgetRows((e as CustomEvent<readonly string[]>).detail);
@@ -1310,17 +1323,29 @@ function useEditorModel(pid: string, onBack: () => void) {
 
 
   // The actions of a block's right-click menu: what it does to the clicked block or to the whole selection.
-  const menuIds = (): string[] => (menu ? (selected.includes(menu.id) ? selected : [menu.id]) : []);
+  const menuIds = (): string[] => menu && blockIndex.has(menu.id) && selected.includes(menu.id) ? selected : [];
   const openMenu = (id: string, x: number, y: number) => {
+    if (!blockIndex.has(id) || latestProject.current !== project) return;
     // The menu makes its block the selection, so the range a later Shift-click spans starts from it, not from the block
     // selected before the menu opened.
     setSelected((cur) => (cur.includes(id) ? cur : [id]));
     setAnchor(id);
     setMenu({ id, ...menuPlacement(x, y, window.innerWidth, window.innerHeight, currentUiZoom()) });
   };
+  const chosenIds = (ids: string[]) => {
+    if (latestProject.current !== project || (menu && !selected.includes(menu.id))) return [];
+    const requested = new Set(ids);
+    return selected.filter(id => requested.has(id));
+  };
   const cloneChosen = (ids: string[]) => {
+    const present = chosenIds(ids);
+    if (!present.length) return;
     let made: string[] = [];
-    edit((p) => { made = duplicateBlocks(p, ids, newId); return p; });
+    edit((p) => {
+      if (!menu || locate(p, menu.id)) made = duplicateBlocks(p, present, newId);
+      return p;
+    });
+    if (!made.length) return;
     setSelected(made);
     // The copies have no status of their own, so a status or review filter can hide them: the batch is revealed through
     // the filters rather than kept as a set of stray exemptions that no focus would release. The first copy is the range
@@ -1328,6 +1353,7 @@ function useEditorModel(pid: string, onBack: () => void) {
     if (made[0]) { setAnchor(made[0]); revealBlock(made[0], { focus: true }); }
   };
   const addNear = (target: string, where: "above" | "below") => {
+    if (!blockIndex.has(target) || latestProject.current !== project) return;
     let id: string | null = null;
     edit((p) => { id = insertBlock(p, target, where, newId()); return p; });
     if (id) { keepRow(id); setSelected([id]); setAnchor(id); showBlockRow(id, { focus: true }); }
@@ -1335,20 +1361,29 @@ function useEditorModel(pid: string, onBack: () => void) {
   const deleteChosen = (ids: string[]) => {
     // Deleted elsewhere but still selected: only the blocks the project holds are deleted, so the count of what would be
     // taken away is the count of those.
-    const present = ids.filter((id) => blockIndex.has(id));
-    if (!present.length) return;
-    edit((p) => { if (blockList(p).length > present.length) removeBlocks(p, present); return p; });
+    const present = chosenIds(ids);
+    if (!present.length || present.length >= blocks.length) return;
+    let removed = 0;
+    edit((p) => {
+      if (!menu || locate(p, menu.id)) removed = removeBlocks(p, present);
+      return p;
+    });
+    if (!removed) return;
     forgetRows(present);
     setSelected([]);
   };
-  const markReview = (ids: string[], review: "approved" | "fix") => edit((p) => {
-    const selected = new Set(ids);
-    for (const b of blockList(p)) {
-      const index = blockIndex.get(b.id);
-      if (index !== undefined && selected.has(b.id)) patchFromRow(b, blocks[index], { review });
-    }
-    return p;
-  });
+  const markReview = (ids: string[], review: "approved" | "fix") => {
+    const chosen = new Set(chosenIds(ids));
+    if (!chosen.size) return;
+    edit((p) => {
+      if (menu && !locate(p, menu.id)) return p;
+      for (const b of blockList(p)) {
+        const index = blockIndex.get(b.id);
+        if (index !== undefined && chosen.has(b.id)) patchFromRow(b, blocks[index], { review });
+      }
+      return p;
+    });
+  };
   const touchBlock = (id: string) => {
     if (playing === id) cancelSeek();
   };
@@ -1384,17 +1419,32 @@ function useEditorModel(pid: string, onBack: () => void) {
       edit((p) => { const at = locate(p, b.id); if (at) patchFromRow(p.chapters[at[0]].blocks[at[1]], b, change); return p; });
     },
     compare: () => void afterSave("compare", () => setComparing(b.id)),
-    split: (pos) => edit((p) => {
-      const at = locate(p, b.id);
-      if (!at) return p;
-      const src = p.chapters[at[0]].blocks[at[1]];
-      const head = src.text.slice(0, pos).trim();
-      const tail = src.text.slice(pos).trim();
-      if (!head || !tail) return p;
-      src.text = head;
-      p.chapters[at[0]].blocks.splice(at[1] + 1, 0, { ...unvoicedCopy(src, newId()), text: tail, word_notes: [] });
-      return p;
-    }),
+    split: (pos) => {
+      const canSplit = (src: Block) => src.text === b.text && src.review !== "approved"
+        && src.pinned == null && src.start == null && src.end == null;
+      const index = blockIndex.get(b.id);
+      if (latestProject.current !== project || index === undefined || !canSplit(blocks[index])) return;
+      const value = b.text.replace(/\r\n?/g, "\n");
+      if (!Number.isInteger(pos) || pos <= 0 || pos >= value.length || value.codePointAt(pos - 1)! > 0xffff) return;
+      // The textarea counts a Windows line ending as one UTF-16 unit.
+      const offset = value === b.text ? pos : sourceOffsets(b.text, value, pos, pos)[0];
+      const head = b.text.slice(0, offset).trim();
+      const tail = b.text.slice(offset).trim();
+      if (!head || !tail) return;
+      edit((p) => {
+        const at = locate(p, b.id);
+        if (!at) return p;
+        const list = p.chapters[at[0]].blocks;
+        const src = list[at[1]];
+        if (!canSplit(src)) return p;
+        const id = newId();
+        if (!id || locate(p, id)) throw new ApiError("invalid_response", "block.id");
+        list.splice(at[1] + 1, 0, { ...unvoicedCopy(src, id), text: tail, pause_ms: src.pause_ms });
+        src.text = head;
+        src.pause_ms = null;
+        return p;
+      });
+    },
     mergeNext: () => edit((p) => {
       const at = locate(p, b.id);
       if (!at) return p;
@@ -1419,7 +1469,10 @@ function useEditorModel(pid: string, onBack: () => void) {
       [list[at[1]], list[to]] = [list[to], list[at[1]]];
       return p;
     }),
-    remove: () => edit((p) => { const at = locate(p, b.id); if (at && blockList(p).length > 1) p.chapters[at[0]].blocks.splice(at[1], 1); return p; }),
+    remove: () => {
+      if (blocks.length <= 1 || !blockIndex.has(b.id)) return;
+      edit((p) => { removeBlocks(p, [b.id]); return p; });
+    },
     synth: (force) => void runSynth({ ids: [b.id], force }),
     cancel: () => void stopSynth(),
     play: () => {
