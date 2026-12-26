@@ -46,6 +46,9 @@ pub struct Take {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub flawed: Vec<String>,
     pub qc: Option<crate::audio::qc::Check>,
+    /// Digest of the imported audio until mandatory recognition commits its verdict.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_recording: Option<String>,
     /// Текст блока, по которому озвучен дубль: к нему можно вернуться вместе с дублем.
     pub text: String,
     /// None means the requests were not recorded; an event alone can have an empty transcript.
@@ -1239,6 +1242,9 @@ fn active_take(b: &Block) -> Option<&Take> {
 
 fn take_status(b: &Block, key: &str) -> &'static str {
     let active = active_take(b);
+    if active.is_some_and(|t| t.pending_recording.is_some()) {
+        return "pending";
+    }
     // A take the person listened to and approved is the block's voice: the check and the text having changed since do
     // not take it away — the approval is the reader's decision, and that take is what they want exported.
     if active_approved(b) {
@@ -1250,6 +1256,7 @@ fn take_status(b: &Block, key: &str) -> &'static str {
     match active {
         None if b.takes.is_empty() => "pending",
         None => "stale",
+        Some(t) if t.source == "own" && t.key == key && t.qc.as_ref().is_some_and(|q| !q.ok()) => "failed",
         Some(t) if t.key == key && !key.starts_with("!dictionary-error") => "ready",
         Some(_) => "stale",
     }

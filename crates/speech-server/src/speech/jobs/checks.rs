@@ -288,7 +288,7 @@ fn sound_flags(
 /// (`block_lang`: Russian for a Cyrillic text, as its stresses and numbers are). The check knows the words it expects,
 /// so it does not leave their language to be guessed from the sound: a Russian phrase in a voice with an accent was
 /// heard as Ukrainian and failed the check. «auto» stays for a text the rules name no language for.
-fn take_language(project: &SpeechProject, b: &Block) -> String {
+pub(super) fn take_language(project: &SpeechProject, b: &Block) -> String {
     check_language(&b.text, project.lang_of(b))
 }
 
@@ -540,6 +540,44 @@ fn portion_len(plan: &[TakePlan]) -> usize {
     plan.len().min(crate::app::recognition::BATCH_FILES)
 }
 
+fn similarity_voice(project: &SpeechProject, item: &TakePlan) -> Option<String> {
+    let engine = project.engine_of(item.block);
+    if !project.settings.qc.similarity || item.take.source == "own" || crate::engines::is_cloud(engine) {
+        return None;
+    }
+    project.voice_of(item.block).filter(|v| preset_of(engine, Some(v)).is_none())
+}
+
+pub(super) fn check_recording(
+    p: &SpeechPaths, pid: &str, pending: &Block, take: &Take,
+    #[cfg(test)] recognise: Option<fn(&Path) -> Result<crate::app::recognition::Heard, String>>,
+) -> Result<(), String> {
+    let project = crate::speech::load(&p.workspace, pid)?;
+    let id = &pending.id;
+    let block = project.blocks().find(|b| &b.id == id).ok_or_else(|| t!("speech-recording-edited"))?;
+    let keys = selected_keys(p, &project, &[id.as_str()].into_iter().collect())?;
+    if !same_selection(block, pending) || !block.takes.contains(take) || keys.get(id) != Some(&take.key)
+        || take.pending_recording.is_none()
+    {
+        return Err(t!("speech-recording-edited"));
+    }
+    let source = take_audio(&takes_dir(p, pid).join(&take.file))?;
+    if crate::setup::sha256_file(&source.path, &|| false).map_err(|e| e.to_string())? != take.pending_recording {
+        return Err(t!("speech-recording-edited"));
+    }
+    let batch = ReviewBatch {
+        made: BTreeMap::from([(id.clone(), vec![take.n])]),
+        sources: BTreeMap::from([(id.clone(), source)]),
+        #[cfg(test)]
+        recognise,
+    };
+    let (count, _) = run_checks(p, pid, &project, &batch.made, &keys, true, &|_| {}, None, Some(&batch))?;
+    if count != 1 {
+        return Err(t!("speech-recording-edited"));
+    }
+    Ok(())
+}
+
 /// `recognise` checks the text by recognition whatever the project's settings say.
 pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, recognise: bool, progress: &dyn Fn(Value)) -> Result<Vec<String>, String> {
     check_takes_for(p, pid, made, recognise, progress, None)
@@ -607,9 +645,7 @@ fn run_checks(
     };
     verify(false)?;
     let want = &project.settings.qc.heuristics;
-    let needs_similarity = project.settings.qc.similarity && plan.iter().any(|item| item.take.source != "own"
-        && !crate::engines::is_cloud(project.engine_of(item.block))
-        && project.voice_of(item.block).is_some_and(|v| preset_of(project.engine_of(item.block), Some(&v)).is_none()));
+    let needs_similarity = plan.iter().any(|item| similarity_voice(project, item).is_some());
     if needs_similarity || (count > 0 && !simulated) {
         tts_host::make_room(&p.models_root);
         crate::app::ensure_job_components(&p.repo_root, &p.models_root, needs_similarity, false, &|ev| progress(ev))?;
@@ -674,7 +710,7 @@ fn run_checks(
             batch_guard()?;
             let b = item.block;
             let take = item.take;
-            let voice = project.voice_of(b).filter(|v| needs_similarity && !crate::engines::is_cloud(project.engine_of(b)) && take.source != "own" && preset_of(project.engine_of(b), Some(v)).is_none());
+            let voice = similarity_voice(project, item);
             let enabled = item.asr == CheckAsr::Enabled;
             if item.asr == CheckAsr::Listen {
                 progress(json!({ "type": "progress", "stage": "speech_qc", "lang": item.lang,
@@ -829,6 +865,15 @@ fn publish_checks(
 ) -> Result<bool, String> {
     let id = &b.id;
     let rank = |c: &crate::audio::qc::Check| (!c.ok(), c.wer, -c.similarity.unwrap_or(0.0));
+    for input in group {
+        if let Some(digest) = &input.take.pending_recording {
+            if input.review_source.is_none() || input.take.source != "own"
+                || crate::setup::sha256_file(&input.file, &|| false).map_err(|e| e.to_string())?.as_ref() != Some(digest)
+            {
+                return Err(t!("speech-recording-edited"));
+            }
+        }
+    }
     crate::speech::storage::try_edit(&p.workspace, pid, |fresh| {
         let changed = || format!("{id}: block changed during check");
         let block = fresh.blocks().find(|block| &block.id == id).ok_or_else(changed)?;
@@ -850,6 +895,25 @@ fn publish_checks(
         }
         if group.iter().any(|input| input.review_source.is_some()) {
             let [(n, check)] = checks else { return Err(changed()) };
+            if group[0].take.pending_recording.is_some() {
+                if !same_selection(block, b) || !check.text_checked || group[0].source.is_none()
+                    || stale(group[0].take, current_key) || (block.active != Some(*n) && block.pinned.is_none())
+                {
+                    return Err(changed());
+                }
+                if sp::says_nothing(&check.heard) {
+                    return Err(t!("speech-recording-no-text"));
+                }
+                let block = fresh.block_mut(id).ok_or_else(changed)?;
+                let take = block.takes.iter_mut().find(|t| t.n == *n).ok_or_else(changed)?;
+                take.pending_recording = None;
+                take.qc = Some(check.clone());
+                if block.active == Some(*n) {
+                    mark_block_checked(block, current_key, !check.ok());
+                }
+                check_cancelled()?;
+                return Ok(!check.ok());
+            }
             if !same_selection(block, b) || block.active != Some(*n) || !check.text_checked
                 || group[0].source.is_none()
                 || stale(group[0].take, current_key) || sp::silent_for(fresh, block) || block.hidden
@@ -1066,6 +1130,20 @@ mod checks {
     use crate::app::recognition::Heard;
     use crate::audio::wavio::{read_mono_f32, write_mono_f32};
     use crate::voices::ref_pick::Word;
+
+    #[test]
+    fn similarity_is_planned_only_for_the_synthesised_library_voice() {
+        let mut project = SpeechProject::default();
+        project.settings.voice = Some("Narrator".into());
+        project.settings.qc.similarity = true;
+        let block = Block::default();
+        let takes = ["own", "synth"].map(|source| Take { source: source.into(), ..Default::default() });
+        let plan = takes.each_ref().map(|take| TakePlan {
+            index: 0, block: &block, take, lang: "ru".into(), asr: CheckAsr::Enabled, last: true,
+        });
+        assert!(!plan[..1].iter().any(|item| similarity_voice(&project, item).is_some()));
+        assert_eq!(plan.iter().filter_map(|item| similarity_voice(&project, item)).collect::<Vec<_>>(), ["Narrator"]);
+    }
 
     fn read(path: &Path) -> Result<Vec<f32>, String> {
         let (x, rate) = read_mono_f32(path)?;
