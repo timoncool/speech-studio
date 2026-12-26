@@ -16,6 +16,7 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Model storage.** Installed model files and their markers are now checked in the models folder you selected, not in another profile's default folder. Shared tools still use the app folder.
 - **Transcript editing.** Clients that send the revision they read now get a conflict instead of overwriting a newer change to a Listening project.
 - **Activity log.** The assistant now records restored projects, imported tracks and voices created from a recording, but skips read-only dictionary imports and reused voice exports.
 - **Small windows and high zoom.** Selection actions now fold into a single row so you can keep typing in a new line. When the top bar runs out of room, its More menu keeps settings, language and other actions in reach.
