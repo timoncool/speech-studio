@@ -1,8 +1,19 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { describe, expect, it, vi } from "vitest";
 import { listSources } from "./scanHardcoded";
-import { BUILT_IN_COMMANDS } from "../src/lib/mcpBridge";
+import { AGENT_ACTION, BUILT_IN_COMMANDS, startBridge } from "../src/lib/mcpBridge";
+import { usePublishEditor, type OpenEditor } from "../src/lib/editorBridge";
+import BridgeHost from "../src/components/BridgeHost";
+
+vi.mock("../src/lib/api", () => ({ api: {}, BASE: "http://localhost:1234", WINDOW_ID: "test" }));
+vi.mock("../src/lib/speech", () => ({ speechApi: {} }));
+vi.mock("../src/lib/openProject", () => ({ requestOpen: vi.fn() }));
+vi.mock("../src/lib/sfx", () => ({ playSfx: vi.fn() }));
+vi.mock("../src/store", () => ({ MODES: ["speech", "listening"], useStore: { getState: () => ({ mode: "speech" }) } }));
+vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
 const SERVER = join(import.meta.dirname, "..", "..", "crates", "speech-server", "src");
 const WINDOW_TOOLS = readFileSync(join(SERVER, "app", "tools", "window.rs"), "utf8");
@@ -69,4 +80,87 @@ describe("the window's MCP tools and the page", () => {
     expect(schemaFields(WINDOW_TOOLS, "editor_state")).toEqual([]);
     expect(schemaFields(WINDOW_TOOLS, "editor_select")).toEqual(["id"]);
   });
+});
+
+it("posts only editor and player fields, never raw legacy objects, actions or thrown details", async () => {
+  const marker = "private-wire-329";
+  const legacy = { performance: { reading_revisions: [{ records: [{ ipa: marker, token: marker }] }] } };
+  const block = { id: "b1", speaker: "Ada", text: "word word\r\n漢字", state: "ready", hidden: false, active: 2 };
+  const raw = {
+    name: "Example", kind: marker, pid: marker, selected: ["b1", legacy], playing: "b1", voicing: false,
+    blocks: [{ ...block, ...legacy, takes: [2, legacy], toJSON: () => marker }],
+    ...legacy,
+  };
+  const state = vi.fn<OpenEditor["state"]>(() => raw);
+  const player = { playing: "b1", take: 2, paused: false, queued: ["b2"], position: 0, volume: 1, rate: 1 };
+  function Editor() {
+    usePublishEditor({
+      kind: "speech", pid: "project", state, select: () => true,
+      player: {
+        state: () => ({ ...player, ...legacy, queued: ["b2", legacy] }),
+        play: vi.fn(), seek: vi.fn(), pause: vi.fn(), set: vi.fn(),
+      },
+    });
+    return createElement(BridgeHost);
+  }
+
+  const replies: string[] = [];
+  const actions: unknown[] = [];
+  let send!: (event: { data: string }) => Promise<void>;
+  const listen = (event: Event) => actions.push((event as CustomEvent).detail);
+  const originalError = console.error;
+  const originalWarn = console.warn;
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("EventSource", class {
+    set onmessage(handler: typeof send) { send = handler; }
+  });
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (url.endsWith("/mcp/window/result")) replies.push(String(init.body));
+    return new Response(null, { status: 204 });
+  });
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  window.addEventListener(AGENT_ACTION, listen);
+  try {
+    startBridge();
+    await send({ data: JSON.stringify({ window: 3 }) });
+    await act(async () => { root.render(createElement(Editor)); });
+    async function answer(command: string, args = {}) {
+      const id = String(replies.length);
+      await act(async () => { await send({ data: JSON.stringify({ window: 3, id, command, args }) }); });
+      const reply = JSON.parse(replies.at(-1)!);
+      expect(reply.id).toBe(id);
+      return reply;
+    }
+    expect((await answer("editor_state")).result).toEqual({
+      mode: "speech", open: { kind: "speech", pid: "project", name: "Example", selected: ["b1"], playing: "b1", voicing: false, blocks: [{ ...block, takes: [2] }] },
+    });
+    expect((await answer("player_state")).result).toEqual({ voice: null, editor: { kind: "speech", pid: "project", ...player } });
+    expect((await answer("editor_select", { id: "b1" })).result).toEqual({ selected: "b1", pid: "project" });
+    expect((await answer("editor_select", { id: legacy })).error).toContain("must be text");
+    const prose = ["Three steps: start, turn, finish.", "Records: Jazz Collection"];
+    const sensitive = [
+      'records: [{"text":"private-wire-329"}]', 'steps: ["private-wire-329"]',
+      JSON.stringify({ entries: marker }), JSON.stringify(JSON.stringify({ records: marker })),
+      "token: " + marker, "ipa=" + marker, "performance: " + marker,
+    ];
+    state.mockReturnValueOnce({ lines: [...prose, ...sensitive].map((text) => ({ text })) });
+    expect((await answer("editor_state")).result.open.lines).toEqual([
+      ...prose.map((text) => ({ text })), ...sensitive.map(() => ({ text: "" })),
+    ]);
+    state.mockReturnValueOnce({ lines: [{ id: "l1", start: 0, end: 1, text: JSON.stringify(legacy), ...legacy }], selected_words: 1 });
+    expect((await answer("editor_state")).result.open.lines).toEqual([{ id: "l1", start: 0, end: 1, text: "" }]);
+    state.mockImplementationOnce(() => { throw new Error(marker); });
+    expect((await answer("editor_state")).error).toContain("editor_state");
+    state.mockImplementationOnce(() => { throw { toString: () => marker }; });
+    expect((await answer("editor_state")).error).toContain("editor_state");
+    expect(actions).toContainEqual({ command: "editor_select", args: {} });
+    expect(JSON.stringify({ replies, actions })).not.toMatch(/private-wire-329|performance|reading_revisions|records|token|ipa/);
+    expect(raw.blocks[0].performance).toBe(legacy.performance);
+  } finally {
+    await act(async () => { root.unmount(); });
+    window.removeEventListener(AGENT_ACTION, listen);
+    console.error = originalError;
+    console.warn = originalWarn;
+    vi.unstubAllGlobals();
+  }
 });

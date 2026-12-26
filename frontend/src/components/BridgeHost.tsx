@@ -8,8 +8,8 @@ import { useStore, MODES, type Mode } from "../store";
 import { playSfx } from "../lib/sfx";
 import { speechApi } from "../lib/speech";
 import { requestOpen } from "../lib/openProject";
-import { openEditor } from "../lib/editorBridge";
-import { AGENT_ACTION, JOBS_CHANGED, bridgeError, isMine, label, boolArg, numberArg, settle, takeArgs, textArg, useBridgeCommand, type BridgeArgs, type ChangeNotice } from "../lib/mcpBridge";
+import { openEditor, publicEditorState } from "../lib/editorBridge";
+import { AGENT_ACTION, JOBS_CHANGED, bridgeError, isMine, boolArg, numberArg, settle, takeArgs, textArg, useBridgeCommand, type BridgeArgs, type ChangeNotice } from "../lib/mcpBridge";
 
 let voiceSample: { name: string; audio: HTMLAudioElement } | null = null;
 let voiceVolume = 1;
@@ -30,8 +30,7 @@ function actionLabel(t: TFunction<"t">, command: string, args: BridgeArgs): stri
     const view = args.view;
     return typeof view === "string" && (MODES as readonly string[]).includes(view) ? t("bridge.do.navigate", { name: t(`modes.${view as Mode}`) }) : null;
   }
-  const target = typeof args.ref === "string" ? document.querySelector(`[data-mcp-ref="${CSS.escape(args.ref)}"]`) : null;
-  const name = target ? label(target) : typeof args.text === "string" ? args.text : "";
+  const name = typeof args.text === "string" ? args.text : "";
   const named = ["click", "type", "select"].includes(command);
   if (named && !name) return null;
   return t(`bridge.do.${command as Shown}`, { name });
@@ -114,7 +113,7 @@ export default function BridgeHost() {
   useBridgeCommand("editor_state", (args) => {
     takeArgs("editor_state", args, []);
     const editor = openEditor();
-    return { mode: useStore.getState().mode, open: editor ? { kind: editor.kind, pid: editor.pid, ...editor.state() } : null };
+    return { mode: useStore.getState().mode, open: editor ? { kind: editor.kind, pid: editor.pid, ...publicEditorState(editor.state()) } : null };
   });
 
   useBridgeCommand("editor_select", (args) => {
@@ -151,9 +150,9 @@ export default function BridgeHost() {
       audio.onended = () => { if (voiceSample?.audio === audio) voiceSample = null; };
       try {
         await audio.play();
-      } catch (e) {
+      } catch {
         voiceSample = null;
-        throw bridgeError("failed", { command: "player_play", reason: `the sample of ${voice} does not play: ${e instanceof Error ? e.message : String(e)}` });
+        throw bridgeError("failed", { command: "player_play", reason: "the voice sample does not play" });
       }
       return { playing: { voice } };
     }

@@ -2,7 +2,7 @@ import { act, createElement, type ComponentType } from "react";
 import { createRoot } from "react-dom/client";
 import type { Options } from "modern-screenshot";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import { readPage, startBridge } from "../src/lib/mcpBridge";
+import { PRONUNCIATION, readPage, startBridge } from "../src/lib/mcpBridge";
 
 const token = "synthetic-once-427";
 const api = vi.hoisted(() => ({
@@ -106,6 +106,21 @@ it("scrubs a marked clone root including its attributes and nested text", async 
   expect((await screenshot(root)).outerHTML).not.toContain(token);
   expect(root.title).toBe(token);
   expect(root.textContent).toBe(token);
+});
+
+it("projects nested ruby and marked hints only on the finished clone, including a private root", async () => {
+  const root = document.createElement("button");
+  root.title = token;
+  root.innerHTML = `a<ruby data-ipa="${token}" aria-label="${token}">b<rt>${token}</rt><rp>${token}</rp>
+    <rtc><span>${token}</span></rtc><ruby title="${token}">c<rt>${token}</rt></ruby></ruby>d` +
+    `<span ${PRONUNCIATION}>漢<span aria-hidden="true">${token}</span><span ${PRONUNCIATION}="hint">${token}</span>字</span>`;
+  const before = root.outerHTML;
+  const copy = await screenshot(root);
+  expect(copy.outerHTML).not.toContain(token);
+  expect(copy.textContent!.replace(/\s/g, "")).toBe("abcd漢字");
+  expect((await screenshot(root.querySelector("rt")!)).outerHTML).not.toContain(token);
+  expect((await screenshot(root.querySelector("ruby")!)).outerHTML).not.toContain(token);
+  expect(root.outerHTML).toBe(before);
 });
 
 it("keeps password masking, plain code and the selected option in the final clone", async () => {

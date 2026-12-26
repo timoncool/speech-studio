@@ -17,6 +17,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Editor and player controls.** The bridge now exposes typed commands instead of reading arbitrary page content. It respects hidden text and keeps ordinary clipboard text intact.
+- **Hub privacy.** A refresh after disabling news reports a translated error without contacting the Hub.
 - **Linux playback.** Centered mono take previews in WebKit keep the original file untouched and support repeated and parallel range requests.
 - **Synthesis keys.** A batch shares one pronunciation dictionary snapshot. Drama takes are refreshed for newly spoken parentheticals without invalidating unchanged numeric years.
 - **Device discovery.** Vulkan discovery distinguishes physical adapters from visible GGML slots and rejects ambiguous identities.

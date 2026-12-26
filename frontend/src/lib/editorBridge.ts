@@ -1,5 +1,86 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 
+// Older responses and diagnostics can contain a serialized record inside a string.
+const privateRecord = /(?:^|[^\w])(?:ipa|phonemes?|pronunciation|performance|reading_?revisions?|(?:api_?|access_?|refresh_?)?tokens?|api_?key|password|secret)\b[\s"'\\]*[:=]|\bbearer\s+\S+|<\/?(?:ruby|rt|rp|rtc)\b|data-mcp-secret/i;
+// A collection name followed by a prose colon is not a serialized key or payload.
+const serializedCollection = /\b(?:readings?|records?|entries|steps)\b(?:[\s\\]*["']\s*[:=]|\s*=|\s*:\s*[[{"'\\])/i;
+
+export function publicText(text: string): string {
+  return privateRecord.test(text) || serializedCollection.test(text) ? "" : text;
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+// Only scalar leaves cross this boundary. In particular, never serialize an opaque object's toJSON.
+function fields(value: unknown, names: string[]): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  if (!record(value)) return result;
+  for (const name of names) {
+    const item = value[name];
+    if (typeof item === "string") result[name] = publicText(item);
+    else if (item === null || typeof item === "number" || typeof item === "boolean") result[name] = item;
+  }
+  return result;
+}
+
+function isId(value: unknown): boolean {
+  return typeof value === "number" || (typeof value === "string" && !!publicText(value));
+}
+
+export function publicEditorState(state: Record<string, unknown>): Record<string, unknown> {
+  const result = fields(state, ["name", "duration", "selected_words", "time", "playing", "working", "voicing"]);
+  if (Array.isArray(state.selected)) result.selected = state.selected.filter(isId);
+  if (Array.isArray(state.blocks)) {
+    result.blocks = state.blocks.filter(record).map((block) => {
+      const item = fields(block, ["id", "speaker", "text", "state", "hidden", "active"]);
+      if (Array.isArray(block.takes)) item.takes = block.takes.filter((take) => typeof take === "number");
+      return item;
+    });
+  }
+  if (Array.isArray(state.lines)) {
+    result.lines = state.lines.filter(record).map((line) => fields(line, ["id", "speaker", "text", "start", "end", "hidden"]));
+  }
+  return result;
+}
+
+function playerState(value: unknown) {
+  const state = fields(value, ["playing", "take", "paused", "position", "duration", "volume", "rate", "loop"]);
+  if (record(value) && Array.isArray(value.queued)) state.queued = value.queued.filter(isId);
+  return state;
+}
+
+export function publicCommandResult(command: string, value: unknown): unknown {
+  if (!record(value)) return null;
+  switch (command) {
+    case "editor_state":
+      return {
+        ...fields(value, ["mode"]),
+        open: record(value.open) ? { ...fields(value.open, ["kind", "pid"]), ...publicEditorState(value.open) } : null,
+      };
+    case "editor_open": return fields(value, ["opened", "kind", "name"]);
+    case "editor_select": return fields(value, ["selected", "pid"]);
+    case "player_state":
+      return {
+        voice: record(value.voice) ? fields(value.voice, ["name", "position", "duration"]) : null,
+        editor: record(value.editor) ? { ...fields(value.editor, ["kind", "pid"]), ...playerState(value.editor) } : null,
+      };
+    case "player_play":
+      return { playing: { ...playerState(value.playing), ...fields(value.playing, ["voice"]) } };
+    case "player_seek":
+    case "player_pause":
+    case "player_set":
+      return { ...playerState(value), ...fields(value, ["voice"]) };
+    case "navigate": return fields(value, ["screen"]);
+    case "open_settings":
+    case "open_help": return fields(value, ["open", "section"]);
+    case "notify": return fields(value, ["shown"]);
+    case "screenshot": return fields(value, ["image", "mime", "text"]);
+    default: return fields(value, ["text"]);
+  }
+}
+
 /** What the open editor (a Speech project or a Listening recording) tells the agent's editor_* commands. */
 export type OpenEditor = {
   kind: "speech" | "listening";

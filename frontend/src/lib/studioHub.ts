@@ -1,5 +1,6 @@
 // Studio Hub в окне: анонимная статистика (выбор и что уходит) и новости хаба поверх вшитых.
 import { useEffect, useSyncExternalStore } from "react";
+import i18next from "i18next";
 import { BASE } from "./api";
 import { openSettings } from "./settingsNav";
 
@@ -46,7 +47,9 @@ export const hubChanged = (): void => { window.dispatchEvent(new Event(CHANGED))
 export const telemetryPreview = () => call<{ enabled: boolean; report: unknown }>("/v1/hub/telemetry/preview");
 export const resetInstall = () => call<unknown>("/v1/hub/telemetry/reset", { method: "POST" });
 export const refreshHub = async () => {
-  if (!state?.news.enabled) throw new Error("Hub news disabled");
+  if (!state?.news.enabled) {
+    throw Object.assign(new Error(i18next.t("common.error")), { code: "hub_news_disabled" });
+  }
   return call<unknown>("/v1/hub/refresh", { method: "POST" });
 };
 /** `button` names a click: `b0`, `b1`... the notice's buttons in order, `link` a link in its text. */
@@ -71,7 +74,7 @@ function confirmed({ telemetry, news }: Privacy): Privacy {
   if (typeof news?.enabled !== "boolean" || typeof telemetry?.enabled !== "boolean" ||
       typeof telemetry.acknowledged !== "boolean" || typeof telemetry.disabledByEnv !== "boolean" ||
       !(telemetry.install === null || typeof telemetry.install === "string")) {
-    throw new Error("Invalid Hub privacy state");
+    throw new Error("hub_invalid_privacy_state");
   }
   return { news, telemetry: { ...telemetry, enabled: telemetry.enabled && telemetry.acknowledged && !telemetry.disabledByEnv } };
 }
@@ -84,7 +87,7 @@ async function load() {
   try {
     const data = await call<HubState>(`/v1/hub/state?lang=${encodeURIComponent(language)}`);
     if (request !== generation) return;
-    if (data.privacyError !== null || !Array.isArray(data.items)) throw new Error(data.privacyError || "Invalid Hub state");
+    if (data.privacyError !== null || !Array.isArray(data.items)) throw new Error(data.privacyError || "hub_invalid_state");
     const privacy = confirmed(data);
     publish({ ...data, ...privacy, ...(privacy.news.enabled ? {} : emptyFeed) });
   } catch (error) {
@@ -115,7 +118,7 @@ export async function savePrivacy(choice: Choice) {
     const applied = confirmed(await call<Privacy>("/v1/hub/privacy", {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ telemetry, news }),
     }));
-    if ((!news && applied.news.enabled) || (!telemetry && applied.telemetry.enabled)) throw new Error("Hub revocation refused");
+    if ((!news && applied.news.enabled) || (!telemetry && applied.telemetry.enabled)) throw new Error("hub_revocation_refused");
     publish({ ...state, ...applied, saving: false, ...(!applied.news.enabled ? emptyFeed : {}) });
     hubChanged();
   } catch (error) {
