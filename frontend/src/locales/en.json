@@ -1115,7 +1115,7 @@
     "trimReset": "Whole again",
     "transfer": "Quick voice transfer",
     "transferHint": "Use the timbre of {{name}} to create a reference in another language with local Qwen3-TTS Base.",
-    "transferLanguage": "Target language",
+    "transferLanguage": "Cloned voice language",
     "transferGenerate": "Generate preview",
     "transferWorking": "Preparing preview…",
     "transferPreview": "Transferred voice preview",

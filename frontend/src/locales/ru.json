@@ -1115,7 +1115,7 @@
     "trimReset": "Вернуть целиком",
     "transfer": "Быстрый перенос тембра",
     "transferHint": "Создайте образец тембра «{{name}}» на другом языке с помощью локальной модели Qwen3-TTS Base.",
-    "transferLanguage": "Язык образца",
+    "transferLanguage": "Язык клонированного голоса",
     "transferGenerate": "Создать образец",
     "transferWorking": "Готовится образец…",
     "transferPreview": "Образец голоса с перенесённым тембром",

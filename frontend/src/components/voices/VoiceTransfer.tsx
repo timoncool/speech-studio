@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Languages, Loader2, Save, X } from "lucide-react";
 import samples from "../../data/voiceTransferSamples.json";
@@ -9,6 +9,8 @@ import { openSettings } from "../../lib/settingsNav";
 import { playSfx } from "../../lib/sfx";
 import { useStore } from "../../store";
 import { errorText, voiceLabel } from "../../lib/voices";
+import TransferDialog from "./TransferDialog";
+import { dropTransferDraft, readTransferDraft, transferKey, writeTransferDraft } from "./transferDraft";
 
 type TransferLanguage = keyof typeof samples;
 const languages = Object.keys(samples) as TransferLanguage[];
@@ -26,21 +28,29 @@ export default function VoiceTransfer({ source, onClose, onKept }: { source: Voi
   const { t, i18n } = useTranslation();
   const label = voiceLabel(source);
   const display = new Intl.DisplayNames([i18n.resolvedLanguage ?? i18n.language], { type: "language" });
-  const [lang, setLang] = useState<TransferLanguage>(source.card.lang === "zh" ? "en" : "zh");
-  const [text, setText] = useState(samples[lang]);
-  const [name, setName] = useState(() => suggestedName(label, lang));
+  const sourceKey = transferKey(source);
+  const [saved] = useState(() => readTransferDraft(sourceKey));
+  const [lang, setLang] = useState<TransferLanguage>(() =>
+    saved && Object.hasOwn(samples, saved.lang) && saved.lang !== source.card.lang
+      ? saved.lang as TransferLanguage : source.card.lang === "zh" ? "en" : "zh");
+  const [texts, setTexts] = useState<Record<string, string>>(() => saved?.texts ?? {});
+  const text = texts[lang] ?? samples[lang];
+  const [name, setName] = useState(() => saved?.name ?? suggestedName(label, lang));
   const [preview, setPreview] = useState<string | null>(null);
   const [busy, setBusy] = useState<"generate" | "save" | null>(null);
   const [jobId, setJobId] = useState<string | null>(null);
   const [stopping, setStopping] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState<{ detail: string; missingModel?: boolean } | null>(null);
-  useEscapeLayer(() => { if (!busy) onClose(); });
+  // Do not close this draft or the library underneath it when dismissing a native select.
+  useEscapeLayer(() => {});
+  useLayoutEffect(() => {
+    writeTransferDraft(sourceKey, { lang, texts, name });
+  }, [sourceKey, lang, texts, name]);
 
   const changeLang = (next: TransferLanguage) => {
     setLang(next);
-    setText(samples[next]);
-    setName(suggestedName(label, next));
+    if (name === suggestedName(label, lang)) setName(suggestedName(label, next));
     setPreview(null);
     setStatus("");
     setError(null);
@@ -102,6 +112,7 @@ export default function VoiceTransfer({ source, onClose, onKept }: { source: Voi
     setError(null);
     try {
       const { voice } = await api.voiceTransferKeep(preview, name.trim());
+      dropTransferDraft(sourceKey);
       onKept(voice.name);
     } catch (e) {
       setError({ detail: errorText(e) });
@@ -111,8 +122,7 @@ export default function VoiceTransfer({ source, onClose, onKept }: { source: Voi
   };
 
   return (
-    <div className="fixed inset-0 z-[70] grid place-items-center glass-scrim anim-fade" onClick={(e) => { e.stopPropagation(); if (!busy) onClose(); }}>
-      <div role="dialog" aria-modal="true" aria-labelledby="voice-transfer-title" className="w-[min(94vw,500px)] max-h-[90vh] space-y-4 overflow-y-auto rounded-xl glass-panel anim-pop p-5" onClick={(e) => e.stopPropagation()}>
+    <TransferDialog>
         <div className="flex items-center justify-between gap-3">
           <h2 id="voice-transfer-title" className="flex items-center gap-2 font-semibold"><Languages size={17} className="text-[var(--color-accent)]" />{t("voices.transfer")}</h2>
           <button type="button" onClick={onClose} disabled={!!busy} {...named(t("a11y.close"))} className="p-1 text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-40"><X size={16} /></button>
@@ -126,7 +136,7 @@ export default function VoiceTransfer({ source, onClose, onKept }: { source: Voi
         </label>
         <label className="block space-y-1 text-[12px] text-[var(--color-muted)]">
           <span>{t("voices.designSample")}</span>
-          <textarea lang={lang} value={text} rows={3} maxLength={240} disabled={!!busy} className={`${field} resize-y`} onChange={(e) => { setText(e.target.value); setPreview(null); setStatus(""); setError(null); }} />
+          <textarea lang={lang} value={text} rows={3} maxLength={240} disabled={!!busy} className={`${field} resize-y`} onChange={(e) => { const value = e.target.value; setTexts(cur => ({ ...cur, [lang]: value })); setPreview(null); setStatus(""); setError(null); }} />
         </label>
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" onClick={() => void generate()} disabled={!!busy || !text.trim()} className={preview ? secondary : primary}>
@@ -154,7 +164,6 @@ export default function VoiceTransfer({ source, onClose, onKept }: { source: Voi
             {error.missingModel && <button type="button" onClick={() => { onClose(); openSettings("models"); }} className={secondary}>{t("prefs.sections.models")}</button>}
           </div>
         )}
-      </div>
-    </div>
+    </TransferDialog>
   );
 }

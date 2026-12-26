@@ -24,6 +24,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Quick voice transfer** retains the chosen language and custom sample text when switching languages or reopening the dialog for the same voice, and requires an explicit close action. The field now names the cloned voice language.
+
 - **CJK voice references** respect complete timed clauses, reject automatic cuts through speech and cache the selected recording together with its transcript.
 
 - **Linked Drama 3 blocks** follow the take selected by quality control, including retries. Projects keep valid links after voice renames and imports. Duplicating a block starts it without a link.

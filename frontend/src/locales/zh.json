@@ -1115,7 +1115,7 @@
     "trimReset": "恢复完整",
     "transfer": "快速迁移音色",
     "transferHint": "使用本机的 Qwen3-TTS Base，让「{{name}}」朗读另一种语言，生成新的参考音频。",
-    "transferLanguage": "目标语言",
+    "transferLanguage": "克隆声音的语言",
     "transferGenerate": "生成试听",
     "transferWorking": "正在准备试听…",
     "transferPreview": "迁移音色试听",
