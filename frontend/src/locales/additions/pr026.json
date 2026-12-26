@@ -1,0 +1,56 @@
+{
+  "en": {
+    "book": {
+      "processing": "Parsing book…",
+      "loadingChapter": "Loading chapter…",
+      "counting": "Counting changes…",
+      "importing": "Importing book…",
+      "cancelFailed": "Could not cancel the operation"
+    }
+  },
+  "ru": {
+    "book": {
+      "processing": "Разбираем книгу…",
+      "loadingChapter": "Загружаем главу…",
+      "counting": "Подсчитываем изменения…",
+      "importing": "Импортируем книгу…",
+      "cancelFailed": "Не удалось отменить операцию"
+    }
+  },
+  "zh": {
+    "book": {
+      "processing": "正在解析图书…",
+      "loadingChapter": "正在加载章节…",
+      "counting": "正在统计更改…",
+      "importing": "正在导入图书…",
+      "cancelFailed": "未能取消操作"
+    }
+  },
+  "es": {
+    "book": {
+      "processing": "Analizando el libro…",
+      "loadingChapter": "Cargando el capítulo…",
+      "counting": "Contando los cambios…",
+      "importing": "Importando el libro…",
+      "cancelFailed": "No se pudo cancelar la operación"
+    }
+  },
+  "pt": {
+    "book": {
+      "processing": "Analisando o livro…",
+      "loadingChapter": "Carregando o capítulo…",
+      "counting": "Contando as alterações…",
+      "importing": "Importando o livro…",
+      "cancelFailed": "Não foi possível cancelar a operação"
+    }
+  },
+  "fr": {
+    "book": {
+      "processing": "Analyse du livre…",
+      "loadingChapter": "Chargement du chapitre…",
+      "counting": "Décompte des modifications…",
+      "importing": "Importation du livre…",
+      "cancelFailed": "Impossible d’annuler l’opération"
+    }
+  }
+}

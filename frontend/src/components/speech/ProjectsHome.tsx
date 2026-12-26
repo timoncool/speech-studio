@@ -4,6 +4,7 @@ import { AudioLines, Captions, Files, FlaskConical, FolderDown, FolderOpen, Libr
 import BookImport from "./BookImport";
 import PodcastWriter from "./PodcastWriter";
 import { speechApi, type BookPreview, type ProjectCard } from "../../lib/speech";
+import { useBookPreview } from "../../lib/bookOperation";
 import { errorText } from "../../lib/voices";
 import { useRecentProjects } from "../../lib/useRecentProjects";
 import { named } from "../../lib/a11y";
@@ -51,6 +52,33 @@ async function readSpeechProjects(signal: AbortSignal) {
   return projects.filter((p) => p.kind === "speech");
 }
 
+function BookStart({ onPreview }: { onPreview: (book: BookPreview) => void }) {
+  const { t } = useTranslation();
+  const bookFile = useRef<HTMLInputElement>(null);
+  const [filename, setFilename] = useState("");
+  const { start: preview, cancel, phase, error } = useBookPreview();
+  const openBook = async (file: File) => {
+    setFilename(file.name);
+    const book = await preview(file);
+    if (book) onPreview(book);
+  };
+  return (
+    <div className="grid gap-2">
+      <button onClick={() => bookFile.current?.click()} className={start}><Library size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("book.open")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("book.openHint")}</span></span></button>
+      <input ref={bookFile} type="file" accept=".epub,.fb2,.pdf,.docx,.html,.htm,.md,.txt" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void openBook(f); }} />
+      {phase && (
+        <div className="flex items-center gap-2 text-[12px]">
+          <span role="status" className="break-all">
+            {filename} · {phase === "uploading" ? t("listen.uploading") : phase === "processing" ? t("book.processing") : phase === "canceling" ? t("jobs.cancelling") : t("jobs.state.cancelled")}
+          </span>
+          {phase !== "cancelled" && <button disabled={phase === "canceling"} onClick={() => void cancel()} className="ml-auto text-[var(--color-accent)] underline">{t("common.cancel")}</button>}
+        </div>
+      )}
+      {error && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{error}</p>}
+    </div>
+  );
+}
+
 /** Speech's start: a new project from a text, and the projects made before. */
 export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void }) {
   const { t, i18n } = useTranslation();
@@ -84,7 +112,6 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
   };
   const packFile = useRef<HTMLInputElement>(null);
   const subsFile = useRef<HTMLInputElement>(null);
-  const bookFile = useRef<HTMLInputElement>(null);
   const [book, setBook] = useState<BookPreview | null>(null);
   const [podcast, setPodcast] = useState(false);
   const [quick, setQuick] = useState(false);
@@ -92,11 +119,6 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
   const pickWay = (next: Way) => {
     setWay(next);
     try { localStorage.setItem(WAY, next); } catch { /* the pick holds for this screen only */ }
-  };
-  const openBook = async (f: File) => {
-    setBusy(true);
-    setError(null);
-    try { setBook(await speechApi.bookPreview(f)); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
   const openSubs = async (f: File) => {
     setBusy(true);
@@ -255,7 +277,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
                 </label>
               </div>
             )}
-            {way === "book" && <div className="grid gap-2"><button onClick={() => bookFile.current?.click()} disabled={busy} className={start}><Library size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("book.open")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("book.openHint")}</span></span></button></div>}
+            {way === "book" && <BookStart onPreview={setBook} />}
             {way === "subs" && <div className="grid gap-2"><button onClick={() => subsFile.current?.click()} disabled={busy} className={start}><Captions size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("speech.fromSubs")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("speech.fromSubsHint")}</span></span></button></div>}
             {way === "podcast" && <div className="grid gap-2"><button onClick={() => setPodcast(true)} disabled={busy} className={start}><Mic2 size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("podcast.open")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("podcast.openHint")}</span></span></button></div>}
             {way === "more" && (
@@ -279,7 +301,6 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
           )}
           <input ref={batchFiles} type="file" accept=".txt,.md" multiple hidden onChange={(e) => { const l = e.target.files; if (l?.length) void runBatch(l); e.target.value = ""; }} />
           <input ref={txtFiles} type="file" accept=".txt" multiple hidden onChange={(e) => { const l = e.target.files; if (l?.length) void createFromFiles(l); e.target.value = ""; }} />
-          <input ref={bookFile} type="file" accept=".epub,.fb2,.pdf,.docx,.html,.htm,.md,.txt" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void openBook(f); }} />
           <input ref={subsFile} type="file" accept=".srt,.vtt,.ass,.ssa" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void openSubs(f); }} />
           <input ref={packFile} type="file" accept=".speechproj" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void openPack(f); }} />
         </section>
