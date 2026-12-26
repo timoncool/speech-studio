@@ -16,6 +16,7 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Saving exports.** Save As and folder copies check destinations before copying. They refuse to overwrite recordings or project files and copy to temporary files first.
 - **Script and subtitle import.** Speaker labels can span chapters and source files. VTT voice tags and ASS speaker names take priority, and repeated lines keep their original time spans.
 - **Microphone recordings.** If cleanup or transcription cannot start, a saved recording stays in the voice library with a warning instead of looking like a failed recording.
 - **Qwen3-TTS Base.** New phrases reconnect to a replaced audio server. If the chosen weights have changed, the app asks you to reload instead of switching voices mid-job.

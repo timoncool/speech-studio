@@ -3,6 +3,13 @@ use super::{
     AppState, AxPath, IntoResponse, Json, Path, Response, State, StatusCode, Value,
 };
 use crate::speech::jobs::ExportOpts;
+use std::path::PathBuf;
+
+mod save_safety;
+use save_safety::Destination;
+
+#[cfg(test)]
+mod save_safety_tests;
 
 /// POST /projects/{pid}/export {format, chapter?, per_block?, part_minutes?, per_chapter?, stems?, allow_duration?, sample_rate?, bits?, kbps?} —
 /// файл экспорта задачей.
@@ -59,18 +66,30 @@ pub async fn export_file(State(st): State<AppState>, AxPath((pid, file)): AxPath
 pub async fn save_export(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(body): Json<Value>) -> Response {
     let file = body.get("file").and_then(Value::as_str).unwrap_or("").to_string();
     let target = body.get("path").and_then(Value::as_str).map(str::trim).unwrap_or("").to_string();
-    if !sp::is_pid(&pid) || !safe_file(&file) || target.is_empty() {
+    if !sp::is_pid(&pid) || !safe_file(&file) || !save_safety::valid_part(&file) || target.is_empty() {
         return refuse(StatusCode::BAD_REQUEST, "bad_request", "file and path are needed");
     }
-    let src = st.workspace.join(&pid).join("exports").join(&file);
-    let mut dst = std::path::PathBuf::from(&target);
-    if dst.is_dir() {
-        dst = dst.join(&file);
-    }
-    match std::fs::copy(&src, &dst) {
-        Ok(bytes) => Json(json!({ "path": dst.to_string_lossy(), "bytes": bytes })).into_response(),
-        Err(e) => refuse(StatusCode::BAD_REQUEST, "save_failed", format!("{} -> {}: {e}", src.display(), dst.display())),
-    }
+    save_safety::publish(st.workspace.clone(), pid, vec![file], Destination::Path(target.into())).await
+}
+
+async fn choose(name: Option<String>) -> Result<Option<PathBuf>, Response> {
+    #[cfg(test)]
+    let choice = save_safety_tests::PICK.with(|pick| pick(name.as_deref()));
+    joined(tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        return choice;
+        #[cfg(not(test))]
+        match name {
+            Some(name) => {
+                let mut dialog = rfd::FileDialog::new().set_title(t!("export-save-as")).set_file_name(&name);
+                if let Some(ext) = Path::new(&name).extension().and_then(|e| e.to_str()).filter(|e| !e.is_empty()) {
+                    dialog = dialog.add_filter(ext.to_uppercase(), &[ext]);
+                }
+                dialog.save_file()
+            }
+            None => rfd::FileDialog::new().set_title(t!("export-pick-folder")).pick_folder(),
+        }
+    }).await)
 }
 
 fn export_path(st: &AppState, pid: &str, file: &str) -> Option<std::path::PathBuf> {
@@ -155,23 +174,13 @@ pub async fn export_reveal(State(st): State<AppState>, AxPath((pid, file)): AxPa
 
 /// POST /projects/{pid}/exports/{file}/save-as — системный диалог «Сохранить как» и копия туда; отмена — `{path: null}`.
 pub async fn export_save_as(State(st): State<AppState>, AxPath((pid, file)): AxPath<(String, String)>) -> Response {
-    let Some(src) = export_path(&st, &pid, &file) else { return refuse(StatusCode::NOT_FOUND, "no_file", file) };
-    let ext = Path::new(&file).extension().and_then(|e| e.to_str()).unwrap_or("").to_string();
-    let name = file.clone();
-    let picked = tokio::task::spawn_blocking(move || {
-        let mut dialog = rfd::FileDialog::new().set_title(t!("export-save-as")).set_file_name(&name);
-        if !ext.is_empty() {
-            dialog = dialog.add_filter(ext.to_uppercase(), &[ext.as_str()]);
-        }
-        dialog.save_file()
-    })
-    .await
-    .ok()
-    .flatten();
-    let Some(dst) = picked else { return Json(json!({ "path": null })).into_response() };
-    match std::fs::copy(&src, &dst) {
-        Ok(bytes) => Json(json!({ "path": dst.to_string_lossy(), "bytes": bytes })).into_response(),
-        Err(e) => refuse(StatusCode::BAD_REQUEST, "save_failed", format!("{} -> {}: {e}", src.display(), dst.display())),
+    if !save_safety::valid_part(&file) || export_path(&st, &pid, &file).is_none() {
+        return refuse(StatusCode::NOT_FOUND, "no_file", file);
+    }
+    match choose(Some(file.clone())).await {
+        Ok(Some(dst)) => save_safety::publish(st.workspace.clone(), pid, vec![file], Destination::File(dst)).await,
+        Ok(None) => Json(json!({ "path": null })).into_response(),
+        Err(response) => response,
     }
 }
 
@@ -181,24 +190,24 @@ pub async fn exports_to_folder(State(st): State<AppState>, AxPath(pid): AxPath<S
     if !sp::is_pid(&pid) {
         return refuse(StatusCode::BAD_REQUEST, "bad_request", pid);
     }
-    let files: Vec<String> = body.get("files").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
-    let folder = match body.get("folder").and_then(Value::as_str) {
-        Some(f) => Some(std::path::PathBuf::from(f)),
-        None => tokio::task::spawn_blocking(|| rfd::FileDialog::new().set_title(t!("export-pick-folder")).pick_folder()).await.ok().flatten(),
+    let Some(items) = body.get("files").and_then(Value::as_array).filter(|a| !a.is_empty()) else {
+        return refuse(StatusCode::BAD_REQUEST, "bad_request", "files are needed");
     };
-    let Some(folder) = folder else { return Json(json!({ "folder": null })).into_response() };
-    let src = st.workspace.join(&pid).join("exports");
-    let mut copied = 0;
-    for f in &files {
-        let rel = Path::new(f);
-        if rel.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
-            return refuse(StatusCode::BAD_REQUEST, "bad_request", f.clone());
-        }
-        let name = rel.file_name().map(|n| n.to_os_string()).unwrap_or_default();
-        if let Err(e) = std::fs::copy(src.join(rel), folder.join(&name)) {
-            return refuse(StatusCode::BAD_REQUEST, "save_failed", format!("{f}: {e}"));
-        }
-        copied += 1;
+    let mut files = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(file) = item.as_str().filter(|f| save_safety::valid_part(f)) else {
+            return refuse(StatusCode::BAD_REQUEST, "bad_request", "invalid export path");
+        };
+        files.push(file.to_owned());
     }
-    Json(json!({ "folder": folder.to_string_lossy(), "copied": copied })).into_response()
+    let folder = match body.get("folder") {
+        Some(Value::String(folder)) if !folder.trim().is_empty() => PathBuf::from(folder),
+        None | Some(Value::Null) => match choose(None).await {
+            Ok(Some(folder)) => folder,
+            Ok(None) => return Json(json!({ "folder": null })).into_response(),
+            Err(response) => return response,
+        },
+        _ => return refuse(StatusCode::BAD_REQUEST, "bad_request", "invalid folder"),
+    };
+    save_safety::publish(st.workspace.clone(), pid, files, Destination::Folder(folder)).await
 }
