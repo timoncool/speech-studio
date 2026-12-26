@@ -676,15 +676,100 @@ pub(super) fn tools() -> Vec<Tool> {
         // ---------------------------------------------------------------- the Assistant panel
         Tool {
             name: "assistant_models",
-            description: "The OpenRouter models the studio's Assistant panel can work with (those that call tools), the one chosen, and who answers there: a model, or the connected agent.",
+            description: "Who answers in the Assistant panel (assistant), chosen independently of the director. agent: models:[], default:null, has_key:false. agent_connected means recent activity; only agent_polling means an agent is waiting now. The external agent calls assistant_requests_wait and replies with assistant_request_answer; the studio does not start polling for it. server: models:[{id,name}], default is a model id or null, has_key says whether an optional key is bound to this server. Keep the nonempty opaque server_id for assistant_chat. openrouter: models that support tools, with pricing, default and has_key; calls are billed to the user's OpenRouter key.",
             schema: nothing,
             call: |_| get("/chat/models".into()),
         },
         Tool {
             name: "assistant_chat",
-            description: "Talk to the studio's Assistant panel as the user does: messages (role user or assistant, content) go to model (assistant_models) with project_id and language for context; answers what it said, the tools it ran and what it cost, read for seconds or until it finished. It pays from the user's OpenRouter key.",
-            schema: || object(json!({ "model": { "type": "string" }, "messages": { "type": "array", "items": { "type": "object", "properties": { "role": { "type": "string" }, "content": { "type": "string" } }, "required": ["role", "content"] } }, "project_id": { "type": "string" }, "language": { "type": "string" }, "seconds": seconds() }), &["model", "messages"]),
-            call: |args| stream(Method::POST, "/chat".into(), Some(body_without(args, &["seconds"])), args),
+            description: "Send messages to the Assistant panel and read its replies and tool events for seconds or until it finishes. Check assistant_models first: assistant confirms the expected recipient, it does not switch it. agent needs no model. server needs both model and server_id from the same catalog. openrouter needs a model and uses the user's paid OpenRouter key. A model alone cannot confirm a server. On 409 assistant_changed, stop and check assistant_models and the recipient again. Never retry automatically, substitute a default or a new id, or switch providers. Resend only after explicit confirmation.",
+            schema: || {
+                let mut schema = object(json!({
+                    "assistant": { "type": "string", "enum": ["agent", "server", "openrouter"], "description": "Expected recipient from assistant_models, not a setting." },
+                    "model": { "type": "string", "pattern": "\\S", "description": "Model id from assistant_models; required for server and openrouter." },
+                    "server_id": { "type": "string", "pattern": "\\S", "description": "Only for assistant=server: copy the opaque recipient id from assistant_models exactly. It is not a URL or a key." },
+                    "messages": {
+                        "type": "array", "minItems": 1,
+                        "items": {
+                            "type": "object", "additionalProperties": false,
+                            "properties": {
+                                "role": { "type": "string", "enum": ["user", "assistant"] },
+                                "content": { "type": "string" }
+                            },
+                            "required": ["role", "content"]
+                        },
+                        "contains": { "properties": { "content": { "pattern": "\\S" } } }
+                    },
+                    "project_id": { "type": "string" },
+                    "language": { "type": "string" },
+                    "seconds": seconds()
+                }), &["messages"]);
+                schema["additionalProperties"] = json!(false);
+                schema["allOf"] = json!([
+                    {
+                        "if": { "required": ["assistant"], "properties": { "assistant": { "const": "server" } } },
+                        "then": { "required": ["model", "server_id"] },
+                        "else": { "not": { "required": ["server_id"] } }
+                    },
+                    {
+                        "if": { "required": ["assistant"], "properties": { "assistant": { "const": "openrouter" } } },
+                        "then": { "required": ["model"] }
+                    }
+                ]);
+                schema
+            },
+            call: |args| {
+                let assistant = match args.get("assistant") {
+                    None => None,
+                    Some(Value::String(name)) if matches!(name.as_str(), "agent" | "server" | "openrouter") => Some(name.as_str()),
+                    _ => return Err("'assistant' must be agent, server or openrouter".into()),
+                };
+                if assistant == Some("server") {
+                    if args.get("server_id").is_none() {
+                        return Err("assistant=server requires 'server_id' from assistant_models".into());
+                    }
+                } else if args.get("server_id").is_some() {
+                    return Err("'server_id' is only valid with assistant=server".into());
+                }
+                if matches!(assistant, Some("server" | "openrouter")) && args.get("model").is_none() {
+                    return Err("server and openrouter require 'model' from assistant_models".into());
+                }
+                let messages = args["messages"].as_array().ok_or("'messages' must be an array")?;
+                let mut has_content = false;
+                for message in messages {
+                    if !matches!(message["role"].as_str(), Some("user" | "assistant"))
+                        || !message.as_object().is_some_and(|fields| fields.len() == 2)
+                    {
+                        return Err("Each message must have only 'role' (user or assistant) and 'content'".into());
+                    }
+                    let content = message["content"].as_str().ok_or("Message 'content' must be a string")?;
+                    has_content |= !content.trim().is_empty();
+                }
+                if !has_content {
+                    return Err("'messages' needs at least one non-blank message".into());
+                }
+                let mut body = json!({ "messages": messages });
+                for (name, value) in args.as_object().ok_or("assistant_chat expects an object")? {
+                    match name.as_str() {
+                        "messages" => continue,
+                        "seconds" => {
+                            if !matches!(value.as_u64(), Some(1..=55)) {
+                                return Err("'seconds' must be an integer from 1 to 55".into());
+                            }
+                            continue;
+                        }
+                        "assistant" | "model" | "server_id" | "project_id" | "language" => {
+                            let field = value.as_str().ok_or_else(|| format!("'{name}' must be a string"))?;
+                            if matches!(name.as_str(), "model" | "server_id") && field.trim().is_empty() {
+                                return Err(format!("'{name}' must be a non-blank id from assistant_models"));
+                            }
+                            body[name] = value.clone();
+                        }
+                        _ => return Err("Unsupported assistant_chat argument".into()),
+                    }
+                }
+                stream(Method::POST, "/chat".into(), Some(body), args)
+            },
         },
         // ---------------------------------------------------------------- diagnostics and the journal
         Tool {
@@ -849,6 +934,152 @@ pub(super) async fn live_files(read: Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assistant_models_describes_each_recipient_without_starting_a_poll() {
+        let tools = tools();
+        let models = tools.iter().find(|tool| tool.name == "assistant_models").unwrap();
+        assert_eq!((models.schema)(), nothing());
+        let call = (models.call)(&json!({})).unwrap();
+        assert_eq!(call.method, Method::GET);
+        assert_eq!(call.path, "/chat/models");
+        assert!(matches!(call.payload, Payload::None));
+        for term in [
+            "models:[]", "default:null", "has_key:false", "agent_connected", "recent activity", "agent_polling",
+            "assistant_requests_wait", "assistant_request_answer", "models:[{id,name}]", "optional key",
+            "opaque server_id", "openrouter", "OpenRouter key",
+        ] {
+            assert!(models.description.contains(term), "{term}");
+        }
+    }
+
+    #[test]
+    fn assistant_chat_schema_requires_only_the_selected_recipients_fields() {
+        let tools = tools();
+        let chat = tools.iter().find(|tool| tool.name == "assistant_chat").unwrap();
+        for term in ["assistant_models", "does not switch", "409 assistant_changed", "Never retry automatically"] {
+            assert!(chat.description.contains(term), "{term}");
+        }
+        let schema = (chat.schema)();
+        assert_eq!(schema["required"], json!(["messages"]));
+        assert_eq!(schema["additionalProperties"], false);
+        let fields = &schema["properties"];
+        assert_eq!(fields.as_object().unwrap().len(), 7);
+        assert_eq!(fields["assistant"]["enum"], json!(["agent", "server", "openrouter"]));
+        for name in ["assistant", "model", "server_id", "project_id", "language"] {
+            assert_eq!(fields[name]["type"], "string");
+        }
+        for name in ["model", "server_id"] {
+            assert_eq!(fields[name]["pattern"], r"\S");
+            assert!(fields[name]["description"].as_str().unwrap().contains("assistant_models"));
+        }
+        assert_eq!(fields["seconds"], seconds());
+        let messages = &fields["messages"];
+        assert_eq!(messages["type"], "array");
+        assert_eq!(messages["minItems"], 1);
+        assert_eq!(messages["contains"]["properties"]["content"]["pattern"], r"\S");
+        let item = &messages["items"];
+        assert_eq!(item["required"], json!(["role", "content"]));
+        assert_eq!(item["additionalProperties"], false);
+        assert_eq!(item["properties"]["role"]["enum"], json!(["user", "assistant"]));
+        assert_eq!(item["properties"]["content"]["type"], "string");
+        for (index, mode, required) in [(0, "server", json!(["model", "server_id"])), (1, "openrouter", json!(["model"]))] {
+            let rule = &schema["allOf"][index];
+            assert_eq!(rule["if"]["required"], json!(["assistant"]));
+            assert_eq!(rule["if"]["properties"]["assistant"]["const"], mode);
+            assert_eq!(rule["then"]["required"], required);
+        }
+        assert_eq!(schema["allOf"][0]["else"]["not"]["required"], json!(["server_id"]));
+    }
+
+    #[test]
+    fn assistant_chat_stream_preserves_history_and_recipient_without_substitution() {
+        let tools = tools();
+        let chat = tools.iter().find(|tool| tool.name == "assistant_chat").unwrap();
+        let messages = json!([{"role":"assistant","content":"Hello"}, {"role":"user","content":" Hi "}]);
+        for (mut expected, timeout) in [
+            (json!({"assistant":"agent"}), None),
+            (json!({"assistant":"openrouter", "model":"org/chat"}), Some(1)),
+            (json!({"assistant":"server", "model":"chat", "server_id":" id:/?#% ", "project_id":"p", "language":"ru"}), Some(55)),
+            (json!({"assistant":"server", "model":"chat", "server_id":"other-server"}), Some(17)),
+            (json!({"model":"legacy"}), None),
+        ] {
+            expected["messages"] = messages.clone();
+            let mut args = expected.clone();
+            if let Some(seconds) = timeout {
+                args["seconds"] = json!(seconds);
+            }
+            let call = (chat.call)(&args).unwrap();
+            assert_eq!(call.method, Method::POST);
+            assert_eq!(call.path, "/chat");
+            let Payload::Stream { body: Some(body), seconds } = call.payload else { panic!("expected chat stream") };
+            assert_eq!(body, expected);
+            assert_eq!(seconds, timeout.unwrap_or(10));
+        }
+    }
+
+    #[test]
+    fn assistant_chat_rejects_missing_or_conflicting_recipient_fields() {
+        let tools = tools();
+        let chat = tools.iter().find(|tool| tool.name == "assistant_chat").unwrap();
+        let base = json!({"messages":[{"role":"user","content":"Hi"}], "model":"chat"});
+        for invalid in [json!("unknown"), json!(" server "), json!(null), json!(1)] {
+            let mut args = base.clone();
+            args["assistant"] = invalid;
+            assert!((chat.call)(&args).is_err());
+        }
+        for mode in [None, Some("agent"), Some("openrouter")] {
+            let mut args = base.clone();
+            if let Some(mode) = mode {
+                args["assistant"] = json!(mode);
+            }
+            for id in [json!("id"), json!(null), json!("")] {
+                args["server_id"] = id;
+                assert!((chat.call)(&args).is_err(), "{args}");
+            }
+        }
+        let mut server = base.clone();
+        server["assistant"] = json!("server");
+        server["server_id"] = json!("id");
+        let mut cloud = base;
+        cloud["assistant"] = json!("openrouter");
+        for (mut args, field) in [(server.clone(), "server_id"), (server, "model"), (cloud, "model")] {
+            args.as_object_mut().unwrap().remove(field);
+            assert!((chat.call)(&args).is_err(), "missing {field}");
+            for invalid in [json!(null), json!(""), json!(" "), json!("\t\n"), json!(1), json!(true)] {
+                args[field] = invalid;
+                assert!((chat.call)(&args).is_err(), "{args}");
+            }
+        }
+    }
+
+    #[test]
+    fn assistant_chat_rejects_invalid_messages_and_unsupported_arguments() {
+        let tools = tools();
+        let chat = tools.iter().find(|tool| tool.name == "assistant_chat").unwrap();
+        let mut args = json!({"assistant":"agent"});
+        assert!((chat.call)(&args).is_err());
+        for messages in [
+            json!(null), json!({}), json!([]), json!(["text"]), json!([{"role":"user"}]), json!([{"content":"Hi"}]),
+            json!([{"role":"system","content":"Hi"}]), json!([{"role":"user","content":false}]),
+            json!([{"role":"user","content":" "}]), json!([{"role":"user","content":"Hi","token":"synthetic"}]),
+        ] {
+            args["messages"] = messages;
+            assert!((chat.call)(&args).is_err(), "{args}");
+        }
+        args["messages"] = json!([{"role":"user","content":"Hi"}]);
+        for field in ["url", "srv_url", "token", "tokens", "password", "passwords", "api_key", "extra"] {
+            let mut invalid = args.clone();
+            invalid[field] = json!("synthetic");
+            let Err(error) = (chat.call)(&invalid) else { panic!("accepted {field}") };
+            assert!(!error.contains("synthetic"));
+        }
+        for (field, value) in [("project_id", json!({})), ("language", json!(1)), ("seconds", json!(0)), ("seconds", json!(56))] {
+            let mut invalid = args.clone();
+            invalid[field] = value;
+            assert!((chat.call)(&invalid).is_err(), "{field}");
+        }
+    }
 
     #[test]
     fn project_dictionary_pages_keep_the_escaped_pid_and_zero_revision_across_chunks() {
