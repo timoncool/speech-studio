@@ -667,11 +667,25 @@ mod tests {
     }
 
     #[test]
+    fn signatures_bind_exact_catalogues() {
+        let json = TEST_JSON.as_bytes();
+        let signature = TEST_SIGNATURE.as_bytes();
+        assert_eq!(verify_with_keys(BUILT_IN, BUILT_IN_SIGNATURE, TEST_KEYS).unwrap().revision, 1);
+        assert_eq!(verify_with_keys(json, signature, TEST_KEYS).unwrap().revision, 2);
+        for (bytes, foreign) in [(json, BUILT_IN_SIGNATURE), (BUILT_IN, signature)] {
+            let error = verify_with_keys(bytes, foreign, TEST_KEYS).unwrap_err();
+            assert_eq!(error.to_string(), "the component catalogue signature does not match");
+        }
+        assert!(verify(json, signature).is_err());
+    }
+
+    #[test]
     fn one_changed_byte_breaks_the_signature() {
         let mut json = BUILT_IN.to_vec();
         let digit = json.iter().position(u8::is_ascii_digit).unwrap();
         json[digit] = if json[digit] == b'9' { b'8' } else { json[digit] + 1 };
-        assert!(verify(&json, BUILT_IN_SIGNATURE).is_err());
+        let error = verify(&json, BUILT_IN_SIGNATURE).unwrap_err();
+        assert_eq!(error.to_string(), "the component catalogue signature does not match");
     }
 
     #[test]
@@ -683,20 +697,64 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stale_revisions_are_refused_without_replacing_the_active_catalogue() {
-        let root = tempfile::tempdir().unwrap();
-        let store = channel::CatalogueStore::new(TEST_KEYS);
-        store.check(root.path(), false, true, |_| async {
-            Ok((TEST_JSON.as_bytes().to_vec(), TEST_SIGNATURE.as_bytes().to_vec()))
-        }).await.unwrap();
-        let path = cache_dir(root.path()).join(SNAPSHOT);
-        let before = std::fs::read(&path).unwrap();
-        let error = store.check(root.path(), false, true, |_| async {
-            Ok((BUILT_IN.to_vec(), BUILT_IN_SIGNATURE.to_vec()))
-        }).await.unwrap_err();
-        assert!(error.to_string().contains("not newer"), "{error:#}");
-        assert_eq!(store.current().catalogue.revision, 2);
-        assert_eq!(std::fs::read(path).unwrap(), before);
+    async fn refresh_preserves_snapshots() {
+        let json = TEST_JSON.as_bytes();
+        let signature = TEST_SIGNATURE.as_bytes();
+        for (rollback, bytes, sig, expected) in [
+            (false, json, BUILT_IN_SIGNATURE, "rejected"),
+            (false, BUILT_IN, signature, "rejected"),
+            (false, json, signature, "current"),
+            (false, BUILT_IN, BUILT_IN_SIGNATURE, "stale"),
+            (true, json, signature, "stale"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let store = channel::CatalogueStore::new(TEST_KEYS);
+            let initial = store.state(root.path());
+            let published = store.check(root.path(), false, true, |_| async {
+                Ok((json.to_vec(), signature.to_vec()))
+            }).await.unwrap();
+            assert_eq!((published.revision, published.highest_revision), (2, 2));
+            let dir = cache_dir(root.path());
+            let snapshots = || [SNAPSHOT, PREVIOUS_SNAPSHOT].map(|name| std::fs::read(dir.join(name)).unwrap());
+            let mut before = snapshots();
+            assert_eq!(snapshot_parts(&before[0]).unwrap(), (json, signature));
+            assert_eq!(snapshot_parts(&before[1]).unwrap(), (BUILT_IN, BUILT_IN_SIGNATURE.trim_ascii()));
+            let active = if rollback {
+                let restored = store.rollback(root.path()).unwrap();
+                assert_eq!((restored.revision, restored.highest_revision), (1, 2));
+                assert_eq!(restored.digest, initial.digest);
+                before.swap(0, 1);
+                assert_eq!(snapshots(), before);
+                restored
+            } else {
+                published
+            };
+            let pair = snapshot_parts(&before[0]).unwrap();
+            let current = store.current();
+            assert_eq!((current.json.as_slice(), current.signature.as_slice()), pair);
+
+            let result = store.check(root.path(), false, true, |_| async {
+                Ok((bytes.to_vec(), sig.to_vec()))
+            }).await;
+            if expected == "current" {
+                let unchanged = result.unwrap();
+                assert_eq!(unchanged.check_status, "current");
+                assert!(unchanged.candidate.is_none());
+            } else {
+                let error = result.unwrap_err();
+                let reason = if expected == "stale" { "not newer" } else { "signature" };
+                assert!(error.to_string().contains(reason), "{error:#}");
+            }
+            let state = store.state(root.path());
+            assert_eq!(state.check_status, expected);
+            assert!(state.candidate.is_none());
+            assert_eq!(state.revision, active.revision);
+            assert_eq!(state.digest, active.digest);
+            assert_eq!(state.highest_revision, 2);
+            let current = store.current();
+            assert_eq!((current.json.as_slice(), current.signature.as_slice()), pair);
+            assert_eq!(snapshots(), before);
+        }
     }
 
     #[test]
