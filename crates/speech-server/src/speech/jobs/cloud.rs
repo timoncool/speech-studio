@@ -9,6 +9,13 @@ fn cloud_say(text: &str, lang: &str, engine: &str) -> String {
 /// Блок облаком: фраза за фразой, паузы и темп — как у Higgs. OpenRouter — своим клиентом, fal и Runware — через
 /// каталог (`cloud`), с ручкой задачи на диске до ответа и ценой в журнале расходов.
 fn synth_block_cloud(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Block, n: u32, spoken: Option<&str>) -> Result<(Vec<f32>, Value, Take), String> {
+    cloud_request(p, pid, project, b, n, spoken, crate::jobs::check_cancelled)
+}
+
+fn cloud_request(
+    p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Block, n: u32, spoken: Option<&str>,
+    guard: impl Fn() -> Result<(), String>,
+) -> Result<(Vec<f32>, Value, Take), String> {
     let provider = project.engine_of(b);
     let google = if provider == "google" { Some(crate::app::google::setup(&p.models_root, &project.settings.cloud_model, &project.settings.cloud_voice)?) } else { None };
     let (model, voice) = if let Some(g) = &google {
@@ -48,6 +55,7 @@ fn synth_block_cloud(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Bl
                 if say.trim().is_empty() {
                     continue;
                 }
+                guard()?;
                 let samples = if let Some(g) = &google {
                     let (samples, est) = crate::app::google::phrase(&p.repo_root, &p.models_root, &p.workspace.join(pid), pid, g, &say, b.direction.trim(), n)?;
                     estimate = match (estimate, est) { (Some(a), Some(b)) => Some(a + b), (a, b) => a.or(b) };
@@ -118,15 +126,24 @@ fn synth_block_cloud(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Bl
 /// Gemini: фразы всех блоков задачи, которые будут озвучены, заранее в кэш — обычными запросами в несколько потоков
 /// или пачкой, по режиму; синтез блоков берёт звук оттуда. Фразы собираются тем же разбором, что и в
 /// `synth_block_cloud`, с номерами дублей, которые получат блоки (`takes` на блок при нескольких дублях).
+#[cfg(test)]
 fn google_prefetch(p: &SpeechPaths, pid: &str, ids: &[String], scope: &Scope, takes: u32, progress: &dyn Fn(Value)) -> Result<(), String> {
+    prefetch_series(p, pid, ids, scope, takes, progress, None)
+}
+
+fn prefetch_series(
+    p: &SpeechPaths, pid: &str, ids: &[String], scope: &Scope, takes: u32, progress: &dyn Fn(Value),
+    planned: Option<(&BTreeMap<&str, &Block>, &BTreeMap<String, String>)>,
+) -> Result<(), String> {
+    crate::jobs::check_cancelled()?;
     let project = crate::speech::load(&p.workspace, pid)?;
     let mut blocks = synthesis_candidates(p, &project, ids, scope)?;
     blocks.retain(|(_, b)| project.engine_of(b) == "google");
-    if !scope.force && !blocks.is_empty() {
-        let selected = blocks.iter().map(|(_, b)| b.id.as_str()).collect();
-        let keys = selected_keys(p, &project, &selected)?;
-        blocks.retain(|(_, b)| needs_synthesis(&project, b, &keys[&b.id], scope));
-    }
+    let selected = blocks.iter().map(|(_, b)| b.id.as_str()).collect();
+    let keys = selected_keys(p, &project, &selected)?;
+    blocks.retain(|(_, b)| needs_synthesis(&project, b, &keys[&b.id], scope)
+        && planned.is_none_or(|(before, initial)| before.get(b.id.as_str()).is_some_and(|old|
+            unchanged_series(b, old) && initial[&b.id] == keys[&b.id])));
     if blocks.is_empty() {
         return Ok(());
     }
@@ -143,14 +160,38 @@ fn google_prefetch(p: &SpeechPaths, pid: &str, ids: &[String], scope: &Scope, ta
                 let say = cloud_say(&text, &lang, project.engine_of(b));
                 if !say.trim().is_empty() {
                     for n in first..first + takes.max(1) {
-                        phrases.push(crate::app::google::Want { text: say.clone(), style: b.direction.trim().to_string(), n });
+                        phrases.push((b, crate::app::google::Want { text: say.clone(), style: b.direction.trim().to_string(), n }));
                     }
                 }
             }
         }
     }
+    dispatch_prefetch(p, pid, scope, &keys, phrases, |wants| {
+        crate::app::google::prefetch(&p.repo_root, &p.models_root, &p.workspace.join(pid), pid, &g, wants, progress).map(|_| ())
+    })
+}
+
+fn dispatch_prefetch(
+    p: &SpeechPaths, pid: &str, scope: &Scope, keys: &BTreeMap<String, String>,
+    phrases: Vec<(&Block, crate::app::google::Want)>,
+    send: impl FnOnce(&[crate::app::google::Want]) -> Result<(), String>,
+) -> Result<(), String> {
+    crate::jobs::check_cancelled()?;
     if phrases.is_empty() {
         return Ok(());
     }
-    crate::app::google::prefetch(&p.repo_root, &p.models_root, &p.workspace.join(pid), pid, &g, &phrases, progress).map(|_| ())
+    let fresh = crate::speech::load(&p.workspace, pid)?;
+    let ids: Vec<_> = keys.keys().cloned().collect();
+    let blocks = synthesis_candidates(p, &fresh, &ids, scope)?;
+    let current = selected_keys(p, &fresh, &blocks.iter().map(|(_, b)| b.id.as_str()).collect())?;
+    let allowed: BTreeMap<_, _> = blocks.into_iter()
+        .filter(|(_, b)| fresh.engine_of(b) == "google" && current[&b.id] == keys[&b.id]
+            && needs_synthesis(&fresh, b, &current[&b.id], scope))
+        .map(|(_, b)| (&b.id, b)).collect();
+    let wants: Vec<_> = phrases.into_iter().filter_map(|(before, want)| {
+        let b = allowed.get(&before.id)?;
+        unchanged_series(b, before).then_some(want)
+    }).collect();
+    crate::jobs::check_cancelled()?;
+    if wants.is_empty() { Ok(()) } else { send(&wants) }
 }

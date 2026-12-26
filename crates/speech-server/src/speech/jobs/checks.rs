@@ -532,12 +532,40 @@ fn portion_len(plan: &[TakePlan]) -> usize {
 
 /// `recognise` checks the text by recognition whatever the project's settings say.
 pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, recognise: bool, progress: &dyn Fn(Value)) -> Result<Vec<String>, String> {
+    check_takes_for(p, pid, made, recognise, progress, None)
+}
+
+fn same_check_target(block: &Block, before: &Block) -> bool {
+    if block == before {
+        return true;
+    }
+    let mut target = block.clone();
+    target.active = before.active;
+    target.pinned = before.pinned;
+    restore_review(&mut target, before);
+    &target == before
+}
+
+fn check_takes_for(
+    p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, recognise: bool,
+    progress: &dyn Fn(Value), mut series: Option<&mut BTreeMap<String, RenderSeries>>,
+) -> Result<Vec<String>, String> {
     crate::jobs::check_cancelled()?;
     let owner = crate::jobs::current();
     let project_at_check = crate::speech::load(&p.workspace, pid)?;
     let ids = made.keys().map(String::as_str).collect();
     let current_keys = selected_keys(p, &project_at_check, &ids)?;
     let project = &project_at_check;
+    let eligible;
+    let made = if let Some(expected) = &series {
+        eligible = project.blocks().filter_map(|b| {
+            let numbers = made.get(&b.id)?;
+            expected[&b.id].current(b, &current_keys[&b.id]).then(|| (b.id.clone(), numbers.clone()))
+        }).collect();
+        &eligible
+    } else {
+        made
+    };
     let (plan, model) = check_plan(p, project, made, &current_keys, recognise)?;
     if plan.is_empty() {
         return Ok(Vec::new());
@@ -585,6 +613,19 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
     let mut group = Vec::new();
     let mut checks = Vec::new();
     let mut incomplete = false;
+    let manual = std::cell::RefCell::new(std::collections::HashSet::new());
+    let verify_target = |fresh: &SpeechProject, before: &Block| -> Result<(), String> {
+        let changed = || format!("{}: block changed during check", before.id);
+        let block = fresh.blocks().find(|b| b.id == before.id).ok_or_else(changed)?;
+        if fresh.settings.qc != project.settings.qc || !same_check_target(block, before) {
+            return Err(changed());
+        }
+        // A choice seen in any portion ends automatic ranking even if later undone.
+        if !same_selection(block, before) {
+            manual.borrow_mut().insert(before.id.clone());
+        }
+        Ok(())
+    };
     let mut remaining = plan.as_slice();
     while !remaining.is_empty() {
         let (batch, rest) = remaining.split_at(portion_len(remaining));
@@ -596,10 +637,7 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
             if revision.get() != Some(current) {
                 let fresh = crate::speech::load(&p.workspace, pid)?;
                 for item in batch {
-                    let id = &item.block.id;
-                    if fresh.settings.qc != project.settings.qc || fresh.blocks().find(|b| &b.id == id) != Some(item.block) {
-                        return Err(format!("{id}: block changed during check"));
-                    }
+                    verify_target(&fresh, item.block)?;
                 }
                 revision.set(Some(current));
             }
@@ -653,9 +691,7 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
                     None => None,
                 };
                 let fresh = crate::speech::load(&p.workspace, pid)?;
-                if fresh.settings.qc != project.settings.qc || fresh.blocks().find(|block| &block.id == id) != Some(b) {
-                    return Err(format!("{id}: block changed during check"));
-                }
+                verify_target(&fresh, b)?;
                 input.verify(b)?;
                 let norm = voice_norm(&fresh, project.voice_of(b).as_deref());
                 let spoken = if !measures_sound(want, primary.is_some()) {
@@ -712,7 +748,10 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
                 }
             }
             if item.last {
-                if !incomplete && save_checks(p, pid, b, &current_keys[id], &group, &checks, guard)? {
+                let expected = series.as_deref_mut().map(|states| states.get_mut(id).expect("planned series"));
+                let rank = !manual.borrow().contains(id)
+                    && (!recognise || b.active.is_none_or(|n| checks.iter().any(|c| c.0 == n)));
+                if !incomplete && publish_checks(p, pid, b, &current_keys[id], &group, &checks, guard, expected, rank)? {
                     failed.push(id.clone());
                 }
                 group.clear();
@@ -727,6 +766,7 @@ pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Ve
     Ok(failed)
 }
 
+#[cfg(test)]
 fn save_checks(
     p: &SpeechPaths,
     pid: &str,
@@ -736,12 +776,26 @@ fn save_checks(
     checks: &[(u32, crate::audio::qc::Check)],
     check_cancelled: impl FnOnce() -> Result<(), String>,
 ) -> Result<bool, String> {
+    publish_checks(p, pid, b, current_key, group, checks, check_cancelled, None, true)
+}
+
+fn publish_checks(
+    p: &SpeechPaths,
+    pid: &str,
+    b: &Block,
+    current_key: &str,
+    group: &[CheckInput],
+    checks: &[(u32, crate::audio::qc::Check)],
+    check_cancelled: impl FnOnce() -> Result<(), String>,
+    series: Option<&mut RenderSeries>,
+    allow_rank: bool,
+) -> Result<bool, String> {
     let id = &b.id;
     let rank = |c: &crate::audio::qc::Check| (!c.ok(), c.wer, -c.similarity.unwrap_or(0.0));
     crate::speech::storage::try_edit(&p.workspace, pid, |fresh| {
         let changed = || format!("{id}: block changed during check");
         let block = fresh.blocks().find(|block| &block.id == id).ok_or_else(changed)?;
-        if block.text != b.text || block.review != b.review || block.active != b.active || block.pinned != b.pinned
+        if block.text != b.text
             || group.len() != checks.len()
             || group.iter().zip(checks).any(|(input, (n, _))| input.take.n != *n)
             || block_key(p, fresh, block)? != current_key
@@ -754,19 +808,26 @@ fn save_checks(
             }
             input.verify(block)?;
         }
-        if block != b {
+        if !same_check_target(block, b) {
             return Err(changed());
         }
+        let select = allow_rank && auto_select(block) && same_selection(block, b);
         let block = fresh.block_mut(id).ok_or_else(changed)?;
         for (n, c) in checks {
             let t = block.takes.iter_mut().find(|t| t.n == *n).ok_or_else(changed)?;
             t.qc = marked(Some(c.clone()), &t.flawed);
         }
         let best = checks.iter().min_by(|a, b| rank(&a.1).partial_cmp(&rank(&b.1)).unwrap_or(std::cmp::Ordering::Equal)).ok_or_else(changed)?;
-        if block.pinned.is_none() && block.review != "approved" {
+        if select {
             block.active = Some(best.0);
         }
         check_cancelled()?;
+        if let Some(expected) = series {
+            if !select {
+                return Ok(false);
+            }
+            expected.block = block.clone();
+        }
         Ok(!best.1.ok())
     })
 }

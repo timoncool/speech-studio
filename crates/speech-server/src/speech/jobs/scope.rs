@@ -74,7 +74,7 @@ fn speech_selection<'a>(p: &SpeechPaths, project: &'a SpeechProject, ids: &[Stri
             if sp::says_nothing(&spoken) {
                 // An existing recording can be exported even when there is nothing to render.
                 let active = b.active.and_then(|n| b.takes.iter().find(|take| take.n == n));
-                if !active.is_some_and(|take| take.source == "own" || b.review == "approved") {
+                if !active.is_some_and(|take| take.source == "own") && !sp::active_approved(b) {
                     silent.insert(b.id.clone());
                 }
                 continue;
@@ -89,18 +89,18 @@ pub(crate) fn silent_ids(p: &SpeechPaths, project: &SpeechProject, ids: &[String
     Ok(speech_selection(p, project, ids)?.silent)
 }
 
-fn approved_take(b: &Block) -> bool {
-    b.review == "approved" && b.active.is_some_and(|n| b.takes.iter().any(|t| t.n == n))
+fn auto_select(b: &Block) -> bool {
+    b.pinned.is_none() && !sp::active_approved(b)
 }
 
 fn keep_approval(b: &Block, scope: &Scope) -> bool {
-    approved_take(b) && !(scope.force && scope.ids.as_ref().is_some_and(|ids| ids.contains(&b.id)))
+    sp::active_approved(b) && !(scope.force && scope.ids.as_ref().is_some_and(|ids| ids.contains(&b.id)))
 }
 
 fn synthesis_candidates<'a>(p: &SpeechPaths, project: &'a SpeechProject, ids: &[String], scope: &Scope) -> Result<Vec<(usize, &'a Block)>, String> {
     let mut blocks = speech_selection(p, project, ids)?.render;
     let forced: std::collections::HashSet<_> = scope.ids.iter().filter(|_| scope.force).flatten().collect();
-    blocks.retain(|(_, b)| !approved_take(b) || forced.contains(&b.id));
+    blocks.retain(|(_, b)| !sp::active_approved(b) || forced.contains(&b.id));
     Ok(blocks)
 }
 
@@ -287,29 +287,39 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
     if blocks.iter().any(|(_, b)| sp::stress_applies(&project, b, &b.text)) {
         crate::app::ensure_components(&p.repo_root, &[crate::engines::stress::COMPONENT, "onnxruntime"], &|ev| progress(ev))?;
     }
-    let planned: Vec<String> = blocks.iter().map(|(_, b)| b.id.clone()).collect();
+    let planned: BTreeMap<_, _> = blocks.iter().map(|(_, b)| (b.id.as_str(), *b)).collect();
+    let initial_keys = if project.settings.continuation && !used.contains(&"google") {
+        BTreeMap::new()
+    } else {
+        selected_keys(p, &project, &planned.keys().copied().collect())?
+    };
     if used.contains(&"google") {
-        google_prefetch(p, pid, &planned, scope, qc.takes, progress)?;
+        prefetch_series(p, pid, &wanted, scope, qc.takes, progress, Some((&planned, &initial_keys)))?;
     }
     let checking = qc.asr_check || qc.takes > 1 || qc.similarity || !qc.heuristics.is_empty();
     let mut failed = Vec::new();
     let mut made: BTreeMap<String, Vec<u32>> = BTreeMap::new();
     let total = wanted.len();
-    let planned: std::collections::HashSet<_> = planned.iter().collect();
-    for (i, id) in wanted.iter().enumerate().filter(|(_, id)| planned.contains(id)) {
+    let mut series = BTreeMap::new();
+    for (i, id) in wanted.iter().enumerate() {
+        let Some(before) = planned.get(id.as_str()) else { continue };
         crate::jobs::check_cancelled()?;
-        let project = crate::speech::load(&p.workspace, pid)?;
-        let Some((_, b)) = speech_selection(p, &project, std::slice::from_ref(id))?.render.pop() else {
+        let current = crate::speech::load(&p.workspace, pid)?;
+        let Some((_, b)) = speech_selection(p, &current, std::slice::from_ref(id))?.render.pop() else {
             skipped += 1;
             continue;
         };
-        if !needs_synthesis(&project, b, &block_key(p, &project, b)?, scope) {
+        let key = block_key(p, &current, b)?;
+        if !unchanged_series(b, before) || (!project.settings.continuation && key != initial_keys[id])
+            || !needs_synthesis(&current, b, &key, scope)
+        {
             skipped += 1;
             continue;
         }
+        series.insert(id.clone(), RenderSeries { block: b.clone(), key });
         progress(json!({ "type": "progress", "stage": "speech_synth", "msg": t!("speech-synth-block", n = (i + 1) as i64, total = total as i64, text = sp::visible_snippet(&b.text)), "pct": (i * 100 / total.max(1)) as i64 }));
         let source = if qc.takes > 1 { "multitake" } else { "synth" };
-        match voice_block_in_scope(p, pid, id, qc.takes, source, progress, Some(scope)) {
+        match render_series(p, pid, id, qc.takes, source, progress, Some(scope), &mut series) {
             Ok(ns) if ns.is_empty() => skipped += 1,
             Ok(ns) => {
                 made.insert(id.clone(), ns);
@@ -327,11 +337,11 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
     }
     let mut qc_failed = Vec::new();
     if checking && !made.is_empty() {
-        qc_failed = check_rendered(p, pid, &mut made, progress)?;
+        qc_failed = check_series(p, pid, &mut made, progress, Some(&mut series))?;
         if random_seed && !qc_failed.is_empty() {
             let mut again: BTreeMap<String, Vec<u32>> = BTreeMap::new();
             for id in std::mem::take(&mut qc_failed) {
-                match voice_block_in_scope(p, pid, &id, 1, "retry", progress, Some(scope)) {
+                match render_series(p, pid, &id, 1, "retry", progress, Some(scope), &mut series) {
                     Ok(ns) if ns.is_empty() => continue,
                     Ok(ns) => { again.insert(id, ns); }
                     Err(e) if e.starts_with(crate::jobs::ENGINE_STUCK) || e == crate::jobs::CANCELLED => return Err(e),
@@ -342,14 +352,16 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
                 }
             }
             if !again.is_empty() {
-                qc_failed.extend(check_rendered(p, pid, &mut again, progress)?);
+                qc_failed.extend(check_series(p, pid, &mut again, progress, Some(&mut series))?);
             }
         }
         if !qc_failed.is_empty() {
             let project = crate::speech::load(&p.workspace, pid)?;
-            qc_failed = speech_selection(p, &project, &qc_failed)?.render.into_iter().map(|(_, b)| b.id.clone()).collect();
+            qc_failed = speech_selection(p, &project, &qc_failed)?.render.into_iter()
+                .filter(|(_, b)| auto_select(b) && same_selection(b, &series[&b.id].block))
+                .map(|(_, b)| b.id.clone()).collect();
             if !qc_failed.is_empty() {
-                mark_checked(p, pid, &qc_failed, &qc_failed)?;
+                mark_checked_for(p, pid, &qc_failed, &qc_failed, Some(&project))?;
             }
         }
     }
@@ -360,7 +372,15 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
     Ok(json!({ "done": done, "failed": failed, "skipped": skipped, "qc_failed": qc_failed }))
 }
 
+#[cfg(test)]
 fn check_rendered(p: &SpeechPaths, pid: &str, made: &mut BTreeMap<String, Vec<u32>>, progress: &dyn Fn(Value)) -> Result<Vec<String>, String> {
+    check_series(p, pid, made, progress, None)
+}
+
+fn check_series(
+    p: &SpeechPaths, pid: &str, made: &mut BTreeMap<String, Vec<u32>>, progress: &dyn Fn(Value),
+    series: Option<&mut BTreeMap<String, RenderSeries>>,
+) -> Result<Vec<String>, String> {
     let project = crate::speech::load(&p.workspace, pid)?;
     let ids: Vec<_> = made.keys().cloned().collect();
     let selection = speech_selection(p, &project, &ids)?;
@@ -369,7 +389,7 @@ fn check_rendered(p: &SpeechPaths, pid: &str, made: &mut BTreeMap<String, Vec<u3
     if made.is_empty() {
         return Ok(Vec::new());
     }
-    check_takes(p, pid, made, false, progress)
+    check_takes_for(p, pid, made, false, progress, series)
 }
 
 /// The speed of the card the voicing ran on: the seconds of speech the local engines made in this job and the seconds

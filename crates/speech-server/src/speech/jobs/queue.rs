@@ -59,13 +59,48 @@ fn voice_block(p: &SpeechPaths, pid: &str, id: &str, count: u32, source: &str, p
 }
 
 fn voice_block_in_scope(p: &SpeechPaths, pid: &str, id: &str, count: u32, source: &str, progress: &dyn Fn(Value), scope: Option<&Scope>) -> Result<Vec<u32>, String> {
+    render_series(p, pid, id, count, source, progress, scope, &mut BTreeMap::new())
+}
+
+struct RenderSeries {
+    block: Block,
+    key: String,
+}
+
+fn unchanged_series(block: &Block, before: &Block) -> bool {
+    same_selection(block, before) && block.error == before.error
+        && block.direction == before.direction && block.engine == before.engine
+        && block.voice == before.voice && block.lang == before.lang && block.params == before.params
+        && block.takes.len() == before.takes.len()
+        && before.takes.iter().all(|take| same_recording(block, take))
+}
+
+impl RenderSeries {
+    fn current(&self, block: &Block, key: &str) -> bool {
+        self.key == key && unchanged_series(block, &self.block)
+    }
+}
+
+fn render_series(
+    p: &SpeechPaths, pid: &str, id: &str, count: u32, source: &str, progress: &dyn Fn(Value),
+    scope: Option<&Scope>, series: &mut BTreeMap<String, RenderSeries>,
+) -> Result<Vec<u32>, String> {
+    const DISCARDED: &str = "speech: superseded render";
     let mut made = Vec::new();
     let ids = [id.to_string()];
+    let dir = p.workspace.join(pid);
     for _ in 0..count {
         crate::jobs::check_cancelled()?;
+        let revision = crate::app::project_revision_at(&dir)?;
         let project = crate::speech::load(&p.workspace, pid)?;
         let Some((_, b)) = speech_selection(p, &project, &ids)?.render.pop() else { return Ok(made) };
         let (key, snapshot) = attempt_key(p, &project, b)?;
+        if series.get(id).is_some_and(|expected| !expected.current(b, &key))
+            || (source == "retry" && !auto_select(b))
+            || (scope.is_none() && sp::active_approved(b))
+        {
+            return Ok(made);
+        }
         if let Some(scope) = scope {
             // A take in this series makes the block ready, not the series complete.
             if keep_approval(b, scope) || (made.is_empty() && source != "retry" && !needs_synthesis(&project, b, &key, scope)) {
@@ -77,6 +112,19 @@ fn voice_block_in_scope(p: &SpeechPaths, pid: &str, id: &str, count: u32, source
         let attempt = b.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
         let result = match &snapshot {
             Err(error) => Err(error.clone()),
+            Ok(None) if crate::engines::is_cloud(project.engine_of(b)) => {
+                cloud_request(p, pid, &project, b, attempt, None, || {
+                    crate::jobs::check_cancelled()?;
+                    let fresh = crate::speech::load(&p.workspace, pid)?;
+                    let Some((_, current)) = speech_selection(p, &fresh, &ids)?.render.pop() else {
+                        return Err(DISCARDED.into());
+                    };
+                    if !unchanged_series(current, b) || block_key(p, &fresh, current)? != key {
+                        return Err(DISCARDED.into());
+                    }
+                    Ok(())
+                })
+            }
             Ok(None) => synth_block(p, pid, &project, b, attempt),
             Ok(Some(selected)) => {
                 let generate = || {
@@ -89,65 +137,418 @@ fn voice_block_in_scope(p: &SpeechPaths, pid: &str, id: &str, count: u32, source
                 generate()
             }
         };
-        if result.as_ref().is_err_and(|e| e == crate::jobs::CANCELLED) {
-            return Err(crate::jobs::CANCELLED.to_string());
+        if let Err(e) = &result {
+            if e == DISCARDED {
+                return Ok(made);
+            }
+            if e == crate::jobs::CANCELLED {
+                return Err(e.clone());
+            }
         }
-        let kept = crate::speech::edit(&p.workspace, pid, |fresh| -> Option<Result<(u32, Value), String>> {
-            let result = result.and_then(|rendered| {
-                if let Ok(Some(selected)) = &snapshot {
-                    let Some(current) = fresh.blocks().find(|block| block.id == id) else { return Ok(rendered) };
-                    if fresh.voice_of(current) != project.voice_of(b) {
-                        return Err(t!("render-model-changed"));
-                    }
-                    selected.verify(fresh.engine_of(current), render_preset(fresh, current), &rendered.2.engine)?;
+        let mut output = None;
+        let kept = crate::speech::storage::try_edit(&p.workspace, pid, |fresh| {
+            crate::jobs::check_cancelled()?;
+            let current = fresh.blocks().find(|block| block.id == id).ok_or(DISCARDED)?;
+            if let (Ok(Some(selected)), Ok(rendered)) = (&snapshot, &result) {
+                if fresh.voice_of(current) != project.voice_of(b) {
+                    return Err(t!("render-model-changed"));
                 }
-                Ok(rendered)
-            });
-            let block = fresh.block_mut(id)?;
-            Some(match result {
+                selected.verify(fresh.engine_of(current), render_preset(fresh, current), &rendered.2.engine)?;
+            }
+            // A recording may consume the attempt number while synthesis runs. Only append
+            // beside it; neither selection nor the next attempt belongs to us any more.
+            let imported = result.is_ok() && current.takes.len() > b.takes.len()
+                && current.takes.starts_with(&b.takes)
+                && current.takes[b.takes.len()..].iter().all(|take| take.source == "own")
+                && current.text == b.text && current.review == b.review
+                && sp::approved_number(current) == sp::approved_number(b)
+                && current.approved_take_inferred == b.approved_take_inferred;
+            if (!imported && (!unchanged_series(current, b) || current.takes != b.takes))
+                || (crate::app::project_revision_at(&dir)? != revision && *fresh == project)
+                || speech_selection(p, fresh, &ids)?.render.is_empty()
+                || block_key(p, fresh, current)? != key
+            {
+                if let Err(e) = &result {
+                    if e.starts_with(crate::jobs::ENGINE_STUCK) {
+                        return Err(e.clone());
+                    }
+                }
+                return Err(DISCARDED.into());
+            }
+            let block = fresh.block_mut(id).ok_or(DISCARDED)?;
+            let select = !imported && auto_select(block);
+            Ok(match result {
                 Ok((samples, ignored, mut take)) => {
                     let n = block.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
                     let file = format!("{}-{n}.flac", b.id);
                     let path = takes_dir(p, pid).join(&file);
+                    if path.try_exists().map_err(|e| e.to_string())? {
+                        return Err(format!("{}: take already exists", path.display()));
+                    }
+                    output = Some(path.clone());
                     let written = write_flac(&samples, &path).and_then(|()| std::fs::metadata(&path).map(|m| m.len()).map_err(|e| e.to_string()));
                     match written {
                         Ok(bytes) => {
+                            crate::jobs::check_cancelled()?;
                             take.n = n;
                             take.file = file;
                             take.bytes = bytes;
                             take.key = key.clone();
                             take.source = source.into();
                             block.takes.push(take);
-                            if block.pinned.is_none() {
+                            if select {
                                 block.active = Some(n);
+                                block.error = None;
+                                if block.review == "approved" && block.approved_take.is_none() {
+                                    clear_review(block);
+                                }
                             }
-                            block.error = None;
-                            Ok((n, ignored))
+                            Ok((n, ignored, (!imported).then(|| block.clone())))
                         }
                         Err(e) => {
+                            if !select {
+                                return Err(e);
+                            }
                             block.error = Some(sp::BlockError { key: key.clone(), text: e.clone() });
                             Err(e)
                         }
                     }
                 }
                 Err(e) => {
-                    if e != crate::jobs::CANCELLED {
-                        block.error = Some(sp::BlockError { key: key.clone(), text: e.clone() });
+                    if !select {
+                        return Err(e);
                     }
+                    block.error = Some(sp::BlockError { key: key.clone(), text: e.clone() });
                     Err(e)
                 }
             })
-        })?;
+        });
+        if !matches!(kept, Ok(Ok(_))) {
+            if let Some(path) = output {
+                if let Err(e) = std::fs::remove_file(&path) {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        return Err(format!("{}: {e}", path.display()));
+                    }
+                }
+            }
+        }
         match kept {
-            None => return Ok(made),
-            Some(Ok((n, ignored))) => {
+            Err(e) if e == DISCARDED => return Ok(made),
+            Ok(Ok((n, ignored, next))) => {
                 made.push(n);
                 progress(json!({ "type": "progress", "stage": "speech_block_done", "block": id, "ignored": ignored }));
+                let Some(block) = next else { return Ok(made) };
+                series.insert(id.to_string(), RenderSeries { block, key });
             }
-            Some(Err(e)) => return Err(e),
+            Err(e) | Ok(Err(e)) => return Err(e),
         }
     }
     Ok(made)
+}
+
+#[cfg(test)]
+mod manual_choice_tests {
+    use super::*;
+    use std::{cell::Cell, fs, rc::Rc};
+
+    fn fixture(root: &Path) -> (SpeechPaths, String, Scope) {
+        let p = SpeechPaths {
+            repo_root: root.into(), models_root: root.join("models"),
+            voices_dir: root.join("voices"), workspace: root.join("workspace"),
+        };
+        fs::create_dir_all(p.models_root.join("higgs-q8_0")).unwrap();
+        fs::write(p.models_root.join("higgs-q8_0/q8_0.gguf"), b"marker").unwrap();
+        fs::write(p.models_root.join("active.json"), r#"{"tts":"q8_0","tts_backend":"cpu"}"#).unwrap();
+        let mut project = sp::from_text("Book", "Hello.", "Narrator");
+        project.settings.qc.heuristics.clear();
+        let key = block_key(&p, &project, &project.chapters[0].blocks[0]).unwrap();
+        let b = &mut project.chapters[0].blocks[0];
+        b.id = "line".into();
+        b.active = Some(1);
+        for n in [1, 2] {
+            b.takes.push(Take { n, file: format!("original-{n}.flac"), key: key.clone(), text: b.text.clone(), ..Default::default() });
+        }
+        let pid = sp::new_id();
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        (p, pid, Scope { ids: Some(vec!["line".into()]), force: true, ..Default::default() })
+    }
+
+    fn mock_render(calls: &Rc<Cell<u32>>, during: impl FnOnce() + 'static) {
+        let calls = calls.clone();
+        render_snapshot_tests::RENDER.set(Some(Box::new(move |snapshot, n| {
+            calls.set(calls.get() + 1);
+            during();
+            Ok((vec![0.2; 4800], Value::Null, Take {
+                engine: snapshot.tag(), n, text: "Hello.".into(), duration: 0.2, ..Default::default()
+            }))
+        })));
+    }
+
+    #[test]
+    fn manual_choice_during_render_stops_the_series() {
+        let root = tempfile::tempdir().unwrap();
+        let (p, pid, scope) = fixture(root.path());
+        let calls = Rc::new(Cell::new(0));
+        let workspace = p.workspace.clone();
+        let project_id = pid.clone();
+        mock_render(&calls, move || {
+            crate::speech::edit(&workspace, &project_id, |project| project.block_mut("line").unwrap().active = Some(2)).unwrap();
+        });
+        let made = voice_block_in_scope(&p, &pid, "line", 1, "synth", &|_| {}, Some(&scope)).unwrap();
+        assert_eq!(calls.get(), 1);
+        let project = crate::speech::load(&p.workspace, &pid).unwrap();
+        let b = &project.chapters[0].blocks[0];
+        assert_eq!(b.active, Some(2));
+        assert!(made.is_empty() && b.error.is_none() && !takes_dir(&p, &pid).exists());
+    }
+
+    #[test]
+    fn qc_scores_only_the_checked_recording_after_manual_selection() {
+        let root = tempfile::tempdir().unwrap();
+        let (p, pid, _) = fixture(root.path());
+        let made = BTreeMap::from([("line".into(), vec![1])]);
+        let calls = Cell::new(0);
+        let failed = check_takes(&p, &pid, &made, false, &|event| {
+            assert_eq!(event["stage"], "speech_qc");
+            calls.set(calls.get() + 1);
+            crate::speech::edit(&p.workspace, &pid, |project| project.block_mut("line").unwrap().active = Some(2)).unwrap();
+        }).unwrap();
+        assert_eq!(calls.get(), 1);
+        assert!(failed.is_empty());
+        let project = crate::speech::load(&p.workspace, &pid).unwrap();
+        let b = &project.chapters[0].blocks[0];
+        assert_eq!((b.active, b.review.as_str()), (Some(2), ""));
+        assert!(b.takes[0].qc.is_some() && b.takes[1].qc.is_none());
+        let key = block_key(&p, &project, b).unwrap();
+        let input = CheckInput::prepare(&b.takes[1], "unused".into(), false, decode_for_check).unwrap();
+        crate::speech::edit(&p.workspace, &pid, |project| {
+            project.block_mut("line").unwrap().takes[1].file = "replacement.flac".into();
+        }).unwrap();
+        let checks = [(2, crate::audio::qc::Check::default())];
+        assert!(save_checks(&p, &pid, b, &key, &[input], &checks, || Ok(())).unwrap_err().contains("take 2 changed"));
+        let stored = crate::speech::load(&p.workspace, &pid).unwrap();
+        assert!(stored.chapters[0].blocks[0].takes[1].qc.is_none());
+    }
+
+    #[test]
+    fn force_respects_the_approved_number_and_does_not_transfer_it() {
+        let root = tempfile::tempdir().unwrap();
+        let (p, pid, direct) = fixture(root.path());
+        let bulk = Scope { force: true, ..Default::default() };
+        let calls = Rc::new(Cell::new(0));
+        crate::speech::edit(&p.workspace, &pid, |project| project.block_mut("line").unwrap().review = "approved".into()).unwrap();
+        mock_render(&calls, || {});
+        let run = |scope| voice_block_in_scope(&p, &pid, "line", 1, "synth", &|_| {}, Some(scope)).unwrap();
+        assert!(run(&bulk).is_empty());
+        assert_eq!(calls.get(), 0);
+        assert_eq!(run(&direct), [3]);
+        let project = crate::speech::load(&p.workspace, &pid).unwrap();
+        let b = &project.chapters[0].blocks[0];
+        assert_eq!((b.active, b.approved_take, b.approved_take_inferred), (Some(1), Some(1), true));
+        assert_eq!(b.takes[2].key, block_key(&p, &project, b).unwrap());
+        crate::speech::edit(&p.workspace, &pid, |project| project.block_mut("line").unwrap().active = Some(2)).unwrap();
+        mock_render(&calls, || {});
+        assert_eq!(run(&bulk), [4]);
+        assert_eq!(calls.get(), 2);
+        let project = crate::speech::load(&p.workspace, &pid).unwrap();
+        let b = &project.chapters[0].blocks[0];
+        assert_eq!((b.active, sp::approved_number(b), b.review.as_str()), (Some(4), Some(1), "approved"));
+        assert!(!sp::active_approved(b));
+    }
+
+    #[test]
+    fn own_selection_continues_but_new_protection_stops_attempts_and_retry() {
+        for change in ["none", "approved", "pin", "unpin", "fix", "active", "key"] {
+            let root = tempfile::tempdir().unwrap();
+            let (p, pid, direct) = fixture(root.path());
+            if change == "unpin" {
+                crate::speech::edit(&p.workspace, &pid, |project| project.block_mut("line").unwrap().pinned = Some(1)).unwrap();
+            }
+            let calls = Rc::new(Cell::new(0));
+            let mut series = BTreeMap::new();
+            mock_render(&calls, || {});
+            let progress = |_: Value| {
+                mock_render(&calls, || {});
+                if calls.get() != 1 || change == "none" {
+                    return;
+                }
+                crate::speech::edit(&p.workspace, &pid, |project| {
+                    let b = project.block_mut("line").unwrap();
+                    match change {
+                        "approved" => {
+                            b.review = "approved".into();
+                            b.approved_take = b.active;
+                        }
+                        "pin" => b.pinned = b.active,
+                        "unpin" => b.pinned = None,
+                        "fix" => b.review = "fix".into(),
+                        "active" => b.active = Some(2),
+                        "key" => b.direction = "quiet".into(),
+                        _ => unreachable!(),
+                    }
+                }).unwrap();
+            };
+            let made = render_series(&p, &pid, "line", 2, "multitake", &progress, Some(&direct), &mut series).unwrap();
+            let retry = render_series(&p, &pid, "line", 1, "retry", &progress, Some(&direct), &mut series).unwrap();
+            let project = crate::speech::load(&p.workspace, &pid).unwrap();
+            let b = &project.chapters[0].blocks[0];
+            if change == "none" {
+                assert_eq!((made, retry, calls.get(), b.active), (vec![3, 4], vec![5], 3, Some(5)));
+                assert_eq!(b.takes[4].key, block_key(&p, &project, b).unwrap());
+            } else {
+                assert_eq!((made, retry, calls.get()), (vec![3], vec![], 1), "{change}");
+                let selected = match change { "unpin" => 1, "active" => 2, _ => 3 };
+                assert_eq!(b.active, Some(selected));
+                assert_eq!(b.review, if matches!(change, "approved" | "fix") { change } else { "" });
+                assert_eq!(b.pinned, (change == "pin").then_some(3));
+                assert_eq!(sp::approved_number(b), (change == "approved").then_some(3));
+            }
+            assert!(render_snapshot_tests::RENDER.take().is_some());
+        }
+    }
+
+    #[test]
+    fn qc_rank_advances_the_series_only_while_it_owns_the_selection() {
+        for change in ["none", "pin", "unpin", "approved", "fix"] {
+            let root = tempfile::tempdir().unwrap();
+            let (p, pid, _) = fixture(root.path());
+            if change == "unpin" {
+                crate::speech::edit(&p.workspace, &pid, |project| project.block_mut("line").unwrap().pinned = Some(1)).unwrap();
+            }
+            let project = crate::speech::load(&p.workspace, &pid).unwrap();
+            let b = &project.chapters[0].blocks[0];
+            let key = block_key(&p, &project, b).unwrap();
+            let mut expected = RenderSeries { block: b.clone(), key: key.clone() };
+            let inputs: Vec<_> = b.takes.iter().map(|take| {
+                CheckInput::prepare(take, "unused".into(), false, decode_for_check).unwrap()
+            }).collect();
+            let checks = [1, 2].map(|n| (n, crate::audio::qc::Check {
+                passed: false, wer: if n == 1 { 0.7 } else { 0.2 }, ..Default::default()
+            }));
+            if change != "none" {
+                crate::speech::edit(&p.workspace, &pid, |project| {
+                    let b = project.block_mut("line").unwrap();
+                    match change {
+                        "pin" => b.pinned = b.active,
+                        "unpin" => b.pinned = None,
+                        _ => b.review = change.into(),
+                    }
+                }).unwrap();
+            }
+            let retry = publish_checks(&p, &pid, b, &key, &inputs, &checks, || Ok(()), Some(&mut expected), true).unwrap();
+            let stored = crate::speech::load(&p.workspace, &pid).unwrap();
+            let block = &stored.chapters[0].blocks[0];
+            assert_eq!(retry, change == "none");
+            assert_eq!(block.active, Some(if retry { 2 } else { 1 }));
+            assert_eq!(expected.current(block, &key), retry);
+            assert!(block.takes.iter().all(|take| take.qc.is_some()));
+        }
+    }
+
+    #[test]
+    fn concurrent_import_owns_its_number_and_selection() {
+        let root = tempfile::tempdir().unwrap();
+        let (p, pid, scope) = fixture(root.path());
+        let calls = Rc::new(Cell::new(0));
+        let workspace = p.workspace.clone();
+        let project_id = pid.clone();
+        let dir = takes_dir(&p, &pid);
+        fs::create_dir_all(&dir).unwrap();
+        let original = dir.join("line-3.flac");
+        mock_render(&calls, move || {
+            crate::speech::edit(&workspace, &project_id, |project| {
+                let b = project.block_mut("line").unwrap();
+                fs::write(original, b"recording").unwrap();
+                b.takes.push(Take { n: 3, file: "line-3.flac".into(), source: "own".into(), ..b.takes[0].clone() });
+                b.active = Some(3);
+            }).unwrap();
+        });
+        let made = voice_block_in_scope(&p, &pid, "line", 2, "multitake", &|_| {}, Some(&scope)).unwrap();
+        assert_eq!((made, calls.get()), (vec![4], 1));
+        let project = crate::speech::load(&p.workspace, &pid).unwrap();
+        let b = &project.chapters[0].blocks[0];
+        assert_eq!((b.active, b.takes[3].n, b.takes[3].file.as_str()), (Some(3), 4, "line-4.flac"));
+        assert_eq!(b.takes[3].key, block_key(&p, &project, b).unwrap());
+        assert_eq!(fs::read(dir.join("line-3.flac")).unwrap(), b"recording");
+        assert!(fs::read(dir.join("line-4.flac")).unwrap().starts_with(b"fLaC"));
+    }
+
+    #[test]
+    fn deleted_edited_reverted_cancelled_or_superseded_attempt_publishes_nothing() {
+        for change in ["delete", "edit", "revert", "cancel", "error"] {
+            let root = tempfile::tempdir().unwrap();
+            let (p, pid, scope) = fixture(root.path());
+            let workspace = p.workspace.clone();
+            let project_id = pid.clone();
+            let calls = Rc::new(Cell::new(0));
+            let counter = calls.clone();
+            render_snapshot_tests::RENDER.set(Some(Box::new(move |snapshot, n| {
+                counter.set(counter.get() + 1);
+                if change == "cancel" {
+                    return Err(crate::jobs::CANCELLED.into());
+                }
+                crate::speech::edit(&workspace, &project_id, |project| {
+                    match change {
+                        "delete" => project.chapters[0].blocks.clear(),
+                        "error" => project.block_mut("line").unwrap().active = Some(2),
+                        _ => project.block_mut("line").unwrap().text = "Different.".into(),
+                    }
+                }).unwrap();
+                if change == "revert" {
+                    crate::speech::edit(&workspace, &project_id, |project| project.block_mut("line").unwrap().text = "Hello.".into()).unwrap();
+                }
+                if change == "error" {
+                    return Err("old error".into());
+                }
+                Ok((vec![0.1; 4800], Value::Null, Take { n, engine: snapshot.tag(), ..Default::default() }))
+            })));
+            let result = voice_block_in_scope(&p, &pid, "line", 1, "synth", &|_| panic!("not committed"), Some(&scope));
+            if change == "cancel" {
+                assert_eq!(result.unwrap_err(), crate::jobs::CANCELLED);
+            } else {
+                assert!(result.unwrap().is_empty());
+            }
+            assert_eq!(calls.get(), 1);
+            assert!(!takes_dir(&p, &pid).exists());
+            let project = crate::speech::load(&p.workspace, &pid).unwrap();
+            assert_eq!(project.blocks().count(), usize::from(change != "delete"));
+            for b in project.blocks() {
+                assert_eq!(b.active, Some(if change == "error" { 2 } else { 1 }));
+                assert!(b.error.is_none() && b.takes.len() == 2);
+            }
+        }
+    }
+
+    #[test]
+    fn google_rechecks_approval_even_for_addressed_force_before_dispatch() {
+        let root = tempfile::tempdir().unwrap();
+        let (p, pid, scope) = fixture(root.path());
+        crate::speech::edit(&p.workspace, &pid, |project| {
+            project.settings.engine = "google".into();
+            project.settings.cloud_voice = "test".into();
+        }).unwrap();
+        let project = crate::speech::load(&p.workspace, &pid).unwrap();
+        let before = &project.chapters[0].blocks[0];
+        let key = block_key(&p, &project, before).unwrap();
+        let keys = BTreeMap::from([(before.id.clone(), key)]);
+        let calls = Cell::new(0);
+        let run = |b: &Block, scope: &Scope| {
+            let wants = [3, 4].map(|n| (b, crate::app::google::Want { n, text: b.text.clone(), style: String::new() }));
+            dispatch_prefetch(&p, &pid, scope, &keys, wants.into(), |requests| {
+                calls.set(calls.get() + 1);
+                assert_eq!(requests.iter().map(|w| w.n).collect::<Vec<_>>(), [3, 4]);
+                Ok(())
+            }).unwrap();
+        };
+        crate::speech::edit(&p.workspace, &pid, |project| project.block_mut("line").unwrap().review = "approved".into()).unwrap();
+        run(before, &scope);
+        let approved = crate::speech::load(&p.workspace, &pid).unwrap();
+        let b = &approved.chapters[0].blocks[0];
+        run(b, &Scope { force: true, ..Default::default() });
+        assert_eq!(calls.get(), 0);
+        run(b, &scope);
+        assert_eq!(calls.get(), 1);
+    }
 }
 
 #[cfg(test)]
