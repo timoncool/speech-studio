@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use axum::http::Method;
 use serde_json::{json, Value};
 
-use super::{body_without, get, object, pid, post, project_only, project_path, segment, send, text, Call, Payload, Tool};
+use super::{body_without, get, object, pid, post, project_only, project_path, query, segment, send, text, Call, Payload, Tool};
 
 fn listen_pid() -> Value {
     json!({ "type": "string", "description": "recording id (listen_create_from_file, projects_list with kind listening)" })
@@ -25,6 +25,120 @@ fn local_file(args: &Value, name: &str) -> Result<PathBuf, String> {
         return Err(format!("{} is not a file on this computer.", path.display()));
     }
     Ok(path)
+}
+
+const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+
+fn dictionary_number(args: &Value, name: &str, minimum: u64) -> Result<Option<u64>, String> {
+    let Some(value) = args.get(name) else { return Ok(None) };
+    value.as_u64()
+        .filter(|number| (minimum..=MAX_SAFE_INTEGER).contains(number))
+        .map(Some)
+        .ok_or_else(|| format!("'{name}' must be an integer from {minimum} to {MAX_SAFE_INTEGER}"))
+}
+
+pub(super) enum Dictionary {
+    Global,
+    Project,
+}
+
+impl Dictionary {
+    fn path(&self, args: &Value) -> Result<String, String> {
+        match self {
+            Self::Global => Ok("/dictionary".into()),
+            Self::Project => project_path(args, "/dictionary"),
+        }
+    }
+
+    fn revision_schema(&self) -> Value {
+        match self {
+            Self::Global => json!({
+                "type": "string", "minLength": 1,
+                "description": "Global dictionary snapshot (64 lowercase SHA-256 hex digits). Pass the first page's rev on subsequent pages and replacement; a mismatch returns 409 dictionary_changed."
+            }),
+            Self::Project => json!({
+                "type": "integer", "minimum": 0, "maximum": MAX_SAFE_INTEGER,
+                "description": "Project revision. Pass the first page's rev on subsequent pages and replacement; a mismatch returns 409 project_changed."
+            }),
+        }
+    }
+
+    pub(super) fn get_schema(&self) -> Value {
+        let mut properties = json!({
+            "from": { "type": "integer", "minimum": 0, "maximum": MAX_SAFE_INTEGER, "default": 0,
+                "description": "Entry index, starting at 0. Use next from the previous page; at the end next equals total." },
+            "limit": { "type": "integer", "minimum": 1, "maximum": MAX_SAFE_INTEGER,
+                "description": "Maximum entries per page. Pretty JSON targets 40000 bytes and never exceeds 60000." },
+            "offset": { "type": "integer", "minimum": 0, "maximum": MAX_SAFE_INTEGER,
+                "description": "Byte offset within one oversized entry, not an entry index. For a non-null chunk.next_offset, repeat from=chunk.index with that offset and the same rev (required for nonzero offset). Decode each chunk.data_base64 (standard Base64) and join the bytes up to chunk.total_bytes before parsing compact UTF-8 JSON. When next_offset is null, next advances by one; omit offset for the next entry." },
+            "rev": self.revision_schema()
+        });
+        match self {
+            Self::Global => object(properties, &[]),
+            Self::Project => {
+                properties["pid"] = pid();
+                object(properties, &["pid"])
+            }
+        }
+    }
+
+    pub(super) fn set_schema(&self) -> Value {
+        let mut properties = json!({
+            "entries": { "type": "array", "items": { "type": "object" },
+                "description": "All entries in order. An explicit empty array clears the dictionary." },
+            "rev": self.revision_schema()
+        });
+        match self {
+            Self::Global => object(properties, &["entries"]),
+            Self::Project => {
+                properties["pid"] = pid();
+                object(properties, &["pid", "entries"])
+            }
+        }
+    }
+
+    fn revision(&self, args: &Value) -> Result<Option<String>, String> {
+        match self {
+            Self::Global => match args.get("rev") {
+                None => Ok(None),
+                Some(Value::String(token)) if !token.trim().is_empty() => Ok(Some(token.clone())),
+                Some(_) => Err("'rev' must be a non-empty string".into()),
+            },
+            Self::Project => Ok(dictionary_number(args, "rev", 0)?.map(|rev| rev.to_string())),
+        }
+    }
+
+    pub(super) fn get(&self, args: &Value) -> Result<Call, String> {
+        if !args.is_object() {
+            return Err("Dictionary arguments must be an object".into());
+        }
+        let path = self.path(args)?;
+        let from = dictionary_number(args, "from", 0)?.unwrap_or(0);
+        let limit = dictionary_number(args, "limit", 1)?;
+        let offset = dictionary_number(args, "offset", 0)?;
+        let rev = self.revision(args)?;
+        if offset.is_some_and(|bytes| bytes != 0) && rev.is_none() {
+            return Err("A nonzero 'offset' requires 'rev'".into());
+        }
+        let page = query(&[
+            ("from", Some(from.to_string())),
+            ("limit", limit.map(|count| count.to_string())),
+            ("offset", offset.map(|bytes| bytes.to_string())),
+            ("rev", rev),
+        ]);
+        get(format!("{path}{page}"))
+    }
+
+    pub(super) fn set(&self, args: &Value) -> Result<Call, String> {
+        let path = self.path(args)?;
+        if args.get("base_rev").is_some() {
+            return Err("Use 'rev', not 'base_rev', to replace a dictionary".into());
+        }
+        let entries = args.get("entries").and_then(Value::as_array)
+            .ok_or("'entries' is required and must be an array")?;
+        let snapshot = query(&[("rev", self.revision(args)?)]);
+        send(Method::PUT, format!("{path}{snapshot}"), json!({ "entries": entries }))
+    }
 }
 
 pub(super) fn tools() -> Vec<Tool> {
@@ -195,19 +309,19 @@ pub(super) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "dictionary_get",
-            description: "The global pronunciation dictionary: entries (word, regex or phonemes) with what to find, what to say and where they apply. A large dictionary comes in pages: total is how many entries there are, next where the following page starts (from) and more whether there is one - read every page before saving, since dictionary_set replaces the whole list.",
-            schema: || object(json!({ "from": { "type": "integer", "minimum": 0, "description": "the entry to start the page at: next of the previous page, 0 for the first" }, "limit": { "type": "integer", "minimum": 1, "description": "how many entries the page takes at most (it also stops at about 40 KB)" } }), &[]),
-            call: |_| get("/dictionary".into()),
+            description: "The global pronunciation dictionary: entries (word, regex or phonemes), total, next, more and rev. While more is true, pass from=next and the first rev. An oversized entry returns empty entries and a chunk instead: follow offset as described below. Read all pages before dictionary_set replaces the whole list.",
+            schema: || Dictionary::Global.get_schema(),
+            call: |args| Dictionary::Global.get(args),
         },
         Tool {
             name: "dictionary_set",
             description: "Save the global pronunciation dictionary whole (every page of dictionary_get, as it gives them; each finds `find` and says `say`, kind word, regex or phonemes, with whole_word, case_sensitive, lang, voice, engine, enabled and review: approved when checked by ear, fix, or empty). A project's own entries are read and saved with project_dictionary_get and project_dictionary_set.",
-            schema: || object(json!({ "entries": { "type": "array", "items": { "type": "object" } } }), &["entries"]),
-            call: |args| send(Method::PUT, "/dictionary".into(), json!({ "entries": args.get("entries").cloned().unwrap_or(Value::Array(Vec::new())) })),
+            schema: || Dictionary::Global.set_schema(),
+            call: |args| Dictionary::Global.set(args),
         },
         Tool {
             name: "dictionary_import",
-            description: "Import a Balabolka dictionary file of this computer (.dic, .rex or .bxd) into the global dictionary.",
+            description: "Read a local Balabolka dictionary file (.dic, .rex or .bxd): parse only. Returns entries without saving or changing any dictionary.",
             schema: || object(json!({ "path": { "type": "string" } }), &["path"]),
             call: |args| {
                 let path = local_file(args, "path")?;
@@ -331,4 +445,161 @@ pub(super) fn tools() -> Vec<Tool> {
             call: |args| post(listen_path(args, "/voices")?, body_without(args, &["pid"])),
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tool(name: &str) -> &'static Tool {
+        super::super::tools().iter().find(|tool| tool.name == name).unwrap()
+    }
+
+    #[test]
+    fn dictionary_schemas_describe_pages_and_whole_replacements() {
+        for (prefix, get_required, set_required) in [
+            ("", json!([]), json!(["entries"])),
+            ("project_", json!(["pid"]), json!(["pid", "entries"])),
+        ] {
+            let get = (tool(&format!("{prefix}dictionary_get")).schema)();
+            let set = (tool(&format!("{prefix}dictionary_set")).schema)();
+            assert_eq!(get["required"], get_required);
+            assert_eq!(set["required"], set_required);
+            assert_eq!(get["properties"]["from"]["default"], 0);
+            for (name, minimum) in [("from", 0), ("limit", 1), ("offset", 0)] {
+                let field = &get["properties"][name];
+                assert_eq!(field["type"], "integer");
+                assert_eq!(field["minimum"], minimum);
+                assert_eq!(field["maximum"], 9_007_199_254_740_991u64);
+                assert!(!field["description"].as_str().unwrap().is_empty());
+                assert!(set["properties"].get(name).is_none());
+            }
+            assert_eq!(set["properties"]["entries"]["type"], "array");
+            assert_eq!(set["properties"]["entries"]["items"]["type"], "object");
+            let rev = &get["properties"]["rev"];
+            assert_eq!(set["properties"]["rev"], *rev);
+            if prefix.is_empty() {
+                assert_eq!(rev["type"], "string");
+                assert_eq!(rev["minLength"], 1);
+            } else {
+                assert_eq!(rev["type"], "integer");
+                assert_eq!(rev["minimum"], 0);
+                assert_eq!(rev["maximum"], 9_007_199_254_740_991u64);
+            }
+        }
+    }
+
+    #[test]
+    fn dictionary_get_requests_the_first_page_and_follows_entry_and_byte_cursors() {
+        let get = tool("dictionary_get").call;
+        let rev = "ab".repeat(32);
+        for (args, expected) in [
+            (json!({}), "/dictionary?from=0".to_string()),
+            (json!({"from": 0, "limit": 1, "offset": 0}), "/dictionary?from=0&limit=1&offset=0".into()),
+            (json!({"from": 3, "rev": rev}), format!("/dictionary?from=3&rev={rev}")),
+            (json!({"from": 3, "limit": 2, "offset": 28000, "rev": rev}),
+                format!("/dictionary?from=3&limit=2&offset=28000&rev={rev}")),
+            (json!({"from": 4, "rev": rev}), format!("/dictionary?from=4&rev={rev}")),
+            (json!({"rev": " x1&limit=2?#% "}), "/dictionary?from=0&rev=%20x1%26limit%3D2%3F%23%25%20".into()),
+        ] {
+            let call = get(&args).unwrap();
+            assert_eq!(call.method, Method::GET);
+            assert_eq!(call.path, expected);
+            assert!(matches!(call.payload, Payload::None));
+        }
+    }
+
+    #[test]
+    fn dictionary_pages_reject_invalid_numbers_and_unpinned_offsets() {
+        for (name, mut args) in [
+            ("dictionary_get", json!({})),
+            ("project_dictionary_get", json!({"pid": "p"})),
+        ] {
+            let get = tool(name).call;
+            assert!(get(&json!([])).is_err());
+            args["offset"] = json!(1);
+            assert!(get(&args).is_err());
+            args["rev"] = if name == "dictionary_get" { json!("x1") } else { json!(0) };
+            for key in ["from", "limit", "offset"] {
+                for invalid in [json!(null), json!(-1), json!(1.5), json!("1"), json!(false),
+                    json!([]), json!({}), json!(9_007_199_254_740_992u64)] {
+                    args[key] = invalid;
+                    assert!(get(&args).is_err(), "{name}: {args}");
+                }
+                args[key] = json!(9_007_199_254_740_991u64);
+                assert!(get(&args).unwrap().path.contains(&format!("{key}=9007199254740991")));
+            }
+            args["limit"] = json!(0);
+            assert!(get(&args).is_err());
+        }
+    }
+
+    #[test]
+    fn dictionary_replacements_require_explicit_arrays_and_reject_base_rev() {
+        for (name, mut args, path) in [
+            ("dictionary_set", json!({}), "/dictionary"),
+            ("project_dictionary_set", json!({"pid": "p"}), "/projects/p/dictionary"),
+        ] {
+            let set = tool(name).call;
+            assert!(set(&args).is_err());
+            for invalid in [json!(null), json!({}), json!("[]"), json!(0), json!(false)] {
+                args["entries"] = invalid;
+                assert!(set(&args).is_err(), "{name}: {args}");
+            }
+            args["entries"] = json!([]);
+            let call = set(&args).unwrap();
+            assert_eq!(call.method, Method::PUT);
+            assert_eq!(call.path, path);
+            let Payload::Json(body) = call.payload else { panic!("expected JSON") };
+            assert_eq!(body, json!({"entries": []}));
+            args["base_rev"] = json!(0);
+            assert!(set(&args).is_err());
+        }
+    }
+
+    #[test]
+    fn dictionary_replacements_preserve_complete_rules_without_paging_the_body() {
+        for (name, mut args, path) in [
+            ("dictionary_set", json!({"rev": " x1&rev=other?#% "}), "/dictionary?rev=%20x1%26rev%3Dother%3F%23%25%20"),
+            ("project_dictionary_set", json!({"pid": "a/b", "rev": 0}), "/projects/a%2Fb/dictionary?rev=0"),
+        ] {
+            for phrase in ["ёж".to_string(), "ёж".repeat(20_000)] {
+                let entries = json!([{
+                    "find": "Ёж", "say": phrase, "kind": "word", "whole_word": true,
+                    "case_sensitive": false, "lang": "ru", "voice": "Анна", "engine": "higgs",
+                    "enabled": false, "review": "approved"
+                }, {"find": "猫", "say": "кот"}]);
+                args["entries"] = entries.clone();
+                let call = (tool(name).call)(&args).unwrap();
+                assert_eq!(call.method, Method::PUT);
+                assert_eq!(call.path, path);
+                let Payload::Json(body) = call.payload else { panic!("expected JSON") };
+                assert_eq!(body, json!({"entries": entries}));
+            }
+        }
+    }
+
+    #[test]
+    fn dictionary_get_and_set_never_drop_an_invalid_revision() {
+        for rev in [json!(null), json!(""), json!("  "), json!(0), json!(true), json!([]), json!({})] {
+            assert!((tool("dictionary_get").call)(&json!({"rev": rev})).is_err());
+            assert!((tool("dictionary_set").call)(&json!({"rev": rev, "entries": []})).is_err());
+        }
+    }
+
+    #[test]
+    fn dictionary_import_is_parse_only() {
+        let import = tool("dictionary_import");
+        assert!(import.description.contains("parse only"));
+        assert_eq!((import.schema)()["required"], json!(["path"]));
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("sample.dic");
+        std::fs::write(&path, b"").unwrap();
+        let call = (import.call)(&json!({"path": path})).unwrap();
+        assert_eq!(call.method, Method::POST);
+        assert_eq!(call.path, "/dictionary/import");
+        let Payload::Form { fields, files } = call.payload else { panic!("expected file upload") };
+        assert!(fields.is_empty());
+        assert_eq!(files, vec![("file".to_string(), path, "sample.dic".to_string())]);
+    }
 }

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use axum::http::Method;
 use serde_json::{json, Value};
 
+use super::speech_tools::Dictionary;
 use super::{body_without, composite, file_name, get, given, id_only, nothing, object, pid, post, project_only, project_path, query, segment, send, text, Call, Payload, Tool};
 
 /// A file on this computer an agent names, checked before it is sent.
@@ -191,15 +192,15 @@ pub(super) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "project_dictionary_get",
-            description: "The pronunciation dictionary of one project: its own entries in the order they apply, before the studio's global dictionary (dictionary_get). Each entry has find, say, kind (word, regex or phonemes), whole_word, case_sensitive, lang, voice, engine, enabled and review. A large dictionary comes in pages: total is how many entries there are, next where the following page starts (from) and more whether there is one - read every page before saving, since project_dictionary_set replaces the whole list.",
-            schema: || object(json!({ "pid": pid(), "from": { "type": "integer", "minimum": 0, "description": "the entry to start the page at: next of the previous page, 0 for the first" }, "limit": { "type": "integer", "minimum": 1, "description": "how many entries the page takes at most (it also stops at about 40 KB)" } }), &["pid"]),
-            call: |args| get(project_path(args, "/dictionary")?),
+            description: "The project's pronunciation entries in order, applied before the global dictionary (dictionary_get): find, say, kind (word, regex or phonemes), whole_word, case_sensitive, lang, voice, engine, enabled and review. Each page has entries, total, next, more and rev. While more is true, pass from=next and the first rev. An oversized entry returns empty entries and a chunk instead: follow offset as described below. Read all pages before project_dictionary_set replaces the whole list.",
+            schema: || Dictionary::Project.get_schema(),
+            call: |args| Dictionary::Project.get(args),
         },
         Tool {
             name: "project_dictionary_set",
             description: "Save a project's own pronunciation dictionary whole (every page of project_dictionary_get, as it gives them; the studio's global dictionary is dictionary_set). The window reads a project without its dictionary, so rules of a project are changed with this tool, not with project_update.",
-            schema: || object(json!({ "pid": pid(), "entries": { "type": "array", "items": { "type": "object" } } }), &["pid", "entries"]),
-            call: |args| send(Method::PUT, project_path(args, "/dictionary")?, json!({ "entries": args.get("entries").cloned().unwrap_or(Value::Array(Vec::new())) })),
+            schema: || Dictionary::Project.set_schema(),
+            call: |args| Dictionary::Project.set(args),
         },
         Tool {
             name: "dictionary_try",
@@ -848,6 +849,51 @@ pub(super) async fn live_files(read: Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_dictionary_pages_keep_the_escaped_pid_and_zero_revision_across_chunks() {
+        let tools = tools();
+        let get = tools.iter().find(|tool| tool.name == "project_dictionary_get").unwrap();
+        let schema = (get.schema)();
+        assert_eq!(schema["required"], json!(["pid"]));
+        assert_eq!(schema["properties"]["pid"]["type"], "string");
+        assert!((get.call)(&json!({})).is_err());
+        for (args, query) in [
+            (json!({"pid": "p/a?"}), "from=0"),
+            (json!({"pid": "p/a?", "offset": 0}), "from=0&offset=0"),
+            (json!({"pid": "p/a?", "from": 7, "limit": 1, "rev": 0}), "from=7&limit=1&rev=0"),
+            (json!({"pid": "p/a?", "from": 7, "limit": 1, "offset": 28000, "rev": 0}),
+                "from=7&limit=1&offset=28000&rev=0"),
+            (json!({"pid": "p/a?", "from": 8, "rev": 0}), "from=8&rev=0"),
+        ] {
+            let call = (get.call)(&args).unwrap();
+            assert_eq!(call.method, Method::GET);
+            assert_eq!(call.path, format!("/projects/p%2Fa%3F/dictionary?{query}"));
+            assert!(matches!(call.payload, Payload::None));
+        }
+    }
+
+    #[test]
+    fn project_dictionary_revision_is_a_safe_integer_on_read_and_replacement() {
+        let tools = tools();
+        let get = tools.iter().find(|tool| tool.name == "project_dictionary_get").unwrap();
+        let set = tools.iter().find(|tool| tool.name == "project_dictionary_set").unwrap();
+        assert_eq!((set.schema)()["required"], json!(["pid", "entries"]));
+        assert!((set.call)(&json!({"entries": []})).is_err());
+        for rev in [json!(null), json!("0"), json!(false), json!(-1), json!(0.5),
+            json!([]), json!({}), json!(9_007_199_254_740_992u64)] {
+            assert!((get.call)(&json!({"pid": "p", "rev": rev})).is_err(), "{rev}");
+            assert!((set.call)(&json!({"pid": "p", "rev": rev, "entries": []})).is_err(), "{rev}");
+        }
+        let mut args = json!({"pid": "p", "rev": 9_007_199_254_740_991u64});
+        assert_eq!((get.call)(&args).unwrap().path, "/projects/p/dictionary?from=0&rev=9007199254740991");
+        args["entries"] = json!([]);
+        let call = (set.call)(&args).unwrap();
+        assert_eq!(call.method, Method::PUT);
+        assert_eq!(call.path, "/projects/p/dictionary?rev=9007199254740991");
+        let Payload::Json(body) = call.payload else { panic!("expected JSON") };
+        assert_eq!(body, json!({"entries": []}));
+    }
 
     fn fragment() -> &'static Tool {
         super::super::tools().iter().find(|tool| tool.name == "project_block_fragment").unwrap()

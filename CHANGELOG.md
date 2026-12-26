@@ -17,6 +17,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Book projects.** Reordering chapters retains their own recordings and approvals, even when two chapters contain the same paragraph.
+- **Dictionary tools.** Agents can read long dictionaries in pages. A replacement request that omits its list of rules is rejected rather than emptying the dictionary.
 - **Windows transcription.** Installing the current engine archive retires an older standalone DLL and its receipt only when both match a known release. Unidentified files stay in place.
 - **Live playback.** Stopping a project no longer cuts off queued speech from another project. When a revised audio stream marks a retry, playback skips samples you have already heard.
 - **Listening.** Speech recognition and speaker detection take turns when they use the same audio server. Stopping a waiting job no longer unloads a model on another device.
