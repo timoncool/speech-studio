@@ -85,6 +85,10 @@ pub(crate) fn project_revision_at(dir: &std::path::Path) -> Result<u64, String> 
     revisions::revision_at(dir)
 }
 
+pub(crate) fn with_exact_project_revision<T>(expected: u64, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    context::RequestContext::with_exact_revision(expected, work)
+}
+
 pub(crate) use localize::Localize;
 
 pub(crate) use timings::{arrived, note, recent_timings, since_arrival};

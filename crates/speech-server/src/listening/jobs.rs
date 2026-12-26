@@ -411,7 +411,7 @@ fn recognise(p: &ListenPaths, engine: &Engine, wav: &Path, work: &Path, s: &lp::
 /// Распознать запись проекта заново (прежний транскрипт заменяется; имена спикеров по ключам сохраняются).
 pub fn transcribe(p: &ListenPaths, pid: &str, progress: &dyn Fn(Value)) -> Result<Value, String> {
     crate::engines::tts_host::make_room(&p.models_root);
-    let mut project = crate::listening::load(&p.workspace, pid)?;
+    let (mut project, revision) = super::storage::snapshot(&p.workspace, pid)?;
     let src = crate::listening::source_path(&p.workspace, pid, &project)?;
     let mut s = project.settings.clone();
     let mut engine = ready_engine(p, &project, &s.lang, progress)?;
@@ -513,9 +513,11 @@ pub fn transcribe(p: &ListenPaths, pid: &str, progress: &dyn Fn(Value)) -> Resul
     project.made = Some(Made { by, at: crate::platform::time::unix_seconds(), lang: s.lang.clone(), separated: clean.is_some(), hidden });
     let count = lines.len();
     project.lines = lines;
-    crate::listening::save(&p.workspace, pid, &project)?;
+    let speaker_count = project.speakers.len();
+    crate::jobs::check_cancelled()?;
+    super::storage::commit_recognition(&p.workspace, pid, revision, project)?;
     step(progress, t!("listen-step-done", lines = count as i64), 100);
-    Ok(json!({ "pid": pid, "lines": count, "speakers": project.speakers.len(), "hidden": hidden }))
+    Ok(json!({ "pid": pid, "lines": count, "speakers": speaker_count, "hidden": hidden }))
 }
 
 /// Монтаж по тексту: запись без отмеченных слов — новый проект Listening с FLAC-записью и теми же строками на
@@ -663,9 +665,13 @@ pub fn align_to_text(project: &ListenProject, reference: &str) -> Vec<Line> {
 
 pub fn check_reference(project: &ListenProject, reference: &str) -> Result<Value, String> {
     let heard = dub_asr::join_text(project.shown().map(|l| l.text.as_str()));
-    let (reference, heard) = crate::audio::qc::said_alike(reference, &heard, &crate::text::prep::block_lang(reference, &project.settings.lang))?;
-    let e = crate::audio::qc::normalize(&reference);
-    let h = crate::audio::qc::normalize(&heard);
+    let language = project.made.as_ref().map(|made| made.lang.as_str())
+        .filter(|lang| !matches!(*lang, "" | "auto"))
+        .unwrap_or(&project.settings.lang);
+    let lang = crate::text::prep::block_lang(reference, language);
+    let (reference, heard) = crate::audio::qc::said_alike(reference, &heard, &lang)?;
+    let e = crate::audio::qc::normalize_in(&reference, &lang);
+    let h = crate::audio::qc::normalize_in(&heard, &lang);
     let ops = crate::audio::qc::word_diff(&e, &h);
     let errors = ops.iter().filter(|o| o.op != "same").count();
     let wer = if e.is_empty() { if h.is_empty() { 0.0 } else { 1.0 } } else { errors as f64 / e.len() as f64 };
@@ -678,6 +684,47 @@ mod tests {
     use crate::engines::asr::test_recognition;
     use std::sync::mpsc::{channel, RecvTimeoutError};
     use std::time::Duration;
+
+    #[test]
+    fn reference_uses_one_language_for_numbers_accents_and_visible_lines() {
+        let mut project = ListenProject::default();
+        project.lines = vec![
+            Line { text: "три елки".into(), ..Default::default() },
+            Line { text: "hidden".into(), hidden: true, ..Default::default() },
+        ];
+        project.made = Some(Made { lang: "auto".into(), ..Default::default() });
+        for lang in ["auto", "", "ru"] {
+            project.settings.lang = lang.into();
+            let report = check_reference(&project, "3 ё\u{301}лки").unwrap();
+            assert_eq!(report["words"], 2);
+            assert_eq!(report["wer"], 0.0);
+            let ops = report["ops"].as_array().unwrap();
+            assert_eq!(ops.len(), 2);
+            assert!(ops.iter().all(|op| op["op"] == "same"));
+        }
+        project.settings.lang = "zh".into();
+        project.lines[0].text = "你好".into();
+        let report = check_reference(&project, "你们").unwrap();
+        assert_eq!(report["words"], 2);
+        assert_eq!(report["wer"], 0.5);
+        assert_eq!(report["ops"][0]["op"], "same");
+        assert_eq!(report["ops"][1]["op"], "substituted");
+        assert_eq!(check_reference(&project, "").unwrap()["wer"], 1.0);
+        project.lines[0].hidden = true;
+        assert_eq!(check_reference(&project, "").unwrap(), json!({"words":0,"wer":0.0,"ops":[]}));
+    }
+
+    #[test]
+    fn reference_keeps_vietnamese_lexical_acute_despite_russian_settings() {
+        let mut project = ListenProject::default();
+        project.settings.lang = "ru".into();
+        project.made = Some(Made { lang: "vi".into(), ..Default::default() });
+        project.lines.push(Line { text: "ban".into(), ..Default::default() });
+        let report = check_reference(&project, "ba\u{301}n").unwrap();
+        assert_eq!(report["wer"], 1.0);
+        assert_eq!(report["words"], 1);
+        assert_eq!(report["ops"][0]["expected"], "ba\u{301}n");
+    }
 
     #[test]
     fn two_recognitions_share_the_diarization_gate_but_not_another_backend() {

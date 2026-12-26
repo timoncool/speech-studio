@@ -132,6 +132,8 @@ pub struct ListenProject {
     /// Эталонный текст для проверки озвучки.
     pub reference: String,
     pub made: Option<Made>,
+    #[serde(default)]
+    pub recognition_generation: u64,
     /// Ключ инструмента агента «одним вызовом» (файл и его размер и время): повторный вызов находит этот проект.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub key: String,
@@ -142,7 +144,15 @@ impl ListenProject {
         ListenProject { kind: KIND.into(), version: 1, name: name.to_string(), created: crate::platform::time::unix_seconds(), source: source.to_string(), origin: origin.to_string(), ..Default::default() }
     }
 
+    pub(super) fn validate_generation(&self) -> Result<(), String> {
+        if self.recognition_generation > 9_007_199_254_740_991 {
+            return Err("recognition_generation exceeds 9007199254740991".into());
+        }
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_generation()?;
         let (s, v) = (&self.settings, &self.settings.vad);
         if !(0.05..=0.95).contains(&v.threshold) || !(0.0..=0.5).contains(&v.hysteresis) {
             return Err(format!("speech threshold {} and hysteresis {} must be within 0.05..0.95 and 0..0.5", v.threshold, v.hysteresis));
