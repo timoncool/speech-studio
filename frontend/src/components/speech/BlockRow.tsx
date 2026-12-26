@@ -2,7 +2,7 @@ import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } fro
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { ArrowDown, ArrowUp, AudioLines, ChevronDown, Combine, Eye, EyeOff, GripVertical, Loader2, Pause, Pin, Play, Plus, RefreshCw, Scale, Scissors, SlidersHorizontal, SpellCheck, Square, Trash2, X } from "lucide-react";
-import { activeTake, cueTime, MARKERS, speechApi, VOICE_FX, withCase, type Block, type BlockState, type Chapter, type Marker, type QcCheck, type SpeechParams, type StressWord, type Take } from "../../lib/speech";
+import { activeTake, cueTime, MARKERS, speechApi, withCase, type Block, type BlockState, type Chapter, type Marker, type QcCheck, type SpeechParams, type StressWord, type Take } from "../../lib/speech";
 import { api } from "../../lib/api";
 import { chapterVoiceOf, setChapterVoice } from "../../lib/blockEdits";
 import type { EditorModel } from "./ProjectEditor";
@@ -16,7 +16,7 @@ import type { VariantChoices } from "./VoiceVariants";
 import OwnParams from "./OwnParams";
 import { LANG_CHOICES } from "./langs";
 import EngineSelect from "./EngineSelect";
-import TagPalette, { type TagPlace } from "./TagPalette";
+import DeliveryDialog from "./DeliveryDialog";
 import { useEngines } from "../../lib/engines";
 import PrepareView from "./PrepareView";
 import RefTrim from "../voices/RefTrim";
@@ -176,7 +176,7 @@ function useSpokenWord(audio: React.RefObject<HTMLAudioElement | null> | undefin
   return active && audio && times.length ? word : null;
 }
 
-function AutoText({ value, onCommit, label, inputRef, stale, locked, reading, found, foundHere }: { value: string; onCommit: (v: string) => void; label: string; inputRef: React.RefObject<HTMLTextAreaElement | null>; stale: boolean; locked: boolean; reading: [number, number] | null; found: RegExp | null; foundHere: boolean }) {
+function AutoText({ value, onCommit, label, inputRef, stale, locked, reading, found, foundHere, editingDelivery }: { value: string; onCommit: (v: string) => void; label: string; inputRef: React.RefObject<HTMLTextAreaElement | null>; stale: boolean; locked: boolean; reading: [number, number] | null; found: RegExp | null; foundHere: boolean; editingDelivery: boolean }) {
   const [draft, setDraft] = useState(value);
   const [seen, setSeen] = useState(value);
   if (value !== seen) { setSeen(value); setDraft(value); }
@@ -195,10 +195,10 @@ function AutoText({ value, onCommit, label, inputRef, stale, locked, reading, fo
   const commit = useRef(onCommit);
   useEffect(() => { commit.current = onCommit; });
   useEffect(() => {
-    if (draft === value) return;
+    if (draft === value || editingDelivery || locked) return;
     const timer = window.setTimeout(() => commit.current(draft), 700);
     return () => window.clearTimeout(timer);
-  }, [draft, value]);
+  }, [draft, value, editingDelivery, locked]);
   const marks = useMemo(() => [
     ...cues(draft),
     ...(reading && draft === value ? [{ kind: "read" as const, from: reading[0], to: reading[1] }] : []),
@@ -206,7 +206,7 @@ function AutoText({ value, onCommit, label, inputRef, stale, locked, reading, fo
   ], [draft, value, reading, found]);
   const area = (
     <textarea ref={inputRef} value={draft} rows={1} aria-label={label} spellCheck readOnly={locked}
-      onChange={(e) => setDraft(e.target.value)} onBlur={(e) => { const typed = e.currentTarget.value; if (typed !== value) onCommit(typed); }}
+      onChange={(e) => setDraft(e.target.value)} onBlur={() => { if (!editingDelivery && !locked && draft !== value) onCommit(draft); }}
       className={`relative block w-full resize-none overflow-hidden bg-transparent text-[14px] leading-relaxed focus:outline-none placeholder:text-[var(--color-muted)] ${stale ? "underline decoration-dotted decoration-[var(--color-warn)] underline-offset-4" : ""}`} />
   );
   return (
@@ -268,13 +268,6 @@ function RetakeNote({ take, busy, onRun }: { take: Take; busy: boolean; onRun: (
       {take.direction.trim() && <span className="mt-0.5 block italic">{t("speech.retakeChain", { n: take.n, text: take.direction })}</span>}
     </div>
   );
-}
-
-/** Where the sentence holding `cursor` starts: after the last sentence end or line break before it, its tags kept. */
-function sentenceStart(value: string, cursor: number): number {
-  let start = 0;
-  for (const m of value.slice(0, cursor).matchAll(/[.!?…]+["»”)]*\s+|\n+/g)) start = (m.index ?? 0) + m[0].length;
-  return start;
 }
 
 export default function BlockRow({ pid, engine, projectEngine, projectLang, speakerEngine, voice, block, index, state, fit, rendering, playing, playingTake, playhead, simple, variants, inheritedParams, tint, stressing, doubts, selected, selecting, open, side, a, found = null, foundHere = false }: {
@@ -341,28 +334,9 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
   const take = activeTake(block);
   const sounding = (playingTake != null ? block.takes.find((tk) => tk.n === playingTake) : null) ?? take;
   const reading = useSpokenWord(playhead, block.text, sounding, playing);
-  const insertTag = (tag: string, place: TagPlace) => {
-    const el = text.current;
-    const value = el?.value ?? block.text;
-    const cursor = el?.selectionStart ?? value.length;
-    const at = place === "sentence" ? sentenceStart(value, cursor) : cursor;
-    const before = value.slice(0, at);
-    const after = value.slice(at).trimStart();
-    const gap = before && !/\s$/.test(before) ? " " : "";
-    a.setText(place === "inline" ? `${before}${gap}${tag} ${after}`.trimEnd() : `${before}${gap}${tag}${after}`);
-  };
-  const wrapTag = (open: string, close: string) => {
-    const el = text.current;
-    const value = el?.value ?? block.text;
-    const from = el?.selectionStart ?? value.length;
-    const to = el?.selectionEnd ?? from;
-    a.setText(`${value.slice(0, from)}${open}${value.slice(from, to)}${close}${value.slice(to)}`);
-  };
-  const rateTag = (tag: string) => {
-    const el = text.current;
-    if (el && el.selectionEnd > el.selectionStart && tag !== "[rate:1]") wrapTag(tag, "[rate:1]");
-    else insertTag(tag, "inline");
-  };
+  const [delivery, setDelivery] = useState<{ value: string; from: number; to: number } | null>(null);
+  const opener = useRef<HTMLButtonElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
   const caps = useEngines()?.find((e) => e.id === engine);
   const lang = block.lang || projectLang;
   const shown: BlockState | "rendering" = rendering ? "rendering" : state;
@@ -408,19 +382,14 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
             {LANG_CHOICES.map((l) => <option key={l} value={l}>{l === "auto" ? t("speech.langAuto") : l.toUpperCase()}</option>)}
           </select>
         </label>
-        <label className="text-[11px] text-[var(--color-muted)]">{t("speech.voiceFx")} <Hint text={t("hint.voiceFx")} />
-          <select value={block.fx ?? ""} onChange={(e) => a.patch({ fx: e.target.value })} aria-label={t("speech.voiceFx")}
-            className="mt-1 w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]">
-            <option value="">{t("speech.voiceFxAsSpeaker")}</option>
-            <option value="none">{t("speech.voiceFx_none")}</option>
-            {VOICE_FX.map((f) => <option key={f} value={f}>{t(`speech.voiceFx_${f}`)}</option>)}
-          </select>
-        </label>
-        <label className="text-[11px] text-[var(--color-muted)]">{t("speech.pauseAfter")} <Hint text={t("hint.pauseAfter")} />
-          <input type="number" step={50} min={-2000} max={10000} value={block.pause_ms ?? ""} placeholder={t("speech.pauseAuto")}
-            onChange={(e) => a.patch({ pause_ms: e.target.value === "" ? null : Math.max(-2000, Math.min(10000, Number(e.target.value))) })}
-            className="mt-1 w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px] mono" />
-        </label>
+        <button type="button" ref={opener} aria-haspopup="dialog" disabled={block.review === "approved"}
+          onMouseDown={e => e.preventDefault()} onClick={() => {
+            const area = text.current!;
+            setDelivery({ value: area.value, from: area.selectionStart, to: area.selectionEnd });
+          }}
+          className="rounded-md border border-[var(--color-border)] px-2 py-1 text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40">
+          {t("speech.deliveryOpen")}
+        </button>
         <label className="text-[11px] text-[var(--color-muted)]">{t("speech.takes")} <Hint text={t("hint.takes")} />
           <div className="mt-1 flex items-center gap-1">
             <select value={block.active ?? ""} onChange={(e) => a.patch({ active: e.target.value ? Number(e.target.value) : null })} disabled={!block.takes.length} aria-label={t("speech.takes")}
@@ -458,10 +427,8 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         </div>
       </div>}
       <label className="block text-[11px] text-[var(--color-muted)]">{t("speech.direction")} <Hint text={t("hint.direction")} />
-        <input value={block.direction} onChange={(e) => a.patch({ direction: e.target.value })} placeholder={t("speech.directionHint")}
-          className="mt-1 w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]" />
-        {caps && block.direction.trim() && !caps.direction && <span className="mt-0.5 block text-[var(--color-warn)]">{t("speech.directionIgnored", { engine: caps.name })}</span>}
-        {caps && block.direction.trim() && caps.direction && caps.direction_presets_only && voice !== null && !caps.presets.some((p) => p.id === voice) && <span className="mt-0.5 block text-[var(--color-warn)]">{t("speech.directionPresetsOnly", { engine: caps.name })}</span>}
+        <input readOnly value={block.direction} placeholder={t("speech.directionHint")}
+          className="mt-1 w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px] text-[var(--color-text)]" />
       </label>
       {caps?.direction && take && <RetakeNote take={take} busy={rendering} onRun={(note) => { a.patch({ direction: [take.direction.trim(), note].filter(Boolean).join("; ") }); a.synth(true); }} />}
       {!simple && <>
@@ -487,10 +454,6 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
       <details open={howRead} onToggle={(e) => setHowRead(e.currentTarget.open)} className="rounded-md border border-[var(--color-border)] px-2 py-1.5">
         <summary className="cursor-pointer text-[11px] text-[var(--color-muted)]">{t("speech.howRead")} <Hint text={t("hint.howRead")} /></summary>
         {howRead && <div className="mt-2"><PrepareView pid={pid} block={block.id} text={block.text} engine={engine} /></div>}
-      </details>
-      <details className="rounded-md border border-[var(--color-border)] px-2 py-1.5">
-        <summary className="cursor-pointer text-[11px] text-[var(--color-muted)]">{t("speech.tagsTitle")} <Hint text={t("hint.tags")} /></summary>
-        <div className="mt-2"><TagPalette engine={engine} onInsert={insertTag} onWrap={wrapTag} onRate={rateTag} /></div>
       </details>
       </>}
       <div className="flex flex-wrap gap-1">
@@ -532,7 +495,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         const to = e.relatedTarget;
         // Focus moving inside the portaled panel has not left this block: the panel is drawn in `side`, outside the
         // row's own subtree, so its controls are checked against the panel itself.
-        if (to instanceof Node && (e.currentTarget.contains(to) || panelRef.current?.contains(to))) return;
+        if (to instanceof Node && (e.currentTarget.contains(to) || panelRef.current?.contains(to) || dialog.current?.contains(to))) return;
         defer(block.id);
       }}
       onClick={(e) => {
@@ -605,7 +568,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
           )}
         </div>
         <div className="col-span-full @sm/row:order-last min-w-0 @xl/row:order-none @xl/row:flex-1">
-          <AutoText value={block.text} onCommit={a.setText} label={t("speech.blockText", { n: index + 1 })} inputRef={text} stale={state === "stale"} locked={block.review === "approved"} reading={reading} found={found} foundHere={foundHere} />
+          <AutoText value={block.text} onCommit={a.setText} label={t("speech.blockText", { n: index + 1 })} inputRef={text} stale={state === "stale"} locked={block.review === "approved"} reading={reading} found={found} foundHere={foundHere} editingDelivery={!!delivery} />
           <CueList text={text} value={block.text} locked={block.review === "approved"} onChange={a.setText} />
           {doubts.length > 0 && (
             <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px]">
@@ -681,6 +644,12 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
       </div>
       {open && !side && panel}
       {open && side && createPortal(panel, side)}
+      {delivery && <DeliveryDialog pid={pid} block={block} engine={engine} voice={voice} lang={lang} index={index}
+        initial={delivery} dialog={dialog} patch={a.patch} close={() => {
+          setDelivery(null);
+          if (opener.current && !opener.current.disabled) opener.current.focus();
+          else text.current?.focus();
+        }} />}
     </li>
   );
 }
