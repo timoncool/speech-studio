@@ -147,6 +147,27 @@ function stopped(player: Player) {
   expect(player.onerror).toBeNull();
 }
 
+it("drops old clips on revision change and rejects a delayed search even after switching back", async () => {
+  await render();
+  await find();
+  const player = play();
+  await render(applied);
+  stopped(player);
+  expect(container.textContent).not.toContain(clip.text);
+  const delayed = deferred<Response>();
+  request.mockReturnValueOnce(delayed.promise);
+  await click("voices.findPieces");
+  expect(button("voices.findPieces").disabled).toBe(true);
+  await render(voice);
+  await render(applied);
+  expect(button("voices.findPieces").disabled).toBe(false);
+  await find({ ...current, candidates: [{ ...clip, text: "fresh choice" }] });
+  await act(async () => delayed.resolve(Response.json(current)));
+  expect(container.textContent).toContain("fresh choice");
+  expect(container.textContent).not.toContain(clip.text);
+  expect(changed).not.toHaveBeenCalled();
+});
+
 it.each(["current", "auto", "original"])("previews only the resolved recording and its bounded clip for %s", async selection => {
   const found = selection === "current" ? current : original;
   await render(selection === "current" ? voice : { ...voice, transcript: null });

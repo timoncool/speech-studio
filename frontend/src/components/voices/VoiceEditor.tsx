@@ -95,14 +95,17 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
   const [playingPiece, setPlayingPiece] = useState<number | null>(null);
   const piecePlayer = useRef<HTMLAudioElement | null>(null);
   const preview = useRef<HTMLAudioElement>(null);
-  const stopPiece = useCallback(() => {
+  const releasePlayer = useCallback(() => {
     const player = piecePlayer.current;
     if (!player) return;
     piecePlayer.current = null;
     player.ontimeupdate = player.onended = player.onerror = null;
     player.pause();
-    if (current.current) setPlayingPiece(null);
   }, []);
+  const stopPiece = useCallback(() => {
+    releasePlayer();
+    if (current.current) setPlayingPiece(null);
+  }, [releasePlayer]);
   const clearPieces = useCallback(() => {
     search.current++;
     setSearching(false);
@@ -110,10 +113,18 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
     setPlayingPiece(null);
     setPieces(null);
   }, [stopPiece]);
-  useLayoutEffect(() => {
-    clearPieces();
-    return stopPiece;
-  }, [clearPieces, stopPiece, voice.revision, voice.audio_revision, voice.size, voice.original, voice.transcript, pieceSource]);
+  // Never render clips from the prior recording under the new selection.
+  const [pieceBase, setPieceBase] = useState({ voice, pieceSource });
+  if (!sameVersion(pieceBase.voice, voice) || pieceBase.pieceSource !== pieceSource) {
+    setPieceBase({ voice, pieceSource });
+    setSearching(false);
+    setPlayingPiece(null);
+    setPieces(null);
+  }
+  useLayoutEffect(() => () => {
+    search.current++;
+    releasePlayer();
+  }, [pieceBase, releasePlayer]);
   const close = () => {
     current.current = null;
     stopPiece();
