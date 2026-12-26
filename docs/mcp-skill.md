@@ -161,6 +161,25 @@ connected and the address to paste.
   A block's `pause_ms` is the pause after it; a negative one makes the next block interrupt. Inside a block, `[pause 500ms]` and `[rate:0.9]` work with every engine, and a pasted SSML subset turns into them (`<break>`, `<prosody rate>`, `<sub alias>`, `<say-as interpret-as="characters">`; `text_prepare` shows how). While a voicing runs:
   `project_queue`, `project_queue_remove`, `project_queue_clear`; `speech_live_watch` hears the blocks as they are
   voiced (each block's sound as a WAV file). `history_list` lists the takes voiced lately.
+  To check the montage without changing the project or calling an external service:
+  1. Run `project_director_review` with `{"pid":"book1"}` for the book. For a long or truncated report,
+     request a smaller part rather than guessing: `{"pid":"book1","chapter":"ch1"}` or
+     `{"pid":"book1","ids":["b1","b2"],"threshold_pct":15}`. Choose a chapter or unique block IDs, never both.
+     The threshold must be positive and finite (server default 20%). Check `coverage` (selected, audible,
+     measured, words, sample_rate, threshold_pct). In `blocks`, compare overall `wpm` with `active_wpm`
+     excluding long pauses. Missing measurements are not zero; read the reason. For adjacent selected blocks,
+     inspect `joins` for `gap_samples` and `cut_previous`. The audio `snapshot` is distinct from the save
+     `revision` and from each finding's `fingerprint` in `signals`.
+  2. Pass the returned snapshot and 1–16 unique join IDs in order to `project_director_previews`:
+     `{"pid":"book1","snapshot":"s1","join_ids":["j1","j2"]}`. Request each further batch separately
+     with the same snapshot. Preparing temporary WAVs uses local processing and disk space, not a project export.
+     The reply includes the snapshot and a `previews` list pairing each `join_id` with a server-issued local
+     `url` or `url:null` and `reason:"no_audio"`.
+  3. For a link ending in `/t1`, call `project_director_preview_file` with `{"pid":"book1","token":"t1"}`.
+     Use only the last opaque component issued for this project, never a generated token, path or arbitrary URL.
+     MCP saves the full WAV in `agent-files` and returns `{file,mime,bytes}`; HTTP supports Range (206/416).
+     On 400 `invalid_review`, correct the selection or arguments. On 404 `preview_missing`, request a fresh
+     preview for this project. On 409 `snapshot_changed`, review again and reconsider the joins before proceeding.
 - **Projects from files**: `project_create_from_subtitles` (SRT, VTT, ASS), `book_preview` + `book_chapter` +
   `project_create_from_book` (an audiobook of the chosen chapters; `dialogue` puts direct speech under its own speaker; `into` rebuilds a project from the edited book keeping the voiced blocks of unchanged paragraphs, `dry_run` counts first), `project_package` / `project_import_package` (one
   `.speechproj` file to move a project), `listen_to_speech` (a recording's transcript).

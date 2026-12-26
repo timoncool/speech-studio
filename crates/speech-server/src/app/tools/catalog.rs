@@ -1,5 +1,7 @@
 use super::*;
 
+mod director;
+
 pub(super) fn tools() -> &'static [Tool] {
     static TOOLS: OnceLock<Vec<Tool>> = OnceLock::new();
     TOOLS.get_or_init(|| {
@@ -568,6 +570,7 @@ pub(super) fn tools() -> &'static [Tool] {
             },
         ];
         all.extend(speech_tools::tools());
+        all.extend(director::tools());
         all.extend(atomic::tools());
         all.extend(window::tools());
         all.extend(studio_tools::tools());
@@ -581,6 +584,9 @@ pub(super) fn tools() -> &'static [Tool] {
 
 /// MCP tool annotations, from what each tool does.
 pub(crate) fn annotations(name: &str) -> Value {
+    if let Some(hints) = director::annotations(name) {
+        return hints;
+    }
     const READS: &[&str] = &[
         "_get",
         "_status",

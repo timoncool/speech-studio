@@ -1,5 +1,7 @@
 use super::*;
 
+mod director;
+
 fn private_project() -> Value {
     let nested = json!({
         "wordNotes":"PRIVATE-words","IPA":"PRIVATE-ipa","ownRef":"PRIVATE-ref",
@@ -521,6 +523,7 @@ fn samples(tool: &Tool, file: &std::path::Path) -> Vec<Value> {
             all.push(Value::Object(other));
         }
     }
+    director::extend_samples(tool, &mut all);
     all
 }
 
