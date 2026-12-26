@@ -112,7 +112,6 @@ pub(crate) fn prepare_text(p: &SpeechPaths, request: PrepareText) -> Result<Text
         project.settings.lang = lang.clone();
     }
     let block = request.block.as_ref().and_then(|id| project.blocks().find(|b| &b.id == id));
-    let voice = block.and_then(|b| project.voice_of(b));
     // The engine asked about decides whether stress reaches synthesis: the asked one, else the block's, else the project's.
     let engine = match request.engine {
         Some(engine) => {
@@ -123,7 +122,12 @@ pub(crate) fn prepare_text(p: &SpeechPaths, request: PrepareText) -> Result<Text
         }
         None => block.map(|b| project.engine_of(b).to_string()).unwrap_or_else(|| project.settings.engine.clone()),
     };
-    let entries = jobs::dictionary(p, &project);
+    let voice = if crate::engines::is_cloud(&engine) {
+        jobs::CloudVoice::resolve(p, &project, &engine)?.voice
+    } else {
+        block.and_then(|b| project.voice_of(b))
+    };
+    let entries = jobs::checked_dictionary(p, &project)?;
     // The block's language, not the project's: a Russian block in an English project gets placed stress.
     let lang = block.map_or(project.settings.lang.as_str(), |b| project.lang_of(b));
     let russian = stress::is_russian(&request.text, lang);
@@ -158,7 +162,7 @@ pub(crate) struct UnknownWords {
 
 pub(crate) fn unknown_words(p: &SpeechPaths, pid: &str) -> Result<UnknownWords, String> {
     let project = crate::speech::load(&p.workspace, pid)?;
-    let entries = jobs::dictionary(p, &project);
+    let entries = jobs::checked_dictionary(p, &project)?;
     let stresser = if stress_engine::installed(&p.repo_root) {
         Some(stress_engine::shared(&p.models_root)?)
     } else {
@@ -166,7 +170,7 @@ pub(crate) fn unknown_words(p: &SpeechPaths, pid: &str) -> Result<UnknownWords, 
     };
     let mut words: BTreeMap<String, (usize, &'static str)> = BTreeMap::new();
     for b in project.blocks().filter(|b| !b.hidden) {
-        let voice = project.voice_of(b);
+        let voice = jobs::effective_voice(p, &project, b)?;
         let prepared = prepare(
             &b.text,
             &opts(

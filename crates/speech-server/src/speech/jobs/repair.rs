@@ -33,7 +33,7 @@ pub(super) fn restore_review(block: &mut Block, before: &Block) {
 }
 
 fn repair_plan(p: &SpeechPaths, project: &SpeechProject, b: &Block, old: &Take, qc: &crate::audio::qc::Check) -> Result<(crate::speech::take_fix::Plan, Vec<String>), String> {
-    let entries = dictionary(p, project);
+    let entries = checked_dictionary(p, project)?;
     let lang = recorded_language(project, b, old);
     let engine = take_engine(project, b, old);
     let voice = (!old.voice.is_empty()).then_some(old.voice.as_str());
@@ -92,7 +92,7 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
         if speech_selection(p, &project, &[id.to_string()])?.render.is_empty() {
             return Err(t!("speech-block-silent"));
         }
-        let attempt = b.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
+        let attempt = last_attempt(b, 1)?;
         let (samples, _, take) = synth_block(p, pid, &project, b, attempt)?;
         (samples, take)
     } else {
@@ -147,7 +147,7 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
             block_key(p, fresh, &probe)?
         };
         let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
-        let n = block.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
+        let n = last_attempt(block, 1)?;
         let file = format!("{id}-{}.flac", sp::new_id());
         let path = takes_dir(p, pid).join(&file);
         write_flac(&out, &path)?;
@@ -180,14 +180,10 @@ pub struct FragmentSource {
 
 /// The voice a block's text is prepared for: a cloud engine's resolved provider voice (the one `synth_block_cloud` passes
 /// to the preparation), not the library or cast name the block keeps.
-fn effective_voice(p: &SpeechPaths, project: &SpeechProject, b: &Block) -> Result<Option<String>, String> {
-    let own = project.engine_of(b);
-    if own == "google" {
-        Ok(Some(crate::app::google::setup(&p.models_root, &project.settings.cloud_model, &project.settings.cloud_voice)?.voice))
-    } else if own == "openrouter" {
-        Ok(Some(crate::app::voice_synthesis::model_and_voice(&p.models_root, &project.settings.cloud_model, &project.settings.cloud_voice)?.1))
-    } else if crate::engines::is_cloud(own) {
-        Ok(project.settings.cloud_values.iter().find(|(k, _)| k.to_lowercase().contains("voice")).and_then(|(_, v)| v.as_str()).map(str::to_string))
+pub(super) fn effective_voice(p: &SpeechPaths, project: &SpeechProject, b: &Block) -> Result<Option<String>, String> {
+    let engine = project.engine_of(b);
+    if crate::engines::is_cloud(engine) {
+        Ok(CloudVoice::resolve(p, project, engine)?.voice)
     } else {
         Ok(project.voice_of(b))
     }
@@ -226,7 +222,7 @@ struct PreparedFragment {
 
 fn prepared_in_context(p: &SpeechPaths, project: &SpeechProject, b: &Block, old: &Take, from: usize, to: usize, new_text: &str) -> Result<PreparedFragment, String> {
     let stress = sp::stress_applies(project, b, &b.text);
-    let entries = dictionary(p, project);
+    let entries = checked_dictionary(p, project)?;
     let voice = effective_voice(p, project, b)?;
     let prepare = |text: &str| {
         preparation::prepare(text, &prep_opts(p, project, project.lang_of(b), project.engine_of(b), voice.as_deref(), &entries, stress))
@@ -321,7 +317,7 @@ impl RepairContext {
         Ok(Self {
             audio, cue, hidden: b.hidden, qc: settings.qc.clone(),
             voice: effective_voice(p, project, b)?, engine: project.engine_of(b).into(),
-            dictionary: serde_json::to_value(dictionary(p, project)).map_err(|e| e.to_string())?,
+            dictionary: serde_json::to_value(checked_dictionary(p, project)?).map_err(|e| e.to_string())?,
         })
     }
 }
@@ -435,7 +431,7 @@ fn revoice_with(
     let (edge_lead, edge_tail) = edge_pauses(&voiced_text);
     // an engine caches its speech by the text and take number: a fresh number keeps a retry from replaying the rejected
     // attempt (the take itself gets its number under the commit lock)
-    let attempt = b.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
+    let attempt = last_attempt(&b, 1)?;
     let (samples, _, voiced) = synth(&project, &one, attempt)?;
     let said = voiced.spoken_text.as_deref().filter(|s| s.chars().any(char::is_alphanumeric))
         .ok_or_else(|| t!("speech-fragment-context"))?;
@@ -506,7 +502,7 @@ fn revoice_with(
         }
         let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
         block.text = new_text.clone();
-        let take = add_take(block, &old, file, audio.len, duration, key, transcript, &voiced, replaced_all);
+        let take = add_take(block, &old, file, audio.len, duration, key, transcript, &voiced, replaced_all)?;
         take.cut = cut;
         take.fit_stretch = already * fitted.stretch;
         take.fit_lead = fitted.lead;
@@ -676,9 +672,9 @@ fn stayed_passed(block: &Block) -> bool {
 fn add_take<'a>(
     block: &'a mut Block, old: &Take, file: String, bytes: u64, duration: f64, key: String,
     transcript: String, voiced: &Take, replaced_all: bool,
-) -> &'a mut Take {
+) -> Result<&'a mut Take, String> {
     let mut take = old.clone();
-    take.n = block.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
+    take.n = last_attempt(block, 1)?;
     take.file = file;
     take.bytes = bytes;
     take.duration = duration;
@@ -698,17 +694,20 @@ fn add_take<'a>(
         }
     }
     take.text.clone_from(&block.text);
-    take.spoken_text = Some(transcript);
     fresh_synthesis(&mut take, voiced, replaced_all);
+    if !replaced_all {
+        take.spoken_text = Some(transcript);
+    }
     // Keep the selection on the source until QC has actually published this attempt.
     block.takes.push(take);
-    block.takes.last_mut().expect("appended fragment")
+    Ok(block.takes.last_mut().expect("appended fragment"))
 }
 
 /// Write the synthesis the replacement phrase was made with onto the take that replaced the whole source: history and
 /// repeat read the seed and the sampling here, and the old take's (or an imported recording's empty) values would lie.
 fn fresh_synthesis(take: &mut Take, voiced: &Take, replaced_all: bool) {
     if !replaced_all {
+        take.spoken_text = None;
         return;
     }
     take.spoken_text = voiced.spoken_text.clone();

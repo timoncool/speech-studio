@@ -25,10 +25,15 @@ fn non_speech(p: &SpeechPaths, file: &Path) -> Result<bool, String> {
 fn voice_norm(project: &SpeechProject, voice: Option<&str>) -> crate::audio::flags::Norm {
     let (mut rate_v, mut rate_all, mut lufs_v) = (Vec::new(), Vec::new(), Vec::new());
     for b in project.blocks() {
-        let same = project.voice_of(b).as_deref() == voice;
+        let local = project.voice_of(b);
         for (t, q, syl) in b.takes.iter().filter_map(|t| {
             t.qc.as_ref().map(|q| (t, q, q.syllables.unwrap_or_else(|| crate::audio::flags::syllables(t.spoken_text.as_deref().unwrap_or(&t.text)))))
         }) {
+            let same = if crate::engines::is_cloud(take_engine(project, b, t)) {
+                (!t.voice.is_empty()).then_some(t.voice.as_str()) == voice
+            } else {
+                local.as_deref() == voice
+            };
             if let Some(s) = q.speech_secs.filter(|_| syl >= 6) {
                 // the recorded speech length counted the pauses the text wrote inside the take, while the syllables of
                 // the baseline are the words alone: the pace of the voice is the words' own. Only silence the synthesis
@@ -323,8 +328,8 @@ fn prepare_with(text: &str, o: &preparation::Opts, adapter: crate::text::adapter
 /// the Russian stress model is applied: the voicing does it, a check must not need the model to judge audio it has.
 #[cfg(test)]
 fn prepared_text_of(p: &SpeechPaths, project: &SpeechProject, b: &Block, text: &str, stress: bool) -> Result<crate::text::prep::Prepared, String> {
-    let entries = dictionary(p, project);
-    prepare_with(text, &prep_opts(p, project, project.lang_of(b), project.engine_of(b), project.voice_of(b).as_deref(), &entries, stress), stx::adapter(project.engine_of(b)))
+    let entries = checked_dictionary(p, project)?;
+    prepare_with(text, &prep_opts(p, project, project.lang_of(b), project.engine_of(b), effective_voice(p, project, b)?.as_deref(), &entries, stress), stx::adapter(project.engine_of(b)))
         .map_err(|e| t!("stress-failed", detail = e))
 }
 
@@ -358,8 +363,8 @@ fn engine_text_of(p: &SpeechPaths, project: &SpeechProject, b: &Block, text: &st
 /// acute is dropped instead of written as one — recognition never hears it, whatever language the block names.
 #[cfg(test)]
 fn checked_text_of(p: &SpeechPaths, project: &SpeechProject, b: &Block, text: &str, stress: bool) -> Result<String, String> {
-    let entries = dictionary(p, project);
-    prepare_with(text, &prep_opts(p, project, project.lang_of(b), project.engine_of(b), project.voice_of(b).as_deref(), &entries, stress), stx::check_adapter(project.engine_of(b)))
+    let entries = checked_dictionary(p, project)?;
+    prepare_with(text, &prep_opts(p, project, project.lang_of(b), project.engine_of(b), effective_voice(p, project, b)?.as_deref(), &entries, stress), stx::check_adapter(project.engine_of(b)))
         .map(|prepared| prepared.engine_text)
         .map_err(|e| t!("stress-failed", detail = e))
 }
@@ -586,6 +591,7 @@ fn check_takes_for(
     verify(false)?;
     let want = &project.settings.qc.heuristics;
     let needs_similarity = project.settings.qc.similarity && plan.iter().any(|item| item.take.source != "own"
+        && !crate::engines::is_cloud(project.engine_of(item.block))
         && project.voice_of(item.block).is_some_and(|v| preset_of(project.engine_of(item.block), Some(&v)).is_none()));
     if needs_similarity || count > 0 {
         tts_host::make_room(&p.models_root);
@@ -649,7 +655,7 @@ fn check_takes_for(
             batch_guard()?;
             let b = item.block;
             let take = item.take;
-            let voice = project.voice_of(b).filter(|v| needs_similarity && take.source != "own" && preset_of(project.engine_of(b), Some(v)).is_none());
+            let voice = project.voice_of(b).filter(|v| needs_similarity && !crate::engines::is_cloud(project.engine_of(b)) && take.source != "own" && preset_of(project.engine_of(b), Some(v)).is_none());
             let enabled = item.asr == CheckAsr::Enabled;
             if item.asr == CheckAsr::Listen {
                 progress(json!({ "type": "progress", "stage": "speech_qc", "lang": item.lang,
@@ -693,12 +699,12 @@ fn check_takes_for(
                 let fresh = crate::speech::load(&p.workspace, pid)?;
                 verify_target(&fresh, b)?;
                 input.verify(b)?;
-                let norm = voice_norm(&fresh, project.voice_of(b).as_deref());
+                let norm = voice_norm(&fresh, effective_voice(p, project, b)?.as_deref());
                 let spoken = if !measures_sound(want, primary.is_some()) {
                     String::new()
                 } else {
                     let entries = if input.take.spoken_text.is_none() {
-                        legacy_entries.get_or_init(|| dictionary(p, project)).as_slice()
+                        legacy_entries.get_or_init(|| checked_dictionary(p, project)).as_ref().map_err(Clone::clone)?.as_slice()
                     } else {
                         &[]
                     };

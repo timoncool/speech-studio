@@ -11,6 +11,14 @@ pub struct Scope {
     pub seed: Option<u64>,
 }
 
+impl Scope {
+    fn includes(&self, project: &SpeechProject, block: &Block) -> bool {
+        self.ids.as_ref().is_none_or(|ids| ids.contains(&block.id)) && self.from.as_ref().is_none_or(|from| {
+            project.blocks().skip_while(|b| &b.id != from).any(|b| b.id == block.id)
+        })
+    }
+}
+
 /// Запрос озвучки, вставший в очередь, пока проект озвучивается.
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct Queued {
@@ -94,6 +102,11 @@ fn render_series(
         let revision = crate::app::project_revision_at(&dir)?;
         let project = crate::speech::load(&p.workspace, pid)?;
         let Some((_, b)) = speech_selection(p, &project, &ids)?.render.pop() else { return Ok(made) };
+        if let Some(scope) = scope {
+            if keep_approval(&project, b, scope) || !scope.includes(&project, b) {
+                return Ok(made);
+            }
+        }
         let (key, snapshot) = attempt_key(p, &project, b)?;
         if series.get(id).is_some_and(|expected| !expected.current(b, &key))
             || (source == "retry" && !auto_select(b))
@@ -103,13 +116,16 @@ fn render_series(
         }
         if let Some(scope) = scope {
             // A take in this series makes the block ready, not the series complete.
-            if keep_approval(b, scope) || (made.is_empty() && source != "retry" && !needs_synthesis(&project, b, &key, scope)) {
+            if made.is_empty() && source != "retry" && !needs_synthesis(&project, b, &key, scope) {
                 return Ok(made);
             }
         }
         // the number seeds and caches the synthesis; the take it makes is numbered under the commit lock, where a
         // recording imported meanwhile is numbered too
-        let attempt = b.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
+        if made.is_empty() {
+            last_attempt(b, count)?;
+        }
+        let attempt = last_attempt(b, 1)?;
         let result = match &snapshot {
             Err(error) => Err(error.clone()),
             Ok(None) if crate::engines::is_cloud(project.engine_of(b)) => {
@@ -119,7 +135,9 @@ fn render_series(
                     let Some((_, current)) = speech_selection(p, &fresh, &ids)?.render.pop() else {
                         return Err(DISCARDED.into());
                     };
-                    if !unchanged_series(current, b) || block_key(p, &fresh, current)? != key {
+                    if sp::active_approved(current) || !unchanged_series(current, b) || block_key(p, &fresh, current)? != key
+                        || scope.is_some_and(|s| !s.includes(&fresh, current))
+                    {
                         return Err(DISCARDED.into());
                     }
                     Ok(())
@@ -179,7 +197,7 @@ fn render_series(
             let select = !imported && auto_select(block);
             Ok(match result {
                 Ok((samples, ignored, mut take)) => {
-                    let n = block.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
+                    let n = last_attempt(block, 1)?;
                     let file = format!("{}-{n}.flac", b.id);
                     let path = takes_dir(p, pid).join(&file);
                     if path.try_exists().map_err(|e| e.to_string())? {
@@ -540,6 +558,8 @@ mod manual_choice_tests {
                 Ok(())
             }).unwrap();
         };
+        run(before, &scope);
+        assert_eq!(calls.replace(0), 1);
         crate::speech::edit(&p.workspace, &pid, |project| project.block_mut("line").unwrap().review = "approved".into()).unwrap();
         run(before, &scope);
         let approved = crate::speech::load(&p.workspace, &pid).unwrap();
@@ -547,7 +567,9 @@ mod manual_choice_tests {
         run(b, &Scope { force: true, ..Default::default() });
         assert_eq!(calls.get(), 0);
         run(b, &scope);
-        assert_eq!(calls.get(), 1);
+        assert_eq!(calls.get(), 0);
+        assert!(voice_block_in_scope(&p, &pid, "line", 2, "synth", &|_| panic!(), Some(&scope)).unwrap().is_empty());
+        assert!(synth_block_cloud(&p, &pid, &approved, b, 3, None).is_err());
     }
 }
 

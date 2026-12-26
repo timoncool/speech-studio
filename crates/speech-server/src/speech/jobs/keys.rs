@@ -1,4 +1,5 @@
 struct PreparedKey {
+    dictionary: std::sync::Arc<crate::text::pron_dict::Compiled>,
     current: String,
     fingerprint: String,
     projection: std::cell::OnceCell<String>,
@@ -15,6 +16,8 @@ struct KeyBatch<'a> {
     limit: f64,
     tags: BTreeMap<(String, Option<String>), preparation::VoiceTag>,
     engines: BTreeMap<String, String>,
+    providers: BTreeMap<String, Result<CloudVoice, String>>,
+    dictionary_changed: bool,
 }
 
 impl<'a> KeyBatch<'a> {
@@ -29,16 +32,28 @@ impl<'a> KeyBatch<'a> {
             limit: ref_limit(&paths.models_root),
             tags: BTreeMap::new(),
             engines: BTreeMap::new(),
+            providers: BTreeMap::new(),
+            dictionary_changed: false,
         })
     }
 
     fn key(&mut self, b: &Block, cache: Option<(&mut BlockKeys, &mut BlockKeys)>) -> String {
         let (p, project) = (self.paths, self.project);
-        let voice = project.voice_of(b);
         let own = project.engine_of(b);
+        let cloud = crate::engines::is_cloud(own);
+        let voice = if cloud {
+            let Ok(provider) = self.providers.entry(own.into()).or_insert_with(|| CloudVoice::resolve(p, project, own)) else {
+                return invalid_key(b);
+            };
+            self.engines.entry(own.into()).or_insert_with(|| provider.tag(project, own));
+            provider.voice.clone()
+        } else {
+            project.voice_of(b)
+        };
         let engine = self.engines.entry(own.to_string()).or_insert_with(|| engine_tag(p, project, own));
         let tag = self.tags.entry((own.to_string(), voice.clone())).or_insert_with(|| match preset_of(own, voice.as_deref()) {
             Some(preset) => preparation::VoiceTag::preset(preset),
+            None if cloud => preparation::VoiceTag::read(&p.voices_dir, None),
             None => preparation::VoiceTag::read(&p.voices_dir, voice.as_deref()),
         });
         let stress = sp::stress_applies(project, b, &b.text);
@@ -58,7 +73,15 @@ impl<'a> KeyBatch<'a> {
         } else {
             None
         };
-        let source = self.sources.get(b.id.as_str()).copied();
+        let source = if cloud { None } else { self.sources.get(b.id.as_str()).copied() };
+        let mut without_ref;
+        let b = if cloud && b.own_ref.is_some() {
+            without_ref = b.clone();
+            without_ref.own_ref = None;
+            &without_ref
+        } else {
+            b
+        };
         let indexed = |prep: &str| sp::indexed_key(project, b, &tag.current, engine, self.limit, prep, source);
         let adapter = adapter_revision(own);
         let compute = || {
@@ -72,7 +95,12 @@ impl<'a> KeyBatch<'a> {
             if own == crate::engines::models::DRAMA_TTS && drama_speech_changed(&b.text, &opts, &self.compiled) {
                 prep.push_str("|drama3-spoken-parentheses");
             }
-            PreparedKey { current: indexed(&prep), fingerprint: prep, projection: std::cell::OnceCell::new() }
+            PreparedKey {
+                dictionary: self.compiled.clone(),
+                current: indexed(&prep),
+                fingerprint: prep,
+                projection: std::cell::OnceCell::new(),
+            }
         };
         // Cache preparation, not the compatibility verdict: even a hit must check today's selected take and file time.
         let selected = |prepared: &PreparedKey| {
@@ -103,11 +131,22 @@ impl<'a> KeyBatch<'a> {
         // The base includes the effective reference but trims text; anchored rules see the original whitespace.
         let base = indexed("");
         let inputs = format!("{base}\u{1f}{own:?}\u{1f}{voice:?}\u{1f}{model:?}\u{1f}{adapter}\u{1f}{}", b.text);
-        let prepared = match known.remove(&b.id) {
+        if let Some((_, cached)) = known.get(&b.id).filter(|_| self.dictionary_changed) {
+            let before = &cached.dictionary;
+            let lang = crate::text::prep::block_lang(&b.text, opts.lang);
+            let scope = crate::text::pron_dict::Scope { engine: own, lang: &lang, voice: voice.as_deref() };
+            let old = before.candidates(&b.text).into_iter().map(|i| &before.slots[i].entry);
+            let new = self.compiled.candidates(&b.text).into_iter().map(|i| &self.compiled.slots[i].entry);
+            if old.filter(|e| e.applies(&scope)).ne(new.filter(|e| e.applies(&scope))) {
+                known.remove(&b.id);
+            }
+        }
+        let mut prepared = match known.remove(&b.id) {
             Some((before, prepared)) if before == inputs => prepared,
             _ => compute(),
         };
         let key = selected(&prepared);
+        prepared.dictionary = self.compiled.clone();
         stored.insert(b.id.clone(), (inputs, prepared));
         key
     }
@@ -130,8 +169,7 @@ fn legacy_take_matches(project: &SpeechProject, b: &Block, take: &Take, engine: 
             "google" | "openrouter" => engine == format!("{}:{}", take.engine, take.voice),
             _ => {
                 let settings = &project.settings;
-                let name = settings.cloud_values.iter().find(|(k, _)| k.to_lowercase().contains("voice"))
-                    .and_then(|(_, v)| v.as_str()).unwrap_or_default();
+                let name = voice.unwrap_or_default();
                 take.engine == format!("{own}:{}", settings.cloud_model.trim()) && take.voice == name
             }
         };
@@ -301,9 +339,8 @@ pub fn keys_cached(p: &SpeechPaths, project: &SpeechProject) -> BTreeMap<String,
 
 fn keys_cached_in(p: &SpeechPaths, project: &SpeechProject, lru: &KeyLru) -> BTreeMap<String, String> {
     let Ok(mut batch) = KeyBatch::new(p, project) else { return invalid_keys(project) };
-    let selection = crate::engines::models::load_selection(&p.models_root);
-    let settings_sig = serde_json::to_string(&(selection, &project.settings)).expect("serializable synthesis settings");
-    let entries_sig = batch.compiled.content_key().to_string();
+    let settings_sig = serde_json::to_string(&(project.settings.normalize, &project.settings.normalize_off))
+        .expect("serializable normalization settings");
     // There is no pid in a snapshot. Chapter identity separates books created under the same name in one second.
     let chapter = project.chapters.first().map(|c| &c.id);
     let id = format!("{:?}", (&p.workspace, &project.kind, project.created, &project.name, &project.key, chapter));
@@ -311,16 +348,16 @@ fn keys_cached_in(p: &SpeechPaths, project: &SpeechProject, lru: &KeyLru) -> BTr
         let mut cache = lru.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         cache.iter().position(|(key, _)| *key == id).map(|at| cache.remove(at))
     };
-    let mut known = previous
-        .filter(|(_, entry)| entry.settings == settings_sig && entry.entries == entries_sig)
-        .map(|(_, entry)| entry.blocks)
-        .unwrap_or_default();
+    let previous = previous.filter(|(_, entry)| entry.settings == settings_sig);
+    let entries = batch.compiled.content_key().to_string();
+    batch.dictionary_changed = previous.as_ref().is_some_and(|(_, entry)| entry.entries != entries);
+    let mut known = previous.map(|(_, entry)| entry.blocks).unwrap_or_default();
     let mut out = BTreeMap::new();
     let mut stored = BlockKeys::with_capacity(project.blocks().count());
     for b in project.blocks() {
         out.insert(b.id.clone(), batch.key(b, Some((&mut known, &mut stored))));
     }
-    let entry = KeyCache { settings: settings_sig, entries: entries_sig, blocks: stored };
+    let entry = KeyCache { settings: settings_sig, entries, blocks: stored };
     // A racing reader can publish its own snapshot. Drop displaced block maps outside the lock and return only ours.
     let _displaced = {
         let mut cache = lru.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -956,15 +993,11 @@ pub fn rename_voice(p: &SpeechPaths, from: &str, to: &str, rename: impl FnOnce()
 
 /// Что за движок и модель озвучивают блок — часть ключа дубля.
 pub(crate) fn engine_tag(p: &SpeechPaths, project: &SpeechProject, engine: &str) -> String {
-    if engine == "openrouter" {
-        let (m, v) = crate::app::voice_synthesis::model_and_voice(&p.models_root, &project.settings.cloud_model, &project.settings.cloud_voice).unwrap_or_default();
-        format!("openrouter:{m}:{v}")
-    } else if engine == "google" {
-        let g = crate::app::google::setup(&p.models_root, &project.settings.cloud_model, &project.settings.cloud_voice);
-        g.map(|g| format!("google:{}:{}", g.model, g.voice)).unwrap_or_else(|_| "google".into())
-    } else if matches!(engine, "fal" | "runware") {
-        let values = serde_json::to_string(&project.settings.cloud_values).unwrap_or_default();
-        format!("{}:{}:{}", engine, project.settings.cloud_model, &blake3::hash(values.as_bytes()).to_hex()[..10])
+    if crate::engines::is_cloud(engine) {
+        match CloudVoice::resolve(p, project, engine) {
+            Ok(provider) => provider.tag(project, engine),
+            Err(error) => format!("!{engine}: {error}"),
+        }
     } else if engine == crate::engines::models::DRAMA_TTS {
         crate::engines::models::DRAMA_TTS.to_string()
     } else if engine == crate::engines::supertonic::ENGINE {
@@ -976,6 +1009,12 @@ pub(crate) fn engine_tag(p: &SpeechPaths, project: &SpeechProject, engine: &str)
     } else {
         format!("higgs:{}", higgs_quant(p))
     }
+}
+
+pub(super) fn checked_dictionary(p: &SpeechPaths, project: &SpeechProject) -> Result<Vec<crate::text::pron_dict::Entry>, String> {
+    use crate::text::pron_dict;
+    let snapshot = pron_dict::compiled_with_global(&p.repo_root, &project.dictionary)?;
+    Ok(snapshot.slots.iter().map(|slot| slot.entry.clone()).collect())
 }
 
 /// Записи словаря для проекта сверху вниз: его собственные, затем глобальные.

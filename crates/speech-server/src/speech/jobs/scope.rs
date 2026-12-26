@@ -42,7 +42,13 @@ pub fn synth(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Value)
 
 /// The blocks `scope` voices, in order.
 pub(crate) fn wanted(project: &SpeechProject, scope: &Scope) -> Vec<String> {
-    let start = scope.from.as_ref().and_then(|from| project.blocks().position(|b| &b.id == from)).unwrap_or(0);
+    let start = match &scope.from {
+        Some(from) => match project.blocks().position(|b| &b.id == from) {
+            Some(index) => index,
+            None => return Vec::new(),
+        },
+        None => 0,
+    };
     let selected = scope.ids.as_ref().map(|ids| ids.iter().collect::<std::collections::HashSet<_>>());
     project.blocks().skip(start)
         .filter(|b| selected.as_ref().is_none_or(|ids| ids.contains(&b.id)))
@@ -93,21 +99,39 @@ fn auto_select(b: &Block) -> bool {
     b.pinned.is_none() && !sp::active_approved(b)
 }
 
-fn keep_approval(b: &Block, scope: &Scope) -> bool {
-    sp::active_approved(b) && !(scope.force && scope.ids.as_ref().is_some_and(|ids| ids.contains(&b.id)))
+fn keep_approval(project: &SpeechProject, b: &Block, scope: &Scope) -> bool {
+    sp::active_approved(b) && (crate::engines::is_cloud(project.engine_of(b))
+        || !scope.force || !scope.ids.as_ref().is_some_and(|ids| ids.contains(&b.id)))
 }
 
 fn synthesis_candidates<'a>(p: &SpeechPaths, project: &'a SpeechProject, ids: &[String], scope: &Scope) -> Result<Vec<(usize, &'a Block)>, String> {
     let mut blocks = speech_selection(p, project, ids)?.render;
-    let forced: std::collections::HashSet<_> = scope.ids.iter().filter(|_| scope.force).flatten().collect();
-    blocks.retain(|(_, b)| !sp::active_approved(b) || forced.contains(&b.id));
+    let wanted = wanted(project, scope).into_iter().collect::<std::collections::HashSet<_>>();
+    blocks.retain(|(_, b)| wanted.contains(&b.id) && !keep_approval(project, b, scope));
+    if blocks.iter().any(|(_, b)| crate::engines::is_cloud(project.engine_of(b))) {
+        let compiled = crate::text::pron_dict::compiled_with_global(&p.repo_root, &project.dictionary)?;
+        let mut voices = BTreeMap::new();
+        for &(_, b) in &blocks {
+            let id = project.engine_of(b);
+            if crate::engines::is_cloud(id) && !voices.contains_key(id) {
+                voices.insert(id, effective_voice(p, project, b)?);
+            }
+        }
+        blocks.retain(|(_, b)| {
+            let id = project.engine_of(b);
+            let Some(voice) = voices.get(id) else { return true };
+            let opts = prep_opts(p, project, project.lang_of(b), id, voice.as_deref(), &[], false);
+            let draft = crate::text::prep::prepare_compiled(&b.text, &opts.rules(), &compiled);
+            !sp::says_nothing(&stx::projected_speech(&draft.prepared.text, &draft.lang, id, false))
+        });
+    }
     Ok(blocks)
 }
 
 fn needs_synthesis(project: &SpeechProject, b: &Block, key: &str, scope: &Scope) -> bool {
     match sp::status_for(project, b, key) {
         "skipped" => false,
-        "ready" => scope.force && !keep_approval(b, scope),
+        "ready" => scope.force && !keep_approval(project, b, scope),
         _ => true,
     }
 }
@@ -115,12 +139,37 @@ fn needs_synthesis(project: &SpeechProject, b: &Block, key: &str, scope: &Scope)
 fn planned_blocks<'a>(p: &SpeechPaths, project: &'a SpeechProject, ids: &[String], scope: &Scope) -> Result<Vec<(usize, &'a Block)>, String> {
     let mut blocks = synthesis_candidates(p, project, ids, scope)?;
     // A preceding take can change the continuation key before this block's turn.
-    if !project.settings.continuation && !scope.force && blocks.iter().any(|(_, b)| b.active.is_some()) {
+    if !scope.force && blocks.iter().any(|(_, b)| b.active.is_some() && (!project.settings.continuation || crate::engines::is_cloud(project.engine_of(b)))) {
         let selected = blocks.iter().map(|(_, b)| b.id.as_str()).collect();
         let keys = selected_keys(p, project, &selected)?;
-        blocks.retain(|(_, b)| needs_synthesis(project, b, &keys[&b.id], scope));
+        blocks.retain(|(_, b)| (project.settings.continuation && !crate::engines::is_cloud(project.engine_of(b)))
+            || needs_synthesis(project, b, &keys[&b.id], scope));
     }
     Ok(blocks)
+}
+
+fn validate_order(p: &SpeechPaths, project: &SpeechProject, blocks: &[(usize, &Block)], takes: u32) -> Result<(), String> {
+    if blocks.is_empty() {
+        return Ok(());
+    }
+    crate::speech::validate(project)?;
+    if !(1..=20).contains(&takes) {
+        return Err(format!("takes per block {takes} is outside 1..20"));
+    }
+    let mut providers = BTreeMap::new();
+    for &(_, b) in blocks {
+        project.params_of(b).checked()?;
+        last_attempt(b, takes)?;
+        let id = project.engine_of(b);
+        let engine = crate::engines::get(id).ok_or_else(|| t!("speech-engine-unknown", engine = id.to_string()))?;
+        if !crate::engines::supports(&engine, project.lang_of(b)) {
+            return Err(t!("speech-lang-unsupported", lang = project.lang_of(b).to_uppercase(), engine = engine.name.to_string()));
+        }
+        if crate::engines::is_cloud(id) && !providers.contains_key(id) {
+            providers.insert(id, CloudVoice::resolve(p, project, id)?);
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn preflight(p: &SpeechPaths, project: &SpeechProject, ids: &[String], scope: &Scope) -> Option<(&'static str, String)> {
@@ -128,6 +177,9 @@ pub(crate) fn preflight(p: &SpeechPaths, project: &SpeechProject, ids: &[String]
         Ok(blocks) => blocks,
         Err(e) => return Some(("dictionary_error", e)),
     };
+    if let Err(error) = validate_order(p, project, &blocks, project.settings.qc.takes) {
+        return Some(("invalid_order", error));
+    }
     engines_not_ready(p, project, &blocks).or_else(|| missing_voice(p, project, &blocks).map(|e| ("no_voice", e)))
 }
 
@@ -227,13 +279,10 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
             used.push(project.engine_of(b));
         }
     }
-    for id in &used {
-        crate::engines::get(id).ok_or_else(|| t!("speech-engine-unknown", engine = id.to_string()))?;
-    }
-    for &(_, b) in &blocks {
-        let engine = crate::engines::get(project.engine_of(b)).ok_or_else(|| t!("speech-engine-unknown", engine = project.engine_of(b).to_string()))?;
-        if !crate::engines::supports(&engine, project.lang_of(b)) {
-            return Err(t!("speech-lang-unsupported", lang = project.lang_of(b).to_uppercase(), engine = engine.name.to_string()));
+    validate_order(p, &project, &blocks, qc.takes)?;
+    if used.iter().any(|id| crate::engines::is_cloud(id)) {
+        if let Some((_, error)) = engines_not_ready(p, &project, &blocks) {
+            return Err(error);
         }
     }
     // one error naming every block that cannot be voiced, before any model loads
@@ -288,14 +337,16 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
         crate::app::ensure_components(&p.repo_root, &[crate::engines::stress::COMPONENT, "onnxruntime"], &|ev| progress(ev))?;
     }
     let planned: BTreeMap<_, _> = blocks.iter().map(|(_, b)| (b.id.as_str(), *b)).collect();
-    let initial_keys = if project.settings.continuation && !used.contains(&"google") {
+    let initial_keys = if project.settings.continuation && !used.iter().any(|id| crate::engines::is_cloud(id)) {
         BTreeMap::new()
     } else {
         selected_keys(p, &project, &planned.keys().copied().collect())?
     };
-    if used.contains(&"google") {
-        prefetch_series(p, pid, &wanted, scope, qc.takes, progress, Some((&planned, &initial_keys)))?;
-    }
+    let dispatched = if used.contains(&"google") {
+        prefetch_series(p, pid, &wanted, scope, qc.takes, progress, Some((&planned, &initial_keys)))?
+    } else {
+        Default::default()
+    };
     let checking = qc.asr_check || qc.takes > 1 || qc.similarity || !qc.heuristics.is_empty();
     let mut failed = Vec::new();
     let mut made: BTreeMap<String, Vec<u32>> = BTreeMap::new();
@@ -303,6 +354,10 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
     let mut series = BTreeMap::new();
     for (i, id) in wanted.iter().enumerate() {
         let Some(before) = planned.get(id.as_str()) else { continue };
+        if project.engine_of(before) == "google" && !dispatched.contains(id) {
+            skipped += 1;
+            continue;
+        }
         crate::jobs::check_cancelled()?;
         let current = crate::speech::load(&p.workspace, pid)?;
         let Some((_, b)) = speech_selection(p, &current, std::slice::from_ref(id))?.render.pop() else {
@@ -310,7 +365,8 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
             continue;
         };
         let key = block_key(p, &current, b)?;
-        if !unchanged_series(b, before) || (!project.settings.continuation && key != initial_keys[id])
+        if !unchanged_series(b, before) || current.engine_of(b) != project.engine_of(before)
+            || ((!project.settings.continuation || crate::engines::is_cloud(current.engine_of(b))) && key != initial_keys[id])
             || !needs_synthesis(&current, b, &key, scope)
         {
             skipped += 1;
@@ -531,6 +587,7 @@ mod silent_scope_tests {
         project.settings.continuation = false;
         project.settings.engine = "google".into();
         project.settings.cloud_model = "unknown-model".into();
+        project.settings.cloud_voice = "test".into();
         let key = block_key(&p, &project, &project.chapters[0].blocks[9]).unwrap();
         let b = project.block_mut("9").unwrap();
         b.active = Some(1);
@@ -712,6 +769,7 @@ mod silent_scope_tests {
         let mut project = drama(&["Hello", "Hello", "[pause 50ms]", "(тихо)", "Ready"]);
         project.settings.engine = "google".into();
         project.settings.cloud_model = "unknown-model".into();
+        project.settings.cloud_voice = "test".into();
         project.block_mut("1").unwrap().hidden = true;
         project.block_mut("3").unwrap().engine = Some(DRAMA_TTS.into());
         let keys = keys_checked(&p, &project).unwrap();
@@ -729,8 +787,17 @@ mod silent_scope_tests {
         let direct = Scope { ids: Some(ids[..4].to_vec()), ..general.clone() };
         let b = &project.chapters[0].blocks[0];
         assert!(!needs_synthesis(&project, b, &keys["0"], &general));
-        assert!(needs_synthesis(&project, b, &keys["0"], &direct));
-        assert_eq!(planned_blocks(&p, &project, &ids[..4], &direct).unwrap(), [(0, b)]);
+        assert!(!needs_synthesis(&project, b, &keys["0"], &direct));
+        assert!(planned_blocks(&p, &project, &ids[..4], &direct).unwrap().is_empty());
+        assert_eq!(preflight(&p, &project, &ids[..4], &direct), None);
+        let direct = Scope { ids: Some(ids.clone()), ..direct };
+        assert!(needs_synthesis(&project, project.blocks().last().unwrap(), &keys["4"], &direct));
+        project.settings.engine = "higgs".into();
+        project.block_mut("0").unwrap().engine = Some("google".into());
+        assert!(keep_approval(&project, project.blocks().next().unwrap(), &direct));
+        project.settings.engine = "google".into();
+        project.block_mut("0").unwrap().engine = Some("higgs".into());
+        assert!(!keep_approval(&project, project.blocks().next().unwrap(), &direct));
         assert!(!p.workspace.join(&pid).join("cloud").exists());
     }
 }

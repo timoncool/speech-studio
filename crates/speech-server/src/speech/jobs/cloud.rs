@@ -1,4 +1,58 @@
 
+pub(super) struct CloudVoice {
+    model: String,
+    pub(super) voice: Option<String>,
+}
+
+impl CloudVoice {
+    pub(super) fn resolve(p: &SpeechPaths, project: &SpeechProject, provider: &str) -> Result<Self, String> {
+        let settings = &project.settings;
+        let model = settings.cloud_model.trim();
+        let voice = &settings.cloud_voice;
+        match provider {
+            "google" => {
+                let setup = crate::app::google::setup(&p.models_root, model, voice)?;
+                Ok(Self { model: setup.model, voice: Some(setup.voice) })
+            }
+            "openrouter" => {
+                let (model, voice) = crate::app::voice_synthesis::model_and_voice(&p.models_root, model, voice)?;
+                Ok(Self { model, voice: Some(voice) })
+            }
+            "fal" | "runware" if model.is_empty() => Err(t!("cloud-no-model-chosen", provider = provider.to_string())),
+            "fal" | "runware" => {
+                let mut voice = None;
+                for key in ["voice_id", "voiceId", "voiceID", "voice", "voice_name", "voiceName"] {
+                    if let Some(value) = settings.cloud_values.get(key) {
+                        let id = value.as_str().filter(|id| !id.trim().is_empty())
+                            .ok_or_else(|| format!("{provider}: invalid {key}"))?;
+                        if voice.as_deref().is_some_and(|previous| previous != id) {
+                            return Err(format!("{provider}: conflicting voice identifiers"));
+                        }
+                        voice = Some(id.to_string());
+                    }
+                }
+                Ok(Self { model: model.into(), voice })
+            }
+            _ => Err(t!("speech-engine-unknown", engine = provider.to_string())),
+        }
+    }
+
+    fn tag(&self, project: &SpeechProject, provider: &str) -> String {
+        let variant = if matches!(provider, "fal" | "runware") {
+            let values = serde_json::to_vec(&project.settings.cloud_values).expect("JSON values");
+            blake3::hash(&values).to_hex()[..10].to_string()
+        } else {
+            self.voice.clone().expect("resolved provider voice")
+        };
+        format!("{provider}:{}:{variant}", self.model)
+    }
+}
+
+fn last_attempt(b: &Block, count: u32) -> Result<u32, String> {
+    b.takes.iter().map(|t| t.n).max().unwrap_or(0).checked_add(count)
+        .ok_or_else(|| format!("block {}: take number overflow", b.id))
+}
+
 /// The words a cloud engine is given for one `Piece::Say`: the same adapter the recognition verdict reads the block
 /// through, so a direction note dropped from the check is dropped from the request too.
 fn cloud_say(text: &str, lang: &str, engine: &str) -> String {
@@ -9,7 +63,19 @@ fn cloud_say(text: &str, lang: &str, engine: &str) -> String {
 /// Блок облаком: фраза за фразой, паузы и темп — как у Higgs. OpenRouter — своим клиентом, fal и Runware — через
 /// каталог (`cloud`), с ручкой задачи на диске до ответа и ценой в журнале расходов.
 fn synth_block_cloud(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Block, n: u32, spoken: Option<&str>) -> Result<(Vec<f32>, Value, Take), String> {
-    cloud_request(p, pid, project, b, n, spoken, crate::jobs::check_cancelled)
+    let original = project.blocks().find(|item| item.id == b.id).ok_or_else(|| t!("speech-fragment-edited"))?;
+    if sp::active_approved(original) || original.hidden || sp::silent_for(project, original) {
+        return Err(t!("speech-fragment-edited"));
+    }
+    let key = block_key(p, project, original)?;
+    cloud_request(p, pid, project, b, n, spoken, || {
+        let fresh = crate::speech::load(&p.workspace, pid)?;
+        let current = fresh.blocks().find(|item| item.id == b.id).ok_or_else(|| t!("speech-fragment-edited"))?;
+        if current.hidden || !unchanged_series(current, original) || block_key(p, &fresh, current)? != key {
+            return Err(t!("speech-fragment-edited"));
+        }
+        crate::jobs::check_cancelled()
+    })
 }
 
 fn cloud_request(
@@ -17,29 +83,31 @@ fn cloud_request(
     guard: impl Fn() -> Result<(), String>,
 ) -> Result<(Vec<f32>, Value, Take), String> {
     let provider = project.engine_of(b);
-    let google = if provider == "google" { Some(crate::app::google::setup(&p.models_root, &project.settings.cloud_model, &project.settings.cloud_voice)?) } else { None };
-    let (model, voice) = if let Some(g) = &google {
-        (g.model.clone(), g.voice.clone())
-    } else if provider == "openrouter" {
-        crate::app::voice_synthesis::model_and_voice(&p.models_root, &project.settings.cloud_model, &project.settings.cloud_voice)?
+    if sp::active_approved(b) || b.hidden {
+        return Err(t!("speech-fragment-edited"));
+    }
+    crate::jobs::check_cancelled()?;
+    validate_order(p, project, &[(0, b)], 1)?;
+    let CloudVoice { model, voice } = CloudVoice::resolve(p, project, provider)?;
+    let google = if provider == "google" {
+        Some(crate::app::google::setup(&p.models_root, &model, voice.as_deref().expect("Google voice"))?)
     } else {
-        let model = project.settings.cloud_model.trim().to_string();
-        if model.is_empty() {
-            return Err(t!("cloud-no-model-chosen", provider = provider.to_string()));
-        }
-        let voice = project.settings.cloud_values.iter().find(|(k, _)| k.to_lowercase().contains("voice")).and_then(|(_, v)| v.as_str()).unwrap_or_default().to_string();
-        (model, voice)
+        None
     };
-    let entries = dictionary(p, project);
+    let entries = checked_dictionary(p, project)?;
     let stress = sp::stress_applies(project, b, &b.text);
     let prepared = match spoken {
         Some(_) => None,
-        None => Some(preparation::prepare(&b.text, &prep_opts(p, project, project.lang_of(b), project.engine_of(b), Some(voice.as_str()), &entries, stress)).map_err(|e| t!("stress-failed", detail = e))?),
+        None => Some(preparation::prepare(&b.text, &prep_opts(p, project, project.lang_of(b), provider, voice.as_deref(), &entries, stress)).map_err(|e| t!("stress-failed", detail = e))?),
     };
     let text = spoken.map(str::to_string).or_else(|| prepared.as_ref().map(|p| p.text.clone())).ok_or_else(|| t!("speech-block-silent"))?;
     let lang = crate::text::prep::block_lang(&b.text, project.lang_of(b));
+    if sp::says_nothing(&stx::projected_speech(&text, &lang, provider, false)) {
+        return Err(t!("speech-block-silent"));
+    }
     let (mut out, mut rate, started) = (Vec::new(), 1.0f64, std::time::Instant::now());
     let (mut cost, mut estimate) = (None::<f64>, None::<f64>);
+    let voice = voice.unwrap_or_default();
     let mut words = RequestWords::default();
     let live = crate::speech::live::Phrase::begin(pid, &b.id);
     live.voiced(&p.workspace, &format!("{}|{voice}", project.engine_of(b)), voice_norm(project, Some(voice.as_str()).filter(|v| !v.is_empty())).lufs);
@@ -56,8 +124,16 @@ fn cloud_request(
                     continue;
                 }
                 guard()?;
+                crate::jobs::check_cancelled()?;
                 let samples = if let Some(g) = &google {
-                    let (samples, est) = crate::app::google::phrase(&p.repo_root, &p.models_root, &p.workspace.join(pid), pid, g, &say, b.direction.trim(), n)?;
+                    let request = || {
+                        #[cfg(test)]
+                        if let Some(send) = cloud_order_tests::PHRASE.take() {
+                            return send(&g.voice, &say, b.direction.trim(), n);
+                        }
+                        crate::app::google::phrase(&p.repo_root, &p.models_root, &p.workspace.join(pid), pid, g, &say, b.direction.trim(), n)
+                    };
+                    let (samples, est) = request()?;
                     estimate = match (estimate, est) { (Some(a), Some(b)) => Some(a + b), (a, b) => a.or(b) };
                     samples
                 } else if provider == "openrouter" {
@@ -128,38 +204,40 @@ fn cloud_request(
 /// `synth_block_cloud`, с номерами дублей, которые получат блоки (`takes` на блок при нескольких дублях).
 #[cfg(test)]
 fn google_prefetch(p: &SpeechPaths, pid: &str, ids: &[String], scope: &Scope, takes: u32, progress: &dyn Fn(Value)) -> Result<(), String> {
-    prefetch_series(p, pid, ids, scope, takes, progress, None)
+    prefetch_series(p, pid, ids, scope, takes, progress, None).map(|_| ())
 }
 
 fn prefetch_series(
     p: &SpeechPaths, pid: &str, ids: &[String], scope: &Scope, takes: u32, progress: &dyn Fn(Value),
     planned: Option<(&BTreeMap<&str, &Block>, &BTreeMap<String, String>)>,
-) -> Result<(), String> {
+) -> Result<std::collections::HashSet<String>, String> {
     crate::jobs::check_cancelled()?;
     let project = crate::speech::load(&p.workspace, pid)?;
     let mut blocks = synthesis_candidates(p, &project, ids, scope)?;
-    blocks.retain(|(_, b)| project.engine_of(b) == "google");
     let selected = blocks.iter().map(|(_, b)| b.id.as_str()).collect();
     let keys = selected_keys(p, &project, &selected)?;
     blocks.retain(|(_, b)| needs_synthesis(&project, b, &keys[&b.id], scope)
         && planned.is_none_or(|(before, initial)| before.get(b.id.as_str()).is_some_and(|old|
             unchanged_series(b, old) && initial[&b.id] == keys[&b.id])));
+    validate_order(p, &project, &blocks, takes)?;
+    blocks.retain(|(_, b)| project.engine_of(b) == "google");
     if blocks.is_empty() {
-        return Ok(());
+        return Ok(Default::default());
     }
     let g = crate::app::google::setup(&p.models_root, &project.settings.cloud_model, &project.settings.cloud_voice)?;
-    let entries = dictionary(p, &project);
+    let entries = checked_dictionary(p, &project)?;
     let mut phrases = Vec::new();
     for (_, b) in blocks {
         let stress = sp::stress_applies(&project, b, &b.text);
         let prepared = preparation::prepare(&b.text, &prep_opts(p, &project, project.lang_of(b), project.engine_of(b), Some(g.voice.as_str()), &entries, stress)).map_err(|e| t!("stress-failed", detail = e))?;
         let lang = crate::text::prep::block_lang(&b.text, project.lang_of(b));
-        let first = b.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
+        let first = last_attempt(b, 1)?;
+        let last = last_attempt(b, takes)?;
         for piece in stx::pieces(&prepared.text) {
             if let Piece::Say(text) = piece {
                 let say = cloud_say(&text, &lang, project.engine_of(b));
                 if !say.trim().is_empty() {
-                    for n in first..first + takes.max(1) {
+                    for n in first..=last {
                         phrases.push((b, crate::app::google::Want { text: say.clone(), style: b.direction.trim().to_string(), n }));
                     }
                 }
@@ -167,6 +245,10 @@ fn prefetch_series(
         }
     }
     dispatch_prefetch(p, pid, scope, &keys, phrases, |wants| {
+        #[cfg(test)]
+        if let Some(send) = cloud_order_tests::PREFETCH.take() {
+            return send(&g.voice, wants);
+        }
         crate::app::google::prefetch(&p.repo_root, &p.models_root, &p.workspace.join(pid), pid, &g, wants, progress).map(|_| ())
     })
 }
@@ -175,10 +257,10 @@ fn dispatch_prefetch(
     p: &SpeechPaths, pid: &str, scope: &Scope, keys: &BTreeMap<String, String>,
     phrases: Vec<(&Block, crate::app::google::Want)>,
     send: impl FnOnce(&[crate::app::google::Want]) -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<std::collections::HashSet<String>, String> {
     crate::jobs::check_cancelled()?;
     if phrases.is_empty() {
-        return Ok(());
+        return Ok(Default::default());
     }
     let fresh = crate::speech::load(&p.workspace, pid)?;
     let ids: Vec<_> = keys.keys().cloned().collect();
@@ -188,10 +270,208 @@ fn dispatch_prefetch(
         .filter(|(_, b)| fresh.engine_of(b) == "google" && current[&b.id] == keys[&b.id]
             && needs_synthesis(&fresh, b, &current[&b.id], scope))
         .map(|(_, b)| (&b.id, b)).collect();
+    let mut dispatched = std::collections::HashSet::new();
+    let mut seen = std::collections::HashSet::new();
     let wants: Vec<_> = phrases.into_iter().filter_map(|(before, want)| {
         let b = allowed.get(&before.id)?;
-        unchanged_series(b, before).then_some(want)
+        if !unchanged_series(b, before) {
+            return None;
+        }
+        dispatched.insert(b.id.clone());
+        seen.insert((want.text.clone(), want.style.clone(), want.n)).then_some(want)
     }).collect();
     crate::jobs::check_cancelled()?;
-    if wants.is_empty() { Ok(()) } else { send(&wants) }
+    if !wants.is_empty() {
+        crate::speech::validate(&fresh)?;
+        crate::jobs::check_cancelled()?;
+        send(&wants)?;
+    }
+    Ok(dispatched)
+}
+
+#[cfg(test)]
+mod cloud_order_tests {
+    use super::*;
+    use crate::app::google::Want;
+    use crate::text::pron_dict::{self, Entry};
+    use std::cell::Cell;
+    use std::fs;
+
+    type Batch = Box<dyn FnOnce(&str, &[Want]) -> Result<(), String>>;
+    type Phrase = Box<dyn FnOnce(&str, &str, &str, u32) -> Result<(Vec<f32>, Option<f64>), String>>;
+    thread_local! {
+        pub(super) static PREFETCH: Cell<Option<Batch>> = const { Cell::new(None) };
+        pub(super) static PHRASE: Cell<Option<Phrase>> = const { Cell::new(None) };
+    }
+
+    fn fixture(root: &Path) -> (SpeechPaths, SpeechProject) {
+        let paths = SpeechPaths {
+            repo_root: root.into(), workspace: root.join("ws"),
+            models_root: root.join("models"), voices_dir: root.join("voices"),
+        };
+        let mut book = sp::from_lines("Book", "cat\ndog", "Reader");
+        book.settings.engine = "google".into();
+        book.settings.lang = "en".into();
+        book.settings.auto_stress = false;
+        book.settings.cloud_voice = " Kore ".into();
+        book.settings.voice = Some("Anna".into());
+        for (voice, say) in [("Anna", "local"), ("Kore", "kitten")] {
+            book.dictionary.push(Entry {
+                id: voice.into(), voice: voice.into(), find: "cat".into(), say: say.into(), ..Default::default()
+            });
+        }
+        book.chapters[0].blocks[0].direction = " calm ".into();
+        (paths, book)
+    }
+
+    #[test]
+    fn no_dispatch_for_invalid_order_or_protected_take() {
+        let root = tempfile::tempdir().unwrap();
+        let (p, book) = fixture(root.path());
+        let ids = wanted(&book, &Scope::default());
+        let pid = sp::new_id();
+        PREFETCH.set(Some(Box::new(|_, _| panic!("unexpected prefetch"))));
+        PHRASE.set(Some(Box::new(|_, _, _, _| panic!("unexpected phrase"))));
+        for cause in ["params", "regex", "number", "pin", "provider", "global"] {
+            let mut bad = book.clone();
+            let second = &mut bad.chapters[0].blocks[1];
+            match cause {
+                "params" => {
+                    let mut params = bad.settings.params.clone();
+                    params.temperature = -1.0;
+                    second.params = Some(params);
+                }
+                "regex" => bad.dictionary.push(Entry {
+                    id: "bad".into(), kind: "regex".into(), find: "(".into(), say: "dog".into(), ..Default::default()
+                }),
+                "number" => second.takes.push(Take { n: u32::MAX - 1, ..Default::default() }),
+                "pin" => second.pinned = Some(1),
+                "provider" => {
+                    bad.settings.cloud_voice.clear();
+                    bad.settings.cloud_model = "unknown-model".into();
+                    assert!(keys_cached(&p, &bad)[&ids[0]].starts_with('!'));
+                }
+                _ => {
+                    pron_dict::save_global(&p.repo_root, &[]).unwrap();
+                    fs::write(pron_dict::global_path(&p.repo_root), "{").unwrap();
+                }
+            }
+            let path = crate::speech::project_path(&p.workspace, &pid);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, serde_json::to_vec(&bad).unwrap()).unwrap();
+            assert!(google_prefetch(&p, &pid, &ids, &Scope::default(), 2, &|_| panic!()).is_err(), "{cause}");
+            assert!(!takes_dir(&p, &pid).exists() && !p.workspace.join(&pid).join("cloud").exists());
+        }
+        assert!(PREFETCH.take().is_some() && PHRASE.take().is_some());
+    }
+
+    #[test]
+    fn cancelled_phrase_and_stale_batch_never_reach_transport() {
+        let root = tempfile::tempdir().unwrap();
+        let (p, mut book) = fixture(root.path());
+        let pid = sp::new_id();
+        let before = book.clone();
+        let b = before.blocks().next().unwrap();
+        let keys = keys_checked(&p, &before).unwrap();
+        book.settings.cloud_voice = "Puck".into();
+        crate::speech::save(&p.workspace, &pid, &book).unwrap();
+        let wants = vec![(b, Want { text: "kitten".into(), style: "calm".into(), n: 1 })];
+        let sent = dispatch_prefetch(&p, &pid, &Scope::default(), &keys, wants, |_| panic!("stale batch")).unwrap();
+        assert!(sent.is_empty());
+        PHRASE.set(Some(Box::new(|_, _, _, _| panic!("unexpected phrase"))));
+        assert!(synth_block_cloud(&p, &pid, &before, b, 1, None).is_err());
+        let error = cloud_request(&p, &pid, &before, b, 1, None, || Err(crate::jobs::CANCELLED.into())).unwrap_err();
+        assert_eq!(error, crate::jobs::CANCELLED);
+        assert!(PHRASE.take().is_some());
+        assert!(!takes_dir(&p, &pid).exists() && !p.workspace.join(&pid).join("cloud").exists());
+    }
+
+    #[test]
+    fn provider_words_and_keys_follow_the_paid_order() {
+        let root = tempfile::tempdir().unwrap();
+        let (p, mut book) = fixture(root.path());
+        let pid = sp::new_id();
+        let ids = wanted(&book, &Scope::default());
+        let second = book.block_mut(&ids[1]).unwrap();
+        second.takes.push(Take { n: 1, ..Default::default() });
+        second.active = Some(1);
+        second.review = "approved".into();
+        crate::speech::save(&p.workspace, &pid, &book).unwrap();
+        let key = block_key(&p, &book, book.blocks().next().unwrap()).unwrap();
+        for force in [false, true] {
+            for selected in [None, Some(ids.clone())] {
+                let scope = Scope { force, ids: selected, ..Default::default() };
+                PREFETCH.set(Some(Box::new(|g, wants| {
+                    assert_eq!(g, "Kore");
+                    let actual: Vec<_> = wants.iter().map(|w| (w.text.as_str(), w.style.as_str(), w.n)).collect();
+                    assert_eq!(actual, [("kitten", "calm", 1), ("kitten", "calm", 2)]);
+                    Ok(())
+                })));
+                google_prefetch(&p, &pid, &ids, &scope, 2, &|_| panic!()).unwrap();
+                assert!(PREFETCH.take().is_none());
+            }
+        }
+        PHRASE.set(Some(Box::new(|g, text, style, n| {
+            assert_eq!((g, text, style, n), ("Kore", "kitten", "calm", 1));
+            Ok((vec![0.2; 4800], None))
+        })));
+        let scope = Scope { ids: Some(ids.clone()), force: true, ..Default::default() };
+        let made = voice_block_in_scope(&p, &pid, &ids[0], 2, "multitake", &|_| {
+            PHRASE.set(Some(Box::new(|_, _, _, _| panic!("second attempt"))));
+            crate::speech::edit(&p.workspace, &pid, |fresh| {
+                fresh.block_mut(&ids[0]).unwrap().review = "approved".into();
+            }).unwrap();
+        }, Some(&scope)).unwrap();
+        assert_eq!(made, [1]);
+        assert!(PHRASE.take().is_some());
+        let saved = crate::speech::load(&p.workspace, &pid).unwrap();
+        let b = saved.blocks().next().unwrap();
+        let take = &b.takes[0];
+        assert_eq!(take.voice, "Kore");
+        assert_eq!(take.engine, format!("google:{}", crate::integrations::google_tts::DEFAULT_MODEL));
+        assert_eq!(take.key, key);
+        assert_eq!(take.spoken_text.as_deref(), Some("kitten"));
+        assert_eq!(engine_text_of(&p, &saved, b, &b.text).unwrap(), "kitten");
+        let current = |project: &SpeechProject| {
+            let all = keys_checked(&p, project).unwrap();
+            assert_eq!(keys_cached(&p, project), all);
+            assert_eq!(all[&ids[0]], block_key(&p, project, project.blocks().next().unwrap()).unwrap());
+            all[&ids[0]].clone()
+        };
+        book.settings.voice = Some("Other".into());
+        book.block_mut(&ids[0]).unwrap().own_ref = Some(sp::OwnRef { file: "ignored.wav".into(), ..Default::default() });
+        assert_eq!(current(&book), key);
+        book.settings.cloud_voice = "Puck".into();
+        assert_ne!(current(&book), key);
+        book.settings.cloud_voice = "Kore".into();
+        assert_eq!(current(&book), key);
+        book.settings.cloud_model = "other".into();
+        assert_ne!(current(&book), key);
+        book.settings.cloud_model.clear();
+        book.dictionary[1].say = "kitty".into();
+        assert_ne!(current(&book), key);
+    }
+
+    #[test]
+    fn catalog_identifiers_and_defaults_do_not_use_the_cast() {
+        let root = tempfile::tempdir().unwrap();
+        let (p, mut book) = fixture(root.path());
+        book.settings.cloud_voice.clear();
+        let voice = |book: &SpeechProject| effective_voice(&p, book, book.blocks().next().unwrap()).unwrap().unwrap();
+        assert_eq!(voice(&book), crate::app::google::setup(&p.models_root, "", "").unwrap().voice);
+        book.settings.engine = "openrouter".into();
+        assert_eq!(voice(&book), crate::app::voice_synthesis::model_and_voice(&p.models_root, "", "").unwrap().1);
+        book.settings.cloud_voice = "Kore".into();
+        assert_eq!(voice(&book), "Kore");
+        book.settings.cloud_model = "catalog".into();
+        for (engine, field) in [("fal", "voice_id"), ("runware", "voiceId")] {
+            book.settings.engine = engine.into();
+            book.settings.cloud_values.clear();
+            book.settings.cloud_values.insert("a_voice_description".into(), json!("ignore"));
+            book.settings.cloud_values.insert(field.into(), json!("provider"));
+            assert_eq!(voice(&book), "provider");
+        }
+        book.settings.engine = "higgs".into();
+        assert_eq!(voice(&book), "Anna");
+    }
 }
