@@ -1,0 +1,8 @@
+{
+  "en": { "selectionToolbar": { "actions": "Actions" } },
+  "ru": { "selectionToolbar": { "actions": "Действия" } },
+  "zh": { "selectionToolbar": { "actions": "操作" } },
+  "es": { "selectionToolbar": { "actions": "Acciones" } },
+  "pt": { "selectionToolbar": { "actions": "Ações" } },
+  "fr": { "selectionToolbar": { "actions": "Actions" } }
+}

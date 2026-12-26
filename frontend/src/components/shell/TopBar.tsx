@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AudioLines, Bot, ChevronDown, Ear, HelpCircle, Loader2, MoreHorizontal, Plus, Radio, ScrollText, Settings, Users, type LucideIcon } from "lucide-react";
 import { LANGS, setLang, type Lang } from "../../lib/i18n";
@@ -9,6 +9,7 @@ import { errorText } from "../../lib/voices";
 import { useCommands, type Command } from "../../lib/commands";
 import { setSimpleMode, useSimpleMode } from "../../lib/simpleMode";
 import { useShortcuts } from "../../lib/shortcuts";
+import { useEscapeLayer } from "../../lib/escape";
 import { useStore, type Activity, type Mode } from "../../store";
 import type { JobKind } from "../../lib/api";
 import en from "../../locales/en.json";
@@ -21,6 +22,7 @@ import ModelsSection from "../setup/ModelsSection";
 import PresetsSection from "../setup/PresetsSection";
 import HelpModal from "./HelpModal";
 import MicIndicator from "./MicIndicator";
+import { useTopBarLayout } from "./TopBarLayout";
 import VoiceLibrary from "../voices/VoiceLibrary";
 import AssistantPanel from "../AssistantPanel";
 
@@ -28,7 +30,7 @@ function LanguageSwitcher() {
   const { t, i18n } = useTranslation();
   return (
     <select value={i18n.language as Lang} onChange={(e) => setLang(e.target.value as Lang)} aria-label={t("prefs.uiLanguage")}
-      className="bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1 text-sm">
+      className="shrink-0 group-data-[fit=compact]:min-h-10 bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1 text-sm">
       {LANGS.map((l) => <option key={l} value={l}>{l.toUpperCase()}</option>)}
     </select>
   );
@@ -46,14 +48,14 @@ function ModeSwitcher() {
   const mode = useStore((s) => s.mode);
   const setMode = useStore((s) => s.setMode);
   return (
-    <div role="tablist" aria-label={t("modes.label")} className="flex items-center gap-0.5 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)] p-0.5">
+    <div role="tablist" aria-label={t("modes.label")} className="flex shrink-0 items-center gap-0.5 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)] p-0.5">
       {MODE_ITEMS.map(({ id, icon: Icon, label, hint }) => {
         const active = mode === id;
         return (
           <button key={id} type="button" role="tab" aria-selected={active} onClick={() => setMode(id)} title={t(hint, { keys: id === "speech" ? keys.modeSpeech : id === "listening" ? keys.modeListening : keys.modeLive })} aria-label={t(label)}
-            className={`flex h-7 items-center gap-1.5 rounded-md px-3 text-[12px] font-medium transition-colors ${active ? "bg-[var(--color-surface)] text-[var(--color-text)] shadow-sm" : "text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}>
+            className={`flex h-7 items-center justify-center gap-1.5 rounded-md px-3 group-data-[fit=compact]:w-7 group-data-[fit=compact]:px-0 text-[12px] font-medium transition-colors ${active ? "bg-[var(--color-surface)] text-[var(--color-text)] shadow-sm" : "text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}>
             <Icon size={14} className={active ? "text-[var(--color-accent)]" : ""} />
-            <span className="hidden lg:inline">{t(label)}</span>
+            <span className="hidden group-data-[fit=full]:inline">{t(label)}</span>
           </button>
         );
       })}
@@ -63,7 +65,7 @@ function ModeSwitcher() {
 
 // Статус-строка в шапке: текущее действие приложения + разворот по клику в полный журнал (что делалось).
 function StatusBar() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const activities = useStore((s) => s.activities);
   const loadJournal = useStore((s) => s.loadJournal);
   const reload = useCallback(() => {
@@ -87,12 +89,12 @@ function StatusBar() {
     const tick = window.setInterval(() => setNow(Date.now()), 2000);
     return () => window.clearInterval(tick);
   }, []);
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
-    window.addEventListener("keydown", close);
-    return () => window.removeEventListener("keydown", close);
-  }, [open]);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const log = useRef<HTMLDivElement>(null);
+  const logId = useId();
+  const close = () => { setOpen(false); trigger.current?.focus(); };
+  useEscapeLayer(close, open, false);
+  useLayoutEffect(() => { if (open) log.current?.focus(); }, [open]);
   const [seen, setSeen] = useState(0);
   const last = activities[activities.length - 1];
   const busy = progress.pct != null || (!!progress.stage && !["", "done", "error"].includes(progress.stage));
@@ -107,25 +109,32 @@ function StatusBar() {
   const errored = !busy && last?.kind === "error" && last.t > seen;
   const recent = !!last && (errored || now - last.t < 10_000);
   const text = busy ? busyText : (recent && last ? words(last) : t(firstRun ? "status.setupNeeded" : "status.idle"));
-  const fmt = (ms: number) => new Date(ms).toLocaleTimeString();
+  const fmt = (ms: number) => new Date(ms).toLocaleTimeString(i18n.language);
   return (
-    <div className="relative flex-1 min-w-0 flex justify-center px-3">
+    <div className="w-24 grow shrink-0 group-data-[fit=compact]:w-7"
+      onBlur={(e) => { if (open && e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}>
       <span className="sr-only" role="status" aria-live="polite">{text}</span>
-      <button onClick={() => { setOpen((o) => !o); setSeen(Date.now()); }} title={t("status.log")} aria-label={`${t("status.log")}: ${text}`} aria-expanded={open}
-        className="inline-flex items-center gap-2 max-w-full px-3 py-1 rounded-md text-[12px] text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] transition-colors">
-        {busy
-          ? <Loader2 size={13} className="animate-spin text-[var(--color-accent)] shrink-0" />
-          : <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${errored ? "bg-[var(--color-warn)]" : "bg-[var(--color-accent)]"}`} />}
-        <span className="truncate hidden sm:inline">{text}</span>
-        {activities.length > 0 && <ChevronDown size={13} className={`shrink-0 transition-transform ${open ? "rotate-180" : ""}`} />}
-      </button>
+      <div className="@container flex justify-center">
+        <button ref={trigger} aria-controls={open ? logId : undefined} onClick={() => { setOpen((o) => !o); setSeen(Date.now()); }}
+          title={t("status.log")} aria-label={`${t("status.log")}: ${text}`} aria-expanded={open}
+          className="inline-flex h-8 min-w-7 items-center justify-center gap-1.5 max-w-full px-1.5 rounded-md text-[12px] text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] transition-colors">
+          {busy
+            ? <Loader2 size={13} className="animate-spin text-[var(--color-accent)] shrink-0" />
+            : <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${errored ? "bg-[var(--color-warn)]" : "bg-[var(--color-accent)]"}`} />}
+          <span className="truncate hidden @[80px]:inline">{text}</span>
+          {activities.length > 0 && <ChevronDown size={13} className={`hidden @[48px]:block shrink-0 transition-transform ${open ? "rotate-180" : ""}`} />}
+        </button>
+      </div>
       {open && (
-        <>
-          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div role="log" aria-label={t("status.log")} className="fixed inset-x-2 top-14 sm:absolute sm:inset-x-auto sm:top-full sm:mt-1 sm:left-1/2 sm:-translate-x-1/2 z-50 sm:w-[min(560px,92vw)] max-h-[60vh] overflow-y-auto rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] shadow-xl p-1.5">
-            <div className="flex items-center justify-between px-2 py-1 mb-1 border-b border-[var(--color-border)]">
+        <div className="fixed inset-0 z-[55] flex items-start justify-center px-2 pt-14 pb-2" onClick={close}>
+          <div ref={log} id={logId} tabIndex={-1} role="log" aria-label={t("status.log")} onClick={(e) => e.stopPropagation()}
+            className="w-full min-w-0 max-w-[560px] max-h-full overflow-y-auto overscroll-contain wrap-anywhere rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] shadow-xl p-1.5">
+            <div className="flex flex-wrap items-center justify-between px-2 py-1 mb-1 border-b border-[var(--color-border)]">
               <span className="text-[11px] uppercase tracking-wide text-[var(--color-muted)] inline-flex items-center gap-1.5"><ScrollText size={13} />{t("status.log")}</span>
-              {activities.length > 0 && <button onClick={() => { useStore.getState().clearJournal().catch((problem: unknown) => useStore.setState((s) => ({ activities: [...s.activities, { t: Date.now(), text: errorText(problem), kind: "error" }] }))); }} className="text-[11px] text-[var(--color-muted)] hover:text-[var(--color-text)] transition-colors">{t("status.clear")}</button>}
+              {activities.length > 0 && <button onClick={() => {
+                log.current?.focus();
+                useStore.getState().clearJournal().catch((problem: unknown) => useStore.setState((s) => ({ activities: [...s.activities, { t: Date.now(), text: errorText(problem), kind: "error" }] })));
+              }} className="text-[11px] text-[var(--color-muted)] hover:text-[var(--color-text)] transition-colors">{t("status.clear")}</button>}
             </div>
             {activities.length === 0 && <div className="text-[11px] text-[var(--color-muted)]/60 py-3 text-center">—</div>}
             {[...activities].reverse().map((a, i) => (
@@ -138,7 +147,7 @@ function StatusBar() {
               </div>
             ))}
           </div>
-        </>
+        </div>
       )}
     </div>
   );
@@ -146,39 +155,60 @@ function StatusBar() {
 
 const settingsRequest = (target: string) => (cur: { request: number } | null) => ({ target, request: (cur?.request ?? 0) + 1 });
 
-/** The header's actions on a narrow screen, in one menu: the bar keeps the logo, the mode and the status. */
-function MoreMenu({ onVoices, onAssistant, onNew, onHelp, onSettings }: { onVoices: () => void; onAssistant: () => void; onNew: () => void; onHelp: () => void; onSettings: () => void }) {
-  const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
-    window.addEventListener("keydown", close);
-    return () => window.removeEventListener("keydown", close);
-  }, [open]);
-  const item = (Icon: LucideIcon, label: string, act: () => void) => (
-    <button role="menuitem" onClick={() => { setOpen(false); act(); }}
-      className="flex w-full items-center gap-3 px-3 py-3 rounded-md text-[14px] text-[var(--color-text)] hover:bg-[var(--color-surface-2)]">
-      <Icon size={16} className="text-[var(--color-muted)]" />{label}
+function MoreMenu({ ready, assistant, onVoices, onAssistant, onNew, onHelp, onSettings }: {
+  ready: boolean;
+  assistant: boolean;
+  onVoices: () => void;
+  onAssistant: () => void;
+  onNew: () => void;
+  onHelp: () => void;
+  onSettings: () => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const keys = useShortcuts();
+  const { menu, compact, open, setOpen, trigger, panel } = useTopBarLayout(i18n.language, ready, assistant);
+  const panelId = useId();
+  const closed = compact && !open;
+  const close = () => { setOpen(false); trigger.current?.focus(); };
+  useEscapeLayer(close, open, false);
+  const item = (Icon: LucideIcon, label: string, act: () => void,
+    { title = label, pressed, secondary }: { title?: string; pressed?: boolean; secondary?: boolean }) => (
+    <button type="button" onClick={act} title={title} aria-label={title} aria-pressed={pressed}
+      className={`inline-flex shrink-0 items-center gap-1.5 px-2 h-8 rounded-lg text-[12px] font-medium transition-colors hover:text-[var(--color-accent)]
+        group-data-[fit=compact]:h-auto group-data-[fit=compact]:min-h-11 group-data-[fit=compact]:text-sm group-data-[fit=compact]:text-left group-data-[fit=compact]:hover:bg-[var(--color-surface-2)]
+        ${secondary ? "text-[var(--color-muted)]" : "border border-[var(--color-border)] hover:border-[var(--color-accent)] aria-pressed:border-[var(--color-accent)] aria-pressed:text-[var(--color-accent)]"}`}>
+      <Icon size={16} className="shrink-0" />
+      <span className={secondary ? "hidden group-data-[fit=compact]:inline" : "group-data-[fit=icons]:hidden"}>{label}</span>
     </button>
   );
   return (
-    <div className="relative md:hidden shrink-0">
-      <button onClick={() => setOpen((o) => !o)} aria-haspopup="menu" aria-expanded={open} aria-label={t("nav.more")} title={t("nav.more")}
-        className="grid place-items-center w-11 h-11 rounded-lg text-[var(--color-text)] hover:bg-[var(--color-surface-2)]"><MoreHorizontal size={20} /></button>
-      {open && (
-        <>
-          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div role="menu" aria-label={t("nav.more")} className="absolute right-0 top-full mt-1 z-50 w-64 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] shadow-xl p-1.5">
-            {item(Users, t("voices.open"), onVoices)}
-            {item(Bot, t("chat.title"), onAssistant)}
-            {item(Plus, t("nav.new"), onNew)}
-            {item(HelpCircle, t("help.title"), onHelp)}
-            {item(Settings, t("prefs.title"), onSettings)}
-            <div className="px-3 py-2"><LanguageSwitcher /></div>
-          </div>
-        </>
+    <div ref={menu} className="contents" onBlur={(e) => {
+      if (open && e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setOpen(false);
+    }}>
+      {compact && (
+        <button type="button" ref={trigger} onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={panelId} aria-label={t("nav.more")} title={t("nav.more")}
+          className="absolute group-data-[fit=compact]:static grid place-items-center w-9 h-10 rounded-lg hover:bg-[var(--color-surface-2)]"><MoreHorizontal size={20} /></button>
       )}
+      <div inert={closed} aria-hidden={closed || undefined}
+        onClick={(e) => { if (open && (e.target === e.currentTarget || (e.target as Element).closest("button"))) close(); }}
+        className={closed ? "contents group-data-[fit=compact]:hidden" : `contents group-data-[fit=compact]:fixed group-data-[fit=compact]:inset-0 group-data-[fit=compact]:z-[55]
+          group-data-[fit=compact]:flex group-data-[fit=compact]:justify-end group-data-[fit=compact]:items-start
+          group-data-[fit=compact]:px-2 group-data-[fit=compact]:pt-14 group-data-[fit=compact]:pb-2`}>
+        <div ref={panel} id={panelId} role="group" aria-label={t("nav.more")}
+          className="flex items-center gap-1.5 group-data-[fit=compact]:flex-col group-data-[fit=compact]:items-stretch
+            group-data-[fit=compact]:w-full group-data-[fit=compact]:max-w-64 group-data-[fit=compact]:min-w-0 group-data-[fit=compact]:max-h-full
+            group-data-[fit=compact]:overflow-y-auto group-data-[fit=compact]:overscroll-contain group-data-[fit=compact]:wrap-anywhere
+            group-data-[fit=compact]:rounded-xl group-data-[fit=compact]:border group-data-[fit=compact]:border-[var(--color-border)]
+            group-data-[fit=compact]:bg-[var(--color-surface)] group-data-[fit=compact]:shadow-xl group-data-[fit=compact]:p-1.5">
+          <div id="dock-slot" className="flex shrink-0 items-center gap-2 empty:hidden group-data-[fit=compact]:flex-wrap group-data-[fit=compact]:[&>button]:max-w-full group-data-[fit=compact]:[&>button]:whitespace-normal" />
+          {ready && item(Users, t("voices.open"), onVoices, { title: t("voices.title") })}
+          {ready && item(Bot, t("chat.title"), onAssistant, { pressed: assistant })}
+          {ready && item(Plus, t("nav.new"), onNew, { title: t("nav.newTitle", { keys: keys.new }) })}
+          {item(HelpCircle, t("help.title"), onHelp, { secondary: true })}
+          {item(Settings, t("prefs.title"), onSettings, { secondary: true })}
+          <LanguageSwitcher />
+        </div>
+      </div>
     </div>
   );
 }
@@ -233,42 +263,20 @@ export default function TopBar() {
     ...SETTINGS_SECTIONS.map((section): Command => ({ id: `settings-${section}`, label: `${t("prefs.title")}: ${t(`prefs.sections.${section}`)}`, group, run: () => openSettingsAt(section) })),
   ]);
   return (
-    <header className="flex items-center gap-2 px-3 md:gap-3 md:px-5 h-14 border-b border-[var(--color-border)] bg-[var(--color-surface)]">
-      <span className="flex items-center gap-2 font-bold tracking-tight shrink-0">
-        <img src="/favicon.svg" alt="" width={20} height={20} className="rounded-[5px] shadow-[0_0_10px_color-mix(in_oklab,var(--color-accent)_30%,transparent)]" />
-        <span className="hidden sm:inline">{t("app.name")}</span>
-        <span className="hidden lg:inline font-normal text-[11px] text-[var(--color-muted)] tracking-normal" title={t("app.name") + " v" + version}>v{version}</span>
-      </span>
-      {ready && <ModeSwitcher />}
-      <StatusBar />
-      <MicIndicator />
-      {ready && <MoreMenu onVoices={() => setVoices(true)} onAssistant={() => setAssistant((open) => !open)} onNew={startFresh} onHelp={() => setHelp(true)} onSettings={() => openSettingsAt("models")} />}
-      <div className="hidden md:flex items-center gap-1.5 md:gap-2 shrink-0">
-        <div id="dock-slot" className="flex items-center gap-2 shrink-0" />
-        {ready && (
-          <button onClick={() => setVoices(true)} title={t("voices.title")} aria-label={t("voices.title")}
-            className="inline-flex items-center gap-1.5 px-2 xl:px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] font-medium text-[var(--color-text)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] transition-colors">
-            <Users size={13} /><span className="hidden xl:inline">{t("voices.open")}</span>
-          </button>
-        )}
-        {ready && (
-          <button onClick={() => setAssistant((open) => !open)} title={t("chat.title")} aria-label={t("chat.title")} aria-pressed={assistant}
-            className={`inline-flex items-center gap-1.5 px-2 xl:px-3 py-1.5 rounded-lg border text-[12px] font-medium transition-colors ${assistant ? "border-[var(--color-accent)] text-[var(--color-accent)]" : "border-[var(--color-border)] text-[var(--color-text)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]"}`}>
-            <Bot size={13} /><span className="hidden xl:inline">{t("chat.title")}</span>
-          </button>
-        )}
-        {ready && (
-          <button onClick={startFresh} title={t("nav.newTitle", { keys: keys.new })} aria-label={t("nav.newTitle", { keys: keys.new })}
-            className="inline-flex items-center gap-1 px-2 xl:px-3 py-1.5 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)] text-[12px] font-bold text-[var(--color-text)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] transition-colors shadow-sm">
-            <Plus size={13} /><span className="hidden xl:inline">{t("nav.new")}</span>
-          </button>
-        )}
+    <header className="w-full min-w-0 h-14 shrink-0 border-b border-[var(--color-border)] bg-[var(--color-surface)]">
+      <div data-fit="compact" className="group flex items-center w-max min-w-full h-full gap-2 px-3 data-[fit=compact]:gap-0.5 data-[fit=compact]:px-1 [&_:focus-visible]:outline-2 [&_:focus-visible]:outline-[var(--color-accent)]">
+        <span title={t("app.name") + " v" + version} className="flex items-center gap-2 font-bold tracking-tight shrink-0 group-data-[fit=compact]:hidden">
+          <img src="/favicon.svg" alt="" width={20} height={20} className="rounded-[5px] shadow-[0_0_10px_color-mix(in_oklab,var(--color-accent)_30%,transparent)]" />
+          <span className="hidden group-data-[fit=full]:inline">{t("app.name")}</span>
+          <span className="hidden group-data-[fit=full]:inline font-normal text-[11px] text-[var(--color-muted)] tracking-normal">v{version}</span>
+        </span>
+        {ready && <ModeSwitcher />}
+        <StatusBar />
+        <div className="flex empty:hidden whitespace-nowrap [&>span]:px-1 [&>span]:gap-1 group-data-[fit=icons]:[&>span>span:not(:last-child)]:sr-only group-data-[fit=compact]:[&>span>span:not(:last-child)]:sr-only">
+          <MicIndicator />
+        </div>
         <WhatsNew />
-        <button onClick={() => setHelp(true)} title={t("help.title")} aria-label={t("help.title")}
-          className="p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] transition-colors"><HelpCircle size={18} /></button>
-        <button onClick={() => openSettingsAt("models")} title={t("prefs.title")} aria-label={t("prefs.title")}
-          className="p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] transition-colors"><Settings size={18} /></button>
-        <LanguageSwitcher />
+        <MoreMenu ready={ready} assistant={assistant} onVoices={() => setVoices(true)} onAssistant={() => setAssistant((open) => !open)} onNew={startFresh} onHelp={() => setHelp(true)} onSettings={() => openSettingsAt("models")} />
       </div>
       {help && <HelpModal onClose={() => setHelp(false)} />}
       {voices && <VoiceLibrary onClose={() => setVoices(false)} />}

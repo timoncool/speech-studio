@@ -16,6 +16,7 @@ import Hint, { Tip } from "../Hint";
 import type { EditorModel } from "./ProjectEditor";
 import BookImport from "./BookImport";
 import StepBar from "./StepBar";
+import SelectionToolbar from "./SelectionToolbar";
 import LintDialog from "./LintDialog";
 import EngineAB from "./EngineAB";
 import QualityReport, { QualityButton } from "./QualityReport";
@@ -160,23 +161,28 @@ export function renderEditor(model: EditorModel) {
       )}
 
       {selected.length > 0 && (
-        <div role="toolbar" aria-label={t("speech.selection")} className="flex flex-wrap items-center gap-2 px-5 py-2 border-b border-[var(--color-border)] bg-[color-mix(in_oklab,var(--color-accent)_8%,var(--color-surface))]">
-          <span className="text-[12px] font-medium tabnum">{t("speech.selectedCount", { n: selected.length })}</span>
-          {emotions.length > 0 && (
-            <select value="" onChange={(e) => setEmotion(e.target.value)} aria-label={t("speech.emotionSelected")} className="bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-1.5 py-1 text-[12px]">
-              <option value="">{t("speech.emotionSelected")}</option>
-              <option value="-">{t("speech.emotionNone")}</option>
-              {emotions.map((v) => <option key={v} value={v}>{t(`tags.${v}` as "tags.anger", { defaultValue: v })}</option>)}
-            </select>
-          )}
-          <button onClick={() => edit((p) => { for (const b of blockList(p)) if (selected.includes(b.id)) b.review = "approved"; return p; })} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]">{t("review.approveSelected")}</button>
-          <button onClick={() => void runSynth({ ids: selected, force: true })} disabled={!!job} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[12px] font-medium disabled:opacity-40"><Sparkles size={12} />{t("speech.voiceSelected")}</button>
-          <button onClick={() => void stressBlocks(selected)} className="px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]">{t("speech.stressBlock")}</button>
-          <button onClick={() => edit((p) => { const all = blockList(p).filter((b) => selected.includes(b.id)); const hide = all.some((b) => !b.hidden); all.forEach((b) => { b.hidden = hide; }); return p; })} className="px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]">{t("speech.hideShow")}</button>
-          <button onClick={() => { edit((p) => { for (const c of p.chapters) c.blocks = c.blocks.filter((b) => !selected.includes(b.id)); if (!blockList(p).length) { if (!p.chapters.length) p.chapters.push({ id: newId(), title: "", blocks: [] }); p.chapters[0].blocks.push({ id: newId(), speaker: t("speech.narrator"), voice: null, text: "", direction: "", pause_ms: null, hidden: false, takes: [], active: null, pinned: null, error: null, note: "", marker: "", start: null, end: null }); } return p; }); setSelected([]); }} className="px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-warn)] hover:text-[var(--color-warn)]">{t("speech.deleteSelected")}</button>
-          <button onClick={() => setSelected(blocks.map((b) => b.id))} className="px-2.5 py-1 rounded-md text-[12px] text-[var(--color-muted)] hover:text-[var(--color-text)]">{t("speech.selectAll")}</button>
-          <button onClick={() => setSelected([])} className="ml-auto p-1 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("speech.selectNone"))}><X size={14} /></button>
-        </div>
+        <SelectionToolbar key={pid} count={countText(selected.length)} emotions={emotions} setEmotion={setEmotion}
+          onApprove={() => markReview(selected, "approved")}
+          onVoice={() => void runSynth({ ids: selected, force: true })} busy={!!job}
+          onStress={() => void stressBlocks(selected)}
+          onHideShow={() => edit((p) => {
+            const all = blockList(p).filter((b) => selected.includes(b.id));
+            const hide = all.some((b) => !b.hidden);
+            all.forEach((b) => { b.hidden = hide; });
+            return p;
+          })}
+          onDelete={() => {
+            edit((p) => {
+              for (const c of p.chapters) c.blocks = c.blocks.filter((b) => !selected.includes(b.id));
+              if (!blockList(p).length) {
+                if (!p.chapters.length) p.chapters.push({ id: newId(), title: "", blocks: [] });
+                p.chapters[0].blocks.push({ id: newId(), speaker: t("speech.narrator"), voice: null, text: "", direction: "", pause_ms: null, hidden: false, takes: [], active: null, pinned: null, error: null, note: "", marker: "", start: null, end: null });
+              }
+              return p;
+            });
+            setSelected([]);
+          }}
+          onSelectAll={() => setSelected(blocks.map((b) => b.id))} onClear={() => setSelected([])} />
       )}
       {musicOpen && <MusicDialog pid={pid} tracks={(project.tracks ?? []).map((tr) => ({ id: tr.id, name: tr.name }))} flush={flush} onClose={() => setMusicOpen(false)} onDone={() => { setMusicOpen(false); reload(); }} />}
       {searching && (
