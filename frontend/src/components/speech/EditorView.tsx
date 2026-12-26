@@ -107,7 +107,7 @@ export function renderEditor(model: EditorModel) {
         <input value={project.name} onChange={(e) => edit((p) => ({ ...p, name: e.target.value }))} aria-label={t("speech.name")}
           className="min-w-0 flex-1 md:flex-initial md:w-56 xl:w-72 lg:min-w-24 bg-transparent text-[15px] font-semibold focus:outline-none rounded px-1 focus:bg-[var(--color-surface-2)]" />
         <span className="hidden sm:inline lg:hidden xl:inline shrink-0 whitespace-nowrap text-[11px] text-[var(--color-muted)] tabnum">{t("speech.readyOf", { ready: counts.ready ?? 0, total: blocks.length - (counts.skipped ?? 0) })}{saving ? ` · ${t("speech.saving")}` : ""}</span>
-        <QualityButton pid={pid} version={project} onOpen={() => void afterSave("quality", () => setQuality(true))} />
+        <QualityButton key={pid} pid={pid} version={project} onOpen={() => void afterSave("quality", () => setQuality(true))} />
         <button onClick={undo} disabled={!canUndo} className="hidden sm:grid place-items-center w-8 h-8 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("speech.undo"))}><Undo2 size={15} /></button>
         <button onClick={redo} disabled={!canRedo} className="hidden sm:grid place-items-center w-8 h-8 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("speech.redo"))}><Redo2 size={15} /></button>
         <div className="flex items-center gap-1.5 w-full md:w-auto md:shrink-0 max-md:order-last">
@@ -438,6 +438,7 @@ export function renderEditor(model: EditorModel) {
           onPick={(change) => { touchBlock(comparing); edit((p) => { const at = locate(p, comparing); if (at) patchReviewedBlock(p.chapters[at[0]].blocks[at[1]], change); return p; }); }} />
       )}
       {quality && <QualityReport pid={pid} blocks={blocks} onClose={() => setQuality(false)} onChanged={reload}
+        flushStrict={flushStrict} strictness={project.settings.qc.strictness}
         diagnosticStatus={project.status} diagnosticActivity={model.diagnosticActivity} isDiagnosticCurrent={model.isDiagnosticCurrent}
         onJump={(id) => { setSelected([id]); revealBlock(id); }} />}
       {linting && <LintDialog pid={pid} blocks={blocks} onClose={() => setLinting(false)} onJump={(id) => { setSelected([id]); revealBlock(id); }} />}
