@@ -11,6 +11,7 @@
 #[cfg(target_os = "linux")]
 mod gst_cache;
 mod layout;
+mod network_policy;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod standalone;
 
@@ -181,13 +182,16 @@ fn setup_server_env(repo_root: &PathBuf) {
 /// (msiexec не принимает /D=, а Program Files без повышения прав недоступен) и сборка без типа
 /// бандла получают предложение открыть страницу релиза.
 const RELEASES_URL: &str = "https://github.com/timoncool/speech-studio/releases/latest";
-fn spawn_update_check(app: tauri::AppHandle, portable: bool) {
+fn spawn_update_check(app: tauri::AppHandle, portable: bool, permit: speech_server::UpdatePermit) {
     use tauri::utils::config::BundleType;
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     use tauri_plugin_updater::UpdaterExt;
     let install_in_place =
         !portable && tauri::utils::platform::bundle_type() == Some(BundleType::Nsis);
     tauri::async_runtime::spawn(async move {
+        if !permit.active() {
+            return;
+        }
         // Прокси из настроек: GitHub, откуда обновления, — среди сайтов, ради которых прокси и ставят.
         let builder = match speech_server::net::fixed() {
             speech_server::net::Fixed::System => app.updater_builder(),
@@ -212,23 +216,30 @@ fn spawn_update_check(app: tauri::AppHandle, portable: bool) {
         }
         let updater = match builder.build() {
             Ok(u) => u,
-            Err(_) => return,
+            Err(error) => {
+                eprintln!("[ERROR] Update configuration: {error}");
+                return;
+            }
         };
-        let update = match updater.check().await {
-            Ok(Some(u)) => u,
-            _ => return, // нет апдейта или ошибка сети -> тихо
+        let update = match network_policy::check(
+            || permit.active(),
+            || permit.run(updater.check()),
+            || {
+                let waiting = permit.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    for _ in 0..100 {
+                        if !waiting.active() || speech_server::i18n::reported() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                })
+            },
+        ).await {
+            Some(u) => u,
+            None => return,
         };
         let ver = update.version.clone();
-        // the window tells its language a moment after it loads; the question waits for it
-        let _ = tauri::async_runtime::spawn_blocking(|| {
-            for _ in 0..100 {
-                if speech_server::i18n::reported() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(200));
-            }
-        })
-        .await;
         if !install_in_place {
             let open = app
                 .dialog()
@@ -620,7 +631,9 @@ pub fn run() {
             }
             // авто-обновление: проверка на GitHub-релизе в фоне, установка по согласию (см. spawn_update_check)
             if !standalone {
-                spawn_update_check(app.handle().clone(), layout::is_portable());
+                if let Some(permit) = speech_server::automatic_update_permit() {
+                    spawn_update_check(app.handle().clone(), layout::is_portable(), permit);
+                }
             }
             Ok(())
         })

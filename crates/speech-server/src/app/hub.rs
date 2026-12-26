@@ -96,6 +96,7 @@ pub fn start(repo_root: &Path, workspace: &Path) {
                     }
                 }
                 controller.start();
+                crate::UPDATE_ACCESS.set(|| self::controller()?.update_permit()).expect("single Hub");
                 let activity = controller.clone();
                 crate::jobs::observe_activity(move |running| {
                     activity.hub.task_running(running);

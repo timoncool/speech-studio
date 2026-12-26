@@ -63,6 +63,12 @@ struct Saved {
     news: bool,
     // The client keeps its feed across revocations. Only a later validation can make it visible again.
     news_since: i64,
+    #[serde(default = "local_default")]
+    local_only: bool,
+}
+
+fn local_default() -> bool {
+    true
 }
 
 fn load(path: &Path) -> Result<Option<Saved>, String> {
@@ -100,6 +106,7 @@ pub(super) struct Controller<H> {
     status: Mutex<Status>,
     news: watch::Sender<bool>,
     reports: watch::Sender<bool>,
+    updates: watch::Sender<bool>,
     soon: Notify,
 }
 
@@ -131,6 +138,7 @@ impl<H: Client> Controller<H> {
             status: Mutex::new(Status { saved, error, revision: 0, validated_at: None }),
             news: watch::channel(news).0,
             reports: watch::channel(reports).0,
+            updates: watch::channel(saved.is_some_and(|s| !s.local_only)).0,
             soon: Notify::new(),
         })
     }
@@ -147,7 +155,12 @@ impl<H: Client> Controller<H> {
         Ok(())
     }
 
-    fn save(&self, telemetry: bool, news: Option<bool>) -> Result<u64, &'static str> {
+    pub(super) fn update_permit(&self) -> Option<crate::UpdatePermit> {
+        let _state = self.status.lock().unwrap();
+        crate::UpdatePermit::acquire(&self.updates)
+    }
+
+    fn save(&self, telemetry: bool, news: Option<bool>, local_only: Option<bool>) -> Result<u64, &'static str> {
         let mut state = self.status.lock().unwrap();
         if state.error == Some(READ_ERROR) {
             return Err(READ_ERROR);
@@ -157,6 +170,7 @@ impl<H: Client> Controller<H> {
         let saved = Saved {
             version: 1,
             telemetry: telemetry && !self.disabled,
+            local_only: local_only.unwrap_or_else(|| !*self.updates.borrow()),
             news,
             news_since: if !news {
                 0
@@ -167,6 +181,9 @@ impl<H: Client> Controller<H> {
             },
         };
         state.revision += 1;
+        if saved.local_only {
+            self.updates.send_if_modified(|on| std::mem::replace(on, false));
+        }
         if !news {
             self.news.send_if_modified(|on| std::mem::replace(on, false));
             state.validated_at = None;
@@ -178,6 +195,7 @@ impl<H: Client> Controller<H> {
         if let Err(error) = self.persist(state.saved, saved) {
             tracing::error!("Hub privacy: {error}");
             state.error = Some(WRITE_ERROR);
+            self.updates.send_replace(false);
             state.validated_at = None;
             self.news.send_replace(false);
             self.reports.send_replace(false);
@@ -186,6 +204,9 @@ impl<H: Client> Controller<H> {
         }
         state.saved = Some(saved);
         state.error = None;
+        if !saved.local_only {
+            self.updates.send_if_modified(|on| !std::mem::replace(on, true));
+        }
         if news && !was_news {
             self.news.send_replace(true);
         }
@@ -324,6 +345,7 @@ impl<H: Client> Controller<H> {
             "disabledByEnv": self.disabled, "install": install,
         });
         out["news"] = json!({ "enabled": news });
+        out["local_only"] = json!(!*self.updates.borrow());
         out["privacyError"] = json!(state.error);
         if news && state.validated_at.is_none() {
             let now = chrono::Utc::now().timestamp();
@@ -340,20 +362,22 @@ impl<H: Client> Controller<H> {
         Ok(out)
     }
 
-    async fn apply(&self, telemetry: bool, news: Option<bool>) -> Response {
-        let revision = match self.save(telemetry, news) {
+    async fn apply(&self, telemetry: bool, news: Option<bool>, local_only: Option<bool>) -> Response {
+        let revision = match self.save(telemetry, news, local_only) {
             Ok(revision) => revision,
             Err(code) => return error(StatusCode::INTERNAL_SERVER_ERROR, code),
         };
         match self.snapshot(Some(revision)).await {
-            Ok(state) => Json(json!({ "telemetry": state["telemetry"], "news": state["news"] })).into_response(),
+            Ok(state) => Json(json!({
+                "telemetry": state["telemetry"], "news": state["news"], "local_only": state["local_only"]
+            })).into_response(),
             Err(code) => error(StatusCode::CONFLICT, code),
         }
     }
 
     async fn privacy(State(this): State<Arc<Self>>, body: Result<Json<Choice>, axum::extract::rejection::JsonRejection>) -> Response {
         match body {
-            Ok(Json(choice)) if choice.extra.is_empty() => this.apply(choice.telemetry, Some(choice.news)).await,
+            Ok(Json(choice)) if choice.extra.is_empty() => this.apply(choice.telemetry, Some(choice.news), choice.local_only).await,
             _ => error(StatusCode::BAD_REQUEST, "hub_invalid_privacy"),
         }
     }
@@ -371,7 +395,7 @@ impl<H: Client> Controller<H> {
                 enabled: bool,
             }
             return match Json::<Legacy>::from_request(request, &()).await {
-                Ok(Json(Legacy { enabled: false })) => this.apply(false, None).await,
+                Ok(Json(Legacy { enabled: false })) => this.apply(false, None, None).await,
                 Ok(_) => error(StatusCode::FORBIDDEN, "hub_privacy_required"),
                 Err(_) => error(StatusCode::BAD_REQUEST, "hub_invalid_privacy"),
             };
@@ -432,8 +456,14 @@ impl<H: Client> Controller<H> {
 struct Choice {
     telemetry: bool,
     news: bool,
+    #[serde(default, deserialize_with = "explicit_bool")]
+    local_only: Option<bool>,
     #[serde(flatten)]
     extra: std::collections::BTreeMap<String, serde::de::IgnoredAny>,
+}
+
+fn explicit_bool<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(input).map(Some)
 }
 
 fn error(status: StatusCode, code: &'static str) -> Response {
@@ -589,6 +619,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn update_grants_are_independent_strict_and_revocable_across_restarts() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join(FILE);
+        let attempts = AtomicUsize::new(0);
+        let send = |permit: Option<crate::UpdatePermit>| async {
+            if let Some(permit) = permit {
+                permit.run(async { attempts.fetch_add(1, SeqCst); }).await;
+            }
+        };
+        send(profile(root.path()).update_permit()).await;
+        let mut record = json!({"version":1,"telemetry":true,"news":true,"news_since":42});
+        record["local_only"] = Value::Null;
+        std::fs::write(&file, record.to_string()).unwrap();
+        let broken = profile(root.path());
+        assert_eq!(state(&broken.router()).await["privacyError"], READ_ERROR);
+        send(broken.update_permit()).await;
+        record.as_object_mut().unwrap().remove("local_only");
+        std::fs::write(&file, record.to_string()).unwrap();
+        let controller = profile(root.path());
+        let api = controller.router();
+        let before = state(&api).await;
+        check(&before, true, true, true, false);
+        assert_eq!(before["local_only"], true);
+        send(controller.update_permit()).await;
+        let body = |local| Some(json!({"telemetry":true,"news":true,"local_only":local}));
+        for invalid in [Value::Null, json!(0), json!("false")] {
+            request(&api, "/v1/hub/privacy", body(invalid), StatusCode::BAD_REQUEST).await;
+        }
+        request(&api, "/v1/hub/refresh", Some(json!({})), StatusCode::OK).await;
+        let choose_local = |local| request(&api, "/v1/hub/privacy", body(json!(local)), StatusCode::OK);
+        assert_eq!(choose_local(false).await["local_only"], false);
+        let queued = controller.update_permit().unwrap();
+        assert_eq!(choose_local(true).await["local_only"], true);
+        assert_eq!(choose(&api, true, true, StatusCode::OK).await["local_only"], true);
+        let after = state(&api).await;
+        check(&after, true, true, true, false);
+        assert_eq!(after["items"], json!([{"image":"old.png"}]));
+        assert_eq!(load(&file).unwrap().unwrap().news_since, 42);
+        let revoke = request(&api, "/v1/hub/telemetry", Some(json!({"enabled":false})), StatusCode::OK).await;
+        assert_eq!(revoke["local_only"], true);
+        send(profile(root.path()).update_permit()).await;
+        choose_local(false).await;
+        send(Some(queued)).await;
+        assert_eq!(attempts.load(SeqCst), 0);
+        let restarted = profile(root.path());
+        assert_eq!(state(&restarted.router()).await["local_only"], false);
+        send(restarted.update_permit()).await;
+        assert_eq!(attempts.load(SeqCst), 1);
+        std::fs::write(file, b"broken").unwrap();
+        assert_eq!(restarted.save(true, Some(true), Some(true)), Err(WRITE_ERROR));
+        assert_eq!(state(&restarted.router()).await["local_only"], true);
+        send(restarted.update_permit()).await;
+        assert_eq!(attempts.load(SeqCst), 1);
+    }
+
+    #[tokio::test]
     async fn strict_body_legacy_and_channel_boundaries() {
         let root = tempfile::tempdir().unwrap();
         let controller = profile(root.path());
@@ -636,7 +722,7 @@ mod tests {
         }
         assert!(!disabled_by_env("0", "yes"));
         let root = tempfile::tempdir().unwrap();
-        profile(root.path()).save(true, Some(true)).unwrap();
+        profile(root.path()).save(true, Some(true), None).unwrap();
         let controller = TestHub::new(Arc::default(), root.path(), true);
         let api = controller.router();
         check(&state(&api).await, false, true, true, true);
@@ -701,27 +787,27 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(10)).await;
         assert_eq!(fake.reports.load(SeqCst), 0);
         assert!(controller.exit_permit().is_none());
-        controller.save(false, Some(true)).unwrap();
+        controller.save(false, Some(true), None).unwrap();
         wait(&fake.started).await.unwrap();
         assert_eq!(fake.reports.load(SeqCst), 0);
-        controller.save(true, Some(true)).unwrap();
+        controller.save(true, Some(true), None).unwrap();
         wait(&fake.reported).await.unwrap();
         controller.recorded();
         wait(&fake.reported).await.unwrap();
         assert_eq!(fake.reports.load(SeqCst), 2);
         let old_exit = controller.exit_permit().unwrap();
-        controller.save(false, Some(false)).unwrap();
-        controller.save(true, Some(true)).unwrap();
+        controller.save(false, Some(false), None).unwrap();
+        controller.save(true, Some(true), None).unwrap();
         controller.flush_on_exit(old_exit).await;
         assert_eq!(fake.exits.load(SeqCst), 0);
         controller.flush_on_exit(controller.exit_permit().unwrap()).await;
         assert_eq!(fake.exits.load(SeqCst), 1);
         wait(&fake.started).await.unwrap();
-        controller.save(true, Some(false)).unwrap();
+        controller.save(true, Some(false), None).unwrap();
         fake.release.notify_waiters();
         tokio::task::yield_now().await;
         assert_eq!(fake.published.load(SeqCst), 0);
-        controller.save(true, Some(true)).unwrap();
+        controller.save(true, Some(true), None).unwrap();
         wait(&fake.started).await.unwrap();
         fake.release.notify_one();
         tokio::task::yield_now().await;

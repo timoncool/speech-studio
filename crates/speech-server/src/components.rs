@@ -236,7 +236,39 @@ impl std::fmt::Display for CandidateChanged {
 impl std::error::Error for CandidateChanged {}
 
 pub(crate) async fn check_candidate(root: &Path, offline: bool) -> Result<ChannelState> {
-    STORE.check(root, offline, false, channel::download_pair).await
+    let permit = if offline { None } else { crate::automatic_update_permit() };
+    check_channel(&STORE, root, CheckMode::Candidate(permit), channel::download_pair).await
+}
+
+enum CheckMode {
+    Candidate(Option<crate::UpdatePermit>),
+    WindowRefresh,
+}
+
+async fn check_channel<F, Fut>(
+    store: &channel::CatalogueStore,
+    root: &Path,
+    mode: CheckMode,
+    download: F,
+) -> Result<ChannelState>
+where
+    F: Fn(&'static str) -> Fut,
+    Fut: std::future::Future<Output = Result<(Vec<u8>, Vec<u8>), channel::Failure>>,
+{
+    match mode {
+        CheckMode::WindowRefresh => store.check(root, false, true, download).await,
+        CheckMode::Candidate(None) => store.check(root, true, false, download).await,
+        CheckMode::Candidate(Some(permit)) => {
+            match permit.run(store.check(root, false, false, download)).await {
+                Some(result) => result,
+                None => {
+                    let mut state = store.state(root);
+                    state.check_status = "offline";
+                    Ok(state)
+                }
+            }
+        }
+    }
 }
 
 pub(crate) fn accept_candidate(root: &Path, revision: u64, digest: &str) -> Result<ChannelState> {
@@ -244,7 +276,7 @@ pub(crate) fn accept_candidate(root: &Path, revision: u64, digest: &str) -> Resu
 }
 
 pub(crate) async fn refresh(root: &Path) -> Result<ChannelState> {
-    STORE.check(root, false, true, channel::download_pair).await
+    check_channel(&STORE, root, CheckMode::WindowRefresh, channel::download_pair).await
 }
 
 /// Roll back to the previous verified snapshot. The replaced snapshot becomes the previous one,
@@ -507,6 +539,46 @@ mod variants;
 mod tests {
     use super::*;
     use super::variants::{fixture, replacement, BUILDS};
+
+    #[tokio::test]
+    async fn candidate_requires_an_uninterrupted_grant_but_window_refresh_is_explicit() {
+        use std::cell::Cell;
+        let root = tempfile::tempdir().unwrap();
+        let store = channel::CatalogueStore::new(TEST_KEYS);
+        let (access, _) = tokio::sync::watch::channel(false);
+        let candidate = || CheckMode::Candidate(crate::UpdatePermit::acquire(&access));
+        let sends = Cell::new(0);
+        let download = |_| async {
+            sends.set(sends.get() + 1);
+            tokio::task::yield_now().await;
+            sends.set(sends.get() + 1);
+            Ok((TEST_JSON.as_bytes().to_vec(), TEST_SIGNATURE.as_bytes().to_vec()))
+        };
+        let check = |mode| check_channel(&store, root.path(), mode, download);
+        for _ in 0..3 {
+            assert_eq!(check(candidate()).await.unwrap().check_status, "offline");
+        }
+        access.send_replace(true);
+        let queued = candidate();
+        access.send_replace(false);
+        access.send_replace(true);
+        assert_eq!(check(queued).await.unwrap().check_status, "offline");
+        assert_eq!(sends.get(), 0);
+        let mut running = std::pin::pin!(check(candidate()));
+        assert!(futures_util::poll!(&mut running).is_pending());
+        assert_eq!(sends.get(), URLS.len());
+        access.send_replace(false);
+        access.send_replace(true);
+        assert_eq!(running.await.unwrap().check_status, "offline");
+        assert_eq!(sends.get(), URLS.len());
+        assert!(store.state(root.path()).checked_at.is_none());
+        let checked = check(candidate()).await.unwrap();
+        assert_eq!(checked.candidate.unwrap().revision, 2);
+        assert_eq!(checked.revision, 1);
+        access.send_replace(false);
+        assert_eq!(check(CheckMode::WindowRefresh).await.unwrap().revision, 2);
+        assert_eq!(sends.get(), 5 * URLS.len());
+    }
 
     // A throwaway key generated only for these tests; it is not one of PUBLIC_KEYS.
     const TEST_PUBLIC_KEY: &str = "RWQ72uHf3eW0hiQ4U/2P9eAx90Yv1mgp6hmRAjrX02GpuW/ih+a3OP1l";
