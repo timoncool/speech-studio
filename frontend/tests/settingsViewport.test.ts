@@ -39,6 +39,8 @@ describe("general settings in a zoomed window", () => {
   let container: HTMLElement;
   let root: Root;
   let dialog: HTMLElement;
+  let previousScale: string | null;
+  let previousZoom: string;
   const onClose = vi.fn();
   const panes = {
     models: "models",
@@ -52,6 +54,8 @@ describe("general settings in a zoomed window", () => {
 
   beforeEach(async () => {
     onClose.mockClear();
+    previousScale = localStorage.getItem("speech-studio:uiScale");
+    previousZoom = document.documentElement.style.zoom;
     setUiScale(100);
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -63,8 +67,9 @@ describe("general settings in a zoomed window", () => {
   afterEach(() => {
     act(() => { root.unmount(); });
     container.remove();
-    localStorage.removeItem("speech-studio:uiScale");
-    document.documentElement.style.zoom = "";
+    if (previousScale === null) localStorage.removeItem("speech-studio:uiScale");
+    else localStorage.setItem("speech-studio:uiScale", previousScale);
+    document.documentElement.style.zoom = previousZoom;
   });
 
   it("sizes against the fixed backdrop and lets the entire column scroll at short heights", () => {
@@ -135,6 +140,34 @@ describe("general settings in a zoomed window", () => {
     await render("cloud:key", 3);
     expect(document.activeElement).toBe(input);
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("keeps keyboard focus on the cloud key in a short window and closes once on Escape", async () => {
+    const height = window.innerHeight;
+    try {
+      window.innerHeight = 320;
+      await render("cloud:key", 2);
+      const input = dialog.querySelector<HTMLInputElement>('[data-settings-part="key"] input')!;
+      expect(document.activeElement).toBe(input);
+      act(() => { setUiScale(150); });
+      expect(document.documentElement.style.zoom).toBe("1.5");
+      expect(document.activeElement).toBe(input);
+      const navigation = dialog.querySelector("nav button") as HTMLButtonElement;
+      navigation.focus();
+      expect(document.activeElement).toBe(navigation);
+      await render("cloud:key", 3);
+      expect(document.activeElement).toBe(input);
+      const press = (key: string) => act(() => {
+        input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      });
+      press("a");
+      expect(document.activeElement).toBe(input);
+      expect(onClose).not.toHaveBeenCalled();
+      press("Escape");
+      expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      window.innerHeight = height;
+    }
   });
 
   it("closes on X, Done, Escape or backdrop, but not an inside click", () => {

@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { bundles } from "../src/locales/additions";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { bundles, LANGS as supportedLanguages } from "../src/locales/additions";
+import type { ChatEntry, ChatTool } from "../src/lib/chat";
+import type { CloudStage } from "../src/lib/cloudConsent";
 import { SAME_AS_EN } from "./i18nAllowlist";
 
 const LANGS = ["en", "ru", "zh", "es", "pt", "fr"] as const;
@@ -37,6 +39,173 @@ const CYRILLIC = /[Ѐ-ӿ]/;
 const foreignText = (v: string) => v.replace(/ё/g, "");
 
 const others = LANGS.filter((l) => l !== "en");
+
+describe("changing the interface language", () => {
+  const request = vi.fn<typeof fetch>();
+  const chatKey = "speech-studio:chat";
+  const modeKey = "speech-studio:mode";
+  let active: typeof import("../src/lib/i18n").default | undefined;
+
+  beforeEach(() => {
+    const url = location.href;
+    const state = history.state;
+    const clean = new URL(url);
+    clean.searchParams.delete("lang");
+    clean.searchParams.delete("mode");
+    history.replaceState(null, "", clean.href);
+    const htmlLang = document.documentElement.getAttribute("lang");
+    const saved = Array.from({ length: localStorage.length }, (_, index) => {
+      const key = localStorage.key(index)!;
+      return [key, localStorage.getItem(key)!] as const;
+    });
+    localStorage.clear();
+    request.mockReset().mockResolvedValue(new Response());
+    vi.stubGlobal("fetch", request);
+    return () => {
+      vi.unstubAllGlobals();
+      localStorage.clear();
+      for (const [key, value] of saved) localStorage.setItem(key, value);
+      if (htmlLang === null) document.documentElement.removeAttribute("lang");
+      else document.documentElement.lang = htmlLang;
+      history.replaceState(state, "", url);
+    };
+  });
+
+  function closeWindow() {
+    active?.off("languageChanged");
+    active = undefined;
+    vi.resetModules();
+  }
+
+  afterEach(() => {
+    closeWindow();
+    vi.doUnmock("../src/lib/api");
+    expect(request.mock.calls).toEqual([]);
+  });
+
+  async function openWindow(lang: Lang) {
+    closeWindow();
+    const { default: i18n, setLang } = await import("../src/lib/i18n");
+    active = i18n;
+
+    async function checkLanguage(expected: Lang, startup: boolean) {
+      await vi.waitFor(() => expect(i18n.language).toBe(expected));
+      expect(document.documentElement.lang).toBe(expected);
+      expect(localStorage.getItem("lang")).toBe(expected);
+      expect(request.mock.calls).toEqual([["/settings/ui-lang", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", ...(startup ? { "x-hub-skip": "1" } : {}) },
+        body: JSON.stringify({ lang: expected }),
+      }]]);
+      request.mockClear();
+      const resources = flatten(bundles[expected]);
+      for (const key of ["common.cancel", "assistantProvider.sendFailed"] as const) {
+        expect(resources[key]).toBeTruthy();
+        expect(i18n.getResource(expected, "t", key)).toBe(resources[key]);
+        expect(i18n.t(key, { returnDetails: true })).toMatchObject({
+          usedLng: expected, usedNS: "t", res: resources[key],
+        });
+      }
+    }
+
+    await checkLanguage(lang, true);
+    return async (next: Lang) => {
+      setLang(next);
+      await checkLanguage(next, false);
+    };
+  }
+
+  it("uses each local bundle, restores the initial language and reopens with the saved choice", async () => {
+    expect([...supportedLanguages].sort()).toEqual([...LANGS].sort());
+    localStorage.setItem("lang", "fr");
+    const change = await openWindow("fr");
+    for (const lang of supportedLanguages) await change(lang);
+    await openWindow("fr");
+  });
+
+  it.each([0, 1])("keeps v%i chat and mode without granting cloud access across switches and reopen", async (version) => {
+    const selection: Record<string, string> = {};
+    const setSelection = vi.fn(async (key: string, value: string) => { selection[key] = value; });
+    const unexpected = vi.fn(() => { throw new Error("Unexpected API request"); });
+    vi.doMock("../src/lib/api", () => ({
+      api: { capabilities: async () => ({ selection: { ...selection } }), setSelection },
+      journalApi: { read: unexpected, write: unexpected, clear: unexpected },
+      ApiError: class extends Error {}, BASE: "", apiFetch: unexpected, coded: unexpected,
+    }));
+
+    const tool = { id: "t1", name: "studio_guide", state: "ok", args: {}, summary: "" } satisfies ChatTool;
+    const entry = { id: "a1", role: "assistant", text: "Saved reply", error: null, tools: [tool] } satisfies ChatEntry;
+    const conversation = { entries: [entry], model: "saved-model", cost: 0.42 };
+    const expected = version === 0 ? conversation : {
+      ...conversation, recipient: "openrouter", localCount: 1,
+      archived: { agent: { entries: [entry], model: "", cost: 0 } },
+    };
+    const rawEntry = { ...entry, tools: [{ ...tool, args: { topic: "tags" }, summary: "private" }] };
+    const initial = version === 0 ? { ...conversation, entries: [rawEntry] } : expected;
+    localStorage.setItem(chatKey, JSON.stringify({ state: initial, version }));
+    localStorage.setItem(modeKey, "talk");
+    localStorage.setItem("lang", "fr");
+
+    async function openStudio() {
+      const change = await openWindow("fr");
+      const { useStore } = await import("../src/store");
+      const { useChatStore } = await import("../src/lib/chat");
+      const cloud = await import("../src/lib/cloudConsent");
+      function checkState() {
+        expect(useStore.getState().mode).toBe("talk");
+        expect(localStorage.getItem(modeKey)).toBe("talk");
+        expect(useChatStore.persist.hasHydrated()).toBe(true);
+        expect(useChatStore.getState()).toMatchObject({ ...expected, busy: false });
+        expect(JSON.parse(localStorage.getItem(chatKey)!)).toStrictEqual({ state: expected, version: 1 });
+        expect(unexpected).not.toHaveBeenCalled();
+      }
+      checkState();
+      return { change, checkState, cloud, useChatStore };
+    }
+
+    const studio = await openStudio();
+    const { CLOUD_STAGES, consentKey } = studio.cloud;
+    expect(CLOUD_STAGES.map(consentKey).sort()).toEqual([
+      "cloud_ok_assistant", "cloud_ok_director", "cloud_ok_listening", "cloud_ok_speech",
+    ]);
+    studio.useChatStore.setState({ entries: [structuredClone(rawEntry)], busy: true });
+    expect(JSON.parse(localStorage.getItem(chatKey)!)).toStrictEqual({ state: expected, version: 1 });
+    studio.useChatStore.setState({ entries: [structuredClone(entry)], busy: false });
+
+    async function answer(cloud: typeof studio.cloud, stage: CloudStage, allow: boolean) {
+      const result = cloud.askCloud(stage, "OpenRouter");
+      await vi.waitFor(() => expect(cloud.useCloudConsent.getState().asking).toMatchObject({ stage, provider: "OpenRouter" }));
+      if (allow) expect(setSelection).not.toHaveBeenCalled();
+      cloud.useCloudConsent.getState().asking!.answer(allow);
+      expect(await result).toBe(allow);
+      expect(cloud.useCloudConsent.getState().asking).toBeNull();
+    }
+
+    await answer(studio.cloud, "speech", false);
+    for (const lang of supportedLanguages) {
+      await studio.change(lang);
+      studio.checkState();
+      expect(studio.cloud.useCloudConsent.getState().asking).toBeNull();
+      expect(setSelection).not.toHaveBeenCalled();
+    }
+    await answer(studio.cloud, "speech", false);
+    expect(setSelection).not.toHaveBeenCalled();
+    await answer(studio.cloud, "speech", true);
+    expect(setSelection.mock.calls).toEqual([["cloud_ok_speech", "1"]]);
+    await studio.change("ru");
+    studio.checkState();
+    await studio.change("fr");
+    const reopened = await openStudio();
+    expect(reopened.useChatStore).not.toBe(studio.useChatStore);
+    expect(await reopened.cloud.askCloud("speech", "OpenRouter")).toBe(true);
+    expect(reopened.cloud.useCloudConsent.getState().asking).toBeNull();
+    for (const stage of ["listening", "director", "assistant"] as const) {
+      await answer(reopened.cloud, stage, false);
+    }
+    expect(setSelection.mock.calls).toEqual([["cloud_ok_speech", "1"]]);
+    reopened.checkState();
+  });
+});
 
 describe.each(["base", "assembled"])("locales: %s", (source) => {
   const BUNDLES = Object.fromEntries(LANGS.map((lang) => {
