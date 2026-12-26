@@ -854,6 +854,31 @@ mod tests {
         book.chapters.iter().map(|c| (c.title.as_str(), c.text.as_str())).collect()
     }
 
+    #[test]
+    fn fb2_keeps_text_around_nested_sections_but_not_the_note_body() {
+        let xml = r##"<FictionBook xmlns:l="http://www.w3.org/1999/xlink"><body>
+            <p>До рассвета.</p>
+            <section><title><p>Путь</p></title><p>Вышли.</p>
+                <section><title><p>山</p></title>
+                    <p>У café<a type="note" l:href="#n">7</a> свернули.</p>
+                </section>
+                <p>После перевала.</p>
+            </section>
+            <p>Между главами.</p>
+            <section><title><p>海</p></title><p>Пришли.</p></section>
+            <p>Конец.</p>
+        </body><body name="notes"><section id="n"><p>[7] Пояснение.</p></section></body></FictionBook>"##;
+        let book = parse("journey.fb2", xml.as_bytes()).unwrap();
+        assert_eq!(chapter_pairs(&book), [
+            ("", "До рассвета."),
+            ("Путь", "Вышли.\n\n山\n\nУ café свернули.\n\nПосле перевала."),
+            ("", "Между главами."),
+            ("海", "Пришли."),
+            ("", "Конец."),
+        ]);
+        assert_eq!(book.removed.notes, 1);
+    }
+
     fn epub_fixture(targets: &[(&str, &str)], xhtml: &str) -> Vec<u8> {
         use std::io::Write;
         use zip::write::SimpleFileOptions;
@@ -887,6 +912,24 @@ mod tests {
             zip.write_all(data.as_bytes()).unwrap();
         }
         zip.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn epub_cuts_at_an_encoded_inline_anchor_in_reading_order_and_omits_the_note() {
+        let xhtml = r##"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+            <body><p>Пролог.</p><section id="day"><p>Утро.</p>
+                <section><p>До café<a epub:type="noteref" href="#n">7</a>.<span id="夜">После 東京.</span></p></section>
+                <aside id="n" epub:type="footnote"><p>[7] Пояснение.</p></aside>
+                <p>Ночь.</p>
+            </section><p>Конец.</p></body></html>"##;
+        let bytes = epub_fixture(&[("#%E5%A4%9C", "Вечер"), ("#day", "День")], xhtml);
+        let book = parse("day.epub", &bytes).unwrap();
+        assert_eq!(chapter_pairs(&book), [
+            ("", "Пролог."),
+            ("День", "Утро.\n\nДо café."),
+            ("Вечер", "После 東京.\n\nНочь.\n\nКонец."),
+        ]);
+        assert_eq!(book.removed.notes, 1);
     }
 
     #[test]
