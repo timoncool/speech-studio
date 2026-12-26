@@ -413,7 +413,9 @@ export function sourceOffsets(source: string, value: string, from: number, to: n
   }
   const index = (utf16: number) => Array.from(value.slice(0, Math.max(0, Math.min(utf16, value.length)))).length;
   const offset = (i: number) => (i < starts.length ? starts[i] : source.length);
-  return [offset(index(from)), offset(index(to))];
+  // A split pair counts as one in the prefix, rounding the end up. Round only a nonempty selection's start down.
+  const splitStart = from < to && from > 0 && value.codePointAt(from - 1)! > 0xffff;
+  return [offset(index(splitStart ? from - 1 : from)), offset(index(to))];
 }
 
 export const newEntry = (find = "", say = ""): DictEntry => ({

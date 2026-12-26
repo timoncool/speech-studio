@@ -1,10 +1,26 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AudioLines, Loader2 } from "lucide-react";
-import { charOffset, sourceOffsets, speechApi, type Block } from "../../lib/speech";
+import { activeTake, charOffset, sameRecording, sourceOffsets, speechApi, type Block } from "../../lib/speech";
 import { CLOUD_ENGINE_NAMES, askCloud } from "../../lib/cloudConsent";
 import { errorText } from "../../lib/voices";
 import { useEscapeLayer } from "../../lib/escape";
+
+function fragmentOrigin(pid: string, block: Block, engine: string) {
+  const take = activeTake(block);
+  return {
+    pid, id: block.id, engine, text: block.text, active: block.active,
+    take: take && { ...take }, start: take?.cut?.[0], end: take?.cut?.[1],
+  };
+}
+
+function matchesOrigin(origin: ReturnType<typeof fragmentOrigin>, pid: string, block: Block, engine: string) {
+  const take = activeTake(block);
+  return pid === origin.pid && block.id === origin.id && engine === origin.engine &&
+    block.text === origin.text && block.active === origin.active &&
+    (block.active === null || sameRecording(origin.take, take)) &&
+    take?.cut?.[0] === origin.start && take?.cut?.[1] === origin.end;
+}
 
 /** Voice again only the words selected in a block's text, the phrase corrected first when it reads wrong: the corrected
  * phrase replaces those words of the block's text and is voiced in the block's voice and direction, put in place of them
@@ -25,7 +41,7 @@ export default function FragmentRevoice({ pid, block, engine, follow, onClose, o
   const [range, setRange] = useState<[number, number] | null>(null);
   const [phrase, setPhrase] = useState("");
   /** The text and take the range's char offsets were measured on: another window's edit moves them. */
-  const [origin, setOrigin] = useState({ text: block.text, active: block.active });
+  const [origin, setOrigin] = useState(() => fragmentOrigin(pid, block, engine));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const area = useRef<HTMLTextAreaElement | null>(null);
@@ -33,7 +49,13 @@ export default function FragmentRevoice({ pid, block, engine, follow, onClose, o
   const tool = "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40";
   useEscapeLayer(() => { if (!busy) onClose(); });
   // the block was edited meanwhile (another window, an agent): the offsets no longer mean the selected words
-  const stale = !busy && (block.text !== origin.text || block.active !== origin.active);
+  const stale = !busy && !matchesOrigin(origin, pid, block, engine);
+  const running = useRef(false);
+  const live = useRef<{ pid: string; block: Block; engine: string; range: typeof range; phrase: string } | null>(null);
+  useLayoutEffect(() => {
+    live.current = { pid, block, engine, range, phrase };
+    return () => { live.current = null; };
+  });
 
   const grab = () => {
     const el = area.current;
@@ -41,7 +63,8 @@ export default function FragmentRevoice({ pid, block, engine, follow, onClose, o
     // the textarea shows CRLF-normalised text: its selection offsets are mapped back to the block's text
     const [from, to] = sourceOffsets(block.text, el.value, el.selectionStart, el.selectionEnd);
     // a selection is made on the text the block holds now, whatever changed since the dialog opened
-    setOrigin({ text: block.text, active: block.active });
+    setOrigin(fragmentOrigin(pid, block, engine));
+    setError(null);
     if (to > from) {
       setRange([from, to]);
       setPhrase(block.text.slice(from, to));
@@ -53,16 +76,24 @@ export default function FragmentRevoice({ pid, block, engine, follow, onClose, o
   const selected = range ? origin.text.slice(range[0], range[1]) : "";
 
   const run = async () => {
-    if (!range) return;
+    if (running.current || !range || !phrase.trim()) return;
     if (stale) {
       setError(t("speech.fragmentRevoiceChanged"));
       return;
     }
+    running.current = true;
     setBusy(true);
     setError(null);
     try {
       const provider = CLOUD_ENGINE_NAMES[engine.split(":")[0]];
       if (provider && !(await askCloud("speech", provider))) return;
+      const current = live.current;
+      if (!current) return;
+      if (current.range !== range || current.phrase !== phrase ||
+          !matchesOrigin(origin, current.pid, current.block, current.engine)) {
+        setError(t("speech.fragmentRevoiceChanged"));
+        return;
+      }
       const { job_id } = await speechApi.fragmentVoice(pid, block.id, { from: charOffset(origin.text, range[0]), to: charOffset(origin.text, range[1]), text: phrase, expect_text: origin.text, expect_take: origin.active });
       const result = (await follow(job_id)) as { take?: number; active?: number | null; adopted?: boolean; passed?: boolean } | null;
       if (result?.adopted === false) {
@@ -74,6 +105,7 @@ export default function FragmentRevoice({ pid, block, engine, follow, onClose, o
     } catch (e) {
       setError(errorText(e));
     } finally {
+      running.current = false;
       setBusy(false);
     }
   };
