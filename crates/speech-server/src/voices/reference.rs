@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use super::{library, ref_pick};
 
-const CJK_CACHE_EPOCH: &str = "cjk-sentence-end-v2";
+const CJK_CACHE_EPOCH: &str = "cjk-sentence-end-v3";
 
 fn cache_tag(key: &str) -> String {
     blake3::hash(key.as_bytes()).to_hex()[..16].to_string()
@@ -102,25 +102,18 @@ pub(crate) fn prepare_reference(voices: &Path, name: &str, limit: f64, take: u32
     } else {
         (0.0, limit, None)
     };
-    crate::audio::media::trim_ref(&audio, &wav, start, end)?;
     if cjk {
-        let unsafe_window = || t!("voice-ref-incomplete-timed-window");
-        let reader = hound::WavReader::open(&wav).map_err(|_| unsafe_window())?;
+        crate::audio::media::trim_timed_ref(&audio, &wav, start, end)?;
+        let reader = hound::WavReader::open(&wav).map_err(|_| t!("voice-ref-incomplete-timed-window"))?;
         let seconds = f64::from(reader.duration()) / f64::from(reader.spec().sample_rate);
-        if seconds > limit {
-            return Err(unsafe_window());
+        if seconds > limit + ref_pick::TIME_EPS {
+            return Err(t!("voice-ref-incomplete-timed-window"));
         }
         if text.is_some() && (start != 0.0 || end != duration) {
-            let words = words.as_deref().unwrap_or_default();
-            let seek: f64 = format!("{start:.3}").parse().map_err(|_| unsafe_window())?;
-            let requested = ref_pick::whole_words_in(words, duration + 0.001, start, end);
-            let measured = ref_pick::whole_words_in(words, duration + 0.001, seek, seek + seconds);
-            if !requested.zip(measured).is_some_and(|(wanted, heard)| {
-                wanted == heard && heard.iter().all(|w| w.end - seek <= seconds)
-            }) {
-                return Err(unsafe_window());
-            }
+            ref_pick::measured_words(words.as_deref().unwrap_or_default(), duration + 0.001, start, end, &wav, crate::audio::media::audio_rate(&audio)?)?;
         }
+    } else {
+        crate::audio::media::trim_ref(&audio, &wav, start, end)?;
     }
     std::fs::write(&txt, text.as_deref().unwrap_or("")).map_err(|e| format!("{}: {e}", txt.display()))?;
     if let Some((hash, revision)) = source_stamp {

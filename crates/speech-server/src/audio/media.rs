@@ -238,7 +238,11 @@ const REF_FADES: &str = "afade=t=in:d=0.015:curve=hsin,areverse,afade=t=in:d=0.0
 const REF_MAX_RATE: u32 = 48_000;
 
 fn trim_ref_args(src: &Path, dst: &Path, start: f64, end: f64, rate: Option<u32>) -> Vec<OsString> {
-    let (ss, to, af) = (format!("{start:.3}"), format!("{end:.3}"), format!("{SYNC_AF},{REF_FADES}"));
+    trim_ref_args_at_precision(src, dst, start, end, rate, 3)
+}
+
+fn trim_ref_args_at_precision(src: &Path, dst: &Path, start: f64, end: f64, rate: Option<u32>, digits: usize) -> Vec<OsString> {
+    let (ss, to, af) = (format!("{start:.digits$}"), format!("{end:.digits$}"), format!("{SYNC_AF},{REF_FADES}"));
     let mut args = os_args(&[
         OsStr::new("-y"), OsStr::new("-ss"), OsStr::new(&ss), OsStr::new("-to"), OsStr::new(&to),
         OsStr::new("-i"), src.as_os_str(), OsStr::new("-vn"), OsStr::new("-af"), OsStr::new(&af),
@@ -272,6 +276,13 @@ pub fn trim_ref(src: &Path, dst: &Path, start: f64, end: f64) -> Result<(), Stri
     let rate = audio_rate(src)?;
     let out_rate = (rate > REF_MAX_RATE).then_some(REF_MAX_RATE);
     dub_core::atomic::write_with(dst, |tmp| run_ff_args(&trim_ref_args(src, tmp, start, end, out_rate)))
+}
+
+/// Preserve the sub-millisecond boundaries of checked timed references.
+pub(crate) fn trim_timed_ref(src: &Path, dst: &Path, start: f64, end: f64) -> Result<(), String> {
+    let rate = audio_rate(src)?;
+    let out_rate = (rate > REF_MAX_RATE).then_some(REF_MAX_RATE);
+    dub_core::atomic::write_with(dst, |tmp| run_ff_args(&trim_ref_args_at_precision(src, tmp, start, end, out_rate, 6)))
 }
 
 /// Samples of Higgs's codec hop at 24 kHz: a reference a whole number of them long gives its acoustic and semantic

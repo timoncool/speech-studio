@@ -31,6 +31,8 @@ const NOISY_SNR_DB: f64 = 20.0;
 const CLIP_LEVEL: f32 = 0.995;
 const CLIPPED_SHARE: f64 = 0.001;
 const FRAME_SECS: f64 = 0.020;
+// Smaller than one PCM frame at every supported reference sample rate.
+pub(super) const TIME_EPS: f64 = 1e-8;
 
 fn cjk_sentence_end(text: &str) -> bool {
     text.trim_end().trim_end_matches(['”', '’', '»', '」', '』', '）', '】', '"']).ends_with(['。', '！', '？', '；', '：', '｡', '．'])
@@ -63,6 +65,9 @@ fn valid_span(word: &Word, total: f64) -> bool {
 /// Return only whole timed units, refusing an invalid interval or a cut through
 /// a unit. Used for revision-bound CJK candidates (manual trimming keeps its own policy).
 pub(super) fn whole_words_in(words: &[Word], total: f64, start: f64, end: f64) -> Option<Vec<&Word>> {
+    if !(start.is_finite() && end.is_finite() && start >= 0.0 && end > start && end <= total + TIME_EPS) {
+        return None;
+    }
     let mut inside = Vec::new();
     for word in words.iter().filter(|w| !w.word.trim().is_empty()) {
         if !valid_span(word, total) {
@@ -71,13 +76,30 @@ pub(super) fn whole_words_in(words: &[Word], total: f64, start: f64, end: f64) -
         if word.end <= start || word.start >= end {
             continue;
         }
-        if word.start < start || word.end > end {
+        if word.start < start - TIME_EPS || word.end > end + TIME_EPS {
             return None;
         }
         inside.push(word);
     }
     inside.sort_by(|a, b| a.start.total_cmp(&b.start));
     (!inside.is_empty()).then_some(inside)
+}
+
+pub(super) fn measured_words(words: &[Word], total: f64, start: f64, end: f64, wav: &std::path::Path, source_rate: u32) -> Result<Vec<Word>, String> {
+    let error = || t!("voice-ref-incomplete-timed-window");
+    let requested = whole_words_in(words, total, start, end).ok_or_else(error)?;
+    let reader = hound::WavReader::open(wav).map_err(|_| error())?;
+    let seconds = f64::from(reader.duration()) / f64::from(reader.spec().sample_rate);
+    let wire: f64 = format!("{start:.6}").parse().map_err(|_| error())?;
+    let rate = f64::from(source_rate);
+    let seek = (wire * rate).round() / rate;
+    let heard = whole_words_in(words, total, seek, seek + seconds).ok_or_else(error)?;
+    if requested != heard || heard.iter().any(|w| w.end - seek > seconds + TIME_EPS) {
+        return Err(error());
+    }
+    Ok(heard.into_iter().map(|w| Word {
+        word: w.word.clone(), start: (w.start - seek).max(0.0), end: (w.end - seek).min(seconds),
+    }).collect())
 }
 
 fn frame_rms(samples: &[f32], sr: u32, start: f64, end: f64) -> Vec<f64> {
@@ -134,27 +156,18 @@ fn find_candidates(words: &[Word], samples: &[f32], sr: u32, min_len: f64, max_l
     let mut words: Vec<_> = words.iter().filter(|word| valid_span(word, total) && !word.word.trim().is_empty()).collect();
     words.sort_by(|a, b| a.start.total_cmp(&b.start));
     let n = words.len();
-    let gap_before = |i: usize| if i == 0 { words[0].start } else { (words[i].start - words[i - 1].end).max(0.0) };
-    let gap_after = |j: usize| if j + 1 == n { (total - words[j].end).max(0.0) } else { (words[j + 1].start - words[j].end).max(0.0) };
-    // For newly handled CJK timing, a preceding long/overlapping unit can own
-    // either edge even when the immediately adjacent timestamps don't overlap.
-    let safe_ends = if cjk {
-        let mut prefix_max_end = 0.0_f64;
-        words.iter().enumerate().map(|(j, word)| {
-            prefix_max_end = prefix_max_end.max(word.end);
-            word.end >= prefix_max_end
-                && words.get(j + 1).is_none_or(|next| next.start >= prefix_max_end)
-        }).collect()
-    } else {
-        Vec::new()
-    };
+    let mut max_end = 0.0_f64;
+    let ends: Vec<f64> = words.iter().map(|w| {
+        max_end = if cjk { max_end.max(w.end) } else { w.end };
+        max_end
+    }).collect();
+    let gap_before = |i: usize| if i == 0 { words[0].start } else { (words[i].start - ends[i - 1]).max(0.0) };
+    let gap_after = |j: usize| if j + 1 == n { (total - ends[j]).max(0.0) } else { (words[j + 1].start - ends[j]).max(0.0) };
     let boundary_after = |j: usize| {
-        if cjk && !safe_ends[j] {
+        if cjk && words.get(j + 1).is_some_and(|next| next.start < ends[j]) {
             return false;
         }
         let text = words[j].word.trim_end();
-        // Mandarin recognizers can time whole clauses. Accept a stop only at
-        // the end of the whole timed unit, not an embedded mark or a comma.
         j + 1 == n || gap_after(j) >= BOUNDARY_GAP
             || text.ends_with(['.', '!', '?', '…', ';', ':'])
             || cjk_sentence_end(text)
@@ -163,12 +176,12 @@ fn find_candidates(words: &[Word], samples: &[f32], sr: u32, min_len: f64, max_l
     for i in (0..n).filter(|&i| i == 0 || boundary_after(i - 1)) {
         let best_end = (i..n)
             .filter(|&j| boundary_after(j))
-            .take_while(|&j| words[j].end - words[i].start <= max_len)
-            .filter(|&j| words[j].end - words[i].start >= min_len)
+            .take_while(|&j| ends[j] - words[i].start <= max_len)
+            .filter(|&j| ends[j] - words[i].start >= min_len)
             .last();
         let Some(j) = best_end else { continue };
         let spoken_start = words[i].start;
-        let spoken_end = words[j].end;
+        let spoken_end = ends[j];
         let padding = if bound_padding || cjk { (max_len - (spoken_end - spoken_start)).max(0.0) } else { f64::INFINITY };
         let lead = (gap_before(i) / 2.0).min(0.15).min(padding);
         let tail = (gap_after(j) / 2.0).min(0.2).min(padding - lead);
@@ -176,6 +189,23 @@ fn find_candidates(words: &[Word], samples: &[f32], sr: u32, min_len: f64, max_l
         let end = spoken_end + tail;
         // Never solve a floating-point padding overrun by shortening spoken audio.
         let (start, end) = if (cjk || bound_padding) && end - start > max_len { (spoken_start, spoken_end) } else { (start, end) };
+        let (start, end) = if cjk {
+            let rate = f64::from(sr);
+            let floor = |value: f64| ((value * rate + TIME_EPS).floor()) / rate;
+            let ceil = |value: f64| ((value * rate - TIME_EPS).ceil()) / rate;
+            let before = if i == 0 { 0.0 } else { ends[i - 1] };
+            let after = words.get(j + 1).map_or(total, |next| next.start);
+            let mut a = floor(start).max(ceil(before));
+            let mut z = ceil(end).min(floor(after));
+            if z - a > max_len + TIME_EPS {
+                a = floor(spoken_start).max(ceil(before));
+                z = ceil(spoken_end).min(floor(after));
+            }
+            if a > spoken_start + TIME_EPS || z < spoken_end - TIME_EPS || z - a > max_len + TIME_EPS || z <= a {
+                continue;
+            }
+            (a, z)
+        } else { (start, end) };
         let max_pause = (i + 1..=j).map(|k| (words[k].start - words[k - 1].end).max(0.0)).fold(0.0, f64::max);
         let snr = snr_db(samples, sr, start, end);
         let clip = clipping(samples, sr, start, end);
@@ -292,6 +322,16 @@ mod tests {
         ] {
             assert!(candidates(&words, &samples, sr, 4.8, 12.0, 5).is_empty());
             assert!(bounded_candidates(&words, &samples, sr, 4.8, 12.0, 5).is_empty());
+        }
+    }
+
+    #[test]
+    fn nested_units_leave_a_safe_suffix_start_after_their_maximum_end() {
+        let words = [w("长句。", 0.2, 6.0), w("内句", 1.0, 2.0), w("后句。", 6.2, 13.5)];
+        for pick in [candidates, bounded_candidates] {
+            let found = pick(&words, &vec![0.1; 14_000], 1000, 4.8, 12.0, 5);
+            assert!(found.iter().any(|c| c.text == "后句。" && c.start >= 6.0));
+            assert!(found.iter().all(|c| whole_words_in(&words, 14.0, c.start, c.end).is_some()));
         }
     }
 

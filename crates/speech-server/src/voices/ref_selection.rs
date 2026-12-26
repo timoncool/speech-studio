@@ -162,6 +162,16 @@ fn assess(
 pub(super) fn select(
     p: &VoicePaths, name: &str, requested: Source, use_jev: bool, progress: &dyn Fn(Value),
 ) -> Result<Value, String> {
+    select_with_recognition(p, name, requested, use_jev, progress, |input, lang| {
+        crate::engines::tts_host::make_room(&p.models_root);
+        Ok(recognise_reference(p, input, lang, "", name, progress)?.words)
+    })
+}
+
+fn select_with_recognition(
+    p: &VoicePaths, name: &str, requested: Source, use_jev: bool, progress: &dyn Fn(Value),
+    recognise: impl FnOnce(&Path, &str) -> Result<Vec<Word>, String>,
+) -> Result<Value, String> {
     let guard = library::AUDIO_COMMIT.lock().map_err(|e| e.to_string())?;
     let (source, actual) = resolve_source(p, name, requested)?;
     let hash = source_hash(&source)?;
@@ -179,8 +189,7 @@ pub(super) fn select(
         Some(words) => words,
         None => {
             progress(json!({"stage":"voice_transcript","msg":t!("voice-transcribing", name = name.to_owned())}));
-            crate::engines::tts_host::make_room(&p.models_root);
-            recognise_reference(p, &input, &lang, "", name, progress)?.words
+            recognise(&input, &lang)?
         }
     };
     jobs::check_cancelled()?;
@@ -222,7 +231,7 @@ pub(super) fn select(
     }
     Ok(json!({"schema":SCHEMA, "name":name, "source":actual, "source_hash":hash, "source_revision":revision, "max_len":max_len,
         "duration":samples.len() as f64 / f64::from(sr), "candidates":ranked, "selected":index.map(|_| 0),
-        "can_apply_current":can_apply_current, "method":method, "jev":{"status":status,"error":error}}))
+        "can_apply_current":can_apply_current, "timed_words":ref_pick::cjk_timed_reference(&words).then_some(&words), "method":method, "jev":{"status":status,"error":error}}))
 }
 
 #[derive(Deserialize)]
@@ -252,27 +261,34 @@ pub(super) fn keep(p: &VoicePaths, selection: Value, index: Option<usize>, name:
     let work = work_dir(&p.voices_dir, &source_name, "ref-keep")?;
     let wav = work.path().join("reference.wav");
     let input = copy_checked(&source, work.path(), expected)?;
-    crate::audio::media::trim_ref(&input, &wav, clip.start, clip.end)?;
+    // The completed job contains the recognized timing snapshot even if its
+    // source did not have a words sidecar. It is not accepted from the HTTP request.
+    let snapshot: Option<Vec<Word>> = selection.get("timed_words").cloned()
+        .map(serde_json::from_value::<Option<Vec<Word>>>).transpose().map_err(|e| e.to_string())?.flatten();
     let source_words = match actual {
         Source::Original => library::read_original_words(&p.voices_dir, &source_name),
         _ => library::read_words(&p.voices_dir, &source_name),
     };
     let mut clip = clip;
-    if let Some(words) = source_words.as_deref().filter(|words| ref_pick::cjk_timed_reference(words)) {
+    if let Some(words) = snapshot.as_deref().or(source_words.as_deref()).filter(|words| ref_pick::cjk_timed_reference(words)) {
         let unsafe_window = || t!("voice-ref-incomplete-timed-window");
         let total = crate::audio::media::duration(&input)? + 0.001;
-        let seek: f64 = format!("{:.3}", clip.start).parse().map_err(|_| unsafe_window())?;
-        let reader = hound::WavReader::open(&wav).map_err(|_| unsafe_window())?;
-        let seconds = f64::from(reader.duration()) / f64::from(reader.spec().sample_rate);
-        let wanted = ref_pick::whole_words_in(words, total, clip.start, clip.end).ok_or_else(unsafe_window)?;
-        let heard = ref_pick::whole_words_in(words, total, seek, seek + seconds).ok_or_else(unsafe_window)?;
-        if wanted != heard || heard.iter().any(|w| w.end - seek > seconds) {
+        let max_len = selection["max_len"].as_f64().ok_or_else(unsafe_window)?;
+        if clip.end - clip.start > max_len + ref_pick::TIME_EPS {
             return Err(unsafe_window());
         }
-        clip.text = ref_pick::join_reference_words(heard.iter().map(|w| w.word.as_str()));
-        clip.words = heard.into_iter().map(|w| Word {
-            word: w.word.clone(), start: w.start - seek, end: w.end - seek,
-        }).collect();
+        crate::audio::media::trim_timed_ref(&input, &wav, clip.start, clip.end)?;
+        clip.words = ref_pick::measured_words(words, total, clip.start, clip.end, &wav, crate::audio::media::audio_rate(&input)?)?;
+        let reader = hound::WavReader::open(&wav).map_err(|_| unsafe_window())?;
+        if f64::from(reader.duration()) / f64::from(reader.spec().sample_rate) > max_len + ref_pick::TIME_EPS {
+            return Err(unsafe_window());
+        }
+        clip.text = ref_pick::join_reference_words(clip.words.iter().map(|w| w.word.as_str()));
+    } else {
+        if ref_pick::cjk_timed_reference(&clip.words) {
+            return Err(t!("voice-ref-selection-missing"));
+        }
+        crate::audio::media::trim_ref(&input, &wav, clip.start, clip.end)?;
     }
     if source_hash(&source)? != expected {
         return Err(t!("voice-ref-source-changed"));
@@ -332,7 +348,7 @@ mod tests {
         let chosen = &candidates[i];
         let start = chosen["start"].as_f64().unwrap();
         let end = chosen["end"].as_f64().unwrap();
-        assert!((end - 6.0051).abs() < 1e-8);
+        assert!((end - 6.005125).abs() < 1e-8);
         let hash = selection["source_hash"].as_str().unwrap();
         let revision = selection["source_revision"].as_str().unwrap();
         assert_eq!(chosen["words"].as_array().unwrap().len(), 1);
@@ -355,8 +371,8 @@ mod tests {
         assert!(kept_words[0].end <= kept_duration);
 
         let apply = |end: f64| library::apply_ref(&p.voices_dir, voice, start, end, Some(hash), Some(revision), None);
-        // Even a seemingly valid raw float can cut a timed unit after WAV seek rounding.
-        assert_eq!(apply(6.00025).unwrap_err(), t!("voice-ref-incomplete-timed-window"));
+        // The exact cut must not end within either timed unit.
+        assert_eq!(apply(6.0001).unwrap_err(), t!("voice-ref-incomplete-timed-window"));
         assert_eq!(apply(6.03).unwrap_err(), t!("voice-ref-incomplete-timed-window"));
         assert_eq!(source_hash(&source).unwrap(), hash);
         assert!(library::original_path(&p.voices_dir, voice).is_none());
@@ -368,6 +384,34 @@ mod tests {
         assert_eq!(applied_words.len(), 1);
         assert!(applied_words[0].end <= applied_duration);
         assert_eq!(source_hash(&library::original_path(&p.voices_dir, voice).unwrap()).unwrap(), hash);
+    }
+
+    #[test]
+    fn newly_recognised_cjk_tail_is_kept_without_a_source_sidecar() {
+        let root = tempfile::tempdir().unwrap();
+        let p = VoicePaths {
+            repo_root: root.path().to_owned(), models_root: root.path().join("models"),
+            voices_dir: root.path().join("voices"),
+        };
+        std::fs::create_dir(&p.voices_dir).unwrap();
+        let path = p.voices_dir.join("Source.wav");
+        crate::audio::wavio::write_mono_f32(&path, &vec![0.1; 287_138], 16_000).unwrap();
+        let words = vec![
+            Word { word: "第一段。".into(), start: 0.4, end: 11.84 },
+            Word { word: "第四段。".into(), start: 11.92, end: 17.946125 },
+        ];
+        let result = select_with_recognition(&p, "Source", Source::Current, false, &|_| {}, |_, _| Ok(words)).unwrap();
+        assert_eq!(result["can_apply_current"], false);
+        assert!(library::read_words(&p.voices_dir, "Source").is_none());
+        let index = result["candidates"].as_array().unwrap().iter().position(|c| c["text"] == "第四段。").unwrap();
+        let kept = keep(&p, result, Some(index), "Tail").unwrap();
+        assert_eq!(kept.transcript.as_deref(), Some("第四段。"));
+        let wav = hound::WavReader::open(p.voices_dir.join("Tail.wav")).unwrap();
+        let duration = f64::from(wav.duration()) / f64::from(wav.spec().sample_rate);
+        let timings = library::read_words(&p.voices_dir, "Tail").unwrap();
+        assert!((duration - 97_058.0 / 16_000.0).abs() <= 1.0 / f64::from(wav.spec().sample_rate));
+        assert!(timings[0].end <= duration);
+        assert!((timings[0].end - 97_058.0 / 16_000.0).abs() <= 1.0 / f64::from(wav.spec().sample_rate));
     }
 
     fn ranked(clean: f64, noise: f64, clipped: bool) -> Ranked {

@@ -292,6 +292,22 @@ fn legacy_chinese_pairs_are_bypassed_even_if_the_old_sidecar_contains_text() {
 }
 
 #[test]
+fn cjk_rotation_reaches_exact_and_fractional_eof_without_losing_text() {
+    for frames in [287_136, 287_138] {
+        let (dir, _) = mandarin_cache_fixture("");
+        crate::audio::wavio::write_mono_f32(&dir.path().join(format!("{NAME}.wav")), &vec![0.1; frames], 16_000).unwrap();
+        let mut words = library::read_words(dir.path(), NAME).unwrap();
+        words.last_mut().unwrap().end = frames as f64 / 16_000.0;
+        library::write_words(dir.path(), NAME, &words).unwrap();
+        library::write_card(dir.path(), NAME, &library::VoiceCard { rotate: true, ..Default::default() }).unwrap();
+        let results = (1..=2).map(|take| prepare_reference(dir.path(), NAME, 12.0, take).unwrap()).collect::<Vec<_>>();
+        let tail = results.iter().find(|(_, text)| text.as_deref() == Some("第四段。")).unwrap();
+        let reader = hound::WavReader::open(&tail.0).unwrap();
+        assert_eq!(reader.duration() as usize, frames - 190_080);
+    }
+}
+
+#[test]
 fn cjk_pair_never_reads_an_orphan_and_keeps_a_concurrent_complete_pair() {
     let dir = tempfile::tempdir().unwrap();
     let destination = dir.path().join("cache.cjk");

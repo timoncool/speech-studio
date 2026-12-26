@@ -509,7 +509,26 @@ pub(super) fn import_reference(dir: &Path, base: &str, src: &Path, card: VoiceCa
     let stage = tempfile::tempdir_in(dir.join(".work")).map_err(|e| e.to_string())?;
     let staged = import_audio(stage.path(), "reference", src, card)?;
     write_transcript(stage.path(), &staged, text)?;
-    write_words(stage.path(), &staged, words)?;
+    let mut aligned = words.to_vec();
+    if crate::voices::ref_pick::cjk_timed_reference(words) {
+        let error = || t!("voice-ref-incomplete-timed-window");
+        let raw = hound::WavReader::open(src).map_err(|_| error())?;
+        let final_wav = hound::WavReader::open(stage.path().join(format!("{staged}.wav"))).map_err(|_| error())?;
+        let raw_seconds = f64::from(raw.duration()) / f64::from(raw.spec().sample_rate);
+        let seconds = f64::from(final_wav.duration()) / f64::from(final_wav.spec().sample_rate);
+        let frame = 1.0 / f64::from(final_wav.spec().sample_rate);
+        if (seconds - raw_seconds).abs() > frame + crate::voices::ref_pick::TIME_EPS
+            || aligned.iter().any(|w| w.end > seconds + frame + crate::voices::ref_pick::TIME_EPS) {
+            return Err(error());
+        }
+        for word in &mut aligned {
+            word.end = word.end.min(seconds);
+            if word.end <= word.start {
+                return Err(error());
+            }
+        }
+    }
+    write_words(stage.path(), &staged, &aligned)?;
     let _guard = AUDIO_COMMIT.lock().map_err(|e| e.to_string())?;
     verify()?;
     let name = free_name(dir, base);
@@ -770,7 +789,7 @@ fn publish_voice(dir: &Path, stage: tempfile::TempDir, changes: Vec<String>) -> 
 /// его текстом остаётся в `.originals`.
 pub fn apply_ref(dir: &Path, name: &str, start: f64, end: f64, expected: Option<&str>, revision: Option<&str>, displayed: Option<&str>) -> Result<(), String> {
     let _guard = AUDIO_COMMIT.lock().map_err(|e| e.to_string())?;
-    if !(end.is_finite() && start >= 0.0 && (end * 1000.).round() > (start * 1000.).round()) {
+    if !(end.is_finite() && start >= 0.0 && end > start) {
         return Err(format!("bad window {start}..{end}"));
     }
     let audio = audio_path(dir, name).ok_or_else(|| format!("no voice named {name}"))?;
@@ -798,29 +817,22 @@ pub fn apply_ref(dir: &Path, name: &str, start: f64, end: f64, expected: Option<
             return Err(t!("voice-ref-source-changed"));
         }
         // ffprobe container seconds and resampled timing may differ by <1 ms.
-        Some(ref_pick::whole_words_in(&words, duration + 0.001, start, end).ok_or_else(unsafe_window)?)
+        ref_pick::whole_words_in(&words, duration + 0.001, start, end).ok_or_else(unsafe_window)?;
+        true
     } else {
-        None
+        false
     };
     let stage = tempfile::tempdir_in(dir).map_err(|e| e.to_string())?;
     let wav = format!("{name}.wav");
     let staged_wav = stage.path().join(&wav);
-    crate::audio::media::trim_ref(&audio, &staged_wav, start, end)?;
-    let inside = if let Some(selected) = selected {
-        let reader = hound::WavReader::open(&staged_wav).map_err(|_| unsafe_window())?;
-        let clip_duration = f64::from(reader.duration()) / f64::from(reader.spec().sample_rate);
-        // Match trim_ref's millisecond seek, then measure the actual staged PCM,
-        // not an estimated source duration or a 50-ms caption tolerance.
-        let seek: f64 = format!("{start:.3}").parse().map_err(|_| unsafe_window())?;
-        let measured = ref_pick::whole_words_in(&words, duration + 0.001, seek, seek + clip_duration)
-            .ok_or_else(unsafe_window)?;
-        if measured != selected || measured.iter().any(|w| w.end - seek > clip_duration) {
-            return Err(unsafe_window());
-        }
-        measured.into_iter().map(|word| ref_pick::Word {
-            word: word.word.clone(), start: word.start - seek, end: word.end - seek,
-        }).collect()
+    if !selected && (end * 1000.).round() <= (start * 1000.).round() {
+        return Err(format!("bad window {start}..{end}"));
+    }
+    let inside = if selected {
+        crate::audio::media::trim_timed_ref(&audio, &staged_wav, start, end)?;
+        ref_pick::measured_words(&words, duration + 0.001, start, end, &staged_wav, crate::audio::media::audio_rate(&audio)?)?
     } else {
+        crate::audio::media::trim_ref(&audio, &staged_wav, start, end)?;
         ref_pick::words_within(&words, start, end)
     };
     card.duration_s = None;
