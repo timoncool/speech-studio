@@ -160,6 +160,38 @@ mod direct_tcpp {
     }
 
     #[test]
+    fn separate_library_installs_the_bundle_without_retiring_either_direct_pair() {
+        let u = Upgrade::new(CPU, BUNDLE);
+        let root = u.tmp.path();
+        let library = tempfile::tempdir().unwrap();
+        let roots = Roots::new(root, &library.path().join("библиотека 音声"));
+        let old_record = fs::read(&u.record).unwrap();
+        write(&roots.target(u.old.dest_rel), b"old");
+        write(&roots.record(&u.old), &old_record);
+        let data = fs::read(part_path(root, &u.zip)).unwrap();
+        write(&roots.part(&u.zip), &data);
+        write(&done_manifest_path(&roots.part(&u.zip)), &0u64.to_le_bytes());
+        for _ in 0..2 {
+            installation::fetch_in(&roots, (root, &u.zip, &u.old, 3), &u.all, &[CPU.into()],
+                &|| false, &|_| {}, no_neighbor, |_| {}).unwrap();
+            recover_installation(root, &roots.models).unwrap();
+            assert!(installed::archive_installed_in(&roots, &u.zip));
+            assert!(roots.record(&u.zip).is_file());
+            assert!(!u.archive_record.exists());
+            assert!(!roots.part(&u.zip).exists());
+            assert_eq!(fs::read(part_path(root, &u.zip)).unwrap(), data);
+            for &(name, bytes) in BUNDLE {
+                assert_eq!(fs::read(roots.models.join(CPU).join(name)).unwrap(), bytes);
+                assert!(!u.dll.with_file_name(name).exists());
+            }
+            for path in [&u.dll, &roots.target(u.old.dest_rel)] {
+                assert_eq!(fs::read(path).unwrap(), b"old");
+                assert_eq!(fs::read(with_suffix(path, ".json")).unwrap(), old_record);
+            }
+        }
+    }
+
+    #[test]
     fn direct_dll_is_not_a_previous_archive_member() {
         for id in [CPU, "transcribe-engine-vulkan", "transcribe-engine"] {
             let u = Upgrade::new(id, BUNDLE);
@@ -422,6 +454,128 @@ mod direct_tcpp {
             assert_eq!(fs::read(&u.record).unwrap(), original);
         }
     }
+}
+
+#[test]
+fn mixed_profile_uses_one_snapshot_for_cache_programs_receipts_and_removal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let roots = Roots::new(&tmp.path().join("данные"), &tmp.path().join("音声"));
+    let codec = spec("models/qwen3-tts/codec.gguf", b"abc", Extract::None);
+    let dll = spec("models/qwen3-tts/qwen.dll", b"dll", Extract::None);
+    let tools = tar(&[("bundle/helper.exe", b"cli", None)]);
+    let bundle = spec("tools/app/tool.tgz", &tools, Extract::Flat);
+    let runtime = tar(&[("pkg/ort.dll", b"ort", None)]);
+    let native = spec("models/runtime/ort.tgz", &runtime, Extract::Tree);
+    let weights = tar(&[("словарь", b"vocab", None)]);
+    let extra = spec("models/qwen3-tts/extra.tgz", &weights, Extract::Flat);
+    let all = [component("split-mixed", vec![codec.clone(), dll.clone(), bundle.clone(), native.clone(), extra.clone()], &[
+        Marker { rel: "models/qwen3-tts/qwen.dll", expect: 3 },
+        Marker { rel: "models/qwen3-tts/словарь", expect: 5 },
+        Marker { rel: "tools/app/helper.exe", expect: 3 },
+        Marker { rel: "models/runtime/pkg/ort.dll", expect: 3 },
+    ])];
+    let ids = [all[0].id.into()];
+    let source = tmp.path().join("другая/qwen3-tts/codec.gguf");
+    write(&source, b"abc");
+    write(&roots.data.join(codec.dest_rel), b"old");
+    for (f, data) in [(&dll, &b"dll"[..]), (&bundle, &tools), (&native, &runtime), (&extra, &weights)] {
+        let part = roots.part(f);
+        assert!(part.starts_with(&roots.models));
+        write(&part, data);
+        write(&done_manifest_path(&part), &0u64.to_le_bytes());
+    }
+    let status = installed::status_in(&roots, &all[0], None);
+    assert_eq!(status.bytes_on_disk, all[0].size - codec.size);
+    assert_eq!(status.space_needed, 2 * (codec.size + bundle.size + native.size + extra.size) + dll.size);
+    let lookups = Cell::new(0);
+    for _ in 0..2 {
+        installation::check_space_in(&roots, &all, &ids).unwrap();
+        installation::fetch_in(&roots,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            roots.data.as_path(),
+            &all, &ids, &|| false, &|_| {}, |dest, size| {
+                assert_eq!(dest, roots.models.join("qwen3-tts/codec.gguf"));
+                assert_eq!(size, 3);
+                lookups.set(lookups.get() + 1);
+                Some((source.clone(), "dub".into()))
+            }, |_| {}).unwrap();
+        assert_eq!(lookups.get(), 1);
+        assert!(installed::status_in(&roots, &all[0], None).installed);
+        assert!(!roots.models.join("models").exists());
+        assert!(roots.data.join("models/runtime/pkg/ort.dll").exists());
+        assert!(roots.data.join("tools/app/helper.exe").exists());
+        assert!(roots.models.join("qwen3-tts/qwen.dll.json").exists());
+        assert_eq!(fs::read(roots.models.join("qwen3-tts/словарь")).unwrap(), b"vocab");
+    }
+    let record = roots.record(&extra);
+    let original = fs::read(&record).unwrap();
+    let mut forged: Value = serde_json::from_slice(&original).unwrap();
+    assert_eq!(forged["files"][0]["path"], "models/qwen3-tts/словарь");
+    assert_eq!(forged["archive"], extra.dest_rel);
+    assert!(forged["digests"]["models/qwen3-tts/словарь"].is_string());
+    forged["files"][0]["path"] = json!("models/qwen3-tts/../other");
+    write(&record, &serde_json::to_vec(&forged).unwrap());
+    write(&roots.models.join("other"), b"vocab");
+    assert!(!installed::archive_installed_in(&roots, &extra));
+    assert!(remove_files_in(&roots, &all, &ids, |_| vec![]).is_err());
+    assert_eq!(fs::read(roots.models.join("other")).unwrap(), b"vocab");
+    assert_eq!(fs::read(roots.target(codec.dest_rel)).unwrap(), b"abc");
+    write(&record, &original);
+    assert_eq!(remove_files_in(&roots, &all, &ids, |_| vec![]).unwrap().removed, ids);
+    assert!(!roots.models.join("qwen3-tts").exists());
+    assert_eq!(fs::read(roots.data.join(codec.dest_rel)).unwrap(), b"old");
+    assert_eq!(fs::read(source).unwrap(), b"abc");
+}
+
+#[test]
+fn storage_guard_serializes_writers_and_releases_on_unwind_or_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path();
+    let models = data.join("models");
+    let roots = Roots::new(data, &models);
+    let all = [component("move-guard", vec![spec("models/app/file", b"abc", Extract::None)], &[])];
+    let ids = ["move-guard".into()];
+    let guard = try_claim_storage(data, &models).unwrap();
+    assert_eq!(try_claim_storage(data, &models).err().unwrap().kind(), std::io::ErrorKind::WouldBlock);
+    assert_eq!(failure(data, &all[0], &|| false).code, "busy");
+    assert_eq!(remove_files_in(&roots, &all, &ids, |_| vec![]).unwrap_err().code, "busy");
+    assert!(import_from_dir_in(&roots, &all, data, None, false, false).errors[0].starts_with("busy:"));
+    std::thread::spawn(move || drop(guard)).join().unwrap();
+    assert!(!data.join(".speech-txn/journal.json").exists());
+    assert!(std::panic::catch_unwind(|| {
+        let _guard = try_claim_storage(data, &models).unwrap();
+        panic!("interrupted move");
+    }).is_err());
+    assert!(!data.join(".speech-txn/journal.json").exists());
+    assert!(!import_from_dir_in(&roots, &all, &data.join("absent"), None, false, false).errors.is_empty());
+    let next = data.join("новая");
+    drop(try_claim_storage(data, &next).unwrap());
+    for dir in [&models, &next] {
+        assert_eq!(fs::read_dir(dir.join(".speech-txn")).unwrap().count(), 1);
+    }
+    recover_installation(data, &next).unwrap();
+}
+
+#[test]
+fn sparse_cache_credits_only_distinct_completed_offsets_and_rejects_bad_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let roots = Roots::new(tmp.path(), &tmp.path().join("chosen"));
+    let mut f = spec("models/язык/model.bin", b"x", Extract::None);
+    f.size = CHUNK + 5;
+    let part = roots.part(&f);
+    write(&part, b"");
+    File::options().write(true).open(&part).unwrap().set_len(f.size).unwrap();
+    let pending = || installation::pending_file_space(&roots, &f, false, &mut storage::Budget::default()).unwrap();
+    assert_eq!(pending(), (0, f.size * 2));
+    let done = done_manifest_path(&part);
+    write(&done, &[CHUNK, CHUNK, 1, 2 * CHUNK].map(u64::to_le_bytes).concat());
+    assert_eq!(pending(), (5, f.size * 2 - 5));
+    fs::remove_file(&done).unwrap();
+    fs::create_dir(&done).unwrap();
+    let all = [component("bad-cache-path", vec![f], &[])];
+    assert!(installation::check_space_in(&roots, &all, &["bad-cache-path".into()]).is_err());
+    assert_eq!(ensure_space(&part, 1).unwrap_err().code, "io");
+    assert_eq!(ensure_space(tmp.path(), u64::MAX).unwrap_err().code, "disk_space");
 }
 
 #[test]
@@ -738,6 +892,7 @@ fn unsafe_names_links_collisions_and_receipt_aliases_fail_in_private_tree() {
         tar(&[("file", b"", Some("absent"))]),
         tar(&[("a", b"", Some("b")), ("b", b"", Some("a"))]),
         tar(&[(".speech-txn/anything", b"x", None)]),
+        tar(&[(".speech-owned/anything", b"x", None)]),
         tar(&[("app.tgz.json", b"bad", None)]),
         tar(&[("target.part.done", b"bad", None)]),
     ] {
@@ -797,6 +952,56 @@ fn pick_requires_both_programs_even_with_old_probe_present() {
     assert!(failure(root, &c, &|| false).detail.contains("missing program"));
     assert!(!root.join("tools/media").join(FFMPEG_PICK[0]).exists());
     assert_eq!(fs::read(probe).unwrap(), b"old");
+}
+
+#[test]
+fn removal_requires_ownership_even_for_a_matching_digest_in_the_same_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let roots = Roots::new(root, &root.join("models"));
+    let bytes = tar(&[("app", b"exe", None), ("payload.txt", b"data", None), ("lib.dll", b"lib", None)]);
+    let archive = spec("models/app/app.tgz", &bytes, Extract::Flat);
+    cached(root, &archive, &bytes);
+    let all = [component("remove-owned", vec![archive.clone()], &[Marker { rel: "models/app/app", expect: 3 }])];
+    let ids = [all[0].id.into()];
+    installation::fetch(root, &all, &ids, &|| false, &|_| {}, no_neighbor, |_| {}).unwrap();
+    let record = roots.record(&archive);
+    let mut forged: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    let rel = "models/app/notes.txt";
+    let notes = roots.target(rel);
+    write(&notes, b"user");
+    forged["files"].as_array_mut().unwrap().push(json!({"path":rel,"size":4}));
+    forged["digests"][rel] = json!(sha256_file(&notes, &|| false).unwrap().unwrap());
+    write(&record, &serde_json::to_vec(&forged).unwrap());
+
+    let report = remove_files_in(&roots, &all, &ids, |_| vec![]).unwrap();
+    assert_eq!(report.removed, ids);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert!(notes.is_file(), "a forged receipt removed the user's file");
+    assert_eq!(fs::read(notes).unwrap(), b"user");
+    for file in ["app", "payload.txt", "lib.dll", "app.tgz.json"] {
+        assert!(!roots.models.join("app").join(file).exists(), "{file}");
+    }
+}
+
+#[test]
+fn a_receipt_without_the_installing_profiles_witness_cannot_authorize_extra_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("source");
+    let owner = Roots::new(&root, &root.join("models"));
+    let other = Roots::new(&tmp.path().join("other"), &owner.models);
+    let bytes = tar(&[("app", b"exe", None), ("lib.dll", b"lib", None)]);
+    let archive = spec("models/app/app.tgz", &bytes, Extract::Flat);
+    cached(&root, &archive, &bytes);
+    let all = [component("remove-unproven", vec![archive.clone()], &[Marker { rel: "models/app/app", expect: 3 }])];
+    let ids = [all[0].id.into()];
+    installation::fetch(root.as_path(), &all, &ids, &|| false, &|_| {}, no_neighbor, |_| {}).unwrap();
+    assert!(installed::archive_installed_in(&other, &archive));
+    let report = remove_files_in(&other, &all, &ids, |_| vec![]).unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert!(!other.target("models/app/app").exists());
+    assert!(!other.record(&archive).exists());
+    assert_eq!(fs::read(other.target("models/app/lib.dll")).unwrap(), b"lib");
 }
 
 #[test]

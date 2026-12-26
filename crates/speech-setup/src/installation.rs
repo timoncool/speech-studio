@@ -72,7 +72,7 @@ fn valid_target(rel: &str) -> bool {
         && !lower.split('/').any(|s| s.ends_with(".part") || s.ends_with(".part.done") || s.ends_with(".json.tmp"))
 }
 
-fn plan(root: &Path, selected: &[&Component], names: &mut Names) -> Result<Vec<Planned>, DlError> {
+fn plan(roots: &Roots, selected: &[&Component], names: &mut Names) -> Result<Vec<Planned>, DlError> {
     let mut files: Vec<Planned> = Vec::new();
     for (ci, c) in selected.iter().enumerate() {
         for m in c.markers {
@@ -94,12 +94,12 @@ fn plan(root: &Path, selected: &[&Component], names: &mut Names) -> Result<Vec<P
                 }
                 continue;
             }
-            let part = part_path(root, f);
-            for target in [root.join(f.dest_rel), part.clone(), done_manifest_path(&part)] {
+            let part = roots.part(f);
+            for target in [roots.target(f.dest_rel), part.clone(), done_manifest_path(&part)] {
                 names.reserve(&target, false).map_err(invalid)?;
             }
             if is_program(f) || f.extract != Extract::None {
-                names.reserve(&record_path(root, f), false).map_err(invalid)?;
+                names.reserve(&roots.record(f), false).map_err(invalid)?;
             }
             files.push(Planned { ci, f, part });
         }
@@ -108,21 +108,54 @@ fn plan(root: &Path, selected: &[&Component], names: &mut Names) -> Result<Vec<P
 }
 
 pub(super) fn check_space(root: &Path, all: &[Component], ids: &[String]) -> Result<(), DlError> {
-    let files = plan(root, &selection(all, ids), &mut Names::default())?;
-    let mut need = 0u64;
+    check_space_in(&Roots::resolve(root).absolute()?, all, ids)
+}
+
+pub(super) fn check_space_in(roots: &Roots, all: &[Component], ids: &[String]) -> Result<(), DlError> {
+    let files = plan(roots, &selection(all, ids), &mut Names::default())?;
+    let mut budget = storage::Budget::default();
     for p in files {
         let f = p.f;
+        let base = roots.base(f.dest_rel);
+        let dest = roots.target(f.dest_rel);
         let installed = if f.extract == Extract::None {
-            file_ok(&root.join(f.dest_rel), f.size)
-                && (!is_program(f) || read_record(root, f).is_some_and(|r| r.sha256 == f.sha256))
+            regular_below(&base, &dest)?.is_some_and(|m| m.len() == f.size)
+                && (!is_program(f) || receipt(roots, f)?.is_some_and(|r| program_receipt(f, &r)))
         } else {
-            archive_installed(root, f)
+            archive_present(roots, f)?
         };
         if !installed {
-            need = need.saturating_add(preparation_space(root, f));
+            pending_file_space(roots, f, false, &mut budget)?;
+        } else if f.extract == Extract::None && executable_copy_needed(&dest, f.dest_rel)? {
+            budget.add(roots, &base, f.size);
         }
     }
-    ensure_space(root, need)
+    budget.check(roots)
+}
+
+/// The part survives until commit. Staging is a private copy or extraction;
+/// backups and publication are same-volume renames.
+pub(super) fn pending_file_space(
+    roots: &Roots, f: &FileSpec, verified_source: bool, budget: &mut storage::Budget,
+) -> Result<(u64, u64), DlError> {
+    let cache = roots.cache_base(f);
+    let part = roots.part(f);
+    let resumed = if verified_source {
+        f.size
+    } else {
+        let data = regular_below(&cache, &part)?;
+        let done = regular_below(&cache, &done_manifest_path(&part))?;
+        if data.is_some_and(|m| m.len() == f.size) && done.is_some() {
+            offset_bytes(&part, f.size)?
+        } else {
+            0
+        }
+    };
+    let rest = f.size.saturating_sub(resumed);
+    let stage = if f.extract == Extract::None { f.size } else { f.size.saturating_mul(2) };
+    budget.add(roots, &cache, rest);
+    budget.add(roots, &roots.base(f.dest_rel), stage);
+    Ok((resumed, rest.saturating_add(stage)))
 }
 
 fn metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
@@ -133,22 +166,24 @@ fn metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
     }
 }
 
-fn linked(meta: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        meta.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
-    meta.is_symlink()
+use storage::linked;
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn inspect(root: &Path, path: &Path) -> Result<Option<fs::Metadata>, DlError> {
+    inspect_below(&root.join("models"), path)
 }
 
-// Only the models root itself may be a junction. Cache files are outside the journal.
-fn inspect(root: &Path, path: &Path) -> Result<Option<fs::Metadata>, DlError> {
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn regular(root: &Path, path: &Path) -> Result<Option<fs::Metadata>, DlError> {
+    regular_below(&root.join("models"), path)
+}
+
+// Only the configured root itself may be a junction. Cache files are outside the journal.
+fn inspect_below(root: &Path, path: &Path) -> Result<Option<fs::Metadata>, DlError> {
     let rel = path.strip_prefix(root).map_err(|e| invalid(e.to_string()))?;
     let mut ancestors = rel.iter();
-    let mut parent = root.join(ancestors.next().ok_or_else(|| invalid("missing component root"))?);
-    ancestors.next_back();
+    let mut parent = root.to_owned();
+    ancestors.next_back().ok_or_else(|| invalid("missing component root"))?;
     for part in ancestors {
         parent.push(part);
         match metadata(&parent)? {
@@ -160,8 +195,8 @@ fn inspect(root: &Path, path: &Path) -> Result<Option<fs::Metadata>, DlError> {
     Ok(metadata(path)?)
 }
 
-fn regular(root: &Path, path: &Path) -> Result<Option<fs::Metadata>, DlError> {
-    match inspect(root, path)? {
+pub(super) fn regular_below(root: &Path, path: &Path) -> Result<Option<fs::Metadata>, DlError> {
+    match inspect_below(root, path)? {
         Some(m) if !m.is_file() || linked(&m) => Err(invalid(format!("unsafe file: {}", path.display()))),
         other => Ok(other),
     }
@@ -173,18 +208,18 @@ fn digest(path: &Path, cancel: &dyn Fn() -> bool) -> Result<String, DlError> {
 }
 
 #[derive(Serialize, serde::Deserialize)]
-struct Receipt {
+pub(super) struct Receipt {
     #[serde(flatten)]
-    record: ArchiveRecord,
+    pub(super) record: ArchiveRecord,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     archive: Option<String>,
     #[serde(default)]
     digests: BTreeMap<String, String>,
 }
 
-fn receipt(root: &Path, f: &FileSpec) -> Result<Option<Receipt>, DlError> {
-    let path = record_path(root, f);
-    if regular(root, &path)?.is_none() {
+pub(super) fn receipt(roots: &Roots, f: &FileSpec) -> Result<Option<Receipt>, DlError> {
+    let path = roots.record(f);
+    if regular_below(&roots.base(f.dest_rel), &path)?.is_none() {
         return Ok(None);
     }
     match serde_json::from_slice(&fs::read(&path)?) {
@@ -196,8 +231,9 @@ fn receipt(root: &Path, f: &FileSpec) -> Result<Option<Receipt>, DlError> {
     }
 }
 
-fn program_receipt(f: &FileSpec, r: &Receipt) -> bool {
-    r.record.sha256 == f.sha256 && matches!(r.record.files.as_slice(), [x] if x.path == f.dest_rel && x.size == f.size)
+pub(super) fn program_receipt(f: &FileSpec, r: &Receipt) -> bool {
+    r.archive.is_none() && r.record.sha256 == f.sha256
+        && matches!(r.record.files.as_slice(), [x] if x.path == f.dest_rel && x.size == f.size)
 }
 
 fn member(f: &FileSpec, path: &str) -> bool {
@@ -218,28 +254,91 @@ fn member(f: &FileSpec, path: &str) -> bool {
     }
 }
 
-fn valid_archive(root: &Path, f: &FileSpec, r: &Receipt, cancel: &dyn Fn() -> bool) -> Result<bool, DlError> {
+pub(super) fn archive_present(roots: &Roots, f: &FileSpec) -> Result<bool, DlError> {
+    let Some(r) = receipt(roots, f)? else { return Ok(false) };
+    valid_archive(roots, f, &r, None)
+}
+
+// Only verified extraction may issue ownership. Keep the witness in the profile,
+// outside a movable model library, and never derive deletion paths from it.
+#[derive(Serialize, serde::Deserialize)]
+struct Ownership {
+    archive: String,
+    sha256: String,
+    digests: BTreeMap<String, String>,
+}
+
+fn ownership_path(roots: &Roots, f: &FileSpec) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let id: String = Sha256::digest(f.dest_rel.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    roots.data.join("tools/.speech-owned").join(format!("{id}.json"))
+}
+
+fn ownership(roots: &Roots, f: &FileSpec, sha256: &str) -> Result<Option<Ownership>, DlError> {
+    let path = ownership_path(roots, f);
+    if regular_below(&roots.data, &path)?.is_none() {
+        return Ok(None);
+    }
+    if !single_link(&path)? {
+        return Err(invalid(format!("shared ownership record: {}", path.display())));
+    }
+    let owned: Ownership = serde_json::from_slice(&fs::read(&path)?)
+        .map_err(|e| invalid(format!("{}: {e}", path.display())))?;
+    Ok((owned.archive == f.dest_rel && owned.sha256 == sha256).then_some(owned))
+}
+
+pub(super) fn removable_members(roots: &Roots, all: &[Component], f: &FileSpec) -> Result<Vec<PathBuf>, DlError> {
+    let Some(r) = receipt(roots, f)? else { return Ok(Vec::new()) };
+    // Legacy records establish availability, not ownership of unmarked files.
+    if r.archive.as_deref() != Some(f.dest_rel) || r.record.url != f.url || r.digests.is_empty()
+        || !valid_archive(roots, f, &r, Some(&|| false))? {
+        return Ok(Vec::new());
+    }
+    let Some(owned) = ownership(roots, f, f.sha256)? else { return Ok(Vec::new()) };
+    let protected = protect_in(roots, all, f)?;
+    let mut paths = Vec::new();
+    for x in r.record.files {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if legacy_tcpp::pair_member(&x.path) {
+            continue;
+        }
+        let path = roots.checked(&x.path)?;
+        if !protected.contains(&key(&path))
+            && owned.digests.get(&x.path).is_some_and(|h| r.digests.get(&x.path) == Some(h)) {
+            paths.push(path);
+        }
+    }
+    paths.push(ownership_path(roots, f));
+    Ok(paths)
+}
+
+fn valid_archive(roots: &Roots, f: &FileSpec, r: &Receipt, verify: Option<&dyn Fn() -> bool>) -> Result<bool, DlError> {
     if r.record.sha256 != f.sha256 || r.record.files.is_empty()
-        || r.archive.as_deref().is_some_and(|name| name != f.dest_rel) {
+        || r.archive.as_deref().map_or(r.record.url != f.url, |name| name != f.dest_rel) {
         return Ok(false);
     }
+    let base = roots.base(f.dest_rel);
+    let mut names = Names::default();
     for x in &r.record.files {
-        checkpoint(cancel)?;
-        if !member(f, &x.path) {
+        if let Some(cancel) = verify {
+            checkpoint(cancel)?;
+        }
+        if !member(f, &x.path) || roots.base(&x.path) != base {
             return Err(invalid(format!("invalid archive member in receipt: {}", x.path)));
         }
-        let path = root.join(&x.path);
-        let Some(meta) = inspect(root, &path)? else { return Ok(false) };
+        let path = roots.checked(&x.path)?;
+        names.reserve(&path, false).map_err(invalid)?;
+        let Some(meta) = inspect_below(&base, &path)? else { return Ok(false) };
         if linked(&meta) {
             let target = fs::read_link(&path)?;
             if !target.to_str().is_some_and(|s| safe_relative(s) && !s.contains('/')) {
                 return Err(invalid(format!("unsafe library link: {}", x.path)));
             }
             let sibling = path.with_file_name(&target);
-            if !r.record.files.iter().any(|other| root.join(&other.path) == sibling) {
+            if !r.record.files.iter().any(|other| member(f, &other.path) && roots.target(&other.path) == sibling) {
                 return Err(invalid(format!("foreign library link: {}", x.path)));
             }
-            if regular(root, &sibling)?.is_none() {
+            if regular_below(&base, &sibling)?.is_none() {
                 return Ok(false);
             }
         }
@@ -247,15 +346,17 @@ fn valid_archive(root: &Path, f: &FileSpec, r: &Receipt, cancel: &dyn Fn() -> bo
         if !meta.is_file() || meta.len() != x.size {
             return Ok(false);
         }
-        if !r.digests.is_empty() && r.digests.get(&x.path) != Some(&digest(&path, cancel)?) {
-            return Ok(false);
+        if let Some(cancel) = verify {
+            if !r.digests.is_empty() && r.digests.get(&x.path) != Some(&digest(&path, cancel)?) {
+                return Ok(false);
+            }
         }
     }
     Ok(true)
 }
 
-fn save(tx: &mut Transaction, root: &Path, f: &FileSpec, r: Receipt) -> Result<Vec<u8>, DlError> {
-    let path = record_path(root, f);
+fn save(tx: &mut Transaction, roots: &Roots, f: &FileSpec, r: Receipt) -> Result<Vec<u8>, DlError> {
+    let path = roots.record(f);
     let staged = tx.stage_path(&path)?;
     let bytes = serde_json::to_vec_pretty(&r).map_err(|e| invalid(e.to_string()))?;
     fs::write(&staged, &bytes)?;
@@ -263,22 +364,29 @@ fn save(tx: &mut Transaction, root: &Path, f: &FileSpec, r: Receipt) -> Result<V
     Ok(bytes)
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
 fn protect(root: &Path, all: &[Component], owner: &FileSpec) -> Result<HashSet<String>, DlError> {
+    protect_in(&Roots::new(root, &root.join("models")), all, owner)
+}
+
+fn protect_in(roots: &Roots, all: &[Component], owner: &FileSpec) -> Result<HashSet<String>, DlError> {
     let mut paths = HashSet::new();
     for c in all {
         for marker in c.markers {
-            paths.insert(key(&root.join(marker.rel)));
+            paths.insert(key(&roots.target(marker.rel)));
         }
         for f in c.files {
-            paths.insert(key(&root.join(f.dest_rel)));
-            paths.insert(key(&record_path(root, f)));
+            paths.insert(key(&roots.target(f.dest_rel)));
+            paths.insert(key(&roots.record(f)));
             let dir = PathBuf::from(key(Path::new(f.dest_rel).parent().unwrap()));
             let base = PathBuf::from(key(Path::new(owner.dest_rel).parent().unwrap()));
             if f.dest_rel != owner.dest_rel && f.extract != Extract::None
                 && (dir.starts_with(&base) || base.starts_with(&dir)) {
-                if let Some(other) = receipt(root, f)? {
+                if let Some(other) = receipt(roots, f)? {
                     for x in other.record.files {
-                        paths.insert(key(&root.join(x.path)));
+                        if member(f, &x.path) {
+                            paths.insert(key(&roots.target(&x.path)));
+                        }
                     }
                 }
             }
@@ -288,22 +396,22 @@ fn protect(root: &Path, all: &[Component], owner: &FileSpec) -> Result<HashSet<S
 }
 
 pub(super) fn obsolete(
-    root: &Path, before: &ArchiveRecord, written: &[PathBuf], anchors: &[PathBuf], hashes: &BTreeMap<String, String>,
+    roots: &Roots, before: &ArchiveRecord, written: &[PathBuf], anchors: &[PathBuf], hashes: &BTreeMap<String, String>,
     protected: &HashSet<String>, cancel: &dyn Fn() -> bool,
 ) -> Result<Vec<PathBuf>, DlError> {
     let mut result = Vec::new();
     let kept: HashSet<_> = written.iter().map(|path| key(path)).collect();
     let mut replaced_dirs = HashSet::new();
     for old in &before.files {
-        let path = root.join(&old.path);
-        if !valid_target(&old.path) || !anchors.contains(&path) {
+        if !valid_target(&old.path) || !anchors.contains(&roots.target(&old.path)) {
             continue;
         }
+        let path = roots.checked(&old.path)?;
         let Some(parent) = path.parent() else { continue };
         if replaced_dirs.contains(parent) {
             continue;
         }
-        let Some(meta) = inspect(root, &path)? else { continue };
+        let Some(meta) = inspect_below(&roots.base(&old.path), &path)? else { continue };
         if meta.is_file() && !linked(&meta) && meta.len() == old.size
             && (hashes.is_empty() || hashes.get(&old.path) == Some(&digest(&path, cancel)?)) {
             replaced_dirs.insert(parent.to_owned());
@@ -314,17 +422,20 @@ pub(super) fn obsolete(
         if legacy_tcpp::pair_member(&old.path) {
             continue;
         }
-        let path = root.join(&old.path);
+        if !valid_target(&old.path) {
+            continue;
+        }
+        let path = roots.target(&old.path);
         let name = leaf_of(&old.path).to_ascii_lowercase();
         let library = name.ends_with(".dll") || name.ends_with(".dylib") || name.ends_with(".so")
             || name.rsplit_once(".so.").is_some_and(|(_, version)| {
                 version.split('.').all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
             });
-        if !library || !valid_target(&old.path) || protected.contains(&key(&path)) || kept.contains(&key(&path))
+        if !library || protected.contains(&key(&path)) || kept.contains(&key(&path))
             || !path.parent().is_some_and(|dir| replaced_dirs.contains(dir)) {
             continue;
         }
-        let Some(meta) = inspect(root, &path)? else { continue };
+        let Some(meta) = inspect_below(&roots.base(&old.path), &path)? else { continue };
         if !meta.is_file() || linked(&meta) || meta.len() != old.size || !single_link(&path)? {
             continue;
         }
@@ -368,9 +479,9 @@ fn single_link(path: &Path) -> io::Result<bool> {
 
 fn ready_part(root: &Path, p: &Planned, cancel: &dyn Fn() -> bool, progress: &ProgressCb) -> Result<bool, DlError> {
     let done = done_manifest_path(&p.part);
-    let part = regular(root, &p.part)?;
-    let manifest = regular(root, &done)?;
-    let complete = manifest.is_some() && completed_offsets(&p.part, p.f.size).len() as u64 == p.f.size.div_ceil(CHUNK);
+    let part = regular_below(root, &p.part)?;
+    let manifest = regular_below(root, &done)?;
+    let complete = manifest.is_some() && completed_offsets(&p.part, p.f.size)?.len() as u64 == p.f.size.div_ceil(CHUNK);
     if part.as_ref().is_some_and(|m| m.len() == p.f.size || complete) {
         match verify_download(p.f, &p.part, cancel, progress, 0, p.f.size) {
             Ok(()) => return Ok(true),
@@ -420,10 +531,10 @@ fn make_executable(path: &Path) -> io::Result<()> {
 }
 
 fn prepare_direct(
-    tx: &mut Transaction, root: &Path, p: &Planned, source: &Source, cancel: &dyn Fn() -> bool,
+    tx: &mut Transaction, roots: &Roots, p: &Planned, source: &Source, cancel: &dyn Fn() -> bool,
 ) -> Result<(), DlError> {
     let f = p.f;
-    let dest = root.join(f.dest_rel);
+    let dest = roots.target(f.dest_rel);
     let input = match source {
         Source::Active if !executable_copy_needed(&dest, f.dest_rel)? => None,
         Source::Active => Some(&dest),
@@ -441,20 +552,27 @@ fn prepare_direct(
         }
         tx.replace(&dest, &stage)?;
     }
-    if is_program(f) && (input.is_some() || !receipt(root, f)?.is_some_and(|r| program_receipt(f, &r))) {
-        save(tx, root, f, Receipt {
-            archive: None,
-            record: ArchiveRecord {
-                sha256: f.sha256.into(), url: f.url.into(),
-                files: vec![RecordedFile { path: f.dest_rel.into(), size: f.size }],
-            },
-            digests: BTreeMap::new(),
-        })?;
+    if is_program(f) && (input.is_some() || !receipt(roots, f)?.is_some_and(|r| program_receipt(f, &r))) {
+        save_program(tx, roots, f)?;
     }
     Ok(())
 }
 
+pub(super) fn save_program(tx: &mut Transaction, roots: &Roots, f: &FileSpec) -> Result<(), DlError> {
+    save(tx, roots, f, Receipt {
+        archive: None,
+        record: ArchiveRecord {
+            sha256: f.sha256.into(), url: f.url.into(),
+            files: vec![RecordedFile { path: f.dest_rel.into(), size: f.size }],
+        },
+        digests: BTreeMap::new(),
+    })?;
+    Ok(())
+}
+
 struct Installation<'a> {
+    roots: &'a Roots,
+    #[cfg(all(windows, target_arch = "x86_64"))]
     root: &'a Path,
     all: &'a [Component],
     names: Names,
@@ -470,11 +588,11 @@ struct Installation<'a> {
 
 impl Installation<'_> {
     fn unpack(&mut self, tx: &mut Transaction, p: &Planned, component: &Component) -> Result<(), DlError> {
-        let root = self.root;
+        let roots = self.roots;
         let f = p.f;
         (self.progress)(json!({ "stage": "download", "phase": "extract", "file": f.dest_rel, "msg": t!("setup-unpacking", file = f.dest_rel) }));
         checkpoint(self.cancel)?;
-        let dir = tx.stage_path(&record_path(root, f))?.with_file_name("unpack");
+        let dir = tx.stage_path(&roots.record(f))?.with_file_name("unpack");
         verify_download(f, &p.part, self.cancel, &|_| {}, 0, f.size)?;
         let extracted = extract_archive(&p.part, f.dest_rel, f.extract, &dir).map_err(|e| DlError::new("extract", e))?;
         let parent = Path::new(f.dest_rel).parent().unwrap();
@@ -485,14 +603,14 @@ impl Installation<'_> {
             checkpoint(self.cancel)?;
             let rel = parent.join(staged.strip_prefix(&dir).map_err(|e| invalid(e.to_string()))?);
             let path = rel.to_string_lossy().replace('\\', "/");
-            if !member(f, &path) {
+            if !member(f, &path) || roots.base(&path) != roots.base(f.dest_rel) {
                 return Err(invalid(format!("unexpected archive member: {path}")));
             }
             #[cfg(all(windows, target_arch = "x86_64"))]
             if legacy_tcpp::pair_member(&path) {
                 return Err(invalid(format!("archive overlaps legacy engine: {path}")));
             }
-            let dest = root.join(&rel);
+            let dest = roots.checked(&path)?;
             if self.reserved.contains(&key(&dest)) {
                 return Err(invalid(format!("archive overlaps another target: {path}")));
             }
@@ -508,7 +626,7 @@ impl Installation<'_> {
             tx.replace(&dest, &staged)?;
             written.push(dest);
         }
-        if let Some(mut before) = receipt(root, f)?.filter(|r| {
+        if let Some(mut before) = receipt(roots, f)?.filter(|r| {
             r.archive.as_deref() == Some(f.dest_rel) && r.record.sha256 != f.sha256 && !r.digests.is_empty()
         }) {
             // The old index cannot choose an engine directory. Only a pinned replacement
@@ -516,29 +634,38 @@ impl Installation<'_> {
             let archive = Path::new(f.dest_rel);
             let anchors: Vec<_> = written.iter().filter(|dest| {
                 let Some(dir) = dest.parent() else { return false };
-                if dir == root.join("models") || dir == root.join("tools") {
+                if dir == roots.models || dir == roots.data.join("models") || dir == roots.data.join("tools") {
                     return false;
                 }
-                component.markers.iter().any(|m| root.join(m.rel) == **dest)
+                component.markers.iter().any(|m| roots.target(m.rel) == **dest)
                     || component.markers.is_empty() && f.extract == Extract::Flat
                         && dest.file_name() == archive.file_stem() && dest.file_name() == dir.file_name()
             }).cloned().collect();
+            let owned = ownership(roots, f, &before.record.sha256)?;
             let hashes = &before.digests;
-            before.record.files.retain(|x| member(f, &x.path) && hashes.contains_key(&x.path));
-            let protected = protect(root, self.all, f)?;
-            for old in obsolete(root, &before.record, &written, &anchors, &before.digests, &protected, self.cancel)? {
+            before.record.files.retain(|x| {
+                member(f, &x.path) && roots.base(&x.path) == roots.base(f.dest_rel)
+                    && owned.as_ref().and_then(|o| o.digests.get(&x.path)).is_some_and(|h| hashes.get(&x.path) == Some(h))
+            });
+            let protected = protect_in(roots, self.all, f)?;
+            for old in obsolete(roots, &before.record, &written, &anchors, &before.digests, &protected, self.cancel)? {
                 self.names.reserve(&old, false).map_err(invalid)?;
                 tx.retire(&old)?;
             }
         }
-        let _bytes = save(tx, root, f, Receipt {
+        let proof = ownership_path(roots, f);
+        let staged = tx.stage_path(&proof)?;
+        let owned = Ownership { archive: f.dest_rel.into(), sha256: f.sha256.into(), digests };
+        fs::write(&staged, serde_json::to_vec(&owned).map_err(|e| invalid(e.to_string()))?)?;
+        tx.replace(&proof, &staged)?;
+        let _bytes = save(tx, roots, f, Receipt {
             archive: Some(f.dest_rel.into()),
             record: ArchiveRecord { sha256: f.sha256.into(), url: f.url.into(), files },
-            digests,
+            digests: owned.digests,
         })?;
         #[cfg(all(windows, target_arch = "x86_64"))]
-        if legacy_tcpp::retire(self, tx, component, f, &written)? {
-            self.migrations.insert(record_path(root, f), _bytes);
+        if roots.models == roots.data.join("models") && legacy_tcpp::retire(self, tx, component, f, &written)? {
+            self.migrations.insert(roots.record(f), _bytes);
         }
         Ok(())
     }
@@ -554,6 +681,7 @@ impl Installation<'_> {
             }
         }
         for m in selected.iter().flat_map(|c| c.markers) {
+            self.roots.checked(m.rel)?;
             if !self.prepared.get(m.rel).is_some_and(|size| m.expect == 0 || m.expect == *size) {
                 return Err(invalid(format!("invalid prepared marker: {}", m.rel)));
             }
@@ -562,20 +690,20 @@ impl Installation<'_> {
     }
 
     fn verify(&self, files: &[Planned], selected: &[&Component]) -> Result<(), DlError> {
-        let root = self.root;
+        let roots = self.roots;
         let mut members = HashMap::new();
         for p in files {
             checkpoint(self.cancel)?;
             let f = p.f;
             if f.extract == Extract::None {
-                verify_download(f, &root.join(f.dest_rel), self.cancel, self.progress, 0, f.size)?;
-                if is_program(f) && !receipt(root, f)?.is_some_and(|r| program_receipt(f, &r)) {
+                verify_download(f, &roots.checked(f.dest_rel)?, self.cancel, self.progress, 0, f.size)?;
+                if is_program(f) && !receipt(roots, f)?.is_some_and(|r| program_receipt(f, &r)) {
                     return Err(invalid(format!("invalid program receipt: {}", f.dest_rel)));
                 }
                 members.insert(f.dest_rel.to_string(), f.size);
             } else {
-                let r = receipt(root, f)?.ok_or_else(|| invalid(format!("missing receipt: {}", f.dest_rel)))?;
-                if !valid_archive(root, f, &r, self.cancel)? {
+                let r = receipt(roots, f)?.ok_or_else(|| invalid(format!("missing receipt: {}", f.dest_rel)))?;
+                if !valid_archive(roots, f, &r, Some(self.cancel))? {
                     return Err(invalid(format!("invalid archive installation: {}", f.dest_rel)));
                 }
                 members.extend(r.record.files.into_iter().map(|x| (x.path, x.size)));
@@ -585,13 +713,14 @@ impl Installation<'_> {
             return Err(invalid("installation records changed during publication"));
         }
         for m in selected.iter().flat_map(|c| c.markers) {
-            if !marker_ok(root, m) || executable_copy_needed(&root.join(m.rel), m.rel)? {
+            let path = roots.checked(m.rel)?;
+            if !file_ok(&path, m.expect) || executable_copy_needed(&path, m.rel)? {
                 return Err(invalid(format!("invalid installed marker: {}", m.rel)));
             }
         }
         #[cfg(all(windows, target_arch = "x86_64"))]
         for (path, expected) in &self.migrations {
-            if regular(root, path)?.is_none() || !single_link(path)? || fs::read(path)? != *expected {
+            if regular_below(&roots.models, path)?.is_none() || !single_link(path)? || fs::read(path)? != *expected {
                 return Err(invalid(format!("changed engine receipt: {}", path.display())));
             }
         }
@@ -605,49 +734,71 @@ pub(super) fn fetch<'a, T>(
     all: &[Component], ids: &[String], cancel: &dyn Fn() -> bool, progress: &ProgressCb,
     neighbor: impl Fn(&Path, u64) -> Option<(PathBuf, String)>, completed: impl FnOnce(&[&Component]) -> T,
 ) -> Result<T, DlError> {
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    let context = repo_root.into();
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    let repo_root = context.repo_root;
+    fetch_in(&Roots::resolve(repo_root),
+        #[cfg(all(test, windows, target_arch = "x86_64"))]
+        context,
+        all, ids, cancel, progress, neighbor, completed)
+}
+
+pub(super) fn fetch_in<'a, T>(
+    roots: &Roots,
+    #[cfg(all(test, windows, target_arch = "x86_64"))] context: impl Into<legacy_tcpp::TestRoot<'a>>,
+    all: &[Component], ids: &[String], cancel: &dyn Fn() -> bool, progress: &ProgressCb,
+    neighbor: impl Fn(&Path, u64) -> Option<(PathBuf, String)>, completed: impl FnOnce(&[&Component]) -> T,
+) -> Result<T, DlError> {
     checkpoint(cancel)?;
     let selected = selection(all, ids);
     if selected.is_empty() {
         return Err(DlError::new("nothing_to_download", t!("downloads-nothing-to-download")));
     }
-    #[cfg(all(test, windows, target_arch = "x86_64"))]
-    let legacy_tcpp::TestRoot { repo_root, test_pins } = repo_root.into();
-    let root = &std::path::absolute(repo_root)?;
+    let roots = &roots.absolute()?;
     let mut reserved = HashSet::new();
     for f in all.iter().flat_map(|c| c.files) {
-        reserved.insert(key(&root.join(f.dest_rel)));
+        reserved.insert(key(&roots.target(f.dest_rel)));
         if is_program(f) || f.extract != Extract::None {
-            reserved.insert(key(&record_path(root, f)));
+            reserved.insert(key(&roots.record(f)));
         }
     }
     let mut install = Installation {
-        root, all, names: Names::default(), prepared: HashMap::new(), reserved, cancel, progress,
+        roots, all, names: Names::default(), prepared: HashMap::new(), reserved, cancel, progress,
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        root: &roots.data,
         #[cfg(all(windows, target_arch = "x86_64"))]
         migrations: HashMap::new(),
         #[cfg(all(test, windows, target_arch = "x86_64"))]
-        test_pins,
+        test_pins: context.into().test_pins,
     };
-    let files = plan(root, &selected, &mut install.names)?;
+    let files = plan(roots, &selected, &mut install.names)?;
     let selected_ids: Vec<String> = selected.iter().map(|c| c.id.to_string()).collect();
+    checkpoint(cancel)?;
+    let mut tx = Transaction::begin(&roots.data, &roots.models)?;
+    // Contending storage writers fail fast; component IDs may also be held by
+    // another profile or a completion callback after its transaction committed.
     let _claim = claim(&selected_ids, cancel, &|| {
         progress(json!({ "stage": "download", "phase": "waiting", "msg": t!("setup-waiting-other") }))
     })?;
     checkpoint(cancel)?;
-    let mut tx = Transaction::begin(root, &root.join("models"))?;
     let mut sources = Vec::new();
     let mut downloads = Vec::new();
-    let mut need = 0u64;
+    let mut budget = storage::Budget::default();
+    #[cfg(unix)]
+    let mut executable_copies = Vec::new();
     for p in &files {
         checkpoint(cancel)?;
         let f = p.f;
-        let dest = root.join(f.dest_rel);
+        let dest = roots.target(f.dest_rel);
+        let base = roots.base(f.dest_rel);
         if f.extract == Extract::None {
             install.prepared.insert(f.dest_rel.to_owned(), f.size);
-            if regular(root, &dest)?.is_some_and(|m| m.len() == f.size) {
+            if regular_below(&base, &dest)?.is_some_and(|m| m.len() == f.size) {
                 match verify_download(f, &dest, cancel, progress, 0, f.size) {
                     Ok(()) => {
                         if executable_copy_needed(&dest, f.dest_rel)? {
-                            need = need.saturating_add(f.size);
+                            budget.add(roots, &base, f.size);
                         }
                         sources.push(Source::Active);
                         continue;
@@ -656,19 +807,16 @@ pub(super) fn fetch<'a, T>(
                     Err(e) => return Err(e),
                 }
             }
-        } else if let Some(r) = receipt(root, f)? {
-            if valid_archive(root, f, &r, cancel)? {
+        } else if let Some(r) = receipt(roots, f)? {
+            if valid_archive(roots, f, &r, Some(cancel))? {
                 for x in r.record.files {
-                    let path = root.join(&x.path);
+                    let path = roots.checked(&x.path)?;
                     install.prepared.insert(x.path.clone(), x.size);
                     install.names.reserve(&path, false).map_err(invalid)?;
                     #[cfg(unix)]
                     if executable_copy_needed(&path, &x.path)? {
-                        ensure_space(root, x.size)?;
-                        let copy = tx.stage_path(&path)?;
-                        fs::copy(&path, &copy)?;
-                        make_executable(&copy)?;
-                        tx.replace(&path, &copy)?;
+                        budget.add(roots, &base, x.size);
+                        executable_copies.push(path);
                     }
                 }
                 sources.push(Source::Active);
@@ -676,7 +824,8 @@ pub(super) fn fetch<'a, T>(
             }
         }
         checkpoint(cancel)?;
-        if !ready_part(root, p, cancel, progress)? {
+        let ready = ready_part(&roots.cache_base(f), p, cancel, progress)?;
+        if !ready {
             if f.extract == Extract::None {
                 if let Some((path, app)) = neighbor(&dest, f.size) {
                     checkpoint(cancel)?;
@@ -684,7 +833,7 @@ pub(super) fn fetch<'a, T>(
                     checkpoint(cancel)?;
                     match candidate {
                         Ok(()) => {
-                            need = need.saturating_add(f.size);
+                            pending_file_space(roots, f, true, &mut budget)?;
                             sources.push(Source::Neighbor(path, app));
                             continue;
                         }
@@ -695,13 +844,20 @@ pub(super) fn fetch<'a, T>(
             }
             downloads.push(p);
         }
-        need = need.saturating_add(preparation_space(root, f));
+        pending_file_space(roots, f, ready, &mut budget)?;
         sources.push(Source::Part);
     }
-    ensure_space(root, need)?;
+    budget.check(roots)?;
+    #[cfg(unix)]
+    for path in executable_copies {
+        let copy = tx.stage_path(&path)?;
+        fs::copy(&path, &copy)?;
+        make_executable(&copy)?;
+        tx.replace(&path, &copy)?;
+    }
     if !downloads.is_empty() {
         checkpoint(cancel)?;
-        download_parts(root, &selected, &downloads, cancel, progress)?;
+        download_parts(roots, &selected, &downloads, cancel, progress)?;
         let total = downloads.iter().map(|p| p.f.size).fold(0u64, u64::saturating_add);
         let mut checked = 0u64;
         for p in downloads {
@@ -718,7 +874,7 @@ pub(super) fn fetch<'a, T>(
     for (p, source) in files.iter().zip(&sources) {
         checkpoint(cancel)?;
         if p.f.extract == Extract::None {
-            prepare_direct(&mut tx, root, p, source, cancel)?;
+            prepare_direct(&mut tx, roots, p, source, cancel)?;
         } else if matches!(source, Source::Part) {
             install.unpack(&mut tx, p, selected[p.ci])?;
         }

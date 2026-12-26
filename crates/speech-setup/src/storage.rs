@@ -14,14 +14,18 @@ impl Roots {
     }
 
     pub(crate) fn resolve(data: &Path) -> Self {
-        let models = std::env::var("SPEECH_STUDIO_MODELS_ROOT")
+        let models = std::env::var_os("SPEECH_STUDIO_MODELS_ROOT")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| data.join("models"));
+            .unwrap_or_else(|| data.join("models"));
         Self::new(data, &models)
     }
 
+    pub(crate) fn absolute(&self) -> io::Result<Self> {
+        Ok(Self { data: std::path::absolute(&self.data)?, models: std::path::absolute(&self.models)? })
+    }
+
     // ORT and the CUDA loaders look under data/models even with a separate model store.
-    pub(super) fn base(&self, rel: &str) -> PathBuf {
+    pub(crate) fn base(&self, rel: &str) -> PathBuf {
         match rel.strip_prefix("models/") {
             Some(path) => match path.split('/').next() {
                 Some("runtime" | "higgs-engine" | "cuda12-runtime") => self.data.join("models"),
@@ -35,6 +39,21 @@ impl Roots {
         self.base(rel).join(rel.strip_prefix("models/").unwrap_or(rel))
     }
 
+    pub(crate) fn record(&self, f: &crate::FileSpec) -> PathBuf {
+        crate::with_suffix(&self.target(f.dest_rel), ".json")
+    }
+
+    pub(crate) fn part(&self, f: &crate::FileSpec) -> PathBuf {
+        match f.extract {
+            crate::Extract::None => crate::with_suffix(&self.target(f.dest_rel), ".part"),
+            _ => self.models.join(".download").join(format!("{}.part", f.dest_rel.replace('/', "_"))),
+        }
+    }
+
+    pub(crate) fn cache_base(&self, f: &crate::FileSpec) -> PathBuf {
+        if f.extract == crate::Extract::None { self.base(f.dest_rel) } else { self.models.clone() }
+    }
+
     pub(crate) fn checked(&self, rel: &str) -> io::Result<PathBuf> {
         if !(rel.starts_with("models/") || rel.starts_with("tools/")) || !crate::safe_relative(rel) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unsafe installation path: {rel}")));
@@ -42,14 +61,14 @@ impl Roots {
         self.checked_target(rel)
     }
 
-    pub(super) fn checked_target(&self, rel: &str) -> io::Result<PathBuf> {
+    pub(crate) fn checked_target(&self, rel: &str) -> io::Result<PathBuf> {
         let path = self.target(rel);
         check_below(&self.base(rel), &path)?;
         Ok(path)
     }
 }
 
-fn linked(meta: &fs::Metadata) -> bool {
+pub(crate) fn linked(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -60,7 +79,7 @@ fn linked(meta: &fs::Metadata) -> bool {
 }
 
 // The configured root itself may be a junction. Check every child before inspecting its descendants.
-pub(super) fn check_below(root: &Path, path: &Path) -> io::Result<()> {
+pub(crate) fn check_below(root: &Path, path: &Path) -> io::Result<()> {
     let relative = path.strip_prefix(root).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     let mut current = root.to_owned();
     for part in relative.components() {
@@ -88,11 +107,14 @@ pub(super) fn check_below(root: &Path, path: &Path) -> io::Result<()> {
             }
             return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unsafe link: {}", current.display())));
         }
+        if current != path && !meta.is_dir() {
+            return Err(io::Error::new(io::ErrorKind::NotADirectory, current.display().to_string()));
+        }
     }
     Ok(())
 }
 
-fn existing_directory(path: &Path) -> Option<PathBuf> {
+pub(crate) fn existing_directory(path: &Path) -> Option<PathBuf> {
     let absolute = std::path::absolute(path).ok()?;
     for ancestor in absolute.ancestors() {
         match fs::metadata(ancestor) {
@@ -148,6 +170,44 @@ fn volume_identity(path: &Path) -> Option<PathBuf> {
 
 pub(crate) fn download_space_checks(default: &Path, models: &Path, model_need: u64, native_need: u64) -> Vec<(PathBuf, u64)> {
     space_checks_with(default, models, model_need, native_need, volume_identity)
+}
+
+#[derive(Default)]
+pub(crate) struct Budget {
+    models: u64,
+    local: u64,
+    tools: u64,
+}
+
+impl Budget {
+    pub(crate) fn add(&mut self, roots: &Roots, base: &Path, bytes: u64) {
+        let slot = if base == roots.models {
+            &mut self.models
+        } else if base == roots.data {
+            &mut self.tools
+        } else {
+            &mut self.local
+        };
+        *slot = slot.saturating_add(bytes);
+    }
+
+    pub(crate) fn check(&self, roots: &Roots) -> Result<(), crate::DlError> {
+        let tools = roots.data.join("tools");
+        let mut checks = download_space_checks(&tools, &roots.models, self.models, self.tools);
+        if self.local != 0 {
+            let local = roots.data.join("models");
+            let id = volume_identity(&local);
+            if let Some((_, need)) = checks.iter_mut().find(|(p, _)| id.is_some() && volume_identity(p) == id) {
+                *need = need.saturating_add(self.local);
+            } else {
+                checks.push((local, self.local));
+            }
+        }
+        for (path, need) in checks {
+            crate::ensure_space(&path, need)?;
+        }
+        Ok(())
+    }
 }
 
 fn space_checks_with<V: Eq>(
@@ -236,6 +296,8 @@ mod tests {
         assert_eq!(space_checks_with(default, default, 5, 7, |_| None::<u64>), [(default.to_owned(), 12)]);
         assert_eq!(space_checks_with(default, models, u64::MAX, 7, |_| Some(1)), [(models.to_owned(), u64::MAX)]);
         assert!(download_space_checks(default, models, 0, 0).is_empty());
+        assert_eq!(space_checks_with(default, models, 5, 0, |_| -> Option<u64> { panic!() }), [(models.to_owned(), 5)]);
+        assert_eq!(space_checks_with(default, models, 0, 7, |_| -> Option<u64> { panic!() }), [(default.to_owned(), 7)]);
         assert_eq!(download_space_checks(default, models, 5, 0), [(models.to_owned(), 5)]);
         assert_eq!(download_space_checks(default, models, 0, 7), [(default.to_owned(), 7)]);
     }

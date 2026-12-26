@@ -1,10 +1,20 @@
 mod transaction;
 mod installation;
+use installed::storage::{self, Roots};
 #[cfg(test)]
 mod transfer_tests;
 
 pub fn recover_installation(data_root: &Path, models_root: &Path) -> std::io::Result<()> {
     transaction::recover(data_root, models_root)
+}
+
+/// Recover and claim the current profile's writer, not the destination of a move.
+/// Copy payloads only (exclude .speech-txn), keeping the physical roots in place.
+/// Drop before renaming/removing the source or opening the new profile: Drop clears
+/// the empty Staging journal and workspaces under the original writer locks.
+/// The host must separately exclude readers and writers at an unrelated destination.
+pub fn try_claim_storage(data_root: &Path, models_root: &Path) -> std::io::Result<impl Send + 'static> {
+    transaction::Transaction::begin(data_root, models_root)
 }
 
 // ── Статус одного компонента ────────────────────────────────────────────────
@@ -124,8 +134,9 @@ fn file_ok(path: &Path, size: u64) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(test)]
 fn marker_ok(repo_root: &Path, m: &Marker) -> bool {
-    file_ok(&repo_root.join(m.rel), m.expect)
+    Roots::resolve(repo_root).checked_target(m.rel).is_ok_and(|path| file_ok(&path, m.expect))
 }
 
 /// Компоненты, чьи DLL годятся и из системного каталога: VC++ Redistributable кладёт их в System32, а
@@ -164,18 +175,10 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// Каталог архивов на время закачки — на томе моделей: не забивает системный диск и переживает чистку %TEMP%.
-fn download_dir(repo_root: &Path) -> PathBuf {
-    repo_root.join("models").join(".download")
-}
-
 /// Куда качается файл до проверки: прямой — рядом с финальным (публикация = rename на том же томе), архив —
 /// в каталог закачек.
 pub fn part_path(repo_root: &Path, f: &FileSpec) -> PathBuf {
-    match f.extract {
-        Extract::None => with_suffix(&repo_root.join(f.dest_rel), ".part"),
-        _ => download_dir(repo_root).join(format!("{}.part", f.dest_rel.replace('/', "_"))),
-    }
+    Roots::resolve(repo_root).part(f)
 }
 
 /// Манифест завершённых чанков рядом с .part: офсеты готовых чанков (u64 LE) для докачки.
@@ -184,25 +187,31 @@ fn done_manifest_path(part: &Path) -> PathBuf {
 }
 
 /// Офсеты готовых чанков из манифеста (нет манифеста — ничего не готово).
-fn completed_offsets(part: &Path, total: u64) -> std::collections::HashSet<u64> {
-    std::fs::read(done_manifest_path(part))
-        .map(|b| {
+fn completed_offsets(part: &Path, total: u64) -> std::io::Result<std::collections::HashSet<u64>> {
+    match std::fs::read(done_manifest_path(part)) {
+        Ok(b) => Ok(
             b.as_chunks::<8>() // рваный хвост (<8 байт при килле) отбрасывается
                 .0
                 .iter()
                 .map(|c| u64::from_le_bytes(*c))
                 .filter(|off| *off < total && off % CHUNK == 0)
-                .collect()
-        })
-        .unwrap_or_default()
+                .collect()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
+        Err(e) => Err(e),
+    }
 }
 
 /// Сколько байт файла уже докачано в .part (по манифесту готовых чанков).
+#[cfg(test)]
 fn resumed_bytes(part: &Path, total: u64) -> u64 {
     if total == 0 || file_len(part) != total {
         return 0;
     }
-    completed_offsets(part, total).iter().map(|off| CHUNK.min(total - off)).sum()
+    offset_bytes(part, total).unwrap()
+}
+
+fn offset_bytes(part: &Path, total: u64) -> std::io::Result<u64> {
+    Ok(completed_offsets(part, total)?.iter().map(|off| CHUNK.min(total - off)).fold(0, u64::saturating_add))
 }
 
 // ── Запись об установке архива ───────────────────────────────────────────────
@@ -221,42 +230,44 @@ struct RecordedFile {
     size: u64,
 }
 
+#[cfg(test)]
 fn record_path(repo_root: &Path, f: &FileSpec) -> PathBuf {
-    with_suffix(&repo_root.join(f.dest_rel), ".json")
+    Roots::resolve(repo_root).record(f)
 }
 
+#[cfg(test)]
 fn read_record(repo_root: &Path, f: &FileSpec) -> Option<ArchiveRecord> {
-    let p = record_path(repo_root, f);
-    let text = std::fs::read_to_string(&p).ok()?;
-    match serde_json::from_str(&text) {
-        Ok(r) => Some(r),
-        Err(e) => {
-            tracing::warn!("the install record {} is unreadable ({e}); the archive counts as not installed", p.display());
-            None
-        }
-    }
+    installation::receipt(&Roots::resolve(repo_root), f).unwrap().map(|r| r.record)
 }
 
 #[cfg(test)]
 fn write_record(repo_root: &Path, f: &FileSpec, written: &[PathBuf]) -> Result<(), DlError> {
-    write_record_of(repo_root, f, f.sha256, written)
+    write_record_of(&Roots::resolve(repo_root), f, f.sha256, written)
 }
 
 /// The record with the sha256 the file on disk has, which is the pinned one unless the file is another build.
-fn write_record_of(repo_root: &Path, f: &FileSpec, sha256: &str, written: &[PathBuf]) -> Result<(), DlError> {
-    let files = written
-        .iter()
-        .map(|p| RecordedFile {
-            path: p.strip_prefix(repo_root).unwrap_or(p).to_string_lossy().replace('\\', "/"),
-            size: file_len(p),
-        })
-        .collect();
+fn write_record_of(roots: &Roots, f: &FileSpec, sha256: &str, written: &[PathBuf]) -> Result<(), DlError> {
+    let base = roots.base(f.dest_rel);
+    let mut files = Vec::new();
+    for p in written {
+        let relative = p.strip_prefix(&base).map_err(|e| DlError::new("io", e.to_string()))?;
+        let mut path = relative.to_string_lossy().replace('\\', "/");
+        if f.dest_rel.starts_with("models/") {
+            path.insert_str(0, "models/");
+        }
+        if roots.checked(&path)? != *p {
+            return Err(DlError::new("io", format!("invalid record path: {path}")));
+        }
+        files.push(RecordedFile { path, size: std::fs::metadata(p)?.len() });
+    }
     let rec = ArchiveRecord { sha256: sha256.to_string(), url: f.url.to_string(), files,
     };
-    let path = record_path(repo_root, f);
+    let path = roots.record(f);
+    storage::check_below(&base, &path)?;
     let tmp = with_suffix(&path, ".tmp");
     let body = serde_json::to_vec_pretty(&rec).map_err(|e| DlError::new("io", t!("setup-install-record", error = e.to_string())))?;
-    std::fs::write(&tmp, body).map_err(|e| DlError::new("io", t!("common-write", what = tmp.display().to_string(), error = e.to_string())))?;
+    use std::io::Write;
+    File::create_new(&tmp)?.write_all(&body)?;
     std::fs::rename(&tmp, &path).map_err(|e| DlError::new("io", t!("common-write", what = path.display().to_string(), error = e.to_string())))
 }
 
@@ -269,49 +280,37 @@ pub fn ffmpeg_on_path() -> bool {
     names.iter().all(|name| dirs.iter().any(|dir| dir.join(name).is_file()))
 }
 
-/// Место под докачку одного файла: чего ещё не занял его .part (под докачку по Range он сразу занимает полный
-/// размер) плюс, для архива, двойной его размер под распаковку.
-fn file_space_needed(repo_root: &Path, f: &FileSpec) -> u64 {
-    if file_installed(repo_root, f) {
-        return 0;
-    }
-    preparation_space(repo_root, f)
-}
-
-fn preparation_space(repo_root: &Path, f: &FileSpec) -> u64 {
-    let rest = f.size.saturating_sub(file_len(&part_path(repo_root, f)));
-    let stage = if f.extract == Extract::None { f.size } else { f.size.saturating_mul(2) };
-    rest.saturating_add(stage)
-}
-
 // ── Импорт готовых моделей из выбранной папки ────────────────────────────────
 
 /// Рекурсивно собрать карту basename(lower) -> [(path, size)] под dir (лимит глубины/файлов, чтоб не уйти в
 /// бесконечность на большом диске). Скрытые каталоги (.git, .download, .cache) пропускаем.
 fn index_dir(dir: &Path, map: &mut std::collections::HashMap<String, Vec<(PathBuf, u64)>>, depth: usize, budget: &mut usize,
-) {
+) -> std::io::Result<()> {
     if depth > 8 || *budget == 0 {
-        return;
+        return Ok(());
     }
-    let Ok(rd) = std::fs::read_dir(dir) else { return;
-    };
-    for e in rd.flatten() {
+    for entry in std::fs::read_dir(dir)? {
         if *budget == 0 {
-            return;
+            break;
+        }
+        let e = entry?;
+        let meta = e.metadata()?;
+        if storage::linked(&meta) {
+            continue;
         }
         let p = e.path();
         let Some(name) = p.file_name().and_then(|s| s.to_str()).map(str::to_string) else { continue;
         };
-        if p.is_dir() {
+        if meta.is_dir() {
             if !name.starts_with('.') {
-                index_dir(&p, map, depth + 1, budget);
+                index_dir(&p, map, depth + 1, budget)?;
             }
-        } else {
-            let size = e.metadata().map(|m| m.len()).unwrap_or(0);
-            map.entry(name.to_lowercase()).or_default().push((p, size));
+        } else if meta.is_file() {
+            map.entry(name.to_lowercase()).or_default().push((p, meta.len()));
             *budget -= 1;
         }
     }
+    Ok(())
 }
 
 /// Итог импорта: компоненты, ставшие установленными, число положенных файлов и ошибки по файлам.
@@ -339,6 +338,9 @@ fn adopt_file(src: &Path, dest: &Path, copy: bool) -> std::io::Result<()> {
         if !copy {
             return Err(e);
         }
+        tracing::info!("hard link to {} unavailable ({e}); copying", src.display());
+        ensure_space(dest.parent().unwrap(), std::fs::metadata(src)?.len())
+            .map_err(|e| std::io::Error::other(e.detail))?;
         std::fs::copy(src, &tmp)?;
     }
     std::fs::rename(&tmp, dest).inspect_err(|_| {
@@ -347,56 +349,99 @@ fn adopt_file(src: &Path, dest: &Path, copy: bool) -> std::io::Result<()> {
 }
 
 /// Импорт готовых весов из папки без закачки: для каждого недостающего ПРЯМОГО файла компонента ищем в src_dir
-/// файл того же имени и ТОЧНО того же размера. Архивные компоненты (движки, CUDA) не импортируются: по россыпи
+/// файл того же имени, точного размера и SHA-256. Архивы не импортируются: по россыпи
 /// файлов не проверить, что это закреплённая версия, — их докачивает «Первый запуск».
 pub fn import_from_dir(repo_root: &Path, src_dir: &Path, only: Option<&str>, copy: bool, same_folder: bool) -> ImportReport {
+    import_from_dir_in(&Roots::resolve(repo_root), &manifest(), src_dir, only, copy, same_folder)
+}
+
+fn import_from_dir_in(roots: &Roots, all: &[Component], src_dir: &Path, only: Option<&str>, copy: bool, same_folder: bool) -> ImportReport {
+    let mut report = ImportReport::default();
+    if let Err(e) = import_files(roots, all, src_dir, only, copy, same_folder, &mut report) {
+        report.errors.push(format!("{}: {e}", e.code));
+    }
+    report
+}
+
+fn import_files(
+    roots: &Roots, all: &[Component], src_dir: &Path, only: Option<&str>, copy: bool, same_folder: bool, report: &mut ImportReport,
+) -> Result<(), DlError> {
+    let roots = &roots.absolute()?;
+    let mut tx = transaction::Transaction::begin(&roots.data, &roots.models)?;
     let mut map = std::collections::HashMap::new();
     let mut budget = 200_000usize;
-    index_dir(src_dir, &mut map, 0, &mut budget);
-    let mut report = ImportReport::default();
-    for c in manifest() {
+    index_dir(src_dir, &mut map, 0, &mut budget)?;
+    let mut staged = Vec::new();
+    let mut changed = Vec::new();
+    let mut claims = Vec::new();
+    for c in all {
         if c.delivery != Delivery::Download || only.is_some_and(|id| c.id != id) {
             continue;
         }
-        let mut any = false;
+        let mut claimed = false;
         for f in c.files.iter().filter(|f| f.extract == Extract::None) {
-            let dest = repo_root.join(f.dest_rel);
-            if file_ok(&dest, f.size) {
+            let Some(name) = Path::new(f.dest_rel).file_name().and_then(|s| s.to_str()) else { continue };
+            let Some(candidates) = map.get(&name.to_lowercase()) else { continue };
+            let dest = roots.checked(f.dest_rel)?;
+            let folder = dest.parent().and_then(Path::file_name);
+            if staged.iter().any(|(spec, _): &(&FileSpec, PathBuf)| spec.dest_rel == f.dest_rel) {
                 continue;
             }
-            // у соседней программы — ещё и та же папка модели: config.json и словари совпадают по имени и размеру у
-            // разных моделей, а контрольной суммы, которая отличила бы их, здесь нет
-            let folder = dest.parent().and_then(Path::file_name);
-            let in_place = |p: &Path| !same_folder || p.parent().and_then(Path::file_name) == folder;
-            let src = match c.markers.iter().find(|m| m.rel == f.dest_rel) {
-                Some(m) => pick_import_source(&c, m, &map).filter(|p| file_len(p) == f.size && in_place(p)),
-                None => Path::new(f.dest_rel)
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .map(|s| s.to_lowercase())
-                    .and_then(|base| map.get(&base))
-                    .and_then(|cands| cands.iter().find(|(p, sz)| *sz == f.size && in_place(p)))
-                    .map(|(p, _)| p),
-            };
-            let Some(src) = src else { continue };
-            match adopt_file(src, &dest, copy) {
-                Ok(()) => {
-                    let part = part_path(repo_root, f);
-                    let _ = std::fs::remove_file(done_manifest_path(&part));
-                    let _ = std::fs::remove_file(&part);
-                    report.files += 1;
-                    any = true;
+            if installation::regular_below(&roots.base(f.dest_rel), &dest)?.is_some_and(|m| m.len() == f.size)
+                && sha256_file(&dest, &|| false)?.as_deref() == Some(f.sha256) {
+                continue;
+            }
+            for (src, size) in candidates {
+                if *size != f.size || same_folder && src.parent().and_then(Path::file_name) != folder {
+                    continue;
                 }
-                Err(e) => {
-                    report.errors.push(format!("{} -> {}: {e}", src.display(), dest.display()))
+                storage::check_below(src_dir, src)?;
+                if let Err(e) = verify_download(f, src, &|| false, &|_| {}, 0, f.size) {
+                    report.errors.push(format!("{}: {e}", src.display()));
+                    continue;
                 }
+                if !claimed {
+                    claims.push(try_claim(&[c.id.into()]).ok_or_else(|| DlError::new("busy", t!("setup-component-busy")))?);
+                    claimed = true;
+                }
+                let stage = tx.stage_path(&dest)?;
+                if let Err(e) = adopt_file(src, &stage, copy) {
+                    report.errors.push(format!("{} -> {}: {e}", src.display(), dest.display()));
+                    continue;
+                }
+                verify_download(f, &stage, &|| false, &|_| {}, 0, f.size)?;
+                tx.replace(&dest, &stage)?;
+                if is_program(f) {
+                    installation::save_program(&mut tx, roots, f)?;
+                }
+                staged.push((f, dest));
+                if !changed.iter().any(|other: &&Component| other.id == c.id) {
+                    changed.push(c);
+                }
+                break;
             }
         }
-        if any && component_status(repo_root, &c).installed {
+    }
+    tx.commit(&|| false, || {
+        for (f, dest) in &staged {
+            verify_download(f, dest, &|| false, &|_| {}, 0, f.size).map_err(|e| std::io::Error::other(e.detail))?;
+        }
+        Ok(())
+    })?;
+    report.files = staged.len();
+    for (f, _) in staged {
+        let part = roots.part(f);
+        let base = roots.cache_base(f);
+        installation::regular_below(&base, &part)?;
+        installation::regular_below(&base, &done_manifest_path(&part))?;
+        discard_part(&part);
+    }
+    for c in changed {
+        if installed::status_in(roots, c, None).installed {
             report.imported.push(c.id.to_string());
         }
     }
-    report
+    Ok(())
 }
 
 /// Недостающие веса из папок соседних программ (YuE2, MiniMax, Dub...) тем же импортом, что и из папки
@@ -404,9 +449,17 @@ pub fn import_from_dir(repo_root: &Path, src_dir: &Path, only: Option<&str>, cop
 /// тратится); перед закачкой и копией, если программа на другом диске, — это всё равно быстрее сети. Отдаёт
 /// (компонент, программа).
 pub fn import_from_neighbors(repo_root: &Path, neighbors: &[(String, PathBuf)], copy: bool) -> Vec<(String, String)> {
+    import_from_neighbors_in(&Roots::resolve(repo_root), &manifest(), neighbors, copy)
+}
+
+fn import_from_neighbors_in(roots: &Roots, all: &[Component], neighbors: &[(String, PathBuf)], copy: bool) -> Vec<(String, String)> {
     let mut took = Vec::new();
     for (app, dir) in neighbors {
-        for id in import_from_dir(repo_root, dir, None, copy, true).imported {
+        let report = import_from_dir_in(roots, all, dir, None, copy, true);
+        for error in report.errors {
+            tracing::warn!("import from {app}: {error}");
+        }
+        for id in report.imported {
             lock(taken()).insert(id.clone(), app.clone());
             took.push((id, app.clone()));
         }
@@ -443,16 +496,19 @@ pub fn free_bytes(path: &Path) -> Option<u64> {
     let c_path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
     let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
     let ok = unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) } == 0;
-    ok.then(|| stat.f_bavail as u64 * stat.f_frsize as u64)
+    ok.then(|| (stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
 }
 
-/// Отказ, если на томе моделей меньше места, чем нужно под докачку `need` байт.
-fn ensure_space(repo_root: &Path, need: u64) -> Result<(), DlError> {
-    let models = repo_root.join("models");
-    match free_bytes(&models) {
+fn ensure_space(path: &Path, need: u64) -> Result<(), DlError> {
+    if need == 0 {
+        return Ok(());
+    }
+    let dir = storage::existing_directory(path).ok_or_else(|| DlError::new("io", format!("invalid storage directory: {}", path.display())))?;
+    match free_bytes(&dir) {
+        None => Err(DlError::new("io", format!("{}: {}", path.display(), std::io::Error::last_os_error()))),
         Some(free) if free < need => Err(DlError::new(
             "disk_space",
-            t!("setup-disk-space", need = format!("{:.1}", need as f64 / 1e9), free = format!("{:.1}", free as f64 / 1e9), path = models.display().to_string()),
+            t!("setup-disk-space", need = format!("{:.1}", need as f64 / 1e9), free = format!("{:.1}", free as f64 / 1e9), path = path.display().to_string()),
         )),
         _ => Ok(()),
     }
@@ -461,55 +517,6 @@ fn ensure_space(repo_root: &Path, need: u64) -> Result<(), DlError> {
 /// Проверка места под докачку выбранных компонентов до старта (без хэширования — по размерам и записям).
 pub fn check_space(repo_root: &Path, ids: &[String]) -> Result<(), DlError> {
     installation::check_space(repo_root, &manifest(), ids)
-}
-
-/// Размер `sz` годится для маркера: неизвестный expect — любой, иначе в пределах ±3% от expect.
-fn import_size_fits(m: &Marker, sz: u64) -> bool {
-    m.expect == 0 || sz.abs_diff(m.expect).saturating_mul(100) <= m.expect.saturating_mul(3)
-}
-
-/// Исходный файл для маркера `m` компонента `c` из индекса `map` (basename в нижнем регистре -> файлы).
-/// Кандидат — файл с тем же именем и подходящим размером (точный в приоритете). Каталог-источник
-/// отбрасывается, если в нём лежит одноимённый файл ДРУГОГО маркера той же папки назначения с неподходящим
-/// размером: это файлы другой модели. Так Parakeet и Parakeet Ultra (одинаковые имена, у
-/// encoder-model.onnx.data ещё и одинаковый размер) не смешиваются в одной папке.
-fn pick_import_source<'a>(
-    c: &Component,
-    m: &Marker,
-    map: &'a std::collections::HashMap<String, Vec<(PathBuf, u64)>>,
-) -> Option<&'a PathBuf> {
-    let base_of = |rel: &str| {
-        Path::new(rel).file_name().and_then(|s| s.to_str()).map(|s| s.to_lowercase())
-    };
-    let cands = map.get(&base_of(m.rel)?)?;
-    let others: Vec<Marker> = manifest().into_iter().filter(|o| o.id != c.id).flat_map(|o| o.markers.iter().copied()).collect();
-    let fits = |marker: &Marker, sz: u64| {
-        import_size_fits(marker, sz)
-            && !others.iter().any(|o| o.expect == sz && o.expect != marker.expect && base_of(o.rel) == base_of(marker.rel))
-    };
-    let dest_dir = Path::new(m.rel).parent();
-    let siblings: Vec<&Marker> = c
-        .markers
-        .iter()
-        .filter(|s| s.rel != m.rel && Path::new(s.rel).parent() == dest_dir)
-        .collect();
-    let dir_conflicts = |dir: Option<&Path>| {
-        siblings.iter().any(|s| {
-            base_of(s.rel)
-                .and_then(|b| map.get(&b))
-                .is_some_and(|files| {
-                    files.iter().any(|(p, sz)| p.parent() == dir && !fits(s, *sz))
-                })
-        })
-    };
-    let ok: Vec<&(PathBuf, u64)> = cands
-        .iter()
-        .filter(|(p, sz)| fits(m, *sz) && !dir_conflicts(p.parent()))
-        .collect();
-    ok.iter()
-        .find(|(_, sz)| m.expect != 0 && *sz == m.expect)
-        .or_else(|| ok.first())
-        .map(|(p, _)| p)
 }
 
 // ── Удаление компонентов ─────────────────────────────────────────────────────
@@ -528,7 +535,10 @@ pub struct RemovalReport {
 /// маркеры старой установки без записи. `after_remove` выполняется под тем же claim для каждого компонента,
 /// даже если его файлов уже нет. Идущую закачку этих компонентов не трогаем (отказ «busy»).
 pub fn remove_files(repo_root: &Path, ids: &[String], after_remove: impl Fn(&str) -> Vec<String>) -> Result<RemovalReport, DlError> {
-    let all = manifest();
+    remove_files_in(&Roots::resolve(repo_root), &manifest(), ids, after_remove)
+}
+
+fn remove_files_in(roots: &Roots, all: &[Component], ids: &[String], after_remove: impl Fn(&str) -> Vec<String>) -> Result<RemovalReport, DlError> {
     let mut targets: Vec<&Component> = Vec::new();
     for id in ids {
         let c = all
@@ -546,45 +556,55 @@ pub fn remove_files(repo_root: &Path, ids: &[String], after_remove: impl Fn(&str
         return Err(DlError::new("busy", t!("setup-component-busy"),
         ));
     };
-    let mut report = RemovalReport::default();
+    let _writer = try_claim_storage(&roots.data, &roots.models)?;
+    let mut removals = Vec::new();
     for c in targets {
-        let before = report.freed_bytes;
-        let mut touched: Vec<PathBuf> = Vec::new();
-        let mut drop_file = |p: &Path, report: &mut RemovalReport| {
-            let Ok(meta) = std::fs::metadata(p) else { return;
-            };
-            if !meta.is_file() {
-                return;
-            }
-            match std::fs::remove_file(p) {
-                Ok(()) => {
-                    report.freed_bytes += meta.len();
-                    touched.push(p.to_path_buf());
-                }
-                Err(e) => report.errors.push(format!("{}: {e}", p.display())),
-            }
-        };
+        let mut paths = Vec::new();
         for f in c.files {
-            let part = part_path(repo_root, f);
-            drop_file(&part, &mut report);
-            drop_file(&done_manifest_path(&part), &mut report);
+            let part = roots.part(f);
+            for path in [done_manifest_path(&part), part] {
+                installation::regular_below(&roots.cache_base(f), &path)?;
+                paths.push(path);
+            }
             if f.extract == Extract::None {
-                drop_file(&repo_root.join(f.dest_rel), &mut report);
-                drop_file(&record_path(repo_root, f), &mut report);
+                paths.push(roots.checked(f.dest_rel)?);
             } else {
-                if let Some(rec) = read_record(repo_root, f) {
-                    for x in &rec.files {
-                        drop_file(&repo_root.join(&x.path), &mut report);
-                    }
-                }
-                drop_file(&record_path(repo_root, f), &mut report);
+                paths.extend(installation::removable_members(roots, all, f)?);
+            }
+            if is_program(f) || f.extract != Extract::None {
+                let record = roots.record(f);
+                installation::regular_below(&roots.base(f.dest_rel), &record)?;
+                paths.push(record);
             }
         }
         for m in c.markers {
-            drop_file(&repo_root.join(m.rel), &mut report);
+            paths.push(roots.checked(m.rel)?);
         }
-        prune_empty_dirs(repo_root, &touched);
-        if report.freed_bytes > before {
+        removals.push((c, paths));
+    }
+    let mut report = RemovalReport::default();
+    for (c, paths) in removals {
+        let mut touched = Vec::new();
+        for p in paths {
+            let meta = match std::fs::symlink_metadata(&p) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    report.errors.push(format!("{}: {e}", p.display()));
+                    continue;
+                }
+            };
+            match std::fs::remove_file(&p) {
+                Ok(()) => {
+                    report.freed_bytes = report.freed_bytes.saturating_add(meta.len());
+                    touched.push(p);
+                }
+                Err(e) => report.errors.push(format!("{}: {e}", p.display())),
+            }
+        }
+        prune_empty_dirs(roots, &touched);
+        if !touched.is_empty() {
+            lock(taken()).remove(c.id);
             report.removed.push(c.id.to_string());
         }
         report.errors.extend(after_remove(c.id));
@@ -593,13 +613,12 @@ pub fn remove_files(repo_root: &Path, ids: &[String], after_remove: impl Fn(&str
 }
 
 /// Снять опустевшие каталоги после удаления (вверх до models/ или tools/, сами они остаются).
-fn prune_empty_dirs(repo_root: &Path, removed: &[PathBuf]) {
-    let stops = [repo_root.join("models"), repo_root.join("tools"), repo_root.to_path_buf(),
-    ];
+fn prune_empty_dirs(roots: &Roots, removed: &[PathBuf]) {
+    let stops = [roots.data.join("models"), roots.data.join("tools"), roots.models.clone()];
     for p in removed {
         let mut dir = p.parent();
         while let Some(d) = dir {
-            if stops.iter().any(|s| s == d) || !d.starts_with(repo_root) {
+            if stops.iter().any(|s| s == d) || !stops.iter().any(|s| d.starts_with(s)) {
                 break;
             }
             if std::fs::remove_dir(d).is_err() {
@@ -651,8 +670,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 // ── Занятые компоненты: один писатель на компонент ───────────────────────────
 //
 // Фоновая закачка и on-demand догрузка внутри джобы могут идти одновременно; два писателя в один .part
-// испортили бы файл. Компонент «занят» на всё время закачки — вторая закачка того же компонента ждёт первую
-// (и затем видит файл готовым), закачки разных компонентов идут параллельно в общем бюджете соединений.
+// испортили бы файл. Компонент «занят» до завершения обратного вызова, в том числе после commit.
 
 struct Claims {
     ids: Mutex<std::collections::HashSet<String>>,
@@ -1237,7 +1255,7 @@ fn verify_download(f: &FileSpec, part: &Path, cancel: &dyn Fn() -> bool, progres
 #[cfg(test)]
 fn remove_left_behind(repo_root: &Path, before: Option<ArchiveRecord>, written: &[PathBuf]) {
     let Some(before) = before else { return };
-    for old in installation::obsolete(repo_root, &before, written, written, &Default::default(), &Default::default(), &|| false).unwrap() {
+    for old in installation::obsolete(&Roots::resolve(repo_root), &before, written, written, &Default::default(), &Default::default(), &|| false).unwrap() {
         match std::fs::remove_file(&old) {
             Ok(()) => tracing::info!("removed {}: the earlier version's file the update no longer has", old.display()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -1249,8 +1267,15 @@ fn remove_left_behind(repo_root: &Path, before: Option<ArchiveRecord>, written: 
 /// Whether an earlier version of the component is on disk: an archive of it recorded with another checksum than the
 /// pinned one, or one of its marker files there. Such a component is an update, not a first download.
 pub fn has_earlier_version(repo_root: &Path, c: &Component) -> bool {
-    c.files.iter().any(|f| f.extract != Extract::None && read_record(repo_root, f).is_some_and(|r| r.sha256 != f.sha256))
-        || c.markers.iter().any(|m| repo_root.join(m.rel).is_file())
+    let roots = Roots::resolve(repo_root);
+    c.files.iter().any(|f| f.extract != Extract::None && match installation::receipt(&roots, f) {
+        Ok(Some(r)) => r.record.sha256 != f.sha256,
+        Ok(None) => false,
+        Err(e) => {
+            tracing::warn!("{}: {e}", f.dest_rel);
+            false
+        }
+    }) || c.markers.iter().any(|m| roots.checked_target(m.rel).is_ok_and(|p| p.is_file()))
 }
 
 /// Why this release updates the component, in the interface language: the release's own table of changes, and a plain
@@ -1282,17 +1307,12 @@ struct Planned {
     part: PathBuf,
 }
 
-fn download_parts(repo_root: &Path, selected: &[&Component], planned: &[&Planned], cancel: &dyn Fn() -> bool, progress: &ProgressCb) -> Result<(), DlError> {
+fn download_parts(roots: &Roots, selected: &[&Component], planned: &[&Planned], cancel: &dyn Fn() -> bool, progress: &ProgressCb) -> Result<(), DlError> {
     progress(json!({ "msg": t!("setup-downloading"), "stage": "download", "phase": "download", "downloaded": 0, "total": 0 }));
     if cancel() {
         return Err(cancelled());
     }
     let agent = dl_agent()?;
-    std::fs::create_dir_all(download_dir(repo_root))
-        .map_err(|e| {
-        DlError::new("io", t!("setup-create", path = download_dir(repo_root).display().to_string(), error = e.to_string()),
-        )
-    })?;
 
     // Чанки всех файлов в ОДНУ очередь; счётчик прогресса — на КАЖДЫЙ компонент (comp_done[ci]).
     enum Task {
@@ -1311,6 +1331,9 @@ fn download_parts(repo_root: &Path, selected: &[&Component], planned: &[&Planned
         if cancel() {
             return Err(cancelled());
         }
+        let base = roots.cache_base(p.f);
+        installation::regular_below(&base, &p.part)?;
+        installation::regular_below(&base, &done_manifest_path(&p.part))?;
         if let Some(parent) = p.part.parent() {
             std::fs::create_dir_all(parent).map_err(|e| DlError::new("io", t!("setup-create", path = parent.display().to_string(), error = e.to_string())))?;
         }
@@ -1331,7 +1354,7 @@ fn download_parts(repo_root: &Path, selected: &[&Component], planned: &[&Planned
         let done_path = done_manifest_path(&p.part);
         let resuming = file_len(&p.part) == total && done_path.is_file();
         let completed = if resuming {
-            completed_offsets(&p.part, total)
+            completed_offsets(&p.part, total)?
         } else {
             if let Err(e) = std::fs::remove_file(&done_path) {
                 if e.kind() != std::io::ErrorKind::NotFound {
@@ -1351,15 +1374,17 @@ fn download_parts(repo_root: &Path, selected: &[&Component], planned: &[&Planned
         }
         let file = Arc::new(file);
         open_files.push(file.clone());
-        let done = Arc::new(Mutex::new(
-            std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&done_path)
-                .map_err(|e| {
-                    DlError::new("io", t!("setup-manifest-write", path = done_path.display().to_string(), error = e.to_string()))
-                })?,
-        ));
+        let done = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .append(true)
+            .open(&done_path)
+            .map_err(|e| DlError::new("io", t!("setup-manifest-write", path = done_path.display().to_string(), error = e.to_string())))?;
+        let len = done.metadata()?.len();
+        if len % 8 != 0 {
+            done.set_len(len - len % 8)?;
+        }
+        let done = Arc::new(Mutex::new(done));
         let mut start = 0u64;
         while start < total {
             let end = start.saturating_add(CHUNK - 1).min(total - 1);
@@ -1541,7 +1566,7 @@ fn safe_relative(name: &str) -> bool {
         !part.is_empty() && !part.ends_with(['.', ' '])
             && !part.contains(['\\', ':', '*', '?', '"', '<', '>', '|'])
             && !part.chars().any(char::is_control)
-            && !matches!(upper.as_str(), ".SPEECH-TXN" | ".DOWNLOAD")
+            && !matches!(upper.as_str(), ".SPEECH-TXN" | ".SPEECH-OWNED" | ".DOWNLOAD")
             && !matches!(stem, "CON" | "AUX" | "PRN" | "NUL" | "CONIN$" | "CONOUT$")
             && !((stem.starts_with("COM") || stem.starts_with("LPT")) && stem.chars().count() == 4 && stem.ends_with(char::is_numeric))
             && !(cfg!(windows) && part.contains('~'))
@@ -1618,6 +1643,7 @@ fn extract_archive(archive: &Path, name: &str, extract: Extract, dir: &Path) -> 
                     link(&entry_name, out, &target, false)?;
                     continue;
                 }
+                ensure_space(dir, entry.size()).map_err(|e| e.detail)?;
                 write_entry(&mut entry, &out, mode)?;
                 written.push(out);
             }
@@ -1644,6 +1670,7 @@ fn extract_archive(archive: &Path, name: &str, extract: Extract, dir: &Path) -> 
                     continue;
                 }
                 let mode = Some(entry.header().mode().map_err(|e| e.to_string())?);
+                ensure_space(dir, entry.size()).map_err(|e| e.detail)?;
                 write_entry(&mut entry, &out, mode)?;
                 written.push(out);
             }
@@ -1662,7 +1689,10 @@ fn extract_archive(archive: &Path, name: &str, extract: Extract, dir: &Path) -> 
         #[cfg(unix)]
         std::os::unix::fs::symlink(source.file_name().unwrap(), out).map_err(|e| t!("setup-finalize", path = out.display().to_string(), error = e.to_string()))?;
         #[cfg(not(unix))]
-        std::fs::copy(source, out).map_err(|e| t!("setup-finalize", path = out.display().to_string(), error = e.to_string()))?;
+        {
+            ensure_space(dir, std::fs::metadata(source).map_err(|e| e.to_string())?.len()).map_err(|e| e.detail)?;
+            std::fs::copy(source, out).map_err(|e| t!("setup-finalize", path = out.display().to_string(), error = e.to_string()))?;
+        }
         written.push(out.clone());
     }
     #[cfg(unix)]

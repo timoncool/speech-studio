@@ -17,6 +17,7 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Model storage.** Installation, repair and removal now use the selected library consistently, even when it is on a different drive. Removing an archive preserves unrelated files next to it.
 - **Privacy.** Anonymous usage statistics and online news now require separate choices. Both start off, even after upgrading from a version with one shared setting. Manual problem reports remain available.
 - **Editing through MCP.** Project and pronunciation dictionary tools now return the revision they read or saved. Editing that revision detects newer changes instead of overwriting them.
 - **Editor drag and speech queue.** Reordering keeps offscreen rows unloaded and preserves selection and undo. Silent Drama cues no longer require a voice or a model; existing recordings remain available for export.

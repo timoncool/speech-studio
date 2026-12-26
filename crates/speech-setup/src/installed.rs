@@ -11,20 +11,10 @@ pub(super) fn archive_installed(repo_root: &Path, f: &FileSpec) -> bool {
     archive_installed_in(&Roots::resolve(repo_root), f)
 }
 
-fn selected_record(roots: &Roots, f: &FileSpec) -> Option<ArchiveRecord> {
-    let path = record_path(&roots.data, f);
-    if path != with_suffix(&roots.target(f.dest_rel), ".json") || storage::check_below(&roots.base(f.dest_rel), &path).is_err() {
-        return None;
-    }
-    read_record(&roots.data, f)
-}
-
 pub(crate) fn archive_installed_in(roots: &Roots, f: &FileSpec) -> bool {
-    let Some(record) = selected_record(roots, f) else { return false };
-    let Some(dir) = Path::new(f.dest_rel).parent() else { return false };
-    record.sha256 == f.sha256 && !record.files.is_empty() && record.files.iter().all(|file| {
-        Path::new(&file.path).starts_with(dir)
-            && roots.checked(&file.path).is_ok_and(|path| file_ok(&path, file.size))
+    installation::archive_present(roots, f).unwrap_or_else(|e| {
+        tracing::warn!("{}: {e}", f.dest_rel);
+        false
     })
 }
 
@@ -40,8 +30,13 @@ fn program_installed(roots: &Roots, f: &FileSpec, dest: PathBuf) -> bool {
     if !file_ok(&dest, f.size) {
         return false;
     }
-    if let Some(r) = selected_record(roots, f) {
-        return r.sha256 == f.sha256 && matches!(r.files.as_slice(), [file] if file.path == f.dest_rel && file.size == f.size);
+    match installation::receipt(roots, f) {
+        Ok(Some(r)) => return installation::program_receipt(f, &r),
+        Ok(None) => {}
+        Err(e) => {
+            tracing::warn!("{}: {e}", f.dest_rel);
+            return false;
+        }
     }
     match sha256_file(&dest, &|| false) {
         Ok(Some(h)) => {
@@ -49,14 +44,14 @@ fn program_installed(roots: &Roots, f: &FileSpec, dest: PathBuf) -> bool {
                 tracing::warn!("{} is not the pinned build (sha256 {h}, pinned {}); it counts as not installed", f.dest_rel, f.sha256);
             }
             // Only the original local layout permits populating the hash cache during a status read.
-            let record = record_path(&roots.data, f);
-            if dest != roots.data.join(f.dest_rel)
+            let record = roots.record(f);
+            if roots.models != roots.data.join("models") || dest != roots.data.join(f.dest_rel)
                 || storage::check_below(&roots.data, &record).is_err()
                 || !std::fs::symlink_metadata(with_suffix(&record, ".tmp")).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
             {
                 return h == f.sha256;
             }
-            if let Err(e) = write_record_of(&roots.data, f, &h, &[dest]) {
+            if let Err(e) = write_record_of(roots, f, &h, &[dest]) {
                 tracing::error!("[ERROR] the install record of {}: {e}", f.dest_rel);
                 return false;
             }
@@ -105,20 +100,18 @@ pub(crate) fn status_in(roots: &Roots, c: &Component, system: Option<&Path>) -> 
     let mut space_needed = 0u64;
     for f in c.files {
         if file_installed_in(roots, f) {
-            bytes_on_disk += f.size;
+            bytes_on_disk = bytes_on_disk.saturating_add(f.size);
         } else {
             missing.push(f.dest_rel.to_string());
-            let part = part_path(&roots.data, f);
-            let base = roots.base(f.dest_rel);
-            if (f.extract != Extract::None || part.parent() == roots.target(f.dest_rel).parent())
-                && storage::check_below(&base, &part).is_ok()
-                && storage::check_below(&base, &done_manifest_path(&part)).is_ok()
-            {
-                bytes_on_disk += resumed_bytes(&part, f.size);
-                space_needed = space_needed.saturating_add(file_space_needed(&roots.data, f));
-            } else {
-                // No credit for partial downloads outside this profile.
-                space_needed = space_needed.saturating_add(f.size);
+            match installation::pending_file_space(roots, f, false, &mut storage::Budget::default()) {
+                Ok((resumed, needed)) => {
+                    bytes_on_disk = bytes_on_disk.saturating_add(resumed);
+                    space_needed = space_needed.saturating_add(needed);
+                }
+                Err(e) => {
+                    tracing::warn!("{}: {e}", f.dest_rel);
+                    space_needed = u64::MAX;
+                }
             }
         }
     }
@@ -130,7 +123,7 @@ pub(crate) fn status_in(roots: &Roots, c: &Component, system: Option<&Path>) -> 
         let path = roots.checked_target(m.rel);
         if c.delivery == Delivery::Bundled {
             if let Ok(path) = &path {
-                bytes_on_disk += file_len(path);
+                bytes_on_disk = bytes_on_disk.saturating_add(file_len(path));
             }
         }
         if path.is_ok_and(|path| file_ok(&path, m.expect)) || missing.iter().any(|x| x == m.rel) {
@@ -274,7 +267,10 @@ mod tests {
         fs::create_dir_all(roots.data.join("tools/test")).unwrap();
         let other = roots.data.join("tools/other.dll");
         fs::write(&other, b"abc").unwrap();
-        write_record(&roots.data, &archive, &[roots.data.join("tools/test/../other.dll")]).unwrap();
+        let unsafe_path = roots.data.join("tools/test/../other.dll");
+        assert!(write_record(&roots.data, &archive, &[unsafe_path]).is_err());
+        let forged = json!({"sha256":archive.sha256, "url":"", "files":[{"path":"tools/test/../other.dll","size":3}]});
+        fs::write(roots.record(&archive), serde_json::to_vec(&forged).unwrap()).unwrap();
         assert!(!archive_installed_in(&roots, &archive));
         write_record(&roots.data, &archive, &[other]).unwrap();
         assert!(!archive_installed_in(&roots, &archive));
@@ -305,12 +301,21 @@ mod tests {
         directory_link(&real, &roots.models);
         assert!(file_installed_in(&roots, &WEIGHTS));
         assert_eq!(storage::download_space_checks(&real, &roots.models, 5, 7), [(roots.models.clone(), 12)]);
+        let all = [Component {
+            id: "junction-test", files: &[FileSpec { dest_rel: WEIGHTS.dest_rel, ..PROGRAM }],
+            markers: &[], size: 3, ..component()
+        }];
+        let ids = [all[0].id.to_owned()];
+        installation::fetch(temp.path(), &all, &ids, &|| false, &|_| {}, |_, _| panic!(), |_| {}).unwrap();
 
         let outside = temp.path().join("outside");
         fs::rename(real.join("qwen3-tts"), &outside).unwrap();
         directory_link(&outside, &real.join("qwen3-tts"));
         assert!(roots.checked(WEIGHTS.dest_rel).is_err());
         assert!(!file_installed_in(&roots, &WEIGHTS));
+        assert!(installation::check_space_in(&roots, &all, &ids).is_err());
+        assert!(remove_files_in(&roots, &all, &ids, |_| vec![]).is_err());
+        assert!(!import_from_dir_in(&roots, &all, &outside, None, true, false).errors.is_empty());
         assert_eq!(fs::read(outside.join("веса.gguf")).unwrap(), b"abc");
     }
 }
