@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AudioLines, Captions, Files, FlaskConical, FolderDown, FolderOpen, Library, Loader2, Mic2, MoreHorizontal, Plus, Sparkles, Trash2, Type } from "lucide-react";
 import BookImport from "./BookImport";
@@ -11,7 +11,7 @@ import { named } from "../../lib/a11y";
 import VoicePicker from "./VoicePicker";
 import { LANG_CHOICES } from "./langs";
 import { useEngines } from "../../lib/engines";
-import { api } from "../../lib/api";
+import { api, ApiError } from "../../lib/api";
 import { CLOUD_ENGINE_NAMES, askCloud } from "../../lib/cloudConsent";
 import BatchList, { type BatchItem } from "../BatchList";
 import RenderLibrary from "./RenderLibrary";
@@ -21,6 +21,8 @@ import Hint from "../Hint";
 import UndoToast from "../UndoToast";
 
 const FORMATS: ExportFormat[] = ["mp3", "wav", "flac", "ogg", "m4a"];
+const CORPUS_SETS = ["ru_hard", "ru_acting", "zh_acting", "ru_prosody"] as const;
+type Corpus = (typeof CORPUS_SETS)[number] | "zh_acting_holdout";
 
 const pick = "w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1.5 text-[12px]";
 const start = "flex items-start gap-2.5 text-left rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2.5 hover:border-[var(--color-accent)] disabled:opacity-40 transition-colors";
@@ -115,8 +117,22 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
   const [book, setBook] = useState<BookPreview | null>(null);
   const [podcast, setPodcast] = useState(false);
   const [quick, setQuick] = useState(false);
+  const [corpus, setCorpus] = useState<Corpus>("ru_hard");
+  const holdout = corpus === "zh_acting_holdout";
+  const corpusSet = holdout ? "zh_acting" : corpus;
+  const corpusHintId = useId();
+  const holdoutHintId = useId();
+  const [corpusBusy, setCorpusBusy] = useState(false);
+  const [corpusError, setCorpusError] = useState<string | null>(null);
+  const corpusRequest = useRef<symbol | null>(null);
+  useLayoutEffect(() => () => { corpusRequest.current = null; }, []);
   const [way, setWay] = useState<Way>(savedWay);
   const pickWay = (next: Way) => {
+    if (way === "more" && next !== way) {
+      corpusRequest.current = null;
+      setCorpusBusy(false);
+      setCorpusError(null);
+    }
     setWay(next);
     try { localStorage.setItem(WAY, next); } catch { /* the pick holds for this screen only */ }
   };
@@ -194,12 +210,27 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
     } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
   const createCorpus = async () => {
-    setBusy(true);
-    setError(null);
+    if (busy || corpusRequest.current) return;
+    const request = Symbol();
+    corpusRequest.current = request;
+    setCorpusBusy(true);
+    setCorpusError(null);
     try {
-      const r = await speechApi.create({ text: "", corpus: "ru_hard", voice, engine });
-      onOpen(r.project_id);
-    } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+      const body = { text: "", corpus, voice, engine };
+      const result = await speechApi.create(corpus === "ru_hard" ? body : {
+        ...body, name: holdout ? t("speech.corpusMandarinHoldout") : t(`speech.corpusSets.${corpusSet}`),
+      });
+      if (corpusRequest.current !== request) return;
+      if (!result.project_id) throw new ApiError("invalid_response", "project_id");
+      onOpen(result.project_id);
+    } catch (e) {
+      if (corpusRequest.current === request) setCorpusError(errorText(e));
+    } finally {
+      if (corpusRequest.current === request) {
+        corpusRequest.current = null;
+        setCorpusBusy(false);
+      }
+    }
   };
   const when = (s: number) => new Date(s * 1000).toLocaleString(i18n.language, { dateStyle: "medium", timeStyle: "short" });
 
@@ -282,9 +313,45 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
             {way === "podcast" && <div className="grid gap-2"><button onClick={() => setPodcast(true)} disabled={busy} className={start}><Mic2 size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("podcast.open")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("podcast.openHint")}</span></span></button></div>}
             {way === "more" && (
               <div className="grid gap-2 sm:grid-cols-2">
-                <button onClick={() => setQuick(true)} disabled={busy} className={start}><Sparkles size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("quick.title")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("quick.hint")}</span></span></button>
-                <button onClick={() => packFile.current?.click()} disabled={busy} className={start}><FolderOpen size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("speech.openPack")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("speech.openPackHint")}</span></span></button>
-                <button onClick={() => void createCorpus()} disabled={busy} className={start}><FlaskConical size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("speech.corpus")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("speech.corpusHint")}</span></span></button>
+                <button onClick={() => setQuick(true)} disabled={busy || corpusBusy} className={start}><Sparkles size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("quick.title")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("quick.hint")}</span></span></button>
+                <button onClick={() => packFile.current?.click()} disabled={busy || corpusBusy} className={start}><FolderOpen size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("speech.openPack")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("speech.openPackHint")}</span></span></button>
+                <div className="col-span-full min-w-0 space-y-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-3 text-[12px] leading-relaxed break-words">
+                  <label className="block space-y-1">
+                    <span className="block text-[13px] font-medium">{t("speech.corpusSet")}</span>
+                    <select className={pick} value={corpusSet} disabled={busy || corpusBusy} aria-describedby={corpusHintId}
+                      onChange={(e) => { setCorpus(e.target.value as (typeof CORPUS_SETS)[number]); setCorpusError(null); }}>
+                      {CORPUS_SETS.map((id) => <option key={id} value={id}>{t(`speech.corpusSets.${id}`)}</option>)}
+                    </select>
+                  </label>
+                  <div id={corpusHintId} className="space-y-1 text-[var(--color-muted)]">
+                    {corpusSet === "ru_hard" && <p>{t("speech.corpusHint")}</p>}
+                    {corpusSet === "ru_prosody" && <p>{t("speech.corpusProsodyHint")}</p>}
+                    {corpusSet === "zh_acting" && <>
+                      <p>{t("speech.corpusMandarinHint")}</p>
+                      <p>{t("speech.corpusMandarinAsrHint", {
+                        settings: t("prefs.title"), models: t("prefs.sections.models"), asr: t("settings.roleAsr"),
+                      })}</p>
+                    </>}
+                    <p>{t("speech.corpusCheckHint")}</p>
+                  </div>
+                  {corpusSet === "zh_acting" && (
+                    <div className="space-y-1">
+                      <label className="flex items-start gap-2 font-medium">
+                        <input type="checkbox" checked={holdout} disabled={busy || corpusBusy} aria-describedby={holdoutHintId}
+                          onChange={(e) => { setCorpus(e.target.checked ? "zh_acting_holdout" : "zh_acting"); setCorpusError(null); }}
+                          className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--color-accent)]" />
+                        {t("speech.corpusMandarinHoldout")}
+                      </label>
+                      <p id={holdoutHintId} className="text-[var(--color-muted)]">{t("speech.corpusMandarinHoldoutHint")}</p>
+                    </div>
+                  )}
+                  <button type="button" onClick={() => void createCorpus()} disabled={busy || corpusBusy}
+                    aria-describedby={holdout ? holdoutHintId : corpusHintId} className={`${start} max-w-full text-[13px] font-medium`}>
+                    {corpusBusy ? <Loader2 size={15} className="mt-0.5 shrink-0 animate-spin" /> : <FlaskConical size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" />}
+                    {t("speech.corpus")}
+                  </button>
+                  {corpusError && <p role="alert" className="text-[var(--color-warn)]">{corpusError}</p>}
+                </div>
               </div>
             )}
           </div>

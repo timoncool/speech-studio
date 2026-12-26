@@ -1,0 +1,104 @@
+{
+  "en": {
+    "speech": {
+      "corpusSet": "Phrase set",
+      "corpusSets": {
+        "ru_hard": "Tricky Russian phrases",
+        "ru_acting": "Expressive delivery in Russian (24 phrases)",
+        "zh_acting": "Mandarin Chinese",
+        "ru_prosody": "Russian pauses and sentence stress (5 phrases)"
+      },
+      "corpusCheckHint": "Choose a suitable voice and engine on the Text tab. Checking the words alone isn’t enough. Listen for tone, accent and pauses.",
+      "corpusProsodyHint": "Listen for how the voice reads hyphenated words, where it pauses and which words it stresses for contrast.",
+      "corpusMandarinHint": "The practice set has 32 phrases. Judge the tones by ear.",
+      "corpusMandarinHoldout": "Mandarin test set (4 phrases)",
+      "corpusMandarinHoldoutHint": "This creates a separate project with only the 4 test phrases. Fix your settings first. Don’t use these phrases to tune them.",
+      "corpusMandarinAsrHint": "Under {{settings}} → {{models}} → {{asr}}, manually select an installed speech recognition model that supports Mandarin, such as CrisperWhisper."
+    }
+  },
+  "ru": {
+    "speech": {
+      "corpusSet": "Набор фраз",
+      "corpusSets": {
+        "ru_hard": "Трудные русские фразы",
+        "ru_acting": "Выразительная подача на русском (24 фразы)",
+        "zh_acting": "Китайский язык (путунхуа)",
+        "ru_prosody": "Паузы и фразовые ударения в русском (5 фраз)"
+      },
+      "corpusCheckHint": "На вкладке «Текст» выберите подходящие голос и движок. Сверки слов недостаточно: оцените тон, акцент и паузы на слух.",
+      "corpusProsodyHint": "Послушайте, как звучат слова с дефисом, где голос делает паузу и как выделяет слова при противопоставлении.",
+      "corpusMandarinHint": "В учебном наборе 32 фразы. Тоны оценивайте на слух.",
+      "corpusMandarinHoldout": "Путунхуа: 4 контрольные фразы",
+      "corpusMandarinHoldoutHint": "В отдельный проект войдут только 4 контрольные фразы. Сначала зафиксируйте параметры. Не подбирайте их по этим фразам.",
+      "corpusMandarinAsrHint": "В разделе «{{settings}} → {{models}} → {{asr}}» вручную выберите установленную модель распознавания речи с поддержкой путунхуа, например CrisperWhisper."
+    }
+  },
+  "zh": {
+    "speech": {
+      "corpusSet": "语句集",
+      "corpusSets": {
+        "ru_hard": "俄语难读语句",
+        "ru_acting": "俄语表现力练习（24 句）",
+        "zh_acting": "普通话",
+        "ru_prosody": "俄语停顿与句子重音（5 句）"
+      },
+      "corpusCheckHint": "请在“文本”选项卡中选择合适的音色和引擎。仅核对字词还不够，还需听辨语调、口音和停顿。",
+      "corpusProsodyHint": "请留意带连字符的词怎么读、在哪里停顿，以及如何用重音突出对比。",
+      "corpusMandarinHint": "练习集包含 32 个句子。请通过试听判断声调是否准确。",
+      "corpusMandarinHoldout": "普通话测试集（4 句）",
+      "corpusMandarinHoldoutHint": "将单独创建一个仅含 4 个测试句的项目。请先固定参数，不要用这些句子调参。",
+      "corpusMandarinAsrHint": "请在“{{settings}} → {{models}} → {{asr}}”中手动选择已安装且支持普通话的语音识别模型，例如 CrisperWhisper。"
+    }
+  },
+  "es": {
+    "speech": {
+      "corpusSet": "Conjunto de frases",
+      "corpusSets": {
+        "ru_hard": "Frases difíciles en ruso",
+        "ru_acting": "Lectura expresiva en ruso (24 frases)",
+        "zh_acting": "Chino mandarín",
+        "ru_prosody": "Pausas y acento de frase en ruso (5 frases)"
+      },
+      "corpusCheckHint": "Elige una voz y un motor adecuados en la pestaña Texto. No basta con cotejar las palabras: escucha el tono, el acento y las pausas.",
+      "corpusProsodyHint": "Escucha cómo se leen las palabras con guion, dónde se hacen las pausas y qué palabras se destacan para marcar un contraste.",
+      "corpusMandarinHint": "El conjunto de práctica contiene 32 frases. Evalúa los tonos de oído.",
+      "corpusMandarinHoldout": "Mandarín: 4 frases de control",
+      "corpusMandarinHoldoutHint": "Se creará un proyecto aparte con solo las 4 frases de control. Fija los parámetros de antemano y no uses estas frases para ajustarlos.",
+      "corpusMandarinAsrHint": "En {{settings}} → {{models}} → {{asr}}, selecciona manualmente un modelo de reconocimiento de voz instalado que admita el mandarín, como CrisperWhisper."
+    }
+  },
+  "pt": {
+    "speech": {
+      "corpusSet": "Conjunto de frases",
+      "corpusSets": {
+        "ru_hard": "Frases difíceis em russo",
+        "ru_acting": "Leitura expressiva em russo (24 frases)",
+        "zh_acting": "Chinês mandarim",
+        "ru_prosody": "Pausas e acentuação frasal em russo (5 frases)"
+      },
+      "corpusCheckHint": "Escolha uma voz e um mecanismo adequados na aba Texto. Não basta conferir as palavras: ouça o tom, o sotaque e as pausas.",
+      "corpusProsodyHint": "Ouça como a voz lê palavras com hífen, onde faz pausas e quais palavras enfatiza para marcar um contraste.",
+      "corpusMandarinHint": "O conjunto de treino contém 32 frases. Avalie os tons de ouvido.",
+      "corpusMandarinHoldout": "Mandarim: 4 frases de controle",
+      "corpusMandarinHoldoutHint": "Será criado um projeto separado com apenas as 4 frases de controle. Defina os parâmetros antes e não use essas frases para ajustá-los.",
+      "corpusMandarinAsrHint": "Em {{settings}} → {{models}} → {{asr}}, escolha manualmente um modelo de reconhecimento de fala instalado que ofereça suporte ao mandarim, como o CrisperWhisper."
+    }
+  },
+  "fr": {
+    "speech": {
+      "corpusSet": "Série de phrases",
+      "corpusSets": {
+        "ru_hard": "Phrases difficiles en russe",
+        "ru_acting": "Lecture expressive en russe (24 phrases)",
+        "zh_acting": "Chinois mandarin",
+        "ru_prosody": "Pauses et accents de phrase en russe (5 phrases)"
+      },
+      "corpusCheckHint": "Choisissez une voix et un moteur adaptés dans l’onglet Texte. Vérifier les mots ne suffit pas : écoutez le ton, l’accent et les pauses.",
+      "corpusProsodyHint": "Écoutez la prononciation des mots avec un trait d’union, les pauses et les mots accentués pour marquer une opposition.",
+      "corpusMandarinHint": "La série d’entraînement comprend 32 phrases. Évaluez les tons à l’oreille.",
+      "corpusMandarinHoldout": "Mandarin : 4 phrases de contrôle",
+      "corpusMandarinHoldoutHint": "Un projet distinct contiendra uniquement les 4 phrases de contrôle. Fixez les paramètres au préalable et ne les ajustez pas à partir de ces phrases.",
+      "corpusMandarinAsrHint": "Dans {{settings}} → {{models}} → {{asr}}, sélectionnez manuellement un modèle de reconnaissance vocale installé qui prend en charge le mandarin, par exemple CrisperWhisper."
+    }
+  }
+}
