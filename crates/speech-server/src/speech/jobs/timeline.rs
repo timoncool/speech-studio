@@ -343,7 +343,7 @@ pub fn quality(p: &SpeechPaths, project: &SpeechProject) -> Value {
             let Some(take) = voiced(b, state, key) else { continue };
             ready += 1;
             // the person's ear outranks the check: a take they approved passes whatever it found
-            if b.review == "approved" {
+            if sp::active_approved(b) {
                 passed += 1;
                 continue;
             }
@@ -512,6 +512,27 @@ mod silent_output_tests {
         assert_eq!(export(&p, &pid, &opts, &progress).unwrap_err(), error);
         assert_eq!(fs::read(dir.join("Book.wav")).unwrap(), b"previous");
         assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn quality_and_export_follow_only_the_selected_approval() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let pid = sp::new_id();
+        let mut project = book(&p, &pid);
+        let b = &mut project.chapters[0].blocks[0];
+        b.review = "approved".into();
+        b.approved_take = Some(1);
+        b.approved_take_inferred = true;
+        b.takes.push(Take { n: 2, file: "second.wav".into(), ..b.takes[0].clone() });
+        b.active = Some(2);
+        assert_eq!(quality(&p, &project)["passed"], 0);
+        assert_eq!(export_check(&p, &pid, &project)[0]["state"], "missing");
+        project.chapters[0].blocks[0].text = "Changed.".into();
+        assert_eq!(export_check(&p, &pid, &project)[0]["state"], "stale");
+        project.chapters[0].blocks[0].active = Some(1);
+        assert_eq!(quality(&p, &project)["passed"], 1);
+        assert!(export_check(&p, &pid, &project).is_empty());
     }
 
     #[test]
