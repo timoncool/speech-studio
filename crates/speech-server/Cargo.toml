@@ -60,7 +60,7 @@ text2num = "2.8"
 # Linux-сборки движков приходят tar.gz (llama.cpp, onnxruntime) и tar.xz (ffmpeg, BSRoformer, NVIDIA redist).
 tar = "0.4"
 flate2 = "1"
-lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "optimization", "xz"] }
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "optimization", "xz"] }
 # монитор ресурсов: GPU через NVML, RAM/CPU через sysinfo.
 nvml-wrapper = "0.13"
 sysinfo = "0.40"

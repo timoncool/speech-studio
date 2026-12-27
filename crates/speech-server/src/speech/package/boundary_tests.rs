@@ -98,6 +98,37 @@ fn audio_packages_round_trip_take_bytes_keys_and_active_selection() {
 }
 
 #[test]
+fn interrupted_second_import_keeps_the_original_audio_project() {
+    use std::fs;
+
+    let root = tempfile::tempdir().unwrap();
+    let p = paths(root.path());
+    let audio = b"original take";
+    let mut archive = legacy_package(LEGACY, &[("audio/old.flac", audio)]);
+    let (id, _) = unpack(&p, &archive).unwrap();
+    let dir = p.workspace.join(&id);
+    let before = crate::speech::load(&p.workspace, &id).unwrap();
+    let project = fs::read(dir.join("project.json")).unwrap();
+    let revision = fs::read(dir.join(".project.rev")).unwrap();
+
+    archive.truncate(archive.len() / 2);
+    assert!(unpack(&p, &archive).is_err());
+    let projects: Vec<_> = fs::read_dir(&p.workspace).unwrap().map(|e| e.unwrap().path()).collect();
+    assert_eq!(projects, [dir.clone()]);
+    assert!(!p.voices_dir.exists());
+    assert_eq!(fs::read(dir.join(".project.rev")).unwrap(), revision);
+    assert_eq!(crate::app::revision(&id), 1);
+    assert_eq!(fs::read(dir.join("project.json")).unwrap(), project);
+    assert_eq!(fs::read(dir.join("takes/old.flac")).unwrap(), audio);
+    assert_eq!(fs::read_dir(dir.join("takes")).unwrap().count(), 1);
+    let after = crate::speech::load(&p.workspace, &id).unwrap();
+    assert_eq!(after, before);
+    let block = after.blocks().next().unwrap();
+    assert_eq!(block.active, Some(1));
+    assert_eq!(block.takes[0].key, "legacy-key");
+}
+
+#[test]
 fn a_project_package_carries_the_dictionary_and_restores_it() {
     let root = tempfile::tempdir().unwrap();
     let p = paths(root.path());

@@ -20,7 +20,7 @@ ureq = { version = "3.5", features = ["socks-proxy", "platform-verifier"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 tar = "0.4"
 flate2 = "1"
-lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "optimization", "xz"] }
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "optimization", "xz"] }
 sha2 = "0.11"
 
 [target.'cfg(not(windows))'.dependencies]

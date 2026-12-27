@@ -3,6 +3,10 @@ mod installation;
 use installed::storage::{self, Roots};
 #[cfg(test)]
 mod transfer_tests;
+#[cfg(test)]
+mod archive_checks;
+#[cfg(test)]
+mod xz_checks;
 
 pub fn recover_installation(data_root: &Path, models_root: &Path) -> std::io::Result<()> {
     transaction::recover(data_root, models_root)
