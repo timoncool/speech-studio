@@ -20,6 +20,7 @@ pub const VERSION: u32 = 3;
 
 mod media;
 mod portable;
+mod stage;
 
 #[cfg(test)]
 mod boundary_tests;
@@ -389,92 +390,8 @@ pub fn unpack(p: &SpeechPaths, bytes: &[u8]) -> Result<(String, Vec<String>), St
 }
 
 pub fn unpack_reader<R: Read + Seek>(p: &SpeechPaths, reader: R) -> Result<(String, Vec<String>), String> {
-    let mut archive = CheckedZip::package(reader)?;
-    if !archive.names().contains("manifest.json") {
-        return Err(t!("speechproj-not-a-package"));
-    }
-    let mut metadata = tempfile::tempfile().map_err(|e| e.to_string())?;
-    archive.copy("manifest.json", Document::new(&mut metadata, true), None)?;
-    metadata.rewind().map_err(|e| e.to_string())?;
-    let mut decoder = serde_json::Deserializer::from_reader(BufReader::new(metadata));
-    let missing = std::cell::Cell::new(None);
-    let manifest = serde::Deserializer::deserialize_map(&mut decoder, ImportManifest(archive.names(), &missing))
-        .and_then(|manifest| decoder.end().map(|_| manifest))
-        .map_err(|e| match missing.take() {
-            Some(path) => t!("speechproj-asset-missing", path = path),
-            None => t!("speechproj-bad-manifest", detail = e.to_string()),
-        })?;
-    if manifest.format != FORMAT || manifest.version == 0 {
-        return Err(t!("speechproj-not-a-package"));
-    }
-    if manifest.version > VERSION {
-        return Err(t!("speechproj-too-new", version = manifest.version as i64, app = manifest.app_version.clone()));
-    }
-    for e in &manifest.engines {
-        if crate::engines::get(&e.id).is_none() {
-            return Err(t!("speechproj-engine-missing", engine = e.id.clone()));
-        }
-    }
-    let declared: BTreeMap<_, _> = manifest.assets.iter().map(|a| (a.path.as_str(), a)).collect();
-    let asset = declared.get("project.json").ok_or_else(|| t!("speechproj-asset-missing", path = "project.json".to_string()))?;
-    let mut json = tempfile::tempfile().map_err(|e| e.to_string())?;
-    archive.copy("project.json", Document::new(&mut json, false), Some((asset.size, &asset.sha256)))?;
-    json.rewind().map_err(|e| e.to_string())?;
-    let mut project: SpeechProject = serde_json::from_reader(BufReader::new(json))
-        .map_err(|e| t!("speechproj-bad-manifest", detail = e.to_string()))?;
-    if project.version > SpeechProject::default().version {
-        return Err(t!("speechproj-too-new", version = project.version as i64, app = manifest.app_version.clone()));
-    }
-    if project.version == 0 {
-        return Err(t!("speechproj-not-a-package"));
-    }
-    let check_engine = |id: &str| -> Result<(), String> {
-        if crate::engines::get(id).is_none() {
-            return Err(t!("speechproj-engine-missing", engine = id.to_owned()));
-        }
-        Ok(())
-    };
-    check_engine(&project.settings.engine)?;
-    portable::validate_references(&project)?;
-    super::validate(&project)?;
-    for block in project.blocks() {
-        check_engine(project.engine_of(block))?;
-        for take in block.takes.iter().filter(|t| !t.engine.is_empty()) {
-            check_engine(take.engine.split(':').next().unwrap_or_default())?;
-        }
-        for side in block.ab.iter().flat_map(|vote| &vote.sides).filter(|s| !s.engine.is_empty()) {
-            check_engine(&side.engine)?;
-        }
-    }
-    validate_pending(&project, manifest.with_audio, &declared)?;
-    let resources = media::resources(&project, manifest.with_audio, manifest.version)?;
-    let mut expected: BTreeSet<&str> = resources.keys().map(String::as_str).collect();
-    expected.insert("project.json");
-    if !manifest.voices.is_empty() {
-        expected.insert("voices.zip");
-    }
-    if let Some(path) = expected.iter().find(|path| !declared.contains_key(**path)) {
-        return Err(t!("speechproj-asset-missing", path = (*path).to_owned()));
-    }
-    for path in archive.names() {
-        if path != "manifest.json" && !expected.contains(path.as_str()) {
-            return Err(t!("speechproj-bad-path", path = path.clone()));
-        }
-    }
-    let mut zip = if let Some(asset) = declared.get("voices.zip") {
-        let mut file = tempfile::tempfile().map_err(|e| e.to_string())?;
-        archive.copy("voices.zip", &mut file, Some((asset.size, &asset.sha256)))?;
-        Some(file)
-    } else {
-        None
-    };
-    let verified = portable::verify(p, &project, &manifest, zip.as_mut())?;
-    let pid = sp::new_id();
-    std::fs::create_dir_all(&p.workspace).map_err(|e| format!("{}: {e}", p.workspace.display()))?;
-    let stage = crate::voices::checked_zip::private_stage(Some(&p.workspace))?;
-    media::prepare(stage.path(), &resources, &mut archive, &declared)?;
-    let added = portable::restore(p, stage.path(), &pid, &mut project, zip.as_mut(), verified)?;
-    Ok((pid, added))
+    let prepared = stage::prepare_import(p, reader)?;
+    stage::publish_prepared(p, prepared)
 }
 
 #[cfg(test)]

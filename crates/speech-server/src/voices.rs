@@ -240,7 +240,8 @@ pub(crate) fn import_audio(
 
 pub(crate) mod http {
     pub(crate) use super::api::{
-        asr_options, clean, delete, denoise, design, design_keep, design_sample, enqueue, export, export_zip, import, import_zip_with,
+        asr_options, clean, commit_voice_archive, delete, denoise, design, design_keep, design_sample, enqueue, export, export_zip, import,
+        import_zip_with, prepare_voice_archive, PreparedVoiceArchive,
         import_zip_route, level, list, listing, photo, ref_apply, ref_candidates, ref_select, rename, restore, sample, set_card, set_photo, set_transcript,
         transcribe, transfer, transfer_keep, transfer_sample,
     };

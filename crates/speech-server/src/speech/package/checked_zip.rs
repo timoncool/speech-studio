@@ -20,6 +20,28 @@ pub(crate) fn private_stage(parent: Option<&std::path::Path>) -> Result<tempfile
         None => builder.tempdir(),
     }.map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+thread_local! {
+    static INJECTED_FAILURES: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(crate) fn inject_failure(point: &'static str) {
+    INJECTED_FAILURES.with(|failures| failures.borrow_mut().push(point));
+}
+
+#[cfg(test)]
+pub(crate) fn failpoint(point: &'static str) -> Result<(), String> {
+    INJECTED_FAILURES.with(|failures| {
+        let mut failures = failures.borrow_mut();
+        if let Some(index) = failures.iter().position(|value| *value == point) {
+            failures.remove(index);
+            return Err(format!("injected failure: {point}"));
+        }
+        Ok(())
+    })
+}
 // zip retains the full central index, including per-entry comments and extras.
 // A package path has at most two 255 UTF-16 unit components plus a slash.
 const MAX_PATH_BYTES: usize = 2 * 255 * 3 + 1;

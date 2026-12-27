@@ -980,27 +980,46 @@ pub(crate) fn import_zip_mapped_reader<R: Read + Seek>(
     Ok(mapping)
 }
 
-pub(crate) fn import_zip_with<R: Read + Seek, T>(
-    dir: &Path, reader: R, finish: impl FnOnce(Vec<(String, String)>, Vec<String>) -> Result<T, String>,
-) -> Result<T, String> {
-    use std::collections::BTreeMap;
-    use super::checked_zip::{CheckedZip, portable_keys};
-    #[derive(Default)]
-    struct Bundle {
-        files: BTreeMap<String, (PathBuf, u64)>,
-        variant: bool,
-        transcript: Option<blake3::Hash>,
-    }
+#[derive(Default)]
+struct VoiceBundle {
+    files: std::collections::BTreeMap<String, (PathBuf, u64)>,
+    variant: bool,
+    transcript: Option<blake3::Hash>,
+}
 
-    fn card_at(path: &Path) -> Result<lib::VoiceCard, String> {
-        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-        serde_json::from_reader(BufReader::new(file)).map_err(|e| e.to_string())
-    }
+struct StagedVoiceFile {
+    ext: String,
+    path: PathBuf,
+    size: u64,
+}
+
+pub(crate) struct PreparedVoiceArchive {
+    stage: tempfile::TempDir,
+    pub(crate) names: std::collections::BTreeMap<String, String>,
+    pub(crate) added: Vec<(String, String)>,
+    pub(crate) same: Vec<String>,
+    pub(crate) reused: std::collections::BTreeMap<String, String>,
+    files: std::collections::BTreeMap<String, Vec<StagedVoiceFile>>,
+}
+
+fn staged_card(path: &Path) -> Result<lib::VoiceCard, String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    serde_json::from_reader(BufReader::new(file))
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+pub(crate) fn prepare_voice_archive<R: Read + Seek>(
+    dir: &Path, reader: R,
+) -> Result<PreparedVoiceArchive, String> {
+    use super::checked_zip::{CheckedZip, portable_keys};
 
     let mut archive = CheckedZip::new(reader)?;
-    let stage = super::checked_zip::private_stage(None)?;
-    let mut groups = BTreeMap::<String, Bundle>::new();
-    for (index, (entry, owner, ext)) in archive.voice_entries()?.into_iter().enumerate() {
+    let entries = archive.voice_entries()?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let stage = super::checked_zip::private_stage(Some(dir))?;
+    let install = stage.path().join("install");
+    let mut groups = std::collections::BTreeMap::<String, VoiceBundle>::new();
+    for (index, (entry, owner, ext)) in entries.into_iter().enumerate() {
         let stem = owner.as_str();
         let path = stage.path().join(index.to_string());
         let output = std::fs::File::create_new(&path).map_err(|e| e.to_string())?;
@@ -1011,7 +1030,7 @@ pub(crate) fn import_zip_with<R: Read + Seek, T>(
         }
         match ext.as_str() {
             "json" => {
-                let card = card_at(&path).map_err(|e| format!("{entry}: {e}"))?;
+                let card = staged_card(&path).map_err(|e| format!("{entry}: {e}"))?;
                 bundle.variant = !card.variant_of.is_empty();
                 if bundle.variant && card.variant.is_empty() {
                     return Err(format!("{stem}: invalid variant"));
@@ -1040,22 +1059,20 @@ pub(crate) fn import_zip_with<R: Read + Seek, T>(
         }
         order.push((stem.clone(), bundle, audio, *size));
     }
-    // A matching voice may be provisional until its importing project is published.
-    // Serialize lookup through finish (including rollback) with the library's file locks.
-    let _batch = lib::lock(dir, lib::ARCHIVE_LOCK)?;
-    lib::recover_publication(dir)?;
-    let (occupied, audio_stems) = lib::occupied_names(dir)?;
+
+    let (occupied, audio_stems) = lib::occupied_names_readonly(dir)?;
     let ambiguous = super::checked_zip::ambiguous_slots(audio_stems.iter().map(String::as_str));
     let mut reserved = occupied.clone();
     reserved.extend(groups.keys().flat_map(|stem| portable_keys(&lib::sanitize(stem))));
-    let mut targets = BTreeMap::<String, String>::new();
+    let mut targets = std::collections::BTreeMap::<String, String>::new();
     let mut same = Vec::new();
-    let mut reused = BTreeMap::new();
+    let mut reused = std::collections::BTreeMap::new();
     let mut external_parents = std::collections::BTreeSet::new();
+    let mut rewritten_cards = std::collections::BTreeMap::new();
     order.sort_by_key(|(_, bundle, _, _)| bundle.variant);
     for (stem, bundle, audio, size) in order {
         let name = lib::sanitize(&stem);
-        let mut card = bundle.files.get("json").map(|(path, _)| card_at(path)).transpose()?.unwrap_or_default();
+        let mut card = bundle.files.get("json").map(|(path, _)| staged_card(path)).transpose()?.unwrap_or_default();
         let parent = &mut card.variant_of;
         if !parent.is_empty() {
             if groups.get(parent).is_some_and(|group| group.variant) {
@@ -1064,39 +1081,42 @@ pub(crate) fn import_zip_with<R: Read + Seek, T>(
             if let Some(target) = targets.get(parent) {
                 if target.as_str() != parent.as_str() {
                     parent.clone_from(target);
-                    let path = &bundle.files["json"].0;
-                    let input = std::fs::File::open(path).map_err(|e| e.to_string())?;
-                    let mut original: Value = serde_json::from_reader(BufReader::new(input)).map_err(|e| e.to_string())?;
-                    if let Some(object) = original.as_object_mut() {
-                        object.insert("variant_of".into(), Value::String(target.clone()));
-                    } else {
-                        original = serde_json::to_value(&card).map_err(|e| e.to_string())?;
-                    }
-                    let output = std::fs::File::create(path).map_err(|e| e.to_string())?;
-                    serde_json::to_writer(output, &original).map_err(|e| e.to_string())?;
+                    rewritten_cards.insert(stem.clone(), target.clone());
                 }
             } else if external_parents.insert(parent.clone()) {
-                let _guard = lib::read_lock(dir, parent)?;
-                let _visible = lib::published(dir, parent)?;
+                let before = lib::voice_revision_readonly(dir, parent)?;
                 if !audio_stems.contains(parent.as_str()) || lib::audio_path(dir, parent).is_none()
                     || !lib::read_card(dir, parent)?.variant_of.is_empty() {
                     return Err(format!("{stem}: missing variant parent {parent}"));
                 }
                 lib::check_reuse(dir, parent, &ambiguous)?;
-                let revision = lib::voice_revision(dir, parent)?;
-                if reused.insert(parent.clone(), revision.clone()).is_some_and(|old| old != revision) {
+                let after = lib::voice_revision_readonly(dir, parent)?;
+                if after != before {
+                    return Err(lib::CHANGED.into());
+                }
+                if reused.insert(parent.clone(), after.clone()).is_some_and(|old| old != after) {
                     return Err(lib::CHANGED.into());
                 }
             }
         }
-        let _guard = lib::read_lock(dir, &name)?;
         let existing = audio_stems.contains(&name);
-        let _visible = existing.then(|| lib::published(dir, &name)).transpose()?;
-        // Windows can open Anna.wav as anna.wav, but project renames use exact strings.
-        let target = if existing
-            && lib::matches_reference(dir, &name, audio, size, bundle.transcript, &card)? {
+        let same_revision = if existing {
+            let before = lib::voice_revision_readonly(dir, &name)?;
+            if lib::matches_reference(dir, &name, audio, size, bundle.transcript, &card)? {
+                let after = lib::voice_revision_readonly(dir, &name)?;
+                if after != before {
+                    return Err(lib::CHANGED.into());
+                }
+                Some(after)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let target = if let Some(revision) = same_revision {
             lib::check_reuse(dir, &name, &ambiguous)?;
-            reused.insert(name.clone(), lib::voice_revision(dir, &name)?);
+            reused.insert(name.clone(), revision);
             same.push(stem.clone());
             name
         } else if portable_keys(&name).iter().any(|key| occupied.contains(key)) || lib::audio_path(dir, &name).is_some() {
@@ -1105,28 +1125,105 @@ pub(crate) fn import_zip_with<R: Read + Seek, T>(
         } else {
             name
         };
+        lib::check_reuse(dir, &target, &ambiguous)?;
         reserved.extend(portable_keys(&target));
         targets.insert(stem, target);
     }
     same.sort();
+
+    std::fs::create_dir(&install).map_err(|e| format!("{}: {e}", install.display()))?;
     let mut added = Vec::new();
-    let mut commits = Vec::new();
+    let mut files = std::collections::BTreeMap::new();
+    #[cfg(test)]
+    let mut remaining_writes = groups.iter()
+        .filter(|(stem, _)| same.binary_search(stem).is_err())
+        .map(|(_, bundle)| bundle.files.len())
+        .sum::<usize>();
     for (stem, bundle) in groups {
         if same.binary_search(&stem).is_ok() {
             continue;
         }
-        let target = &targets[&stem];
-        let files = bundle.files.iter().map(|(ext, (path, size))| {
-            let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let size = if ext == "json" { file.metadata().map_err(|e| e.to_string())?.len() } else { *size };
-            Ok((ext.as_str(), file, size))
+        let target = targets[&stem].clone();
+        let rewritten_parent = rewritten_cards.get(&stem);
+        let mut staged = Vec::new();
+        for (ext, (source, size)) in bundle.files {
+            #[cfg(test)]
+            {
+                remaining_writes -= 1;
+                if remaining_writes == 0 {
+                    crate::voices::checked_zip::failpoint("voice-last-file")?;
+                }
+            }
+            let path = install.join(format!("{target}.{ext}"));
+            if let Some(parent) = rewritten_parent.filter(|_| ext == "json") {
+                let mut original: Value = serde_json::from_reader(BufReader::new(
+                    std::fs::File::open(&source).map_err(|e| format!("{}: {e}", source.display()))?,
+                )).map_err(|e| format!("{}: {e}", source.display()))?;
+                if let Some(object) = original.as_object_mut() {
+                    object.insert("variant_of".into(), Value::String(parent.clone()));
+                } else {
+                    original = serde_json::to_value(staged_card(&source)?).map_err(|e| e.to_string())?;
+                }
+                let output = std::fs::File::create_new(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                serde_json::to_writer(output, &original).map_err(|e| format!("{}: {e}", path.display()))?;
+                let size = std::fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?.len();
+                staged.push(StagedVoiceFile { ext, path, size });
+            } else {
+                std::fs::rename(&source, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+                staged.push(StagedVoiceFile { ext, path, size });
+            }
+        }
+        files.insert(target.clone(), staged);
+        added.push((stem, target));
+    }
+    Ok(PreparedVoiceArchive { stage, names: targets, added, same, reused, files })
+}
+
+pub(crate) fn import_zip_with<R: Read + Seek, T>(
+    dir: &Path, reader: R, finish: impl FnOnce(Vec<(String, String)>, Vec<String>) -> Result<T, String>,
+) -> Result<T, String> {
+    let prepared = prepare_voice_archive(dir, reader)?;
+    commit_voice_archive(dir, prepared, finish)
+}
+
+pub(crate) fn commit_voice_archive<T>(
+    dir: &Path, prepared: PreparedVoiceArchive,
+    finish: impl FnOnce(Vec<(String, String)>, Vec<String>) -> Result<T, String>,
+) -> Result<T, String> {
+    use super::checked_zip::portable_keys;
+
+    let _batch = lib::lock(dir, lib::ARCHIVE_LOCK)?;
+    lib::recover_publication(dir)?;
+    let (occupied, audio_stems) = lib::occupied_names(dir)?;
+    let ambiguous = super::checked_zip::ambiguous_slots(audio_stems.iter().map(String::as_str));
+    let mut reserved = std::collections::BTreeSet::new();
+    for (_, target) in &prepared.added {
+        let keys = portable_keys(target);
+        if keys.iter().any(|key| occupied.contains(key) || reserved.contains(key))
+            || lib::audio_path(dir, target).is_some() {
+            return Err(lib::CHANGED.into());
+        }
+        reserved.extend(keys);
+        lib::check_reuse(dir, target, &ambiguous)?;
+    }
+    let PreparedVoiceArchive { stage, added, same, reused, files, .. } = prepared;
+    // Keep the private staging directory alive until every file has been copied
+    // into the verified library transaction.
+    let _stage = stage;
+    let mut commits = Vec::new();
+    let mut plan = Vec::new();
+    for (source, target) in added {
+        let staged = files.get(&target).ok_or_else(|| format!("missing staged voice: {target}"))?;
+        let sources = staged.iter().map(|file| {
+            let input = std::fs::File::open(&file.path).map_err(|e| format!("{}: {e}", file.path.display()))?;
+            Ok((file.ext.as_str(), input, file.size))
         });
-        commits.push(lib::prepare_import(dir, target, files)?);
-        added.push((stem, target.clone()));
+        commits.push(lib::prepare_import(dir, &target, sources)?);
+        plan.push((source, target));
     }
     lib::commit_imports(dir, commits, |mut installed| {
         installed.extend(reused);
-        with_voice_revisions(dir, installed, || finish(added, same))
+        with_voice_revisions(dir, installed, || finish(plan, same))
     })
 }
 

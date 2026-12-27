@@ -594,6 +594,10 @@ pub(super) fn voice_revision(dir: &Path, name: &str) -> Result<String, String> {
     read_published(dir, name, || installed_revision(dir, name))
 }
 
+pub(super) fn voice_revision_readonly(dir: &Path, name: &str) -> Result<String, String> {
+    Ok(transaction::revisions(dir, name)?.0)
+}
+
 pub(super) fn installed_revision(dir: &Path, name: &str) -> Result<String, String> {
     Ok(transaction::revisions(dir, name)?.0)
 }
@@ -1016,7 +1020,27 @@ pub(super) fn available_name(base: &str, occupied: &std::collections::BTreeSet<S
         .find(|n| super::checked_zip::portable_keys(n).iter().all(|key| !occupied.contains(key))).expect("an unused name")
 }
 
-pub(super) fn occupied_names(dir: &Path) -> Result<(std::collections::BTreeSet<String>, std::collections::BTreeSet<String>), String> {
+fn committed_project_readonly(journal: &Path) -> Result<bool, String> {
+    let committed = journal.join("committed");
+    if regular(&committed)? {
+        return Ok(true);
+    }
+    let prepared = journal.join("prepared");
+    let staged = regular(&prepared)?;
+    let path = if staged { prepared } else { journal.join("project") };
+    let file = match std::fs::File::open(&path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return regular(&committed),
+        Err(e) => return Err(e.to_string()),
+    };
+    let document: PathBuf = serde_json::from_reader(file).map_err(|e| e.to_string())?;
+    let saved = if staged { !regular(&document)? } else { regular(&document)? };
+    Ok(saved || regular(&committed)?)
+}
+
+fn scan_occupied_names(
+    dir: &Path, resolve_journal: bool,
+) -> Result<(std::collections::BTreeSet<String>, std::collections::BTreeSet<String>), String> {
     let mut names = std::collections::BTreeSet::new();
     let mut audio_stems = std::collections::BTreeSet::new();
     let work = dir.join(WORK);
@@ -1035,7 +1059,11 @@ pub(super) fn occupied_names(dir: &Path) -> Result<(std::collections::BTreeSet<S
             if folder == work {
                 if ext == "pending" && (entry.metadata().map_err(|e| e.to_string())?.len() != 0
                     || (work.join(JOURNAL).join(&filename).try_exists().map_err(|e| e.to_string())?
-                        && !committed_project(&work.join(JOURNAL))?)) {
+                        && !(if resolve_journal {
+                            committed_project(&work.join(JOURNAL))?
+                        } else {
+                            committed_project_readonly(&work.join(JOURNAL))?
+                        }))) {
                     names.extend(super::checked_zip::portable_keys(name));
                     audio_stems.remove(name);
                 }
@@ -1055,6 +1083,14 @@ pub(super) fn occupied_names(dir: &Path) -> Result<(std::collections::BTreeSet<S
         }
     }
     Ok((names, audio_stems))
+}
+
+pub(super) fn occupied_names(dir: &Path) -> Result<(std::collections::BTreeSet<String>, std::collections::BTreeSet<String>), String> {
+    scan_occupied_names(dir, true)
+}
+
+pub(super) fn occupied_names_readonly(dir: &Path) -> Result<(std::collections::BTreeSet<String>, std::collections::BTreeSet<String>), String> {
+    scan_occupied_names(dir, false)
 }
 
 pub(super) fn check_reuse(dir: &Path, name: &str, ambiguous: &std::collections::BTreeSet<String>) -> Result<(), String> {
