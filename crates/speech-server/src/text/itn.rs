@@ -255,6 +255,33 @@ mod tests {
     }
 
     #[test]
+    fn russian_large_cardinals_keep_all_groups_and_inflections() {
+        assert_eq!(
+            digits(
+                "Итого девятьсот восемьдесят семь миллиардов шестьсот пятьдесят четыре миллиона триста двадцать одна тысяча девятьсот восемь рублей.",
+                "ru",
+            ).unwrap(),
+            "Итого 987654321908 рублей."
+        );
+        assert_eq!(
+            digits("Из пяти миллиардов двух миллионов трёх тысяч семисот сорока двух заявок", "ru").unwrap(),
+            "Из 5002003742 заявок"
+        );
+    }
+
+    #[test]
+    fn russian_counting_context_distinguishes_lone_words_and_compound_numbers() {
+        assert_eq!(
+            digits("К двадцать первому мая один из нас прочитал двадцать одну книгу.", "ru").unwrap(),
+            "К 21-му мая один из нас прочитал 21 книгу."
+        );
+        assert_eq!(
+            digits("Первый ответ: пять, затем сорок два, потом три.", "ru").unwrap(),
+            "Первый ответ: пять, затем 42, потом три."
+        );
+    }
+
+    #[test]
     fn russian_numbers_in_words_become_digits_and_a_small_one_alone_stays_a_word() {
         assert_eq!(digits("Мне двадцать пять лет.", "ru").unwrap(), "Мне 25 лет.");
         assert_eq!(digits("тысяча девятьсот восемьдесят четвёртый год, а не две тысячи двадцать шесть", "ru").unwrap(), "1984-й год, а не 2026");
