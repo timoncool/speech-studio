@@ -275,6 +275,7 @@ fn decode_export(src: &Path, work: &Path, rate: Option<u32>) -> Result<(Vec<f32>
 }
 
 fn export_with(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(Value), codec: &ExportCodec) -> Result<Value, String> {
+    let export_language = crate::i18n::language();
     if !crate::audio::media::EXPORT_FORMATS.contains(&opts.format.as_str()) {
         return Err(t!("media-bad-format", format = opts.format.clone()));
     }
@@ -288,7 +289,7 @@ fn export_with(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(
     let selected = (opts.chapter.is_some() || (skipped > 0 && project.chapters.len() > 1
         && blocks.iter().all(|b| chapter_of[b.id.as_str()] == first))).then_some(first);
     if opts.per_block {
-        let mut result = export_clips(p, pid, &project, &blocks, selected, opts, work.path(), progress, codec)?;
+        let mut result = export_clips(p, pid, &project, &blocks, selected, &export_language, opts, work.path(), progress, codec)?;
         result["skipped"] = json!(skipped);
         return Ok(result);
     }
@@ -412,14 +413,20 @@ fn export_with(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(
             clip.start = position(clip.start);
             clip.cut = Some(clip.kept().map(position));
         }
-        (codec.mix_tracks)(&p.workspace, pid, &project, SR, &mut mix, work.path(), opts.stems.then_some(&mut stems))?;
+        crate::i18n::with_message_language("tracks-stem", &export_language, || {
+            (codec.mix_tracks)(&p.workspace, pid, &project, SR, &mut mix, work.path(), opts.stems.then_some(&mut stems))
+        })?;
     }
     progress(json!({ "type": "progress", "stage": "speech_export", "msg": t!("speech-export-loudness"), "pct": 92 }));
     let acx = project.settings.loudness == "acx";
     let seconds = |n: usize| n as f64 / SR as f64;
     let title_for = |ci: usize| {
         let title = project.chapters[ci].title.trim();
-        if title.is_empty() { t!("speech-chapter-n", n = (ci + 1) as i64) } else { title.to_string() }
+        if title.is_empty() {
+            crate::i18n::tr_in(&export_language, "speech-chapter-n", vec![("n", ((ci + 1) as i64).into())])
+        } else {
+            title.to_string()
+        }
     };
     let chapters: Vec<_> = chapter_starts.iter().map(|&(ci, at)| {
         // Simultaneous navigation markers share an interval in a joined file.
@@ -498,21 +505,27 @@ fn export_with(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(
         } else {
             "{project}"
         };
-        let suffix = if subdivisions && (single_chapter || project.settings.export_name.is_empty()) {
-            format!(" ({})", t!("speech-part-n", n = (k + 1) as i64))
+        let suffix = if subdivisions {
+            let part = crate::i18n::tr_in(&export_language, "speech-part-n", vec![("n", ((k + 1) as i64).into())]);
+            format!(" ({part})")
         } else {
             String::new()
         };
+        let file_suffix = if single_chapter || project.settings.export_name.is_empty() {
+            suffix.as_str()
+        } else {
+            ""
+        };
         let stem = fill_export_name(template, &[("project", &project.name), ("chapter", title),
-            ("n", &format!("{number:02}")), ("date", &today)], &suffix);
+            ("n", &format!("{number:02}")), ("date", &today)], file_suffix);
         let name = reserve_name(&mut reserved, &stem, &[
             &opts.format, "chapters.txt", "srt", "vtt", "ass", "csv", "lrc", "player.html", "timings.json",
             &format!("{}.recipe.json", opts.format),
         ]);
-        names.push((name, index));
+        names.push((name, index, suffix));
     }
     let manifest = format!("{}.sha256", reserve_name(&mut reserved, &base, &["sha256"]));
-    let zip_stem = format!("{base} - {}", t!("speech-by-speaker"));
+    let zip_stem = format!("{base} - {}", crate::i18n::tr_in(&export_language, "speech-by-speaker", Vec::new()));
     let zip_name = format!("{}.zip", reserve_name(&mut reserved, &zip_stem, &["zip"]));
     let mut outputs = Vec::new();
     let mut part_offsets = Vec::new();
@@ -521,7 +534,7 @@ fn export_with(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(
     let mut stem_lengths = Vec::new();
     for (k, &(from, to)) in bounds.iter().enumerate() {
         crate::jobs::check_cancelled()?;
-        let (name, index) = &names[k];
+        let (name, index, suffix) = &names[k];
         let ci = chapter_starts[*index].0;
         let chapter_title = &chapters[*index].2;
         let mastered;
@@ -590,16 +603,9 @@ fn export_with(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(
         let target = exports.join(&file);
         let meta = crate::audio::media::AudioMeta {
             title: if single_chapter {
-                let title = format!("{:02} {chapter_title}", ci + 1);
-                if subdivisions {
-                    format!("{title} ({})", t!("speech-part-n", n = (k + 1) as i64))
-                } else {
-                    title
-                }
-            } else if bounds.len() > 1 {
-                format!("{} ({})", project.name, t!("speech-part-n", n = (k + 1) as i64))
+                format!("{:02} {chapter_title}{suffix}", ci + 1)
             } else {
-                project.name.clone()
+                format!("{}{suffix}", project.name)
             },
             artist: project.book.as_ref().map(|b| b.author.clone()).filter(|a| !a.is_empty()).unwrap_or_else(|| voice.clone()),
             album: project.book.as_ref().map(|b| b.title.clone()).unwrap_or_default(),
@@ -1304,13 +1310,14 @@ fn part_cuts(total: f64, limit: f64, chapters: &[f64], blocks: &[f64]) -> Vec<f6
 /// Пакет: каждый блок — отдельный файл `exports/<проект>/<NNN> <имя>.<формат>`, громкость — по пресету каждого.
 fn export_clips(
     p: &SpeechPaths, pid: &str, project: &SpeechProject, blocks: &[&Block], source_chapter: Option<usize>,
+    export_language: &crate::i18n::fluent_templates::LanguageIdentifier,
     opts: &ExportOpts, work: &Path, progress: &dyn Fn(Value), codec: &ExportCodec,
 ) -> Result<Value, String> {
     let destination = p.workspace.join(pid).join("exports");
     let selected = source_chapter.map(|index| (index, &project.chapters[index]));
     let chapter_label = selected.map(|(index, chapter)| {
         let title = if chapter.title.trim().is_empty() {
-            t!("speech-chapter-n", n = (index + 1) as i64)
+            crate::i18n::tr_in(export_language, "speech-chapter-n", vec![("n", ((index + 1) as i64).into())])
         } else {
             chapter.title.clone()
         };
@@ -2280,7 +2287,10 @@ mod export {
         }
         crate::speech::save(&p.workspace, &pid, &project).unwrap();
         let opts = ExportOpts { per_chapter: true, stems: true, ..options() };
+        let _language = crate::i18n::test_language("en");
+        let expected_zip = format!("Book - {}.zip", t!("speech-by-speaker"));
         let output = export_with(&p, &pid, &opts, &|_| {}, &PCM).unwrap();
+        assert_eq!(output["stems"], expected_zip);
         let exports = p.workspace.join(&pid).join("exports");
         let flac = exports.join(output["stems"].as_str().unwrap());
         let mut archive = zip::ZipArchive::new(fs::File::open(flac).unwrap()).unwrap();
@@ -2612,6 +2622,7 @@ mod export {
         assert_eq!(output["parts"][2]["subtitles"], "Café (2).srt");
         assert_eq!(fs::read(previous).unwrap(), b"previous");
 
+        let _language = crate::i18n::test_language("en");
         let opts = ExportOpts { per_block: true, ..options() };
         let error = export_with(&p, &pid, &opts, &|_| panic!("duplicate clips must fail before rendering"), &PCM).unwrap_err();
         assert_eq!(error, t!("speech-name-template-same", template = project.settings.clip_name.clone(), count = 3_i64));
@@ -2747,6 +2758,52 @@ mod export {
                 assert_eq!(&rows[i][9], block.id.as_str());
             }
         }
+    }
+
+    #[test]
+    fn auxiliary_clips_share_one_stem_in_the_archive_language() {
+        let _language = crate::i18n::test_language("en");
+        let root = tempfile::tempdir().unwrap();
+        let (p, pid, mut project) = book(root.path(), "# A\nFirst.", &[]);
+        project.settings.loudness = "acx".into();
+        project.tracks.push(sp::Track {
+            id: sp::new_id(), name: "Pulse".into(),
+            clips: [0.0, 0.5].map(|start| sp::TrackClip {
+                id: sp::new_id(), file: "pulse.wav".into(), duration: 0.5, start, ..Default::default()
+            }).into(),
+            ..Default::default()
+        });
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        let expected_zip = format!("Book - {}.zip", t!("speech-by-speaker"));
+        let prefix = t!("tracks-stem");
+        let codec = ExportCodec {
+            mix_tracks: |_, _, project, _, mix, _, stems| {
+                let stems = stems.unwrap();
+                let track = &project.tracks[0];
+                assert_eq!(crate::i18n::language().to_string(), "ru");
+                for _ in &track.clips {
+                    let name = format!("{} {}", t!("tracks-stem"), track.name);
+                    stems.entry(name).or_default().resize(mix.len(), 0.0);
+                    crate::i18n::set_language("fr").unwrap();
+                }
+                Ok(())
+            },
+            ..PCM
+        };
+        let opts = ExportOpts { stems: true, ..options() };
+        let output = export_with(&p, &pid, &opts, &|event| {
+            if event["pct"] == 0 {
+                crate::i18n::set_language("ru").unwrap();
+            }
+        }, &codec).unwrap();
+        assert_ne!(t!("tracks-stem"), prefix);
+        assert_eq!(output["stems"], expected_zip);
+        let path = p.workspace.join(&pid).join("exports").join(expected_zip);
+        let archive = zip::ZipArchive::new(fs::File::open(path).unwrap()).unwrap();
+        assert_eq!(archive.len(), 2);
+        let names = archive.file_names().collect::<Result<Vec<_>, _>>().unwrap();
+        let suffix = format!(" {prefix} Pulse.flac");
+        assert!(names.iter().any(|name| name.ends_with(&suffix)), "{names:?}");
     }
 
     #[test]
@@ -2956,6 +3013,7 @@ mod export {
 
     #[test]
     fn acx_timed_chapter_reserves_padding_and_numbers_subdivisions() {
+        let _language = crate::i18n::test_language("en");
         let root = tempfile::tempdir().unwrap();
         let (p, pid, mut project) = book(root.path(), "# Intro\nUnavailable.\n# Intro\nSilent.\n\nSpoken.", &[0]);
         project.settings.loudness = "acx".into();
@@ -2968,23 +3026,38 @@ mod export {
         silent.duration = 57.0;
         crate::speech::save(&p.workspace, &pid, &project).unwrap();
         let opts = ExportOpts { chapter: Some(chapter), part_minutes: Some(1), ..options() };
-        let output = export_with(&p, &pid, &opts, &|_| {}, &PCM).unwrap();
-        let parts = output["parts"].as_array().unwrap();
-        assert_eq!(parts.len(), 2);
-        assert!(output["acx"].is_null());
-        for (k, part) in parts.iter().enumerate() {
-            assert_eq!(part["chapter_number"], 2);
-            assert_eq!(part["part_number"], k + 1);
-            assert_eq!(part["file"], format!("02 Intro ({}).wav", t!("speech-part-n", n = (k + 1) as i64)));
-            let title = format!("02 Intro ({})", t!("speech-part-n", n = (k + 1) as i64));
-            assert!(sidecar(part, "player").contains(&format!("<h1>{title}</h1>")));
-            assert_eq!(part["duration"], [59.8, 3.8][k]);
-            assert_eq!(part["acx"]["passed"], k == 1);
-            assert_eq!(part["acx"]["checks"][0]["name"], "rms");
-            assert_eq!(part["acx"]["checks"][0]["passed"], k == 1);
-            let recipe: Value = serde_json::from_str(&sidecar(part, "recipe")).unwrap();
-            assert_eq!(recipe["export"]["part"], k + 1);
-            assert_eq!(recipe["export"]["chapter_number"], 2);
+        for (label, switch_at, next_language) in [("part", 0, "ru"), ("часть", 94, "en")] {
+            let labels = [1_i64, 2].map(|n| t!("speech-part-n", n = n));
+            let output = export_with(&p, &pid, &opts, &|event| {
+                if event["pct"] == switch_at {
+                    crate::i18n::set_language(next_language).unwrap();
+                }
+            }, &PCM).unwrap();
+            assert_eq!(crate::i18n::language().to_string(), next_language);
+            let parts = output["parts"].as_array().unwrap();
+            assert_eq!(parts.len(), 2);
+            assert!(output["acx"].is_null());
+            for (k, part) in parts.iter().enumerate() {
+                assert_eq!(part["chapter_number"], 2);
+                assert_eq!(part["part_number"], k + 1);
+                let title = format!("02 Intro ({label} {})", k + 1);
+                assert_eq!(title, format!("02 Intro ({})", labels[k]));
+                let file = format!("{title}.wav");
+                assert_eq!(part["file"], file);
+                let player = sidecar(part, "player");
+                assert!(player.contains(&format!("<h1>{title}</h1>")));
+                assert!(player.contains(&format!(r#""file":"{file}""#)));
+                assert_eq!(part["duration"], [59.8, 3.8][k]);
+                assert_eq!(part["acx"]["passed"], k == 1);
+                assert_eq!(part["acx"]["checks"][0]["name"], "rms");
+                assert_eq!(part["acx"]["checks"][0]["passed"], k == 1);
+                let timings: Value = serde_json::from_str(&sidecar(part, "timings")).unwrap();
+                assert_eq!(timings["file"], file);
+                let recipe: Value = serde_json::from_str(&sidecar(part, "recipe")).unwrap();
+                assert_eq!(recipe["file"], file);
+                assert_eq!(recipe["export"]["part"], k + 1);
+                assert_eq!(recipe["export"]["chapter_number"], 2);
+            }
         }
     }
 
@@ -3098,6 +3171,25 @@ mod export {
             assert!(stem.ends_with(suffix));
             assert!(format!("{stem}.wav.recipe.json").len() <= 255);
         }
+    }
+
+    #[test]
+    fn acx_clips_keep_the_untitled_chapter_language_from_before_planning() {
+        let _language = crate::i18n::test_language("ru");
+        let root = tempfile::tempdir().unwrap();
+        let (p, pid, mut project) = book(root.path(), "# Intro\nFirst.", &[]);
+        project.settings.loudness = "acx".into();
+        project.chapters[0].title.clear();
+        let opts = ExportOpts { chapter: Some(project.chapters[0].id.clone()), per_block: true, ..options() };
+        let work = tempfile::tempdir_in(p.workspace.join(&pid)).unwrap();
+        let language = crate::i18n::language();
+        let label = format!("01 {}", t!("speech-chapter-n", n = 1_i64));
+        let (blocks, _) = plan_export(&p, &pid, &project, &opts, Some(work.path())).unwrap();
+        crate::i18n::set_language("en").unwrap();
+        let output = export_clips(&p, &pid, &project, &blocks, Some(0), &language, &opts, work.path(), &|_| {}, &PCM).unwrap();
+        let file = format!("{label} - Book/{label} - 001 First.wav");
+        assert_eq!(output["files"][0], file);
+        assert_eq!(output["parts"][0]["file"], file);
     }
 
     #[test]

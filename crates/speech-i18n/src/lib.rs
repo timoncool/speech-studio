@@ -58,12 +58,35 @@ pub fn set_language(code: &str) -> Result<(), String> {
     Ok(())
 }
 
+thread_local! {
+    static SCOPED_LANGUAGE: std::cell::RefCell<Option<(&'static str, LanguageIdentifier)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Pin one message for a synchronous operation without changing the language of diagnostics or other threads.
+pub fn with_message_language<T>(key: &'static str, lang: &LanguageIdentifier, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<(&'static str, LanguageIdentifier)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SCOPED_LANGUAGE.set(self.0.take());
+        }
+    }
+
+    let _restore = Restore(SCOPED_LANGUAGE.replace(Some((key, lang.clone()))));
+    run()
+}
+
 pub fn tr(key: &str, args: Vec<(&'static str, FluentValue<'static>)>) -> String {
+    let pinned = SCOPED_LANGUAGE.with_borrow(|scope| {
+        scope.as_ref().filter(|(name, _)| *name == key).map(|(_, lang)| lang.clone())
+    });
+    tr_in(&pinned.unwrap_or_else(language), key, args)
+}
+
+pub fn tr_in(lang: &LanguageIdentifier, key: &str, args: Vec<(&'static str, FluentValue<'static>)>) -> String {
     let map: HashMap<Cow<'static, str>, FluentValue<'static>> = args.into_iter().map(|(name, value)| (Cow::Borrowed(name), value)).collect();
-    let lang = language();
-    let text = LOCALES.try_lookup_with_args(&lang, key, &map).unwrap_or_else(|| key.to_string());
+    let text = LOCALES.try_lookup_with_args(lang, key, &map).unwrap_or_else(|| key.to_string());
     let en = english();
-    if lang != en {
+    if lang != &en {
         if let Some(english) = LOCALES.try_lookup_with_args(&en, key, &map) {
             remember_english(&text, english);
         }
