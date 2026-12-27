@@ -59,7 +59,7 @@ pub(super) fn join_reference_words<'a>(words: impl IntoIterator<Item = &'a str>)
 }
 
 fn valid_span(word: &Word, total: f64) -> bool {
-    word.start >= 0.0 && word.end > word.start && word.end <= total
+    word.start >= 0.0 && word.end > word.start && word.end <= total + TIME_EPS
 }
 
 /// Return only whole timed units, refusing an invalid interval or a cut through
@@ -174,15 +174,33 @@ fn snap_timed_window(
         if a_min > a_max || z_min > z_max {
             return None;
         }
-        // All feasible lengths form a continuous interval before imposing the common grid.
-        let lo = ((z_min - a_max).max(1) + stride - 1) / stride;
-        let hi = (z_max - a_min).min(max_frames) / stride;
-        if lo > hi {
-            return None;
+        let out = f64::from(out_rate);
+        // Both adjacent output lengths must keep all spoken units and exclude
+        // their neighbors; an exact common-grid length is not required.
+        let aligned_end = |first: i64| -> Option<i64> {
+            let seek = first as f64 / rate;
+            let min_output = ((spoken_end - seek - TIME_EPS) * out).ceil().max(1.0) as i64;
+            let max_output = ((after.min(seek + max_len) - seek + TIME_EPS) * out).floor() as i64;
+            if min_output > max_output { return None; }
+            let min_native = (min_output * i64::from(native_rate) + i64::from(out_rate) - 1) / i64::from(out_rate);
+            let max_native = max_output * i64::from(native_rate) / i64::from(out_rate);
+            let lo = z_min.max(first + min_native);
+            let hi = z_max.min(first + max_native).min(first + max_frames);
+            (lo <= hi).then(|| z.clamp(lo, hi))
+        };
+        let preferred = a.clamp(a_min, a_max);
+        let mut best = None;
+        for distance in 0..stride {
+            for first in [preferred - distance, preferred + distance] {
+                if first < a_min || first > a_max { continue; }
+                if let Some(last) = aligned_end(first) {
+                    best = Some((first, last));
+                    break;
+                }
+            }
+            if best.is_some() { break; }
         }
-        let length = ((z - a + stride / 2) / stride).clamp(lo, hi) * stride;
-        a = a.clamp(a_min.max(z_min - length), a_max.min(z_max - length));
-        z = a + length;
+        (a, z) = best?;
     }
     if a < ceil(before) || a > floor(spoken_start) || z < ceil(spoken_end)
         || z > floor(after) || z - a > max_frames || z <= a {
@@ -209,10 +227,11 @@ fn find_candidates(words: &[Word], samples: &[f32], (sr, native_rate): (u32, u32
     let mut terminals = Vec::with_capacity(n);
     let ends: Vec<f64> = words.iter().map(|w| {
         let is_terminal = w.word.trim_end().ends_with(['.', '!', '?', ':', ';', '…']) || cjk_sentence_end(&w.word);
-        if !cjk || w.end > max_end {
-            max_end = w.end;
+        let end = if cjk { w.end.min(total) } else { w.end };
+        if !cjk || end > max_end {
+            max_end = end;
             terminal = is_terminal;
-        } else if w.end == max_end {
+        } else if end == max_end {
             terminal |= is_terminal;
         }
         terminals.push(terminal);
@@ -221,7 +240,7 @@ fn find_candidates(words: &[Word], samples: &[f32], (sr, native_rate): (u32, u32
     let gap_before = |i: usize| if i == 0 { words[0].start } else { (words[i].start - ends[i - 1]).max(0.0) };
     let gap_after = |j: usize| if j + 1 == n { (total - ends[j]).max(0.0) } else { (words[j + 1].start - ends[j]).max(0.0) };
     let boundary_after = |j: usize| {
-        if cjk && words.get(j + 1).is_some_and(|next| next.start < ends[j]) {
+        if cjk && words.get(j + 1).is_some_and(|next| next.start < ends[j] - TIME_EPS) {
             return false;
         }
         j + 1 == n || gap_after(j) >= BOUNDARY_GAP || terminals[j]
@@ -247,7 +266,7 @@ fn find_candidates(words: &[Word], samples: &[f32], (sr, native_rate): (u32, u32
     for i in (0..n).filter(|&i| i == 0 || boundary_after(i - 1)) {
         let best = (i..n)
             .filter(|&j| boundary_after(j))
-            .take_while(|&j| ends[j] - words[i].start <= max_len)
+            .take_while(|&j| ends[j] - words[i].start <= max_len + if cjk { TIME_EPS } else { 0.0 })
             .filter(|&j| ends[j] - words[i].start >= min_len)
             .filter_map(|j| window(i, j).map(|(start, end)| (j, start, end)))
             .last();
@@ -318,6 +337,39 @@ mod tests {
             let frames = first.duration * 48_000.0;
             assert!((frames - frames.round()).abs() < 1e-6);
             assert_eq!(whole_words_in(&words, 15.0, first.start, first.end).unwrap(), [&words[0]]);
+        }
+    }
+
+    #[test]
+    fn narrow_88200_window_can_resample_without_an_exact_common_grid() {
+        let words = [
+            w("\u{524d}。", 0.0, 20.1992),
+            w("\u{4e2d}。", 20.1999, 29.0),
+            w("\u{5f8c}。", 29.0007, 33.5),
+        ];
+        for pick in [candidates, bounded_candidates] {
+            let found = pick(&words, &vec![0.1; 34_000], (1000, 88_200), 4.8, 12.0, 5);
+            assert_eq!(found.len(), 1);
+            let c = &found[0];
+            assert_eq!(c.text, words[1].word);
+            for frames in [(c.duration * 48_000.0).floor(), (c.duration * 48_000.0).ceil()] {
+                assert_eq!(whole_words_in(&words, 34.0, c.start, c.start + frames / 48_000.0).unwrap(), [&words[1]]);
+            }
+        }
+    }
+
+    #[test]
+    fn numerical_seam_and_eof_are_not_malformed_timings() {
+        let words = [
+            w("\u{7532}。", 0.2, 6.000000000000001),
+            w("\u{4e59}。", 6.0, 14.000000000000002),
+        ];
+        for pick in [candidates, bounded_candidates] {
+            let found = pick(&words, &vec![0.1; 14_000], (1000, 16_000), 4.8, 12.0, 5);
+            assert_eq!(found.len(), 2);
+            for c in found {
+                assert_eq!(whole_words_in(&words, 14.0, c.start, c.end).unwrap().len(), 1);
+            }
         }
     }
 
