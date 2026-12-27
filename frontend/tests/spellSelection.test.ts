@@ -4,6 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ProjectEditor, { type EditorModel } from "../src/components/speech/ProjectEditor";
 import * as view from "../src/components/speech/EditorView";
+import { ApiError } from "../src/lib/api";
+import { PROJECT_CHANGED } from "../src/lib/mcpBridge";
 import { emptyBlock } from "../src/lib/blockEdits";
 import { speechApi, type SpeechProject } from "../src/lib/speech";
 import i18n from "../src/lib/i18n";
@@ -91,6 +93,62 @@ it("shows a keyboard button only for a selection and counts actual changes", asy
   expect(status()).toBe("No blocks were changed.");
   await (await start())(null);
   expect(status()).toBe("");
+});
+
+it("disables conversion for the visible selection until a project refresh finishes", async () => {
+  await select("a");
+  const fresh = structuredClone(model.project!);
+  let finish!: () => void;
+  vi.mocked(speechApi.get).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(fresh); }));
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent(PROJECT_CHANGED, {
+      detail: { changed: "project", pid: "A", by: "agent" },
+    }));
+  });
+  expect(button()?.disabled).toBe(true);
+  await act(async () => { button()!.click(); });
+  expect(spell).not.toHaveBeenCalled();
+  await act(async () => { finish(); });
+  expect(button()?.disabled).toBe(false);
+});
+
+it("allows ordinary typing but disables conversion until a merged save is acknowledged", async () => {
+  await select("a");
+  await act(async () => {
+    model.edit(project => {
+      project.chapters[0].blocks[1].text = "typed";
+      return project;
+    });
+  });
+  expect(button()?.disabled).toBe(false);
+  let acknowledge!: () => void;
+  vi.mocked(speechApi.put)
+    .mockRejectedValueOnce(new ApiError("project_changed", "revision"))
+    .mockImplementationOnce((_, sent) => new Promise(resolve => { acknowledge = () => resolve(sent); }));
+  let saving!: Promise<void>;
+  await act(async () => { saving = model.flushStrict(); });
+  expect(speechApi.put).toHaveBeenCalledTimes(2);
+  expect(button()?.disabled).toBe(true);
+  await act(async () => { button()!.click(); });
+  expect(spell).not.toHaveBeenCalled();
+  await act(async () => { acknowledge(); await saving; });
+  expect(button()?.disabled).toBe(false);
+});
+
+it("disables conversion for ambiguous IDs but allows a unique block in the same selection", async () => {
+  await act(async () => {
+    model.edit(project => {
+      project.chapters.push({ id: "other", title: "", blocks: [emptyBlock("a", "A", "3")] });
+      return project;
+    });
+  });
+  await select("a");
+  expect(button()?.disabled).toBe(true);
+  await act(async () => { button()!.click(); });
+  expect(spell).not.toHaveBeenCalled();
+  await select("a", "b");
+  expect(button()?.disabled).toBe(false);
+  await act(async () => { model.undo(); });
 });
 
 it("cancels on a different selection and does not unlock a newer request", async () => {

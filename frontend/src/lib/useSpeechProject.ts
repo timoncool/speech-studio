@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import i18n from "./i18n";
 import { ApiError, isObsoleteSnapshot, snapshotRev } from "./api";
 import { speechApi, type SpeechProject } from "./speech";
-import { cloneProject } from "./blockEdits";
+import { cloneProject, patchReviewedBlock } from "./blockEdits";
 import { numeralPlan, numeralSnapshot } from "./numerals";
 import { planProjectMerge } from "./projectMerge";
 import { readableProject, rejectedBeforeWrite, type ConflictChoice, type ProjectConflict } from "./saveRecovery";
@@ -43,7 +43,7 @@ const LISTEN: Doc<ListenProject> = {
  * window knows), undone and redone, and read again whenever a job, an agent or another window saved it.
  */
 export function useSpeechProject(pid: string) {
-  const { recovery, editor, batch } = useEditedProject(pid, SPEECH);
+  const { recovery, editor, batch, batchReady } = useEditedProject(pid, SPEECH);
   async function spellSelected(ids: readonly string[], locale: string): Promise<number | null> {
     const start = batch.begin();
     if (!start) return null;
@@ -60,7 +60,7 @@ export function useSpeechProject(pid: string) {
         for (const chapter of project.chapters) {
           for (const block of chapter.blocks) {
             const text = changes.get(block.id);
-            if (text !== undefined) block.text = text;
+            if (text !== undefined) patchReviewedBlock(block, { text });
           }
         }
         return project;
@@ -71,7 +71,7 @@ export function useSpeechProject(pid: string) {
       throw problem;
     }
   }
-  return { ...editor, ...recovery, spellSelected, cancelSpelling: batch.cancel };
+  return { ...editor, ...recovery, spellSelected, spellingReady: batchReady, cancelSpelling: batch.cancel };
 }
 
 /** The same for a Listening project. */
@@ -90,6 +90,7 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   return {
     trackJob: editor.trackJob,
     batch: editor.batch,
+    batchReady: !!current?.batchReady,
     editor: {
       project: current ? current.project : null, error: current ? current.error : null,
       saving: !!current?.saving, canUndo: !!current?.canUndo, canRedo: !!current?.canRedo,
@@ -106,6 +107,7 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
 }
 
 type EditorView<T> = {
+  batchReady: boolean;
   pid: string; project: T | null; error: string | null; saving: boolean; canUndo: boolean; canRedo: boolean;
   conflict: ProjectConflict | null;
 };
@@ -131,6 +133,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
   let read = 0;
   let reading: Promise<T> | null = null;
   let missed = false;
+  let mergePending = false;
   let ownJob: { id: string; before: T } | null = null;
   const listeners = new Set<() => void>();
 
@@ -157,10 +160,14 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
     for (const listener of listeners) listener();
   }
 
+  function batchReady() {
+    return active && latest !== null && !conflict && !replacing && !missed && !mergePending;
+  }
+
   function show() {
     notifyActivity();
     const locked = !!conflict || replacing;
-    if (active) publish({ pid, project: latest, error, conflict, saving: pending !== null,
+    if (active) publish({ pid, project: latest, error, conflict, saving: pending !== null, batchReady: batchReady(),
       canUndo: !locked && !!past.length, canRedo: !locked && !!future.length });
   }
 
@@ -195,7 +202,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
   function load(retryObsolete = true, expected?: ChangeNotice) {
     if (!active || conflict) return;
     missed = true;
-    notifyActivity();
+    show();
     if (pending || replacing || latest !== lastSaved) return;
     const started = ++read;
     const before = latest;
@@ -333,6 +340,11 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
           const generation = epoch;
           const connection = session;
           const merging = !!decision || missed || (baseRev !== undefined && snapshotRev(lastSaved) === undefined);
+          // missed is cleared before PUT so a new notice can be distinguished from the one being merged.
+          if (mergePending !== merging) {
+            mergePending = merging;
+            show();
+          }
           let recoveryRead: number | undefined;
           let snapshot: T = latest;
           try {
@@ -454,6 +466,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
           if (timer !== null) return;
         }
       } finally {
+        mergePending = false;
         pending = null;
         show();
         if (missed && latest === lastSaved && !reading) load();
@@ -623,10 +636,10 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
     batch: {
       begin() {
         const generation = ++batchGeneration;
-        return active && latest && !conflict && !replacing && !missed ? { generation, project: latest } : null;
+        return latest && batchReady() ? { generation, project: latest } : null;
       },
       current(snapshot: { pid: string; generation: number }) {
-        return active && !conflict && !replacing && !missed && snapshot.pid === pid
+        return batchReady() && snapshot.pid === pid
           && snapshot.generation === batchGeneration ? latest : null;
       },
       apply: (change: (project: T) => T) => edit(change, undefined, true),

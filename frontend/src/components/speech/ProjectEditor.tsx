@@ -5,6 +5,7 @@ import type { VoiceAge, VoiceGender } from "../../lib/api";
 import { activeTake, engineOf, fxOf, newId, reviewableTake, sameRecording, sourceOffsets, spliceChars, SPEAKER_TINTS, speechApi, stressDoubts, voiceOf, type Block, type BlockState, type Take, type SpeechProject, type QueuedSynth, type StressWord, type BookPreview } from "../../lib/speech";
 import { openSettings } from "../../lib/settingsNav";
 import { useSpeechProject } from "../../lib/useSpeechProject";
+import { numeralBlocks } from "../../lib/numerals";
 import { savedProjectAction } from "../../lib/savedProjectAction";
 import VersionConflict from "../VersionConflict";
 import { sentenceAt, wordAt, wordTimes } from "../../lib/readAlong";
@@ -103,7 +104,7 @@ export type EditorModel = ReturnType<typeof useEditorModel>;
 function useEditorModel(pid: string, onBack: () => void) {
   const { t, i18n } = useTranslation();
   const { project, error, saving, edit: writeEdit, undo: stepBack, redo: stepForward, canUndo, canRedo, flushStrict, reload: readProject, replace, conflict, resolveConflict,
-    diagnosticActivity, isDiagnosticCurrent, spellSelected, cancelSpelling } = useSpeechProject(pid);
+    diagnosticActivity, isDiagnosticCurrent, spellSelected, spellingReady, cancelSpelling } = useSpeechProject(pid);
   const audio = useRef<HTMLAudioElement | null>(null);
   const session = useMemo(() => new PlaybackSession(audio, pid), [pid]);
   const roleRequest = useRef<symbol | null>(null);
@@ -263,10 +264,7 @@ function useEditorModel(pid: string, onBack: () => void) {
       setSpelling(false);
     }
   }, [pid, selectionKey, cancelSpelling, conflict, textDialog]);
-  const canSpell = !conflict && !textDialog && selected.some(id => {
-    const block = blocks[blockIndex.get(id)!];
-    return !block.hidden && block.text.trim();
-  });
+  const canSpell = spellingReady && !textDialog && !!project && selected.length > 0 && numeralBlocks(project, selected).size > 0;
   const spellSelection = async () => {
     if (!canSpell || !session.active || spellRequest.current) return;
     const request = Symbol();

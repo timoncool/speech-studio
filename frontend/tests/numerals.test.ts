@@ -6,6 +6,7 @@ import { emptyBlock, patchReviewedBlock } from "../src/lib/blockEdits";
 import { speechApi, type Block, type SpeechProject, type Take } from "../src/lib/speech";
 import { useSpeechProject } from "../src/lib/useSpeechProject";
 import { PROJECT_CHANGED } from "../src/lib/mcpBridge";
+import { ApiError } from "../src/lib/api";
 
 vi.mock("../src/lib/speech", async importOriginal => {
   const original = await importOriginal<typeof import("../src/lib/speech")>();
@@ -86,6 +87,44 @@ it("posts only the ordered language, text and engine with the regional locale", 
   expect(speechApi.put).not.toHaveBeenCalled();
 });
 
+it("keeps inherited language when the save omits an empty override", async () => {
+  await edit(blocks => { blocks[1].lang = ""; });
+  const pending = request(["b"]);
+  expect(speechApi.spellNumerals).toHaveBeenCalledWith({
+    locale: "en-GB", blocks: [{ text: "2", lang: "ru", engine: "fish" }],
+  });
+  vi.mocked(speechApi.put).mockImplementationOnce(async (_, sent) => {
+    const saved = structuredClone(sent);
+    delete saved.chapters[0].blocks[1].lang;
+    return saved;
+  });
+  await act(async () => { await editor.flushStrict(); });
+  expect(rows()[1].lang).toBeUndefined();
+  await pending.finish(1, ["два"]);
+  expect(rows()[1].text).toBe("два");
+});
+
+it("refuses both completion and start until the merged PUT is installed", async () => {
+  await edit(blocks => { blocks[0].text = "11"; });
+  const pending = request(["b"]);
+  let acknowledge!: () => void;
+  vi.mocked(speechApi.put)
+    .mockRejectedValueOnce(new ApiError("project_changed", "revision"))
+    .mockImplementationOnce((_, sent) => new Promise(resolve => { acknowledge = () => resolve(sent); }));
+  let saving!: Promise<void>;
+  await act(async () => { saving = editor.flushStrict(); });
+  expect(speechApi.put).toHaveBeenCalledTimes(2);
+  await pending.finish(null, ["two"]);
+  expect(await editor.spellSelected(["b"], "en-GB")).toBeNull();
+  expect(speechApi.spellNumerals).toHaveBeenCalledTimes(1);
+  await act(async () => { acknowledge(); await saving; });
+  expect(rows()[1].text).toBe("2");
+  await request(["b"]).finish(1, ["two"]);
+  expect(editor.canUndo).toBe(true);
+  await act(async () => { editor.undo(); });
+  expect(texts().slice(0, 2)).toEqual(["11", "2"]);
+});
+
 it("isolates a reordered mixed batch from typing on both sides", async () => {
   const original = editor.project;
   const pending = request();
@@ -100,6 +139,23 @@ it("isolates a reordered mixed batch from typing on both sides", async () => {
   expect(texts()).toEqual([" ", "4", "3", "typed", "1"]);
   await act(async () => { editor.redo(); });
   expect(texts()).toEqual([" ", "4", "three", "typed", "one"]);
+});
+
+it("compares inherited defaults and cloud settings only where they affect conversion", async () => {
+  await edit(blocks => {
+    blocks[1].engine = "higgs";
+    blocks[1].voice = "local";
+    blocks[2].lang = "en";
+    blocks[2].engine = "google";
+  });
+  const pending = request();
+  await edit((_, p) => {
+    p.settings.lang = "fr";
+    p.settings.cloud_model = "other";
+    p.settings.cloud_voice = "new";
+  });
+  await pending.finish(1);
+  expect(texts().slice(0, 3)).toEqual(["1", "two", "3"]);
 });
 
 it("skips changed cast, explicit voice and removed blocks", async () => {
@@ -129,6 +185,25 @@ it("keeps current approvals without reviving the approval of a previous take", a
   await pending.finish(3);
   expect(rows()[0]).toMatchObject({ text: "one", review: "approved", approved_take: 1, approved_take_inferred: false });
   expect(rows()[1]).toMatchObject({ text: "two", active: 2, review: "", approved_take: null, approved_take_inferred: false });
+});
+
+it("checks the current approval against the active and pinned takes when applying text", async () => {
+  const pending = request();
+  await edit(blocks => {
+    for (const block of blocks.slice(0, 3)) {
+      block.takes = [1, 2].map(n => ({ n, file: String(n), key: String(n), created: n } as Take));
+      block.active = 2;
+      block.review = "approved";
+      block.approved_take = 2;
+      block.approved_take_inferred = true;
+    }
+    blocks[0].approved_take = 1;
+    blocks[1].pinned = 1;
+  });
+  await pending.finish(3);
+  expect(rows()[0]).toMatchObject({ text: "one", active: 2, review: "", approved_take: null, approved_take_inferred: false });
+  expect(rows()[1]).toMatchObject({ text: "two", pinned: 1, review: "", approved_take: null, approved_take_inferred: false });
+  expect(rows()[2]).toMatchObject({ text: "three", review: "approved", approved_take: 2, approved_take_inferred: true });
 });
 
 it("does not send empty selections or save no-ops", async () => {
