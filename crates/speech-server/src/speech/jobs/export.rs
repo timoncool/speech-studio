@@ -38,7 +38,7 @@ fn render_samples<'a>(placer: &mut Placer<'a>, b: &'a Block, take: &'a Take, sam
     let project = placer.project;
     let (from, samples) = trimmed_take(take, samples);
     let to = from + samples.len();
-    let tidied = project.settings.tidy_pauses.then(|| {
+    let tidied = (project.settings.tidy_pauses && take.source != "own-fragment").then(|| {
         if crate::text::markup::has_explicit_pause(&b.text) {
             crate::audio::trim::tidy_keeping_pauses(&samples, SR)
         } else {
@@ -1375,7 +1375,7 @@ fn export_clips(
             render_samples(&mut placer, b, take, samples)?.samples
         } else {
             let (_, samples) = trimmed_take(take, samples);
-            let samples = if project.settings.tidy_pauses {
+            let samples = if project.settings.tidy_pauses && take.source != "own-fragment" {
                 if crate::text::markup::has_explicit_pause(&b.text) {
                     crate::audio::trim::tidy_keeping_pauses(&samples, SR).samples
                 } else {
@@ -4360,5 +4360,148 @@ mod export {
         assert_eq!(export_with(&p, &pid, &opts, &|_| {}, &codec).unwrap_err(), "codec failure");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         assert_eq!(fs::read(dir.join("Intro.part.srt")).unwrap(), b"previous");
+    }
+
+    fn own_fragment_audio() -> (Vec<f32>, Vec<f32>) {
+        let from = export_sample(0.25);
+        let to = export_sample(2.75);
+        let mut source = vec![0.0; 3 * SR as usize];
+        source[..from].fill(0.75);
+        source[to..].fill(-0.75);
+        let tone: Vec<f32> = (0..7200).map(|i| 0.3 * (i as f32 * 0.17).sin()).collect();
+        source[from + 3600..from + 10_800].copy_from_slice(&tone);
+        source[from + 46_800..from + 54_000].copy_from_slice(&tone);
+        let expected = source[from..to].to_vec();
+        (source, expected)
+    }
+
+    #[test]
+    fn own_fragment_render_keeps_cut_pause_samples_length_and_word_times() {
+        let root = tempfile::tempdir().unwrap();
+        let (_, _, mut project) = book(root.path(), "# One\nOne two.\n# Two\nNext.", &[]);
+        project.settings.tidy_pauses = true;
+        let (source, expected) = own_fragment_audio();
+        assert_eq!(expected.len(), 60_000);
+        let mut block = project.chapters[0].blocks[0].clone();
+        block.takes[0].source = "own-fragment".into();
+        block.takes[0].duration = 3.0;
+        block.takes[0].cut = Some([0.25, 2.75]);
+        block.takes[0].qc = Some(crate::audio::qc::Check {
+            text_checked: true,
+            passed: true,
+            timed: vec![("one".into(), 0.45, 0.65), ("two".into(), 2.25, 2.45)],
+            ..Default::default()
+        });
+
+        for text in ["One two.", "One [pause 2s] two."] {
+            block.text = text.into();
+            block.takes[0].source = "own-fragment".into();
+            let mut placer = Placer::new(&project, SR);
+            let rendered = render_samples(&mut placer, &block, &block.takes[0], source.clone()).unwrap();
+            assert_eq!(rendered.samples, expected, "{text}");
+            assert_eq!(rendered.at, 0);
+            assert!(!rendered.trimmed_words);
+            assert_eq!(rendered.word_indices, vec![0, 1]);
+            assert_eq!(rendered.words.len(), 2);
+            assert_eq!(rendered.words[0].0, "one");
+            assert!((rendered.words[0].1 - 0.20).abs() < 1e-9);
+            assert!((rendered.words[0].2 - 0.40).abs() < 1e-9);
+            assert_eq!(rendered.words[1].0, "two");
+            assert!((rendered.words[1].1 - 2.00).abs() < 1e-9);
+            assert!((rendered.words[1].2 - 2.20).abs() < 1e-9);
+            assert!(rendered.samples[10_800..46_800].iter().all(|sample| *sample == 0.0));
+
+            block.takes[0].source = "fragment".into();
+            let mut placer = Placer::new(&project, SR);
+            let ordinary = render_samples(&mut placer, &block, &block.takes[0], source.clone()).unwrap();
+            assert!(ordinary.samples.len() < expected.len(), "{text}");
+        }
+    }
+
+    #[test]
+    fn own_fragment_export_preserves_cut_across_whole_chapter_clip_and_part_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let (p, pid, mut project) = book(root.path(), "# One\nOne two.\n# Two\nNext.", &[]);
+        let (source, expected) = own_fragment_audio();
+        let take_file = project.chapters[0].blocks[0].takes[0].file.clone();
+        let take_path = takes_dir(&p, &pid).join(&take_file);
+        write_mono_f32(&take_path, &source, SR).unwrap();
+        let bytes = fs::metadata(&take_path).unwrap().len();
+        let second_file = project.chapters[1].blocks[0].takes[0].file.clone();
+        let second = read_mono_f32(&takes_dir(&p, &pid).join(second_file)).unwrap().0;
+        let take = &mut project.chapters[0].blocks[0].takes[0];
+        take.source = "own-fragment".into();
+        take.duration = 3.0;
+        take.bytes = bytes;
+        take.cut = Some([0.25, 2.75]);
+        take.qc = Some(crate::audio::qc::Check {
+            text_checked: true,
+            passed: true,
+            timed: vec![("one".into(), 0.45, 0.65), ("two".into(), 2.25, 2.45)],
+            ..Default::default()
+        });
+        project.settings.tidy_pauses = true;
+        let place = |project: &mut SpeechProject, second_start: f64| {
+            project.settings.timeline = true;
+            project.chapters[0].blocks[0].start = Some(0.0);
+            project.chapters[0].blocks[0].end = Some(expected.len() as f64 / SR as f64);
+            project.chapters[1].blocks[0].start = Some(second_start);
+            project.chapters[1].blocks[0].end = Some(second_start + 1.0);
+            let keys = keys_checked(&p, project).unwrap();
+            for block in project.chapters.iter_mut().flat_map(|c| &mut c.blocks) {
+                block.takes[0].key = keys[&block.id].clone();
+            }
+            crate::speech::save(&p.workspace, &pid, project).unwrap();
+        };
+        place(&mut project, expected.len() as f64 / SR as f64);
+
+        for acx in [false, true] {
+            project.settings.loudness = if acx { "acx" } else { "off" }.into();
+            crate::speech::save(&p.workspace, &pid, &project).unwrap();
+            let padding = if acx { crate::speech::acx::padding(SR) } else { 0 };
+            let head = if acx { crate::speech::acx::HEAD } else { 0.0 };
+
+            let whole = export_with(&p, &pid, &options(), &|_| {}, &PCM).unwrap();
+            let audio = read_mono_f32(Path::new(whole["path"].as_str().unwrap())).unwrap().0;
+            assert_eq!(audio.len(), expected.len() + second.len() + padding);
+            if !acx {
+                assert_eq!(&audio[..expected.len()], expected.as_slice());
+                assert_eq!(&audio[expected.len()..], second.as_slice());
+            }
+            let timing: Value = serde_json::from_str(&sidecar(&whole, "timings")).unwrap();
+            let words = timing["blocks"][0]["words"].as_array().unwrap();
+            assert_eq!(words.len(), 2);
+            assert!((words[0]["start"].as_f64().unwrap() - head - 0.20).abs() < 1e-9);
+            assert!((words[0]["end"].as_f64().unwrap() - head - 0.40).abs() < 1e-9);
+            assert!((words[1]["start"].as_f64().unwrap() - head - 2.00).abs() < 1e-9);
+            assert!((words[1]["end"].as_f64().unwrap() - head - 2.20).abs() < 1e-9);
+            assert!(sidecar(&whole, "subtitles").contains("One two."));
+
+            let clips = export_with(&p, &pid, &ExportOpts { per_block: true, ..options() }, &|_| {}, &PCM).unwrap();
+            let clip_path = p.workspace.join(&pid).join("exports").join(clips["files"][0].as_str().unwrap());
+            let clipped = read_mono_f32(&clip_path).unwrap().0;
+            assert_eq!(clipped.len(), expected.len() + padding);
+            if !acx {
+                assert_eq!(clipped, expected);
+            }
+
+            let chapters = export_with(&p, &pid, &ExportOpts { per_chapter: true, ..options() }, &|_| {}, &PCM).unwrap();
+            let parts = chapters["parts"].as_array().unwrap();
+            assert_eq!(parts.len(), 2);
+            let chapter = read_mono_f32(Path::new(parts[0]["path"].as_str().unwrap())).unwrap().0;
+            assert_eq!(chapter.len(), expected.len() + padding);
+            if !acx {
+                assert_eq!(chapter, expected);
+            }
+        }
+
+        project.settings.loudness = "off".into();
+        place(&mut project, 62.0);
+        let output = export_with(&p, &pid, &ExportOpts { part_minutes: Some(1), ..options() }, &|_| {}, &PCM).unwrap();
+        let parts = output["parts"].as_array().unwrap();
+        assert_eq!(parts.len(), 2);
+        let part = read_mono_f32(Path::new(parts[0]["path"].as_str().unwrap())).unwrap().0;
+        assert_eq!(part.len(), export_sample(62.0));
+        assert_eq!(&part[..expected.len()], expected.as_slice());
     }
 }

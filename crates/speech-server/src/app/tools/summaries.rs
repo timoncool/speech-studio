@@ -247,7 +247,7 @@ fn project(value: &mut Value, scope: Scope, depth: usize) -> bool {
                 let kind = field_name(kind);
                 private_field(&kind) || matches!(kind.as_str(), "recording" | "referenceaudio" | "private" | "managed")
             });
-            let recording = matches!(tag("source"), Some("own" | "recording" | "private" | "managed"));
+            let recording = matches!(tag("source"), Some("own" | "own-fragment" | "recording" | "private" | "managed"));
             let speech = tag("kind") != Some("listening")
                 && (scope != Scope::Result || tag("kind") == Some("speech") || fields.contains_key("chapters"));
             let block = scope == Scope::Block || speech && fields.contains_key("speaker") && fields.contains_key("text");
@@ -567,4 +567,50 @@ pub(super) async fn graphics_card_free() -> Result<(), String> {
         "The graphics card is busy: {}. A frame waits behind that work; call studio_wait until idle, then project_frame again.",
         working.join("; ")
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn own_fragment_redaction_hides_private_fields_in_selected_and_nested_takes() {
+        let input = json!({
+            "kind": "speech",
+            "chapters": [{
+                "id": "chapter",
+                "blocks": [{
+                    "id": "block",
+                    "speaker": "Narrator",
+                    "text": "Public line.",
+                    "review": "approved",
+                    "approved_take": 7,
+                    "takes": [
+                        {
+                            "n": 7, "source": "own-fragment", "duration": 2.5,
+                            "file": "PRIVATE-selected-file", "text": "PRIVATE-selected-text",
+                            "cut": [0.25, 2.75],
+                            "qc": {"timed": [["PRIVATE-selected-word", 0.5, 0.7]]}
+                        },
+                        {
+                            "n": 8, "source": "own-fragment", "duration": 1.0,
+                            "file": "PRIVATE-alternative-file", "text": "PRIVATE-alternative-text",
+                            "recordingPath": "PRIVATE-alternative-path"
+                        }
+                    ]
+                }]
+            }],
+            "history": [[
+                {"n": 9, "source": "own-fragment", "duration": 0.5, "file": "PRIVATE-nested-file", "ref_text": "PRIVATE-nested-text"}
+            ]]
+        });
+
+        let clean = redact(input);
+        let serialized = clean.to_string();
+        assert!(!serialized.contains("PRIVATE-"), "{serialized}");
+        let takes = clean["chapters"][0]["blocks"][0]["takes"].as_array().unwrap();
+        assert_eq!(takes[0], json!({"n": 7, "source": "own-fragment", "duration": 2.5}));
+        assert_eq!(takes[1], json!({"n": 8, "source": "own-fragment", "duration": 1.0}));
+        assert_eq!(clean["history"][0][0], json!({"n": 9, "source": "own-fragment", "duration": 0.5}));
+    }
 }

@@ -1261,7 +1261,7 @@ fn take_status(b: &Block, key: &str) -> &'static str {
     match active {
         None if b.takes.is_empty() => "pending",
         None => "stale",
-        Some(t) if t.source == "own" && t.key == key && t.qc.as_ref().is_some_and(|q| !q.ok()) => "failed",
+        Some(t) if matches!(t.source.as_str(), "own" | "own-fragment") && t.key == key && t.qc.as_ref().is_some_and(|q| !q.ok()) => "failed",
         Some(t) if t.key == key && !key.starts_with("!dictionary-error") => "ready",
         Some(_) => "stale",
     }
@@ -2196,5 +2196,69 @@ mod tests {
         let json = r#"{"kind":"speech","version":1,"name":"Book","created":0,"settings":{},"chapters":[]}"#;
         let project: SpeechProject = serde_json::from_str(json).unwrap();
         assert!(!project.settings.autoplay, "a project saved before the setting existed does not start playing");
+    }
+
+    #[test]
+    fn own_fragment_failed_check_requires_exact_active_approval_and_keeps_guards() {
+        let mut project = from_text("t", "Hello.", "Narrator");
+        let block = &mut project.chapters[0].blocks[0];
+        let failed = || crate::audio::qc::Check { passed: false, text_checked: true, ..Default::default() };
+        let text = block.text.clone();
+        block.takes = vec![
+            Take {
+                n: 1, key: "current".into(), source: "own-fragment".into(),
+                text: text.clone(), qc: Some(failed()), ..Default::default()
+            },
+            Take {
+                n: 2, key: "current".into(), source: "own-fragment".into(),
+                text, qc: Some(failed()), ..Default::default()
+            },
+        ];
+        block.active = Some(1);
+
+        let block = &project.chapters[0].blocks[0];
+        assert_eq!(status_for(&project, block, "current"), "failed");
+        assert_eq!(status(block, "current"), "failed");
+
+        let block = &mut project.chapters[0].blocks[0];
+        block.review = "approved".into();
+        block.approved_take = Some(1);
+        block.approved_take_inferred = false;
+        let block = &project.chapters[0].blocks[0];
+        assert!(active_approved(block));
+        assert_eq!(status_for(&project, block, "current"), "ready");
+
+        let before = project.clone();
+        project.chapters[0].blocks[0].active = Some(2);
+        reset_moved_checks(&mut project, &before);
+        let block = &project.chapters[0].blocks[0];
+        assert_eq!(block.approved_take, Some(1));
+        assert!(!active_approved(block));
+        assert_eq!(status_for(&project, block, "current"), "failed");
+
+        let before = project.clone();
+        project.chapters[0].blocks[0].review = "fix".into();
+        reset_moved_checks(&mut project, &before);
+        let block = &project.chapters[0].blocks[0];
+        assert_eq!((block.approved_take, block.approved_take_inferred), (None, false));
+        assert!(!active_approved(block));
+        assert_eq!(status_for(&project, block, "current"), "failed");
+
+        let block = &mut project.chapters[0].blocks[0];
+        block.active = Some(1);
+        block.review = "approved".into();
+        block.approved_take = Some(1);
+        block.approved_take_inferred = false;
+        block.takes[0].pending_recording = Some("recording-digest".into());
+        let block = &project.chapters[0].blocks[0];
+        assert_eq!(status_for(&project, block, "current"), "pending");
+
+        let block = &mut project.chapters[0].blocks[0];
+        block.takes[0].pending_recording = None;
+        block.review.clear();
+        block.approved_take = None;
+        block.takes[0].key = "previous".into();
+        let block = &project.chapters[0].blocks[0];
+        assert_eq!(status_for(&project, block, "current"), "stale");
     }
 }
