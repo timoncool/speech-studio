@@ -5,10 +5,11 @@ import { fmtBytes } from "../lib/format";
 import { useDownloadErrorText } from "../lib/setupText";
 
 // Фоновая закачка: общий прогресс, скорость, ожидание сервера и кнопки паузы / продолжения.
-export default function DownloadProgress({ job, onPause, onResume }: {
+export default function DownloadProgress({ job, onPause, onResume, onResumeRequirement }: {
   job: DownloadJob;
   onPause: () => void;
   onResume: (ids: string[]) => void;
+  onResumeRequirement?: (requirement: string) => void;
 }) {
   const { t } = useTranslation();
   const errText = useDownloadErrorText();
@@ -39,7 +40,8 @@ export default function DownloadProgress({ job, onPause, onResume }: {
             <Pause size={12} />{t("downloads.pause")}
           </button>
         ) : job.status !== "completed" && (
-          <button onClick={() => onResume(job.ids)}
+          job.requirement != null && !onResumeRequirement ? <span>{t("synthesisSetup.resume")}</span> :
+          <button onClick={() => job.requirement != null ? onResumeRequirement?.(job.requirement) : onResume(job.ids)}
             className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[12px] font-semibold hover:brightness-105">
             <Play size={12} />{t("downloads.resume")}
           </button>

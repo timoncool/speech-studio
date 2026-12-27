@@ -16,7 +16,8 @@ mod tests;
 /// Ответ на отказ закачки/удаления: HTTP-статус по коду + {code, detail}.
 pub(super) fn dl_error_response(e: setup::DlError) -> Response {
     let status = match e.code {
-        "busy" => StatusCode::CONFLICT,
+        "busy" | "requirement_blocked" | "requirement_changed" => StatusCode::CONFLICT,
+        "invalid_installation" | "unknown_requirement" | "invalid_request" => StatusCode::BAD_REQUEST,
         "disk_space" => StatusCode::INSUFFICIENT_STORAGE,
         "nothing_to_download" | "unknown_component" | "not_removable" | "no_ids" => StatusCode::BAD_REQUEST,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
@@ -62,15 +63,28 @@ pub(super) async fn setup_status(State(st): State<AppState>) -> Response {
     }
 }
 
-/// POST /setup/download {ids:[...]} — запустить фоновую закачку (мимо GPU-очереди): {download}. Идущая
+#[derive(serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum DownloadRequest {
+    Components { ids: Vec<String> },
+    Mode { requirement: String },
+}
+
+/// POST /setup/download {ids:[...]} | {requirement} — запустить фоновую закачку (мимо GPU-очереди): {download}. Идущая
 /// закачка — 409 busy, нехватка места — 507 disk_space. Прогресс — в GET /setup/status (active).
 pub(super) async fn setup_download(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
-    let ids = body_ids(&body);
-    if ids.is_empty() {
-        return dl_error_response(setup::DlError::new("no_ids", t!("setup-no-ids")));
+    if !body.as_object().is_some_and(|object| object.len() == 1) {
+        return dl_error_response(setup::DlError::new("invalid_request", t!("setup-no-ids")));
     }
+    let Ok(request) = serde_json::from_value::<DownloadRequest>(body) else {
+        return dl_error_response(setup::DlError::new("invalid_request", t!("setup-no-ids")));
+    };
     let dl = st.downloads.clone();
-    match tokio::task::spawn_blocking(move || dl.start(ids)).await {
+    match tokio::task::spawn_blocking(move || match request {
+        DownloadRequest::Components { ids } if !ids.is_empty() && ids.iter().all(|id| !id.trim().is_empty()) => dl.start(ids),
+        DownloadRequest::Mode { requirement } if !requirement.trim().is_empty() => dl.start_requirement(requirement),
+        _ => Err(setup::DlError::new("no_ids", t!("setup-no-ids"))),
+    }).await {
         Ok(Ok(job)) => Json(json!({ "download": job })).into_response(),
         Ok(Err(e)) => dl_error_response(e),
         Err(e) => join_failure(e),

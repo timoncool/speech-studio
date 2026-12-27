@@ -1,5 +1,20 @@
 //! Работа над голосом, которая идёт задачей очереди: транскрипт рефа (выбранный локальный ASR) и очистка голоса
 //! от музыки и шума (Mel-Band Roformer).
+#[cfg(test)]
+mod requirement_tests;
+
+fn prepare_design(p: &VoicePaths, ensure: impl FnOnce(&[String]) -> Result<(), String>) -> Result<(), String> {
+    crate::jobs::check_cancelled()?;
+    let quant = crate::engines::models::qwen_quant(&p.models_root);
+    let keys = [format!("qwen-design:{quant}")];
+    ensure(&keys)?;
+    crate::jobs::check_cancelled()?;
+    if crate::engines::models::qwen_quant(&p.models_root) != quant {
+        return Err(t!("render-qwen-missing"));
+    }
+    crate::app::check_requirements(&p.repo_root, &p.models_root, &keys).map_err(|(_, e)| e)
+}
+
 
 use std::path::{Path, PathBuf};
 
@@ -224,12 +239,9 @@ pub fn design_dir(voices: &Path, id: &str) -> PathBuf {
 /// Кандидаты голоса по описанию (Qwen3-TTS VoiceDesign): образец текста озвучен `count` раз разными сидами в
 /// `.design/<ид>/<k>.wav`; ответ — ид пачки и длительность каждого кандидата.
 pub fn design(p: &VoicePaths, description: &str, sample: &str, lang: &str, count: u32, progress: &dyn Fn(Value)) -> Result<Value, String> {
-    let quant = crate::engines::models::qwen_quant(&p.models_root);
-    let model = if quant == "Q8_0" { "qwen3-tts-design-q8_0" } else { "qwen3-tts-design" };
-    // every build brings the codec with it
-    let mut parts = vec![model];
-    parts.extend(crate::engines::qwen_tts::build_components(&p.models_root)?);
-    crate::app::ensure_components(&p.repo_root, &parts, &|ev| progress(ev))?;
+    prepare_design(p, |keys| {
+        crate::app::ensure_requirements(&p.repo_root, &p.models_root, keys, &|ev| progress(ev))
+    })?;
     crate::engines::tts_host::make_room(&p.models_root);
     let engine = crate::engines::tts_host::qwen_design(&p.models_root)?;
     drop_old_designs(&p.voices_dir);

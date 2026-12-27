@@ -1,0 +1,41 @@
+use super::*;
+
+#[test]
+fn selected_blocks_share_one_preparation_before_voice_work() {
+    let root = tempfile::tempdir().unwrap();
+    let p = SpeechPaths {
+        repo_root: root.path().into(), workspace: root.path().join("workspace"),
+        models_root: root.path().join("models"), voices_dir: root.path().join("voices"),
+    };
+    std::fs::create_dir(&p.models_root).unwrap();
+    let mut project = SpeechProject::default();
+    project.settings.engine = "higgs".into();
+    project.settings.one_voice = false;
+    let blocks = [
+        ("qwen3-tts", "Anna"), ("qwen3-tts-ru", "Anna"), ("qwen3-tts", "ryan"),
+        ("supertonic", "M1"), ("qwen3-tts", "Bob"), ("qwen3-tts", ""), ("supertonic", "F1"), ("higgs", ""),
+    ].into_iter().enumerate().map(|(i, (engine, voice))| Block {
+        id: i.to_string(), text: if i == 5 { String::new() } else { "Hello".into() },
+        engine: Some(engine.into()), voice: Some(voice.into()), hidden: i == 6, ..Default::default()
+    }).collect();
+    project.chapters.push(sp::Chapter { id: "chapter".into(), blocks, ..Default::default() });
+    let scope = Scope { ids: Some((0..7).map(|i| i.to_string()).collect()), ..Default::default() };
+    let ids = wanted(&project, &scope);
+    let blocks = speech_selection(&p, &project, &ids).unwrap().render;
+    assert_eq!(blocks.len(), 5);
+    assert!(prepare_modes(&p, &project, &[], |_| panic!()).unwrap().is_empty());
+    for quant in ["Q4_K_M", "Q8_0"] {
+        std::fs::write(p.models_root.join("active.json"), json!({"tts_backend":"cpu","qwen_tts_quant":quant}).to_string()).unwrap();
+        let expected = [format!("qwen-base:{quant}"), format!("qwen-base-ru:{quant}"), format!("qwen-custom:{quant}"), "supertonic".into()];
+        assert_eq!(mode_keys(&p, &project, &blocks[2..3]), [expected[2].clone()]);
+        let result = prepare_modes(&p, &project, &blocks, |keys| {
+            assert_eq!(keys, expected);
+            Err(crate::jobs::CANCELLED.into())
+        });
+        assert_eq!(result.unwrap_err(), crate::jobs::CANCELLED);
+        let missing = prepare_modes(&p, &project, &blocks, |_| Ok(())).unwrap_err();
+        assert!(missing.contains("codec"), "{missing}");
+        let absent = prepare_modes(&p, &project, &blocks[3..4], |_| Ok(())).unwrap_err();
+        assert!(absent.contains("style"), "{absent}");
+    }
+}

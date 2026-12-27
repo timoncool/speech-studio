@@ -380,6 +380,7 @@ export type SetupComponent = {
 export type DownloadStatus = "downloading" | "completed" | "paused" | "interrupted" | "failed";
 export type DownloadPhase = "" | "waiting" | "verify" | "download" | "extract";
 export type DownloadJob = {
+  requirement?: string | null;
   id: string; ids: string[]; status: DownloadStatus; phase: DownloadPhase;
   downloaded: number; total: number; speedBps: number; waitingS: number;
   parts: { id: string; done: number; total: number }[];
@@ -394,6 +395,7 @@ export type GpuReport = {
   pciBusId?: string | null; cards: GpuCard[]; chosen?: number | null;
 };
 export type SetupStatus = {
+  requirements?: import("./requirements").Requirement[];
   components: SetupComponent[]; ready: boolean;
   /** The required components this release replaces on a computer that has their earlier version, with the reason. */
   updates: { id: string; name: string; reason: string }[];
@@ -1044,6 +1046,7 @@ export const api = {
   capabilities: () => getJson<Capabilities>("/engine/capabilities"),
   setupStatus: () => getPolled<SetupStatus>("/setup/status"),
   setupDownload: (ids: string[]) => setupPost<{ download: DownloadJob }>("/setup/download", { ids }),
+  setupRequirement: (requirement: string) => setupPost<{ download: DownloadJob }>("/setup/download", { requirement }),
   setupCancel: () => setupPost<{ paused: boolean }>("/setup/cancel", {}),   // пауза: скачанное остаётся, «Продолжить» докачивает
   setupRemove: (ids: string[]) => setupPost<{ removed: string[]; freedBytes: number; errors: string[]; status: SetupStatus }>("/setup/remove", { ids }),
   setupOpenModels: () => setupPost<{ path: string }>("/setup/open-models", {}),

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::setup::{self, DlError};
+use super::engine_setup::repair::Prepared;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -40,6 +41,8 @@ pub struct DownloadJob {
     pub id: String,
     /// Компоненты этой закачки (их же шлёт кнопка «Продолжить»).
     pub ids: Vec<String>,
+    #[serde(default)]
+    pub requirement: Option<String>,
     pub status: DownloadStatus,
     /// Что делается сейчас: waiting (эти компоненты качает кто-то ещё) | verify (SHA-256) | download | extract.
     pub phase: String,
@@ -64,6 +67,7 @@ struct PersistentState {
 
 struct Inner {
     repo_root: PathBuf,
+    models_root: PathBuf,
     state_path: PathBuf,
     state: Mutex<PersistentState>,
     /// Флаг паузы текущей закачки. У каждой закачки свой: поток прошлой, ещё дочитывающий кусок после паузы,
@@ -144,6 +148,7 @@ impl Downloads {
         Downloads {
             inner: Arc::new(Inner {
                 repo_root: repo_root.to_path_buf(),
+                models_root: library.to_owned(),
                 state_path,
                 state: Mutex::new(state),
                 pause: Mutex::new(Arc::new(AtomicBool::new(false))),
@@ -166,7 +171,13 @@ impl Downloads {
     /// Запустить закачку компонентов своим потоком. Вторая, пока идёт первая, — отказ «busy»; нехватка места
     /// на томе моделей — отказ «disk_space» до первого байта.
     pub fn start(&self, ids: Vec<String>) -> Result<DownloadJob, DlError> {
-        self.start_with(ids, |run| {
+        self.start_with(ids, None, |run| {
+            std::thread::Builder::new().name("setup-download".into()).spawn(run).map(|_| ())
+        })
+    }
+
+    pub fn start_requirement(&self, key: String) -> Result<DownloadJob, DlError> {
+        self.start_with(Vec::new(), Some(key), |run| {
             std::thread::Builder::new().name("setup-download".into()).spawn(run).map(|_| ())
         })
     }
@@ -174,28 +185,29 @@ impl Downloads {
     fn start_with(
         &self,
         ids: Vec<String>,
+        requirement: Option<String>,
         spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
     ) -> Result<DownloadJob, DlError> {
         let permit = Arc::new(crate::model_storage::writer(&self.inner.repo_root)?);
-        let known: Vec<String> = setup::manifest()
-            .iter()
-            .filter(|c| c.delivery == setup::Delivery::Download && ids.iter().any(|x| x == c.id))
-            .map(|c| c.id.to_string())
-            .collect();
-        if known.is_empty() {
-            return Err(DlError::new("nothing_to_download", t!("downloads-nothing-to-download")));
-        }
         let mut state = lock(&self.inner.state);
         if state.active.as_ref().is_some_and(|j| j.status == DownloadStatus::Downloading) {
             return Err(DlError::new("busy", t!("downloads-busy")));
         }
-        setup::check_space(&self.inner.repo_root, &known)?;
+        let data = &self.inner.repo_root;
+        let models = &self.inner.models_root;
+        let prepared = match &requirement {
+            Some(key) => Prepared::requirements(data, models, std::slice::from_ref(key))?,
+            None => Prepared::full(data, models, &ids, true)?,
+        };
+        drop(setup::try_claim_storage(data, models)?);
+        prepared.transfer.check_space()?;
         let pause = Arc::new(AtomicBool::new(false));
         *lock(&self.inner.pause) = pause.clone();
         let now = now_s();
         let job = DownloadJob {
             id: uuid::Uuid::new_v4().simple().to_string(),
-            ids: known.clone(),
+            ids: prepared.transfer.ids().to_vec(),
+            requirement,
             status: DownloadStatus::Downloading,
             phase: String::new(),
             downloaded: 0,
@@ -217,7 +229,7 @@ impl Downloads {
         let running = Arc::clone(&permit);
         spawn(Box::new(move || {
             let _permit = running;
-            me.run(&id, known, pause);
+            me.run(&id, prepared, pause);
         }))
             .map_err(|e| {
                 let mut state = lock(&self.inner.state);
@@ -232,17 +244,15 @@ impl Downloads {
         Ok(job)
     }
 
-    fn run(&self, id: &str, ids: Vec<String>, pause: Arc<AtomicBool>) {
+    fn run(&self, id: &str, prepared: Prepared, pause: Arc<AtomicBool>) {
         let stop = move || pause.load(Ordering::SeqCst);
         let on_progress = |ev: Value| self.apply_progress(id, &ev);
         // a panic in the download must end the job as failed: a thread gone silently leaves it «downloading» for good
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            super::engine_setup::download_components(&self.inner.repo_root, &ids, &stop, &on_progress)
+            prepared.run(&stop, &on_progress)
         }))
-        .unwrap_or_else(|panic| {
-            let why = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
-            tracing::error!("[ERROR] the download thread panicked: {why}");
-            Err(setup::DlError::new("panic", t!("downloads-panicked", error = why)))
+        .unwrap_or_else(|_| {
+            Err(setup::DlError::new("panic", t!("downloads-panicked", error = "setup".to_string())))
         });
         let mut state = lock(&self.inner.state);
         // Закачку уже сменила следующая — итог этой никому не нужен.
@@ -251,6 +261,7 @@ impl Downloads {
             job.waiting_s = 0;
             job.updated_at = now_s();
             match res {
+                Ok(_) if job.status == DownloadStatus::Paused => {}
                 Ok(_) => {
                     job.status = DownloadStatus::Completed;
                     job.phase.clear();
@@ -348,6 +359,7 @@ mod tests {
         DownloadJob {
             id: "x".into(),
             ids: vec!["gemma-q8_0".into()],
+            requirement: None,
             status,
             phase: "download".into(),
             downloaded: 5,
@@ -418,14 +430,14 @@ mod tests {
         let d = Downloads::open(root);
         let mut held = None;
         let ids = vec!["langid".to_owned()];
-        let first = d.start_with(ids.clone(), |run| {
+        let first = d.start_with(ids.clone(), None, |run| {
             held = Some(run);
             Ok(())
         }).unwrap();
         assert!(d.pause());
         assert!(crate::model_storage::reserve(root).is_err());
         let mut next = None;
-        let current = d.start_with(ids.clone(), |run| {
+        let current = d.start_with(ids.clone(), None, |run| {
             next = Some(run);
             Ok(())
         }).unwrap();
@@ -439,9 +451,34 @@ mod tests {
         let permit = crate::model_storage::reserve(root).unwrap();
         assert_eq!(d.start(ids.clone()).unwrap_err().code, "busy");
         drop(permit);
-        assert_eq!(d.start_with(ids, |_| Err(std::io::Error::other("no thread"))).unwrap_err().code, "io");
+        assert_eq!(d.start_with(ids, None, |_| Err(std::io::Error::other("no thread"))).unwrap_err().code, "io");
         assert_eq!(Downloads::open(root).active().unwrap().status, DownloadStatus::Failed);
         drop(crate::model_storage::reserve(root).unwrap());
+    }
+
+    #[test]
+    fn paused_mode_restores_its_key_without_widening_the_request() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir(root.join("models")).unwrap();
+        let settings = r#"{"local_backend":"cpu","tts_backend":"cpu","qwen_tts_quant":"Q8_0"}"#;
+        std::fs::write(root.join("models/active.json"), settings).unwrap();
+        let d = Downloads::open(root);
+        let key = "qwen-base:Q8_0";
+        let mut held = None;
+        let job = d.start_with(vec![], Some(key.into()), |run| { held = Some(run); Ok(()) }).unwrap();
+        assert_eq!(job.requirement.as_deref(), Some(key));
+        assert!(!job.ids.iter().any(|id| id == "qwen3-tts" || id == "qwen3-tts-ru-stress"));
+        assert_eq!(d.start_requirement(key.into()).unwrap_err().code, "busy");
+        assert!(d.pause());
+        held.unwrap()();
+        let reopened = Downloads::open(root).active().unwrap();
+        assert_eq!(reopened.requirement.as_deref(), Some(key));
+        assert_eq!(reopened.status, DownloadStatus::Paused);
+        assert_eq!(std::fs::read_to_string(root.join("models/active.json")).unwrap(), settings);
+        let mut legacy = serde_json::to_value(reopened).unwrap();
+        legacy.as_object_mut().unwrap().remove("requirement");
+        assert!(serde_json::from_value::<DownloadJob>(legacy).unwrap().requirement.is_none());
     }
 
     #[test]
@@ -466,7 +503,8 @@ mod tests {
     fn unknown_ids_are_refused_before_anything_starts() {
         let root = std::env::temp_dir().join(format!("dub-dl-{}", uuid::Uuid::new_v4().simple()));
         let d = Downloads::open(&root);
-        assert_eq!(d.start(vec!["vcruntime".into(), "nope".into()]).unwrap_err().code, "nothing_to_download");
+        assert!(d.start(vec!["vcruntime".into(), "nope".into()]).is_err());
+        assert_eq!(d.start(vec!["langid".into(), "nope".into()]).unwrap_err().code, "unknown_component");
         assert!(d.active().is_none());
         std::fs::remove_dir_all(&root).ok();
     }

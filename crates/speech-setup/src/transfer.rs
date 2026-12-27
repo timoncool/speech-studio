@@ -1,5 +1,12 @@
 mod transaction;
 mod installation;
+mod transfer_plan;
+pub use transfer_plan::{fetch_plan, TransferPlan};
+
+pub fn status_at(data: &Path, models: &Path, c: &Component) -> ComponentStatus {
+    let system = if FOUND_IN_SYSTEM_DIR.contains(&c.id) { system_dir() } else { None };
+    installed::status_in(&Roots::new(data, models), c, system.as_deref())
+}
 use installed::storage::{self, Roots};
 #[cfg(test)]
 mod transfer_tests;
@@ -1286,10 +1293,16 @@ fn remove_left_behind(repo_root: &Path, before: Option<ArchiveRecord>, written: 
 }
 
 /// Whether an earlier version of the component is on disk: an archive of it recorded with another checksum than the
-/// pinned one, or one of its marker files there. Such a component is an update, not a first download.
 pub fn has_earlier_version(repo_root: &Path, c: &Component) -> bool {
-    let roots = Roots::resolve(repo_root);
-    c.files.iter().any(|f| f.extract != Extract::None && match installation::receipt(&roots, f) {
+    earlier_in(&Roots::resolve(repo_root), c)
+}
+
+pub fn has_earlier_version_at(data: &Path, models: &Path, c: &Component) -> bool {
+    earlier_in(&Roots::new(data, models), c)
+}
+
+fn earlier_in(roots: &Roots, c: &Component) -> bool {
+    c.files.iter().any(|f| f.extract != Extract::None && match installation::receipt(roots, f) {
         Ok(Some(r)) => r.record.sha256 != f.sha256,
         Ok(None) => false,
         Err(e) => {
@@ -1317,9 +1330,9 @@ pub fn fetch_components<T>(
     progress: &ProgressCb,
     completed: impl FnOnce(&[&Component]) -> T,
 ) -> Result<T, DlError> {
-    installation::fetch(repo_root, &manifest(), ids, cancel, progress, |dest, size| {
-        studio_hub_client::neighbors::find_file(dest.file_name()?, size, dest.parent().and_then(Path::file_name))
-    }, completed)
+    let roots = Roots::resolve(repo_root);
+    let plan = TransferPlan::full(&roots.data, &roots.models, manifest(), ids)?;
+    fetch_plan(&plan, cancel, progress, || Ok((None, ())), || Ok(()), completed)
 }
 
 struct Planned {

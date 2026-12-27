@@ -18,6 +18,7 @@ import ModelsFolder from "../ModelsFolder";
 import GpuNotice from "../GpuNotice";
 import EngineTable from "../shell/EngineTable";
 import DownloadProgress from "../DownloadProgress";
+import SetupRequirements from "./SetupRequirements";
 import RemoveComponent from "../RemoveComponent";
 import ConfirmDialog from "../ConfirmDialog";
 import Hint from "../Hint";
@@ -243,11 +244,27 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   }, [orTtsModel]);
   const setupErr = (e: unknown) => setErr(e instanceof SetupError ? `${errText(e.code)} · ${e.detail}` : e instanceof Error ? e.message : String(e));
   const [asking, setAsking] = useState<string[] | null>(null);
-  const dl = (ids: string[]) => { if (!downloading) setAsking(ids); };
-  const startDownload = async (ids: string[]) => {
+  const starting = useRef(false);
+  const [pending, setPending] = useState(false);
+  const dl = (ids: string[]) => { if (!downloading && !starting.current) setAsking(ids); };
+  const startDownload = async (target: string[] | string) => {
+    if (starting.current || downloading || cachedStatus()?.active?.status === "downloading") return;
+    starting.current = true;
+    setPending(true);
     setAsking(null);
     setErr(null);
-    try { await api.setupDownload(ids); await refreshStatus(); } catch (e) { setupErr(e); }
+    try {
+      if (typeof target === "string") await api.setupRequirement(target);
+      else await api.setupDownload(target);
+    } catch (e) {
+      if (e instanceof SetupError && (e.code === "requirement_changed" || e.code === "requirement_blocked")) {
+        setErr(t("synthesisSetup.changed"));
+      } else setupErr(e);
+    } finally {
+      try { await refreshStatus(); } catch (e) { setupErr(e); }
+      starting.current = false;
+      setPending(false);
+    }
   };
   const confirmDownload = () => {
     if (!asking || !status) return null;
@@ -348,11 +365,19 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   // модель с выбором кванта: дропдаун вариантов + скачать выбранный. КОНТРОЛИРУЕМЫЙ — выбранное значение
   // берётся из поднятого picks / активного выбора (active.json), НЕ из внутреннего useState (иначе ре-рендер
   // секции сбрасывал бы дропдаун на дефолт). При смене — пишем picks и активируем на бэке (если установлен).
+  const shownVariant = (ids: string[], variants: SetupComponent[]) =>
+    picks[ids[0]] ?? activeVariantId(ids, cap?.selection ?? {}) ?? variants.find(v => v.installed)?.id ??
+    variants.find(v => v.fitsVram !== false)?.id ?? variants[0]?.id ?? "";
+  const qwenIds = ["qwen3-tts", "qwen3-tts-q8_0"];
+  const qwenPick = shownVariant(qwenIds, qwenIds.map(get).filter(Boolean) as SetupComponent[]);
+  const quant = qwenPick === "qwen3-tts-q8_0" ? "Q8_0" : "Q4_K_M";
+  const requirementsProps = {
+    status, start: startDownload, disabled: downloading || pending || statusErr !== null || status === initialStatus,
+  };
+  const requirementVersion = JSON.stringify(status.requirements);
   const variantPicker = (base: string, ids: string[], i18n?: VariantI18n) => {
     const variants = ids.map(get).filter(Boolean) as SetupComponent[];
-    const installed = variants.find((v) => v.installed);
-    const sel = cap?.selection ?? {};
-    const pick = picks[ids[0]] ?? activeVariantId(ids, sel) ?? installed?.id ?? variants.find((v) => v.fitsVram !== false)?.id ?? variants[0]?.id ?? "";
+    const pick = shownVariant(ids, variants);
     const c = get(pick);
     if (!c) return null;
     const quant = (v: SetupComponent) => i18n?.[v.id] ? t(i18n[v.id].label) : (v.name.match(/\b(q\d[\w]*|int8|fp32|f16|large-v3-turbo|large-v3|tiny|base|small|medium)\b/i)?.[1] ?? v.name);
@@ -533,7 +558,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
           </label>
         )}
         {status.active && status.active.status !== "completed" && (
-          <DownloadProgress job={status.active} onPause={pause} onResume={(ids) => { void startDownload(ids); }} />
+          <DownloadProgress job={status.active} onPause={pause} onResume={startDownload} onResumeRequirement={startDownload} />
         )}
       </div>
       {err && (
@@ -599,6 +624,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
               </div>
             </>}
             {rowOf("supertonic3")}
+            <SetupRequirements key={"supertonic:" + requirementVersion} {...requirementsProps} />
             {rowOf("audio8")}
             {statusErr !== null && get("voxcpm2") ? (
               <div role="alert" className="px-1 text-[11px] text-[var(--color-bad)]">
@@ -607,9 +633,10 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
                   onClick={() => refreshStatus().catch(setupErr)}>{t("url.retry")}</button>
               </div>
             ) : status !== initialStatus && rowOf("voxcpm2")}
-            {variantPicker("Qwen3-TTS 1.7B", ["qwen3-tts", "qwen3-tts-q8_0"])}
+            {variantPicker("Qwen3-TTS 1.7B", qwenIds)}
+            <SetupRequirements key={quant + requirementVersion} {...requirementsProps} quant={quant} />
             {rowOf("qwen3-tts-ru-stress")}
-            {rowOf(selv("qwen_tts_quant") === "Q8_0" ? "qwen3-tts-design-q8_0" : "qwen3-tts-design")}
+            {rowOf(quant === "Q8_0" ? "qwen3-tts-design-q8_0" : "qwen3-tts-design")}
           </>
         )}
       </>)}

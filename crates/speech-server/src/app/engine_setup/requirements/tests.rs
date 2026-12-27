@@ -83,7 +83,7 @@ impl Fixture {
     }
 
     fn snapshot(&self) -> Snapshot<'_> {
-        Snapshot { manifest: &self.manifest, statuses: &self.statuses }
+        Snapshot { manifest: &self.manifest, statuses: &self.statuses, live: None }
     }
 
     fn plans(&self, build: Build) -> Vec<Plan> {

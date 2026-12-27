@@ -64,9 +64,32 @@ async fn conflicts() {
 }
 
 #[tokio::test]
+async fn downloads_accept_only_a_single_host_resolved_target() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = AppState::new(tmp.path().join("data"));
+    let key = "qwen-base:Q8_0";
+    for body in [
+        json!({"requirement":""}), json!({"requirement":"unknown"}), json!({"ids":["langid",false]}),
+        json!({"ids":["langid","missing"]}), json!({"ids":["langid"],"requirement":key}),
+        json!({"requirement":key,"destRel":"models/test"}), json!({"ids":["langid"],"url":"fixture"}),
+        json!({"requirement":key,"parts":[]}), json!({"requirement":key,"selection":{}}),
+    ] {
+        let response = setup_download(State(st.clone()), Json(body)).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(st.downloads.active().is_none());
+    }
+    let _moving = model_storage::reserve(&st.repo_root).unwrap();
+    let reply = setup_download(State(st.clone()), Json(json!({"requirement":key}))).await;
+    assert_eq!(error(reply).await["code"], "busy");
+    assert!(!st.models_root.join("active.json").exists());
+}
+
+#[tokio::test]
 async fn component_errors_keep_their_status_code_and_cause() {
     for (code, status) in [
         ("busy", StatusCode::CONFLICT),
+        ("requirement_blocked", StatusCode::CONFLICT),
+        ("requirement_changed", StatusCode::CONFLICT),
         ("disk_space", StatusCode::INSUFFICIENT_STORAGE),
         ("nothing_to_download", StatusCode::BAD_REQUEST),
         ("unknown_component", StatusCode::BAD_REQUEST),

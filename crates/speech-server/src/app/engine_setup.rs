@@ -6,12 +6,14 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::setup::{
-    component_status, manifest, Component, ComponentStatus, Delivery, DlError, ProgressCb, Requirement, GH_LLAMA_BUILD,
+    manifest, Component, ComponentStatus, Delivery, DlError, ProgressCb, Requirement, GH_LLAMA_BUILD,
 };
 use crate::{jobs, setup};
 use crate::engines::models;
 
 pub(super) mod requirements;
+pub(super) mod repair;
+pub(crate) use repair::{check_requirements, ensure_requirements};
 
 // ── Полный статус (для GET /setup/status) ────────────────────────────────────
 
@@ -102,12 +104,14 @@ fn installed_variant_covers_group(comps: &mut [ComponentStatus]) {
 }
 
 pub fn setup_status(repo_root: &Path) -> SetupStatus {
-    let manifest = manifest();
-    let mut comps: Vec<ComponentStatus> = manifest.iter().map(|c| component_status(repo_root, c)).collect();
+    status_from(repo_root, &crate::app::models_root(repo_root), &manifest())
+}
+
+fn status_from(repo_root: &Path, mroot: &Path, manifest: &[Component]) -> SetupStatus {
+    let mut comps: Vec<ComponentStatus> = manifest.iter().map(|c| setup::status_at(repo_root, mroot, c)).collect();
     // Облачный пресет (OpenRouter) снимает ОБЯЗАТЕЛЬНОСТЬ тяжёлых локальных движков: если стадия перевода/
     // TTS идёт через облако (флаг + ключ), её локальную модель качать НЕ обязательно — не гейтит ready и не
     // преселектится на первом запуске (юзер выбрал облако -> не тянет ненужные гигабайты Gemma/Higgs).
-    let mroot = crate::app::models_root(repo_root);
     let cloud_llm = !crate::engines::models::local_gemma_needed(&mroot);
     let cloud_tts = crate::engines::models::cloud_tts_on(&mroot);
     let cloud_asr = crate::engines::models::openrouter_asr_on(&mroot);
@@ -165,12 +169,12 @@ pub fn setup_status(repo_root: &Path) -> SetupStatus {
     let updates = comps
         .iter()
         .filter(|c| c.requirement == Requirement::Required && c.delivery == Delivery::Download && !c.installed)
-        .filter(|c| manifest.iter().find(|m| m.id == c.id).is_some_and(|m| setup::has_earlier_version(repo_root, m)))
+        .filter(|c| manifest.iter().find(|m| m.id == c.id).is_some_and(|m| setup::has_earlier_version_at(repo_root, mroot, m)))
         .map(|c| ComponentUpdate { id: c.id.clone(), name: c.name.clone(), reason: setup::update_reason(&c.id) })
         .collect();
     SetupStatus {
         updates,
-        requirements: requirements::plans(repo_root, &mroot, &manifest, &comps),
+        requirements: requirements::plans(repo_root, mroot, manifest, &comps),
         components: comps,
         ready,
         download_pending,
@@ -201,24 +205,9 @@ pub(crate) fn remove_components(repo_root: &Path, ids: &[String]) -> Result<setu
     })
 }
 
-/// Итог закачки: статус каждого компонента; скачанный вариант модели становится активным (models/active.json),
-/// иначе резолв взял бы дефолт и альт-квант бы не применился.
-fn finish(repo_root: &Path, selected: &[&Component]) -> Value {
-    let mroot = crate::app::models_root(repo_root);
-    let mut results = Vec::new();
-    for c in selected {
-        let st = component_status(repo_root, c);
-        if st.installed {
-            for (engine, variant) in setup::component_selection(c.id) {
-                if let Err(e) = crate::engines::models::set_selection(&mroot, engine, &variant) {
-                    tracing::warn!("active.json: the choice {engine}={variant} was not written: {e}");
-                }
-            }
-        }
-        results.push(json!({ "id": c.id, "installed": st.installed, "missing": st.missing }));
-    }
-    let overall = setup_status(repo_root);
-    json!({ "components": results, "ready": overall.ready })
+fn dependencies(root: &Path, ids: &[String], cancel: &dyn Fn() -> bool, progress: &ProgressCb) -> Result<Value, DlError> {
+    let _permit = crate::model_storage::writer(root)?;
+    repair::Prepared::full(root, &crate::app::models_root(root), ids, false)?.run(cancel, progress)
 }
 
 /// Скачать набор компонентов по id (идемпотентно: целые файлы закреплённой версии пропускаются, уже лежащий
@@ -226,18 +215,14 @@ fn finish(repo_root: &Path, selected: &[&Component]) -> Value {
 /// cancel — пауза: скачанное остаётся в .part с манифестом чанков и докачивается следующим запуском.
 pub fn download_components(repo_root: &Path, ids: &[String], cancel: &dyn Fn() -> bool, progress: &ProgressCb) -> Result<Value, DlError> {
     let _permit = crate::model_storage::writer(repo_root)?;
-    let done = setup::fetch_components(repo_root, ids, cancel, progress, |selected| finish(repo_root, selected))?;
-    if ids.iter().any(|id| id.starts_with("onnxruntime")) {
-        crate::app::point_ort(repo_root);
-    }
-    Ok(done)
+    repair::Prepared::full(repo_root, &crate::app::models_root(repo_root), ids, true)?.run(cancel, progress)
 }
 
 /// Перед задачей догружаются компоненты, нужные именно ей, если их нет на диске (прогресс — в тот же SSE):
 /// проверка похожести голоса — WeSpeaker, GPU-стадия без CUDA-стека — cuFFT, onnxruntime-GPU, cuDNN.
 /// Докачать в задаче недостающие компоненты из списка (отмена задачи прерывает закачку).
 pub(crate) fn ensure_components(repo_root: &Path, ids: &[&str], progress: &setup::ProgressCb) -> Result<(), String> {
-    ensure_components_with(repo_root, ids, progress, &download_components)
+    ensure_components_with(repo_root, ids, progress, &dependencies)
 }
 
 type Download<'a> = dyn Fn(&Path, &[String], &dyn Fn() -> bool, &ProgressCb) -> Result<Value, DlError> + 'a;
@@ -266,7 +251,7 @@ fn ensure_components_with(repo_root: &Path, ids: &[&str], progress: &ProgressCb,
 /// Для своей Gemma: llama-server и модель «Первого запуска», если их нет; сервер пользователя и OpenRouter ничего
 /// не скачивают.
 pub(crate) fn ensure_llm_components(repo_root: &Path, models_root: &Path, progress: &setup::ProgressCb) -> Result<(), String> {
-    ensure_llm_components_with(repo_root, models_root, progress, &download_components)
+    ensure_llm_components_with(repo_root, models_root, progress, &dependencies)
 }
 
 fn ensure_llm_components_with(repo_root: &Path, models_root: &Path, progress: &ProgressCb, download: &Download<'_>) -> Result<(), String> {
@@ -306,7 +291,7 @@ pub(crate) fn ensure_job_components(
     diarization: bool,
     progress: &setup::ProgressCb,
 ) -> Result<(), String> {
-    ensure_job_components_with(repo_root, models_root, similarity, diarization, progress, &download_components)
+    ensure_job_components_with(repo_root, models_root, similarity, diarization, progress, &dependencies)
 }
 
 fn ensure_job_components_with(
@@ -374,5 +359,7 @@ fn ensure_job_components_with(
     Ok(())
 }
 
+#[cfg(test)]
+mod repair_tests;
 #[cfg(test)]
 mod tests;

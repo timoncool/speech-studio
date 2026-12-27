@@ -61,7 +61,7 @@ impl Names {
     }
 }
 
-fn selection<'a>(all: &'a [Component], ids: &[String]) -> Vec<&'a Component> {
+pub(super) fn selection<'a>(all: &'a [Component], ids: &[String]) -> Vec<&'a Component> {
     all.iter().filter(|c| c.delivery == Delivery::Download && ids.iter().any(|x| x == c.id)).collect()
 }
 
@@ -72,15 +72,34 @@ fn valid_target(rel: &str) -> bool {
         && !lower.split('/').any(|s| s.ends_with(".part") || s.ends_with(".part.done") || s.ends_with(".json.tmp"))
 }
 
-fn plan(roots: &Roots, selected: &[&Component], names: &mut Names) -> Result<Vec<Planned>, DlError> {
+pub(super) fn plan(
+    roots: &Roots, selected: &[&Component], addresses: &[(&str, &str)], names: &mut Names,
+) -> Result<(Vec<Planned>, Vec<Marker>), DlError> {
+    for name in ["active.json", "active.json.tmp"] {
+        names.reserve(&roots.models.join(name), false).map_err(invalid)?;
+    }
     let mut files: Vec<Planned> = Vec::new();
+    let mut markers = Vec::new();
     for (ci, c) in selected.iter().enumerate() {
+        let included = |f: &FileSpec| addresses.is_empty() || addresses.contains(&(c.id, f.dest_rel));
+        let archives = c.files.iter().filter(|f| f.extract != Extract::None);
+        let count = archives.clone().count();
+        let chosen = archives.filter(|f| included(f)).count();
+        if chosen != 0 && chosen != count {
+            return Err(invalid(format!("ambiguous archive subset: {}", c.id)));
+        }
         for m in c.markers {
+            let direct = c.files.iter().find(|f| f.extract == Extract::None && f.dest_rel == m.rel);
+            if !addresses.is_empty() && !direct.map_or(chosen > 0, included) {
+                continue;
+            }
+            markers.push(*m);
             if !valid_target(m.rel) {
                 return Err(invalid(format!("unsafe marker: {}", m.rel)));
             }
+            roots.checked(m.rel)?;
         }
-        for f in c.files {
+        for f in c.files.iter().filter(|f| included(f)) {
             if !valid_target(f.dest_rel) {
                 return Err(invalid(format!("unsafe destination: {}", f.dest_rel)));
             }
@@ -104,7 +123,7 @@ fn plan(roots: &Roots, selected: &[&Component], names: &mut Names) -> Result<Vec
             files.push(Planned { ci, f, part });
         }
     }
-    Ok(files)
+    Ok((files, markers))
 }
 
 pub(super) fn check_space(root: &Path, all: &[Component], ids: &[String]) -> Result<(), DlError> {
@@ -112,17 +131,31 @@ pub(super) fn check_space(root: &Path, all: &[Component], ids: &[String]) -> Res
 }
 
 pub(super) fn check_space_in(roots: &Roots, all: &[Component], ids: &[String]) -> Result<(), DlError> {
-    let files = plan(roots, &selection(all, ids), &mut Names::default())?;
+    let (files, _) = plan(roots, &selection(all, ids), &[], &mut Names::default())?;
+    check_pins(roots, &files.iter().map(|p| p.f).collect::<Vec<_>>())
+}
+
+pub(super) fn check_pins(roots: &Roots, pins: &[&FileSpec]) -> Result<(), DlError> {
     let mut budget = storage::Budget::default();
-    for p in files {
-        let f = p.f;
+    for &f in pins {
         let base = roots.base(f.dest_rel);
         let dest = roots.target(f.dest_rel);
         let installed = if f.extract == Extract::None {
             regular_below(&base, &dest)?.is_some_and(|m| m.len() == f.size)
                 && (!is_program(f) || receipt(roots, f)?.is_some_and(|r| program_receipt(f, &r)))
+        } else if let Some(record) = receipt(roots, f)? {
+            let valid = valid_archive(roots, f, &record, None)?;
+            #[cfg(unix)]
+            if valid {
+                for member in &record.record.files {
+                    if executable_copy_needed(&roots.target(&member.path), &member.path)? {
+                        budget.add(roots, &base, member.size);
+                    }
+                }
+            }
+            valid
         } else {
-            archive_present(roots, f)?
+            false
         };
         if !installed {
             pending_file_space(roots, f, false, &mut budget)?;
@@ -670,7 +703,7 @@ impl Installation<'_> {
         Ok(())
     }
 
-    fn check_markers(&self, files: &[Planned], selected: &[&Component]) -> Result<(), DlError> {
+    fn check_markers(&self, files: &[Planned], markers: &[Marker]) -> Result<(), DlError> {
         for p in files.iter().filter(|p| p.f.extract == Extract::Pick) {
             let dir = Path::new(p.f.dest_rel).parent().unwrap();
             for name in FFMPEG_PICK {
@@ -680,7 +713,7 @@ impl Installation<'_> {
                 }
             }
         }
-        for m in selected.iter().flat_map(|c| c.markers) {
+        for m in markers {
             self.roots.checked(m.rel)?;
             if !self.prepared.get(m.rel).is_some_and(|size| m.expect == 0 || m.expect == *size) {
                 return Err(invalid(format!("invalid prepared marker: {}", m.rel)));
@@ -689,7 +722,7 @@ impl Installation<'_> {
         Ok(())
     }
 
-    fn verify(&self, files: &[Planned], selected: &[&Component]) -> Result<(), DlError> {
+    fn verify(&self, files: &[Planned], markers: &[Marker]) -> Result<(), DlError> {
         let roots = self.roots;
         let mut members = HashMap::new();
         for p in files {
@@ -712,7 +745,7 @@ impl Installation<'_> {
         if members != self.prepared {
             return Err(invalid("installation records changed during publication"));
         }
-        for m in selected.iter().flat_map(|c| c.markers) {
+        for m in markers {
             let path = roots.checked(m.rel)?;
             if !file_ok(&path, m.expect) || executable_copy_needed(&path, m.rel)? {
                 return Err(invalid(format!("invalid installed marker: {}", m.rel)));
@@ -750,12 +783,25 @@ pub(super) fn fetch_in<'a, T>(
     all: &[Component], ids: &[String], cancel: &dyn Fn() -> bool, progress: &ProgressCb,
     neighbor: impl Fn(&Path, u64) -> Option<(PathBuf, String)>, completed: impl FnOnce(&[&Component]) -> T,
 ) -> Result<T, DlError> {
+    execute(&roots.absolute()?,
+        #[cfg(all(test, windows, target_arch = "x86_64"))]
+        context,
+        all, ids, &[], cancel, progress, neighbor, || Ok((None, ())), || Ok(()), completed)
+}
+
+pub(super) fn execute<'a, T, G>(
+    roots: &Roots,
+    #[cfg(all(test, windows, target_arch = "x86_64"))] context: impl Into<legacy_tcpp::TestRoot<'a>>,
+    all: &[Component], ids: &[String], addresses: &[(&str, &str)], cancel: &dyn Fn() -> bool, progress: &ProgressCb,
+    neighbor: impl Fn(&Path, u64) -> Option<(PathBuf, String)>,
+    activate: impl FnOnce() -> Result<(Option<Vec<u8>>, G), DlError>,
+    verify: impl FnOnce() -> Result<(), DlError>, completed: impl FnOnce(&[&Component]) -> T,
+) -> Result<T, DlError> {
     checkpoint(cancel)?;
     let selected = selection(all, ids);
     if selected.is_empty() {
         return Err(DlError::new("nothing_to_download", t!("downloads-nothing-to-download")));
     }
-    let roots = &roots.absolute()?;
     let mut reserved = HashSet::new();
     for f in all.iter().flat_map(|c| c.files) {
         reserved.insert(key(&roots.target(f.dest_rel)));
@@ -772,7 +818,7 @@ pub(super) fn fetch_in<'a, T>(
         #[cfg(all(test, windows, target_arch = "x86_64"))]
         test_pins: context.into().test_pins,
     };
-    let files = plan(roots, &selected, &mut install.names)?;
+    let (files, markers) = plan(roots, &selected, addresses, &mut install.names)?;
     let selected_ids: Vec<String> = selected.iter().map(|c| c.id.to_string()).collect();
     checkpoint(cancel)?;
     let mut tx = Transaction::begin(&roots.data, &roots.models)?;
@@ -808,7 +854,14 @@ pub(super) fn fetch_in<'a, T>(
                 }
             }
         } else if let Some(r) = receipt(roots, f)? {
-            if valid_archive(roots, f, &r, Some(cancel))? {
+            let component = selected[p.ci];
+            let single_archive = component.files.iter().filter(|pin| pin.extract != Extract::None).count() == 1;
+            let complete = !single_archive || component.markers.iter().all(|marker| {
+                component.files.iter().any(|pin| pin.extract == Extract::None && pin.dest_rel == marker.rel)
+                    || r.record.files.iter().any(|member| member.path == marker.rel
+                        && (marker.expect == 0 || marker.expect == member.size))
+            });
+            if valid_archive(roots, f, &r, Some(cancel))? && complete {
                 for x in r.record.files {
                     let path = roots.checked(&x.path)?;
                     install.prepared.insert(x.path.clone(), x.size);
@@ -879,13 +932,27 @@ pub(super) fn fetch_in<'a, T>(
             install.unpack(&mut tx, p, selected[p.ci])?;
         }
     }
-    install.check_markers(&files, &selected)?;
+    install.check_markers(&files, &markers)?;
+    checkpoint(cancel)?;
+    let (selection, guard) = activate()?;
+    let active = roots.models.join("active.json");
+    if let Some(bytes) = &selection {
+        let staged = tx.stage_path(&active)?;
+        fs::write(&staged, bytes)?;
+        tx.replace(&active, &staged)?;
+    }
     tx.commit(cancel, || {
-        install.verify(&files, &selected).map_err(|e| {
+        if let Some(bytes) = &selection {
+            if fs::read(&active)? != *bytes {
+                return Err(io::Error::other("active selection changed"));
+            }
+        }
+        install.verify(&files, &markers).and_then(|_| verify()).map_err(|e| {
             let kind = if e.code == CANCELLED { ErrorKind::Interrupted } else { ErrorKind::InvalidData };
             io::Error::new(kind, e.detail)
         })
     })?;
+    drop(guard);
     for (p, source) in files.iter().zip(sources) {
         match source {
             Source::Active => {}

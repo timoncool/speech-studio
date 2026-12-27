@@ -28,6 +28,8 @@ pub struct Plan {
     pub reason: Option<&'static str>,
     pub parts: Vec<Part>,
     pub download_bytes: u64,
+    #[serde(skip)]
+    pub(super) external_server: Option<std::path::PathBuf>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -44,6 +46,28 @@ pub struct Part {
 struct Snapshot<'a> {
     manifest: &'a [Component],
     statuses: &'a [ComponentStatus],
+    live: Option<Live<'a>>,
+}
+
+struct Live<'a> {
+    data: &'a Path,
+    models: &'a Path,
+    keys: &'a [String],
+    cache: Vec<std::cell::OnceCell<ComponentStatus>>,
+}
+
+impl Snapshot<'_> {
+    fn wants(&self, key: &str) -> bool {
+        self.live.as_ref().is_none_or(|live| live.keys.iter().any(|k| k == key))
+    }
+
+    fn status(&self, c: &Component) -> Option<&ComponentStatus> {
+        if let Some(live) = &self.live {
+            let index = self.manifest.iter().position(|item| item.id == c.id)?;
+            return Some(live.cache[index].get_or_init(|| speech_setup::status_at(live.data, live.models, c)));
+        }
+        self.statuses.iter().find(|s| s.id == c.id)
+    }
 }
 
 impl Plan {
@@ -57,7 +81,7 @@ impl Plan {
             self.block("missing_pin");
             return;
         };
-        let Some(status) = snapshot.statuses.iter().find(|s| s.id == id) else {
+        let Some(status) = snapshot.status(component) else {
             self.block("missing_status");
             return;
         };
@@ -117,11 +141,21 @@ fn archive_marker_missing(component: &Component, status: &ComponentStatus, file:
 }
 
 pub(super) fn plans(repo_root: &Path, models_root: &Path, manifest: &[Component], statuses: &[ComponentStatus]) -> Vec<Plan> {
+    resolve(repo_root, models_root, Snapshot { manifest, statuses, live: None })
+}
+
+pub(super) fn requested(data: &Path, models: &Path, manifest: &[Component], keys: &[String]) -> Vec<Plan> {
+    let cache = (0..manifest.len()).map(|_| std::cell::OnceCell::new()).collect();
+    let live = Live { data, models, keys, cache };
+    resolve(data, models, Snapshot { manifest, statuses: &[], live: Some(live) })
+}
+
+fn resolve(repo_root: &Path, models_root: &Path, snapshot: Snapshot<'_>) -> Vec<Plan> {
     let device = qwen::build(models_root).map(|build| (build, acpp::component(build)));
     let external = device.as_ref().ok().and_then(|&(build, _)| {
         std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").map(|_| acpp::exe(repo_root, build))
     });
-    plans_for(Snapshot { manifest, statuses }, device, external.as_deref())
+    plans_for(snapshot, device, external.as_deref())
 }
 
 fn plans_for(snapshot: Snapshot<'_>, device: Result<(Build, &'static str), String>, external: Option<&Path>) -> Vec<Plan> {
@@ -134,7 +168,10 @@ fn plans_for(snapshot: Snapshot<'_>, device: Result<(Build, &'static str), Strin
     });
     let external_missing = external.is_some_and(|path| !path.is_file());
     let new_plan = |key, native: bool| {
-        let mut plan = Plan { key, backend, state: State::Ready, reason: None, parts: Vec::new(), download_bytes: 0 };
+        let mut plan = Plan {
+            key, backend, state: State::Ready, reason: None, parts: Vec::new(), download_bytes: 0,
+            external_server: None,
+        };
         let Ok((build, server)) = device else {
             plan.block("backend_unavailable");
             return plan;
@@ -144,7 +181,8 @@ fn plans_for(snapshot: Snapshot<'_>, device: Result<(Build, &'static str), Strin
             if let Some(module) = qwen::module_component(build) {
                 plan.add(&snapshot, module, "module", |_| true);
             }
-        } else if external.is_some() {
+        } else if let Some(path) = external {
+            plan.external_server = Some(path.to_path_buf());
             plan.parts.push(Part {
                 role: "server",
                 component_id: server,
@@ -181,7 +219,9 @@ fn plans_for(snapshot: Snapshot<'_>, device: Result<(Build, &'static str), Strin
             ("qwen-custom", true, &talkers, dir.join(custom)),
             ("qwen-design", true, &design, qwen::design_talker(models, quant)),
         ] {
-            let mut plan = new_plan(format!("{mode}:{quant}"), native);
+            let key = format!("{mode}:{quant}");
+            if !snapshot.wants(&key) { continue; }
+            let mut plan = new_plan(key, native);
             plan.direct(&snapshot, QWEN_ENGINE, "codec", &dir.join(qwen::CODEC));
             plan.direct(&snapshot, component, "talker", &path);
             if mode == "qwen-base-ru" {
@@ -191,6 +231,7 @@ fn plans_for(snapshot: Snapshot<'_>, device: Result<(Build, &'static str), Strin
         }
     }
 
+    if !snapshot.wants(supertonic::ENGINE) { return plans; }
     let mut plan = new_plan(supertonic::ENGINE.to_string(), false);
     let dir = supertonic::dir(models);
     for graph in ["duration_predictor", "text_encoder", "vector_estimator", "vocoder"] {

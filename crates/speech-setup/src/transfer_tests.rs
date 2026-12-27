@@ -457,6 +457,122 @@ mod direct_tcpp {
 }
 
 #[test]
+fn addressed_snapshot_publishes_only_requested_pins_and_rolls_back_selection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let models = tmp.path().join("library");
+    let roots = Roots::new(&data, &models);
+    let codec = spec("models/test/codec.gguf", b"abc", Extract::None);
+    let talker = spec("models/test/base.gguf", b"base", Extract::None);
+    let archive = tar(&[("engine.dll", b"dll", None)]);
+    let dll = spec("models/test/_engine.tgz", &archive, Extract::Flat);
+    let mut all = vec![
+        component("mixed-codec", vec![codec.clone(), dll.clone()], &[
+            Marker { rel: "models/test/codec.gguf", expect: 3 },
+            Marker { rel: "models/test/engine.dll", expect: 3 },
+        ]),
+        component("paired-talkers", vec![talker.clone(), spec("models/test/custom.gguf", b"extra", Extract::None)], &[]),
+        component("alternative-codec", vec![spec(codec.dest_rel, b"zzz", Extract::None)], &[]),
+    ];
+    let addresses = [("mixed-codec", codec.dest_rel), ("paired-talkers", talker.dest_rel), ("mixed-codec", codec.dest_rel)];
+    let plan = TransferPlan::addressed(&data, &models, all.clone(), &addresses).unwrap();
+    assert_eq!((plan.bytes(), plan.pins().len()), (7, 2));
+    assert!(TransferPlan::addressed(&data, &models, all.clone(), &[addresses[0], ("alternative-codec", codec.dest_rel)]).is_err());
+    assert!(TransferPlan::addressed(&data, &models, all.clone(), &[("mixed-codec", talker.dest_rel)]).is_err());
+    all.clear();
+    let active = models.join("active.json");
+    write(&active, b"old");
+    write(&data.join(codec.dest_rel), b"foreign");
+    write(&data.join("models/active.json"), b"foreign");
+    write(&roots.part(&talker), b"base");
+    write(&done_manifest_path(&roots.part(&talker)), &0u64.to_le_bytes());
+    let source = tmp.path().join("neighbor");
+    write(&source, b"abc");
+    let lock = std::sync::Mutex::new(());
+    let calls = Cell::new(0);
+    for round in 0..4 {
+        plan.check_space().unwrap();
+        let result = installation::execute(&roots,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            data.as_path(),
+            plan.components(), plan.ids(), &addresses, &|| round == 1 && !lock.try_lock().is_ok(), &|_| {},
+            |dest, size| {
+                assert_eq!(dest, roots.target(codec.dest_rel));
+                assert_eq!(size, 3);
+                calls.set(calls.get() + 1);
+                Some((source.clone(), "dub".into()))
+            },
+            || Ok(((round != 3).then(|| b"new".to_vec()), lock.lock().unwrap())),
+            || {
+                assert!(lock.try_lock().is_err());
+                assert_eq!(fs::read(&active).unwrap(), b"new");
+                if round == 0 { Err(DlError::new("io", "host refused")) } else { Ok(()) }
+            }, |_| assert!(lock.try_lock().is_ok()));
+        assert_eq!(result.is_ok(), round >= 2);
+        assert!(lock.try_lock().is_ok());
+        assert_eq!(fs::read(&active).unwrap(), if round >= 2 { b"new" } else { b"old" });
+        assert_eq!(roots.target(codec.dest_rel).exists(), round >= 2);
+        assert_eq!(roots.target(talker.dest_rel).exists(), round >= 2);
+        assert!(!models.join("test/custom.gguf").exists());
+        assert!(!roots.record(&dll).exists());
+    }
+    assert_eq!(calls.get(), 3);
+    for full in [false, true] {
+        let all = plan.components().to_vec();
+        let bundle = if full {
+            TransferPlan::full(&data, &models, all, &["mixed-codec".into()]).unwrap()
+        } else {
+            TransferPlan::addressed(&data, &models, all, &[("mixed-codec", dll.dest_rel)]).unwrap()
+        };
+        assert_eq!(bundle.bytes(), dll.size + if full { codec.size } else { 0 });
+        if full { fs::remove_file(roots.record(&dll)).unwrap(); }
+        write(&roots.part(&dll), &archive);
+        bundle.check_space().unwrap();
+        fetch_plan(&bundle, &|| false, &|_| {}, || Ok((None, ())), || Ok(()), |_| ()).unwrap();
+        assert!(roots.record(&dll).is_file());
+        assert!(!roots.part(&dll).exists());
+        assert_eq!(fs::read(&active).unwrap(), b"new");
+        assert_eq!(fs::read(data.join(codec.dest_rel)).unwrap(), b"foreign");
+        assert_eq!(fs::read(data.join("models/active.json")).unwrap(), b"foreign");
+    }
+}
+
+#[test]
+fn addressed_budget_ignores_the_unrequested_archive_but_not_an_impossible_selected_pin() {
+    let tmp = tempfile::tempdir().unwrap();
+    let models = tmp.path().join("remote");
+    let small = spec("models/test/codec", b"abc", Extract::None);
+    let mut large = spec("models/test/bundle.tgz", b"never", Extract::Flat);
+    large.size = u64::MAX;
+    let c = component("budget", vec![small.clone()], &[]);
+    let mixed = Component { files: vec![small.clone(), large.clone()].leak(), ..c };
+    let prepare = |path| TransferPlan::addressed(tmp.path(), &models, vec![mixed.clone()], &[("budget", path)]);
+    prepare(small.dest_rel).unwrap().check_space().unwrap();
+    assert_eq!(prepare(large.dest_rel).unwrap().check_space().unwrap_err().code, "disk_space");
+    assert!(!models.exists());
+}
+
+#[test]
+fn addressed_archive_requires_its_marker_and_never_owns_selection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let models = tmp.path().join("external");
+    write(&models.join("active.json"), b"old");
+    let archive = tar(&[("other.dll", b"bad", None)]);
+    for rel in ["models/ACTIVE", "models/active.JSON", "models/Active.json.tmp"] {
+        let c = component("collision", vec![spec(rel, &archive, Extract::Flat)], &[]);
+        assert!(TransferPlan::addressed(&data, &models, vec![c], &[("collision", rel)]).is_err());
+    }
+    let file = spec("models/test/_engine.tgz", &archive, Extract::Flat);
+    let c = component("missing-entry", vec![file.clone()], &[Marker { rel: "models/test/engine.dll", expect: 3 }]);
+    let plan = TransferPlan::addressed(&data, &models, vec![c], &[("missing-entry", file.dest_rel)]).unwrap();
+    write(&Roots::new(&data, &models).part(&file), &archive);
+    assert!(fetch_plan(&plan, &|| false, &|_| {}, || Ok((None, ())), || Ok(()), |_| ()).is_err());
+    assert!(!models.join("test/other.dll").exists());
+    assert_eq!(fs::read(models.join("active.json")).unwrap(), b"old");
+}
+
+#[test]
 fn mixed_profile_uses_one_snapshot_for_cache_programs_receipts_and_removal() {
     let tmp = tempfile::tempdir().unwrap();
     let roots = Roots::new(&tmp.path().join("данные"), &tmp.path().join("音声"));
