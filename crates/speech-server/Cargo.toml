@@ -78,7 +78,8 @@ minisign-verify = "=0.3.2"
 vs-providers = { git = "https://github.com/timoncool/videosos", rev = "03eabb3d4dbcaa345d81ce196e9c8b7ec7264c8a" }
 # FLAC (libFLAC) and MP3 (LAME) encoders and their tags, as the music studios write them
 audio-post = { git = "https://github.com/timoncool/YuE2-Studio", rev = "a9924fbe415443fc33a0016f8acb61af5444e470" }
-lofty = "0.25.4"
+# lofty 0.26.0 ошибочно распознаёт ID3v2 внутри FLAC, если ALBUM оканчивается на «ID3», а за ним идёт ARTIST из 252 байт.
+lofty = "=0.25.5"
 studio-hub-client = { git = "https://github.com/timoncool/studio-hub-client", rev = "096595d4c4b9ac07dcc5221d79aaa41b4667c36e" }
 # чистка текста перед синтезом (tts_text.rs): теги звуков, разметка, метки спикеров.
 regex = "1"
