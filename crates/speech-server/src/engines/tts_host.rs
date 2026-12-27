@@ -840,6 +840,8 @@ pub struct Synth {
     pub seconds: f64,
     /// The take's own defect when every attempt had one and this is the least damaged of them.
     pub flawed: Option<&'static str>,
+    /// BLAKE3 hex of the source bytes decoded for a Qwen clone take.
+    pub reference_digest: Option<String>,
 }
 
 pub struct Request<'a> {
@@ -1014,7 +1016,7 @@ impl Guard<'_> {
     }
 }
 
-fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<crate::speech::stream::Phrase>>, operation: Operation) -> Result<(Vec<f32>, i32), String> {
+fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<crate::speech::stream::Phrase>>, operation: Operation) -> Result<(Vec<f32>, i32, Option<String>), String> {
     let drama = matches!(engine.0.engine, Voice::Drama(_));
     let guard = Guard {
         name: engine.name(), operation, drama: drama.then_some(&DRAMA_GATE),
@@ -1051,7 +1053,7 @@ fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<cra
                     }).and_then(|samples| {
                         // Higgs refreshes the server inside speak; its id alone does not identify the GGUF.
                         model.check_higgs_server(e.backend())?;
-                        Ok((samples, sr as i32))
+                        Ok((samples, sr as i32, None))
                     })
                 })
             }
@@ -1064,7 +1066,7 @@ fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<cra
                             phrase.chunk(piece, sr);
                         }
                     })
-                    .map(|samples| (samples, sr as i32))
+                    .map(|samples| (samples, sr as i32, None))
                 })
             }
             (Voice::Drama(e), Some(rw)) => match rt.as_deref().filter(|t| !t.trim().is_empty()) {
@@ -1076,13 +1078,13 @@ fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<cra
                     drama_phrase(&t, sr, joined, stream,
                         |text| e.speak(text, &rw, rt, &dp),
                         |text, sink| e.speak_stream(text, &rw, rt, &dp, &|a: &[f32]| sink.chunk(a, sr)),
-                    )
+                    ).map(|(samples, sr)| (samples, sr, None))
                 }
                 None => Err(t!("render-drama-no-ref-text")),
             },
             (Voice::Drama(_), None) => Err(t!("drama-needs-voice")),
             (Voice::Supertonic(e), _) => match preset.as_deref() {
-                Some(voice) => e.speak(&t, &lang, voice, steps, speed, seed).map(|a| (a, e.sample_rate() as i32)),
+                Some(voice) => e.speak(&t, &lang, voice, steps, speed, seed).map(|a| (a, e.sample_rate() as i32, None)),
                 None => Err(t!("speech-voice-preset-needed")),
             },
             (Voice::Qwen(e), rw) => {
@@ -1090,11 +1092,12 @@ fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<cra
                 let designed = preset.is_none() && rw.is_none() && instruct.as_deref().is_some_and(|d| !d.trim().is_empty());
                 match if designed { Ok(None) } else { qwen_reference(preset.as_deref(), rw.as_deref()) } {
                     Ok(reference) => {
+                        let digest = reference.as_ref().map(|r| r.digest.clone());
                         let say = crate::engines::qwen_tts::Say {
                             text: &t,
                             lang: &lang,
                             speaker: preset.as_deref(),
-                            reference: reference.as_ref().map(|a| (a.as_slice(), rt.as_deref())),
+                            reference: reference.as_ref().map(|r| (r.audio.as_slice(), rt.as_deref())),
                             instruct: instruct.as_deref().filter(|_| preset.is_some() || designed),
                             seed,
                             temperature: dp.temperature,
@@ -1105,13 +1108,14 @@ fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<cra
                         streamed = live.is_some();
                         let sink = live.clone().map(|phrase| move |a: &[f32]| phrase.chunk(a, crate::engines::qwen_tts::SAMPLE_RATE));
                         eng.admit(say.speaker)?;
-                        e.speak(&say, sink.as_ref().map(|f| f as &(dyn Fn(&[f32]) + Sync))).map(|a| (a, crate::engines::qwen_tts::SAMPLE_RATE as i32))
+                        e.speak(&say, sink.as_ref().map(|f| f as &(dyn Fn(&[f32]) + Sync)))
+                            .map(|a| (a, crate::engines::qwen_tts::SAMPLE_RATE as i32, digest))
                     }
                     Err(err) => Err(err),
                 }
             }
         };
-        if let (Some(phrase), Ok((samples, sr)), false) = (&live, &r, streamed) {
+        if let (Some(phrase), Ok((samples, sr, _)), false) = (&live, &r, streamed) {
             phrase.chunk(samples, *sr as u32);
         }
         r
@@ -1119,30 +1123,60 @@ fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<cra
 }
 
 
-/// What Qwen3-TTS speaks with: a voice of the model needs nothing more; a clone needs its reference as mono 24 kHz, kept
-/// for the phrases and retries of the same file.
-fn qwen_reference(preset: Option<&str>, reference: Option<&Path>) -> Result<Option<Arc<Vec<f32>>>, String> {
-    type Kept = (PathBuf, u64, Option<std::time::SystemTime>, Arc<Vec<f32>>);
-    static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
+struct QwenReference {
+    audio: Arc<Vec<f32>>,
+    digest: String,
+}
+
+type QwenReferenceCache = Mutex<Option<(String, Arc<Vec<f32>>)>>;
+
+/// What Qwen3-TTS speaks with: a voice of the model needs nothing more; a clone needs its reference as mono 24 kHz,
+/// kept for unchanged source bytes without holding a lock while the snapshot is decoded.
+fn qwen_reference(preset: Option<&str>, reference: Option<&Path>) -> Result<Option<QwenReference>, String> {
+    static KEPT: QwenReferenceCache = Mutex::new(None);
+    qwen_reference_with(preset, reference, &KEPT, decode_qwen_reference)
+}
+
+fn qwen_reference_with(
+    preset: Option<&str>, reference: Option<&Path>, cache: &QwenReferenceCache,
+    decode: impl FnOnce(&[u8]) -> Result<Vec<f32>, String>,
+) -> Result<Option<QwenReference>, String> {
     match (preset, reference) {
         (Some(_), _) => Ok(None),
         (None, Some(wav)) => {
-            let meta = std::fs::metadata(wav).map_err(|e| format!("{}: {e}", wav.display()))?;
-            let (len, modified) = (meta.len(), meta.modified().ok());
-            let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((p, l, m, audio)) = kept.as_ref() {
-                if p == wav && *l == len && *m == modified {
-                    return Ok(Some(audio.clone()));
+            let source = std::fs::read(wav).map_err(|e| format!("{}: {e}", wav.display()))?;
+            let digest = blake3::hash(&source).to_hex().to_string();
+            {
+                let kept = cache.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some((cached, audio)) = kept.as_ref() {
+                    if cached == &digest {
+                        return Ok(Some(QwenReference { audio: audio.clone(), digest }));
+                    }
                 }
             }
-            let tmp = tempfile::Builder::new().suffix(".wav").tempfile().map_err(|e| e.to_string())?;
-            crate::audio::media::extract_audio(wav, tmp.path(), crate::engines::qwen_tts::SAMPLE_RATE, 1)?;
-            let audio = Arc::new(crate::audio::wavio::read_mono_f32(tmp.path())?.0);
-            *kept = Some((wav.to_path_buf(), len, modified, audio.clone()));
-            Ok(Some(audio))
+            let audio = Arc::new(decode(&source)?);
+            *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((digest.clone(), audio.clone()));
+            Ok(Some(QwenReference { audio, digest }))
         }
         (None, None) => Err(t!("speech-voice-preset-needed")),
     }
+}
+
+fn decode_qwen_reference(source: &[u8]) -> Result<Vec<f32>, String> {
+    use std::io::Write;
+
+    let input = tempfile::Builder::new().suffix(".wav").tempfile().map_err(|e| e.to_string())?;
+    let mut input_file = input.as_file();
+    input_file.write_all(source).map_err(|e| e.to_string())?;
+    input_file.flush().map_err(|e| e.to_string())?;
+    drop(input_file);
+    let output = tempfile::Builder::new().suffix(".wav").tempfile().map_err(|e| e.to_string())?;
+    crate::audio::media::extract_audio(input.path(), output.path(), crate::engines::qwen_tts::SAMPLE_RATE, 1)?;
+    let (audio, sr) = crate::audio::wavio::read_mono_f32(output.path())?;
+    if sr != crate::engines::qwen_tts::SAMPLE_RATE {
+        return Err(format!("qwen3-tts: decoded reference has sample rate {sr}, not {}", crate::engines::qwen_tts::SAMPLE_RATE));
+    }
+    Ok(audio)
 }
 
 /// Кадров Drama 3 на фразу: ожидаемая длина с запасом вдвое (у Drama 21,5 кадра на секунду речи).
@@ -1162,6 +1196,20 @@ fn usable_rank(kind: &str) -> Option<u8> {
         "clipping" => Some(1),
         "runaway" | "cutoff" => Some(2),
         _ => None,
+    }
+}
+
+#[derive(Default)]
+struct Candidates {
+    best: Option<(u8, usize, Synth)>,
+}
+
+impl Candidates {
+    fn consider(&mut self, kind: &str, attempt: usize, synth: Synth) {
+        let Some(rank) = usable_rank(kind) else { return };
+        if self.best.as_ref().is_none_or(|(r, _, _)| rank < *r) {
+            self.best = Some((rank, attempt, synth));
+        }
     }
 }
 
@@ -1205,7 +1253,7 @@ pub(crate) fn synth_for(engine: &Tts, req: &Request, operation: Operation) -> Re
     let aloud = played_aloud(&req.live);
     let tries = if fixed || aloud { 1 } else { 3 };
     let mut defects = Vec::new();
-    let mut kept: Option<(u8, usize, Synth)> = None;
+    let mut kept = Candidates::default();
     let mark = req.live.as_ref().map(|live| live.mark());
     let mut latest = 0;
     for attempt in 0..tries {
@@ -1252,10 +1300,10 @@ pub(crate) fn synth_for(engine: &Tts, req: &Request, operation: Operation) -> Re
         if ran.is_ok() || started.elapsed() >= timeout {
             note_pace(engine.name(), expected, started.elapsed(), ran.is_ok());
         }
-        let (mut samples, sr) = match ran {
+        let (mut samples, sr, reference_digest) = match ran {
             Ok(made) => made,
             // a later attempt failing leaves the take an earlier one kept: the block is not left without a voice
-            Err(e) if kept.is_some() && !e.starts_with(ENGINE_STUCK) && e != crate::jobs::CANCELLED && e != t!("render-model-changed") => {
+            Err(e) if kept.best.is_some() && !e.starts_with(ENGINE_STUCK) && e != crate::jobs::CANCELLED && e != t!("render-model-changed") => {
                 tracing::warn!("voicing guard: {} {operation} attempt {} of {tries} failed; keeping the previous take", engine.name(), attempt + 1);
                 break;
             }
@@ -1266,10 +1314,10 @@ pub(crate) fn synth_for(engine: &Tts, req: &Request, operation: Operation) -> Re
             tracing::info!("voicing: {} ended the take with a click, its last 30 ms are faded out", engine.name());
         }
         if aloud {
-            return Ok(Synth { samples, sr, seed, temperature, defects, seconds, flawed: None });
+            return Ok(Synth { samples, sr, seed, temperature, defects, seconds, flawed: None, reference_digest });
         }
         match defect(&samples, sr, chars, pace_lang(req.text, req.lang), req.pace, 0.0) {
-            None => return Ok(Synth { samples, sr, seed, temperature, defects, seconds, flawed: None }),
+            None => return Ok(Synth { samples, sr, seed, temperature, defects, seconds, flawed: None, reference_digest }),
             Some(kind) => {
                 // each rejected take is named in the log with what it was measured by: a guard that turns takes away
                 // without a trace cannot be told from a broken engine
@@ -1285,15 +1333,11 @@ pub(crate) fn synth_for(engine: &Tts, req: &Request, operation: Operation) -> Re
                 defects.push(kind);
                 // a take that has speech in it is kept as a candidate: when every attempt is turned away the least
                 // damaged one is given with its defects named, instead of leaving the block without a voice
-                if let Some(rank) = usable_rank(kind) {
-                    if kept.as_ref().is_none_or(|(r, _, _)| rank < *r) {
-                        kept = Some((rank, attempt, Synth { samples, sr, seed, temperature, defects: Vec::new(), seconds, flawed: Some(kind) }));
-                    }
-                }
+                kept.consider(kind, attempt, Synth { samples, sr, seed, temperature, defects: Vec::new(), seconds, flawed: Some(kind), reference_digest });
             }
         }
     }
-    if let Some((_, attempt, mut take)) = kept {
+    if let Some((_, attempt, mut take)) = kept.best {
         crate::jobs::check_cancelled()?;
         if matches!(engine.0.key, HostKey::Model(_)) {
             engine.admit(req.preset)?;
@@ -1388,6 +1432,233 @@ pub(crate) mod tests {
             next.verify(id, preset, &next.tag()).unwrap();
             assert_eq!(new_voice.engine, 2);
         }
+    }
+
+    fn qwen_reference_decoded(source: &[u8]) -> Vec<f32> {
+        source.iter().map(|byte| f32::from(*byte) / 255.0).collect()
+    }
+
+    fn qwen_reference_take(digest: Option<&str>) -> Synth {
+        Synth {
+            samples: Vec::new(),
+            sr: 24_000,
+            seed: 0,
+            temperature: 1.0,
+            defects: Vec::new(),
+            seconds: 0.0,
+            flawed: None,
+            reference_digest: digest.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn qwen_reference_digest_matches_the_decoded_source_bytes() {
+        use std::fs;
+
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("ref.wav");
+        let source = b"RIFF-source-passed-to-the-decoder".to_vec();
+        fs::write(&wav, &source).unwrap();
+        let expected_audio = qwen_reference_decoded(&source);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let captured = seen.clone();
+        let cache = QwenReferenceCache::default();
+        let actual = qwen_reference_with(None, Some(&wav), &cache, |bytes| {
+            assert!(cache.try_lock().is_ok(), "the cache lock is held while decoding");
+            *captured.lock().unwrap() = bytes.to_vec();
+            Ok(qwen_reference_decoded(bytes))
+        }).unwrap().unwrap();
+
+        assert_eq!(seen.lock().unwrap().as_slice(), source.as_slice());
+        assert_eq!(actual.audio.as_slice(), expected_audio.as_slice());
+        assert_eq!(actual.digest, blake3::hash(&source).to_hex().to_string());
+        assert_eq!(actual.digest.len(), 64);
+    }
+
+    #[test]
+    fn qwen_reference_same_metadata_replacement_updates_the_next_attempt() {
+        use std::fs::{self, OpenOptions};
+        use std::time::{Duration, SystemTime};
+
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("ref.wav");
+        let first = b"first-reference";
+        let second = b"other-reference";
+        assert_eq!(first.len(), second.len());
+        let stamp = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let set_mtime = |path: &Path| {
+            OpenOptions::new().write(true).open(path).unwrap().set_modified(stamp).unwrap();
+        };
+        let cache = QwenReferenceCache::default();
+        let calls = std::cell::Cell::new(0);
+
+        fs::write(&wav, first).unwrap();
+        set_mtime(&wav);
+        let before = fs::metadata(&wav).unwrap();
+        let one = qwen_reference_with(None, Some(&wav), &cache, |bytes| {
+            calls.set(calls.get() + 1);
+            assert_eq!(bytes, &first[..]);
+            Ok(qwen_reference_decoded(bytes))
+        }).unwrap().unwrap();
+
+        fs::write(&wav, second).unwrap();
+        set_mtime(&wav);
+        let after = fs::metadata(&wav).unwrap();
+        assert_eq!((before.len(), before.modified().unwrap()), (after.len(), after.modified().unwrap()));
+        let two = qwen_reference_with(None, Some(&wav), &cache, |bytes| {
+            calls.set(calls.get() + 1);
+            assert_eq!(bytes, &second[..]);
+            Ok(qwen_reference_decoded(bytes))
+        }).unwrap().unwrap();
+
+        assert_eq!(calls.get(), 2);
+        assert_ne!(one.digest, two.digest);
+        assert_eq!(one.digest, blake3::hash(first).to_hex().to_string());
+        assert_eq!(two.digest, blake3::hash(second).to_hex().to_string());
+        let expected_audio = qwen_reference_decoded(second);
+        assert_eq!(two.audio.as_slice(), expected_audio.as_slice());
+    }
+
+    #[test]
+    fn qwen_reference_reuses_unchanged_bytes_without_decoding_again() {
+        use std::fs;
+
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("ref.wav");
+        let source = vec![0x5au8; 96];
+        fs::write(&wav, &source).unwrap();
+        let cache = QwenReferenceCache::default();
+        let calls = std::cell::Cell::new(0);
+        let first = qwen_reference_with(None, Some(&wav), &cache, |bytes| {
+            calls.set(calls.get() + 1);
+            Ok(qwen_reference_decoded(bytes))
+        }).unwrap().unwrap();
+
+        fs::write(&wav, &source).unwrap();
+        let second = qwen_reference_with(None, Some(&wav), &cache, |_| -> Result<Vec<f32>, String> {
+            panic!("unchanged reference bytes were decoded twice")
+        }).unwrap().unwrap();
+
+        assert_eq!(calls.get(), 1);
+        assert_eq!(first.digest, second.digest);
+        assert!(Arc::ptr_eq(&first.audio, &second.audio));
+    }
+
+    #[test]
+    fn qwen_reference_reports_read_and_decode_failures_without_stale_reuse() {
+        use std::fs;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cache = QwenReferenceCache::default();
+        let calls = std::cell::Cell::new(0);
+        let missing = dir.path().join("missing.wav");
+        let read_failure = qwen_reference_with(None, Some(&missing), &cache, |_| -> Result<Vec<f32>, String> {
+            calls.set(calls.get() + 1);
+            Ok(Vec::new())
+        });
+        assert!(read_failure.is_err());
+        assert_eq!(calls.get(), 0);
+
+        let wav = dir.path().join("ref.wav");
+        fs::write(&wav, b"good").unwrap();
+        let good = qwen_reference_with(None, Some(&wav), &cache, |bytes| {
+            calls.set(calls.get() + 1);
+            Ok(qwen_reference_decoded(bytes))
+        }).unwrap().unwrap();
+        assert_eq!(calls.get(), 1);
+
+        fs::write(&wav, b"fail").unwrap();
+        let decode_failure = qwen_reference_with(None, Some(&wav), &cache, |_| -> Result<Vec<f32>, String> {
+            calls.set(calls.get() + 1);
+            Err("decode failed".into())
+        });
+        assert_eq!(decode_failure.err().unwrap(), "decode failed");
+        assert_eq!(calls.get(), 2);
+        assert_ne!(good.digest, blake3::hash(b"fail").to_hex().to_string());
+
+        let recovered = qwen_reference_with(None, Some(&wav), &cache, |bytes| {
+            calls.set(calls.get() + 1);
+            assert_eq!(bytes, &b"fail"[..]);
+            Ok(qwen_reference_decoded(bytes))
+        }).unwrap().unwrap();
+        assert_eq!(calls.get(), 3);
+        assert_eq!(recovered.digest, blake3::hash(b"fail").to_hex().to_string());
+
+        fs::remove_file(&wav).unwrap();
+        let gone = qwen_reference_with(None, Some(&wav), &cache, |_| -> Result<Vec<f32>, String> {
+            panic!("decoder ran for an unavailable source")
+        });
+        assert!(gone.is_err());
+    }
+
+    #[test]
+    fn qwen_reference_decodes_a_single_snapshot_when_the_path_is_replaced() {
+        use std::fs;
+
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("ref.wav");
+        let before = vec![b'a'; 256];
+        let after = vec![b'b'; 256];
+        fs::write(&wav, &before).unwrap();
+        let cache = QwenReferenceCache::default();
+        let first = qwen_reference_with(None, Some(&wav), &cache, |bytes| {
+            assert_eq!(bytes, before.as_slice());
+            fs::write(&wav, &after).unwrap();
+            Ok(qwen_reference_decoded(bytes))
+        }).unwrap().unwrap();
+
+        assert_eq!(fs::read(&wav).unwrap().as_slice(), after.as_slice());
+        let before_audio = qwen_reference_decoded(&before);
+        assert_eq!(first.digest, blake3::hash(&before).to_hex().to_string());
+        assert_eq!(first.audio.as_slice(), before_audio.as_slice());
+
+        let second = qwen_reference_with(None, Some(&wav), &cache, |bytes| {
+            assert_eq!(bytes, after.as_slice());
+            Ok(qwen_reference_decoded(bytes))
+        }).unwrap().unwrap();
+        assert_eq!(second.digest, blake3::hash(&after).to_hex().to_string());
+        let after_audio = qwen_reference_decoded(&after);
+        assert_eq!(second.audio.as_slice(), after_audio.as_slice());
+    }
+
+    #[test]
+    fn qwen_reference_is_absent_for_a_preset_and_required_for_a_clone() {
+        use std::fs;
+
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("ref.wav");
+        fs::write(&wav, b"preset ignores a reference").unwrap();
+        let cache = QwenReferenceCache::default();
+        for reference in [Some(wav.as_path()), None] {
+            assert!(qwen_reference(Some("ryan"), reference).unwrap().is_none());
+            let selected = qwen_reference_with(Some("ryan"), reference, &cache, |_| -> Result<Vec<f32>, String> {
+                panic!("a preset decoded a clone reference")
+            }).unwrap();
+            assert!(selected.is_none());
+        }
+        assert!(cache.lock().unwrap().as_ref().is_none());
+        let missing = qwen_reference_with(None, None, &cache, |_| -> Result<Vec<f32>, String> {
+            panic!("a clone decoded without a reference")
+        });
+        assert_eq!(qwen_reference(None, None).err().unwrap(), t!("speech-voice-preset-needed"));
+        assert_eq!(missing.err().unwrap(), t!("speech-voice-preset-needed"));
+    }
+
+    #[test]
+    fn qwen_reference_damaged_attempt_selection_keeps_its_digest() {
+        let mut candidates = Candidates::default();
+        for (kind, attempt, digest) in [
+            ("runaway", 0, Some("first")),
+            ("clipping", 1, Some("second")),
+            ("clipping", 2, Some("third")),
+            ("silence", 3, Some("fourth")),
+            ("cutoff", 4, Some("fifth")),
+        ] {
+            candidates.consider(kind, attempt, qwen_reference_take(digest));
+        }
+        let (rank, attempt, take) = candidates.best.unwrap();
+        assert_eq!((rank, attempt), (1, 1));
+        assert_eq!(take.reference_digest.as_deref(), Some("second"));
     }
 
     #[test]
