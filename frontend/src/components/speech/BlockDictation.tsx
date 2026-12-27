@@ -85,10 +85,18 @@ function Proposal({ pid, blocks, selected, edit, locate, flushStrict, isCurrent,
   const valid = sameBlocks && matchesTarget(target, pid, block, committed);
   const running = phase === "starting" || phase === "recording" || phase === "finishing";
   const manual = interrupted || !valid;
+  const retrySave = committed !== null && !saved && replaceSelection(target, phrase) === committed;
   const [ready, setReady] = useState(false);
 
   useLayoutEffect(() => {
-    if (phase === "setup" || !restoreFocus.current) return;
+    if (!restoreFocus.current) return;
+    const active = document.activeElement;
+    if (manual && (!active || active === document.body ||
+        (dialog.current?.contains(active) && active.matches(":disabled")))) {
+      (result.current ?? language.current)?.focus();
+      return;
+    }
+    if (phase === "setup" || (manual && !interrupted && !applying)) return;
     if (phase === "cancelling" || applying || phase === "finishing") {
       if (interrupted && dialog.current?.contains(document.activeElement) && phase === "finishing") return;
       result.current?.focus();
@@ -97,7 +105,7 @@ function Proposal({ pid, blocks, selected, edit, locate, flushStrict, isCurrent,
     if (interrupted) return;
     if (phase === "recording") finishButton.current?.focus();
     else result.current?.focus();
-  }, [phase, interrupted, applying]);
+  }, [phase, interrupted, applying, manual]);
   const button = "rounded-md border border-[var(--color-border)] px-3 py-2 hover:border-[var(--color-accent)] disabled:opacity-40";
   const field = "block w-full rounded-md border border-[var(--color-border)] bg-[var(--color-surface-2)] p-2";
 
@@ -116,10 +124,25 @@ function Proposal({ pid, blocks, selected, edit, locate, flushStrict, isCurrent,
       setDialogActive(false);
       invalidateTarget();
     };
+    let resumeDialog = false;
+    const suspend = () => {
+      resumeDialog ||= restoreFocus.current;
+      leave();
+    };
+    const resume = () => {
+      if (!resumeDialog || document.hidden) return;
+      resumeDialog = false;
+      const active = document.activeElement;
+      if (active && active !== document.body && !dialog.current?.contains(active)) return;
+      restoreFocus.current = true;
+      setDialogActive(true);
+      (result.current ?? language.current)?.focus();
+    };
     const outside = (event: Event) => {
       const node = event.target;
       if (!(node instanceof Node)) return;
       const inside = !!dialog.current?.contains(node);
+      if (!inside) resumeDialog = false;
       restoreFocus.current = inside;
       setDialogActive(inside);
       if (inside || target.row.contains(node) || target.panel.current?.contains(node)) return;
@@ -138,12 +161,13 @@ function Proposal({ pid, blocks, selected, edit, locate, flushStrict, isCurrent,
       invalidateTarget();
     });
     observer.observe(document.body, { childList: true, subtree: true });
-    const hidden = () => { if (document.hidden) leave(); };
+    const visibilityChanged = () => { if (document.hidden) suspend(); else resume(); };
     const cancel = () => stop.current?.("cancel");
     const selectionChanged = () => { if (!selectionIsExpected()) invalidateTarget(); };
-    window.addEventListener("blur", leave);
+    window.addEventListener("blur", suspend);
+    window.addEventListener("focus", resume);
     window.addEventListener("pagehide", cancel);
-    document.addEventListener("visibilitychange", hidden);
+    document.addEventListener("visibilitychange", visibilityChanged);
     document.addEventListener("focusin", outside);
     document.addEventListener("pointerdown", outside, true);
     target.area.addEventListener("input", leave);
@@ -152,9 +176,10 @@ function Proposal({ pid, blocks, selected, edit, locate, flushStrict, isCurrent,
     return () => {
       pending.current = false;
       observer.disconnect();
-      window.removeEventListener("blur", leave);
+      window.removeEventListener("blur", suspend);
+      window.removeEventListener("focus", resume);
       window.removeEventListener("pagehide", cancel);
-      document.removeEventListener("visibilitychange", hidden);
+      document.removeEventListener("visibilitychange", visibilityChanged);
       document.removeEventListener("focusin", outside);
       document.removeEventListener("pointerdown", outside, true);
       target.area.removeEventListener("input", leave);
@@ -184,15 +209,31 @@ function Proposal({ pid, blocks, selected, edit, locate, flushStrict, isCurrent,
   };
   useEscapeLayer(close, dialogActive);
 
+  const matchesEdit = (candidate: Block | undefined) =>
+    matchesTarget(target, pid, candidate, committed) && (committed === null ||
+      (candidate?.text === committed && target.area.value === textareaText(committed)));
+
   const apply = async () => {
-    if (pending.current || manual || !phrase.trim() || !matchesTarget(target, pid, block)) return;
+    if (pending.current || manual || saved || !phrase.trim()) return;
+    if (!matchesEdit(block)) {
+      setInterrupted(true);
+      return;
+    }
+    if (committed === null && phrase === target.selected) {
+      close();
+      return;
+    }
     pending.current = true;
     setApplying(true);
     setError("");
     try {
       // Render the flushed snapshot before checking its identity against the writer.
       await flushStrict();
-      setReady(true);
+      if (retrySave) {
+        if (pending.current) setSaved(true);
+        pending.current = false;
+        setApplying(false);
+      } else setReady(true);
     } catch (cause) {
       setError(errorText(cause));
       pending.current = false;
@@ -205,7 +246,7 @@ function Proposal({ pid, blocks, selected, edit, locate, flushStrict, isCurrent,
     try {
       if (!pending.current || manual) return;
       // edit pushes history before invoking the callback. Check the writer's published identity first.
-      if (!isCurrent() || !matchesTarget(target, pid, block)) {
+      if (!isCurrent() || !matchesEdit(block)) {
         setInterrupted(true);
         return;
       }
@@ -214,7 +255,7 @@ function Proposal({ pid, blocks, selected, edit, locate, flushStrict, isCurrent,
       edit(project => {
         const at = locate(project, target.id);
         const actual = at && project.chapters[at[0]].blocks[at[1]];
-        if (actual && matchesTarget(target, pid, actual)) {
+        if (actual && matchesEdit(actual)) {
           actual.text = replacement;
           applied = true;
         }
@@ -305,8 +346,8 @@ function Proposal({ pid, blocks, selected, edit, locate, flushStrict, isCurrent,
           });
         }}>{t("idea15.start")}</button>}
       {phase === "recording" && <button ref={finishButton} type="button" className={button} onClick={() => stop.current?.("finish")}>{t("idea15.finish")}</button>}
-      {phase === "review" && <button type="button" {...PERSON_ONLY} className={button} disabled={applying || committed !== null || manual || !phrase.trim()}
-        onClick={event => { if (byPerson(event)) void apply(); }}>{t("idea15.apply")}</button>}
+      {phase === "review" && <button type="button" {...PERSON_ONLY} className={button} disabled={applying || saved || manual || !phrase.trim()}
+        onClick={event => { if (byPerson(event)) void apply(); }}>{retrySave && !applying ? t("idea15.retrySave") : t("idea15.apply")}</button>}
       <button type="button" className={button} disabled={phase === "cancelling"} onClick={close}>
         {running ? t("idea15.cancel") : t("a11y.close")}
       </button>

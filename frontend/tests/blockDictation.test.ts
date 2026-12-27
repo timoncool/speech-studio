@@ -172,6 +172,21 @@ it("renews promptly after a slow draft and clears the old idle deadline", async 
   expect(ui.calls.at(-1)?.op).toBe("finish");
 });
 
+it("keeps undo and redo intact when confirming the original words", async () => {
+  const ui = await editor();
+  await ui.begin();
+  ui.network.mockResolvedValueOnce(reply({ text: "cat", final: true }));
+  await ui.click("finish");
+  expect(ui.result().value).toBe("cat");
+  await ui.click("apply");
+  expect(ui.container.querySelector("dialog")).toBeNull();
+  expect(ui.flushStrict).not.toHaveBeenCalled();
+  expect(ui.edit).not.toHaveBeenCalled();
+  expect(ui.history.undo).toHaveLength(0);
+  expect(ui.history.redo).toHaveLength(1);
+  expect(ui.writer.chapters[0].blocks[0].text).toBe(ui.original.text);
+});
+
 it("checks the writer's merged text even before React renders it", async () => {
   const ui = await editor();
   await ui.begin();
@@ -237,6 +252,58 @@ it.each([false, true])("distinguishes the committed replacement from external ch
     expect(ui.button("apply").disabled).toBe(true);
   }
   else expect(document.activeElement).toBe(ui.input);
+});
+
+it("retries the failed final save without editing twice or adding history", async () => {
+  const ui = await editor();
+  await ui.begin();
+  await ui.click("finish");
+  ui.flushStrict.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("offline"));
+  await ui.click("apply");
+  expect(ui.container.textContent).toContain("offline");
+  expect(ui.result().value).toBe("мой codec");
+  expect(ui.button("retrySave").disabled).toBe(false);
+  await ui.click("retrySave");
+  expect(ui.flushStrict).toHaveBeenCalledTimes(3);
+  expect(ui.edit).toHaveBeenCalledTimes(1);
+  expect(ui.history.undo).toHaveLength(1);
+  expect(ui.container.querySelector("dialog")).toBeNull();
+});
+
+it("replaces the unsaved correction rather than inserting a revised phrase twice", async () => {
+  const ui = await editor();
+  await ui.begin();
+  await ui.click("finish");
+  ui.flushStrict.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("offline"));
+  await ui.click("apply");
+  await act(async () => {
+    const field = ui.result();
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "revised");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await ui.click("apply");
+  expect(ui.writer.chapters[0].blocks[0].text).toBe(ui.original.text.replace("cat", "revised"));
+  expect(ui.container.querySelector("dialog")).toBeNull();
+});
+
+it.each(["virtualized", "changed"])("protects Delete when focused Apply is disabled: %s", async reason => {
+  const ui = await editor();
+  await ui.begin();
+  await ui.click("finish");
+  await act(async () => ui.button("apply").focus());
+  expect(document.activeElement).toBe(ui.button("apply"));
+  await ui.rerender(reason === "virtualized" ? ui.render(ui.original, false) :
+    ui.render({ ...ui.original, text: "changed" }));
+  expect(ui.button("apply").disabled).toBe(true);
+  expect(document.activeElement).toBe(ui.result());
+  const shortcut = vi.fn();
+  window.addEventListener("keydown", shortcut);
+  try {
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
+    expect(shortcut).not.toHaveBeenCalled();
+  } finally {
+    window.removeEventListener("keydown", shortcut);
+  }
 });
 
 it("retains the dictated result when undo restores the source during the final save", async () => {
@@ -468,6 +535,30 @@ it("keeps Escape active after refocusing a virtualized proposal through later mu
     ui.result().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   });
   expect(ui.container.querySelector("dialog")).toBeNull();
+});
+
+it("protects Delete and restores Escape on window return after Finish loses focus", async () => {
+  const ui = await editor();
+  await ui.begin();
+  expect(document.activeElement).toBe(ui.button("finish"));
+  await act(async () => { window.dispatchEvent(new Event("blur")); });
+  expect(ui.calls.map(call => call.op)).toEqual(["start", "finish"]);
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  expect(document.activeElement).toBe(ui.result());
+  expect(ui.button("apply").disabled).toBe(true);
+  const shortcut = vi.fn();
+  window.addEventListener("keydown", shortcut);
+  try {
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
+    expect(shortcut).not.toHaveBeenCalled();
+    await act(async () => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(ui.container.querySelector("dialog")).toBeNull();
+    expect(document.activeElement).not.toBe(ui.input);
+  } finally {
+    window.removeEventListener("keydown", shortcut);
+  }
 });
 
 it("stops on focus loss and retains the last draft when finish fails", async () => {

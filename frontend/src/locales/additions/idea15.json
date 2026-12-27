@@ -1,6 +1,7 @@
 {
   "en": {
     "idea15": {
+      "retrySave": "Retry saving",
       "cancel_timeout": "No response to cancellation. Check that the microphone has stopped.",
       "cancelling": "Cancelling recording…",
       "invalid_dictation": "Check language and names. Use letters, spaces, hyphens or apostrophes in names.",
@@ -28,6 +29,7 @@
   },
   "ru": {
     "idea15": {
+      "retrySave": "Повторить сохранение",
       "cancel_timeout": "Нет ответа на запрос отмены. Проверьте, выключился ли микрофон.",
       "cancelling": "Отменяем запись…",
       "invalid_dictation": "Проверьте язык и имена. В именах допустимы буквы, пробелы, дефисы и апострофы.",
@@ -55,6 +57,7 @@
   },
   "zh": {
     "idea15": {
+      "retrySave": "重新保存",
       "cancel_timeout": "取消请求未收到响应。请确认麦克风已停止录音。",
       "cancelling": "正在取消录音…",
       "invalid_dictation": "请检查语言和人名。人名只能包含字母、空格、连字符或撇号。",
@@ -82,6 +85,7 @@
   },
   "es": {
     "idea15": {
+      "retrySave": "Reintentar guardar",
       "cancel_timeout": "La cancelación no recibió respuesta. Comprueba que el micrófono haya dejado de grabar.",
       "cancelling": "Cancelando la grabación…",
       "invalid_dictation": "Revisa el idioma y los nombres. Usa letras, espacios, guiones o apóstrofos en los nombres.",
@@ -109,6 +113,7 @@
   },
   "pt": {
     "idea15": {
+      "retrySave": "Tentar salvar novamente",
       "cancel_timeout": "Não houve resposta ao cancelamento. Verifique se o microfone parou de gravar.",
       "cancelling": "Cancelando a gravação…",
       "invalid_dictation": "Confira o idioma e os nomes. Use letras, espaços, hífens ou apóstrofos nos nomes.",
@@ -136,6 +141,7 @@
   },
   "fr": {
     "idea15": {
+      "retrySave": "Réessayer d’enregistrer",
       "cancel_timeout": "Aucune réponse à la demande d’annulation. Vérifiez que le micro a cessé d’enregistrer.",
       "cancelling": "Annulation de l’enregistrement…",
       "invalid_dictation": "Vérifiez la langue et les noms. Utilisez des lettres, espaces, traits d’union ou apostrophes dans les noms.",
