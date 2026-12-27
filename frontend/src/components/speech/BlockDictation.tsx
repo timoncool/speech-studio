@@ -45,6 +45,10 @@ type Editor = {
   locate: (project: SpeechProject, id: string) => [number, number] | null;
   flushStrict: () => Promise<void>;
   isCurrent: () => boolean;
+  undo: () => void;
+  canUndo: boolean;
+  subscribe: (listener: () => void) => () => void;
+  editorBack: RefObject<HTMLButtonElement | null>;
 };
 
 export default function BlockDictation({ children, ...editor }: Editor & { children?: ReactNode }) {
@@ -57,7 +61,7 @@ export default function BlockDictation({ children, ...editor }: Editor & { child
 
 type Phase = "setup" | "starting" | "recording" | "finishing" | "review" | "cancelling" | "cancelled" | "failed";
 
-function Proposal({ pid, blocks, selected, edit, locate, flushStrict, isCurrent, target, dismiss }: Editor & { target: Target; dismiss: () => void }) {
+function Proposal({ pid, blocks, selected, edit, locate, flushStrict, isCurrent, undo, canUndo, subscribe, editorBack, target, dismiss }: Editor & { target: Target; dismiss: () => void }) {
   const { t } = useTranslation();
   const [lang, setLang] = useState("");
   const [names, setNames] = useState("");
@@ -74,6 +78,8 @@ function Proposal({ pid, blocks, selected, edit, locate, flushStrict, isCurrent,
   const finishButton = useRef<HTMLButtonElement>(null);
   const result = useRef<HTMLTextAreaElement>(null);
   const pending = useRef(false);
+  const localEdit = useRef<Block | null>(null);
+  const unwatch = useRef<(() => void) | null>(null);
   const edited = useRef(false);
   const [applying, setApplying] = useState(false);
   const [committed, setCommitted] = useState<string | null>(null);
@@ -175,6 +181,7 @@ function Proposal({ pid, blocks, selected, edit, locate, flushStrict, isCurrent,
     target.area.addEventListener("selectionchange", selectionChanged);
     return () => {
       pending.current = false;
+      unwatch.current?.();
       observer.disconnect();
       window.removeEventListener("blur", suspend);
       window.removeEventListener("focus", resume);
@@ -204,14 +211,24 @@ function Proposal({ pid, blocks, selected, edit, locate, flushStrict, isCurrent,
       return;
     }
     pending.current = false;
+    const active = document.activeElement;
+    const ownsFocus = dialog.current?.contains(active) || active === document.body;
     dismiss();
+    if (!ownsFocus) return;
     if (!abandoned.current && restoreFocus.current && target.area.isConnected) target.area.focus();
+    else editorBack.current?.focus({ preventScroll: true });
   };
   useEscapeLayer(close, dialogActive);
 
   const matchesEdit = (candidate: Block | undefined) =>
     matchesTarget(target, pid, candidate, committed) && (committed === null ||
       (candidate?.text === committed && target.area.value === textareaText(committed)));
+
+  const watchFailedEdit = () => {
+    if (!pending.current || !localEdit.current) return;
+    unwatch.current?.();
+    unwatch.current = subscribe(() => { localEdit.current = null; });
+  };
 
   const apply = async () => {
     if (pending.current || manual || saved || !phrase.trim()) return;
@@ -226,6 +243,11 @@ function Proposal({ pid, blocks, selected, edit, locate, flushStrict, isCurrent,
     pending.current = true;
     setApplying(true);
     setError("");
+    if (committed !== null && !retrySave) {
+      setReady(true);
+      return;
+    }
+    unwatch.current?.();
     try {
       // Render the flushed snapshot before checking its identity against the writer.
       await flushStrict();
@@ -235,6 +257,7 @@ function Proposal({ pid, blocks, selected, edit, locate, flushStrict, isCurrent,
         setApplying(false);
       } else setReady(true);
     } catch (cause) {
+      watchFailedEdit();
       setError(errorText(cause));
       pending.current = false;
       setApplying(false);
@@ -246,17 +269,26 @@ function Proposal({ pid, blocks, selected, edit, locate, flushStrict, isCurrent,
     try {
       if (!pending.current || manual) return;
       // edit pushes history before invoking the callback. Check the writer's published identity first.
-      if (!isCurrent() || !matchesEdit(block)) {
+      const revising = committed !== null;
+      const current = revising ? canUndo && localEdit.current === block : isCurrent();
+      if (!current || !matchesEdit(block)) {
         setInterrupted(true);
         return;
       }
       const replacement = replaceSelection(target, phrase);
-      let applied = false;
-      edit(project => {
+      if (revising) {
+        unwatch.current?.();
+        // Undo queues the PUT in a microtask. Replace the same history entry synchronously before it runs.
+        undo();
+      }
+      localEdit.current = null;
+      let applied = replacement === target.text;
+      if (!applied) edit(project => {
         const at = locate(project, target.id);
         const actual = at && project.chapters[at[0]].blocks[at[1]];
-        if (actual && matchesEdit(actual)) {
+        if (actual && actual.text === target.text && matchesTarget(target, pid, actual, committed)) {
           actual.text = replacement;
+          localEdit.current = actual;
           applied = true;
         }
         return project;
@@ -269,6 +301,7 @@ function Proposal({ pid, blocks, selected, edit, locate, flushStrict, isCurrent,
       await flushStrict();
       if (pending.current) setSaved(true);
     } catch (cause) {
+      watchFailedEdit();
       setError(errorText(cause));
     } finally {
       pending.current = false;

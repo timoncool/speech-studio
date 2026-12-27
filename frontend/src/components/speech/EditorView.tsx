@@ -28,6 +28,7 @@ import Transport from "./Transport";
 import RecastDialog from "./RecastDialog";
 import BlockRow, { ChapterVoicePicker } from "./BlockRow";
 import BlockDictation from "./BlockDictation";
+import { createRef } from "react";
 import LazyBlock from "./LazyBlock";
 import { LAZY_FROM } from "./blockRows";
 import VoicePicker from "./VoicePicker";
@@ -54,6 +55,7 @@ const blockCollision: CollisionDetection = (args) => {
 };
 
 export function renderEditor(model: EditorModel) {
+  const editorBack = createRef<HTMLButtonElement>();
   const {
     pid, onBack, leaveProject, t, i18n, project, error, saving, edit, undo, redo, canUndo, canRedo, afterSave, flushStrict, reload, replace,
     blockList, locate, blocks, blockIndex, counts, stateOf, engines, simple, keys, pushActivity,
@@ -104,10 +106,12 @@ export function renderEditor(model: EditorModel) {
   const bar = "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] font-medium hover:border-[var(--color-accent)] disabled:opacity-40 transition-colors";
   return (
     <BlockDictation key={pid} pid={pid} blocks={blocks} selected={selected} edit={edit} locate={locate} flushStrict={flushStrict}
-      isCurrent={model.isDiagnosticCurrent}>
+      isCurrent={model.isDiagnosticCurrent} undo={undo} canUndo={canUndo}
+      subscribe={model.diagnosticActivity.subscribe} editorBack={editorBack}>
     <main className="flex-1 min-h-0 flex flex-col" data-mcp-page={`Speech: ${project.name}`}>
       <div className="flex flex-wrap lg:flex-nowrap items-center gap-x-2 gap-y-2 px-3 md:px-5 py-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)]/60">
-        <button onClick={leaveProject} className="grid place-items-center w-9 h-9 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("speech.allProjects"))}><ArrowLeft size={16} /></button>
+        <button ref={editorBack} onClick={leaveProject} onKeyDown={event => { if (event.key === "Delete") event.stopPropagation(); }}
+          className="grid place-items-center w-9 h-9 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("speech.allProjects"))}><ArrowLeft size={16} /></button>
         <input value={project.name} onChange={(e) => edit((p) => ({ ...p, name: e.target.value }))} aria-label={t("speech.name")}
           className="min-w-0 flex-1 md:flex-initial md:w-56 xl:w-72 lg:min-w-24 bg-transparent text-[15px] font-semibold focus:outline-none rounded px-1 focus:bg-[var(--color-surface-2)]" />
         <span className="hidden sm:inline lg:hidden xl:inline shrink-0 whitespace-nowrap text-[11px] text-[var(--color-muted)] tabnum">{t("speech.readyOf", { ready: counts.ready ?? 0, total: blocks.length - (counts.skipped ?? 0) })}{saving ? ` · ${t("speech.saving")}` : ""}</span>

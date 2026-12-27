@@ -28,13 +28,25 @@ async function editor(start = 5, end = 8) {
   vi.useFakeTimers();
   const area = createRef<HTMLTextAreaElement>();
   const panel = createRef<HTMLDivElement>();
+  const editorBack = createRef<HTMLButtonElement>();
   const original = block("a", "Я\r\n\u{1f600} cat здесь");
   const writer = project([original]);
   const history = { undo: [] as SpeechProject[], redo: [project([original])] };
+  const listeners = new Set<() => void>();
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
+  };
+  const undo = vi.fn(() => {
+    history.redo.push(structuredClone(writer));
+    Object.assign(writer.chapters[0].blocks[0], history.undo.pop()!.chapters[0].blocks[0]);
+    listeners.forEach(listener => listener());
+  });
   const edit = vi.fn((change: (snapshot: SpeechProject) => SpeechProject) => {
     history.undo.push(structuredClone(writer));
     history.redo.length = 0;
     change(writer);
+    listeners.forEach(listener => listener());
     if (area.current) area.current.value = writer.chapters[0].blocks[0].text.replace(/\r\n/g, "\n");
   });
   const isCurrent = vi.fn(() => true);
@@ -58,7 +70,9 @@ async function editor(start = 5, end = 8) {
   });
   vi.stubGlobal("fetch", network);
   const render = (current = writer.chapters[0].blocks[0], visible = true, pid = "p", selected = ["a"]) =>
-    h(BlockDictation, { key: pid, pid, blocks: [current, block("b", "other")], selected, flushStrict, edit, locate, isCurrent },
+    h(BlockDictation, { key: pid, pid, blocks: [current, block("b", "other")], selected, flushStrict, edit, locate, isCurrent,
+      undo, canUndo: true, subscribe, editorBack },
+      h("button", { ref: editorBack, id: "back" }),
       visible && h("li", null,
         h("textarea", { ref: area, defaultValue: current.text }),
         h(DictateButton, { pid, block: current, area, panel })),
@@ -276,6 +290,8 @@ it("replaces the unsaved correction rather than inserting a revised phrase twice
   await ui.click("finish");
   ui.flushStrict.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("offline"));
   await ui.click("apply");
+  const writes: string[] = [];
+  ui.flushStrict.mockImplementation(async () => { writes.push(ui.writer.chapters[0].blocks[0].text); });
   await act(async () => {
     const field = ui.result();
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "revised");
@@ -283,7 +299,33 @@ it("replaces the unsaved correction rather than inserting a revised phrase twice
   });
   await ui.click("apply");
   expect(ui.writer.chapters[0].blocks[0].text).toBe(ui.original.text.replace("cat", "revised"));
+  expect(writes).toEqual([ui.original.text.replace("cat", "revised")]);
+  expect(ui.history.undo).toHaveLength(1);
+  expect(ui.history.undo[0].chapters[0].blocks[0].text).toBe(ui.original.text);
   expect(ui.container.querySelector("dialog")).toBeNull();
+});
+
+it("does not undo a newer writer edit when revising a failed correction", async () => {
+  const ui = await editor();
+  await ui.begin();
+  await ui.click("finish");
+  ui.flushStrict.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("offline"));
+  await ui.click("apply");
+  ui.edit(snapshot => {
+    snapshot.name = "new title";
+    return snapshot;
+  });
+  await act(async () => {
+    const field = ui.result();
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "revised");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await ui.click("apply");
+  expect(ui.result().value).toBe("revised");
+  expect(ui.button("apply").disabled).toBe(true);
+  expect(ui.writer.name).toBe("new title");
+  expect(ui.history.undo).toHaveLength(2);
+  expect(ui.flushStrict).toHaveBeenCalledTimes(2);
 });
 
 it.each(["virtualized", "changed"])("protects Delete when focused Apply is disabled: %s", async reason => {
@@ -335,6 +377,7 @@ it("does not return focus to the abandoned row when closing a retained proposal"
   });
   expect(ui.container.querySelector("dialog")).toBeNull();
   expect(document.activeElement).not.toBe(ui.input);
+  expect(document.activeElement).toBe(ui.container.querySelector("#back"));
 });
 
 it.each(["cancel", "apply"])("keeps Delete inside the dialog while %s is pending", async operation => {
@@ -535,6 +578,7 @@ it("keeps Escape active after refocusing a virtualized proposal through later mu
     ui.result().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   });
   expect(ui.container.querySelector("dialog")).toBeNull();
+  expect(document.activeElement).toBe(ui.container.querySelector("#back"));
 });
 
 it("protects Delete and restores Escape on window return after Finish loses focus", async () => {
@@ -556,6 +600,7 @@ it("protects Delete and restores Escape on window return after Finish loses focu
     });
     expect(ui.container.querySelector("dialog")).toBeNull();
     expect(document.activeElement).not.toBe(ui.input);
+    expect(document.activeElement).toBe(ui.container.querySelector("#back"));
   } finally {
     window.removeEventListener("keydown", shortcut);
   }
