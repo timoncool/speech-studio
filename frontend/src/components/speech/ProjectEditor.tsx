@@ -160,7 +160,7 @@ function useEditorModel(pid: string, onBack: () => void) {
   // the character's variants (angry, whispering) a block can speak with, from the voice it gets from its speaker
   const variantsFor = (b: Block): { base: string; inherited: string | null; list: { name: string; variant: string }[] } | null => {
     if (!project) return null;
-    const inherited = (project.settings.one_voice ? null : project.cast[b.speaker]) || project.settings.voice || null;
+    const inherited = voiceOf(project, { ...b, voice: null });
     const own = voiceOf(project, b);
     if (!own) return null;
     const base = library?.voices.find((v) => v.name === own)?.card.variant_of || own;
