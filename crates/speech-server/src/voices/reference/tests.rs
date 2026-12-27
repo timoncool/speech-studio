@@ -372,3 +372,24 @@ fn cjk_reference_uses_native_pcm_grid_and_keeps_earlier_candidate() {
         assert!(duration >= word.end - word.start && duration <= 12.0);
     }
 }
+
+#[test]
+fn cjk_reference_survives_high_rate_output_resampling() {
+    for rate in [88_200, 96_000, 192_000] {
+        let (dir, _) = voice(15.0, rate, 1);
+        let words = [
+            Word { word: "\u{7532}\u{3002}".into(), start: 0.2 + 6.0 / f64::from(rate), end: 9.0 },
+            Word { word: "\u{4e59}\u{3002}".into(), start: 9.0, end: 14.0 },
+        ];
+        library::write_words(dir.path(), NAME, &words).unwrap();
+        library::write_transcript(dir.path(), NAME, "\u{7532}\u{3002}\u{4e59}\u{3002}").unwrap();
+        library::write_card(dir.path(), NAME, &library::VoiceCard { rotate: true, ..Default::default() }).unwrap();
+        let picks: Vec<_> = (1..=2).map(|turn| prepare_reference(dir.path(), NAME, 12.0, turn).unwrap()).collect();
+        for word in &words {
+            let (wav, _) = picks.iter().find(|(_, text)| text.as_deref() == Some(word.word.as_str())).unwrap();
+            let reader = hound::WavReader::open(wav).unwrap();
+            assert_eq!(reader.spec().sample_rate, 48_000);
+            assert!(f64::from(reader.duration()) / 48_000.0 >= word.end - word.start);
+        }
+    }
+}
