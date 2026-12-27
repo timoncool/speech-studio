@@ -1,49 +1,83 @@
 struct PreparedKey {
-    dictionary: std::sync::Arc<crate::text::pron_dict::Compiled>,
+    dictionary: u64,
+    candidates: Option<blake3::Hash>,
+    drama_output: Option<blake3::Hash>,
     current: String,
     fingerprint: String,
-    projection: std::cell::OnceCell<String>,
+    projection: std::sync::OnceLock<(String, Option<blake3::Hash>)>,
+    drama_silent: bool,
 }
 
-type BlockKeys = std::collections::HashMap<String, (String, PreparedKey)>;
+type SharedPreparation = std::sync::Arc<(String, PreparedKey)>;
+type BlockKeys = std::collections::HashMap<String, SharedPreparation>;
+type IndexedPreparations = std::collections::HashMap<String, (u64, SharedPreparation)>;
 
 struct KeyBatch<'a> {
+    generation: u64,
+    normalization: String,
+    indexed_preparations: Option<std::sync::Arc<IndexedPreparations>>,
     paths: &'a SpeechPaths,
     project: &'a SpeechProject,
     compiled: std::sync::Arc<crate::text::pron_dict::Compiled>,
+    legacy_projections: std::cell::RefCell<std::collections::HashMap<LegacyProjection, std::sync::Arc<str>>>,
+    candidate_hashes: std::collections::HashMap<usize, blake3::Hash>,
     sources: std::collections::HashMap<&'a str, (&'a Block, &'a Take)>,
     stress_model: std::cell::OnceCell<Option<String>>,
     limit: f64,
     tags: BTreeMap<(String, Option<String>), preparation::VoiceTag>,
     engines: BTreeMap<String, String>,
     providers: BTreeMap<String, Result<CloudVoice, String>>,
-    dictionary_changed: bool,
 }
 
 impl<'a> KeyBatch<'a> {
     fn new(paths: &'a SpeechPaths, project: &'a SpeechProject) -> Result<Self, String> {
+        let mut batch = Self::without_sources(paths, project)?;
+        batch.index_sources();
+        Ok(batch)
+    }
+
+    fn index_sources(&mut self) {
+        #[cfg(test)]
+        batch_tests::QC_CONTINUATION_BUILDS.set(batch_tests::QC_CONTINUATION_BUILDS.get() + 1);
+        self.sources = sp::continuation_index(self.project);
+    }
+
+    fn without_sources(paths: &'a SpeechPaths, project: &'a SpeechProject) -> Result<Self, String> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        // Admission precedes both the dictionary read and the whole-book continuation walk.
+        static ADMISSION: AtomicU64 = AtomicU64::new(1);
+        let generation = ADMISSION.fetch_add(1, Ordering::Relaxed);
         let compiled = crate::text::pron_dict::compiled_with_global(&paths.repo_root, &project.dictionary)?;
         Ok(Self {
+            generation,
+            normalization: String::new(),
+            indexed_preparations: None,
             paths,
             project,
             compiled,
-            sources: sp::continuation_index(project),
+            legacy_projections: Default::default(),
+            candidate_hashes: Default::default(),
+            sources: Default::default(),
             stress_model: std::cell::OnceCell::new(),
             limit: ref_limit(&paths.models_root),
             tags: BTreeMap::new(),
             engines: BTreeMap::new(),
             providers: BTreeMap::new(),
-            dictionary_changed: false,
         })
     }
 
-    fn key(&mut self, b: &Block, cache: Option<(&mut BlockKeys, &mut BlockKeys)>) -> String {
+    fn key(&mut self, b: &Block, cache: Option<(&BlockKeys, &mut BlockKeys)>) -> String {
+        let active = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n));
+        self.key_with_active(b, active, cache).0
+    }
+
+    fn key_with_active(&mut self, b: &Block, active: Option<&Take>, cache: Option<(&BlockKeys, &mut BlockKeys)>) -> (String, bool) {
         let (p, project) = (self.paths, self.project);
         let own = project.engine_of(b);
         let cloud = crate::engines::is_cloud(own);
         let voice = if cloud {
             let Ok(provider) = self.providers.entry(own.into()).or_insert_with(|| CloudVoice::resolve(p, project, own)) else {
-                return invalid_key(b);
+                return (invalid_key(b), false);
             };
             self.engines.entry(own.into()).or_insert_with(|| provider.tag(project, own));
             provider.voice.clone()
@@ -84,7 +118,35 @@ impl<'a> KeyBatch<'a> {
         };
         let indexed = |prep: &str| sp::indexed_key(project, b, &tag.current, engine, self.limit, prep, source);
         let adapter = adapter_revision(own);
-        let compute = || {
+        let caching = cache.is_some();
+        let dictionary = self.compiled.content_key();
+        let lang = std::cell::OnceCell::new();
+        let scope = || crate::text::pron_dict::Scope {
+            engine: own,
+            lang: lang.get_or_init(|| crate::text::prep::block_lang(&b.text, opts.lang)).as_str(),
+            voice: voice.as_deref(),
+        };
+        // Keep ordered, scoped evidence, not a strong reference to each historical compilation.
+        let mut candidate_key = || {
+            let mut hash = None;
+            for i in self.compiled.candidates(&b.text) {
+                let entry = &self.compiled.slots[i].entry;
+                if entry.applies(&scope()) {
+                    // Rules without an index word can be candidates for every block in a chapter.
+                    let digest = self.candidate_hashes.entry(i).or_insert_with(|| {
+                        blake3::hash(&serde_json::to_vec(entry).expect("serializable dictionary entry"))
+                    });
+                    hash.get_or_insert_with(blake3::Hasher::new).update(digest.as_bytes());
+                }
+            }
+            hash.map(|h| h.finalize())
+        };
+        let dictionary_output = || {
+            let text = speech_text::ssml::to_markup(&b.text).0;
+            let applied = crate::text::pron_dict::apply_compiled(&text, &self.compiled, &scope(), false);
+            (!applied.hits.is_empty()).then(|| blake3::hash(applied.text.as_bytes()))
+        };
+        let compute = |candidates| {
             #[cfg(test)]
             batch_tests::COMPUTATIONS.set(batch_tests::COMPUTATIONS.get() + 1);
             let mut prep = preparation::fingerprint_compiled(&b.text, &opts, model, &self.compiled);
@@ -92,19 +154,40 @@ impl<'a> KeyBatch<'a> {
                 prep.push('|');
                 prep.push_str(adapter);
             }
-            if own == crate::engines::models::DRAMA_TTS && drama_speech_changed(&b.text, &opts, &self.compiled) {
-                prep.push_str("|drama3-spoken-parentheses");
+            let mut output = None;
+            let drama = (own == crate::engines::models::DRAMA_TTS).then(|| {
+                let draft = drama_draft(&b.text, &opts.rules(), &self.compiled);
+                let normalized = draft.prepared.steps.iter().any(|step| step.layer == "normalizer");
+                if caching && draft.prepared.steps.iter().any(|step| step.layer == "dictionary") {
+                    // Compare the dictionary layer before normalization, including newly exposed free segments.
+                    output = if normalized { dictionary_output() } else { Some(blake3::hash(draft.prepared.text.as_bytes())) };
+                }
+                let spoken = draft.finish(stx::adapter(own)).engine_text;
+                if drama_speech_changed(&spoken, normalized, &b.text, &opts, &self.compiled) {
+                    prep.push_str("|drama3-spoken-parentheses");
+                }
+                spoken
+            });
+            let current = indexed(&prep);
+            let projection = std::sync::OnceLock::new();
+            if let Some(spoken) = &drama {
+                if active.is_some_and(|take| take.key != current && take.key.len() == 20 && take.spoken_text.is_some()) {
+                    projection.get_or_init(|| (request_words(spoken), output));
+                }
             }
             PreparedKey {
-                dictionary: self.compiled.clone(),
-                current: indexed(&prep),
+                dictionary,
+                candidates,
+                drama_output: output,
+                current,
                 fingerprint: prep,
-                projection: std::cell::OnceCell::new(),
+                projection,
+                drama_silent: drama.as_deref().is_some_and(sp::says_nothing),
             }
         };
         // Cache preparation, not the compatibility verdict: even a hit must check today's selected take and file time.
         let selected = |prepared: &PreparedKey| {
-            let Some(take) = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n)) else {
+            let Some(take) = active else {
                 return prepared.current.clone();
             };
             if take.key == prepared.current || take.key.len() != 20 {
@@ -117,9 +200,18 @@ impl<'a> KeyBatch<'a> {
                 return prepared.current.clone();
             }
             if let Some(words) = &take.spoken_text {
-                let projected = prepared.projection.get_or_init(|| {
+                let (projected, _) = prepared.projection.get_or_init(|| {
+                    #[cfg(test)]
+                    batch_tests::V1_PROJECTIONS.set(batch_tests::V1_PROJECTIONS.get() + 1);
                     let draft = crate::text::prep::prepare_compiled(&b.text, &opts.rules(), &self.compiled);
-                    projected_words(&draft.prepared.text, &draft.lang, own)
+                    let output = if !caching || !draft.prepared.steps.iter().any(|step| step.layer == "dictionary") {
+                        None
+                    } else if draft.prepared.steps.iter().any(|step| step.layer == "normalizer") {
+                        dictionary_output()
+                    } else {
+                        Some(blake3::hash(draft.prepared.text.as_bytes()))
+                    };
+                    (projected_words(&draft.prepared.text, &draft.lang, own), output)
                 });
                 if words != projected {
                     return prepared.current.clone();
@@ -127,28 +219,51 @@ impl<'a> KeyBatch<'a> {
             }
             legacy
         };
-        let Some((known, stored)) = cache else { return selected(&compute()) };
+        let Some((known, stored)) = cache else {
+            let prepared = compute(None);
+            return (selected(&prepared), prepared.drama_silent);
+        };
         // The base includes the effective reference but trims text; anchored rules see the original whitespace.
         let base = indexed("");
-        let inputs = format!("{base}\u{1f}{own:?}\u{1f}{voice:?}\u{1f}{model:?}\u{1f}{adapter}\u{1f}{}", b.text);
-        if let Some((_, cached)) = known.get(&b.id).filter(|_| self.dictionary_changed) {
-            let before = &cached.dictionary;
-            let lang = crate::text::prep::block_lang(&b.text, opts.lang);
-            let scope = crate::text::pron_dict::Scope { engine: own, lang: &lang, voice: voice.as_deref() };
-            let old = before.candidates(&b.text).into_iter().map(|i| &before.slots[i].entry);
-            let new = self.compiled.candidates(&b.text).into_iter().map(|i| &self.compiled.slots[i].entry);
-            if old.filter(|e| e.applies(&scope)).ne(new.filter(|e| e.applies(&scope))) {
-                known.remove(&b.id);
+        let inputs = format!("{base}\u{1f}{own:?}\u{1f}{voice:?}\u{1f}{model:?}\u{1f}{adapter}\u{1f}{}\u{1f}{}", self.normalization, b.text);
+        let window = known.get(&b.id).filter(|entry| entry.0 == inputs);
+        let bound = self.indexed_preparations.as_ref().and_then(|map| map.get(&b.id))
+            .map(|(_, entry)| entry).filter(|entry| entry.0 == inputs);
+        let prepared = match bound.filter(|entry| entry.1.dictionary == dictionary).or(window).or(bound) {
+            Some(entry) if entry.1.dictionary == dictionary => {
+                stored.insert(b.id.clone(), entry.clone());
+                return (selected(&entry.1), entry.1.drama_silent);
             }
-        }
-        let mut prepared = match known.remove(&b.id) {
-            Some((before, prepared)) if before == inputs => prepared,
-            _ => compute(),
+            Some(entry) => {
+                let cached = &entry.1;
+                let candidates = candidate_key();
+                let check_output = own == crate::engines::models::DRAMA_TTS
+                    && (cached.drama_output.is_some() || b.text.contains(['<', '[']));
+                if candidates != cached.candidates || (check_output && dictionary_output() != cached.drama_output) {
+                    compute(candidates)
+                } else {
+                    // Markup or an earlier substitution can expose rules absent from the raw candidate list.
+                    let projection = std::sync::OnceLock::new();
+                    if let Some((words, output)) = cached.projection.get() {
+                        if own == crate::engines::models::DRAMA_TTS
+                            || (output.is_none() && !b.text.contains(['<', '[']))
+                            || dictionary_output() == *output
+                        {
+                            projection.get_or_init(|| (words.clone(), *output));
+                        }
+                    }
+                    PreparedKey {
+                        dictionary, candidates, drama_output: cached.drama_output,
+                        current: cached.current.clone(), fingerprint: cached.fingerprint.clone(),
+                        projection, drama_silent: cached.drama_silent,
+                    }
+                }
+            }
+            None => compute(candidate_key()),
         };
-        let key = selected(&prepared);
-        prepared.dictionary = self.compiled.clone();
-        stored.insert(b.id.clone(), (inputs, prepared));
-        key
+        let result = (selected(&prepared), prepared.drama_silent);
+        stored.insert(b.id.clone(), std::sync::Arc::new((inputs, prepared)));
+        result
     }
 }
 
@@ -197,7 +312,13 @@ fn legacy_take_matches(project: &SpeechProject, b: &Block, take: &Take, engine: 
         && take.top_p == params.top_p && take.max_tokens == params.max_tokens
 }
 
-fn drama_speech_changed(text: &str, opts: &preparation::Opts, compiled: &crate::text::pron_dict::Compiled) -> bool {
+fn drama_draft(text: &str, rules: &crate::text::prep::Opts, compiled: &crate::text::pron_dict::Compiled) -> crate::text::prep::Draft {
+    #[cfg(test)]
+    batch_tests::DRAMA_DRAFTS.set(batch_tests::DRAMA_DRAFTS.get() + 1);
+    crate::text::prep::prepare_compiled(text, rules, compiled)
+}
+
+fn drama_speech_changed(spoken: &str, normalized: bool, text: &str, opts: &preparation::Opts, compiled: &crate::text::pron_dict::Compiled) -> bool {
     fn parentheticals(text: &str) -> impl Iterator<Item = &str> {
         static PAIRS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
             regex::Regex::new(r"\(([^()（）]+)\)|（([^()（）]+)）").expect("paired Drama parentheses")
@@ -208,10 +329,6 @@ fn drama_speech_changed(text: &str, opts: &preparation::Opts, compiled: &crate::
         })
     }
 
-    let mut rules = opts.rules();
-    let draft = crate::text::prep::prepare_compiled(text, &rules, compiled);
-    let normalized = draft.prepared.steps.iter().any(|step| step.layer == "normalizer");
-    let spoken = draft.finish(speech_engines::prepare::adapter(opts.engine)).engine_text;
     if !spoken.contains(['(', '（']) {
         return false;
     }
@@ -219,13 +336,14 @@ fn drama_speech_changed(text: &str, opts: &preparation::Opts, compiled: &crate::
     // The old rule removed at most 60 characters, but letters introduced by spelling
     // out a number did not turn it into a remark. Compare each surviving pair separately.
     let original = normalized.then(|| {
+        let mut rules = opts.rules();
         rules.normalize = false;
-        crate::text::prep::prepare_compiled(text, &rules, compiled)
+        drama_draft(text, &rules, compiled)
             .finish(speech_engines::prepare::adapter(opts.engine))
             .engine_text
     });
-    let authored = original.as_deref().unwrap_or(&spoken);
-    let mut pairs = parentheticals(&spoken).zip(parentheticals(authored));
+    let authored = original.as_deref().unwrap_or(spoken);
+    let mut pairs = parentheticals(spoken).zip(parentheticals(authored));
     pairs.any(|(now, before)| now.chars().count() <= 60 && before.chars().any(char::is_alphabetic))
 }
 
@@ -247,14 +365,19 @@ fn render_preset(project: &SpeechProject, b: &Block) -> Option<String> {
 }
 
 fn attempt_key(p: &SpeechPaths, project: &SpeechProject, b: &Block) -> Result<(String, Result<Option<tts_host::RenderSnapshot>, String>), String> {
-    let mut batch = KeyBatch::new(p, project)?;
-    let own = project.engine_of(b);
-    let snapshot = tts_host::RenderSnapshot::capture(&p.models_root, own, render_preset(project, b));
-    // A ready or approved block can still be skipped when the weights are offline.
-    if let Ok(Some(selected)) = &snapshot {
-        batch.engines.insert(own.into(), selected.tag());
+    Ok(KeyBatch::new(p, project)?.attempt_key(b))
+}
+
+impl KeyBatch<'_> {
+    fn attempt_key(&mut self, b: &Block) -> (String, Result<Option<tts_host::RenderSnapshot>, String>) {
+        let own = self.project.engine_of(b);
+        let snapshot = tts_host::RenderSnapshot::capture(&self.paths.models_root, own, render_preset(self.project, b));
+        // A ready or approved block can still be skipped when the weights are offline.
+        if let Ok(Some(selected)) = &snapshot {
+            self.engines.insert(own.into(), selected.tag());
+        }
+        (self.key(b, None), snapshot)
     }
-    Ok((batch.key(b, None), snapshot))
 }
 
 fn selected_keys(
@@ -312,16 +435,22 @@ fn adapter_revision(engine: &str) -> &'static str {
     }
 }
 
+#[derive(Default)]
 struct KeyCache {
-    settings: String,
-    entries: String,
-    blocks: BlockKeys,
+    blocks: std::sync::Arc<BlockKeys>,
+    index: Option<std::sync::Arc<CheckIndex>>,
+    window: u64,
+    layout: u64,
+    // A window has neither a revision nor guaranteed coverage. Its input may predate
+    // the indexed snapshot, so retain the last bound Arc for each selected ID.
+    selected: std::sync::Arc<IndexedPreparations>,
 }
 
 /// How many projects keep their keys: the window walks a handful of books in a row.
 const KEYS_CACHE_PROJECTS: usize = 4;
 
 type KeyLru = std::sync::Mutex<Vec<(String, KeyCache)>>;
+static KEY_CACHE: KeyLru = std::sync::Mutex::new(Vec::new());
 
 /// Keeps the answer just read and forgets the one read longest ago. The newest answer must stay: a fifth project that
 /// pushed itself out at once would walk all its blocks on every read again.
@@ -333,36 +462,118 @@ fn remember_keys(cache: &mut Vec<(String, KeyCache)>, id: String, entry: KeyCach
 
 /// Keys for the window: a book of thousands of blocks usually changes a phrase at a time.
 pub fn keys_cached(p: &SpeechPaths, project: &SpeechProject) -> BTreeMap<String, String> {
-    static CACHE: KeyLru = std::sync::Mutex::new(Vec::new());
-    keys_cached_in(p, project, &CACHE)
+    keys_cached_in(p, project, &KEY_CACHE)
 }
 
 fn keys_cached_in(p: &SpeechPaths, project: &SpeechProject, lru: &KeyLru) -> BTreeMap<String, String> {
     let Ok(mut batch) = KeyBatch::new(p, project) else { return invalid_keys(project) };
-    let settings_sig = serde_json::to_string(&(project.settings.normalize, &project.settings.normalize_off))
-        .expect("serializable normalization settings");
-    // There is no pid in a snapshot. Chapter identity separates books created under the same name in one second.
+    with_cached_preparation(&mut batch, lru, false, |batch, known, stored, _| {
+        let mut out = BTreeMap::new();
+        for b in project.blocks() {
+            out.insert(b.id.clone(), batch.key(b, Some((known, stored))));
+        }
+        out
+    })
+}
+
+fn book_identity(paths: &SpeechPaths, project: &SpeechProject) -> String {
+    // The window has no pid. Chapter identity separates books created under the same name in one second.
     let chapter = project.chapters.first().map(|c| &c.id);
-    let id = format!("{:?}", (&p.workspace, &project.kind, project.created, &project.name, &project.key, chapter));
-    let previous = {
-        let mut cache = lru.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        cache.iter().position(|(key, _)| *key == id).map(|at| cache.remove(at))
+    format!("{:?}", (&paths.workspace, &project.kind, project.created, &project.name, &project.key, chapter))
+}
+
+fn with_cached_preparation<'a, T>(
+    batch: &mut KeyBatch<'a>, lru: &KeyLru, selective: bool,
+    read: impl FnOnce(&mut KeyBatch<'a>, &BlockKeys, &mut BlockKeys, &mut Option<std::sync::Arc<CheckIndex>>) -> T,
+) -> T {
+    use std::sync::Arc;
+
+    let id = book_identity(batch.paths, batch.project);
+    let settings = &batch.project.settings;
+    batch.normalization = serde_json::to_string(&(settings.normalize, &settings.normalize_off))
+        .expect("serializable normalization settings");
+    // Readers retain the same immutable book while they compute their own answers outside the LRU lock.
+    let generation = batch.generation;
+    let (known, mut index) = {
+        let cache = lru.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        match cache.iter().find(|(key, _)| *key == id) {
+            Some((_, entry)) => {
+                batch.indexed_preparations = Some(entry.selected.clone());
+                (entry.blocks.clone(), entry.index.clone())
+            }
+            None => (Arc::default(), None),
+        }
     };
-    let previous = previous.filter(|(_, entry)| entry.settings == settings_sig);
-    let entries = batch.compiled.content_key().to_string();
-    batch.dictionary_changed = previous.as_ref().is_some_and(|(_, entry)| entry.entries != entries);
-    let mut known = previous.map(|(_, entry)| entry.blocks).unwrap_or_default();
-    let mut out = BTreeMap::new();
-    let mut stored = BlockKeys::with_capacity(project.blocks().count());
-    for b in project.blocks() {
-        out.insert(b.id.clone(), batch.key(b, Some((&mut known, &mut stored))));
+    let mut stored = BlockKeys::new();
+    let out = read(batch, &known, &mut stored, &mut index);
+    batch.indexed_preparations = None;
+    drop(known);
+    let mut cache = lru.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let current = cache.iter().position(|(key, _)| *key == id);
+    let mut newer_revision = false;
+    if selective {
+        if let (Some(published), Some(incoming)) = (current.and_then(|at| cache[at].1.index.as_ref()), index.as_ref()) {
+            if published.pid == incoming.pid {
+                if published.revision > incoming.revision {
+                    return out;
+                }
+                newer_revision = incoming.revision > published.revision;
+            }
+        }
     }
-    let entry = KeyCache { settings: settings_sig, entries, blocks: stored };
-    // A racing reader can publish its own snapshot. Drop displaced block maps outside the lock and return only ours.
-    let _displaced = {
-        let mut cache = lru.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        remember_keys(&mut cache, id, entry)
-    };
+    let mut entry = current.map(|at| cache.remove(at).1).unwrap_or_default();
+    if selective && (newer_revision || generation > entry.layout) {
+        if let Some(layout) = index {
+            let changed = entry.index.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &layout));
+            if changed {
+                Arc::make_mut(&mut entry.selected).retain(|id, _| layout.by_id.contains_key(id));
+            }
+            if generation > entry.window && (entry.window > entry.layout || changed) {
+                if entry.blocks.keys().any(|id| !layout.by_id.contains_key(id)) {
+                    Arc::make_mut(&mut entry.blocks).retain(|id, _| layout.by_id.contains_key(id));
+                }
+            }
+            entry.layout = entry.layout.max(generation);
+            entry.index = Some(layout);
+        }
+    }
+    if selective || generation > entry.window {
+        if !newer_revision && entry.layout > generation {
+            let layout = entry.index.as_ref().expect("published QC layout");
+            stored.retain(|id, _| layout.by_id.contains_key(id));
+        }
+        if selective {
+            for (id, prepared) in stored {
+                if !newer_revision && entry.selected.get(&id).is_some_and(|(stamp, _)| *stamp > generation) {
+                    continue;
+                }
+                if entry.index.is_some() {
+                    Arc::make_mut(&mut entry.selected).insert(id.clone(), (generation.max(entry.layout), prepared.clone()));
+                }
+                if generation > entry.window && entry.blocks.get(&id).is_none_or(|old| !Arc::ptr_eq(old, &prepared)) {
+                    Arc::make_mut(&mut entry.blocks).insert(id, prepared);
+                }
+            }
+        } else {
+            for (id, (stamp, prepared)) in entry.selected.iter() {
+                if *stamp > generation {
+                    stored.insert(id.clone(), prepared.clone());
+                }
+            }
+            if let Some(layout) = &entry.index {
+                // Project-list reads omit unvoiced and approved blocks without deleting them.
+                for (id, prepared) in entry.blocks.iter() {
+                    if layout.by_id.contains_key(id) && !stored.contains_key(id) {
+                        stored.insert(id.clone(), prepared.clone());
+                    }
+                }
+            }
+            entry.window = generation;
+            entry.blocks = Arc::new(stored);
+        }
+    }
+    let _displaced = remember_keys(&mut cache, id, entry);
+    drop(cache);
     out
 }
 
@@ -374,6 +585,23 @@ mod batch_tests {
 
     thread_local! {
         pub(super) static COMPUTATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(super) static V1_PROJECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(super) static DRAMA_DRAFTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(super) static QC_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(super) static QC_LAYOUT_BLOCKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(super) static QC_LAYOUT_TAKES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(super) static QC_CONTINUATION_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(super) static QC_CAPTURES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(super) static QC_NORM_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(super) static QC_DOCUMENT_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(super) static QC_DOCUMENT_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(super) static QC_SIDECAR_ENTRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(super) static QC_LEGACY_PROJECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(super) static QC_TARGET_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(super) static QC_DICT_VALIDATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(super) static QC_GLOBAL_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(super) static QC_TAKE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(super) static QC_TAKE_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
     fn counted<T>(expected: usize, read: impl FnOnce() -> T) -> T {
@@ -656,6 +884,1062 @@ mod batch_tests {
     }
 
     #[test]
+    fn unrelated_dictionary_edit_keeps_the_legacy_projection() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let cache = KeyLru::default();
+        let mut book = sp::from_text("Book", "Hello.", "N");
+        book.settings.auto_stress = false;
+        book.chapters[0].blocks[0].own_ref = Some(sp::OwnRef {
+            file: "own.wav".into(), text: "Sample.".into(), whole: true,
+        });
+        let block = &book.chapters[0].blocks[0];
+        let key = sp::indexed_key_v1(&book, block, "base", &engine_tag(&p, &book, "higgs"), 12.0, "", None);
+        let block = &mut book.chapters[0].blocks[0];
+        let id = block.id.clone();
+        block.active = Some(1);
+        block.takes.push(Take {
+            n: 1, text: block.text.clone(), spoken_text: Some(block.text.clone()), key: key.clone(),
+            engine: "higgs".into(), source: "own".into(), ..Default::default()
+        });
+        V1_PROJECTIONS.set(0);
+        assert_eq!(keys_cached_in(&p, &book, &cache)[&id], key);
+        assert_eq!(V1_PROJECTIONS.get(), 1);
+        book.dictionary.push(rule("other", "Absent", "Else"));
+        assert_eq!(counted(0, || keys_cached_in(&p, &book, &cache))[&id], key);
+        assert_eq!(V1_PROJECTIONS.get(), 1);
+        assert_eq!(keys_checked(&p, &book).unwrap()[&id], key);
+    }
+
+    #[test]
+    fn legacy_qc_refreshes_projected_words_without_recomputing_the_raw_key() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let pid = sp::new_id();
+        let mut project = sp::from_text("Book", "ZX", "N");
+        project.settings.auto_stress = false;
+        project.settings.lang = "en".into();
+        let block = &mut project.chapters[0].blocks[0];
+        block.text = r#"<say-as interpret-as="characters">ZX</say-as>"#.into();
+        block.own_ref = Some(sp::OwnRef { file: "own.wav".into(), text: "Sample.".into(), whole: true });
+        let id = block.id.clone();
+        let engine = engine_tag(&p, &project, "higgs");
+        let legacy = sp::indexed_key_v1(&project, &project.chapters[0].blocks[0], "base", &engine, 12.0, "", None);
+        let block = project.block_mut(&id).unwrap();
+        block.takes.push(Take {
+            n: 1, text: block.text.clone(), key: legacy.clone(), engine: "higgs".into(), source: "own".into(),
+            spoken_text: Some("Z X".into()), file: "own.wav".into(), ..Default::default()
+        });
+        block.active = Some(1);
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        let cache = KeyLru::default();
+        let query = |computations| {
+            let (book, revision) = load_for_checks(&p, &pid).unwrap();
+            let snapshot = counted(computations, || {
+                CheckSnapshot::new(&p, &book, None, CheckScope::Review, &pid, &cache, revision).unwrap()
+            });
+            let entry = snapshot.get(&id).unwrap();
+            assert_eq!(entry.key, keys_checked(&p, &book).unwrap()[&id]);
+            assert_eq!(entry.judged(&[1]).len(), usize::from(entry.key == legacy));
+            entry.key.clone()
+        };
+        assert_eq!(query(1), legacy);
+        pron_dict::save_global(&p.repo_root, &[rule("letter", "Z", "Zebra")]).unwrap();
+        assert_ne!(query(0), legacy);
+        pron_dict::save_global(&p.repo_root, &[]).unwrap();
+        assert_eq!(query(0), legacy);
+    }
+
+    #[test]
+    fn drama_qc_rechecks_dictionary_rules_matching_only_expanded_ssml() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let pid = sp::new_id();
+        let mut project = sp::from_lines("Drama", "ZX\nUnrelated.\nOther.", "N");
+        project.settings.engine = crate::engines::models::DRAMA_TTS.into();
+        project.settings.auto_stress = false;
+        project.settings.lang = "en".into();
+        let block = &mut project.chapters[0].blocks[0];
+        block.text = r#"<say-as interpret-as="characters">ZX</say-as>"#.into();
+        let id = block.id.clone();
+        let original = keys_checked(&p, &project).unwrap()[&id].clone();
+        let block = project.block_mut(&id).unwrap();
+        block.active = Some(1);
+        block.takes.push(Take { n: 1, key: original.clone(), ..Default::default() });
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        let cache = KeyLru::default();
+        let window = KeyLru::default();
+        let query = |computations| {
+            let (book, revision) = load_for_checks(&p, &pid).unwrap();
+            let direct = keys_checked(&p, &book).unwrap();
+            assert_eq!(counted(computations, || keys_cached_in(&p, &book, &window)), direct);
+            let snapshot = counted(computations, || {
+                CheckSnapshot::new(&p, &book, None, CheckScope::Review, &pid, &cache, revision).unwrap()
+            });
+            for block in book.blocks() {
+                assert_eq!(snapshot.get(&block.id).unwrap().key, direct[&block.id]);
+            }
+            let entry = snapshot.get(&id).unwrap();
+            assert_eq!(entry.judged(&[1]).len(), usize::from(entry.key == original));
+            entry.key.clone()
+        };
+        assert_eq!(query(3), original);
+        pron_dict::save_global(&p.repo_root, &[rule("absent", "Absent", "Missing")]).unwrap();
+        assert_eq!(query(0), original);
+        pron_dict::save_global(&p.repo_root, &[rule("letter", "Z", "(London)")]).unwrap();
+        assert_ne!(query(1), original);
+        pron_dict::save_global(&p.repo_root, &[]).unwrap();
+        assert_eq!(query(1), original);
+    }
+
+    #[test]
+    fn drama_cache_tracks_free_segments_exposed_by_an_earlier_rule() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let pid = sp::new_id();
+        let mut project = sp::from_lines("Drama", "AZ\nOther.", "N");
+        project.settings.engine = crate::engines::models::DRAMA_TTS.into();
+        project.settings.auto_stress = false;
+        project.settings.lang = "en".into();
+        project.dictionary.push(Entry { kind: "regex".into(), ..rule("prefix", "^A", "Voice ") });
+        let id = project.chapters[0].blocks[0].id.clone();
+        let original = keys_checked(&p, &project).unwrap()[&id].clone();
+        let block = project.block_mut(&id).unwrap();
+        block.active = Some(1);
+        block.takes.push(Take { n: 1, key: original.clone(), ..Default::default() });
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        let cache = KeyLru::default();
+        let window = KeyLru::default();
+        let check = |computations, current| {
+            let (book, revision) = load_for_checks(&p, &pid).unwrap();
+            let direct = keys_checked(&p, &book).unwrap();
+            assert_eq!(direct[&id] == original, current);
+            assert_eq!(counted(computations, || keys_cached_in(&p, &book, &window)), direct);
+            DRAMA_DRAFTS.set(0);
+            let snapshot = counted(computations, || {
+                CheckSnapshot::new(&p, &book, None, CheckScope::Review, &pid, &cache, revision).unwrap()
+            });
+            assert_eq!(DRAMA_DRAFTS.get(), computations);
+            let entry = snapshot.get(&id).unwrap();
+            assert_eq!(entry.key, direct[&id]);
+            assert_eq!(entry.judged(&[1]).len(), usize::from(current));
+        };
+        check(2, true);
+        pron_dict::save_global(&p.repo_root, &[rule("suffix", "Z", "(London)")]).unwrap();
+        check(1, false);
+        check(0, false);
+        pron_dict::save_global(&p.repo_root, &[]).unwrap();
+        check(1, true);
+    }
+
+    #[test]
+    fn repeated_drama_review_reuses_both_silent_and_spoken_chapter_drafts() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let pid = sp::new_id();
+        let mut book = sp::from_marked_text("Drama", "# One\nFirst.\n# Two\ncot\n\nOther.", "N");
+        book.settings.engine = crate::engines::models::DRAMA_TTS.into();
+        book.settings.auto_stress = false;
+        let chapter: Vec<_> = book.chapters[1].blocks.iter().map(|b| b.id.clone()).collect();
+        assert_eq!(chapter.len(), 2);
+        crate::speech::save(&p.workspace, &pid, &book).unwrap();
+        let cache = KeyLru::default();
+        let review = |ids: &[String], drafts| {
+            DRAMA_DRAFTS.set(0);
+            let answer = review_ready(&p, &pid, Some(ids), &|_| panic!("unexpected progress"), &cache,
+                ReviewBatch::default()).unwrap();
+            assert_eq!(answer, json!({"checked": 0, "failed": []}));
+            assert_eq!(DRAMA_DRAFTS.get(), drafts);
+        };
+        pron_dict::save_global(&p.repo_root, &[rule("quiet", "cot", "(тихо)")]).unwrap();
+        review(&chapter, 2);
+        review(&chapter, 0);
+        review(&chapter[..1], 0);
+        let (project, revision) = load_for_checks(&p, &pid).unwrap();
+        let ids = chapter.iter().map(String::as_str).collect();
+        let rendered = || CheckSnapshot::new(&p, &project, Some(&ids), CheckScope::Rendered, &pid, &cache, revision).unwrap();
+        assert_eq!(rendered().blocks.len(), 1);
+        assert_eq!(DRAMA_DRAFTS.get(), 0);
+        pron_dict::save_global(&p.repo_root, &[]).unwrap();
+        review(&chapter, 1);
+        assert_eq!(rendered().blocks.len(), 2);
+        assert_eq!(DRAMA_DRAFTS.get(), 1);
+    }
+
+    #[test]
+    fn qc_chapter_and_single_take_share_one_book_snapshot() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        fs::create_dir_all(&p.workspace).unwrap();
+        let mut project = SpeechProject::default();
+        project.settings.auto_stress = false;
+        project.settings.continuation = true;
+        project.settings.qc.asr_check = false;
+        project.settings.qc.takes = 1;
+        for chapter in 0..10 {
+            let blocks = (0..500).map(|row| {
+                let id = (chapter * 500 + row).to_string();
+                Block { text: format!("Line {id}."), id, ..Default::default() }
+            }).collect();
+            project.chapters.push(sp::Chapter { id: chapter.to_string(), blocks, ..Default::default() });
+        }
+        let source = project.block_mut("4499").unwrap();
+        source.active = Some(1);
+        source.takes = ["a.wav", "b.wav"].into_iter().enumerate().map(|(i, file)| {
+            Take { n: i as u32 + 1, file: file.into(), ..Default::default() }
+        }).collect();
+        let initial = keys_checked(&p, &project).unwrap();
+        for b in &mut project.chapters[9].blocks {
+            b.active = Some(2);
+            b.takes = [1, 2].map(|n| Take {
+                n, text: b.text.clone(), file: format!("{}-{n}.wav", b.id), key: initial[&b.id].clone(), ..Default::default()
+            }).into();
+        }
+        let direct = keys_checked(&p, &project).unwrap();
+        for b in &mut project.chapters[9].blocks {
+            for take in &mut b.takes {
+                take.key = direct[&b.id].clone();
+            }
+        }
+        let chapter: BTreeMap<_, _> = project.chapters[9].blocks.iter().map(|b| (b.id.clone(), vec![2])).collect();
+        let one = BTreeMap::from([("4500".into(), vec![1])]);
+        let inspect = |project: &SpeechProject, expected: &BTreeMap<String, String>, eligible| {
+            let ids = chapter.keys().map(String::as_str).collect();
+            QC_VISITS.set(0);
+            QC_CONTINUATION_BUILDS.set(0);
+            QC_NORM_VISITS.set(0);
+            QC_TAKE_VISITS.set(0);
+            let snapshot = counted(500, || CheckSnapshot::new(&p, project, Some(&ids), CheckScope::Review, "test", &KeyLru::default(), None).unwrap());
+            counted(0, || {
+                for _ in 0..2 {
+                    let (plan, _) = check_plan(&snapshot, &chapter, false).unwrap();
+                    assert_eq!(plan.len(), 499 + usize::from(eligible));
+                    for item in plan {
+                        assert_eq!(item.take.n, 2);
+                        assert_eq!(item.take.key, expected[&item.block.id]);
+                    }
+                    let (single, _) = check_plan(&snapshot, &one, false).unwrap();
+                    assert_eq!(single.len(), usize::from(eligible));
+                    assert!(single.iter().all(|item| item.take.n == 1));
+                }
+            });
+            assert_eq!(snapshot.get("4500").unwrap().key, expected["4500"]);
+            assert_eq!((QC_CONTINUATION_BUILDS.get(), QC_NORM_VISITS.get()), (1, 0));
+            assert_eq!((QC_VISITS.get(), QC_TAKE_VISITS.get()), (5000, 1002), "chapter and previous source");
+        };
+        inspect(&project, &direct, true);
+        project.block_mut("4499").unwrap().active = Some(2);
+        let changed = keys_checked(&p, &project).unwrap();
+        assert_ne!(changed["4500"], direct["4500"]);
+        inspect(&project, &changed, false);
+
+        project.settings.qc.heuristics.clear();
+        let last = project.block_mut("4999").unwrap();
+        last.takes.extend((3..=128).map(|n| Take {
+            n, file: format!("last-{n}.wav"), key: changed["4999"].clone(), duration: 1.0,
+            text: "кот дом сад".into(), spoken_lang: Some("ru".into()), spoken_text: Some("кот дом сад".into()),
+            ..Default::default()
+        }));
+        last.active = Some(128);
+        let pid = sp::new_id();
+        let dir = takes_dir(&p, &pid);
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&p.models_root).unwrap();
+        fs::write(p.models_root.join("active.json"), r#"{"asr_backend":"cpu","asr_engine":"gigaam","asr":"v4"}"#).unwrap();
+        let path = dir.join("last-128.wav");
+        crate::audio::wavio::write_mono_f32(&path, &vec![0.3; SR as usize], SR).unwrap();
+        let before = take_audio(&path).unwrap();
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        let ids: Vec<_> = chapter.keys().cloned().collect();
+        let single = ["4999".into()];
+        let cache = KeyLru::default();
+        let request = |selected: &[String], computations, cold: bool, replacement: Option<f32>| {
+            let revision = crate::app::project_revision_at(&p.workspace.join(&pid)).unwrap();
+            let progress = |_: Value| {
+                if let Some(sample) = replacement {
+                    crate::audio::wavio::write_mono_f32(&path, &vec![sample; SR as usize], SR).unwrap();
+                    fs::File::options().write(true).open(&path).unwrap().set_modified(before.modified.unwrap()).unwrap();
+                    assert!(take_audio(&path).unwrap() == before);
+                }
+            };
+            QC_VISITS.set(0);
+            QC_CONTINUATION_BUILDS.set(0);
+            QC_NORM_VISITS.set(0);
+            QC_TAKE_VISITS.set(0);
+            QC_TAKE_LOOKUPS.set(0);
+            QC_LAYOUT_BLOCKS.set(0);
+            QC_LAYOUT_TAKES.set(0);
+            let result = counted(computations, || review_ready(&p, &pid, Some(selected), &progress, &cache, ReviewBatch {
+                recognise: Some(|_| Ok(crate::app::recognition::Heard { text: "кот дом сад".into(), words: Vec::new() })),
+                ..Default::default()
+            }));
+            if replacement.is_some() {
+                let error = result.unwrap_err();
+                assert!(error.contains("audio changed during check"), "{error}");
+                assert_eq!(crate::app::project_revision_at(&p.workspace.join(&pid)).unwrap(), revision);
+            } else {
+                assert_eq!(result.unwrap()["checked"], 1);
+                assert_eq!(crate::app::project_revision_at(&p.workspace.join(&pid)).unwrap(), revision + 1);
+            }
+            assert_eq!(QC_VISITS.get(), if cold { 5000 } else { 0 });
+            // Each load builds or validates the layout once, including a successful publication.
+            let loads = 1 + usize::from(replacement.is_none());
+            assert_eq!(QC_LAYOUT_BLOCKS.get(), 5000 * loads);
+            let bound_takes = selected.len() * 2 + 128;
+            assert_eq!(QC_LAYOUT_TAKES.get(), bound_takes + 130 * usize::from(replacement.is_none()),
+                "only the requested rows and predecessor; publication binds the final row and its predecessor");
+            assert_eq!(QC_CONTINUATION_BUILDS.get(), usize::from(cold));
+            assert_eq!(QC_NORM_VISITS.get(), if replacement.is_some() { 0 } else { 5000 });
+            assert_eq!(QC_TAKE_LOOKUPS.get(), selected.len() + 1);
+            assert_eq!(QC_TAKE_VISITS.get(), if cold { selected.len() * 2 + 128 } else { 0 });
+        };
+        request(&ids, 500, true, Some(0.1));
+        request(&single, 0, false, Some(0.2));
+        request(&ids, 1, false, None);
+        // The save advances the revision, not the preparation inputs. Only publication computes a fresh key.
+        request(&single, 1, true, None);
+
+        // The two missing takes must not invalidate 4999's continuation from 4998.
+        let ids = ["4996", "4997", "4999"].map(String::from);
+        let mut book = crate::speech::load(&p.workspace, &pid).unwrap();
+        let last = book.block_mut("4999").unwrap();
+        last.takes.iter_mut().find(|take| take.n == 128).unwrap().qc = None;
+        last.error = None;
+        let mut removed = Vec::new();
+        for id in ["4996", "4997", "4998"] {
+            let take = &mut book.block_mut(id).unwrap().takes[1];
+            take.duration = 1.0;
+            take.spoken_lang = Some("ru".into());
+            take.spoken_text = Some("кот дом сад".into());
+            let target = dir.join(&take.file);
+            fs::copy(&path, &target).unwrap();
+            if id != "4998" {
+                removed.push(target);
+            }
+        }
+        crate::speech::save(&p.workspace, &pid, &book).unwrap();
+        let revision = crate::app::project_revision_at(&p.workspace.join(&pid)).unwrap();
+        let bytes = fs::metadata(crate::speech::project_path(&p.workspace, &pid)).unwrap().len() as usize;
+        let progress = |event: Value| {
+            if event["pct"] == 0 {
+                for path in &removed {
+                    fs::remove_file(path).unwrap();
+                }
+            }
+        };
+        QC_DOCUMENT_BYTES.set(0);
+        QC_DOCUMENT_PARSES.set(0);
+        QC_TARGET_COMPARISONS.set(0);
+        QC_NORM_VISITS.set(0);
+        let error = review_ready(&p, &pid, Some(&ids), &progress, &cache, ReviewBatch {
+            recognise: Some(|_| Ok(crate::app::recognition::Heard { text: "кот дом сад".into(), words: Vec::new() })),
+            ..Default::default()
+        }).unwrap_err();
+        assert_eq!(error.lines().count(), 2);
+        for id in &ids[..2] {
+            assert!(error.contains(&format!("{id}/2:")), "{error}");
+        }
+        assert_eq!(QC_DOCUMENT_BYTES.get(), bytes * 4, "one portion read and three content checks");
+        assert_eq!(QC_DOCUMENT_PARSES.get(), 1);
+        assert_eq!(QC_TARGET_COMPARISONS.get(), 3);
+        assert_eq!(QC_NORM_VISITS.get(), 5000);
+        assert_eq!(crate::app::project_revision_at(&p.workspace.join(&pid)).unwrap(), revision + 1);
+        let mut saved = crate::speech::load(&p.workspace, &pid).unwrap();
+        for id in &ids[..2] {
+            assert_eq!(saved.block_mut(id).unwrap(), book.block_mut(id).unwrap());
+        }
+        let take = saved.block_mut("4999").unwrap().takes.iter().find(|take| take.n == 128).unwrap();
+        assert!(take.qc.as_ref().unwrap().text_checked);
+    }
+
+    #[test]
+    fn twenty_legacy_takes_share_the_observation_across_portions_and_import_indexes_once() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let pid = sp::new_id();
+        let dir = takes_dir(&p, &pid);
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&p.models_root).unwrap();
+        fs::write(p.models_root.join("active.json"), r#"{"asr_backend":"cpu","asr_engine":"gigaam","asr":"v4"}"#).unwrap();
+        let mut book = SpeechProject::default();
+        book.settings.auto_stress = false;
+        book.settings.lang = "ru".into();
+        book.settings.qc.heuristics.clear();
+        book.dictionary.push(Entry { kind: "regex".into(), ..rule("cat", "^кот", "кит") });
+        book.dictionary.extend((0..2048).map(|i| rule(&format!("word{i}"), &format!("absent{i}"), "other")));
+        let blocks = (0..5000).map(|row| Block {
+            id: row.to_string(), text: "кот дом сад".into(), ..Default::default()
+        }).collect();
+        book.chapters.push(sp::Chapter { id: "chapter".into(), blocks, ..Default::default() });
+        let key = block_key(&p, &book, &book.chapters[0].blocks[4999]).unwrap();
+        let last = book.block_mut("4999").unwrap();
+        last.active = Some(20);
+        for n in 1..=20 {
+            let file = format!("last-{n}.wav");
+            crate::audio::wavio::write_mono_f32(&dir.join(&file), &vec![0.3; SR as usize], SR).unwrap();
+            last.takes.push(Take {
+                n, file, key: key.clone(), text: last.text.clone(), spoken_lang: Some("ru".into()),
+                duration: 1.0, ..Default::default()
+            });
+        }
+        crate::speech::save(&p.workspace, &pid, &book).unwrap();
+        let (book, revision) = load_for_checks(&p, &pid).unwrap();
+        let snapshot = CheckSnapshot::new(&p, &book, Some(&["4999"].into()), CheckScope::Takes,
+            &pid, &KeyLru::default(), revision).unwrap();
+        let made = BTreeMap::from([("4999".into(), (1..=20).collect())]);
+        let (plan, _) = check_plan(&snapshot, &made, false).unwrap();
+        assert!(portion_len(&plan) < plan.len());
+        let bytes = fs::metadata(crate::speech::project_path(&p.workspace, &pid)).unwrap().len() as usize;
+        QC_DOCUMENT_BYTES.set(0);
+        QC_DOCUMENT_PARSES.set(0);
+        QC_SIDECAR_ENTRIES.set(0);
+        QC_LEGACY_PROJECTIONS.set(0);
+        QC_TARGET_COMPARISONS.set(0);
+        QC_NORM_VISITS.set(0);
+        QC_DICT_VALIDATIONS.set(0);
+        let listen = |_: &Path| Ok(crate::app::recognition::Heard { text: "кит дом сад".into(), words: Vec::new() });
+        let (checked, _) = run_checks(&pid, &snapshot, &made, false, &|_| {}, None, None, Some(listen)).unwrap();
+        assert_eq!(checked, 20);
+        assert_eq!(QC_DOCUMENT_BYTES.get(), bytes * 22, "two portion boundaries plus twenty judgments");
+        assert_eq!(QC_DOCUMENT_PARSES.get(), 1);
+        assert_eq!(QC_SIDECAR_ENTRIES.get(), 0, "legacy checks borrow the planning dictionary");
+        assert_eq!(QC_LEGACY_PROJECTIONS.get(), 1, "identical takes share one projection across portions");
+        assert_eq!(QC_TARGET_COMPARISONS.get(), 1);
+        assert_eq!(QC_NORM_VISITS.get(), 5000);
+        assert_eq!(QC_DICT_VALIDATIONS.get(), 0, "the planning snapshot validated the project regex");
+
+        let mut saved = crate::speech::load(&p.workspace, &pid).unwrap();
+        let block = saved.block_mut("4999").unwrap();
+        assert!(block.takes.iter().all(|t| t.qc.as_ref().is_some_and(|qc| qc.text_checked)));
+        for take in &mut block.takes {
+            take.spoken_text = Some("кит дом сад".into());
+            take.qc = None;
+        }
+        crate::speech::save(&p.workspace, &pid, &saved).unwrap();
+        let (with_words, revision) = load_for_checks(&p, &pid).unwrap();
+        let snapshot = CheckSnapshot::new(&p, &with_words, Some(&["4999"].into()), CheckScope::Takes,
+            &pid, &KeyLru::default(), revision).unwrap();
+        QC_SIDECAR_ENTRIES.set(0);
+        QC_LEGACY_PROJECTIONS.set(0);
+        let (checked, _) = run_checks(&pid, &snapshot, &made, false, &|_| {}, None, None, Some(listen)).unwrap();
+        assert_eq!(checked, 20);
+        assert_eq!(QC_SIDECAR_ENTRIES.get(), 0, "saved words do not reload the planning dictionary");
+        assert_eq!(QC_LEGACY_PROJECTIONS.get(), 0);
+        let mut saved = crate::speech::load(&p.workspace, &pid).unwrap();
+        let block = saved.block_mut("4999").unwrap();
+        assert!(block.takes.iter().all(|t| t.qc.as_ref().is_some_and(|qc| qc.text_checked)));
+        for take in &mut block.takes {
+            take.spoken_text = None;
+        }
+        block.active = Some(20);
+        let take = &mut block.takes[19];
+        take.source = "own".into();
+        take.qc = None;
+        take.pending_recording = crate::setup::sha256_file(&dir.join(&take.file), &|| false).unwrap();
+        crate::speech::save(&p.workspace, &pid, &saved).unwrap();
+        let pending = crate::speech::load(&p.workspace, &pid).unwrap();
+        let block = &pending.chapters[0].blocks[4999];
+        QC_VISITS.set(0);
+        check_recording(&p, &pid, block, &block.takes[19], Some(listen)).unwrap();
+        assert_eq!(QC_VISITS.get(), 5000, "the cold import lookup uses the index it builds");
+    }
+
+    #[test]
+    fn legacy_projection_uses_recorded_inputs_and_the_current_batch_only() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let mut project = sp::from_text("Book", "cat", "N");
+        project.dictionary.push(Entry { voice: "A".into(), lang: "en".into(), engine: "higgs".into(),
+            ..rule("cat", "cat", "kitten") });
+        let base = Take { text: "cat".into(), spoken_lang: Some("en".into()), engine: "higgs:q8_0".into(),
+            voice: "A".into(), ..Default::default() };
+        for replacement in ["kitten", "feline"] {
+            project.dictionary[0].say = replacement.into();
+            let batch = KeyBatch::without_sources(&p, &project).unwrap();
+            let block = &project.chapters[0].blocks[0];
+            QC_LEGACY_PROJECTIONS.set(0);
+            assert_eq!(batch.legacy_words(block, &base).as_ref(), replacement);
+            for take in [
+                Take { engine: "higgs:q6_k".into(), ..base.clone() },
+                Take { text: "dog".into(), ..base.clone() },
+                Take { spoken_lang: Some("ru".into()), ..base.clone() },
+                Take { engine: crate::engines::models::DRAMA_TTS.into(), ..base.clone() },
+                Take { voice: "B".into(), ..base.clone() },
+            ] {
+                let direct = take_transcript(&p, &project, block, &take, &project.dictionary).unwrap();
+                assert_eq!(batch.legacy_words(block, &take).as_ref(), direct.as_str());
+            }
+            assert_eq!(QC_LEGACY_PROJECTIONS.get(), 5);
+        }
+    }
+
+    #[test]
+    fn observation_tracks_sidecar_bytes_and_prefers_inline_rules() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let pid = sp::new_id();
+        let mut book = sp::from_text("Book", "cat", "N");
+        book.dictionary.push(rule("cat", "cat", "one"));
+        crate::speech::save(&p.workspace, &pid, &book).unwrap();
+        let path = p.workspace.join(&pid).join("dictionary.json");
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        let one = fs::read(&path).unwrap();
+        let two = serde_json::to_vec(&[rule("cat", "cat", "two")]).unwrap();
+        assert_eq!(one.len(), two.len());
+        let mut slot = None;
+        let mut observe = || CheckRevision::current(&mut slot, &p, &pid, true, None)
+            .map(|seen| seen.project.dictionary.first().map(|entry| entry.say.clone()));
+        QC_SIDECAR_ENTRIES.set(0);
+        assert_eq!(observe().unwrap().as_deref(), Some("one"));
+        fs::write(&path, &two).unwrap();
+        fs::File::options().write(true).open(&path).unwrap().set_modified(modified).unwrap();
+        assert_eq!(observe().unwrap().as_deref(), Some("two"));
+        fs::write(&path, "{").unwrap();
+        assert_eq!(observe().unwrap_err(), crate::speech::load(&p.workspace, &pid).unwrap_err());
+        fs::write(&path, &two).unwrap();
+        assert_eq!(observe().unwrap().as_deref(), Some("two"));
+        assert_eq!(QC_SIDECAR_ENTRIES.get(), 2);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(observe().unwrap(), None);
+        fs::write(&path, &one).unwrap();
+        assert_eq!(observe().unwrap().as_deref(), Some("one"));
+        assert_eq!(QC_SIDECAR_ENTRIES.get(), 3);
+        let planned = DictionaryEvidence::planned(&book).unwrap();
+        assert_eq!(planned, blake3::hash(&one));
+        let mut observed = None;
+        let mut with_plan = || CheckRevision::current(&mut observed, &p, &pid, true, Some((&book, planned)))
+            .map(|seen| match seen.dictionary {
+                DictionaryEvidence::Planned(digest) => {
+                    assert_eq!(digest, planned);
+                    book.dictionary[0].say.clone()
+                }
+                _ => seen.project.dictionary[0].say.clone(),
+            });
+        assert_eq!(with_plan().unwrap(), "one");
+        fs::write(&path, &two).unwrap();
+        fs::File::options().write(true).open(&path).unwrap().set_modified(modified).unwrap();
+        assert_eq!(with_plan().unwrap(), "two");
+        fs::write(&path, "{").unwrap();
+        assert_eq!(with_plan().unwrap_err(), crate::speech::load(&p.workspace, &pid).unwrap_err());
+        fs::write(&path, &one).unwrap();
+        assert_eq!(with_plan().unwrap(), "one");
+        assert_eq!(QC_SIDECAR_ENTRIES.get(), 4, "only the replacement needed new entries");
+        fs::write(crate::speech::project_path(&p.workspace, &pid), serde_json::to_vec(&book).unwrap()).unwrap();
+        fs::write(&path, "{").unwrap();
+        assert_eq!(observe().unwrap().as_deref(), Some("one"));
+        assert_eq!(with_plan().unwrap(), "one");
+        assert_eq!(QC_SIDECAR_ENTRIES.get(), 4);
+    }
+
+    #[test]
+    fn selective_publication_keeps_the_expanded_window_and_fresh_layout() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let cache = KeyLru::default();
+        let mut book = sp::from_lines("Growth", "First.\nSecond.", "N");
+        let first = book.chapters[0].blocks[0].id.clone();
+        let ids = [first.as_str()].into();
+        assert_eq!(keys_cached_in(&p, &book, &cache), keys_checked(&p, &book).unwrap());
+        CheckSnapshot::new(&p, &book, Some(&ids), CheckScope::Takes, "test", &cache, Some(1)).unwrap();
+        book.chapters[0].blocks.push(Block { id: "added".into(), text: "Third.".into(), ..Default::default() });
+        let expected = keys_checked(&p, &book).unwrap();
+        let mut batch = KeyBatch::without_sources(&p, &book).unwrap();
+        with_cached_preparation(&mut batch, &cache, true, |batch, known, stored, index| {
+            assert_eq!(index.as_ref().unwrap().blocks.len(), 2);
+            let layout = std::sync::Arc::new(CheckIndex::build(&book, "test", Some(2)).unwrap());
+            let (block, _) = layout.bind(batch, 0, &mut BoundLayouts::new()).unwrap();
+            *index = Some(layout);
+            assert_eq!(counted(0, || batch.key(block, Some((known, stored)))), expected[&first]);
+            assert_eq!(counted(1, || keys_cached_in(&p, &book, &cache)), expected);
+        });
+        assert_eq!(counted(0, || keys_cached_in(&p, &book, &cache)), expected);
+        QC_CONTINUATION_BUILDS.set(0);
+        let selected = CheckSnapshot::new(&p, &book, Some(&["added"].into()), CheckScope::Takes, "test", &cache, Some(2)).unwrap();
+        assert_eq!(selected.get("added").unwrap().key, expected["added"]);
+        assert_eq!(QC_CONTINUATION_BUILDS.get(), 0);
+
+        // The older window finishes last, after selective QC has prepared a new chapter.
+        let mut expanded = book.clone();
+        expanded.chapters.push(sp::Chapter {
+            id: "next".into(),
+            blocks: vec![Block { id: "fourth".into(), text: "Fourth.".into(), ..Default::default() }],
+            ..Default::default()
+        });
+        let expanded_keys = keys_checked(&p, &expanded).unwrap();
+        let inspect = |count| {
+            let ids = ["fourth"].into();
+            let checked = counted(count, || CheckSnapshot::new(
+                &p, &expanded, Some(&ids), CheckScope::Takes, "test", &cache, Some(3),
+            ).unwrap());
+            assert_eq!(checked.get("fourth").unwrap().key, expanded_keys["fourth"]);
+        };
+        let mut window = KeyBatch::new(&p, &book).unwrap();
+        with_cached_preparation(&mut window, &cache, false, |batch, known, stored, _| {
+            for block in book.blocks() {
+                assert_eq!(batch.key(block, Some((known, stored))), expected[&block.id]);
+            }
+            inspect(1);
+        });
+        inspect(0);
+        assert_eq!(counted(0, || keys_cached_in(&p, &expanded, &cache)), expanded_keys);
+    }
+
+    #[test]
+    fn delayed_window_index_cannot_republish_an_older_dictionary() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let cache = KeyLru::default();
+        let mut book = sp::from_lines("Book", "First.\ncat", "N");
+        book.settings.continuation = true;
+        book.settings.auto_stress = false;
+        let id = book.chapters[0].blocks[1].id.as_str();
+        pron_dict::save_global(&p.repo_root, &[rule("cat", "cat", "one")]).unwrap();
+        let old = keys_checked(&p, &book).unwrap();
+        let mut window = KeyBatch::without_sources(&p, &book).unwrap();
+        pron_dict::save_global(&p.repo_root, &[rule("cat", "cat", "two")]).unwrap();
+        let new = keys_checked(&p, &book).unwrap();
+        assert_ne!(old[id], new[id]);
+        let inspect = |expected| {
+            let ids = [id].into();
+            let snapshot = counted(expected, || CheckSnapshot::new(
+                &p, &book, Some(&ids), CheckScope::Takes, "test", &cache, Some(1),
+            ).unwrap());
+            assert_eq!(snapshot.get(id).unwrap().key, new[id]);
+        };
+        inspect(1);
+        window.index_sources();
+        with_cached_preparation(&mut window, &cache, false, |batch, known, stored, _| {
+            for block in book.blocks() {
+                assert_eq!(batch.key(block, Some((known, stored))), old[&block.id]);
+            }
+        });
+        inspect(0);
+        assert_eq!(counted(0, || keys_cached_in(&p, &book, &cache)), new);
+    }
+
+    #[test]
+    fn delayed_and_sparse_windows_cannot_displace_an_indexed_revision() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let pid = sp::new_id();
+        let cache = KeyLru::default();
+        let mut book = sp::from_lines("Book", "First.\ncat\nLast.", "N");
+        book.settings.auto_stress = false;
+        book.dictionary.push(rule("cat", "cat", "one"));
+        crate::speech::save(&p.workspace, &pid, &book).unwrap();
+        let (older, previous) = load_for_checks(&p, &pid).unwrap();
+        let old_keys = keys_checked(&p, &older).unwrap();
+        book.dictionary[0].say = "two".into();
+        book.chapters[0].blocks[0].text = "Edited.".into();
+        crate::speech::save(&p.workspace, &pid, &book).unwrap();
+        let (current, revision) = load_for_checks(&p, &pid).unwrap();
+        assert!(revision > previous);
+        let expected = keys_checked(&p, &current).unwrap();
+        for block in &current.chapters[0].blocks[..2] {
+            assert_ne!(expected[&block.id], old_keys[&block.id]);
+        }
+        let review = |count| {
+            let snapshot = counted(count, || CheckSnapshot::new(
+                &p, &current, None, CheckScope::Review, &pid, &cache, revision,
+            ).unwrap());
+            for block in current.blocks() {
+                assert_eq!(snapshot.get(&block.id).unwrap().key, expected[&block.id]);
+            }
+        };
+        review(3);
+        let mut sparse = current.clone();
+        sparse.chapters[0].blocks.truncate(1);
+        assert_eq!(counted(0, || keys_cached_in(&p, &sparse, &cache)), keys_checked(&p, &sparse).unwrap());
+        review(0);
+        // The window took its project snapshot before QC but starts computing keys after it.
+        assert_eq!(keys_cached_in(&p, &older, &cache), old_keys);
+        assert_eq!(counted(0, || keys_cached_in(&p, &current, &cache)), expected);
+        assert_eq!(keys_cached_in(&p, &older, &cache), old_keys);
+        let delayed = CheckSnapshot::new(&p, &older, None, CheckScope::Review, &pid, &cache, previous).unwrap();
+        for block in older.blocks() {
+            assert_eq!(delayed.get(&block.id).unwrap().key, old_keys[&block.id]);
+        }
+        review(0);
+        assert_eq!(cache.lock().unwrap()[0].1.index.as_ref().unwrap().revision, revision);
+    }
+
+    #[test]
+    fn admission_order_preserves_same_id_edits_moves_and_removals() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let old = sp::from_lines("Book", "First.\nSecond.\nThird.", "N");
+        let mut edited = old.clone();
+        let rows = &mut edited.chapters[0].blocks;
+        let removed = rows.remove(1).id;
+        rows.swap(0, 1);
+        rows[1].text = "Changed.".into();
+        let id = rows[1].id.clone();
+        let before = keys_checked(&p, &old).unwrap();
+        let after = keys_checked(&p, &edited).unwrap();
+        assert_ne!(before[&id], after[&id]);
+        for warm in [false, true] {
+            for selective_first in [false, true] {
+                let cache = KeyLru::default();
+                if warm {
+                    let mut prior = old.clone();
+                    prior.chapters[0].blocks[0].text = "Earlier.".into();
+                    assert_eq!(keys_cached_in(&p, &prior, &cache), keys_checked(&p, &prior).unwrap());
+                }
+                let inspect = |count| {
+                    let ids = [id.as_str()].into();
+                    let selected = counted(count, || CheckSnapshot::new(
+                        &p, &edited, Some(&ids), CheckScope::Takes, "test", &cache, Some(2),
+                    ).unwrap());
+                    assert_eq!(selected.get(&id).unwrap().key, after[&id]);
+                };
+                let mut reader = KeyBatch::new(&p, &old).unwrap();
+                with_cached_preparation(&mut reader, &cache, selective_first, |batch, known, stored, index| {
+                    if selective_first {
+                        *index = Some(std::sync::Arc::new(CheckIndex::build(&old, "test", Some(1)).unwrap()));
+                    }
+                    for block in old.blocks() {
+                        assert_eq!(batch.key(block, Some((known, stored))), before[&block.id]);
+                    }
+                    if selective_first {
+                        assert_eq!(keys_cached_in(&p, &edited, &cache), after);
+                    } else {
+                        inspect(1);
+                    }
+                });
+                assert!(!cache.lock().unwrap()[0].1.blocks.contains_key(&removed));
+                inspect(0);
+                assert_eq!(counted(0, || keys_cached_in(&p, &edited, &cache)), after);
+            }
+        }
+    }
+
+    #[test]
+    fn single_take_after_dictionary_edits_preserves_the_other_4999_preparations() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let cache = KeyLru::default();
+        let pid = sp::new_id();
+        let mut book = SpeechProject::default();
+        book.settings.auto_stress = false;
+        for chapter in 0..10 {
+            let blocks = (0..500).map(|row| {
+                let id = (chapter * 500 + row).to_string();
+                Block { text: format!("Line {id}."), id, ..Default::default() }
+            }).collect();
+            book.chapters.push(sp::Chapter { id: chapter.to_string(), blocks, ..Default::default() });
+        }
+        book.block_mut("11").unwrap().text = "cot".into();
+        book.block_mut("4001").unwrap().text = "dog".into();
+        let drama = book.block_mut("3000").unwrap();
+        drama.engine = Some(crate::engines::models::DRAMA_TTS.into());
+        drama.lang = "en".into();
+        drama.text = r#"<say-as interpret-as="characters">ZX</say-as>"#.into();
+        book.settings.qc.heuristics.clear();
+        let dir = takes_dir(&p, &pid);
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&p.models_root).unwrap();
+        fs::write(p.models_root.join("active.json"), r#"{"asr_backend":"cpu","asr_engine":"gigaam","asr":"v4"}"#).unwrap();
+        crate::audio::wavio::write_mono_f32(&dir.join("last.wav"), &vec![0.3; SR as usize], SR).unwrap();
+        let last = book.block_mut("4999").unwrap();
+        last.text = "кот дом сад".into();
+        let key = block_key(&p, &book, &book.chapters[9].blocks[499]).unwrap();
+        let last = book.block_mut("4999").unwrap();
+        last.active = Some(1);
+        last.takes.push(Take {
+            n: 1, key, file: "last.wav".into(), text: last.text.clone(), duration: 1.0,
+            spoken_text: Some(last.text.clone()), spoken_lang: Some("ru".into()), ..Default::default()
+        });
+        crate::speech::save(&p.workspace, &pid, &book).unwrap();
+        let window = |computations| {
+            let direct = keys_checked(&p, &book).unwrap();
+            assert_eq!(counted(computations, || keys_cached_in(&p, &book, &cache)), direct);
+            direct
+        };
+        let review = |id: &str, computations, checked| {
+            let result = counted(computations, || review_ready(&p, &pid, Some(&[id.into()]), &|_| {}, &cache, ReviewBatch {
+                recognise: Some(|_| Ok(crate::app::recognition::Heard { text: "кот дом сад".into(), words: Vec::new() })),
+                ..Default::default()
+            }).unwrap());
+            assert_eq!(result["checked"], checked);
+        };
+        // Interleave a cold one-block lookup with a window that publishes the whole book first.
+        let mut batch = KeyBatch::without_sources(&p, &book).unwrap();
+        let initial = with_cached_preparation(&mut batch, &cache, true, |batch, known, stored, index| {
+            assert!(known.is_empty());
+            let layout = std::sync::Arc::new(CheckIndex::build(&book, &pid, None).unwrap());
+            let (block, _) = layout.bind(batch, layout.by_id["4999"], &mut BoundLayouts::new()).unwrap();
+            *index = Some(layout);
+            let key = batch.key(block, Some((known, stored)));
+            let refreshed = window(5000);
+            assert_eq!(key, refreshed["4999"]);
+            refreshed
+        });
+        assert_eq!(window(0), initial);
+        drop(batch);
+        // Both completion orders must hit the prewarmed entries while the other reader is active.
+        let target = &book.chapters[9].blocks[499];
+        let mut selective = KeyBatch::without_sources(&p, &book).unwrap();
+        with_cached_preparation(&mut selective, &cache, true, |batch, known, stored, _| {
+            assert_eq!(counted(0, || batch.key(target, Some((known, stored)))), initial["4999"]);
+            assert_eq!(window(0), initial);
+        });
+        assert_eq!(window(0), initial);
+        let mut refresh = KeyBatch::new(&p, &book).unwrap();
+        with_cached_preparation(&mut refresh, &cache, false, |batch, known, stored, _| {
+            let ids = ["4999"].into();
+            let selected = counted(0, || CheckSnapshot::new(
+                &p, &book, Some(&ids), CheckScope::Takes, &pid, &cache, None,
+            ).unwrap());
+            assert_eq!(selected.get("4999").unwrap().key, initial["4999"]);
+            counted(0, || {
+                for block in book.blocks() {
+                    assert_eq!(batch.key(block, Some((known, stored))), initial[&block.id]);
+                }
+            });
+        });
+        assert_eq!(window(0), initial);
+        pron_dict::save_global(&p.repo_root, &[rule("other", "Absent", "Else")]).unwrap();
+        review("4999", 1, 1); // Only the fresh publication key.
+        assert_eq!(window(0), initial);
+        pron_dict::save_global(&p.repo_root, &[rule("cot", "cot", "cat")]).unwrap();
+        review("11", 1, 0);
+        pron_dict::save_global(&p.repo_root, &[rule("dog", "dog", "hound")]).unwrap();
+        review("4999", 1, 1);
+        let changed = window(2);
+        assert_eq!(changed["11"], initial["11"]);
+        assert_ne!(changed["4001"], initial["4001"]);
+        assert_eq!(window(0), changed);
+
+        let mut generations = Vec::new();
+        for row in 20..30 {
+            let unrelated = rule("other", "Absent", &format!("{pid}-{row}"));
+            pron_dict::save_global(&p.repo_root, &[rule("dog", "dog", "hound"), unrelated]).unwrap();
+            let id = row.to_string();
+            let ids = std::collections::HashSet::from([id.as_str()]);
+            let (project, revision) = load_for_checks(&p, &pid).unwrap();
+            let snapshot = counted(0, || CheckSnapshot::new(
+                &p, &project, Some(&ids), CheckScope::Review, &pid, &cache, revision,
+            ).unwrap());
+            assert_eq!(snapshot.get(&id).unwrap().key, initial[&id]);
+            generations.push(std::sync::Arc::downgrade(&snapshot.batch.compiled));
+        }
+        // Only the dictionary LRU may own these compilations; each row saw a distinct generation.
+        assert!(generations.iter().filter(|dict| dict.strong_count() > 0).count() <= 4);
+        assert_eq!(window(0), changed);
+        pron_dict::save_global(&p.repo_root, &[rule("letter", "Z", "(London)")]).unwrap();
+        review("3000", 1, 0);
+        let expanded = window(1); // The dog rule was removed from an unvisited row.
+        assert_ne!(expanded["3000"], initial["3000"]);
+        assert_eq!(expanded["4001"], initial["4001"]);
+        pron_dict::save_global(&p.repo_root, &[]).unwrap();
+        review("20", 0, 0);
+        assert_eq!(window(1), initial);
+    }
+
+    #[test]
+    fn legacy_judgments_share_global_validation_until_either_input_changes() {
+        let _language = crate::i18n::test_language("ru");
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let mut project = sp::from_text("Book", "cat", "N");
+        project.dictionary.push(rule("cat", "cat", "kitten"));
+        let global = Entry { kind: "regex".into(), ..rule("cat", "^cat$", "one") };
+        pron_dict::save_global(&p.repo_root, std::slice::from_ref(&global)).unwrap();
+        let batch = KeyBatch::without_sources(&p, &project).unwrap();
+        let mut validation = LegacyValidation::new();
+        let evidence = |book: &SpeechProject| {
+            DictionaryEvidence::Sidecar(Some(blake3::hash(&serde_json::to_vec(&book.dictionary).unwrap())))
+        };
+        QC_GLOBAL_LOOKUPS.set(0);
+        QC_DICT_VALIDATIONS.set(0);
+        for _ in 0..20 {
+            validation.check(&batch, &project, evidence(&project)).unwrap();
+        }
+        assert_eq!((QC_GLOBAL_LOOKUPS.get(), QC_DICT_VALIDATIONS.get()), (1, 0));
+        pron_dict::save_global(&p.repo_root, &[Entry { say: "two".into(), ..global }]).unwrap();
+        validation.check(&batch, &project, evidence(&project)).unwrap();
+        assert_eq!(QC_GLOBAL_LOOKUPS.get(), 2);
+        let mut edited = project.clone();
+        edited.dictionary[0].say = "cats".into();
+        validation.check(&batch, &edited, evidence(&edited)).unwrap();
+        assert_eq!(QC_GLOBAL_LOOKUPS.get(), 3);
+        edited.dictionary[0].id.clear();
+        assert_eq!(validation.check(&batch, &edited, evidence(&edited)).unwrap_err(), checked_dictionary(&p, &edited).unwrap_err());
+    }
+
+    #[test]
+    fn dictionary_evidence_allows_atomic_replacement_and_detects_restoration() {
+        let root = tempfile::tempdir().unwrap();
+        let path = pron_dict::global_path(root.path());
+        let original = rule("cat", "cat", "one");
+        pron_dict::save_global(root.path(), std::slice::from_ref(&original)).unwrap();
+        let read = DictionaryRead::open(&path).unwrap().unwrap();
+        assert!(read.unchanged(&path).unwrap());
+        pron_dict::save_global(root.path(), &[rule("cat", "cat", "two")]).unwrap();
+        assert!(!read.unchanged(&path).unwrap());
+        pron_dict::save_global(root.path(), &[original]).unwrap();
+        assert_eq!(blake3::hash(&fs::read(&path).unwrap()), read.digest);
+        assert!(!read.unchanged(&path).unwrap());
+    }
+
+    #[test]
+    fn dictionary_bytes_match_the_shared_reader_including_errors_and_noncanonical_json() {
+        let _language = crate::i18n::test_language("en");
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let mut book = sp::from_text("Book", "cat", "N");
+        book.dictionary.push(rule("cat", "cat", "first"));
+        let initial = KeyBatch::without_sources(&p, &book).unwrap();
+        let path = pron_dict::global_path(&p.repo_root);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for bytes in [
+            r#"{  "entries" : [ { "id":"cat", "say":"second", "find":"cat" } ] }"#,
+            r#"{"version":2,"entries":[],"extra":true}"#,
+            r#"{"entries":[],"version":"x"}"#,
+            r#"{"version":1}"#,
+            r#"{"entries":[],"entries":[]}"#,
+            r#"{"entries":[{"id":"cat","find":"(","kind":"regex"}]}"#,
+            "{",
+        ] {
+            fs::write(&path, bytes).unwrap();
+            let direct = checked_dictionary(&p, &book);
+            let snapshot = KeyBatch::without_sources(&p, &book);
+            let entries = snapshot.as_ref().map(|batch| {
+                batch.compiled.slots.iter().map(|s| s.entry.clone()).collect::<Vec<_>>()
+            }).map_err(Clone::clone);
+            assert_eq!(entries, direct);
+            let mut validation = LegacyValidation::new();
+            let read = DictionaryRead::open(&path).unwrap().unwrap();
+            assert_eq!(validation.check_global(&initial, &read), direct.map(|_| ()));
+            assert_eq!(validation.global.as_ref().map(|(digest, _)| *digest), Some(blake3::hash(bytes.as_bytes())));
+            if let Ok(batch) = snapshot {
+                let shared = pron_dict::compiled_with_global(&p.repo_root, &book.dictionary).unwrap();
+                assert_eq!(batch.compiled.content_key(), shared.content_key());
+                QC_DICT_VALIDATIONS.set(0);
+                let mut validation = LegacyValidation::new();
+                validation.check_global(&batch, &read).unwrap();
+                assert_eq!(validation.global.as_ref().map(|(digest, _)| *digest), Some(blake3::hash(bytes.as_bytes())));
+                assert_eq!(QC_DICT_VALIDATIONS.get(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_validation_cannot_relabel_a_transient_global_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let project = sp::from_text("Book", "cat", "N");
+        pron_dict::save_global(&p.repo_root, &[rule("cat", "cat", "one")]).unwrap();
+        let batch = KeyBatch::without_sources(&p, &project).unwrap();
+        let path = pron_dict::global_path(&p.repo_root);
+        let valid = DictionaryRead::open(&path).unwrap().unwrap();
+        let invalid = b"{".to_vec();
+        fs::write(&path, &invalid).unwrap();
+        let invalid = DictionaryRead::open(&path).unwrap().unwrap();
+        let cause = checked_dictionary(&p, &project).unwrap_err();
+        for (observed, replacement, expected) in [
+            (&valid, &invalid, Ok(())), (&invalid, &valid, Err(cause.clone())),
+        ] {
+            let mut validation = LegacyValidation::new();
+            QC_GLOBAL_LOOKUPS.set(0);
+            fs::write(&path, &observed.bytes).unwrap();
+            let captured = DictionaryRead::open(&path).unwrap().unwrap();
+            fs::write(&path, &replacement.bytes).unwrap();
+            assert_eq!(validation.check_global(&batch, &captured), expected);
+            fs::write(&path, &observed.bytes).unwrap();
+            assert_eq!(validation.check_global(&batch, &DictionaryRead::open(&path).unwrap().unwrap()), expected);
+            assert_eq!(QC_GLOBAL_LOOKUPS.get(), 1);
+            assert_eq!(validation.check_global(&batch, &invalid), Err(cause.clone()));
+            validation.check_global(&batch, &valid).unwrap();
+        }
+    }
+
+    #[test]
+    fn selective_layout_does_not_visit_unrelated_history_and_rebinds_an_unversioned_edit() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let cache = KeyLru::default();
+        let mut project = sp::from_lines("History", "Earlier.\nSelected.", "N");
+        project.settings.continuation = false;
+        let earlier = &mut project.chapters[0].blocks[0];
+        earlier.takes = (1..=1000).map(|n| Take { n, ..Default::default() }).collect();
+        earlier.active = Some(1000);
+        let target = &mut project.chapters[0].blocks[1];
+        target.takes = [1, 2].map(|n| Take { n, file: format!("{n}.wav"), ..Default::default() }).into();
+        target.active = Some(2);
+        let id = target.id.clone();
+        let read = |project: &SpeechProject, visits, indexed| {
+            QC_LAYOUT_TAKES.set(0);
+            QC_TAKE_VISITS.set(0);
+            let snapshot = CheckSnapshot::new(&p, project, Some(&[id.as_str()].into()), CheckScope::Takes,
+                "test", &cache, Some(1)).unwrap();
+            let block = snapshot.get(&id).unwrap();
+            assert_eq!(block.take(2).unwrap().file, "2.wav");
+            assert_eq!(block.key, keys_checked(&p, project).unwrap()[&id]);
+            assert_eq!(QC_LAYOUT_TAKES.get(), visits);
+            assert_eq!(QC_TAKE_VISITS.get(), indexed);
+        };
+        read(&project, 2, 2);
+        read(&project, 2, 0);
+        project.chapters[0].blocks[1].takes.reverse();
+        read(&project, 3, 2);
+        read(&project, 2, 0);
+        project.settings.continuation = true;
+        read(&project, 1002, 1002);
+        project.chapters[0].blocks[0].takes.pop();
+        read(&project, 2 + 999, 999);
+        project.chapters[0].blocks[0].takes.push(Take { n: 1000, file: "fresh.wav".into(), ..Default::default() });
+        read(&project, 2 + 1000, 1000);
+    }
+
+    #[test]
+    fn window_and_qc_share_all_four_book_slots_but_not_revision_bound_positions() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let cache = KeyLru::default();
+        let books: Vec<_> = (0..5).map(|_| {
+            let mut book = sp::from_lines("Same", "First.\nSecond.", "N");
+            book.created = 123;
+            let pid = sp::new_id();
+            crate::speech::save(&p.workspace, &pid, &book).unwrap();
+            (pid, book)
+        }).collect();
+        let window = |i: usize, computations| {
+            let book = &books[i].1;
+            let direct = keys_checked(&p, book).unwrap();
+            assert_eq!(counted(computations, || keys_cached_in(&p, book, &cache)), direct);
+        };
+        let qc = |i: usize, computations, visits| {
+            let pid = &books[i].0;
+            let (book, revision) = load_for_checks(&p, pid).unwrap();
+            let id = &book.chapters[0].blocks[1].id;
+            let ids = [id.as_str()].into();
+            QC_VISITS.set(0);
+            let snapshot = counted(computations, || {
+                CheckSnapshot::new(&p, &book, Some(&ids), CheckScope::Review, pid, &cache, revision).unwrap()
+            });
+            assert_eq!(snapshot.get(id).unwrap().key, keys_checked(&p, &book).unwrap()[id]);
+            assert_eq!(QC_VISITS.get(), visits);
+        };
+        for i in 0..4 {
+            window(i, 2);
+            qc(i, 0, 2);
+        }
+        assert_eq!(cache.lock().unwrap().len(), 4);
+        for i in 0..4 {
+            window(i, 0);
+            qc(i, 0, 0);
+        }
+        crate::speech::save(&p.workspace, &books[3].0, &books[3].1).unwrap();
+        qc(3, 0, 2);
+        qc(4, 1, 2);
+        window(4, 1);
+        qc(1, 0, 0);
+        window(0, 2);
+        assert_eq!(cache.lock().unwrap().len(), 4);
+    }
+
+    #[test]
     fn five_continuing_books_created_together_keep_four_distinct_cache_slots() {
         let root = tempfile::tempdir().unwrap();
         let p = paths(root.path());
@@ -708,6 +1992,16 @@ mod batch_tests {
         });
         assert_eq!(keys_cached_in(&p, &b, &lru), after);
         assert_eq!(counted(0, || keys_cached_in(&p, &b, &lru)), after);
+        let mut edited = a.clone();
+        edited.settings.normalize = !b.settings.normalize;
+        let expected = keys_checked(&p, &edited).unwrap();
+        let mut batch = KeyBatch::new(&p, &b).unwrap();
+        with_cached_preparation(&mut batch, &lru, true, |batch, known, stored, _| {
+            let target = &b.chapters[0].blocks[1];
+            assert_eq!(batch.key(target, Some((known, stored))), after[&target.id]);
+            assert_eq!(keys_cached_in(&p, &edited, &lru), expected);
+        });
+        assert_eq!(counted(0, || keys_cached_in(&p, &edited, &lru)), expected);
     }
 
     #[test]

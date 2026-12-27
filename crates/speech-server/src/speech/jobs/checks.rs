@@ -8,6 +8,52 @@ fn voice_embedding(embedder: &mut dub_faces::VoiceEmbedder, audio: &Path) -> Res
     embedder.embed_wav(&wav).map_err(|e| e.to_string())
 }
 
+fn source_diagnostic(error: String, captured: &Path, original: &Path) -> String {
+    let captured = captured.to_string_lossy();
+    let original = original.to_string_lossy();
+    let error = error.replace(captured.as_ref(), original.as_ref());
+    if cfg!(windows) {
+        error.replace(&captured.replace('\\', "/"), original.as_ref())
+    } else {
+        error
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct SimilarityReference {
+    voice: String,
+    digest: blake3::Hash,
+}
+
+impl SimilarityReference {
+    fn read(p: &SpeechPaths, voice: &str) -> Result<(Self, PathBuf, Vec<u8>), String> {
+        let path = crate::voices::audio_path(&p.voices_dir, voice)
+            .ok_or_else(|| t!("voice-missing", name = voice.to_string()))?;
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok((Self { voice: voice.into(), digest: blake3::hash(&bytes) }, path.to_path_buf(), bytes))
+    }
+
+    fn embedding<'a>(
+        &self, p: &SpeechPaths, refs: &'a mut BTreeMap<String, (blake3::Hash, Vec<f32>)>,
+        embed: impl FnOnce(&Path) -> Result<Vec<f32>, String>,
+    ) -> Result<(Self, &'a [f32]), String> {
+        let voice = self.voice.as_str();
+        let (reference, path, bytes) = Self::read(p, voice)?;
+        if reference != *self {
+            return Err(format!("{}: audio changed during check", path.display()));
+        }
+        if refs.get(voice).is_none_or(|(digest, _)| *digest != reference.digest) {
+            // The model must see the bytes just hashed, even during a replace-and-restore.
+            let dir = tempfile::Builder::new().prefix("qc-ref-").tempdir().map_err(|e| e.to_string())?;
+            let captured = dir.path().join(path.file_name().expect("voice audio file"));
+            std::fs::write(&captured, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+            let vector = embed(&captured).map_err(|e| source_diagnostic(e, &captured, &path))?;
+            refs.insert(voice.into(), (reference.digest, vector));
+        }
+        Ok((reference, &refs[voice].1))
+    }
+}
+
 /// Проверить новые дубли блоков: текст — распознаванием (WER), голос — похожестью на реф; лучший по
 /// «прошёл всё → WER → похожесть» становится активным; блоки, где не прошёл ни один, — в ответе.
 /// Дубль, где вместо речи музыка или шум: его звук в 16 кГц через Silero VAD.
@@ -25,6 +71,8 @@ fn non_speech(p: &SpeechPaths, file: &Path) -> Result<bool, String> {
 fn voice_norm(project: &SpeechProject, voice: Option<&str>) -> crate::audio::flags::Norm {
     let (mut rate_v, mut rate_all, mut lufs_v) = (Vec::new(), Vec::new(), Vec::new());
     for b in project.blocks() {
+        #[cfg(test)]
+        batch_tests::QC_NORM_VISITS.set(batch_tests::QC_NORM_VISITS.get() + 1);
         let local = project.voice_of(b);
         for (t, q, syl) in b.takes.iter().filter_map(|t| {
             t.qc.as_ref().map(|q| (t, q, q.syllables.unwrap_or_else(|| crate::audio::flags::syllables(t.spoken_text.as_deref().unwrap_or(&t.text)))))
@@ -179,9 +227,164 @@ fn decode_for_check(file: &Path) -> Result<Vec<f32>, String> {
     crate::audio::wavio::read_mono_f32(&wav).map(|(samples, _)| samples)
 }
 
-use qc_shared::{judge_input, CheckAsr, CheckInput, CheckSpec};
+use qc_shared::{CheckAsr, CheckSpec};
 #[cfg(test)]
 use qc_shared::{record_words, sound_flags};
+
+#[derive(Clone, PartialEq, Eq)]
+struct CheckSource {
+    audio: TakeAudio,
+    digest: String,
+}
+
+#[derive(Clone, Debug)]
+enum CheckFailure {
+    RecordingEdited,
+    Other(String),
+}
+
+impl From<String> for CheckFailure {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl CheckFailure {
+    fn message(self) -> String {
+        match self {
+            Self::RecordingEdited => t!("speech-recording-edited"),
+            Self::Other(message) => message,
+        }
+    }
+}
+
+impl CheckSource {
+    fn validate(take: &Take, audio: &TakeAudio) -> Result<(), CheckFailure> {
+        if audio.len == 0 || (take.bytes != 0 && audio.len != take.bytes) {
+            if take.pending_recording.is_some() {
+                return Err(CheckFailure::RecordingEdited);
+            }
+            return Err(format!("{}: empty or modified take", audio.path.display()).into());
+        }
+        let [start, end] = take.cut.unwrap_or([0.0, take.duration]);
+        if !(take.duration.is_finite() && 0.0 <= start && start < end && end <= take.duration) {
+            return Err(format!("{}: invalid check range [{start}, {end})", audio.path.display()).into());
+        }
+        Ok(())
+    }
+
+    fn for_take(take: &Take, audio: TakeAudio) -> Result<Self, CheckFailure> {
+        Self::validate(take, &audio)?;
+        Ok(Self::capture(audio)?)
+    }
+
+    fn capture(audio: TakeAudio) -> Result<Self, String> {
+        let digest = Self::digest(&audio.path)?;
+        Ok(Self { audio, digest })
+    }
+
+    fn digest(path: &Path) -> Result<String, String> {
+        #[cfg(test)]
+        batch_tests::QC_CAPTURES.set(batch_tests::QC_CAPTURES.get() + 1);
+        crate::setup::sha256_file(path, &|| false).map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("{}: missing check source", path.display()))
+    }
+}
+
+struct CheckInput<'a> {
+    retained: qc_shared::CheckInput<'a>,
+    block_reference: Option<&'a BlockReference>,
+    reference: Option<SimilarityReference>,
+    legacy_words: Option<(u64, std::sync::Arc<str>)>,
+    index: Option<(&'a CheckIndex, CheckScope)>,
+    settings: Option<&'a sp::Settings>,
+    source: Option<CheckSource>,
+    review: bool,
+}
+
+impl<'a> CheckInput<'a> {
+    #[cfg(test)]
+    fn prepare(take: &'a Take, file: PathBuf, needed: bool, decode: fn(&Path) -> Result<Vec<f32>, String>) -> Result<Self, String> {
+        Self::prepare_for(take, file, needed, None, false, decode).map_err(CheckFailure::message)
+    }
+
+    fn prepare_for(
+        take: &'a Take, file: PathBuf, needed: bool, selected: Option<&CheckSource>, review: bool,
+        decode: fn(&Path) -> Result<Vec<f32>, String>,
+    ) -> Result<Self, CheckFailure> {
+        let bind = |retained, source| Self {
+            retained, source, review, block_reference: None, reference: None,
+            legacy_words: None, index: None, settings: None,
+        };
+        if !needed {
+            return Ok(bind(qc_shared::CheckInput::prepare(take, file, false, decode)?, None));
+        }
+        let audio = take_audio(&file)?;
+        CheckSource::validate(take, &audio)?;
+        // Hash the private copy consumed by every model, not the replaceable path in takes/.
+        let work = tempfile::Builder::new().prefix("qc-").tempdir().map_err(|e| e.to_string())?;
+        let captured = work.path().join(file.file_name().ok_or_else(|| format!("{}: missing check source", file.display()))?);
+        {
+            let mut original = std::fs::File::open(&file).map_err(|e| e.to_string())?;
+            let mut copy = std::fs::File::create_new(&captured).map_err(|e| e.to_string())?;
+            std::io::copy(&mut original, &mut copy).map_err(|e| e.to_string())?;
+        }
+        let source = CheckSource { audio, digest: CheckSource::digest(&captured)? };
+        if take.pending_recording.as_ref().is_some_and(|digest| *digest != source.digest) {
+            return Err(CheckFailure::RecordingEdited);
+        }
+        if selected.is_some_and(|original| original != &source) {
+            return Err(format!("{}: audio changed during check", file.display()).into());
+        }
+        let mut retained = qc_shared::CheckInput::prepare(take, captured.clone(), true, decode)
+            .map_err(|error| source_diagnostic(error, &captured, &file))?;
+        // A cut already owns its retained WAV. Uncut inputs must keep the verified copy alive.
+        if take.cut.is_none() {
+            retained._work = Some(work.into());
+        }
+        Ok(bind(retained, Some(source)))
+    }
+
+    fn judge(
+        &self, spec: CheckSpec, primary: Option<&crate::app::recognition::Heard>,
+        noise: impl FnOnce(&Path) -> Result<bool, String>,
+        recognise: impl FnOnce(&Path) -> Result<crate::app::recognition::Heard, String>,
+        second_opinion: impl FnOnce(&Path) -> Result<Option<crate::app::recognition::Heard>, String>,
+        similarity: impl FnOnce(&Path) -> Result<Option<f64>, String>,
+    ) -> Result<crate::audio::qc::Check, String> {
+        qc_shared::judge_input::<String>(&self.retained, spec, primary, noise, recognise, second_opinion, similarity)
+            .map_err(|error| self.diagnostic(error))
+    }
+
+    fn diagnostic(&self, error: String) -> String {
+        match &self.source {
+            Some(source) => source_diagnostic(error, &self.retained.file, &source.audio.path),
+            None => error,
+        }
+    }
+
+    fn verify(&self, block: &Block, slots: &TakeSlots) -> Result<(), String> {
+        if indexed_take(block, slots, self.retained.take.n) != Some(self.retained.take) {
+            return Err(format!("{}: take {} changed during check", block.id, self.retained.take.n));
+        }
+        self.verify_audio().map_err(CheckFailure::message)
+    }
+
+    fn verify_audio(&self) -> Result<(), CheckFailure> {
+        if let Some(source) = &self.source {
+            let path = &source.audio.path;
+            if (self.review && !path.is_file()) || take_audio(path)? != source.audio
+                || crate::setup::sha256_file(path, &|| false).map_err(|e| e.to_string())?.as_ref() != Some(&source.digest)
+            {
+                if self.retained.take.pending_recording.is_some() {
+                    return Err(CheckFailure::RecordingEdited);
+                }
+                return Err(format!("{}: audio changed during check", path.display()).into());
+            }
+        }
+        Ok(())
+    }
+}
 
 /// The language a block's take is checked in: the block's own, or under «auto» the one its text is read in
 /// (`block_lang`: Russian for a Cyrillic text, as its stresses and numbers are). The check knows the words it expects,
@@ -275,10 +478,374 @@ fn stale(take: &Take, current_key: &str) -> bool {
     take.key != current_key
 }
 
-/// The takes the check judges: a stale take keeps the verdict it got. Its old sound judged against the new text would
-/// fail the block after every text edit, and voicing the block anew is the mending.
-fn judged_takes<'a>(b: &'a Block, takes: &'a [u32], current_key: &'a str) -> impl Iterator<Item = &'a Take> + 'a {
-    takes.iter().filter_map(move |n| b.takes.iter().find(|t| t.n == *n)).filter(move |t| !stale(t, current_key))
+type TakeSlots = std::collections::HashMap<u32, usize>;
+
+fn indexed_take<'a>(block: &'a Block, slots: &TakeSlots, n: u32) -> Option<&'a Take> {
+    block.takes.get(*slots.get(&n)?).filter(|take| take.n == n)
+}
+
+fn take_slots(block: &Block) -> TakeSlots {
+    block.takes.iter().enumerate().rev().map(|(i, take)| {
+        #[cfg(test)]
+        batch_tests::QC_TAKE_VISITS.set(batch_tests::QC_TAKE_VISITS.get() + 1);
+        (take.n, i)
+    }).collect()
+}
+
+#[derive(Clone, Copy)]
+struct BlockPosition {
+    chapter: usize,
+    row: usize,
+}
+
+impl BlockPosition {
+    fn locate<'a>(self, project: &'a SpeechProject, id: &str) -> Option<&'a Block> {
+        project.chapters.get(self.chapter)?.blocks.get(self.row).filter(|block| block.id == id)
+    }
+}
+
+fn positioned_blocks(project: &SpeechProject) -> impl Iterator<Item = (BlockPosition, &Block)> {
+    project.chapters.iter().enumerate().flat_map(|(chapter, ch)| {
+        ch.blocks.iter().enumerate().map(move |(row, block)| {
+            #[cfg(test)]
+            batch_tests::QC_VISITS.set(batch_tests::QC_VISITS.get() + 1);
+            (BlockPosition { chapter, row }, block)
+        })
+    })
+}
+
+struct CheckBlock<'a> {
+    position: BlockPosition,
+    block: &'a Block,
+    key: String,
+    takes: std::sync::Arc<TakeSlots>,
+}
+
+impl<'a> CheckBlock<'a> {
+    fn take(&self, n: u32) -> Option<&'a Take> {
+        #[cfg(test)]
+        batch_tests::QC_TAKE_LOOKUPS.set(batch_tests::QC_TAKE_LOOKUPS.get() + 1);
+        indexed_take(self.block, &self.takes, n)
+    }
+
+    fn judged(&self, numbers: &[u32]) -> Vec<&'a Take> {
+        numbers.iter().filter_map(|&n| self.take(n)).filter(|t| !stale(t, &self.key)).collect()
+    }
+
+    fn matches_series(&self, series: &RenderSeries) -> bool {
+        let (block, before) = (self.block, &series.block);
+        series.key == self.key && same_selection(block, before) && block.error == before.error
+            && block.direction == before.direction && block.engine == before.engine
+            && block.voice == before.voice && block.lang == before.lang && block.params == before.params
+            && block.takes.len() == before.takes.len()
+            // As in same_recording, a changed QC verdict does not replace the recording.
+            && before.takes.iter().all(|expected| self.take(expected.n).is_some_and(|take| {
+                take.file == expected.file && take.key == expected.key
+                    && take.source == expected.source && take.created == expected.created
+                    && take.bytes == expected.bytes && take.cut == expected.cut && take.text == expected.text
+                    && take.spoken_text == expected.spoken_text && take.spoken_lang == expected.spoken_lang
+                    && take.duration == expected.duration && take.flawed == expected.flawed
+            }))
+    }
+}
+
+#[cfg(test)]
+fn judged_takes<'a>(b: &'a Block, takes: &[u32], current_key: &str) -> impl Iterator<Item = &'a Take> {
+    CheckBlock {
+        position: BlockPosition { chapter: 0, row: 0 }, block: b, key: current_key.into(), takes: take_slots(b).into(),
+    }.judged(takes).into_iter()
+}
+
+#[derive(Clone, Copy)]
+enum CheckScope {
+    Takes,
+    Rendered,
+    Review,
+}
+
+impl CheckScope {
+    fn includes(self, block: &Block, active: Option<&Take>, drama_silent: bool, raw_silent: impl FnOnce() -> bool) -> bool {
+        if matches!(self, Self::Takes) {
+            return true;
+        }
+        !raw_silent() && (!drama_silent || (matches!(self, Self::Review)
+            && silent_drama_target(block, active) == SpeechTarget::Recording))
+    }
+}
+
+fn load_for_checks(p: &SpeechPaths, pid: &str) -> Result<(SpeechProject, Option<u64>), String> {
+    let dir = p.workspace.join(pid);
+    let before = crate::app::project_revision_at(&dir)?;
+    let project = crate::speech::load(&p.workspace, pid)?;
+    // A save racing load can make the loaded project belong to either revision.
+    let revision = (before == crate::app::project_revision_at(&dir)?).then_some(before);
+    Ok((project, revision))
+}
+
+struct IndexedCheckBlock {
+    position: BlockPosition,
+    id: String,
+    text: String,
+    hidden: bool,
+    voice: Option<String>,
+    engine: String,
+    lang: String,
+    active: Option<u32>,
+    approval: (bool, Option<u32>, bool),
+    source: Option<usize>,
+    layout: std::sync::Mutex<Option<std::sync::Arc<CheckLayout>>>,
+}
+
+struct CheckLayout {
+    recordings: Vec<(u32, bool)>,
+    raw_silent: std::sync::OnceLock<bool>,
+    takes: std::sync::Arc<TakeSlots>,
+}
+
+type BoundLayouts = std::collections::HashMap<usize, std::sync::Arc<CheckLayout>>;
+
+struct CheckIndex {
+    pid: String,
+    revision: Option<u64>,
+    continuation: bool,
+    chapters: Vec<(String, usize)>,
+    by_id: std::collections::HashMap<String, usize>,
+    blocks: Vec<IndexedCheckBlock>,
+}
+
+impl CheckIndex {
+    fn recordings(block: &Block) -> impl Iterator<Item = (u32, bool)> + '_ {
+        block.takes.iter().map(|take| {
+            #[cfg(test)]
+            batch_tests::QC_LAYOUT_TAKES.set(batch_tests::QC_LAYOUT_TAKES.get() + 1);
+            (take.n, take.source == "own")
+        })
+    }
+
+    // An unversioned replacement can move a predecessor. Take layouts are checked lazily at bind.
+    fn matches(&self, project: &SpeechProject, pid: &str, revision: Option<u64>) -> bool {
+        revision.is_some() && self.revision == revision && self.pid == pid
+            && self.continuation == project.settings.continuation
+            && self.chapters.len() == project.chapters.len()
+            && self.chapters.iter().zip(&project.chapters).all(|((id, len), chapter)| {
+                *id == chapter.id && *len == chapter.blocks.len()
+            })
+            && self.blocks.iter().zip(project.blocks()).all(|(item, block)| {
+                #[cfg(test)]
+                batch_tests::QC_LAYOUT_BLOCKS.set(batch_tests::QC_LAYOUT_BLOCKS.get() + 1);
+                item.id == block.id && item.text == block.text && item.hidden == block.hidden
+                    && item.active == block.active && item.voice == project.voice_of(block)
+                    && item.engine == project.engine_of(block) && item.lang == project.lang_of(block)
+                    && item.approval == (block.review == "approved", block.approved_take, block.approved_take_inferred)
+            })
+    }
+
+    fn build(project: &SpeechProject, pid: &str, revision: Option<u64>) -> Result<Self, String> {
+        #[cfg(test)]
+        batch_tests::QC_CONTINUATION_BUILDS.set(batch_tests::QC_CONTINUATION_BUILDS.get() + 1);
+        let mut last = std::collections::HashMap::new();
+        let mut by_id = std::collections::HashMap::new();
+        let mut blocks = Vec::new();
+        for (position, block) in positioned_blocks(project) {
+            #[cfg(test)]
+            batch_tests::QC_LAYOUT_BLOCKS.set(batch_tests::QC_LAYOUT_BLOCKS.get() + 1);
+            // As in continuation_index, a preceding line masks older ones even without a take.
+            // Defer resolving its active number until a consumer actually needs its audio.
+            let voice = project.voice_of(block);
+            let source = if project.settings.continuation {
+                let previous = last.entry(voice.clone()).or_insert(None);
+                let source = *previous;
+                if !block.hidden && !sp::says_nothing(&block.text) {
+                    *previous = block.active.map(|_| blocks.len());
+                }
+                source
+            } else {
+                None
+            };
+            if by_id.insert(block.id.clone(), blocks.len()).is_some() {
+                return Err(format!("{}: duplicate block id", block.id));
+            }
+            blocks.push(IndexedCheckBlock {
+                position, id: block.id.clone(), text: block.text.clone(), hidden: block.hidden,
+                voice, engine: project.engine_of(block).into(), lang: project.lang_of(block).into(),
+                active: block.active, approval: (block.review == "approved", block.approved_take, block.approved_take_inferred),
+                source, layout: Default::default(),
+            });
+        }
+        let chapters = project.chapters.iter().map(|ch| (ch.id.clone(), ch.blocks.len())).collect();
+        Ok(Self { pid: pid.into(), revision, continuation: project.settings.continuation, chapters, by_id, blocks })
+    }
+
+    fn bind<'a>(
+        &self, batch: &mut KeyBatch<'a>, index: usize, bound: &mut BoundLayouts,
+    ) -> Result<(&'a Block, std::sync::Arc<CheckLayout>), String> {
+        let project = batch.project;
+        let mut resolve = |at: usize| -> Result<_, String> {
+            let item = &self.blocks[at];
+            let block = item.position.locate(project, &item.id).ok_or_else(|| format!("{}: block changed during check", item.id))?;
+            let layout = bound.entry(at).or_insert_with(|| {
+                let mut cached = item.layout.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(layout) = cached.as_ref() {
+                    if layout.recordings.len() == block.takes.len()
+                        && layout.recordings.iter().copied().eq(Self::recordings(block))
+                    {
+                        return layout.clone();
+                    }
+                }
+                let layout = std::sync::Arc::new(CheckLayout {
+                    recordings: Self::recordings(block).collect(),
+                    takes: take_slots(block).into(),
+                    raw_silent: Default::default(),
+                });
+                *cached = Some(layout.clone());
+                layout
+            });
+            Ok((block, layout.clone()))
+        };
+        let item = &self.blocks[index];
+        let (block, layout) = resolve(index)?;
+        let has_own = block.own_ref.as_ref().is_some_and(|r| !r.file.is_empty());
+        if let Some(previous) = item.source.filter(|_| !has_own && !crate::engines::is_cloud(&item.engine)) {
+            let (source, previous) = resolve(previous)?;
+            if let Some(active) = source.active.and_then(|n| indexed_take(source, &previous.takes, n)) {
+                batch.sources.insert(&block.id, (source, active));
+            }
+        }
+        Ok((block, layout))
+    }
+}
+
+#[derive(Hash, PartialEq, Eq)]
+struct LegacyProjection {
+    text: String,
+    lang: String,
+    engine: String,
+    voice: String,
+}
+
+#[derive(PartialEq, Eq)]
+enum BlockReference {
+    Own { file: String, digest: String },
+    Continuation {
+        block: String,
+        number: u32,
+        file: String,
+        digest: Option<String>,
+        transcript: std::sync::Arc<str>,
+        eligible: bool,
+    },
+}
+
+impl KeyBatch<'_> {
+    fn block_reference(&self, pid: &str, block: &Block) -> Result<Option<BlockReference>, String> {
+        let engine = self.project.engine_of(block);
+        if crate::engines::is_cloud(engine) {
+            return Ok(None);
+        }
+        if let Some(reference) = block.own_ref.as_ref().filter(|r| !r.file.is_empty()) {
+            let path = self.paths.workspace.join(pid).join("refs").join(&reference.file);
+            let digest = CheckSource::digest(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            return Ok(Some(BlockReference::Own { file: reference.file.clone(), digest }));
+        }
+        let Some(&(source, take)) = self.sources.get(block.id.as_str()) else { return Ok(None) };
+        // Follow the source bound into the key, including a predecessor from a different engine.
+        // An absent historical recording must not compare equal to a later file at the same path.
+        let digest = if take.file.is_empty() {
+            None
+        } else {
+            let file = takes_dir(self.paths, pid).join(&take.file);
+            match crate::setup::sha256_file(&file, &|| false) {
+                Ok(digest) => digest,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(format!("{}: {e}", file.display())),
+            }
+        };
+        let transcript = match take.spoken_text.as_deref() {
+            Some(words) => std::sync::Arc::from(words),
+            None => self.legacy_words(source, take),
+        };
+        let eligible = crate::engines::get(engine).is_some_and(|manifest| manifest.continuation)
+            && render_preset(self.project, block).is_none()
+            && take.duration > 0.5 && take.duration <= self.limit + 0.5;
+        Ok(Some(BlockReference::Continuation {
+            block: source.id.clone(), number: take.n, file: take.file.clone(), digest, transcript,
+            eligible,
+        }))
+    }
+
+    fn legacy_words(&self, block: &Block, take: &Take) -> std::sync::Arc<str> {
+        // Normalization and compiled rules belong to this batch, never to a later publication.
+        let key = LegacyProjection {
+            text: take.text.clone(),
+            lang: recorded_language(self.project, block, take),
+            engine: take_engine(self.project, block, take).into(),
+            voice: take.voice.clone(),
+        };
+        self.legacy_projections.borrow_mut().entry(key).or_insert_with_key(|key| {
+            #[cfg(test)]
+            batch_tests::QC_LEGACY_PROJECTIONS.set(batch_tests::QC_LEGACY_PROJECTIONS.get() + 1);
+            let voice = (!key.voice.is_empty()).then_some(key.voice.as_str());
+            let opts = prep_opts(self.paths, self.project, &key.lang, &key.engine, voice, &[], false);
+            let draft = crate::text::prep::prepare_compiled(&key.text, &opts.rules(), &self.compiled);
+            projected_words(&draft.prepared.text, &draft.lang, &key.engine).into()
+        }).clone()
+    }
+}
+
+struct CheckSnapshot<'a> {
+    batch: KeyBatch<'a>,
+    scope: CheckScope,
+    index: std::sync::Arc<CheckIndex>,
+    blocks: Vec<CheckBlock<'a>>,
+    by_id: std::collections::HashMap<&'a str, usize>,
+}
+
+impl<'a> CheckSnapshot<'a> {
+    fn new(
+        p: &'a SpeechPaths, project: &'a SpeechProject, ids: Option<&std::collections::HashSet<&str>>, scope: CheckScope,
+        pid: &str, cache: &KeyLru, revision: Option<u64>,
+    ) -> Result<Self, String> {
+        let mut batch = KeyBatch::without_sources(p, project)?;
+        let (index, blocks, by_id) = with_cached_preparation(&mut batch, cache, true, |batch, known, stored, cached| {
+            if cached.as_ref().is_none_or(|index| !index.matches(project, pid, revision)) {
+                *cached = None;
+                *cached = Some(std::sync::Arc::new(CheckIndex::build(project, pid, revision)?));
+            }
+            let index = cached.as_ref().expect("built check index");
+            let mut blocks = Vec::new();
+            let mut by_id = std::collections::HashMap::new();
+            let mut bound = BoundLayouts::new();
+            let select = |at: usize| -> Result<(), String> {
+                let (block, layout) = index.bind(batch, at, &mut bound)?;
+                // Only the raw eligibility is revision-bound; dictionary silence belongs to the prepared key.
+                let raw_silent = || *layout.raw_silent.get_or_init(|| block.hidden || sp::silent_for(project, block));
+                if !matches!(scope, CheckScope::Takes) && raw_silent() {
+                    return Ok(());
+                }
+                let takes = layout.takes.clone();
+                let active = block.active.and_then(|n| indexed_take(block, &takes, n));
+                let (key, drama_silent) = batch.key_with_active(block, active, Some((known, stored)));
+                if scope.includes(block, active, drama_silent, raw_silent) {
+                    by_id.insert(block.id.as_str(), blocks.len());
+                    blocks.push(CheckBlock { position: index.blocks[at].position, block, key, takes });
+                }
+                Ok(())
+            };
+            if let Some(ids) = ids {
+                let mut selected: Vec<_> = ids.iter().filter_map(|id| index.by_id.get(*id).copied()).collect();
+                selected.sort_unstable();
+                selected.into_iter().try_for_each(select)?;
+            } else {
+                (0..index.blocks.len()).try_for_each(select)?;
+            }
+            Ok::<_, String>((index.clone(), blocks, by_id))
+        })?;
+        Ok(Self { batch, scope, index, blocks, by_id })
+    }
+
+    fn get(&self, id: &str) -> Option<&CheckBlock<'a>> {
+        self.by_id.get(id).map(|&index| &self.blocks[index])
+    }
 }
 
 struct TakePlan<'a> {
@@ -291,19 +858,17 @@ struct TakePlan<'a> {
 }
 
 fn check_plan<'a>(
-    p: &SpeechPaths, project: &'a SpeechProject, made: &'a BTreeMap<String, Vec<u32>>,
-    keys: &'a BTreeMap<String, String>, recognise: bool,
+    snapshot: &CheckSnapshot<'a>, made: &BTreeMap<String, Vec<u32>>, recognise: bool,
 ) -> Result<(Vec<TakePlan<'a>>, Option<crate::app::recognition::CheckModel>), String> {
+    let (p, project) = (snapshot.batch.paths, snapshot.batch.project);
     let qc = &project.settings.qc;
     let mut model: Option<crate::app::recognition::CheckModel> = None;
     let mut plan = Vec::new();
-    let blocks: std::collections::HashMap<_, _> = project.blocks()
-        .filter(|b| made.contains_key(&b.id))
-        .map(|b| (&b.id, b)).collect();
     for (index, (id, numbers)) in made.iter().enumerate() {
         crate::jobs::check_cancelled()?;
-        let Some(&block) = blocks.get(id) else { continue };
-        let takes: Vec<_> = judged_takes(block, numbers, &keys[id]).collect();
+        let Some(entry) = snapshot.get(id) else { continue };
+        let block = entry.block;
+        let takes = entry.judged(numbers);
         for (i, &take) in takes.iter().enumerate() {
             let lang = recorded_language(project, block, take);
             let required = recognise || qc.takes > 1 || takes.len() > 1 || take.source == "own";
@@ -346,26 +911,32 @@ pub(super) fn check_recording(
     p: &SpeechPaths, pid: &str, pending: &Block, take: &Take,
     #[cfg(test)] recognise: Option<fn(&Path) -> Result<crate::app::recognition::Heard, String>>,
 ) -> Result<(), String> {
-    let project = crate::speech::load(&p.workspace, pid)?;
+    let (project, revision) = load_for_checks(p, pid)?;
     let id = &pending.id;
-    let block = project.blocks().find(|b| &b.id == id).ok_or_else(|| t!("speech-recording-edited"))?;
-    let keys = selected_keys(p, &project, &[id.as_str()].into_iter().collect())?;
-    if !same_selection(block, pending) || !block.takes.contains(take) || keys.get(id) != Some(&take.key)
+    let snapshot = match CheckSnapshot::new(p, &project, Some(&[id.as_str()].into()), CheckScope::Takes, pid, &KEY_CACHE, revision) {
+        Ok(snapshot) => snapshot,
+        // A deleted import target takes precedence even when dictionary validation prevents indexing.
+        Err(_) if !positioned_blocks(&project).any(|(_, b)| &b.id == id) => return Err(t!("speech-recording-edited")),
+        Err(error) => return Err(error),
+    };
+    let entry = snapshot.get(id).ok_or_else(|| t!("speech-recording-edited"))?;
+    if !same_selection(entry.block, pending) || entry.take(take.n) != Some(take) || entry.key != take.key
         || take.pending_recording.is_none()
     {
         return Err(t!("speech-recording-edited"));
     }
-    let source = take_audio(&takes_dir(p, pid).join(&take.file))?;
-    if crate::setup::sha256_file(&source.path, &|| false).map_err(|e| e.to_string())? != take.pending_recording {
+    // Pending imports must still be the submitted recording before any ASR language or model checks.
+    let source = CheckSource::capture(take_audio(&takes_dir(p, pid).join(&take.file))?)?;
+    if take.pending_recording.as_ref() != Some(&source.digest) {
         return Err(t!("speech-recording-edited"));
     }
     let batch = ReviewBatch {
         made: BTreeMap::from([(id.clone(), vec![take.n])]),
-        sources: BTreeMap::from([(id.clone(), source)]),
+        sources: BTreeMap::from([(id.clone(), ReviewSource::Pending(source))]),
         #[cfg(test)]
         recognise,
     };
-    let (count, _) = run_checks(p, pid, &project, &batch.made, &keys, true, &|_| {}, None, Some(&batch))?;
+    let (count, _) = run_checks(pid, &snapshot, &batch.made, true, &|_| {}, None, Some(&batch), #[cfg(test)] batch.recognise)?;
     if count != 1 {
         return Err(t!("speech-recording-edited"));
     }
@@ -374,7 +945,11 @@ pub(super) fn check_recording(
 
 /// `recognise` checks the text by recognition whatever the project's settings say.
 pub(crate) fn check_takes(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, recognise: bool, progress: &dyn Fn(Value)) -> Result<Vec<String>, String> {
-    check_takes_for(p, pid, made, recognise, progress, None)
+    crate::jobs::check_cancelled()?;
+    let (project, revision) = load_for_checks(p, pid)?;
+    let ids = made.keys().map(String::as_str).collect();
+    let snapshot = CheckSnapshot::new(p, &project, Some(&ids), CheckScope::Takes, pid, &KEY_CACHE, revision)?;
+    run_checks(pid, &snapshot, made, recognise, progress, None, None, #[cfg(test)] None).map(|(_, failed)| failed)
 }
 
 fn same_check_target(block: &Block, before: &Block) -> bool {
@@ -388,40 +963,348 @@ fn same_check_target(block: &Block, before: &Block) -> bool {
     &target == before
 }
 
-fn check_takes_for(
-    p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>, recognise: bool,
-    progress: &dyn Fn(Value), series: Option<&mut BTreeMap<String, RenderSeries>>,
-) -> Result<Vec<String>, String> {
-    crate::jobs::check_cancelled()?;
-    let project_at_check = crate::speech::load(&p.workspace, pid)?;
-    let ids = made.keys().map(String::as_str).collect();
-    let current_keys = selected_keys(p, &project_at_check, &ids)?;
-    let project = &project_at_check;
-    let eligible;
-    let made = if let Some(expected) = &series {
-        eligible = project.blocks().filter_map(|b| {
-            let numbers = made.get(&b.id)?;
-            expected[&b.id].current(b, &current_keys[&b.id]).then(|| (b.id.clone(), numbers.clone()))
-        }).collect();
-        &eligible
-    } else {
-        made
-    };
-    run_checks(p, pid, project, made, &current_keys, recognise, progress, series, None).map(|(_, failed)| failed)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DictionaryEvidence {
+    Inline(blake3::Hash),
+    Planned(blake3::Hash),
+    Sidecar(Option<blake3::Hash>),
+}
+
+// Both shared readers take paths. Verify identity across their read without denying
+// atomic replacement of the live dictionary during validation.
+struct DictionaryRead {
+    #[cfg(unix)]
+    _file: std::fs::File,
+    bytes: Vec<u8>,
+    digest: blake3::Hash,
+    #[cfg(unix)]
+    metadata: std::fs::Metadata,
+    #[cfg(windows)]
+    identity: ([u64; 3], i64),
+}
+
+impl DictionaryRead {
+    #[cfg(windows)]
+    fn identity(file: &std::fs::File) -> std::io::Result<([u64; 3], i64)> {
+        use std::ffi::c_void;
+        use std::os::windows::io::AsRawHandle;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetFileInformationByHandleEx(handle: *mut c_void, class: i32, data: *mut c_void, size: u32) -> i32;
+        }
+        const FILE_ID_INFO: i32 = 18;
+        const FILE_BASIC_INFO: i32 = 0;
+        let mut id = [0u64; 3];
+        let mut basic = [0i64; 5];
+        // SAFETY: the borrowed handle stays open. FILE_ID_INFO is a volume serial and
+        // 128-bit ID; FILE_BASIC_INFO is four LARGE_INTEGERs and a padded attributes DWORD.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(file.as_raw_handle(), FILE_ID_INFO, id.as_mut_ptr().cast(), 24) != 0
+                && GetFileInformationByHandleEx(file.as_raw_handle(), FILE_BASIC_INFO, basic.as_mut_ptr().cast(), 40) != 0
+        };
+        if !ok {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok((id, basic[3])) // ChangeTime also detects a rename away and back.
+    }
+
+    fn open(path: &Path) -> Result<Option<Self>, String> {
+        let mut file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        #[cfg(unix)]
+        let metadata = file.metadata().map_err(|e| format!("{}: {e}", path.display()))?;
+        #[cfg(windows)]
+        let identity = Self::identity(&file).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(Some(Self {
+            digest: blake3::hash(&bytes),
+            bytes,
+            #[cfg(unix)]
+            _file: file,
+            #[cfg(unix)]
+            metadata,
+            #[cfg(windows)]
+            identity,
+        }))
+    }
+
+    fn unchanged(&self, path: &Path) -> Result<bool, String> {
+        let Some(now) = Self::open(path)? else { return Ok(false) };
+        if self.digest != now.digest {
+            return Ok(false);
+        }
+        #[cfg(windows)]
+        {
+            Ok(self.identity == now.identity)
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let identity = |m: &std::fs::Metadata| (m.dev(), m.ino(), m.ctime(), m.ctime_nsec());
+            Ok(identity(&self.metadata) == identity(&now.metadata))
+        }
+        #[cfg(not(any(unix, windows)))]
+        Ok(false)
+    }
+}
+
+impl DictionaryEvidence {
+    // Storage writes the entries as compact JSON. Derive evidence from the entries it actually
+    // returned, never from a second read of a file that may already have been replaced.
+    fn planned(project: &SpeechProject) -> Result<blake3::Hash, String> {
+        use std::io::Write;
+        let mut digest = blake3::Hasher::new();
+        let mut writer = std::io::BufWriter::new(&mut digest);
+        serde_json::to_writer(&mut writer, &project.dictionary).map_err(|e| e.to_string())?;
+        writer.flush().map_err(|e| e.to_string())?;
+        drop(writer);
+        Ok(digest.finalize())
+    }
+}
+
+struct CheckRevision {
+    revision: u64,
+    document: blake3::Hash,
+    dictionary: DictionaryEvidence,
+    sidecar_digest: Option<blake3::Hash>,
+    project: SpeechProject,
+    moved: std::cell::OnceCell<std::collections::HashMap<String, BlockPosition>>,
+    verified: std::collections::HashSet<String>,
+    norms: BTreeMap<Option<String>, crate::audio::flags::Norm>,
+}
+
+impl CheckRevision {
+    // Called under the storage writer lock after pending saves have been recovered. As in
+    // storage, only a regular file is a sidecar; absence and an empty JSON array are distinct.
+    fn refresh_dictionary(
+        &mut self, dir: &Path, snapshot: &crate::speech::storage::Recovery,
+        planned: Option<(&SpeechProject, blake3::Hash)>,
+    ) -> Result<(), String> {
+        if matches!(self.dictionary, DictionaryEvidence::Inline(_)) {
+            return Ok(());
+        }
+        let file = dir.join("dictionary.json");
+        let io_error = |e: std::io::Error| format!("{}: {e}", file.display());
+        match std::fs::symlink_metadata(&file) {
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => return Err(format!("{}: expected a regular file", file.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.project.dictionary.clear();
+                self.dictionary = DictionaryEvidence::Sidecar(None);
+                self.sidecar_digest = None;
+                return Ok(());
+            }
+            Err(e) => return Err(io_error(e)),
+        }
+        let Some(read) = DictionaryRead::open(&file)? else {
+            self.project.dictionary.clear();
+            self.dictionary = DictionaryEvidence::Sidecar(None);
+            self.sidecar_digest = None;
+            return Ok(());
+        };
+        let digest = read.digest;
+        if self.sidecar_digest == Some(digest) {
+            return Ok(());
+        }
+        if planned.is_some_and(|(_, key)| key == digest) {
+            self.project.dictionary.clear();
+            self.dictionary = DictionaryEvidence::Planned(digest);
+            self.sidecar_digest = Some(digest);
+        } else {
+            let mut carrier = SpeechProject::default();
+            crate::speech::storage::attach_verified_dictionary(dir, &mut carrier, snapshot)?;
+            if !read.unchanged(&file)? {
+                return Err(format!("{}: dictionary changed during check", file.display()));
+            }
+            self.sidecar_digest = Some(read.digest);
+            #[cfg(test)]
+            batch_tests::QC_SIDECAR_ENTRIES.set(batch_tests::QC_SIDECAR_ENTRIES.get() + carrier.dictionary.len());
+            if let Some((_, key)) = planned.filter(|(book, _)| book.dictionary == carrier.dictionary) {
+                self.project.dictionary.clear();
+                self.dictionary = DictionaryEvidence::Planned(key);
+                return Ok(());
+            }
+            self.dictionary = DictionaryEvidence::Sidecar(Some(read.digest));
+            self.project.dictionary = carrier.dictionary;
+        }
+        Ok(())
+    }
+
+    fn current<'a>(
+        slot: &'a mut Option<Self>, p: &SpeechPaths, pid: &str, refresh: bool, planned: Option<(&SpeechProject, blake3::Hash)>,
+    ) -> Result<&'a mut Self, String> {
+        let dir = p.workspace.join(pid);
+        if !refresh {
+            let revision = crate::app::project_revision_at(&dir)?;
+            if slot.as_ref().is_some_and(|seen| seen.revision == revision) {
+                return Ok(slot.as_mut().expect("observed check revision"));
+            }
+        }
+        // The marker does not cover independent replacements. Bind the parsed book to the exact
+        // bytes observed under the storage lock, not to a second read or a file timestamp.
+        crate::speech::storage::with_snapshot_lock(&p.workspace, pid, true, |snapshot| {
+            let revision = crate::app::project_revision_at(&dir)?;
+            let path = crate::speech::project_path(&p.workspace, pid);
+            let text = std::fs::read_to_string(&path).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    t!("project-missing", pid = pid.to_string())
+                } else {
+                    format!("{}: {e}", path.display())
+                }
+            })?;
+            let document = blake3::hash(text.as_bytes());
+            #[cfg(test)]
+            batch_tests::QC_DOCUMENT_BYTES.set(batch_tests::QC_DOCUMENT_BYTES.get() + text.len());
+            if let Some(seen) = slot.as_mut().filter(|seen| seen.revision == revision && seen.document == document) {
+                return seen.refresh_dictionary(&dir, snapshot, planned);
+            }
+            #[cfg(test)]
+            batch_tests::QC_DOCUMENT_PARSES.set(batch_tests::QC_DOCUMENT_PARSES.get() + 1);
+            let invalid = |e: serde_json::Error| format!("{}: {e}", path.display());
+            let value: Value = serde_json::from_str(&text).map_err(invalid)?;
+            if value.get("kind").and_then(Value::as_str) != Some(sp::KIND) {
+                return Err(format!("project {pid} is not a speech project"));
+            }
+            let mut project: SpeechProject = serde_json::from_value(value).map_err(invalid)?;
+            let (dictionary, sidecar_digest) = if !project.dictionary.is_empty() {
+                (DictionaryEvidence::Inline(document), None)
+            } else if let Some(previous) = slot.take().filter(|s| !matches!(s.dictionary, DictionaryEvidence::Inline(_))) {
+                project.dictionary = previous.project.dictionary;
+                (previous.dictionary, previous.sidecar_digest)
+            } else {
+                (DictionaryEvidence::Sidecar(None), None)
+            };
+            sp::infer_approvals(&mut project);
+            let mut observed = Self {
+                revision,
+                document,
+                dictionary,
+                sidecar_digest,
+                project,
+                moved: Default::default(),
+                verified: Default::default(),
+                norms: BTreeMap::new(),
+            };
+            observed.refresh_dictionary(&dir, snapshot, planned)?;
+            *slot = Some(observed);
+            Ok(())
+        })?;
+        Ok(slot.as_mut().expect("loaded check revision"))
+    }
+
+    fn verify(&mut self, entry: &CheckBlock, settings: &sp::QcSettings, review: bool) -> Result<bool, String> {
+        let before = entry.block;
+        if self.verified.contains(&before.id) {
+            return Ok(false);
+        }
+        #[cfg(test)]
+        batch_tests::QC_TARGET_COMPARISONS.set(batch_tests::QC_TARGET_COMPARISONS.get() + 1);
+        let changed = || format!("{}: block changed during check", before.id);
+        let at = entry.position;
+        let block = match at.locate(&self.project, &before.id) {
+            Some(block) => block,
+            _ => {
+                let positions = self.moved.get_or_init(|| {
+                    positioned_blocks(&self.project).map(|(pos, b)| (b.id.clone(), pos)).collect()
+                });
+                let pos = positions.get(&before.id).ok_or_else(changed)?;
+                &self.project.chapters[pos.chapter].blocks[pos.row]
+            }
+        };
+        let manual = !same_selection(block, before);
+        if self.project.settings.qc != *settings || !same_check_target(block, before) || (review && manual) {
+            return Err(changed());
+        }
+        self.verified.insert(before.id.clone());
+        Ok(manual)
+    }
+}
+
+// Legacy takes need the planned words, but a dictionary that became unreadable or invalid
+// must still fail at judgment. Only keep the most recent evidence, including validation errors.
+struct LegacyValidation {
+    local: Option<DictionaryEvidence>,
+    local_result: Result<(), String>,
+    global: Option<(blake3::Hash, Result<(), String>)>,
+}
+
+impl LegacyValidation {
+    fn new() -> Self {
+        Self { local: None, local_result: Ok(()), global: None }
+    }
+
+    fn check(&mut self, batch: &KeyBatch, project: &SpeechProject, evidence: DictionaryEvidence) -> Result<(), String> {
+        use crate::text::pron_dict;
+
+        let path = pron_dict::global_path(&batch.paths.repo_root);
+        let read = DictionaryRead::open(&path)?;
+        if self.local != Some(evidence) {
+            self.local = Some(evidence);
+            self.global = None;
+            self.local_result = if matches!(evidence, DictionaryEvidence::Planned(_)) || project.dictionary == batch.project.dictionary {
+                Ok(())
+            } else {
+                #[cfg(test)]
+                batch_tests::QC_DICT_VALIDATIONS.set(batch_tests::QC_DICT_VALIDATIONS.get() + 1);
+                pron_dict::validate(&project.dictionary).map_err(|e| format!("{} (project): {e}", path.display()))
+            };
+        }
+        self.local_result.clone()?;
+        let Some(read) = read else { return Ok(()) };
+        self.check_global(batch, &read)
+    }
+
+    fn check_global(&mut self, batch: &KeyBatch, read: &DictionaryRead) -> Result<(), String> {
+        let digest = read.digest;
+        if let Some((_, result)) = self.global.as_ref().filter(|(key, _)| *key == digest) {
+            return result.clone();
+        }
+        #[cfg(test)]
+        batch_tests::QC_GLOBAL_LOOKUPS.set(batch_tests::QC_GLOBAL_LOOKUPS.get() + 1);
+        use crate::text::pron_dict;
+        let root = &batch.paths.repo_root;
+        let path = pron_dict::global_path(root);
+        let result = pron_dict::compiled_with_global(root, &batch.project.dictionary);
+        let compiled = if read.unchanged(&path)? {
+            result
+        } else {
+            // The captured version has already disappeared. The path-only reader must
+            // validate those bytes, not label the replacement's verdict with their digest.
+            let io_error = |e: std::io::Error| format!("{}: {e}", path.display());
+            let dir = tempfile::tempdir().map_err(io_error)?;
+            let copy = pron_dict::global_path(dir.path());
+            std::fs::create_dir_all(copy.parent().expect("global dictionary directory")).map_err(io_error)?;
+            std::fs::write(&copy, &read.bytes).map_err(io_error)?;
+            pron_dict::compiled_with_global(dir.path(), &batch.project.dictionary)
+                .map_err(|e| e.replacen(&copy.display().to_string(), &path.display().to_string(), 1))
+        };
+        #[cfg(test)]
+        if !compiled.as_ref().is_ok_and(|current| current.content_key() == batch.compiled.content_key()) {
+            batch_tests::QC_DICT_VALIDATIONS.set(batch_tests::QC_DICT_VALIDATIONS.get() + 1);
+        }
+        let result = compiled.map(|_| ());
+        self.global = Some((digest, result.clone()));
+        result
+    }
 }
 
 fn run_checks(
-    p: &SpeechPaths, pid: &str, project: &SpeechProject, made: &BTreeMap<String, Vec<u32>>,
-    current_keys: &BTreeMap<String, String>, recognise: bool, progress: &dyn Fn(Value),
+    pid: &str, snapshot: &CheckSnapshot, made: &BTreeMap<String, Vec<u32>>, recognise: bool, progress: &dyn Fn(Value),
     mut series: Option<&mut BTreeMap<String, RenderSeries>>, review: Option<&ReviewBatch>,
+    #[cfg(test)] listener: Option<fn(&Path) -> Result<crate::app::recognition::Heard, String>>,
 ) -> Result<(usize, Vec<String>), String> {
+    let (p, project) = (snapshot.batch.paths, snapshot.batch.project);
     let owner = crate::jobs::current();
-    let (plan, model) = check_plan(p, project, made, current_keys, recognise)?;
+    let (plan, model) = check_plan(snapshot, made, recognise)?;
     if plan.is_empty() {
         return Ok((0, Vec::new()));
     }
     #[cfg(test)]
-    let simulated = review.and_then(|batch| batch.recognise).is_some();
+    let simulated = listener.is_some();
     #[cfg(not(test))]
     let simulated = false;
     let count = plan.iter().filter(|item| item.asr == CheckAsr::Enabled).count();
@@ -439,7 +1322,38 @@ fn run_checks(
     };
     verify(false)?;
     let want = &project.settings.qc.heuristics;
-    let needs_similarity = plan.iter().any(|item| similarity_voice(project, item).is_some());
+    let mut queued = std::collections::HashMap::new();
+    let mut block_references = std::collections::HashMap::new();
+    let mut similarity_references = BTreeMap::new();
+    for item in &plan {
+        crate::jobs::check_cancelled()?;
+        if item.block.own_ref.is_some() || snapshot.batch.sources.contains_key(item.block.id.as_str()) {
+            block_references.entry(item.block.id.as_str()).or_insert_with(|| {
+                snapshot.batch.block_reference(pid, item.block)
+            });
+        }
+        let similarity = similarity_voice(project, item);
+        if let Some(voice) = &similarity {
+            similarity_references.entry(voice.clone()).or_insert_with(|| SimilarityReference::read(p, voice).map(|r| r.0));
+        }
+        if measures_sound(want, item.asr == CheckAsr::Enabled) || similarity.is_some() {
+            let captured = queued.entry((item.block.id.as_str(), item.take.n)).or_insert_with(|| {
+                match review.map(|batch| &batch.sources[&item.block.id]) {
+                    Some(ReviewSource::Pending(source)) => Ok(source.clone()),
+                    Some(ReviewSource::Planned(audio)) => CheckSource::for_take(item.take, audio.clone()),
+                    None => take_audio(&takes_dir(p, pid).join(&item.take.file))
+                        .map_err(CheckFailure::Other)
+                        .and_then(|audio| CheckSource::for_take(item.take, audio)),
+                }
+            });
+            if let Some(expected) = &item.take.pending_recording {
+                if &captured.as_ref().map_err(|e| e.clone().message())?.digest != expected {
+                    return Err(t!("speech-recording-edited"));
+                }
+            }
+        }
+    }
+    let needs_similarity = !similarity_references.is_empty();
     if needs_similarity || (count > 0 && !simulated) {
         tts_host::make_room(&p.models_root);
         crate::app::ensure_job_components(&p.repo_root, &p.models_root, needs_similarity, false, &|ev| progress(ev))?;
@@ -459,8 +1373,7 @@ fn run_checks(
     } else {
         None
     };
-    let legacy_entries = std::cell::OnceCell::new();
-    let mut refs: BTreeMap<String, Vec<f32>> = BTreeMap::new();
+    let mut refs = BTreeMap::new();
     let mut checked = 0;
     let mut failed = Vec::new();
     let mut errors = Vec::new();
@@ -468,33 +1381,32 @@ fn run_checks(
     let mut checks = Vec::new();
     let mut incomplete = false;
     let manual = std::cell::RefCell::new(std::collections::HashSet::new());
-    let verify_target = |fresh: &SpeechProject, before: &Block| -> Result<(), String> {
-        let changed = || format!("{}: block changed during check", before.id);
-        let block = fresh.blocks().find(|b| b.id == before.id).ok_or_else(changed)?;
-        if fresh.settings.qc != project.settings.qc || !same_check_target(block, before)
-            || (review.is_some() && !same_selection(block, before)) {
-            return Err(changed());
-        }
+    let verify_target = |fresh: &mut CheckRevision, before: &Block| -> Result<(), String> {
+        let entry = snapshot.get(&before.id).expect("planned check");
         // A choice seen in any portion ends automatic ranking even if later undone.
-        if !same_selection(block, before) {
+        if fresh.verify(entry, &project.settings.qc, review.is_some())? {
             manual.borrow_mut().insert(before.id.clone());
         }
         Ok(())
     };
     let mut remaining = plan.as_slice();
+    let observed = std::cell::RefCell::new(None);
+    let planned_dictionary = Some((project, DictionaryEvidence::planned(project)?));
+    let mut validation = LegacyValidation::new();
     while !remaining.is_empty() {
         let (batch, rest) = remaining.split_at(portion_len(remaining));
         remaining = rest;
         let revision = std::cell::Cell::new(None);
         let batch_guard = || {
             guard()?;
-            let current = crate::app::project_revision_at(&p.workspace.join(pid))?;
-            if revision.get() != Some(current) {
-                let fresh = crate::speech::load(&p.workspace, pid)?;
+            let mut slot = observed.borrow_mut();
+            // Even a failed portion can be followed by an edit that did not advance the marker.
+            let fresh = CheckRevision::current(&mut slot, p, pid, revision.get().is_none(), planned_dictionary)?;
+            if revision.get() != Some(fresh.revision) {
                 for item in batch {
-                    verify_target(&fresh, item.block)?;
+                    verify_target(fresh, item.block)?;
                 }
-                revision.set(Some(current));
+                revision.set(Some(fresh.revision));
             }
             Ok(())
         };
@@ -512,16 +1424,23 @@ fn run_checks(
                 batch_guard()?;
             }
             let needed = measures_sound(want, enabled) || voice.is_some();
-            let prepared = CheckInput::prepare(take, takes_dir(p, pid).join(&take.file), needed, decode_for_check)
-                .map(|mut input| {
-                    input.asr = item.asr;
-                    input.settings = Some(&project.settings.qc);
-                    input.review_source = review.map(|batch| &batch.sources[&b.id]);
+            let selected = needed.then(|| &queued[&(b.id.as_str(), take.n)]);
+            let prepared = selected.map(|source| source.as_ref().map_err(Clone::clone)).transpose()
+                .and_then(|source| CheckInput::prepare_for(
+                    take, takes_dir(p, pid).join(&take.file), needed, source, review.is_some(), decode_for_check,
+                ))
+                .and_then(|mut input| {
+                    if let Some(evidence) = block_references.get(b.id.as_str()) {
+                        input.block_reference = evidence.as_ref().map_err(Clone::clone)?.as_ref();
+                    }
+                    input.retained.asr = item.asr;
+                    input.index = Some((&snapshot.index, snapshot.scope));
+                    input.settings = Some(&project.settings);
                     let slot = enabled.then(|| {
-                        files.push((input.file.clone(), item.lang.clone(), b.id.clone()));
+                        files.push((input.retained.file.clone(), item.lang.clone(), b.id.clone()));
                         files.len() - 1
                     });
-                    (input, slot)
+                    Ok((input, slot))
                 });
             inputs.push((item, voice, prepared));
         }
@@ -529,9 +1448,11 @@ fn run_checks(
         let answers = if files.is_empty() {
             Vec::new()
         } else {
-            let transcribe = || model.as_ref().ok_or("missing QC model")?.transcribe(&p.models_root, &files, &batch_guard);
+            let transcribe = || model.as_ref().ok_or("missing QC model")?.transcribe(&p.models_root, &files, &batch_guard)
+                .map_err(|error| inputs.iter().filter_map(|(_, _, result)| result.as_ref().ok())
+                    .fold(error, |message, (input, _)| input.diagnostic(message)));
             #[cfg(test)]
-            let answers = match review.and_then(|batch| batch.recognise) {
+            let answers = match listener {
                 Some(listen) => files.iter().map(|(file, _, _)| listen(file)).collect(),
                 None => transcribe()?,
             };
@@ -551,26 +1472,51 @@ fn run_checks(
             }
             let result = prepared.and_then(|(mut input, slot)| {
                 let primary = match slot {
-                    Some(index) => Some(answers.get(index).ok_or("missing QC response")?.as_ref().map_err(Clone::clone)?),
+                    Some(index) => Some(answers.get(index).ok_or_else(|| "missing QC response".to_string())?.as_ref()
+                        .map_err(|e| input.diagnostic(e.clone()))?),
                     None => None,
                 };
-                let fresh = crate::speech::load(&p.workspace, pid)?;
-                verify_target(&fresh, b)?;
-                input.verify(b)?;
-                let norm = voice_norm(&fresh, effective_voice(p, project, b)?.as_deref());
-                let spoken = if !measures_sound(want, primary.is_some()) {
-                    String::new()
-                } else {
-                    let entries = if input.take.spoken_text.is_none() {
-                        legacy_entries.get_or_init(|| checked_dictionary(p, project)).as_ref().map_err(Clone::clone)?.as_slice()
+                let measured = measures_sound(want, primary.is_some());
+                let norm = {
+                    let mut slot = observed.borrow_mut();
+                    let fresh = CheckRevision::current(&mut slot, p, pid, true, planned_dictionary)?;
+                    verify_target(fresh, b)?;
+                    input.verify_audio()?;
+                    let engine = fresh.project.engine_of(b);
+                    if engine != project.engine_of(b) {
+                        return Err(format!("{id}: block changed during check").into());
+                    }
+                    let voice = if crate::engines::is_cloud(engine) {
+                        // Inherited provider settings can change without a project edit.
+                        let provider = CloudVoice::resolve(p, &fresh.project, engine)?;
+                        if snapshot.batch.engines.get(engine) != Some(&provider.tag(&fresh.project, engine)) {
+                            return Err(format!("{id}: block changed during check").into());
+                        }
+                        provider.voice
                     } else {
-                        &[]
+                        let voice = fresh.project.voice_of(b);
+                        if voice != project.voice_of(b) {
+                            return Err(format!("{id}: block changed during check").into());
+                        }
+                        voice
                     };
-                    take_transcript(p, project, b, input.take, entries)?
+                    if measured && input.retained.take.spoken_text.is_none() {
+                        validation.check(&snapshot.batch, &fresh.project, fresh.dictionary)?;
+                    }
+                    *fresh.norms.entry(voice).or_insert_with_key(|v| voice_norm(&fresh.project, v.as_deref()))
                 };
-                let check = judge_input::<String>(
-                    &input,
-                    CheckSpec::for_take(project, b, input.take, &spoken, lang, norm),
+                let mut legacy = None;
+                let spoken = if !measured {
+                    ""
+                } else if let Some(words) = &input.retained.take.spoken_text {
+                    words.as_str()
+                } else {
+                    let words = snapshot.batch.legacy_words(b, input.retained.take);
+                    legacy.insert((snapshot.batch.compiled.content_key(), words)).1.as_ref()
+                };
+                let mut reference = None;
+                let check = input.judge(
+                    CheckSpec::for_take(project, b, input.retained.take, spoken, lang, norm),
                     primary,
                     |file| {
                         guard()?;
@@ -584,26 +1530,28 @@ fn run_checks(
                     |file| {
                         let (Some(emb), Some(v)) = (&mut embedder, voice.as_deref()) else { return Ok(None) };
                         guard()?;
-                        if !refs.contains_key(v) {
-                            let audio = crate::voices::audio_path(&p.voices_dir, v).ok_or_else(|| t!("voice-missing", name = v.to_string()))?;
-                            refs.insert(v.to_string(), voice_embedding(emb, &audio)?);
-                        }
+                        let expected = similarity_references[v].as_ref().map_err(Clone::clone)?;
+                        let (observed, vector) = expected.embedding(p, &mut refs, |audio| voice_embedding(emb, audio))?;
+                        reference = Some(observed);
                         guard()?;
                         let e = voice_embedding(emb, file)?;
-                        Ok(Some(e.iter().zip(&refs[v]).map(|(a, b)| (*a as f64) * (*b as f64)).sum()))
+                        Ok(Some(e.iter().zip(vector).map(|(a, b)| (*a as f64) * (*b as f64)).sum()))
                     },
                 )?;
+                input.reference = reference;
                 // A block may span portions. Keep its source snapshot, not the decoded cut, until ranking.
-                input._work = None;
+                input.legacy_words = legacy;
+                input.retained._work = None;
                 Ok((input, check))
             });
             guard()?;
             match result {
                 Ok((input, check)) => {
-                    checks.push((input.take.n, check));
+                    checks.push((input.retained.take.n, check));
                     group.push(input);
                 }
-                Err(e) => {
+                Err(CheckFailure::RecordingEdited) => return Err(t!("speech-recording-edited")),
+                Err(CheckFailure::Other(e)) => {
                     if e == crate::jobs::CANCELLED {
                         return Err(e);
                     }
@@ -616,8 +1564,15 @@ fn run_checks(
                 let rank = !manual.borrow().contains(id)
                     && (!recognise || b.active.is_none_or(|n| checks.iter().any(|c| c.0 == n)));
                 if !incomplete {
-                    if publish_checks(p, pid, b, &current_keys[id], &group, &checks, guard, expected, rank)? {
-                        failed.push(id.clone());
+                    let entry = snapshot.get(id).expect("planned check");
+                    match publish_checks(p, pid, b, &entry.key, &group, &checks, guard, expected, rank) {
+                        Ok(true) => failed.push(id.clone()),
+                        Ok(false) => {}
+                        Err(e) if e == crate::jobs::CANCELLED || errors.is_empty() => return Err(e),
+                        Err(e) => {
+                            errors.push(e);
+                            return Err(errors.join("\n"));
+                        }
                     }
                     checked += checks.len();
                 }
@@ -660,9 +1615,10 @@ fn publish_checks(
     let id = &b.id;
     let rank = |c: &crate::audio::qc::Check| (!c.ok(), c.wer, -c.similarity.unwrap_or(0.0));
     for input in group {
-        if let Some(digest) = &input.take.pending_recording {
-            if input.review_source.is_none() || input.take.source != "own"
-                || crate::setup::sha256_file(&input.file, &|| false).map_err(|e| e.to_string())?.as_ref() != Some(digest)
+        if let Some(digest) = &input.retained.take.pending_recording {
+            let source = input.source.as_ref().ok_or_else(|| t!("speech-recording-edited"))?;
+            if !input.review || input.retained.take.source != "own"
+                || crate::setup::sha256_file(&source.audio.path, &|| false).map_err(|e| e.to_string())?.as_ref() != Some(digest)
             {
                 return Err(t!("speech-recording-edited"));
             }
@@ -670,36 +1626,83 @@ fn publish_checks(
     }
     crate::speech::storage::try_edit(&p.workspace, pid, |fresh| {
         let changed = || format!("{id}: block changed during check");
-        let block = fresh.blocks().find(|block| &block.id == id).ok_or_else(changed)?;
+        let planned = group.first().and_then(|input| input.index);
+        let index = planned.map(|(index, _)| index);
+        let indexed = index.and_then(|index| index.by_id.get(id).map(|&at| index.blocks[at].position))
+            .and_then(|pos| pos.locate(fresh, id).map(|block| (pos, block)));
+        let (position, block) = indexed.or_else(|| positioned_blocks(fresh).find(|(_, block)| &block.id == id)).ok_or_else(changed)?;
         if block.text != b.text
             || group.len() != checks.len()
-            || group.iter().zip(checks).any(|(input, (n, _))| input.take.n != *n)
-            || block_key(p, fresh, block)? != current_key
+            || group.iter().zip(checks).any(|(input, (n, _))| input.retained.take.n != *n)
         {
             return Err(changed());
         }
+        let revision = crate::app::project_revision_at(&p.workspace.join(pid))?;
+        let mut batch = KeyBatch::without_sources(p, fresh)?;
+        let current_index = index.filter(|index| index.matches(fresh, pid, Some(revision)));
+        let slots = if let Some(index) = current_index {
+            let at = *index.by_id.get(id).ok_or_else(changed)?;
+            index.bind(&mut batch, at, &mut BoundLayouts::new())?.1.takes.clone()
+        } else {
+            if block.own_ref.as_ref().is_none_or(|r| r.file.is_empty()) && !crate::engines::is_cloud(fresh.engine_of(block)) {
+                if let Some(source) = sp::continuation_source(fresh, block) {
+                    batch.sources.insert(&block.id, source);
+                }
+            }
+            take_slots(block).into()
+        };
+        let active = block.active.and_then(|n| indexed_take(block, &slots, n));
+        let (key, drama_silent) = batch.key_with_active(block, active, None);
+        if key != current_key || planned.is_some_and(|(_, scope)| {
+            !scope.includes(block, active, drama_silent, || block.hidden || sp::silent_for(fresh, block))
+        }) {
+            return Err(changed());
+        }
         for input in group {
-            if input.settings.is_some_and(|settings| settings != &fresh.settings.qc) {
+            if input.settings.is_some_and(|settings| settings.qc != fresh.settings.qc) {
                 return Err(changed());
             }
-            input.verify(block)?;
+            input.verify(block, &slots)?;
+            // Neither a normalization subgroup nor an SSML-only dictionary match is in the raw key.
+            if let Some((dictionary, words)) = &input.legacy_words {
+                let normalization_changed = input.settings.is_none_or(|before| {
+                    before.normalize != fresh.settings.normalize || before.normalize_off != fresh.settings.normalize_off
+                });
+                if (current_index.is_none() || normalization_changed || *dictionary != batch.compiled.content_key())
+                    && batch.legacy_words(block, input.retained.take) != *words
+                {
+                    return Err(changed());
+                }
+            }
         }
         if !same_check_target(block, b) {
             return Err(changed());
         }
-        if group.iter().any(|input| input.review_source.is_some()) {
+        if planned.is_some() && batch.block_reference(pid, block)?.as_ref() != group[0].block_reference {
+            return Err(changed());
+        }
+        let mut references = group.iter().filter_map(|input| input.reference.as_ref());
+        if let Some(reference) = references.next() {
+            if references.any(|other| other != reference)
+                || fresh.voice_of(block).as_deref() != Some(reference.voice.as_str())
+                || SimilarityReference::read(p, &reference.voice)?.0 != *reference
+            {
+                return Err(changed());
+            }
+        }
+        if group.iter().any(|input| input.review) {
             let [(n, check)] = checks else { return Err(changed()) };
-            if group[0].take.pending_recording.is_some() {
+            if group[0].retained.take.pending_recording.is_some() {
                 if !same_selection(block, b) || !check.text_checked || group[0].source.is_none()
-                    || stale(group[0].take, current_key) || (block.active != Some(*n) && block.pinned.is_none())
+                    || stale(group[0].retained.take, current_key) || (block.active != Some(*n) && block.pinned.is_none())
                 {
                     return Err(changed());
                 }
                 if sp::says_nothing(&check.heard) {
                     return Err(t!("speech-recording-no-text"));
                 }
-                let block = fresh.block_mut(id).ok_or_else(changed)?;
-                let take = block.takes.iter_mut().find(|t| t.n == *n).ok_or_else(changed)?;
+                let block = &mut fresh.chapters[position.chapter].blocks[position.row];
+                let take = &mut block.takes[slots[n]];
                 take.pending_recording = None;
                 take.qc = Some(check.clone());
                 if block.active == Some(*n) {
@@ -710,12 +1713,12 @@ fn publish_checks(
             }
             if !same_selection(block, b) || block.active != Some(*n) || !check.text_checked
                 || group[0].source.is_none()
-                || stale(group[0].take, current_key) || sp::silent_for(fresh, block) || block.hidden
+                || stale(group[0].retained.take, current_key) || sp::silent_for(fresh, block) || block.hidden
             {
                 return Err(changed());
             }
-            let block = fresh.block_mut(id).ok_or_else(changed)?;
-            let take = block.takes.iter_mut().find(|t| t.n == *n).ok_or_else(changed)?;
+            let block = &mut fresh.chapters[position.chapter].blocks[position.row];
+            let take = &mut block.takes[slots[n]];
             // BlockError has no origin field: only replace the previous verdict's own message.
             let owns_error = block.error.as_ref().is_none_or(|error| {
                 error.key == current_key && take.qc.as_ref().is_some_and(|old| !old.ok() && error.text == check_error(old))
@@ -729,9 +1732,9 @@ fn publish_checks(
             return Ok(failed);
         }
         let select = allow_rank && auto_select(block) && same_selection(block, b);
-        let block = fresh.block_mut(id).ok_or_else(changed)?;
+        let block = &mut fresh.chapters[position.chapter].blocks[position.row];
         for (n, c) in checks {
-            let t = block.takes.iter_mut().find(|t| t.n == *n).ok_or_else(changed)?;
+            let t = &mut block.takes[slots[n]];
             t.qc = marked(Some(c.clone()), &t.flawed);
         }
         let best = checks.iter().min_by(|a, b| rank(&a.1).partial_cmp(&rank(&b.1)).unwrap_or(std::cmp::Ordering::Equal)).ok_or_else(changed)?;
@@ -859,7 +1862,7 @@ mod projection_tests {
         crate::audio::wavio::write_mono_f32(&path, &vec![0.3; 2 * SR as usize], SR).unwrap();
         let input = CheckInput::prepare(take, path, true, |file| crate::audio::wavio::read_mono_f32(file).map(|v| v.0)).unwrap();
         let heard = crate::app::recognition::Heard { text: words.clone(), words: Vec::new() };
-        let check = judge_input::<String>(&input, spec, Some(&heard), |_| Ok(false), |_| unreachable!(), |_| unreachable!(), |_| Ok(None)).unwrap();
+        let check = input.judge(spec, Some(&heard), |_| Ok(false), |_| unreachable!(), |_| unreachable!(), |_| Ok(None)).unwrap();
         assert_eq!(check.wer, 0.0);
         assert_eq!(check.syllables, Some(crate::audio::flags::syllables(&words)));
         assert_eq!(checked_pauses(take, &take.text).inserted_s, 0.2);
@@ -951,6 +1954,7 @@ mod checks {
 
     #[test]
     fn recorded_gigaam_languages_are_planned_before_download_or_audio_access() {
+        let _language = crate::i18n::test_language("ru");
         let root = tempfile::tempdir().unwrap();
         let p = SpeechPaths {
             repo_root: root.path().into(), workspace: root.path().join("ws"),
@@ -959,6 +1963,7 @@ mod checks {
         std::fs::create_dir(&p.models_root).unwrap();
         let selection = p.models_root.join("active.json");
         std::fs::write(&selection, r#"{"asr_backend":"cpu","asr_engine":"gigaam","asr":"v4"}"#).unwrap();
+        std::fs::create_dir_all(&p.workspace).unwrap();
         let mut project = sp::from_text("Test", "Hello.", "Narrator");
         project.settings.lang = "en".into();
         project.settings.qc.asr_check = true;
@@ -975,18 +1980,19 @@ mod checks {
             b.takes.push(Take { n: 1, text: b.text.clone(), spoken_lang: Some(b.id.clone()), key: keys[&b.id].clone(),
                 spoken_text: Some("saved".into()), file: "missing.wav".into(), duration: 2.0, ..Default::default() });
         }
-        let (plan, _) = check_plan(&p, &project, &made, &keys, false).unwrap();
+        let snapshot = || CheckSnapshot::new(&p, &project, None, CheckScope::Takes, "test", &KEY_CACHE, None).unwrap();
+        let (plan, _) = check_plan(&snapshot(), &made, false).unwrap();
         assert_eq!(plan.iter().map(|t| (t.lang.as_str(), t.asr)).collect::<Vec<_>>(),
             [("de", CheckAsr::Listen), ("ru", CheckAsr::Enabled)]);
-        assert!(check_plan(&p, &project, &made, &keys, true).is_err());
+        assert!(check_plan(&snapshot(), &made, true).is_err());
         project.settings.qc.takes = 2;
-        assert!(check_plan(&p, &project, &made, &keys, false).is_err());
+        assert!(check_plan(&CheckSnapshot::new(&p, &project, None, CheckScope::Takes, "test", &KEY_CACHE, None).unwrap(), &made, false).is_err());
         project.settings.qc.takes = 1;
         project.settings.qc.asr_check = false;
         project.chapters[0].blocks[1].takes[0].source = "own".into();
-        assert!(check_plan(&p, &project, &made, &keys, false).is_err());
+        assert!(check_plan(&CheckSnapshot::new(&p, &project, None, CheckScope::Takes, "test", &KEY_CACHE, None).unwrap(), &made, false).is_err());
         project.chapters[0].blocks[1].takes[0].source = "synth".into();
-        assert!(check_plan(&p, &project, &made, &keys, false).unwrap().1.is_none());
+        assert!(check_plan(&CheckSnapshot::new(&p, &project, None, CheckScope::Takes, "test", &KEY_CACHE, None).unwrap(), &made, false).unwrap().1.is_none());
 
         project.settings.qc.asr_check = true;
         made.remove("ru");
@@ -1035,8 +2041,8 @@ mod checks {
         let take = Take { duration: 1.0, text: "hello".into(), ..Default::default() };
         for mode in [CheckAsr::Listen, CheckAsr::Disabled] {
             let mut input = CheckInput::prepare(&take, path.clone(), true, read).unwrap();
-            input.asr = mode;
-            let checked = judge_input::<String>(&input, spec("hello", &["edge".into(), "clipping".into()]), None,
+            input.retained.asr = mode;
+            let checked = input.judge(spec("hello", &["edge".into(), "clipping".into()]), None,
                 |_| unreachable!(), |_| panic!("primary"), |_| panic!("second opinion"), |_| Ok(Some(0.9))).unwrap();
             assert_eq!(checked.notes.iter().any(|n| n == "listen"), mode == CheckAsr::Listen);
             assert!(checked.issues.contains(&"clipping".into()));
@@ -1077,11 +2083,15 @@ mod checks {
         let cuts = [Some([1.0, 2.0]), Some([0.0, 2.0]), Some([1.0, 3.0]), None];
         let takes = cuts.map(|cut| Take { cut, ..whole.clone() });
         let inputs: Vec<_> = takes.iter().map(|t| CheckInput::prepare(t, path.clone(), true, read).unwrap()).collect();
-        let paths: std::collections::HashSet<_> = inputs.iter().map(|input| input.file.clone()).collect();
+        let paths: std::collections::HashSet<_> = inputs.iter().map(|input| input.retained.file.clone()).collect();
         assert_eq!(paths.len(), 4);
-        assert_eq!(inputs[3].file, path);
+        assert_ne!(inputs[3].retained.file, path);
+        let original = std::fs::read(&path).unwrap();
+        assert_eq!(std::fs::read(&inputs[3].retained.file).unwrap(), original);
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        write_mono_f32(&path, &vec![0.0; source.len()], SR).unwrap();
         for input in &inputs {
-            let [a, z] = input.take.cut.unwrap_or([0.0, 3.0]);
+            let [a, z] = input.retained.take.cut.unwrap_or([0.0, 3.0]);
             let expected = &source[a as usize * n..z as usize * n];
             let noisy = expected.contains(&1.0);
             let listen = |file: &Path| {
@@ -1091,11 +2101,11 @@ mod checks {
                 Heard { text: word.into(), words: vec![Word { word: word.into(), start: 0.0, end: x.len() as f64 / SR as f64 }] }
             };
             for asr in [true, false] {
-                let primary = asr.then(|| listen(&input.file));
+                let primary = asr.then(|| listen(&input.retained.file));
                 let want = ["clipping".into(), "edge".into()];
                 let calls = std::cell::Cell::new(0);
-                let check = judge_input::<String>(
-                    input, spec("hello", &want), primary.as_ref(),
+                let check = input.judge(
+                    spec("hello", &want), primary.as_ref(),
                     |file| {
                         assert!(asr);
                         calls.set(calls.get() + 1);
@@ -1126,11 +2136,99 @@ mod checks {
                 assert_eq!(check.similarity, Some(1.0));
             }
         }
+        std::fs::write(&path, original).unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(modified).unwrap();
+        for input in &inputs {
+            input.verify_audio().unwrap();
+        }
         drop(inputs);
-        for file in paths.iter().filter(|f| **f != path) {
+        for file in &paths {
             assert!(!file.exists());
         }
         assert_eq!(read(&path).unwrap(), source);
+    }
+
+    #[test]
+    fn captured_decode_failures_name_the_original_take() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("broken.wav");
+        std::fs::write(&path, b"broken").unwrap();
+        let decode = |file: &Path| Err(format!("{}: corrupt audio", file.display()));
+        let expected = format!("{}: corrupt audio", path.display());
+        let take = Take { duration: 1.0, ..Default::default() };
+        let cut = Take { cut: Some([0.1, 0.9]), ..take.clone() };
+        assert_eq!(CheckInput::prepare(&cut, path.clone(), true, decode).err().unwrap(), expected);
+        let input = CheckInput::prepare(&take, path.clone(), true, decode).unwrap();
+        assert_ne!(input.retained.file, path);
+        let heard = Heard { text: "hello".into(), words: Vec::new() };
+        assert_eq!(input.judge(
+            spec("hello", &[]), Some(&heard),
+            |_| unreachable!(), |_| unreachable!(), |_| unreachable!(), |_| unreachable!(),
+        ).unwrap_err(), expected);
+    }
+
+    #[test]
+    fn similarity_uses_the_verified_reference_even_when_metadata_is_unchanged() {
+        use std::fs;
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths {
+            repo_root: root.path().into(), workspace: root.path().join("ws"),
+            voices_dir: root.path().join("voices"), models_root: root.path().join("models"),
+        };
+        fs::create_dir_all(&p.voices_dir).unwrap();
+        let path = p.voices_dir.join("Anna.wav");
+        fs::write(&path, b"aaaa").unwrap();
+        fs::write(p.voices_dir.join("Anna.txt"), "Reference.").unwrap();
+        let time = fs::metadata(&path).unwrap().modified().unwrap();
+        let replace = |bytes: &[u8]| {
+            fs::write(&path, bytes).unwrap();
+            fs::File::options().write(true).open(&path).unwrap().set_modified(time).unwrap();
+        };
+        let mut book = sp::from_text("Book", "Hello.", "N");
+        book.settings.voice = Some("Anna".into());
+        book.settings.qc.similarity = true;
+        let key = block_key(&p, &book, &book.chapters[0].blocks[0]).unwrap();
+        let block = &mut book.chapters[0].blocks[0];
+        block.active = Some(1);
+        block.takes.push(Take { n: 1, duration: 1.0, key: key.clone(), file: "one.wav".into(), ..Default::default() });
+        let file = takes_dir(&p, "test").join("one.wav");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        write_mono_f32(&file, &[0.1; 100], SR).unwrap();
+        crate::speech::save(&p.workspace, "test", &book).unwrap();
+        let block = &book.chapters[0].blocks[0];
+        let mut input = CheckInput::prepare(&block.takes[0], file, true, read).unwrap();
+        let mut refs = BTreeMap::new();
+        let (planned, source, bytes) = SimilarityReference::read(&p, "Anna").unwrap();
+        assert_eq!(source, path);
+        replace(b"bbbb");
+        assert_eq!(bytes, b"aaaa");
+        assert!(planned.embedding(&p, &mut refs, |_| panic!("replacement embedded")).is_err());
+        replace(b"aaaa");
+        let (first, vector) = planned.embedding(&p, &mut refs, |copy| {
+            replace(b"bbbb");
+            assert_eq!(fs::read(copy).unwrap(), b"aaaa");
+            replace(b"aaaa");
+            Ok(vec![1.0])
+        }).unwrap();
+        assert_eq!(vector, &[1.0]);
+        input.reference = Some(first);
+        let (_, hit) = planned.embedding(&p, &mut refs, |_| panic!("unchanged")).unwrap();
+        assert_eq!(hit, &[1.0]);
+        replace(b"bbbb");
+        assert_eq!(block_key(&p, &book, block).unwrap(), key);
+        let checks = [(1, crate::audio::qc::Check { similarity: Some(1.0), ..Default::default() })];
+        let publish = |input: &CheckInput| save_checks(&p, "test", block, &key, std::slice::from_ref(input), &checks, || Ok(()));
+        assert_eq!(publish(&input).unwrap_err(), format!("{}: block changed during check", block.id));
+        assert!(crate::speech::load(&p.workspace, "test").unwrap().chapters[0].blocks[0].takes[0].qc.is_none());
+        assert!(planned.embedding(&p, &mut refs, |_| panic!("stale embedding")).is_err());
+        let next = SimilarityReference::read(&p, "Anna").unwrap().0;
+        let (second, vector) = next.embedding(&p, &mut refs, |copy| {
+            assert_eq!(fs::read(copy).unwrap(), b"bbbb");
+            Ok(vec![0.5])
+        }).unwrap();
+        assert_eq!(vector, &[0.5]);
+        input.reference = Some(second);
+        publish(&input).unwrap();
     }
 
     #[test]
@@ -1157,14 +2255,14 @@ mod checks {
         write();
         let b = &project.chapters[0].blocks[0];
         let result = [(1, Check { text_checked: true, passed: true, heard: "hello".into(), ..Default::default() })];
-        let publish = |source: &TakeAudio, cancel: bool| {
-            let mut input = CheckInput::prepare(&b.takes[0], file.clone(), true, read)?;
-            input.settings = Some(&project.settings.qc);
-            input.review_source = Some(source);
+        let publish = |source: &CheckSource, cancel: bool| {
+            let mut input = CheckInput::prepare_for(&b.takes[0], file.clone(), true, Some(source), true, read)
+                .map_err(CheckFailure::message)?;
+            input.settings = Some(&project.settings);
             publish_checks(&p, "test", b, &key, &[input], &result,
                 || if cancel { Err(crate::jobs::CANCELLED.into()) } else { Ok(()) }, None, false)
         };
-        let source = take_audio(&file).unwrap();
+        let source = CheckSource::capture(take_audio(&file).unwrap()).unwrap();
         for change in ["active", "pin", "review", "strictness", "cut", "deleted", "cancel", "missing", "replaced"] {
             let mut fresh = project.clone();
             let block = &mut fresh.chapters[0].blocks[0];
@@ -1189,7 +2287,7 @@ mod checks {
             assert_eq!(crate::speech::load(&p.workspace, "test").unwrap(), before, "{change}");
         }
         write();
-        assert!(!publish(&take_audio(&file).unwrap(), false).unwrap());
+        assert!(!publish(&CheckSource::capture(take_audio(&file).unwrap()).unwrap(), false).unwrap());
         let mut expected = project.clone();
         expected.chapters[0].blocks[0].takes[0].qc = Some(result[0].1.clone());
         assert_eq!(crate::speech::load(&p.workspace, "test").unwrap(), expected);
@@ -1282,22 +2380,23 @@ mod checks {
         let short = Take { duration: 1.5, cut: Some([0.1, 1.2]), ..take.clone() };
         assert!(CheckInput::prepare(&short, path.clone(), true, read).is_err());
         let unused = CheckInput::prepare(&take, path.clone(), false, |_| panic!("no check reads this")).unwrap();
-        assert_eq!(unused.file, path);
+        assert_eq!(unused.retained.file, path);
         let mut temp = PathBuf::new();
         let mut run = || -> Result<(), String> {
             let input = CheckInput::prepare(&take, path.clone(), true, read)?;
-            temp = input.file.clone();
+            temp = input.retained.file.clone();
             let mut block = Block { takes: vec![take.clone()], ..Default::default() };
-            input.verify(&block)?;
+            let slots = take_slots(&block);
+            input.verify(&block, &slots)?;
             block.takes[0].cut = None;
-            assert!(input.verify(&block).is_err());
+            assert!(input.verify(&block, &slots).is_err());
             block.takes[0] = Take { key: "other".into(), ..take.clone() };
-            assert!(input.verify(&block).is_err());
+            assert!(input.verify(&block, &slots).is_err());
             block.takes[0] = take.clone();
             write_mono_f32(&path, &[0.1; 200], SR)?;
-            assert!(input.verify(&block).is_err());
-            judge_input::<String>(
-                &input, spec("hello", &["edge".into()]), None,
+            assert!(input.verify(&block, &slots).is_err());
+            input.judge(
+                spec("hello", &["edge".into()]), None,
                 |_| unreachable!(), |_| Err("cancelled".into()), |_| unreachable!(), |_| unreachable!(),
             )?;
             Ok(())
@@ -1325,8 +2424,8 @@ mod checks {
             }
             write_mono_f32(&path, &samples, SR).unwrap();
             let input = CheckInput::prepare(&take, path.clone(), true, read).unwrap();
-            let check = judge_input::<String>(
-                &input, spec("hello", &[]), Some(&heard),
+            let check = input.judge(
+                spec("hello", &[]), Some(&heard),
                 |_| Ok(false), |_| unreachable!(), |_| unreachable!(), |_| Ok(None),
             ).unwrap();
             assert_eq!(check.timed, [("hello".into(), cut[0], 1.6)]);

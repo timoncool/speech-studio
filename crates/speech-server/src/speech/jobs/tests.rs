@@ -195,7 +195,7 @@ mod tests {
         fn ids(cache: &[(String, KeyCache)]) -> Vec<&str> {
             cache.iter().map(|(id, _)| id.as_str()).collect()
         }
-        let entry = || KeyCache { settings: String::new(), entries: String::new(), blocks: std::collections::HashMap::new() };
+        let entry = KeyCache::default;
         let mut cache: Vec<(String, KeyCache)> = Vec::new();
         for n in 0..5 {
             remember_keys(&mut cache, format!("book-{n}"), entry());

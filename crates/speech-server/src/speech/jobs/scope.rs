@@ -61,32 +61,51 @@ struct SpeechSelection<'a> {
     silent: std::collections::HashSet<String>,
 }
 
+#[derive(PartialEq, Eq)]
+enum SpeechTarget {
+    Silent,
+    Recording,
+    Render,
+}
+
+fn silent_drama_target(b: &Block, active: Option<&Take>) -> SpeechTarget {
+    // An existing recording can be exported even when there is nothing to render.
+    if active.is_some_and(|take| take.source == "own") || sp::active_approved(b) {
+        SpeechTarget::Recording
+    } else {
+        SpeechTarget::Silent
+    }
+}
+
+fn speech_target(p: &SpeechPaths, project: &SpeechProject, b: &Block, compiled: &crate::text::pron_dict::Compiled) -> SpeechTarget {
+    if b.hidden || sp::silent_for(project, b) {
+        return SpeechTarget::Silent;
+    }
+    let engine = project.engine_of(b);
+    if engine == crate::engines::models::DRAMA_TTS {
+        let voice = project.voice_of(b);
+        let opts = prep_opts(p, project, project.lang_of(b), engine, voice.as_deref(), &[], false);
+        let draft = drama_draft(&b.text, &opts.rules(), compiled);
+        let spoken = stx::projected_speech(&draft.prepared.text, &draft.lang, engine, false);
+        if sp::says_nothing(&spoken) {
+            let active = b.active.and_then(|n| b.takes.iter().find(|take| take.n == n));
+            return silent_drama_target(b, active);
+        }
+    }
+    SpeechTarget::Render
+}
+
 fn speech_selection<'a>(p: &SpeechPaths, project: &'a SpeechProject, ids: &[String]) -> Result<SpeechSelection<'a>, String> {
     let compiled = crate::text::pron_dict::compiled_with_global(&p.repo_root, &project.dictionary)?;
     let selected: std::collections::HashSet<_> = ids.iter().collect();
     let mut render = Vec::new();
     let mut silent = std::collections::HashSet::new();
     for (index, b) in project.blocks().enumerate().filter(|(_, b)| selected.contains(&b.id)) {
-        if b.hidden || sp::silent_for(project, b) {
-            silent.insert(b.id.clone());
-            continue;
+        match speech_target(p, project, b, &compiled) {
+            SpeechTarget::Silent => { silent.insert(b.id.clone()); }
+            SpeechTarget::Recording => {}
+            SpeechTarget::Render => render.push((index, b)),
         }
-        let engine = project.engine_of(b);
-        if engine == crate::engines::models::DRAMA_TTS {
-            let voice = project.voice_of(b);
-            let opts = prep_opts(p, project, project.lang_of(b), engine, voice.as_deref(), &[], false);
-            let draft = crate::text::prep::prepare_compiled(&b.text, &opts.rules(), &compiled);
-            let spoken = stx::projected_speech(&draft.prepared.text, &draft.lang, engine, false);
-            if sp::says_nothing(&spoken) {
-                // An existing recording can be exported even when there is nothing to render.
-                let active = b.active.and_then(|n| b.takes.iter().find(|take| take.n == n));
-                if !active.is_some_and(|take| take.source == "own") && !sp::active_approved(b) {
-                    silent.insert(b.id.clone());
-                }
-                continue;
-            }
-        }
-        render.push((index, b));
     }
     Ok(SpeechSelection { render, silent })
 }
@@ -413,11 +432,11 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
     }
     let mut qc_failed = Vec::new();
     if checking && !made.is_empty() {
-        let checked = crate::speech::load(&p.workspace, pid)?;
+        let checked = load_for_checks(p, pid)?;
         qc_failed = check_series(p, pid, &checked, &mut made, progress, Some(&mut series))?;
         let mut unresolved = Vec::new();
         if !qc_failed.is_empty() {
-            let again = retry_failed_series(&checked, scope, &qc_failed, &mut series, |id, states| {
+            let again = retry_failed_series(&checked.0, scope, &qc_failed, &mut series, |id, states| {
                 render_series(p, pid, id, 1, "retry", progress, Some(scope), states)
             })?;
             unresolved = again.recheck(p, pid, &mut qc_failed, progress, &mut series)?;
@@ -472,7 +491,7 @@ impl QcRetries {
         let rejected = if eligible.is_empty() {
             Vec::new()
         } else {
-            let project = crate::speech::load(&p.workspace, pid)?;
+            let project = load_for_checks(p, pid)?;
             // Synthesis can prefill QC with guard defects. Only publish_checks refreshes
             // this in-memory copy after ranking; the raw verdict is in rejected.
             for (id, numbers) in &eligible {
@@ -534,27 +553,27 @@ fn retry_failed_series(
 
 #[cfg(test)]
 fn check_rendered(p: &SpeechPaths, pid: &str, made: &mut BTreeMap<String, Vec<u32>>, progress: &dyn Fn(Value)) -> Result<Vec<String>, String> {
-    let project = crate::speech::load(&p.workspace, pid)?;
+    let project = load_for_checks(p, pid)?;
     check_series(p, pid, &project, made, progress, None)
 }
 
 fn check_series(
-    p: &SpeechPaths, pid: &str, project: &SpeechProject, made: &mut BTreeMap<String, Vec<u32>>, progress: &dyn Fn(Value),
+    p: &SpeechPaths, pid: &str, loaded: &(SpeechProject, Option<u64>), made: &mut BTreeMap<String, Vec<u32>>, progress: &dyn Fn(Value),
     series: Option<&mut BTreeMap<String, RenderSeries>>,
 ) -> Result<Vec<String>, String> {
-    let ids: Vec<_> = made.keys().cloned().collect();
-    let selection = speech_selection(p, project, &ids)?;
-    let current: BTreeMap<_, _> = selection.render.into_iter().map(|(_, b)| (&b.id, b)).collect();
-    made.retain(|id, _| current.contains_key(id));
+    let ids = made.keys().map(String::as_str).collect();
+    let snapshot = CheckSnapshot::new(p, &loaded.0, Some(&ids), CheckScope::Rendered, pid, &KEY_CACHE, loaded.1)?;
+    made.retain(|id, _| snapshot.get(id).is_some());
     if made.is_empty() {
         return Ok(Vec::new());
     }
     crate::jobs::check_cancelled()?;
-    let keys = selected_keys(p, project, &made.keys().map(String::as_str).collect())?;
     if let Some(expected) = &series {
-        made.retain(|id, _| expected.get(id).is_some_and(|state| state.current(current[id], &keys[id])));
+        made.retain(|id, _| snapshot.get(id).is_some_and(|entry| {
+            expected.get(id).is_some_and(|state| entry.matches_series(state))
+        }));
     }
-    run_checks(p, pid, project, made, &keys, false, progress, series, None).map(|(_, failed)| failed)
+    run_checks(pid, &snapshot, made, false, progress, series, None, #[cfg(test)] None).map(|(_, failed)| failed)
 }
 
 /// The speed of the card the voicing ran on: the seconds of speech the local engines made in this job and the seconds
@@ -798,6 +817,58 @@ mod silent_scope_tests {
         writeln!(std::io::stderr().lock(), "{stage}: {count} fingerprints in {elapsed:?}").unwrap();
         assert_eq!(count, expected, "{stage}");
         result
+    }
+
+    #[test]
+    fn rendered_qc_uses_one_index_lookup_per_previous_recording() {
+        const TAKES: u32 = 1024;
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let pid = sp::new_id();
+        let mut project = sp::from_text("Book", "Hello.", "N");
+        project.settings.qc.heuristics.clear();
+        project.settings.qc.asr_check = false;
+        project.settings.qc.similarity = false;
+        project.settings.qc.takes = 1;
+        let key = block_key(&p, &project, &project.chapters[0].blocks[0]).unwrap();
+        let block = &mut project.chapters[0].blocks[0];
+        let id = block.id.clone();
+        block.active = Some(1);
+        block.takes = (1..=TAKES).map(|n| Take {
+            n, file: format!("{n}.wav"), key: key.clone(), text: "Hello.".into(), duration: 1.0,
+            ..Default::default()
+        }).collect();
+        let mut prior = block.clone();
+        prior.takes.reverse();
+        prior.takes[0].qc = Some(Default::default());
+        let mut series = BTreeMap::from([(id.clone(), RenderSeries { block: prior, key: key.clone() })]);
+        let mut made = BTreeMap::from([(id.clone(), vec![TAKES])]);
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        let current = &project.chapters[0].blocks[0];
+        let penultimate = TAKES as usize - 2;
+        series.get_mut(&id).unwrap().block.takes[penultimate].spoken_text = Some("Changed.".into());
+        assert!(!series[&id].current(current, &key));
+        batch_tests::QC_TAKE_VISITS.set(0);
+        batch_tests::QC_TAKE_LOOKUPS.set(0);
+        let mut rejected = made.clone();
+        let loaded = load_for_checks(&p, &pid).unwrap();
+        assert!(check_series(&p, &pid, &loaded, &mut rejected, &unexpected, Some(&mut series)).unwrap().is_empty());
+        assert!(rejected.is_empty());
+        assert_eq!(batch_tests::QC_TAKE_VISITS.get(), TAKES as usize);
+        assert_eq!(batch_tests::QC_TAKE_LOOKUPS.get(), penultimate + 1);
+        assert_eq!(crate::speech::load(&p.workspace, &pid).unwrap(), project);
+
+        series.get_mut(&id).unwrap().block.takes[penultimate].spoken_text = None;
+        assert!(series[&id].current(current, &key));
+        batch_tests::QC_TAKE_LOOKUPS.set(0);
+        let loaded = load_for_checks(&p, &pid).unwrap();
+        assert!(check_series(&p, &pid, &loaded, &mut made, &|_| {}, Some(&mut series)).unwrap().is_empty());
+        assert_eq!(batch_tests::QC_TAKE_LOOKUPS.get(), TAKES as usize + 1);
+        let saved = crate::speech::load(&p.workspace, &pid).unwrap();
+        let selected = &saved.chapters[0].blocks[0];
+        assert_eq!(selected.active, Some(TAKES));
+        assert!(selected.takes.last().unwrap().qc.is_some());
+        assert_eq!(series[&id].block, *selected);
     }
 
     #[test]
