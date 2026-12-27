@@ -16,9 +16,16 @@ impl Locale {
         let ui = ui.trim().to_ascii_lowercase().replace('-', "_");
         let explicit = language.trim().to_ascii_lowercase().replace('-', "_");
         let selected = match explicit.as_str() {
-            "" | "auto" if text.contains(['ё', 'Ё']) || text.chars().any(|c| ('А'..='я').contains(&c)) => "ru",
-            "" | "auto" if HAN.is_match(text) => "zh",
-            "" | "auto" => &ui,
+            "" | "auto" => {
+                let speech = TOKEN.replace_all(text, " $date ");
+                if speech.contains(['ё', 'Ё']) || speech.chars().any(|c| ('А'..='я').contains(&c)) {
+                    "ru"
+                } else if HAN.is_match(&speech) {
+                    "zh"
+                } else {
+                    &ui
+                }
+            }
             lang => lang,
         };
         let mut parts = selected.split('_');
@@ -150,6 +157,7 @@ impl Locale {
             "es" => ("menos ", " coma ", "grado", "grados", " Celsius", " Fahrenheit"),
             "fr" => ("moins ", " virgule ", "degré", "degrés", " Celsius", " Fahrenheit"),
             "pt" => ("menos ", " vírgula ", "grau", "graus", " Celsius", " Fahrenheit"),
+            "zh" if matches!(self.region.as_str(), "tw" | "hk") => ("負", "點", "度", "度", "攝氏", "華氏"),
             "zh" => ("负", "点", "度", "度", "摄氏", "华氏"),
             _ => return None,
         };
@@ -171,6 +179,13 @@ impl Locale {
         if !unit.is_empty() {
             if base == "zh" {
                 return Some(format!("{words}{scale}度"));
+            }
+            if base == "es" && fraction.is_empty() {
+                if let Some(prefix) = words.strip_suffix("veintiuno") {
+                    words = format!("{prefix}veintiún");
+                } else if words.ends_with("uno") {
+                    words.pop();
+                }
             }
             let degree = if base == "ru" {
                 let last = integer[integer.len().saturating_sub(2)..].parse::<u8>().ok()?;
@@ -194,12 +209,13 @@ impl Locale {
 
 static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"(?i:<say-as\b[^>]*>(?s:.*?)</say-as\s*>)|<[^<>]*>|\[[^\[\]]*\]|【[^【】]*】|\{\\[^{}]*\}|",
+        r#"(?i:<say-as\b(?:[^<>"']|"[^"]*"|'[^']*')*>(?s:.*?)</say-as\s*>)|"#,
+        r#"<(?:[^<>"']|"[^"]*"|'[^']*')*>|\[[^\[\]]*\]|【[^【】]*】|\{\\[^{}]*\}|"#,
         r"(?i:(?:[a-z]+://|www\.)[^\s<>]+)|[\w.+-]+@[\w.-]+|",
         r"[0-9]+:[0-9]+(?::[0-9]+)?(?:[.,][0-9]+)?|",
         r"(?P<date>[0-9]{4}年[0-9]{1,2}月[0-9]{1,2}日|",
-        r"[0-9]+(?:-[0-9]+){2,}|[0-9]+(?:/[0-9]+){2,}|[0-9]+(?:\.[0-9]+){2,})|",
-        r"(?P<number>[-−]?[0-9]+(?:[ \x{a0}\x{202f}][0-9]{3}\b)*(?:[.,][0-9]+)*)",
+        r"[0-9]+(?:-[0-9]+){2,}|[0-9]+(?:/[0-9]+){2,}|[0-9]+\.[0-9]{1,2}(?:\.[0-9]+)+)|",
+        r"(?P<number>[-−]?[0-9]+(?:[ \x{a0}\x{202f}][0-9]{3}(?-u:\b))*(?:[.,][0-9]+)*)",
         r"(?:[ \x{a0}\x{202f}]*(?P<unit>°[CСF]?|℃|℉))?"
     )).expect("numerals and protected spans")
 });
@@ -219,8 +235,9 @@ fn drama_remarks(text: &str, language: &str) -> Vec<std::ops::Range<usize>> {
             if depth == 0 {
                 let end = at + ch.len();
                 let span = &text[start..end];
+                // The adapter classifies the single outer pair after removing emphasis and stress marks.
                 if span.contains(|c: char| c.is_ascii_digit())
-                    && adapter::for_drama(span, language).1.remarks.iter().any(|remark| remark == span)
+                    && !adapter::for_drama(span, language).1.remarks.is_empty()
                 {
                     ranges.push(start..end);
                 }
@@ -235,7 +252,9 @@ pub(crate) fn spell(text: &str, language: &str, user_locale: &str, drama: bool) 
     let mut remarks = if drama { drama_remarks(text, language) } else { Vec::new() }.into_iter().peekable();
     let mut output = String::with_capacity(text.len());
     let mut last = 0;
-    for caps in TOKEN.captures_iter(text) {
+    let mut number_end = None;
+    let mut tokens = TOKEN.captures_iter(text).peekable();
+    while let Some(caps) = tokens.next() {
         let token = caps.get(0).unwrap();
         if caps.name("number").is_none() && caps.name("date").is_none() {
             continue;
@@ -250,8 +269,13 @@ pub(crate) fn spell(text: &str, language: &str, user_locale: &str, drama: bool) 
         let left = &text[..start];
         let right = &text[token.end()..];
         let attached = |c: char| c == '_' || c.is_alphanumeric() && !(locale.base == "zh" && ('一'..='鿿').contains(&c));
-        let range = token.as_str().starts_with('-') && left.ends_with(|c: char| c.is_ascii_digit());
+        let range = token.as_str().starts_with('-') && number_end == Some(start);
         if !range && left.ends_with(attached) || right.starts_with(attached) {
+            continue;
+        }
+        if right.starts_with('-') && tokens.peek().is_some_and(|next| {
+            next.get(0).is_some_and(|end| end.start() == token.end() && text[end.end()..].starts_with(attached))
+        }) {
             continue;
         }
         let words = if let Some(number) = caps.name("number") {
@@ -267,6 +291,7 @@ pub(crate) fn spell(text: &str, language: &str, user_locale: &str, drama: bool) 
             output.push_str(&text[last..start]);
             output.push_str(&words);
             last = token.end();
+            number_end = caps.name("number").map(|_| last);
         }
     }
     output.push_str(&text[last..]);
@@ -322,6 +347,44 @@ mod tests {
         assert_eq!(spell("5", "de", "en", false), None);
         assert_eq!(spell("", "en", "ru", false).unwrap(), "");
         assert_eq!(spell("Цена 2", "auto", "en", false).unwrap(), "Цена два");
+    }
+
+    #[test]
+    fn grouped_numbers_and_dates_keep_their_full_magnitude() {
+        let pt = get_lang_by_key("pt_BR").unwrap().to_cardinal(&BigInt::from(1234567)).unwrap();
+        let expected = format!("{pt}; {pt} vírgula oito nove; 31.02.2026");
+        assert_eq!(spell("1.234.567; 1.234.567,89; 31.02.2026", "pt-BR", "en", false).unwrap(), expected);
+        assert_eq!(spell("共1 234人", "zh", "en", false).unwrap(), "共一千二百三十四人");
+        assert_eq!(spell("11.12.2026", "pt-BR", "en", false), spell("2026-12-11", "pt-BR", "en", false));
+    }
+
+    #[test]
+    fn identifiers_and_degree_ranges() {
+        let raw = "A12-34 12-34B 2-5 2°-5° 2°C-5°C";
+        let expected = "A12-34 12-34B two-five two degrees-five degrees two degrees Celsius-five degrees Celsius";
+        assert_eq!(spell(raw, "en", "ru", false).unwrap(), expected);
+        assert_eq!(spell(expected, "en", "ru", false).unwrap(), expected);
+    }
+
+    #[test]
+    fn unit_words_follow_the_locale() {
+        assert_eq!(spell("1 °C; 21°; 31°; 1; 1,5°", "es", "en", false).unwrap(),
+            "un grado Celsius; veintiún grados; treinta y un grados; uno; uno coma cinco grados");
+        for region in ["zh-TW", "zh-HK"] {
+            assert_eq!(spell("-1.5°C; -5; 2°F", "zh", region, false).unwrap(), "零下一點五攝氏度; 負五; 二華氏度");
+        }
+        assert_eq!(spell("气温-5°С", "auto", "en", false).unwrap(), "气温零下五摄氏度");
+    }
+
+    #[test]
+    fn quoted_attributes_and_formatted_directions() {
+        let raw = r#"<sub alias="тест > 12">5</sub> <say-as detail='x > 7'>12</say-as>"#;
+        assert_eq!(spell(raw, "auto", "en", false).unwrap(), raw.replace(">5<", ">five<"));
+        let cue = "(say **12** softly) （say **12** softly）";
+        assert_eq!(spell(cue, "en", "ru", true).unwrap(), cue);
+        assert_eq!(spell(cue, "en", "ru", false).unwrap(), cue.replace("12", "twelve"));
+        let nested = "(said (say **12** softly))";
+        assert_eq!(spell(nested, "en", "ru", true).unwrap(), nested.replace("12", "twelve"));
     }
 
     #[test]
