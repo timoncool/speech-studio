@@ -230,11 +230,13 @@ impl Locale {
 }
 
 static PROTECTED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
+    let spans = concat!(
         r#"(?i:<say-as\b(?:[^<>"']|"[^"]*"|'[^']*')*>(?s:.*?)</say-as\s*>)|"#,
         r#"<(?:/?[A-Za-z_:][\w.:-]*|\||\[|!|\?)(?:[^<>"']|"[^"]*"|'[^']*')*>|"#,
-        r"\[[^\[\]]*\]|【[^【】]*】|\{\\[^{}]*\}|",
+        r"\[\[[^\[\]]+\]\]|\{\\[^{}]*\}|",
         r"&#(?:[0-9]+|[xX][0-9a-fA-F]+);|",
+        r"(?i:(?:[a-z]+://)?\[[0-9a-f.]*:[0-9a-f:.]*(?:%[\w.-]+)?\](?::[0-9]+)?",
+        r"(?:[/?#][^\s<>\[\]【】{}，。！？；：、]*)?)|",
         r"(?i:(?:[a-z]+://|www\.|(?:[a-z0-9-]+\.)+[a-z]{2,}(?::[0-9]+)?[/?#])[^\s<>\[\]【】{}，。！？；：、]*)|",
         r"[\w.+-]+@[\w.-]+|",
         r"(?-u:\b)(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9]{1,2})\.){3}",
@@ -243,18 +245,27 @@ static PROTECTED: LazyLock<Regex> = LazyLock::new(|| {
         r"(?:[.,][0-9]+)?(?:[Zz]|[+-][0-9]{2}:?[0-9]{2})?|",
         r"[vV][0-9]+(?:\.[0-9]+)+(?:[-+][0-9A-Za-z.-]+)*|",
         r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)+|",
-        r"[0-9]+(?:[-−][0-9]+)*[-−][0-9]*[a-zA-Z_\p{Cyrillic}][\w-]*|",
+        r"[a-zA-Z_\p{Cyrillic}][a-zA-Z_0-9\p{Cyrillic}-]*/[a-zA-Z_0-9\p{Cyrillic}/-]+|",
+        r"[0-9]+(?:[/−-][0-9]+)*[/−-][0-9]*[a-zA-Z_\p{Cyrillic}][\w/-]*|",
         r"[0-9]+:[0-9]+(?::[0-9]+)?|",
         r"(?P<date>[0-9]+\s*年\s*[0-9]+\s*月\s*[0-9]+\s*日|",
-        r"[0-9]+(?:-[0-9]+){2,}|[0-9]+(?:/[0-9]+){2,}|[0-9]+\.[0-9]{1,2}(?:\.[0-9]+)+)"
-    )).expect("protected spans and calendar candidates")
+        r"[0-9]+(?:-[0-9]+){2,}|[0-9]+(?:/[0-9]+){2,}|[0-9]+\.[0-9]{1,2}(?:\.[0-9]+)+)|",
+        r"[0-9]+/[0-9]+"
+    );
+    Regex::new(&format!("(?:{})|{spans}", markup::PAUSE.as_str())).expect("protected spans and calendar candidates")
 });
 
-static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"(?P<number>[-−]?(?:[0-9]+(?:[ \x{a0}\x{202f}][0-9]{3}(?-u:\b))*(?:[.,][0-9]+)*|[.,][0-9]+))",
-        r"(?:[ \x{a0}\x{202f}]*(?P<unit>°[CСF]?|℃|℉))?"
+fn number_pattern(groups: &str) -> Regex {
+    Regex::new(&format!(
+        r"(?P<number>[-−]?(?:[0-9]+{groups}(?:[.,][0-9]+)*|[.,][0-9]+))(?:[ \x{{a0}}\x{{202f}}]*(?P<unit>°[CСF]?|℃|℉))?"
     )).expect("number and optional degree unit")
+}
+
+static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+    number_pattern(r"(?:[ \x{a0}\x{202f}][0-9]{3}(?-u:\b))*")
+});
+static INDIAN_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+    number_pattern(r"(?:(?:[ \x{a0}\x{202f}][0-9]{2})*[ \x{a0}\x{202f}][0-9]{3}(?-u:\b))?")
 });
 
 fn drama_remarks(text: &str, language: &str) -> Vec<std::ops::Range<usize>> {
@@ -264,7 +275,7 @@ fn drama_remarks(text: &str, language: &str) -> Vec<std::ops::Range<usize>> {
         let piece = &text[from..pause.start];
         let offset = from;
         from = pause.end;
-        if !piece.contains(['(', '（']) || !piece.contains(|c: char| c.is_ascii_digit()) {
+        if !piece.contains(['(', '（']) {
             continue;
         }
         let mut remarks = adapter::for_drama(piece, language).1.remarks.into_iter().peekable();
@@ -309,20 +320,29 @@ pub(crate) fn spell(text: &str, language: &str, user_locale: &str, drama: bool) 
     static RANGE_GAP: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"\A(?:\*\*|</[A-Za-z_:][\w.:-]*\s*>)*\z").expect("closing formatting before a range")
     });
-    let locale = Locale::resolve(text, language, user_locale)?;
-    let mut remarks = if drama { drama_remarks(text, language) } else { Vec::new() }.into_iter().peekable();
+    let mut speech = std::borrow::Cow::Borrowed(text);
+    if drama {
+        // Non-word, non-space padding keeps source byte offsets without joining adjacent numeric groups.
+        for span in drama_remarks(text, language) {
+            let blank = "!".repeat(span.len());
+            speech.to_mut().replace_range(span, &blank);
+        }
+    }
+    let speech = speech.as_ref();
+    let locale = Locale::resolve(speech, language, user_locale)?;
+    let numbers = if locale.key() == "en_IN" { &*INDIAN_NUMBER } else { &*NUMBER };
     let mut output = String::with_capacity(text.len());
     let mut last = 0;
     let mut number_end = None;
     // Bound number matching to gaps so a leading decimal cannot take the start of a date or time.
     let mut cursor = 0;
-    let spans = PROTECTED.captures_iter(text).map(|caps| {
+    let spans = PROTECTED.captures_iter(speech).map(|caps| {
         (caps.get(0).unwrap().range(), caps.name("date").is_some())
     }).chain(std::iter::once((text.len()..text.len(), false)));
     let candidates = spans.flat_map(|(span, date)| {
         let offset = cursor;
         cursor = span.end;
-        NUMBER.captures_iter(&text[offset..span.start]).map(move |caps| {
+        numbers.captures_iter(&speech[offset..span.start]).map(move |caps| {
             let token = caps.get(0).unwrap();
             let unit = caps.name("unit").map_or("", |m| m.as_str());
             let number_end = offset + caps.name("number").unwrap().end();
@@ -330,12 +350,6 @@ pub(crate) fn spell(text: &str, language: &str, user_locale: &str, drama: bool) 
         }).chain(date.then_some((span, None)))
     });
     for (token, number) in candidates {
-        while remarks.peek().is_some_and(|r| r.end <= token.start) {
-            remarks.next();
-        }
-        if remarks.peek().is_some_and(|r| r.contains(&token.start)) {
-            continue;
-        }
         let mut start = token.start;
         let left = &text[..start];
         let right = &text[token.end..];
@@ -343,7 +357,9 @@ pub(crate) fn spell(text: &str, language: &str, user_locale: &str, drama: bool) 
         let previous = number_end.take();
         let range = text[token.clone()].strip_prefix(['-', '−'])
             .filter(|_| previous.is_some_and(|end| RANGE_GAP.is_match(&text[end..start])));
-        if range.is_none() && left.ends_with(attached) || right.starts_with(attached) {
+        let chinese_date = number.is_none() && text[token.clone()].ends_with('日');
+        let hour_after_date = chinese_date && right.starts_with(|c: char| c.is_ascii_digit());
+        if range.is_none() && left.ends_with(attached) || !hour_after_date && right.starts_with(attached) {
             continue;
         }
         let words = if let Some((end, unit)) = number {
@@ -454,6 +470,51 @@ mod tests {
         assert_eq!(spell(&expected, "en-GB", "en", false).unwrap(), expected);
         assert_eq!(spell("example.org/42，气温5°C。", "auto", "en", false).unwrap(),
             "example.org/42，气温五摄氏度。");
+    }
+
+    #[test]
+    fn chinese_dates_and_hours_convert_in_one_pass() {
+        for (raw, expected) in [
+            ("2026年12月11日9时", "二零二六年十二月十一日九时"),
+            ("2026年12月11日9:15", "二零二六年十二月十一日9:15"),
+            ("2025年2月29日9时", "2025年2月29日九时"),
+        ] {
+            assert_eq!(spell(raw, "auto", "en", false).unwrap(), expected);
+            assert_eq!(spell(expected, "auto", "en", false).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn drama_language_uses_speech_and_keeps_remarks_verbatim() {
+        for cue in ["(тихо)", "（шёпотом）", "(тихо)[pause 500]", "(**тихо**)[rate:1]"] {
+            let raw = format!("{cue}共3人");
+            assert_eq!(spell(&raw, "auto", "en", true).unwrap(), format!("{cue}共三人"));
+            assert_eq!(spell(&raw, "auto", "en", false).unwrap(), raw);
+        }
+        assert_eq!(spell("(笑) 3", "auto", "en", true).unwrap(), "(笑) three");
+        assert_eq!(spell("(тихо в лесу) 3", "auto", "en", true).unwrap(), "(тихо в лесу) три");
+    }
+
+    #[test]
+    fn ipv6_links_and_slash_identifiers_leave_neighbors_speakable() {
+        let fixed = "INV-123/456 ABC/42/99 123/456-ABC https://[::1]:8080/42 http://[2001:db8::1]/2?q=3#4[pause 500]";
+        let expected = format!("{fixed} two");
+        assert_eq!(spell(&format!("{fixed} 2"), "en", "en", false).unwrap(), expected);
+        assert_eq!(spell(&expected, "en", "en", false).unwrap(), expected);
+    }
+
+    #[test]
+    fn indian_groups_and_authored_brackets() {
+        let words = get_lang_by_key("en_IN").unwrap().to_cardinal(&BigInt::from(1234567)).unwrap();
+        for space in [" ", "\u{a0}", "\u{202f}"] {
+            let raw = format!("12{space}34{space}567.05");
+            assert_eq!(spell(&raw, "en", "en-IN", false).unwrap(), format!("{words} point zero five"));
+        }
+        for drama in [false, true] {
+            let raw = "[We sold 12 tickets] [pause 500] [rate:0.75] [[a 3]]";
+            assert_eq!(spell(raw, "en", "en", drama).unwrap(), raw.replace("12", "twelve"));
+            assert_eq!(spell("【共3人】", "auto", "en", drama).unwrap(), "【共三人】");
+        }
     }
 
     #[test]
