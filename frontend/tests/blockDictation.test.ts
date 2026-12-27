@@ -2,7 +2,8 @@ import { act, createElement as h, createRef } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import BlockDictation, { DictateButton } from "../src/components/speech/BlockDictation";
 import * as person from "../src/lib/person";
-import { block } from "./support/factories";
+import { block, project } from "./support/factories";
+import type { SpeechProject } from "../src/lib/speech";
 import { mount } from "./support/mounted";
 
 vi.mock("../src/lib/i18n", () => ({ default: { t: (key: string) => key } }));
@@ -27,7 +28,12 @@ async function editor(start = 5, end = 8) {
   const area = createRef<HTMLTextAreaElement>();
   const panel = createRef<HTMLDivElement>();
   const original = block("a", "Я\r\n\u{1f600} cat здесь");
-  const setText = vi.fn();
+  const writer = project([original]);
+  const edit = vi.fn((change: (snapshot: SpeechProject) => SpeechProject) => { change(writer); });
+  const locate = (snapshot: SpeechProject, id: string): [number, number] | null => {
+    const index = snapshot.chapters[0].blocks.findIndex(item => item.id === id);
+    return index < 0 ? null : [0, index];
+  };
   const flushStrict = vi.fn(async (): Promise<void> => {});
   const calls: Record<string, unknown>[] = [];
   const network = vi.fn(async (url: string, init: RequestInit) => {
@@ -44,7 +50,7 @@ async function editor(start = 5, end = 8) {
   });
   vi.stubGlobal("fetch", network);
   const render = (current = original, visible = true, pid = "p") =>
-    h(BlockDictation, { key: pid, pid, blocks: [current], flushStrict, actions: () => ({ setText }) },
+    h(BlockDictation, { key: pid, pid, blocks: [current], flushStrict, edit, locate },
       visible && h("li", null,
         h("textarea", { ref: area, defaultValue: current.text }),
         h(DictateButton, { pid, block: current, area, panel })),
@@ -74,7 +80,7 @@ async function editor(start = 5, end = 8) {
   };
   const result = () => container.querySelector<HTMLTextAreaElement>("dialog textarea")!;
   const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(1500); });
-  return { ...view, original, input, panel, render, calls, network, setText, flushStrict, button, click, choose, begin, result, tick };
+  return { ...view, original, input, panel, render, calls, network, writer, edit, flushStrict, button, click, choose, begin, result, tick };
 }
 
 it("requires explicit language and rejects synthetic ui_click even with a selected language", async () => {
@@ -99,13 +105,14 @@ it.each([[5, 8, "Я\r\n\u{1f600} мой codec здесь"], [5, 5, "Я\r\n\u{1f6
     expect(ui.result().value).toBe("мой codec");
     expect(ui.result().readOnly).toBe(false);
     expect(ui.result().hasAttribute("data-mcp-secret")).toBe(true);
-    expect(ui.setText).not.toHaveBeenCalled();
+    expect(ui.edit).not.toHaveBeenCalled();
     await ui.click("apply");
-    expect(ui.setText).toHaveBeenCalledExactlyOnceWith(expected);
+    expect(ui.edit).toHaveBeenCalledTimes(1);
+    expect(ui.writer.chapters[0].blocks[0].text).toBe(expected);
     expect(ui.flushStrict).toHaveBeenCalledTimes(2);
     const [before, after] = ui.flushStrict.mock.invocationCallOrder;
-    expect(ui.setText.mock.invocationCallOrder[0]).toBeGreaterThan(before);
-    expect(ui.setText.mock.invocationCallOrder[0]).toBeLessThan(after);
+    expect(ui.edit.mock.invocationCallOrder[0]).toBeGreaterThan(before);
+    expect(ui.edit.mock.invocationCallOrder[0]).toBeLessThan(after);
     expect(ui.network).toHaveBeenCalledTimes(3);
     expect(document.activeElement).toBe(ui.input);
   });
@@ -127,6 +134,79 @@ it("ignores a draft arriving after the final syllable", async () => {
   expect(ui.result().value).toBe("мой codec");
 });
 
+it("checks the writer's merged text even before React renders it", async () => {
+  const ui = await editor();
+  await ui.begin();
+  await ui.click("finish");
+  const target = ui.writer.chapters[0].blocks[0];
+  ui.flushStrict.mockImplementationOnce(async () => { target.text = "external edit"; });
+  await ui.click("apply");
+  expect(target.text).toBe("external edit");
+  expect(ui.flushStrict).toHaveBeenCalledTimes(1);
+  expect(ui.result().value).toBe("мой codec");
+  expect(ui.button("apply").disabled).toBe(true);
+});
+
+it.each(["error", "empty", "empty first"])("retains an outstanding draft on blur when finish returns %s", async outcome => {
+  const ui = await editor();
+  await ui.begin();
+  const draft = deferredResponse();
+  const finish = deferredResponse();
+  ui.network.mockReturnValueOnce(draft.promise).mockReturnValueOnce(finish.promise);
+  await ui.tick();
+  await act(async () => { window.dispatchEvent(new Event("blur")); });
+  const deliver = () => act(async () => draft.resolve(reply({ text: "only words", final: false })));
+  if (outcome !== "empty first") await deliver();
+  await act(async () => finish.resolve(outcome === "error"
+    ? new Response(JSON.stringify({ error: "dictation_asr" }), { status: 503 })
+    : reply({ text: "", final: true })));
+  if (outcome === "empty first") await deliver();
+  expect(ui.result().value).toBe("only words");
+  await ui.tick();
+  expect(ui.network).toHaveBeenCalledTimes(outcome === "error" ? 4 : 3);
+  expect(ui.edit).not.toHaveBeenCalled();
+});
+
+it("discards outstanding drafts after explicit cancellation", async () => {
+  const ui = await editor();
+  await ui.begin();
+  const draft = deferredResponse();
+  ui.network.mockReturnValueOnce(draft.promise);
+  await ui.tick();
+  await ui.click("cancel");
+  await act(async () => draft.resolve(reply({ text: "discard", final: false })));
+  expect(ui.result().value).toBe("");
+});
+
+it("does not replace a draft recognition failure when cleanup finds the session closed", async () => {
+  const ui = await editor();
+  await ui.begin();
+  ui.network.mockResolvedValueOnce(new Response(JSON.stringify({ error: "dictation_asr" }), { status: 503 }))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ error: "dictation_session" }), { status: 409 }));
+  await ui.tick();
+  expect(ui.network.mock.calls[2][1].body).toContain("cancel");
+  expect(ui.container.querySelector('[role="alert"]')?.textContent).toBe("idea15.dictation_asr");
+});
+
+it("isolates editor shortcuts on the language selector and recording buttons", async () => {
+  const ui = await editor();
+  const shortcut = vi.fn();
+  window.addEventListener("keydown", shortcut);
+  try {
+    const pressDelete = () => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
+    expect(document.activeElement).toBe(ui.container.querySelector("select"));
+    pressDelete();
+    await ui.begin();
+    expect(document.activeElement).toBe(ui.button("cancel"));
+    pressDelete();
+    expect(shortcut).not.toHaveBeenCalled();
+  } finally {
+    window.removeEventListener("keydown", shortcut);
+    await ui.unmount();
+  }
+  expect(ui.calls.at(-1)).toEqual({ op: "cancel", session: "token" });
+});
+
 it.each(["blur", "switch", "virtualize", "edit"])("keeps late final for manual review after %s", async reason => {
   const ui = await editor();
   await ui.begin();
@@ -144,7 +224,7 @@ it.each(["blur", "switch", "virtualize", "edit"])("keeps late final for manual r
   await act(async () => late.resolve(reply({ text: "мой codec", final: true })));
   expect(ui.result().value).toBe("мой codec");
   expect(ui.button("apply").disabled).toBe(true);
-  expect(ui.setText).not.toHaveBeenCalled();
+  expect(ui.edit).not.toHaveBeenCalled();
 });
 
 it("stops on focus loss and retains the last draft when finish fails", async () => {
@@ -157,7 +237,7 @@ it("stops on focus loss and retains the last draft when finish fails", async () 
   expect(ui.calls.at(-1)).toEqual({ op: "cancel", session: "token" });
   expect(ui.container.textContent).toContain("offline");
   expect(ui.result().value).toBe("мой co");
-  expect(ui.setText).not.toHaveBeenCalled();
+  expect(ui.edit).not.toHaveBeenCalled();
 });
 
 it("cancels only once, keeping the draft until dismissal", async () => {
@@ -168,7 +248,7 @@ it("cancels only once, keeping the draft until dismissal", async () => {
   expect(ui.result().value).toBe("мой co");
   await ui.unmount();
   expect(ui.calls.map(call => call.op)).toEqual(["start", "draft", "cancel"]);
-  expect(ui.setText).not.toHaveBeenCalled();
+  expect(ui.edit).not.toHaveBeenCalled();
 });
 
 it("handles Escape at window capture even after the start button disappears", async () => {
@@ -205,7 +285,7 @@ it("keeps the proposal if the preceding edit cannot be saved", async () => {
   await ui.click("apply");
   expect(ui.result().value).toBe("мой codec");
   expect(ui.container.textContent).toContain("conflict");
-  expect(ui.setText).not.toHaveBeenCalled();
+  expect(ui.edit).not.toHaveBeenCalled();
 });
 
 it.each(["invalid_dictation", "dictation_asr", "dictation_session", "record_busy", "record_failed", "mic_only_person"])(

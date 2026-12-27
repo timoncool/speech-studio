@@ -103,7 +103,7 @@ export function renderEditor(model: EditorModel) {
   const menuItem = "w-full inline-flex items-center gap-2 px-2 py-1.5 rounded-md hover:bg-[var(--color-surface-2)] text-left";
   const bar = "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] font-medium hover:border-[var(--color-accent)] disabled:opacity-40 transition-colors";
   return (
-    <BlockDictation key={pid} pid={pid} blocks={blocks} actions={actions} flushStrict={flushStrict}>
+    <BlockDictation key={pid} pid={pid} blocks={blocks} edit={edit} locate={locate} flushStrict={flushStrict}>
     <main className="flex-1 min-h-0 flex flex-col" data-mcp-page={`Speech: ${project.name}`}>
       <div className="flex flex-wrap lg:flex-nowrap items-center gap-x-2 gap-y-2 px-3 md:px-5 py-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)]/60">
         <button onClick={leaveProject} className="grid place-items-center w-9 h-9 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("speech.allProjects"))}><ArrowLeft size={16} /></button>

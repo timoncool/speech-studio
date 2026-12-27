@@ -4,7 +4,7 @@ import { Mic } from "lucide-react";
 import { captureSelection, DictationTarget, matchesTarget, recordPhrase, replaceSelection, type Target } from "../../lib/blockDictation";
 import { byPerson, PERSON_ONLY } from "../../lib/person";
 import { useEscapeLayer } from "../../lib/escape";
-import type { Block } from "../../lib/speech";
+import type { Block, SpeechProject } from "../../lib/speech";
 import { errorText } from "../../lib/voices";
 import { LANG_CHOICES } from "./langs";
 
@@ -39,7 +39,8 @@ export function DictateButton({ pid, block, area, panel }: {
 type Editor = {
   pid: string;
   blocks: Block[];
-  actions: (block: Block) => { setText: (value: string) => void };
+  edit: (change: (project: SpeechProject) => SpeechProject) => void;
+  locate: (project: SpeechProject, id: string) => [number, number] | null;
   flushStrict: () => Promise<void>;
 };
 
@@ -53,7 +54,7 @@ export default function BlockDictation({ children, ...editor }: Editor & { child
 
 type Phase = "setup" | "starting" | "recording" | "finishing" | "review" | "cancelled" | "failed";
 
-function Proposal({ pid, blocks, actions, flushStrict, target, dismiss }: Editor & { target: Target; dismiss: () => void }) {
+function Proposal({ pid, blocks, edit, locate, flushStrict, target, dismiss }: Editor & { target: Target; dismiss: () => void }) {
   const { t } = useTranslation();
   const [lang, setLang] = useState("");
   const [names, setNames] = useState("");
@@ -67,6 +68,7 @@ function Proposal({ pid, blocks, actions, flushStrict, target, dismiss }: Editor
   const cancelButton = useRef<HTMLButtonElement>(null);
   const result = useRef<HTMLTextAreaElement>(null);
   const pending = useRef(false);
+  const edited = useRef(false);
   const [applying, setApplying] = useState(false);
   const block = blocks.find(item => item.id === target.id);
   const valid = matchesTarget(target, pid, block);
@@ -150,7 +152,21 @@ function Proposal({ pid, blocks, actions, flushStrict, target, dismiss }: Editor
       await flushStrict();
       const latest = current.current;
       if (!pending.current || !latest || !matchesTarget(target, pid, latest)) return;
-      actions(latest).setText(replaceSelection(target, phrase));
+      // A merge during flush can have reached the writer before React publishes it.
+      let applied = false;
+      edit(project => {
+        const at = locate(project, target.id);
+        const actual = at && project.chapters[at[0]].blocks[at[1]];
+        if (actual && matchesTarget(target, pid, actual)) {
+          actual.text = replaceSelection(target, phrase);
+          applied = true;
+        }
+        return project;
+      });
+      if (!applied) {
+        setInterrupted(true);
+        return;
+      }
       await flushStrict();
       if (pending.current) close();
     } catch (cause) {
@@ -162,6 +178,7 @@ function Proposal({ pid, blocks, actions, flushStrict, target, dismiss }: Editor
   };
 
   return <dialog open ref={dialog} aria-label={t("idea15.title")} onClick={event => event.stopPropagation()}
+    onKeyDown={event => event.stopPropagation()}
     className="fixed inset-x-0 top-auto bottom-3 z-[60] mx-auto max-h-[90dvh] w-[min(94vw,34rem)] overflow-y-auto rounded-xl glass-panel text-[var(--color-text)] p-4 space-y-3 text-sm">
     <h2 className="font-semibold">{t("idea15.title")}</h2>
     <p className="max-h-28 overflow-auto whitespace-pre-wrap wrap-anywhere" tabIndex={0}>
@@ -180,7 +197,10 @@ function Proposal({ pid, blocks, actions, flushStrict, target, dismiss }: Editor
     </>}
     <p role="status">{t(`idea15.${phase}`)}</p>
     {phase !== "setup" && <textarea ref={result} data-mcp-secret="" aria-label={t("idea15.review")} className={field} rows={3}
-      readOnly={running || applying} value={phrase} onChange={event => setPhrase(event.target.value)} />}
+      readOnly={running || applying} value={phrase} onChange={event => {
+        edited.current = true;
+        setPhrase(event.target.value);
+      }} />}
     {manual && <p role="alert" className="text-[var(--color-warn)]">{t("idea15.changed")}</p>}
     {error && <p role="alert" className="wrap-anywhere text-[var(--color-warn)]">{error}</p>}
     <div className="flex flex-wrap gap-2">
@@ -192,7 +212,7 @@ function Proposal({ pid, blocks, actions, flushStrict, target, dismiss }: Editor
             recording: () => setPhase("recording"),
             finishing: () => setPhase("finishing"),
             answer: answer => {
-              if (answer.text.trim()) setPhrase(answer.text);
+              if (!edited.current && answer.text.trim()) setPhrase(answer.text);
               if (answer.final) setPhase(answer.text.trim() ? "review" : "failed");
             },
             failed: cause => {

@@ -45,6 +45,8 @@ export function recordPhrase(lang: string, names: string[], update: {
   let terminal: "finish" | "cancel" | undefined;
   const finishing = new AbortController();
   let finished = false;
+  let cleaningUp = false;
+  let hasFinalText = false;
   let timer: number;
   let limit: number;
 
@@ -62,14 +64,16 @@ export function recordPhrase(lang: string, names: string[], update: {
         if (finishing.signal.aborted) return;
         if (answer.final !== true || typeof answer.text !== "string") throw new Error("invalid_dictation");
         finished = true;
+        hasFinalText = !!answer.text.trim();
         update.answer(answer);
       }
     } catch (error) {
       if (op === "finish") {
         if (finishing.signal.aborted) return;
+        cleaningUp = true;
         stop("cancel");
-      } else if (finishing.signal.aborted && error instanceof ApiError && error.code === "dictation_session") {
-        // Finish already consumed the session before the cancellation reached the server.
+      } else if ((cleaningUp || finishing.signal.aborted) && error instanceof ApiError && error.code === "dictation_session") {
+        // Failed recognition and completed finish both consume the server session.
         return;
       }
       update.failed(error);
@@ -89,12 +93,13 @@ export function recordPhrase(lang: string, names: string[], update: {
   async function draft() {
     try {
       const answer = await postCoded<Answer>(path, { op: "draft", session });
-      if (terminal) return;
+      if (hasFinalText || (terminal === "cancel" && !cleaningUp)) return;
       if (answer.final !== false || typeof answer.text !== "string") throw new Error("invalid_dictation");
       if (answer.text.trim()) update.answer(answer);
-      timer = window.setTimeout(draft, 1500);
+      if (!terminal) timer = window.setTimeout(draft, 1500);
     } catch (error) {
       if (terminal) return;
+      cleaningUp = true;
       stop("cancel");
       update.failed(error);
     }
