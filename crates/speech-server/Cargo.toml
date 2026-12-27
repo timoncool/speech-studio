@@ -7,6 +7,7 @@ description = "axum-сервис Speech Studio: озвучка (Speech) и ра�
 
 [dependencies]
 speech-text = { path = "../speech-text" }
+speech-ipa-proposal = { path = "../speech-ipa-proposal" }
 speech-i18n = { path = "../speech-i18n" }
 speech-sys = { path = "../speech-sys" }
 speech-setup = { path = "../speech-setup" }

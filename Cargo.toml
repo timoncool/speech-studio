@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/speech-server",
+    "crates/speech-ipa-proposal",
     "crates/speech-text",
     "crates/speech-i18n",
     "crates/speech-sys",
