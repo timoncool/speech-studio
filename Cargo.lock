@@ -1388,9 +1388,9 @@ checksum = "d817e038c30374a4bcb22f94d0a8a0e216958d4c3dcde369b1439fec4bdda6e6"
 
 [[package]]
 name = "espeak-ng"
-version = "0.2.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "213ed87669515192b61f34dc6d6c36adeb75ae424b63e32612a65a1e21e9bee3"
+checksum = "e585b54be683907d450a188657fc03c48e009595b2731b4ea50a2145737f5c50"
 dependencies = [
  "bitflags 2.13.2",
  "espeak-ng-data-dict-ar",
@@ -1414,99 +1414,99 @@ dependencies = [
 
 [[package]]
 name = "espeak-ng-data-dict-ar"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0cc5a68c7b647a8985e0f30d46b7818fdfe9407183b802f3df4a2a426e0ba58"
+checksum = "c9a1b51fcbb4e5351209841d16df6f08ef5b80de7f032f966ac1eae4741c24e2"
 
 [[package]]
 name = "espeak-ng-data-dict-cmn"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eeedf7da774b411a2f7d891595471e087629792bc5bbe763c3359f8a2dc0bf06"
+checksum = "5c6bdb87f48e6bda3a7ff788a02bd3efd4c161034004ba6b93f4014e10514d30"
 
 [[package]]
 name = "espeak-ng-data-dict-de"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0f57e3d0c224fecad5bce06b846339d3107c24ee8b67aeb2a595856b2110f25a"
+checksum = "2c5975aa062bc7d7609e53e0f9dbe3d91d1af8cacfd030a2a2327880c4bd61dd"
 
 [[package]]
 name = "espeak-ng-data-dict-en"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f231805f816e50caa02fc9266ba9e7ba842bc1439ed5dc4adc8aa09a745aa4a"
+checksum = "e68c36e5f6fa31d0da74b66bd356478540ae87dba31a3f43fe24966797f5aa0f"
 
 [[package]]
 name = "espeak-ng-data-dict-es"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e125e5571d38d2e3ac752fd72d4bcf2119a4d9af95cb0cd97a4d8d2692567c5f"
+checksum = "1fdd289d5e5709b88e9a3afa74047598b768d5e85353d83725fd1323b1948be2"
 
 [[package]]
 name = "espeak-ng-data-dict-fr"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22bfa135ac45c5c58e0f254144845add795bdab2d4aea094c70f9d5352e15684"
+checksum = "69ad3bcfac67a80ad1254850f477cb5e0b9ed4a19ce83d1e9cd460fda40389f4"
 
 [[package]]
 name = "espeak-ng-data-dict-hi"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "762416ba3206136f1833c02714e3263e8270c48d20a42b3d664aaf298502b722"
+checksum = "a056bbce78df43498eb55547eb7f965a33f0db3311bbdef6b05328d797dd617f"
 
 [[package]]
 name = "espeak-ng-data-dict-it"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "28d10cde865ed26b37f96652dd8b9a42170facc3bea8a0272fd5f197fb693d50"
+checksum = "fb526dedbeeae716cce99332bda8407006e66f706ce1e94c0afb69e4122bbef4"
 
 [[package]]
 name = "espeak-ng-data-dict-ja"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "90c619c0b59c3c94206420e5f1cd49629cf5dfe19e89b317451764688fafd1d9"
+checksum = "82db40c3a4b0bce66376684730326484f8b40ca6114e18e55cbaa36f3b36c30b"
 
 [[package]]
 name = "espeak-ng-data-dict-ko"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "257489d49ea6a828321d84daba2ff4a1a6b129ae637a652b39ba74b7721462c9"
+checksum = "04fe6a3a306c1a71fc9404f3aa98a5c14645f4c57ad5c75b9b1dd568b5f0be2a"
 
 [[package]]
 name = "espeak-ng-data-dict-pl"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c350c7a8297e64649aba862eda10affcade5a0e1b7041db2898baf95d77ba18"
+checksum = "7ee67f3705c5faffef9435aaa818b06c5aab4f2376bc7980a6fba0aca951ec27"
 
 [[package]]
 name = "espeak-ng-data-dict-pt"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ebda03d7c45f5536bb4d186a269eddf3d884162bea6f93f29ccc34c5a1623af"
+checksum = "45a6ee2309ff3f69b823fc49d21eae7b02328a45b37d252b58e0d830ea2e87b8"
 
 [[package]]
 name = "espeak-ng-data-dict-ru"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a3fdd2e2de742f9212265f96df0bff7ad4f8d866493d121b5c922ce65be88277"
+checksum = "4c6c490e9eba3d9a3af6117c23a17e11ba41f641f218002add4c41a5470290c9"
 
 [[package]]
 name = "espeak-ng-data-dict-tr"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82c35a4f92f5a0fff0ad51e7c3e46564a394443d73a4d3fcdb015d37e565432e"
+checksum = "f4fc78a25655dc6783f13fab9dcbb6180e10c1ba94b491c21a03feb7c9fd22bf"
 
 [[package]]
 name = "espeak-ng-data-dict-uk"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1254487cf3945687c214ca3e5688c45e5c6c97d6a74770d7d93916111eb1b68e"
+checksum = "d8372eee4424953c0bcbbfd2127b05432f331f317011505fef44ca4a7d3de7c2"
 
 [[package]]
 name = "espeak-ng-data-phonemes"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73639acc81fa0d350dd6fef933d4a935b6f8b93ef74455c9eebf1f3873253e0d"
+checksum = "2316cb62b29064ff7cfdde58c1562630a85f9d0bdd44d5c07bfe5a07840a7553"
 
 [[package]]
 name = "euclid"
