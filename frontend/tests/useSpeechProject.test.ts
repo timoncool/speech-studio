@@ -93,12 +93,20 @@ function deferred<T>() {
 }
 
 describe("director snapshots", () => {
+  type DirectorFixture = {
+    annotations: {
+      id: string; chapter: string; start_id: string; end_id: string;
+      intent: { kind: "note"; text: string } | { kind: "tempo"; target_wpm: number };
+    }[];
+    decisions: { a?: { decision: "accept" | "fix" | "dismiss"; remark: string | null } };
+  };
+  type BookSnapshot = SpeechProject & { director?: DirectorFixture };
   const retainedGet = speechApi.get;
   const request = vi.fn<typeof fetch>();
-  const reply = (rev: number, body: SpeechProject) =>
+  const reply = (rev: number, body: BookSnapshot) =>
     Response.json(body, { headers: { "x-project-rev": String(rev) } });
-  const annotations = [{ id: "old", chapter: "c", start_id: "a", end_id: "a", intent: { kind: "note", text: "calm" } }];
-  const decision = { annotations, decisions: { a: { decision: "accept", remark: null } } };
+  const annotations: DirectorFixture["annotations"] = [{ id: "old", chapter: "c", start_id: "a", end_id: "a", intent: { kind: "note", text: "calm" } }];
+  const decision: DirectorFixture = { annotations, decisions: { a: { decision: "accept", remark: null } } };
   const original = { ...project([block("a", "one")]), director: { annotations, decisions: {} } };
 
   beforeEach(async () => {
@@ -115,7 +123,7 @@ describe("director snapshots", () => {
     resetProjectRevisions();
   });
 
-  async function read(rev: number, body: SpeechProject, pid = "p1"): Promise<SpeechProject> {
+  async function read(rev: number, body: BookSnapshot, pid = "p1"): Promise<SpeechProject> {
     request.mockResolvedValueOnce(reply(rev, body));
     return speechApi.get(pid);
   }
@@ -479,10 +487,11 @@ describe("director snapshots", () => {
       { decisions: { a: { decision: "maybe" } } }, { decisions: { a: { decision: "fix", remark: 42 } } },
       { annotations: [annotations[0], annotations[0]] }, { annotations: [{ ...annotations[0], intent: { kind: "pause", pause_ms: 10001 } }] }]) {
       const body = { ...prior, director };
-      expect(acceptDirectorSnapshot("p1", prior, await read(5, body))).toBe(false);
+      request.mockResolvedValueOnce(Response.json(body, { headers: { "x-project-rev": "5" } }));
+      expect(acceptDirectorSnapshot("p1", prior, await speechApi.get("p1"))).toBe(false);
       expect(api!.project).toBe(prior);
     }
-    const valid = { ...prior, director: { annotations: [{ ...annotations[0], intent: { kind: "tempo", target_wpm: 120 } }], decisions: {} } };
+    const valid = { ...prior, director: { annotations: [{ ...annotations[0], intent: { kind: "tempo", target_wpm: 120 } }], decisions: {} } } satisfies BookSnapshot;
     await act(async () => { expect(acceptDirectorSnapshot("p1", prior, await read(5, valid))).toBe(true); });
     await write(5, api!.redo, "three", valid.director);
     await write(6, api!.undo, "two", valid.director);
