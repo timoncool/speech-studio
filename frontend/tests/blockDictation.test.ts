@@ -1,6 +1,7 @@
 import { act, createElement as h, createRef } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import BlockDictation, { DictateButton } from "../src/components/speech/BlockDictation";
+import Combobox from "../src/components/Combobox";
 import * as person from "../src/lib/person";
 import { block, project } from "./support/factories";
 import type { SpeechProject } from "../src/lib/speech";
@@ -29,7 +30,13 @@ async function editor(start = 5, end = 8) {
   const panel = createRef<HTMLDivElement>();
   const original = block("a", "Я\r\n\u{1f600} cat здесь");
   const writer = project([original]);
-  const edit = vi.fn((change: (snapshot: SpeechProject) => SpeechProject) => { change(writer); });
+  const history = { undo: [] as SpeechProject[], redo: [project([original])] };
+  const edit = vi.fn((change: (snapshot: SpeechProject) => SpeechProject) => {
+    history.undo.push(structuredClone(writer));
+    history.redo.length = 0;
+    change(writer);
+  });
+  const isCurrent = vi.fn(() => true);
   const locate = (snapshot: SpeechProject, id: string): [number, number] | null => {
     const index = snapshot.chapters[0].blocks.findIndex(item => item.id === id);
     return index < 0 ? null : [0, index];
@@ -50,11 +57,13 @@ async function editor(start = 5, end = 8) {
   });
   vi.stubGlobal("fetch", network);
   const render = (current = original, visible = true, pid = "p") =>
-    h(BlockDictation, { key: pid, pid, blocks: [current], flushStrict, edit, locate },
+    h(BlockDictation, { key: pid, pid, blocks: [current], flushStrict, edit, locate, isCurrent },
       visible && h("li", null,
         h("textarea", { ref: area, defaultValue: current.text }),
         h(DictateButton, { pid, block: current, area, panel })),
-      h("div", { ref: panel, tabIndex: 0 }),
+      h("div", { ref: panel, tabIndex: 0 },
+        h(Combobox, { value: "one", label: "voice", noResults: "empty", onChange: vi.fn(),
+          options: [{ value: "one", label: "One" }] })),
       h("button", { id: "other" }));
   const view = await mount(render());
   const { container } = view;
@@ -80,7 +89,7 @@ async function editor(start = 5, end = 8) {
   };
   const result = () => container.querySelector<HTMLTextAreaElement>("dialog textarea")!;
   const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(1500); });
-  return { ...view, original, input, panel, render, calls, network, writer, edit, flushStrict, button, click, choose, begin, result, tick };
+  return { ...view, original, input, panel, render, calls, network, writer, edit, history, isCurrent, flushStrict, button, click, choose, begin, result, tick };
 }
 
 it("requires explicit language and rejects synthetic ui_click even with a selected language", async () => {
@@ -139,12 +148,75 @@ it("checks the writer's merged text even before React renders it", async () => {
   await ui.begin();
   await ui.click("finish");
   const target = ui.writer.chapters[0].blocks[0];
-  ui.flushStrict.mockImplementationOnce(async () => { target.text = "external edit"; });
+  ui.flushStrict.mockImplementationOnce(async () => {
+    target.text = "external edit";
+    ui.isCurrent.mockReturnValue(false);
+  });
   await ui.click("apply");
   expect(target.text).toBe("external edit");
+  expect(ui.edit).not.toHaveBeenCalled();
+  expect(ui.history.undo).toHaveLength(0);
+  expect(ui.history.redo).toHaveLength(1);
   expect(ui.flushStrict).toHaveBeenCalledTimes(1);
   expect(ui.result().value).toBe("мой codec");
   expect(ui.button("apply").disabled).toBe(true);
+});
+
+it("keeps recording when the same panel's portaled voice option is picked", async () => {
+  const ui = await editor();
+  await ui.begin();
+  const combo = ui.panel.current!.querySelector<HTMLInputElement>('[role="combobox"]')!;
+  await act(async () => combo.focus());
+  const option = document.body.querySelector<HTMLElement>('[role="option"]')!;
+  expect(ui.panel.current!.contains(option)).toBe(false);
+  await act(async () => {
+    option.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    option.click();
+  });
+  expect(ui.calls.map(call => call.op)).toEqual(["start"]);
+  await ui.click("finish");
+  expect(ui.button("apply").disabled).toBe(false);
+});
+
+it("does not return focus to the old row after a slow save", async () => {
+  const ui = await editor();
+  await ui.begin();
+  await ui.click("finish");
+  let saved!: () => void;
+  const saving = new Promise<void>(resolve => { saved = resolve; });
+  ui.flushStrict.mockResolvedValueOnce(undefined).mockReturnValueOnce(saving);
+  await ui.click("apply");
+  expect(ui.flushStrict).toHaveBeenCalledTimes(2);
+  const other = ui.container.querySelector<HTMLButtonElement>("#other")!;
+  await act(async () => other.focus());
+  await act(async () => saved());
+  expect(document.activeElement).toBe(other);
+  expect(ui.container.querySelector("dialog")).toBeNull();
+});
+
+it("leaves Escape to the new control during finish and retained review", async () => {
+  const ui = await editor();
+  await ui.begin();
+  const late = deferredResponse();
+  ui.network.mockReturnValueOnce(late.promise);
+  const other = ui.container.querySelector<HTMLButtonElement>("#other")!;
+  const handler = vi.fn();
+  other.addEventListener("keydown", handler);
+  await act(async () => other.focus());
+  const escape = () => act(async () => {
+    other.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  await escape();
+  expect(ui.network).toHaveBeenCalledTimes(2);
+  await act(async () => late.resolve(reply({ text: "retained", final: true })));
+  await escape();
+  expect(handler).toHaveBeenCalledTimes(2);
+  expect(ui.result().value).toBe("retained");
+  await act(async () => ui.result().focus());
+  await act(async () => {
+    ui.result().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  expect(ui.container.querySelector("dialog")).toBeNull();
 });
 
 it.each(["error", "empty", "empty first"])("retains an outstanding draft on blur when finish returns %s", async outcome => {

@@ -1,4 +1,4 @@
-import { useContext, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { Mic } from "lucide-react";
 import { captureSelection, DictationTarget, matchesTarget, recordPhrase, replaceSelection, type Target } from "../../lib/blockDictation";
@@ -42,6 +42,7 @@ type Editor = {
   edit: (change: (project: SpeechProject) => SpeechProject) => void;
   locate: (project: SpeechProject, id: string) => [number, number] | null;
   flushStrict: () => Promise<void>;
+  isCurrent: () => boolean;
 };
 
 export default function BlockDictation({ children, ...editor }: Editor & { children?: ReactNode }) {
@@ -54,7 +55,7 @@ export default function BlockDictation({ children, ...editor }: Editor & { child
 
 type Phase = "setup" | "starting" | "recording" | "finishing" | "review" | "cancelled" | "failed";
 
-function Proposal({ pid, blocks, edit, locate, flushStrict, target, dismiss }: Editor & { target: Target; dismiss: () => void }) {
+function Proposal({ pid, blocks, edit, locate, flushStrict, isCurrent, target, dismiss }: Editor & { target: Target; dismiss: () => void }) {
   const { t } = useTranslation();
   const [lang, setLang] = useState("");
   const [names, setNames] = useState("");
@@ -62,6 +63,8 @@ function Proposal({ pid, blocks, edit, locate, flushStrict, target, dismiss }: E
   const [phrase, setPhrase] = useState("");
   const [error, setError] = useState("");
   const [interrupted, setInterrupted] = useState(false);
+  const [dialogActive, setDialogActive] = useState(true);
+  const restoreFocus = useRef(true);
   const stop = useRef<ReturnType<typeof recordPhrase> | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const language = useRef<HTMLSelectElement>(null);
@@ -74,14 +77,10 @@ function Proposal({ pid, blocks, edit, locate, flushStrict, target, dismiss }: E
   const valid = matchesTarget(target, pid, block);
   const running = phase === "starting" || phase === "recording" || phase === "finishing";
   const manual = interrupted || !valid;
-  const current = useRef<Block | undefined>(undefined);
-  useLayoutEffect(() => {
-    current.current = manual ? undefined : block;
-    return () => { current.current = undefined; };
-  }, [block, manual]);
+  const [ready, setReady] = useState(false);
 
   useLayoutEffect(() => {
-    if (phase === "setup" || interrupted) return;
+    if (phase === "setup" || interrupted || !restoreFocus.current) return;
     if (running) cancelButton.current?.focus();
     else result.current?.focus();
   }, [phase, running, interrupted]);
@@ -91,14 +90,26 @@ function Proposal({ pid, blocks, edit, locate, flushStrict, target, dismiss }: E
   useLayoutEffect(() => {
     language.current?.focus();
     const leave = () => {
-      current.current = undefined;
+      restoreFocus.current = false;
+      setDialogActive(false);
       setInterrupted(true);
       stop.current?.("finish");
     };
     const outside = (event: Event) => {
       const node = event.target;
-      if (node instanceof Node && !dialog.current?.contains(node) &&
-          !target.row.contains(node) && !target.panel.current?.contains(node)) leave();
+      if (!(node instanceof Node)) return;
+      const inside = !!dialog.current?.contains(node);
+      restoreFocus.current = inside;
+      setDialogActive(inside);
+      if (inside || target.row.contains(node) || target.panel.current?.contains(node)) return;
+      const list = node instanceof Element && node.closest('[role="listbox"]');
+      if (list && list.id) {
+        for (const root of [target.row, target.panel.current]) {
+          if (root && Array.from(root.querySelectorAll('[role="combobox"][aria-expanded="true"]'))
+            .some(input => input.getAttribute("aria-controls") === list.id)) return;
+        }
+      }
+      leave();
     };
     const changed = () => { if (!target.area.isConnected) leave(); };
     const observer = new MutationObserver(changed);
@@ -112,6 +123,7 @@ function Proposal({ pid, blocks, edit, locate, flushStrict, target, dismiss }: E
     document.addEventListener("pointerdown", outside, true);
     target.area.addEventListener("input", leave);
     return () => {
+      pending.current = false;
       observer.disconnect();
       window.removeEventListener("blur", leave);
       window.removeEventListener("pagehide", cancel);
@@ -138,9 +150,9 @@ function Proposal({ pid, blocks, edit, locate, flushStrict, target, dismiss }: E
     }
     pending.current = false;
     dismiss();
-    if (target.area.isConnected) target.area.focus();
+    if (restoreFocus.current && target.area.isConnected) target.area.focus();
   };
-  useEscapeLayer(close);
+  useEscapeLayer(close, dialogActive);
 
   const apply = async () => {
     if (pending.current || manual || !phrase.trim() || !matchesTarget(target, pid, block)) return;
@@ -148,11 +160,25 @@ function Proposal({ pid, blocks, edit, locate, flushStrict, target, dismiss }: E
     setApplying(true);
     setError("");
     try {
-      // The writer groups edits while its debounce timer exists. Flush on both sides of this edit.
+      // Render the flushed snapshot before checking its identity against the writer.
       await flushStrict();
-      const latest = current.current;
-      if (!pending.current || !latest || !matchesTarget(target, pid, latest)) return;
-      // A merge during flush can have reached the writer before React publishes it.
+      setReady(true);
+    } catch (cause) {
+      setError(errorText(cause));
+      pending.current = false;
+      setApplying(false);
+    }
+  };
+
+  const commit = useEffectEvent(async () => {
+    setReady(false);
+    try {
+      if (!pending.current || manual) return;
+      // edit pushes history before invoking the callback. Check the writer's published identity first.
+      if (!isCurrent() || !matchesTarget(target, pid, block)) {
+        setInterrupted(true);
+        return;
+      }
       let applied = false;
       edit(project => {
         const at = locate(project, target.id);
@@ -175,9 +201,13 @@ function Proposal({ pid, blocks, edit, locate, flushStrict, target, dismiss }: E
       pending.current = false;
       setApplying(false);
     }
-  };
+  });
+  useEffect(() => {
+    if (ready) void commit();
+  }, [ready]);
 
   return <dialog open ref={dialog} aria-label={t("idea15.title")} onClick={event => event.stopPropagation()}
+    onClickCapture={() => { restoreFocus.current = true; setDialogActive(true); }}
     onKeyDown={event => event.stopPropagation()}
     className="fixed inset-x-0 top-auto bottom-3 z-[60] mx-auto max-h-[90dvh] w-[min(94vw,34rem)] overflow-y-auto rounded-xl glass-panel text-[var(--color-text)] p-4 space-y-3 text-sm">
     <h2 className="font-semibold">{t("idea15.title")}</h2>
