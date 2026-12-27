@@ -37,6 +37,10 @@ pub async fn create(State(st): State<AppState>, Json(body): Json<Value>) -> Resp
     let text = body.get("text").and_then(Value::as_str).unwrap_or("").to_string();
     let voice = body.get("voice").and_then(Value::as_str).map(str::to_string).filter(|v| !v.is_empty());
     let lang = body.get("lang").and_then(Value::as_str).map(str::to_string);
+    let block_chars = match sp::parse_block_chars(body.get("block_chars")) {
+        Ok(value) => value,
+        Err(detail) => return refuse(StatusCode::BAD_REQUEST, "speech-block-chars-invalid", detail),
+    };
     let p = paths(&st);
     let split = body.get("split").and_then(Value::as_str).unwrap_or("paragraphs").to_string();
     let key = body.get("key").and_then(Value::as_str).unwrap_or("").to_string();
@@ -64,8 +68,10 @@ pub async fn create(State(st): State<AppState>, Json(body): Json<Value>) -> Resp
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(|f| Some((f.get("name")?.as_str()?.to_string(), f.get("text")?.as_str()?.to_string()))).collect())
         .unwrap_or_default();
-    let res = joined(tokio::task::spawn_blocking(crate::app::carry(move || -> Result<(String, Value), String> {
+    let res = joined(tokio::task::spawn_blocking(crate::app::carry(move || -> Result<(String, Value, Option<sp::BlockCharsSummary>), String> {
         let narrator = t!("speech-narrator");
+        let applied_limit = block_chars.filter(|_| corpus_id.is_none() && split == "paragraphs");
+        let limit = applied_limit.unwrap_or(sp::BLOCK_CHARS);
         let mut project = if let Some(id) = corpus_id.as_deref() {
             let name = if named { name } else { t!("speech-corpus-name") };
             if id == "ru_hard" {
@@ -75,7 +81,7 @@ pub async fn create(State(st): State<AppState>, Json(body): Json<Value>) -> Resp
                     .ok_or_else(|| t!("speech-corpus-unknown", corpus = id.to_string()))?
             }
         } else if !files.is_empty() {
-            sp::from_files_split(&name, &files, &narrator, &split)
+            sp::from_files_split_with_limit(&name, &files, &narrator, &split, limit)
         } else if split == "markers" {
             sp::from_marked_text(&name, &text, &narrator)
         } else if split == "lines" {
@@ -83,7 +89,7 @@ pub async fn create(State(st): State<AppState>, Json(body): Json<Value>) -> Resp
         } else if split == "blank" {
             sp::from_blank_lines(&name, &text, &narrator)
         } else {
-            sp::from_text(&name, &text, &narrator)
+            sp::from_text_with_limit(&name, &text, &narrator, limit)
         };
         sp::ensure_first_block(&mut project, &narrator);
         project.settings.voice = voice;
@@ -138,13 +144,20 @@ pub async fn create(State(st): State<AppState>, Json(body): Json<Value>) -> Resp
                 b.direction = direction.clone();
             }
         }
+        let summary = applied_limit.map(|limit| sp::block_chars_summary(project.blocks(), limit));
         let pid = sp::new_id();
         crate::speech::save(&p.workspace, &pid, &project)?;
-        Ok((pid, shown(&p, &project)))
+        Ok((pid, shown(&p, &project), summary))
     }))
     .await);
     match res {
-        Ok(Ok((pid, project))) => Json(json!({ "project_id": pid, "project": project })).into_response(),
+        Ok(Ok((pid, project, summary))) => {
+            let mut answer = json!({ "project_id": pid, "project": project });
+            if let Some(summary) = summary {
+                answer["block_chars"] = json!(summary);
+            }
+            Json(answer).into_response()
+        }
         Ok(Err(e)) => refuse(StatusCode::BAD_REQUEST, "bad_project", e),
         Err(r) => r,
     }
@@ -216,6 +229,176 @@ pub async fn replace_text(State(st): State<AppState>, AxPath(pid): AxPath<String
 #[cfg(test)]
 #[path = "project_input_tests.rs"]
 mod project_input_tests;
+
+#[cfg(test)]
+mod block_chars_tests {
+    use super::*;
+    use axum::body::{to_bytes, Body};
+    use axum::http::{header, Request};
+    use axum::Router;
+    use std::collections::BTreeSet;
+    use std::path::PathBuf;
+    use tower::ServiceExt;
+
+    fn post(path: &str, body: impl Into<Body>) -> Request<Body> {
+        Request::builder()
+            .method("POST")
+            .uri(path)
+            .header(header::HOST, "127.0.0.1:8797")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body.into())
+            .unwrap()
+    }
+
+    async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    fn project_ids(root: &std::path::Path) -> BTreeSet<String> {
+        let mut ids = BTreeSet::new();
+        let workspace = root.join("workspace");
+        let Ok(entries) = std::fs::read_dir(workspace) else { return ids };
+        for entry in entries.flatten() {
+            if entry.path().join("project.json").is_file() {
+                ids.insert(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+        ids
+    }
+
+    fn block_texts(project: &Value) -> Vec<String> {
+        serde_json::from_value::<SpeechProject>(project.clone()).unwrap().blocks().map(|block| block.text.clone()).collect()
+    }
+
+    fn summary_for(project: &Value, limit: usize) -> Value {
+        let texts = block_texts(project);
+        let mut summary = sp::BlockCharsSummary::new(limit);
+        for text in &texts {
+            summary.include(text);
+        }
+        json!(summary)
+    }
+
+    fn tree(root: &std::path::Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut out = std::collections::BTreeMap::new();
+        let Ok(entries) = std::fs::read_dir(root) else { return out };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                out.extend(tree(&path));
+                out.insert(path, Vec::new());
+            } else {
+                out.insert(path.clone(), std::fs::read(path).unwrap());
+            }
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn invalid_block_chars_is_rejected_before_any_project_is_written() {
+        let root = tempfile::tempdir().unwrap();
+        let app = crate::build_router(AppState::new(root.path()));
+        let before = tree(root.path());
+        for bad in [json!(0), json!(-1), json!(1.5), json!("100"), json!(true)] {
+            let (status, error) = send(&app, post("/projects", json!({"name": "Bad", "text": "Текст.", "block_chars": bad}).to_string())).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(error["error"], "speech-block-chars-invalid");
+            assert!(error["detail"].as_str().is_some_and(|detail| detail.contains("block_chars")));
+            assert_eq!(tree(root.path()), before);
+        }
+        let overflow = r#"{"name":"Bad","text":"Текст.","block_chars":18446744073709551616}"#;
+        let (status, error) = send(&app, post("/projects", overflow)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(error["error"], "speech-block-chars-invalid");
+        assert!(project_ids(root.path()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn files_and_text_share_the_limit_and_unset_keeps_the_old_shape() {
+        let root = tempfile::tempdir().unwrap();
+        let app = crate::build_router(AppState::new(root.path()));
+        let long = "Первое короткое предложение здесь. ".repeat(24);
+        let files = json!([
+            {"name": "one.txt", "text": long},
+            {"name": "two.txt", "text": long}
+        ]);
+        let (status, files_100) = send(&app, post("/projects", json!({
+            "name": "Files", "text": "", "files": files, "split": "paragraphs", "block_chars": 100
+        }).to_string())).await;
+        assert_eq!(status, StatusCode::OK, "{files_100}");
+        let files_project = &files_100["project"];
+        assert_eq!(files_project["chapters"].as_array().unwrap().len(), 2);
+        assert_eq!(files_project["chapters"][0]["title"], "one");
+        assert_eq!(files_project["chapters"][1]["title"], "two");
+        assert!(block_texts(files_project).iter().all(|text| text.chars().count() <= 100));
+        assert!(block_texts(files_project).len() > 4);
+        assert_eq!(files_100["block_chars"], summary_for(files_project, 100));
+
+        let (status, text_100) = send(&app, post("/projects", json!({
+            "name": "Text100", "text": long, "split": "paragraphs", "block_chars": 100
+        }).to_string())).await;
+        assert_eq!(status, StatusCode::OK, "{text_100}");
+        let one_text = block_texts(&text_100["project"]);
+        let two_files = block_texts(files_project);
+        assert_eq!(two_files.len(), one_text.len() * 2);
+        assert_eq!(&two_files[..one_text.len()], one_text.as_slice());
+        assert_eq!(&two_files[one_text.len()..], one_text.as_slice());
+        assert_eq!(text_100["block_chars"], summary_for(&text_100["project"], 100));
+
+        let (status, text_300) = send(&app, post("/projects", json!({
+            "name": "Text300", "text": long, "split": "paragraphs", "block_chars": 300
+        }).to_string())).await;
+        assert_eq!(status, StatusCode::OK, "{text_300}");
+        assert!(block_texts(&text_300["project"]).len() < block_texts(&text_100["project"]).len());
+        assert!(block_texts(&text_300["project"]).iter().all(|text| text.chars().count() <= 300));
+        assert_eq!(text_300["block_chars"], summary_for(&text_300["project"], 300));
+
+        let (status, unset) = send(&app, post("/projects", json!({
+            "name": "Default", "text": long, "split": "paragraphs"
+        }).to_string())).await;
+        assert_eq!(status, StatusCode::OK, "{unset}");
+        assert!(unset.get("block_chars").is_none());
+        let (status, explicit_400) = send(&app, post("/projects", json!({
+            "name": "Default400", "text": long, "split": "paragraphs", "block_chars": 400
+        }).to_string())).await;
+        assert_eq!(status, StatusCode::OK, "{explicit_400}");
+        assert_eq!(block_texts(&unset["project"]), block_texts(&explicit_400["project"]));
+        assert_eq!(explicit_400["block_chars"], summary_for(&explicit_400["project"], 400));
+
+        let token = "коротко Сверхдлинноеслово конец.";
+        let (status, over) = send(&app, post("/projects", json!({
+            "name": "Over", "text": token, "block_chars": 10
+        }).to_string())).await;
+        assert_eq!(status, StatusCode::OK, "{over}");
+        assert_eq!(over["block_chars"]["limit"], 10);
+        assert_eq!(over["block_chars"]["max"].as_u64(), Some("Сверхдлинноеслово".chars().count() as u64));
+        assert_eq!(over["block_chars"]["over"], 1);
+
+        let (status, blank) = send(&app, post("/projects", json!({
+            "name": "Blank", "text": long, "split": "blank", "block_chars": 10
+        }).to_string())).await;
+        assert_eq!(status, StatusCode::OK, "{blank}");
+        assert_eq!(block_texts(&blank["project"]), vec![long.trim().to_string()]);
+        assert!(blank.get("block_chars").is_none());
+        let (status, lines) = send(&app, post("/projects", json!({
+            "name": "Lines", "text": "Первая строка.\nВторая строка.", "split": "lines", "block_chars": 3
+        }).to_string())).await;
+        assert_eq!(status, StatusCode::OK, "{lines}");
+        assert_eq!(block_texts(&lines["project"]), vec!["Первая строка.".to_string(), "Вторая строка.".to_string()]);
+        assert!(lines.get("block_chars").is_none());
+
+        let (status, empty) = send(&app, post("/projects", json!({
+            "name": "Empty", "text": "", "files": [{"name": "empty.txt", "text": ""}], "block_chars": 10
+        }).to_string())).await;
+        assert_eq!(status, StatusCode::OK, "{empty}");
+        assert_eq!(block_texts(&empty["project"]), vec![String::new()]);
+        assert_eq!(empty["block_chars"], json!({"limit": 10, "max": 0, "over": 0}));
+        assert_eq!(project_ids(root.path()).len(), 9);
+    }
+}
 
 /// POST /projects/from-subtitles (multipart `file`, `name`) — проект по таймкодам из SRT, VTT или ASS.
 pub async fn from_subtitles(State(st): State<AppState>, mut multipart: axum::extract::Multipart) -> Response {

@@ -83,6 +83,17 @@ pub(super) fn rebuild_with_cancel(
     lines: Option<&str>,
     check: &dyn Fn() -> Result<(), String>,
 ) -> Result<(SpeechProject, Stats), String> {
+    rebuild_with_cancel_limit(old, chapters, narrator, lines, None, check).map(|(project, stats, _)| (project, stats))
+}
+
+pub(super) fn rebuild_with_cancel_limit(
+    old: &SpeechProject,
+    chapters: &[NewChapter],
+    narrator: &str,
+    lines: Option<&str>,
+    block_chars: Option<usize>,
+    check: &dyn Fn() -> Result<(), String>,
+) -> Result<(SpeechProject, Stats, Option<sp::BlockCharsSummary>), String> {
     check()?;
     let mut out = old.clone();
     let mut blocks = Vec::new();
@@ -125,6 +136,7 @@ pub(super) fn rebuild_with_cancel(
     }
 
     let mut stats = Stats::default();
+    let mut block_summary = block_chars.map(sp::BlockCharsSummary::new);
     for (id, title, paragraphs) in plans {
         check()?;
         let mut made: Vec<Block> = Vec::new();
@@ -150,7 +162,18 @@ pub(super) fn rebuild_with_cancel(
                 stats.kept += run.len();
                 made.extend(run.map(|i| std::mem::take(&mut blocks[i])));
             } else {
-                let fresh = sp::blocks_of(para, narrator, lines);
+                let fresh = sp::blocks_of_with_limit_and_check(
+                    para,
+                    narrator,
+                    lines,
+                    block_chars.unwrap_or(sp::BLOCK_CHARS),
+                    check,
+                )?;
+                if let Some(summary) = block_summary.as_mut() {
+                    for block in &fresh {
+                        summary.include(&block.text);
+                    }
+                }
                 stats.added += fresh.len();
                 made.extend(fresh);
             }
@@ -164,7 +187,7 @@ pub(super) fn rebuild_with_cancel(
         }
     }
     check()?;
-    Ok((out, stats))
+    Ok((out, stats, block_summary))
 }
 
 #[cfg(test)]
@@ -343,5 +366,61 @@ mod tests {
         for indices in [vec![], vec![0, 0], vec![0, 2]] {
             assert_eq!(validate_indices(2, indices), Err("book-invalid-selection".into()));
         }
+    }
+
+    #[test]
+    fn reordered_identical_chapters_keep_takes_without_recounting_their_old_lengths() {
+        let mut old = SpeechProject::default();
+        for (id, file) in [("a", "a.wav"), ("b", "b.wav")] {
+            let mut line = block("Анна", "Одинаковый длинный абзац.", 1);
+            line.takes[0].file = file.into();
+            line.active = Some(1);
+            old.chapters.push(Chapter { id: id.into(), title: id.to_uppercase(), blocks: vec![line] });
+        }
+        let chapters = ["B", "A"].map(|title| NewChapter { title: title.into(), text: "Одинаковый длинный абзац.".into() });
+        let (new, stats, summary) = rebuild_with_cancel_limit(&old, &chapters, "Р", None, Some(3), &|| Ok(())).unwrap();
+        assert_eq!(stats, Stats { kept: 2, added: 0, dropped: 0, dropped_voiced: 0 });
+        assert_eq!(new.chapters[0].blocks[0].takes[0].file, "b.wav");
+        assert_eq!(new.chapters[1].blocks[0].takes[0].file, "a.wav");
+        assert_eq!(summary, Some(sp::BlockCharsSummary { limit: 3, max: 0, over: 0 }));
+    }
+
+    #[test]
+    fn the_new_paragraph_limit_uses_the_original_check_and_never_touches_kept_blocks() {
+        use std::cell::Cell;
+
+        let kept = block("Р", "Старый абзац который длиннее цели.", 1);
+        let mut old = SpeechProject::default();
+        old.chapters.push(Chapter { id: "a".into(), title: "А".into(), blocks: vec![kept.clone()] });
+        let before = old.clone();
+        let text = format!("{}\n\nПервый второй третий четвёртый пятый.", kept.text);
+        let chapters = [NewChapter { title: "А".into(), text }];
+
+        let calls = Cell::new(0);
+        let (new, stats, summary) = rebuild_with_cancel_limit(&old, &chapters, "Р", None, Some(12), &|| {
+            calls.set(calls.get() + 1);
+            Ok(())
+        }).unwrap();
+        let total = calls.get();
+        assert!(total > 12);
+        assert_eq!(stats.kept, 1);
+        assert!(stats.added > 1);
+        assert_eq!(stats.dropped + stats.dropped_voiced, 0);
+        assert_eq!(new.chapters[0].blocks[0], kept);
+        assert!(kept.text.chars().count() > 12);
+        let fresh = &new.chapters[0].blocks[1..];
+        assert!(fresh.iter().all(|block| block.text.chars().count() <= 12));
+        let summary = summary.unwrap();
+        assert_eq!(summary, sp::block_chars_summary(fresh.iter(), 12), "kept blocks do not count toward the summary");
+
+        let stop = total - 5;
+        let cancelled = Cell::new(0);
+        let result = rebuild_with_cancel_limit(&old, &chapters, "Р", None, Some(12), &|| {
+            cancelled.set(cancelled.get() + 1);
+            if cancelled.get() == stop { Err("cancelled".into()) } else { Ok(()) }
+        });
+        assert_eq!(result.unwrap_err(), "cancelled");
+        assert_eq!(cancelled.get(), stop);
+        assert_eq!(old, before);
     }
 }

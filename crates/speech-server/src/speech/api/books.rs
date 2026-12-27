@@ -290,6 +290,9 @@ pub struct FromBook {
     dry_run: bool,
     #[serde(default)]
     summary_only: bool,
+    /// Paragraph target in Unicode scalar values for newly made blocks; absent uses `BLOCK_CHARS`.
+    #[serde(default)]
+    block_chars: Option<Value>,
 }
 
 fn body_revisions<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Vec<Value>, D::Error> {
@@ -408,6 +411,10 @@ pub async fn from_book(State(st): State<AppState>, request: Request) -> Response
         },
         _ => return invalid_revision(),
     };
+    let block_chars = match sp::parse_block_chars(req.block_chars.as_ref()) {
+        Ok(value) => value,
+        Err(detail) => return refuse(StatusCode::BAD_REQUEST, "speech-block-chars-invalid", detail),
+    };
     let src = import_dir(&st, &req.id);
     let p = paths(&st);
     let operations = st.book_operations.clone();
@@ -444,7 +451,7 @@ pub async fn from_book(State(st): State<AppState>, request: Request) -> Response
                 Ok(current)
             };
             let rebuild = |old: &sp::SpeechProject| {
-                book_rebuild::rebuild_with_cancel(old, &chapters, &narrator, dialogue, &|| {
+                book_rebuild::rebuild_with_cancel_limit(old, &chapters, &narrator, dialogue, block_chars, &|| {
                     #[cfg(test)]
                     if let Some(probe) = &probe { probe("rebuild"); }
                     op.check()
@@ -463,11 +470,15 @@ pub async fn from_book(State(st): State<AppState>, request: Request) -> Response
                     crate::speech::storage::attach_verified_dictionary(&dir, &mut old, plan)?;
                     Ok(Some(old))
                 })?.ok_or_else(|| t!("project-missing", pid = pid.to_string()))?;
-                let (_, stats) = rebuild(&old)?;
+                let (_, stats, summary) = rebuild(&old)?;
                 op.commit()?;
                 #[cfg(test)]
                 if let Some(probe) = &probe { probe("commit"); }
-                return Ok(json!({ "project_id": pid, "stats": stats }));
+                let mut answer = json!({ "project_id": pid, "stats": stats });
+                if let Some(summary) = summary {
+                    answer["block_chars"] = json!(summary);
+                }
+                return Ok(answer);
             }
             #[cfg(test)]
             if let Some(probe) = &probe { probe("writer"); }
@@ -479,7 +490,7 @@ pub async fn from_book(State(st): State<AppState>, request: Request) -> Response
             let mut written_backup = None;
             let mut apply = || crate::speech::storage::try_edit(&p.workspace, pid, |old| {
                 let base = check_revision()?;
-                let (mut project, stats) = rebuild(old)?;
+                let (mut project, stats, summary) = rebuild(old)?;
                 add_names(&mut project, &req.names, &op)?;
                 crate::speech::validate(&project)?;
                 op.check()?;
@@ -496,8 +507,11 @@ pub async fn from_book(State(st): State<AppState>, request: Request) -> Response
                 crate::platform::fs::write_atomic(&backup, &snapshot)?;
                 written_backup = Some(backup.clone());
                 *old = project;
-                Ok((base, json!({ "project_id": pid, "stats": stats, "backup": backup.to_string_lossy() }),
-                    (!req.summary_only).then(|| old.clone())))
+                let mut answer = json!({ "project_id": pid, "stats": stats, "backup": backup.to_string_lossy() });
+                if let Some(summary) = summary {
+                    answer["block_chars"] = json!(summary);
+                }
+                Ok((base, answer, (!req.summary_only).then(|| old.clone())))
             });
             let result = match expected {
                 Some(base) => crate::app::with_exact_project_revision(base, apply),
@@ -532,7 +546,13 @@ pub async fn from_book(State(st): State<AppState>, request: Request) -> Response
             }
             for chapter in chapters {
                 op.check()?;
-                let blocks = sp::blocks_of(&chapter.text, &narrator, dialogue);
+                let blocks = sp::blocks_of_with_limit_and_check(
+                    &chapter.text,
+                    &narrator,
+                    dialogue,
+                    block_chars.unwrap_or(sp::BLOCK_CHARS),
+                    &|| op.check(),
+                )?;
                 project.chapters.push(sp::Chapter { id: sp::new_id(), title: chapter.title, blocks });
             }
             let mut cover = None;
@@ -545,6 +565,7 @@ pub async fn from_book(State(st): State<AppState>, request: Request) -> Response
             project.book = Some(sp::BookMeta { title: book.title, author: book.author, cover: cover.map(str::to_string) });
             add_names(&mut project, &req.names, &op)?;
             crate::speech::validate(&project)?;
+            let summary = block_chars.map(|limit| sp::block_chars_summary(project.blocks(), limit));
             let pid = sp::new_id();
             let dst = p.workspace.join(&pid);
             #[cfg(test)]
@@ -558,7 +579,11 @@ pub async fn from_book(State(st): State<AppState>, request: Request) -> Response
                 }
                 crate::speech::save(&p.workspace, &pid, &project)
             })?;
-            (json!({ "project_id": pid }), (!req.summary_only).then_some(project))
+            let mut answer = json!({ "project_id": pid });
+            if let Some(summary) = summary {
+                answer["block_chars"] = json!(summary);
+            }
+            (answer, (!req.summary_only).then_some(project))
         };
         // Cleanup after publication cannot turn a saved project into a retryable failure.
         if let Err(error) = remove_preview(&src) {
@@ -1497,5 +1522,139 @@ mod tests {
             assert_eq!(fs::read(st.workspace.join(pid).join("cover.jpg")).unwrap(), b"cover");
             assert!(!src.exists());
         }
+    }
+
+    #[tokio::test]
+    async fn from_book_uses_block_chars_for_creation_and_rebuild_and_keeps_the_preview_on_error() {
+        if !crate::mcp::isolated_test("speech::api::books::tests::from_book_uses_block_chars_for_creation_and_rebuild_and_keeps_the_preview_on_error") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let st = AppState::new(root.path());
+        let api = crate::app::build_router(st.clone());
+
+        let preview = send(&api, post(PREVIEW, FILE.replace("First page.", "Chapter 1\nFirst.\nChapter 2\nSecond.")), 200).await;
+        let cache = preview["id"].as_str().unwrap().to_owned();
+        let long = "Короткое первое предложение. ".repeat(18);
+        let before = tree(&st.workspace);
+        let bad = window(post(IMPORT, json!({
+            "id": cache, "chapters": [{"index": 0, "text": long}, {"index": 1, "text": long}], "block_chars": 0
+        }).to_string()), A, Some(Uuid::new_v4()));
+        let error = send(&api, bad, 400).await;
+        assert_eq!(error["error"], "speech-block-chars-invalid");
+        assert_eq!(tree(&st.workspace), before);
+        assert!(import_dir(&st, &cache).join("book.json").is_file());
+
+        let mut request = window(post(IMPORT, json!({
+            "id": cache,
+            "chapters": [{"index": 0, "title": "One", "text": long}, {"index": 1, "title": "Two", "text": long}],
+            "block_chars": 100,
+            "summary_only": true
+        }).to_string()), A, Some(Uuid::new_v4()));
+        let no_shown: Probe = Arc::new(|phase| assert_ne!(phase, "shown"));
+        request.extensions_mut().insert(no_shown);
+        let created = send(&api, request, 200).await;
+        assert!(created.get("project").is_none());
+        let pid = created["project_id"].as_str().unwrap();
+        let saved = crate::speech::load(&st.workspace, pid).unwrap();
+        assert_eq!(saved.chapters.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["One", "Two"]);
+        let texts: Vec<_> = saved.blocks().map(|block| block.text.as_str()).collect();
+        assert!(texts.len() > 4 && texts.iter().all(|text| text.chars().count() <= 100));
+        let mut summary = sp::BlockCharsSummary::new(100);
+        for text in texts {
+            summary.include(text);
+        }
+        assert_eq!(created["block_chars"], json!(summary));
+        assert!(!import_dir(&st, &cache).exists());
+
+        voiced(&st, "story");
+        let old_id = crate::speech::load(&st.workspace, "story").unwrap().chapters[0].blocks[0].id.clone();
+        let cache = cached(&api).await;
+        let fresh = "Первый второй третий четвёртый пятый шестой.";
+        let body = json!({
+            "id": cache, "into": "story", "chapters": [{"index": 0, "text": format!("First page.\n\n{fresh}")}],
+            "block_chars": 20, "summary_only": true
+        });
+        let before = tree(&st.workspace);
+        let mut invalid_body = body.clone();
+        invalid_body["dry_run"] = json!(true);
+        invalid_body["block_chars"] = json!(0);
+        let invalid = window(post(IMPORT, invalid_body.to_string()), A, Some(Uuid::new_v4()));
+        assert_eq!(send(&api, invalid, 400).await["error"], "speech-block-chars-invalid");
+        assert_eq!(tree(&st.workspace), before);
+        assert!(import_dir(&st, &cache).join("book.json").is_file());
+
+        let mut dry_body = body.clone();
+        dry_body["dry_run"] = json!(true);
+        let mut dry_request = window(post(IMPORT, dry_body.to_string()), A, Some(Uuid::new_v4()));
+        let no_shown: Probe = Arc::new(|phase| assert_ne!(phase, "shown"));
+        dry_request.extensions_mut().insert(no_shown);
+        let dry = send(&api, dry_request, 200).await;
+        assert_eq!(dry["stats"].as_object().unwrap().len(), 4);
+        assert_eq!(dry["stats"]["kept"], 1);
+        assert!(dry["stats"]["added"].as_u64().unwrap() > 1);
+        assert_eq!(dry["stats"]["dropped"], 0);
+        assert_eq!(dry["stats"]["dropped_voiced"], 0);
+        assert_eq!(dry["block_chars"]["limit"], 20);
+        assert_eq!(dry["block_chars"]["over"], 0);
+        assert!(dry["block_chars"]["max"].as_u64().unwrap() <= 20);
+        assert_eq!(tree(&st.workspace), before);
+
+        let mut apply_request = window(post(IMPORT, body.to_string()), A, Some(Uuid::new_v4()));
+        let no_shown: Probe = Arc::new(|phase| assert_ne!(phase, "shown"));
+        apply_request.extensions_mut().insert(no_shown);
+        let applied = send(&api, apply_request, 200).await;
+        assert!(applied.get("project").is_none());
+        assert_eq!(applied["stats"], dry["stats"]);
+        assert_eq!(applied["block_chars"], dry["block_chars"]);
+        assert!(!import_dir(&st, &cache).exists());
+        let saved = crate::speech::load(&st.workspace, "story").unwrap();
+        let blocks = &saved.chapters[0].blocks;
+        assert_eq!(blocks[0].id, old_id);
+        assert_eq!((blocks[0].text.as_str(), blocks[0].active), ("First page.", Some(1)));
+        let made = &blocks[1..];
+        assert_eq!(made.len(), dry["stats"]["added"].as_u64().unwrap() as usize);
+        assert!(made.iter().all(|block| block.text.chars().count() <= 20));
+        assert_eq!(made.iter().map(|block| block.text.as_str()).collect::<Vec<_>>().join(" "), fresh);
+        assert_eq!(applied["block_chars"], json!(sp::block_chars_summary(made.iter(), 20)));
+    }
+
+    #[tokio::test]
+    async fn reordered_book_chapters_keep_identical_voiced_paragraphs_and_limit_counts_only_new_blocks() {
+        if !crate::mcp::isolated_test("speech::api::books::tests::reordered_book_chapters_keep_identical_voiced_paragraphs_and_limit_counts_only_new_blocks") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let st = AppState::new(root.path());
+        let api = crate::app::build_router(st.clone());
+        let mut old = sp::SpeechProject::default();
+        for (id, title, file) in [("a", "А", "a.wav"), ("b", "Б", "b.wav")] {
+            let mut block = sp::Block {
+                id: format!("block-{id}"), speaker: "Р".into(), text: "Одинаковый абзац.".into(), ..Default::default()
+            };
+            block.takes.push(sp::Take { n: 1, file: file.into(), ..Default::default() });
+            block.active = Some(1);
+            old.chapters.push(sp::Chapter { id: id.into(), title: title.into(), blocks: vec![block] });
+        }
+        crate::speech::save(&st.workspace, "story", &old).unwrap();
+        let preview = send(&api, post(PREVIEW, FILE.replace("First page.", "Chapter 1\nFirst.\nChapter 2\nSecond.")), 200).await;
+        let cache = preview["id"].as_str().unwrap().to_owned();
+        let request = window(post(IMPORT, json!({
+            "id": cache, "into": "story", "summary_only": true, "block_chars": 3,
+            "chapters": [
+                {"index": 1, "title": "Б", "text": "Одинаковый абзац."},
+                {"index": 0, "title": "А", "text": "Одинаковый абзац."}
+            ]
+        }).to_string()), A, Some(Uuid::new_v4()));
+        let answer = send(&api, request, 200).await;
+        assert_eq!(answer["stats"], json!({"kept": 2, "added": 0, "dropped": 0, "dropped_voiced": 0}));
+        assert_eq!(answer["block_chars"], json!({"limit": 3, "max": 0, "over": 0}));
+        let saved = crate::speech::load(&st.workspace, "story").unwrap();
+        assert_eq!(saved.chapters.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["Б", "А"]);
+        assert_eq!(saved.chapters[0].blocks[0].id, "block-b");
+        assert_eq!(saved.chapters[1].blocks[0].id, "block-a");
+        assert_eq!(saved.chapters[0].blocks[0].takes[0].file, "b.wav");
+        assert_eq!(saved.chapters[1].blocks[0].takes[0].file, "a.wav");
+        assert_eq!((saved.chapters[0].blocks[0].active, saved.chapters[1].blocks[0].active), (Some(1), Some(1)));
     }
 }

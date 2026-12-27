@@ -28,6 +28,49 @@ mod boundary_tests;
 /// Длиннее этого блок режется по предложениям: длинный текст Higgs читает хуже и дольше ждать ошибку.
 pub const BLOCK_CHARS: usize = 400;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct BlockCharsSummary {
+    pub limit: usize,
+    pub max: usize,
+    pub over: usize,
+}
+
+impl BlockCharsSummary {
+    pub(crate) fn new(limit: usize) -> Self {
+        Self { limit, max: 0, over: 0 }
+    }
+
+    pub(crate) fn include(&mut self, text: &str) {
+        let len = text.chars().count();
+        self.max = self.max.max(len);
+        if len > self.limit {
+            self.over += 1;
+        }
+    }
+}
+
+pub(crate) fn block_chars_summary<'a>(blocks: impl IntoIterator<Item = &'a Block>, limit: usize) -> BlockCharsSummary {
+    let mut summary = BlockCharsSummary::new(limit);
+    for block in blocks {
+        summary.include(&block.text);
+    }
+    summary
+}
+
+pub(crate) fn parse_block_chars(value: Option<&Value>) -> Result<Option<usize>, String> {
+    let invalid = || format!("block_chars must be a whole number from 1 to {}", usize::MAX);
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(number)) => number
+            .as_u64()
+            .and_then(|value| usize::try_from(value).ok())
+            .filter(|value| *value > 0)
+            .map(Some)
+            .ok_or_else(invalid),
+        Some(_) => Err(invalid()),
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct Take {
@@ -691,7 +734,6 @@ pub fn visible_snippet(text: &str) -> String {
 static DIALOG: LazyLock<Regex> = LazyLock::new(|| Regex::new(
     r"(?s)^(?:\[\s*(\p{L}[\p{L}\p{M}\p{N} ._'’-]{0,39}?)\s*\]\s+|(\p{L}[\p{L}\p{M}\p{N} ._'’-]{0,30}?)\s*(?::\s+|：\s*))(\S.*)$"
 ).expect("dialog"));
-static SENTENCE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^.!?…]+[.!?…]+[»”\x22)]*\s*|[^.!?…]+$").expect("sentence"));
 
 fn normalize_pasted_text(text: &str) -> Cow<'_, str> {
     const ESCAPED_SPACE: &str = "&#x20;";
@@ -709,27 +751,248 @@ fn normalize_pasted_text(text: &str) -> Cow<'_, str> {
     Cow::Owned(lines.collect::<Vec<_>>().join("\n"))
 }
 
-/// Длинный абзац — по предложениям в куски не длиннее `BLOCK_CHARS`.
-fn chunk(text: &str) -> Vec<String> {
+fn bracket_close(c: char) -> Option<char> {
+    match c {
+        '(' => Some(')'),
+        '（' => Some('）'),
+        '[' => Some(']'),
+        '【' => Some('】'),
+        _ => None,
+    }
+}
+
+/// CJK sentence terminals are boundaries without whitespace; marks inside parentheses stay with the remark.
+fn split_cjk_sentences(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut stack = Vec::new();
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        if let Some(close) = bracket_close(c) {
+            stack.push(close);
+        } else if stack.last() == Some(&c) {
+            stack.pop();
+        }
+        if stack.is_empty() && matches!(c, '。' | '！' | '？') {
+            let mut end = at + c.len_utf8();
+            while let Some(&(next_at, next)) = chars.peek() {
+                if matches!(next, '」' | '』' | '”' | '’' | '》') {
+                    end = next_at + next.len_utf8();
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            out.push(&text[start..end]);
+            start = end;
+        }
+    }
+    if start < text.len() {
+        out.push(&text[start..]);
+    }
+    out
+}
+
+fn atomic_words(sentence: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = None;
+    let mut stack = Vec::new();
+    for (byte, c) in sentence.char_indices() {
+        if stack.is_empty() && c.is_whitespace() {
+            if let Some(start) = start.take() {
+                out.push(&sentence[start..byte]);
+            }
+            continue;
+        }
+        if start.is_none() {
+            start = Some(byte);
+        }
+        if let Some(close) = bracket_close(c) {
+            stack.push(close);
+        } else if c == '<'
+            && sentence[byte + c.len_utf8()..].contains('>')
+            && sentence[byte + c.len_utf8()..].chars().next().is_some_and(|next| next.is_alphabetic() || matches!(next, '/' | '|' | '!' | '['))
+        {
+            stack.push('>');
+        } else if stack.last() == Some(&c) {
+            stack.pop();
+        }
+    }
+    if let Some(start) = start {
+        out.push(&sentence[start..]);
+    }
+    out
+}
+
+fn punctuation_char(c: char) -> bool {
+    c.is_ascii_punctuation()
+        || matches!(
+            c,
+            '—' | '–' | '―' | '…' | '«' | '»' | '“' | '”' | '‘' | '’' | '„' | '〈' | '〉' | '《' | '》'
+                | '，' | '。' | '、' | '；' | '：' | '！' | '？' | '「' | '」' | '『' | '』'
+        )
+}
+
+fn punctuation_token(token: &str) -> bool {
+    let mut chars = token.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    !matches!(first, '(' | '（' | '[' | '【' | '<') && punctuation_char(first) && chars.all(punctuation_char)
+}
+
+fn word_units(sentence: &str) -> Vec<String> {
+    let mut raw_units = Vec::new();
+    let mut pending = String::new();
+    for token in atomic_words(sentence) {
+        if punctuation_token(token) {
+            if !pending.is_empty() {
+                pending.push(' ');
+            }
+            pending.push_str(token);
+            continue;
+        }
+        if pending.is_empty() {
+            raw_units.push(token.to_string());
+        } else {
+            pending.push(' ');
+            pending.push_str(token);
+            raw_units.push(std::mem::take(&mut pending));
+        }
+    }
+    if !pending.is_empty() {
+        if let Some(last) = raw_units.last_mut() {
+            last.push(' ');
+            last.push_str(&pending);
+        } else {
+            raw_units.push(pending);
+        }
+    }
+    let mut units: Vec<String> = Vec::new();
+    let mut held = String::new();
+    for unit in raw_units {
+        if !crate::speech::text::visible(&unit).chars().any(char::is_alphanumeric) {
+            if let Some(last) = units.last_mut() {
+                last.push(' ');
+                last.push_str(&unit);
+            } else {
+                if !held.is_empty() {
+                    held.push(' ');
+                }
+                held.push_str(&unit);
+            }
+            continue;
+        }
+        if held.is_empty() {
+            units.push(unit);
+        } else {
+            held.push(' ');
+            held.push_str(&unit);
+            units.push(std::mem::take(&mut held));
+        }
+    }
+    if !held.is_empty() {
+        if let Some(last) = units.last_mut() {
+            last.push(' ');
+            last.push_str(&held);
+        } else {
+            units.push(held);
+        }
+    }
+    units
+}
+
+fn chunk_checked(text: &str, limit: usize, check: &dyn Fn() -> Result<(), String>) -> Result<Vec<String>, String> {
+    check()?;
     let text = text.trim();
-    if text.chars().count() <= BLOCK_CHARS {
-        return vec![text.to_string()];
+    if text.chars().count() <= limit {
+        return Ok(vec![text.to_string()]);
     }
     let mut out = Vec::new();
     let mut cur = String::new();
-    for s in SENTENCE.find_iter(text).map(|m| m.as_str().trim()).filter(|s| !s.is_empty()) {
-        if !cur.is_empty() && cur.chars().count() + 1 + s.chars().count() > BLOCK_CHARS {
-            out.push(std::mem::take(&mut cur));
+    let mut cur_len = 0usize;
+    for raw in crate::speech::text::sentences(text) {
+        check()?;
+        for sentence in split_cjk_sentences(raw) {
+            check()?;
+            let space = sentence.chars().next().is_some_and(char::is_whitespace);
+            let sentence = sentence.trim();
+            if sentence.is_empty() {
+                continue;
+            }
+            let len = sentence.chars().count();
+            if len > limit {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                    cur_len = 0;
+                }
+                for unit in word_units(sentence) {
+                    check()?;
+                    let unit_len = unit.chars().count();
+                    if !cur.is_empty() && cur_len.saturating_add(1).saturating_add(unit_len) > limit {
+                        out.push(std::mem::take(&mut cur));
+                        cur_len = 0;
+                    }
+                    if !cur.is_empty() {
+                        cur.push(' ');
+                        cur_len = cur_len.saturating_add(1);
+                    }
+                    cur.push_str(&unit);
+                    cur_len = cur_len.saturating_add(unit_len);
+                }
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                    cur_len = 0;
+                }
+                continue;
+            }
+            let gap = usize::from(!cur.is_empty() && space);
+            if !cur.is_empty() && cur_len.saturating_add(gap).saturating_add(len) > limit {
+                out.push(std::mem::take(&mut cur));
+                cur_len = 0;
+            }
+            if !cur.is_empty() && space {
+                cur.push(' ');
+                cur_len = cur_len.saturating_add(1);
+            }
+            cur.push_str(sentence);
+            cur_len = cur_len.saturating_add(len);
         }
-        if !cur.is_empty() {
-            cur.push(' ');
-        }
-        cur.push_str(s);
     }
+    check()?;
     if !cur.is_empty() {
         out.push(cur);
     }
-    out
+    let mut parts = Vec::new();
+    let mut pending = String::new();
+    for part in out {
+        if crate::speech::text::visible(&part).chars().any(char::is_alphanumeric) {
+            if pending.is_empty() {
+                parts.push(part);
+            } else {
+                pending.push(' ');
+                pending.push_str(&part);
+                parts.push(std::mem::take(&mut pending));
+            }
+        } else if let Some(last) = parts.last_mut() {
+            last.push(' ');
+            last.push_str(&part);
+        } else {
+            if !pending.is_empty() {
+                pending.push(' ');
+            }
+            pending.push_str(&part);
+        }
+    }
+    if !pending.is_empty() {
+        if let Some(last) = parts.last_mut() {
+            last.push(' ');
+            last.push_str(&pending);
+        } else {
+            parts.push(pending);
+        }
+    }
+    Ok(parts)
 }
 
 /// Текст → блоки (спикер, текст). В диалоге строка без имени сразу под репликой — её продолжение,
@@ -767,9 +1030,20 @@ fn script_text(text: &str) -> String {
 /// `split_text`, and with `lines` the direct speech of each narrator paragraph (`direct_speech`) goes to that speaker,
 /// the author's words staying the narrator's.
 pub fn split_text_lines(text: &str, narrator: &str, lines: Option<&str>) -> Vec<(String, String)> {
+    split_text_lines_checked(text, narrator, lines, BLOCK_CHARS, &|| Ok(())).expect("the default splitter cannot be cancelled")
+}
+
+fn split_text_lines_checked(
+    text: &str,
+    narrator: &str,
+    lines: Option<&str>,
+    limit: usize,
+    check: &dyn Fn() -> Result<(), String>,
+) -> Result<Vec<(String, String)>, String> {
+    check()?;
     let text = script_text(text);
     let tags = dialog_tags(text.lines());
-    split_tagged(&text, narrator, "paragraphs", lines, &tags)
+    split_tagged_checked(&text, narrator, "paragraphs", lines, &tags, limit, check)
 }
 
 type DialogTags<'a> = HashMap<&'a str, (&'a str, &'a str)>;
@@ -811,52 +1085,76 @@ fn dialog_tags<'a>(lines: impl Iterator<Item = &'a str>) -> DialogTags<'a> {
     tags
 }
 
-fn split_tagged(text: &str, narrator: &str, split: &str, lines: Option<&str>, tags: &DialogTags) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = Vec::new();
+fn split_tagged_checked(
+    text: &str,
+    narrator: &str,
+    split: &str,
+    lines: Option<&str>,
+    tags: &DialogTags,
+    limit: usize,
+    check: &dyn Fn() -> Result<(), String>,
+) -> Result<Vec<(String, String)>, String> {
+    check()?;
+    let mut raw: Vec<(String, String)> = Vec::new();
     for paragraph in text.split("\n\n") {
+        check()?;
         let paragraph = paragraph.trim();
         if paragraph.is_empty() {
             continue;
         }
         if split == "lines" || paragraph.lines().any(|line| tags.contains_key(line.trim())) {
-            let start = out.len();
+            let start = raw.len();
             for line in paragraph.lines().map(str::trim) {
+                check()?;
                 let (speaker, said) = match tags.get(line).copied() {
                     Some(turn) => turn,
-                    None if split != "lines" && out.len() > start => {
-                        let last = out.last_mut().unwrap();
+                    None if split != "lines" && raw.len() > start => {
+                        let last = raw.last_mut().unwrap();
                         last.1.push(' ');
                         last.1.push_str(line);
                         continue;
                     }
                     None => (narrator, line),
                 };
-                if matches!(split, "lines" | "blank") {
-                    out.push((speaker.to_string(), said.to_string()));
-                } else {
-                    out.extend(chunk(said).into_iter().map(|c| (speaker.to_string(), c)));
-                }
+                raw.push((speaker.to_string(), said.to_string()));
             }
             continue;
         }
         let joined = paragraph.split_whitespace().collect::<Vec<_>>().join(" ");
         if split == "blank" || joined == "* * *" {
-            out.push((narrator.to_string(), joined));
+            raw.push((narrator.to_string(), joined));
         } else if let Some(who) = lines {
             for (speech, text) in crate::text::direct_speech::split(&joined) {
+                check()?;
                 let speaker = if speech { who } else { narrator };
-                out.extend(chunk(&text).into_iter().filter(|c| !c.is_empty()).map(|c| (speaker.to_string(), c)));
+                if !text.is_empty() {
+                    raw.push((speaker.to_string(), text));
+                }
             }
         } else {
-            out.extend(chunk(&joined).into_iter().map(|c| (narrator.to_string(), c)));
+            raw.push((narrator.to_string(), joined));
         }
     }
-    out
+    if matches!(split, "blank" | "lines") {
+        return Ok(raw);
+    }
+    let mut out = Vec::new();
+    for (speaker, said) in raw {
+        check()?;
+        out.extend(chunk_checked(&said, limit, check)?.into_iter().map(|text| (speaker.clone(), text)));
+    }
+    check()?;
+    Ok(out)
 }
 
 /// Новый проект из текста: одна глава, блоки по `blocks_of`.
 pub fn from_text(name: &str, text: &str, narrator: &str) -> SpeechProject {
-    from_script(name, text, narrator, "paragraphs")
+    from_text_with_limit(name, text, narrator, BLOCK_CHARS)
+}
+
+/// `from_text` with the paragraph target chosen by the import (`BLOCK_CHARS` when absent).
+pub fn from_text_with_limit(name: &str, text: &str, narrator: &str, limit: usize) -> SpeechProject {
+    from_script_with_limit(name, text, narrator, "paragraphs", limit)
 }
 
 /// The chapters a text is split into for a project whose text is replaced whole: one chapter, cut by the asked split
@@ -888,16 +1186,21 @@ pub fn from_lines(name: &str, text: &str, narrator: &str) -> SpeechProject {
 }
 
 fn from_script(name: &str, text: &str, narrator: &str, split: &str) -> SpeechProject {
+    from_script_with_limit(name, text, narrator, split, BLOCK_CHARS)
+}
+
+fn from_script_with_limit(name: &str, text: &str, narrator: &str, split: &str, limit: usize) -> SpeechProject {
     let text = script_text(text);
     let tags = dialog_tags(text.lines());
-    let blocks = blocks_by_split(&text, split, narrator, &tags);
+    let blocks = blocks_by_split(text.as_ref(), split, narrator, &tags, limit);
     SpeechProject { name: name.to_string(), created: now(), chapters: vec![Chapter { id: new_id(), title: String::new(), blocks }], ..Default::default() }
 }
 
 /// The blocks of a text cut by the asked split mode: `paragraphs` (long ones at sentences), `blank` (a paragraph per
 /// blank-line part) or `lines` (one per non-empty line).
-fn blocks_by_split(text: &str, split: &str, narrator: &str, tags: &DialogTags) -> Vec<Block> {
-    blocks_from_parts(split_tagged(text, narrator, split, None, tags), split)
+fn blocks_by_split(text: &str, split: &str, narrator: &str, tags: &DialogTags, limit: usize) -> Vec<Block> {
+    let parts = split_tagged_checked(text, narrator, split, None, tags, limit, &|| Ok(())).expect("the default splitter cannot be cancelled");
+    blocks_from_parts(parts, split)
 }
 
 /// A project from a text whose chapters are marked: a line starting with `#` opens a chapter named by the rest of the
@@ -913,7 +1216,7 @@ pub fn from_marked_text(name: &str, text: &str, narrator: &str) -> SpeechProject
         if body.trim().is_empty() {
             return;
         }
-        let blocks = blocks_by_split(body, "paragraphs", narrator, &tags);
+        let blocks = blocks_by_split(body, "paragraphs", narrator, &tags, BLOCK_CHARS);
         if !blocks.is_empty() {
             chapters.push(Chapter { id: new_id(), title: std::mem::take(title), blocks });
         }
@@ -948,6 +1251,11 @@ pub fn ensure_first_block(project: &mut SpeechProject, narrator: &str) {
 /// A project from files: each file is a chapter of its own (named by the file, its extension dropped), its text cut by
 /// `split` into blocks. An export by chapters then gives a file per source file.
 pub fn from_files_split(name: &str, files: &[(String, String)], narrator: &str, split: &str) -> SpeechProject {
+    from_files_split_with_limit(name, files, narrator, split, BLOCK_CHARS)
+}
+
+/// `from_files_split` with the paragraph target chosen by the import (`BLOCK_CHARS` when absent).
+pub fn from_files_split_with_limit(name: &str, files: &[(String, String)], narrator: &str, split: &str, limit: usize) -> SpeechProject {
     let scripts: Vec<_> = files
         .iter()
         .filter(|(_, text)| !text.trim().is_empty())
@@ -958,7 +1266,7 @@ pub fn from_files_split(name: &str, files: &[(String, String)], narrator: &str, 
         .iter()
         .map(|(file, text)| {
             let title = std::path::Path::new(file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| (*file).clone());
-            Chapter { id: new_id(), title, blocks: blocks_by_split(text, split, narrator, &tags) }
+            Chapter { id: new_id(), title, blocks: blocks_by_split(text, split, narrator, &tags, limit) }
         })
         .collect();
     SpeechProject { name: name.to_string(), created: now(), chapters, ..Default::default() }
@@ -1279,7 +1587,24 @@ pub const SCENE_BREAK_MS: i64 = 1500;
 /// The blocks of a text as `split_text_lines` cuts it; a line with nothing to say is no block: the block before it
 /// keeps a scene's pause instead.
 pub fn blocks_of(text: &str, narrator: &str, lines: Option<&str>) -> Vec<Block> {
-    blocks_from_parts(split_text_lines(text, narrator, lines), "paragraphs")
+    blocks_of_with_limit(text, narrator, lines, BLOCK_CHARS)
+}
+
+pub fn blocks_of_with_limit(text: &str, narrator: &str, lines: Option<&str>, limit: usize) -> Vec<Block> {
+    blocks_of_with_limit_and_check(text, narrator, lines, limit, &|| Ok(())).expect("the default splitter cannot be cancelled")
+}
+
+pub(crate) fn blocks_of_with_limit_and_check(
+    text: &str,
+    narrator: &str,
+    lines: Option<&str>,
+    limit: usize,
+    check: &dyn Fn() -> Result<(), String>,
+) -> Result<Vec<Block>, String> {
+    check()?;
+    let parts = split_text_lines_checked(text, narrator, lines, limit, check)?;
+    check()?;
+    Ok(blocks_from_parts(parts, "paragraphs"))
 }
 
 fn blocks_from_parts(parts: Vec<(String, String)>, split: &str) -> Vec<Block> {
@@ -2260,5 +2585,87 @@ mod tests {
         block.takes[0].key = "previous".into();
         let block = &project.chapters[0].blocks[0];
         assert_eq!(status_for(&project, block, "current"), "stale");
+    }
+
+    #[test]
+    fn block_chars_accepts_only_positive_usize_integers() {
+        assert_eq!(parse_block_chars(None), Ok(None));
+        assert_eq!(parse_block_chars(Some(&Value::Null)), Ok(None));
+        assert_eq!(parse_block_chars(Some(&json!(1))), Ok(Some(1)));
+        assert_eq!(parse_block_chars(Some(&json!(usize::MAX))), Ok(Some(usize::MAX)));
+        for bad in [json!(0), json!(-1), json!(1.5), json!("100"), json!(true), json!([])] {
+            let error = parse_block_chars(Some(&bad)).unwrap_err();
+            assert!(error.contains("block_chars"), "{bad}: {error}");
+        }
+        let overflow: Value = serde_json::from_str("18446744073709551616").unwrap();
+        assert!(parse_block_chars(Some(&overflow)).is_err());
+    }
+
+    #[test]
+    fn paragraph_target_counts_scalars_and_keeps_atomic_remarks_and_tokens() {
+        let exact = from_text_with_limit("e", "😀a😀", "Н", 3);
+        assert_eq!(exact.blocks().map(|b| b.text.as_str()).collect::<Vec<_>>(), ["😀a😀"]);
+        let over = from_text_with_limit("e", "😀a😀", "Н", 2);
+        assert_eq!(over.blocks().map(|b| b.text.as_str()).collect::<Vec<_>>(), ["😀a😀"]);
+        assert_eq!(block_chars_summary(over.blocks(), 2), BlockCharsSummary { limit: 2, max: 3, over: 1 });
+
+        let cjk = from_text_with_limit("c", "第一句。第二句。第三句。", "Н", 5);
+        assert_eq!(cjk.blocks().map(|b| b.text.as_str()).collect::<Vec<_>>(), ["第一句。", "第二句。", "第三句。"]);
+        let cjk_exact = from_text_with_limit("c", "第一句。第二句。", "Н", 8);
+        assert_eq!(cjk_exact.blocks().map(|b| b.text.as_str()).collect::<Vec<_>>(), ["第一句。第二句。"]);
+
+        let words = from_text_with_limit("w", "Один два три четыре пять.", "Н", 10);
+        assert_eq!(words.blocks().map(|b| b.text.as_str()).collect::<Vec<_>>(), ["Один два", "три четыре", "пять."]);
+
+        let long = from_text_with_limit("l", "коротко Сверхдлинноеслово конец.", "Н", 8);
+        assert_eq!(long.blocks().map(|b| b.text.as_str()).collect::<Vec<_>>(), ["коротко", "Сверхдлинноеслово", "конец."]);
+
+        let remark = from_text_with_limit("r", "Начало (ремарка с несколькими словами) конец.", "Н", 10);
+        let remark_texts: Vec<_> = remark.blocks().map(|b| b.text.as_str()).collect();
+        assert!(remark_texts.contains(&"(ремарка с несколькими словами)"), "{remark_texts:?}");
+        assert!(remark_texts.iter().all(|text| !text.contains("(ремарка") || *text == "(ремарка с несколькими словами)"));
+
+        let lead = from_text_with_limit("p", "— Очень длинное предложение.", "Н", 10);
+        assert!(lead.blocks().next().unwrap().text.starts_with("— "));
+
+        let marked = from_text_with_limit("m", "Привет [pause 2s] мир. з+амок.", "Н", 8);
+        let marked_texts: Vec<_> = marked.blocks().map(|b| b.text.as_str()).collect();
+        assert_eq!(marked_texts.join(" "), "Привет [pause 2s] мир. з+амок.");
+        assert!(marked_texts.iter().any(|text| text.contains("[pause 2s]")), "{marked_texts:?}");
+        let paused = from_text_with_limit("p2", "Привет. [pause 2s] мир.", "Н", 8);
+        assert_eq!(paused.blocks().map(|b| b.text.as_str()).collect::<Vec<_>>().join(" "), "Привет. [pause 2s] мир.");
+    }
+
+    #[test]
+    fn a_continuation_is_joined_before_the_utterance_is_split() {
+        let project = from_text_with_limit("d", "Анна: Первая строка\nпродолжение этой же реплики.\nБорис: Коротко.", "Н", 14);
+        let blocks = &project.chapters[0].blocks;
+        assert_eq!(blocks.last().unwrap().text, "Коротко.");
+        assert!(blocks[..blocks.len() - 1].iter().all(|b| b.speaker == "Анна"));
+        assert!(blocks.len() > 2, "the joined line is split after continuation is attached");
+        let joined = blocks[..blocks.len() - 1].iter().map(|b| b.text.as_str()).collect::<Vec<_>>().join(" ");
+        assert_eq!(joined, "Первая строка продолжение этой же реплики.");
+    }
+
+    #[test]
+    fn the_default_and_explicit_default_targets_match_and_other_splits_stay_whole() {
+        let text = "Длинное предложение для проверки. ".repeat(30);
+        let plain = from_text("d", &text, "Н");
+        let explicit = from_text_with_limit("d", &text, "Н", BLOCK_CHARS);
+        assert_eq!(plain.blocks().map(|b| b.text.as_str()).collect::<Vec<_>>(), explicit.blocks().map(|b| b.text.as_str()).collect::<Vec<_>>());
+
+        let long = "Слово ".repeat(40);
+        let files = vec![("one.txt".to_string(), long.clone()), ("two.txt".to_string(), "Коротко.".to_string())];
+        let blank = from_files_split_with_limit("b", &files, "Н", "blank", 5);
+        assert_eq!(blank.chapters[0].blocks.len(), 1);
+        assert_eq!(blank.chapters[0].blocks[0].text, long.trim());
+        let lines = from_files_split_with_limit("b", &files, "Н", "lines", 5);
+        assert_eq!(lines.chapters[0].blocks.len(), 1);
+
+        let crlf = "Анна: Первая строка.\r\nпродолжение.\r\n\r\nВторой\u{a0}абзац.";
+        let from_crlf = from_text_with_limit("n", crlf, "Н", 100);
+        let from_lf = from_text_with_limit("n", &crlf.replace("\r\n", "\n"), "Н", 100);
+        assert_eq!(from_crlf.blocks().map(|b| (b.speaker.as_str(), b.text.as_str())).collect::<Vec<_>>(),
+            from_lf.blocks().map(|b| (b.speaker.as_str(), b.text.as_str())).collect::<Vec<_>>());
     }
 }
