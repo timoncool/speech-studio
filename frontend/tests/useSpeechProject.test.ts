@@ -2,16 +2,17 @@ import "./support/initialLanguage";
 import { act, createElement, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError } from "../src/lib/api";
+import { ApiError, resetProjectRevisions, WINDOW_ID } from "../src/lib/api";
 import { PROJECT_CHANGED } from "../src/lib/mcpBridge";
 import type { Block, QcSettings, SpeechParams, SpeechProject, SpeechSettings, Take } from "../src/lib/speech";
-import { useSpeechProject } from "../src/lib/useSpeechProject";
+import { speechApi } from "../src/lib/speech";
+import { acceptDirectorSnapshot, useSpeechProject } from "../src/lib/useSpeechProject";
 
 /** The saves of the window, driven by the test: `get` answers with the server's copy, `put` records what was sent. */
 const speech = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn() }));
 vi.mock("../src/lib/speech", async (importOriginal) => {
-  const { sameRecording } = await importOriginal<typeof import("../src/lib/speech")>();
-  return { sameRecording, speechApi: { get: speech.get, put: speech.put }, engineOf: () => "higgs" };
+  const { sameRecording, speechApi } = await importOriginal<typeof import("../src/lib/speech")>();
+  return { sameRecording, speechApi: { ...speechApi, get: speech.get, put: speech.put }, engineOf: () => "higgs" };
 });
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -52,8 +53,8 @@ const firstTakeNumbers = (p: SpeechProject) => p.chapters[0].blocks[0].takes.map
 
 type Api = ReturnType<typeof useSpeechProject>;
 let api: Api | null = null;
-function Probe() {
-  const value = useSpeechProject("p1");
+function Probe({ pid = "p1" }: { pid?: string }) {
+  const value = useSpeechProject(pid);
   useEffect(() => { api = value; });
   return null;
 }
@@ -90,6 +91,446 @@ function deferred<T>() {
   const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
   return { promise, resolve, reject };
 }
+
+describe("director snapshots", () => {
+  const retainedGet = speechApi.get;
+  const request = vi.fn<typeof fetch>();
+  const reply = (rev: number, body: SpeechProject) =>
+    Response.json(body, { headers: { "x-project-rev": String(rev) } });
+  const annotations = [{ id: "old", chapter: "c", start_id: "a", end_id: "a", intent: { kind: "note", text: "calm" } }];
+  const decision = { annotations, decisions: { a: { decision: "accept", remark: null } } };
+  const original = { ...project([block("a", "one")]), director: { annotations, decisions: {} } };
+
+  beforeEach(async () => {
+    resetProjectRevisions();
+    const { speechApi } = await vi.importActual<typeof import("../src/lib/speech")>("../src/lib/speech");
+    speech.get.mockImplementation(speechApi.get);
+    speech.put.mockImplementation(speechApi.put);
+    vi.stubGlobal("fetch", request.mockReset().mockResolvedValueOnce(reply(1, original)));
+    await render();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetProjectRevisions();
+  });
+
+  async function read(rev: number, body: SpeechProject, pid = "p1"): Promise<SpeechProject> {
+    request.mockResolvedValueOnce(reply(rev, body));
+    return speechApi.get(pid);
+  }
+
+  function type(text: string) {
+    api!.edit(book => {
+      book.chapters[0].blocks[0].text = text;
+      return book;
+    });
+  }
+
+  async function write(base: number, change: () => void, text: string, director: unknown) {
+    request.mockImplementationOnce(async (_url, init) => {
+      const saved = { ...JSON.parse(String(init?.body)), director };
+      return reply(base + 1, saved);
+    });
+    await act(async () => { change(); await api!.flushStrict(); });
+    const init = request.mock.calls.at(-1)![1]!;
+    expect(init.method).toBe("PUT");
+    expect(new Headers(init.headers).get("x-project-rev")).toBe(String(base));
+    const sent = JSON.parse(String(init.body));
+    expect(firstText(sent)).toBe(text);
+    expect(sent.director).toEqual(director);
+  }
+
+  it("keeps both history stacks on the new base, including after removing director data", async () => {
+    await write(1, () => { type("draft"); type("two"); }, "two", original.director);
+    await write(2, () => type("three"), "three", original.director);
+    await write(3, api!.undo, "two", original.director);
+    const prior = api!.project!;
+    const updated = { ...prior, director: decision };
+    const fresh = await read(5, updated);
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(PROJECT_CHANGED, { detail: { changed: "project", pid: "p1", by: `window:${WINDOW_ID}` } }));
+      expect(acceptDirectorSnapshot("p1", prior, fresh)).toBe(true);
+    });
+    expect(api!.project).toBe(fresh);
+    expect(api!.isDiagnosticCurrent()).toBe(true);
+    expect(api!.canRedo).toBe(true);
+    await write(5, api!.undo, "one", decision);
+    expect(api!.canUndo).toBe(false);
+    await write(6, api!.redo, "two", decision);
+    await write(7, api!.redo, "three", decision);
+    await write(8, api!.undo, "two", decision);
+    const removed = { ...api!.project!, director: undefined };
+    const clean = await read(10, removed);
+    await act(async () => { expect(acceptDirectorSnapshot("p1", api!.project!, clean)).toBe(true); });
+    await write(10, api!.redo, "three", undefined);
+    await write(11, api!.undo, "two", undefined);
+    await write(12, api!.undo, "one", undefined);
+    expect(api!.canUndo).toBe(false);
+  });
+
+  it("rejects unsigned, foreign, superseded and non-adjacent answers without replacing the book", async () => {
+    const prior = api!.project!;
+    const updated = { ...prior, director: decision };
+    expect(acceptDirectorSnapshot("p1", prior, await read(2, updated, "p2"))).toBe(false);
+    const late = await read(2, updated);
+    const current = await read(2, updated);
+    expect(acceptDirectorSnapshot("p1", prior, late)).toBe(false);
+    expect(acceptDirectorSnapshot("p1", prior, structuredClone(current))).toBe(false);
+    expect(acceptDirectorSnapshot("p1", structuredClone(prior), current)).toBe(false);
+    expect(acceptDirectorSnapshot("p2", prior, current)).toBe(false);
+    expect(acceptDirectorSnapshot("p1", prior, await read(2, prior))).toBe(false);
+    expect(acceptDirectorSnapshot("p1", prior, await read(2, { ...updated, name: "other" }))).toBe(false);
+    expect(acceptDirectorSnapshot("p1", prior, await read(4, updated))).toBe(false);
+    expect(api!.project).toBe(prior);
+    expect(speech.put).not.toHaveBeenCalled();
+  });
+
+  it("checks the GET origin even when both books have the same cached revision", async () => {
+    const prior = api!.project!;
+    const updated = { ...prior, director: decision };
+    const own = await read(2, updated);
+    const foreign = await read(2, updated, "p2");
+    expect(acceptDirectorSnapshot("p1", prior, foreign)).toBe(false);
+    expect(api!.project).toBe(prior);
+    await act(async () => { expect(acceptDirectorSnapshot("p1", prior, own)).toBe(true); });
+    expect(api!.project).toBe(own);
+  });
+
+  it("rejects malformed GET results before reading director data", async () => {
+    const prior = api!.project!;
+    for (const body of [null, false, 42, "invalid", { kind: "speech" }]) {
+      request.mockResolvedValueOnce(Response.json(body, { headers: { "x-project-rev": "2" } }));
+      const fresh = await speechApi.get("p1");
+      expect(acceptDirectorSnapshot("p1", prior, fresh)).toBe(false);
+      expect(api!.project).toBe(prior);
+    }
+    expect(speech.put).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("waits for overlapping GETs and only accepts the last started one (first finishes first: %s)", async firstWins => {
+    const prior = api!.project!;
+    const first = deferred<Response>();
+    const second = deferred<Response>();
+    request.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const earlier = retainedGet("p1");
+    const later = speechApi.get("p1");
+    const updated = { ...prior, director: decision };
+    (firstWins ? first : second).resolve(reply(2, updated));
+    expect(acceptDirectorSnapshot("p1", prior, await (firstWins ? earlier : later))).toBe(false);
+    expect(api!.project).toBe(prior);
+    (firstWins ? second : first).resolve(reply(2, updated));
+    const [old, fresh] = await Promise.all([earlier, later]);
+    expect(acceptDirectorSnapshot("p1", prior, old)).toBe(false);
+    await act(async () => { expect(acceptDirectorSnapshot("p1", prior, fresh)).toBe(true); });
+  });
+
+  it("rejects the candidate when an earlier GET finishes last with a higher revision", async () => {
+    const prior = api!.project!;
+    const delayed = deferred<Response>();
+    request.mockReturnValueOnce(delayed.promise);
+    const earlier = retainedGet("p1");
+    const fresh = await read(2, { ...prior, director: decision });
+    delayed.resolve(reply(3, { ...prior, name: "external edit" }));
+    await earlier;
+    expect(acceptDirectorSnapshot("p1", prior, fresh)).toBe(false);
+    expect(api!.project).toBe(prior);
+  });
+
+  it("blocks a director change while another editor has unsaved typing", async () => {
+    const prior = api!.project!;
+    const second = createRoot(document.createElement("div"));
+    request.mockResolvedValueOnce(reply(1, original));
+    await act(async () => { second.render(createElement(Probe, { pid: "P1" })); });
+    await act(async () => { type("unsaved"); });
+    const fresh = await read(2, { ...original, director: decision });
+    expect(speech.put).not.toHaveBeenCalled();
+    expect(acceptDirectorSnapshot("p1", prior, fresh)).toBe(false);
+    request.mockResolvedValueOnce(reply(3, api!.project!));
+    await act(async () => { second.unmount(); });
+  });
+
+  it("rejects a shared predecessor until its second owner unmounts", async () => {
+    const first = api!;
+    const second = createRoot(document.createElement("div"));
+    request.mockResolvedValueOnce(reply(1, original));
+    await act(async () => { second.render(createElement(Probe)); });
+    const shared = await read(2, original);
+    const other = api!;
+    await act(async () => { first.install(shared); other.install(shared); });
+    const fresh = await read(3, { ...original, director: decision });
+    expect(acceptDirectorSnapshot("p1", shared, fresh)).toBe(false);
+    await act(async () => { second.unmount(); });
+    await act(async () => { expect(acceptDirectorSnapshot("p1", shared, fresh)).toBe(true); });
+    expect(api!.project).toBe(fresh);
+  });
+
+  it.each(["peek", "tracksUpload", "setOwnRef", "put", "projectDictionary"] as const)(
+    "blocks a director change during %s for a case variant of the book", async method => {
+      const prior = api!.project!;
+      const pending = deferred<Response>();
+      request.mockReturnValueOnce(pending.promise);
+      const file = new File(["test"], "test.wav");
+      const operations = {
+        peek: () => speechApi.peek("P1"),
+        tracksUpload: () => speechApi.tracksUpload("P1", [file], null, "test", null),
+        setOwnRef: () => speechApi.setOwnRef("P1", "a", file, false, false),
+        put: () => speechApi.put("P1", prior, 1),
+        projectDictionary: () => speechApi.projectDictionary("P1"),
+      };
+      const operation = operations[method]();
+      const fresh = await read(2, { ...original, director: decision });
+      expect(acceptDirectorSnapshot("p1", prior, fresh)).toBe(false);
+      pending.resolve(method === "projectDictionary"
+        ? Response.json({ entries: [] }, { headers: { "x-project-rev": "3" } }) : reply(3, original));
+      await operation;
+      if (method === "projectDictionary") expect(acceptDirectorSnapshot("p1", prior, fresh)).toBe(false);
+    },
+  );
+
+  it("does not use a newer dictionary revision as the project's base", async () => {
+    const prior = api!.project!;
+    const pending = deferred<Response>();
+    request.mockReturnValueOnce(pending.promise);
+    const reading = retainedGet("p1");
+    request.mockResolvedValueOnce(Response.json({ entries: [] }, { headers: { "x-project-rev": "3" } }));
+    await speechApi.projectDictionary("p1");
+    pending.resolve(reply(2, { ...original, director: decision }));
+    expect(acceptDirectorSnapshot("p1", prior, await reading)).toBe(false);
+    expect(api!.project).toBe(prior);
+    await write(1, () => type("two"), "two", original.director);
+  });
+
+  it("ignores object key order but preserves array order when checking director-only changes", async () => {
+    const prior = api!.project!;
+    const reordered = { ...original, director: { decisions: {}, annotations } };
+    expect(acceptDirectorSnapshot("p1", prior, await read(2, reordered))).toBe(false);
+    const settings = { ...original.settings };
+    const { params, ...other } = settings;
+    const updated = { ...original, settings: { ...other, params }, director: decision };
+    const fresh = await read(2, updated);
+    await act(async () => { expect(acceptDirectorSnapshot("p1", prior, fresh)).toBe(true); });
+    expect(api!.project).toBe(fresh);
+    const extra = { ...annotations[0], id: "second" };
+    const pair = await read(3, { ...original, director: { ...decision, annotations: [...annotations, extra] } });
+    await act(async () => { expect(acceptDirectorSnapshot("p1", fresh, pair)).toBe(true); });
+    const reversed = await read(4, { ...original, director: { ...decision, annotations: [extra, ...annotations] } });
+    await act(async () => { expect(acceptDirectorSnapshot("p1", pair, reversed)).toBe(true); });
+  });
+
+  it("accepts the signed result of a GET retained before mount", async () => {
+    const prior = api!.project!;
+    request.mockResolvedValueOnce(reply(2, { ...original, director: decision }));
+    const fresh = await retainedGet("p1");
+    await act(async () => { expect(acceptDirectorSnapshot("p1", prior, fresh)).toBe(true); });
+    expect(api!.project).toBe(fresh);
+  });
+
+  it.each(["put", "replaceText"] as const)("protects against a direct %s including rejection and delayed acknowledgement", async method => {
+    const prior = api!.project!;
+    const send = () => method === "put" ? speechApi.put("p1", prior, 1) : speechApi.replaceText("p1", { text: "new" });
+    const updated = { ...original, director: decision };
+    const failed = deferred<Response>();
+    request.mockReturnValueOnce(failed.promise);
+    const failure = send();
+    const duringFailure = await read(2, updated);
+    expect(acceptDirectorSnapshot("p1", prior, duringFailure)).toBe(false);
+    failed.reject(new Error("offline"));
+    await expect(failure).rejects.toThrow();
+    expect(acceptDirectorSnapshot("p1", prior, duringFailure)).toBe(false);
+    const pending = deferred<Response>();
+    request.mockReturnValueOnce(pending.promise);
+    const writing = send();
+    const duringWrite = await read(2, updated);
+    expect(acceptDirectorSnapshot("p1", prior, duringWrite)).toBe(false);
+    pending.resolve(reply(3, { ...original, name: "new" }));
+    await writing;
+    expect(acceptDirectorSnapshot("p1", prior, duringWrite)).toBe(false);
+    expect(acceptDirectorSnapshot("p1", prior, await read(2, updated))).toBe(false);
+    const installed = await read(3, { ...original, name: "new" });
+    await act(async () => { api!.install(installed); });
+    const next = await read(4, { ...updated, name: "new" });
+    await act(async () => { expect(acceptDirectorSnapshot("p1", installed, next)).toBe(true); });
+  });
+
+  it.each([[2, "p1"], [3, "p1"], [3, "P1"]] as const)("checks delayed answers against own notice revision %i for %s without reloading", async (rev, pid) => {
+    const prior = api!.project!;
+    const pending = deferred<Response>();
+    request.mockReturnValueOnce(pending.promise);
+    const reading = retainedGet("p1");
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(PROJECT_CHANGED, {
+        detail: { changed: "project", pid, by: `window:${WINDOW_ID}`, rev },
+      }));
+    });
+    expect(request).toHaveBeenCalledTimes(2);
+    pending.resolve(reply(2, { ...original, director: decision }));
+    const fresh = await reading;
+    await act(async () => { expect(acceptDirectorSnapshot("p1", prior, fresh)).toBe(rev === 2); });
+    expect(api!.project).toBe(rev === 2 ? fresh : prior);
+  });
+
+  it("drops the old session's notice revision when reconnecting", async () => {
+    const prior = api!.project!;
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(PROJECT_CHANGED, {
+        detail: { changed: "project", pid: "p1", by: `window:${WINDOW_ID}`, rev: 99 },
+      }));
+      resetProjectRevisions();
+      request.mockResolvedValueOnce(reply(1, original));
+      window.dispatchEvent(new CustomEvent(PROJECT_CHANGED, { detail: { changed: "everything" } }));
+    });
+    const reopened = api!.project!;
+    expect(reopened).not.toBe(prior);
+    const fresh = await read(2, { ...original, director: decision });
+    expect(acceptDirectorSnapshot("p1", prior, fresh)).toBe(false);
+    await act(async () => { expect(acceptDirectorSnapshot("p1", reopened, fresh)).toBe(true); });
+  });
+
+  it("requires the installed predecessor to come from this book even at identical revisions", async () => {
+    const foreign = await read(1, original, "p2");
+    await act(async () => { api!.install(foreign); });
+    expect(api!.project).toBe(foreign);
+    const updated = { ...original, director: decision };
+    expect(acceptDirectorSnapshot("p1", foreign, await read(2, updated))).toBe(false);
+    const own = await read(2, original);
+    await act(async () => { api!.install(own); });
+    const fresh = await read(3, updated);
+    await act(async () => { expect(acceptDirectorSnapshot("p1", own, fresh)).toBe(true); });
+  });
+
+  it("rejects circular and non-cloneable mutations without consuming either stack", async () => {
+    await write(1, () => type("two"), "two", original.director);
+    await write(2, () => type("three"), "three", original.director);
+    await write(3, api!.undo, "two", original.director);
+    const prior: SpeechProject & { director?: unknown } = api!.project!;
+    const updated = { ...prior, director: decision };
+    const fresh: SpeechProject & { director?: unknown } = await read(5, updated);
+    const previous = prior.director;
+    const current = fresh.director;
+    prior.director = prior;
+    expect(acceptDirectorSnapshot("p1", prior, fresh)).toBe(false);
+    prior.director = previous;
+    fresh.director = fresh;
+    expect(acceptDirectorSnapshot("p1", prior, fresh)).toBe(false);
+    fresh.director = new Proxy(decision, {});
+    expect(acceptDirectorSnapshot("p1", prior, fresh)).toBe(false);
+    fresh.director = current;
+    expect(api!.project).toBe(prior);
+    await act(async () => { expect(acceptDirectorSnapshot("p1", prior, fresh)).toBe(true); });
+    await write(5, api!.redo, "three", decision);
+    await write(6, api!.undo, "two", decision);
+    await write(7, api!.undo, "one", decision);
+  });
+
+  it("rejects a signed GET edited in place to hide an unrelated change", async () => {
+    const prior = api!.project!;
+    const fresh = await read(2, { ...original, name: "other", director: decision });
+    fresh.name = prior.name;
+    expect(acceptDirectorSnapshot("p1", prior, fresh)).toBe(false);
+    expect(api!.project).toBe(prior);
+    expect(speech.put).not.toHaveBeenCalled();
+  });
+
+  it("preserves the mounted GET callable's configuration methods", async () => {
+    const reloaded = await read(2, { ...original, name: "reload" });
+    vi.mocked(speechApi.get).mockResolvedValueOnce(reloaded);
+    await act(async () => { api!.reload(); });
+    expect(speech.get).toHaveBeenCalledTimes(3);
+    expect(api!.project).toBe(reloaded);
+  });
+
+  it("rejects a predecessor mutated to match another edit", async () => {
+    const prior = api!.project!;
+    const fresh = await read(2, { ...original, name: "other", director: decision });
+    prior.name = fresh.name;
+    expect(acceptDirectorSnapshot("p1", prior, fresh)).toBe(false);
+    expect(api!.project).toBe(prior);
+  });
+
+  it("blocks adoption across a close and reopen until the old writer has settled", async () => {
+    const saving = deferred<Response>();
+    request.mockReturnValueOnce(saving.promise);
+    await act(async () => { type("closing edit"); });
+    await act(async () => { root.render(null); });
+    expect(speech.put).toHaveBeenCalledTimes(1);
+    request.mockResolvedValueOnce(reply(1, original));
+    await render();
+    const prior = api!.project!;
+    const updated = { ...original, director: decision };
+    const fresh = await read(2, updated);
+    expect(acceptDirectorSnapshot("p1", prior, fresh)).toBe(false);
+    expect(api!.project).toBe(prior);
+    await act(async () => {
+      saving.resolve(reply(3, speech.put.mock.calls[0][1]));
+      await speech.put.mock.results[0].value;
+    });
+    expect(acceptDirectorSnapshot("p1", prior, fresh)).toBe(false);
+    expect(acceptDirectorSnapshot("p1", prior, await read(2, updated))).toBe(false);
+    expect(api!.project).toBe(prior);
+  });
+
+  it("keeps malformed annotations and verdicts out of both stacks", async () => {
+    await write(1, () => type("two"), "two", original.director);
+    await write(2, () => type("three"), "three", original.director);
+    await write(3, api!.undo, "two", original.director);
+    const prior = api!.project!;
+    for (const director of [null, "invalid", { notes: [] }, { decisions: [] }, { decisions: { a: null } },
+      { decisions: { a: { decision: "maybe" } } }, { decisions: { a: { decision: "fix", remark: 42 } } },
+      { annotations: [annotations[0], annotations[0]] }, { annotations: [{ ...annotations[0], intent: { kind: "pause", pause_ms: 10001 } }] }]) {
+      const body = { ...prior, director };
+      expect(acceptDirectorSnapshot("p1", prior, await read(5, body))).toBe(false);
+      expect(api!.project).toBe(prior);
+    }
+    const valid = { ...prior, director: { annotations: [{ ...annotations[0], intent: { kind: "tempo", target_wpm: 120 } }], decisions: {} } };
+    await act(async () => { expect(acceptDirectorSnapshot("p1", prior, await read(5, valid))).toBe(true); });
+    await write(5, api!.redo, "three", valid.director);
+    await write(6, api!.undo, "two", valid.director);
+    await write(7, api!.undo, "one", valid.director);
+  });
+
+  it("does not deliver to a previous editor after switching books and reopening", async () => {
+    const prior = api!.project!;
+    for (const pid of ["p2", "p1"]) {
+      request.mockResolvedValueOnce(reply(1, original));
+      await act(async () => { root.render(createElement(Probe, { pid })); });
+    }
+    const fresh = await read(2, { ...original, director: decision });
+    expect(acceptDirectorSnapshot("p1", prior, fresh)).toBe(false);
+    expect(api!.project).not.toBe(prior);
+    await act(async () => { expect(acceptDirectorSnapshot("p1", api!.project!, fresh)).toBe(true); });
+  });
+
+  it("leaves local typing and an in-flight save alone", async () => {
+    const prior = api!.project!;
+    const fresh = await read(2, { ...original, director: decision });
+    await act(async () => { type("draft"); });
+    expect(acceptDirectorSnapshot("p1", prior, fresh)).toBe(false);
+    const saving = deferred<Response>();
+    request.mockReturnValueOnce(saving.promise);
+    let flush!: Promise<void>;
+    await act(async () => { flush = api!.flush(); });
+    expect(api!.saving).toBe(true);
+    expect(acceptDirectorSnapshot("p1", prior, fresh)).toBe(false);
+    expect(firstText(api!.project!)).toBe("draft");
+    await act(async () => { saving.resolve(reply(3, api!.project!)); await flush; });
+  });
+
+  it("still clears history and waits for the reload on an external notice", async () => {
+    await write(1, () => type("two"), "two", original.director);
+    const prior = api!.project!;
+    const fresh = await read(3, { ...prior, director: decision });
+    const loading = deferred<Response>();
+    request.mockReturnValueOnce(loading.promise);
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(PROJECT_CHANGED, { detail: { changed: "project", pid: "p1", by: "agent" } }));
+    });
+    expect(api!.canUndo).toBe(false);
+    expect(acceptDirectorSnapshot("p1", prior, fresh)).toBe(false);
+    await act(async () => { loading.resolve(reply(4, { ...prior, name: "external" })); });
+    expect(api!.project?.name).toBe("external");
+  });
+});
 
 describe("saves of the window", () => {
   it("a flush waits for the save on its way and for the one queued behind it", async () => {

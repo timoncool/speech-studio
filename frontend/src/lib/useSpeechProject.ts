@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import i18n from "./i18n";
-import { ApiError, isObsoleteSnapshot, snapshotRev } from "./api";
+import { ApiError, isObsoleteSnapshot, projectRev, snapshotRev } from "./api";
 import { speechApi, type SpeechProject } from "./speech";
 import { cloneProject, patchReviewedBlock } from "./blockEdits";
 import { numeralPlan, numeralSnapshot } from "./numerals";
@@ -14,7 +14,193 @@ import { errorText } from "./voices";
 const SAVE_DELAY = 500;
 const HISTORY = 100;
 
+type DirectedBook = SpeechProject & { director?: unknown };
+type DirectorReceiver = (pid: string, prior: SpeechProject, fresh: SpeechProject, director: unknown) => boolean;
+const directorReceivers = new WeakMap<SpeechProject, Set<DirectorReceiver>>();
+type BookReads = {
+  editors: Set<() => boolean>; pending: number; sequence: number;
+  highest: object | null;
+  latest: object | null;
+  noticeRev: number;
+};
+const sources = new WeakMap<object, { pid: string; contents: string }>();
+const bookReads = new Map<string, BookReads>();
+const bookWrites = new Map<string, number>();
+
+function readsFor(pid: string): BookReads {
+  let reads = bookReads.get(pid);
+  if (!reads) {
+    reads = { editors: new Set(), pending: 0, sequence: 0, highest: null, latest: null, noticeRev: 0 };
+    bookReads.set(pid, reads);
+  }
+  return reads;
+}
+
+// A closing editor can still flush after the last reader has unmounted.
+function beginBookWrite(bookId: string) {
+  const pid = bookId.toLowerCase();
+  bookWrites.set(pid, (bookWrites.get(pid) ?? 0) + 1);
+  const reads = bookReads.get(pid);
+  if (reads) {
+    reads.sequence++;
+    reads.latest = null;
+  }
+  return () => {
+    const count = bookWrites.get(pid)!;
+    if (count === 1) bookWrites.delete(pid);
+    else bookWrites.set(pid, count - 1);
+  };
+}
+
+// An older request can observe a newer write even when the shared cache ignores its answer.
+function observeRevision(pid: string, reads: BookReads, project: object) {
+  const revision = snapshotRev(project);
+  if (revision === undefined) return;
+  if ("kind" in project && project.kind === "speech" && !sources.has(project)) {
+    sources.set(project, { pid, contents: JSON.stringify(project) });
+  }
+  const highest = snapshotRev(reads.highest);
+  if (highest === undefined || revision >= highest) reads.highest = project;
+}
+
+// Keep a stable callable for consumers that retain the method before any editor mounts.
+function trackedRequest<T extends (pid: string, ...args: never[]) => Promise<object>>(method: T, mode: "get" | "read" | "write"): T {
+  return new Proxy(method, {
+    async apply(target, receiver, args: [string, ...unknown[]]) {
+      const pid = args[0].toLowerCase();
+      const reads = readsFor(pid);
+      const finish = mode === "write" ? beginBookWrite(pid) : undefined;
+      const eligible = mode === "get" && !bookWrites.has(pid) && reads.editors.size > 0;
+      const sequence = mode === "get" ? ++reads.sequence : reads.sequence;
+      reads.pending++;
+      if (mode === "get") reads.latest = null;
+      try {
+        const fresh: object = await Reflect.apply(target, receiver, args);
+        observeRevision(args[0], reads, fresh);
+        if (eligible && sequence === reads.sequence && snapshotRev(fresh) !== undefined) reads.latest = fresh;
+        return fresh;
+      } finally {
+        finish?.();
+        reads.pending--;
+        if (!reads.pending && !reads.editors.size) bookReads.delete(pid);
+      }
+    },
+  });
+}
+
+if (speechApi.get) speechApi.get = trackedRequest(speechApi.get, "get");
+if (speechApi.peek) speechApi.peek = trackedRequest(speechApi.peek, "read");
+if (speechApi.projectDictionary) speechApi.projectDictionary = trackedRequest(speechApi.projectDictionary, "read");
+if (speechApi.saveProjectDictionary) speechApi.saveProjectDictionary = trackedRequest(speechApi.saveProjectDictionary, "write");
+if (speechApi.put) speechApi.put = trackedRequest(speechApi.put, "write");
+if (speechApi.replaceText) speechApi.replaceText = trackedRequest(speechApi.replaceText, "write");
+if (speechApi.tracksUpload) speechApi.tracksUpload = trackedRequest(speechApi.tracksUpload, "write");
+if (speechApi.setOwnRef) speechApi.setOwnRef = trackedRequest(speechApi.setOwnRef, "write");
+if (speechApi.remove) speechApi.remove = trackedRequest(speechApi.remove, "write");
+if (speechApi.restore) speechApi.restore = trackedRequest(speechApi.restore, "write");
+
+function trackBookReads(bookId: string, isBusy: () => boolean) {
+  const pid = bookId.toLowerCase();
+  const reads = readsFor(pid);
+  reads.editors.add(isBusy);
+  return () => {
+    reads.editors.delete(isBusy);
+    if (!reads.editors.size) {
+      reads.sequence++;
+      reads.latest = null;
+      if (!reads.pending) bookReads.delete(pid);
+    }
+  };
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function onlyFields(value: Record<string, unknown>, ...allowed: string[]) {
+  return Object.keys(value).every(key => allowed.includes(key));
+}
+
+function unsigned(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
+}
+
+function validIntent(intent: unknown): boolean {
+  if (!record(intent)) return false;
+  switch (intent.kind) {
+    case "tempo": return onlyFields(intent, "kind", "target_wpm") && unsigned(intent.target_wpm) && intent.target_wpm > 0;
+    case "pause": return onlyFields(intent, "kind", "pause_ms") && unsigned(intent.pause_ms) && intent.pause_ms <= 10000;
+    case "note": return onlyFields(intent, "kind", "text") && typeof intent.text === "string" && !!intent.text.trim();
+    case "reference": return onlyFields(intent, "kind", "block_id", "take")
+      && typeof intent.block_id === "string" && !!intent.block_id.trim() && (intent.take == null || unsigned(intent.take));
+    default: return false;
+  }
+}
+
+function validDirector(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (!record(value) || !onlyFields(value, "annotations", "decisions")) return false;
+  const { annotations, decisions } = value;
+  if (annotations !== undefined) {
+    if (!Array.isArray(annotations)) return false;
+    const ids = new Set<string>();
+    for (const item of annotations) {
+      if (!record(item) || !onlyFields(item, "id", "chapter", "start_id", "end_id", "intent", "take_binding")
+          || typeof item.id !== "string" || !item.id.trim() || ids.has(item.id)
+          || typeof item.chapter !== "string" || typeof item.start_id !== "string" || typeof item.end_id !== "string"
+          || (item.take_binding != null && typeof item.take_binding !== "string") || !validIntent(item.intent)) return false;
+      ids.add(item.id);
+    }
+  }
+  return decisions === undefined || (record(decisions) && Object.values(decisions).every(verdict =>
+    record(verdict) && onlyFields(verdict, "decision", "remark")
+    && (verdict.decision === "accept" || verdict.decision === "fix" || verdict.decision === "dismiss")
+    && (verdict.remark == null || typeof verdict.remark === "string")));
+}
+
+function equalJson(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (Array.isArray(left)) {
+    return Array.isArray(right) && left.length === right.length && left.every((item, i) => equalJson(item, right[i]));
+  }
+  if (!record(left) || !record(right) || Object.prototype.toString.call(right) !== "[object Object]") return false;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length && keys.every(key => Object.hasOwn(right, key) && equalJson(left[key], right[key]));
+}
+
+export function acceptDirectorSnapshot(pid: string, prior: SpeechProject, fresh: SpeechProject): boolean {
+  const receivers = directorReceivers.get(prior);
+  const key = pid.toLowerCase();
+  const reads = bookReads.get(key);
+  const revision = snapshotRev(fresh);
+  const source = sources.get(fresh);
+  const predecessor = sources.get(prior);
+  if (receivers?.size !== 1 || !reads || reads.pending || bookWrites.has(key) || reads.latest !== fresh
+      || Array.from(reads.editors).some(isBusy => isBusy())
+      || revision === undefined || revision < reads.noticeRev || revision !== snapshotRev(reads.highest)
+      || source?.pid.toLowerCase() !== key || predecessor?.pid.toLowerCase() !== key
+      || projectRev(source.pid) !== revision) return false;
+  const [receive] = receivers;
+  let director: unknown;
+  try {
+    const previous: DirectedBook = structuredClone(prior);
+    const next: DirectedBook = structuredClone(fresh);
+    if (!equalJson(JSON.parse(predecessor.contents), previous) || !equalJson(JSON.parse(source.contents), next)
+        || !readableProject(next) || !validDirector(next.director) || equalJson(previous.director, next.director)) return false;
+    director = next.director;
+    delete previous.director;
+    delete next.director;
+    if (!equalJson(previous, next)) return false;
+  } catch {
+    // Callers can mutate a signed response into a cyclic or non-cloneable object.
+    return false;
+  }
+  return receive(key, prior, fresh, director);
+}
+
 type Doc<T> = {
+  beginWrite?: (pid: string) => () => void;
+  observeNotice?: (pid: string, notice: ChangeNotice) => void;
   get: (pid: string) => Promise<T>;
   /** `base` is the revision the state was read at: the studio refuses the save when someone else saved after it. */
   put: (pid: string, project: T, base?: number) => Promise<T>;
@@ -30,7 +216,21 @@ type Doc<T> = {
 };
 
 const SPEECH: Doc<SpeechProject> = {
-  get: speechApi.get, put: speechApi.put, keep: (cur, saved) => ({ ...cur, status: saved.status }),
+  beginWrite: beginBookWrite,
+  observeNotice(pid, notice) {
+    const key = pid.toLowerCase();
+    if (notice.changed !== "everything" && notice.pid?.toLowerCase() !== key) return;
+    const reads = bookReads.get(key);
+    if (!reads) return;
+    if (notice.changed === "everything") {
+      reads.noticeRev = 0;
+      reads.highest = reads.latest = null;
+      reads.sequence++;
+    } else if (notice.changed === "project" && notice.rev !== undefined && Number.isSafeInteger(notice.rev)) {
+      reads.noticeRev = Math.max(reads.noticeRev, notice.rev);
+    }
+  },
+  get: pid => speechApi.get(pid), put: speechApi.put, keep: (cur, saved) => ({ ...cur, status: saved.status }),
   plan: planProjectMerge, clone: cloneProject, readable: readableProject,
 };
 const LISTEN: Doc<ListenProject> = {
@@ -43,7 +243,30 @@ const LISTEN: Doc<ListenProject> = {
  * window knows), undone and redone, and read again whenever a job, an agent or another window saved it.
  */
 export function useSpeechProject(pid: string) {
-  const { recovery, editor, batch, batchReady } = useEditedProject(pid, SPEECH);
+  const { recovery, editor, batch, batchReady, advanceSnapshot } = useEditedProject(pid, SPEECH);
+  const project = editor.project;
+  const { isBusy } = recovery.diagnosticActivity;
+  useLayoutEffect(() => trackBookReads(pid, isBusy), [pid, isBusy]);
+  useLayoutEffect(() => {
+    const key = pid.toLowerCase();
+    if (!project || snapshotRev(project) === undefined || sources.get(project)?.pid.toLowerCase() !== key) return;
+    const receive: DirectorReceiver = (bookId, prior, fresh, director) => {
+      if (bookId !== key || prior !== project) return false;
+      return advanceSnapshot(prior, fresh, (entry: DirectedBook) => {
+        const updated = { ...entry };
+        if (director === undefined) delete updated.director;
+        else updated.director = structuredClone(director);
+        return updated;
+      });
+    };
+    const receivers = directorReceivers.get(project) ?? new Set<DirectorReceiver>();
+    receivers.add(receive);
+    directorReceivers.set(project, receivers);
+    return () => {
+      receivers.delete(receive);
+      if (!receivers.size) directorReceivers.delete(project);
+    };
+  }, [pid, project, advanceSnapshot]);
   async function spellSelected(ids: readonly string[], locale: string): Promise<number | null> {
     const start = batch.begin();
     if (!start) return null;
@@ -89,6 +312,7 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   const current = view?.pid === pid ? view : null;
   return {
     trackJob: editor.trackJob,
+    advanceSnapshot: editor.advanceSnapshot,
     batch: editor.batch,
     batchReady: !!current?.batchReady,
     editor: {
@@ -331,6 +555,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
     if (pending) return pending;
     if (replacing || (!decision && latest === lastSaved)) return Promise.resolve();
     const queued = epoch;
+    const finishWrite = doc.beginWrite?.(pid);
     pending = Promise.resolve().then(async () => {
       let attempts = 0;
       let rejectedBase = false;
@@ -466,6 +691,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
           if (timer !== null) return;
         }
       } finally {
+        finishWrite?.();
         mergePending = false;
         pending = null;
         show();
@@ -548,6 +774,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
     const connection = session;
     invalidateRead();
     replacing = true;
+    const finishWrite = doc.beginWrite?.(pid);
     show();
     let uncertain = false;
     try {
@@ -574,6 +801,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
       }
       throw problem;
     } finally {
+      finishWrite?.();
       replacing = false;
       show();
       if (active && !conflict && !uncertain) {
@@ -585,6 +813,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
 
   function changed(notice: ChangeNotice) {
     const reconnect = notice.changed === "everything";
+    doc.observeNotice?.(pid, notice);
     if (!reconnect && notice.pid !== pid) return;
     if (notice.deleted) {
       epoch++;
@@ -633,6 +862,18 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
 
   return {
     mount, changed, resolveConflict, diagnosticActivity, isDiagnosticCurrent,
+    advanceSnapshot(prior: T, fresh: T, updateHistory: (entry: T) => T) {
+      // The GET already superseded prior in the shared cache; its revision must still match our own base.
+      if (isBusy() || mergePending || prior !== lastSaved || baseRev === undefined || snapshotRev(prior) !== baseRev
+          || snapshotRev(fresh) !== baseRev + 1 || stale(fresh)) return false;
+      const updatedPast = past.map(updateHistory);
+      const updatedFuture = future.map(updateHistory);
+      past.splice(0, past.length, ...updatedPast);
+      future.splice(0, future.length, ...updatedFuture);
+      accept(fresh, fresh);
+      show();
+      return true;
+    },
     batch: {
       begin() {
         const generation = ++batchGeneration;
