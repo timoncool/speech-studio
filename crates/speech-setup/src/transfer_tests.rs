@@ -558,6 +558,13 @@ fn addressed_budget_ignores_the_unrequested_archive_but_not_an_impossible_select
         "files": [{"path":"models/test/other.dll","size":3}]
     }).to_string().as_bytes());
     prepare(large.dest_rel).unwrap().check_space().unwrap();
+    let mut record: Value = serde_json::from_slice(&fs::read(roots.record(&large)).unwrap()).unwrap();
+    record["digests"] = json!({"models/test/other.dll": small.sha256});
+    write(&roots.record(&large), record.to_string().as_bytes());
+    prepare(large.dest_rel).unwrap().check_space().unwrap();
+    write(&models.join("test/other.dll"), b"bad");
+    assert_eq!(prepare(large.dest_rel).unwrap().check_space().unwrap_err().code, "disk_space");
+    write(&models.join("test/other.dll"), b"abc");
     let incomplete = Component {
         markers: &[Marker { rel: "models/test/required.dll", expect: 3 }],
         ..mixed.clone()
@@ -1101,6 +1108,68 @@ fn tree_and_local_soname_chain_use_final_paths_and_skip_stubs() {
         assert_eq!(fs::read(&link).unwrap(), b"real");
         #[cfg(unix)]
         assert_eq!(fs::read_link(link).unwrap(), Path::new(lib));
+    }
+}
+
+#[test]
+fn separate_pick_receipts_together_supply_the_program_pair() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut files = Vec::new();
+    let mut markers = Vec::new();
+    for (&name, rel) in FFMPEG_PICK.iter().zip(["tools/media/_ffmpeg.tgz", "tools/media/_ffprobe.tgz"]) {
+        let data = tar(&[(name, b"bin", None)]);
+        let f = spec(rel, &data, Extract::Pick);
+        cached(root, &f, &data);
+        markers.push(Marker { rel: format!("tools/media/{name}").leak(), expect: 3 });
+        files.push(f);
+    }
+    let c = component("split-media", files, markers.leak());
+    let plan = TransferPlan::full(root, &root.join("models"), vec![c.clone()], &[c.id.into()]).unwrap();
+    for _ in 0..2 {
+        plan.check_space().unwrap();
+        installation::fetch(root, std::slice::from_ref(&c), plan.ids(), &|| false, &|_| {}, no_neighbor, |_| ()).unwrap();
+        assert!(plan.intact(&|| false).unwrap());
+        assert!(plan.status(&c).installed);
+        for f in c.files {
+            assert_eq!(read_record(root, f).unwrap().files.len(), 1);
+        }
+    }
+}
+
+#[test]
+fn addressed_archive_ignores_the_alternative_and_budgets_same_size_corruption() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let codec = spec("models/test/codec", b"abc", Extract::None);
+    let data = tar(&[("selected.dll", b"dll", None)]);
+    let archive = spec("models/test/_engine.tgz", &data, Extract::Flat);
+    let alternative = spec(archive.dest_rel, b"alternative", Extract::Flat);
+    let a = component("codec-only", vec![codec.clone(), alternative], &[
+        Marker { rel: "models/test/unselected.dll", expect: 3 },
+    ]);
+    let b = component("selected-engine", vec![archive.clone()], &[
+        Marker { rel: "models/test/selected.dll", expect: 3 },
+    ]);
+    let addresses = [(a.id, codec.dest_rel), (b.id, archive.dest_rel)];
+    let plan = TransferPlan::addressed(root, &root.join("models"), vec![a, b], &addresses).unwrap();
+    cached(root, &codec, b"abc");
+    cached(root, &archive, &data);
+    fetch_plan(&plan, &|| false, &|_| {}, || Ok((None, ())), || Ok(()), |_| ()).unwrap();
+    assert!(plan.intact(&|| false).unwrap());
+    assert!(!root.join("models/test/unselected.dll").exists());
+    for (pin, path, original) in [
+        (&codec, codec.dest_rel, b"abc"), (&archive, "models/test/selected.dll", b"dll"),
+    ] {
+        // Only a pin requiring repair should consult its cache for space credit.
+        let part = part_path(root, pin);
+        fs::create_dir_all(&part).unwrap();
+        plan.check_space().unwrap();
+        write(&root.join(path), b"bad");
+        assert!(!plan.intact(&|| false).unwrap());
+        assert_eq!(plan.check_space().unwrap_err().code, "invalid_installation");
+        write(&root.join(path), original);
+        fs::remove_dir(part).unwrap();
     }
 }
 

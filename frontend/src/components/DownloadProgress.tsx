@@ -22,10 +22,12 @@ export default function DownloadProgress({ job, onPause, onResume, onResumeRequi
     extract: t("downloads.phaseExtract"),
     "": t("downloads.phaseStarting"),
   };
+  const changed = job.status === "failed" && (job.errorCode === "requirement_changed" || job.errorCode === "requirement_blocked");
   const title = running
     ? phaseText[job.phase] ?? t("downloads.phaseDownload")
     : job.status === "paused" ? t("downloads.paused")
     : job.status === "interrupted" ? t("downloads.interrupted")
+    : changed ? t("synthesisSetup.changed")
     : job.status === "failed" ? errText(job.errorCode)
     : t("downloads.completed");
   const tone = job.status === "failed" ? "text-[var(--color-warn)]" : running ? "text-[var(--color-text)]" : "text-[var(--color-muted)]";
@@ -57,7 +59,7 @@ export default function DownloadProgress({ job, onPause, onResume, onResumeRequi
         {running && job.speedBps > 0 && <span>{t("downloads.speed", { speed: fmtBytes(job.speedBps) })}</span>}
         {running && job.waitingS > 0 && <span className="text-[var(--color-warn)]">{t("downloads.waitingServer", { s: job.waitingS })}</span>}
       </div>
-      {job.status === "failed" && job.error && <div className="mt-1 mono text-[10.5px] text-[var(--color-muted)] break-words">{job.error}</div>}
+      {job.status === "failed" && !changed && job.error && <div className="mt-1 mono text-[10.5px] text-[var(--color-muted)] break-words">{job.error}</div>}
     </div>
   );
 }

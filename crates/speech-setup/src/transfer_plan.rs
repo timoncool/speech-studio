@@ -67,7 +67,7 @@ impl TransferPlan {
 
     pub fn check_space(&self) -> Result<(), DlError> {
         let selected = installation::selection(&self.all, &self.ids);
-        installation::check_pins(&self.roots, &selected, &self.pins)
+        installation::check_pins(&self.roots, &selected, &self.addresses, &self.pins)
     }
 }
 

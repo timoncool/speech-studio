@@ -31,6 +31,29 @@ fn changing_backend_between_takes_and_before_retry_stops_binding() {
 }
 
 #[test]
+#[cfg(not(target_os = "macos"))]
+fn supertonic_allows_settings_writes_during_cold_load_and_rejects_a_changed_device() {
+    use crate::engines::{models, ready_binding_fixture, supertonic::checked_load, with_prepared};
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("models");
+    let vulkan = ready_binding_fixture(root.path(), "supertonic", "vulkan");
+    let cpu = ready_binding_fixture(root.path(), "supertonic", "cpu");
+    let backend = cpu.build.unwrap().backend();
+    with_prepared(root.path(), &directory, &cpu, || {
+        checked_load(&directory, || {
+            models::set_selection(&directory, "local_backend", "vulkan").unwrap();
+            Ok((backend, ()))
+        })?;
+        assert!(checked_load(&directory, || Ok((vulkan.build.unwrap().backend(), ()))).is_err());
+        assert!(checked_load(&directory, || {
+            models::set_selection(&directory, "tts_backend", "vulkan").unwrap();
+            Ok((backend, ()))
+        }).is_err());
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
 fn enqueue_accepts_repairable_modes_while_preview_reports_missing_files() {
     let root = tempfile::tempdir().unwrap();
     let p = SpeechPaths {
@@ -52,6 +75,14 @@ fn enqueue_accepts_repairable_modes_while_preview_reports_missing_files() {
     let ids = wanted(&project, &scope);
     assert_eq!(not_ready(&p, &project, &ids).unwrap().0, "model_missing");
     assert_eq!(preflight(&p, &project, &ids, &scope), None);
+    project.settings.engine = "higgs".into();
+    project.settings.one_voice = false;
+    project.settings.voice = Some("library-voice".into());
+    project.chapters[0].blocks[0].engine = Some("supertonic".into());
+    let blocks = planned_blocks(&p, &project, &ids, &scope).unwrap();
+    assert_eq!(preflight(&p, &project, &ids, &scope).unwrap().0, "no_voice");
+    let error = prepare_modes(&p, &project, &blocks, |_| panic!("must not download")).unwrap_err();
+    assert!(error.contains("library-voice"), "{error}");
     assert!(!p.models_root.join(".setup-download.json").exists());
 }
 

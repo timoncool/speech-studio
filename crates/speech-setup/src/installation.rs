@@ -133,24 +133,44 @@ pub(super) fn check_space(root: &Path, all: &[Component], ids: &[String]) -> Res
 pub(super) fn check_space_in(roots: &Roots, all: &[Component], ids: &[String]) -> Result<(), DlError> {
     let selected = selection(all, ids);
     let (files, _) = plan(roots, &selected, &[], &mut Names::default())?;
-    check_pins(roots, &selected, &files.iter().map(|p| p.f).collect::<Vec<_>>())
+    check_pins(roots, &selected, &[], &files.iter().map(|p| p.f).collect::<Vec<_>>())
 }
 
-pub(super) fn complete_archive(selected: &[&Component], file: &FileSpec, record: &Receipt) -> bool {
+pub(super) fn complete_archive(
+    selected: &[&Component], addresses: &[(&str, &str)], file: &FileSpec, record: &Receipt,
+) -> bool {
     let has_member = |path: &str, expect: u64| record.record.files.iter().any(|member|
         member.path == path && (expect == 0 || member.size == expect));
-    if file.extract == Extract::Pick {
-        let dir = Path::new(file.dest_rel).parent().unwrap();
-        if !FFMPEG_PICK.iter().all(|name| record.record.files.iter().any(|member|
-            key(Path::new(&member.path)) == key(&dir.join(name)))) {
-            return false;
+    selected.iter().filter(|c| {
+        (addresses.is_empty() || addresses.contains(&(c.id, file.dest_rel)))
+            && c.files.iter().any(|f| f.dest_rel == file.dest_rel)
+    }).all(|c| {
+        // A single bundle must supply both binaries. For split packages the
+        // individual markers establish ownership; check_markers checks the pair.
+        if file.extract == Extract::Pick && c.files.iter().filter(|f| f.extract == Extract::Pick).count() == 1 {
+            let dir = Path::new(file.dest_rel).parent().unwrap();
+            if !FFMPEG_PICK.iter().all(|name| record.record.files.iter().any(|member|
+                key(Path::new(&member.path)) == key(&dir.join(name)))) {
+                return false;
+            }
         }
-    }
-    selected.iter().filter(|c| c.files.iter().any(|f| f.dest_rel == file.dest_rel)).all(|c| {
         c.markers.iter().all(|marker| {
             archive_marker_owner(c, marker) != Some(file.dest_rel) || has_member(marker.rel, marker.expect)
         })
     })
+}
+
+fn missing_program(files: &[Planned], members: &HashMap<String, u64>) -> Option<PathBuf> {
+    for p in files.iter().filter(|p| p.f.extract == Extract::Pick) {
+        let dir = Path::new(p.f.dest_rel).parent().unwrap();
+        for name in FFMPEG_PICK {
+            let program = dir.join(name);
+            if !members.keys().any(|s| key(Path::new(s)) == key(&program)) {
+                return Some(program);
+            }
+        }
+    }
+    None
 }
 
 pub(super) fn intact(
@@ -159,7 +179,7 @@ pub(super) fn intact(
     let mut names = Names::default();
     let (files, markers) = plan(roots, selected, addresses, &mut names)?;
     let mut members = HashMap::new();
-    for p in files {
+    for p in &files {
         checkpoint(cancel)?;
         let f = p.f;
         if f.extract == Extract::None {
@@ -173,7 +193,7 @@ pub(super) fn intact(
             members.insert(f.dest_rel.to_owned(), f.size);
         } else {
             let Some(record) = receipt(roots, f)? else { return Ok(false) };
-            if !complete_archive(selected, f, &record) || !valid_archive(roots, f, &record, Some(cancel))? {
+            if !complete_archive(selected, addresses, f, &record) || !valid_archive(roots, f, &record, Some(cancel))? {
                 return Ok(false);
             }
             for member in record.record.files {
@@ -187,6 +207,9 @@ pub(super) fn intact(
         }
     }
     checkpoint(cancel)?;
+    if missing_program(&files, &members).is_some() {
+        return Ok(false);
+    }
     for marker in markers {
         if !members.contains_key(marker.rel) || !file_ok(&roots.checked(marker.rel)?, marker.expect) {
             return Ok(false);
@@ -195,16 +218,20 @@ pub(super) fn intact(
     Ok(true)
 }
 
-pub(super) fn check_pins(roots: &Roots, selected: &[&Component], pins: &[&FileSpec]) -> Result<(), DlError> {
+pub(super) fn check_pins(
+    roots: &Roots, selected: &[&Component], addresses: &[(&str, &str)], pins: &[&FileSpec],
+) -> Result<(), DlError> {
     let mut budget = storage::Budget::default();
     for &f in pins {
         let base = roots.base(f.dest_rel);
         let dest = roots.target(f.dest_rel);
         let installed = if f.extract == Extract::None {
             regular_below(&base, &dest)?.is_some_and(|m| m.len() == f.size)
+                && digest(&dest, &|| false)? == f.sha256
                 && (!is_program(f) || receipt(roots, f)?.is_some_and(|r| program_receipt(f, &r)))
         } else if let Some(record) = receipt(roots, f)? {
-            let valid = valid_archive(roots, f, &record, None)? && complete_archive(selected, f, &record);
+            let valid = valid_archive(roots, f, &record, Some(&|| false))?
+                && complete_archive(selected, addresses, f, &record);
             #[cfg(unix)]
             if valid {
                 for member in &record.record.files {
@@ -764,14 +791,8 @@ impl Installation<'_> {
     }
 
     fn check_markers(&self, files: &[Planned], markers: &[Marker]) -> Result<(), DlError> {
-        for p in files.iter().filter(|p| p.f.extract == Extract::Pick) {
-            let dir = Path::new(p.f.dest_rel).parent().unwrap();
-            for name in FFMPEG_PICK {
-                let program = dir.join(name);
-                if !self.prepared.keys().any(|s| key(Path::new(s)) == key(&program)) {
-                    return Err(invalid(format!("missing program: {}", program.display())));
-                }
-            }
+        if let Some(program) = missing_program(files, &self.prepared) {
+            return Err(invalid(format!("missing program: {}", program.display())));
         }
         for m in markers {
             self.roots.checked(m.rel)?;
@@ -782,7 +803,7 @@ impl Installation<'_> {
         Ok(())
     }
 
-    fn verify(&self, selected: &[&Component], files: &[Planned], markers: &[Marker]) -> Result<(), DlError> {
+    fn verify(&self, selected: &[&Component], addresses: &[(&str, &str)], files: &[Planned], markers: &[Marker]) -> Result<(), DlError> {
         let roots = self.roots;
         let mut members = HashMap::new();
         for p in files {
@@ -796,7 +817,7 @@ impl Installation<'_> {
                 members.insert(f.dest_rel.to_string(), f.size);
             } else {
                 let r = receipt(roots, f)?.ok_or_else(|| invalid(format!("missing receipt: {}", f.dest_rel)))?;
-                if !valid_archive(roots, f, &r, Some(self.cancel))? || !complete_archive(selected, f, &r) {
+                if !valid_archive(roots, f, &r, Some(self.cancel))? || !complete_archive(selected, addresses, f, &r) {
                     return Err(invalid(format!("invalid archive installation: {}", f.dest_rel)));
                 }
                 members.extend(r.record.files.into_iter().map(|x| (x.path, x.size)));
@@ -914,7 +935,7 @@ pub(super) fn execute<'a, T, G>(
                 }
             }
         } else if let Some(r) = receipt(roots, f)? {
-            if valid_archive(roots, f, &r, Some(cancel))? && complete_archive(&selected, f, &r) {
+            if valid_archive(roots, f, &r, Some(cancel))? && complete_archive(&selected, addresses, f, &r) {
                 for x in r.record.files {
                     let path = roots.checked(&x.path)?;
                     install.prepared.insert(x.path.clone(), x.size);
@@ -1000,7 +1021,7 @@ pub(super) fn execute<'a, T, G>(
                 return Err(io::Error::other("active selection changed"));
             }
         }
-        install.verify(&selected, &files, &markers).and_then(|_| verify()).map_err(|e| {
+        install.verify(&selected, addresses, &files, &markers).and_then(|_| verify()).map_err(|e| {
             let kind = if e.code == CANCELLED { ErrorKind::Interrupted } else { ErrorKind::InvalidData };
             io::Error::new(kind, e.detail)
         })

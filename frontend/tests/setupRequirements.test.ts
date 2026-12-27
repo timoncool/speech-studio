@@ -77,6 +77,7 @@ const modes = (quant: "Q4_K_M" | "Q8_0", codec: boolean) => [
 ];
 let rows: Requirement[] | undefined;
 let downloading: boolean;
+let fitsVram: boolean;
 let q8Complete: boolean;
 let activeQuant: string;
 const selections: unknown[] = [];
@@ -91,6 +92,7 @@ beforeEach(async () => {
   posts.length = 0;
   selections.length = 0;
   downloading = false;
+  fitsVram = true;
   q8Complete = true;
   activeQuant = "Q4_K_M";
   rows = [...modes("Q4_K_M", false), ...modes("Q8_0", false), row("supertonic")];
@@ -105,7 +107,7 @@ beforeEach(async () => {
       requirements: rows, updates: [], gpu: { cards: [] }, freeBytes: 100000, modelsDir: "models",
       active: downloading ? { ids: ["supertonic3"], parts: [], status: "downloading", total: 0, phase: "" } : null,
       components: ["qwen3-tts", "qwen3-tts-q8_0", "qwen3-tts-design", "qwen3-tts-design-q8_0", "supertonic3"].map(id =>
-        ({ id, name: id, installed: id !== "qwen3-tts-q8_0" || q8Complete, delivery: "download",
+        ({ id, fitsVram, name: id, installed: id !== "qwen3-tts-q8_0" || q8Complete, delivery: "download",
           size: 50000, bytesOnDisk: 50000, missing: [], spaceNeeded: 0 })),
     });
     if (path === "/engine/capabilities") return response({ selection: { qwen_tts_quant: activeQuant } });
@@ -254,6 +256,30 @@ it("does not offer repairs for a missing external server or incomplete data", as
   expect(mode("supertonic").querySelector("button")).toBeNull();
   expect(mode("qwen-base:Q4_K_M").textContent).toContain("Mode unavailable");
   expect(posts).toHaveLength(0);
+});
+
+it.each(["cpu", "vulkan"] as const)("applies device memory limits to the resolved %s backend", async backend => {
+  fitsVram = false;
+  const plan = row("qwen-base:Q4_K_M", "talker");
+  plan.backend = backend;
+  plan.parts.find(part => part.role === "talker")!.componentId = "qwen3-tts";
+  rows = [plan];
+  await mount();
+  const repair = mode(plan.key).querySelector<HTMLButtonElement>("button[data-repair]")!;
+  expect(repair.disabled).toBe(backend !== "cpu");
+  await click(repair);
+  if (backend === "cpu") await click(confirm());
+  expect(posts).toHaveLength(backend === "cpu" ? 1 : 0);
+});
+
+it.each(["requirement_changed", "requirement_blocked"])("explains terminal %s in the interface language", async errorCode => {
+  await act(async () => root.render(createElement(DownloadProgress, {
+    job: { id: "job", ids: ["wide"], requirement: base, status: "failed", phase: "", speedBps: 0, waitingS: 0,
+      parts: [], downloaded: 0, total: 0, startedAt: 0, updatedAt: 0, errorCode, error: "raw failure" },
+    onPause: vi.fn(), onResume: vi.fn(),
+  })));
+  expect(container.textContent).toContain(i18n.t("synthesisSetup.changed"));
+  expect(container.textContent).not.toContain("raw failure");
 });
 
 it("keeps legacy status usable", async () => {

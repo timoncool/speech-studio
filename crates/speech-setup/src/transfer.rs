@@ -13,7 +13,7 @@ pub fn status_at(data: &Path, models: &Path, c: &Component) -> ComponentStatus {
                 continue;
             }
             match installation::receipt(&roots, f) {
-                Ok(Some(record)) if installation::complete_archive(&[c], f, &record) => continue,
+                Ok(Some(record)) if installation::complete_archive(&[c], &[], f, &record) => continue,
                 Err(e) => tracing::warn!("{}: {e}", f.dest_rel),
                 _ => {}
             }
@@ -599,7 +599,7 @@ fn ensure_space(path: &Path, need: u64) -> Result<(), DlError> {
     }
 }
 
-/// Проверка места под докачку выбранных компонентов до старта (без хэширования — по размерам и записям).
+/// Проверка места под докачку выбранных компонентов с проверкой целостности установленных файлов.
 pub fn check_space(repo_root: &Path, ids: &[String]) -> Result<(), DlError> {
     installation::check_space(repo_root, &manifest(), ids)
 }

@@ -35,7 +35,8 @@ export default function SetupRequirements({ status, quant, disabled, start, acti
       const size = fmtBytes(row.downloadBytes);
       const message = t("synthesisSetup.size", { size });
       const noSpace = status.freeBytes !== null && row.downloadBytes > status.freeBytes;
-      const noVram = missing.some(p => status.components.some(c => c.id === p.componentId && c.fitsVram === false));
+      const noVram = row.backend !== "cpu" && missing.some(p =>
+        status.components.some(c => c.id === p.componentId && c.fitsVram === false));
       return <div key={key} data-requirement={key} className="flex items-center gap-2 py-1 text-[11px]">
         <div className="flex-1">{name}
           {row.state === "missing" && <div className="text-[var(--color-muted)]">

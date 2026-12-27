@@ -79,6 +79,7 @@ struct Inner {
     repo_root: PathBuf,
     models_root: PathBuf,
     state_path: PathBuf,
+    starting: Mutex<()>,
     state: Mutex<PersistentState>,
     /// Флаг паузы текущей закачки. У каждой закачки свой: поток прошлой, ещё дочитывающий кусок после паузы,
     /// не оживает от старта следующей.
@@ -164,6 +165,7 @@ impl Downloads {
                 state_path,
                 state: Mutex::new(state),
                 pause: Mutex::new(Arc::new(AtomicU8::new(RUNNING))),
+                starting: Mutex::new(()),
                 last_persist: Mutex::new(Instant::now()),
             }),
         }
@@ -201,8 +203,14 @@ impl Downloads {
         spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
     ) -> Result<DownloadJob, DlError> {
         let permit = Arc::new(crate::model_storage::writer(&self.inner.repo_root)?);
-        let mut state = lock(&self.inner.state);
-        if state.active.as_ref().is_some_and(|j| j.status == DownloadStatus::Downloading) {
+        // Hashing installed pins can take seconds. Serialize admission without
+        // blocking status reads or pause requests on the state mutex.
+        let _starting = match self.inner.starting.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return Err(DlError::new("busy", t!("downloads-busy"))),
+        };
+        if self.active().is_some_and(|j| j.status == DownloadStatus::Downloading) {
             return Err(DlError::new("busy", t!("downloads-busy")));
         }
         let data = &self.inner.repo_root;
@@ -213,6 +221,7 @@ impl Downloads {
         };
         drop(setup::try_claim_storage(data, models)?);
         prepared.transfer.check_space()?;
+        let mut state = lock(&self.inner.state);
         let pause = Arc::new(AtomicU8::new(RUNNING));
         *lock(&self.inner.pause) = pause.clone();
         let now = now_s();
