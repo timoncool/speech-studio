@@ -309,15 +309,36 @@ const MAX_THRESHOLD: f64 = 0.6;
 /// Порог WER по строгости (`strict`, `normal`, `lenient`): в коротком блоке допускается слово-другое.
 /// Музыка или шум вместо речи (open-tts-eval): в громкой части клипа (кадры VAD не тише −30 дБ от пика) речь по
 /// Silero VAD — меньше половины. Меньше трети секунды громкого звука — судить не по чему.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpeechEvidence {
+    Speech,
+    Noise,
+    Inconclusive,
+}
+
+pub(crate) fn speech_evidence(samples: &[f32], probs: &[f32], frame: usize) -> SpeechEvidence {
+    if frame == 0 || samples.is_empty() || probs.len() != samples.len().div_ceil(frame)
+        || probs.iter().any(|p| !(0.0..=1.0).contains(p))
+        || samples.iter().any(|x| !x.is_finite()) || !samples.iter().any(|x| *x != 0.0)
+    {
+        return SpeechEvidence::Inconclusive;
+    }
+    classify_speech(samples, probs, frame)
+}
+
 pub fn non_speech(samples: &[f32], probs: &[f32], frame: usize) -> bool {
+    classify_speech(samples, probs, frame) == SpeechEvidence::Noise
+}
+
+fn classify_speech(samples: &[f32], probs: &[f32], frame: usize) -> SpeechEvidence {
     let rms: Vec<f32> = samples.chunks(frame).map(|c| (c.iter().map(|v| v * v).sum::<f32>() / c.len().max(1) as f32).sqrt()).collect();
     let peak = rms.iter().cloned().fold(0.0f32, f32::max);
     let loud: Vec<usize> = (0..rms.len().min(probs.len())).filter(|&i| rms[i] >= peak * 0.0316).collect();
     if loud.len() < 10 {
-        return false;
+        return SpeechEvidence::Inconclusive;
     }
     let speech = loud.iter().filter(|&&i| probs[i] >= 0.5).count();
-    (speech as f64) < loud.len() as f64 * 0.5
+    if (speech as f64) < loud.len() as f64 * 0.5 { SpeechEvidence::Noise } else { SpeechEvidence::Speech }
 }
 
 pub fn threshold(words: usize, strictness: &str) -> f64 {

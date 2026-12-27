@@ -179,110 +179,9 @@ fn decode_for_check(file: &Path) -> Result<Vec<f32>, String> {
     crate::audio::wavio::read_mono_f32(&wav).map(|(samples, _)| samples)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CheckAsr {
-    Disabled,
-    Listen,
-    Enabled,
-}
-
-struct CheckInput<'a> {
-    take: &'a Take,
-    asr: CheckAsr,
-    settings: Option<&'a sp::QcSettings>,
-    source: Option<TakeAudio>,
-    review_source: Option<&'a TakeAudio>,
-    file: PathBuf,
-    read: fn(&Path) -> Result<Vec<f32>, String>,
-    _work: Option<tempfile::TempDir>,
-}
-
-impl<'a> CheckInput<'a> {
-    fn prepare(take: &'a Take, file: PathBuf, needed: bool, decode: fn(&Path) -> Result<Vec<f32>, String>) -> Result<Self, String> {
-        if !needed {
-            return Ok(Self { take, asr: CheckAsr::Disabled, settings: None, source: None, review_source: None, file, read: decode, _work: None });
-        }
-        let source = take_audio(&file)?;
-        if source.len == 0 || (take.bytes != 0 && source.len != take.bytes) {
-            return Err(format!("{}: empty or modified take", file.display()));
-        }
-        let [start, end] = take.cut.unwrap_or([0.0, take.duration]);
-        if !(take.duration.is_finite() && 0.0 <= start && start < end && end <= take.duration) {
-            return Err(format!("{}: invalid check range [{start}, {end})", file.display()));
-        }
-        if take.cut.is_none() {
-            return Ok(Self { take, asr: CheckAsr::Enabled, settings: None, source: Some(source), review_source: None, file, read: decode, _work: None });
-        }
-        // Use the export's half-open sample indices, before any conversion to the models' 16 kHz.
-        let samples = decode(&file)?;
-        let a = (start * SR as f64) as usize;
-        let z = (end * SR as f64) as usize;
-        if a >= z || z > samples.len() {
-            return Err(format!("{}: invalid sample range [{a}, {z}) of {}", file.display(), samples.len()));
-        }
-        let work = tempfile::Builder::new().prefix("qc-").tempdir().map_err(|e| e.to_string())?;
-        let file = work.path().join("kept.wav");
-        crate::audio::wavio::write_mono_f32(&file, &samples[a..z], SR)?;
-        let read = |file: &Path| crate::audio::wavio::read_mono_f32(file).map(|(samples, _)| samples);
-        Ok(Self { take, asr: CheckAsr::Enabled, settings: None, source: Some(source), review_source: None, file, read, _work: Some(work) })
-    }
-
-    fn verify(&self, block: &Block) -> Result<(), String> {
-        if !block.takes.iter().any(|t| t == self.take) {
-            return Err(format!("{}: take {} changed during check", block.id, self.take.n));
-        }
-        if let Some(source) = &self.source {
-            if self.review_source.is_some_and(|original| original != source || !source.path.is_file())
-                || take_audio(&source.path)? != *source {
-                return Err(format!("{}: audio changed during check", source.path.display()));
-            }
-        }
-        Ok(())
-    }
-}
-
-fn record_words(take: &Take, check: &mut crate::audio::qc::Check, heard: &crate::app::recognition::Heard) -> Result<Vec<crate::voices::ref_pick::Word>, String> {
-    let [start, end] = take.cut.unwrap_or([0.0, take.duration]);
-    let absolute = |t: f64| (start + t).clamp(start, end);
-    let rounded = |t: f64| ((t * 1000.0).round() / 1000.0).clamp(start, end);
-    let mut words = heard.words.clone();
-    for w in &mut words {
-        if !w.start.is_finite() || !w.end.is_finite() || w.end < w.start {
-            return Err(format!("{}: invalid word timing", take.file));
-        }
-        w.start = absolute(w.start);
-        w.end = absolute(w.end);
-        let (a, z) = (rounded(w.start), rounded(w.end));
-        let (a, z) = if a < z { (a, z) } else { (w.start, w.end) };
-        check.timed.push((w.word.clone(), a, z));
-    }
-    check.heard = heard.text.clone();
-    Ok(words)
-}
-
-fn sound_flags(
-    take: &Take, spec: &CheckSpec, samples: &[f32], words: &[crate::voices::ref_pick::Word], check: &mut crate::audio::qc::Check,
-) -> (crate::audio::flags::Features, Vec<String>, Vec<f64>) {
-    let CheckSpec { spoken, lang, pace, want, norm, .. } = *spec;
-    let on = |k: &str| want.iter().any(|w| w == k);
-    let features = crate::audio::flags::measure(samples, SR, on("whistle"), on("audio_repeat"));
-    let mut pause = checked_pauses(take, &take.text);
-    let leading = pause.inserted_s - pause.inserted_inner_s - pause.trailing_s;
-    let quiet: f64 = features.quiet.iter().map(|(a, z)| z - a).sum();
-    pause.inserted_inner_s = pause.inserted_inner_s.min(quiet);
-    pause.trailing_s = pause.trailing_s.min(features.raw_s - features.speech_end_s);
-    pause.inserted_s = pause.inserted_inner_s + pause.trailing_s + leading.max(0.0).min(features.speech_start_s);
-    let after = crate::audio::qc::pauses_after(&take.text, lang, words, fit_pace(take), &mut pause, &features.quiet);
-    check.inserted_inner_s = Some(pause.inserted_inner_s);
-    let mut raised = crate::audio::flags::flags_at(&features, want, spoken, norm, pause, Some((words, &after)));
-    if on("defect") {
-        let chars = stx::visible(spoken).chars().filter(|c| c.is_alphanumeric()).count();
-        if let Some(d) = tts_host::defect(samples, SR as i32, chars, lang, pace, pause.inserted_s) {
-            raised.insert(0, d.to_string());
-        }
-    }
-    (features, raised, after)
-}
+use qc_shared::{judge_input, CheckAsr, CheckInput, CheckSpec};
+#[cfg(test)]
+use qc_shared::{record_words, sound_flags};
 
 /// The language a block's take is checked in: the block's own, or under «auto» the one its text is read in
 /// (`block_lang`: Russian for a Cyrillic text, as its stresses and numbers are). The check knows the words it expects,
@@ -380,111 +279,6 @@ fn stale(take: &Take, current_key: &str) -> bool {
 /// fail the block after every text edit, and voicing the block anew is the mending.
 fn judged_takes<'a>(b: &'a Block, takes: &'a [u32], current_key: &'a str) -> impl Iterator<Item = &'a Take> + 'a {
     takes.iter().filter_map(move |n| b.takes.iter().find(|t| t.n == *n)).filter(move |t| !stale(t, current_key))
-}
-
-struct CheckSpec<'a> {
-    spoken: &'a str,
-    expected: &'a str,
-    lang: &'a str,
-    strictness: &'a str,
-    pace: f64,
-    want: &'a [String],
-    norm: crate::audio::flags::Norm,
-}
-
-impl<'a> CheckSpec<'a> {
-    fn for_take(project: &'a SpeechProject, b: &Block, take: &Take, words: &'a str, lang: &'a str, norm: crate::audio::flags::Norm) -> Self {
-        let qc = &project.settings.qc;
-        Self {
-            spoken: words,
-            expected: words,
-            lang,
-            strictness: &qc.strictness,
-            pace: asked_pace(project, b, take),
-            want: &qc.heuristics,
-            norm,
-        }
-    }
-}
-
-fn judge_input(
-    input: &CheckInput,
-    spec: CheckSpec,
-    primary: Option<&crate::app::recognition::Heard>,
-    noise: impl FnOnce(&Path) -> Result<bool, String>,
-    recognise: impl FnOnce(&Path) -> Result<crate::app::recognition::Heard, String>,
-    second_opinion: impl FnOnce(&Path) -> Result<Option<crate::app::recognition::Heard>, String>,
-    similarity: impl FnOnce(&Path) -> Result<Option<f64>, String>,
-) -> Result<crate::audio::qc::Check, String> {
-    let take = input.take;
-    let file = input.file.as_path();
-    let said_lang = crate::text::prep::block_lang(&take.text, spec.lang);
-    let mut check = crate::audio::qc::Check { passed: true, ..Default::default() };
-    if input.asr == CheckAsr::Listen {
-        check.notes.push("listen".into());
-    }
-    if measures_sound(spec.want, primary.is_some()) {
-        let samples = (input.read)(file)?;
-        if samples.is_empty() {
-            return Err(format!("{}: empty audio", take.file));
-        }
-        let repeated = if let Some(heard) = primary {
-            let (expected, heard_said) = crate::audio::qc::said_alike(spec.expected, &heard.text, &said_lang)?;
-            check = crate::audio::qc::check(&expected, &heard_said, spec.strictness, spec.lang);
-            crate::audio::qc::repeated(&crate::audio::qc::normalize_in(&expected, spec.lang), &crate::audio::qc::normalize_in(&heard_said, spec.lang))
-        } else {
-            false
-        };
-        let local = primary.map_or(&[][..], |h| h.words.as_slice());
-        let (features, raised, after) = sound_flags(take, &spec, &samples, local, &mut check);
-        if let Some(heard) = primary {
-            let words = record_words(take, &mut check, heard)?;
-            check.issues = crate::audio::qc::timing_at(&words, used_sound_end(take, Some(&features)), |i| after[i]);
-            if repeated {
-                check.issues.push("repeat".to_string());
-            }
-            if noise(file)? {
-                check.issues.push("noise".to_string());
-            }
-        }
-        check.speech_secs = Some(features.trimmed_s);
-        check.syllables = Some(crate::audio::flags::syllables(spec.spoken));
-        check.lufs = features.lufs;
-        let mut suspects = Vec::new();
-        for flag in raised {
-            match crate::audio::flags::role(&flag) {
-                crate::audio::flags::Role::Defect => check.issues.push(flag),
-                crate::audio::flags::Role::Note => check.notes.push(flag),
-                crate::audio::flags::Role::Suspect => suspects.push(flag),
-            }
-        }
-        if input.asr != CheckAsr::Enabled {
-            check.notes.extend(suspects);
-        } else if !suspects.is_empty() {
-            if primary.is_none() {
-                let heard = recognise(file)?;
-                record_words(take, &mut check, &heard)?;
-            }
-            let second = second_opinion(file)?.map(|h| h.text);
-            let written = spec.spoken;
-            let text_said = crate::audio::qc::said_alike(written, "", &said_lang)?.0;
-            let heard_said: Vec<String> = std::iter::once(check.heard.as_str())
-                .chain(second.as_deref())
-                .map(|h| crate::audio::qc::said_alike(written, h, &said_lang).map(|pair| pair.1))
-                .collect::<Result<_, _>>()?;
-            let heard: Vec<&str> = heard_said.iter().map(String::as_str).collect();
-            match crate::audio::flags::verdict(&text_said, &heard) {
-                Some("listen") => check.notes.push("listen".to_string()),
-                Some(v) => check.issues.push(v.to_string()),
-                None => check.notes.extend(suspects),
-            }
-        }
-    }
-    if take.source != "own" {
-        check.similarity = similarity(file)?;
-        check.similar = check.similarity.map(|cos| cos >= dub_faces::voice_cos_threshold() as f64);
-    }
-    Ok(check)
 }
 
 struct TakePlan<'a> {
@@ -774,7 +568,7 @@ fn run_checks(
                     };
                     take_transcript(p, project, b, input.take, entries)?
                 };
-                let check = judge_input(
+                let check = judge_input::<String>(
                     &input,
                     CheckSpec::for_take(project, b, input.take, &spoken, lang, norm),
                     primary,
@@ -1065,7 +859,7 @@ mod projection_tests {
         crate::audio::wavio::write_mono_f32(&path, &vec![0.3; 2 * SR as usize], SR).unwrap();
         let input = CheckInput::prepare(take, path, true, |file| crate::audio::wavio::read_mono_f32(file).map(|v| v.0)).unwrap();
         let heard = crate::app::recognition::Heard { text: words.clone(), words: Vec::new() };
-        let check = judge_input(&input, spec, Some(&heard), |_| Ok(false), |_| unreachable!(), |_| unreachable!(), |_| Ok(None)).unwrap();
+        let check = judge_input::<String>(&input, spec, Some(&heard), |_| Ok(false), |_| unreachable!(), |_| unreachable!(), |_| Ok(None)).unwrap();
         assert_eq!(check.wer, 0.0);
         assert_eq!(check.syllables, Some(crate::audio::flags::syllables(&words)));
         assert_eq!(checked_pauses(take, &take.text).inserted_s, 0.2);
@@ -1242,7 +1036,7 @@ mod checks {
         for mode in [CheckAsr::Listen, CheckAsr::Disabled] {
             let mut input = CheckInput::prepare(&take, path.clone(), true, read).unwrap();
             input.asr = mode;
-            let checked = judge_input(&input, spec("hello", &["edge".into(), "clipping".into()]), None,
+            let checked = judge_input::<String>(&input, spec("hello", &["edge".into(), "clipping".into()]), None,
                 |_| unreachable!(), |_| panic!("primary"), |_| panic!("second opinion"), |_| Ok(Some(0.9))).unwrap();
             assert_eq!(checked.notes.iter().any(|n| n == "listen"), mode == CheckAsr::Listen);
             assert!(checked.issues.contains(&"clipping".into()));
@@ -1300,7 +1094,7 @@ mod checks {
                 let primary = asr.then(|| listen(&input.file));
                 let want = ["clipping".into(), "edge".into()];
                 let calls = std::cell::Cell::new(0);
-                let check = judge_input(
+                let check = judge_input::<String>(
                     input, spec("hello", &want), primary.as_ref(),
                     |file| {
                         assert!(asr);
@@ -1502,7 +1296,7 @@ mod checks {
             block.takes[0] = take.clone();
             write_mono_f32(&path, &[0.1; 200], SR)?;
             assert!(input.verify(&block).is_err());
-            judge_input(
+            judge_input::<String>(
                 &input, spec("hello", &["edge".into()]), None,
                 |_| unreachable!(), |_| Err("cancelled".into()), |_| unreachable!(), |_| unreachable!(),
             )?;
@@ -1531,7 +1325,7 @@ mod checks {
             }
             write_mono_f32(&path, &samples, SR).unwrap();
             let input = CheckInput::prepare(&take, path.clone(), true, read).unwrap();
-            let check = judge_input(
+            let check = judge_input::<String>(
                 &input, spec("hello", &[]), Some(&heard),
                 |_| Ok(false), |_| unreachable!(), |_| unreachable!(), |_| Ok(None),
             ).unwrap();

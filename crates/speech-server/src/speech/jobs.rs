@@ -85,6 +85,7 @@ include!("jobs/keys.rs");
 include!("jobs/cloud.rs");
 include!("jobs/synthesis.rs");
 include!("jobs/queue.rs");
+pub(crate) mod qc_shared;
 include!("jobs/checks.rs");
 include!("jobs/scope.rs");
 include!("jobs/timeline.rs");
