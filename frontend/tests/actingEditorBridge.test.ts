@@ -150,8 +150,15 @@ function sharedStores(files: string[]) {
   return files.filter(file => /^assets\/store-[A-Za-z0-9_-]{8}\.js$/.test(file));
 }
 
-// Inspect the production build without loading the native bundler in a Vitest worker thread.
-it("checks the desktop ESM and the page from npm run build", async () => {
+// Release runs tests before the build, so never rely on a pre-existing dist.
+it("builds and checks the current desktop ESM and page", async () => {
+  const { build } = await import("vite");
+  vi.stubEnv("NODE_ENV", "production");
+  try {
+    await build({ mode: "production", logLevel: "error" });
+  } finally {
+    vi.unstubAllEnvs();
+  }
   const ts = await import("typescript");
   const html = readFileSync("dist/index.html", "utf8");
   expect(html).toContain('rel="modulepreload" href="./assets/acting-editor.js"');
