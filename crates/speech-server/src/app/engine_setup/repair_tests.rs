@@ -97,6 +97,16 @@ fn all_modes_repair_one_codec_from_the_captured_pins() {
     plan.transfer.check_space().unwrap();
     plan.run(&|| false, &|_| {}).unwrap();
     assert!(snapshot().iter().all(|p| p.state == requirements::State::Ready));
+    let preview = || repair::ready_plans(data, &models, &["qwen-base:Q8_0".into()], all.clone());
+    preview().unwrap();
+    for path in [CODEC, rows[4].parts.iter().find(|p| p.role == "talker").unwrap().dest_rel.unwrap()] {
+        fs::write(data.join(path), b"bad").unwrap();
+        assert_eq!(preview().unwrap_err().0, "model_missing");
+        assert_eq!(fs::read(data.join(path)).unwrap(), b"bad");
+        assert!(!data.join(format!("{path}.part")).exists());
+        fs::write(data.join(path), b"abc").unwrap();
+    }
+    preview().unwrap();
     {
         let _writer = speech_setup::try_claim_storage(data, &models).unwrap();
         for key in ["qwen-base:Q8_0", "qwen-design:Q8_0", "supertonic"] {
@@ -108,6 +118,19 @@ fn all_modes_repair_one_codec_from_the_captured_pins() {
     repair::Prepared::from_modes(data, &models, all.clone(), &keys).unwrap().run(&|| false, &|_| {}).unwrap();
     assert_eq!(fs::read_to_string(&active).unwrap(), original);
     let intact = repair::Prepared::from_modes(data, &models, all.clone(), &["qwen-base:Q8_0".into()]).unwrap();
+    let mut external = rows[4].clone();
+    let executable = root.path().join("external-server");
+    fs::write(&executable, b"abc").unwrap();
+    external.external_server = Some(executable.clone());
+    external.capture_files(&intact.transfer).unwrap();
+    external.check_files(data, &models).unwrap();
+    let replacement = root.path().join("replacement");
+    fs::write(&replacement, b"xyz").unwrap();
+    fs::remove_file(&executable).unwrap();
+    assert_eq!(external.check_files(data, &models).unwrap_err().code, "requirement_blocked");
+    fs::rename(replacement, executable).unwrap();
+    assert_eq!(external.check_files(data, &models).unwrap_err().code, "requirement_changed");
+    assert!(!serde_json::to_string(&external).unwrap().contains("external-server"));
     fs::write(data.join(CODEC), b"bad").unwrap();
     assert!(!intact.transfer.intact(&|| false).unwrap());
     fs::write(data.join(format!("{CODEC}.part")), b"abc").unwrap();

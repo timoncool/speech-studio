@@ -80,6 +80,7 @@ struct Inner {
     models_root: PathBuf,
     state_path: PathBuf,
     starting: Mutex<()>,
+    pending: Mutex<Option<Prepared>>,
     state: Mutex<PersistentState>,
     /// Флаг паузы текущей закачки. У каждой закачки свой: поток прошлой, ещё дочитывающий кусок после паузы,
     /// не оживает от старта следующей.
@@ -166,6 +167,7 @@ impl Downloads {
                 state: Mutex::new(state),
                 pause: Mutex::new(Arc::new(AtomicU8::new(RUNNING))),
                 starting: Mutex::new(()),
+                pending: Mutex::new(None),
                 last_persist: Mutex::new(Instant::now()),
             }),
         }
@@ -219,7 +221,7 @@ impl Downloads {
             Some(key) => Prepared::from_modes(data, models, (self.catalog)(), std::slice::from_ref(key))?,
             None => Prepared::full(data, models, &ids, true)?,
         };
-        drop(setup::try_claim_storage(data, models)?);
+        prepared.transfer.reserve()?;
         prepared.transfer.check_space()?;
         let mut state = lock(&self.inner.state);
         let pause = Arc::new(AtomicU8::new(RUNNING));
@@ -243,6 +245,7 @@ impl Downloads {
         };
         let next = PersistentState { active: Some(job.clone()) };
         persist(&self.inner.state_path, &next)?;
+        *lock(&self.inner.pending) = Some(prepared);
         *state = next;
         drop(state);
         let me = self.clone();
@@ -250,11 +253,21 @@ impl Downloads {
         let running = Arc::clone(&permit);
         spawn(Box::new(move || {
             let _permit = running;
-            me.run(&id, prepared, pause);
+            let prepared = {
+                let state = lock(&me.inner.state);
+                if !state.active.as_ref().is_some_and(|j| j.id == id && j.status == DownloadStatus::Downloading) {
+                    return;
+                }
+                lock(&me.inner.pending).take()
+            };
+            if let Some(prepared) = prepared {
+                me.run(&id, prepared, pause);
+            }
         }))
             .map_err(|e| {
                 let mut state = lock(&self.inner.state);
                 if let Some(j) = state.active.as_mut().filter(|j| j.id == job.id) {
+                    lock(&self.inner.pending).take();
                     j.status = DownloadStatus::Failed;
                     j.error_code = Some("io".into());
                     j.error = Some(t!("downloads-thread-failed", error = e.to_string()));
@@ -315,11 +328,14 @@ impl Downloads {
         if let Some(phase) = ev.get("phase").and_then(Value::as_str) {
             job.phase = phase.to_string();
         }
-        if let Some(v) = num("downloaded") {
-            job.downloaded = v;
-        }
-        if let Some(v) = num("total") {
-            job.total = v;
+        // Verification emits counters local to each pin, including healthy files.
+        if job.requirement.is_none() || job.phase == "download" {
+            if let Some(v) = num("downloaded") {
+                job.downloaded = v;
+            }
+            if let Some(v) = num("total") {
+                job.total = v;
+            }
         }
         if let Some(v) = num("speed_bps") {
             job.speed_bps = v;
@@ -352,6 +368,7 @@ impl Downloads {
         if lock(&self.inner.pause).compare_exchange(RUNNING, PAUSED, Ordering::SeqCst, Ordering::SeqCst).is_err() {
             return false;
         }
+        lock(&self.inner.pending).take();
         job.status = DownloadStatus::Paused;
         job.speed_bps = 0;
         job.waiting_s = 0;
@@ -447,6 +464,20 @@ mod tests {
     }
 
     #[test]
+    fn repair_counters_ignore_verification_of_installed_pins() {
+        let root = tempfile::tempdir().unwrap();
+        let d = Downloads::open(root.path());
+        let mut current = job(DownloadStatus::Downloading);
+        current.requirement = Some("qwen-base:Q8_0".into());
+        lock(&d.inner.state).active = Some(current);
+        d.apply_progress("x", &serde_json::json!({"phase":"download","downloaded":291,"total":291}));
+        d.apply_progress("x", &serde_json::json!({"phase":"verify","downloaded":2000,"total":2000}));
+        let j = d.active().unwrap();
+        assert_eq!((j.downloaded, j.total), (291, 291));
+        assert_eq!(j.phase, "verify");
+    }
+
+    #[test]
     fn pause_cannot_win_after_final_verification() {
         let root = tempfile::tempdir().unwrap();
         let d = Downloads::open(root.path());
@@ -468,8 +499,10 @@ mod tests {
             held = Some(run);
             Ok(())
         }).unwrap();
+        assert!(setup::try_claim_storage(root, &root.join("models")).is_err());
         assert!(d.pause());
         assert!(crate::model_storage::reserve(root).is_err());
+        drop(setup::try_claim_storage(root, &root.join("models")).unwrap());
         let mut next = None;
         let current = d.start_with(ids.clone(), None, |run| {
             next = Some(run);

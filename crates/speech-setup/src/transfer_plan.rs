@@ -6,6 +6,7 @@ pub struct TransferPlan {
     ids: Vec<String>,
     addresses: Vec<(&'static str, &'static str)>,
     pins: Vec<&'static FileSpec>,
+    reservation: Mutex<Option<transaction::Transaction>>,
 }
 
 impl TransferPlan {
@@ -49,7 +50,7 @@ impl TransferPlan {
                 return Err(DlError::new("invalid_installation", pin.dest_rel));
             }
         }
-        Ok(Self { roots, all, ids, addresses, pins })
+        Ok(Self { roots, all, ids, addresses, pins, reservation: Mutex::new(None) })
     }
 
     pub fn ids(&self) -> &[String] { &self.ids }
@@ -65,6 +66,35 @@ impl TransferPlan {
         installation::intact(&self.roots, &selected, &self.addresses, cancel)
     }
 
+    /// Admission and execution must inspect the same installation.
+    pub fn reserve(&self) -> Result<(), DlError> {
+        let mut slot = lock(&self.reservation);
+        *slot = Some(transaction::Transaction::begin(&self.roots.data, &self.roots.models)?);
+        Ok(())
+    }
+
+    pub fn identities(&self, rel: &str) -> Result<Vec<(String, FileIdentity)>, DlError> {
+        let pin = self.pins.iter().find(|f| f.dest_rel == rel)
+            .ok_or_else(|| DlError::new("invalid_installation", rel))?;
+        let capture = |name: String| -> Result<_, DlError> {
+            let id = file_identity(&self.roots.data, &self.roots.models, &name)?;
+            Ok((name, id))
+        };
+        if pin.extract == Extract::None {
+            return Ok(vec![capture(rel.to_owned())?]);
+        }
+        let mut files = vec![capture(format!("{rel}.json"))?];
+        let receipt = installation::receipt(&self.roots, pin)?
+            .ok_or_else(|| DlError::new("invalid_installation", rel))?;
+        if !installation::valid_archive(&self.roots, pin, &receipt, None)? {
+            return Err(DlError::new("invalid_installation", rel));
+        }
+        for member in receipt.record.files {
+            files.push(capture(member.path)?);
+        }
+        Ok(files)
+    }
+
     pub fn check_space(&self) -> Result<(), DlError> {
         let selected = installation::selection(&self.all, &self.ids);
         installation::check_pins(&self.roots, &selected, &self.addresses, &self.pins)
@@ -76,7 +106,8 @@ pub fn fetch_plan<T, G>(
     activate: impl FnOnce() -> Result<(Option<Vec<u8>>, G), DlError>,
     verify: impl FnOnce() -> Result<(), DlError>, completed: impl FnOnce(&[&Component]) -> T,
 ) -> Result<T, DlError> {
-    installation::execute(&plan.roots,
+    let reservation = lock(&plan.reservation).take();
+    installation::execute(&plan.roots, reservation,
         #[cfg(all(test, windows, target_arch = "x86_64"))]
         plan.roots.data.as_path(),
         &plan.all, &plan.ids, &plan.addresses, cancel, progress, |dest, size| {

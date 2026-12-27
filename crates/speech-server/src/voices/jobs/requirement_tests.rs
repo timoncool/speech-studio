@@ -1,6 +1,25 @@
 use super::*;
 
 #[test]
+fn worker_rechecks_the_resident_before_each_candidate() {
+    let root = tempfile::tempdir().unwrap();
+    let models = root.path().join("models");
+    let plan = crate::engines::ready_binding_fixture(root.path(), "qwen-design:Q4_K_M", "cpu");
+    let codec = root.path().join(plan.parts.iter().find(|p| p.role == "codec").unwrap().dest_rel.unwrap());
+    let binding = crate::engines::Binding::new(root.path(), &models, plan);
+    std::thread::spawn(move || {
+        binding.run(|| Ok(())).unwrap();
+        let replacement = codec.with_extension("other");
+        std::fs::File::create(&replacement).unwrap().set_len(std::fs::metadata(&codec).unwrap().len()).unwrap();
+        std::fs::remove_file(&codec).unwrap();
+        std::fs::rename(replacement, codec).unwrap();
+        for _ in 0..2 {
+            assert!(binding.run::<()>(|| panic!("stale engine called")).is_err());
+        }
+    }).join().unwrap();
+}
+
+#[test]
 fn design_rechecks_quant_and_backend_inside_binding() {
     let root = tempfile::tempdir().unwrap();
     let p = VoicePaths {

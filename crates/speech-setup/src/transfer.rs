@@ -1,9 +1,9 @@
 mod transaction;
 mod installation;
 mod transfer_plan;
-pub use transfer_plan::{fetch_plan, TransferPlan};
+pub use self::transfer_plan::{fetch_plan, TransferPlan};
 
-/// Bind a verified direct pin to the same file and change generation without
+/// Bind a verified program or model to the same file and change generation without
 /// hashing gigabytes again while the voice host owns the selection lock.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileIdentity {
@@ -16,7 +16,11 @@ pub struct FileIdentity {
 }
 
 pub fn file_identity(data: &Path, models: &Path, rel: &str) -> std::io::Result<FileIdentity> {
-    let file = File::open(Roots::new(data, models).checked(rel)?)?;
+    opened_identity(&File::open(Roots::new(data, models).checked(rel)?)?)
+}
+
+/// An explicit server override is not a manifest-relative installation path.
+pub fn opened_identity(file: &File) -> std::io::Result<FileIdentity> {
     let meta = file.metadata()?;
     #[cfg(unix)]
     let generation = {

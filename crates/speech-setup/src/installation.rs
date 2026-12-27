@@ -434,7 +434,7 @@ pub(super) fn removable_members(roots: &Roots, all: &[Component], f: &FileSpec) 
     Ok(paths)
 }
 
-fn valid_archive(roots: &Roots, f: &FileSpec, r: &Receipt, verify: Option<&dyn Fn() -> bool>) -> Result<bool, DlError> {
+pub(super) fn valid_archive(roots: &Roots, f: &FileSpec, r: &Receipt, verify: Option<&dyn Fn() -> bool>) -> Result<bool, DlError> {
     if r.record.sha256 != f.sha256 || r.record.files.is_empty()
         || r.archive.as_deref().map_or(r.record.url != f.url, |name| name != f.dest_rel) {
         return Ok(false);
@@ -866,14 +866,14 @@ pub(super) fn fetch_in<'a, T>(
     all: &[Component], ids: &[String], cancel: &dyn Fn() -> bool, progress: &ProgressCb,
     neighbor: impl Fn(&Path, u64) -> Option<(PathBuf, String)>, completed: impl FnOnce(&[&Component]) -> T,
 ) -> Result<T, DlError> {
-    execute(&roots.absolute()?,
+    execute(&roots.absolute()?, None,
         #[cfg(all(test, windows, target_arch = "x86_64"))]
         context,
         all, ids, &[], cancel, progress, neighbor, || Ok((None, ())), || Ok(()), completed)
 }
 
 pub(super) fn execute<'a, T, G>(
-    roots: &Roots,
+    roots: &Roots, reservation: Option<Transaction>,
     #[cfg(all(test, windows, target_arch = "x86_64"))] context: impl Into<legacy_tcpp::TestRoot<'a>>,
     all: &[Component], ids: &[String], addresses: &[(&str, &str)], cancel: &dyn Fn() -> bool, progress: &ProgressCb,
     neighbor: impl Fn(&Path, u64) -> Option<(PathBuf, String)>,
@@ -904,7 +904,10 @@ pub(super) fn execute<'a, T, G>(
     let (files, markers) = plan(roots, &selected, addresses, &mut install.names)?;
     let selected_ids: Vec<String> = selected.iter().map(|c| c.id.to_string()).collect();
     checkpoint(cancel)?;
-    let mut tx = Transaction::begin(&roots.data, &roots.models)?;
+    let mut tx = match reservation {
+        Some(tx) => tx,
+        None => Transaction::begin(&roots.data, &roots.models)?,
+    };
     // Contending storage writers fail fast; component IDs may also be held by
     // another profile or a completion callback after its transaction committed.
     let _claim = claim(&selected_ids, cancel, &|| {

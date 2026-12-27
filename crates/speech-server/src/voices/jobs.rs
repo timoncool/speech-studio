@@ -247,9 +247,8 @@ pub fn design(p: &VoicePaths, description: &str, sample: &str, lang: &str, count
         crate::app::ensure_requirements(&p.repo_root, &p.models_root, keys, &|ev| progress(ev))
     })?;
     crate::engines::tts_host::make_room(&p.models_root);
-    let engine = crate::engines::with_prepared(&p.repo_root, &p.models_root, &prepared, || {
-        crate::engines::tts_host::qwen_design(&p.models_root)
-    })?;
+    let binding = crate::engines::Binding::new(&p.repo_root, &p.models_root, prepared);
+    let engine = binding.run(|| crate::engines::tts_host::qwen_design(&p.models_root))?;
     drop_old_designs(&p.voices_dir);
     let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
     let dir = design_dir(&p.voices_dir, &id);
@@ -273,7 +272,7 @@ pub fn design(p: &VoicePaths, description: &str, sample: &str, lang: &str, count
             fresh_seed: u64::from_str_radix(&id, 16).unwrap_or(0).wrapping_add(k as u64),
             live: None,
         };
-        let s = crate::engines::tts_host::synth(&engine, &req)?;
+        let s = binding.run(|| crate::engines::tts_host::synth(&engine, &req))?;
         let file = dir.join(format!("{k}.wav"));
         crate::audio::wavio::write_mono_f32(&file, &s.samples, s.sr as u32)?;
         out.push(json!({ "k": k, "seconds": s.samples.len() as f64 / s.sr.max(1) as f64, "seed": s.seed }));

@@ -1,6 +1,7 @@
 use super::*;
 pub(crate) use requirements::Plan as SynthesisPlan;
 use requirements::{Plan, State};
+use speech_setup::TransferPlan;
 use std::cell::Cell;
 use std::path::PathBuf;
 
@@ -19,7 +20,7 @@ fn same_target(old: &Plan, new: &Plan) -> bool {
 pub(in crate::app) struct Prepared {
     data: PathBuf,
     models: PathBuf,
-    pub(in crate::app) transfer: setup::TransferPlan,
+    pub(in crate::app) transfer: TransferPlan,
     choices: Vec<(&'static str, String)>,
     before: Value,
     modes: Vec<Plan>,
@@ -38,17 +39,44 @@ fn modes(data: &Path, models: &Path, all: &[Component], keys: &[String]) -> Resu
 }
 
 impl Plan {
-    pub(crate) fn capture_files(&mut self, data: &Path, models: &Path) -> Result<(), DlError> {
+    pub(crate) fn targets(data: &Path, models: &Path, keys: &[String]) -> Result<Vec<Self>, String> {
+        if keys.is_empty() { return Ok(Vec::new()); }
+        check_selection(models, keys)?;
+        modes(data, models, &manifest(), keys).map_err(|e| e.detail)
+    }
+
+    pub(crate) fn ensure_matching(data: &Path, models: &Path, keys: &[String], expected: &[Self],
+        progress: &ProgressCb) -> Result<Vec<Self>, String> {
+        ensure_selected(data, models, keys, Some(expected), progress)
+    }
+
+    pub(crate) fn preview(data: &Path, models: &Path, key: String) -> Result<Self, String> {
+        ready_plans(data, models, &[key], manifest()).map_err(|(_, e)| e)?
+            .pop().ok_or_else(|| changed().detail)
+    }
+
+    fn server_identity(&self) -> Result<Option<speech_setup::FileIdentity>, DlError> {
+        self.external_server.as_ref().map(|path| {
+            std::fs::File::open(path).and_then(|file| speech_setup::opened_identity(&file))
+                .map_err(|_| DlError::new("requirement_blocked", "external_server_missing"))
+        }).transpose()
+    }
+
+    pub(crate) fn capture_files(&mut self, transfer: &TransferPlan) -> Result<(), DlError> {
+        self.external_identity = self.server_identity()?;
         self.verified.clear();
         for part in &self.parts {
-            if let (Some(path), Some((_, setup::Extract::None))) = (part.dest_rel, part.pin) {
-                self.verified.push((path, setup::file_identity(data, models, path)?));
+            if let Some(path) = part.dest_rel {
+                self.verified.extend(transfer.identities(path)?);
             }
         }
         Ok(())
     }
 
-    fn check_files(&self, data: &Path, models: &Path) -> Result<(), DlError> {
+    pub(super) fn check_files(&self, data: &Path, models: &Path) -> Result<(), DlError> {
+        if self.server_identity()? != self.external_identity {
+            return Err(changed());
+        }
         for (path, identity) in &self.verified {
             if setup::file_identity(data, models, path)? != *identity {
                 return Err(changed());
@@ -68,7 +96,7 @@ impl Prepared {
     }
 
     pub(super) fn from_components(data: &Path, models: &Path, all: Vec<Component>, ids: &[String], activate: bool) -> Result<Self, DlError> {
-        let transfer = setup::TransferPlan::full(data, models, all, ids)?;
+        let transfer = TransferPlan::full(data, models, all, ids)?;
         let mut choices = Vec::new();
         if activate {
             for c in transfer.components().iter().filter(|c| transfer.ids().iter().any(|id| id == c.id)) {
@@ -91,7 +119,7 @@ impl Prepared {
         let modes = modes(data, models, &all, keys)?;
         let addresses: Vec<_> = modes.iter().flat_map(|p| &p.parts)
             .filter_map(|part| part.dest_rel.map(|path| (part.component_id, path))).collect();
-        let transfer = setup::TransferPlan::addressed(data, models, all, &addresses)?;
+        let transfer = TransferPlan::addressed(data, models, all, &addresses)?;
         Ok(Self { data: data.into(), models: models.into(), transfer, choices: Vec::new(), before, modes })
     }
 
@@ -145,24 +173,25 @@ impl Prepared {
         Ok(())
     }
 
+    fn intact(&self, plans: &mut [Plan], cancel: &dyn Fn() -> bool) -> Result<bool, DlError> {
+        for plan in plans.iter_mut() {
+            plan.capture_files(&self.transfer)?;
+        }
+        if !self.transfer.intact(cancel)? {
+            return Ok(false);
+        }
+        for plan in plans {
+            plan.check_files(&self.data, &self.models)?;
+        }
+        Ok(true)
+    }
+
     pub(super) fn ensure_modes(&self, cancel: &dyn Fn() -> bool, progress: &ProgressCb) -> Result<Vec<Plan>, DlError> {
         let mut verified = self.modes.clone();
-        let intact = |plans: &mut [Plan]| -> Result<bool, DlError> {
-            for plan in plans.iter_mut() {
-                plan.capture_files(&self.data, &self.models)?;
-            }
-            if !self.transfer.intact(cancel)? {
-                return Ok(false);
-            }
-            for plan in plans {
-                plan.check_files(&self.data, &self.models)?;
-            }
-            Ok(true)
-        };
-        if !verified.iter().all(|p| p.state == State::Ready) || !intact(&mut verified)? {
+        if !verified.iter().all(|p| p.state == State::Ready) || !self.intact(&mut verified, cancel)? {
             progress(json!({ "stage": "download", "msg": t!("setup-fetching-missing") }));
             self.run(cancel, progress)?;
-            if !intact(&mut verified)? {
+            if !self.intact(&mut verified, cancel)? {
                 return Err(changed());
             }
         }
@@ -216,10 +245,31 @@ fn check_selection(models: &Path, keys: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn ready_plans(data: &Path, models: &Path, keys: &[String], all: Vec<Component>)
+    -> Result<Vec<Plan>, (&'static str, String)> {
+    check_selection(models, keys).map_err(|e| ("model_missing", e))?;
+    let prepared = Prepared::from_modes(data, models, all, keys).map_err(|e| {
+        let code = if e.detail.ends_with("backend_unavailable") { "no_device" } else { "model_missing" };
+        (code, e.detail)
+    })?;
+    let mut plans = prepared.modes.clone();
+    check_plans(&plans, Readiness::Ready)?;
+    let ctl = jobs::current();
+    let cancel = || ctl.as_ref().is_some_and(|c| c.is_cancelled());
+    if !prepared.intact(&mut plans, &cancel).map_err(|e| ("model_missing", e.detail))? {
+        return Err(("model_missing", t!("render-model-changed")));
+    }
+    prepared.selection().map_err(|e| ("model_missing", e.detail))?;
+    Ok(plans)
+}
+
 pub(crate) fn check_requirements(
     data: &Path, models: &Path, keys: &[String], readiness: Readiness<'_>,
 ) -> Result<(), (&'static str, String)> {
     if keys.is_empty() { return Ok(()); }
+    if matches!(readiness, Readiness::Ready) {
+        return ready_plans(data, models, keys, manifest()).map(|_| ());
+    }
     check_selection(models, keys).map_err(|e| ("model_missing", e))?;
     let plans = modes(data, models, &manifest(), keys).map_err(|e| {
         let code = if e.detail.ends_with("backend_unavailable") { "no_device" } else { "model_missing" };
@@ -252,11 +302,21 @@ pub(super) fn check_plans(plans: &[Plan], readiness: Readiness<'_>) -> Result<()
 }
 
 pub(crate) fn ensure_requirements(data: &Path, models: &Path, keys: &[String], progress: &ProgressCb) -> Result<Vec<Plan>, String> {
+    ensure_selected(data, models, keys, None, progress)
+}
+
+fn ensure_selected(data: &Path, models: &Path, keys: &[String], expected: Option<&[Plan]>,
+    progress: &ProgressCb) -> Result<Vec<Plan>, String> {
     jobs::check_cancelled()?;
     if keys.is_empty() { return Ok(Vec::new()); }
     let _permit = crate::model_storage::writer(data).map_err(|e| e.detail)?;
     let prepared = Prepared::requirements(data, models, keys).map_err(|e| e.detail)?;
     check_selection(models, keys)?;
+    if let Some(submitted) = expected {
+        if prepared.modes.iter().any(|plan| !submitted.iter().any(|old| same_target(old, plan))) {
+            return Err(changed().detail);
+        }
+    }
     let ctl = jobs::current();
     let cancel = || ctl.as_ref().is_some_and(|c| c.is_cancelled());
     let verified = prepared.ensure_modes(&cancel, progress).map_err(|e| {

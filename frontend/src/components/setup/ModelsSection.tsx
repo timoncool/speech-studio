@@ -243,10 +243,12 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
     return () => { active = false; };
   }, [orTtsModel]);
   const setupErr = (e: unknown) => setErr(e instanceof SetupError ? `${errText(e.code)} · ${e.detail}` : e instanceof Error ? e.message : String(e));
-  const [asking, setAsking] = useState<string[] | null>(null);
+  const [asking, setAsking] = useState<{ ids: string[]; pick: string } | null>(null);
   const starting = useRef(false);
   const [pending, setPending] = useState(false);
-  const dl = (ids: string[]) => { if (!downloading && !starting.current) setAsking(ids); };
+  const dl = (ids: string[]) => {
+    if (!downloading && !starting.current) setAsking({ ids, pick: qwenPick });
+  };
   useEffect(() => {
     if (downloading) setAsking(null);
   }, [downloading]);
@@ -271,8 +273,9 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   };
   const confirmDownload = () => {
     if (!asking || !status) return null;
-    const comps = asking.map((id) => status.components.find((c) => c.id === id)).filter((c): c is SetupComponent => !!c);
-    if (comps.length !== asking.length || (statusErr !== null && asking.includes("voxcpm2"))) {
+    const stale = asking.pick !== qwenPick && asking.ids.some(id => id.startsWith("qwen3-tts"));
+    const comps = asking.ids.map((id) => status.components.find((c) => c.id === id)).filter((c): c is SetupComponent => !!c);
+    if (stale || comps.length !== asking.ids.length || (statusErr !== null && asking.ids.includes("voxcpm2"))) {
       setAsking(null);
       return null;
     }
@@ -286,7 +289,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
       vram ? t("settings.dlVram", { vram: fmtBytes(vram) }) : "",
     ].filter(Boolean).join(" ");
     return <ConfirmDialog title={t("settings.dlTitle", { name: comps.map((c) => c.name).join(", ") })} message={message} confirmLabel={t("setup.downloadOne")}
-      disabled={!fits} onConfirm={() => startDownload(asking)} onCancel={() => setAsking(null)} />;
+      disabled={!fits} onConfirm={() => startDownload(asking.ids)} onCancel={() => setAsking(null)} />;
   };
   const pause = () => { api.setupCancel().then(() => refreshStatus()).catch(setupErr); };
   useChanged(SETTINGS_CHANGED, () => { loadCap(); refreshStatus().catch(setupErr); });

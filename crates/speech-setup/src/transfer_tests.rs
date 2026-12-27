@@ -492,7 +492,7 @@ fn addressed_snapshot_publishes_only_requested_pins_and_rolls_back_selection() {
     let calls = Cell::new(0);
     for round in 0..4 {
         plan.check_space().unwrap();
-        let result = installation::execute(&roots,
+        let result = installation::execute(&roots, None,
             #[cfg(all(windows, target_arch = "x86_64"))]
             data.as_path(),
             plan.components(), plan.ids(), &addresses, &|| round == 1 && !lock.try_lock().is_ok(), &|_| {},
@@ -591,6 +591,56 @@ fn addressed_archive_requires_its_marker_and_never_owns_selection() {
     assert!(fetch_plan(&plan, &|| false, &|_| {}, || Ok((None, ())), || Ok(()), |_| ()).is_err());
     assert!(!models.join("test/other.dll").exists());
     assert_eq!(fs::read(models.join("active.json")).unwrap(), b"old");
+}
+
+#[test]
+fn admission_reservation_moves_with_the_worker_without_relocking() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("profile");
+    let models = tmp.path().join("library");
+    let pin = spec("models/test/installed.gguf", b"abc", Extract::None);
+    write(&models.join("test/installed.gguf"), b"abc");
+    let plan = TransferPlan::full(&data, &models,
+        vec![component("reserved-test", vec![pin], &[])], &["reserved-test".into()]).unwrap();
+    plan.reserve().unwrap();
+    let other = tmp.path().join("other");
+    let competing = || try_claim_storage(&other, &models);
+    assert!(competing().is_err());
+    plan.check_space().unwrap();
+    assert!(competing().is_err());
+    std::thread::spawn(move || {
+        fetch_plan(&plan, &|| false, &|_| {}, || Ok((None, ())), || Ok(()), |_| ()).unwrap();
+    }).join().unwrap();
+    drop(competing().unwrap());
+}
+
+#[test]
+fn archived_residents_track_members_in_their_actual_roots() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let models = tmp.path().join("external/models");
+    let roots = Roots::new(&data, &models);
+    for (archive, rel) in [
+        ("models/qwen3-tts/_engine.zip", "models/qwen3-tts/qwen.dll"),
+        ("tools/audiocpp/_server.zip", "tools/audiocpp/server.exe"),
+        ("models/higgs-engine/_cublas.whl", "models/higgs-engine/cublas64_13.dll"),
+    ] {
+        let pin = spec(archive, b"pin", Extract::Flat);
+        let target = roots.target(rel);
+        write(&target, b"abc");
+        write(&roots.record(&pin), json!({
+            "archive":archive, "url":pin.url, "sha256":pin.sha256, "files":[{"path":rel,"size":3}]
+        }).to_string().as_bytes());
+        let c = component("resident", vec![pin], &[]);
+        let plan = TransferPlan::addressed(&data, &models, vec![c], &[("resident", archive)]).unwrap();
+        let before = plan.identities(archive).unwrap();
+        assert_eq!(before, plan.identities(archive).unwrap());
+        let replacement = target.with_extension("new");
+        write(&replacement, b"xyz");
+        fs::remove_file(&target).unwrap();
+        fs::rename(replacement, target).unwrap();
+        assert_ne!(before, plan.identities(archive).unwrap());
+    }
 }
 
 #[test]

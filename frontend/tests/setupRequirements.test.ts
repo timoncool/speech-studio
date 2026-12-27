@@ -212,6 +212,16 @@ it.each(["graph", "config", "style"])("requires every Supertonic %s", async role
   expect(mode("supertonic").querySelector("button")).toBeNull();
 });
 
+it("discards a component confirmation when switching Qwen quantization", async () => {
+  await mount();
+  await click([...container.querySelectorAll<HTMLButtonElement>('[data-model="qwen3-tts-design"] button')]
+    .find(button => button.textContent === i18n.t("settings.redownload"))!);
+  expect(confirm()).not.toBeNull();
+  await switchQuant();
+  expect(confirm()).toBeNull();
+  expect(posts).toHaveLength(0);
+});
+
 it("dismisses a stale component confirmation when another download starts", async () => {
   await mount();
   const open = () => click([...container.querySelectorAll<HTMLButtonElement>('[data-model="qwen3-tts-design"] button')]

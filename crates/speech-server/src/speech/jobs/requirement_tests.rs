@@ -1,6 +1,18 @@
 use super::*;
 
 #[test]
+fn supertonic_defers_preview_until_the_data_root_is_known() {
+    let root = tempfile::tempdir().unwrap();
+    let models = root.path().join("separate/models");
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::write(models.join("active.json"), br#"{"tts_backend":"cpu"}"#).unwrap();
+    assert!(tts_host::RenderSnapshot::capture(&models, "supertonic", Some("M1".into())).unwrap().is_none());
+    let error = tts_host::supertonic(&root.path().join("profile"), &models).err().unwrap();
+    assert!(error.contains("graph"), "{error}");
+    assert!(!models.join(".setup-download.json").exists());
+}
+
+#[test]
 fn unbound_preview_checks_the_exact_server_before_reference_work() {
     let root = tempfile::tempdir().unwrap();
     let models = root.path().join("models");
@@ -70,7 +82,10 @@ fn changing_backend_between_takes_and_before_retry_stops_binding() {
     }).unwrap();
     assert!(render_prepared(&p, &keys, &prepared, take).is_err());
     assert_eq!(calls.get(), 1);
-    take().unwrap(); // The second build is ready outside the pinned series.
+    // The fixture supplies sparse stand-ins, not valid hashes for an unbound preview.
+    let next = crate::engines::ready_binding_fixture(root.path(), "qwen-base:Q4_K_M", "vulkan");
+    crate::engines::with_prepared(root.path(), &p.models_root, &next, take).unwrap();
+    assert_eq!(calls.get(), 2);
 }
 
 #[test]
@@ -156,6 +171,16 @@ fn selected_blocks_share_one_preparation_before_voice_work() {
     for quant in ["Q4_K_M", "Q8_0"] {
         std::fs::write(p.models_root.join("active.json"), json!({"tts_backend":"cpu","qwen_tts_quant":quant}).to_string()).unwrap();
         let expected = [format!("qwen-base:{quant}"), format!("qwen-base-ru:{quant}"), format!("qwen-custom:{quant}"), "supertonic".into()];
+        let targets = synthesis_targets(&p, &project, &blocks).unwrap();
+        assert_eq!(targets.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(), expected);
+        let other = if quant == "Q4_K_M" { "Q8_0" } else { "Q4_K_M" };
+        crate::engines::models::set_selection(&p.models_root, "qwen_tts_quant", other).unwrap();
+        let changed = prepare_modes(&p, &project, &blocks, |keys| {
+            crate::app::SynthesisPlan::ensure_matching(&p.repo_root, &p.models_root, keys, &targets,
+                &|_| panic!("must not start a replacement transfer"))
+        }).unwrap_err();
+        assert!(changed.contains("selection changed"), "{changed}");
+        crate::engines::models::set_selection(&p.models_root, "qwen_tts_quant", quant).unwrap();
         assert_eq!(mode_keys(&p, &project, &blocks[2..3]), [expected[2].clone()]);
         let result = prepare_modes(&p, &project, &blocks, |keys| {
             assert_eq!(keys, expected);
