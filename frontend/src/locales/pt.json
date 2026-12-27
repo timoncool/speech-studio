@@ -730,6 +730,7 @@
     },
     "busy": "O projeto está ocupado: {{kind}} em andamento",
     "waitingFor": "Aguardando {{kind}} deste projeto terminar",
+    "cancelFailed": "Não foi possível cancelar a tarefa {{id}}: {{error}}",
     "cancelledKind": "{{kind}}: cancelado"
   },
   "url": {

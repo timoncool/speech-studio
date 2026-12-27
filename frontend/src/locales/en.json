@@ -730,6 +730,7 @@
     },
     "busy": "The project is busy: {{kind}} is in progress",
     "waitingFor": "Waiting for {{kind}} on this project to finish",
+    "cancelFailed": "Could not cancel job {{id}}: {{error}}",
     "cancelledKind": "{{kind}}: cancelled"
   },
   "url": {
