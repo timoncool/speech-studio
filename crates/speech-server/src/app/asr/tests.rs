@@ -1,5 +1,197 @@
 use super::*;
 
+fn reference_catalog<'a>(repo: &'a Path, root: &'a Path) -> ReferenceCatalog<'a> {
+    ReferenceCatalog {
+        repo, root, label: AsrChoice::describe,
+        installed: &|_, _, _| true,
+        resolve: |repo, root, selection| {
+            if selection["asr_engine"] != "whisper" {
+                return models::resolve_asr_choice(repo, root, selection);
+            }
+            if !root.join(crate::engines::acpp::CRISPERWHISPER_DIR).join("model.safetensors").is_file() {
+                return models::resolve_asr_choice(repo, root, &json!({"asr_engine":"parakeet","asr":"int8"}));
+            }
+            AsrChoice::CrisperWhisper {
+                repo_root: repo.into(), models_root: root.into(), choice: "cpu", build: crate::engines::tcpp_asr::Build::Cpu,
+            }
+        },
+    }
+}
+
+#[test]
+fn reference_ids_are_strict_and_the_resolver_cannot_substitute() {
+    assert_eq!(parse_reference_asr(None), Ok(None));
+    assert_eq!(parse_reference_asr(Some(&json!("auto"))), Ok(None));
+    for bad in [json!(null), json!(1), json!({}), json!(""), json!(" Auto"), json!("whisper"),
+        json!("gigaam"), json!("parakeet"), json!("../nemotron"), json!("nemotron ")] {
+        assert!(parse_reference_asr(Some(&bad)).is_err());
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path();
+    let root = selection(repo, json!({"asr_backend":"cpu","asr":"ultra-int8","asr_engine":"parakeet","secret":"private"}));
+    let before = std::fs::read(root.join("active.json")).unwrap();
+    let whisper = root.join(crate::engines::acpp::CRISPERWHISPER_DIR).join("model.safetensors");
+    let catalog = reference_catalog(repo, &root);
+    assert!(catalog.choices("ru", Some("crisperwhisper-turbo")).is_empty());
+    std::fs::create_dir_all(whisper.parent().unwrap()).unwrap();
+    std::fs::write(&whisper, [0]).unwrap();
+    for id in ["nemotron","parakeet-v3","parakeet-ultra","crisperwhisper-turbo","gigaam-v4","gigaam-multilingual"] {
+        let request = parse_reference_asr(Some(&json!(id))).unwrap();
+        let (_, receipt) = reference_with(&catalog, "RU_ru", "A", request.as_deref(), || unreachable!(),
+            |choice, lang| {
+                assert_eq!(reference_id(choice), id);
+                assert_eq!(lang, "ru");
+                Ok(Heard { text:"one".into(), words:vec![] })
+            }).unwrap();
+        assert_eq!(receipt["id"], id);
+        assert_eq!(receipt["language"], "ru");
+        assert!(!receipt["label"].as_str().unwrap().is_empty());
+    }
+    assert_eq!(reference_id(&catalog.choices("ru", None)[0]), "parakeet-ultra");
+    let exe = repo.join("server");
+    let library = repo.join("library");
+    std::fs::write(&exe, [0]).unwrap();
+    assert!(server_ready(&exe, true, || panic!("external server uses its own libraries")));
+    let installed = |_: &Path, _: &Path, spec: &AsrChoice| {
+        reference_id(spec) == "crisperwhisper-turbo" && server_ready(&exe, false, || library.is_file())
+    };
+    let catalog = ReferenceCatalog { installed: &installed, ..catalog };
+    assert_eq!(catalog.options("zh")["models"], json!([]));
+    std::fs::write(&library, [0]).unwrap();
+    let options = catalog.options("zh-CN");
+    assert_eq!(options["language"], "zh");
+    assert_eq!(options["preferred"], "crisperwhisper-turbo");
+    assert_eq!(options["models"].as_array().unwrap().len(), 1);
+    assert_eq!(options["models"][0]["id"], "crisperwhisper-turbo");
+    assert!(!options.to_string().contains("private"));
+    std::fs::remove_file(&library).unwrap();
+    assert_eq!(catalog.options("zh")["models"], json!([]));
+    std::fs::write(&library, [0]).unwrap();
+    std::fs::remove_file(&exe).unwrap();
+    assert!(!server_ready(&exe, true, || true));
+    assert_eq!(catalog.options("zh")["models"], json!([]));
+    std::fs::write(&exe, [0]).unwrap();
+    std::fs::remove_file(&whisper).unwrap();
+    assert!(catalog.choices("ru", Some("crisperwhisper-turbo")).is_empty());
+    assert_eq!(reference_asr_options(repo, &root, "auto").unwrap(), json!({"language":null,"preferred":null,"models":[]}));
+    assert_eq!(std::fs::read(root.join("active.json")).unwrap(), before);
+}
+
+#[test]
+fn reference_options_and_execution_require_complete_server_components() {
+    use crate::setup::{Component, Delivery, Extract, FileSpec, Marker, Requirement};
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path();
+    let root = selection(repo, json!({"asr_backend":"cpu","asr_engine":"nemotron"}));
+    let whisper = root.join(crate::engines::acpp::CRISPERWHISPER_DIR);
+    let tools = repo.join("tools");
+    std::fs::create_dir_all(&whisper).unwrap();
+    std::fs::create_dir_all(&tools).unwrap();
+    let weights = whisper.join("model.safetensors");
+    let config = whisper.join("config.json");
+    let gguf = tools.join("test.gguf");
+    let exe = tools.join("server");
+    let component = |id: &'static str, markers: &'static [Marker], files: &'static [FileSpec]| Component {
+        id, name: id.into(), purpose: String::new(), requirement: Requirement::Optional,
+        delivery: Delivery::Download, size: 0, files, markers, external_url: None,
+    };
+    let manifest = [
+        component("asr-gguf-nemotron", &[Marker { rel: "tools/test.gguf", expect: 4 }], &[]),
+        component("audiocpp-cpu", &[Marker { rel: "tools/server", expect: 3 }], &[]),
+        component("crisperwhisper-turbo", &[], &[
+            FileSpec { url: "", dest_rel: "models/crisperwhisper2-turbo/model.safetensors", size: 5, sha256: "", extract: Extract::None },
+            FileSpec { url: "", dest_rel: "models/crisperwhisper2-turbo/config.json", size: 2, sha256: "", extract: Extract::None },
+        ]),
+    ];
+    let installed = |_: &Path, _: &Path, spec: &AsrChoice| {
+        server_weights_ready(repo, &manifest, spec, Some(&whisper))
+            && server_ready(&exe, false, || component_ready(repo, &manifest, "audiocpp-cpu"))
+    };
+    let catalog = ReferenceCatalog { installed: &installed, ..reference_catalog(repo, &root) };
+    std::fs::write(&exe, [0; 3]).unwrap();
+    std::fs::write(&gguf, [0]).unwrap();
+    std::fs::write(&weights, [0; 5]).unwrap();
+    assert_eq!(catalog.options("zh")["models"], json!([]));
+    std::fs::write(&config, b"{}").unwrap();
+    assert_eq!(catalog.options("zh")["preferred"], "crisperwhisper-turbo");
+    assert!(reference_with(&catalog, "zh", "A", Some("nemotron"), || unreachable!(), |_, _| unreachable!()).is_err());
+    let (_, receipt) = reference_with(&catalog, "zh", "A", None, || unreachable!(), |spec, _| {
+        assert_eq!(reference_id(spec), "crisperwhisper-turbo");
+        Ok(Heard { text: "text".into(), words: vec![] })
+    }).unwrap();
+    assert_eq!(receipt["id"], "crisperwhisper-turbo");
+    std::fs::write(&gguf, [0; 4]).unwrap();
+    assert_eq!(catalog.options("zh")["preferred"], "nemotron");
+    std::fs::write(&exe, [0]).unwrap();
+    assert_eq!(catalog.options("zh")["models"], json!([]));
+    assert!(reference_with(&catalog, "zh", "A", None, || unreachable!(), |_, _| unreachable!()).is_err());
+    assert!(server_ready(&exe, true, || unreachable!()));
+    std::fs::write(&weights, [0]).unwrap();
+    let spec = (catalog.resolve)(repo, &root, &json!({"asr_engine":"whisper"}));
+    assert!(!server_weights_ready(repo, &manifest, &spec, Some(&whisper)));
+}
+
+#[test]
+fn chinese_reference_prefers_the_current_compatible_model_or_the_first_available() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path();
+    let root = repo.join("models");
+    let whisper = root.join(crate::engines::acpp::CRISPERWHISPER_DIR).join("model.safetensors");
+    std::fs::create_dir_all(whisper.parent().unwrap()).unwrap();
+    std::fs::write(whisper, [0]).unwrap();
+    let catalog = ReferenceCatalog {
+        installed: &|_, _, spec| matches!(reference_id(spec), "nemotron" | "crisperwhisper-turbo"),
+        ..reference_catalog(repo, &root)
+    };
+    for (engine, variant, preferred, other) in [
+        ("parakeet", "ultra-int8", "nemotron", "crisperwhisper-turbo"),
+        ("whisper", "", "crisperwhisper-turbo", "nemotron"),
+    ] {
+        selection(repo, json!({"asr_backend":"cpu","asr_engine":engine,"asr":variant}));
+        let options = catalog.options("zh-CN");
+        assert_eq!(options["preferred"], preferred);
+        assert_eq!(options["models"].as_array().unwrap().len(), 2);
+        assert_eq!(options["models"][0]["id"], preferred);
+        assert_eq!(options["models"][1]["id"], other);
+        assert_eq!(catalog.options("ZH_cn"), options);
+        let (_, receipt) = reference_with(&catalog, "zh-CN", "A", None, || unreachable!(), |choice, lang| {
+            assert_eq!((reference_id(choice), lang), (preferred, "zh"));
+            Ok(Heard { text: "你好".into(), words: vec![] })
+        }).unwrap();
+        assert_eq!(receipt["id"], preferred);
+    }
+}
+
+#[test]
+fn reference_detection_requires_a_clear_first_language_even_if_only_second_is_supported() {
+    let scores = |a, b| vec![("zh".to_string(), a), ("ru".to_string(), b)];
+    assert_eq!(confident_language(&scores(0.65, 0.4)).unwrap(), "zh");
+    for bad in [vec![], vec![("ru".into(), 1.0)], scores(0.649, 0.1), scores(0.65, 0.401),
+        scores(f32::NAN, 0.0), scores(1.1, 0.0), scores(0.8, -0.1), scores(0.1, 0.9),
+        vec![("ru".into(), 0.8), ("ru".into(), 0.2)], vec![("??".into(), 0.8), ("ru".into(), 0.2)]] {
+        assert!(confident_language(&bad).is_err());
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = selection(tmp.path(), json!({"asr_backend":"cpu"}));
+    let catalog = reference_catalog(tmp.path(), &root);
+    let russian = ReferenceCatalog { installed: &|_, _, c| reference_id(c) == "gigaam-v4", ..reference_catalog(tmp.path(), &root) };
+    assert!(reference_with(&russian, "", "A", None, || Ok(scores(0.8, 0.2)), |_,_| unreachable!()).is_err());
+    let checks = std::cell::Cell::new(0);
+    let disappearing = ReferenceCatalog {
+        installed: &|_, _, _| checks.replace(checks.get()+1) == 0, ..reference_catalog(tmp.path(), &root)
+    };
+    assert!(reference_with(&disappearing, "ru", "A", Some("gigaam-v4"), || unreachable!(), |_,_| unreachable!()).is_err());
+    assert_eq!(checks.get(), 2);
+    for reason in [crate::jobs::CANCELLED, "failure"] {
+        let result = reference_with(&catalog, "auto", "A", None, || Ok(vec![("ru".into(), 0.9), ("zh".into(), 0.1)]),
+            |choice, lang| {
+                assert_eq!((reference_id(choice), lang), ("parakeet-v3", "ru"));
+                Err(reason.into())
+            });
+        assert!(matches!(result, Err(e) if e == reason));
+    }
+}
+
 fn selection(root: &Path, value: serde_json::Value) -> std::path::PathBuf {
     let models = root.join("models");
     std::fs::create_dir_all(&models).unwrap();

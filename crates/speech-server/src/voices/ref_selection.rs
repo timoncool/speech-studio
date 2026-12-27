@@ -1,9 +1,10 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use super::jobs::VoicePaths;
+use super::jobs::{ReferenceAsr, VoicePaths};
 use super::library::{self as lib, Reference};
+use super::read_lock;
 use super::ref_pick::{bounded_candidates, join_reference_words, whole_words_in, Candidate, Word};
 use crate::audio::{media, wavio};
 
@@ -16,15 +17,61 @@ pub(super) fn convert(audio: &Path, wav: &Path) -> Result<u32, String> {
 
 struct Selection {
     reference: Reference,
+    target_revision: String,
     duration: f64,
     max_len: f64,
     output_rate: u32,
     candidates: Vec<Candidate>,
 }
 
-fn usable_audio(samples: &[f32]) -> bool {
+fn has_signal(samples: &[f32]) -> bool {
     samples.iter().any(|x| x.abs() > 1e-4)
-        && samples.iter().filter(|x| x.abs() >= 0.995).count() * 1000 < samples.len()
+}
+
+fn usable_audio(samples: &[f32]) -> bool {
+    has_signal(samples) && samples.iter().filter(|x| x.abs() >= 0.995).count() * 1000 < samples.len()
+}
+
+// The ranker rounds boundaries to milliseconds. A window passes the clipping
+// limit iff its end prefix exceeds its start prefix (length - 1000 * clipped).
+// Keep the minimum eligible start in linear time, excluding silent windows.
+fn possible_window(samples: &[f32], output_rate: u32, max_len: f64) -> bool {
+    const MS: usize = 16; // analysis audio is 16 kHz
+    let min_len = (max_len * 0.4).min(5.0);
+    let min = (((min_len - 0.5 / output_rate as f64) * 1000.0).ceil() as usize).max(1);
+    let max = ((max_len * 1000.0).ceil() as usize).min(samples.len() / MS);
+    if min > max {
+        return false;
+    }
+    let score = |block: &[f32]| MS as i64 - 1000 * block.iter().filter(|x| x.abs() >= 0.995).count() as i64;
+    let mut starts = std::collections::VecDeque::<(usize, i64)>::new();
+    let (mut start, mut last_signal) = (0, 0);
+    let (mut before, mut through) = (0, 0);
+    for (i, block) in samples.chunks_exact(MS).enumerate() {
+        let end = i + 1;
+        through += score(block);
+        if has_signal(block) {
+            last_signal = end;
+        }
+        let earliest = end.saturating_sub(max);
+        while starts.front().is_some_and(|&(pos, _)| pos < earliest) {
+            starts.pop_front();
+        }
+        while start + min <= end && start < last_signal {
+            if start >= earliest {
+                while starts.back().is_some_and(|&(_, value)| value >= before) {
+                    starts.pop_back();
+                }
+                starts.push_back((start, before));
+            }
+            before += score(&samples[start * MS..(start + 1) * MS]);
+            start += 1;
+        }
+        if starts.front().is_some_and(|&(_, value)| through > value) {
+            return true;
+        }
+    }
+    false
 }
 
 // FFmpeg seeks to -ss and trims for (-to - -ss). Round the two millisecond
@@ -81,6 +128,18 @@ enum Preparation {
     Ready(Selection),
 }
 
+fn reference_limit(p: &VoicePaths) -> f64 {
+    let config = crate::engines::models::load_selection(&p.models_root);
+    config.get("higgs_ref_secs").and_then(Value::as_str).and_then(|v| v.parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v > 0.0).unwrap_or(12.0)
+}
+
+fn decode_error(error: &str) -> bool {
+    error.contains("Invalid data found when processing input")
+        || error.contains("does not contain any stream")
+        || error.contains("Error while decoding stream")
+}
+
 fn prepare(
     p: &VoicePaths, name: &str, source: &str, expected: Option<&str>, convert: Convert,
 ) -> Result<Preparation, String> {
@@ -88,18 +147,14 @@ fn prepare(
     let Some(reference) = Reference::capture(dir, name, source == "original", expected)? else {
         return Ok(Preparation::Missing);
     };
-    let config = crate::engines::models::load_selection(&p.models_root);
-    let max_len = config.get("higgs_ref_secs").and_then(Value::as_str).and_then(|v| v.parse::<f64>().ok())
-        .filter(|v| v.is_finite() && *v > 0.0).unwrap_or(12.0);
+    let max_len = reference_limit(p);
     let work = tempfile::tempdir_in(dir.join(lib::WORK)).map_err(|e| e.to_string())?;
     let wav = work.path().join("ref-16k.wav");
     let output_rate = match convert(&reference.audio, &wav) {
         Ok(rate) => rate,
         // media returns localized strings with FFmpeg's original stderr tail.
-        Err(error) if error.contains("Invalid data found when processing input")
-            || error.contains("does not contain any stream")
-            || error.contains("Error while decoding stream") => {
-            let _guard = lib::lock(dir, name)?;
+        Err(error) if decode_error(&error) => {
+            let _guard = read_lock(dir, name)?;
             reference.verify(dir, name)?;
             return Ok(Preparation::Undecodable(error));
         }
@@ -111,9 +166,13 @@ fn prepare(
     }
     let duration = samples.len() as f64 / sr as f64;
     let candidates = windows(&reference.words, &samples, sr, output_rate, max_len);
-    let _guard = lib::lock(dir, name)?;
-    reference.verify(dir, name)?;
-    Ok(Preparation::Ready(Selection { reference, duration, max_len, output_rate, candidates }))
+    let versions = Versions::capture(dir, name, source).map_err(|_| lib::CHANGED)?;
+    if versions.revision(name, source)? != reference.revision {
+        return Err(lib::CHANGED.into());
+    }
+    Ok(Preparation::Ready(Selection {
+        reference, target_revision: versions.current, duration, max_len, output_rate, candidates,
+    }))
 }
 
 pub(super) fn select(p: &VoicePaths, name: &str, source: &str) -> Result<Value, String> {
@@ -141,6 +200,7 @@ fn select_with(p: &VoicePaths, name: &str, source: &str, convert: Convert) -> Re
         };
         let response = json!({
             "name": name, "source": actual, "revision": selection.reference.revision,
+            "target_revision": selection.target_revision,
             "audio_revision": lib::audio_revision(&selection.reference.audio)?,
             "duration": selection.duration, "max_len": selection.max_len, "candidates": selection.candidates,
         });
@@ -150,6 +210,249 @@ fn select_with(p: &VoicePaths, name: &str, source: &str, convert: Convert) -> Re
         empty = Some(response);
     }
     empty.ok_or_else(|| decode_error.unwrap_or_else(|| t!("voice-no-words", name = name.to_string())))
+}
+
+// Match transaction::check_slots for read-only callers that cannot take a
+// full Snapshot. A missing timings file is different from an unusable one.
+pub(super) fn reference_words(dir: &Path, name: &str) -> Result<Option<Vec<Word>>, String> {
+    for ext in lib::AUDIO_EXTS.into_iter().chain(["words"]) {
+        if lib::audio_path(dir, &format!("{name}.{ext}")).is_some()
+            || lib::audio_path(dir, &format!("{name}.{}", ext.to_ascii_uppercase())).is_some()
+        {
+            return Err(lib::CHANGED.into());
+        }
+    }
+    if shares_parent_slot(dir, name) {
+        return Err(lib::CHANGED.into());
+    }
+    match std::fs::symlink_metadata(dir.join(format!("{name}.words.json"))) {
+        Ok(meta) if meta.is_file() => lib::read_words(dir, name).map(Some).ok_or_else(|| lib::CHANGED.to_owned()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        _ => Err(lib::CHANGED.into()),
+    }
+}
+
+fn shares_parent_slot(dir: &Path, name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(base, ext)| {
+        (ext.eq_ignore_ascii_case("words") || lib::AUDIO_EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e)))
+            && lib::audio_path(dir, base).is_some()
+    })
+}
+
+fn source_revision(dir: &Path, name: &str) -> Result<String, String> {
+    reference_words(dir, name)?;
+    let revision = lib::voice_revision(dir, name)?;
+    lib::read_card(dir, name)?;
+    Ok(revision)
+}
+
+pub(super) struct Versions {
+    current: String,
+    original: Option<String>,
+}
+
+impl Versions {
+    pub(super) fn capture(dir: &Path, name: &str, source: &str) -> Result<Self, String> {
+        let _guard = read_lock(dir, name)?;
+        Self::capture_locked(dir, name, source)
+    }
+
+    fn capture_locked(dir: &Path, name: &str, source: &str) -> Result<Self, String> {
+        let current = source_revision(dir, name)?;
+        let original = if source != "current" && lib::original_path(dir, name).is_some() {
+            match source_revision(&dir.join(".originals"), name) {
+                Ok(revision) => Some(revision),
+                Err(error) if source == "auto" => {
+                    tracing::warn!("unavailable original for {name}: {error}");
+                    None
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            None
+        };
+        if source == "original" && original.is_none() {
+            return Err(t!("voice-ref-invalid"));
+        }
+        Ok(Self { current, original })
+    }
+
+    pub(super) fn revision(&self, name: &str, source: &str) -> Result<String, String> {
+        let mut digest = blake3::Hasher::new();
+        digest.update(b"voice-reference\0");
+        digest.update(name.as_bytes());
+        digest.update(b"\0");
+        digest.update(source.as_bytes());
+        digest.update(self.current.as_bytes());
+        if source == "original" {
+            digest.update(self.original.as_ref().ok_or(lib::CHANGED)?.as_bytes());
+        }
+        Ok(digest.finalize().to_hex().to_string())
+    }
+
+    fn verify(&self, dir: &Path, name: &str, original: bool) -> Result<(), String> {
+        if source_revision(dir, name).as_ref().ok() != Some(&self.current) {
+            return Err(lib::CHANGED.into());
+        }
+        if original {
+            let expected = self.original.as_ref().ok_or(lib::CHANGED)?;
+            if source_revision(&dir.join(".originals"), name).as_ref().ok() != Some(expected) {
+                return Err(lib::CHANGED.into());
+            }
+        }
+        Ok(())
+    }
+
+    fn freeze_original(&self, dir: &Path, name: &str, to: &Path) -> Result<std::path::PathBuf, String> {
+        let expected = self.original.as_ref().ok_or(lib::CHANGED)?;
+        let originals = dir.join(".originals");
+        let words = reference_words(&originals, name)?;
+        let source = lib::original_path(dir, name).ok_or(lib::CHANGED)?;
+        let audio = to.join(source.file_name().expect("original audio"));
+        let digest = lib::audio_revision(&source)?;
+        std::fs::copy(&source, &audio).map_err(|e| e.to_string())?;
+        lib::write_card(to, name, &lib::read_card(&originals, name)?)?;
+        if let Some(words) = words {
+            lib::write_words(to, name, &words)?;
+        }
+        if lib::audio_revision(&audio)? != digest || lib::voice_revision(&originals, name)? != *expected {
+            return Err(lib::CHANGED.into());
+        }
+        Ok(audio)
+    }
+}
+
+pub(crate) struct SelectionPlan {
+    versions: Versions,
+    source: &'static str,
+    revision: String,
+    audio_revision: String,
+    duration: f64,
+    output_rate: u32,
+    candidates: Vec<Candidate>,
+    words: Vec<Word>,
+}
+
+pub(super) fn analyze(
+    p: &VoicePaths, name: &str, source: &str, versions: Versions, request: Option<Option<&str>>,
+    convert: Convert, recognize: ReferenceAsr,
+) -> Result<(Value, SelectionPlan), String> {
+    let dir = &p.voices_dir;
+    crate::jobs::check_cancelled()?;
+    let (language, mut saved_original, untimed_current) = {
+        let _guard = read_lock(dir, name)?;
+        versions.verify(dir, name, source == "original")?;
+        let language = crate::app::recognition::reference_language(&lib::read_card(dir, name)?.lang);
+        let saved_original = source == "auto" && versions.original.is_some() && request.is_none()
+            && lib::read_words(&dir.join(".originals"), name).is_some_and(|words| !words.is_empty());
+        let untimed_current = saved_original && !lib::read_words(dir, name).is_some_and(|words| !words.is_empty());
+        (language, saved_original, untimed_current)
+    };
+    let mut recognizer = request.flatten().map(str::to_owned);
+    let max_len = reference_limit(p);
+    let mut can_use_original = source == "auto" && versions.original.is_some();
+    // Reuse the original's timings before running ASR on an untimed current recording,
+    // but only if those timings actually yield a usable window.
+    let mut actual = if source == "original" || untimed_current { "original" } else { "current" };
+    loop {
+        crate::jobs::check_cancelled()?;
+        let original = actual == "original";
+        let probe_original = original && saved_original;
+        let may_switch = can_use_original && !original;
+        let work = tempfile::tempdir_in(dir.join(lib::WORK)).map_err(|e| e.to_string())?;
+        let snapshot;
+        let reader = read_lock(dir, name)?;
+        let audio = if original {
+            let frozen = work.path().join("original");
+            std::fs::create_dir(&frozen).map_err(|e| e.to_string())?;
+            versions.freeze_original(dir, name, &frozen)?
+        } else {
+            snapshot = lib::Snapshot::capture(dir, name, Some(&versions.current))?;
+            snapshot.audio.clone()
+        };
+        drop(reader);
+        let audio_revision = lib::audio_revision(&audio)?;
+        let wav = work.path().join("ref-16k.wav");
+        let output_rate = match convert(&audio, &wav) {
+            Ok(rate) => rate,
+            Err(error) if (probe_original || may_switch) && decode_error(&error) => {
+                actual = if probe_original { "current" } else { "original" };
+                saved_original = false;
+                can_use_original = false;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        let (samples, sr) = wavio::read_mono_f32(&wav)?;
+        if sr != 16_000 || output_rate == 0 || samples.iter().any(|x| !x.is_finite()) {
+            return Err(t!("voice-ref-invalid"));
+        }
+        let duration = samples.len() as f64 / sr as f64;
+        let stored = lib::read_words(audio.parent().expect("frozen reference"), name)
+            .filter(|words| whole_words_in(words, duration, 0.0, duration).is_some());
+        if !original && saved_original {
+            if stored.is_none() {
+                actual = "original";
+                continue;
+            }
+            saved_original = false;
+        }
+        if probe_original && stored.is_none() {
+            // The original could still be recognised if the current recording is unusable.
+            saved_original = false;
+            actual = "current";
+            continue;
+        }
+        let (words, receipt) = match (request, stored) {
+            (None, Some(words)) => (words, None),
+            _ => {
+                if may_switch && !possible_window(&samples, output_rate, max_len) {
+                    actual = "original";
+                    continue;
+                }
+                {
+                    let _guard = read_lock(dir, name)?;
+                    versions.verify(dir, name, original)?;
+                }
+                crate::jobs::check_cancelled()?;
+                let (heard, receipt) = recognize(&p.repo_root, &p.models_root, &audio, &language, name, recognizer.as_deref())?;
+                if heard.words.is_empty() && !may_switch {
+                    return Err(t!("voice-no-words", name = name.to_string()));
+                }
+                (heard.words, Some(receipt))
+            }
+        };
+        crate::jobs::check_cancelled()?;
+        let candidates = windows(&words, &samples, sr, output_rate, max_len);
+        if candidates.is_empty() && probe_original {
+            saved_original = false;
+            can_use_original = false;
+            actual = "current";
+            continue;
+        }
+        if candidates.is_empty() && may_switch {
+            // Switch recordings, never recognizers, even when the first call used Auto.
+            if let Some(actual) = &receipt {
+                let id = actual["id"].as_str().ok_or_else(|| t!("voice-reference-asr-invalid"))?;
+                recognizer = Some(id.to_owned());
+            }
+            actual = "original";
+            continue;
+        }
+        let _guard = read_lock(dir, name)?;
+        versions.verify(dir, name, original)?;
+        crate::jobs::check_cancelled()?;
+        let revision = versions.revision(name, actual)?;
+        let mut result = json!({"name":name,"source":actual,"revision":revision,"audio_revision":audio_revision,
+            "target_revision":versions.current,
+            "duration":duration,"max_len":max_len,"candidates":candidates});
+        if let Some(receipt) = receipt {
+            result["asr"] = receipt;
+        }
+        return Ok((result, SelectionPlan {
+            versions, source: actual, revision, audio_revision, duration, output_rate, candidates, words,
+        }));
+    }
 }
 
 pub(super) struct Choice<'a> {
@@ -172,28 +475,249 @@ pub(super) fn apply(
     };
     let candidate = selection.candidates.iter().find(|c| c.start == choice.start && c.end == choice.end)
         .ok_or_else(invalid)?;
-    let (start, end) = (candidate.start, candidate.end);
-    selection.reference.save(&p.voices_dir, name, choice.keep_as, |audio, dst, words| {
-        cut(audio, dst, start, end)?;
-        let (samples, sr) = wavio::read_mono_f32(dst)?;
-        if sr != selection.output_rate || samples.iter().any(|x| !x.is_finite()) || !usable_audio(&samples) {
-            return Err(invalid());
-        }
-        let span = sample_window(start, end, sr);
-        let duration = samples.len() as f64 / sr as f64;
-        if samples.len() != span.len() || duration > selection.max_len {
-            return Err(invalid());
-        }
-        let offset = span.start as f64 / sr as f64;
-        let inside = whole_words_in(words, selection.duration, offset, span.end as f64 / sr as f64).ok_or_else(invalid)?;
-        if join_reference_words(inside.iter().map(|w| w.word.as_str())) != candidate.text {
-            return Err(invalid());
-        }
-        let shifted = inside.into_iter().map(|w| Word {
-            word: w.word.clone(), start: w.start - offset, end: (w.end - offset).min(duration),
-        }).collect();
-        Ok((shifted, duration))
+    let reference = selection.reference;
+    let cleaned = lib::read_card(reference.audio.parent().expect("frozen reference"), name)?.cleaned;
+    save_candidate(&p.voices_dir, name, choice, candidate, |dst| {
+        let (words, duration) = render_candidate(&reference.audio, dst, &reference.words, candidate,
+            selection.duration, selection.output_rate, selection.max_len, cut)?;
+        drop(reference);
+        Ok((words, duration, cleaned))
     })
+}
+
+impl SelectionPlan {
+    pub(super) fn apply(
+        &self, p: &VoicePaths, name: &str, choice: Choice<'_>, index: usize,
+        cut: impl FnOnce(&Path, &Path, f64, f64) -> Result<(), String>,
+    ) -> Result<Value, String> {
+        let candidate = self.candidates.get(index).ok_or(lib::CHANGED)?;
+        if choice.source != self.source || choice.expected != self.revision
+            || choice.start != candidate.start || choice.end != candidate.end {
+            return Err(lib::CHANGED.into());
+        }
+        let dir = &p.voices_dir;
+        let max_len = reference_limit(p);
+        if candidate.duration > max_len || candidate.end > candidate.start + max_len {
+            return Err(t!("voice-ref-invalid"));
+        }
+        save_candidate(dir, name, choice, candidate, |dst| {
+            let reader = read_lock(dir, name)?;
+            let original_stage;
+            let current_snapshot;
+            let (audio, cleaned) = if self.source == "original" {
+                self.versions.verify(dir, name, true)?;
+                original_stage = tempfile::tempdir_in(dir.join(lib::WORK)).map_err(|e| e.to_string())?;
+                let audio = self.versions.freeze_original(dir, name, original_stage.path())?;
+                (audio, lib::read_card(original_stage.path(), name)?.cleaned)
+            } else {
+                current_snapshot = lib::Snapshot::capture(dir, name, Some(&self.versions.current))?;
+                (current_snapshot.audio.clone(), current_snapshot.card.cleaned)
+            };
+            drop(reader);
+            if lib::audio_revision(&audio)? != self.audio_revision {
+                return Err(lib::CHANGED.into());
+            }
+            let (words, duration) = render_candidate(&audio, dst, &self.words, candidate, self.duration, self.output_rate, max_len, cut)?;
+            Ok((words, duration, cleaned))
+        })
+    }
+}
+
+const CLIP_FILES: &[&str] = &["json", "words.json", "txt", "wav"];
+
+fn stage_clip(
+    stage: &Path, name: &str, card: &mut lib::VoiceCard, candidate: &Candidate, words: &[Word], duration: f64,
+) -> Result<(), String> {
+    card.duration_s = Some(duration);
+    card.lufs = None;
+    card.transcript_auto = true;
+    lib::write_card(stage, name, card)?;
+    lib::write_transcript(stage, name, &candidate.text)?;
+    lib::write_words(stage, name, words)
+}
+
+fn check_empty_slot(dir: &Path, name: &str) -> Result<(), String> {
+    let (occupied, _) = lib::occupied_names(dir)?;
+    if lib::available_name(name, &occupied) != name || shares_parent_slot(dir, name) {
+        return Err(lib::CHANGED.into());
+    }
+    Ok(())
+}
+
+fn staged_files(stage: &Path, dir: &Path, name: &str, extensions: &[&str]) -> Vec<(PathBuf, PathBuf)> {
+    extensions.iter().map(|ext| {
+        let file = format!("{name}.{ext}");
+        (stage.join(&file), dir.join(file))
+    }).collect()
+}
+
+fn bundle_names(audio: &Path) -> Result<Vec<std::ffi::OsString>, String> {
+    let stage = audio.parent().expect("frozen reference");
+    let mut names = std::fs::read_dir(stage).map_err(|e| e.to_string())?
+        .map(|entry| entry.map(|e| e.file_name()).map_err(|e| e.to_string())).collect::<Result<Vec<_>, _>>()?;
+    // Brief listings see a voice as soon as its audio exists, including during rollback.
+    let first = names.iter().position(|file| file.as_os_str() == audio.file_name().expect("voice audio"))
+        .ok_or(lib::CHANGED)?;
+    names.swap(0, first);
+    Ok(names)
+}
+
+pub(super) enum Publication {
+    Trim,
+    Transcript { timed: bool },
+}
+
+// As in library transactions, wait for dependency scans before taking any
+// per-voice locks. The caller revalidates the source after this wait.
+pub(super) fn reference_edit_access(dir: &Path) -> Result<std::fs::File, String> {
+    let path = dir.join(lib::WORK).join(format!("{}.lock", lib::BUNDLE_MOVES));
+    let guard = std::fs::File::options().read(true).write(true).create(true).truncate(false)
+        .open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    guard.lock_shared().map_err(|e| e.to_string())?;
+    Ok(guard)
+}
+
+// Caller holds the live voice lock. Snapshot checks ownership of all sidecars
+// and enumerates the exact pack entries, including alternate transcript names.
+pub(super) fn publish_staged(
+    dir: &Path, stage: &Path, name: &str, expected: &str, change: Publication,
+    check: impl Fn() -> Result<(), String>,
+) -> Result<Value, String> {
+    use std::fs;
+    let live = lib::Snapshot::capture(dir, name, Some(expected))?;
+    let mut previous = bundle_names(&live.audio)?;
+    let extensions: &[&str] = match change {
+        Publication::Trim => CLIP_FILES,
+        Publication::Transcript { timed } => {
+            previous.remove(0);
+            if timed { &["json", "words.json", "txt"] } else { &["json", "txt"] }
+        }
+    };
+    drop(live);
+    let backup = tempfile::tempdir_in(dir.join(lib::WORK)).map_err(|e| e.to_string())?;
+    let originals = dir.join(".originals");
+    let destination = if matches!(change, Publication::Transcript { .. }) {
+        backup.path()
+    } else if lib::original_path(dir, name).is_some() {
+        // Never discard the current recording if restore cannot copy its backup.
+        source_revision(&originals, name)?;
+        backup.path()
+    } else {
+        fs::create_dir_all(&originals).map_err(|e| e.to_string())?;
+        check_empty_slot(&originals, name)?;
+        &originals
+    };
+    let old = previous.iter().map(|file| (dir.join(file), destination.join(file)));
+    let moves = old.chain(staged_files(stage, dir, name, extensions)).collect();
+    publish_moves(dir, name, moves, backup, check)
+}
+
+// Both source and destination locks stay held through versioning and rollback.
+fn publish_moves(
+    dir: &Path, name: &str, moves: Vec<(PathBuf, PathBuf)>, backup: tempfile::TempDir,
+    check: impl Fn() -> Result<(), String>,
+) -> Result<Value, String> {
+    use std::fs;
+    let mut undo = Vec::new();
+    let result = (|| {
+        check()?;
+        for (from, to) in moves {
+            if to.try_exists().map_err(|e| e.to_string())? {
+                return Err(lib::CHANGED.to_string());
+            }
+            fs::rename(&from, &to).map_err(|e| e.to_string())?;
+            undo.push((to, from));
+        }
+        let saved = lib::versioned(dir, name)?;
+        check()?;
+        Ok(saved)
+    })();
+    result.map_err(|mut error| {
+        let mut failed = false;
+        for (from, to) in undo.into_iter().rev() {
+            if let Err(e) = fs::rename(&from, &to) {
+                failed = true;
+                error.push_str(&format!("; rollback {} -> {}: {e}", from.display(), to.display()));
+            }
+        }
+        if failed {
+            error.push_str(&format!("; recovery: {}", backup.keep().display()));
+        }
+        error
+    })
+}
+
+fn save_candidate(
+    dir: &Path, name: &str, choice: Choice<'_>, candidate: &Candidate,
+    render: impl FnOnce(&Path) -> Result<(Vec<Word>, f64, bool), String>,
+) -> Result<Value, String> {
+    let target = choice.keep_as.unwrap_or(name);
+    if lib::check_name(target)? != target || (choice.keep_as.is_some()
+        && (name.to_lowercase() == target.to_lowercase() || lib::audio_path(dir, target).is_some()))
+    {
+        return Err(t!("voice-ref-invalid"));
+    }
+    let work = tempfile::tempdir_in(dir.join(lib::WORK)).map_err(|e| e.to_string())?;
+    let stage = work.path();
+    let (words, duration, cleaned) = render(&stage.join(format!("{target}.wav")))?;
+
+    // A sibling recording can claim a sidecar without changing either digest.
+    // Revalidate ownership and revisions under the same locks as publication.
+    let _namespace = choice.keep_as.map(|_| lib::namespace_access(dir)).transpose()?;
+    let _moves = reference_edit_access(dir)?;
+    let _source = lib::lock(dir, name)?;
+    let _target = choice.keep_as.map(|target| lib::lock(dir, target)).transpose()?;
+    let _visible = lib::published(dir, target)?;
+    let versions = Versions::capture_locked(dir, name, choice.source).map_err(|_| lib::CHANGED)?;
+    if versions.revision(name, choice.source)? != choice.expected {
+        return Err(lib::CHANGED.into());
+    }
+    let mut card = lib::VoiceCard { cleaned, ..lib::read_card(dir, name)? };
+    if choice.keep_as.is_some() {
+        if !card.variant_of.is_empty() {
+            return Err(t!("voice-ref-invalid"));
+        }
+        card.variant_of = name.to_owned();
+        card.variant = target.chars().take(32).collect();
+        card.source = "file".into();
+        card.source_revision = None;
+        lib::check_variant(dir, target, &card)?;
+        check_empty_slot(dir, target)?;
+    }
+    stage_clip(stage, target, &mut card, candidate, &words, duration)?;
+    if choice.keep_as.is_some() {
+        let moves = staged_files(stage, dir, target, CLIP_FILES);
+        publish_moves(dir, target, moves, work, crate::jobs::check_cancelled)
+    } else {
+        publish_staged(dir, stage, name, &versions.current, Publication::Trim, crate::jobs::check_cancelled)
+    }
+}
+
+fn render_candidate(
+    audio: &Path, dst: &Path, words: &[Word], candidate: &Candidate, total: f64, output_rate: u32, max_len: f64,
+    cut: impl FnOnce(&Path, &Path, f64, f64) -> Result<(), String>,
+) -> Result<(Vec<Word>, f64), String> {
+    let invalid = || t!("voice-ref-invalid");
+    let (start, end) = (candidate.start, candidate.end);
+    cut(audio, dst, start, end)?;
+    let (samples, sr) = wavio::read_mono_f32(dst)?;
+    if sr != output_rate || samples.iter().any(|x| !x.is_finite()) || !usable_audio(&samples) {
+        return Err(invalid());
+    }
+    let span = sample_window(start, end, sr);
+    let duration = samples.len() as f64 / sr as f64;
+    if samples.len() != span.len() || duration > max_len {
+        return Err(invalid());
+    }
+    let offset = span.start as f64 / sr as f64;
+    let inside = whole_words_in(words, total, offset, span.end as f64 / sr as f64).ok_or_else(invalid)?;
+    if join_reference_words(inside.iter().map(|w| w.word.as_str())) != candidate.text {
+        return Err(invalid());
+    }
+    let shifted = inside.into_iter().map(|w| Word {
+        word: w.word.clone(), start: w.start - offset, end: (w.end - offset).min(duration),
+    }).collect();
+    Ok((shifted, duration))
 }
 
 #[cfg(test)]
@@ -253,6 +777,452 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn queued_analysis_shares_listing_access_but_publication_requires_exclusive_access() {
+        let (tmp, p) = fixture();
+        let dir = tmp.path();
+        clean(dir);
+        let reader = read_lock(dir, "A").unwrap();
+        for source in ["current", "original", "auto"] {
+            for request in [None, Some(Some("nemotron"))] {
+                let pinned = Versions::capture(dir, "A", source).unwrap();
+                let (value, plan) = analyze(&p, "A", source, pinned, request, convert_wav, |repo, _, _, _, _, id| {
+                    assert_eq!(id, Some("nemotron"));
+                    let listing = crate::voices::api::listing(repo);
+                    assert_eq!(listing["voices"][0]["name"], "A");
+                    assert_eq!(listing["broken"], json!([]));
+                    Ok((crate::app::recognition::Heard { text: "Read.".into(), words: vec![word("Read.", 0.5, 2.5)] },
+                        json!({"id":"nemotron","label":"Nemotron","language":"ru"})))
+                }).unwrap();
+                assert_eq!(value.get("asr").is_some(), request.is_some());
+                assert_eq!(plan.apply(&p, "A", choice(&value, None), 0, cut_wav).unwrap_err(), lib::CHANGED);
+            }
+        }
+        drop(reader);
+        let pinned = Versions::capture(dir, "A", "current").unwrap();
+        let _writer = lib::lock(dir, "A").unwrap();
+        assert!(matches!(Versions::capture(dir, "A", "current"), Err(e) if e == lib::CHANGED));
+        assert!(matches!(analyze(&p, "A", "current", pinned, None, convert_wav, |_,_,_,_,_,_| unreachable!()),
+            Err(e) if e == lib::CHANGED));
+    }
+
+    #[test]
+    fn auto_recognition_keeps_a_clean_current_window_after_a_clipped_intro() {
+        let (tmp, p) = fixture();
+        let dir = tmp.path();
+        clean(dir);
+        let mut samples = vec![0.3; 48_000];
+        samples[..1600].fill(1.0);
+        wavio::write_mono_f32(&dir.join("A.wav"), &samples, 16_000).unwrap();
+        let pinned = Versions::capture(dir, "A", "auto").unwrap();
+        let (value, _) = analyze(&p, "A", "auto", pinned, Some(Some("nemotron")), convert_wav, |_, _, _, _, _, id| {
+            assert_eq!(id, Some("nemotron"));
+            Ok((crate::app::recognition::Heard { text: "Clean.".into(), words: vec![word("Clean.", 0.5, 2.5)] },
+                json!({"id":"nemotron","language":"ru","label":"Nemotron"})))
+        }).unwrap();
+        assert_eq!(value["source"], "current");
+        assert_eq!(value["candidates"][0]["text"], "Clean.");
+        assert_eq!(value["asr"]["id"], "nemotron");
+    }
+
+    #[test]
+    fn clipping_preflight_checks_the_whole_range_of_allowed_lengths() {
+        let mut samples = vec![0.2; 32_000];
+        // All 800 ms windows fail, but a longer window can dilute both bursts.
+        samples[11_000..11_014].fill(1.0);
+        samples[21_000..21_014].fill(1.0);
+        assert!(possible_window(&samples, 16_000, 2.0));
+        assert!(!possible_window(&vec![0.0; 32_000], 16_000, 2.0));
+        assert!(!possible_window(&vec![1.0; 32_000], 16_000, 2.0));
+        assert!(!possible_window(&samples[..12_799], 16_000, 2.0));
+    }
+
+    #[test]
+    fn auto_skips_impossible_current_before_language_detection_but_keeps_the_request() {
+        let (tmp, p) = fixture();
+        let dir = tmp.path();
+        clean(dir);
+        wavio::write_mono_f32(&dir.join("A.wav"), &vec![1.0; 48_000], 16_000).unwrap();
+        for requested in [None, Some("nemotron")] {
+            let pinned = Versions::capture(dir, "A", "auto").unwrap();
+            let (value, _) = analyze(&p, "A", "auto", pinned, Some(requested), convert_wav, |_, _, audio, lang, _, id| {
+                assert!(lang.is_empty());
+                if !audio.parent().unwrap().ends_with("original") {
+                    return Err(t!("voice-reference-language-needed"));
+                }
+                Ok((crate::app::recognition::Heard { text: "Original.".into(), words: vec![word("Original.", 0.5, 2.5)] },
+                    json!({"id":id.unwrap_or("crisperwhisper-turbo"),"language":"ru","label":"Actual"})))
+            }).unwrap();
+            assert_eq!(value["source"], "original");
+            assert_eq!(value["asr"]["id"], requested.unwrap_or("crisperwhisper-turbo"));
+            assert_eq!(value["candidates"][0]["text"], "Original.");
+        }
+        for source in ["current", "auto"] {
+            let pinned = Versions::capture(dir, "A", source).unwrap();
+            let failed = analyze(&p, "A", source, pinned, Some(Some("nemotron")), convert_wav, |_, _, audio, _, _, id| {
+                assert_eq!(id, Some("nemotron"));
+                Err(if audio.parent().unwrap().ends_with("original") { "original missing" } else { "current missing" }.into())
+            });
+            let expected = if source == "auto" { "original missing" } else { "current missing" };
+            assert!(matches!(failed, Err(error) if error == expected));
+        }
+    }
+
+    #[test]
+    fn auto_uses_the_original_after_unusable_recognition_without_switching_models() {
+        let (tmp, p) = fixture();
+        let dir = tmp.path();
+        clean(dir);
+        // A clean passage exists but the recognizer times only the clipped part.
+        let mut samples = vec![1.0; 48_000];
+        samples[..16_000].fill(0.3);
+        wavio::write_mono_f32(&dir.join("A.wav"), &samples, 16_000).unwrap();
+        let before = lib::voice_revision(dir, "A").unwrap();
+        let recognize: ReferenceAsr = |_, _, audio, _, _, id| {
+            let original = audio.parent().unwrap().ends_with("original");
+            if original {
+                assert_eq!(id, Some("nemotron"));
+            }
+            let text = if original { "Original." } else { "Clipped." };
+            Ok((crate::app::recognition::Heard { text: text.into(), words: vec![word(text, 0.5, 2.5)] },
+                json!({"id":"nemotron","language":"ru","label":text})))
+        };
+        for source in ["auto", "current"] {
+            for requested in [None, Some("nemotron")] {
+                let pinned = Versions::capture(dir, "A", source).unwrap();
+                let (value, _) = analyze(&p, "A", source, pinned, Some(requested), convert_wav, recognize).unwrap();
+                if source == "auto" {
+                    assert_eq!(value["source"], "original");
+                    assert_eq!(value["candidates"][0]["text"], "Original.");
+                    assert_eq!(value["asr"]["label"], "Original.");
+                    assert_eq!(value["audio_revision"], lib::audio_revision(&dir.join(".originals/A.wav")).unwrap());
+                } else {
+                    assert_eq!(value["source"], "current");
+                    assert_eq!(value["candidates"], json!([]));
+                }
+            }
+        }
+        let pinned = Versions::capture(dir, "A", "auto").unwrap();
+        let failed = analyze(&p, "A", "auto", pinned, Some(Some("nemotron")), convert_wav, |_, _, audio, _, _, _| {
+            assert!(!audio.parent().unwrap().ends_with("original"));
+            Err("missing".into())
+        });
+        assert!(matches!(failed, Err(error) if error == "missing"));
+        assert_eq!(lib::voice_revision(dir, "A").unwrap(), before);
+    }
+
+    #[test]
+    fn auto_returns_to_untimed_current_if_saved_original_cannot_yield_windows() {
+        for case in ["too long", "out of range", "decode", "malformed card"] {
+            let (tmp, p) = fixture();
+            let dir = tmp.path();
+            clean(dir);
+            fs::remove_file(dir.join("A.words.json")).unwrap();
+            let originals = dir.join(".originals");
+            match case {
+                "malformed card" => {
+                    fs::write(originals.join("A.json"), b"{").unwrap();
+                    assert!(Versions::capture(dir, "A", "original").is_err());
+                }
+                "decode" => fs::write(originals.join("A.wav"), b"invalid audio").unwrap(),
+                "too long" => lib::write_words(&originals, "A", &[word("Long.", 0.1, 2.9)]).unwrap(),
+                _ => lib::write_words(&originals, "A", &[word("Bad.", 0.5, 8.0)]).unwrap(),
+            }
+            let pinned = Versions::capture(dir, "A", "auto").unwrap();
+            let before = pinned.current.clone();
+            let (value, _) = analyze(&p, "A", "auto", pinned, None, |audio, wav| {
+                if fs::read(audio).unwrap() == b"invalid audio" {
+                    return Err("Invalid data found when processing input".into());
+                }
+                convert_wav(audio, wav)
+            }, |_, _, audio, _, _, requested| {
+                assert!(!audio.parent().unwrap().ends_with("original"));
+                assert!(requested.is_none());
+                Ok((crate::app::recognition::Heard { text: "Current.".into(), words: vec![word("Current.", 0.5, 2.5)] },
+                    json!({"id":"nemotron","language":"ru","label":"Nemotron"})))
+            }).unwrap();
+            assert_eq!(value["source"], "current", "{case}");
+            assert_eq!(value["candidates"][0]["text"], "Current.");
+            assert_eq!(value["asr"]["id"], "nemotron");
+            assert_eq!(lib::voice_revision(dir, "A").unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn auto_reuses_valid_original_times_when_current_times_do_not_fit() {
+        let (tmp, p) = fixture();
+        let dir = tmp.path();
+        clean(dir);
+        lib::write_words(dir, "A", &[word("Bad.", 0.5, 8.0)]).unwrap();
+        let pinned = Versions::capture(dir, "A", "auto").unwrap();
+        let (value, _) = analyze(&p, "A", "auto", pinned, None, convert_wav, |_,_,_,_,_,_| unreachable!()).unwrap();
+        assert_eq!(value, selected(&p, "original"));
+        assert!(value.get("asr").is_none());
+    }
+
+    #[test]
+    fn invalid_saved_times_are_replaced_only_on_application() {
+        for source in ["current", "original"] {
+            let (tmp, p) = fixture();
+            let dir = tmp.path();
+            clean(dir);
+            let originals = dir.join(".originals");
+            let from = if source == "original" { originals.as_path() } else { dir };
+            lib::write_words(from, "A", &[word("Bad.", 0.5, 8.0)]).unwrap();
+            let pinned = Versions::capture(dir, "A", source).unwrap();
+            let before = lib::voice_revision(from, "A").unwrap();
+            let (value, plan) = analyze(&p, "A", source, pinned, None, convert_wav, |_, _, audio, _, _, requested| {
+                assert!(requested.is_none());
+                let text = if audio.parent().unwrap().ends_with("original") { "Original." } else { "Current." };
+                Ok((crate::app::recognition::Heard { text: text.into(), words: vec![word(text, 0.5, 2.5)] },
+                    json!({"id":"nemotron","language":"ru","label":"Nemotron"})))
+            }).unwrap();
+            assert_eq!(value["source"], source);
+            assert_eq!(value["asr"]["id"], "nemotron");
+            assert_eq!(lib::voice_revision(from, "A").unwrap(), before);
+            let saved = plan.apply(&p, "A", choice(&value, None), 0, cut_wav).unwrap();
+            assert_eq!(saved["transcript"], if source == "original" { "Original." } else { "Current." });
+            assert_eq!(lib::read_words(dir, "A").unwrap()[0].end, 2.0);
+        }
+    }
+
+    #[test]
+    fn first_asr_trim_refuses_a_broken_or_incomplete_backup() {
+        for malformed in [true, false] {
+            let (tmp, p) = fixture();
+            let dir = tmp.path();
+            clean(dir);
+            fs::remove_file(dir.join("A.words.json")).unwrap();
+            let pinned = Versions::capture(dir, "A", "current").unwrap();
+            let before = pinned.current.clone();
+            let (value, plan) = analyze(&p, "A", "current", pinned, None, convert_wav, |_, _, _, _, _, _| {
+                Ok((crate::app::recognition::Heard { text: "Fresh.".into(), words: vec![word("Fresh.", 0.5, 2.5)] },
+                    json!({"id":"nemotron","language":"ru","label":"Nemotron"})))
+            }).unwrap();
+            let originals = dir.join(".originals");
+            if malformed {
+                fs::write(originals.join("A.words.json"), b"{").unwrap();
+            } else {
+                for ext in ["wav", "json", "words.json", "txt"] {
+                    fs::remove_file(originals.join(format!("A.{ext}"))).unwrap();
+                }
+                fs::write(originals.join("A.lab"), b"").unwrap();
+            }
+            let backup = malformed.then(|| lib::voice_revision(&originals, "A").unwrap());
+            assert!(plan.apply(&p, "A", choice(&value, None), 0, cut_wav).is_err());
+            assert_eq!(lib::voice_revision(dir, "A").unwrap(), before);
+            if let Some(revision) = backup {
+                assert_eq!(lib::voice_revision(&originals, "A").unwrap(), revision);
+            } else {
+                assert!(originals.join("A.lab").is_file());
+                assert!(!originals.join("A.wav").exists());
+            }
+        }
+    }
+
+    #[test]
+    fn original_sidecar_failures_never_turn_into_an_untimed_asr_request() {
+        for extra in ["A.json", "A.words.json", "A.words.wav", "A.WAV.flac"] {
+            let (tmp, p) = fixture();
+            let dir = tmp.path();
+            clean(dir);
+            let queued = Versions::capture(dir, "A", "original").unwrap();
+            let originals = dir.join(".originals");
+            fs::write(originals.join(extra), b"{").unwrap();
+            assert!(lib::Snapshot::capture(&originals, "A", None).is_err());
+            assert!(Versions::capture(dir, "A", "original").is_err());
+            let frozen = tempfile::tempdir().unwrap();
+            assert!(queued.freeze_original(dir, "A", frozen.path()).is_err());
+            let never: ReferenceAsr = |_,_,_,_,_,_| panic!("ASR ran on a broken source");
+            assert!(matches!(analyze(&p, "A", "original", queued, Some(None), convert_wav, never),
+                Err(error) if error == lib::CHANGED));
+            let auto = Versions::capture(dir, "A", "auto").unwrap();
+            assert!(auto.original.is_none());
+            let (result, _) = analyze(&p, "A", "auto", auto, None, convert_wav, never).unwrap();
+            assert_eq!(result, selected(&p, "current"));
+        }
+    }
+
+    #[test]
+    fn auto_does_not_require_an_unused_original_to_be_readable_or_unchanged() {
+        let (tmp, p) = fixture();
+        let dir = tmp.path();
+        clean(dir);
+        let expected = selected(&p, "current");
+        let before = Versions::capture(dir, "A", "auto").unwrap();
+        fs::write(dir.join(".originals/A.mp3"), b"conflicting audio").unwrap();
+        assert!(Versions::capture(dir, "A", "original").is_err());
+        let after = Versions::capture(dir, "A", "auto").unwrap();
+        assert!(after.original.is_none());
+        for pinned in [before, after] {
+            let (result, plan) = analyze(&p, "A", "auto", pinned, None, convert_wav, |_,_,_,_,_,_| unreachable!()).unwrap();
+            assert_eq!(result, expected);
+            let live = lib::voice_revision(dir, "A").unwrap();
+            assert!(plan.apply(&p, "A", choice(&result, None), 0, cut_wav).is_err());
+            assert_eq!(lib::voice_revision(dir, "A").unwrap(), live);
+            assert_eq!(fs::read(dir.join(".originals/A.mp3")).unwrap(), b"conflicting audio");
+        }
+        let variant = apply(&p, "A", choice(&expected, Some("B")), convert_wav, cut_wav).unwrap();
+        assert_eq!(variant, lib::versioned(dir, "B").unwrap());
+    }
+
+    #[test]
+    fn timed_trim_rechecks_restore_after_rendering() {
+        let (tmp, p) = fixture();
+        let dir = tmp.path();
+        clean(dir);
+        let current = selected(&p, "current");
+        let live = lib::voice_revision(dir, "A").unwrap();
+        let result = apply(&p, "A", choice(&current, None), convert_wav, |src, dst, start, end| {
+            cut_wav(src, dst, start, end)?;
+            fs::write(dir.join(".originals/A.mp3"), b"conflict").unwrap();
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(lib::voice_revision(dir, "A").unwrap(), live);
+        assert!(dir.join(".originals/A.wav").is_file());
+        assert!(dir.join(".originals/A.mp3").is_file());
+    }
+
+    #[test]
+    fn queued_apply_checks_the_current_duration_limit_before_rendering() {
+        let (tmp, p) = fixture();
+        let dir = tmp.path();
+        let pinned = Versions::capture(dir, "A", "current").unwrap();
+        let (result, plan) = analyze(&p, "A", "current", pinned, None, convert_wav, |_,_,_,_,_,_| unreachable!()).unwrap();
+        fs::write(dir.join("active.json"), r#"{"higgs_ref_secs":"1"}"#).unwrap();
+        for target in [None, Some("B")] {
+            let error = plan.apply(&p, "A", choice(&result, target), 0, |_, _, _, _| panic!("oversized cut")).unwrap_err();
+            assert_eq!(error, t!("voice-ref-invalid"));
+        }
+        fs::write(dir.join("active.json"), r#"{"higgs_ref_secs":"3"}"#).unwrap();
+        let saved = plan.apply(&p, "A", choice(&result, Some("B")), 0, cut_wav).unwrap();
+        assert_eq!(saved["transcript"], result["candidates"][0]["text"]);
+    }
+
+    #[test]
+    fn untimed_apply_renders_one_frozen_recording_and_only_publishes_the_clip() {
+        fn copies(dir: &Path) -> usize {
+            fs::read_dir(dir).unwrap().map(|entry| {
+                let path = entry.unwrap().path();
+                if path.is_dir() { copies(&path) } else { usize::from(path.ends_with("A.wav")) }
+            }).sum()
+        }
+        for source in ["current", "original"] {
+            let (tmp, p) = fixture();
+            let dir = tmp.path();
+            clean(dir);
+            fs::remove_file(dir.join("A.words.json")).unwrap();
+            fs::remove_file(dir.join(".originals/A.words.json")).unwrap();
+            let pinned = Versions::capture(dir, "A", source).unwrap();
+            let before = pinned.current.clone();
+            let (result, plan) = analyze(&p, "A", source, pinned, None, convert_wav, |_, _, _, _, _, _| {
+                Ok((crate::app::recognition::Heard { text: "Fresh.".into(), words: vec![word("Fresh.", 0.5, 2.5)] },
+                    json!({"id":"nemotron","language":"ru","label":"Nemotron"})))
+            }).unwrap();
+            let failed = plan.apply(&p, "A", choice(&result, None), 0, |src, _, _, _| {
+                assert!(src.starts_with(dir.join(lib::WORK)));
+                assert_ne!(src, dir.join("A.wav"));
+                assert_ne!(src, dir.join(".originals/A.wav"));
+                assert_eq!(copies(dir), 3); // two live recordings and one snapshot
+                Err("cut failed".into())
+            });
+            assert_eq!(failed.unwrap_err(), "cut failed");
+            assert_eq!(copies(dir), 2);
+            let target = lib::lock(dir, "B").unwrap();
+            assert_eq!(plan.apply(&p, "A", choice(&result, Some("B")), 0, cut_wav).unwrap_err(), lib::CHANGED);
+            assert!(lib::audio_path(dir, "B").is_none());
+            drop(target);
+            let variant = plan.apply(&p, "A", choice(&result, Some("B")), 0, cut_wav).unwrap();
+            assert_eq!(variant, lib::versioned(dir, "B").unwrap());
+            assert_eq!(variant["card"]["variant_of"], "A");
+            assert_eq!(variant["card"]["cleaned"], source == "current");
+            assert_eq!(variant["transcript"], "Fresh.");
+            assert_eq!(lib::voice_revision(dir, "A").unwrap(), before);
+            let saved = plan.apply(&p, "A", choice(&result, None), 0, cut_wav).unwrap();
+            assert_eq!(saved["transcript"], "Fresh.");
+            assert_eq!(lib::read_words(dir, "A").unwrap()[0].end, 2.0);
+            assert!(lib::read_words(&dir.join(".originals"), "A").is_none());
+            assert!(!dir.join(".originals/.work").exists());
+        }
+    }
+
+    #[test]
+    fn replacement_hides_audio_first_and_installs_it_last() {
+        let (tmp, _) = fixture();
+        let dir = tmp.path();
+        let snapshot = lib::Snapshot::capture(dir, "A", None).unwrap();
+        let names = bundle_names(&snapshot.audio).unwrap();
+        assert_eq!(names.len(), 4);
+        assert_eq!(names[0].as_os_str(), std::ffi::OsStr::new("A.wav"));
+        let next = staged_files(dir, dir, "A", CLIP_FILES);
+        assert_eq!(next.last().unwrap().1, dir.join("A.wav"));
+    }
+
+    #[test]
+    fn original_results_identify_the_target_even_if_only_the_current_recording_changed() {
+        let (tmp, p) = fixture();
+        let dir = tmp.path();
+        clean(dir);
+        fs::remove_file(dir.join("A.words.json")).unwrap();
+        let prior = selected(&p, "original");
+        assert_eq!(prior["target_revision"], lib::voice_revision(dir, "A").unwrap());
+        wavio::write_mono_f32(&dir.join("A.wav"), &vec![0.4; 48_000], 16_000).unwrap();
+        let target = lib::voice_revision(dir, "A").unwrap();
+        let saved = selected(&p, "original");
+        assert_eq!(prior["audio_revision"], saved["audio_revision"]);
+        assert_ne!(prior["revision"], saved["revision"]);
+        assert_ne!(prior["target_revision"], target);
+        assert_eq!(saved["target_revision"], target);
+        for source in ["original", "auto"] {
+            let versions = Versions::capture(dir, "A", source).unwrap();
+            let (found, _) = analyze(&p, "A", source, versions, None, convert_wav, |_,_,_,_,_,_| unreachable!()).unwrap();
+            assert_eq!(found, saved);
+        }
+        assert_eq!(apply(&p, "A", choice(&prior, None), convert_wav, cut_wav).unwrap_err(), lib::CHANGED);
+        assert_eq!(lib::voice_revision(dir, "A").unwrap(), target);
+    }
+
+    #[test]
+    fn variant_publication_rolls_back_if_versioning_fails() {
+        let (tmp, _) = fixture();
+        let dir = tmp.path();
+        let _target = lib::lock(dir, "B").unwrap();
+        let work = tempfile::tempdir_in(dir.join(lib::WORK)).unwrap();
+        for ext in CLIP_FILES {
+            fs::write(work.path().join(format!("B.{ext}")), b"invalid card").unwrap();
+        }
+        let moves = staged_files(work.path(), dir, "B", CLIP_FILES);
+        assert!(publish_moves(dir, "B", moves, work, || Ok(())).is_err());
+        assert!(CLIP_FILES.iter().all(|ext| !dir.join(format!("B.{ext}")).exists()));
+    }
+
+    #[test]
+    fn queued_auto_uses_matching_saved_times_and_rechecks_the_original() {
+        let (tmp, p) = fixture();
+        let dir = tmp.path();
+        clean(dir);
+        fs::remove_file(dir.join("A.words.json")).unwrap();
+        let never: ReferenceAsr = |_,_,_,_,_,_| unreachable!();
+        let pinned = Versions::capture(dir,"A","auto").unwrap();
+        let (value, plan) = analyze(&p,"A","auto",pinned,None,convert_wav,never).unwrap();
+        assert_eq!(value, selected(&p,"original"));
+        assert!(!dir.join(".originals/.work").exists());
+        assert!(value.get("asr").is_none());
+        let original = dir.join(".originals");
+        let before = lib::voice_revision(dir,"A").unwrap();
+        let queued = Versions::capture(dir,"A","original").unwrap();
+        lib::write_words(&original,"A",&[word("changed",0.25,2.25)]).unwrap();
+        assert!(matches!(analyze(&p,"A","original",queued,None,convert_wav,never), Err(e) if e == lib::CHANGED));
+        assert_eq!(plan.apply(&p,"A",choice(&value,None),0,cut_wav).unwrap_err(),lib::CHANGED);
+        assert_eq!(lib::voice_revision(dir,"A").unwrap(),before);
+        let pinned = Versions::capture(dir,"A","original").unwrap();
+        let (value, plan) = analyze(&p,"A","original",pinned,None,convert_wav,never).unwrap();
+        let saved = plan.apply(&p,"A",choice(&value,None),0,cut_wav).unwrap();
+        assert_eq!(saved["transcript"],"changed");
+        assert!(!dir.join(".originals/.work").exists());
+    }
+
+    #[test]
     fn automatic_selection_never_borrows_the_other_recordings_words() {
         let (tmp, p) = fixture();
         let dir = tmp.path();
@@ -280,6 +1250,7 @@ pub(super) mod tests {
         assert_eq!(auto["source"], "original");
         assert_ne!(auto["revision"], original["revision"]);
         let result = apply(&p, "A", choice(&auto, None), convert_wav, cut_wav).unwrap();
+        assert!(!dir.join(".originals/.work").exists());
         assert_eq!(result["transcript"], "你好。");
         assert_eq!(result["card"]["cleaned"], false);
         assert_eq!(lib::voice_revision(&dir.join(".originals"), "A").unwrap(), old);

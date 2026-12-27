@@ -340,7 +340,7 @@ export type Capabilities = {
   // Видимые лимиты RAM (настройки): prefill-батч Gemma + длина реф-клипа клона.
   llama_ubatches?: string[]; higgs_ref_secs_opts?: string[];
 };
-export type JobEvent = { type: "queued" | "running" | "progress" | "done" | "error" | "cancelled"; stage?: string; pct?: number; msg?: string; result?: unknown; error?: string; component?: string; downloaded?: number; total?: number; parts?: { component: string; pct: number }[]; position?: number; resumed?: boolean };
+export type JobEvent = { type: "queued" | "running" | "progress" | "done" | "error" | "cancelled"; kind?: JobKind; stage?: string; pct?: number; msg?: string; result?: unknown; error?: string; component?: string; downloaded?: number; total?: number; parts?: { component: string; pct: number }[]; position?: number; resumed?: boolean };
 
 // Кастинг персонажей (#115): бэк детектит лица (SCRFD)+эмбеддинги (LVFace)+active-speaker (LR-ASD),
 // кластеризует в персонажей. GET отдаёт список; POST сохраняет имя/заметку о речи/голос дубляжа.
@@ -426,6 +426,15 @@ export type VoiceEntry = { name: string; audio: string; size: number; transcript
   quiet?: boolean; card: VoiceCard };
 export type RefIssue = "long_pause" | "noisy" | "clipped" | "short";
 export type RefCandidate = { start: number; end: number; duration: number; max_pause: number; snr_db: number; clipping: number; text: string; score: number; issues: RefIssue[] };
+export type ReferenceModel = { id: string; label: string };
+export type ReferenceReceipt = ReferenceModel & { language: string };
+export type ReferenceOptions = { language: string | null; models: ReferenceModel[]; preferred: string | null };
+export type ReferencePieces = {
+  name: string; max_len: number; duration: number; candidates: RefCandidate[];
+  source: "current" | "original"; revision: string; target_revision?: string; audio_revision: string; asr?: ReferenceReceipt;
+};
+type ReferenceApply = { source: ReferencePieces["source"]; expected_revision: string; keep_as?: string }
+  & ({ job_id: string; index: number } | { job_id?: never; index?: never });
 export type VoiceListing = { voices: VoiceEntry[]; broken: { name: string; error: string }[] };
 export type VoiceCatalogSnapshot = {
   revision?: string;
@@ -701,7 +710,9 @@ export const api = {
   voicesDeleteMany: (names: string[]) => postCoded<VoiceListing & { deleted: string[] }>("/voices/delete", { names }),
   voiceSetCard: (name: string, card: Partial<VoiceCard>, expected_revision?: string) => postCoded<{ voice: VoiceEntry }>("/voices/card", { name, card, expected_revision }),
   voiceSetTranscript: (name: string, text: string, expected_revision?: string) => postCoded<{ voice: VoiceEntry }>("/voices/transcript", { name, text, expected_revision }),
-  voiceTranscribe: (name: string, asr = "auto") => postCoded<{ job_id: string }>("/voices/transcribe", { name, asr }),
+  voiceAsrOptions: (name: string, signal?: AbortSignal) =>
+    fetch(`${BASE}/voices/asr-options?name=${encodeURIComponent(name)}`, { signal }).then(coded<ReferenceOptions>),
+  voiceTranscribe: (name: string, asr?: string) => postCoded<{ job_id: string }>("/voices/transcribe", { name, asr }),
   voiceClean: (name: string) => postCoded<{ job_id: string }>("/voices/clean", { name }),
   voiceDenoise: (name: string, db: number) => postCoded<{ job_id: string }>("/voices/denoise", { name, db }),
   voiceDesign: (description: string, sample: string, lang: string, count: number) => postCoded<{ job_id: string }>("/voices/design", { description, sample, lang, count }),
@@ -714,9 +725,18 @@ export const api = {
   /** The reference's loudness; `measure` only measures it, otherwise it is brought to -20 LUFS (the original kept). */
   voiceLevel: (name: string, measure: boolean) => postCoded<{ name: string; lufs: number; quiet: boolean }>("/voices/level", { name, measure }),
   voiceRefCandidates: (name: string, source?: "current" | "original" | "auto") =>
-    postCoded<{ name: string; max_len: number; duration: number; candidates: RefCandidate[]; source: "current" | "original"; revision: string; audio_revision: string }>("/voices/ref-candidates", { name, source }),
-  voiceRefApply: (name: string, start: number, end: number, opts?: { source: "current" | "original"; expected_revision: string; keep_as?: string }) =>
-    postCoded<{ voice: VoiceEntry }>("/voices/ref-apply", { name, start, end, ...opts }),
+    postCoded<ReferencePieces>("/voices/ref-candidates", { name, source }),
+  voiceRefSelect: (name: string, source: "current" | "original" | "auto", asr?: string) =>
+    postCoded<{ job_id: string }>("/voices/ref-select", { name, source, asr }),
+  voiceRefApply: (name: string, start: number, end: number, opts?: ReferenceApply) => {
+    const body = { name, start, end };
+    if (!opts) return postCoded<{ voice: VoiceEntry }>("/voices/ref-apply", body);
+    const { source, expected_revision, keep_as, job_id, index } = opts;
+    if ((job_id !== undefined || index !== undefined) && (!job_id?.trim() || index === undefined || !Number.isSafeInteger(index) || index < 0)) {
+      throw new ApiError("invalid_request", "job_id/index");
+    }
+    return postCoded<{ voice: VoiceEntry }>("/voices/ref-apply", { ...body, source, expected_revision, keep_as, job_id, index });
+  },
   voiceImport: (files: File[], opts: { name?: string; clean: boolean; transcribe: boolean }) => {
     const form = new FormData();
     if (opts.name) form.append("name", opts.name);
@@ -844,7 +864,14 @@ export const api = {
           return;
         }
         if (event.type === "done") finish(() => resolve(event.result));
-        else if (event.type === "error") finish(() => reject(new Error(event.error ?? i18n.t("common.streamLost"))));
+        else if (event.type === "error") finish(() => {
+          if (event.error === "voice_source_changed") {
+            // followJob journals the message; the editor needs the code for its own recovery.
+            const conflict = new ApiError(event.error, "");
+            conflict.message = i18n.t(event.kind === "analyze" ? "voices.piecesChanged" : "voices.editConflict");
+            reject(conflict);
+          } else reject(new Error(event.error ?? i18n.t("common.streamLost")));
+        });
         else if (event.type === "cancelled") finish(() => reject(new JobCancelledError()));
       };
       const checkStatus = async () => {
@@ -861,7 +888,7 @@ export const api = {
           if (poll.signal.aborted) return;
           failures = 0;
           if (snap.status === "done" || snap.status === "cancelled" || snap.status === "error") {
-            receive({ type: snap.status, result: snap.result, error: snap.error });
+            receive({ type: snap.status, kind: snap.kind, result: snap.result, error: snap.error });
           }
         } catch (e) {
           if (!poll.signal.aborted && ++failures >= 3) {

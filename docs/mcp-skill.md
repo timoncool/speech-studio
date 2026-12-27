@@ -51,13 +51,30 @@ connected and the address to paste.
   `cloud_spend` (what was paid, the daily limit).
 - **Voices**: `voices_list` (`brief` for names, kind, language and gender only), `voices_catalog` (the cloud voice
   library), `voice_download`, `voices_download_pack` (the starter pack), `voice_import`, `voices_import_zip`,
-  `voices_export`, `voice_rename`, `voice_delete`, `voice_card_set`, `voice_photo_set`, `voice_transcribe`,
+  `voices_export`, `voice_rename`, `voice_delete`, `voice_card_set`, `voice_photo_set`. Use `voice_asr_options` for
+  installed recognisers compatible with the saved language (no detection; no choices until the language is known).
+  `voice_transcribe` saves reference text and timings: pass an installed `asr` id or `auto` (default; local detection
+  if needed). Wait for the job_id with `studio_wait`; the result names the actual asr id, label and language.
   `voice_transcript_set`; a voice from the user's microphone is recorded by the person in the voice library (no tool
   turns the microphone on): `voice_record_devices`, `voice_record_level` while it records, `voice_record_stop` keeps
   it. Cleaning a reference: `voice_clean` (voice from music, Roformer),
   `voice_denoise` (noise, DPDFNet, `db` limits how far), `voice_level` (its loudness; a quiet one, under -26 LUFS, is
-  brought to -20 so its clones are not quiet), `voice_restore`; its best piece: `voice_ref_candidates`,
-  `voice_ref_apply`. A voice from a description: `voice_design` (description best in English or Chinese, a sample text,
+  brought to -20 so its clones are not quiet), `voice_restore`. `voice_ref_candidates` uses only saved timings
+  (current by default). `voice_ref_select` starts a separate analysis job without changing the voice: choose source
+  current, original or auto; omit asr to reuse timings when available, or request auto or an installed id.
+  Use `studio_wait` with job_id. Only recognition gives an asr receipt. For both searches, `audio_revision`
+  identifies the source audio and `target_revision` identifies the current voice, even when the source is the
+  original. If the target differs from the voice you reviewed, refresh it and repeat the search before applying.
+  MCP and assistant jobs are previews:
+  follow the handoff in the submission response. For saved timings, use `voice_ref_candidates` for the actual
+  source and review its list. Pass that list's exact start/end, source and revision as expected_revision to
+  `voice_ref_apply`, without job_id or index; optional keep_as creates a variant. For a recognised preview,
+  give the user the voice name, actual source, model and proposed times. In the voice editor, select that source
+  and recogniser, start **Recognize and find clips**, review the new result and apply in that same window.
+  Only the originating window can submit its own job_id and original zero-based index; a shared assistant cannot
+  apply preview IDs. Do not substitute manual trimming. On a changed source (409), stop and review fresh candidates;
+  do not retry. A separately requested manual trim takes only name and start/end in seconds.
+  A voice from a description: `voice_design` (description best in English or Chinese, a sample text,
   1-6 candidates; a job), `voice_design_sample` (a candidate as a file), then `voice_design_keep` (one candidate into the
   library). `voice_sample` gives a voice's reference as a file (`original` - before cleaning), `voice_photo_get` its photo.
   A character's variants (angry, whispering): another library voice whose card has `variant_of` (the main voice) and

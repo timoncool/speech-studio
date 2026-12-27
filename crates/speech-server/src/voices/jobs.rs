@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use crate::app::Localize;
 use crate::voices::library as lib;
 
+#[derive(Clone)]
 pub struct VoicePaths {
     pub repo_root: PathBuf,
     pub models_root: PathBuf,
@@ -86,6 +87,28 @@ pub(super) fn transcribe_expected(
     })
 }
 
+pub(super) type ReferenceAsr = fn(&Path, &Path, &Path, &str, &str, Option<&str>)
+    -> Result<(crate::app::recognition::Heard, Value), String>;
+
+pub(super) fn transcribe_card(
+    p: &VoicePaths, name: &str, expected: &str, requested: Option<&str>,
+    progress: &dyn Fn(Value), recognize: ReferenceAsr,
+) -> Result<Value, String> {
+    let source = lib::Snapshot::capture(&p.voices_dir, name, Some(expected))?;
+    crate::jobs::check_cancelled()?;
+    progress(json!({"type":"progress","stage":"voice_transcript","msg":t!("voice-transcribing", name = name.to_string())}));
+    let lang = crate::app::recognition::reference_language(&source.card.lang);
+    let (heard, receipt) = recognize(&p.repo_root, &p.models_root, &source.audio, &lang, name, requested)?;
+    crate::jobs::check_cancelled()?;
+    let text = heard.text.trim();
+    if text.is_empty() {
+        return Err(t!("voice-no-speech", name = name.to_string()));
+    }
+    // Take the revision from inside the commit, before another job can replace the word timings.
+    let saved = publish_transcript(&p.voices_dir, name, source, &heard, crate::jobs::check_cancelled)?;
+    Ok(json!({"name":name, "transcript":text, "revision":saved["revision"], "asr":receipt}))
+}
+
 pub(super) fn transcribe_with(
     dir: &Path, name: &str, expected: Option<&str>,
     recognise: impl FnOnce(&lib::Snapshot) -> Result<crate::app::recognition::Heard, String>,
@@ -96,8 +119,29 @@ pub(super) fn transcribe_with(
     if text.is_empty() {
         return Err(t!("voice-no-speech", name = name.to_string()));
     }
+    crate::jobs::check_cancelled()?;
     lib::commit_transcript(dir, name, &source.revision, text, Some(&heard.words), true)?;
     Ok(json!({ "name": name, "transcript": text }))
+}
+
+fn publish_transcript(
+    dir: &Path, name: &str, mut source: lib::Snapshot, heard: &crate::app::recognition::Heard,
+    check: impl Fn() -> Result<(), String>,
+) -> Result<Value, String> {
+    use super::ref_selection::{publish_staged, reference_edit_access, Publication};
+    let stage = work_dir(dir, name, "transcript")?;
+    source.card.transcript_auto = true;
+    lib::write_card(stage.path(), name, &source.card)?;
+    let revision = source.revision.clone();
+    drop(source);
+    lib::write_transcript(stage.path(), name, heard.text.trim())?;
+    let timed = !heard.words.is_empty();
+    if timed {
+        lib::write_words(stage.path(), name, &heard.words)?;
+    }
+    let _moves = reference_edit_access(dir)?;
+    let _guard = lib::lock(dir, name)?;
+    publish_staged(dir, stage.path(), name, &revision, Publication::Transcript { timed }, check)
 }
 
 /// Тайминги слов рефа длиннее `limit`, если их нет: по ним из длинного рефа берётся кусок с его текстом, без них —
@@ -277,6 +321,121 @@ mod tests {
             text: "heard".into(),
             words: vec![crate::voices::ref_pick::Word { word: "heard".into(), start: 0.0, end: 0.1 }],
         }
+    }
+
+    #[test]
+    fn explicit_card_job_pins_the_source_and_writes_only_a_successful_answer() {
+        let (tmp, p) = super::super::ref_selection::tests::fixture();
+        let dir = tmp.path();
+        let before = lib::voice_revision(dir, "A").unwrap();
+        lib::patch_card(dir, "A", &before, &json!({"lang":"ru"})).unwrap();
+        assert_eq!(transcribe_card(&p, "A", &before, None, &|_| {}, |_,_,_,_,_,_| unreachable!()).unwrap_err(), lib::CHANGED);
+        let expected = lib::voice_revision(dir, "A").unwrap();
+        for (request, error) in [(Some("nemotron"), "missing"), (None, crate::jobs::CANCELLED)] {
+            let failure = transcribe_card(&p, "A", &expected, request, &|_| {}, |_,_,_,lang,_,requested| {
+                assert_eq!(lang, "ru");
+                Err(if requested.is_some() { "missing" } else { crate::jobs::CANCELLED }.into())
+            });
+            assert_eq!(failure.unwrap_err(), error);
+            assert_eq!(lib::voice_revision(dir, "A").unwrap(), expected);
+        }
+        let failed = transcribe_card(&p, "A", &expected, None, &|_| {}, |_,_,_,_,_,_| {
+            Ok((crate::app::recognition::Heard { text: " ".into(), words: vec![] }, json!({})))
+        });
+        assert!(failed.is_err());
+        assert_eq!(lib::voice_revision(dir, "A").unwrap(), expected);
+        let error = transcribe_card(&p, "A", &expected, None, &|_| {}, |repo,_,audio,_,name,_| {
+            assert!(audio.starts_with(repo.join(".work")));
+            lib::commit_transcript(repo, name, &lib::voice_revision(repo, name)?, "mine", None, false)?;
+            Ok((heard(), json!({})))
+        }).unwrap_err();
+        assert_eq!(error, lib::CHANGED);
+        assert_eq!(lib::read_transcript(dir,"A").as_deref(), Some("mine"));
+        assert!(!lib::read_card(dir, "A").unwrap().transcript_auto);
+    }
+
+    #[tokio::test]
+    async fn cancellation_during_recognition_discards_even_a_successful_answer() {
+        use crate::jobs::{JobKind, JobMeta, JobQueue};
+        let (tmp, p) = super::super::ref_selection::tests::fixture();
+        let before = lib::voice_revision(tmp.path(), "A").unwrap();
+        let expected = before.clone();
+        let queue = JobQueue::new();
+        let (started, wait) = tokio::sync::oneshot::channel();
+        let (resume, gate) = std::sync::mpsc::channel();
+        let id = queue.enqueue(JobMeta::new(JobKind::VoiceTranscript, Some("voice:A")), Box::new(move |_| {
+            let started = std::cell::RefCell::new(Some(started));
+            transcribe_card(&p, "A", &expected, None, &|_| {
+                started.borrow_mut().take().unwrap().send(()).unwrap();
+                gate.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+            }, |_,_,_,_,_,_| Ok((heard(), json!({"id":"nemotron"}))))
+        })).await.unwrap();
+        wait.await.unwrap();
+        queue.cancel(&id).await.unwrap();
+        resume.send(()).unwrap();
+        assert_eq!(queue.wait(&id, 5).await.unwrap()["status"], "cancelled");
+        assert_eq!(lib::voice_revision(tmp.path(),"A").unwrap(), before);
+    }
+
+    #[test]
+    fn background_transcription_keeps_the_text_only_contract_and_releases_its_snapshot() {
+        let (tmp, _) = super::super::ref_selection::tests::fixture();
+        let dir = tmp.path();
+        let revision = lib::voice_revision(dir, "A").unwrap();
+        let original = lib::audio_revision(&dir.join("A.wav")).unwrap();
+        let mut frozen = PathBuf::new();
+        let result = transcribe_with(dir, "A", Some(&revision), |source| {
+            frozen = source.audio.clone();
+            assert!(frozen.starts_with(dir.join(lib::WORK)));
+            assert_eq!(lib::audio_revision(&frozen)?, original);
+            Ok(heard())
+        }).unwrap();
+        assert_eq!(result, json!({"name":"A","transcript":"heard"}));
+        assert!(!frozen.exists());
+        assert_eq!(lib::audio_revision(&dir.join("A.wav")).unwrap(), original);
+        assert_eq!(lib::read_words(dir, "A").unwrap(), heard().words);
+        assert!(!dir.join(".originals").exists());
+    }
+
+    #[test]
+    fn cancellation_at_publication_preserves_the_entire_transcript_bundle() {
+        for after_moves in [false, true] {
+            let (tmp, _) = super::super::ref_selection::tests::fixture();
+            let dir = tmp.path();
+            std::fs::rename(dir.join("A.txt"), dir.join("A.wav.txt")).unwrap();
+            let before = lib::voice_revision(dir, "A").unwrap();
+            let source = lib::Snapshot::capture(dir, "A", Some(&before)).unwrap();
+            let checked = std::cell::Cell::new(false);
+            let error = publish_transcript(dir, "A", source, &heard(), || {
+                assert!(lib::lock(dir, "A").is_err());
+                let moved = checked.replace(true);
+                assert_eq!(dir.join("A.txt").exists(), moved);
+                if moved == after_moves { Err(crate::jobs::CANCELLED.into()) } else { Ok(()) }
+            }).unwrap_err();
+            assert_eq!(error, crate::jobs::CANCELLED);
+            assert_eq!(lib::voice_revision(dir, "A").unwrap(), before);
+            assert!(dir.join("A.wav.txt").is_file());
+            assert!(!dir.join(".originals").exists());
+        }
+    }
+
+    #[test]
+    fn untimed_transcript_replaces_pack_text_and_removes_old_timings() {
+        let (tmp, p) = super::super::ref_selection::tests::fixture();
+        let dir = tmp.path();
+        std::fs::rename(dir.join("A.txt"), dir.join("A.lab")).unwrap();
+        let before = lib::voice_revision(dir, "A").unwrap();
+        let audio = lib::audio_revision(&dir.join("A.wav")).unwrap();
+        let saved = transcribe_card(&p, "A", &before, None, &|_| {}, |_,_,_,_,_,_| {
+            Ok((crate::app::recognition::Heard { text: " heard ".into(), words: vec![] }, json!({"id":"nemotron"})))
+        }).unwrap();
+        assert_eq!(saved["revision"], lib::voice_revision(dir, "A").unwrap());
+        assert_eq!(lib::read_transcript(dir, "A").as_deref(), Some("heard"));
+        assert!(lib::read_card(dir, "A").unwrap().transcript_auto);
+        assert!(!dir.join("A.lab").exists());
+        assert!(dir.join("A.txt").is_file());
+        assert!(!dir.join("A.words.json").exists());
+        assert_eq!(lib::audio_revision(&dir.join("A.wav")).unwrap(), audio);
     }
 
     #[test]

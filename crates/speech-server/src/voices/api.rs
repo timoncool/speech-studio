@@ -10,8 +10,9 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
 
-use crate::voices::{jobs as voice_jobs, library as lib, ref_selection, transfer as voice_transfer};
+use crate::voices::{jobs as voice_jobs, library as lib, read_lock, ref_selection, transfer as voice_transfer};
 use crate::voices::jobs::VoicePaths;
+use crate::app::recognition;
 use crate::{jobs, AppState};
 
 fn refuse(status: StatusCode, code: &str, detail: impl Into<String>) -> Response {
@@ -488,6 +489,17 @@ pub async fn set_transcript(State(st): State<AppState>, Json(body): Json<Value>)
 }
 
 pub(crate) async fn enqueue(p: VoicePaths, queue: &jobs::JobQueue, kind: jobs::JobKind, name: String, then_transcribe: bool) -> Response {
+    enqueue_voice(p, queue, kind, name, then_transcribe, None).await
+}
+
+struct CardRequest {
+    requested: Option<String>,
+    recognize: voice_jobs::ReferenceAsr,
+}
+
+async fn enqueue_voice(
+    p: VoicePaths, queue: &jobs::JobQueue, kind: jobs::JobKind, name: String, then_transcribe: bool, card: Option<CardRequest>,
+) -> Response {
     if lib::audio_path(&p.voices_dir, &name).is_none() {
         return missing(&name);
     }
@@ -498,11 +510,12 @@ pub(crate) async fn enqueue(p: VoicePaths, queue: &jobs::JobQueue, kind: jobs::J
         Ok(Err(e)) => return bad(e),
         Err(r) => return r,
     };
-    enqueue_expected(p, queue, kind, name, then_transcribe, expected).await
+    enqueue_expected(p, queue, kind, name, then_transcribe, expected, card).await
 }
 
 async fn enqueue_expected(
     p: VoicePaths, queue: &jobs::JobQueue, kind: jobs::JobKind, name: String, then_transcribe: bool, expected: String,
+    card: Option<CardRequest>,
 ) -> Response {
     if kind == jobs::JobKind::VoiceClean && !voice_jobs::clean_ready(&p) {
         return refuse(StatusCode::CONFLICT, "clean_missing", t!("voice-clean-missing"));
@@ -512,7 +525,10 @@ async fn enqueue_expected(
         let cb = |ev: Value| progress(ev);
         run_job(kind, then_transcribe, &expected,
             |rev| voice_jobs::clean_expected(&p, &name, Some(rev), &cb),
-            |rev| voice_jobs::transcribe_expected(&p, &name, "", Some(rev), &cb),
+            |rev| match card {
+                Some(card) => voice_jobs::transcribe_card(&p, &name, rev, card.requested.as_deref(), &cb, card.recognize),
+                None => voice_jobs::transcribe_expected(&p, &name, "", Some(rev), &cb),
+            },
             crate::app::publish)
     });
     match queue.enqueue(jobs::JobMeta::new(kind, Some(&key)), job).await {
@@ -543,12 +559,93 @@ fn run_job(
     }
 }
 
-/// POST /voices/transcribe {name} — распознать транскрипт рефа задачей.
-pub async fn transcribe(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
-    match exact_name(&body, "name") {
-        Ok(name) => enqueue(paths(&st), &st.jobs, jobs::JobKind::VoiceTranscript, name, false).await,
-        Err(e) => bad(e),
+#[derive(Clone)]
+pub(crate) struct ReferenceState {
+    paths: VoicePaths,
+    jobs: jobs::JobQueue,
+}
+
+impl axum::extract::FromRef<AppState> for ReferenceState {
+    fn from_ref(st: &AppState) -> Self {
+        Self { paths: paths(st), jobs: st.jobs.clone() }
     }
+}
+
+pub async fn asr_options(
+    State(st): State<ReferenceState>, Query(query): Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    card_options(st.paths, query, recognition::reference_asr_options).await
+}
+
+// Check the library's recording and sidecar slots without streaming the audio
+// through the revision hasher while the nonblocking reader lock is held.
+fn options_snapshot(dir: &Path, name: &str) -> Result<(PathBuf, lib::VoiceCard), String> {
+    let _guard = read_lock(dir, name)?;
+    let _visible = lib::published(dir, name)?;
+    let readable = |path: &Path| -> Result<bool, String> {
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() => std::fs::File::open(path).map(|_| true).map_err(|e| e.to_string()),
+            Ok(_) => Err(lib::CHANGED.into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.to_string()),
+        }
+    };
+    let mut audio = None;
+    for ext in lib::AUDIO_EXTS {
+        let path = dir.join(format!("{name}.{ext}"));
+        if readable(&path)? && audio.replace(path).is_some() {
+            return Err(lib::CHANGED.into());
+        }
+        readable(&dir.join(format!("{name}.{ext}.txt")))?;
+        readable(&dir.join(format!("{name}.{}.txt", ext.to_ascii_uppercase())))?;
+    }
+    for ext in ["txt", "lab", "json"] {
+        readable(&dir.join(format!("{name}.{ext}")))?;
+    }
+    ref_selection::reference_words(dir, name)?;
+    Ok((audio.ok_or(lib::CHANGED)?, lib::read_card(dir, name)?))
+}
+
+async fn card_options(
+    p: VoicePaths, query: std::collections::HashMap<String, String>,
+    discover: impl FnOnce(&Path, &Path, &str) -> Result<Value, String> + Send + 'static,
+) -> Response {
+    let name = match lib::check_name(query.get("name").map_or("", String::as_str)) {
+        Ok(n) => n,
+        Err(e) => return bad(e),
+    };
+    if lib::audio_path(&p.voices_dir, &name).is_none() {
+        return missing(&name);
+    }
+    let result = tokio::task::spawn_blocking(move || {
+        let (audio, card) = options_snapshot(&p.voices_dir, &name)?;
+        let options = discover(&p.repo_root, &p.models_root, &card.lang)?;
+        if options_snapshot(&p.voices_dir, &name)? != (audio, card) {
+            return Err(lib::CHANGED.to_string());
+        }
+        Ok(options)
+    }).await;
+    match joined(result) {
+        Ok(Ok(options)) => ([ (header::CACHE_CONTROL, "no-store") ], Json(options)).into_response(),
+        Ok(Err(_)) => bad(lib::CHANGED),
+        Err(response) => response,
+    }
+}
+
+pub async fn transcribe(State(st): State<ReferenceState>, Json(body): Json<Value>) -> Response {
+    submit_transcription(&st, &body, recognition::transcribe_reference).await
+}
+
+async fn submit_transcription(st: &ReferenceState, body: &Value, recognize: voice_jobs::ReferenceAsr) -> Response {
+    let name = match exact_name(body, "name") {
+        Ok(n) => n,
+        Err(e) => return bad(e),
+    };
+    let requested = match recognition::parse_reference_asr(body.get("asr")) {
+        Ok(id) => id,
+        Err(e) => return bad(e),
+    };
+    enqueue_voice(st.paths.clone(), &st.jobs, jobs::JobKind::VoiceTranscript, name, false, Some(CardRequest { requested, recognize })).await
 }
 
 /// POST /voices/clean {name} — очистить голос от музыки и шума задачей. Нет Roformer — 409 clean_missing.
@@ -747,9 +844,9 @@ pub async fn import(State(st): State<AppState>, mut multipart: Multipart) -> Res
     let mut jobs_started = Vec::new();
     for (n, revision) in imported {
         if want_clean {
-            jobs_started.push(job_id(enqueue_expected(paths(&st), &st.jobs, jobs::JobKind::VoiceClean, n.clone(), want_transcribe, revision).await).await);
+            jobs_started.push(job_id(enqueue_expected(paths(&st), &st.jobs, jobs::JobKind::VoiceClean, n.clone(), want_transcribe, revision, None).await).await);
         } else if want_transcribe {
-            jobs_started.push(job_id(enqueue_expected(paths(&st), &st.jobs, jobs::JobKind::VoiceTranscript, n.clone(), false, revision).await).await);
+            jobs_started.push(job_id(enqueue_expected(paths(&st), &st.jobs, jobs::JobKind::VoiceTranscript, n.clone(), false, revision, None).await).await);
         }
         names.push(n);
     }
@@ -1113,6 +1210,474 @@ mod tests {
     use crate::audio::wavio;
     use ref_selection::tests::{convert_wav, cut_wav, fixture, selected};
 
+    async fn response_json(response: Response) -> Value {
+        assert_eq!(response.status(), StatusCode::OK);
+        serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn reference_handlers_discover_and_reject_invalid_requests_without_jobs() {
+        const CHILD: &str = "SPEECH_TEST_REFERENCE_HANDLERS_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "voices::api::tests::reference_handlers_discover_and_reject_invalid_requests_without_jobs",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env_remove("SPEECH_STUDIO_MODELS_ROOT")
+                .env_remove("SPEECH_STUDIO_VOICES")
+                .env_remove("SPEECH_STUDIO_AUDIOCPP_SERVER")
+                .env_remove("SPEECH_STUDIO_CRISPERWHISPER")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed;"),
+                "{stdout}\n{}", String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        // Only construct the state extracted by the handlers. AppState startup probes devices.
+        assert!(std::env::var_os("SPEECH_STUDIO_MODELS_ROOT").is_none());
+        assert!(std::env::var_os("SPEECH_STUDIO_VOICES").is_none());
+        let root = tempfile::tempdir().unwrap();
+        let paths = VoicePaths {
+            repo_root: root.path().into(), models_root: root.path().join("models"), voices_dir: root.path().join("voices"),
+        };
+        std::fs::create_dir_all(&paths.models_root).unwrap();
+        std::fs::create_dir_all(&paths.voices_dir).unwrap();
+        std::fs::write(paths.models_root.join("active.json"), r#"{"asr_backend":"cpu"}"#).unwrap();
+        let st = test_state(&paths);
+        wavio::write_mono_f32(&paths.voices_dir.join("A.wav"), &[0.2; 1600], 16_000).unwrap();
+        lib::write_card(&paths.voices_dir, "A", &lib::VoiceCard {
+            lang: "RU".into(), ..Default::default()
+        }).unwrap();
+        let before = lib::voice_revision(&paths.voices_dir, "A").unwrap();
+        let options = |name: &str| asr_options(State(st.clone()), Query([("name".into(), name.to_owned())].into()));
+        let response = options("A").await;
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(response_json(response).await, json!({"language":"ru","models":[],"preferred":null}));
+
+        async fn assert_problem(response: Response, status: StatusCode, code: &str, detail: String) {
+            assert_eq!(response.status(), status);
+            let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"error":code,"detail":detail}));
+        }
+
+        let invalid = StatusCode::BAD_REQUEST;
+        assert_problem(options("../A").await, invalid, "bad_request", t!("voices-bad-name")).await;
+        assert_problem(options("B").await, StatusCode::NOT_FOUND, "voice_missing",
+            t!("voice-missing", name = "B".to_string())).await;
+        for asr in [json!(null), json!(false), json!(""), json!("whisper")] {
+            let transcription = transcribe(State(st.clone()), Json(json!({"name":"A","asr":asr}))).await;
+            assert_problem(transcription, invalid, "bad_request", t!("voice-reference-asr-invalid")).await;
+            let selection = ref_select(State(st.clone()), Json(json!({"name":"A","source":"current","asr":asr}))).await;
+            assert_problem(selection, invalid, "bad_request", t!("voice-reference-asr-invalid")).await;
+        }
+        let missing_source = ref_select(State(st.clone()), Json(json!({"name":"A","asr":"auto"}))).await;
+        assert_problem(missing_source, invalid, "bad_request", t!("voice-ref-invalid")).await;
+        let missing_index = ref_apply(State(st.clone()), Json(json!({"name":"A","job_id":"job","start":0,"end":1}))).await;
+        assert_problem(missing_index, invalid, "bad_request", t!("voice-ref-invalid")).await;
+        assert!(st.jobs.list(None).await.is_empty());
+        assert_eq!(lib::voice_revision(&paths.voices_dir, "A").unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn completion_callback_distinguishes_recognition_saved_times_and_project_analysis() {
+        let (tmp, p) = fixture();
+        let dir = tmp.path();
+        lib::patch_card(dir, "A", &lib::voice_revision(dir, "A").unwrap(), &json!({"lang":"ru"})).unwrap();
+        let mut st = test_state(&p);
+        let (send, observed) = std::sync::mpsc::channel();
+        st.jobs = jobs::JobQueue::with_completion_observer(move |completion| {
+            send.send((completion.job_id.clone(), completion.kind, completion.status, completion.actual_models())).unwrap();
+        });
+        let mut expected = Vec::new();
+        let mut body = json!({"name":"A","source":"current"});
+        for (requested, models) in [
+            (None, vec![]),
+            (Some("auto"), vec!["asr:crisperwhisper-turbo".to_string()]),
+            (Some("nemotron"), vec!["asr:nemotron-3.5-int8".to_string()]),
+        ] {
+            if let Some(id) = requested {
+                body["asr"] = json!(id);
+            }
+            let job = response_json(submit_selection(&st, &body, convert_wav, recognize_test).await).await;
+            let done = st.jobs.wait(job["job_id"].as_str().unwrap(), 5).await.unwrap();
+            assert_eq!(done["status"], "done");
+            assert_eq!(done["kind"], jobs::JobKind::Analyze.as_str());
+            expected.push((job["job_id"].as_str().unwrap().to_owned(), jobs::JobKind::Analyze, jobs::JobStatus::Done, Some(models)));
+            assert_eq!(done["result"].get("asr").is_some(), requested.is_some());
+        }
+        for (request, id, model) in [
+            ("nemotron", "nemotron", "asr:nemotron-3.5-int8"),
+            ("auto", "crisperwhisper-turbo", "asr:crisperwhisper-turbo"),
+        ] {
+            let body = json!({"name":"A","asr":request});
+            let job = response_json(submit_transcription(&st, &body, recognize_test).await).await;
+            let done = st.jobs.wait(job["job_id"].as_str().unwrap(), 5).await.unwrap();
+            assert_eq!(done["result"]["asr"]["id"], id);
+            assert_eq!(done["kind"], jobs::JobKind::VoiceTranscript.as_str());
+            expected.push((job["job_id"].as_str().unwrap().to_owned(), jobs::JobKind::VoiceTranscript,
+                jobs::JobStatus::Done, Some(vec![model.to_owned()])));
+        }
+        let (normal, result) = st.jobs.enqueue_awaitable(jobs::JobMeta::new(jobs::JobKind::Analyze, None),
+            Box::new(|_| Ok(json!({"asr":{"id":"nemotron"}})))).await.unwrap();
+        result.await.unwrap().unwrap();
+        expected.push((normal, jobs::JobKind::Analyze, jobs::JobStatus::Done, None));
+        assert_eq!(observed.try_iter().collect::<Vec<_>>(), expected);
+    }
+
+    #[tokio::test]
+    async fn terminal_receipts_belong_to_the_job_not_the_voice_or_configured_engine() {
+        let (tmp, p) = fixture();
+        let dir = tmp.path();
+        let config = r#"{"asr_engine":"parakeet","asr_backend":"cpu","higgs_ref_secs":"2"}"#;
+        std::fs::write(dir.join("active.json"), config).unwrap();
+        lib::patch_card(dir, "A", &lib::voice_revision(dir, "A").unwrap(), &json!({"lang":"ru"})).unwrap();
+        let st = test_state(&p);
+        let manual = json!({"name":"A","asr":"nemotron"});
+        let job = response_json(submit_transcription(&st, &manual, recognize_test).await).await;
+        let transcription_id = job["job_id"].as_str().unwrap();
+        let transcription = st.jobs.wait(transcription_id, 5).await.unwrap();
+        assert_eq!(transcription["status"], "done");
+        assert_eq!(transcription["result"]["asr"], json!({"id":"nemotron","label":"actual","language":"ru"}));
+        let revision = lib::voice_revision(dir, "A").unwrap();
+        assert_eq!(transcription["result"]["revision"], revision);
+
+        let mut body = json!({"name":"A","source":"current"});
+        let saved = response_json(submit_selection(&st, &body, convert_wav, |_, _, _, _, _, _| {
+            panic!("saved timings must not invoke recognition")
+        }).await).await;
+        let saved_id = saved["job_id"].as_str().unwrap();
+        let reused = st.jobs.wait(saved_id, 5).await.unwrap();
+        assert_eq!(reused["status"], "done");
+        assert_eq!(reused["result"]["candidates"][0]["text"], "new");
+        assert!(reused["result"].get("asr").is_none());
+
+        body["asr"] = json!("auto");
+        let auto = response_json(submit_selection(&st, &body, convert_wav, recognize_test).await).await;
+        let auto_id = auto["job_id"].as_str().unwrap();
+        let recognized = st.jobs.wait(auto_id, 5).await.unwrap();
+        assert_eq!(recognized["status"], "done");
+        assert_eq!(recognized["result"]["asr"], json!({"id":"crisperwhisper-turbo","label":"actual","language":"ru"}));
+        assert_eq!(recognized["result"]["audio_revision"], reused["result"]["audio_revision"]);
+        for (id, done) in [(transcription_id, transcription), (saved_id, reused), (auto_id, recognized)] {
+            let replay = st.jobs.subscribe(id).await.unwrap();
+            assert!(replay.terminal);
+            assert_eq!(replay.first.unwrap(), json!({"type":"done","result":done["result"]}));
+        }
+        assert_eq!(lib::voice_revision(dir, "A").unwrap(), revision);
+        assert_eq!(std::fs::read_to_string(dir.join("active.json")).unwrap(), config);
+    }
+
+    #[tokio::test]
+    async fn agent_preview_hands_recognition_to_a_new_window_selection_without_granting_apply() {
+        let (tmp, p) = fixture();
+        let dir = tmp.path();
+        lib::patch_card(dir, "A", &lib::voice_revision(dir, "A").unwrap(), &json!({"lang":"ru"})).unwrap();
+        let st = test_state(&p);
+        let before = lib::voice_revision(dir, "A").unwrap();
+        let actor = |id: &str| crate::app::RequestContext::new(id.into(), None);
+        let select = |body: Value| {
+            let st = &st;
+            async move {
+                response_json(submit_selection(st, &body, convert_wav, recognize_test).await).await
+            }
+        };
+        let preview = actor("agent").run(select(json!({"name":"A","source":"auto","asr":"nemotron"}))).await;
+        assert_eq!(preview["handoff"]["preview_only"], true);
+        assert_eq!(preview["handoff"]["recognised"], "voice_editor");
+        let done = st.jobs.wait(preview["job_id"].as_str().unwrap(), 5).await.unwrap();
+        let result = &done["result"];
+        let apply = |job: &Value, result: &Value| {
+            let candidate = &result["candidates"][0];
+            apply_request(&st, json!({"name":"A","source":result["source"],"expected_revision":result["revision"],
+                "start":candidate["start"],"end":candidate["end"],"job_id":job["job_id"],"index":0}), convert_wav, cut_wav)
+        };
+        for id in ["agent", "window:editor"] {
+            assert_changed(actor(id).run(apply(&preview, result)).await).await;
+        }
+        assert_eq!(lib::voice_revision(dir, "A").unwrap(), before);
+        actor("window:editor").run(async {
+            let job = select(json!({"name":result["name"], "source":result["source"], "asr":result["asr"]["id"]})).await;
+            assert!(job.get("handoff").is_none());
+            assert_ne!(job["job_id"], preview["job_id"]);
+            let reviewed = st.jobs.wait(job["job_id"].as_str().unwrap(), 5).await.unwrap();
+            assert_eq!(reviewed["result"]["candidates"], result["candidates"]);
+            let saved = response_json(apply(&job, &reviewed["result"]).await).await;
+            assert_eq!(saved["voice"]["transcript"], "new");
+        }).await;
+    }
+
+    #[tokio::test]
+    async fn selection_is_bound_to_the_window_job_source_and_exact_server_candidate() {
+        let (tmp, p) = fixture();
+        let dir = tmp.path();
+        let st = test_state(&p);
+        lib::patch_card(dir,"A",&lib::voice_revision(dir,"A").unwrap(), &json!({"lang":"ru"})).unwrap();
+        for body in [json!({"name":"A"}), json!({"name":"A","source":"invalid"}),
+            json!({"name":"A","source":"auto","asr":null}), json!({"name":"../A","source":"current"})] {
+            let response = submit_selection(&st, &body, ref_selection::convert, recognition::transcribe_reference).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+        assert!(st.jobs.list(None).await.is_empty());
+        let scope = |actor: &str| crate::app::RequestContext::new(actor.into(), None);
+        let apply = |body| apply_request(&st, body, convert_wav, cut_wav);
+        let before = lib::voice_revision(dir,"A").unwrap();
+        scope("window:first").run(async {
+            let job = submit_selection(&st, &json!({"name":"A","source":"current","asr":"nemotron"}), convert_wav, recognize_test).await;
+            let id = response_json(job).await["job_id"].as_str().unwrap().to_owned();
+            let done = st.jobs.wait(&id, 5).await.unwrap();
+            assert_eq!(done["status"], "done", "{done}");
+            assert!(done["pid"].is_null());
+            assert!(!done.to_string().contains("window:first"));
+            let result = &done["result"];
+            assert_eq!(result["asr"]["id"], "nemotron");
+            assert_eq!(result["candidates"][0]["text"], "new");
+            assert_eq!(before, lib::voice_revision(dir,"A").unwrap());
+            let mut body = json!({"name":"A","source":"current","expected_revision":result["revision"],
+                "job_id":id,"index":0,"start":result["candidates"][0]["start"],"end":result["candidates"][0]["end"],
+                "text":"fake","words":[]});
+            for key in ["job_id","index","source","expected_revision"] {
+                let mut bad = body.clone();
+                bad.as_object_mut().unwrap().remove(key);
+                assert_eq!(apply(bad).await.status(), StatusCode::BAD_REQUEST);
+            }
+            for index in [json!(-1), json!(0.1), json!("0")] {
+                let mut bad = body.clone();
+                bad["index"] = index;
+                assert_eq!(apply(bad).await.status(), StatusCode::BAD_REQUEST);
+            }
+            for (key, value) in [("source",json!("original")),("job_id",json!("expired")),("index",json!(99)),("end",json!(2.249))] {
+                let mut other = body.clone();
+                other[key] = value;
+                assert_changed(apply(other).await).await;
+            }
+            for actor in ["agent", "window:other", "api"] {
+                assert_changed(scope(actor).run(apply(body.clone())).await).await;
+            }
+            let forged = result.clone();
+            let other = st.jobs.enqueue(jobs::JobMeta::new(jobs::JobKind::Analyze,None), Box::new(move |_| Ok(forged))).await.unwrap();
+            st.jobs.wait(&other,5).await.unwrap();
+            let mut fake = body.clone();
+            fake["job_id"] = json!(other);
+            assert_changed(apply(fake).await).await;
+            let failed = apply_request(&st,body.clone(),convert_wav,|_,_,_,_| Err("cut failed".into())).await;
+            assert_eq!(failed.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(before, lib::voice_revision(dir,"A").unwrap());
+            for extra in ["A.mp3", "A.words.wav"] {
+                std::fs::write(dir.join(extra), b"ambiguous").unwrap();
+                assert_changed(apply(body.clone()).await).await;
+                std::fs::remove_file(dir.join(extra)).unwrap();
+                assert_eq!(before, lib::voice_revision(dir, "A").unwrap());
+            }
+            body["keep_as"] = json!("B");
+            let saved = response_json(apply(body.clone()).await).await;
+            assert_eq!(saved["voice"]["transcript"],"new");
+            assert_eq!(saved["voice"]["card"]["variant_of"],"A");
+            assert_eq!(lib::read_words(dir,"B").unwrap()[0].word,"new");
+            assert_eq!(before, lib::voice_revision(dir,"A").unwrap());
+            body.as_object_mut().unwrap().remove("keep_as");
+            st.jobs.expire_voice_selection(&id).await;
+            assert_changed(apply(body.clone()).await).await;
+            assert!(st.jobs.snapshot(&id).await.is_none());
+            let new = submit_selection(&st, &json!({"name":"A","source":"current","asr":"nemotron"}), convert_wav, recognize_test).await;
+            body["job_id"] = response_json(new).await["job_id"].clone();
+            st.jobs.wait(body["job_id"].as_str().unwrap(),5).await.unwrap();
+            wavio::write_mono_f32(&dir.join("A.wav"), &vec![0.4; 48000], 16000).unwrap();
+            assert_changed(apply(body).await).await;
+        }).await;
+    }
+
+    #[tokio::test]
+    async fn selection_without_stored_times_is_private_until_applied_and_cancellable() {
+        let (tmp, p) = fixture();
+        let dir = tmp.path();
+        let st = test_state(&p);
+        lib::patch_card(dir,"A",&lib::voice_revision(dir,"A").unwrap(), &json!({"lang":"zh"})).unwrap();
+        std::fs::remove_file(dir.join("A.words.json")).unwrap();
+        let before = lib::voice_revision(dir,"A").unwrap();
+        let request = json!({"name":"A","source":"auto"});
+        let (send, receive) = std::sync::mpsc::channel();
+        let blocker = st.jobs.enqueue(jobs::JobMeta::new(jobs::JobKind::Analyze,None), Box::new(move |_| {
+            receive.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+            Ok(json!({}))
+        })).await.unwrap();
+        let window = || crate::app::RequestContext::new("window:mine".into(), None);
+        let queued = response_json(window().run(submit_selection(&st, &request, convert_wav, recognize_test)).await).await;
+        let id = queued["job_id"].as_str().unwrap();
+        st.jobs.cancel(id).await.unwrap();
+        send.send(()).unwrap();
+        st.jobs.wait(&blocker,5).await.unwrap();
+        assert_eq!(st.jobs.snapshot(id).await.unwrap()["status"], "cancelled");
+        window().run(async {
+            let job = response_json(submit_selection(&st,&request,convert_wav,recognize_test).await).await;
+            let done = st.jobs.wait(job["job_id"].as_str().unwrap(),5).await.unwrap();
+            let result = &done["result"];
+            assert_eq!(result["asr"]["language"],"zh");
+            assert_eq!(before, lib::voice_revision(dir,"A").unwrap());
+            let candidate = &result["candidates"][0];
+            let body = json!({"name":"A","source":"current","expected_revision":result["revision"],
+                "job_id":job["job_id"],"index":0,"start":candidate["start"],"end":candidate["end"]});
+            let mut cancelled = body.clone();
+            cancelled["job_id"] = json!(id);
+            assert_changed(apply_request(&st, cancelled, convert_wav, cut_wav).await).await;
+            assert_eq!(before, lib::voice_revision(dir, "A").unwrap());
+            let saved = response_json(apply_request(&st,body.clone(),convert_wav,cut_wav).await).await;
+            assert_eq!(saved["voice"]["transcript"],candidate["text"]);
+            assert_eq!(lib::voice_revision(&dir.join(".originals"),"A").unwrap(),before);
+            assert_changed(apply_request(&st,body,convert_wav,cut_wav).await).await;
+        }).await;
+    }
+
+    fn test_state(p: &VoicePaths) -> ReferenceState {
+        ReferenceState { paths: p.clone(), jobs: jobs::JobQueue::new() }
+    }
+
+    fn recognize_test(
+        _: &Path, _: &Path, _: &Path, lang: &str, _: &str, requested: Option<&str>,
+    ) -> Result<(recognition::Heard, Value), String> {
+        if lang.is_empty() {
+            return Err(t!("voice-reference-language-needed"));
+        }
+        let words = vec![crate::voices::ref_pick::Word { word:"new".into(), start:0.25, end:2.25 }];
+        Ok((recognition::Heard { text:"new".into(), words },
+            json!({"id":requested.unwrap_or("crisperwhisper-turbo"),"label":"actual","language":lang})))
+    }
+
+    #[tokio::test]
+    async fn discovery_rejects_broken_library_slots_before_and_after_model_lookup() {
+        for extra in ["A.mp3", "A.lab"] {
+            for during in [false, true] {
+                let (tmp, p) = fixture();
+                let break_slot = move |dir: &Path| {
+                    if extra == "A.mp3" {
+                        std::fs::write(dir.join(extra), b"second recording").unwrap();
+                    } else {
+                        std::fs::create_dir(dir.join(extra)).unwrap();
+                    }
+                };
+                if !during {
+                    break_slot(tmp.path());
+                }
+                let response = card_options(p, [("name".into(), "A".into())].into(), move |dir, _, _| {
+                    assert!(during);
+                    break_slot(dir);
+                    Ok(json!({}))
+                }).await;
+                assert_changed(response).await;
+                assert_eq!(listing(tmp.path())["broken"][0]["name"], "A");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn discovery_requires_the_same_timing_slots_as_a_transcription_snapshot() {
+        for (name, extra) in [
+            ("A", "A.words.json"), ("A", "A.words.wav"), ("A", "A.MP3.wav"),
+            ("A.words", "A.words.wav"), ("A.MP3", "A.MP3.wav"),
+        ] {
+            let (tmp, p) = fixture();
+            let dir = tmp.path();
+            std::fs::write(dir.join(extra), b"{").unwrap();
+            assert!(lib::Snapshot::capture(dir, name, None).is_err());
+            let response = card_options(p, [("name".into(), name.into())].into(),
+                |_, _, _| panic!("discovered models for ambiguous timings")).await;
+            assert_changed(response).await;
+        }
+        let (tmp, p) = fixture();
+        let response = card_options(p, [("name".into(), "A".into())].into(), |dir, _, _| {
+            std::fs::write(dir.join("A.words.json"), b"not words").unwrap();
+            Ok(json!({}))
+        }).await;
+        assert_changed(response).await;
+        assert!(lib::Snapshot::capture(tmp.path(), "A", None).is_err());
+    }
+
+    #[tokio::test]
+    async fn options_share_read_access_but_never_observe_a_half_published_card() {
+        let (tmp, p) = fixture();
+        let dir = tmp.path();
+        let reader = read_lock(dir, "A").unwrap();
+        assert_eq!(listing(dir)["voices"][0]["name"], "A");
+        assert_eq!(lib::lock(dir, "A").unwrap_err(), lib::CHANGED);
+        drop(reader);
+        let writer = lib::lock(dir, "A").unwrap();
+        let card = dir.join("A.json");
+        let previous = dir.join("previous.json");
+        std::fs::rename(&card, &previous).unwrap();
+        let response = card_options(p, [("name".into(), "A".into())].into(),
+            |_, _, _| panic!("discovered models for a guessed card")).await;
+        assert_changed(response).await;
+        std::fs::rename(previous, card).unwrap();
+        drop(writer);
+
+        let (tmp, p) = fixture();
+        let (hold, locked) = std::sync::mpsc::channel();
+        let response = card_options(p, [("name".into(), "A".into())].into(), move |dir, _, _| {
+            hold.send(lib::lock(dir, "A")?).unwrap();
+            Ok(json!({"language":null, "models":[], "preferred":null}))
+        }).await;
+        let writer = locked.try_recv().unwrap();
+        assert_changed(response).await;
+        drop(writer);
+        drop(tmp);
+    }
+
+    #[tokio::test]
+    async fn discovery_allows_a_full_listing_and_discards_an_intervening_card_change() {
+        let (_tmp, p) = fixture();
+        let response = card_options(p, [("name".into(), "A".into())].into(), |dir, _, lang| {
+            let voices = listing(dir);
+            assert_eq!(voices["voices"][0]["name"], "A");
+            let revision = voices["voices"][0]["revision"].as_str().unwrap();
+            lib::patch_card(dir, "A", revision, &json!({"lang":"ru"}))?;
+            Ok(json!({"language":lang, "models":[], "preferred":null}))
+        }).await;
+        assert_changed(response).await;
+    }
+
+    #[tokio::test]
+    async fn options_and_transcription_use_saved_card_and_only_return_actual_receipts() {
+        let (tmp, p) = fixture();
+        let dir = tmp.path();
+        let st = test_state(&p);
+        std::fs::write(dir.join("active.json"), r#"{"asr_backend":"cpu"}"#).unwrap();
+        let options = |name: &str| card_options(st.paths.clone(), [("name".into(),name.to_owned())].into(), recognition::reference_asr_options);
+        assert_eq!(options("../A").await.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(options("B").await.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response_json(options("A").await).await, json!({"language":null,"models":[],"preferred":null}));
+        for bad in [json!(null), json!(""), json!("whisper"), json!(false)] {
+            let r = submit_transcription(&st, &json!({"name":"A","asr":bad}), recognition::transcribe_reference).await;
+            assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        }
+        assert!(st.jobs.list(None).await.is_empty());
+        let before = lib::voice_revision(dir,"A").unwrap();
+        let job = response_json(submit_transcription(&st, &json!({"name":"A"}), recognize_test).await).await;
+        let failed = st.jobs.wait(job["job_id"].as_str().unwrap(), 5).await.unwrap();
+        assert!(failed.get("error").is_some());
+        assert_eq!(lib::voice_revision(dir,"A").unwrap(), before);
+        for (raw, lang, asr, id) in [("RU","ru","nemotron","nemotron"),("zh-CN","zh","auto","crisperwhisper-turbo")] {
+            let mut card = lib::read_card(dir,"A").unwrap();
+            card.lang = raw.into();
+            lib::write_card(dir,"A",&card).unwrap();
+            assert_eq!(response_json(options("A").await).await["language"], lang);
+            let response = submit_transcription(&st, &json!({"name":"A","asr":asr}), recognize_test).await;
+            let job = response_json(response).await;
+            let done = st.jobs.wait(job["job_id"].as_str().unwrap(), 5).await.unwrap();
+            assert_eq!(done["kind"], "voice_transcript");
+            assert_eq!(done["result"], json!({"name":"A","transcript":"new","revision":lib::voice_revision(dir,"A").unwrap(),
+                "asr":{"id":id,"label":"actual","language":lang}}));
+            assert!(lib::read_card(dir,"A").unwrap().transcript_auto);
+            assert_eq!(lib::read_words(dir,"A").unwrap()[0].word, "new");
+        }
+        assert!(!dir.join("tools").exists());
+    }
+
     async fn request_sample(
         dir: &Path, query: &str, range: Option<&str>,
         slice: impl FnOnce(&Path, &Path, f64, f64, u32) -> Result<(), String> + Send + 'static,
@@ -1459,6 +2024,108 @@ mod tests {
     }
 
     #[test]
+    fn protected_cuts_revalidate_sidecar_ownership_even_when_the_revision_is_unchanged() {
+        for mode in ["synchronous", "timed", "untimed"] {
+            for source in ["current", "original"] {
+                for variant in [false, true] {
+                    let (tmp, p) = fixture();
+                    let dir = tmp.path();
+                    let originals = dir.join(".originals");
+                    std::fs::create_dir(&originals).unwrap();
+                    for ext in ["wav", "words.json", "json", "txt"] {
+                        let file = format!("A.{ext}");
+                        std::fs::copy(dir.join(&file), originals.join(&file)).unwrap();
+                    }
+                    let from = if source == "original" { originals.as_path() } else { dir };
+                    if mode == "untimed" {
+                        std::fs::remove_file(from.join("A.words.json")).unwrap();
+                    }
+                    let (found, selection) = if mode == "synchronous" {
+                        (selected(&p, source), None)
+                    } else {
+                        let pinned = ref_selection::Versions::capture(dir, "A", source).unwrap();
+                        let (result, plan) = ref_selection::analyze(&p, "A", source, pinned, None, convert_wav,
+                            |repo, models, audio, _, name, requested| recognize_test(repo, models, audio, "ru", name, requested)
+                        ).unwrap();
+                        assert_eq!(result.get("asr").is_some(), mode == "untimed");
+                        (result, Some((std::sync::Arc::new(plan), 0)))
+                    };
+                    let candidate = &found["candidates"][0];
+                    let mut body = json!({"name":"A","start":candidate["start"],"end":candidate["end"],
+                        "source":source,"expected_revision":found["revision"]});
+                    if variant {
+                        body["keep_as"] = json!("B");
+                    }
+                    let live = lib::voice_revision(dir, "A").unwrap();
+                    let backup = lib::voice_revision(&originals, "A").unwrap();
+                    let sibling = from.join("A.words.wav");
+                    for during in [false, true] {
+                        if !during {
+                            std::fs::write(&sibling, b"another voice").unwrap();
+                        }
+                        let response = apply_selected(&p, &body, selection.clone(), convert_wav, |src, dst, start, end| {
+                            assert!(during);
+                            cut_wav(src, dst, start, end)?;
+                            std::fs::write(&sibling, b"another voice").unwrap();
+                            Ok(())
+                        }, |_| panic!("notified a rejected cut"));
+                        assert_eq!(response.status(), StatusCode::CONFLICT, "{mode} {source} {variant} {during}");
+                        assert_eq!(lib::voice_revision(dir, "A").unwrap(), live);
+                        assert_eq!(lib::voice_revision(&originals, "A").unwrap(), backup);
+                        let (occupied, _) = lib::occupied_names(dir).unwrap();
+                        assert_eq!(lib::available_name("B", &occupied), "B");
+                        std::fs::remove_file(&sibling).unwrap();
+                    }
+                    let mut notified = false;
+                    let saved = apply_selected(&p, &body, selection, convert_wav, cut_wav, |event| {
+                        assert_eq!(event, json!({"changed":"voices"}));
+                        notified = true;
+                        true
+                    });
+                    assert_eq!(saved.status(), StatusCode::OK);
+                    assert!(notified);
+                    assert_eq!(lib::voice_revision(&originals, "A").unwrap(), backup);
+                    assert_eq!(lib::voice_revision(dir, "A").unwrap() == live, variant);
+                    assert_eq!(lib::audio_path(dir, "B").is_some(), variant);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_unverifiable_saved_selection_is_a_conflict_before_and_during_the_cut() {
+        for source in ["current", "original"] {
+            for during in [false, true] {
+                let (tmp, p) = fixture();
+                let dir = tmp.path();
+                let original = dir.join(".originals");
+                std::fs::create_dir(&original).unwrap();
+                for ext in ["wav", "words.json", "json", "txt"] {
+                    let file = format!("A.{ext}");
+                    std::fs::copy(dir.join(&file), original.join(&file)).unwrap();
+                }
+                let found = selected(&p, source);
+                let body = json!({"name":"A", "start":0.25, "end":2.25, "source":source,
+                    "expected_revision":found["revision"]});
+                let extra = if source == "current" { dir.join("A.mp3") } else { original.join("A.mp3") };
+                let before = lib::voice_revision(dir, "A").unwrap();
+                if !during {
+                    std::fs::write(&extra, b"conflict").unwrap();
+                }
+                let response = apply_reference(&p, &body, convert_wav, |src, dst, start, end| {
+                    assert!(during);
+                    cut_wav(src, dst, start, end)?;
+                    std::fs::write(&extra, b"conflict").unwrap();
+                    Ok(())
+                }, |_| panic!("false event"));
+                assert_eq!(response.status(), StatusCode::CONFLICT);
+                std::fs::remove_file(extra).unwrap();
+                assert_eq!(lib::voice_revision(dir, "A").unwrap(), before);
+            }
+        }
+    }
+
+    #[test]
     fn busy_source_or_destination_at_commit_cannot_publish_an_event_or_partial_files() {
         let (tmp, p) = fixture();
         let dir = tmp.path();
@@ -1468,7 +2135,7 @@ mod tests {
             "name":"A", "start":0.25, "end":2.25, "source":"current",
             "expected_revision":found["revision"], "keep_as":"B",
         });
-        for name in ["A", "B"] {
+        for name in ["A", "B", lib::ARCHIVE_LOCK] {
             let mut guard = None;
             let result = apply_reference(&p, &body, convert_wav, |src, dst, start, end| {
                 cut_wav(src, dst, start, end)?;
@@ -1479,6 +2146,12 @@ mod tests {
             assert_eq!(lib::versioned(dir, "A").unwrap(), before);
             assert!(lib::audio_path(dir, "B").is_none());
         }
+        std::fs::write(dir.join(".work/B.pending"), b"1").unwrap();
+        let reserved = apply_reference(&p, &body, convert_wav, cut_wav, |_| panic!("published a reserved name"));
+        assert_eq!(reserved.status(), StatusCode::CONFLICT);
+        assert_eq!(lib::versioned(dir, "A").unwrap(), before);
+        assert!(lib::audio_path(dir, "B").is_none());
+        std::fs::remove_file(dir.join(".work/B.pending")).unwrap();
         let result = apply_reference(&p, &body, convert_wav, |src, dst, start, end| {
             cut_wav(src, dst, start, end)?;
             lib::write_transcript(dir, "B", "other")
@@ -2070,6 +2743,8 @@ mod tests {
             assert!(crate::voices::audio_path(dir, "A").is_none());
             let p = VoicePaths { repo_root: dir.into(), models_root: dir.into(), voices_dir: dir.into() };
             let progress = |_: Value| -> () { panic!("unpublished job") };
+            assert!(matches!(options_snapshot(dir, "A"), Err(e) if e == lib::CHANGED));
+            assert!(matches!(ref_selection::Versions::capture(dir, "A", "auto"), Err(e) if e == lib::CHANGED));
             assert_eq!(crate::voices::transcribe_in(&p, "A", "", &progress).unwrap_err(), lib::CHANGED);
             assert_eq!(crate::voices::ensure_words(&p, "A", 1.0).unwrap_err(), lib::CHANGED);
             assert_eq!(voice_jobs::clean_expected(&p, "A", None, &progress).unwrap_err(), lib::CHANGED);
@@ -2890,17 +3565,104 @@ pub async fn ref_candidates(State(st): State<AppState>, Json(body): Json<Value>)
     }
 }
 
-/// POST /voices/ref-apply {name, start, end, source?, expected_revision?, keep_as?}.
-pub async fn ref_apply(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
-    let p = paths(&st);
+pub async fn ref_select(State(st): State<ReferenceState>, Json(body): Json<Value>) -> Response {
+    submit_selection(&st, &body, ref_selection::convert, recognition::transcribe_reference).await
+}
+
+async fn submit_selection(
+    st: &ReferenceState, body: &Value, convert: ref_selection::Convert, recognize: voice_jobs::ReferenceAsr,
+) -> Response {
+    let Ok(name) = exact_name(body, "name") else { return bad(t!("voice-ref-invalid")) };
+    let source = match body["source"].as_str() {
+        Some(s @ ("current" | "original" | "auto")) => s.to_string(),
+        _ => return bad(t!("voice-ref-invalid")),
+    };
+    let request = match recognition::parse_reference_asr(body.get("asr")) {
+        Ok(id) => body.get("asr").map(|_| id),
+        Err(e) => return bad(e),
+    };
+    let p = st.paths.clone();
+    if lib::audio_path(&p.voices_dir, &name).is_none() {
+        return missing(&name);
+    }
+    let prepared = tokio::task::spawn_blocking(move || {
+        let versions = ref_selection::Versions::capture(&p.voices_dir, &name, &source)?;
+        Ok::<_, String>((p, name, source, versions))
+    }).await;
+    let (p, name, source, versions) = match joined(prepared) {
+        Ok(Ok(inputs)) => inputs,
+        Ok(Err(error)) => return bad(error),
+        Err(r) => return r,
+    };
+    let job = st.jobs.enqueue_voice_selection(name.clone(), move |progress| {
+        progress(json!({"type":"progress","stage":"analyze","pct":0}));
+        ref_selection::analyze(&p, &name, &source, versions, request.as_ref().map(|id| id.as_deref()), convert, recognize)
+    }).await;
+    match job {
+        Ok(job_id) if crate::app::current_actor() == "agent" => Json(json!({
+            "job_id":job_id,
+            "handoff":{
+                "preview_only":true,
+                "wait":"studio_wait",
+                "saved_timings":"voice_ref_candidates",
+                "recognised":"voice_editor",
+                "review":["name","source","asr","candidates"]
+            }
+        })).into_response(),
+        Ok(job_id) => Json(json!({"job_id":job_id})).into_response(),
+        Err(error) => crate::app::enqueue_error(error),
+    }
+}
+
+pub async fn ref_apply(State(st): State<ReferenceState>, Json(body): Json<Value>) -> Response {
+    apply_request(&st, body, ref_selection::convert, crate::audio::media::trim_ref).await
+}
+
+async fn apply_request(
+    st: &ReferenceState, body: Value, convert: ref_selection::Convert,
+    cut: impl FnOnce(&Path, &Path, f64, f64) -> Result<(), String> + Send + 'static,
+) -> Response {
+    let invalid = || bad(t!("voice-ref-invalid"));
+    let p = st.paths.clone();
+    let selected = match (body.get("job_id"), body.get("index")) {
+        (None, None) => None,
+        (Some(Value::String(id)), Some(raw)) if !id.trim().is_empty() => {
+            let Ok(name) = exact_name(&body, "name") else { return invalid() };
+            let Some(index) = raw.as_u64().and_then(|i| usize::try_from(i).ok()) else { return invalid() };
+            if !matches!(body["source"].as_str(), Some("current" | "original"))
+                || !body["expected_revision"].as_str().is_some_and(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+                || !matches!((body["start"].as_f64(), body["end"].as_f64()), (Some(a), Some(b)) if a >= 0.0 && a < b && b.is_finite()) {
+                return invalid();
+            }
+            let Some(snapshot) = st.jobs.snapshot(id).await else { return bad(lib::CHANGED) };
+            let result = &snapshot["result"];
+            if snapshot["status"] != "done" || snapshot["kind"] != "analyze" || result["name"] != name
+                || result["source"] != body["source"] || result["revision"] != body["expected_revision"]
+                || result["candidates"].get(index).is_none() {
+                return bad(lib::CHANGED);
+            }
+            let Some(plan) = st.jobs.voice_selection(id, &name).await else { return bad(lib::CHANGED) };
+            Some((plan, index))
+        }
+        _ => return invalid(),
+    };
     joined(tokio::task::spawn_blocking(move || {
-        apply_reference(&p, &body, ref_selection::convert, crate::audio::media::trim_ref, crate::app::publish)
+        apply_selected(&p, &body, selected, convert, cut, crate::app::publish)
     }).await).unwrap_or_else(|response| response)
 }
 
+#[cfg(test)]
 fn apply_reference(
     p: &VoicePaths, body: &Value, convert: ref_selection::Convert,
     cut: impl FnOnce(&Path, &Path, f64, f64) -> Result<(), String>,
+    publish: impl FnOnce(Value) -> bool,
+) -> Response {
+    apply_selected(p, body, None, convert, cut, publish)
+}
+
+fn apply_selected(
+    p: &VoicePaths, body: &Value, selected: Option<(std::sync::Arc<ref_selection::SelectionPlan>, usize)>,
+    convert: ref_selection::Convert, cut: impl FnOnce(&Path, &Path, f64, f64) -> Result<(), String>,
     publish: impl FnOnce(Value) -> bool,
 ) -> Response {
     let invalid = || bad(t!("voice-ref-invalid"));
@@ -2926,7 +3688,22 @@ fn apply_reference(
         };
         let expected = expected.to_ascii_lowercase();
         let choice = ref_selection::Choice { source, expected: &expected, keep_as, start, end };
-        ref_selection::apply(p, &name, choice, convert, cut)
+        match selected {
+            Some((plan, index)) => plan.apply(p, &name, choice, index, cut),
+            None => ref_selection::apply(p, &name, choice, convert, cut),
+        }.map_err(|error| {
+            // A failed cut or destination error is not a conflict unless the
+            // pinned source also changed or can no longer be validated.
+            if error == lib::CHANGED {
+                return error;
+            }
+            match ref_selection::Versions::capture(&p.voices_dir, &name, source)
+                .and_then(|versions| versions.revision(&name, source))
+            {
+                Ok(actual) if actual == expected => error,
+                _ => lib::CHANGED.to_owned(),
+            }
+        })
     };
     match result {
         Ok(v) => {

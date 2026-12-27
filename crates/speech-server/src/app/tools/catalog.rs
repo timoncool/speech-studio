@@ -2,6 +2,40 @@ use super::*;
 
 mod director;
 
+fn reference_body(args: &Value, fields: &[&str]) -> Result<Value, String> {
+    let mut body = json!({"name":text(args, "name")?});
+    for &field in fields {
+        if let Some(raw) = args.get(field) {
+            let value = raw.as_str().filter(|s| !s.trim().is_empty()).ok_or_else(|| format!("invalid {field}"))?;
+            if field == "source" && !matches!(value, "current" | "original" | "auto") {
+                return Err("invalid source".into());
+            }
+            body[field] = raw.clone();
+        }
+    }
+    Ok(body)
+}
+
+fn apply_reference(args: &Value) -> Result<Call, String> {
+    let mut body = reference_body(args, &["source","expected_revision","keep_as","job_id"])?;
+    for key in ["start","end"] {
+        body[key] = json!(args[key].as_f64().ok_or_else(|| format!("invalid {key}"))?);
+    }
+    let paired = args.get("job_id").is_some();
+    if paired != args.get("index").is_some() {
+        return Err("job_id and index must be provided together".into());
+    }
+    if paired {
+        body["index"] = json!(args["index"].as_u64().ok_or("invalid index")?);
+    }
+    if paired || ["source","expected_revision","keep_as"].iter().any(|key| args.get(*key).is_some()) {
+        if !matches!(body["source"].as_str(), Some("current" | "original")) || body.get("expected_revision").is_none() {
+            return Err("use the returned source and expected_revision".into());
+        }
+    }
+    post("/voices/ref-apply".into(), body)
+}
+
 pub(super) fn tools() -> &'static [Tool] {
     static TOOLS: OnceLock<Vec<Tool>> = OnceLock::new();
     TOOLS.get_or_init(|| {
@@ -457,10 +491,16 @@ pub(super) fn tools() -> &'static [Tool] {
                 call: |args| post("/voices/transcript".into(), json!({ "name": text(args, "name")?, "text": args.get("text").and_then(Value::as_str).unwrap_or("") })),
             },
             Tool {
-                name: "voice_transcribe",
-                description: "Recognise the text spoken in a voice's reference with the recognition engine chosen in the settings: a job, follow it with studio_wait.",
+                name: "voice_asr_options",
+                description: "List installed local recognisers compatible with the saved voice language. Returns language, models (id and label), preferred. An unset language returns null, [], null without detection.",
                 schema: || id_only("name", "voice name from voices_list"),
-                call: |args| post("/voices/transcribe".into(), json!({ "name": text(args, "name")? })),
+                call: |args| get(format!("/voices/asr-options{}", query(&[("name", Some(text(args,"name")?))]))),
+            },
+            Tool {
+                name: "voice_transcribe",
+                description: "Recognise and save reference text and timings. asr: auto (default) or a compatible installed id from voice_asr_options. Follow job_id with studio_wait for transcript and actual asr (id, label, language).",
+                schema: || object(json!({"name":{"type":"string"},"asr":{"type":"string","minLength":1}}), &["name"]),
+                call: |args| post("/voices/transcribe".into(), reference_body(args, &["asr"])?),
             },
             Tool {
                 name: "voice_clean",
@@ -500,15 +540,33 @@ pub(super) fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "voice_ref_candidates",
-                description: "The best pieces of a voice's reference for cloning, best first: windows cut at pauses between the recognised words, no longer than the engine's reference limit, each with its duration, longest pause inside, signal-to-noise (snr_db), clipping share and issues (long_pause, noisy, clipped, short). Needs the reference text recognised first (voice_transcribe).",
-                schema: || id_only("name", "voice name from voices_list"),
-                call: |args| post("/voices/ref-candidates".into(), json!({ "name": text(args, "name")? })),
+                description: "Rank reference pieces synchronously from saved word timings only (default current). Returns candidates, actual source, revision, audio_revision and target_revision. Check target_revision against the current voice before applying. No recognition.",
+                schema: || object(json!({"name":{"type":"string"},"source":{"type":"string","enum":["current","original","auto"]}}), &["name"]),
+                call: |args| post("/voices/ref-candidates".into(), reference_body(args, &["source"])?),
+            },
+            Tool {
+                name: "voice_ref_select",
+                description: "Preview pieces without modifying the voice. Omit asr to reuse saved timings when available, or request auto or an installed id from voice_asr_options. Follow job_id with studio_wait for candidates, source, revision, audio_revision, target_revision and actual asr only if recognised. MCP jobs are previews, not apply permissions. Hand the source, model and proposed times to the user to review and select in the voice editor. For saved timings use voice_ref_candidates and its own revision instead.",
+                schema: || object(json!({"name":{"type":"string"},"source":{"type":"string","enum":["current","original","auto"]},
+                    "asr":{"type":"string","minLength":1}}), &["name","source"]),
+                call: |args| {
+                    let body = reference_body(args, &["source","asr"])?;
+                    if body.get("source").is_none() {
+                        return Err("source is required".into());
+                    }
+                    post("/voices/ref-select".into(), body)
+                },
             },
             Tool {
                 name: "voice_ref_apply",
-                description: "Keep only the piece start..end (seconds) of a voice's reference: the sound is cut and its text and word timings follow; the original is kept and voice_restore brings it back.",
-                schema: || object(json!({ "name": { "type": "string" }, "start": { "type": "number" }, "end": { "type": "number" } }), &["name", "start", "end"]),
-                call: |args| post("/voices/ref-apply".into(), json!({ "name": text(args, "name")?, "start": args.get("start").and_then(Value::as_f64), "end": args.get("end").and_then(Value::as_f64) })),
+                description: "Trim manually by seconds, or use exact voice_ref_candidates start/end, source and expected_revision. keep_as creates a variant. Do not submit MCP preview jobs here: job_id and zero-based index are reserved for the originating editor window. Hand recognised previews to the voice editor for selection and application there. Never retry a conflict.",
+                schema: || object(json!({"name":{"type":"string"},"start":{"type":"number"},"end":{"type":"number"},
+                    "source":{"type":"string","enum":["current","original"]},"expected_revision":{"type":"string","minLength":1},
+                    "keep_as":{"type":"string","minLength":1},
+                    "job_id":{"type":"string","minLength":1,"description":"Originating window only; omit for MCP."},
+                    "index":{"type":"integer","minimum":0,"description":"Originating window only; omit for MCP."}
+                }), &["name","start","end"]),
+                call: apply_reference,
             },
             Tool {
                 name: "voice_import",
@@ -649,6 +707,7 @@ pub(crate) fn annotations(name: &str) -> Value {
         "studio_health",
         "engine_tags",
         "voice_sample",
+        "voice_asr_options",
         "voice_design_sample",
         "dictionary_import",
         "dictionary_try_file",
@@ -728,7 +787,8 @@ pub(crate) fn annotations(name: &str) -> Value {
         );
     let title = name.replace('_', " ");
     // a one-call tool on a file finds its project again and answers from the finished work
-    let idempotent = read_only || (name.ends_with("_set") && name != "block_ref_set") || name.contains("_select") || name.ends_with("_file");
+    let idempotent = read_only || (name.ends_with("_set") && name != "block_ref_set")
+        || (name.contains("_select") && name != "voice_ref_select") || name.ends_with("_file");
     json!({ "title": title, "readOnlyHint": read_only, "destructiveHint": destructive, "idempotentHint": idempotent, "openWorldHint": open_world })
 }
 
@@ -878,7 +938,83 @@ pub(super) fn moment(text: &str, end: bool) -> Result<i64, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::annotations;
+    use super::{annotations, tools, Call, Method, Payload, Value, json};
+
+    #[test]
+    fn reference_calls_project_only_declared_fields_and_preserve_legacy_shapes() {
+        let tool = |name: &str| tools().iter().find(|t| t.name == name).unwrap();
+        let options = tool("voice_asr_options");
+        assert_eq!((options.schema)()["required"],json!(["name"]));
+        let call = (options.call)(&json!({"name":"Я &?#","key":"ignore"})).unwrap();
+        assert_eq!(call.method,Method::GET);
+        assert_eq!(call.path,"/voices/asr-options?name=%D0%AF%20%26%3F%23");
+        assert!(matches!(call.payload,Payload::None));
+        let select = tool("voice_ref_select");
+        assert!(select.description.contains("MCP jobs are previews"));
+        assert_eq!((select.schema)()["required"],json!(["name","source"]));
+        for (name, read) in [("voice_asr_options",true),("voice_ref_select",false)] {
+            assert_eq!(annotations(name),json!({"title":name.replace('_'," "),"readOnlyHint":read,
+                "destructiveHint":false,"openWorldHint":false,"idempotentHint":read}));
+        }
+        let post = |call: Call, path: &str, expected: Value| {
+            assert_eq!(call.method,Method::POST);
+            assert_eq!(call.path,path);
+            let Payload::Json(body) = call.payload else { panic!("not JSON") };
+            assert_eq!(body,expected);
+        };
+        let base = json!({"name":"A"});
+        let candidates = tool("voice_ref_candidates");
+        let transcribe = tool("voice_transcribe");
+        post((candidates.call)(&base).unwrap(),"/voices/ref-candidates",base.clone());
+        post((transcribe.call)(&base).unwrap(),"/voices/transcribe",base.clone());
+        assert!((select.call)(&base).is_err());
+        for source in ["current","original","auto"] {
+            let args = json!({"name":"A","source":source});
+            post((candidates.call)(&args).unwrap(),"/voices/ref-candidates",args.clone());
+            post((select.call)(&args).unwrap(),"/voices/ref-select",args.clone());
+            for id in ["auto","gigaam-v4"] {
+                let extra = json!({"name":"A","source":source,"asr":id,"words":[],"path":"x","key":"x"});
+                post((select.call)(&extra).unwrap(),"/voices/ref-select",json!({"name":"A","source":source,"asr":id}));
+                post((transcribe.call)(&extra).unwrap(),"/voices/transcribe",json!({"name":"A","asr":id}));
+            }
+        }
+        for bad in [json!(null),json!(1),json!(" "),json!(""),json!([])] {
+            let args = json!({"name":"A","source":"auto","asr":bad});
+            assert!((select.call)(&args).is_err());
+            assert!((transcribe.call)(&args).is_err());
+            assert!((candidates.call)(&json!({"name":"A","source":bad})).is_err());
+        }
+        let apply = tool("voice_ref_apply");
+        assert!(apply.description.contains("voice_ref_candidates"));
+        for field in ["job_id", "index"] {
+            assert!((apply.schema)()["properties"][field]["description"].as_str().unwrap().contains("omit for MCP"));
+        }
+        assert_eq!((apply.schema)()["properties"]["index"]["minimum"],0);
+        let mut args = json!({"name":"A","start":0.25,"end":1.25});
+        post((apply.call)(&args).unwrap(),"/voices/ref-apply",args.clone());
+        args["source"] = json!("original");
+        assert!((apply.call)(&args).is_err());
+        args["expected_revision"] = json!("rev");
+        args["keep_as"] = json!("B");
+        post((apply.call)(&args).unwrap(),"/voices/ref-apply",args.clone());
+        args["job_id"] = json!("job");
+        assert!((apply.call)(&args).is_err());
+        for bad in [json!(null),json!(-1),json!(1.2),json!("0")] {
+            args["index"] = bad;
+            assert!((apply.call)(&args).is_err());
+        }
+        args["index"] = json!(0);
+        let mut extra = args.clone();
+        extra["text"] = json!("ignore");
+        post((apply.call)(&extra).unwrap(),"/voices/ref-apply",args.clone());
+        for key in ["source","expected_revision","job_id","keep_as"] {
+            let mut bad = args.clone();
+            bad[key] = json!(" ");
+            assert!((apply.call)(&bad).is_err());
+        }
+        args.as_object_mut().unwrap().remove("job_id");
+        assert!((apply.call)(&args).is_err());
+    }
 
     #[test]
     fn dictionary_parsing_only_reads_but_saving_replaces_the_dictionary() {

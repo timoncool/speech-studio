@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AudioLines, Camera, Crop, Loader2, Pause, Play, RotateCcw, ScanText, Scissors, Sparkles, Star, Trash2, Volume2, X } from "lucide-react";
-import { api, ApiError, slot, type RefCandidate, type VoiceAge, type VoiceCard, type VoiceConsent, type VoiceEntry, type VoiceGender } from "../../lib/api";
+import { api, ApiError, JobCancelledError, slot, type RefCandidate, type ReferenceOptions, type ReferenceReceipt, type VoiceAge, type VoiceCard, type VoiceConsent, type VoiceEntry, type VoiceGender } from "../../lib/api";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
 import { errorText, voiceLabel } from "../../lib/voices";
@@ -20,7 +20,7 @@ const CONSENTS: VoiceConsent[] = ["", "own", "permitted", "public"];
 const field = "w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2.5 py-1.5 text-[13px] text-[var(--color-text)] focus:border-[var(--color-accent)] focus:outline-none";
 const label = "block text-[11px] uppercase tracking-[0.12em] text-[var(--color-muted)] mb-1";
 
-type PieceSet = Awaited<ReturnType<typeof api.voiceRefCandidates>>;
+type PieceSet = Awaited<ReturnType<typeof api.voiceRefCandidates>> & { jobId?: string; discarded?: boolean };
 type EditorProps = {
   voice: VoiceEntry;
   /** The library, for the voices this one can be a variant of. */
@@ -33,7 +33,25 @@ type EditorProps = {
 
 function sameVersion(a: VoiceEntry, b: VoiceEntry) {
   return a.name === b.name && a.revision === b.revision && a.audio_revision === b.audio_revision
-    && a.transcript === b.transcript && a.size === b.size && a.original === b.original;
+    && a.transcript === b.transcript && a.size === b.size && a.original === b.original && a.card.lang === b.card.lang;
+}
+
+function sourceChanged(error: unknown) {
+  return (error instanceof ApiError && error.code === "voice_source_changed")
+    || (error instanceof Error && error.message === "voice_source_changed");
+}
+
+function transcriptRefresh(base: VoiceEntry, next: VoiceEntry) {
+  if (!base.revision || !next.revision || !base.audio_revision || base.audio_revision !== next.audio_revision
+    || base.name !== next.name || base.audio !== next.audio || base.size !== next.size || base.original !== next.original
+    || !next.card.transcript_auto || !next.transcript) return false;
+  const keys = Object.keys({ ...base.card, ...next.card }) as (keyof VoiceCard)[];
+  return keys.every(key => {
+    if (key === "transcript_auto") return true;
+    if (key === "tags") return base.card.tags.length === next.card.tags.length
+      && base.card.tags.every((tag, i) => tag === next.card.tags[i]);
+    return base.card[key] === next.card[key];
+  });
 }
 
 export default function VoiceEditor(props: EditorProps) {
@@ -74,6 +92,38 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
   const textDirty = draft !== null && draft.trim() !== savedText;
   const [busy, setBusy] = useState<string | null>(null);
   const running = useRef(false);
+  const operation = useRef(0);
+  const referenceOperation = useRef(false);
+  const [model, setModel] = useState("auto");
+  const [options, setOptions] = useState<ReferenceOptions | null>(null);
+  const [optionsError, setOptionsError] = useState<{ reason: unknown; reloadVoice: boolean } | null>(null);
+  const [reloadingVoice, setReloadingVoice] = useState(false);
+  const optionsGeneration = useRef(0);
+  const [refresh, setRefresh] = useState(0);
+  const [transcribed, setTranscribed] = useState<{ base: VoiceEntry; receipt: ReferenceReceipt } | null>(null);
+  const savedLanguage = voice.card.lang.trim().toLowerCase().split(/[-_]/)[0];
+  const unknownLanguage = !savedLanguage || savedLanguage === "auto";
+  const saving = busy === "text" || busy === "rename";
+  useLayoutEffect(() => {
+    optionsGeneration.current++;
+    setReloadingVoice(false);
+    const controller = new AbortController();
+    setOptionsError(null);
+    setOptions(null);
+    if (!unknownLanguage && !saving) {
+      api.voiceAsrOptions(voice.name, controller.signal).then((found) => {
+        if (controller.signal.aborted || !current.current) return;
+        if (found.language !== savedLanguage) throw new ApiError("voice_source_changed", "");
+        setOptions(found);
+      }).catch((e: unknown) => {
+        if (!controller.signal.aborted && current.current) setOptionsError({ reason: e, reloadVoice: sourceChanged(e) });
+      });
+    }
+    return () => controller.abort();
+  }, [voice.name, voice.card.lang, voice.revision, voice.audio_revision, savedLanguage, unknownLanguage, refresh, saving]);
+  const modelMissing = model !== "auto" && !options?.models.some((m) => m.id === model);
+  const canRecognize = lang.trim().toLowerCase() === voice.card.lang.trim().toLowerCase()
+    && !modelMissing && (unknownLanguage || !!options?.models.length);
   const [denoiseDb, setDenoiseDb] = useState(18);
   const [error, setError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -82,6 +132,11 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
   const [pieceSource, setPieceSource] = useState<PieceSet["source"] | "auto">("current");
   const [pieces, setPieces] = useState<PieceSet | null>(null);
   const [searching, setSearching] = useState(false);
+  const [analysisJob, setAnalysisJob] = useState<string | null>(null);
+  const [transcriptJob, setTranscriptJob] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState<string | null>(null);
+  const cancellation = useRef<{ id: string } | null>(null);
+  const discardedAnalysis = useRef<number | null>(null);
   const search = useRef(0);
   const [keepAs, setKeepAs] = useState("");
   const [kept, setKept] = useState<string | null>(null);
@@ -109,15 +164,32 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
   const clearPieces = useCallback(() => {
     search.current++;
     setSearching(false);
+    setAnalysisJob(null);
+    cancellation.current = null;
+    setCancelling(null);
     stopPiece();
     setPlayingPiece(null);
     setPieces(null);
   }, [stopPiece]);
   // Never render clips from the prior recording under the new selection.
-  const [pieceBase, setPieceBase] = useState({ voice, pieceSource });
+  const [pieceBase, setPieceBase] = useState({ voice, pieceSource, generation: 0, pendingRefresh: false });
+  const [refreshNotice, setRefreshNotice] = useState<VoiceEntry | null>(null);
   if (!sameVersion(pieceBase.voice, voice) || pieceBase.pieceSource !== pieceSource) {
-    setPieceBase({ voice, pieceSource });
+    // At most one early publication can be ours. Only the job's committed revision can confirm it.
+    const keepJob = busy === "transcribe" && !pieceBase.pendingRefresh && pieceBase.pieceSource === pieceSource
+      && transcriptRefresh(pieceBase.voice, voice);
+    setPieceBase({ voice, pieceSource, generation: pieceBase.generation + (keepJob ? 0 : 1), pendingRefresh: keepJob });
     setSearching(false);
+    setAnalysisJob(null);
+    if (!keepJob) {
+      setTranscriptJob(null);
+      setCancelling(null);
+      if (busy === "apply" || busy === "transcribe") setBusy(null);
+    }
+    if (transcribed && !sameVersion(voice, transcribed.base)) setTranscribed(null);
+    setKept(null);
+    setError(refreshNotice && sameVersion(refreshNotice, voice) ? t("voices.piecesChanged") : null);
+    setRefreshNotice(null);
     setPlayingPiece(null);
     setPieces(null);
   }
@@ -125,8 +197,19 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
     search.current++;
     releasePlayer();
   }, [pieceBase, releasePlayer]);
+  useLayoutEffect(() => () => {
+    cancellation.current = null;
+    if (referenceOperation.current) {
+      operation.current++;
+      running.current = false;
+      referenceOperation.current = false;
+    }
+  }, [pieceBase.generation]);
   const close = () => {
     current.current = null;
+    cancellation.current = null;
+    search.current++;
+    operation.current++;
     stopPiece();
     onClose();
   };
@@ -140,22 +223,61 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
     onChanged(next);
     return true;
   };
+  const refreshOptions = async () => {
+    if (!optionsError?.reloadVoice) {
+      setRefresh(n => n + 1);
+      return;
+    }
+    const token = ++optionsGeneration.current;
+    const generation = search.current;
+    const active = () => optionsGeneration.current === token && search.current === generation && isCurrent();
+    setReloadingVoice(true);
+    try {
+      const listing = await api.voices();
+      if (!active()) return;
+      const fresh = listing.voices.find(v => v.name === voice.name);
+      if (!fresh?.revision) throw new ApiError("voice_source_changed", "");
+      if (sameVersion(voice, fresh)) setRefresh(n => n + 1);
+      else accept(fresh);
+    } catch (e) {
+      if (active()) setOptionsError({ reason: e, reloadVoice: true });
+    } finally {
+      if (optionsGeneration.current === token && current.current) setReloadingVoice(false);
+    }
+  };
   const report = (e: unknown, reference = false) => {
-    if (e instanceof ApiError && e.code === "voice_source_changed") {
+    if (sourceChanged(e)) {
       clearPieces();
       setError(t(reference ? "voices.piecesChanged" : "voices.editConflict"));
     } else setError(errorText(e));
   };
   const run = async (what: string, action: () => Promise<void>) => {
     if (running.current || !isCurrent()) return;
+    const token = ++operation.current;
+    referenceOperation.current = what === "apply" || what === "transcribe";
     running.current = true;
     setBusy(what);
     setError(null);
     try { await action(); } catch (e) {
-      if (current.current) report(e, what === "apply");
+      if (current.current && operation.current === token && (what !== "transcribe" || isCurrent())) {
+        if (e instanceof JobCancelledError && what === "transcribe") setError(t("voices.asrCancelled"));
+        else if (e instanceof JobCancelledError && (what === "clean" || what === "denoise")) {
+          setError(t("jobs.cancelledKind", { kind: t("jobs.kind.voice_clean") }));
+        } else report(e, what === "apply");
+      }
     } finally {
-      running.current = false;
-      if (current.current) setBusy(null);
+      if (operation.current === token) {
+        running.current = false;
+        referenceOperation.current = false;
+        if (current.current) {
+          setBusy(null);
+          if (what === "transcribe") {
+            cancellation.current = null;
+            setCancelling(null);
+            setTranscriptJob(null);
+          }
+        }
+      }
     }
   };
   const setCard = (patch: Partial<VoiceCard>) => run("card", async () => {
@@ -165,7 +287,7 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
   const card: Partial<VoiceCard> = {};
   if (cleanTags.join(",") !== voice.card.tags.join(",")) card.tags = cleanTags;
   if (source.trim() !== voice.card.source) card.source = source.trim();
-  if (lang.trim().toLowerCase() !== voice.card.lang) card.lang = lang.trim().toLowerCase();
+  if (lang.trim().toLowerCase() !== voice.card.lang.trim().toLowerCase()) card.lang = lang.trim().toLowerCase();
   const cardDirty = Object.keys(card).length > 0;
   const saveText = () => run("text", async () => {
     const edit = edits.current;
@@ -190,20 +312,60 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
       if (current.current) onRenamed(name.trim());
     }
   });
+  const recognize = async (kind: "voice_transcript" | "analyze", active: () => boolean) => {
+    try {
+      const { job_id } = kind === "voice_transcript"
+        ? await api.voiceTranscribe(voice.name, model)
+        : await api.voiceRefSelect(voice.name, pieceSource, model);
+      if (!active()) return;
+      if (kind === "voice_transcript") setTranscriptJob(job_id);
+      else setAnalysisJob(job_id);
+      return { jobId: job_id, result: await followJob(job_id, kind) };
+    } catch (e) {
+      // A model can disappear without changing the voice revision. Retry discovery, not the job.
+      if (model !== "auto" && active() && isCurrent() && !(e instanceof JobCancelledError) && !sourceChanged(e)
+        && (kind !== "analyze" || discardedAnalysis.current !== search.current)) {
+        setRefresh(n => n + 1);
+      }
+      throw e;
+    }
+  };
   const transcribe = () => run("transcribe", async () => {
-    const { job_id } = await api.voiceTranscribe(voice.name);
-    const result = await followJob(job_id, "voice_transcript") as { name: string; transcript: string };
-    if (!isCurrent() || result.name !== voice.name) return;
+    if (!canRecognize) return;
+    setPieceBase(base => ({ ...base, pendingRefresh: false }));
+    clearPieces();
+    setTranscribed(null);
+    const token = operation.current;
+    const active = () => token === operation.current && current.current !== null
+      && (isCurrent() || transcriptRefresh(voice, current.current));
+    const completed = await recognize("voice_transcript", active);
+    if (!completed || !active()) return;
+    const result = completed.result as {
+      name: string; transcript: string; revision?: string; asr?: ReferenceReceipt;
+    };
+    if (result.name !== voice.name) return;
+    cancellation.current = null;
+    setTranscriptJob(null);
+    setCancelling(null);
+    setError(null);
     if (!voice.revision) {
-      accept({ ...voice, transcript: result.transcript, card: { ...voice.card, transcript_auto: true } });
+      const next = { ...voice, transcript: result.transcript, card: { ...voice.card, transcript_auto: true } };
+      if (accept(next) && result.asr) setTranscribed({ base: next, receipt: result.asr });
       return;
     }
-    // The job returns no revision. Never attach its text to the pre-job revision.
+    // Older jobs supply only the text. The saved entry, never the job, supplies the edit base.
+    const matchesCommit = (entry: VoiceEntry) => (result.revision === undefined || entry.revision === result.revision)
+      && entry.transcript === result.transcript && transcriptRefresh(voice, entry);
+    if (!isCurrent()) {
+      const updated = current.current;
+      if (updated && matchesCommit(updated) && result.asr) setTranscribed({ base: updated, receipt: result.asr });
+      return;
+    }
     const listing = await api.voices();
-    if (!isCurrent()) return;
+    if (!active()) return;
     const fresh = listing.voices.find((v) => v.name === voice.name);
-    if (!fresh?.revision || fresh.transcript !== result.transcript) throw new ApiError("voice_source_changed", "");
-    accept(fresh);
+    if (!fresh || !matchesCommit(fresh)) return;
+    if ((isCurrent(fresh) || accept(fresh)) && result.asr) setTranscribed({ base: fresh, receipt: result.asr });
   });
   const clean = () => run("clean", async () => {
     const { job_id } = await api.voiceClean(voice.name);
@@ -213,34 +375,89 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
     const { job_id } = await api.voiceDenoise(voice.name, denoiseDb);
     await followJob(job_id, "voice_clean");
   });
-  const findPieces = async () => {
+  const findPieces = async (analyze: boolean) => {
+    if (searching || busy || !isCurrent() || (analyze && !canRecognize)) return;
     clearPieces();
     const request = search.current;
+    const active = () => isCurrent() && request === search.current;
     setSearching(true);
     setError(null);
     setKept(null);
     setTrimming(false);
     try {
-      const found = await api.voiceRefCandidates(voice.name, pieceSource);
-      if (!isCurrent() || request !== search.current) return;
+      let found: PieceSet;
+      if (analyze) {
+        const completed = await recognize("analyze", active);
+        if (!completed) return;
+        const discarded = discardedAnalysis.current === request;
+        found = { ...(completed.result as PieceSet), jobId: completed.jobId, discarded };
+      } else {
+        found = await api.voiceRefCandidates(voice.name, pieceSource);
+      }
+      if (!active()) return;
       if (found.name !== voice.name || !found.revision || !found.audio_revision
         || (found.source !== "original" && found.source !== "current")
         || (pieceSource !== "auto" && pieceSource !== found.source)) {
         throw new Error(t("voices.piecesChanged"));
       }
+      // The original may be unchanged even though the voice this cut replaces has changed.
+      // Only older saved-timing responses predate the separate target revision.
+      if (((analyze || found.target_revision !== undefined) && (!voice.revision || found.target_revision !== voice.revision))
+        || (found.source === "current" && voice.audio_revision && voice.audio_revision !== found.audio_revision)) {
+        throw new ApiError("voice_source_changed", "");
+      }
+      setError(null);
       setPieces(found);
     } catch (e) {
-      if (isCurrent() && request === search.current) {
-        if (e instanceof ApiError && e.code === "no_candidates") setError(t("voices.piecesTimings", { reason: errorText(e) }));
-        else report(e, true);
-      }
+      if (!active()) return;
+      if (e instanceof JobCancelledError) setError(t("voices.asrCancelled"));
+      else if (e instanceof ApiError && e.code === "no_candidates") setError(t("voices.piecesTimings", { reason: errorText(e) }));
+      else if (sourceChanged(e)) {
+        // Refresh the edit base, never reuse the failed search or start another one.
+        if (discardedAnalysis.current === request) return;
+        setError(t("voices.piecesChanged"));
+        try {
+          const listing = await api.voices();
+          if (!active() || discardedAnalysis.current === request) return;
+          const fresh = listing.voices.find(v => v.name === voice.name);
+          if (fresh?.revision && fresh.audio_revision && !sameVersion(voice, fresh)) {
+            setRefreshNotice(fresh);
+            accept(fresh);
+          }
+        } catch (refreshError) {
+          if (active() && discardedAnalysis.current !== request && !sourceChanged(refreshError)) {
+            setError(`${t("voices.piecesChanged")} ${errorText(refreshError)}`);
+          }
+        }
+      } else report(e, true);
     } finally {
-      if (isCurrent() && request === search.current) setSearching(false);
+      if (active()) {
+        setSearching(false);
+        setAnalysisJob(null);
+        cancellation.current = null;
+        setCancelling(null);
+      }
+    }
+  };
+  const cancelRecognition = async (id: string) => {
+    if (cancellation.current || !isCurrent()) return;
+    const request = { id };
+    if (id === analysisJob) discardedAnalysis.current = search.current;
+    cancellation.current = request;
+    setCancelling(id);
+    try {
+      // Only followJob knows the terminal outcome of cooperative cancellation.
+      await api.cancelJob(id);
+    } catch (e) {
+      if (cancellation.current !== request) return;
+      cancellation.current = null;
+      setCancelling(null);
+      setError(errorText(e));
     }
   };
   const playPiece = (i: number, c: RefCandidate) => {
     stopPiece();
-    if (!pieces || playingPiece === i) return;
+    if (!pieces || playingPiece === i || !isCurrent() || pieces.candidates[i] !== c) return;
     if (preview.current && !preview.current.paused) preview.current.pause();
     const a = new Audio(api.voiceSampleUrl(pieces.name, pieces.source === "original", pieces.audio_revision));
     piecePlayer.current = a;
@@ -257,20 +474,23 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
     setPlayingPiece(i);
     a.play().catch(fail);
   };
-  const applyPiece = (c: RefCandidate, separate: boolean) => run("apply", async () => {
-    if (!pieces) return;
+  const applyPiece = (c: RefCandidate, index: number, separate: boolean) => run("apply", async () => {
+    if (!pieces || pieces.discarded) return;
+    const token = operation.current;
     stopPiece();
     setKept(null);
-    const result = await api.voiceRefApply(pieces.name, c.start, c.end, {
-      source: pieces.source, expected_revision: pieces.revision, keep_as: separate ? keepAs.trim() : undefined,
-    });
+    const selection = { source: pieces.source, expected_revision: pieces.revision, keep_as: separate ? keepAs.trim() : undefined };
+    const result = await api.voiceRefApply(pieces.name, c.start, c.end,
+      pieces.jobId ? { ...selection, job_id: pieces.jobId, index } : selection);
+    if (token !== operation.current) return;
     if (separate) {
       if (isCurrent()) setKept(result.voice.name);
     } else if (accept(result.voice)) clearPieces();
   });
   const trim = (start: number, end: number) => run("apply", async () => {
+    const token = operation.current;
     const r = await api.voiceRefApply(voice.name, start, end);
-    if (accept(r.voice)) setTrimming(false);
+    if (token === operation.current && isCurrent() && accept(r.voice)) setTrimming(false);
   });
   const [measured, setMeasured] = useState<{ name: string; lufs: number; quiet: boolean } | null>(null);
   const level = voice.card.lufs != null ? { lufs: voice.card.lufs, quiet: !!voice.quiet } : measured?.name === voice.name ? measured : null;
@@ -293,6 +513,10 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
   const dirty = name.trim() !== voice.name || cardDirty || textDirty;
   const sampleUrl = api.voiceSampleUrl(voice.name, false, voice.audio_revision ?? voice.size);
   const seconds = (s: number) => s.toLocaleString(i18n.language, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  const receipt = (actual: ReferenceReceipt) => (
+    <p role="status" className="mt-1 text-[12px]">{t("voices.asrUsed", { model: actual.label, language: actual.language })}</p>
+  );
+  const activeJob = transcriptJob ?? analysisJob;
 
   return (
     <div className="fixed inset-0 z-[65] flex justify-end glass-scrim anim-fade" onClick={close}>
@@ -384,15 +608,39 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
             <span className="text-[10px] text-[var(--color-muted)]">{voice.transcript ? (voice.card.transcript_auto ? t("voices.transcriptAuto") : t("voices.transcriptManual")) : t("voices.transcriptNoneShort")}</span>
           </div>
           <textarea id="ve-text" readOnly={busy === "rename"} value={transcript} onChange={(e) => { edits.current++; setDraft(e.target.value); }} rows={4} placeholder={t("voices.transcriptHint")} className={`${field} resize-y leading-relaxed`} />
-          <button onClick={transcribe} disabled={!!busy} className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] text-[var(--color-accent-2)] hover:border-[var(--color-accent)] disabled:opacity-40">
+          <label className={label + " mt-2"} htmlFor="ve-asr">{t("voices.asrLabel")}</label>
+          <select id="ve-asr" value={model} disabled={!!busy || searching || card.lang !== undefined}
+            onChange={(e) => { setModel(e.target.value); clearPieces(); setError(null); }} className={field}>
+            <option value="auto">{t("voices.asrAuto")}</option>
+            {modelMissing && <option disabled value={model}>{t("voices.asrMissing", { model })}</option>}
+            {options?.models.map(({ id, label }) => (
+              <option key={id} value={id}>{id === options.preferred ? t("voices.asrPreferred", { model: label }) : label}</option>
+            ))}
+          </select>
+          <div className="my-1 text-[11px] text-[var(--color-muted)]">
+            {card.lang !== undefined ? t("voices.asrSaveLanguage") : unknownLanguage ? t("voices.asrUnknown")
+              : optionsError ? <span role="alert">{sourceChanged(optionsError.reason) ? t("voices.editConflict") : errorText(optionsError.reason)}</span>
+              : options && !options.models.length ? t("voices.asrNone") : null}
+            {!unknownLanguage && <button type="button" className="ml-1 underline" disabled={!!busy || searching || reloadingVoice || card.lang !== undefined}
+              onClick={refreshOptions}>{t("voices.asrRefresh")}</button>}
+          </div>
+          <button onClick={transcribe} disabled={!!busy || searching || !canRecognize} className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] text-[var(--color-accent-2)] hover:border-[var(--color-accent)] disabled:opacity-40">
             {busy === "transcribe" ? <Loader2 size={12} className="animate-spin" /> : <ScanText size={12} />}{t("voices.transcribe")}
           </button>
+          {activeJob && <button type="button" disabled={cancelling === activeJob} className="ml-2 text-[12px] underline" onClick={() => cancelRecognition(activeJob)}>
+            {t(cancelling === activeJob ? "jobs.cancelling" : "voices.asrCancel")}
+          </button>}
+          {transcribed && receipt(transcribed.receipt)}
         </div>
         <RefNeeds hasText={!!voice.transcript?.trim()} />
         <div>
           <div className="flex flex-wrap gap-1.5 items-center justify-between mb-1">
             <span className={label + " mb-0"}>{t("voices.pieces")} <Hint text={t("voices.piecesHint")} /></span>
-            <button onClick={findPieces} disabled={!!busy || searching || (pieceSource === "original" && !voice.original)}
+            <button onClick={() => findPieces(true)} disabled={!!busy || searching || !canRecognize || (pieceSource === "original" && !voice.original)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] text-[var(--color-accent-2)] disabled:opacity-40">
+              <ScanText size={12} />{t("voices.asrAnalyze")}
+            </button>
+            <button onClick={() => findPieces(false)} disabled={!!busy || searching || (pieceSource === "original" && !voice.original)}
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] text-[var(--color-accent-2)] hover:border-[var(--color-accent)] disabled:opacity-40">
               {searching ? <Loader2 size={12} className="animate-spin" /> : <Crop size={12} />}{t("voices.findPieces")}
             </button>
@@ -416,32 +664,33 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
             <span>{t("voices.rotate")} <Hint text={t("voices.rotateHint", { s: refLimit })} /></span>
           </label>
           {trimming && <div className="mb-2"><RefTrim key={sampleUrl} url={sampleUrl} limit={refLimit} busy={!!busy} onApply={trim} /></div>}
+          {pieces?.asr && receipt(pieces.asr)}
           {pieces && <p role="status" className="mb-2 text-[12px]">{t("voices.pieceResult", {
             source: t(pieces.source === "original" ? "voices.pieceOriginal" : "voices.pieceCurrent"), duration: seconds(pieces.duration), limit: seconds(pieces.max_len),
           })}</p>}
           {pieces && pieces.candidates.length === 0 && <p className="text-[12px] text-[var(--color-muted)]">{t("voices.noPieces")}</p>}
-          {pieces && pieces.candidates.length > 0 && (
+          {pieces && !pieces.discarded && pieces.candidates.length > 0 && (
             <>
             <label className="block mb-2 text-[12px]">{t("voices.pieceName")}
               <input id="ve-keep-as" value={keepAs} disabled={!!busy} onChange={(e) => setKeepAs(e.target.value)} className={field} maxLength={48} />
             </label>
             {kept && <p role="status" className="mb-2 text-[12px] break-words">{t("voices.pieceSaved", { name: kept })}</p>}
             <ul className="space-y-1.5">
-              {pieces.candidates.map((c, i) => (
-                <li key={`${c.start}-${c.end}`} className={`rounded-lg border p-2 ${i === 0 ? "border-[var(--color-accent)]" : "border-[var(--color-border)]"} bg-[var(--color-surface-2)]`}>
+              {pieces.candidates.map((c, i) => ({ c, i })).sort((a, b) => b.c.score - a.c.score).map(({ c, i }, rank) => (
+                <li key={`${c.start}-${c.end}`} className={`rounded-lg border p-2 ${rank === 0 ? "border-[var(--color-accent)]" : "border-[var(--color-border)]"} bg-[var(--color-surface-2)]`}>
                   <div className="flex flex-wrap items-center gap-2">
                     <button disabled={!!busy} onClick={() => playPiece(i, c)} {...named(t(playingPiece === i ? "voices.stop" : "voice.preview"))} className="p-1 rounded-md text-[var(--color-text)] hover:text-[var(--color-accent)]">{playingPiece === i ? <Pause size={13} /> : <Play size={13} />}</button>
                     <span className="mono text-[11px] tabnum">{seconds(c.duration)} {t("settings.sec")}</span>
                     <span className="mono text-[11px] text-[var(--color-muted)] tabnum">{t("voices.snr", { db: Math.round(c.snr_db) })}</span>
                     <span className="mono text-[11px] text-[var(--color-muted)] tabnum">{t("voices.pause", { s: seconds(c.max_pause) })}</span>
-                    {i === 0 && <span className="text-[10px] uppercase tracking-wide text-[var(--color-accent)]">{t("voices.best")}</span>}
+                    {rank === 0 && <span className="text-[10px] uppercase tracking-wide text-[var(--color-accent)]">{t("voices.best")}</span>}
                   </div>
                   <div className="mt-1 text-[11px] leading-snug text-[var(--color-muted)] line-clamp-2">{c.text}</div>
                   {c.issues.length > 0 && <div className="mt-1 flex flex-wrap gap-1">{c.issues.map((k) => <span key={k} className="text-[10px] px-1.5 py-0.5 rounded bg-[color-mix(in_oklab,var(--color-warn)_14%,transparent)] text-[var(--color-warn)]">{t(`voices.issue_${k}`)}</span>)}</div>}
                   <div className="mt-2 flex flex-wrap justify-end gap-2">
-                    <button onClick={() => applyPiece(c, true)} disabled={!!busy || !keepAs.trim() || keepAs.trim() === voice.name}
+                    <button onClick={() => applyPiece(c, i, true)} disabled={!!busy || !keepAs.trim() || keepAs.trim() === voice.name}
                       className="px-2 py-1 rounded-md border border-[var(--color-border)] text-[11px] disabled:opacity-40">{t("voices.pieceKeep")}</button>
-                    <button onClick={() => applyPiece(c, false)} disabled={!!busy} className="px-2 py-1 rounded-md bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[11px] font-semibold disabled:opacity-40">{t("voices.usePiece")}</button>
+                    <button onClick={() => applyPiece(c, i, false)} disabled={!!busy} className="px-2 py-1 rounded-md bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[11px] font-semibold disabled:opacity-40">{t("voices.usePiece")}</button>
                   </div>
                 </li>
               ))}

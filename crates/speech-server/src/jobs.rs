@@ -238,7 +238,7 @@ thread_local! {
 
 impl JobCompletion {
     pub(crate) fn actual_models(&self) -> Option<Vec<String>> {
-        if self.kind != JobKind::VoiceTranscript || self.status != JobStatus::Done {
+        if !matches!(self.kind, JobKind::VoiceTranscript | JobKind::Analyze) || self.status != JobStatus::Done {
             return None;
         }
         COMPLETION_MODELS.with(|slot| {
@@ -258,7 +258,7 @@ fn voice_models(result: &Value) -> Option<Vec<String>> {
         Some("nemotron") => "asr:nemotron-3.5-int8",
         Some("gigaam-v4") => "asr:gigaam-v4",
         Some("gigaam-multilingual") => "asr:gigaam-multilingual-v2",
-        Some("whisper" | "crisperwhisper") => "asr:crisperwhisper-turbo",
+        Some("whisper" | "crisperwhisper" | "crisperwhisper-turbo") => "asr:crisperwhisper-turbo",
         _ => return Some(Vec::new()),
     };
     Some(vec![key.to_owned()])
@@ -553,7 +553,14 @@ fn carry_current() -> Box<dyn FnOnce() -> Box<dyn std::any::Any> + Send> {
     Box::new(move || Box::new(ctl.map(enter)))
 }
 
+struct VoiceSelection {
+    actor: String,
+    name: String,
+    plan: Arc<std::sync::OnceLock<Arc<crate::voices::SelectionPlan>>>,
+}
+
 struct Job {
+    voice_selection: Option<VoiceSelection>,
     kind: JobKind,
     pid: Option<String>,
     created_at: u64,
@@ -654,11 +661,19 @@ impl Inner {
         let j = self.jobs.get(id)?;
         match j.status {
             JobStatus::Done => Some(json!({ "type": "done", "result": j.result })),
-            JobStatus::Error => Some(json!({ "type": "error", "error": j.error.clone().unwrap_or_default() })),
+            JobStatus::Error => Some(error_event(j.kind, j.error.as_deref().unwrap_or_default())),
             JobStatus::Cancelled => Some(json!({ "type": "cancelled" })),
             _ => None,
         }
     }
+}
+
+fn error_event(kind: JobKind, error: &str) -> Value {
+    let mut event = json!({ "type": "error", "error": error });
+    if error == "voice_source_changed" {
+        event["kind"] = json!(kind.as_str());
+    }
+    event
 }
 
 /// Подписка на события джобы: первое событие (терминал, если уже завершена, иначе последнее
@@ -682,7 +697,7 @@ impl JobQueue {
     }
 
     /// Observes work that ran, after its terminal event and before result delivery.
-    /// Queued cancellations never reach the worker and do not notify this observer.
+    /// Queued cancellations do not run and do not notify this observer.
     /// Runs synchronously outside the queue lock; the worker continues when it returns.
     pub(crate) fn with_completion_observer(observer: impl Fn(&JobCompletion) + Send + Sync + 'static) -> Self {
         Self::start(Some(Arc::new(observer)), || ACTIVITY.get().cloned())
@@ -765,12 +780,13 @@ impl JobQueue {
                                 Err(e) => {
                                     tracing::warn!("[ERROR] job {job_id} ({kind:?}) failed: {e}");
                                     j.error = Some(e.clone());
-                                    (JobStatus::Error, Some(e.clone()), json!({ "type": "error", "error": e }))
+                                    (JobStatus::Error, Some(e.clone()), error_event(kind, e))
                                 }
                             }
                         };
                         j.status = status;
                         ctl.finish(status, err.as_deref(), ev);
+                        let voice_selection = j.voice_selection.is_some();
                         let completion = JobCompletion {
                             job_id: job_id.clone(),
                             kind,
@@ -778,14 +794,18 @@ impl JobQueue {
                             error: err,
                             pid: j.pid.clone(),
                         };
-                        (Some(completion), j.result_sender.take())
+                        (Some((completion, voice_selection)), j.result_sender.take())
                     } else {
                         (None, None)
                     }
                 };
-                if let Some(completion) = &completion {
+                if let Some((completion, voice_selection)) = &completion {
                     let models = match (kind, completion.status, &res) {
                         (JobKind::VoiceTranscript, JobStatus::Done, Ok(result)) => voice_models(result),
+                        // A reference search without an ASR receipt reused saved timings.
+                        (JobKind::Analyze, JobStatus::Done, Ok(result)) if *voice_selection => {
+                            Some(voice_models(result).unwrap_or_default())
+                        }
                         _ => None,
                     };
                     notify_completion(observer.as_ref(), completion, models);
@@ -820,6 +840,7 @@ impl JobQueue {
         &self,
         meta: JobMeta,
         result_sender: Option<oneshot::Sender<Result<Value, String>>>,
+        voice_selection: Option<VoiceSelection>,
     ) -> Result<String, EnqueueError> {
         let mut g = self.inner.lock().await;
         g.prune();
@@ -841,6 +862,7 @@ impl JobQueue {
         g.jobs.insert(
             job_id.clone(),
             Job {
+                voice_selection,
                 kind: meta.kind,
                 pid: meta.pid,
                 created_at: now_ms(),
@@ -866,7 +888,7 @@ impl JobQueue {
     /// Поставить джобу в очередь; вернуть job_id. Персистентная джоба сначала пишет job.json. Её сохранения
     /// проекта — автора запроса, который её поставил (app::context::carry_job).
     pub async fn enqueue(&self, meta: JobMeta, fn_: JobFn) -> Result<String, EnqueueError> {
-        let job_id = self.insert(meta, None).await?;
+        let job_id = self.insert(meta, None, None).await?;
         let _ = self.submit_tx.send((job_id.clone(), Box::new(crate::app::carry_job(fn_))));
         Ok(job_id)
     }
@@ -878,9 +900,51 @@ impl JobQueue {
         fn_: JobFn,
     ) -> Result<(String, oneshot::Receiver<Result<Value, String>>), EnqueueError> {
         let (res_tx, res_rx) = oneshot::channel();
-        let job_id = self.insert(meta, Some(res_tx)).await?;
+        let job_id = self.insert(meta, Some(res_tx), None).await?;
         let _ = self.submit_tx.send((job_id.clone(), Box::new(crate::app::carry_job(fn_))));
         Ok((job_id, res_rx))
+    }
+
+    pub(crate) async fn enqueue_voice_selection(
+        &self, name: String,
+        work: impl FnOnce(ProgressFn) -> Result<(Value, crate::voices::SelectionPlan), String> + Send + 'static,
+    ) -> Result<String, EnqueueError> {
+        let plan = Arc::new(std::sync::OnceLock::new());
+        let origin = VoiceSelection { actor: crate::app::current_actor(), name, plan: plan.clone() };
+        let id = self.insert(JobMeta::new(JobKind::Analyze, None), None, Some(origin)).await?;
+        let job: JobFn = Box::new(move |progress| {
+            let (result, saved) = work(progress)?;
+            check_cancelled()?;
+            plan.set(Arc::new(saved)).map_err(|_| "duplicate voice selection".to_string())?;
+            Ok(result)
+        });
+        let _ = self.submit_tx.send((id.clone(), Box::new(crate::app::carry_job(job))));
+        Ok(id)
+    }
+
+    pub(crate) async fn voice_selection(&self, id: &str, name: &str) -> Option<Arc<crate::voices::SelectionPlan>> {
+        let actor = crate::app::current_actor();
+        // Agent/API requests share their actor across unrelated clients.
+        if !actor.starts_with("window:") {
+            return None;
+        }
+        let mut inner = self.inner.lock().await;
+        inner.prune();
+        let job = inner.jobs.get(id)?;
+        let origin = job.voice_selection.as_ref()?;
+        if job.kind != JobKind::Analyze || job.status != JobStatus::Done || job.ctl.is_cancelled()
+            || origin.actor != actor || origin.name != name {
+            return None;
+        }
+        origin.plan.get().cloned()
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn expire_voice_selection(&self, id: &str) {
+        let mut inner = self.inner.lock().await;
+        let job = inner.jobs.get_mut(id).unwrap();
+        assert!(job.voice_selection.is_some() && job.status.terminal());
+        job.finished = Some(Instant::now() - HISTORY_TTL);
     }
 
     /// Подписаться на события джобы. None — джобы нет (или уже вытеснена из истории).
@@ -1009,6 +1073,7 @@ mod tests {
             (JobKind::VoiceTranscript, Ok(json!({"asr":{"id":"gigaam-v4"}})), Some(vec!["asr:gigaam-v4"])),
             (JobKind::VoiceTranscript, Ok(json!({"asr":{"id":"gigaam-multilingual"}})), Some(vec!["asr:gigaam-multilingual-v2"])),
             (JobKind::VoiceTranscript, Ok(json!({"asr":{"id":"whisper"}})), Some(vec!["asr:crisperwhisper-turbo"])),
+            (JobKind::VoiceTranscript, Ok(json!({"asr":{"id":"crisperwhisper-turbo"}})), Some(vec!["asr:crisperwhisper-turbo"])),
             (JobKind::VoiceTranscript, Ok(json!({"asr":{"id":"private/path"}})), Some(vec![])),
             (JobKind::VoiceTranscript, Ok(json!({"asr":{"id":""}})), Some(vec![])),
             (JobKind::VoiceTranscript, Ok(json!({"asr":null})), Some(vec![])),
@@ -1023,6 +1088,36 @@ mod tests {
             assert_eq!(completion.job_id, id);
             assert_eq!(actual, expected.map(|keys| keys.into_iter().map(String::from).collect()));
             assert_eq!(wrong_id, None);
+            assert_eq!(completion.actual_models(), None);
+        }
+    }
+
+    #[test]
+    fn source_conflicts_identify_the_operation_without_changing_unrelated_errors() {
+        for kind in [JobKind::Analyze, JobKind::VoiceTranscript, JobKind::VoiceClean] {
+            assert_eq!(error_event(kind, "voice_source_changed"),
+                json!({"type":"error","error":"voice_source_changed","kind":kind.as_str()}));
+            assert_eq!(error_event(kind, "other"), json!({"type":"error","error":"other"}));
+        }
+    }
+
+    #[test]
+    fn recognition_models_are_scoped_to_the_matching_completion_callback() {
+        let completion = JobCompletion {
+            job_id: "reference".into(),
+            kind: JobKind::Analyze,
+            status: JobStatus::Done,
+            error: None,
+            pid: None,
+        };
+        let other = JobCompletion { job_id: "project".into(), ..completion.clone() };
+        let (send, received) = mpsc::channel();
+        let observer: CompletionObserver = Arc::new(move |event| {
+            send.send((event.clone(), event.actual_models(), other.actual_models())).unwrap();
+        });
+        for models in [Some(vec!["asr:crisperwhisper-turbo".to_owned()]), Some(Vec::new()), None] {
+            notify_completion(Some(&observer), &completion, models.clone());
+            assert_eq!(received.try_recv().unwrap(), (completion.clone(), models, None));
             assert_eq!(completion.actual_models(), None);
         }
     }

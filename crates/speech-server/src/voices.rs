@@ -204,6 +204,9 @@ pub(crate) fn prepare_reference(
 }
 
 pub(crate) use jobs::{ensure_words, transcribe_in, VoicePaths};
+pub(crate) use ref_selection::SelectionPlan;
+
+use library::read_lock;
 
 pub(crate) use library::{
     default_voice, free_name, guess_card, level_recording as level_voice, list, sanitize,
@@ -237,8 +240,8 @@ pub(crate) fn import_audio(
 
 pub(crate) mod http {
     pub(crate) use super::api::{
-        clean, delete, denoise, design, design_keep, design_sample, enqueue, export, export_zip, import, import_zip_with,
-        import_zip_route, level, list, listing, photo, ref_apply, ref_candidates, rename, restore, sample, set_card, set_photo, set_transcript,
+        asr_options, clean, delete, denoise, design, design_keep, design_sample, enqueue, export, export_zip, import, import_zip_with,
+        import_zip_route, level, list, listing, photo, ref_apply, ref_candidates, ref_select, rename, restore, sample, set_card, set_photo, set_transcript,
         transcribe, transfer, transfer_keep, transfer_sample,
     };
     #[allow(unused_imports)]
