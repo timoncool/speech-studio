@@ -11,7 +11,8 @@ export const ALLOW: Allow = {
   ]),
   cyrillicFiles: new Set(["lib/i18n.ts"]),
   // lib/mcpBridge.ts speaks only to the agent over MCP, in English: none of its text reaches the UI.
-  skipFiles: new Set(["i18next.d.ts", "lib/mcpBridge.ts"]),
+  // acting-editor.ts talks to the hosting studio (adapter/errors for the bridge), its text never reaches Speech UI.
+  skipFiles: new Set(["i18next.d.ts", "lib/mcpBridge.ts", "acting-editor.ts"]),
 };
 
 /**
