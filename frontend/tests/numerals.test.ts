@@ -1,4 +1,5 @@
 import "./support/initialLanguage";
+import { settings } from "./support/factories";
 import { act, createElement, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -18,7 +19,7 @@ vi.mock("../src/lib/speech", async importOriginal => {
 function project(): SpeechProject {
   return {
     kind: "speech", version: 1, name: "Book", created: 1, dictionary: [],
-    settings: { lang: "ru", engine: "higgs", normalize_off: [], qc: {}, params: {}, cloud_values: {} } as SpeechProject["settings"],
+    settings: settings({ lang: "ru", engine: "higgs" }),
     cast: { B: "voice" }, cast_engines: { B: "fish" },
     chapters: [{ id: "c", title: "", blocks: [
       emptyBlock("a", "A", "1"), { ...emptyBlock("b", "B", "2"), lang: "en" },
@@ -52,7 +53,7 @@ function request(ids = ["c", "a", "b"]) {
   const result = editor.spellSelected(ids, "en-GB");
   return {
     result, reject,
-    finish: (expected: number | null, blocks = ["one", "two", "three"]) => act(async () => {
+    finish: (expected: number | null, blocks: (string | null)[] = ["one", "two", "three"]) => act(async () => {
       resolve(blocks);
       expect(await result).toBe(expected);
     }),

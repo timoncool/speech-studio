@@ -1037,7 +1037,7 @@ function useEditorModel(pid: string, onBack: () => void) {
       setJob(null);
       setStoppingJob(null);
     });
-  }, [pid, session, livePlayer]);
+  }, [pid, session, livePlayer, setQueueList]);
   useChanged(JOBS_CHANGED, (n) => {
     if (n.pid !== pid || n.kind !== "synth" || isMine(n) || !n.job_id) return;
     adoptJob(n.job_id);

@@ -1,4 +1,5 @@
 import "./support/initialLanguage";
+import { settings } from "./support/factories";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -7,7 +8,7 @@ import * as view from "../src/components/speech/EditorView";
 import { ApiError } from "../src/lib/api";
 import { PROJECT_CHANGED } from "../src/lib/mcpBridge";
 import { emptyBlock } from "../src/lib/blockEdits";
-import { speechApi, type SpeechProject } from "../src/lib/speech";
+import { speechApi } from "../src/lib/speech";
 import i18n from "../src/lib/i18n";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -56,7 +57,7 @@ beforeEach(async () => {
   await i18n.changeLanguage("en-GB");
   vi.mocked(speechApi.get).mockImplementation(async () => ({
     kind: "speech", version: 1, name: "Book", created: 1, dictionary: [], cast: {},
-    settings: { lang: "ru", engine: "higgs", normalize_off: [], qc: {}, params: {}, cloud_values: {} } as SpeechProject["settings"],
+    settings: settings({ lang: "ru", engine: "higgs" }),
     chapters: [{ id: "c", title: "", blocks: [
       emptyBlock("a", "A", "1"), emptyBlock("b", "B", "2"), emptyBlock("empty", "C", " "),
     ] }],
