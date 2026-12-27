@@ -144,7 +144,8 @@ fn library(root: &Path) -> Library {
 }
 
 fn run(lib: &Library, eval_rows: usize) -> (Attempt, Training, Provenance) {
-    let attempt = lib.begin().unwrap();
+    use super::super::voxcpm_process::Artifact;
+    let mut attempt = lib.begin().unwrap();
     assert_eq!(attempt.output().parent(), Some(attempt.runner_dir()));
     assert!(attempt.runner_dir().is_absolute());
     assert!(!attempt.runner_dir().exists());
@@ -162,6 +163,12 @@ fn run(lib: &Library, eval_rows: usize) -> (Attempt, Training, Provenance) {
     fs::write(training.epoch_path(1).unwrap(), &first).unwrap();
     fs::write(training.epoch_path(2).unwrap(), &second).unwrap();
     fs::write(attempt.output(), if eval_rows > 0 { &first } else { &second }).unwrap();
+    for epoch in 1..=recipe.epochs {
+        let file = fs::File::open(training.epoch_path(epoch).unwrap()).unwrap();
+        attempt.observe(&training, Artifact::Epoch(epoch), &file).unwrap();
+    }
+    let primary = fs::File::open(attempt.output()).unwrap();
+    attempt.observe(&training, Artifact::Primary, &primary).unwrap();
     let record = Provenance {
         profile: Profile { profile_id: "vox".into(), train_gguf_sha256: "a".repeat(64),
             voxr_revision: VOXR.into(), voxr_version: "test-1".into(),
@@ -449,10 +456,9 @@ fn pinned_attempt_survives_ancestor_substitution() {
     let other = tempfile::tempdir().unwrap();
     fs::create_dir(&root).unwrap();
     let lib = library(&root);
-    let attempt = lib.begin().unwrap();
+    let (attempt, _, _) = run(&lib, 0);
     fs::rename(&root, &moved).unwrap();
     std::os::unix::fs::symlink(other.path(), &root).unwrap();
-    fs::create_dir(attempt.runner_dir()).unwrap();
     fs::write(attempt.output(), b"output").unwrap();
     assert!(lib.begin().is_err());
     drop(attempt);
@@ -469,9 +475,9 @@ fn identical_runs_share_objects_not_provenance() {
     let mut other = record.clone();
     other.run_id = "second".into();
     for epoch in 1..=2 {
-        fs::copy(first_plan.epoch_path(epoch).unwrap(), second_plan.epoch_path(epoch).unwrap()).unwrap();
+        fs::write(second_plan.epoch_path(epoch).unwrap(), fs::read(first_plan.epoch_path(epoch).unwrap()).unwrap()).unwrap();
     }
-    fs::copy(first.output(), second.output()).unwrap();
+    fs::write(second.output(), fs::read(first.output()).unwrap()).unwrap();
     let active = current(&record.profile);
     let (a, b) = std::thread::scope(|scope| {
         let a = scope.spawn(|| lib.register(&first, &first_plan, &record, &active));
@@ -508,6 +514,62 @@ fn replaced_attempt_is_not_registered_or_cleaned() {
     drop(attempt);
     assert_eq!(fs::read(sentinel).unwrap(), b"not the attempt");
     assert!(lib.list(&active).unwrap().is_empty());
+}
+
+#[test]
+fn cleanup_refuses_replaced_output_and_unowned_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = library(tmp.path());
+    let (attempt, plan, record) = run(&lib, 1);
+    let parent = tmp.path().join("training/voxcpm2/adapters").join(attempt.dir.file_name().unwrap());
+    let runner = parent.join("output");
+    fs::rename(&runner, parent.join("displaced")).unwrap();
+    fs::create_dir(&runner).unwrap();
+    for name in ["adapter.safetensors", "adapter.epoch1.safetensors", "other.safetensors"] {
+        fs::write(runner.join(name), b"not owned").unwrap();
+    }
+    assert!(lib.register(&attempt, &plan, &record, &current(&record.profile)).is_err());
+    drop(attempt);
+    for name in ["adapter.safetensors", "adapter.epoch1.safetensors", "other.safetensors"] {
+        assert_eq!(fs::read(runner.join(name)).unwrap(), b"not owned");
+    }
+
+    let (attempt, _, _) = run(&lib, 0);
+    let runner = tmp.path().join("training/voxcpm2/adapters")
+        .join(attempt.dir.file_name().unwrap()).join("output");
+    fs::write(runner.join("other.safetensors"), b"sentinel").unwrap();
+    fs::rename(attempt.output(), runner.join("saved")).unwrap();
+    fs::write(attempt.output(), b"replacement").unwrap();
+    drop(attempt);
+    assert_eq!(fs::read(runner.join("other.safetensors")).unwrap(), b"sentinel");
+    assert_eq!(fs::read(runner.join("adapter.safetensors")).unwrap(), b"replacement");
+}
+
+#[test]
+fn failed_publication_leaves_no_unique_objects() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut lib = library(tmp.path());
+    let (attempt, plan, record) = run(&lib, 1);
+    let active = current(&record.profile);
+    let mut invalid = record.clone();
+    invalid.primary_sha256 = "f".repeat(64);
+    assert!(lib.register(&attempt, &plan, &invalid, &active).is_err());
+    assert!(!objects(tmp.path()).exists());
+    lib.after_commit = Some(|target| {
+        let gate = fs::File::open(target.parent().unwrap().join(".gate"))?;
+        assert!(matches!(gate.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock)));
+        anyhow::bail!("injected verification failure")
+    });
+    let error = lib.register(&attempt, &plan, &record, &active).unwrap_err();
+    assert_eq!(error.to_string(), "injected verification failure");
+    assert_eq!(fs::read_dir(objects(tmp.path())).unwrap().count(), 0);
+    let id = storage::digest(&serde_json::to_vec(&record).unwrap());
+    assert!(!record_path(tmp.path(), &id).exists());
+    assert!(lib.list(&active).unwrap().is_empty());
+    assert!(lib.open(&format!("{id}-best"), active.profile).is_err());
+    lib.after_commit = None;
+    lib.register(&attempt, &plan, &record, &active).unwrap();
+    assert_eq!(fs::read_dir(objects(tmp.path())).unwrap().count(), 2);
 }
 
 #[test]

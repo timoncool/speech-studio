@@ -9,6 +9,7 @@ use anyhow::{ensure, Context, Result};
 use sha2::{Digest, Sha256};
 
 use super::{format, validate, Adapter, Current, Factors, Kind, Profile, Provenance, Snapshot, VOXR};
+use super::super::voxcpm_process::Artifact;
 use super::super::voxcpm_train::{Primary, Training};
 
 const MAX_RECORD: u64 = 1024 * 1024;
@@ -290,39 +291,53 @@ impl Pending {
     }
 }
 
-fn rollback_receipt(path: &Path, expected: Identity) -> Result<()> {
+fn remove_owned(path: &Path, expected: Identity) -> Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
         use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES};
         let file = OpenOptions::new().read(true).access_mode(DELETE | FILE_READ_ATTRIBUTES)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).share_mode(0).open(path)?;
-        ensure!(identity(&file)? == expected, "receipt replaced during rollback");
+        ensure!(identity(&file)? == expected, "owned file replaced");
         delete_handle(&file)?;
     }
     #[cfg(unix)]
     {
         let file = guard(path, false)?;
-        ensure!(identity(&file)? == expected, "receipt replaced during rollback");
+        ensure!(identity(&file)? == expected, "owned file replaced");
         fs::remove_file(path)?;
     }
     Ok(())
 }
 
-fn install_once(parent: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
-    static INSTALL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _lock = INSTALL.lock().map_err(|_| anyhow::anyhow!("object installation lock poisoned"))?;
-    match fs::symlink_metadata(path) {
-        Ok(_) => Ok(()), // The caller validates existing and new objects through the same reader.
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            match Pending::write(parent, bytes)?.install(path) {
-                Ok(_) => Ok(()),
-                Err(error) if error.downcast_ref::<std::io::Error>()
-                    .is_some_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists) => Ok(()),
-                Err(error) => Err(error),
+// The writer holds the library lock through verification and cleanup. Only
+// objects created by this transaction are candidates for rollback.
+#[derive(Default)]
+struct Installation {
+    created: Vec<(PathBuf, Identity)>,
+}
+
+impl Installation {
+    fn install(&mut self, parent: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
+        match fs::symlink_metadata(path) {
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let id = Pending::write(parent, bytes)?.install(path)?;
+                self.created.push((path.to_owned(), id));
+                Ok(())
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+impl Drop for Installation {
+    fn drop(&mut self) {
+        for (path, id) in self.created.drain(..).rev() {
+            if let Err(error) = remove_owned(&path, id) {
+                tracing::warn!(%error, "adapter object rollback refused");
             }
         }
-        Err(error) => Err(error.into()),
     }
 }
 
@@ -342,6 +357,10 @@ pub(crate) struct Attempt {
     guards: Vec<File>,
     pub(super) dir: PathBuf,
     owner: Identity,
+    output_id: Option<Identity>,
+    artifacts: HashMap<std::ffi::OsString, Identity>,
+    #[cfg(unix)]
+    observed: Vec<File>,
     runner: PathBuf,
     out: PathBuf,
 }
@@ -362,26 +381,51 @@ impl Attempt {
         Ok(())
     }
 
-    fn cleanup(&mut self) -> Result<()> {
-        // The runner path is relative to the pinned attempt, even after a
-        // Linux rename. Never recurse through the original directory name.
-        match fs::symlink_metadata(&self.runner) {
-            Ok(_) => {
-                let mut pins = Vec::new();
-                let output = pin_dir(&self.runner, &mut pins)?;
-                for entry in fs::read_dir(output)? {
-                    let entry = entry?;
-                    if entry.file_type()?.is_file() && entry.path().extension().is_some_and(|s| s == "safetensors") {
-                        fs::remove_file(entry.path())?;
-                    }
-                }
-                ensure!(identity(&guard(&self.runner, true)?)? == identity(&pins[0])?,
-                    "runner directory replaced during cleanup");
-                drop(pins);
-                fs::remove_dir(&self.runner)?;
+    /// Called with the handle supplied by Runner's validation callback.
+    /// A directory found for the first time at cleanup is never ours to erase.
+    pub(crate) fn observe(&mut self, plan: &Training, artifact: Artifact, file: &File) -> Result<()> {
+        self.check_leaf()?;
+        ensure!(plan.out == self.out, "foreign attempt");
+        let source = match artifact {
+            Artifact::Epoch(epoch) => plan.epoch_path(epoch)?,
+            Artifact::Primary => plan.out.clone(),
+            Artifact::Wav => anyhow::bail!("unexpected adapter artifact"),
+        };
+        let name = source.file_name().context("missing output name")?;
+        let mut pins = Vec::new();
+        let output = pin_dir(&self.runner, &mut pins)?;
+        let dir_id = identity(&pins[0])?;
+        ensure!(self.output_id.is_none_or(|expected| expected == dir_id), "runner directory replaced");
+        let leaf = guard(&output.join(name), false)?;
+        let id = identity(file)?;
+        ensure!(identity(&leaf)? == id, "runner artifact replaced");
+        ensure!(self.artifacts.get(name).is_none_or(|expected| *expected == id), "runner artifact changed");
+        self.artifacts.insert(name.to_owned(), id);
+        #[cfg(unix)]
+        {
+            if self.output_id.is_none() {
+                self.observed.extend(pins);
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+            self.observed.push(leaf);
+        }
+        self.output_id = Some(dir_id);
+        Ok(())
+    }
+
+    fn cleanup(&mut self) -> Result<()> {
+        if let Some(expected) = self.output_id {
+            let mut pins = Vec::new();
+            let output = pin_dir(&self.runner, &mut pins)?;
+            ensure!(identity(&pins[0])? == expected, "runner directory replaced before cleanup");
+            for (name, id) in &self.artifacts {
+                let path = output.join(name);
+                if let Err(error) = remove_owned(&path, *id) {
+                    tracing::warn!(%error, "runner artifact cleanup refused");
+                }
+            }
+            ensure!(identity(&guard(&self.runner, true)?)? == expected, "runner directory replaced");
+            drop(pins);
+            fs::remove_dir(&self.runner)?;
         }
         self.check_leaf()?;
         self.guards.pop();
@@ -412,6 +456,19 @@ struct Directories {
     adapters: PathBuf,
     ledger: PathBuf,
     guards: Vec<File>,
+}
+
+impl Directories {
+    // A snapshot retains its own data handles, not the transaction lock.
+    fn lock(&self, exclusive: bool) -> Result<File> {
+        let gate = guard(&self.ledger.join(".gate"), false)?;
+        if exclusive {
+            gate.lock()?;
+        } else {
+            gate.lock_shared()?;
+        }
+        Ok(gate)
+    }
 }
 
 // Each next lookup starts at the opened directory, never its replaceable Unix name.
@@ -499,12 +556,20 @@ impl Library {
 
     pub(crate) fn begin(&self) -> Result<Attempt> {
         let mut dirs = self.directory(true)?.context("missing adapter directory")?;
+        let gate = dirs.ledger.join(".gate");
+        if matches!(fs::symlink_metadata(&gate), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            if let Err(error) = File::create_new(&gate) {
+                ensure!(error.kind() == std::io::ErrorKind::AlreadyExists, "{error}");
+            }
+        }
         let dir = dirs.adapters.join(format!(".attempt-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&dir)?;
         let runner = pin_dir(&dir, &mut dirs.guards)?.join("output");
         Ok(Attempt {
             out: runner.join("adapter.safetensors"), runner, dir,
-            owner: dirs.root_id, guards: dirs.guards,
+            owner: dirs.root_id, guards: dirs.guards, output_id: None, artifacts: HashMap::new(),
+            #[cfg(unix)]
+            observed: Vec::new(),
         })
     }
 
@@ -529,6 +594,7 @@ impl Library {
         attempt.check_leaf()?;
         let mut pinned = Vec::new();
         let output = pin_dir(attempt.runner_dir(), &mut pinned)?;
+        ensure!(attempt.output_id == Some(identity(&pinned[0])?), "unverified runner directory");
         ensure!(matches!((&plan.primary, record.best_epoch),
             (Primary::LowestEvalTotal, Some(_)) | (Primary::LastEpoch, None)), "wrong primary");
         plan.epoch_path(record.epochs)?;
@@ -539,23 +605,17 @@ impl Library {
         let manifest = serde_json::to_vec(record)?;
         ensure!(manifest.len() as u64 <= MAX_RECORD, "oversized provenance");
         let id = digest(&manifest);
-        // All immutable payloads share one namespace. Only a receipt makes them visible.
-        let mut installed_guards = Vec::new();
-        let version = dirs.adapters.join("objects");
-        match fs::create_dir(&version) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error.into()),
-        }
-        let version = pin_dir(&version, &mut installed_guards)?;
+        let mut sources = Vec::new();
         let mut saved = HashSet::new();
         let selected = record.primary().1 as usize - 1;
         let mut selected_tensors = None;
         for (index, sha) in record.epoch_sha256.iter().chain([&record.primary_sha256]).enumerate() {
             let primary = index == record.epoch_sha256.len();
             let source = if primary { plan.out.clone() } else { plan.epoch_path(index as u32 + 1)? };
-            let source = output.join(source.file_name().context("missing output name")?);
-            let (_, bytes) = read_weights(&source, record.factors(), sha)?;
+            let name = source.file_name().context("missing output name")?;
+            let source = output.join(name);
+            let (file, bytes) = read_weights(&source, record.factors(), sha)?;
+            ensure!(attempt.artifacts.get(name) == Some(&identity(&file)?), "unverified runner artifact");
             if record.primary_sha256 != record.epoch_sha256[selected] {
                 if index == selected {
                     selected_tensors = Some(tensor_digest(&bytes)?);
@@ -564,14 +624,35 @@ impl Library {
                 }
             }
             if saved.insert(sha) {
-                let installed = version.join(format!("{sha}.safetensors"));
-                install_once(&version, &installed, &bytes)?;
-                drop(bytes);
-                installed_guards.push(read_weights(&installed, record.factors(), sha)?.0);
+                sources.push((source, sha, identity(&file)?));
             }
         }
+
+        // Validate the complete set before allocating any permanent objects.
+        // Re-read each source under its recorded digest instead of retaining every epoch in RAM.
+        let _writer = dirs.lock(true)?;
+        let target = dirs.ledger.join(&id);
+        ensure!(!target.try_exists()?, "adapter already registered");
+        let mut object_dir = Vec::new();
+        let version = dirs.adapters.join("objects");
+        match fs::create_dir(&version) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+        let version = pin_dir(&version, &mut object_dir)?;
+        let mut transaction = Installation::default();
+        let mut installed_guards = Vec::new();
+        for (source, sha, expected) in sources {
+            let (file, bytes) = read_weights(&source, record.factors(), sha)?;
+            ensure!(identity(&file)? == expected, "runner artifact changed before installation");
+            let installed = version.join(format!("{sha}.safetensors"));
+            transaction.install(&version, &installed, &bytes)?;
+            drop(bytes);
+            installed_guards.push(read_weights(&installed, record.factors(), sha)?.0);
+        }
         let record_path = dirs.adapters.join(format!("{id}.json"));
-        install_once(&dirs.adapters, &record_path, &manifest)?;
+        transaction.install(&dirs.adapters, &record_path, &manifest)?;
         Self::verify_record(&dirs, &id, &mut installed_guards)?;
         let mut body = manifest;
         let tag = self.receipt_tag(dirs.root_id, &body);
@@ -590,7 +671,7 @@ impl Library {
         for sha in &saved {
             read_weights(&version.join(format!("{sha}.safetensors")), record.factors(), sha)?;
         }
-        let target = dirs.ledger.join(&id);
+        ensure!(attempt.output_id == Some(identity(&guard(attempt.runner_dir(), true)?)?), "runner directory replaced");
         let committed = receipt.install(&target).context("cannot publish adapter receipt")?;
         let verify = || -> Result<()> {
             #[cfg(test)]
@@ -610,10 +691,14 @@ impl Library {
             Ok(())
         };
         if let Err(error) = verify() {
-            rollback_receipt(&target, committed)
-                .with_context(|| format!("cannot roll back failed publication: {error:#}"))?;
+            if let Err(rollback) = remove_owned(&target, committed) {
+                // Do not remove objects while an unexpected receipt could reference them.
+                transaction.created.clear();
+                return Err(rollback.context(format!("cannot roll back failed publication: {error:#}")));
+            }
             return Err(error);
         }
+        transaction.created.clear();
         Ok(record.versions(&id, current))
     }
 
@@ -644,11 +729,12 @@ impl Library {
     pub(crate) fn list(&self, current: &Current<'_>) -> Result<Vec<Adapter>> {
         let mut versions = Vec::new();
         let Some(dirs) = self.directory(false)? else { return Ok(versions) };
+        let _reader = dirs.lock(false)?;
         for entry in fs::read_dir(&dirs.ledger)? {
             let entry = entry?;
             let name = entry.file_name();
             let id = name.to_string_lossy();
-            if id.starts_with(".pending-") {
+            if id == ".gate" || id.starts_with(".pending-") {
                 continue;
             }
             let mut guards = Vec::new();
@@ -685,6 +771,7 @@ impl Library {
         let (id, suffix) = adapter_id.split_once('-').context("invalid adapter ID")?;
         ensure!(is_digest(id), "invalid adapter ID");
         let dirs = self.directory(false)?.context("unknown adapter")?;
+        let _reader = dirs.lock(false)?;
         let mut guards = Vec::new();
         let record = self.publication(&dirs, id, &mut guards)?;
         Self::verify_record(&dirs, id, &mut guards)?;
