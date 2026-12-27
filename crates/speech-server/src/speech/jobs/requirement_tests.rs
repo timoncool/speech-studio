@@ -1,6 +1,64 @@
 use super::*;
 
 #[test]
+fn external_library_named_models_does_not_move_the_native_runtime() {
+    let data = Path::new("service");
+    let library = Path::new("shared/models");
+    assert_eq!(tts_host::profile_for(library, Some(library), data), data);
+    assert_eq!(tts_host::profile_for(library, None, data), Path::new("shared"));
+}
+
+#[test]
+fn base_uses_the_verified_service_for_cold_and_worker_requests() {
+    use crate::engines::{acpp, qwen_tts, ready_binding_fixture, Binding};
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("service");
+    let shared = root.path().join("shared");
+    let models = shared.join("models");
+    let plan = ready_binding_fixture(&data, "qwen-base:Q4_K_M", "cpu");
+    let build = plan.build.unwrap();
+    std::fs::create_dir_all(shared.join("tools")).unwrap();
+    std::fs::rename(data.join("models"), &models).unwrap();
+    let binding = Binding::new(&data, &models, plan);
+    let resolve = move || binding.run(|| acpp::server_root(&shared, &models, build, qwen_tts::ENGINE));
+    assert_eq!(resolve().unwrap(), data);
+    assert_eq!(std::thread::spawn(resolve).join().unwrap().unwrap(), data);
+}
+
+#[test]
+fn native_api_cannot_adopt_a_replaced_library_after_eviction() {
+    use crate::engines::{qwen_tts, ready_binding_fixture};
+    let root = tempfile::tempdir().unwrap();
+    let loaded = std::sync::OnceLock::new();
+    let first = ready_binding_fixture(root.path(), "qwen-design:Q4_K_M", "cpu");
+    qwen_tts::check_library(&loaded, &first).unwrap();
+    qwen_tts::check_library(&loaded, &first).unwrap();
+    let dll = root.path().join("models/qwen3-tts").join(qwen_tts::LIBRARY);
+    std::fs::rename(dll, root.path().join("old-library")).unwrap();
+    let next = ready_binding_fixture(root.path(), "qwen-custom:Q4_K_M", "cpu");
+    assert!(qwen_tts::check_library(&loaded, &next).unwrap_err().contains("restart"));
+}
+
+#[test]
+fn a_repair_invalidates_the_same_host_key_but_unchanged_files_do_not() {
+    use crate::engines::{ready_binding_fixture, Binding};
+    for key in ["qwen-base:Q4_K_M", "qwen-design:Q4_K_M", "supertonic"] {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path();
+        let models = data.join("models");
+        let first = ready_binding_fixture(data, key, "cpu");
+        let rel = first.parts.iter().find(|part| matches!(part.role, "codec" | "style")).unwrap().dest_rel.unwrap();
+        let resident = Binding::new(data, &models, first.clone());
+        assert!(!Binding::new(data, &models, first).requires_eviction(&resident));
+        std::fs::rename(data.join(rel), data.join("old-pin")).unwrap();
+        let repaired = ready_binding_fixture(data, key, "cpu");
+        let next = Binding::new(data, &models, repaired);
+        assert!(next.requires_eviction(&resident), "{key}");
+        next.run(|| Ok(())).unwrap();
+    }
+}
+
+#[test]
 fn supertonic_defers_preview_until_the_data_root_is_known() {
     let root = tempfile::tempdir().unwrap();
     let models = root.path().join("separate/models");
@@ -140,6 +198,11 @@ fn enqueue_accepts_repairable_modes_while_preview_reports_missing_files() {
     let blocks = planned_blocks(&p, &project, &ids, &scope).unwrap();
     assert_eq!(preflight(&p, &project, &ids, &scope).unwrap().0, "no_voice");
     let error = prepare_modes(&p, &project, &blocks, |_| panic!("must not download")).unwrap_err();
+    assert!(error.contains("library-voice"), "{error}");
+    project.chapters[0].blocks[0].engine = Some("qwen3-tts".into());
+    std::fs::write(p.models_root.join("active.json"), br#"{"qwen_tts_quant":"invalid"}"#).unwrap();
+    let (code, error) = preflight(&p, &project, &ids, &scope).unwrap();
+    assert_eq!(code, "no_voice");
     assert!(error.contains("library-voice"), "{error}");
     assert!(!p.models_root.join(".setup-download.json").exists());
 }

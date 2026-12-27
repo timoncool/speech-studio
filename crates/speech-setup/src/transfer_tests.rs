@@ -620,26 +620,31 @@ fn archived_residents_track_members_in_their_actual_roots() {
     let data = tmp.path().join("data");
     let models = tmp.path().join("external/models");
     let roots = Roots::new(&data, &models);
-    for (archive, rel) in [
-        ("models/qwen3-tts/_engine.zip", "models/qwen3-tts/qwen.dll"),
-        ("tools/audiocpp/_server.zip", "tools/audiocpp/server.exe"),
-        ("models/higgs-engine/_cublas.whl", "models/higgs-engine/cublas64_13.dll"),
+    for (id, archive, rel) in [
+        ("qwen3-tts-engine", "models/qwen3-tts/_engine.zip", "models/qwen3-tts/qwen.dll"),
+        ("audiocpp-cpu", "tools/audiocpp/_server.zip", "tools/audiocpp/server.exe"),
+        ("cuda-runtime", "models/higgs-engine/_cublas.whl", "models/higgs-engine/cublas64_13.dll"),
     ] {
         let pin = spec(archive, b"pin", Extract::Flat);
         let target = roots.target(rel);
         write(&target, b"abc");
         write(&roots.record(&pin), json!({
-            "archive":archive, "url":pin.url, "sha256":pin.sha256, "files":[{"path":rel,"size":3}]
+            "archive":archive, "url":pin.url, "sha256":pin.sha256, "files":[{"path":rel,"size":3}],
+            "digests":{(rel):spec(rel, b"abc", Extract::None).sha256}
         }).to_string().as_bytes());
-        let c = component("resident", vec![pin], &[]);
-        let plan = TransferPlan::addressed(&data, &models, vec![c], &[("resident", archive)]).unwrap();
+        let c = component(id, vec![pin], &[]);
+        let plan = TransferPlan::addressed(&data, &models, vec![c.clone()], &[(id, archive)]).unwrap();
+        assert!(status_at(&data, &models, &c).installed);
         let before = plan.identities(archive).unwrap();
         assert_eq!(before, plan.identities(archive).unwrap());
         let replacement = target.with_extension("new");
         write(&replacement, b"xyz");
         fs::remove_file(&target).unwrap();
-        fs::rename(replacement, target).unwrap();
+        fs::rename(replacement, &target).unwrap();
         assert_ne!(before, plan.identities(archive).unwrap());
+        assert_eq!(status_at(&data, &models, &c).missing, [archive]);
+        write(&target, b"abc");
+        assert!(status_at(&data, &models, &c).installed);
     }
 }
 
@@ -667,7 +672,14 @@ fn a_verified_program_without_a_receipt_needs_no_download_budget_and_keeps_host_
     let f = spec("models/test/device.dll", b"abc", Extract::None);
     let c = component("device-test", vec![f.clone()], &[]);
     let plan = TransferPlan::addressed(&roots.data, &roots.models, vec![c], &[("device-test", f.dest_rel)]).unwrap();
+    write(&roots.target(f.dest_rel), b"xyz");
+    assert!(!plan.intact(&|| false).unwrap());
     write(&roots.target(f.dest_rel), b"abc");
+    assert!(plan.intact(&|| false).unwrap());
+    assert!(!roots.record(&f).exists());
+    write(&roots.record(&f), br#"{"sha256":"other","url":"","files":[]}"#);
+    assert!(!plan.intact(&|| false).unwrap());
+    fs::remove_file(roots.record(&f)).unwrap();
     fs::create_dir(roots.part(&f)).unwrap();
     plan.check_space().unwrap();
     fs::remove_dir(roots.part(&f)).unwrap();

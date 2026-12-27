@@ -13,6 +13,7 @@ pub(crate) enum Readiness<'a> {
 
 fn same_target(old: &Plan, new: &Plan) -> bool {
     old.key == new.key && old.backend == new.backend && old.external_server == new.external_server
+        && old.external_identity == new.external_identity
         && old.parts.iter().map(|p| (p.component_id, p.dest_rel, p.bytes, p.pin))
             .eq(new.parts.iter().map(|p| (p.component_id, p.dest_rel, p.bytes, p.pin)))
 }
@@ -34,11 +35,22 @@ fn modes(data: &Path, models: &Path, all: &[Component], keys: &[String]) -> Resu
         if let Some(reason) = plan.reason {
             return Err(DlError::new("requirement_blocked", format!("{key}: {reason}")));
         }
-        Ok(plan.clone())
+        let mut plan = plan.clone();
+        plan.external_identity = plan.server_identity()?;
+        Ok(plan)
     }).collect()
 }
 
 impl Plan {
+    pub(crate) fn same_installation(&self, other: &Self) -> bool {
+        same_target(self, other) && self.verified == other.verified
+    }
+
+    pub(crate) fn native_library(&self) -> Option<&speech_setup::FileIdentity> {
+        self.verified.iter().find(|(path, _)| Path::new(path).ends_with(crate::engines::qwen_tts::LIBRARY))
+            .map(|(_, identity)| identity)
+    }
+
     pub(crate) fn targets(data: &Path, models: &Path, keys: &[String]) -> Result<Vec<Self>, String> {
         if keys.is_empty() { return Ok(Vec::new()); }
         check_selection(models, keys)?;
@@ -63,7 +75,11 @@ impl Plan {
     }
 
     pub(crate) fn capture_files(&mut self, transfer: &TransferPlan) -> Result<(), DlError> {
-        self.external_identity = self.server_identity()?;
+        let server = self.server_identity()?;
+        if self.external_identity.is_some() && self.external_identity != server {
+            return Err(changed());
+        }
+        self.external_identity = server;
         self.verified.clear();
         for part in &self.parts {
             if let Some(path) = part.dest_rel {
@@ -123,6 +139,12 @@ impl Prepared {
         Ok(Self { data: data.into(), models: models.into(), transfer, choices: Vec::new(), before, modes })
     }
 
+    pub(in crate::app) fn check_admission(&self) -> Result<(), DlError> {
+        let _guard = models::selection_writes();
+        self.selection()?;
+        Ok(())
+    }
+
     fn selection(&self) -> Result<Option<Vec<u8>>, DlError> {
         if self.choices.is_empty() && self.modes.is_empty() {
             return Ok(None);
@@ -132,8 +154,10 @@ impl Prepared {
         if qwen && current.get("qwen_tts_quant") != self.before.get("qwen_tts_quant") {
             return Err(changed());
         }
-        if !self.modes.is_empty() && ["tts_backend", "local_backend"].iter()
-            .any(|slot| current.get(*slot) != self.before.get(*slot)) {
+        if self.modes.iter().any(|p| p.external_server.is_some()
+            || (p.parts.iter().any(|part| part.role == "server") && std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_some()))
+            || (!self.modes.is_empty() && ["tts_backend", "local_backend"].iter()
+                .any(|slot| current.get(*slot) != self.before.get(*slot))) {
             let keys: Vec<_> = self.modes.iter().map(|p| p.key.clone()).collect();
             let resolved = modes(&self.data, &self.models, self.transfer.components(), &keys)?;
             if self.modes.iter().zip(&resolved).any(|(old, new)| !same_target(old, new)) {
@@ -208,6 +232,7 @@ impl Prepared {
     pub(in crate::app) fn run_with(
         &self, cancel: &dyn Fn() -> bool, progress: &ProgressCb, before_commit: impl FnOnce() -> Result<(), DlError>,
     ) -> Result<Value, DlError> {
+        self.check_admission()?;
         let activated = Cell::new(false);
         setup::fetch_plan(&self.transfer, cancel, progress, || {
             let guard = models::selection_writes();

@@ -72,7 +72,7 @@ impl Snapshot<'_> {
     fn status(&self, c: &Component) -> Option<&ComponentStatus> {
         if let Some(live) = &self.live {
             let index = self.manifest.iter().position(|item| item.id == c.id)?;
-            return Some(live.cache[index].get_or_init(|| speech_setup::status_at(live.data, live.models, c)));
+            return Some(live.cache[index].get_or_init(|| speech_setup::availability_at(live.data, live.models, c)));
         }
         self.statuses.iter().find(|s| s.id == c.id)
     }

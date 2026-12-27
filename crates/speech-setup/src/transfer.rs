@@ -49,18 +49,59 @@ pub fn opened_identity(file: &File) -> std::io::Result<FileIdentity> {
 }
 
 pub fn status_at(data: &Path, models: &Path, c: &Component) -> ComponentStatus {
+    let verify = c.id.starts_with("qwen3-tts") || c.id.starts_with("audiocpp-")
+        || matches!(c.id, "supertonic3" | "higgs-engine" | "cuda-runtime" | "cuda12-runtime");
+    inspect_status(data, models, c, verify)
+}
+
+// Live callers already verify the addressed subset via intact() or compare
+// its verified identities. Never hash unrequested siblings on the voice path.
+pub fn availability_at(data: &Path, models: &Path, c: &Component) -> ComponentStatus {
+    inspect_status(data, models, c, false)
+}
+
+fn matches_digest(roots: &Roots, rel: &str, expected: &str) -> std::io::Result<bool> {
+    use std::collections::HashMap;
+    // Setup is polled repeatedly; cache both outcomes only for a stable file
+    // generation and the precise digest from this catalogue revision.
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (FileIdentity, String, bool)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let path = roots.checked(rel)?;
+    let identity = file_identity(&roots.data, &roots.models, rel)?;
+    if let Some((prior, hash, valid)) = lock(cache).get(&path) {
+        if prior == &identity && hash == expected {
+            return Ok(*valid);
+        }
+    }
+    let valid = sha256_file(&path, &|| false)?.as_deref() == Some(expected);
+    if identity != file_identity(&roots.data, &roots.models, rel)? {
+        return Ok(false);
+    }
+    lock(cache).insert(path, (identity, expected.to_owned(), valid));
+    Ok(valid)
+}
+
+fn inspect_status(data: &Path, models: &Path, c: &Component, verify: bool) -> ComponentStatus {
     let system = if FOUND_IN_SYSTEM_DIR.contains(&c.id) { system_dir() } else { None };
     let roots = Roots::new(data, models);
     let mut status = installed::status_in(&roots, c, system.as_deref());
     if c.delivery == Delivery::Download && status.detail.as_deref() != Some("PATH") {
-        for f in c.files.iter().filter(|f| f.extract != Extract::None) {
+        for f in c.files.iter().filter(|f| verify || f.extract != Extract::None) {
             if status.missing.iter().any(|path| path == f.dest_rel) {
                 continue;
             }
-            match installation::receipt(&roots, f) {
-                Ok(Some(record)) if installation::complete_archive(&[c], &[], f, &record) => continue,
-                Err(e) => tracing::warn!("{}: {e}", f.dest_rel),
-                _ => {}
+            if f.extract == Extract::None {
+                match matches_digest(&roots, f.dest_rel, f.sha256) {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(e) => tracing::warn!("{}: {e}", f.dest_rel),
+                }
+            } else {
+                match installation::status_archive(&roots, c, f, verify) {
+                    Ok(true) => continue,
+                    Err(e) => tracing::warn!("{}: {e}", f.dest_rel),
+                    _ => {}
+                }
             }
             status.installed = false;
             status.missing.push(f.dest_rel.to_owned());

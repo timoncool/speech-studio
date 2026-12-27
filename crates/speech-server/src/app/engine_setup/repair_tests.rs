@@ -101,10 +101,16 @@ fn all_modes_repair_one_codec_from_the_captured_pins() {
     preview().unwrap();
     for path in [CODEC, rows[4].parts.iter().find(|p| p.role == "talker").unwrap().dest_rel.unwrap()] {
         fs::write(data.join(path), b"bad").unwrap();
+        let damaged = snapshot();
+        assert_eq!(damaged[4].state, requirements::State::Missing);
+        assert_eq!(damaged[4].download_bytes, 3);
+        assert_eq!(damaged[4].parts.iter().find(|p| p.missing).unwrap().dest_rel, Some(path));
+        assert_eq!(damaged[8].state, requirements::State::Ready);
         assert_eq!(preview().unwrap_err().0, "model_missing");
         assert_eq!(fs::read(data.join(path)).unwrap(), b"bad");
         assert!(!data.join(format!("{path}.part")).exists());
         fs::write(data.join(path), b"abc").unwrap();
+        assert_eq!(snapshot()[4].state, requirements::State::Ready);
     }
     preview().unwrap();
     {
@@ -118,6 +124,12 @@ fn all_modes_repair_one_codec_from_the_captured_pins() {
     repair::Prepared::from_modes(data, &models, all.clone(), &keys).unwrap().run(&|| false, &|_| {}).unwrap();
     assert_eq!(fs::read_to_string(&active).unwrap(), original);
     let intact = repair::Prepared::from_modes(data, &models, all.clone(), &["qwen-base:Q8_0".into()]).unwrap();
+    intact.transfer.check_space().unwrap();
+    models::set_selection(&models, "qwen_tts_quant", "Q4_K_M").unwrap();
+    assert_eq!(intact.check_admission().unwrap_err().code, "requirement_changed");
+    assert_eq!(intact.run(&|| false, &|_| panic!("obsolete transfer")).unwrap_err().code, "requirement_changed");
+    fs::write(&active, original).unwrap();
+    intact.check_admission().unwrap();
     let mut external = rows[4].clone();
     let executable = root.path().join("external-server");
     fs::write(&executable, b"abc").unwrap();
@@ -130,6 +142,7 @@ fn all_modes_repair_one_codec_from_the_captured_pins() {
     assert_eq!(external.check_files(data, &models).unwrap_err().code, "requirement_blocked");
     fs::rename(replacement, executable).unwrap();
     assert_eq!(external.check_files(data, &models).unwrap_err().code, "requirement_changed");
+    assert_eq!(external.capture_files(&intact.transfer).unwrap_err().code, "requirement_changed");
     assert!(!serde_json::to_string(&external).unwrap().contains("external-server"));
     fs::write(data.join(CODEC), b"bad").unwrap();
     assert!(!intact.transfer.intact(&|| false).unwrap());

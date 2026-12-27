@@ -189,9 +189,16 @@ pub(super) fn intact(
             let path = roots.checked(f.dest_rel)?;
             if !regular_below(&roots.base(f.dest_rel), &path)?.is_some_and(|m| m.len() == f.size)
                 || executable_copy_needed(&path, f.dest_rel)?
-                || digest(&path, cancel)? != f.sha256
-                || (is_program(f) && !receipt(roots, f)?.is_some_and(|r| program_receipt(f, &r))) {
+                || digest(&path, cancel)? != f.sha256 {
                 return Ok(false);
+            }
+            if is_program(f) {
+                match receipt(roots, f)? {
+                    Some(r) if program_receipt(f, &r) => {}
+                    None if roots.models != roots.data.join("models")
+                        && regular_below(&roots.base(f.dest_rel), &roots.record(f))?.is_none() => {}
+                    _ => return Ok(false),
+                }
             }
             members.insert(f.dest_rel.to_owned(), f.size);
         } else {
@@ -432,6 +439,22 @@ pub(super) fn removable_members(roots: &Roots, all: &[Component], f: &FileSpec) 
     }
     paths.push(ownership_path(roots, f));
     Ok(paths)
+}
+
+pub(super) fn status_archive(roots: &Roots, c: &Component, f: &FileSpec, verify: bool) -> Result<bool, DlError> {
+    let Some(r) = receipt(roots, f)? else { return Ok(false) };
+    if !complete_archive(&[c], &[], f, &r) || !valid_archive(roots, f, &r, None)? {
+        return Ok(false);
+    }
+    if verify && !r.digests.is_empty() {
+        for member in &r.record.files {
+            let Some(hash) = r.digests.get(&member.path) else { return Ok(false) };
+            if !super::matches_digest(roots, &member.path, hash)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 pub(super) fn valid_archive(roots: &Roots, f: &FileSpec, r: &Receipt, verify: Option<&dyn Fn() -> bool>) -> Result<bool, DlError> {

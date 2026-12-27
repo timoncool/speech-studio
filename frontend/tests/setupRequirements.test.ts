@@ -81,6 +81,7 @@ let fitsVram: boolean;
 let freeBytes: number;
 let q8Complete: boolean;
 let activeQuant: string;
+let selectionDelay: Promise<void> | undefined;
 const selections: unknown[] = [];
 let root: Root;
 let container: HTMLDivElement;
@@ -97,6 +98,7 @@ beforeEach(async () => {
   freeBytes = 100000;
   q8Complete = true;
   activeQuant = "Q4_K_M";
+  selectionDelay = undefined;
   rows = [...modes("Q4_K_M", false), ...modes("Q8_0", false), row("supertonic")];
   download = async () => response({ download: { status: "completed" } });
   transport.mockImplementation(async (input, init = {}) => {
@@ -116,6 +118,7 @@ beforeEach(async () => {
     if (path === "/engine/select") {
       const body = JSON.parse(String(init.body));
       selections.push(body);
+      await selectionDelay;
       if (body.id === "qwen3-tts-q8_0") activeQuant = "Q8_0";
       return response({ qwen_tts_quant: activeQuant });
     }
@@ -194,7 +197,17 @@ it("can explicitly select repaired Q8 Base without a CustomVoice download", asyn
   expect(activeQuant).toBe("Q4_K_M");
   expect(selections).toHaveLength(0);
   expect(mode("qwen-custom:Q8_0").textContent).toContain("voice weights");
+  let release!: () => void;
+  selectionDelay = new Promise<void>(resolve => { release = resolve; });
   await click(mode(base).querySelector<HTMLButtonElement>("[data-activate]")!);
+  const picker = container.querySelector<HTMLSelectElement>('[data-model="qwen3-tts-q8_0"] select')!;
+  expect(picker.disabled).toBe(true);
+  await act(async () => {
+    picker.value = "qwen3-tts";
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+    release();
+  });
+  expect(picker.disabled).toBe(false);
   expect(selections).toEqual([{ id: "qwen3-tts-q8_0" }]);
   expect(posts.map(post => JSON.parse(String(post.body)))).toEqual([{ requirement: base }]);
   await act(async () => root.render(null));

@@ -387,13 +387,14 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
     status, start: startDownload, disabled: downloading || pending || statusErr !== null || status === initialStatus,
   };
   const activeQuant = selv("qwen_tts_quant") || "Q4_K_M";
-  const activateQwen = async () => {
+  const activateQwen = async (id: string) => {
     if (starting.current || downloading) return;
     starting.current = true;
     setPending(true);
     setErr(null);
     try {
-      await api.selectModel(qwenPick);
+      await api.selectModel(id);
+      await loadCap();
     } catch (e) {
       setupErr(e);
     } finally {
@@ -419,12 +420,14 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
             <div className="text-[12px] font-medium truncate">{base} {hint && <Hint text={hint} />}</div>
             <div className="mono text-[10px] text-[var(--color-muted)] break-words">{c.vram ? `${fmtBytes(c.vram)} VRAM · ` : ""}{fmtBytes(c.size)} {t("settings.disk")}{c.installed ? "" : ` · ${t("settings.notInstalled")}`}</div>
           </div>
-          <select value={pick} onChange={(e) => {
+          <select value={pick} disabled={ids === qwenIds && (pending || downloading)} onChange={(e) => {
+              if (ids === qwenIds && (starting.current || downloading)) return;
               const id = e.target.value;
               setPicks((p) => ({ ...p, [ids[0]]: id }));
               const sv = get(id);
               // установлен -> активируем сразу; не установлен -> активируется автоматически после скачки
-              if (sv?.installed) api.selectModel(id).then(loadCap).catch((er) => setErr(er instanceof Error ? er.message : String(er)));
+              if (sv?.installed && ids === qwenIds) void activateQwen(id);
+              else if (sv?.installed) api.selectModel(id).then(loadCap).catch((er) => setErr(er instanceof Error ? er.message : String(er)));
             }}
             className="shrink-0 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[11px] mono focus:border-[var(--color-accent)] focus:outline-none">
             {variants.map((v) => <option key={v.id} value={v.id} disabled={exceedsVram(v) && !v.installed}>{quant(v)}{v.installed ? " ✓" : ""} · {fmtBytes(v.size)}{v.vram ? ` / ${fmtBytes(v.vram)} VRAM` : ""}{exceedsVram(v) ? ` · ${t("setup.noVramShort")}` : ""}</option>)}
@@ -662,7 +665,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
             ) : status !== initialStatus && rowOf("voxcpm2")}
             {variantPicker("Qwen3-TTS 1.7B", qwenIds)}
             <SetupRequirements key={quant + requirementVersion} {...requirementsProps} quant={quant}
-              activate={cap && !capError && get(qwenPick) && activeQuant !== quant ? activateQwen : undefined} />
+              activate={cap && !capError && get(qwenPick) && activeQuant !== quant ? () => activateQwen(qwenPick) : undefined} />
             {rowOf("qwen3-tts-ru-stress")}
             {rowOf(quant === "Q8_0" ? "qwen3-tts-design-q8_0" : "qwen3-tts-design")}
           </>

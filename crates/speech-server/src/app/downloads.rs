@@ -223,6 +223,7 @@ impl Downloads {
         };
         prepared.transfer.reserve()?;
         prepared.transfer.check_space()?;
+        prepared.check_admission()?;
         let mut state = lock(&self.inner.state);
         let pause = Arc::new(AtomicU8::new(RUNNING));
         *lock(&self.inner.pause) = pause.clone();
