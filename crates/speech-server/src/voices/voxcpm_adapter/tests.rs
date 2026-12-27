@@ -177,10 +177,12 @@ fn run(lib: &Library, eval_rows: usize) -> (Attempt, Training, Provenance) {
     (attempt, training, record)
 }
 
-fn installed(root: &Path, adapter_id: &str) -> std::path::PathBuf {
-    let model = root.join("training/voxcpm2");
-    let receipt = fs::read_to_string(model.join("publications").join(&adapter_id[..64])).unwrap();
-    model.join("adapters").join(receipt.lines().next().unwrap())
+fn objects(root: &Path) -> std::path::PathBuf {
+    root.join("training/voxcpm2/adapters/objects")
+}
+
+fn record_path(root: &Path, adapter_id: &str) -> std::path::PathBuf {
+    root.join("training/voxcpm2/adapters").join(format!("{}.json", &adapter_id[..64]))
 }
 
 fn current(profile: &Profile) -> Current<'_> {
@@ -196,7 +198,7 @@ fn reload_and_lock() {
     assert!(lib.list(&active).unwrap().is_empty());
     let versions = lib.register(&attempt, &plan, &record, &active).unwrap();
     drop(attempt);
-    let lib = library(tmp.path());
+    let lib = library(&tmp.path().join(""));
     assert_eq!(lib.list(&active).unwrap().len(), 3);
     assert_eq!(versions[2].kind, Kind::Best);
     assert!(!versions[2].can_scale && !versions[2].can_render && versions[2].can_compare);
@@ -218,7 +220,11 @@ fn reload_and_lock() {
         assert_eq!(verified.path, open(0).verified(1.).unwrap().path);
         assert!(fs::write(verified.path, b"bad").is_err());
         assert!(fs::rename(verified.path, verified.path.with_extension("old")).is_err());
-        assert_eq!(fs::read_dir(verified.path.parent().unwrap()).unwrap().count(), 3);
+        let mut expected = record.epoch_sha256.clone();
+        expected.extend(next_record.epoch_sha256.iter().cloned());
+        expected.sort();
+        expected.dedup();
+        assert_eq!(fs::read_dir(verified.path.parent().unwrap()).unwrap().count(), expected.len());
     }
     let foreign = Profile { train_gguf_sha256: "c".repeat(64), ..record.profile.clone() };
     assert!(lib.open(&versions[0].adapter_id, &foreign).is_err());
@@ -252,7 +258,7 @@ fn rollback_and_tamper() {
     assert!(lib.register(&other, &next, &bad, &active).is_err());
     assert_eq!(lib.list(&active).unwrap().len(), 3);
     assert_eq!(lib.open(id, active.profile).unwrap().provenance().1, 2);
-    let dir = installed(tmp.path(), id);
+    let dir = objects(tmp.path());
     let path = dir.join(format!("{}.safetensors", record.epoch_sha256[1]));
     let previous = fs::read(&path).unwrap();
     let replacement = fs::read(plan.epoch_path(1).unwrap()).unwrap();
@@ -275,7 +281,9 @@ fn rollback_and_tamper() {
     assert_eq!(lib.list(&active).unwrap().iter().filter(|v| v.can_compare).count(), 1);
     fs::hard_link(plan.epoch_path(2).unwrap(), &path).unwrap();
     assert!(lib.open(id, active.profile).is_err());
-    fs::write(dir.join("record.json"), b"{}").unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, previous).unwrap();
+    fs::write(record_path(tmp.path(), id), b"{}").unwrap();
     assert!(lib.open(&versions[0].adapter_id, active.profile).is_err());
     let (good, training, mut next_record) = run(&lib, 1);
     next_record.run_id = "retained".into();
@@ -299,7 +307,8 @@ fn primary_with_independent_header() {
         record.primary_sha256 = storage::digest(&primary);
         let versions = lib.register(&attempt, &plan, &record, &active).unwrap();
         let id = &versions[2].adapter_id;
-        assert_eq!(fs::read_dir(installed(tmp.path(), id)).unwrap().count(), 4);
+        assert_eq!(fs::read_dir(objects(tmp.path())).unwrap().count(), 3);
+        assert!(record_path(tmp.path(), id).is_file());
         let reloaded = library(tmp.path());
         let snapshot = reloaded.open(id, active.profile).unwrap();
         assert_eq!(fs::read(snapshot.verified(1.).unwrap().path).unwrap(), primary);
@@ -338,17 +347,15 @@ fn incompatible_revision_is_isolated() {
     let active = current(&record.profile);
     let versions = lib.register(&attempt, &plan, &record, &active).unwrap();
     let id = &versions[0].adapter_id;
-    let dir = installed(tmp.path(), id);
     let ledger = tmp.path().join("training/voxcpm2/publications");
     let mut previous = record.clone();
     previous.profile.voxr_revision = "previous".into();
     let manifest = serde_json::to_vec(&previous).unwrap();
     let old_id = storage::digest(&manifest);
-    let mut receipt = format!("{}\n", dir.file_name().unwrap().to_str().unwrap()).into_bytes();
-    receipt.extend_from_slice(&manifest);
-    let tag = lib.receipt_tag(&receipt);
+    let mut receipt = manifest.clone();
+    let tag = lib.test_tag(&receipt).unwrap();
     receipt.extend_from_slice(tag.to_hex().as_bytes());
-    fs::write(dir.join("record.json"), manifest).unwrap();
+    fs::write(record_path(tmp.path(), &old_id), manifest).unwrap();
     fs::write(ledger.join(&old_id), receipt).unwrap();
     fs::write(ledger.join(&id[..64]), b"damaged").unwrap();
     let (other, training, mut next) = run(&lib, 0);
@@ -400,7 +407,7 @@ fn foreign_receipt_and_weights_cannot_publish() {
     let active = current(&record.profile);
     let versions = lib.register(&attempt, &plan, &record, &active).unwrap();
     let id = &versions[0].adapter_id;
-    let dir = installed(source.path(), id);
+    let dir = objects(source.path());
     let to = library(target.path());
     drop(to.begin().unwrap());
     let model = target.path().join("training/voxcpm2");
@@ -412,6 +419,7 @@ fn foreign_receipt_and_weights_cannot_publish() {
     }
     let receipt = Path::new("training/voxcpm2/publications").join(&id[..64]);
     fs::copy(source.path().join(&receipt), target.path().join(&receipt)).unwrap();
+    fs::copy(record_path(source.path(), id), record_path(target.path(), id)).unwrap();
     for foreign in [to, Library::new(source.path(), [38; 32])] {
         assert!(foreign.list(&active).unwrap().is_empty());
         assert!(foreign.open(id, active.profile).is_err());
@@ -450,6 +458,126 @@ fn pinned_attempt_survives_ancestor_substitution() {
     drop(attempt);
     assert_eq!(fs::read_dir(other.path()).unwrap().count(), 0);
     assert_eq!(fs::read_dir(moved.join("training/voxcpm2/adapters")).unwrap().count(), 0);
+}
+
+#[test]
+fn identical_runs_share_objects_not_provenance() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = library(tmp.path());
+    let (first, first_plan, record) = run(&lib, 1);
+    let (second, second_plan, _) = run(&lib, 1);
+    let mut other = record.clone();
+    other.run_id = "second".into();
+    for epoch in 1..=2 {
+        fs::copy(first_plan.epoch_path(epoch).unwrap(), second_plan.epoch_path(epoch).unwrap()).unwrap();
+    }
+    fs::copy(first.output(), second.output()).unwrap();
+    let active = current(&record.profile);
+    let (a, b) = std::thread::scope(|scope| {
+        let a = scope.spawn(|| lib.register(&first, &first_plan, &record, &active));
+        let b = scope.spawn(|| lib.register(&second, &second_plan, &other, &active));
+        (a.join().unwrap().unwrap(), b.join().unwrap().unwrap())
+    });
+    drop((first, second));
+    let reloaded = library(&tmp.path().join(""));
+    assert_eq!(reloaded.list(&active).unwrap().len(), 6);
+    assert_eq!(fs::read_dir(objects(tmp.path())).unwrap().count(), 2);
+    for (versions, expected) in [(a, record.run_id.as_str()), (b, other.run_id.as_str())] {
+        for version in versions {
+            let snapshot = reloaded.open(&version.adapter_id, active.profile).unwrap();
+            assert_eq!(snapshot.provenance().0.run_id, expected);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn replaced_attempt_is_not_registered_or_cleaned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = library(tmp.path());
+    let (attempt, plan, record) = run(&lib, 1);
+    let active = current(&record.profile);
+    let original = tmp.path().join("training/voxcpm2/adapters")
+        .join(attempt.dir.file_name().unwrap());
+    fs::rename(&original, original.with_extension("displaced")).unwrap();
+    let replacement = original.join("output");
+    fs::create_dir_all(&replacement).unwrap();
+    let sentinel = replacement.join("adapter.safetensors");
+    fs::write(&sentinel, b"not the attempt").unwrap();
+    assert!(lib.register(&attempt, &plan, &record, &active).is_err());
+    drop(attempt);
+    assert_eq!(fs::read(sentinel).unwrap(), b"not the attempt");
+    assert!(lib.list(&active).unwrap().is_empty());
+}
+
+#[test]
+fn interrupted_receipt_rolls_back_and_retries() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut lib = library(tmp.path());
+    let (attempt, plan, record) = run(&lib, 1);
+    let active = current(&record.profile);
+    let previous = lib.register(&attempt, &plan, &record, &active).unwrap();
+    let mut next = record.clone();
+    next.run_id = "retry".into();
+    lib.before_commit = Some(|pending, _, _| {
+        #[cfg(windows)]
+        {
+            assert!(fs::write(&pending.path, b"mutation").is_err());
+            assert!(fs::rename(&pending.path, pending.path.with_extension("replaced")).is_err());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(pending.file.metadata()?.nlink(), 0);
+        }
+        pending.file.set_len(1)?;
+        Ok(())
+    });
+    assert!(lib.register(&attempt, &plan, &next, &active).is_err());
+    lib.before_commit = None;
+    lib.after_commit = Some(|target| {
+        fs::write(target, b"damaged after installation")?;
+        Ok(())
+    });
+    let error = lib.register(&attempt, &plan, &next, &active).unwrap_err();
+    assert!(error.to_string().contains("unsigned receipt"), "{error:#}");
+    let reloaded = library(tmp.path());
+    assert_eq!(reloaded.list(&active).unwrap().len(), 3);
+    assert!(reloaded.open(&previous[0].adapter_id, active.profile).is_ok());
+    reloaded.register(&attempt, &plan, &next, &active).unwrap();
+    assert_eq!(reloaded.list(&active).unwrap().len(), 6);
+}
+
+#[test]
+fn earlier_weight_cannot_be_substituted_at_commit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut lib = library(tmp.path());
+    let (attempt, plan, record) = run(&lib, 1);
+    let active = current(&record.profile);
+    lib.before_commit = Some(|_, dir, run| {
+        let path = dir.join(format!("{}.safetensors", run.epoch_sha256[0]));
+        #[cfg(windows)]
+        {
+            assert!(fs::remove_file(&path).is_err());
+            assert!(fs::write(&path, b"replaced").is_err());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            fs::remove_file(&path)?;
+            fs::write(&path, b"replaced")?;
+        }
+        Ok(())
+    });
+    let result = lib.register(&attempt, &plan, &record, &active);
+    #[cfg(windows)]
+    assert_eq!(result.unwrap().len(), 3);
+    #[cfg(target_os = "linux")]
+    {
+        assert!(result.is_err());
+        assert!(lib.list(&active).unwrap().is_empty());
+        fs::remove_file(objects(tmp.path()).join(format!("{}.safetensors", record.epoch_sha256[0]))).unwrap();
+        library(tmp.path()).register(&attempt, &plan, &record, &active).unwrap();
+    }
 }
 
 #[test]

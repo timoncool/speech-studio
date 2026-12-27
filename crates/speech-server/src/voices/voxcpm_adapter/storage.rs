@@ -7,7 +7,6 @@ use std::{
 
 use anyhow::{ensure, Context, Result};
 use sha2::{Digest, Sha256};
-use tempfile::TempDir;
 
 use super::{format, validate, Adapter, Current, Factors, Kind, Profile, Provenance, Snapshot, VOXR};
 use super::super::voxcpm_train::{Primary, Training};
@@ -157,18 +156,174 @@ fn read_weights(path: &Path, factors: Factors, expected: &str) -> Result<(File, 
     Ok((file, bytes))
 }
 
-fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
-    let mut options = OpenOptions::new();
-    options.read(true).write(true).create_new(true);
+type Identity = (u64, u64);
+
+#[cfg(windows)]
+fn identity(file: &File) -> Result<Identity> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // The handle is borrowed and info is writable for the duration of the call.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok((info.dwVolumeSerialNumber.into(), (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow)))
+}
+
+#[cfg(unix)]
+fn identity(file: &File) -> Result<Identity> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata()?;
+    Ok((meta.dev(), meta.ino()))
+}
+
+pub(super) struct Pending {
+    pub(super) file: File,
+    #[cfg(all(test, windows))]
+    pub(super) path: PathBuf,
+    #[cfg(windows)]
+    committed: bool,
+}
+
+#[cfg(windows)]
+fn delete_handle(file: &File) -> Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileDispositionInfo, SetFileInformationByHandle, FILE_DISPOSITION_INFO,
+    };
+    let mut info = FILE_DISPOSITION_INFO::default();
+    // DeleteFile is the first and only flag in FILE_DISPOSITION_INFO.
+    unsafe { std::ptr::from_mut(&mut info).cast::<u8>().write(1) };
+    // Disposition applies to the opened object, not to a later occupant of its name.
+    if unsafe { SetFileInformationByHandle(file.as_raw_handle(), FileDispositionInfo,
+        std::ptr::from_ref(&info).cast(), std::mem::size_of_val(&info) as u32) } == 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if !self.committed {
+            if let Err(error) = delete_handle(&self.file) {
+                tracing::warn!(%error, "cannot discard unpublished adapter file");
+            }
+        }
+    }
+}
+
+impl Pending {
+    fn write(parent: &Path, bytes: &[u8]) -> Result<Self> {
+        #[cfg(windows)]
+        let mut pending = {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_SHARE_READ};
+            use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+            let path = parent.join(format!(".pending-{}", uuid::Uuid::new_v4()));
+            let file = OpenOptions::new().write(true).create_new(true)
+                .access_mode(GENERIC_READ | GENERIC_WRITE | DELETE).share_mode(FILE_SHARE_READ).open(&path)?;
+            Self { file, #[cfg(test)] path, committed: false }
+        };
+        #[cfg(target_os = "linux")]
+        let mut pending = {
+            use std::os::{fd::FromRawFd, unix::ffi::OsStrExt};
+            let directory = std::ffi::CString::new(parent.as_os_str().as_bytes())?;
+            // O_TMPFILE keeps the inode unnamed until linkat publishes this descriptor.
+            let fd = unsafe { libc::open(directory.as_ptr(), libc::O_TMPFILE | libc::O_RDWR | libc::O_CLOEXEC,
+                0o600 as libc::mode_t) };
+            if fd < 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            Self { file: unsafe { File::from_raw_fd(fd) } }
+        };
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let mut pending: Self = anyhow::bail!("unsupported adapter storage platform");
+        pending.file.write_all(bytes)?;
+        pending.file.sync_all()?;
+        Ok(pending)
+    }
+
+    #[cfg(windows)]
+    fn install(mut self, destination: &Path) -> Result<Identity> {
+        use std::os::windows::{ffi::OsStrExt, io::AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FileRenameInfo, SetFileInformationByHandle, FILE_RENAME_INFO,
+        };
+        let id = identity(&self.file)?;
+        let name: Vec<_> = destination.as_os_str().encode_wide().collect();
+        let length = std::mem::size_of_val(name.as_slice());
+        let size = std::mem::size_of::<FILE_RENAME_INFO>() + length;
+        let mut buffer = vec![0usize; size.div_ceil(std::mem::size_of::<usize>())];
+        let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+        // Aligned, zero-filled storage includes the variable UTF-16 tail.
+        // ReplaceIfExists is false; the pending handle denies writes and deletion.
+        let ok = unsafe {
+            (*info).FileNameLength = length as u32;
+            std::ptr::copy_nonoverlapping(name.as_ptr(), std::ptr::addr_of_mut!((*info).FileName).cast(), name.len());
+            SetFileInformationByHandle(self.file.as_raw_handle(), FileRenameInfo, info.cast(), size as u32)
+        };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        self.committed = true;
+        Ok(id)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn install(self, destination: &Path) -> Result<Identity> {
+        use std::os::{fd::AsRawFd, unix::ffi::OsStrExt};
+        let id = identity(&self.file)?;
+        let source = std::ffi::CString::new(format!("/proc/self/fd/{}", self.file.as_raw_fd()))?;
+        let target = std::ffi::CString::new(destination.as_os_str().as_bytes())?;
+        // Both C strings and the source descriptor outlive linkat. It never replaces a name.
+        if unsafe { libc::linkat(libc::AT_FDCWD, source.as_ptr(), libc::AT_FDCWD,
+            target.as_ptr(), libc::AT_SYMLINK_FOLLOW) } != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(id)
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
+    fn install(self, _: &Path) -> Result<Identity> {
+        anyhow::bail!("unsupported adapter storage platform")
+    }
+}
+
+fn rollback_receipt(path: &Path, expected: Identity) -> Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        options.share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ);
+        use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES};
+        let file = OpenOptions::new().read(true).access_mode(DELETE | FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).share_mode(0).open(path)?;
+        ensure!(identity(&file)? == expected, "receipt replaced during rollback");
+        delete_handle(&file)?;
     }
-    let mut file = options.open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
+    #[cfg(unix)]
+    {
+        let file = guard(path, false)?;
+        ensure!(identity(&file)? == expected, "receipt replaced during rollback");
+        fs::remove_file(path)?;
+    }
     Ok(())
+}
+
+fn install_once(parent: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
+    static INSTALL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _lock = INSTALL.lock().map_err(|_| anyhow::anyhow!("object installation lock poisoned"))?;
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(()), // The caller validates existing and new objects through the same reader.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            match Pending::write(parent, bytes)?.install(path) {
+                Ok(_) => Ok(()),
+                Err(error) if error.downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists) => Ok(()),
+                Err(error) => Err(error),
+            }
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 // Shapes and names have already been checked against the fixed profile.
@@ -184,19 +339,56 @@ fn tensor_digest(bytes: &[u8]) -> Result<[u8; 32]> {
 }
 
 pub(crate) struct Attempt {
-    // On Windows release directory locks before TempDir cleanup. Linux cleanup
-    // itself needs the parent descriptor, so it must run first.
-    #[cfg(windows)]
-    _guards: Vec<File>,
-    dir: TempDir,
-    #[cfg(not(windows))]
-    _guards: Vec<File>,
-    owner: PathBuf,
+    guards: Vec<File>,
+    pub(super) dir: PathBuf,
+    owner: Identity,
     runner: PathBuf,
     out: PathBuf,
 }
 
+impl Drop for Attempt {
+    fn drop(&mut self) {
+        if let Err(error) = self.cleanup() {
+            tracing::warn!(%error, "adapter attempt cleanup refused");
+        }
+    }
+}
+
 impl Attempt {
+    fn check_leaf(&self) -> Result<()> {
+        let leaf = guard(&self.dir, true)?;
+        ensure!(identity(&leaf)? == identity(self.guards.last().context("missing attempt handle")?)?,
+            "attempt directory replaced");
+        Ok(())
+    }
+
+    fn cleanup(&mut self) -> Result<()> {
+        // The runner path is relative to the pinned attempt, even after a
+        // Linux rename. Never recurse through the original directory name.
+        match fs::symlink_metadata(&self.runner) {
+            Ok(_) => {
+                let mut pins = Vec::new();
+                let output = pin_dir(&self.runner, &mut pins)?;
+                for entry in fs::read_dir(output)? {
+                    let entry = entry?;
+                    if entry.file_type()?.is_file() && entry.path().extension().is_some_and(|s| s == "safetensors") {
+                        fs::remove_file(entry.path())?;
+                    }
+                }
+                ensure!(identity(&guard(&self.runner, true)?)? == identity(&pins[0])?,
+                    "runner directory replaced during cleanup");
+                drop(pins);
+                fs::remove_dir(&self.runner)?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        self.check_leaf()?;
+        self.guards.pop();
+        fs::remove_dir(&self.dir)?;
+        Ok(())
+    }
+
     pub(crate) fn runner_dir(&self) -> &Path {
         &self.runner
     }
@@ -209,9 +401,14 @@ impl Attempt {
 pub(crate) struct Library {
     root: PathBuf,
     publication_key: [u8; 32],
+    #[cfg(test)]
+    pub(super) before_commit: Option<fn(&Pending, &Path, &Provenance) -> Result<()>>,
+    #[cfg(test)]
+    pub(super) after_commit: Option<fn(&Path) -> Result<()>>,
 }
 
 struct Directories {
+    root_id: Identity,
     adapters: PathBuf,
     ledger: PathBuf,
     guards: Vec<File>,
@@ -237,13 +434,27 @@ impl Library {
     /// The trusted runner supplies its persistent private key independently of the
     /// adapter tree. Never derive it from, or store it in, a publication receipt.
     pub(crate) fn new(data_root: &Path, publication_key: [u8; 32]) -> Self {
-        Self { root: data_root.to_owned(), publication_key }
+        Self {
+            root: data_root.to_owned(),
+            publication_key,
+            #[cfg(test)]
+            before_commit: None,
+            #[cfg(test)]
+            after_commit: None,
+        }
     }
 
-    pub(super) fn receipt_tag(&self, body: &[u8]) -> blake3::Hash {
+    #[cfg(test)]
+    pub(super) fn test_tag(&self, manifest: &[u8]) -> Result<blake3::Hash> {
+        let dirs = self.directory(false)?.context("missing library")?;
+        Ok(self.receipt_tag(dirs.root_id, manifest))
+    }
+
+    fn receipt_tag(&self, root: Identity, body: &[u8]) -> blake3::Hash {
         let mut mac = blake3::Hasher::new_keyed(&self.publication_key);
         mac.update(b"speech/voxcpm2/publication/v1\0");
-        mac.update(self.root.as_os_str().as_encoded_bytes());
+        mac.update(&root.0.to_le_bytes());
+        mac.update(&root.1.to_le_bytes());
         mac.update(&[0]);
         mac.update(body);
         mac.finalize()
@@ -264,6 +475,10 @@ impl Library {
                 _ => anyhow::bail!("invalid data root"),
             }
         }
+        if guards.is_empty() {
+            path = pin_dir(&path, &mut guards)?;
+        }
+        let root_id = identity(guards.last().context("missing root handle")?)?;
         let mut child = |parent: &Path, name: &str| -> Result<Option<PathBuf>> {
             let path = parent.join(name);
             if create {
@@ -279,16 +494,17 @@ impl Library {
         let Some(model) = child(&training, "voxcpm2")? else { return Ok(None) };
         let Some(adapters) = child(&model, "adapters")? else { return Ok(None) };
         let Some(ledger) = child(&model, "publications")? else { return Ok(None) };
-        Ok(Some(Directories { adapters, ledger, guards }))
+        Ok(Some(Directories { root_id, adapters, ledger, guards }))
     }
 
     pub(crate) fn begin(&self) -> Result<Attempt> {
         let mut dirs = self.directory(true)?.context("missing adapter directory")?;
-        let dir = tempfile::Builder::new().prefix(".attempt-").tempdir_in(&dirs.adapters)?;
-        let runner = pin_dir(dir.path(), &mut dirs.guards)?.join("output");
+        let dir = dirs.adapters.join(format!(".attempt-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir)?;
+        let runner = pin_dir(&dir, &mut dirs.guards)?.join("output");
         Ok(Attempt {
             out: runner.join("adapter.safetensors"), runner, dir,
-            owner: self.root.clone(), _guards: dirs.guards,
+            owner: dirs.root_id, guards: dirs.guards,
         })
     }
 
@@ -302,14 +518,15 @@ impl Library {
         record.check()?;
         ensure!(record.profile.voxr_revision == VOXR && record.profile == *current.profile, "profile changed");
         let dirs = self.directory(false)?.context("missing adapter directory")?;
-        ensure!(attempt.owner == self.root && plan.out == attempt.out, "foreign attempt");
+        ensure!(attempt.owner == dirs.root_id && plan.out == attempt.out, "foreign attempt");
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            let original = fs::metadata(attempt.dir.path().parent().context("missing attempt parent")?)?;
+            let original = fs::metadata(attempt.dir.parent().context("missing attempt parent")?)?;
             let current = fs::metadata(&dirs.adapters)?;
             ensure!((original.dev(), original.ino()) == (current.dev(), current.ino()), "attempt root changed");
         }
+        attempt.check_leaf()?;
         let mut pinned = Vec::new();
         let output = pin_dir(attempt.runner_dir(), &mut pinned)?;
         ensure!(matches!((&plan.primary, record.best_epoch),
@@ -322,9 +539,15 @@ impl Library {
         let manifest = serde_json::to_vec(record)?;
         ensure!(manifest.len() as u64 <= MAX_RECORD, "oversized provenance");
         let id = digest(&manifest);
-        let staging = tempfile::Builder::new().prefix("version-").rand_bytes(24).tempdir_in(&dirs.adapters)?;
+        // All immutable payloads share one namespace. Only a receipt makes them visible.
         let mut installed_guards = Vec::new();
-        let version = pin_dir(staging.path(), &mut installed_guards)?;
+        let version = dirs.adapters.join("objects");
+        match fs::create_dir(&version) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+        let version = pin_dir(&version, &mut installed_guards)?;
         let mut saved = HashSet::new();
         let selected = record.primary().1 as usize - 1;
         let mut selected_tensors = None;
@@ -342,43 +565,60 @@ impl Library {
             }
             if saved.insert(sha) {
                 let installed = version.join(format!("{sha}.safetensors"));
-                write_new(&installed, &bytes)?;
+                install_once(&version, &installed, &bytes)?;
                 drop(bytes);
                 installed_guards.push(read_weights(&installed, record.factors(), sha)?.0);
             }
         }
-        write_new(&version.join("record.json"), &manifest)?;
-        // Only the runner-owned ledger outside adapters makes a directory discoverable.
-        // Publish its receipt last, without renaming a directory of locked children.
-        let ledger = &dirs.ledger;
-        let name = staging.path().file_name().and_then(|n| n.to_str()).context("invalid staging name")?;
-        let mut receipt = tempfile::Builder::new().prefix(".pending-").tempfile_in(ledger)?;
-        let mut body = format!("{name}\n").into_bytes();
-        body.extend_from_slice(&manifest);
-        receipt.write_all(&body)?;
-        write!(receipt, "{}", self.receipt_tag(&body).to_hex())?;
-        receipt.as_file().sync_all()?;
-        #[cfg(not(windows))]
-        for sha in saved {
+        let record_path = dirs.adapters.join(format!("{id}.json"));
+        install_once(&dirs.adapters, &record_path, &manifest)?;
+        Self::verify_record(&dirs, &id, &mut installed_guards)?;
+        let mut body = manifest;
+        let tag = self.receipt_tag(dirs.root_id, &body);
+        body.extend_from_slice(tag.to_hex().as_bytes());
+        let mut receipt = Pending::write(&dirs.ledger, &body)?;
+        #[cfg(test)]
+        if let Some(hook) = self.before_commit {
+            hook(&receipt, &version, record)?;
+        }
+        std::io::Seek::rewind(&mut receipt.file)?;
+        let mut written = Vec::new();
+        (&mut receipt.file).take(MAX_RECORD + 65).read_to_end(&mut written)?;
+        ensure!(written == body, "pending receipt changed");
+        attempt.check_leaf()?;
+        #[cfg(unix)]
+        for sha in &saved {
             read_weights(&version.join(format!("{sha}.safetensors")), record.factors(), sha)?;
         }
-        Self::verify_record(&version, &id, &mut installed_guards)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            let installed = guard(staging.path(), true)?.metadata()?;
-            let checked = fs::metadata(&version)?;
-            ensure!((installed.dev(), installed.ino()) == (checked.dev(), checked.ino()),
-                "staged directory replaced");
+        let target = dirs.ledger.join(&id);
+        let committed = receipt.install(&target).context("cannot publish adapter receipt")?;
+        let verify = || -> Result<()> {
+            #[cfg(test)]
+            if let Some(hook) = self.after_commit {
+                hook(&target)?;
+            }
+            let fresh = self.directory(false)?.context("missing installed library")?;
+            ensure!(fresh.root_id == dirs.root_id, "library root changed");
+            let mut guards = Vec::new();
+            let installed = self.publication(&fresh, &id, &mut guards)?;
+            ensure!(identity(&guards[0])? == committed, "publication receipt replaced");
+            Self::verify_record(&fresh, &id, &mut guards)?;
+            let objects = pin_dir(&fresh.adapters.join("objects"), &mut guards)?;
+            for sha in saved {
+                guards.push(read_weights(&objects.join(format!("{sha}.safetensors")), installed.factors(), sha)?.0);
+            }
+            Ok(())
+        };
+        if let Err(error) = verify() {
+            rollback_receipt(&target, committed)
+                .with_context(|| format!("cannot roll back failed publication: {error:#}"))?;
+            return Err(error);
         }
-        receipt.into_temp_path().persist_noclobber(ledger.join(&id))
-            .context("cannot publish adapter receipt")?;
-        staging.keep();
         Ok(record.versions(&id, current))
     }
 
-    fn verify_record(dir: &Path, id: &str, guards: &mut Vec<File>) -> Result<()> {
-        let mut file = guard(&dir.join("record.json"), false)?;
+    fn verify_record(dirs: &Directories, id: &str, guards: &mut Vec<File>) -> Result<()> {
+        let mut file = guard(&dirs.adapters.join(format!("{id}.json")), false)?;
         let mut bytes = Vec::new();
         (&mut file).take(MAX_RECORD + 1).read_to_end(&mut bytes)?;
         ensure!(bytes.len() as u64 <= MAX_RECORD && digest(&bytes) == id, "bad provenance digest");
@@ -386,24 +626,19 @@ impl Library {
         Ok(())
     }
 
-    fn publication(&self, dirs: &Directories, id: &str, guards: &mut Vec<File>) -> Result<(PathBuf, Provenance)> {
+    fn publication(&self, dirs: &Directories, id: &str, guards: &mut Vec<File>) -> Result<Provenance> {
         ensure!(is_digest(id), "invalid publication ID");
         let mut file = guard(&dirs.ledger.join(id), false)?;
         let mut bytes = Vec::new();
-        (&mut file).take(MAX_RECORD + 192).read_to_end(&mut bytes)?;
-        let (bytes, tag) = bytes.split_at(bytes.len().checked_sub(64).context("unsigned receipt")?);
+        (&mut file).take(MAX_RECORD + 65).read_to_end(&mut bytes)?;
+        let (manifest, tag) = bytes.split_at(bytes.len().checked_sub(64).context("unsigned receipt")?);
         let tag = blake3::Hash::from_hex(std::str::from_utf8(tag)?).context("invalid receipt tag")?;
-        ensure!(self.receipt_tag(bytes) == tag, "untrusted publication");
-        let end = bytes.iter().position(|&b| b == b'\n').context("missing publication name")?;
-        let name = std::str::from_utf8(&bytes[..end])?;
-        ensure!(name.starts_with("version-") && name.len() < 100
-            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'), "invalid publication name");
-        let manifest = &bytes[end + 1..];
+        ensure!(self.receipt_tag(dirs.root_id, manifest) == tag, "untrusted publication");
         ensure!(manifest.len() as u64 <= MAX_RECORD && digest(manifest) == id, "bad receipt digest");
         let record: Provenance = serde_json::from_slice(manifest)?;
         record.check()?;
         guards.push(file);
-        Ok((dirs.adapters.join(name), record))
+        Ok(record)
     }
 
     pub(crate) fn list(&self, current: &Current<'_>) -> Result<Vec<Adapter>> {
@@ -417,17 +652,15 @@ impl Library {
                 continue;
             }
             let mut guards = Vec::new();
-            let (dir, record) = match self.publication(&dirs, &id, &mut guards) {
+            let record = match self.publication(&dirs, &id, &mut guards) {
                 Ok(publication) => publication,
                 Err(error) => {
                     tracing::warn!(%error, "invalid VoxCPM publication receipt");
                     continue;
                 }
             };
-            let verified = pin_dir(&dir, &mut guards).and_then(|dir| {
-                Self::verify_record(&dir, &id, &mut guards)?;
-                Ok(dir)
-            });
+            let verified = Self::verify_record(&dirs, &id, &mut guards)
+                .and_then(|()| pin_dir(&dirs.adapters.join("objects"), &mut guards));
             let mut checked = HashMap::new();
             for (mut version, sha) in record.versions(&id, current).into_iter()
                 .zip(record.epoch_sha256.iter().chain([&record.primary_sha256]))
@@ -453,10 +686,10 @@ impl Library {
         ensure!(is_digest(id), "invalid adapter ID");
         let dirs = self.directory(false)?.context("unknown adapter")?;
         let mut guards = Vec::new();
-        let (dir, record) = self.publication(&dirs, id, &mut guards)?;
+        let record = self.publication(&dirs, id, &mut guards)?;
+        Self::verify_record(&dirs, id, &mut guards)?;
+        let dir = pin_dir(&dirs.adapters.join("objects"), &mut guards)?;
         guards.extend(dirs.guards);
-        let dir = pin_dir(&dir, &mut guards)?;
-        Self::verify_record(&dir, id, &mut guards)?;
         ensure!(record.profile.voxr_revision == VOXR && record.profile == *profile, "incompatible profile");
         let (epoch, sha) = match (suffix, record.primary()) {
             ("best", (Kind::Best, n)) | ("last", (Kind::Last, n)) => (n, &record.primary_sha256),
