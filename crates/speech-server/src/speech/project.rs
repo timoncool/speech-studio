@@ -374,6 +374,8 @@ pub struct SpeechProject {
     /// The book's or the play's own tracks beside the voices — music, sounds, ambience — mixed into the export.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tracks: Vec<Track>,
+    #[serde(default, skip_serializing_if = "super::director_annotations::Director::is_empty")]
+    pub director: super::director_annotations::Director,
 }
 
 /// A track of the book or play: its clips on the export's time scale, its gain over theirs, muted or not.
@@ -431,7 +433,7 @@ pub struct BookMeta {
 
 impl Default for SpeechProject {
     fn default() -> Self {
-        SpeechProject { kind: KIND.into(), version: 1, name: String::new(), created: 0, settings: Settings::default(), cast: BTreeMap::new(), cast_engines: BTreeMap::new(), cast_params: BTreeMap::new(), characters: BTreeMap::new(), cast_fx: BTreeMap::new(), chapters: Vec::new(), dictionary: Vec::new(), book: None, key: String::new(), tracks: Vec::new() }
+        SpeechProject { kind: KIND.into(), version: 1, name: String::new(), created: 0, settings: Settings::default(), cast: BTreeMap::new(), cast_engines: BTreeMap::new(), cast_params: BTreeMap::new(), characters: BTreeMap::new(), cast_fx: BTreeMap::new(), chapters: Vec::new(), dictionary: Vec::new(), book: None, key: String::new(), tracks: Vec::new(), director: Default::default() }
     }
 }
 
@@ -554,6 +556,7 @@ impl SpeechProject {
             return Err(format!("this is a {} project, not a speech one", self.kind));
         }
         self.settings.params.checked()?;
+        self.director.validate()?;
         let mut seen_tracks = std::collections::HashSet::new();
         for track in &self.tracks {
             if track.id.is_empty() || !seen_tracks.insert(track.id.as_str()) {
@@ -1106,6 +1109,8 @@ fn hash_key(
 /// active block's failure goes with that verdict: trimming a repaired tail away would otherwise leave the block failed
 /// with a take no check can be asked for, so a person could not have it checked again.
 pub fn reset_moved_checks(project: &mut SpeechProject, was: &SpeechProject) {
+    // Whole-document PUTs cannot replace decisions verified against a server-side montage.
+    project.director.clone_from(&was.director);
     let previous: HashMap<_, _> = was.blocks().map(|b| (b.id.as_str(), b)).collect();
     let cuts: std::collections::BTreeMap<(&str, u32), Option<[f64; 2]>> =
         was.blocks().flat_map(|b| b.takes.iter().map(move |t| ((b.id.as_str(), t.n), t.cut))).collect();

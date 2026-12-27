@@ -1,5 +1,5 @@
 use super::{api::paths, jobs::SR, project, review_montage::{self, digest, Inputs, Row}, SpeechPaths};
-use crate::{app::{joined, project_revision_at, refuse, serve_file_range}, AppState};
+use crate::{app::{joined, project_revision_at, refuse, serve_file_range, PROJECT_CHANGED}, AppState};
 use axum::{extract::{Path, Request, State}, http::StatusCode, response::Response, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -35,12 +35,19 @@ fn stale() -> Response {
 }
 
 fn failed(detail: impl ToString) -> Response {
-    refuse(StatusCode::INTERNAL_SERVER_ERROR, "review_failed", detail.to_string())
+    let detail = detail.to_string();
+    if detail.starts_with(PROJECT_CHANGED) {
+        refuse(StatusCode::CONFLICT, PROJECT_CHANGED, detail)
+    } else {
+        refuse(StatusCode::INTERNAL_SERVER_ERROR, "review_failed", detail)
+    }
 }
 
 struct Cache {
     snapshot: String,
     rows: Vec<Row>,
+    pace: Vec<Pace>,
+    audio: JoinAudio,
     files: HashMap<String, (String, Arc<tempfile::TempDir>)>,
 }
 
@@ -50,7 +57,12 @@ fn cache(p: &SpeechPaths, pid: &str) -> Result<ProjectCache, Response> {
     static PROJECTS: LazyLock<Mutex<HashMap<PathBuf, ProjectCache>>> = LazyLock::new(Default::default);
     if !project::is_pid(pid) { return Err(invalid("pid")); }
     let dir = p.workspace.join(pid);
-    if !dir.is_dir() { return Err(refuse(StatusCode::NOT_FOUND, "project_missing", pid)); }
+    if !dir.try_exists().map_err(failed)? {
+        if p.workspace.try_exists().map_err(failed)? {
+            project_revision_at(&dir).map_err(failed)?;
+        }
+        return Err(refuse(StatusCode::NOT_FOUND, "project_missing", pid));
+    }
     Ok(PROJECTS.lock().map_err(failed)?.entry(dir).or_default().clone())
 }
 
@@ -90,17 +102,53 @@ struct Pace {
 }
 
 impl Pace {
-    fn measure(row: &Row) -> Self {
-        let seconds = (row.end - row.at) as f64 / SR as f64;
-        let pauses: f64 = row.words.windows(2).map(|w| w[1].1 - w[0].2).filter(|gap| *gap >= 1.0).sum();
-        let active = seconds - pauses;
+    fn measure(row: &mut Row, take: Option<&project::Take>, tidied: bool) -> Result<Self, String> {
+        let samples = row.end - row.at;
+        let seconds = samples as f64 / SR as f64;
+        let offset = row.at as f64 / SR as f64;
+        let mut local = Vec::with_capacity(row.words.len());
+        if tidied {
+            // Tidied::at returns positions on the sample grid.
+            let sample = |time: f64| ((time - offset) * SR as f64).round() / SR as f64;
+            for (_, start, end) in &row.words {
+                local.push((sample(*start), sample(*end)));
+            }
+        } else if !row.words.is_empty() {
+            // Adding the montage offset can erase sub-sample precision. Match only
+            // the words retained by render_block, in order, to their local QC times.
+            let take = take.ok_or("missing timed take")?;
+            let from = take.cut.map_or(0.0, |cut| cut[0]);
+            let mut timed = take.qc.iter().flat_map(|qc| &qc.timed);
+            for (word, start, end) in &row.words {
+                let (_, a, z) = timed.find(|(text, a, z)| {
+                    text == word && offset + (*a - from) == *start && offset + (*z - from) == *end
+                }).ok_or_else(|| format!("block {}: unmatched rendered word", row.id))?;
+                local.push((*a - from, *z - from));
+            }
+        }
+        let mut pause_samples = 0.0;
+        let mut deducted = Vec::new();
+        for (index, w) in local.windows(2).enumerate() {
+            let gap = (w[1].0 - w[0].1) * SR as f64;
+            let error = 4.0 * f64::EPSILON * w[1].0.max(1.0) * SR as f64;
+            let gap = if (gap - gap.round()).abs() <= error { gap.round() } else { gap };
+            if gap >= SR as f64 {
+                deducted.push(index);
+                pause_samples += gap;
+            }
+        }
+        // The retained prefix and the gaps actually deducted can change at floating-point
+        // boundaries even when the source timings and rendered length are identical.
+        row.fingerprint = digest(&json!([row.fingerprint, row.words.len(), deducted]));
+        let active = (samples as f64 - pause_samples).max(0.0) / SR as f64;
         let reason = if !row.audible() { Some(if !matches!(row.status.as_str(), "ready" | "modified" | "duration") { row.status.clone() } else { "no_audio".into() }) }
             else if row.words.is_empty() { Some("no_timings".into()) }
             else if row.words.len() < 2 { Some("too_few_words".into()) }
+            else if active == 0.0 { Some("no_timings".into()) }
             else { None };
         let numerator = 60.0 * row.words.len() as f64;
-        Self { seconds, active, wpm: reason.is_none().then(|| numerator / seconds),
-            net: reason.is_none().then(|| numerator / active), reason }
+        Ok(Self { seconds, active, wpm: reason.is_none().then(|| numerator / seconds),
+            net: reason.is_none().then(|| numerator / active), reason })
     }
 }
 
@@ -111,11 +159,55 @@ struct Reference {
     hash: blake3::Hasher,
 }
 
-fn report(cache: &Cache, selected: &[bool], revision: u64, threshold: f64) -> Value {
+struct JoinAudio {
+    clips: Vec<(usize, usize)>,
+    longest: usize,
+}
+
+impl JoinAudio {
+    fn new(rows: &[Row]) -> Self {
+        let mut clips = Vec::new();
+        let mut longest = 0;
+        for (index, row) in rows.iter().enumerate().filter(|(_, row)| row.audible()) {
+            // Row.end is the retained boundary. Only a longer rendered clip has a fade tail.
+            let end = row.rendered_end().min(row.end + SR as usize * 30 / 1000);
+            longest = longest.max(end - row.at);
+            clips.push((index, end));
+        }
+        clips.sort_unstable_by_key(|&(index, _)| (rows[index].at, index));
+        Self { clips, longest }
+    }
+
+    fn scope(&self, rows: &[Row], left_index: usize, neighbor: &Row) -> String {
+        let (left, right) = (&rows[left_index], &rows[left_index + 1]);
+        debug_assert!(left.audible() && right.audible());
+        let gap = right.at as i64 - left.end as i64;
+        // Use the same sample window as review_montage::windows, relative to the join.
+        let start = left.end.min(right.at).saturating_sub(2 * SR as usize).max(left.at.min(right.at));
+        let end = (right.at + 2 * SR as usize).min(right.end.max(left.end));
+        let first = self.clips.partition_point(|&(index, _)| rows[index].at + self.longest <= start);
+        let mut others = Vec::new();
+        for &(index, until) in &self.clips[first..] {
+            let row = &rows[index];
+            if row.at >= end { break; }
+            if until > start && index != left_index && index != left_index + 1 {
+                others.push((&row.fingerprint, row.at as i64 - start as i64));
+            }
+        }
+        digest(&json!([neighbor.fingerprint,gap,others]))
+    }
+}
+
+// The row prefix locates candidate contexts without reading unrelated reference files.
+// It never authorizes a decision: the entire signal must match after recomputation.
+const ROW_PREFIX: usize = 16;
+
+fn report(cache: &Cache, selected: &[bool], revision: u64, threshold: f64, book: &project::SpeechProject,
+    contexts: &super::director_annotations::Contexts<'_>) -> Value {
     let rows = &cache.rows;
-    let pace: Vec<_> = rows.iter().map(Pace::measure).collect();
+    let pace = &cache.pace;
     let mut groups = HashMap::<_, Reference>::new();
-    for (row, rate) in rows.iter().zip(&pace) {
+    for (row, rate) in rows.iter().zip(pace) {
         if let Some(net) = rate.net.filter(|_| row.approved) {
             let group = groups.entry((&row.speaker, &row.lang)).or_default();
             group.count += 1;
@@ -135,18 +227,34 @@ fn report(cache: &Cache, selected: &[bool], revision: u64, threshold: f64) -> Va
         measured += usize::from(rate.net.is_some());
         timed += row.words.len();
         let mut comparisons = json!({});
-        let mut compare = |kind: &str, baseline: Option<f64>, count: usize, scope: &str, other: Option<&str>| {
+        let mut compare = |kind: &str, baseline: Option<f64>, count: usize, reference: &str, neighbor: Option<usize>| {
+            let other = neighbor.map(|j| &rows[j].id);
             let delta = rate.net.zip(baseline).map(|(net, base)| (net / base - 1.0) * 100.0);
             comparisons[kind] = json!({"id":other,"n":count,"wpm":baseline,"delta_pct":delta,
                 "reason":if rate.reason.is_some() { rate.reason.as_deref() } else { baseline.is_none().then_some("no_reference") }});
-            if let Some(change) = delta.filter(|d| d.abs() + 1e-10 >= threshold) {
-                signals.push(json!({"id":row.id,"kind":kind,"delta_pct":change,
-                    "fingerprint":digest(&json!([kind,row.fingerprint,scope,rate.net,baseline,count]))}));
+            if let Some(change) = delta.filter(|d| *d != 0.0 && d.abs() + 1e-10 >= threshold) {
+                let join_scope = neighbor.map(|j| cache.audio.scope(rows, i.min(j), &rows[j]));
+                let scope = join_scope.as_deref().unwrap_or(reference);
+                // Row and scope already bind the take timings and rendered lengths. Derived
+                // floating-point rates can drift when only the absolute offset changes.
+                let mut fingerprint = digest(&json!([kind,row.fingerprint,scope,count,change.is_sign_positive(),
+                    book.settings.level_pieces,book.settings.tidy_pauses]));
+                let range = contexts.get(&(row.id.as_str(), ""));
+                let join = contexts.get(&(row.id.as_str(), kind));
+                if range.is_some() || join.is_some() {
+                    fingerprint = digest(&json!([fingerprint,range,join]));
+                }
+                fingerprint.replace_range(..ROW_PREFIX, &row.fingerprint[..ROW_PREFIX]);
+                let mut signal = json!({"id":row.id,"kind":kind,"delta_pct":change,"fingerprint":fingerprint});
+                if let Some(verdict) = book.director.decisions.get(&fingerprint) {
+                    signal["decision"] = json!(verdict);
+                }
+                signals.push(signal);
             }
         };
         for (kind, index) in [("previous", i.checked_sub(1)), ("next", Some(i + 1))] {
             if let Some(j) = index.filter(|&j| j < rows.len()) {
-                compare(kind, pace[j].net, usize::from(pace[j].net.is_some()), &rows[j].fingerprint, Some(&rows[j].id));
+                compare(kind, pace[j].net, usize::from(pace[j].net.is_some()), "", Some(j));
             } else {
                 compare(kind, None, 0, "", None);
             }
@@ -176,22 +284,108 @@ fn report(cache: &Cache, selected: &[bool], revision: u64, threshold: f64) -> Va
         "blocks":blocks,"joins":joins,"signals":signals})
 }
 
+fn analyze(p: &SpeechPaths, pid: &str, body: Review, expected: Option<(&str, &str)>) -> Result<Value, Response> {
+    let project = cache(p, pid)?;
+    let mut slot = project.lock().map_err(failed)?;
+    let dir = p.workspace.join(pid);
+    let revision = project_revision_at(&dir).map_err(failed)?;
+    let input = Inputs::read(p, pid).map_err(failed)?;
+    if expected.is_some_and(|(snapshot, _)| snapshot != input.snapshot) { return Err(stale()); }
+    let mut selected = body.select(&input)?;
+    if slot.as_ref().is_none_or(|c| c.snapshot != input.snapshot) {
+        let mut rows = review_montage::build(p, pid, &input).map_err(failed)?;
+        let mut pace = Vec::with_capacity(rows.len());
+        for (row, block) in rows.iter_mut().zip(input.project.blocks()) {
+            let take = block.takes.iter().find(|t| Some(t.n) == block.active);
+            if take.is_some_and(|t| t.pending_recording.is_some()) {
+                row.take = None;
+                row.approved = false;
+                row.lang = input.project.lang_of(block).to_owned();
+            }
+            pace.push(Pace::measure(row, take, input.project.settings.tidy_pauses).map_err(failed)?);
+        }
+        let audio = JoinAudio::new(&rows);
+        current(p, pid, &input.snapshot)?;
+        *slot = Some(Cache { snapshot: input.snapshot, rows, pace, audio, files: HashMap::new() });
+    }
+    let cache = slot.as_ref().unwrap();
+    if let Some((_, fingerprint)) = expected {
+        let prefix = fingerprint.get(..ROW_PREFIX).ok_or_else(stale)?;
+        for (include, row) in selected.iter_mut().zip(&cache.rows) {
+            *include = row.fingerprint.starts_with(prefix);
+        }
+        if !selected.contains(&true) { return Err(stale()); }
+    }
+    let contexts = super::director_annotations::contexts(&input.project, &cache.rows, &selected, p, pid).map_err(failed)?;
+    let value = report(cache, &selected, revision, body.threshold_pct, &input.project, &contexts);
+    if let Some((snapshot, _)) = expected {
+        let latest = current(p, pid, snapshot)?;
+        let refreshed = super::director_annotations::contexts(&latest.project, &cache.rows, &selected, p, pid).map_err(failed)?;
+        if refreshed != contexts { return Err(stale()); }
+    }
+    if project_revision_at(&dir).map_err(failed)? != revision { return Err(stale()); }
+    Ok(value)
+}
+
+pub(super) fn verify(p: &SpeechPaths, pid: &str, snapshot: &str, fingerprint: &str, revision: u64)
+    -> Result<(), Response> {
+    // The threshold filters presentation, not the identity of a measured deviation.
+    let body = Review { chapter: None, ids: None, threshold_pct: f64::MIN_POSITIVE };
+    let value = match analyze(p, pid, body, Some((snapshot, fingerprint))) {
+        Ok(value) => value,
+        Err(response) if response.status() == StatusCode::CONFLICT => return Err(response),
+        Err(response) => {
+            // Moving the project can surface as a missing directory or audio file before the final check.
+            if project_revision_at(&p.workspace.join(pid)).map_err(failed)? != revision {
+                return Err(stale());
+            }
+            return Err(response);
+        }
+    };
+    if !value["signals"].as_array().unwrap().iter().any(|s| s["fingerprint"] == fingerprint) {
+        return Err(stale());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn deletion_protected_by_revision_conflicts_at_each_verification_boundary() {
+    let root = tempfile::tempdir().unwrap();
+    let state = AppState::new(root.path());
+    let p = paths(&state);
+    let pid = project::new_id();
+    let mut book = review_montage::fixture(&p, &pid, 2);
+    book.chapters[0].blocks[1].takes[0].qc.as_mut().unwrap().timed.push(("third".into(), 0.85, 0.95));
+    super::save(&p.workspace, &pid, &book).unwrap();
+    let body = Review { chapter: None, ids: None, threshold_pct: default_threshold() };
+    let report = analyze(&p, &pid, body, None).unwrap();
+    let snapshot = report["snapshot"].as_str().unwrap();
+    let fingerprint = report["signals"][0]["fingerprint"].as_str().unwrap();
+    let revision = report["revision"].as_u64().unwrap();
+    let dir = p.workspace.join(&pid);
+    let deleted = root.path().join("deleted");
+    let original = std::fs::read(dir.join("project.json")).unwrap();
+    AppState::delete_with_revision(&dir, || std::fs::rename(&dir, &deleted).map_err(|e| e.to_string())).unwrap();
+    for response in [
+        current(&p, &pid, snapshot).err().unwrap(),
+        project_revision_at(&dir).map_err(failed).unwrap_err(),
+        verify(&p, &pid, snapshot, fingerprint, revision).unwrap_err(),
+    ] {
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["error"], PROJECT_CHANGED);
+    }
+    assert!(!dir.exists());
+    assert_eq!(std::fs::read(deleted.join("project.json")).unwrap(), original);
+    assert_eq!(std::fs::read_to_string(deleted.join(".project.rev")).unwrap(), revision.to_string());
+    assert_eq!(failed("cannot decode audio").status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
 pub(crate) async fn review(State(state): State<AppState>, Path(pid): Path<String>, Json(body): Json<Review>)
     -> Result<Json<Value>, Response> {
     let p = paths(&state);
-    joined(tokio::task::spawn_blocking(move || {
-        let project = cache(&p, &pid)?;
-        let mut slot = project.lock().map_err(failed)?;
-        let input = Inputs::read(&p, &pid).map_err(failed)?;
-        let selected = body.select(&input)?;
-        if slot.as_ref().is_none_or(|c| c.snapshot != input.snapshot) {
-            let rows = review_montage::build(&p, &pid, &input).map_err(failed)?;
-            current(&p, &pid, &input.snapshot)?;
-            *slot = Some(Cache { snapshot: input.snapshot, rows, files: HashMap::new() });
-        }
-        let revision = project_revision_at(&p.workspace.join(&pid)).map_err(failed)?;
-        Ok(Json(report(slot.as_ref().unwrap(), &selected, revision, body.threshold_pct)))
-    }).await)?
+    joined(tokio::task::spawn_blocking(move || analyze(&p, &pid, body, None).map(Json)).await)?
 }
 
 pub(crate) async fn previews(State(state): State<AppState>, Path(pid): Path<String>, Json(body): Json<Previews>)

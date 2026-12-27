@@ -8,9 +8,18 @@ mod book_rebuild;
 mod corpus;
 mod creation;
 mod director;
+mod director_annotations;
 mod director_api;
 mod director_review;
-mod review_montage;
+mod review_montage {
+    include!("speech/review_montage.rs");
+
+    impl Row {
+        pub(super) fn rendered_end(&self) -> usize {
+            self.at + self.len
+        }
+    }
+}
 #[cfg(test)]
 mod drama_remarks_tests;
 mod floor;
@@ -60,6 +69,7 @@ pub(crate) mod http {
         tracks_upload, try_file, try_rule,
     };
     pub(crate) mod director {
+        pub(crate) use super::super::director_annotations::{annotations, save_annotation, delete_annotation, decision};
         pub(crate) use super::super::director_api::{cast, enrich, extend, podcast};
         pub(crate) use super::super::director_review::{review, previews, preview_audio};
     }
