@@ -1,5 +1,6 @@
 use super::{capabilities_api::*, files::*, jobs_api::*, record_api::*, setup_api::*, ui_api::*};
 use crate::app::{
+    acting_settings,
     chat_api,
     cloud_api,
     diagnostics,
@@ -58,6 +59,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/health", get(service::health))
         .route("/engine/capabilities", get(capabilities))
         .route("/settings/hf-mirror", axum::routing::put(set_hf_mirror_source))
+        .route(
+            "/settings/acting",
+            get(acting_settings::get).put(acting_settings::put)
+                .layer(axum::extract::DefaultBodyLimit::max(acting_settings::LIMIT))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only)),
+        )
         .route(
             "/engine/server/key",
             get(secrets_api::server_key_settings)
@@ -309,7 +316,7 @@ pub fn build_router(state: AppState) -> Router {
     // counted before the MCP tools take the router, so an agent's calls count as the features they use
     let api = hub::track(api);
     tools::install(api.clone());
-    api
+    let api = api
         .route(
             "/mcp",
             post(mcp::handle_http)
@@ -332,5 +339,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/mcp/window/focus", post(tools::window_focus))
         .route("/mcp/agent-llm/v1/chat/completions", post(tools::agent_llm))
         .layer(guard::cors())
-        .layer(axum::middleware::from_fn(guard::origin_guard))
+        .layer(axum::middleware::from_fn(guard::origin_guard));
+    service::connect_acting(&api);
+    api
 }

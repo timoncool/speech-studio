@@ -402,6 +402,8 @@ fn route_of(pattern: &str, path: &str) -> bool {
 
 /// Routes an agent is not given, and why.
 const NOT_TOOLS: &[(&str, &str, &str)] = &[
+    ("GET", "/settings/acting", "only the trusted local author window may inspect acting preferences, never an agent"),
+    ("PUT", "/settings/acting", "only the trusted local author window may change acting preferences, never an agent"),
     ("POST", "/audio-tools/fish/batch", "interactive indexed WAV preview/download cancelled on window close, not a persistent job or MCP file"),
     (
         "GET",

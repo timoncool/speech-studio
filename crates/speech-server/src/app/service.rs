@@ -24,6 +24,32 @@ pub const PORT_ENV: &str = "SPEECH_STUDIO_PORT";
 
 static APP_VERSION: OnceLock<String> = OnceLock::new();
 static LISTEN_PORT: OnceLock<u16> = OnceLock::new();
+static ACTING_API: OnceLock<axum::Router> = OnceLock::new();
+
+pub(super) fn connect_acting(api: &axum::Router) {
+    if bound_port().is_some() && ACTING_API.set(api.clone()).is_err() {
+        tracing::error!("acting settings already connected");
+    }
+}
+
+/// Native IPC only: the shell must verify the calling webview is the main author window.
+/// None reads; Some submits the complete PUT body. No credential crosses the wire.
+pub async fn author_acting_settings(update: Option<Value>) -> Result<Value, String> {
+    use tower::ServiceExt;
+
+    let api = ACTING_API.get().ok_or("acting_unavailable")?;
+    let port = bound_port().ok_or("acting_unavailable")?;
+    let request = super::acting_settings::author_request(port, update);
+    let response = api.clone().oneshot(request).await.expect("infallible router");
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 4096).await.map_err(|_| "acting_response")?;
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| "acting_response")?;
+    if status.is_success() {
+        Ok(value)
+    } else {
+        Err(value["error"].as_str().ok_or("acting_response")?.to_owned())
+    }
+}
 
 /// Версия приложения знает только оболочка (tauri.conf.json); вызывается до старта сервиса.
 pub fn set_app_version(version: impl Into<String>) {
