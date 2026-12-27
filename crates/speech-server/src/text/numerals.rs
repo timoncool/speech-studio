@@ -1,0 +1,335 @@
+use super::{adapter, normalize_ru::{cardinal, ordinal, Case, Gender}};
+use chrono::{Datelike, NaiveDate};
+use num_bigint::BigInt;
+use num2words2_core::get_lang_by_key;
+use regex::Regex;
+use std::sync::LazyLock;
+
+struct Locale {
+    base: String,
+    region: String,
+}
+
+impl Locale {
+    fn resolve(text: &str, language: &str, ui: &str) -> Option<Self> {
+        static HAN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Han}").unwrap());
+        let ui = ui.trim().to_ascii_lowercase().replace('-', "_");
+        let explicit = language.trim().to_ascii_lowercase().replace('-', "_");
+        let selected = match explicit.as_str() {
+            "" | "auto" if text.contains(['ё', 'Ё']) || text.chars().any(|c| ('А'..='я').contains(&c)) => "ru",
+            "" | "auto" if HAN.is_match(text) => "zh",
+            "" | "auto" => &ui,
+            lang => lang,
+        };
+        let mut parts = selected.split('_');
+        let base = parts.next()?;
+        if !matches!(base, "ru" | "en" | "es" | "fr" | "pt" | "zh") {
+            return None;
+        }
+        let region = parts.next().or_else(|| ui.split_once('_').filter(|(lang, _)| *lang == base).map(|(_, r)| r));
+        Some(Self { base: base.into(), region: region.unwrap_or_default().into() })
+    }
+
+    fn key(&self) -> &str {
+        match (self.base.as_str(), self.region.as_str()) {
+            ("pt", "br") => "pt_BR",
+            ("zh", "tw") => "zh_TW",
+            ("zh", "hk") => "zh_HK",
+            ("fr", "be") => "fr_BE",
+            ("fr", "ch") => "fr_CH",
+            ("en", "in") => "en_IN",
+            (base, _) => base,
+        }
+    }
+
+    fn count(&self, digits: &str) -> Option<String> {
+        let n = digits.parse::<BigInt>().ok()?;
+        if self.base == "ru" {
+            Some(cardinal(&n, Case::Nom, Gender::Masc, false))
+        } else {
+            get_lang_by_key(self.key())?.to_cardinal(&n).ok()
+        }
+    }
+
+    fn date(&self, raw: &str) -> Option<String> {
+        let chinese = raw.ends_with('日');
+        let parts: Vec<_> = raw.trim_end_matches('日').split(['-', '/', '.', '年', '月']).collect();
+        let [first, second, third] = parts.as_slice() else { return None };
+        let us = self.base == "en" && matches!(self.region.as_str(), "" | "us");
+        let (year, month, day) = if first.len() == 4 {
+            (first, second, third)
+        } else if us {
+            (third, first, second)
+        } else {
+            (third, second, first)
+        };
+        if year.len() != 4 || *year == "0000" || chinese && self.base != "zh" {
+            return None;
+        }
+        let date = NaiveDate::from_ymd_opt(year.parse().ok()?, month.parse().ok()?, day.parse().ok()?)?;
+        let month = date.month0() as usize;
+        let day_number = BigInt::from(date.day());
+        let year_number = BigInt::from(date.year());
+        let months = match self.base.as_str() {
+            "ru" => "января февраля марта апреля мая июня июля августа сентября октября ноября декабря",
+            "en" => "January February March April May June July August September October November December",
+            "es" => "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre",
+            "fr" => "janvier février mars avril mai juin juillet août septembre octobre novembre décembre",
+            "pt" => "janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro",
+            "zh" => {
+                let year = self.digits(year)?;
+                let month = self.count(&date.month().to_string())?;
+                let day = self.count(day)?;
+                return Some(format!("{year}年{month}月{day}日"));
+            }
+            _ => return None,
+        };
+        let month = months.split_whitespace().nth(month)?;
+        if self.base == "ru" {
+            let day = ordinal(&day_number, Case::Nom, Gender::Neut, false);
+            let year = ordinal(&year_number, Case::Gen, Gender::Masc, false);
+            return Some(format!("{day} {month} {year} года"));
+        }
+        let lang = get_lang_by_key(self.key())?;
+        if self.base == "en" {
+            let day = lang.to_ordinal(&day_number).ok()?;
+            let year = lang.to_year(&year_number).ok()?;
+            return Some(if us {
+                format!("{month} {day}, {year}")
+            } else {
+                format!("the {day} of {month} {year}")
+            });
+        }
+        let day = match (self.base.as_str(), date.day()) {
+            ("fr", 1) => "premier".to_string(),
+            ("pt", 1) => "primeiro".to_string(),
+            _ => self.count(day)?,
+        };
+        let year = self.count(year)?;
+        Some(if self.base == "fr" {
+            format!("{day} {month} {year}")
+        } else {
+            format!("{day} de {month} de {year}")
+        })
+    }
+
+    fn digits(&self, digits: &str) -> Option<String> {
+        let words = digits.chars().map(|d| self.count(&d.to_string())).collect::<Option<Vec<_>>>()?;
+        Some(words.join(if self.base == "zh" { "" } else { " " }))
+    }
+
+    fn number(&self, raw: &str, unit: &str) -> Option<String> {
+        let base = self.base.as_str();
+        let negative = raw.starts_with(['-', '−']);
+        let raw = raw.trim_start_matches(['-', '−']);
+        let decimal = match (base, self.region.as_str()) {
+            ("en" | "zh", _) | ("es", "mx" | "us") | ("fr", "ch") => '.',
+            _ => ',',
+        };
+        let (integer, fraction) = raw.split_once(decimal).unwrap_or((raw, ""));
+        if !fraction.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let groups: Vec<_> = integer.split([' ', '\u{a0}', '\u{202f}', '.', ',']).collect();
+        if groups.len() > 1 {
+            let indian = self.key() == "en_IN" && groups.len() > 2;
+            let width = if indian { 2 } else { 3 };
+            if groups[0].len() > width || groups.last()?.len() != 3
+                || groups[1..groups.len() - 1].iter().any(|g| g.len() != width)
+            {
+                return None;
+            }
+        }
+        let integer = groups.concat();
+        if integer.len() > 1 && integer.starts_with('0') {
+            return None;
+        }
+        let (minus, point, singular, plural, celsius, fahrenheit) = match base {
+            "ru" => ("минус ", " запятая ", "градус", "градусов", " по Цельсию", " по Фаренгейту"),
+            "en" => ("minus ", " point ", "degree", "degrees", " Celsius", " Fahrenheit"),
+            "es" => ("menos ", " coma ", "grado", "grados", " Celsius", " Fahrenheit"),
+            "fr" => ("moins ", " virgule ", "degré", "degrés", " Celsius", " Fahrenheit"),
+            "pt" => ("menos ", " vírgula ", "grau", "graus", " Celsius", " Fahrenheit"),
+            "zh" => ("负", "点", "度", "度", "摄氏", "华氏"),
+            _ => return None,
+        };
+        let mut words = self.count(&integer)?;
+        if !fraction.is_empty() {
+            words.push_str(point);
+            words.push_str(&self.digits(fraction)?);
+        }
+        let scale = match unit {
+            "°C" | "°С" | "℃" => celsius,
+            "°F" | "℉" => fahrenheit,
+            _ => "",
+        };
+        if base == "zh" && !scale.is_empty() && negative {
+            words.insert_str(0, "零下");
+        } else if negative {
+            words.insert_str(0, minus);
+        }
+        if !unit.is_empty() {
+            if base == "zh" {
+                return Some(format!("{words}{scale}度"));
+            }
+            let degree = if base == "ru" {
+                let last = integer[integer.len().saturating_sub(2)..].parse::<u8>().ok()?;
+                match last % 10 {
+                    _ if !fraction.is_empty() => "градуса",
+                    _ if (11..=14).contains(&last) => plural,
+                    1 => singular,
+                    2..=4 => "градуса",
+                    _ => plural,
+                }
+            } else if (integer == "1" && fraction.is_empty()) || (base == "fr" && matches!(integer.as_str(), "0" | "1")) {
+                singular
+            } else {
+                plural
+            };
+            words.push_str(&format!(" {degree}{scale}"));
+        }
+        Some(words)
+    }
+}
+
+static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i:<say-as\b[^>]*>(?s:.*?)</say-as\s*>)|<[^<>]*>|\[[^\[\]]*\]|【[^【】]*】|\{\\[^{}]*\}|",
+        r"(?i:(?:[a-z]+://|www\.)[^\s<>]+)|[\w.+-]+@[\w.-]+|",
+        r"[0-9]+:[0-9]+(?::[0-9]+)?(?:[.,][0-9]+)?|",
+        r"(?P<date>[0-9]{4}年[0-9]{1,2}月[0-9]{1,2}日|",
+        r"[0-9]+(?:-[0-9]+){2,}|[0-9]+(?:/[0-9]+){2,}|[0-9]+(?:\.[0-9]+){2,})|",
+        r"(?P<number>[-−]?[0-9]+(?:[ \x{a0}\x{202f}][0-9]{3}\b)*(?:[.,][0-9]+)*)",
+        r"(?:[ \x{a0}\x{202f}]*(?P<unit>°[CСF]?|℃|℉))?"
+    )).expect("numerals and protected spans")
+});
+
+fn drama_remarks(text: &str, language: &str) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    let mut depth = 0;
+    for (at, ch) in text.match_indices(['(', '（', ')', '）']) {
+        if matches!(ch, "(" | "（") {
+            if depth == 0 {
+                start = at;
+            }
+            depth += 1;
+        } else if depth > 0 {
+            depth -= 1;
+            if depth == 0 {
+                let end = at + ch.len();
+                let span = &text[start..end];
+                if span.contains(|c: char| c.is_ascii_digit())
+                    && adapter::for_drama(span, language).1.remarks.iter().any(|remark| remark == span)
+                {
+                    ranges.push(start..end);
+                }
+            }
+        }
+    }
+    ranges
+}
+
+pub(crate) fn spell(text: &str, language: &str, user_locale: &str, drama: bool) -> Option<String> {
+    let locale = Locale::resolve(text, language, user_locale)?;
+    let mut remarks = if drama { drama_remarks(text, language) } else { Vec::new() }.into_iter().peekable();
+    let mut output = String::with_capacity(text.len());
+    let mut last = 0;
+    for caps in TOKEN.captures_iter(text) {
+        let token = caps.get(0).unwrap();
+        if caps.name("number").is_none() && caps.name("date").is_none() {
+            continue;
+        }
+        while remarks.peek().is_some_and(|r| r.end <= token.start()) {
+            remarks.next();
+        }
+        if remarks.peek().is_some_and(|r| r.contains(&token.start())) {
+            continue;
+        }
+        let mut start = token.start();
+        let left = &text[..start];
+        let right = &text[token.end()..];
+        let attached = |c: char| c == '_' || c.is_alphanumeric() && !(locale.base == "zh" && ('一'..='鿿').contains(&c));
+        let range = token.as_str().starts_with('-') && left.ends_with(|c: char| c.is_ascii_digit());
+        if !range && left.ends_with(attached) || right.starts_with(attached) {
+            continue;
+        }
+        let words = if let Some(number) = caps.name("number") {
+            if range {
+                start += 1;
+            }
+            let unit = caps.name("unit").map_or("", |m| m.as_str());
+            locale.number(&text[start..number.end()], unit)
+        } else {
+            locale.date(token.as_str())
+        };
+        if let Some(words) = words.filter(|w| !w.is_empty() && !w.contains(|c: char| c.is_ascii_digit())) {
+            output.push_str(&text[last..start]);
+            output.push_str(&words);
+            last = token.end();
+        }
+    }
+    output.push_str(&text[last..]);
+    Some(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn words_and_dates() {
+        let mut failures = Vec::new();
+        for (lang, raw, expected) in [
+            ("ru", "21°, −5 °C, 2026-12-11", "двадцать один градус, минус пять градусов по Цельсию, одиннадцатое декабря две тысячи двадцать шестого года"),
+            ("en-US", "1,234.5; 90°; 03/04/2026", "one thousand, two hundred and thirty-four point five; ninety degrees; March fourth, twenty twenty-six"),
+            ("en_GB", "03/04/2026", "the third of April twenty twenty-six"),
+            ("es", "1,5 °C; 11/12/2026", "uno coma cinco grados Celsius; once de diciembre de dos mil veintiséis"),
+            ("fr", "1 234,5 °C; 01/12/2026", "mille deux cent trente-quatre virgule cinq degrés Celsius; premier décembre deux mille vingt-six"),
+            ("pt-BR", "1 °C", "um grau Celsius"),
+            ("auto", "气温-5°C，角度90°，日期2026年12月11日。", "气温零下五摄氏度，角度九十度，日期二零二六年十二月十一日。"),
+            ("en", "2-5, -1.005 ℉", "two-five, minus one point zero zero five degrees Fahrenheit"),
+            ("fr", "29/02/2024; 31/02/2026; 2025-02-29; 2", "vingt-neuf février deux mille vingt-quatre; 31/02/2026; 2025-02-29; deux"),
+        ] {
+            let result = spell(raw, lang, "en-US", false).unwrap();
+            if result != expected {
+                failures.push((lang, result.clone(), expected));
+            }
+            assert_eq!(spell(&result, lang, "en-US", false).unwrap(), result);
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    #[test]
+    fn language_and_region() {
+        for lang in ["en", "EN_us", "auto", ""] {
+            assert_eq!(spell("03/04/2026", lang, "en-US", false), spell("03/04/2026", "en-US", "fr", false));
+        }
+        assert_eq!(spell("03/04/2026", "en", "EN_gb", false), spell("03/04/2026", "en-GB", "en-US", false));
+        for raw in ["1 234", "1\u{a0}234", "1\u{202f}234", "1.234"] {
+            assert_eq!(spell(raw, "pt", "pt-BR", false).unwrap(), "mil, duzentos e trinta e quatro");
+        }
+        for raw in ["1 °С", "1℃", "1°C"] {
+            assert_eq!(spell(raw, "ru", "fr", false).unwrap(), "один градус по Цельсию");
+        }
+        assert_eq!(spell("12.34.56 / 99:99", "ru", "en", false).unwrap(), "12.34.56 / 99:99");
+    }
+
+    #[test]
+    fn protects_markup_and_identifiers() {
+        let fixed = " \t[pause 500] [rate:0.75] sil<[100]> [[a 3]] <break time=\"2s\"/> <say-as interpret-as=\"digits\">012</say-as>\r\n09:15 v1.2.3 https://example.org/42 A12 42B 007";
+        assert_eq!(spell(&format!("{fixed} **5**"), "en", "ru", false).unwrap(), format!("{fixed} **five**"));
+        assert_eq!(spell("5", "de", "en", false), None);
+        assert_eq!(spell("", "en", "ru", false).unwrap(), "");
+        assert_eq!(spell("Цена 2", "auto", "en", false).unwrap(), "Цена два");
+    }
+
+    #[test]
+    fn only_outer_drama_directions_are_protected() {
+        let raw = "\u{1f600} 1 (say 12 softly) （say 12 softly） (say 12 softly please) (2020) (90°)\n2 (in (say 12 softly)) (say 12 softly) ) (say 12 softly";
+        let expected = "\u{1f600} one (say 12 softly) （say 12 softly） (say twelve softly please) (two thousand and twenty) (ninety degrees)\ntwo (in (say twelve softly)) (say 12 softly) ) (say twelve softly";
+        assert_eq!(spell(raw, "en", "ru", true).unwrap(), expected);
+        assert_eq!(spell(expected, "en", "ru", true).unwrap(), expected);
+        assert_eq!(spell(raw, "en", "ru", false).unwrap(), expected.replace("12", "twelve"));
+    }
+}

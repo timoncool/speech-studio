@@ -105,6 +105,7 @@ fst = "0.4"
 fancy-regex = "=0.20.2"
 # обратная нормализация (itn.rs): числа dub_core::normalize_ru, та же версия, что у dub-core.
 num-bigint = "0.4"
+num2words2-core = "0.2"
 # импорт книг (book_import.rs): EPUB, PDF с оглавлением, DOCX, HTML, Markdown, FB2, TXT в любой кодировке.
 rbook = "0.7"
 pdf-extract = "0.12"

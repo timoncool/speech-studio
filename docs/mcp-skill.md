@@ -230,6 +230,11 @@ connected and the address to paste.
   batch already sent is found again, not paid twice; `auto` - direct up to 10 phrases, batch from 11;
   `project_google_report` shows the batch waiting, the last job's result with each failed phrase and Google's reason,
   and past batches), `fal`, `runware`. Ask the user before a paid run.
+- **Numerals**: `text_spell_numerals` spells numbers, dates and degrees for ru, en, es, fr, pt and zh.
+  Pass the UI locale and the effective language and engine ID for each block, for example
+  `{"locale":"en-US","blocks":[{"text":"2","lang":"ru","engine":"supertonic"},{"text":"2","lang":"de","engine":"supertonic"},{"text":"2","lang":"en","engine":"supertonic"}]}`.
+  The result `{"blocks":["два",null,"two"]}` preserves order and length. Keep the original for null (unsupported language).
+  Text without replacements comes back unchanged. Saving reviewed edits requires a separate project update.
 - **Text**: `text_prepare` shows how a text will be read (dictionary, Russian normalisation, stress marks, the engine's
   text), `text_stress` gives stress marks and ё with unsure homographs, `text_direct_speech` cuts direct speech (a
   dialogue dash, quotations) apart from the author's words, `dictionary_get` / `dictionary_set` /

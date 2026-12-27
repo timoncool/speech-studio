@@ -25,6 +25,7 @@ use crate::AppState;
 pub(crate) fn router() -> Router<AppState> {
     Router::new()
         .route("/text/prepare", post(prepare))
+        .route("/text/spell-numerals", post(spell_numerals))
         .route("/dictionary", get(get_global).put(put_global))
         .route("/dictionary/import", post(import))
         .route("/projects/{pid}/dictionary-counts", get(counts))
@@ -409,6 +410,45 @@ struct PrepareBody {
     /// The engine the preparation is shown for: stress and markup do not reach every engine.
     #[serde(default)]
     engine: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct NumeralBlock {
+    text: String,
+    lang: String,
+    engine: String,
+    #[serde(flatten)]
+    _extra: HashMap<String, serde::de::IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+struct NumeralRequest {
+    locale: String,
+    blocks: Vec<NumeralBlock>,
+    #[serde(flatten)]
+    _extra: HashMap<String, serde::de::IgnoredAny>,
+}
+
+#[derive(Serialize)]
+struct NumeralResponse {
+    blocks: Vec<Option<String>>,
+}
+
+async fn spell_numerals(
+    body: Result<Json<NumeralRequest>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<NumeralResponse>, Response> {
+    let Json(body) = body.map_err(|err| refuse(err.status(), "bad_numerals", "Expected locale and blocks with text, lang and engine"))?;
+    joined(tokio::task::spawn_blocking(move || {
+        let blocks = body.blocks.iter().map(|block| {
+            crate::text::numerals::spell(
+                &block.text,
+                &block.lang,
+                &body.locale,
+                block.engine == crate::engines::models::DRAMA_TTS,
+            )
+        }).collect();
+        Json(NumeralResponse { blocks })
+    }).await)
 }
 
 /// POST /text/prepare — что синтез сделает с текстом: итог, шаги по слоям, нераспознанное, что движок проигнорирует.
@@ -838,6 +878,48 @@ mod tests {
                 assert_eq!(std::fs::read(&file).unwrap(), b"{broken");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn spell_numerals_keeps_block_positions_and_does_not_save() {
+        let root = tempfile::tempdir().unwrap();
+        let app = router().with_state(AppState::new(root.path()));
+        let files = || {
+            let mut paths: Vec<_> = std::fs::read_dir(root.path()).unwrap().map(|e| e.unwrap().path()).collect();
+            paths.sort();
+            paths
+        };
+        let before = files();
+        let path = "/text/spell-numerals";
+        let british = json!({"text":"03/04/2026", "lang":"EN-gb", "engine":"other"});
+        let body = json!({"locale":"en-US", "blocks":[
+            british,
+            {"text":"42", "lang":"de", "engine":"other"},
+            {"text":"[pause 500] 2", "lang":"ru", "engine":"other"},
+            {"text":"角度90°", "lang":"zh", "engine":"other"},
+            {"text":"  unchanged\n", "lang":"en", "engine":"other"},
+            {"text":"(say 12 softly)", "lang":"en", "engine":crate::engines::models::DRAMA_TTS},
+            {"text":"(say 12 softly)", "lang":"en", "engine":"other"},
+            british
+        ]});
+        let date = "the third of April twenty twenty-six";
+        let (status, response) = send(&app, request("POST", path, body)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(response, json!({"blocks":[date, null, "[pause 500] два", "角度九十度",
+            "  unchanged\n", "(say 12 softly)", "(say twelve softly)", date]}));
+        let empty = json!({"locale":"fr","blocks":[]});
+        assert_eq!(send(&app, request("POST", path, empty)).await, (StatusCode::OK, json!({"blocks":[]})));
+        for bad in [
+            json!({"locale":1,"blocks":[]}),
+            json!({"locale":"en","blocks":[british, {"text":42,"lang":"en","engine":"other"}]}),
+            json!({"locale":"en","blocks":[{"text":"42","lang":"en"}]}),
+            json!({"locale":"en","blocks":["42"]}),
+            json!({"locale":"en","blocks":[["42","en","other"]]}),
+            json!(["en",[]]),
+        ] {
+            assert!(send(&app, request("POST", path, bad)).await.0.is_client_error());
+        }
+        assert_eq!(files(), before);
     }
 
     #[tokio::test]

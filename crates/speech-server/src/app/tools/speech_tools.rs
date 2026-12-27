@@ -407,6 +407,19 @@ pub(super) fn tools() -> Vec<Tool> {
             call: |args| post("/text/prepare".into(), args.clone()),
         },
         Tool {
+            name: "text_spell_numerals",
+            description: "Spell numbers, dates and degrees in ru, en, es, fr, pt or zh without saving. Supply the UI locale and each block's effective language and engine ID. Returns blocks in order, null for unsupported languages.",
+            schema: || object(json!({
+                "locale": { "type": "string" },
+                "blocks": { "type": "array", "items": object(json!({
+                    "text": { "type": "string" },
+                    "lang": { "type": "string" },
+                    "engine": { "type": "string" }
+                }), &["text", "lang", "engine"]) }
+            }), &["locale", "blocks"]),
+            call: |args| post("/text/spell-numerals".into(), args.clone()),
+        },
+        Tool {
             name: "text_stress",
             description: "Stress marks and ё for a Russian text, with the homographs the model is unsure of and their variants.",
             schema: || object(json!({ "text": { "type": "string" }, "lang": { "type": "string" } }), &["text"]),

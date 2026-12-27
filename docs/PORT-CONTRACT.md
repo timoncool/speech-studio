@@ -1,3 +1,13 @@
+# Spelling numerals
+
+`POST /text/spell-numerals` spells numbers, dates and degrees in selected blocks.
+Supply the UI `locale` and each block's effective `lang` and `engine` ID:
+`{"locale":"en-US","blocks":[{"text":"2","lang":"ru","engine":"supertonic"},{"text":"2","lang":"de","engine":"supertonic"},{"text":"2","lang":"en","engine":"supertonic"}]}`.
+The response is `{"blocks":["два",null,"two"]}`. Positions and length are preserved, including an empty list.
+Unsupported languages return null; supported text without replacements is unchanged.
+Supported languages are ru, en, es, fr, pt and zh. An empty language or auto uses Russian or Chinese script when detected, otherwise the UI locale.
+All fields are required; malformed batches return 4xx. Nothing is saved; use a separate project update to keep reviewed changes.
+
 # Fish Audio S2 Pro batch preview
 
 Authenticated `POST /audio-tools/fish/batch` accepts JSON
