@@ -10,6 +10,22 @@ fn library_voice(engine: &str, name: &str) -> bool {
         && !crate::engines::get(engine).is_some_and(|e| e.presets.iter().any(|p| p.id == name))
 }
 
+pub(super) fn validate_references(project: &SpeechProject) -> Result<(), String> {
+    // Check stored values once, before voice_of expands inherited names.
+    let names = project.settings.voice.iter().chain(std::iter::once(&project.settings.cloud_voice))
+        .chain(project.settings.lang_voices.values())
+        .chain(project.cast.values()).chain(project.blocks().flat_map(|block| {
+            block.voice.iter().chain(block.takes.iter().map(|take| &take.voice))
+                .chain(block.ab.iter().flat_map(|vote| &vote.sides).filter_map(|side| side.voice.as_ref()))
+        }));
+    for name in names {
+        if name.encode_utf16().nth(255).is_some() {
+            return Err(t!("voices-bad-name"));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn visit(project: &mut SpeechProject, mut apply: impl FnMut(&mut String)) {
     let mut visit = |engine: &str, name: &mut String| {
         let id = engine.split(':').next().unwrap_or_default();
@@ -50,18 +66,19 @@ pub(super) fn visit(project: &mut SpeechProject, mut apply: impl FnMut(&mut Stri
 pub(super) fn library_names(p: &SpeechPaths, project: &SpeechProject) -> Result<Vec<String>, String> {
     let mut names = BTreeSet::new();
     for name in voices_of(project) {
-        if voices::audio_path(&p.voices_dir, &name).is_none() {
+        let Some(_audio) = voices::lookup_audio(&p.voices_dir, &name)? else {
             continue;
-        }
+        };
         let path = p.voices_dir.join(format!("{name}.json"));
         if path.try_exists().map_err(|e| e.to_string())? {
-            let card: voices::VoiceCard = serde_json::from_slice(&fs::read(&path).map_err(|e| e.to_string())?)
+            let file = fs::File::open(&path).map_err(|e| e.to_string())?;
+            let card: voices::VoiceCard = serde_json::from_reader(BufReader::new(file))
                 .map_err(|e| format!("{}: {e}", path.display()))?;
             if card.kind == "preset" {
                 continue;
             }
             if !card.variant_of.is_empty() {
-                if !library_voice("", &card.variant_of) || voices::audio_path(&p.voices_dir, &card.variant_of).is_none() {
+                if !library_voice("", &card.variant_of) || voices::lookup_audio(&p.voices_dir, &card.variant_of)?.is_none() {
                     return Err(format!("{name}: missing variant parent {}", card.variant_of));
                 }
                 names.insert(card.variant_of);
@@ -74,8 +91,43 @@ pub(super) fn library_names(p: &SpeechPaths, project: &SpeechProject) -> Result<
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Evidence {
+    #[serde(deserialize_with = "unique_map")]
     stamps: BTreeMap<String, Duration>,
+    #[serde(deserialize_with = "match_list")]
     matches: Vec<Match>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "failure_map")]
+    failures: Option<BTreeMap<String, String>>,
+}
+
+const MAX_EVIDENCE: usize = 250_000;
+
+fn failure_map<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<BTreeMap<String, String>>, D::Error> {
+    unique_map(d).map(Some)
+}
+
+fn unique_map<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<BTreeMap<String, T>, D::Error> {
+    struct Entries<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Entries<T> {
+        type Value = BTreeMap<String, T>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("unique evidence identities")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut entries = BTreeMap::new();
+            while let Some(key) = map.next_key::<String>()? {
+                if entries.len() >= MAX_EVIDENCE || entries.contains_key(&key) {
+                    return Err(serde::de::Error::custom("invalid or duplicate evidence identity"));
+                }
+                entries.insert(key, map.next_value::<T>()?);
+            }
+            Ok(entries)
+        }
+    }
+    d.deserialize_map(Entries(std::marker::PhantomData))
+}
+
+fn match_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Match>, D::Error> {
+    unique(MAX_EVIDENCE, |m: &Match| Some((m.block.clone(), m.take))).deserialize(d)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -93,33 +145,65 @@ fn modern_keys(p: &SpeechPaths, project: &SpeechProject) -> Result<BTreeMap<Stri
             t.key.clear();
         }
     }
-    jobs::keys_checked(p, &probe)
+    voices::checked_voice_reads(|| jobs::keys_checked(p, &probe))
 }
 
 pub(super) fn evidence(p: &SpeechPaths, project: &SpeechProject, names: &[String], assets: &[Asset]) -> Result<Evidence, String> {
+    collect_evidence(p, project, names, assets, None)
+}
+
+fn collect_evidence(p: &SpeechPaths, project: &SpeechProject, names: &[String], assets: &[Asset], claims: Option<&Evidence>) -> Result<Evidence, String> {
+    validate_references(project)?;
+    let requested: BTreeSet<_> = claims.iter().flat_map(|c| &c.matches).map(|m| (&m.block, m.take)).collect();
+    let requested_blocks: BTreeSet<_> = requested.iter().map(|(id, _)| id.as_str()).collect();
+    let mut remaining = 32usize << 20;
     let mut proof = Evidence::default();
-    if !project.blocks().any(|b| !b.takes.is_empty()) {
+    if !project.blocks().any(|b| !b.takes.is_empty() || b.error.is_some()) {
         return Ok(proof);
     }
     if project.blocks().filter_map(|b| project.voice_of(b)).any(|v| v.contains(['/', '\\', ':'])) {
         return Err("invalid reference name".into());
     }
     let current = modern_keys(p, project)?;
-    let selected = jobs::keys_checked(p, project)?;
+    let failures = proof.failures.insert(BTreeMap::new());
+    let selected = voices::checked_voice_reads(|| jobs::keys_checked(p, project))?;
     let identity = sha(&serde_json::to_vec(assets).map_err(|e| e.to_string())?);
-    for b in project.blocks().filter(|b| !b.takes.is_empty()) {
+    for b in project.blocks().filter(|b| !b.takes.is_empty() || b.error.is_some()) {
+        if claims.is_some_and(|c| !requested_blocks.contains(b.id.as_str())
+            && !c.failures.as_ref().is_some_and(|f| f.contains_key(&b.id))) {
+            continue;
+        }
         if let Some(name) = project.voice_of(b).filter(|v| library_voice(project.engine_of(b), v)) {
             if !names.contains(&name) {
                 continue;
             }
             if !proof.stamps.contains_key(&name) {
-                let file = voices::audio_path(&p.voices_dir, &name).ok_or_else(|| format!("missing voice: {name}"))?;
+                if proof.stamps.len() >= MAX_EVIDENCE {
+                    return Err(t!("speechproj-not-a-package"));
+                }
+                let file = voices::lookup_audio(&p.voices_dir, &name)?.ok_or_else(|| format!("missing voice: {name}"))?;
                 let time = fs::metadata(&file).and_then(|m| m.modified()).map_err(|e| format!("{}: {e}", file.display()))?;
                 proof.stamps.insert(name, time.duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?);
             }
         }
+        let check_failure = claims.is_none_or(|c| c.failures.as_ref().is_some_and(|f| f.contains_key(&b.id))
+            || b.active.is_some_and(|n| requested.contains(&(&b.id, n))));
+        if let Some(error) = b.error.as_ref().filter(|error| check_failure && error.key == selected[&b.id]) {
+            if failures.len() >= MAX_EVIDENCE {
+                return Err(t!("speechproj-not-a-package"));
+            }
+            let inputs = (&identity, &b.id, &error.key, &error.text, &current[&b.id]);
+            failures.insert(b.id.clone(), sha(&serde_json::to_vec(&inputs).map_err(|e| e.to_string())?));
+        }
         for take in &b.takes {
+            if claims.is_some() && !requested.contains(&(&b.id, take.n)) {
+                continue;
+            }
             if take.key == current[&b.id] || (b.active == Some(take.n) && take.key == selected[&b.id]) {
+                if proof.matches.len() >= MAX_EVIDENCE || b.id.len() > 16 << 10 {
+                    return Err(t!("speechproj-not-a-package"));
+                }
+                remaining = remaining.checked_sub(b.id.len() + 64).ok_or_else(|| t!("speechproj-not-a-package"))?;
                 let inputs = (&identity, &b.id, take.n, &take.key, &current[&b.id]);
                 proof.matches.push(Match {
                     block: b.id.clone(), take: take.n,
@@ -131,34 +215,33 @@ pub(super) fn evidence(p: &SpeechPaths, project: &SpeechProject, names: &[String
     Ok(proof)
 }
 
-pub(super) fn verify(p: &SpeechPaths, project: &SpeechProject, manifest: &Manifest, zip: Option<&[u8]>) -> Result<Vec<Match>, String> {
-    let replay = tempfile::tempdir().map_err(|e| e.to_string())?;
+pub(super) fn verify(p: &SpeechPaths, project: &SpeechProject, manifest: &Manifest, zip: Option<&mut fs::File>) -> Result<Evidence, String> {
+    let declared: BTreeSet<_> = manifest.voices.iter().map(String::as_str).collect();
+    let blocks: BTreeMap<_, _> = project.blocks().map(|b| (b.id.as_str(), b)).collect();
+    let takes: BTreeSet<_> = project.blocks().flat_map(|b| b.takes.iter().map(move |t| (b.id.as_str(), t.n))).collect();
+    if manifest.portable.stamps.keys().any(|name| !declared.contains(name.as_str()))
+        || manifest.portable.matches.iter().any(|m| !takes.contains(&(m.block.as_str(), m.take)))
+        || manifest.portable.failures.iter().flat_map(|map| map.keys())
+            .any(|id| blocks.get(id.as_str()).is_none_or(|b| b.error.is_none())) {
+        return Err("undeclared portable evidence identity".into());
+    }
+    let replay = voices::checked_zip::private_stage(None)?;
     let source = SpeechPaths { voices_dir: replay.path().to_owned(), ..p.clone() };
-    if let Some(bytes) = zip {
-        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
-        archive.validate_header_consistency().map_err(|e| e.to_string())?;
+    if let Some(reader) = zip {
+        reader.rewind().map_err(|e| e.to_string())?;
+        let mut archive = CheckedZip::package(reader)?;
         let mut names = BTreeSet::new();
-        let mut files = BTreeSet::new();
-        for i in 0..archive.len() {
-            let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
-            let path = file.name().map_err(|e| e.to_string())?.to_string();
-            let (stem, ext) = path.strip_suffix(".words.json").map(|s| (s, "words.json"))
-                .or_else(|| path.rsplit_once('.')).ok_or_else(|| t!("speechproj-bad-path", path = path.clone()))?;
-            let device = stem.split('.').next().unwrap_or_default().trim_end().to_uppercase();
-            if file.is_symlink() || file.is_dir() || path.as_bytes() != file.name_raw()
-                || !files.insert(path.to_uppercase()) || !manifest.voices.iter().any(|v| v == stem)
-                || path.contains(['/', '\\', ':']) || !super::super::naming::safe_file(&path)
-                || matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-                || device.strip_prefix("COM").or_else(|| device.strip_prefix("LPT"))
-                    .is_some_and(|n| n.chars().count() == 1 && "0123456789¹²³".contains(n))
-                || path.starts_with('.') || path.ends_with([' ', '.']) {
+        for (path, owner, ext) in archive.voice_entries()? {
+            let stem = owner.as_str();
+            if !declared.contains(stem) || !super::super::naming::safe_file(&path)
+                || voices::check_name(stem)? != stem {
                 return Err(t!("speechproj-bad-path", path = path));
             }
-            if matches!(ext, "wav" | "mp3" | "flac" | "m4a" | "ogg") && !names.insert(stem.to_owned()) {
+            if matches!(ext.as_str(), "wav" | "mp3" | "flac" | "m4a" | "ogg") && !names.insert(stem.to_owned()) {
                 return Err(format!("{stem}: multiple audio files"));
             }
-            let mut out = fs::File::create_new(replay.path().join(&path)).map_err(|e| format!("{path}: {e}"))?;
-            std::io::copy(&mut file, &mut out).map_err(|e| format!("{path}: {e}"))?;
+            let mut out = fs::File::create_new(replay.path().join(format!("{stem}.{ext}"))).map_err(|e| format!("{path}: {e}"))?;
+            archive.copy_voice(&path, &mut out)?;
         }
         if names.len() != manifest.voices.len() || manifest.voices.iter().any(|v| !names.contains(v)) {
             return Err("voice archive does not match manifest".into());
@@ -167,31 +250,128 @@ pub(super) fn verify(p: &SpeechPaths, project: &SpeechProject, manifest: &Manife
             return Err("voice archive does not match project".into());
         }
     }
-    if manifest.version < 3 || manifest.portable.matches.is_empty() {
-        return Ok(Vec::new());
+    if manifest.version < 3 || (manifest.portable.matches.is_empty() && manifest.portable.failures.as_ref().is_none_or(BTreeMap::is_empty)) {
+        return Ok(Evidence::default());
     }
     // Replay the original tag only in isolation. The destination file keeps its own time.
     for (name, stamp) in &manifest.portable.stamps {
-        if !manifest.voices.contains(name) {
-            return Err(format!("undeclared reference: {name}"));
-        }
-        let path = voices::audio_path(replay.path(), name).ok_or_else(|| format!("missing reference: {name}"))?;
+        let path = voices::lookup_audio(replay.path(), name)?.ok_or_else(|| format!("missing reference: {name}"))?;
         let time = UNIX_EPOCH.checked_add(*stamp).ok_or("invalid reference timestamp")?;
         fs::File::options().write(true).open(path).and_then(|f| f.set_modified(time)).map_err(|e| e.to_string())?;
     }
-    let replayed = evidence(&source, project, &manifest.voices, &manifest.assets)?;
+    let mut replayed = collect_evidence(&source, project, &manifest.voices, &manifest.assets, Some(&manifest.portable))?;
     let claimed: BTreeSet<_> = manifest.portable.matches.iter().map(|m| (&m.block, m.take, &m.digest)).collect();
-    Ok(replayed.matches.into_iter().filter(|m| claimed.contains(&(&m.block, m.take, &m.digest))).collect())
+    replayed.matches.retain(|m| claimed.contains(&(&m.block, m.take, &m.digest)));
+    if let Some(failures) = &mut replayed.failures {
+        let verified: BTreeSet<_> = replayed.matches.iter().map(|m| (&m.block, m.take)).collect();
+        let current: BTreeSet<_> = project.blocks().filter_map(|b| {
+            let error = b.error.as_ref()?;
+            let active = b.takes.iter().find(|t| Some(t.n) == b.active)?;
+            (active.key == error.key && verified.contains(&(&b.id, active.n))).then_some(b.id.as_str())
+        }).collect();
+        if let Some(proofs) = &manifest.portable.failures {
+            // A destination dictionary can make a stale error current again.
+            // Only a verified active take independently confirms the export key.
+            if failures.iter().any(|(id, digest)| current.contains(id.as_str()) && proofs.get(id) != Some(digest)) {
+                return Err("inconsistent project failure evidence".into());
+            }
+            failures.retain(|id, digest| proofs.get(id) == Some(&*digest));
+        } else {
+            // Early v3 only recorded take inputs. Replay must independently select
+            // the error key and the matching take must be active.
+            failures.retain(|id, _| current.contains(id.as_str()));
+        }
+    }
+    Ok(replayed)
 }
 
-pub(super) fn restore(p: &SpeechPaths, project: &mut SpeechProject, zip: Option<&[u8]>, verified: Vec<Match>) -> Result<Vec<String>, String> {
-    let mut added = Vec::new();
-    let sources = |project: &SpeechProject| sp::continuation_index(project).into_iter()
-        .map(|(id, (b, t))| (id.to_owned(), (b.id.clone(), t.n))).collect::<BTreeMap<_, _>>();
-    let before = sources(project);
-    if let Some(bytes) = zip {
-        let (mapped, same) = voices::http::import_zip_mapped(&p.voices_dir, bytes)?;
-        added.extend(mapped.iter().map(|(_, to)| to.clone()));
+pub(super) fn restore(
+    p: &SpeechPaths, stage: &std::path::Path, pid: &str, project: &mut SpeechProject,
+    zip: Option<&mut fs::File>, verified: Evidence,
+) -> Result<Vec<String>, String> {
+    let importing_voices = zip.is_some();
+    let before = continuation_sources(project, &verified);
+    let finish = |mapped: Vec<(String, String)>, same| -> Result<(Vec<String>, Option<fs::File>), String> {
+        let added = if importing_voices {
+            let installed = mapped.iter().map(|(_, target)| target.clone()).collect();
+            voices::with_pinned_references(&p.voices_dir, installed, || remap(p, project, verified, mapped, same, before))?
+        } else {
+            remap(p, project, verified, mapped, same, before)?
+        };
+        let media = fs::read_dir(stage).and_then(|entries| entries.collect::<std::io::Result<Vec<_>>>())
+            .map_err(|e| format!("{}: {e}", stage.display()))?;
+        let root = p.workspace.join(pid);
+        fs::create_dir(&root).map_err(|e| format!("{}: {e}", root.display()))?;
+        let publish = || -> Result<Option<fs::File>, String> {
+            for entry in media {
+                let target = root.join(entry.file_name());
+                fs::rename(entry.path(), &target).map_err(|e| format!("{}: {e}", target.display()))?;
+            }
+            // Publishing a new project needs no previous dictionary backup.
+            // Install it before the document, which is the visibility boundary.
+            let gate = (!added.is_empty()).then(|| voices::project_publication(&p.voices_dir)).transpose()?;
+            if gate.is_some() {
+                super::super::validate(project)?;
+                let mut thin = project.clone();
+                thin.dictionary.clear();
+                let file = tempfile::NamedTempFile::new_in(&p.workspace).map_err(|e| e.to_string())?;
+                serde_json::to_writer_pretty(file.as_file(), &thin).map_err(|e| e.to_string())?;
+                file.as_file().sync_all().map_err(|e| e.to_string())?;
+                super::super::storage::with_project_lock(&p.workspace, pid, || {
+                    crate::app::save_with_revision(&root, || {
+                        if !project.dictionary.is_empty() {
+                            let bytes = serde_json::to_vec(&project.dictionary).map_err(|e| e.to_string())?;
+                            crate::platform::fs::write_atomic(&root.join("dictionary.json"), &bytes)?;
+                        }
+                        voices::publish_document(&p.voices_dir, file, &root.join("project.json"))
+                    })
+                })?;
+            } else {
+                crate::speech::save(&p.workspace, pid, project)?;
+            }
+            Ok(gate)
+        };
+        match publish() {
+            Ok(gate) => Ok((added, gate)),
+            Err(error) => {
+                fs::remove_dir_all(&root).map_err(|e| format!("{error}; {}: {e}", root.display()))?;
+                Err(error)
+            }
+        }
+    };
+    let (added, gate) = if let Some(reader) = zip {
+        reader.rewind().map_err(|e| e.to_string())?;
+        voices::http::import_zip_with(&p.voices_dir, reader, finish)?
+    } else {
+        finish(Vec::new(), Vec::new())?
+    };
+    drop(gate);
+    if !added.is_empty() {
+        crate::app::publish(serde_json::json!({"changed":"voices"}));
+    }
+    Ok(added)
+}
+
+// Renaming never reorders blocks. Use source ordinals instead of copying
+// (or hashing) a potentially very long source id for each successor.
+fn continuation_sources(project: &SpeechProject, proof: &Evidence) -> Vec<Option<(usize, u32)>> {
+    if !project.settings.continuation || (proof.matches.is_empty() && proof.failures.as_ref().is_none_or(BTreeMap::is_empty)) {
+        return Vec::new();
+    }
+    let ordinals: std::collections::HashMap<_, _> = project.blocks().enumerate()
+        .map(|(i, b)| (std::ptr::from_ref(b), i)).collect();
+    let sources = sp::continuation_index(project);
+    project.blocks().map(|b| sources.get(b.id.as_str()).map(|&(source, take)| {
+        (ordinals[&std::ptr::from_ref(source)], take.n)
+    })).collect()
+}
+
+fn remap(
+    p: &SpeechPaths, project: &mut SpeechProject, verified: Evidence, mapped: Vec<(String, String)>, same: Vec<String>,
+    before: Vec<Option<(usize, u32)>>,
+) -> Result<Vec<String>, String> {
+    let added = mapped.iter().map(|(_, to)| to.clone()).collect();
+    if !mapped.is_empty() || !same.is_empty() {
         let targets: BTreeMap<_, _> = mapped.into_iter().chain(same.into_iter().map(|v| {
             let name = voices::sanitize(&v);
             (v, name)
@@ -202,15 +382,27 @@ pub(super) fn restore(p: &SpeechPaths, project: &mut SpeechProject, zip: Option<
             }
         });
     }
-    if !verified.is_empty() {
-        let after = sources(project);
+    let after = continuation_sources(project, &verified);
+    let failures = verified.failures.unwrap_or_default();
+    if !verified.matches.is_empty() || !failures.is_empty() {
         let keys = modern_keys(p, project)?;
-        let matched: BTreeSet<_> = verified.into_iter().map(|m| (m.block, m.take)).collect();
-        for b in project.chapters.iter_mut().flat_map(|c| &mut c.blocks) {
-            if before.get(&b.id) == after.get(&b.id) {
+        let matched: BTreeSet<_> = verified.matches.iter().map(|m| (&m.block, m.take)).collect();
+        for (i, b) in project.chapters.iter_mut().flat_map(|c| &mut c.blocks).enumerate() {
+            if before.get(i) == after.get(i) {
                 for t in &mut b.takes {
-                    if matched.contains(&(b.id.clone(), t.n)) {
+                    if matched.contains(&(&b.id, t.n)) {
                         t.key.clone_from(&keys[&b.id]);
+                    }
+                }
+            }
+        }
+        if !failures.is_empty() {
+            // An unmatched active take can still select a compatible legacy key.
+            let selected = voices::checked_voice_reads(|| jobs::keys_checked(p, project))?;
+            for (i, b) in project.chapters.iter_mut().flat_map(|c| &mut c.blocks).enumerate() {
+                if failures.contains_key(&b.id) && before.get(i) == after.get(i) {
+                    if let Some(error) = &mut b.error {
+                        error.key.clone_from(&selected[&b.id]);
                     }
                 }
             }
@@ -223,6 +415,251 @@ pub(super) fn restore(p: &SpeechPaths, project: &mut SpeechProject, zip: Option<
 mod tests {
     use super::*;
     use super::super::tests::paths;
+
+    #[test]
+    fn continuations_share_a_compact_source_identity() {
+        let mut book = sp::from_lines("Book", "Hello.\nAgain.\nLast.", "Reader");
+        book.settings.continuation = true;
+        let blocks = &mut book.chapters[0].blocks;
+        blocks[0].id = "x".repeat(1 << 20);
+        blocks[0].active = Some(1);
+        blocks[0].takes.push(sp::Take { n: 1, ..Default::default() });
+        blocks[1].hidden = true;
+        assert!(continuation_sources(&book, &Evidence::default()).is_empty());
+        let mut proof = Evidence::default();
+        proof.matches.push(Match { block: "test".into(), take: 1, digest: String::new() });
+        assert_eq!(continuation_sources(&book, &proof), [None, Some((0, 1)), Some((0, 1))]);
+        book.chapters[0].blocks[1].hidden = false;
+        assert_eq!(continuation_sources(&book, &proof), [None, Some((0, 1)), None]);
+    }
+
+    #[test]
+    fn failure_only_replay_does_not_expand_unclaimed_shared_takes() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let mut book = sp::from_text("Book", "Hello.", "Reader");
+        let id = "x".repeat(16_385);
+        book.chapters[0].blocks[0].id = id.clone();
+        let key = modern_keys(&p, &book).unwrap()[&id].clone();
+        let block = &mut book.chapters[0].blocks[0];
+        block.error = Some(sp::BlockError { key: key.clone(), text: "failed".into() });
+        for n in 1..=128 {
+            block.takes.push(sp::Take { n, file: "shared.wav".into(), key: key.clone(), ..Default::default() });
+        }
+        let claims = Evidence { failures: Some(BTreeMap::from([(id.clone(), String::new())])), ..Default::default() };
+        let proof = collect_evidence(&p, &book, &[], &[], Some(&claims)).unwrap();
+        assert!(proof.matches.is_empty());
+        assert!(proof.failures.unwrap().contains_key(&id));
+        assert!(evidence(&p, &book, &[], &[]).is_err());
+    }
+
+    #[test]
+    fn inactive_verified_take_does_not_remap_an_unverified_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let mut book = sp::from_text("Book", "Hello.", "Reader");
+        let block = &mut book.chapters[0].blocks[0];
+        block.active = Some(1);
+        block.takes.push(sp::Take { n: 1, key: "legacy".into(), ..Default::default() });
+        block.takes.push(sp::Take { n: 2, key: "modern".into(), ..Default::default() });
+        block.error = Some(sp::BlockError { key: "modern".into(), text: "old failure".into() });
+        let mut verified = Evidence::default();
+        for take in [1, 2] {
+            verified.matches.push(Match { block: block.id.clone(), take, digest: String::new() });
+        }
+        let before = continuation_sources(&book, &verified);
+        remap(&p, &mut book, verified, vec![], vec![], before).unwrap();
+        let b = &book.chapters[0].blocks[0];
+        assert_eq!(b.error.as_ref().unwrap().key, "modern");
+        assert_ne!(b.takes[1].key, "modern");
+        assert_eq!(sp::status_for(&book, b, &b.takes[0].key), "ready");
+    }
+
+    #[test]
+    fn failures_survive_renaming_without_a_current_take() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let q = paths(&root.path().join("target"));
+        for (dir, data) in [(&p.voices_dir, "source"), (&q.voices_dir, "local")] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join("Reader.wav"), data).unwrap();
+        }
+        let mut book = sp::from_lines("Book", "No take.\nOld take.\nOld error.", "Speaker");
+        book.settings.voice = Some("Reader".into());
+        let dir = p.workspace.join("book");
+        fs::create_dir_all(dir.join("takes")).unwrap();
+        fs::write(dir.join("takes/old.wav"), b"old").unwrap();
+        let stale = &mut book.chapters[0].blocks[1];
+        stale.active = Some(1);
+        stale.takes.push(sp::Take { n: 1, file: "old.wav".into(), key: "old".into(), ..Default::default() });
+        let keys = jobs::keys_checked(&p, &book).unwrap();
+        for (index, block) in book.chapters[0].blocks.iter_mut().enumerate() {
+            let key = if index == 2 { "old".into() } else { keys[&block.id].clone() };
+            block.error = Some(sp::BlockError { key, text: "failed".into() });
+        }
+        crate::speech::save(&p.workspace, "book", &book).unwrap();
+        let (name, _) = pack(&p, "book", true).unwrap();
+        let (id, added) = unpack_reader(&q, fs::File::open(dir.join("exports").join(name)).unwrap()).unwrap();
+        assert_eq!(added, ["Reader 2"]);
+        let copy = crate::speech::load(&q.workspace, &id).unwrap();
+        let keys = jobs::keys_checked(&q, &copy).unwrap();
+        for (index, block) in copy.blocks().enumerate() {
+            assert_eq!(sp::status_for(&copy, block, &keys[&block.id]), ["failed", "failed", "pending"][index]);
+        }
+        assert_eq!(copy.chapters[0].blocks[1].takes[0].key, "old");
+    }
+
+    #[test]
+    fn early_v3_only_carries_current_failures_with_a_verified_active_take() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        fs::create_dir_all(&p.voices_dir).unwrap();
+        fs::write(p.voices_dir.join("Anna.wav"), b"source").unwrap();
+        let mut book = sp::from_lines("Book", "Current.\nStale.", "Reader");
+        book.settings.voice = Some("Anna".into());
+        let dir = p.workspace.join("book");
+        fs::create_dir_all(dir.join("takes")).unwrap();
+        fs::write(dir.join("takes/one.wav"), b"audio").unwrap();
+        let keys = jobs::keys_checked(&p, &book).unwrap();
+        for (i, b) in book.chapters[0].blocks.iter_mut().enumerate() {
+            b.active = Some(1);
+            let key = keys[&b.id].clone();
+            b.takes.push(sp::Take { n: 1, file: "one.wav".into(), key: key.clone(), ..Default::default() });
+            b.error = Some(sp::BlockError { key: if i == 0 { key } else { "stale".into() }, text: "failed".into() });
+        }
+        crate::speech::save(&p.workspace, "book", &book).unwrap();
+        let (name, _) = pack(&p, "book", true).unwrap();
+        let mut original = zip::ZipArchive::new(fs::File::open(dir.join("exports").join(name)).unwrap()).unwrap();
+        for case in ["legacy", "empty", "mismatch", "current"] {
+            let q = paths(&root.path().join(case));
+            fs::create_dir_all(&q.voices_dir).unwrap();
+            fs::write(q.voices_dir.join("Anna.wav"), b"local").unwrap();
+            let mut out = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+            for index in 0..original.len() {
+                let mut file = original.by_index(index).unwrap();
+                let path = file.name().unwrap().into_owned();
+                out.start_file(path.as_str(), zip::write::SimpleFileOptions::default()).unwrap();
+                if path == "manifest.json" {
+                    let mut manifest: serde_json::Value = serde_json::from_reader(file).unwrap();
+                    assert_eq!(manifest["version"], 3);
+                    let portable = manifest["portable"].as_object_mut().unwrap();
+                    let mut proofs = portable.remove("failures").unwrap();
+                    assert_eq!(proofs.as_object().unwrap().len(), 1);
+                    if case != "legacy" {
+                        if case == "empty" {
+                            proofs = serde_json::json!({});
+                        } else if case == "mismatch" {
+                            proofs[book.chapters[0].blocks[0].id.as_str()] = serde_json::json!("wrong");
+                        }
+                        portable.insert("failures".into(), proofs);
+                    }
+                    serde_json::to_writer(&mut out, &manifest).unwrap();
+                } else {
+                    std::io::copy(&mut file, &mut out).unwrap();
+                }
+            }
+            let result = unpack_reader(&q, out.finish().unwrap());
+            if matches!(case, "empty" | "mismatch") {
+                assert_eq!(result.unwrap_err(), "inconsistent project failure evidence");
+                assert!(!q.workspace.exists() && !q.voices_dir.join("Anna 2.wav").exists());
+                continue;
+            }
+            let (id, added) = result.unwrap();
+            assert_eq!(added, ["Anna 2"]);
+            let copy = crate::speech::load(&q.workspace, &id).unwrap();
+            let keys = jobs::keys_checked(&q, &copy).unwrap();
+            for (i, b) in copy.blocks().enumerate() {
+                assert_eq!(sp::status_for(&copy, b, &keys[&b.id]), if i == 0 { "failed" } else { "ready" });
+            }
+        }
+    }
+
+    #[test]
+    fn publication_does_not_replace_an_existing_project_or_its_revision() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let original = sp::from_text("Original", "Original.", "Reader");
+        crate::speech::save(&p.workspace, "existing", &original).unwrap();
+        let dir = p.workspace.join("existing");
+        let revision = crate::app::project_revision_at(&dir).unwrap();
+        let stage = tempfile::tempdir_in(&p.workspace).unwrap();
+        fs::write(stage.path().join("cover.png"), b"new").unwrap();
+        let mut imported = sp::from_text("Imported", "Imported.", "Reader");
+        assert!(restore(&p, stage.path(), "existing", &mut imported, None, Evidence::default()).is_err());
+        assert!(!dir.join("cover.png").exists());
+        assert_eq!(crate::app::project_revision_at(&dir).unwrap(), revision);
+        assert_eq!(crate::speech::load(&p.workspace, "existing").unwrap(), original);
+    }
+
+    #[test]
+    fn destination_revision_error_rolls_back_media_and_voices_without_publishing() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let q = paths(&root.path().join("destination"));
+        fs::create_dir_all(&p.voices_dir).unwrap();
+        fs::write(p.voices_dir.join("Anna.wav"), b"source").unwrap();
+        let mut book = sp::from_text("Book", "Hello.", "Reader");
+        book.settings.voice = Some("Anna".into());
+        let dir = p.workspace.join("book");
+        fs::create_dir_all(dir.join("refs")).unwrap();
+        fs::write(dir.join("refs/one.wav"), b"ref").unwrap();
+        book.chapters[0].blocks[0].own_ref = Some(sp::OwnRef { file: "one.wav".into(), ..Default::default() });
+        crate::speech::save(&p.workspace, "book", &book).unwrap();
+        let (name, _) = pack(&p, "book", true).unwrap();
+        let path = dir.join("exports").join(name);
+        fs::create_dir_all(&q.workspace).unwrap();
+        let index = q.workspace.join(".deleted-revisions.json");
+        fs::write(&index, b"{").unwrap();
+        assert!(unpack_reader(&q, fs::File::open(&path).unwrap()).is_err());
+        assert_eq!(fs::read_dir(&q.workspace).unwrap().count(), 1);
+        assert_eq!(fs::read(&index).unwrap(), b"{");
+        assert!(!q.voices_dir.join("Anna.wav").exists());
+        fs::remove_file(index).unwrap();
+        let (id, added) = unpack_reader(&q, fs::File::open(path).unwrap()).unwrap();
+        assert_eq!(added, ["Anna"]);
+        assert_eq!(fs::read(q.workspace.join(&id).join("refs/one.wav")).unwrap(), b"ref");
+        crate::speech::load(&q.workspace, &id).unwrap();
+    }
+
+    #[test]
+    fn reader_preserves_pending_and_failed_takes_across_voice_rename() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let q = paths(&root.path().join("destination"));
+        for (dir, data) in [(&p.voices_dir, "source"), (&q.voices_dir, "local")] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join("Anna.wav"), data).unwrap();
+        }
+        let mut book = sp::from_lines("Book", "First.\nSecond.", "Reader");
+        book.settings.voice = Some("Anna".into());
+        let dir = p.workspace.join("book");
+        fs::create_dir_all(dir.join("takes")).unwrap();
+        fs::write(dir.join("takes/one.wav"), b"audio").unwrap();
+        let keys = jobs::keys_checked(&p, &book).unwrap();
+        let digest = sha(b"audio");
+        for (i, block) in book.chapters[0].blocks.iter_mut().enumerate() {
+            block.active = Some(1);
+            block.takes.push(sp::Take {
+                n: 1, file: "one.wav".into(), key: keys[&block.id].clone(), source: "own".into(),
+                pending_recording: (i == 0).then(|| digest.clone()), ..Default::default()
+            });
+            if i == 1 {
+                block.error = Some(sp::BlockError { key: keys[&block.id].clone(), text: "failed".into() });
+            }
+        }
+        crate::speech::save(&p.workspace, "book", &book).unwrap();
+        let (name, _) = pack(&p, "book", true).unwrap();
+        let (id, added) = unpack_reader(&q, fs::File::open(dir.join("exports").join(name)).unwrap()).unwrap();
+        assert_eq!(added, ["Anna 2"]);
+        let copy = crate::speech::load(&q.workspace, &id).unwrap();
+        let keys = jobs::keys_checked(&q, &copy).unwrap();
+        assert_eq!(copy.chapters[0].blocks[0].takes[0].pending_recording.as_ref(), Some(&digest));
+        assert_eq!(fs::read(q.workspace.join(id).join("takes/one.wav")).unwrap(), b"audio");
+        for (i, block) in copy.blocks().enumerate() {
+            assert_eq!(sp::status_for(&copy, block, &keys[&block.id]), ["pending", "failed"][i]);
+            assert!(block.approved_take.is_none());
+        }
+    }
 
     #[test]
     fn transfer_preserves_only_matching_sound_keys() {
@@ -309,6 +746,56 @@ mod tests {
     }
 
     #[test]
+    fn failure_uses_final_selection_even_without_a_verified_legacy_match() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let mut book = sp::from_lines("Book", "Hello.\nOther.\nReplay only.", "Reader");
+        let engine = jobs::engine_tag(&p, &book, "higgs");
+        let legacy = sp::indexed_key_v1(&book, &book.chapters[0].blocks[0], "base", &engine, 12.0, "", None);
+        let first = &mut book.chapters[0].blocks[0];
+        first.active = Some(1);
+        first.takes.push(sp::Take {
+            n: 1, file: "one.wav".into(), text: first.text.clone(), key: legacy.clone(), engine,
+            temperature: 1.0, top_k: 50, top_p: 0.95, ..Default::default()
+        });
+        first.error = Some(sp::BlockError { key: legacy.clone(), text: "failed".into() });
+        let keys = jobs::keys_checked(&p, &book).unwrap();
+        let blocks = &mut book.chapters[0].blocks;
+        assert_eq!(keys[&blocks[0].id], legacy);
+        let second = &mut blocks[1];
+        second.active = Some(1);
+        second.takes.push(sp::Take { n: 1, file: "two.wav".into(), key: keys[&second.id].clone(), ..Default::default() });
+        let third = &mut blocks[2];
+        third.error = Some(sp::BlockError { key: keys[&third.id].clone(), text: "stale at source".into() });
+        let first_id = blocks[0].id.clone();
+        let third_id = blocks[2].id.clone();
+        let mut portable = evidence(&p, &book, &[], &[]).unwrap();
+        // An error absent from the source proofs becomes eligible only on replay.
+        assert!(portable.failures.as_mut().unwrap().remove(&third_id).is_some());
+        let mut manifest = Manifest {
+            format: FORMAT.into(), version: 3, app_version: "1".into(), created: 1, name: "Book".into(),
+            engines: vec![], with_audio: true, voices: vec![], assets: vec![], portable,
+        };
+        for missing in [false, true] {
+            if missing {
+                manifest.portable.matches.retain(|m| m.block != first_id);
+            } else {
+                manifest.portable.matches.iter_mut().find(|m| m.block == first_id).unwrap().digest.clear();
+            }
+            let verified = verify(&p, &book, &manifest, None).unwrap();
+            assert_eq!(verified.matches.len(), 1);
+            let failures = verified.failures.as_ref().unwrap();
+            assert!(failures.contains_key(&first_id) && !failures.contains_key(&third_id));
+            let mut copy = book.clone();
+            let before = continuation_sources(&copy, &verified);
+            remap(&p, &mut copy, verified, vec![], vec![], before).unwrap();
+            let selected = jobs::keys_checked(&p, &copy).unwrap();
+            assert_eq!(selected[&first_id], legacy);
+            assert_eq!(sp::status_for(&copy, &copy.chapters[0].blocks[0], &selected[&first_id]), "failed");
+        }
+    }
+
+    #[test]
     fn legacy_selection_requires_the_recorded_parameters_even_when_approved() {
         let root = tempfile::tempdir().unwrap();
         let p = paths(root.path());
@@ -346,8 +833,29 @@ mod tests {
     }
 
     #[test]
+    fn replay_rejects_doubled_transcript_with_two_original_owners() {
+        use std::io::Write;
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let book = sp::from_text("Book", "Hello.", "Reader");
+        let manifest = Manifest {
+            format: super::super::FORMAT.into(), version: 2, app_version: "1".into(), created: 1,
+            name: "Book".into(), engines: vec![], with_audio: false, voices: vec!["A".into(), "A.mp3".into()],
+            assets: vec![], portable: Evidence::default(),
+        };
+        let mut zip = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+        for name in ["A.wav", "A.mp3.wav", "A.mp3.txt"] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(b"reference").unwrap();
+        }
+        let mut file = zip.finish().unwrap();
+        let error = verify(&p, &book, &manifest, Some(&mut file)).unwrap_err();
+        assert!(error.contains("ambiguous voice sidecar"), "{error}");
+    }
+
+    #[test]
     fn malformed_nested_archive_publishes_nothing() {
-        for bad in ["Z.mp3", "Z.json", "Z!.wav", "z.wav", "../Z.txt"] {
+        for bad in ["Z.mp3", "Z.json", "Z.words.json", "Z!.wav", "z.wav", "../Z.txt"] {
             let dir = tempfile::tempdir().unwrap();
             let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
             for name in ["A.wav", "Z.wav", bad] {

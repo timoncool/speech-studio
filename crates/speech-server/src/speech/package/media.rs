@@ -1,21 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Seek};
 use std::path::Path;
 
 use super::SpeechProject;
 
-fn safe_name(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or_default().trim_end().to_uppercase();
-    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-        || stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"))
-            .is_some_and(|n| n.chars().count() == 1 && "0123456789¹²³".contains(n));
-    super::super::naming::safe_file(name)
-        && !device && !name.starts_with('.') && !name.ends_with([' ', '.'])
-        && !name.chars().any(|c| c.is_control() || "<>:\"|?*".contains(c))
-        && !stem.rsplit_once('~').is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        && name.encode_utf16().count() <= 255
-}
+use crate::voices::checked_zip::{portable_keys, safe_name, CheckedZip};
 
 pub(super) fn resources(project: &SpeechProject, audio: bool, version: u32) -> Result<BTreeMap<String, String>, String> {
     let mut files = BTreeMap::new();
@@ -29,13 +19,15 @@ pub(super) fn resources(project: &SpeechProject, audio: bool, version: u32) -> R
             _ => false,
         };
         let path = format!("{category}/{name}");
-        if !safe_name(name) || !allowed {
+        if !safe_name(name) || !super::super::naming::safe_file(name) || !allowed {
             return Err(t!("speechproj-bad-path", path = path));
         }
         if required && !files.contains_key(&path) {
-            if !names.insert(path.to_uppercase()) {
+            let identities = portable_keys(&path);
+            if identities.iter().any(|key| names.contains(key)) {
                 return Err(t!("speechproj-bad-path", path = path));
             }
+            names.extend(identities);
             let local = match category {
                 "cover" => name.to_owned(),
                 "audio" => format!("takes/{name}"),
@@ -85,13 +77,16 @@ pub(super) fn read(root: &Path, local: &str) -> Result<Vec<u8>, String> {
     fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))
 }
 
-pub(super) fn prepare(root: &Path, files: &BTreeMap<String, String>, entries: &BTreeMap<String, Vec<u8>>) -> Result<(), String> {
+pub(super) fn prepare<R: Read + Seek>(
+    root: &Path, files: &BTreeMap<String, String>, archive: &mut CheckedZip<R>, assets: &BTreeMap<&str, &super::Asset>,
+) -> Result<(), String> {
     for (path, local) in files {
         let file = root.join(local);
         let parent = file.parent().unwrap();
         fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        fs::File::create_new(&file).and_then(|mut f| f.write_all(&entries[path]))
-            .map_err(|e| format!("{}: {e}", file.display()))?;
+        let output = fs::File::create_new(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let asset = assets[path.as_str()];
+        archive.copy(path, output, Some((asset.size, &asset.sha256)))?;
     }
     Ok(())
 }

@@ -1,5 +1,247 @@
 use super::*;
 
+struct Metered {
+    file: std::fs::File,
+    remaining: Option<u64>,
+    short: bool,
+    largest: usize,
+}
+
+impl Seek for Metered {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.file.seek(pos)
+    }
+}
+
+impl Read for Metered {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.largest = self.largest.max(buf.len());
+        if let Some(left) = &mut self.remaining {
+            if *left == 0 {
+                return if self.short { Ok(0) } else { Err(std::io::Error::other("interrupted media")) };
+            }
+            let len = buf.len().min(*left as usize);
+            let count = self.file.read(&mut buf[..len])?;
+            *left -= count as u64;
+            Ok(count)
+        } else {
+            self.file.read(buf)
+        }
+    }
+}
+
+#[test]
+fn a_terminal_looking_signature_in_stored_audio_is_not_the_directory() {
+    let stored = |data: &[u8]| {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file("A.wav", zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)).unwrap();
+        zip.write_all(data).unwrap();
+        zip.finish().unwrap().into_inner()
+    };
+    let mut payload = [0u8; 22];
+    payload[..4].copy_from_slice(b"PK\x05\x06");
+    let bytes = stored(&payload);
+    let fake = bytes.windows(payload.len()).position(|window| window == payload).unwrap();
+    let remaining = u16::try_from(bytes.len() - fake - payload.len()).unwrap();
+    payload[20..].copy_from_slice(&remaining.to_le_bytes());
+    let bytes = stored(&payload);
+    let mut archive = CheckedZip::new(std::io::Cursor::new(&bytes)).unwrap();
+    let mut audio = Vec::new();
+    archive.copy("A.wav", &mut audio, None).unwrap();
+    assert_eq!(audio, payload);
+}
+
+#[test]
+fn the_index_rejects_oversized_variable_fields_before_decoding() {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    zip.start_file("A.wav", zip::write::SimpleFileOptions::default()).unwrap();
+    zip.write_all(b"audio").unwrap();
+    let original = zip.finish().unwrap().into_inner();
+    let central = original.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+    for field in [28, 30, 32] {
+        let mut bytes = original.clone();
+        let mut end = bytes.split_off(bytes.len() - 22);
+        let len = central + field;
+        let old = u16::from_le_bytes(bytes[len..len+2].try_into().unwrap());
+        bytes[len..len+2].copy_from_slice(&(old + 60000).to_le_bytes());
+        bytes.resize(bytes.len() + 60000, b'a');
+        end[12..16].copy_from_slice(&((bytes.len() - central) as u32).to_le_bytes());
+        bytes.extend(end);
+        assert_eq!(CheckedZip::new(std::io::Cursor::new(bytes)).err().unwrap(), "inconsistent ZIP central directory");
+    }
+}
+
+#[test]
+fn sparse_zip64_count_is_rejected_before_index_allocation() {
+    let mut file = tempfile::tempfile().unwrap();
+    let count = 2_000_000u64;
+    let offset = count * 46;
+    file.write_all(b"PK\x01\x02").unwrap();
+    file.seek(std::io::SeekFrom::Start(offset)).unwrap();
+    let mut record = [0u8; 56];
+    record[..4].copy_from_slice(b"PK\x06\x06");
+    record[4..12].copy_from_slice(&44u64.to_le_bytes());
+    record[24..32].copy_from_slice(&count.to_le_bytes());
+    record[32..40].copy_from_slice(&count.to_le_bytes());
+    record[40..48].copy_from_slice(&offset.to_le_bytes());
+    file.write_all(&record).unwrap();
+    let mut locator = [0u8; 20];
+    locator[..4].copy_from_slice(b"PK\x06\x07");
+    locator[8..16].copy_from_slice(&offset.to_le_bytes());
+    locator[16] = 1;
+    file.write_all(&locator).unwrap();
+    let mut end = [0u8; 22];
+    end[..4].copy_from_slice(b"PK\x05\x06");
+    end[8..20].fill(255);
+    file.write_all(&end).unwrap();
+    assert_eq!(CheckedZip::new(file).err().unwrap(), "inconsistent ZIP central directory");
+}
+
+#[test]
+fn ntfs_non_files_are_not_voice_recordings() {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    zip.start_file("A.wav", zip::write::SimpleFileOptions::default()).unwrap();
+    zip.write_all(b"audio").unwrap();
+    let mut bytes = zip.finish().unwrap().into_inner();
+    let central = bytes.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+    bytes[central + 5] = 10;
+    for attributes in [0x80u32, 0x10, 0x400, 0x420, 8, 64] {
+        bytes[central + 38..central + 42].copy_from_slice(&attributes.to_le_bytes());
+        assert_eq!(CheckedZip::new(std::io::Cursor::new(&bytes)).is_ok(), attributes == 0x80);
+    }
+}
+
+#[test]
+fn zip64_sector_is_bounded_before_indexing() {
+    for size in [32, 32768, 32769, 131072] {
+        let mut archive = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+        archive.set_raw_zip64_extensible_data_sector(vec![0; size].into_boxed_slice());
+        archive.start_file("A.wav", zip::write::SimpleFileOptions::default()).unwrap();
+        archive.write_all(b"audio").unwrap();
+        let checked = CheckedZip::new(archive.finish().unwrap());
+        if size > 32768 {
+            assert_eq!(checked.err().unwrap(), "ZIP64 metadata too large");
+        } else {
+            checked.unwrap();
+        }
+    }
+}
+
+#[test]
+fn stored_zip64_end_with_absolute_offsets_is_not_an_outer_candidate() {
+    let build = |payload: &[u8]| {
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        out.start_file("audio/A.wav", zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)).unwrap();
+        out.write_all(payload).unwrap();
+        out.finish().unwrap().into_inner()
+    };
+    let mut payload = [0; 98];
+    payload[..4].copy_from_slice(b"PK\x06\x06");
+    payload[4..12].copy_from_slice(&44u64.to_le_bytes());
+    payload[56..60].copy_from_slice(b"PK\x06\x07");
+    payload[72] = 1;
+    payload[76..80].copy_from_slice(b"PK\x05\x06");
+    let start = build(&payload).windows(98).position(|w| w == payload).unwrap();
+    payload[64..72].copy_from_slice(&(start as u64).to_le_bytes());
+    let mut zip = CheckedZip::new(std::io::Cursor::new(build(&payload))).unwrap();
+    let mut got = Vec::new();
+    zip.copy("audio/A.wav", &mut got, None).unwrap();
+    assert_eq!(got, payload);
+
+    let mut bytes = build(b"audio");
+    let central = bytes.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+    let mut end = bytes.split_off(bytes.len() - 22);
+    payload[64..72].copy_from_slice(&(bytes.len() as u64).to_le_bytes());
+    bytes[central+32..central+34].copy_from_slice(&(payload.len() as u16).to_le_bytes());
+    bytes.extend_from_slice(&payload);
+    end[12..16].copy_from_slice(&((bytes.len() - central) as u32).to_le_bytes());
+    bytes.extend(end);
+    let mut zip = CheckedZip::new(std::io::Cursor::new(bytes)).unwrap();
+    got.clear();
+    zip.copy("audio/A.wav", &mut got, None).unwrap();
+    assert_eq!(got, b"audio");
+}
+
+#[test]
+fn package_preflight_keeps_localized_errors() {
+    let root = tempfile::tempdir().unwrap();
+    let p = paths(root.path());
+    assert_eq!(unpack(&p, b"not a zip").unwrap_err(), t!("speechproj-not-a-package"));
+    let invalid = legacy_package(LEGACY, &[("audio/../bad.wav", b"audio")]);
+    assert_eq!(unpack(&p, &invalid).unwrap_err(), t!("speechproj-bad-path", path = "audio/../bad.wav".to_owned()));
+}
+
+#[test]
+fn stored_voice_zip64_locator_is_relative_to_the_inner_archive() {
+    let mut inner = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+    let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    inner.set_raw_zip64_extensible_data_sector(vec![0; 16].into_boxed_slice());
+    inner.start_file("A.wav", stored).unwrap();
+    inner.write_all(b"audio").unwrap();
+    let mut voices = inner.finish().unwrap();
+    voices.rewind().unwrap();
+    let mut outer = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+    outer.start_file("audio/one.wav", stored).unwrap();
+    outer.write_all(&vec![0; 48000]).unwrap();
+    outer.start_file("voices.zip", stored).unwrap();
+    std::io::copy(&mut voices, &mut outer).unwrap();
+    let mut archive = CheckedZip::new(outer.finish().unwrap()).unwrap();
+    let mut nested = tempfile::tempfile().unwrap();
+    archive.copy("voices.zip", &mut nested, None).unwrap();
+    CheckedZip::new(nested).unwrap();
+}
+
+#[test]
+fn disk_reader_bounds_large_shared_audio_and_discards_incomplete_reads() {
+    let root = tempfile::tempdir().unwrap();
+    let p = paths(root.path());
+    let mut project: SpeechProject = serde_json::from_slice(LEGACY).unwrap();
+    let block = &mut project.chapters[0].blocks[0];
+    let mut second = block.takes[0].clone();
+    second.n = 2;
+    block.takes.push(second);
+    let json = serde_json::to_vec(&project).unwrap();
+    let chunk = [7; 16384];
+    let size = 512 * chunk.len() as u64;
+    let mut hash = Sha256::new();
+    for _ in 0..512 {
+        hash.update(chunk);
+    }
+    let manifest = serde_json::json!({
+        "format":FORMAT, "version":1, "app_version":"1", "created":1, "name":"Legacy",
+        "engines":[{"id":"higgs"}], "with_audio":true, "voices":[],
+        "assets":[{"path":"project.json","size":json.len(),"sha256":sha(&json)},
+                  {"path":"audio/old.flac","size":size,"sha256":digest_hex(hash)}]
+    });
+    let mut out = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    out.start_file("manifest.json", opts).unwrap();
+    serde_json::to_writer(&mut out, &manifest).unwrap();
+    out.start_file("project.json", opts).unwrap();
+    out.write_all(&json).unwrap();
+    out.start_file("audio/old.flac", opts).unwrap();
+    for _ in 0..512 {
+        out.write_all(&chunk).unwrap();
+    }
+    let mut reader = Metered { file: out.finish().unwrap(), remaining: None, short: false, largest: 0 };
+    let (id, _) = unpack_reader(&p, &mut reader).unwrap();
+    assert!(reader.largest > 0 && reader.largest <= 32768);
+    let audio = p.workspace.join(&id).join("takes/old.flac");
+    assert_eq!(std::fs::metadata(&audio).unwrap().len(), size);
+    assert_eq!(crate::speech::load(&p.workspace, &id).unwrap(), project);
+    for short in [true, false] {
+        reader.remaining = Some(size / 2);
+        reader.short = short;
+        assert!(unpack_reader(&p, &mut reader).is_err());
+        assert_eq!(std::fs::read_dir(&p.workspace).unwrap().count(), 1);
+        assert_eq!(std::fs::metadata(&audio).unwrap().len(), size);
+    }
+    let (name, _) = pack(&p, &id, true).unwrap();
+    let file = std::fs::File::open(p.workspace.join(id).join("exports").join(name)).unwrap();
+    let (copy, _) = unpack_reader(&p, file).unwrap();
+    assert_eq!(crate::speech::load(&p.workspace, &copy).unwrap(), project);
+}
+
 const LEGACY: &[u8] = br#"{
   "kind":"speech", "version":1, "name":"Legacy", "created":1700000123,
   "chapters":[{"id":"chapter-old", "blocks":[{
@@ -34,6 +276,197 @@ fn legacy_package(project: &[u8], extra: &[(&str, &[u8])]) -> Vec<u8> {
         out.write_all(bytes).unwrap();
     }
     out.finish().unwrap().into_inner()
+}
+
+#[test]
+fn lower_case_media_aliases_are_refused_on_every_filesystem() {
+    let mut project: SpeechProject = serde_json::from_slice(LEGACY).unwrap();
+    let mut archive = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+    let block = &mut project.chapters[0].blocks[0];
+    block.takes.clear();
+    for (n, file) in [(1, "ß.wav"), (2, "ẞ.wav")] {
+        block.takes.push(sp::Take { n, file: file.into(), ..Default::default() });
+        archive.start_file(format!("audio/{file}"), zip::write::SimpleFileOptions::default()).unwrap();
+        archive.write_all(b"audio").unwrap();
+    }
+    assert!(media::resources(&project, true, VERSION).is_err());
+    assert!(CheckedZip::new(archive.finish().unwrap()).is_err());
+}
+
+#[test]
+fn malformed_terminal_record_in_a_comment_does_not_replace_the_directory() {
+    let mut bytes = legacy_package(LEGACY, &[]);
+    let end = bytes.len();
+    bytes[end-2..].copy_from_slice(&22u16.to_le_bytes());
+    let mut fake = [0u8; 22];
+    fake[..4].copy_from_slice(b"PK\x05\x06");
+    fake[8] = 1;
+    fake[10] = 1;
+    fake[16..20].copy_from_slice(&(end as u32).to_le_bytes());
+    bytes.extend(fake);
+    let root = tempfile::tempdir().unwrap();
+    unpack(&paths(root.path()), &bytes).unwrap();
+}
+
+#[test]
+fn export_rejects_untransferable_sanitized_names_and_oversized_references() {
+    let root = tempfile::tempdir().unwrap();
+    let p = paths(root.path());
+    let mut project = sp::from_text("Book", "Hello.", "Reader");
+    project.settings.voice = Some("x".repeat(1 << 20));
+    assert!(portable::evidence(&p, &project, &[], &[]).is_err());
+    project.settings.voice = Some("AUX!".into());
+    std::fs::create_dir_all(&p.voices_dir).unwrap();
+    std::fs::write(p.voices_dir.join("AUX!.wav"), b"audio").unwrap();
+    assert!(pack_project(&p, "book", project, false, false).is_err());
+    assert!(!p.workspace.join("book/exports").exists());
+}
+
+#[test]
+fn export_checks_pending_audio_and_does_not_omit_a_busy_reference() {
+    let root = tempfile::tempdir().unwrap();
+    let p = paths(root.path());
+    let mut project: SpeechProject = serde_json::from_slice(LEGACY).unwrap();
+    let take = &mut project.chapters[0].blocks[0].takes[0];
+    take.source = "own".into();
+    take.pending_recording = Some(sha(b"recording"));
+    let takes = p.workspace.join("book/takes");
+    std::fs::create_dir_all(&takes).unwrap();
+    std::fs::write(takes.join("old.flac"), b"changed").unwrap();
+    assert_eq!(pack_project(&p, "book", project.clone(), true, false).unwrap_err(),
+        t!("speechproj-asset-damaged", path = "audio/old.flac".to_owned()));
+    project.settings.voice = Some("Busy".into());
+    std::fs::create_dir_all(p.voices_dir.join(".work")).unwrap();
+    std::fs::write(p.voices_dir.join("Busy.wav"), b"audio").unwrap();
+    let guard = std::fs::File::create_new(p.voices_dir.join(".work/Busy.lock")).unwrap();
+    guard.try_lock().unwrap();
+    assert!(pack_project(&p, "book", project, false, false).is_err());
+    assert!(!p.workspace.join("book/exports").exists());
+}
+
+#[test]
+fn pending_recording_requires_own_source_even_with_matching_digest() {
+    for source in ["", "synth", "own"] {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let mut project: SpeechProject = serde_json::from_slice(LEGACY).unwrap();
+        let take = &mut project.chapters[0].blocks[0].takes[0];
+        take.source = source.into();
+        take.pending_recording = Some(sha(b"recording"));
+        let bytes = legacy_package(&serde_json::to_vec(&project).unwrap(), &[("audio/old.flac", b"recording")]);
+        assert_eq!(unpack(&p, &bytes).is_ok(), source == "own", "{source}");
+    }
+}
+
+#[test]
+fn pending_recording_cannot_inherit_approval_from_active_selection() {
+    let root = tempfile::tempdir().unwrap();
+    let p = paths(root.path());
+    let mut project: SpeechProject = serde_json::from_slice(LEGACY).unwrap();
+    let block = &mut project.chapters[0].blocks[0];
+    block.review = "approved".into();
+    block.takes[0].source = "own".into();
+    block.takes[0].pending_recording = Some(sha(b"recording"));
+    assert_eq!(sp::approved_number(block), Some(1));
+    let bytes = legacy_package(&serde_json::to_vec(&project).unwrap(), &[("audio/old.flac", b"recording")]);
+    assert!(unpack(&p, &bytes).is_err());
+    assert!(!p.workspace.exists());
+}
+
+#[test]
+fn manifest_allocation_is_bounded_by_the_directory_and_document() {
+    let names = BTreeSet::from(["manifest.json".to_owned(), "project.json".to_owned()]);
+    let asset = r#"{"path":"project.json","size":1,"sha256":"hash"}"#;
+    // No need to materialize the rest of a million-entry sequence: the
+    // second descriptor must fail even before the closing bracket is read.
+    for prefix in [
+        format!(r#"{{"assets":[{asset},{asset},"#),
+        r#"{"voices":["A","#.to_owned(),
+        r#"{"assets":[{"path":"other","size":1,"sha256":"hash"},"#.to_owned(),
+        r#"{"portable":{"matches":[{"block":"b","take":1,"digest":"a"},{"block":"b","take":1,"digest":"b"},"#.to_owned(),
+    ] {
+        let mut decoder = serde_json::Deserializer::from_str(&prefix);
+        let missing = std::cell::Cell::new(None);
+        let error = serde::Deserializer::deserialize_map(&mut decoder, ImportManifest(&names, &missing)).unwrap_err();
+        assert!(error.to_string().contains("invalid or duplicate manifest entry"), "{error}");
+    }
+    let mut file = tempfile::tempfile().unwrap();
+    let mut doc = Document::new(&mut file, true);
+    doc.write_all(br#"{"name":""#).unwrap();
+    doc.write_all(&[b'a'; 16384]).unwrap();
+    assert!(doc.write_all(b"b").is_err());
+}
+
+#[test]
+fn comparison_side_engines_are_checked_even_if_absent_from_the_manifest() {
+    for engine in ["", "higgs", "unsupported-comparison"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths(tmp.path());
+        let mut project: SpeechProject = serde_json::from_slice(LEGACY).unwrap();
+        let block = &mut project.chapters[0].blocks[0];
+        block.ab.push(sp::AbVote {
+            sides: vec![sp::AbSide { engine: engine.into(), take: 1, ..Default::default() }],
+            ..Default::default()
+        });
+        let bytes = legacy_package(&serde_json::to_vec(&project).unwrap(), &[("audio/old.flac", b"audio")]);
+        let result = unpack(&p, &bytes);
+        if engine == "unsupported-comparison" {
+            assert_eq!(result.unwrap_err(), t!("speechproj-engine-missing", engine = engine.to_owned()));
+            assert!(!p.workspace.exists());
+        } else {
+            result.unwrap();
+        }
+    }
+}
+
+#[test]
+fn reject_oversized_inherited_engine_before_walking_effective_engines() {
+    let root = tempfile::tempdir().unwrap();
+    let p = paths(root.path());
+    let mut book = sp::from_lines("Book", &"Hello.\n".repeat(1024), "Reader");
+    book.settings.engine = "unsupported".repeat(16_384);
+    let bytes = legacy_package(&serde_json::to_vec(&book).unwrap(), &[]);
+    assert_eq!(unpack(&p, &bytes).unwrap_err(),
+        t!("speechproj-engine-missing", engine = book.settings.engine.clone()));
+    assert!(!p.workspace.exists());
+}
+
+#[test]
+fn reader_rejects_wrong_pending_digest_and_undeclared_unknown_engine() {
+    let root = tempfile::tempdir().unwrap();
+    let p = paths(root.path());
+    for engine in [false, true] {
+        let mut project: SpeechProject = serde_json::from_slice(LEGACY).unwrap();
+        if engine {
+            project.settings.engine = "unknown-import-engine".into();
+        } else {
+            let take = &mut project.chapters[0].blocks[0].takes[0];
+            take.source = "own".into();
+            take.pending_recording = Some(sha(b"other recording"));
+        }
+        let bytes = legacy_package(&serde_json::to_vec(&project).unwrap(), &[("audio/old.flac", b"recording")]);
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&bytes).unwrap();
+        assert!(unpack_reader(&p, file).is_err());
+        assert!(!p.workspace.exists() && !p.voices_dir.exists());
+    }
+}
+
+#[test]
+fn package_schema_and_metadata_limits_apply_in_both_directions() {
+    let root = tempfile::tempdir().unwrap();
+    let p = paths(root.path());
+    let mut project = sp::from_text("Book", "Hello.", "Reader");
+    for version in [0, SpeechProject::default().version + 1] {
+        project.version = version;
+        let bytes = legacy_package(&serde_json::to_vec(&project).unwrap(), &[]);
+        assert!(unpack(&p, &bytes).is_err());
+        assert!(pack_project(&p, "book", project.clone(), false, false).is_err());
+    }
+    project.version = SpeechProject::default().version;
+    project.name = "a".repeat(16_385);
+    assert!(pack_project(&p, "book", project, false, false).is_err());
+    assert!(!p.workspace.join("book/exports").exists());
 }
 
 #[test]
@@ -229,13 +662,16 @@ fn bad_resources_never_reach_the_voice_library_or_workspace() {
     let voice = p.voices_dir.join("Anna.wav");
     crate::audio::wavio::write_mono_f32(&voice, &[0.1; 2400], 24_000).unwrap();
     let voices = crate::voices::http::export_zip(&p.voices_dir, &["Anna".into()]).unwrap();
+    std::fs::write(p.voices_dir.join("Anna.words.json"), b"[{}").unwrap();
+    let malformed = crate::voices::http::export_zip(&p.voices_dir, &["Anna".into()]).unwrap();
+    std::fs::remove_file(p.voices_dir.join("Anna.words.json")).unwrap();
     crate::audio::wavio::write_mono_f32(&voice, &[0.5; 2400], 24_000).unwrap();
     let original = std::fs::read(&voice).unwrap();
     let mut project = sp::from_text("Book", "Hello.", "Narrator");
     project.settings.voice = Some("Anna".into());
     crate::speech::save(&p.workspace, "existing", &project).unwrap();
     let saved = std::fs::read(p.workspace.join("existing/project.json")).unwrap();
-    for case in ["size", "byte", "undeclared", "missing", "link", "duplicate", "alias", "extra",
+    for case in ["words", "size", "byte", "undeclared", "missing", "link", "duplicate", "alias", "extra",
                  "C:bad.wav", "../bad.wav", "a\\b.wav", "CON.wav", "bad.wav.", "bad:stream.wav"] {
         let file = if case.contains('.') { case } else { "one.wav" };
         let reference = if case == "link" { "other.wav" } else { file };
@@ -244,6 +680,7 @@ fn bad_resources_never_reach_the_voice_library_or_workspace() {
         let path = format!("refs/{file}");
         let mut files: Vec<(&str, &[u8])> = vec![("project.json", &json), ("voices.zip", &voices), (&path, b"ref")];
         match case {
+            "words" => files[1].1 = &malformed,
             "duplicate" => files.push(("refs/two.wav", b"ref")),
             "alias" => files.push(("refs/ONE.wav", b"ref")),
             "extra" => files.push(("book.json", b"private")),
@@ -277,7 +714,10 @@ fn bad_resources_never_reach_the_voice_library_or_workspace() {
                 bytes[at..at + 12].copy_from_slice(b"refs/one.wav");
             }
         }
-        assert!(unpack(&p, &bytes).is_err(), "{case}");
+        let error = unpack(&p, &bytes).expect_err(case);
+        if case == "missing" {
+            assert_eq!(error, t!("speechproj-asset-missing", path = path.clone()));
+        }
         assert_eq!(std::fs::read(&voice).unwrap(), original);
         assert_eq!(std::fs::read_dir(&p.voices_dir).unwrap().count(), 1, "{case}");
         assert_eq!(std::fs::read_dir(&p.workspace).unwrap().count(), 1, "{case}");

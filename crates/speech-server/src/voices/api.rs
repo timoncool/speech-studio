@@ -1,7 +1,7 @@
 //! Маршруты библиотеки голосов: список с карточками, фото, транскрипт рефа, импорт файлов и архивов, экспорт,
 //! очистка голоса и распознавание транскрипта задачами очереди.
 
-use std::io::{Read, Write};
+use std::io::{BufReader, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use axum::extract::{Multipart, Query, State};
@@ -66,7 +66,10 @@ fn list_payload(dir: &Path, brief: bool) -> Value {
                 "card": { "kind": voice.card.kind, "lang": voice.card.lang, "gender": voice.card.gender },
             }));
         } else {
-            let snapshot = lib::lock(dir, &voice.name).and_then(|_guard| lib::versioned(dir, &voice.name));
+            let snapshot = lib::read_lock(dir, &voice.name).and_then(|_guard| {
+                let _visible = lib::published(dir, &voice.name)?;
+                lib::versioned(dir, &voice.name)
+            });
             match snapshot {
                 Ok(value) => items.push(value),
                 Err(error) => broken.push((voice.name, error)),
@@ -171,7 +174,9 @@ fn sample_source(dir: &Path, name: &str, original: bool) -> Result<(std::fs::Fil
     let work = dir.join(lib::WORK);
     reject_link(&work)?;
     reject_link(&work.join(format!("{name}.lock")))?;
-    let guard = lib::lock(dir, name).map_err(bad)?;
+    reject_link(&work.join(format!("{name}.pending")))?;
+    let guard = lib::read_lock(dir, name).map_err(bad)?;
+    let _visible = lib::published(dir, name).map_err(bad)?;
     let path = locate()?.ok_or_else(|| bad(lib::CHANGED))?;
     reject_link(&path)?;
     let resolved = path.canonicalize().map_err(|e| bad(e.to_string()))?;
@@ -285,7 +290,10 @@ pub async fn design_keep(State(st): State<AppState>, Json(body): Json<Value>) ->
     let p = paths(&st);
     let (id, name, description, sample, lang) = (text("id"), text("name"), text("description"), text("sample"), text("lang"));
     let name = if name.trim().is_empty() { t!("voice-design-name") } else { name };
-    match joined(tokio::task::spawn_blocking(move || voice_jobs::design_keep(&p, &id, k, &name, &description, &sample, if lang.is_empty() { "auto" } else { &lang })).await) {
+    match joined(tokio::task::spawn_blocking(move || {
+        let _namespace = lib::namespace_access(&p.voices_dir)?;
+        voice_jobs::design_keep(&p, &id, k, &name, &description, &sample, if lang.is_empty() { "auto" } else { &lang })
+    }).await) {
         Ok(Ok(v)) => {
             crate::app::publish(json!({ "changed": "voices" }));
             Json(json!({ "voice": v })).into_response()
@@ -343,7 +351,9 @@ pub async fn transfer_keep(State(st): State<AppState>, Json(body): Json<Value>) 
     }
     let dir = st.voices_dir.clone();
     match joined(tokio::task::spawn_blocking(move || {
+        let _namespace = lib::namespace_access(&dir)?;
         let _guard = lib::lock(&dir, &name)?;
+        let _visible = lib::published(&dir, &name)?;
         voice_transfer::keep(&dir, &id, &name)?;
         lib::versioned(&dir, &name)
     }).await) {
@@ -363,8 +373,25 @@ pub async fn photo(
     req: axum::http::Request<axum::body::Body>,
 ) -> Response {
     let name = lib::sanitize(q.get("name").map(String::as_str).unwrap_or(""));
-    match lib::photo_path(&st.voices_dir, &name) {
-        Some(p) => crate::app::serve_file_range(&p, req, None).await,
+    photo_response(&st.voices_dir, &name, req).await
+}
+
+async fn photo_response(dir: &Path, name: &str, req: axum::http::Request<axum::body::Body>) -> Response {
+    if name.is_empty() || lib::photo_path(dir, name).is_none() {
+        return refuse(StatusCode::NOT_FOUND, "no_photo", name);
+    }
+    let _bundle = match lib::read_lock(dir, name) {
+        Ok(guard) => guard,
+        Err(error) => return bad(error),
+    };
+    match lib::photo_path(dir, name) {
+        Some(p) => {
+            let _visible = match lib::published(dir, name) {
+                Ok(guard) => guard,
+                Err(error) => return bad(error),
+            };
+            crate::app::serve_file_range(&p, req, None).await
+        }
         None => refuse(StatusCode::NOT_FOUND, "no_photo", name),
     }
 }
@@ -596,7 +623,10 @@ pub async fn rename(State(st): State<AppState>, Json(body): Json<Value>) -> Resp
     let to = match new_name(&body, "to") { Ok(n) => n, Err(e) => return bad(e) };
     let dir = st.voices_dir.clone();
     let app = st.clone();
-    match joined(tokio::task::spawn_blocking(move || crate::app::rename_voice(&app, &from, &to).map(|_| listing(&dir))).await) {
+    match joined(tokio::task::spawn_blocking(move || {
+        let _namespace = lib::namespace_access(&dir)?;
+        crate::app::rename_voice(&app, &from, &to).map(|_| listing(&dir))
+    }).await) {
         Ok(Ok(v)) => {
             crate::app::publish(json!({ "changed": "voices" }));
             Json(v).into_response()
@@ -638,12 +668,11 @@ pub async fn delete(State(st): State<AppState>, Json(body): Json<Value>) -> Resp
     let names = unique_names(names);
     let dir = st.voices_dir.clone();
     match joined(tokio::task::spawn_blocking(move || -> Result<Value, String> {
+        let _namespace = lib::namespace_access(&dir)?;
         for name in &names {
             lib::audio_path(&dir, name).ok_or_else(|| t!("voice-missing", name = name.clone()))?;
         }
-        for name in &names {
-            lib::delete(&dir, name)?;
-        }
+        lib::delete_many(&dir, names.iter().map(String::as_str))?;
         let mut answer = listing(&dir);
         if let Value::Object(o) = &mut answer {
             o.insert("deleted".into(), json!(names));
@@ -734,30 +763,97 @@ async fn job_id(r: Response) -> Value {
     if status.is_success() { json!({ "job_id": v["job_id"] }) } else { json!({ "error": v }) }
 }
 
+const MAX_WORD_BYTES: usize = 256 * 1024;
+
+fn validate_timings(reader: impl Read) -> Result<(), String> {
+    struct WordList;
+    impl<'de> serde::de::Visitor<'de> for WordList {
+        type Value = ();
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an array of word timings")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+            while let Some(word) = seq.next_element::<crate::voices::ref_pick::Word>()? {
+                if word.word.len() > MAX_WORD_BYTES {
+                    return Err(serde::de::Error::custom("voice metadata too large: word timings"));
+                }
+            }
+            Ok(())
+        }
+    }
+    let mut json = serde_json::Deserializer::from_reader(reader);
+    serde::Deserializer::deserialize_seq(&mut json, WordList)
+        .and_then(|_| json.end()).map_err(|e| e.to_string())
+}
+
+// Exporting loose files must not initialize the library. Every archive writer
+// creates the persistent lock directory before touching a live name. If that
+// transition races an unlocked read, discard the private ZIP rather than
+// returning a bundle that might span two owners of the name.
+fn with_export_bundle<T>(dir: &Path, name: &str, read: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    if lib::check_name(name)? != name {
+        return Err(t!("voices-bad-name"));
+    }
+    let initialized = || dir.join(lib::WORK).try_exists().map_err(|e| e.to_string());
+    let guard = initialized()?.then(|| lib::read_lock(dir, name)).transpose()?;
+    let result = read();
+    if guard.is_none() && initialized()? {
+        return Err(lib::CHANGED.into());
+    }
+    result
+}
+
 /// Архив выбранных голосов со всеми их файлами (звук, транскрипт, карточка, фото).
 pub fn export_zip(dir: &Path, names: &[String]) -> Result<Vec<u8>, String> {
     let mut buf = std::io::Cursor::new(Vec::new());
     {
         let mut zip = zip::ZipWriter::new(&mut buf);
         let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-        for name in names {
-            lib::audio_path(dir, name).ok_or_else(|| t!("voice-missing", name = name.clone()))?;
+        let mut write_bundle = |name: &String| -> Result<(), String> {
+            let audio = lib::audio_path(dir, name).ok_or_else(|| t!("voice-missing", name = name.clone()))?;
+            let _visible = lib::published(dir, name)?;
+            if !audio.is_file() {
+                return Err(lib::CHANGED.into());
+            }
             let exts: Vec<&str> = lib::AUDIO_EXTS.iter().chain(lib::PHOTO_EXTS.iter()).chain(["txt", "json", "words.json"].iter()).copied().collect();
             for ext in exts {
                 let p = dir.join(format!("{name}.{ext}"));
                 if !p.is_file() {
                     if ext == "txt" {
                         if let Some(text) = lib::read_transcript(dir, name) {
+                            super::checked_zip::check_sidecar(&format!("{name}.txt"), text.len() as u64, false)?;
                             zip.start_file(format!("{name}.txt"), opts).map_err(|e| e.to_string())?;
                             zip.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
                         }
                     }
                     continue;
                 }
-                let bytes = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-                zip.start_file(format!("{name}.{ext}"), opts).map_err(|e| e.to_string())?;
-                zip.write_all(&bytes).map_err(|e| e.to_string())?;
+                let entry = format!("{name}.{ext}");
+                let mut input = std::fs::File::open(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+                zip.start_file(entry.as_str(), opts).map_err(|e| e.to_string())?;
+                if matches!(ext, "json" | "txt" | "words.json") {
+                    let size = input.metadata().map_err(|e| e.to_string())?.len();
+                    super::checked_zip::check_sidecar(&entry, size, false)?;
+                    let mut bytes = Vec::new();
+                    input.take(size + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+                    if bytes.len() as u64 != size {
+                        return Err(lib::CHANGED.into());
+                    }
+                    super::checked_zip::check_sidecar(&entry, size, bytes.iter().all(u8::is_ascii_whitespace))?;
+                    if ext == "words.json" && bytes.len() > MAX_WORD_BYTES {
+                        validate_timings(bytes.as_slice()).map_err(|e| format!("{entry}: {e}"))?;
+                    }
+                    zip.write_all(&bytes).map_err(|e| e.to_string())?;
+                } else {
+                    std::io::copy(&mut input, &mut zip).map_err(|e| format!("{entry}: {e}"))?;
+                }
             }
+            Ok(())
+        };
+        for name in names {
+            with_export_bundle(dir, name, || write_bundle(name))?;
         }
         zip.finish().map_err(|e| e.to_string())?;
     }
@@ -773,112 +869,188 @@ pub fn import_zip(dir: &Path, bytes: &[u8]) -> Result<(Vec<String>, Vec<String>)
 
 /// То же, что `import_zip`, с исходным именем каждого добавленного голоса: `(как звался в архиве, как назван здесь)`.
 pub fn import_zip_mapped(dir: &Path, bytes: &[u8]) -> Result<(Vec<(String, String)>, Vec<String>), String> {
-    use std::collections::{BTreeMap, BTreeSet};
+    import_zip_mapped_reader(dir, std::io::Cursor::new(bytes))
+}
+
+pub(crate) fn import_zip_mapped_reader<R: Read + Seek>(
+    dir: &Path, reader: R,
+) -> Result<(Vec<(String, String)>, Vec<String>), String> {
+    let (mapping, gate) = import_zip_with(dir, reader, |added, same| {
+        let gate = (!added.is_empty()).then(|| lib::project_publication(dir)).transpose()?;
+        Ok(((added, same), gate))
+    })?;
+    drop(gate);
+    Ok(mapping)
+}
+
+pub(crate) fn import_zip_with<R: Read + Seek, T>(
+    dir: &Path, reader: R, finish: impl FnOnce(Vec<(String, String)>, Vec<String>) -> Result<T, String>,
+) -> Result<T, String> {
+    use std::collections::BTreeMap;
+    use super::checked_zip::{CheckedZip, portable_keys};
     #[derive(Default)]
     struct Bundle {
-        files: BTreeMap<String, Vec<u8>>,
-        card: lib::VoiceCard,
+        files: BTreeMap<String, (PathBuf, u64)>,
+        variant: bool,
+        transcript: Option<blake3::Hash>,
     }
 
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
-    archive.validate_header_consistency().map_err(|e| e.to_string())?;
+    fn card_at(path: &Path) -> Result<lib::VoiceCard, String> {
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        serde_json::from_reader(BufReader::new(file)).map_err(|e| e.to_string())
+    }
+
+    let mut archive = CheckedZip::new(reader)?;
+    let stage = super::checked_zip::private_stage(None)?;
     let mut groups = BTreeMap::<String, Bundle>::new();
-    let mut stems = BTreeMap::new();
-    for i in 0..archive.len() {
-        let mut f = archive.by_index(i).map_err(|e| e.to_string())?;
-        let entry = f.name().map_err(|e| e.to_string())?.to_string();
-        if f.is_dir() || f.is_symlink() || entry.contains(['/', '\\', ':']) || entry.as_bytes() != f.name_raw() {
-            return Err(format!("invalid voice entry: {entry}"));
-        }
-        let (stem, ext) = entry.strip_suffix(".words.json").map(|stem| (stem, "words.json"))
-            .or_else(|| entry.rsplit_once('.')).ok_or_else(|| format!("invalid voice entry: {entry}"))?;
-        let name = lib::sanitize(stem);
-        let ext = ext.to_ascii_lowercase();
-        if name.is_empty() || lib::check_name(stem)? != stem {
-            return Err(format!("invalid voice entry: {entry}"));
-        }
-        if stems.insert(name.to_lowercase(), stem.to_owned()).is_some_and(|old| old != stem) {
-            return Err(format!("ambiguous voice name in archive: {name}"));
-        }
-        let mut data = Vec::new();
-        f.read_to_end(&mut data).map_err(|e| e.to_string())?;
+    for (index, (entry, owner, ext)) in archive.voice_entries()?.into_iter().enumerate() {
+        let stem = owner.as_str();
+        let path = stage.path().join(index.to_string());
+        let output = std::fs::File::create_new(&path).map_err(|e| e.to_string())?;
+        let size = archive.copy_voice(&entry, output)?;
         let bundle = groups.entry(stem.to_owned()).or_default();
-        if data.len() as u64 != f.size() || bundle.files.contains_key(&ext) {
+        if bundle.files.contains_key(&ext) {
             return Err(format!("damaged or duplicate voice entry: {entry}"));
         }
         match ext.as_str() {
-            "json" => bundle.card = serde_json::from_slice(&data).map_err(|e| format!("{entry}: {e}"))?,
-            "txt" => { std::str::from_utf8(&data).map_err(|e| format!("{entry}: {e}"))?; }
+            "json" => {
+                let card = card_at(&path).map_err(|e| format!("{entry}: {e}"))?;
+                bundle.variant = !card.variant_of.is_empty();
+                if bundle.variant && card.variant.is_empty() {
+                    return Err(format!("{stem}: invalid variant"));
+                }
+            }
+            "txt" => bundle.transcript = lib::transcript_digest(&path)?,
             "words.json" => {
-                serde_json::from_slice::<Vec<crate::voices::ref_pick::Word>>(&data).map_err(|e| format!("{entry}: {e}"))?;
+                let file = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+                validate_timings(BufReader::new(file)).map_err(|e| format!("{entry}: {e}"))?;
             }
             e if lib::AUDIO_EXTS.contains(&e) || lib::PHOTO_EXTS.contains(&e) => {}
             _ => return Err(format!("unknown voice entry: {entry}")),
         }
-        bundle.files.insert(ext, data);
+        bundle.files.insert(ext, (path, size));
     }
     if groups.is_empty() {
         return Err("empty voice archive".into());
     }
-    let occupied = lib::occupied_names(dir)?;
-    let mut reserved = occupied.clone();
-    reserved.extend(stems.into_keys());
-    let mut targets = BTreeMap::<String, String>::new();
-    let mut same = Vec::new();
-    // Resolve parents before variants, but publish and report in source name order.
-    let mut order: Vec<_> = groups.keys().cloned().collect();
+    let mut order = Vec::new();
     for (stem, bundle) in &groups {
-        let parent = &bundle.card.variant_of;
-        if !parent.is_empty() && (bundle.card.variant.is_empty()
-            || groups.get(parent).is_some_and(|group| !group.card.variant_of.is_empty())) {
-            return Err(format!("{stem}: invalid variant"));
-        }
-    }
-    order.sort_by_key(|name| !groups[name].card.variant_of.is_empty());
-    for stem in order {
-        let bundle = groups.get_mut(&stem).unwrap();
-        let name = lib::sanitize(&stem);
         let mut candidates = bundle.files.iter().filter(|(ext, _)| lib::AUDIO_EXTS.contains(&ext.as_str()));
-        let (_, audio) = candidates.next().ok_or_else(|| format!("{stem}: no audio"))?;
-        if audio.is_empty() || candidates.next().is_some()
+        let (_, (audio, size)) = candidates.next().ok_or_else(|| format!("{stem}: no audio"))?;
+        if *size == 0 || candidates.next().is_some()
             || bundle.files.keys().filter(|ext| lib::PHOTO_EXTS.contains(&ext.as_str())).count() > 1 {
             return Err(format!("{stem}: ambiguous or empty voice files"));
         }
-        let text = bundle.files.get("txt").map(|v| std::str::from_utf8(v)).transpose().map_err(|e| e.to_string())?.unwrap_or_default();
-        let parent = &mut bundle.card.variant_of;
+        order.push((stem.clone(), bundle, audio, *size));
+    }
+    // A matching voice may be provisional until its importing project is published.
+    // Serialize lookup through finish (including rollback) with the library's file locks.
+    let _batch = lib::lock(dir, lib::ARCHIVE_LOCK)?;
+    lib::recover_publication(dir)?;
+    let (occupied, audio_stems) = lib::occupied_names(dir)?;
+    let ambiguous = super::checked_zip::ambiguous_slots(audio_stems.iter().map(String::as_str));
+    let mut reserved = occupied.clone();
+    reserved.extend(groups.keys().flat_map(|stem| portable_keys(&lib::sanitize(stem))));
+    let mut targets = BTreeMap::<String, String>::new();
+    let mut same = Vec::new();
+    let mut reused = BTreeMap::new();
+    let mut external_parents = std::collections::BTreeSet::new();
+    order.sort_by_key(|(_, bundle, _, _)| bundle.variant);
+    for (stem, bundle, audio, size) in order {
+        let name = lib::sanitize(&stem);
+        let mut card = bundle.files.get("json").map(|(path, _)| card_at(path)).transpose()?.unwrap_or_default();
+        let parent = &mut card.variant_of;
         if !parent.is_empty() {
+            if groups.get(parent).is_some_and(|group| group.variant) {
+                return Err(format!("{stem}: invalid variant"));
+            }
             if let Some(target) = targets.get(parent) {
-                *parent = String::clone(target);
-            } else if lib::check_name(parent)? != *parent || lib::audio_path(dir, parent).is_none()
-                || !lib::read_card(dir, parent)?.variant_of.is_empty() {
-                return Err(format!("{stem}: missing variant parent {parent}"));
+                if target.as_str() != parent.as_str() {
+                    parent.clone_from(target);
+                    let path = &bundle.files["json"].0;
+                    let input = std::fs::File::open(path).map_err(|e| e.to_string())?;
+                    let mut original: Value = serde_json::from_reader(BufReader::new(input)).map_err(|e| e.to_string())?;
+                    if let Some(object) = original.as_object_mut() {
+                        object.insert("variant_of".into(), Value::String(target.clone()));
+                    } else {
+                        original = serde_json::to_value(&card).map_err(|e| e.to_string())?;
+                    }
+                    let output = std::fs::File::create(path).map_err(|e| e.to_string())?;
+                    serde_json::to_writer(output, &original).map_err(|e| e.to_string())?;
+                }
+            } else if external_parents.insert(parent.clone()) {
+                let _guard = lib::read_lock(dir, parent)?;
+                let _visible = lib::published(dir, parent)?;
+                if !audio_stems.contains(parent.as_str()) || lib::audio_path(dir, parent).is_none()
+                    || !lib::read_card(dir, parent)?.variant_of.is_empty() {
+                    return Err(format!("{stem}: missing variant parent {parent}"));
+                }
+                lib::check_reuse(dir, parent, &ambiguous)?;
+                let revision = lib::voice_revision(dir, parent)?;
+                if reused.insert(parent.clone(), revision.clone()).is_some_and(|old| old != revision) {
+                    return Err(lib::CHANGED.into());
+                }
             }
         }
-        let target = if lib::matches_reference(dir, &name, audio, text, &bundle.card)? {
+        let _guard = lib::read_lock(dir, &name)?;
+        let existing = audio_stems.contains(&name);
+        let _visible = existing.then(|| lib::published(dir, &name)).transpose()?;
+        // Windows can open Anna.wav as anna.wav, but project renames use exact strings.
+        let target = if existing
+            && lib::matches_reference(dir, &name, audio, size, bundle.transcript, &card)? {
+            lib::check_reuse(dir, &name, &ambiguous)?;
+            reused.insert(name.clone(), lib::voice_revision(dir, &name)?);
             same.push(stem.clone());
             name
-        } else if occupied.contains(&name.to_lowercase()) {
+        } else if portable_keys(&name).iter().any(|key| occupied.contains(key)) || lib::audio_path(dir, &name).is_some() {
+            reserved.extend(portable_keys(&name));
             lib::available_name(&name, &reserved)
         } else {
             name
         };
-        reserved.insert(target.to_lowercase());
+        reserved.extend(portable_keys(&target));
         targets.insert(stem, target);
     }
     same.sort();
     let mut added = Vec::new();
-    for (stem, mut bundle) in groups {
+    let mut commits = Vec::new();
+    for (stem, bundle) in groups {
         if same.binary_search(&stem).is_ok() {
             continue;
         }
         let target = &targets[&stem];
-        if !bundle.card.variant_of.is_empty() {
-            bundle.files.insert("json".into(), serde_json::to_vec(&bundle.card).map_err(|e| e.to_string())?);
-        }
-        lib::import_files(dir, target, &bundle.files.into_iter().collect::<Vec<_>>())?;
+        let files = bundle.files.iter().map(|(ext, (path, size))| {
+            let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let size = if ext == "json" { file.metadata().map_err(|e| e.to_string())?.len() } else { *size };
+            Ok((ext.as_str(), file, size))
+        });
+        commits.push(lib::prepare_import(dir, target, files)?);
         added.push((stem, target.clone()));
     }
-    Ok((added, same))
+    lib::commit_imports(dir, commits, |mut installed| {
+        installed.extend(reused);
+        with_voice_revisions(dir, installed, || finish(added, same))
+    })
+}
+
+fn with_voice_revisions<T>(
+    dir: &Path, revisions: std::collections::BTreeMap<String, String>, finish: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    // Keep ordinary transaction locks for small sets. For larger sets
+    // exclude bundle moves during the final scan instead of retaining an
+    // unbounded number of handles. The caller already excludes creations.
+    let moves = (revisions.len() > 64).then(|| lib::lock(dir, lib::BUNDLE_MOVES)).transpose()?;
+    let mut pins = Vec::new();
+    for (name, revision) in revisions {
+        let guard = lib::read_lock(dir, &name)?;
+        if lib::installed_revision(dir, &name)? != revision {
+            return Err(lib::CHANGED.into());
+        }
+        if moves.is_none() {
+            pins.push(guard);
+        }
+    }
+    finish()
 }
 
 /// POST /voices/export {names, path?} — ZIP выбранных голосов: ответом или файлом по пути (для агента).
@@ -1446,6 +1618,1208 @@ mod tests {
     }
 
     #[test]
+    fn unicode_path_cannot_hide_an_original_duplicate() {
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        out.start_file("A.wav", zip::write::SimpleFileOptions::default()).unwrap();
+        out.write_all(b"first").unwrap();
+        // Reserve the same number of bytes as the original name and Unicode Path field together.
+        const PLACEHOLDER: &[u8; 21] = b"second-voice-name.wav";
+        out.start_file("second-voice-name.wav", zip::write::SimpleFileOptions::default()).unwrap();
+        out.write_all(b"second").unwrap();
+        let mut bytes = out.finish().unwrap().into_inner();
+        let mut original = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+        let entry = original.by_index(1).unwrap();
+        let offsets = [(entry.header_start(), 30, 26), (entry.central_header_start(), 46, 28)];
+        drop(entry);
+        drop(original);
+        for (offset, header, field) in offsets {
+            let start = offset as usize;
+            let pos = start + header;
+            assert_eq!(&bytes[pos..pos + PLACEHOLDER.len()], PLACEHOLDER);
+            let len = start + field;
+            let extra = u16::from_le_bytes([bytes[len + 2], bytes[len + 3]]);
+            bytes[len..len + 2].copy_from_slice(&5u16.to_le_bytes());
+            bytes[len + 2..len + 4].copy_from_slice(&(extra + 16).to_le_bytes());
+            // Field 0x7075, version 1, CRC32 of A.wav, UTF-8 replacement Aé.wav.
+            bytes[pos..pos + PLACEHOLDER.len()].copy_from_slice(b"A.wav\x75\x70\x0c\x00\x01\xd3\xae\x62\x77A\xc3\xa9.wav");
+        }
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+        assert_eq!(archive.len(), 2);
+        archive.validate_header_consistency().unwrap();
+        assert!(archive.by_name("Aé.wav").is_ok());
+        let dest = tempfile::tempdir().unwrap();
+        assert!(import_zip(dest.path(), &bytes).is_err());
+        assert_eq!(std::fs::read_dir(dest.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn late_conflict_and_project_failure_roll_back_only_our_imports() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let prepare = |name| {
+            let files = [Ok(("wav", &b"audio"[..], 5)), Ok(("jpg", &b"photo"[..], 5))];
+            lib::prepare_import(dir, name, files.into_iter()).unwrap()
+        };
+        let imports = vec![prepare("First"), prepare("Last")];
+        std::fs::write(dir.join("Last.wav"), b"concurrent").unwrap();
+        assert_eq!(lib::commit_imports(dir, imports, |_| Ok(())).unwrap_err(), lib::CHANGED);
+        assert!(!dir.join("First.wav").exists() && !dir.join("First.jpg").exists());
+        assert_eq!(std::fs::read(dir.join("Last.wav")).unwrap(), b"concurrent");
+        let result: Result<(), String> = lib::commit_imports(dir, vec![prepare("First")], |_| Err("save".into()));
+        assert_eq!(result.unwrap_err(), "save");
+        assert!(!dir.join("First.wav").exists() && !dir.join("First.jpg").exists());
+    }
+
+    #[test]
+    fn an_uncounted_central_header_is_not_an_archive_comment() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file("A.wav", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(b"audio").unwrap();
+        let mut bytes = zip.finish().unwrap().into_inner();
+        let mut end = bytes.split_off(bytes.len() - 22);
+        assert_eq!(&end[..4], b"PK\x05\x06");
+        let start = u32::from_le_bytes(end[16..20].try_into().unwrap()) as usize;
+        bytes.extend_from_within(start..);
+        end[12..16].copy_from_slice(&((bytes.len() - start) as u32).to_le_bytes());
+        bytes.extend(end);
+        assert!(import_zip(tmp.path(), &bytes).is_err());
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn another_import_cannot_reuse_a_provisional_voice() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file("A.wav", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(b"audio").unwrap();
+        let bytes = zip.finish().unwrap().into_inner();
+        let result: Result<(), String> = import_zip_with(dir, std::io::Cursor::new(&bytes), |_, _| {
+            assert!(dir.join("A.wav").is_file());
+            assert_eq!(import_zip(dir, &bytes).unwrap_err(), lib::CHANGED);
+            Err("project failed".into())
+        });
+        assert_eq!(result.unwrap_err(), "project failed");
+        assert!(!dir.join("A.wav").exists());
+        assert_eq!(import_zip(dir, &bytes).unwrap().0, ["A"]);
+    }
+
+    #[test]
+    fn sanitized_reuse_does_not_turn_a_variant_into_a_parent() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        for name in ["P", "A"] {
+            std::fs::write(dir.join(format!("{name}.wav")), b"audio").unwrap();
+        }
+        let variant = |parent: &str| lib::VoiceCard {
+            variant_of: parent.into(), variant: "soft".into(), ..Default::default()
+        };
+        lib::write_card(dir, "A", &variant("P")).unwrap();
+        let mut zip = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        for (name, parent) in [("A!", "P"), ("Z", "A")] {
+            zip.start_file(format!("{name}.wav"), opts).unwrap();
+            zip.write_all(b"audio").unwrap();
+            zip.start_file(format!("{name}.json"), opts).unwrap();
+            serde_json::to_writer(&mut zip, &variant(parent)).unwrap();
+        }
+        let error = import_zip_mapped_reader(dir, zip.finish().unwrap()).unwrap_err();
+        assert!(error.contains("variant parent A"), "{error}");
+        assert!(!dir.join("Z.wav").exists());
+        assert_eq!(lib::read_card(dir, "A").unwrap(), variant("P"));
+    }
+
+    #[test]
+    fn identical_audio_with_different_spelling_gets_a_distinct_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("Anna.wav"), b"audio").unwrap();
+        let mut archive = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+        archive.start_file("anna.wav", zip::write::SimpleFileOptions::default()).unwrap();
+        archive.write_all(b"audio").unwrap();
+        let (added, same) = import_zip_mapped_reader(dir, archive.finish().unwrap()).unwrap();
+        assert!(same.is_empty());
+        assert_eq!(added, [("anna".to_owned(), "anna 2".to_owned())]);
+        lib::rename(dir, "Anna", "Renamed").unwrap();
+        assert_eq!(std::fs::read(dir.join("anna 2.wav")).unwrap(), b"audio");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn undeletable_audio_keeps_its_transcript_and_card() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let audio = dir.join("A.wav");
+        std::fs::write(&audio, b"audio").unwrap();
+        std::fs::write(dir.join("0Earlier.wav"), b"earlier").unwrap();
+        std::fs::write(dir.join("A.json"), b"{}").unwrap();
+        std::fs::write(dir.join("A.txt"), b"text").unwrap();
+        let reader = std::fs::File::options().read(true).share_mode(1).open(&audio).unwrap();
+        assert!(lib::delete(dir, "A").is_err());
+        assert!(lib::delete_many(dir, ["0Earlier", "A"]).is_err());
+        assert_eq!(std::fs::read(dir.join("0Earlier.wav")).unwrap(), b"earlier");
+        assert_eq!(std::fs::read(dir.join("A.json")).unwrap(), b"{}");
+        assert_eq!(std::fs::read(dir.join("A.txt")).unwrap(), b"text");
+        drop(reader);
+        lib::delete(dir, "A").unwrap();
+    }
+
+    #[test]
+    fn microphone_card_survives_an_unrelated_archive_publication() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let batch = lib::lock(dir, lib::ARCHIVE_LOCK).unwrap();
+        wavio::write_mono_f32(&dir.join("Mic.wav"), &[0.25; 800], 8000).unwrap();
+        let card = lib::VoiceCard { source: "mic".into(), consent: "own".into(), ..Default::default() };
+        std::thread::scope(|scope| {
+            let (start, started) = std::sync::mpsc::channel();
+            let (send, result) = std::sync::mpsc::channel();
+            let expected = &card;
+            scope.spawn(move || {
+                start.send(()).unwrap();
+                send.send(crate::voices::write_card(dir, "Mic", expected)).unwrap();
+            });
+            started.recv().unwrap();
+            assert_eq!(result.recv_timeout(std::time::Duration::from_millis(50)), Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+            drop(batch);
+            result.recv().unwrap().unwrap();
+        });
+        assert_eq!(lib::read_card(dir, "Mic").unwrap(), card);
+    }
+
+    #[test]
+    fn reused_reference_must_have_unambiguous_local_sidecars() {
+        for dotted in ["A.mp3", "a.Mp3", "A.words"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            std::fs::write(dir.join("A.wav"), b"audio").unwrap();
+            std::fs::write(dir.join(format!("{dotted}.wav")), b"other").unwrap();
+            std::fs::write(dir.join("A.mp3.txt"), b"spoken").unwrap();
+            let mut zip = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+            for (name, bytes) in [("A.wav", "audio"), ("A.txt", "spoken"), ("New.wav", "new")] {
+                zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+                zip.write_all(bytes.as_bytes()).unwrap();
+            }
+            let error = import_zip_mapped_reader(dir, zip.finish().unwrap()).unwrap_err();
+            assert!(error.contains("ambiguous voice sidecar"), "{error}");
+            assert!(!dir.join("New.wav").exists());
+            assert_eq!(std::fs::read(dir.join("A.mp3.txt")).unwrap(), b"spoken");
+        }
+    }
+
+    #[test]
+    fn deleting_parents_detaches_all_variants_or_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        for (parent, variant) in [("A", "C"), ("B", "D")] {
+            std::fs::write(dir.join(format!("{parent}.wav")), b"audio").unwrap();
+            std::fs::write(dir.join(format!("{variant}.wav")), b"other").unwrap();
+            lib::write_card(dir, variant, &lib::VoiceCard {
+                variant_of: parent.into(), variant: "soft".into(), favorite: true, ..Default::default()
+            }).unwrap();
+        }
+        let unchanged = || {
+            for (parent, variant) in [("A", "C"), ("B", "D")] {
+                assert_eq!(std::fs::read(dir.join(format!("{parent}.wav"))).unwrap(), b"audio");
+                assert_eq!(lib::read_card(dir, variant).unwrap().variant_of, parent);
+            }
+        };
+        let busy = lib::lock(dir, "D").unwrap();
+        assert_eq!(lib::delete_many(dir, ["A", "B"]).unwrap_err(), lib::CHANGED);
+        drop(busy);
+        unchanged();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let reader = std::fs::File::options().read(true).share_mode(1).open(dir.join("D.json")).unwrap();
+            assert!(lib::delete_many(dir, ["A", "B"]).is_err());
+            drop(reader);
+            unchanged();
+        }
+        lib::delete_many(dir, ["A", "B"]).unwrap();
+        for name in ["C", "D"] {
+            let card = lib::read_card(dir, name).unwrap();
+            assert!(card.favorite && card.variant_of.is_empty() && card.variant.is_empty());
+        }
+    }
+
+    #[test]
+    fn deletion_requires_a_readable_stable_card_for_every_survivor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        for name in ["A", "B", "C"] {
+            std::fs::write(dir.join(format!("{name}.wav")), b"audio").unwrap();
+        }
+        let card = dir.join("C.json");
+        std::fs::write(&card, b"{").unwrap();
+        assert!(lib::delete_many(dir, ["A", "B"]).is_err());
+        assert!(lib::rename(dir, "A", "New").is_err());
+        assert!(!dir.join("New.wav").exists());
+        let edit = lib::lock(dir, "C").unwrap();
+        std::fs::remove_file(&card).unwrap();
+        assert_eq!(lib::delete_many(dir, ["A", "B"]).unwrap_err(), lib::CHANGED);
+        drop(edit);
+        for name in ["A", "B"] {
+            assert!(dir.join(format!("{name}.wav")).is_file());
+        }
+    }
+
+    #[test]
+    fn loose_export_is_read_only_and_refuses_a_first_import_during_the_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("A.wav"), b"original").unwrap();
+        export_zip(dir, &["A".into()]).unwrap();
+        assert!(!dir.join(lib::WORK).exists());
+        let result = with_export_bundle(dir, "A", || {
+            let audio = std::fs::read(dir.join("A.wav")).unwrap();
+            let _route = lib::namespace_access(dir)?;
+            lib::delete(dir, "A")?;
+            drop(_route);
+            let _batch = lib::lock(dir, lib::ARCHIVE_LOCK)?;
+            let files = [Ok(("wav", &b"replacement"[..], 11)), Ok(("txt", &b"new"[..], 3))];
+            let prepared = lib::prepare_import(dir, "A", files.into_iter())?;
+            let mut text = None;
+            let failed: Result<(), String> = lib::commit_imports(dir, vec![prepared], |_| {
+                text = lib::read_transcript(dir, "A");
+                Err("save failed".into())
+            });
+            assert_eq!(failed.unwrap_err(), "save failed");
+            assert_eq!(text.as_deref(), Some("new"));
+            Ok((audio, text))
+        });
+        assert_eq!(result.unwrap_err(), lib::CHANGED);
+        assert!(!dir.join("A.wav").exists());
+    }
+
+    #[test]
+    fn export_and_name_recycling_require_compatible_bundle_locks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("A.wav"), b"audio").unwrap();
+        let writer = lib::lock(dir, "A").unwrap();
+        assert_eq!(export_zip(dir, &["A".into()]).unwrap_err(), lib::CHANGED);
+        drop(writer);
+        let _reader = lib::read_lock(dir, "A").unwrap();
+        export_zip(dir, &["A".into()]).unwrap();
+        assert_eq!(lib::delete(dir, "A").unwrap_err(), lib::CHANGED);
+    }
+
+    #[test]
+    fn project_observers_wait_for_the_entire_collection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut zip = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+        for file in ["A.wav", "B.wav"] {
+            zip.start_file(file, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(b"audio").unwrap();
+        }
+        let reader = zip.finish().unwrap();
+        std::thread::scope(|scope| {
+            let (send, receive) = std::sync::mpsc::channel();
+            let gate = import_zip_with(dir, reader, |_, _| {
+                let gate = lib::project_publication(dir)?;
+                scope.spawn(move || send.send(listing(dir)).unwrap());
+                assert_eq!(receive.recv_timeout(std::time::Duration::from_millis(50)), Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+                Ok(gate)
+            }).unwrap();
+            drop(gate);
+            let payload = receive.recv().unwrap();
+            assert_eq!(payload["broken"], json!([]));
+            assert_eq!(payload["voices"].as_array().unwrap().len(), 2);
+        });
+    }
+
+    #[test]
+    fn deletion_preflights_every_requested_voice_before_removal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        for name in ["A", "B"] {
+            std::fs::write(dir.join(format!("{name}.wav")), b"audio").unwrap();
+            lib::write_transcript(dir, name, "original").unwrap();
+        }
+        let reader = lib::lock(dir, "B").unwrap();
+        for names in [["A", "B"], ["B", "A"]] {
+            assert_eq!(lib::delete_many(dir, names).unwrap_err(), lib::CHANGED);
+        }
+        drop(reader);
+        assert!(lib::delete_many(dir, ["A", "missing"]).is_err());
+        for name in ["A", "B"] {
+            assert_eq!(std::fs::read(dir.join(format!("{name}.wav"))).unwrap(), b"audio");
+            assert_eq!(lib::read_transcript(dir, name).as_deref(), Some("original"));
+        }
+        lib::delete_many(dir, ["B", "A", "B"]).unwrap();
+        for name in ["A", "B"] {
+            assert!(lib::audio_path(dir, name).is_none());
+            assert!(lib::read_transcript(dir, name).is_none());
+        }
+    }
+
+    #[test]
+    fn original_sidecar_ownership_precedes_sanitization() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        for (base, dotted, sidecar) in [
+            ("A.wav", "A.mp3.wav", "A.mp3.txt"),
+            ("Straẞe.wav", "STRASSE.MP3.wav", "STRASSE.MP3.txt"),
+            ("A.wav", "a.Words.wav", "a.Words.json"),
+        ] {
+            let mut zip = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+            for entry in [base, dotted, sidecar] {
+                zip.start_file(entry, zip::write::SimpleFileOptions::default()).unwrap();
+                zip.write_all(b"{}").unwrap();
+            }
+            let error = import_zip_mapped_reader(dir, zip.finish().unwrap()).unwrap_err();
+            assert!(error.contains("ambiguous voice sidecar"), "{error}");
+            assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
+        }
+        let mut zip = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+        for entry in ["A.wav", "A.mp3.txt", "B.mp3.wav", "B.mp3.txt"] {
+            zip.start_file(entry, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(b"reference").unwrap();
+        }
+        import_zip_mapped_reader(dir, zip.finish().unwrap()).unwrap();
+        for name in ["A", "Bmp3"] {
+            assert_eq!(lib::read_transcript(dir, name).as_deref(), Some("reference"));
+        }
+    }
+
+    #[test]
+    fn failed_batch_never_exports_or_selects_new_voices() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("Local.wav"), b"local").unwrap();
+        let mut zip = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+        for file in ["A.wav", "A.txt", "A.jpg"] {
+            zip.start_file(file, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(b"provisional").unwrap();
+        }
+        let result: Result<(), String> = import_zip_with(dir, zip.finish().unwrap(), |_, _| {
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    assert_eq!(lib::default_voice(dir, "auto", true).as_deref(), Some("Local"));
+                    assert_eq!(lib::list(dir).0.len(), 1);
+                    assert_eq!(listing(dir)["voices"][0]["name"], "Local");
+                    assert_eq!(export_zip(dir, &["A".into()]).unwrap_err(), lib::CHANGED);
+                    assert!(export_zip(dir, &["Local".into()]).is_ok());
+                    assert!(crate::voices::audio_path(dir, "A").is_none());
+                    assert!(crate::voices::read_transcript(dir, "A").is_none());
+                });
+            });
+            Err("project failed".into())
+        });
+        assert_eq!(result.unwrap_err(), "project failed");
+        assert_eq!(lib::default_voice(dir, "auto", true).as_deref(), Some("Local"));
+        for file in ["A.wav", "A.txt", "A.jpg"] {
+            assert!(!dir.join(file).exists());
+        }
+    }
+
+    #[test]
+    fn direct_writers_and_publication_exclude_each_other() {
+        use crate::voices::record;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let path = dir.join("A.wav");
+        let reservation = record::reserve(&path).unwrap();
+        assert_eq!(lib::lock(dir, lib::ARCHIVE_LOCK).unwrap_err(), lib::CHANGED);
+        drop(reservation);
+        let batch = lib::lock(dir, lib::ARCHIVE_LOCK).unwrap();
+        assert_eq!(record::reserve(&path).unwrap_err(), lib::CHANGED);
+        assert_eq!(record::download_pack(dir, &|_| panic!("started download")).unwrap_err(), lib::CHANGED);
+        std::fs::write(&path, b"published").unwrap();
+        drop(batch);
+        assert_eq!(record::reserve(&path).unwrap_err(), lib::CHANGED);
+        assert_eq!(std::fs::read(path).unwrap(), b"published");
+        std::fs::write(dir.join(".work/Arabic_Female.pending"), b"1").unwrap();
+        assert_eq!(record::download_pack(dir, &|_| panic!("started download")).unwrap_err(), lib::CHANGED);
+        assert!(!dir.join("Arabic_Female.wav").exists());
+    }
+
+    #[test]
+    fn assigning_a_variant_requires_a_stable_parent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        for name in ["A", "B"] {
+            std::fs::write(dir.join(format!("{name}.wav")), b"audio").unwrap();
+        }
+        let revision = lib::voice_revision(dir, "B").unwrap();
+        let assign = || lib::patch_card(dir, "B", &revision, &json!({"variant_of":"A", "variant":"soft"}));
+        let deleting = lib::lock(dir, "A").unwrap();
+        assert_eq!(assign().unwrap_err(), lib::CHANGED);
+        drop(deleting);
+        assign().unwrap();
+        lib::delete(dir, "A").unwrap();
+        assert!(lib::read_card(dir, "B").unwrap().variant_of.is_empty());
+    }
+
+    #[test]
+    fn namespace_changes_cannot_move_or_delete_provisional_voices() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut zip = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+        zip.start_file("A.wav", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(b"audio").unwrap();
+        let result: Result<(), String> = import_zip_with(dir, zip.finish().unwrap(), |_, _| {
+            assert_eq!(lib::namespace_access(dir).unwrap_err(), lib::CHANGED);
+            assert!(lib::list(dir).0.is_empty());
+            assert_eq!(lib::default_voice(dir, "auto", false), None);
+            assert_eq!(export_zip(dir, &["A".into()]).unwrap_err(), lib::CHANGED);
+            assert!(crate::voices::audio_path(dir, "A").is_none());
+            let p = VoicePaths { repo_root: dir.into(), models_root: dir.into(), voices_dir: dir.into() };
+            let progress = |_: Value| -> () { panic!("unpublished job") };
+            assert_eq!(crate::voices::transcribe_in(&p, "A", "", &progress).unwrap_err(), lib::CHANGED);
+            assert_eq!(crate::voices::ensure_words(&p, "A", 1.0).unwrap_err(), lib::CHANGED);
+            assert_eq!(voice_jobs::clean_expected(&p, "A", None, &progress).unwrap_err(), lib::CHANGED);
+            assert_eq!(voice_jobs::denoise_expected(&p, "A", None, None, &progress).unwrap_err(), lib::CHANGED);
+            assert_eq!(crate::voices::record::reserve(&dir.join("B.wav")).unwrap_err(), lib::CHANGED);
+            assert_eq!(lib::rename(dir, "A", "B").unwrap_err(), lib::CHANGED);
+            assert_eq!(lib::delete(dir, "A").unwrap_err(), lib::CHANGED);
+            Err("save failed".into())
+        });
+        assert_eq!(result.unwrap_err(), "save failed");
+        assert!(!dir.join("A.wav").exists() && !dir.join("B.wav").exists());
+        {
+            // An edit prepared before the batch must still fail at commit,
+            // even when the new audio has the same revision.
+            std::fs::write(dir.join("A.wav"), b"audio").unwrap();
+            let snapshot = lib::Snapshot::capture(dir, "A", None).unwrap();
+            std::fs::remove_file(dir.join("A.wav")).unwrap();
+            let _batch = lib::lock(dir, lib::ARCHIVE_LOCK).unwrap();
+            let files = [Ok(("wav", &b"audio"[..], 5))];
+            let prepared = lib::prepare_import(dir, "A", files.into_iter()).unwrap();
+            let result: Result<(), String> = lib::commit_imports(dir, vec![prepared], |_| {
+                // Individual commit has released A, but final pinning hasn't started.
+                drop(lib::lock(dir, "A").unwrap());
+                assert_eq!(lib::default_voice(dir, "auto", true), None);
+                assert_eq!(export_zip(dir, &["A".into()]).unwrap_err(), lib::CHANGED);
+                assert_eq!(sample_source(dir, "A", false).unwrap_err().status(), StatusCode::CONFLICT);
+                let revision = lib::installed_revision(dir, "A")?;
+                assert_eq!(lib::voice_revision(dir, "A").unwrap_err(), lib::CHANGED);
+                assert_eq!(voice_jobs::transcribe_with(dir, "A", None, |_| panic!("provisional recognition")).unwrap_err(), lib::CHANGED);
+                assert_eq!(lib::patch_card(dir, "A", &revision, &json!({"favorite":true})).unwrap_err(), lib::CHANGED);
+                assert_eq!(lib::save_transcript(dir, "A", &revision, "edit", None, false).unwrap_err(), lib::CHANGED);
+                assert_eq!(lib::commit_words(dir, "A", &revision, &[]).unwrap_err(), lib::CHANGED);
+                assert_eq!(lib::write_transcript(dir, "A", "edit").unwrap_err(), lib::CHANGED);
+                assert_eq!(lib::set_photo(dir, "A", b"photo", "png").unwrap_err(), lib::CHANGED);
+                assert!(matches!(lib::Snapshot::capture(dir, "A", Some(&revision)), Err(e) if e == lib::CHANGED));
+                let input = snapshot.audio.clone();
+                let edit = snapshot.replace_audio("A", &input, true, |_, dst| {
+                    std::fs::write(dst, b"edited").map_err(|e| e.to_string())
+                }, |_| unreachable!());
+                assert_eq!(edit.unwrap_err(), lib::CHANGED);
+                assert_eq!(lib::installed_revision(dir, "A")?, revision);
+                assert_eq!(lib::rename(dir, "A", "B").unwrap_err(), lib::CHANGED);
+                assert_eq!(lib::delete(dir, "A").unwrap_err(), lib::CHANGED);
+                Err("later commit failed".into())
+            });
+            assert_eq!(result.unwrap_err(), "later commit failed");
+            assert!(!dir.join("A.wav").exists() && !dir.join("B.wav").exists());
+        }
+        std::fs::write(dir.join("A.wav"), b"local").unwrap();
+        let _route = lib::namespace_access(dir).unwrap();
+        assert_eq!(lib::lock(dir, lib::ARCHIVE_LOCK).unwrap_err(), lib::CHANGED);
+        lib::rename(dir, "A", "B").unwrap();
+        lib::delete(dir, "B").unwrap();
+    }
+
+    #[test]
+    fn listening_holds_the_namespace_until_the_last_sidecar() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let batch = lib::lock(dir, lib::ARCHIVE_LOCK).unwrap();
+        let blocked = crate::voices::import_audio(dir, "A", &dir.join("unused"), Default::default());
+        assert!(matches!(blocked, Err(e) if e == lib::CHANGED));
+        drop(batch);
+        let voice = crate::voices::ImportedVoice { name: "A".into(), _namespace: lib::namespace_access(dir).unwrap() };
+        std::fs::write(dir.join("A.wav"), b"audio").unwrap();
+        crate::voices::write_transcript(dir, &voice, "spoken").unwrap();
+        assert_eq!(lib::lock(dir, lib::ARCHIVE_LOCK).unwrap_err(), lib::CHANGED);
+        crate::voices::write_words(dir, &voice, &[]).unwrap();
+        assert_eq!(json!({"voice":voice}), json!({"voice":"A"}));
+        drop(voice);
+        let _batch = lib::lock(dir, lib::ARCHIVE_LOCK).unwrap();
+        assert_eq!(lib::read_transcript(dir, "A").as_deref(), Some("spoken"));
+        assert!(lib::read_words(dir, "A").unwrap().is_empty());
+    }
+
+    #[test]
+    fn pinned_reuse_keeps_the_committed_collection_readable_on_success_and_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        for name in ["Existing", "Unrelated"] {
+            std::fs::write(dir.join(format!("{name}.wav")), b"audio").unwrap();
+        }
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for name in ["Existing.wav", "Added.wav"] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(b"audio").unwrap();
+        }
+        let bytes = zip.finish().unwrap().into_inner();
+        let full = listing(&dir);
+        let brief = list_payload(&dir, true);
+        for save in [false, true] {
+            let result = import_zip_with(&dir, std::io::Cursor::new(&bytes), |_, same| {
+                assert_eq!(same, ["Existing"]);
+                assert_eq!(listing(&dir), full);
+                assert_eq!(list_payload(&dir, true), brief);
+                assert_eq!(lib::default_voice(&dir, "auto", false).as_deref(), Some("Existing"));
+                for name in ["Existing", "Unrelated"] {
+                    assert!(sample_source(&dir, name, false).is_ok());
+                    assert!(export_zip(&dir, &[name.into()]).is_ok());
+                }
+                assert_eq!(sample_source(&dir, "Added", false).unwrap_err().status(), StatusCode::CONFLICT);
+                if save { Ok(()) } else { Err("save failed".into()) }
+            });
+            assert_eq!(result.is_ok(), save);
+            assert_eq!(lib::Snapshot::capture(&dir, "Added", None).is_ok(), save);
+            assert_eq!(listing(&dir)["voices"].as_array().unwrap().len(), if save { 3 } else { 2 });
+        }
+    }
+
+    #[test]
+    fn publication_pins_reused_and_new_voices_and_refuses_changed_revisions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("A.wav"), b"audio").unwrap();
+        let mut zip = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+        for name in ["A.wav", "B.wav"] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(b"audio").unwrap();
+        }
+        let revisions = import_zip_with(dir, zip.finish().unwrap(), |added, same| {
+            assert_eq!(same, ["A"]);
+            assert_eq!(added, [("B".into(), "B".into())]);
+            let (voices, broken) = lib::list(dir);
+            assert!(broken.is_empty());
+            assert_eq!(voices.len(), 1);
+            assert_eq!(voices[0].name, "A");
+            assert_eq!(lib::default_voice(dir, "auto", false).as_deref(), Some("A"));
+            assert_eq!(export_zip(dir, &["A".into(), "B".into()]).unwrap_err(), lib::CHANGED);
+            assert!(export_zip(dir, &["A".into()]).is_ok());
+            let mut revisions = std::collections::BTreeMap::new();
+            for name in ["A", "B"] {
+                assert_eq!(lib::lock(dir, name).unwrap_err(), lib::CHANGED);
+                revisions.insert(name.to_owned(), lib::installed_revision(dir, name)?);
+            }
+            Ok(revisions)
+        }).unwrap();
+        for name in ["A", "B"] {
+            let path = dir.join(format!("{name}.wav"));
+            std::fs::write(&path, b"other").unwrap();
+            let result: Result<(), String> = with_voice_revisions(dir, revisions.clone(), || panic!("stale publication"));
+            assert_eq!(result.unwrap_err(), lib::CHANGED);
+            std::fs::write(path, b"audio").unwrap();
+        }
+        let revision = lib::voice_revision(dir, "B").unwrap();
+        assert_eq!(lib::list(dir).0.len(), 2);
+        assert!(export_zip(dir, &["B".into()]).is_ok());
+        assert!(lib::default_voice(dir, "auto", false).is_some());
+        lib::save_transcript(dir, "B", &revision, "after publication", None, false).unwrap();
+        assert_eq!(lib::read_transcript(dir, "B").as_deref(), Some("after publication"));
+    }
+
+    #[test]
+    fn standalone_import_lists_parent_and_variant_together() {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (file, data) in [
+            ("A.wav", "variant"),
+            ("A.json", r#"{"variant_of":"Z","variant":"soft"}"#),
+            ("Z.wav", "parent"),
+        ] {
+            zip.start_file(file, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(data.as_bytes()).unwrap();
+        }
+        let bytes = zip.finish().unwrap().into_inner();
+        for initialized in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path();
+            if initialized {
+                let _namespace = lib::namespace_access(dir).unwrap();
+                drop(lib::project_publication(dir).unwrap());
+            }
+            std::thread::scope(|scope| {
+                let writer = scope.spawn(|| import_zip(dir, &bytes));
+                while !writer.is_finished() {
+                    let (voices, broken) = lib::list(dir);
+                    assert!(broken.is_empty());
+                    assert!(matches!(voices.len(), 0 | 2));
+                    std::thread::yield_now();
+                }
+                assert_eq!(writer.join().unwrap().unwrap().0, ["A", "Z"]);
+            });
+            assert_eq!(lib::list(dir).0.len(), 2);
+        }
+    }
+
+    #[test]
+    fn interrupted_batch_is_hidden_after_all_file_locks_are_released() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let imports = ["A", "B"].into_iter().map(|name| {
+            lib::prepare_import(dir, name, std::iter::once(Ok(("wav", &b"audio"[..], 5)))).unwrap()
+        }).collect();
+        let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _: Result<(), String> = lib::commit_imports(dir, imports, |_| panic!("interrupted before save"));
+        }));
+        assert!(interrupted.is_err());
+        let (visible, broken) = lib::list(dir);
+        assert!(visible.is_empty() && broken.is_empty());
+        lib::recover_publication(dir).unwrap();
+        assert!(!dir.join(".work/.publishing").exists());
+        for name in ["A", "B"] {
+            assert!(lib::audio_path(dir, name).is_some());
+            assert_eq!(lib::published(dir, name).unwrap_err(), lib::CHANGED);
+        }
+        assert!(lib::list(dir).0.is_empty());
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file("A.wav", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(b"retry").unwrap();
+        assert_eq!(import_zip(dir, &zip.finish().unwrap().into_inner()).unwrap().0, ["A 2"]);
+        assert_eq!(std::fs::read(dir.join("A.wav")).unwrap(), b"audio");
+        assert_eq!(lib::list(dir).0[0].name, "A 2");
+        assert_eq!(lib::published(dir, "A").unwrap_err(), lib::CHANGED);
+    }
+
+    #[tokio::test]
+    async fn missing_photos_do_not_create_locks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("voices");
+        for name in ["", "unknown"] {
+            let response = photo_response(&dir, name, Request::new(Body::empty())).await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        }
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn recovery_only_reserves_surviving_bundles() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let journal = dir.join(".work/.publishing");
+        std::fs::create_dir_all(&journal).unwrap();
+        for name in ["Removed", "Orphan"] {
+            std::fs::write(journal.join(format!("{name}.pending")), b"").unwrap();
+            std::fs::write(dir.join(format!(".work/{name}.pending")), b"").unwrap();
+        }
+        std::fs::write(dir.join("Orphan.txt"), b"owned").unwrap();
+        lib::recover_publication(dir).unwrap();
+        assert_eq!(lib::free_name(dir, "Removed"), "Removed");
+        assert_eq!(lib::published(dir, "Orphan").unwrap_err(), lib::CHANGED);
+        assert_eq!(std::fs::read(dir.join("Orphan.txt")).unwrap(), b"owned");
+    }
+
+    #[test]
+    fn prepared_document_is_not_a_commit_until_rename() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let stage = tempfile::tempdir_in(dir).unwrap();
+        let source = stage.path().join("prepared-document");
+        std::fs::write(&source, b"{}").unwrap();
+        let import = lib::prepare_import(dir, "A", std::iter::once(Ok(("wav", &b"audio"[..], 5)))).unwrap();
+        let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _: Result<(), String> = lib::commit_imports(dir, vec![import], |_| {
+                let _gate = lib::project_publication(dir)?;
+                crate::voices::bind_project(dir, &source)?;
+                panic!("interrupted before document rename")
+            });
+        }));
+        assert!(interrupted.is_err());
+        assert!(dir.join(".work/.publishing/prepared").is_file());
+        assert_eq!(lib::published(dir, "A").unwrap_err(), lib::CHANGED);
+        lib::recover_publication(dir).unwrap();
+        assert_eq!(lib::published(dir, "A").unwrap_err(), lib::CHANGED);
+    }
+
+    #[test]
+    fn failed_document_rename_cannot_be_recovered_as_a_commit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let journal = dir.join(".work/.publishing");
+        std::fs::create_dir_all(&journal).unwrap();
+        std::fs::write(journal.join("A.pending"), b"").unwrap();
+        std::fs::write(dir.join("A.wav"), b"audio").unwrap();
+        let document = tempfile::NamedTempFile::new_in(dir).unwrap();
+        let source = document.path().to_owned();
+        assert!(lib::publish_document(dir, document, &dir.join("absent/project.json")).is_err());
+        assert!(!source.exists());
+        assert!(!journal.join("prepared").exists());
+        assert_eq!(lib::published(dir, "A").unwrap_err(), lib::CHANGED);
+        lib::recover_publication(dir).unwrap();
+        assert_eq!(lib::published(dir, "A").unwrap_err(), lib::CHANGED);
+    }
+
+    #[test]
+    fn recovered_publication_outlives_its_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let root = dir.join("book");
+        std::fs::create_dir(&root).unwrap();
+        let stage = tempfile::tempdir_in(dir).unwrap();
+        std::fs::write(stage.path().join("project.json"), b"{}").unwrap();
+        let import = lib::prepare_import(dir, "A", std::iter::once(Ok(("wav", &b"audio"[..], 5)))).unwrap();
+        let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _: Result<(), String> = lib::commit_imports(dir, vec![import], |_| {
+                let _gate = lib::project_publication(dir)?;
+                crate::voices::bind_project(dir, &stage.path().join("project.json"))?;
+                std::fs::rename(stage.path().join("project.json"), root.join("project.json")).unwrap();
+                panic!("interrupted after save")
+            });
+        }));
+        assert!(interrupted.is_err());
+        std::fs::remove_file(root.join("project.json")).unwrap();
+        drop(stage);
+        assert_eq!(lib::list(dir).0.len(), 1);
+        assert!(dir.join(".work/.publishing/committed").is_file());
+        assert_eq!(lib::list(dir).0.len(), 1);
+        lib::recover_publication(dir).unwrap();
+        assert_eq!(lib::list(dir).0.len(), 1);
+    }
+
+    #[test]
+    fn completed_edit_waits_for_dependency_scan_before_rechecking_revision() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("Local.wav"), b"audio").unwrap();
+        let revision = lib::voice_revision(dir, "Local").unwrap();
+        let scan = lib::lock(dir, lib::BUNDLE_MOVES).unwrap();
+        std::thread::scope(|scope| {
+            let (send, done) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                send.send(lib::commit_transcript(dir, "Local", &revision, "finished", None, false)).unwrap();
+            });
+            let waiting = done.recv_timeout(std::time::Duration::from_millis(100));
+            drop(scan);
+            assert!(matches!(waiting, Err(std::sync::mpsc::RecvTimeoutError::Timeout)));
+            done.recv().unwrap().unwrap();
+        });
+        assert_eq!(lib::read_transcript(dir, "Local").unwrap(), "finished");
+    }
+
+    #[test]
+    fn unrelated_edits_commit_while_archive_references_are_pinned() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        for name in ["Local", "Pinned"] {
+            std::fs::write(dir.join(format!("{name}.wav")), b"audio").unwrap();
+        }
+        let local = lib::voice_revision(dir, "Local").unwrap();
+        let pinned = lib::voice_revision(dir, "Pinned").unwrap();
+        let _archive = lib::lock(dir, lib::ARCHIVE_LOCK).unwrap();
+        let revisions = std::collections::BTreeMap::from([("Pinned".into(), pinned.clone())]);
+        with_voice_revisions(dir, revisions, || {
+            assert_eq!(lib::commit_transcript(dir, "Pinned", &pinned, "blocked", None, false).unwrap_err(), lib::CHANGED);
+            lib::commit_transcript(dir, "Local", &local, "finished", None, false)?;
+            let revision = lib::voice_revision(dir, "Local")?;
+            lib::patch_card(dir, "Local", &revision, &json!({"favorite":true}))?;
+            Ok(())
+        }).unwrap();
+        assert_eq!(lib::read_transcript(dir, "Local").as_deref(), Some("finished"));
+        assert!(lib::read_card(dir, "Local").unwrap().favorite);
+        assert_eq!(lib::voice_revision(dir, "Pinned").unwrap(), pinned);
+        assert!(!dir.join(".work/.revision-pins").exists());
+    }
+
+    #[test]
+    fn surviving_committed_journal_does_not_hide_variant_dependencies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        for name in ["Parent", "Child"] {
+            std::fs::write(dir.join(format!("{name}.wav")), b"audio").unwrap();
+        }
+        lib::write_card(dir, "Child", &lib::VoiceCard {
+            variant_of: "Parent".into(), variant: "soft".into(), ..Default::default()
+        }).unwrap();
+        let journal = dir.join(".work/.publishing");
+        std::fs::create_dir_all(&journal).unwrap();
+        std::fs::write(dir.join(".work/Child.pending"), []).unwrap();
+        std::fs::write(journal.join("Child.pending"), []).unwrap();
+        std::fs::write(journal.join("committed"), b"done").unwrap();
+        lib::delete(dir, "Parent").unwrap();
+        assert!(lib::read_card(dir, "Child").unwrap().variant_of.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn archive_staging_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let stage = crate::voices::checked_zip::private_stage(None).unwrap();
+        assert_eq!(stage.path().metadata().unwrap().permissions().mode() & 0o077, 0);
+    }
+
+    #[test]
+    fn lookup_distinguishes_busy_from_missing_and_uppercase_audio_is_accounted_for() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        assert!(crate::voices::lookup_audio(dir, "A").unwrap().is_none());
+        std::fs::write(dir.join("A.wav"), b"audio").unwrap();
+        let guard = lib::lock(dir, "A").unwrap();
+        assert_eq!(crate::voices::lookup_audio(dir, "A").unwrap_err(), lib::CHANGED);
+        assert_eq!(crate::voices::checked_voice_reads(|| Ok(crate::voices::audio_path(dir, "A"))).unwrap_err(), lib::CHANGED);
+        drop(guard);
+        assert!(crate::voices::lookup_audio(dir, "A").unwrap().is_some());
+        std::fs::write(dir.join("Reader.WAV"), b"audio").unwrap();
+        let (voices, broken) = lib::list(dir);
+        assert!(voices.iter().any(|v| v.name == "Reader") || broken.iter().any(|(n, _)| n == "Reader"));
+    }
+
+    #[test]
+    fn marker_failures_abort_before_publication_and_release_unused_names() {
+        for fail_at in [1, 2, 3, 4] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            let imports = ["A", "B"].into_iter().map(|name| {
+                lib::prepare_import(dir, name, std::iter::once(Ok(("wav", &b"audio"[..], 5)))).unwrap()
+            }).collect();
+            let mut step = 0;
+            let result: Result<(), String> = lib::commit_with_markers(dir, imports, |_| panic!("published"), |file, pending| {
+                step += 1;
+                file.set_len(u64::from(pending))?;
+                if step == fail_at {
+                    return Err(std::io::Error::other("marker sync failed"));
+                }
+                Ok(())
+            });
+            assert!(result.unwrap_err().contains("marker sync failed"));
+            for name in ["A", "B"] {
+                assert!(lib::audio_path(dir, name).is_none());
+                assert!(lib::published(dir, name).is_ok());
+                assert_eq!(lib::free_name(dir, name), name);
+            }
+        }
+    }
+
+    #[test]
+    fn an_unmarked_read_cannot_return_a_rolled_back_replacement() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("A.wav"), b"original").unwrap();
+        drop(lib::namespace_access(dir).unwrap());
+        drop(lib::project_publication(dir).unwrap());
+        let result = lib::read_published(dir, "A", || {
+            lib::delete(dir, "A")?;
+            let files = [Ok(("wav", &b"audio"[..], 5)), Ok(("txt", &b"private"[..], 7))];
+            let import = lib::prepare_import(dir, "A", files.into_iter())?;
+            let mut observed = None;
+            let failed: Result<(), String> = lib::commit_imports(dir, vec![import], |_| {
+                observed = lib::read_transcript(dir, "A");
+                Err("save failed".into())
+            });
+            assert_eq!(failed.unwrap_err(), "save failed");
+            assert_eq!(observed.as_deref(), Some("private"));
+            Ok(observed)
+        });
+        assert_eq!(result.unwrap_err(), lib::CHANGED);
+        assert!(lib::list(dir).0.is_empty());
+    }
+
+    #[test]
+    fn audio_lookup_pins_the_name_until_the_consumer_finishes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("Local.wav"), b"original").unwrap();
+        let audio = crate::voices::audio_path(dir, "Local").unwrap();
+        assert_eq!(lib::delete(dir, "Local").unwrap_err(), lib::CHANGED);
+        assert_eq!(std::fs::read(&audio).unwrap(), b"original");
+        drop(audio);
+        lib::delete(dir, "Local").unwrap();
+        std::fs::write(dir.join(".work/Local.pending"), [1]).unwrap();
+        assert_eq!(lib::free_name(dir, "Local"), "Local 2");
+    }
+
+    #[test]
+    fn failed_undo_quarantines_only_the_unrecovered_bundle() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("Local.wav"), b"local").unwrap();
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for file in ["A.wav", "B.wav", "A.jpg"] {
+            zip.start_file(file, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(b"audio").unwrap();
+        }
+        let bytes = zip.finish().unwrap().into_inner();
+        let result: Result<(), String> = import_zip_with(dir, std::io::Cursor::new(&bytes), |_, _| {
+            // A changed installed file prevents destructive undo on every platform.
+            std::fs::write(dir.join("A.wav"), b"changed").unwrap();
+            Err("save failed".into())
+        });
+        let error = result.unwrap_err();
+        assert!(error.contains("save failed; rollback A:"), "{error}");
+        assert!(!dir.join("B.wav").exists());
+        assert_eq!(std::fs::read(dir.join("A.wav")).unwrap(), b"changed");
+        assert_eq!(lib::published(dir, "A").unwrap_err(), lib::CHANGED);
+        assert!(crate::voices::audio_path(dir, "A").is_none());
+        assert_eq!(lib::default_voice(dir, "auto", false).as_deref(), Some("Local"));
+        assert_eq!(export_zip(dir, &["A".into()]).unwrap_err(), lib::CHANGED);
+        assert_eq!(crate::voices::prepare_reference(dir, "A", 10.0, 1).unwrap_err(), lib::CHANGED);
+        assert!(!dir.join(".work/refs").exists());
+        assert_eq!(lib::rename(dir, "A", "Other").unwrap_err(), lib::CHANGED);
+        assert_eq!(lib::set_photo(dir, "A", b"new", "jpg").unwrap_err(), lib::CHANGED);
+        assert_eq!(std::fs::read(dir.join("A.jpg")).unwrap(), b"audio");
+        let revision = lib::voice_revision(dir, "Local").unwrap();
+        let patch = json!({"variant_of":"A","variant":"soft"});
+        assert_eq!(lib::patch_card(dir, "Local", &revision, &patch).unwrap_err(), lib::CHANGED);
+        assert_eq!(lib::voice_revision(dir, "Local").unwrap(), revision);
+        // Explicit recovery removes both the orphaned files and quarantine.
+        for path in ["A.wav", "A.jpg", ".work/A.pending"] {
+            std::fs::remove_file(dir.join(path)).unwrap();
+        }
+        assert_eq!(import_zip(dir, &bytes).unwrap().0, ["A", "B"]);
+        assert_eq!(lib::list(dir).0.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn photo_open_pins_a_committed_bundle() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("A.wav"), b"audio").unwrap();
+        std::fs::write(dir.join("A.jpg"), b"photo").unwrap();
+        let request = || Request::builder().uri("/voices/photo?name=A").body(Body::empty()).unwrap();
+        let writer = lib::lock(dir, "A").unwrap();
+        assert_eq!(photo_response(dir, "A", request()).await.status(), StatusCode::CONFLICT);
+        assert_eq!(crate::voices::prepare_reference(dir, "A", 10.0, 1).unwrap_err(), lib::CHANGED);
+        drop(writer);
+        let response = photo_response(dir, "A", request()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        lib::delete(dir, "A").unwrap();
+        std::fs::write(dir.join("A.jpg"), b"replacement").unwrap();
+        assert_eq!(&to_bytes(response.into_body(), 32).await.unwrap()[..], b"photo");
+    }
+
+    #[test]
+    fn rollback_waits_for_a_reader_then_rechecks_ownership() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::thread::scope(|scope| {
+            let (send, reader) = std::sync::mpsc::channel();
+            let (done, result) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                let files = [Ok(("wav", &b"audio"[..], 5))];
+                let prepared = lib::prepare_import(dir, "A", files.into_iter()).unwrap();
+                let outcome: Result<(), String> = lib::commit_imports(dir, vec![prepared], |revisions| {
+                    send.send(lib::lock(dir, "A")?).unwrap();
+                    with_voice_revisions(dir, revisions, || panic!("reader holds A"))
+                });
+                done.send(outcome).unwrap();
+            });
+            let guard = reader.recv().unwrap();
+            assert!(lib::installed_revision(dir, "A").is_ok());
+            assert_eq!(lib::voice_revision(dir, "A").unwrap_err(), lib::CHANGED);
+            assert_eq!(result.recv_timeout(std::time::Duration::from_millis(100)), Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+            drop(guard);
+            assert_eq!(result.recv().unwrap().unwrap_err(), lib::CHANGED);
+        });
+        assert!(!dir.join("A.wav").exists());
+    }
+
+    #[test]
+    fn lower_case_aliases_reserve_originals_sidecars_and_numbered_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("ẞ.wav"), b"local").unwrap();
+        std::fs::create_dir(dir.join(".originals")).unwrap();
+        std::fs::write(dir.join(".originals/ẞ 2.WAV"), b"original").unwrap();
+        std::fs::write(dir.join("ẞ 3.words.json"), b"[]").unwrap();
+        assert_eq!(lib::free_name(dir, "ß"), "ß 4");
+        let mut zip = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+        for name in ["ß.wav", "ẞ 4.wav"] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(b"incoming").unwrap();
+        }
+        let (added, _) = import_zip_mapped_reader(dir, zip.finish().unwrap()).unwrap();
+        assert_eq!(added, [("ß".into(), "ß 5".into()), ("ẞ 4".into(), "ẞ 4".into())]);
+        assert_eq!(std::fs::read(dir.join("ẞ.wav")).unwrap(), b"local");
+    }
+
+    #[test]
+    fn capital_sharp_s_is_occupied_for_import_and_free_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("ẞ.wav"), b"local").unwrap();
+        assert_eq!(lib::free_name(dir, "ẞ"), "ẞ 2");
+        let mut zip = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+        zip.start_file("ẞ.wav", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(b"incoming").unwrap();
+        let (added, _) = import_zip_mapped_reader(dir, zip.finish().unwrap()).unwrap();
+        assert_eq!(added[0].1, "ẞ 2");
+        assert_eq!(std::fs::read(dir.join("ẞ.wav")).unwrap(), b"local");
+    }
+
+    #[test]
+    fn valid_large_voice_metadata_round_trips_and_matches_across_utf8_boundaries() {
+        let src = tempfile::tempdir().unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        let text = format!("{}я{}", "a".repeat(16383), "b".repeat(1 << 20));
+        std::fs::write(src.path().join("A.wav"), b"audio").unwrap();
+        std::fs::write(src.path().join("A.txt"), &text).unwrap();
+        std::fs::write(src.path().join("A.json"), format!(r#"{{"source":"{}"}}"#, "a".repeat(1 << 20))).unwrap();
+        std::fs::write(src.path().join("A.words.json"), format!("[{}]", " ".repeat(8 << 20))).unwrap();
+        let zip = export_zip(src.path(), &["A".into()]).unwrap();
+        assert_eq!(import_zip(dst.path(), &zip).unwrap().0, ["A"]);
+        assert_eq!(std::fs::read_to_string(dst.path().join("A.txt")).unwrap(), text);
+        assert_eq!(import_zip(dst.path(), &zip).unwrap().1, ["A"]);
+    }
+
+    #[test]
+    fn mixed_case_expansion_collides_in_the_archive_and_the_library() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("Straẞe.wav"), b"local").unwrap();
+        assert_eq!(lib::free_name(dir, "STRASSE"), "STRASSE 2");
+        for duplicate in [true, false] {
+            let mut zip = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+            for name in ["STRASSE.wav", if duplicate { "Straẞe.wav" } else { "Straẞe 2.wav" }] {
+                zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+                zip.write_all(b"incoming").unwrap();
+            }
+            let result = import_zip_mapped_reader(dir, zip.finish().unwrap());
+            if duplicate {
+                assert!(result.is_err());
+                assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+            } else {
+                assert_eq!(result.unwrap().0[0].1, "STRASSE 3");
+            }
+        }
+    }
+
+    #[test]
+    fn allocation_reserves_portable_aliases_before_numbering() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("Straße.wav"), b"local").unwrap();
+        let mut zip = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+        for name in ["Straße.wav", "STRASSE 2.wav"] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(b"incoming").unwrap();
+        }
+        let (added, _) = import_zip_mapped_reader(dir, zip.finish().unwrap()).unwrap();
+        assert_eq!(added[0].1, "STRASSE 2");
+        assert_eq!(added[1].1, "Straße 3");
+    }
+
+    #[test]
+    fn compact_card_remains_transferable_at_the_metadata_boundary() {
+        let src = tempfile::tempdir().unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        let card = format!(r#"{{"source":"{}"}}"#, "a".repeat((16 << 20) - 16));
+        std::fs::write(src.path().join("A.wav"), b"audio").unwrap();
+        std::fs::write(src.path().join("A.json"), &card).unwrap();
+        let zip = export_zip(src.path(), &["A".into()]).unwrap();
+        assert_eq!(import_zip(dst.path(), &zip).unwrap().0, ["A"]);
+        assert_eq!(std::fs::read_to_string(dst.path().join("A.json")).unwrap(), card);
+        let exported = export_zip(dst.path(), &["A".into()]).unwrap();
+        assert_eq!(import_zip(src.path(), &exported).unwrap().1, ["A"]);
+    }
+
+    #[test]
+    fn nonblank_sidecars_are_bounded_before_library_or_replay_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        for case in ["txt", "json", "word", "oversized_timings", "count"] {
+            let mut zip = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+            let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            zip.start_file("A.wav", opts).unwrap();
+            zip.write_all(b"audio").unwrap();
+            let ext = if matches!(case, "word" | "count" | "oversized_timings") { "words.json" } else { case };
+            zip.start_file(format!("A.{ext}"), opts).unwrap();
+            match case {
+                "count" | "oversized_timings" => {
+                    let word = r#"{"word":"a","start":0,"end":1}"#;
+                    let chunk = format!("{word},").repeat(1024);
+                    zip.write_all(b"[").unwrap();
+                    let chunks = if case == "count" { 256 } else { 1200 };
+                    for _ in 0..chunks {
+                        zip.write_all(chunk.as_bytes()).unwrap();
+                    }
+                    write!(zip, "{word}]").unwrap();
+                }
+                "word" => write!(zip, r#"[{{"word":"{}","start":0,"end":1}}]"#, "a".repeat(262145)).unwrap(),
+                _ => {
+                    if case == "json" {
+                        zip.write_all(b"{\"source\":\"").unwrap();
+                    }
+                    for _ in 0..1025 {
+                        zip.write_all(&[b'a'; 16384]).unwrap();
+                    }
+                    if case == "json" {
+                        zip.write_all(b"\"}").unwrap();
+                    }
+                }
+            }
+            if case == "count" {
+                let (added, _) = import_zip_mapped_reader(dir.path(), zip.finish().unwrap()).unwrap();
+                assert_eq!(added, [("A".into(), "A".into())]);
+                let dest = tempfile::tempdir().unwrap();
+                let exported = export_zip(dir.path(), &["A".into()]).unwrap();
+                assert_eq!(import_zip(dest.path(), &exported).unwrap().0, ["A"]);
+                assert_eq!(lib::read_words(dest.path(), "A").unwrap().len(), 262145);
+                continue;
+            }
+            let error = import_zip_mapped_reader(dir.path(), zip.finish().unwrap()).unwrap_err();
+            assert!(error.contains("voice metadata too large"), "{error}");
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn compressed_oversized_metadata_is_refused_before_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        for ext in ["json", "txt", "words.json"] {
+            let mut out = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+            let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            out.start_file("A.wav", opts).unwrap();
+            out.write_all(b"audio").unwrap();
+            out.start_file(format!("A.{ext}"), opts).unwrap();
+            for _ in 0..513 {
+                out.write_all(&[b' '; 16384]).unwrap();
+            }
+            let err = import_zip_mapped_reader(dir.path(), out.finish().unwrap()).unwrap_err();
+            assert!(err.contains("voice metadata too large"), "{err}");
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn disk_archive_checks_last_card_and_duplicate_names_before_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().join("A.wav");
+        std::fs::write(&local, "local").unwrap();
+        for case in ["duplicate", "card", "valid"] {
+            let mut zip = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+            let opts = zip::write::SimpleFileOptions::default();
+            for name in ["A.wav", "Z.wav"] {
+                zip.start_file(name, opts).unwrap();
+                for _ in 0..128 {
+                    zip.write_all(&[1; 16384]).unwrap();
+                }
+            }
+            zip.start_file("Z.json", opts).unwrap();
+            zip.write_all(if case == "card" { b"{" } else { b"{}" }).unwrap();
+            let mut file = zip.finish().unwrap();
+            if case == "duplicate" {
+                file.rewind().unwrap();
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes).unwrap();
+                for _ in 0..2 {
+                    let at = bytes.windows(5).position(|w| w == b"Z.wav").unwrap();
+                    bytes[at] = b'A';
+                }
+                file.rewind().unwrap();
+                file.write_all(&bytes).unwrap();
+            }
+            let result = import_zip_mapped_reader(dir.path(), file);
+            if case == "valid" {
+                assert_eq!(result.unwrap().0, [("A".into(), "A 2".into()), ("Z".into(), "Z".into())]);
+            } else {
+                assert!(result.is_err());
+                assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+            }
+            assert_eq!(std::fs::read(&local).unwrap(), b"local");
+        }
+    }
+
+    #[test]
     fn an_invalid_or_colliding_import_cannot_publish_partial_audio() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
@@ -1505,7 +2879,10 @@ pub async fn ref_candidates(State(st): State<AppState>, Json(body): Json<Value>)
         _ => return bad(t!("voice-ref-invalid")),
     };
     let p = paths(&st);
-    match joined(tokio::task::spawn_blocking(move || ref_selection::select(&p, &name, source)).await) {
+    match joined(tokio::task::spawn_blocking(move || {
+        let _namespace = lib::namespace_access(&p.voices_dir)?;
+        ref_selection::select(&p, &name, source)
+    }).await) {
         Ok(Ok(v)) => Json(v).into_response(),
         Ok(Err(e)) if e == lib::CHANGED => bad(e),
         Ok(Err(e)) => refuse(StatusCode::CONFLICT, "no_candidates", e),
