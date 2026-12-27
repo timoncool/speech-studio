@@ -143,19 +143,34 @@ fn library(root: &Path) -> Library {
     Library::new(root, [37; 32])
 }
 
-fn run(lib: &Library, eval_rows: usize) -> (Attempt, Training, Provenance) {
-    use super::super::voxcpm_process::Artifact;
-    let mut attempt = lib.begin().unwrap();
+fn planned(lib: &Library, eval_rows: usize) -> (Attempt, Training, Recipe) {
+    let attempt = lib.begin().unwrap();
     assert_eq!(attempt.output().parent(), Some(attempt.runner_dir()));
     assert!(attempt.runner_dir().is_absolute());
     assert!(!attempt.runner_dir().exists());
-    fs::create_dir(attempt.runner_dir()).unwrap();
     let recipe = Recipe { factors: FULL, epochs: 2, ..Recipe::default() };
     let training = plan(Base::VoxrGgufWithVae(Path::new("base.gguf")), Binary::CpuOnly,
         Device::Cpu, Operation::Train {
             run: Finetune { manifest: Path::new("train.tsv"), kept_rows: 3, eval_rows, recipe },
             out: attempt.output(), activation_checkpointing: false, warm_start: None,
         }).unwrap().training.unwrap();
+    (attempt, training, recipe)
+}
+
+fn started(lib: &Library, eval_rows: usize) -> (Attempt, Training, Recipe) {
+    let (attempt, training, recipe) = planned(lib, eval_rows);
+    {
+        let cancelled = attempt.cancellation_check(&training, recipe.epochs, || false).unwrap();
+        assert!(!cancelled());
+        fs::create_dir(attempt.runner_dir()).unwrap();
+        assert!(!cancelled());
+    }
+    (attempt, training, recipe)
+}
+
+fn run(lib: &Library, eval_rows: usize) -> (Attempt, Training, Provenance) {
+    use super::super::voxcpm_process::Artifact;
+    let (attempt, training, recipe) = started(lib, eval_rows);
     let first = fixture(true, false);
     let mut second = edit(&first, "v_proj,q_proj", "q_proj,v_proj");
     let end = second.len();
@@ -517,6 +532,88 @@ fn replaced_attempt_is_not_registered_or_cleaned() {
 }
 
 #[test]
+fn first_validation_cannot_claim_another_output() {
+    use super::super::voxcpm_process::Artifact;
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = library(tmp.path());
+    let (attempt, plan, _) = started(&lib, 0);
+    let parent = tmp.path().join("training/voxcpm2/adapters").join(attempt.dir.file_name().unwrap());
+    fs::rename(attempt.runner_dir(), parent.join("original")).unwrap();
+    fs::create_dir(attempt.runner_dir()).unwrap();
+    let path = plan.epoch_path(1).unwrap();
+    fs::write(&path, b"foreign").unwrap();
+    assert!(attempt.observe(&plan, Artifact::Epoch(1), &fs::File::open(path).unwrap()).is_err());
+    drop(attempt);
+    assert_eq!(fs::read(parent.join("output/adapter.epoch1.safetensors")).unwrap(), b"foreign");
+}
+
+#[test]
+fn failed_run_cleans_planned_files_without_validation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = library(tmp.path());
+    for complete in [false, true] {
+        let (attempt, plan, _) = started(&lib, 1);
+        let parent = tmp.path().join("training/voxcpm2/adapters").join(attempt.dir.file_name().unwrap());
+        fs::write(plan.epoch_path(1).unwrap(), b"partial").unwrap();
+        if complete {
+            fs::write(plan.epoch_path(2).unwrap(), b"epoch").unwrap();
+            fs::write(attempt.output(), b"primary").unwrap();
+        }
+        drop(attempt);
+        assert!(!parent.exists());
+    }
+    assert!(fs::read_dir(tmp.path().join("training/voxcpm2/publications")).unwrap()
+        .all(|e| e.unwrap().file_name() == ".gate"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn exchanged_directory_before_spawn_cancels() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = library(tmp.path());
+    let (attempt, plan, recipe) = planned(&lib, 1);
+    let cancelled = attempt.cancellation_check(&plan, recipe.epochs, || false).unwrap();
+    fs::create_dir(attempt.runner_dir()).unwrap();
+    fs::rename(attempt.runner_dir(), attempt.runner_dir().with_extension("old")).unwrap();
+    fs::create_dir(attempt.runner_dir()).unwrap();
+    assert!(cancelled());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn exchanged_file_is_restored_not_unlinked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("checkpoint");
+    let displaced = tmp.path().join("displaced");
+    fs::write(&path, b"owned").unwrap();
+    let id = storage::identity(&fs::File::open(&path).unwrap()).unwrap();
+    assert!(storage::retire_file(&path, id, || {
+        fs::rename(&path, &displaced).unwrap();
+        fs::write(&path, b"unrelated").unwrap();
+    }).is_err());
+    assert_eq!(fs::read(path).unwrap(), b"unrelated");
+    assert_eq!(fs::read(displaced).unwrap(), b"owned");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn replacing_gate_cannot_bypass_root_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut lib = library(tmp.path());
+    let (attempt, plan, record) = run(&lib, 0);
+    lib.before_publish = Some(|_, target, root| {
+        let gate = target.with_file_name(".gate");
+        fs::write(&gate, b"first")?;
+        fs::rename(&gate, gate.with_extension("previous"))?;
+        fs::write(&gate, b"second")?;
+        assert!(matches!(fs::File::open(root)?.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock)));
+        Ok(())
+    });
+    lib.register(&attempt, &plan, &record, &current(&record.profile)).unwrap();
+    assert_eq!(library(tmp.path()).list(&current(&record.profile)).unwrap().len(), 3);
+}
+
+#[test]
 fn cleanup_refuses_replaced_output_and_unowned_files() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = library(tmp.path());
@@ -555,8 +652,12 @@ fn failed_publication_leaves_no_unique_objects() {
     invalid.primary_sha256 = "f".repeat(64);
     assert!(lib.register(&attempt, &plan, &invalid, &active).is_err());
     assert!(!objects(tmp.path()).exists());
-    lib.after_commit = Some(|target| {
+    lib.before_publish = Some(|_, target, _root| {
+        assert!(!target.exists());
+        #[cfg(windows)]
         let gate = fs::File::open(target.parent().unwrap().join(".gate"))?;
+        #[cfg(unix)]
+        let gate = fs::File::open(_root)?;
         assert!(matches!(gate.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock)));
         anyhow::bail!("injected verification failure")
     });
@@ -567,7 +668,7 @@ fn failed_publication_leaves_no_unique_objects() {
     assert!(!record_path(tmp.path(), &id).exists());
     assert!(lib.list(&active).unwrap().is_empty());
     assert!(lib.open(&format!("{id}-best"), active.profile).is_err());
-    lib.after_commit = None;
+    lib.before_publish = None;
     lib.register(&attempt, &plan, &record, &active).unwrap();
     assert_eq!(fs::read_dir(objects(tmp.path())).unwrap().count(), 2);
 }
@@ -597,8 +698,9 @@ fn interrupted_receipt_rolls_back_and_retries() {
     });
     assert!(lib.register(&attempt, &plan, &next, &active).is_err());
     lib.before_commit = None;
-    lib.after_commit = Some(|target| {
-        fs::write(target, b"damaged after installation")?;
+    lib.before_publish = Some(|receipt, target, _| {
+        assert!(!target.exists());
+        receipt.set_len(1)?;
         Ok(())
     });
     let error = lib.register(&attempt, &plan, &next, &active).unwrap_err();

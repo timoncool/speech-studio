@@ -3,6 +3,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Component, Path, PathBuf},
+    sync::OnceLock,
 };
 
 use anyhow::{ensure, Context, Result};
@@ -157,10 +158,10 @@ fn read_weights(path: &Path, factors: Factors, expected: &str) -> Result<(File, 
     Ok((file, bytes))
 }
 
-type Identity = (u64, u64);
+pub(super) type Identity = (u64, u64);
 
 #[cfg(windows)]
-fn identity(file: &File) -> Result<Identity> {
+pub(super) fn identity(file: &File) -> Result<Identity> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
@@ -172,7 +173,7 @@ fn identity(file: &File) -> Result<Identity> {
 }
 
 #[cfg(unix)]
-fn identity(file: &File) -> Result<Identity> {
+pub(super) fn identity(file: &File) -> Result<Identity> {
     use std::os::unix::fs::MetadataExt;
     let meta = file.metadata()?;
     Ok((meta.dev(), meta.ino()))
@@ -291,6 +292,49 @@ impl Pending {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn move_exclusive(from: &Path, to: &Path) -> Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let from = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+    let to = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+    // The two NUL-terminated paths stay live through the syscall.
+    if unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD,
+        to.as_ptr(), libc::RENAME_NOREPLACE) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn retire_file(path: &Path, expected: Identity, before_move: impl FnOnce()) -> Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    let original = guard(path, false)?;
+    ensure!(identity(&original)? == expected, "owned file replaced");
+    let private = path.with_file_name(format!(".retire-{}", uuid::Uuid::new_v4()));
+    fs::DirBuilder::new().mode(0o700).create(&private)?;
+    let mut guards = Vec::new();
+    let pinned = pin_dir(&private, &mut guards)?;
+    let retired = pinned.join(uuid::Uuid::new_v4().to_string());
+    before_move();
+    // First detach the entry into a private namespace, then verify the
+    // captured object. Never unlink the original, publicly replaceable name.
+    let result = (|| -> Result<()> {
+        move_exclusive(path, &retired)?;
+        let captured = fs::symlink_metadata(&retired)?;
+        use std::os::unix::fs::MetadataExt;
+        if (captured.dev(), captured.ino()) != expected {
+            move_exclusive(&retired, path).context("replacement retained in quarantine")?;
+            anyhow::bail!("owned file exchanged during cleanup");
+        }
+        fs::remove_file(&retired)?;
+        Ok(())
+    })();
+    if let Err(error) = fs::remove_dir(&private) {
+        tracing::warn!(%error, "could not remove adapter quarantine");
+    }
+    result
+}
+
 fn remove_owned(path: &Path, expected: Identity) -> Result<()> {
     #[cfg(windows)]
     {
@@ -301,12 +345,10 @@ fn remove_owned(path: &Path, expected: Identity) -> Result<()> {
         ensure!(identity(&file)? == expected, "owned file replaced");
         delete_handle(&file)?;
     }
-    #[cfg(unix)]
-    {
-        let file = guard(path, false)?;
-        ensure!(identity(&file)? == expected, "owned file replaced");
-        fs::remove_file(path)?;
-    }
+    #[cfg(target_os = "linux")]
+    retire_file(path, expected, || {})?;
+    #[cfg(not(any(windows, target_os = "linux")))]
+    anyhow::bail!("unsupported adapter storage platform");
     Ok(())
 }
 
@@ -353,14 +395,43 @@ fn tensor_digest(bytes: &[u8]) -> Result<[u8; 32]> {
     Ok(hash.finalize().into())
 }
 
+struct Observed {
+    id: Identity,
+    #[cfg(unix)]
+    _file: File,
+}
+
+struct RunnerOutput {
+    id: Identity,
+    files: HashMap<std::ffi::OsString, OnceLock<Observed>>,
+    #[cfg(unix)]
+    _directory: File,
+}
+
+#[cfg(target_os = "linux")]
+fn watch_creation(parent: &Path) -> Result<File> {
+    use std::os::{fd::FromRawFd, unix::ffi::OsStrExt};
+    let parent = std::ffi::CString::new(parent.as_os_str().as_bytes())?;
+    let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    // inotify_init1 returned a new descriptor, now owned only by watch.
+    let watch = unsafe { File::from_raw_fd(fd) };
+    let mask = libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVE | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF;
+    if unsafe { libc::inotify_add_watch(fd, parent.as_ptr(), mask) } < 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(watch)
+}
+
 pub(crate) struct Attempt {
     guards: Vec<File>,
     pub(super) dir: PathBuf,
     owner: Identity,
-    output_id: Option<Identity>,
-    artifacts: HashMap<std::ffi::OsString, Identity>,
-    #[cfg(unix)]
-    observed: Vec<File>,
+    execution: OnceLock<RunnerOutput>,
+    #[cfg(target_os = "linux")]
+    creation: File,
     runner: PathBuf,
     out: PathBuf,
 }
@@ -381,9 +452,66 @@ impl Attempt {
         Ok(())
     }
 
+    /// Supply this closure as Runner::run's cancellation check. The runner
+    /// checks immediately after creating the directory, before spawning voxr.
+    pub(crate) fn cancellation_check<'a>(
+        &'a self, plan: &'a Training, epochs: u32, cancelled: impl Fn() -> bool + 'a,
+    ) -> Result<impl Fn() -> bool + 'a> {
+        ensure!(plan.out == self.out && self.execution.get().is_none(), "foreign or reused attempt");
+        ensure!(epochs > 0 && u64::from(epochs) * 67 <= MAX_RECORD, "invalid epoch count");
+        plan.epoch_path(epochs)?;
+        ensure!(plan.epoch_path(epochs + 1).is_err(), "epoch mismatch");
+        ensure!(!self.runner.try_exists()?, "runner directory already exists");
+        Ok(move || {
+            if self.execution.get().is_none() {
+                if let Err(error) = self.capture_creation(plan, epochs) {
+                    tracing::error!(%error, "cannot establish ownership of runner output");
+                    return true;
+                }
+            }
+            cancelled()
+        })
+    }
+
+    fn capture_creation(&self, plan: &Training, epochs: u32) -> Result<()> {
+        self.check_leaf()?;
+        if matches!(fs::symlink_metadata(&self.runner), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            return Ok(());
+        }
+        let directory = guard(&self.runner, true)?;
+        let id = identity(&directory)?;
+        #[cfg(target_os = "linux")]
+        {
+            // A rename or second creation between mkdir and this pre-spawn
+            // check must not let an empty replacement become the trusted root.
+            let mut bytes = [0u8; 4096];
+            let size = (&self.creation).read(&mut bytes)?;
+            let head = std::mem::size_of::<libc::inotify_event>();
+            ensure!(size > head, "missing runner creation event");
+            let event = unsafe { bytes.as_ptr().cast::<libc::inotify_event>().read_unaligned() };
+            ensure!(event.mask == (libc::IN_CREATE | libc::IN_ISDIR)
+                && size == head + event.len as usize && bytes[head..size].starts_with(b"output\0"),
+                "unexpected runner creation events");
+        }
+        ensure!(fs::read_dir(&self.runner)?.next().is_none(), "runner output not empty at spawn");
+        ensure!(identity(&guard(&self.runner, true)?)? == id, "runner directory exchanged");
+        let mut files = HashMap::new();
+        for epoch in 1..=epochs {
+            let path = plan.epoch_path(epoch)?;
+            files.insert(path.file_name().context("missing epoch name")?.to_owned(), OnceLock::new());
+        }
+        files.insert(self.out.file_name().context("missing output name")?.to_owned(), OnceLock::new());
+        ensure!(self.execution.set(RunnerOutput {
+            id, files,
+            #[cfg(unix)]
+            _directory: directory,
+        }).is_ok(), "runner already bound");
+        Ok(())
+    }
+
     /// Called with the handle supplied by Runner's validation callback.
     /// A directory found for the first time at cleanup is never ours to erase.
-    pub(crate) fn observe(&mut self, plan: &Training, artifact: Artifact, file: &File) -> Result<()> {
+    pub(crate) fn observe(&self, plan: &Training, artifact: Artifact, file: &File) -> Result<()> {
         self.check_leaf()?;
         ensure!(plan.out == self.out, "foreign attempt");
         let source = match artifact {
@@ -395,31 +523,40 @@ impl Attempt {
         let mut pins = Vec::new();
         let output = pin_dir(&self.runner, &mut pins)?;
         let dir_id = identity(&pins[0])?;
-        ensure!(self.output_id.is_none_or(|expected| expected == dir_id), "runner directory replaced");
+        let execution = self.execution.get().context("runner directory not bound before spawn")?;
+        ensure!(execution.id == dir_id, "runner directory replaced");
         let leaf = guard(&output.join(name), false)?;
         let id = identity(file)?;
         ensure!(identity(&leaf)? == id, "runner artifact replaced");
-        ensure!(self.artifacts.get(name).is_none_or(|expected| *expected == id), "runner artifact changed");
-        self.artifacts.insert(name.to_owned(), id);
-        #[cfg(unix)]
-        {
-            if self.output_id.is_none() {
-                self.observed.extend(pins);
-            }
-            self.observed.push(leaf);
-        }
-        self.output_id = Some(dir_id);
+        let observed = execution.files.get(name).context("unexpected output")?;
+        ensure!(observed.set(Observed {
+            id,
+            #[cfg(unix)]
+            _file: leaf,
+        }).is_ok(), "duplicate runner artifact");
         Ok(())
     }
 
     fn cleanup(&mut self) -> Result<()> {
-        if let Some(expected) = self.output_id {
+        if let Some(execution) = self.execution.take() {
+            let expected = execution.id;
             let mut pins = Vec::new();
             let output = pin_dir(&self.runner, &mut pins)?;
             ensure!(identity(&pins[0])? == expected, "runner directory replaced before cleanup");
-            for (name, id) in &self.artifacts {
+            for (name, observed) in execution.files {
                 let path = output.join(name);
-                if let Err(error) = remove_owned(&path, *id) {
+                let id = match observed.get() {
+                    Some(file) => file.id,
+                    None => {
+                        // A failed process may have saved only a prefix. Only
+                        // exact planned names in the pre-spawn empty directory qualify.
+                        if matches!(fs::symlink_metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+                            continue;
+                        }
+                        identity(&guard(&path, false)?)?
+                    }
+                };
+                if let Err(error) = remove_owned(&path, id) {
                     tracing::warn!(%error, "runner artifact cleanup refused");
                 }
             }
@@ -448,11 +585,14 @@ pub(crate) struct Library {
     #[cfg(test)]
     pub(super) before_commit: Option<fn(&Pending, &Path, &Provenance) -> Result<()>>,
     #[cfg(test)]
-    pub(super) after_commit: Option<fn(&Path) -> Result<()>>,
+    pub(super) before_publish: Option<fn(&File, &Path, &Path) -> Result<()>>,
 }
 
 struct Directories {
     root_id: Identity,
+    library_id: [u8; 16],
+    #[cfg(unix)]
+    root: PathBuf,
     adapters: PathBuf,
     ledger: PathBuf,
     guards: Vec<File>,
@@ -461,7 +601,12 @@ struct Directories {
 impl Directories {
     // A snapshot retains its own data handles, not the transaction lock.
     fn lock(&self, exclusive: bool) -> Result<File> {
+        #[cfg(windows)]
         let gate = guard(&self.ledger.join(".gate"), false)?;
+        // Reopen the pinned root for an independent flock description. A dup
+        // would keep the lock alive in snapshots retaining the root handle.
+        #[cfg(unix)]
+        let gate = File::open(&self.root)?;
         if exclusive {
             gate.lock()?;
         } else {
@@ -497,21 +642,20 @@ impl Library {
             #[cfg(test)]
             before_commit: None,
             #[cfg(test)]
-            after_commit: None,
+            before_publish: None,
         }
     }
 
     #[cfg(test)]
     pub(super) fn test_tag(&self, manifest: &[u8]) -> Result<blake3::Hash> {
         let dirs = self.directory(false)?.context("missing library")?;
-        Ok(self.receipt_tag(dirs.root_id, manifest))
+        Ok(self.receipt_tag(dirs.library_id, manifest))
     }
 
-    fn receipt_tag(&self, root: Identity, body: &[u8]) -> blake3::Hash {
+    fn receipt_tag(&self, library_id: [u8; 16], body: &[u8]) -> blake3::Hash {
         let mut mac = blake3::Hasher::new_keyed(&self.publication_key);
         mac.update(b"speech/voxcpm2/publication/v1\0");
-        mac.update(&root.0.to_le_bytes());
-        mac.update(&root.1.to_le_bytes());
+        mac.update(&library_id);
         mac.update(&[0]);
         mac.update(body);
         mac.finalize()
@@ -551,12 +695,32 @@ impl Library {
         let Some(model) = child(&training, "voxcpm2")? else { return Ok(None) };
         let Some(adapters) = child(&model, "adapters")? else { return Ok(None) };
         let Some(ledger) = child(&model, "publications")? else { return Ok(None) };
-        Ok(Some(Directories { root_id, adapters, ledger, guards }))
+        let id_path = model.join(".library-id");
+        if create && matches!(fs::symlink_metadata(&id_path), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            let id = uuid::Uuid::new_v4();
+            if let Err(error) = Pending::write(&model, id.as_bytes())?.install(&id_path) {
+                if !error.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists) {
+                    return Err(error);
+                }
+            }
+        }
+        let mut file = guard(&id_path, false)?;
+        let mut library_id = [0; 16];
+        ensure!(file.metadata()?.len() == 16, "invalid library identity");
+        file.read_exact(&mut library_id)?;
+        guards.push(file);
+        Ok(Some(Directories {
+            root_id, library_id, adapters, ledger, guards,
+            #[cfg(unix)]
+            root: path,
+        }))
     }
 
     pub(crate) fn begin(&self) -> Result<Attempt> {
         let mut dirs = self.directory(true)?.context("missing adapter directory")?;
+        #[cfg(windows)]
         let gate = dirs.ledger.join(".gate");
+        #[cfg(windows)]
         if matches!(fs::symlink_metadata(&gate), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
             if let Err(error) = File::create_new(&gate) {
                 ensure!(error.kind() == std::io::ErrorKind::AlreadyExists, "{error}");
@@ -564,12 +728,13 @@ impl Library {
         }
         let dir = dirs.adapters.join(format!(".attempt-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&dir)?;
-        let runner = pin_dir(&dir, &mut dirs.guards)?.join("output");
+        let parent = pin_dir(&dir, &mut dirs.guards)?;
+        let runner = parent.join("output");
         Ok(Attempt {
             out: runner.join("adapter.safetensors"), runner, dir,
-            owner: dirs.root_id, guards: dirs.guards, output_id: None, artifacts: HashMap::new(),
-            #[cfg(unix)]
-            observed: Vec::new(),
+            owner: dirs.root_id, guards: dirs.guards, execution: OnceLock::new(),
+            #[cfg(target_os = "linux")]
+            creation: watch_creation(&parent)?,
         })
     }
 
@@ -594,7 +759,8 @@ impl Library {
         attempt.check_leaf()?;
         let mut pinned = Vec::new();
         let output = pin_dir(attempt.runner_dir(), &mut pinned)?;
-        ensure!(attempt.output_id == Some(identity(&pinned[0])?), "unverified runner directory");
+        let execution = attempt.execution.get().context("unverified runner directory")?;
+        ensure!(execution.id == identity(&pinned[0])?, "unverified runner directory");
         ensure!(matches!((&plan.primary, record.best_epoch),
             (Primary::LowestEvalTotal, Some(_)) | (Primary::LastEpoch, None)), "wrong primary");
         plan.epoch_path(record.epochs)?;
@@ -615,7 +781,8 @@ impl Library {
             let name = source.file_name().context("missing output name")?;
             let source = output.join(name);
             let (file, bytes) = read_weights(&source, record.factors(), sha)?;
-            ensure!(attempt.artifacts.get(name) == Some(&identity(&file)?), "unverified runner artifact");
+            let observed = execution.files.get(name).and_then(OnceLock::get).context("unverified runner artifact")?;
+            ensure!(observed.id == identity(&file)?, "runner artifact exchanged");
             if record.primary_sha256 != record.epoch_sha256[selected] {
                 if index == selected {
                     selected_tensors = Some(tensor_digest(&bytes)?);
@@ -655,7 +822,7 @@ impl Library {
         transaction.install(&dirs.adapters, &record_path, &manifest)?;
         Self::verify_record(&dirs, &id, &mut installed_guards)?;
         let mut body = manifest;
-        let tag = self.receipt_tag(dirs.root_id, &body);
+        let tag = self.receipt_tag(dirs.library_id, &body);
         body.extend_from_slice(tag.to_hex().as_bytes());
         let mut receipt = Pending::write(&dirs.ledger, &body)?;
         #[cfg(test)]
@@ -671,35 +838,29 @@ impl Library {
         for sha in &saved {
             read_weights(&version.join(format!("{sha}.safetensors")), record.factors(), sha)?;
         }
-        ensure!(attempt.output_id == Some(identity(&guard(attempt.runner_dir(), true)?)?), "runner directory replaced");
-        let committed = receipt.install(&target).context("cannot publish adapter receipt")?;
-        let verify = || -> Result<()> {
-            #[cfg(test)]
-            if let Some(hook) = self.after_commit {
-                hook(&target)?;
-            }
-            let fresh = self.directory(false)?.context("missing installed library")?;
-            ensure!(fresh.root_id == dirs.root_id, "library root changed");
-            let mut guards = Vec::new();
-            let installed = self.publication(&fresh, &id, &mut guards)?;
-            ensure!(identity(&guards[0])? == committed, "publication receipt replaced");
-            Self::verify_record(&fresh, &id, &mut guards)?;
-            let objects = pin_dir(&fresh.adapters.join("objects"), &mut guards)?;
-            for sha in saved {
-                guards.push(read_weights(&objects.join(format!("{sha}.safetensors")), installed.factors(), sha)?.0);
-            }
-            Ok(())
-        };
-        if let Err(error) = verify() {
-            if let Err(rollback) = remove_owned(&target, committed) {
-                // Do not remove objects while an unexpected receipt could reference them.
-                transaction.created.clear();
-                return Err(rollback.context(format!("cannot roll back failed publication: {error:#}")));
-            }
-            return Err(error);
+        ensure!(execution.id == identity(&guard(attempt.runner_dir(), true)?)?, "runner directory replaced");
+        let fresh = self.directory(false)?.context("missing installed library")?;
+        ensure!(fresh.root_id == dirs.root_id && fresh.library_id == dirs.library_id, "library root changed");
+        #[cfg(unix)]
+        ensure!(identity(&File::open(&fresh.ledger)?)? == identity(&File::open(&dirs.ledger)?)?,
+            "publication directory replaced");
+        let mut guards = Vec::new();
+        Self::verify_record(&fresh, &id, &mut guards)?;
+        let objects = pin_dir(&fresh.adapters.join("objects"), &mut guards)?;
+        for sha in saved {
+            guards.push(read_weights(&objects.join(format!("{sha}.safetensors")), record.factors(), sha)?.0);
         }
+        #[cfg(test)]
+        if let Some(hook) = self.before_publish {
+            hook(&receipt.file, &target, &self.root)?;
+        }
+        std::io::Seek::rewind(&mut receipt.file)?;
+        let installed = self.read_receipt(&fresh, &id, &mut receipt.file)?;
+        let versions = installed.versions(&id, current);
+        // No fallible operation may follow the no-clobber receipt installation.
+        receipt.install(&target).context("cannot publish adapter receipt")?;
         transaction.created.clear();
-        Ok(record.versions(&id, current))
+        Ok(versions)
     }
 
     fn verify_record(dirs: &Directories, id: &str, guards: &mut Vec<File>) -> Result<()> {
@@ -714,15 +875,20 @@ impl Library {
     fn publication(&self, dirs: &Directories, id: &str, guards: &mut Vec<File>) -> Result<Provenance> {
         ensure!(is_digest(id), "invalid publication ID");
         let mut file = guard(&dirs.ledger.join(id), false)?;
+        let record = self.read_receipt(dirs, id, &mut file)?;
+        guards.push(file);
+        Ok(record)
+    }
+
+    fn read_receipt(&self, dirs: &Directories, id: &str, file: &mut File) -> Result<Provenance> {
         let mut bytes = Vec::new();
-        (&mut file).take(MAX_RECORD + 65).read_to_end(&mut bytes)?;
+        file.take(MAX_RECORD + 65).read_to_end(&mut bytes)?;
         let (manifest, tag) = bytes.split_at(bytes.len().checked_sub(64).context("unsigned receipt")?);
         let tag = blake3::Hash::from_hex(std::str::from_utf8(tag)?).context("invalid receipt tag")?;
-        ensure!(self.receipt_tag(dirs.root_id, manifest) == tag, "untrusted publication");
+        ensure!(self.receipt_tag(dirs.library_id, manifest) == tag, "untrusted publication");
         ensure!(manifest.len() as u64 <= MAX_RECORD && digest(manifest) == id, "bad receipt digest");
         let record: Provenance = serde_json::from_slice(manifest)?;
         record.check()?;
-        guards.push(file);
         Ok(record)
     }
 
