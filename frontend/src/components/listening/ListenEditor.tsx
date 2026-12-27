@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowLeft, AudioLines, ChartPie, Repeat1, ChevronDown, ChevronUp, Download, Eye, EyeOff, FileCheck2, Loader2, Pause, Play, Redo2, RotateCcw, RotateCw, Scissors, Search, Settings2, Undo2, UserPlus, UserSearch, Fingerprint, Users, Wand2, X } from "lucide-react";
 import { useListenProject } from "../../lib/useSpeechProject";
@@ -7,8 +7,9 @@ import VersionConflict from "../VersionConflict";
 import { askCloneTerms } from "../../lib/cloudConsent";
 import { comboOf, matches, typingIn } from "../../lib/shortcuts";
 import {
-  activeToken, clock, cutSeconds, listenApi, mergeNext, newSpeaker, restoreAll, setLineText, speakerColor, splitLine, toggleCut, tokensOf, type ListenLine, type SpeakerMatch,
+  activeToken, clock, cutSeconds, listenApi, mergeNext, newSpeaker, restoreAll, setLineText, speakerColor, splitLine, stageSpeakerMarks, toggleCut, tokensOf, type ListenLine, type ListenProject, type SpeakerMark, type SpeakerMatch,
 } from "../../lib/listen";
+import { reconcileSpeakerMarks, sameProjectState } from "../../lib/speakerBoundary";
 import { findTranscriptWordMatches } from "../../lib/transcriptFuzzy";
 import { followJob } from "../../lib/followJob";
 import { errorText, libraryVoiceName } from "../../lib/voices";
@@ -30,10 +31,19 @@ import SubtitleBounds from "./SubtitleBounds";
 import CompareAsr from "./CompareAsr";
 import { Captions } from "lucide-react";
 import Hint, { Tip } from "../Hint";
+import SpeakerBoundary from "./SpeakerBoundary";
 
 
 /** A recording and its transcript: playback, recognition, speakers, editing, cutting by text, exports. */
 type EditorProps = { pid: string; onBack: () => void; onOpen: (pid: string) => void };
+type MarkTransition = {
+  before: ListenProject; after: ListenProject;
+  beforeMarks: SpeakerMark[] | undefined; afterMarks: SpeakerMark[] | undefined;
+};
+
+function sameMarks(left: SpeakerMark[] | undefined, right: SpeakerMark[] | undefined): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
 
 export default function ListenEditor(props: EditorProps) {
   const { t } = useTranslation();
@@ -60,7 +70,51 @@ export default function ListenEditor(props: EditorProps) {
 
 function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: ReturnType<typeof useListenProject> }) {
   const { t } = useTranslation();
-  const { project, error, saving, edit, undo, redo, canUndo, canRedo, flushStrict, conflict, resolveConflict } = editor;
+  const { project, error, saving, edit: rawEdit, undo: rawUndo, redo: rawRedo, canUndo, canRedo, flushStrict, conflict, resolveConflict } = editor;
+  const markHistory = useRef<MarkTransition[]>([]);
+  const markFuture = useRef<MarkTransition[]>([]);
+  const edit = useCallback((change: (draft: ListenProject) => ListenProject) =>
+    rawEdit((draft) => {
+      const before = draft.speaker_marks;
+      const next = reconcileSpeakerMarks(draft, change(draft));
+      const after = next.speaker_marks;
+      if (!sameMarks(before, after)) {
+        markHistory.current.push({
+          before: structuredClone(draft),
+          after: structuredClone(next),
+          beforeMarks: before ? structuredClone(before) : undefined,
+          afterMarks: after ? structuredClone(after) : undefined,
+        });
+        markFuture.current = [];
+      }
+      if (before !== undefined || after !== undefined) stageSpeakerMarks(pid, after);
+      return next;
+    }), [rawEdit, pid]);
+  const undo = useCallback(() => {
+    const transition = markHistory.current[markHistory.current.length - 1];
+    if (project && transition && sameProjectState(project, transition.after)) {
+      stageSpeakerMarks(pid, transition.beforeMarks);
+      markHistory.current.pop();
+      markFuture.current.push(transition);
+    }
+    rawUndo();
+  }, [pid, project, rawUndo]);
+  const redo = useCallback(() => {
+    const transition = markFuture.current[markFuture.current.length - 1];
+    if (project && transition && sameProjectState(project, transition.before)) {
+      stageSpeakerMarks(pid, transition.afterMarks);
+      markFuture.current.pop();
+      markHistory.current.push(transition);
+    }
+    rawRedo();
+  }, [pid, project, rawRedo]);
+  const previousMarks = useRef<SpeakerMark[] | undefined>(project?.speaker_marks);
+  useLayoutEffect(() => {
+    const nextMarks = project?.speaker_marks;
+    if (nextMarks !== undefined) stageSpeakerMarks(pid, nextMarks);
+    else if (previousMarks.current !== undefined) stageSpeakerMarks(pid, []);
+    previousMarks.current = nextMarks;
+  }, [pid, project]);
   const audio = useRef<HTMLAudioElement>(null);
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -73,7 +127,7 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
-  const [dialog, setDialog] = useState<"settings" | "export" | "check" | "stats" | "bounds" | "compare" | null>(null);
+  const [dialog, setDialog] = useState<"settings" | "export" | "check" | "stats" | "bounds" | "compare" | "speakers" | null>(null);
   const [editedLines, setEditedLines] = useState(new Set<string>());
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
@@ -256,11 +310,16 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
     } catch (e) { setFailure(errorText(e)); } finally { setBusy(null); }
   };
   const [likeness, setLikeness] = useState<Record<string, SpeakerMatch> | null>(null);
+  const [likenessThreshold, setLikenessThreshold] = useState<number>();
   const matchSpeakers = async () => {
     setBusy("match");
     setNotice(null);
     setFailure(null);
-    try { setLikeness(Object.fromEntries((await listenApi.speakersMatch(pid)).speakers.map((m) => [m.speaker, m]))); } catch (e) { setFailure(errorText(e)); } finally { setBusy(null); }
+    try {
+      const answer = await listenApi.speakersMatch(pid);
+      setLikeness(Object.fromEntries(answer.speakers.map((m) => [m.speaker, m])));
+      setLikenessThreshold(answer.threshold);
+    } catch (e) { setFailure(errorText(e)); } finally { setBusy(null); }
   };
   const likeName = (m: SpeakerMatch) => (m.best?.kind === "voice" ? libraryVoiceName(m.best.name) : m.best?.name ?? "");
   const remember = async (speaker: string) => {
@@ -282,7 +341,7 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (dialog === "bounds" || dialog === "compare") return;
+      if (dialog === "bounds" || dialog === "compare" || dialog === "speakers") return;
       const typing = typingIn(e.target) || (e.target instanceof HTMLSelectElement);
       if (matches(e, "search")) { e.preventDefault(); setSearching(true); setTimeout(() => searchBox.current?.focus(), 0); }
       else if (typing) return;
@@ -345,6 +404,7 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
           <button onClick={() => setDialog("export")} disabled={!shown} className={`${bar} max-md:hidden`}><Download size={13} />{t("listen.export")}</button>
           <button onClick={() => setDialog("check")} disabled={!shown} className={`${bar} max-md:hidden`}><FileCheck2 size={13} />{t("listen.check")}</button>
           <button onClick={() => setDialog("bounds")} disabled={!!busy} className={bar}><Captions size={13} />{t("idea08.title")}</button>
+          <button onClick={() => setDialog("speakers")} disabled={!!busy || lines.length === 0} className={bar}><Users size={13} />{t("idea09.title")}</button>
           <Tip text={t("listen.statsHint")}><button onClick={() => setDialog("stats")} disabled={!shown} className={`${bar} max-md:hidden`}><ChartPie size={13} />{t("listen.stats")}</button></Tip>
           <button onClick={() => void toSpeech()} disabled={!shown || !!busy} className={`${bar} max-md:hidden`}><AudioLines size={13} />{t("listen.toSpeech")}</button>
           <button onClick={() => void makeVoices()} disabled={!shown || !!busy} className={`${bar} max-md:hidden`}>{busy === "voices" ? <Loader2 size={13} className="animate-spin" /> : <UserPlus size={13} />}{t("listen.voicesAll")}</button>
@@ -443,8 +503,10 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
 
       {dialog === "settings" && <ListenSettings project={project} onChange={(p) => edit(() => p)} onClose={() => setDialog(null)} />}
       {dialog === "export" && <ListenExport pid={pid} onClose={() => setDialog(null)} />}
-      {dialog === "bounds" && <SubtitleBounds pid={pid} editor={editor} onClose={() => setDialog(null)} />}
-      {dialog === "compare" && selection && <CompareAsr pid={pid} editor={editor} selection={selection}
+      {dialog === "bounds" && <SubtitleBounds pid={pid} editor={{ ...editor, edit, undo, redo }} onClose={() => setDialog(null)} />}
+      {dialog === "speakers" && <SpeakerBoundary pid={pid} editor={{ ...editor, edit, undo, redo }} hiddenSpeakers={hiddenSpeakers}
+        matches={likeness} threshold={likenessThreshold} onClose={() => setDialog(null)} />}
+      {dialog === "compare" && selection && <CompareAsr pid={pid} editor={{ ...editor, edit, undo, redo }} selection={selection}
         hidden={hiddenSpeakers} editedLines={editedLines} onClose={() => setDialog(null)}
         onApplied={() => { setDialog(null); setSelection(null); document.querySelector<HTMLElement>("ol[tabindex]")?.focus(); }} />}
       {dialog === "stats" && <ListenStats pid={pid} refresh={saving ? undefined : project} onClose={() => setDialog(null)} />}

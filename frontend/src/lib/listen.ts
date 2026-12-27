@@ -20,8 +20,18 @@ export const DENOISE_LEVELS = [6, 12, 18, 24, 0] as const;
 export const VAD_DEFAULTS: VadConfig = { threshold: 0.5, hysteresis: 0.15, min_speech_ms: 250, min_silence_ms: 100, pad_ms: 30 };
 export type ListenFix = { heard: string; say: string };
 export type ListenMade = { by: string; at: number; lang: string; separated: boolean; hidden: number };
+export type SpeakerMarkKind = "together" | "uncertain";
+export type FullSpeakerMark = {
+  generation: number; line_id: string; word_index: number; start: number; end: number;
+  kind: SpeakerMarkKind; other_speaker?: string;
+};
+export type LegacySpeakerMark = {
+  line_id: string; word_index: number; generation?: undefined; start?: undefined; end?: undefined;
+  kind?: undefined; other_speaker?: undefined;
+};
+export type SpeakerMark = FullSpeakerMark | LegacySpeakerMark;
 export type ListenProject = {
-  speaker_marks?: { line_id: string; word_index: number }[];
+  speaker_marks?: SpeakerMark[];
   recognition_generation?: number;
   kind: "listening"; version: number; name: string; created: number; source: string; origin: string; duration: number;
   settings: ListenSettings; speakers: Record<string, string>; lines: ListenLine[]; fixes: ListenFix[]; reference: string; made: ListenMade | null;
@@ -34,6 +44,17 @@ export type ReferenceCheck = { words: number; wer: number; ops: WordOp[] };
 
 /** One word of the transcript in reading order: which line, which word, and its place in the flat list. */
 export type Token = { line: number; word: number; index: number; text: string; start: number; end: number; cut: boolean };
+
+// The listening merge keeps its editable fields; marks are staged beside it until the matching PUT succeeds.
+const stagedSpeakerMarks = new Map<string, { marks: SpeakerMark[]; version: number }>();
+let speakerMarksVersion = 0;
+
+export function stageSpeakerMarks(pid: string, marks?: SpeakerMark[]): void {
+  stagedSpeakerMarks.set(pid.toLowerCase(), {
+    marks: marks ? structuredClone(marks) : [],
+    version: ++speakerMarksVersion,
+  });
+}
 
 export function tokensOf(lines: ListenLine[]): Token[] {
   const out: Token[] = [];
@@ -84,7 +105,14 @@ export const listenApi = {
   recordLive: () => getCodedPolled<{ running: boolean; lines: { start: number; end: number; text: string }[]; partial: { start: number; text: string } | null; error: string | null }>("/listen/record/live"),
   recordStop: () => postCoded<{ pid: string; project: ListenProject }>("/listen/record/stop", {}),
   get: (pid: string) => getCoded<ListenProject>(`/listen/${pid}`),
-  put: (pid: string, project: ListenProject, base?: number) => putListening(pid, project, base),
+  put: async (pid: string, project: ListenProject, base?: number) => {
+    const key = pid.toLowerCase();
+    const staged = stagedSpeakerMarks.get(key);
+    const body = staged ? { ...project, speaker_marks: structuredClone(staged.marks) } : project;
+    const saved = await putListening(pid, body, base);
+    if (staged && stagedSpeakerMarks.get(key)?.version === staged.version) stagedSpeakerMarks.delete(key);
+    return saved;
+  },
   audioUrl: (pid: string) => `${BASE}/listen/${pid}/audio`,
   aligned: (pid: string, reference: string) => postCoded<{ lines: ListenLine[] }>(`/listen/${pid}/aligned`, { reference }),
   cueBounds: (pid: string, { rev, recognition_generation }: Revision, cues: Cue[]) =>
