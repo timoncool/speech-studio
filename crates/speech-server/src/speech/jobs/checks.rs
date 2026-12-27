@@ -824,8 +824,13 @@ impl<'a> CheckSnapshot<'a> {
                 }
                 let takes = layout.takes.clone();
                 let active = block.active.and_then(|n| indexed_take(block, &takes, n));
-                let (key, drama_silent) = batch.key_with_active(block, active, Some((known, stored)));
+                let (identity, drama_silent) = batch.identity_with_active(block, active, Some((known, stored)));
                 if scope.includes(block, active, drama_silent, raw_silent) {
+                    let key = if matches!(scope, CheckScope::Rendered) {
+                        identity.into_render()
+                    } else {
+                        identity.into_selected()
+                    };
                     by_id.insert(block.id.as_str(), blocks.len());
                     blocks.push(CheckBlock { position: index.blocks[at].position, block, key, takes });
                 }
@@ -1652,7 +1657,12 @@ fn publish_checks(
             take_slots(block).into()
         };
         let active = block.active.and_then(|n| indexed_take(block, &slots, n));
-        let (key, drama_silent) = batch.key_with_active(block, active, None);
+        let (identity, drama_silent) = batch.identity_with_active(block, active, None);
+        let key = if planned.is_some_and(|(_, scope)| matches!(scope, CheckScope::Rendered)) {
+            identity.render.as_str()
+        } else {
+            identity.selected()
+        };
         if key != current_key || planned.is_some_and(|(_, scope)| {
             !scope.includes(block, active, drama_silent, || block.hidden || sp::silent_for(fresh, block))
         }) {

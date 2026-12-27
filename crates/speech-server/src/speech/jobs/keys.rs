@@ -8,6 +8,26 @@ struct PreparedKey {
     drama_silent: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct KeyIdentity {
+    pub render: String,
+    pub legacy: Option<String>,
+}
+
+impl KeyIdentity {
+    pub(crate) fn selected(&self) -> &str {
+        self.legacy.as_deref().unwrap_or(&self.render)
+    }
+
+    pub(crate) fn into_render(self) -> String {
+        self.render
+    }
+
+    pub(crate) fn into_selected(self) -> String {
+        self.legacy.unwrap_or(self.render)
+    }
+}
+
 type SharedPreparation = std::sync::Arc<(String, PreparedKey)>;
 type BlockKeys = std::collections::HashMap<String, SharedPreparation>;
 type IndexedPreparations = std::collections::HashMap<String, (u64, SharedPreparation)>;
@@ -67,17 +87,26 @@ impl<'a> KeyBatch<'a> {
     }
 
     fn key(&mut self, b: &Block, cache: Option<(&BlockKeys, &mut BlockKeys)>) -> String {
+        self.identity(b, cache).into_selected()
+    }
+
+    fn identity(&mut self, b: &Block, cache: Option<(&BlockKeys, &mut BlockKeys)>) -> KeyIdentity {
         let active = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n));
-        self.key_with_active(b, active, cache).0
+        self.identity_with_active(b, active, cache).0
     }
 
     fn key_with_active(&mut self, b: &Block, active: Option<&Take>, cache: Option<(&BlockKeys, &mut BlockKeys)>) -> (String, bool) {
+        let (identity, silent) = self.identity_with_active(b, active, cache);
+        (identity.into_selected(), silent)
+    }
+
+    fn identity_with_active(&mut self, b: &Block, active: Option<&Take>, cache: Option<(&BlockKeys, &mut BlockKeys)>) -> (KeyIdentity, bool) {
         let (p, project) = (self.paths, self.project);
         let own = project.engine_of(b);
         let cloud = crate::engines::is_cloud(own);
         let voice = if cloud {
             let Ok(provider) = self.providers.entry(own.into()).or_insert_with(|| CloudVoice::resolve(p, project, own)) else {
-                return (invalid_key(b), false);
+                return (KeyIdentity { render: invalid_key(b), legacy: None }, false);
             };
             self.engines.entry(own.into()).or_insert_with(|| provider.tag(project, own));
             provider.voice.clone()
@@ -186,18 +215,15 @@ impl<'a> KeyBatch<'a> {
             }
         };
         // Cache preparation, not the compatibility verdict: even a hit must check today's selected take and file time.
-        let selected = |prepared: &PreparedKey| {
-            let Some(take) = active else {
-                return prepared.current.clone();
-            };
-            if take.key == prepared.current || take.key.len() != 20 {
-                return prepared.current.clone();
-            }
+        let identity = |prepared: &PreparedKey| {
+            let render_only = || KeyIdentity { render: prepared.current.clone(), legacy: None };
+            let Some(take) = active else { return render_only() };
+            if take.key == prepared.current || take.key.len() != 20 { return render_only() }
             let own_ref = b.own_ref.as_ref().is_some_and(|r| !r.file.is_empty());
-            let Some(legacy_tag) = tag.legacy(take.created, own_ref) else { return prepared.current.clone() };
+            let Some(legacy_tag) = tag.legacy(take.created, own_ref) else { return render_only() };
             let legacy = sp::indexed_key_v1(project, b, legacy_tag, engine, self.limit, &prepared.fingerprint, source);
             if take.key != legacy || !legacy_take_matches(project, b, take, engine, voice.as_deref()) {
-                return prepared.current.clone();
+                return render_only();
             }
             if let Some(words) = &take.spoken_text {
                 let (projected, _) = prepared.projection.get_or_init(|| {
@@ -214,14 +240,14 @@ impl<'a> KeyBatch<'a> {
                     (projected_words(&draft.prepared.text, &draft.lang, own), output)
                 });
                 if words != projected {
-                    return prepared.current.clone();
+                    return render_only();
                 }
             }
-            legacy
+            KeyIdentity { render: prepared.current.clone(), legacy: Some(legacy) }
         };
         let Some((known, stored)) = cache else {
             let prepared = compute(None);
-            return (selected(&prepared), prepared.drama_silent);
+            return (identity(&prepared), prepared.drama_silent);
         };
         // The base includes the effective reference but trims text; anchored rules see the original whitespace.
         let base = indexed("");
@@ -232,7 +258,7 @@ impl<'a> KeyBatch<'a> {
         let prepared = match bound.filter(|entry| entry.1.dictionary == dictionary).or(window).or(bound) {
             Some(entry) if entry.1.dictionary == dictionary => {
                 stored.insert(b.id.clone(), entry.clone());
-                return (selected(&entry.1), entry.1.drama_silent);
+                return (identity(&entry.1), entry.1.drama_silent);
             }
             Some(entry) => {
                 let cached = &entry.1;
@@ -261,7 +287,7 @@ impl<'a> KeyBatch<'a> {
             }
             None => compute(candidate_key()),
         };
-        let result = (selected(&prepared), prepared.drama_silent);
+        let result = (identity(&prepared), prepared.drama_silent);
         stored.insert(b.id.clone(), std::sync::Arc::new((inputs, prepared)));
         result
     }
@@ -352,8 +378,12 @@ pub(crate) fn keys_checked(p: &SpeechPaths, project: &SpeechProject) -> Result<B
     Ok(project.blocks().map(|b| (b.id.clone(), batch.key(b, None))).collect())
 }
 
+pub(crate) fn block_identity(p: &SpeechPaths, project: &SpeechProject, b: &Block) -> Result<KeyIdentity, String> {
+    Ok(KeyBatch::new(p, project)?.identity(b, None))
+}
+
 fn block_key(p: &SpeechPaths, project: &SpeechProject, b: &Block) -> Result<String, String> {
-    Ok(KeyBatch::new(p, project)?.key(b, None))
+    block_identity(p, project, b).map(KeyIdentity::into_selected)
 }
 
 fn render_preset(project: &SpeechProject, b: &Block) -> Option<String> {
@@ -364,20 +394,58 @@ fn render_preset(project: &SpeechProject, b: &Block) -> Option<String> {
     }
 }
 
+pub(crate) fn prepare_attempt(
+    p: &SpeechPaths,
+    project: &SpeechProject,
+    b: &Block,
+) -> Result<(KeyIdentity, Result<Option<tts_host::RenderSnapshot>, String>), String> {
+    Ok(KeyBatch::new(p, project)?.attempt_identity(b))
+}
+
 fn attempt_key(p: &SpeechPaths, project: &SpeechProject, b: &Block) -> Result<(String, Result<Option<tts_host::RenderSnapshot>, String>), String> {
-    Ok(KeyBatch::new(p, project)?.attempt_key(b))
+    prepare_attempt(p, project, b).map(|(identity, snapshot)| (identity.into_selected(), snapshot))
 }
 
 impl KeyBatch<'_> {
-    fn attempt_key(&mut self, b: &Block) -> (String, Result<Option<tts_host::RenderSnapshot>, String>) {
+    fn attempt_identity(&mut self, b: &Block) -> (KeyIdentity, Result<Option<tts_host::RenderSnapshot>, String>) {
         let own = self.project.engine_of(b);
         let snapshot = tts_host::RenderSnapshot::capture(&self.paths.models_root, own, render_preset(self.project, b));
         // A ready or approved block can still be skipped when the weights are offline.
         if let Ok(Some(selected)) = &snapshot {
             self.engines.insert(own.into(), selected.tag());
         }
-        (self.key(b, None), snapshot)
+        (self.identity(b, None), snapshot)
     }
+
+    fn attempt_key(&mut self, b: &Block) -> (String, Result<Option<tts_host::RenderSnapshot>, String>) {
+        let (identity, snapshot) = self.attempt_identity(b);
+        (identity.into_selected(), snapshot)
+    }
+}
+
+fn job_identities(
+    p: &SpeechPaths,
+    project: &SpeechProject,
+    ids: &std::collections::HashSet<&str>,
+) -> Result<BTreeMap<String, KeyIdentity>, String> {
+    let mut batch = KeyBatch::new(p, project)?;
+    Ok(project
+        .blocks()
+        .filter(|b| ids.contains(b.id.as_str()))
+        .map(|b| (b.id.clone(), batch.identity(b, None)))
+        .collect())
+}
+
+pub(crate) fn job_keys(
+    p: &SpeechPaths,
+    project: &SpeechProject,
+    ids: &std::collections::HashSet<&str>,
+    select: fn(KeyIdentity) -> String,
+) -> Result<BTreeMap<String, String>, String> {
+    Ok(job_identities(p, project, ids)?
+        .into_iter()
+        .map(|(id, identity)| (id, select(identity)))
+        .collect())
 }
 
 fn selected_keys(
@@ -385,12 +453,7 @@ fn selected_keys(
     project: &SpeechProject,
     ids: &std::collections::HashSet<&str>,
 ) -> Result<BTreeMap<String, String>, String> {
-    let mut batch = KeyBatch::new(p, project)?;
-    Ok(project
-        .blocks()
-        .filter(|b| ids.contains(b.id.as_str()))
-        .map(|b| (b.id.clone(), batch.key(b, None)))
-        .collect())
+    job_keys(p, project, ids, KeyIdentity::into_selected)
 }
 
 fn invalid_key(b: &Block) -> String {

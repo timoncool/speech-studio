@@ -67,11 +67,13 @@ fn synth_block_cloud(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Bl
     if sp::active_approved(original) || original.hidden || sp::silent_for(project, original) {
         return Err(t!("speech-fragment-edited"));
     }
-    let key = block_key(p, project, original)?;
+    let key = block_identity(p, project, original)?.into_render();
     cloud_request(p, pid, project, b, n, spoken, || {
         let fresh = crate::speech::load(&p.workspace, pid)?;
         let current = fresh.blocks().find(|item| item.id == b.id).ok_or_else(|| t!("speech-fragment-edited"))?;
-        if current.hidden || !unchanged_series(current, original) || block_key(p, &fresh, current)? != key {
+        if current.hidden || !unchanged_series(current, original)
+            || block_identity(p, &fresh, current)?.into_render() != key
+        {
             return Err(t!("speech-fragment-edited"));
         }
         crate::jobs::check_cancelled()
@@ -215,10 +217,16 @@ fn prefetch_series(
     let project = crate::speech::load(&p.workspace, pid)?;
     let mut blocks = synthesis_candidates(p, &project, ids, scope)?;
     let selected = blocks.iter().map(|(_, b)| b.id.as_str()).collect();
-    let keys = selected_keys(p, &project, &selected)?;
-    blocks.retain(|(_, b)| needs_synthesis(&project, b, &keys[&b.id], scope)
-        && planned.is_none_or(|(before, initial)| before.get(b.id.as_str()).is_some_and(|old|
-            unchanged_series(b, old) && initial[&b.id] == keys[&b.id])));
+    let identities = job_identities(p, &project, &selected)?;
+    let keys: BTreeMap<String, String> = identities.iter()
+        .map(|(id, identity)| (id.clone(), identity.render.clone()))
+        .collect();
+    blocks.retain(|(_, b)| {
+        let identity = &identities[&b.id];
+        needs_synthesis(&project, b, identity.selected(), scope)
+            && planned.is_none_or(|(before, initial)| before.get(b.id.as_str()).is_some_and(|old|
+                unchanged_series(b, old) && initial[&b.id].as_str() == identity.render.as_str()))
+    });
     validate_order(p, &project, &blocks, takes)?;
     blocks.retain(|(_, b)| project.engine_of(b) == "google");
     if blocks.is_empty() {
@@ -265,10 +273,15 @@ fn dispatch_prefetch(
     let fresh = crate::speech::load(&p.workspace, pid)?;
     let ids: Vec<_> = keys.keys().cloned().collect();
     let blocks = synthesis_candidates(p, &fresh, &ids, scope)?;
-    let current = selected_keys(p, &fresh, &blocks.iter().map(|(_, b)| b.id.as_str()).collect())?;
+    let selected = blocks.iter().map(|(_, b)| b.id.as_str()).collect();
+    let identities = job_identities(p, &fresh, &selected)?;
     let allowed: BTreeMap<_, _> = blocks.into_iter()
-        .filter(|(_, b)| fresh.engine_of(b) == "google" && current[&b.id] == keys[&b.id]
-            && needs_synthesis(&fresh, b, &current[&b.id], scope))
+        .filter(|(_, b)| {
+            let identity = &identities[&b.id];
+            fresh.engine_of(b) == "google"
+                && identity.render.as_str() == keys[&b.id].as_str()
+                && needs_synthesis(&fresh, b, identity.selected(), scope)
+        })
         .map(|(_, b)| (&b.id, b)).collect();
     let mut dispatched = std::collections::HashSet::new();
     let mut seen = std::collections::HashSet::new();

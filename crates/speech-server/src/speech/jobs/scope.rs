@@ -379,7 +379,7 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
     let initial_keys = if project.settings.continuation && !used.iter().any(|id| crate::engines::is_cloud(id)) {
         BTreeMap::new()
     } else {
-        selected_keys(p, &project, &planned.keys().copied().collect())?
+        job_keys(p, &project, &planned.keys().copied().collect(), KeyIdentity::into_render)?
     };
     let dispatched = if used.contains(&"google") {
         prefetch_series(p, pid, &wanted, scope, qc.takes, progress, Some((&planned, &initial_keys)))?
@@ -403,15 +403,16 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
             skipped += 1;
             continue;
         };
-        let key = block_key(p, &current, b)?;
+        let identity = block_identity(p, &current, b)?;
         if !unchanged_series(b, before) || current.engine_of(b) != project.engine_of(before)
-            || ((!project.settings.continuation || crate::engines::is_cloud(current.engine_of(b))) && key != initial_keys[id])
-            || !needs_synthesis(&current, b, &key, scope)
+            || ((!project.settings.continuation || crate::engines::is_cloud(current.engine_of(b)))
+                && identity.render.as_str() != initial_keys[id].as_str())
+            || !needs_synthesis(&current, b, identity.selected(), scope)
         {
             skipped += 1;
             continue;
         }
-        series.insert(id.clone(), RenderSeries { block: b.clone(), key });
+        series.insert(id.clone(), RenderSeries { block: b.clone(), key: identity.into_render() });
         progress(json!({ "type": "progress", "stage": "speech_synth", "msg": t!("speech-synth-block", n = (i + 1) as i64, total = total as i64, text = sp::visible_snippet(&b.text)), "pct": (i * 100 / total.max(1)) as i64 }));
         let source = if qc.takes > 1 { "multitake" } else { "synth" };
         match render_series(p, pid, id, qc.takes, source, progress, Some(scope), &mut series) {

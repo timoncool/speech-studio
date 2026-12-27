@@ -72,6 +72,7 @@ fn voice_block_in_scope(p: &SpeechPaths, pid: &str, id: &str, count: u32, source
 
 struct RenderSeries {
     block: Block,
+    // The modern key of the takes this series makes, not the compatibility key it may replace.
     key: String,
 }
 
@@ -135,21 +136,22 @@ fn render_series(
         {
             return Ok(made);
         }
-        let (key, snapshot) = attempt_key(p, &project, b)?;
-        if let Some(scope) = scope {
-            // A take in this series makes the block ready, not the series complete.
-            let requested_key = expected.map_or(&key, |series| &series.key);
-            if made.is_empty() && source != "retry" && !needs_synthesis(&project, b, requested_key, scope) {
-                return Ok(made);
-            }
-        }
-        // Failed capture can yield a discovery key for another installed quant.
+        let (identity, snapshot) = prepare_attempt(p, &project, b)?;
+        // A failed model capture must win over fallback-key readiness for a planned series.
         if let Err(error) = &snapshot {
             if model_conflict(error) {
                 return Err(error.clone());
             }
         }
-        if expected.is_some_and(|series| series.key != key) {
+        let render_key = identity.render.clone();
+        if let Some(scope) = scope {
+            // A take in this series makes the block ready, not the series complete.
+            let requested_key = expected.map_or(identity.selected(), |series| series.key.as_str());
+            if made.is_empty() && source != "retry" && !needs_synthesis(&project, b, requested_key, scope) {
+                return Ok(made);
+            }
+        }
+        if expected.is_some_and(|series| series.key != render_key) {
             return Ok(made);
         }
         // the number seeds and caches the synthesis; the take it makes is numbered under the commit lock, where a
@@ -167,7 +169,8 @@ fn render_series(
                     let Some((_, current)) = speech_selection(p, &fresh, &ids)?.render.pop() else {
                         return Err(DISCARDED.into());
                     };
-                    if sp::active_approved(current) || !unchanged_series(current, b) || block_key(p, &fresh, current)? != key
+                    if sp::active_approved(current) || !unchanged_series(current, b)
+                        || block_identity(p, &fresh, current)?.into_render() != render_key
                         || scope.is_some_and(|s| !s.includes(&fresh, current))
                     {
                         return Err(DISCARDED.into());
@@ -207,7 +210,7 @@ fn render_series(
             if (!imported && (!unchanged_series(current, b) || current.takes != b.takes))
                 || (crate::app::project_revision_at(&dir)? != revision && *fresh == project)
                 || speech_selection(p, fresh, &ids)?.render.is_empty()
-                || block_key(p, fresh, current)? != key
+                || block_identity(p, fresh, current)?.into_render() != render_key
             {
                 if let Err(e) = &result {
                     if e.starts_with(crate::jobs::ENGINE_STUCK) {
@@ -234,7 +237,7 @@ fn render_series(
                             take.n = n;
                             take.file = file;
                             take.bytes = bytes;
-                            take.key = key.clone();
+                            take.key = render_key.clone();
                             take.source = source.into();
                             block.takes.push(take);
                             if select {
@@ -250,7 +253,7 @@ fn render_series(
                             if !select {
                                 return Err(e);
                             }
-                            block.error = Some(sp::BlockError { key: key.clone(), text: e.clone() });
+                            block.error = Some(sp::BlockError { key: render_key.clone(), text: e.clone() });
                             Err(e)
                         }
                     }
@@ -259,7 +262,7 @@ fn render_series(
                     if !select {
                         return Err(e);
                     }
-                    block.error = Some(sp::BlockError { key: key.clone(), text: e.clone() });
+                    block.error = Some(sp::BlockError { key: render_key.clone(), text: e.clone() });
                     Err(e)
                 }
             })
@@ -279,7 +282,7 @@ fn render_series(
                 made.push(n);
                 progress(json!({ "type": "progress", "stage": "speech_block_done", "block": id, "ignored": ignored }));
                 let Some(block) = next else { return Ok(made) };
-                series.insert(id.to_string(), RenderSeries { block, key });
+                series.insert(id.to_string(), RenderSeries { block, key: render_key });
             }
             Err(e) | Ok(Err(e)) => return Err(e),
         }
@@ -815,6 +818,155 @@ mod render_snapshot_tests {
                 assert_eq!(take.bytes, rendered.len() as u64);
                 assert!(block.error.is_none());
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod render_identity_tests {
+    use super::*;
+    use std::{cell::Cell, fs, rc::Rc};
+
+    fn legacy_fixture(root: &Path) -> (SpeechPaths, String, String, String) {
+        let p = SpeechPaths {
+            repo_root: root.into(), models_root: root.join("models"),
+            voices_dir: root.join("voices"), workspace: root.join("workspace"),
+        };
+        fs::create_dir_all(p.models_root.join("higgs-q8_0")).unwrap();
+        fs::write(p.models_root.join("higgs-q8_0/q8_0.gguf"), b"marker").unwrap();
+        fs::write(p.models_root.join("active.json"), r#"{"tts":"q8_0","tts_backend":"cpu"}"#).unwrap();
+        let pid = sp::new_id();
+        let mut project = sp::from_text("Book", "Hello.", "Narrator");
+        project.settings.engine = "higgs".into();
+        project.settings.auto_stress = false;
+        project.settings.qc.heuristics = vec!["clipping".into()];
+        project.settings.qc.asr_check = false;
+        project.settings.qc.similarity = false;
+        project.settings.qc.takes = 1;
+        project.chapters[0].blocks[0].id = "line".into();
+        let compiled = crate::text::pron_dict::compiled_with_global(&p.repo_root, &project.dictionary).unwrap();
+        let block = &project.chapters[0].blocks[0];
+        let voice = project.voice_of(block);
+        let opts = prep_opts(&p, &project, project.lang_of(block), project.engine_of(block),
+            voice.as_deref(), &[], sp::stress_applies(&project, block, &block.text));
+        let fingerprint = preparation::fingerprint_compiled(&block.text, &opts, None, &compiled);
+        let engine = engine_tag(&p, &project, project.engine_of(block));
+        let v1 = sp::indexed_key_v1(&project, block, "base", &engine, ref_limit(&p.models_root), &fingerprint, None);
+        let params = project.params_of(block).clone();
+        let block = &mut project.chapters[0].blocks[0];
+        block.active = Some(1);
+        block.takes.push(Take {
+            n: 1, file: "legacy.flac".into(), key: v1.clone(), text: block.text.clone(), engine,
+            temperature: params.temperature, top_k: params.top_k, top_p: params.top_p,
+            max_tokens: params.max_tokens, duration: 0.5, ..Default::default()
+        });
+        let identity = block_identity(&p, &project, &project.chapters[0].blocks[0]).unwrap();
+        assert_eq!(identity.legacy.as_deref(), Some(v1.as_str()));
+        assert_ne!(identity.render, v1);
+        let modern = identity.render;
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        write_flac(&[0.1; 4800], &takes_dir(&p, &pid).join("legacy.flac")).unwrap();
+        (p, pid, v1, modern)
+    }
+
+    fn mock_identity_render(calls: &Rc<Cell<u32>>) {
+        let calls = calls.clone();
+        render_snapshot_tests::RENDER.set(Some(Box::new(move |snapshot, n| {
+            calls.set(calls.get() + 1);
+            assert_eq!(snapshot.tag(), "higgs:q8_0");
+            Ok((vec![0.2; 4800], Value::Null, Take {
+                engine: snapshot.tag(), n, text: "Hello.".into(), duration: 0.2, ..Default::default()
+            }))
+        })));
+    }
+
+    #[test]
+    fn render_identity_forced_series_keeps_v1_and_checks_modern_takes() {
+        let _language = crate::i18n::test_language("en");
+        let root = tempfile::tempdir().unwrap();
+        let (p, pid, v1, modern) = legacy_fixture(root.path());
+        let loaded = crate::speech::load(&p.workspace, &pid).unwrap();
+        let before_v1 = serde_json::to_value(&loaded.chapters[0].blocks[0].takes[0]).unwrap();
+        let identity = block_identity(&p, &loaded, &loaded.chapters[0].blocks[0]).unwrap();
+        assert_eq!(identity.render, modern);
+        assert_eq!(identity.legacy.as_deref(), Some(v1.as_str()));
+        assert_eq!(identity.selected(), v1);
+        assert_eq!(block_key(&p, &loaded, &loaded.chapters[0].blocks[0]).unwrap(), v1);
+        assert_eq!(keys_cached(&p, &loaded)["line"], v1);
+        assert_eq!(sp::status_for(&loaded, &loaded.chapters[0].blocks[0], &v1), "ready");
+
+        let calls = Rc::new(Cell::new(0));
+        let counter = calls.clone();
+        render_snapshot_tests::RENDER.set(Some(Box::new(move |_, _| {
+            counter.set(counter.get() + 1);
+            panic!("a compatible v1 take must not render without force");
+        })));
+        let no_force = Scope { ids: Some(vec!["line".into()]), force: false, ..Default::default() };
+        let made = render_series(&p, &pid, "line", 2, "multitake", &|_| {}, Some(&no_force), &mut BTreeMap::new()).unwrap();
+        assert!(made.is_empty());
+        assert_eq!(calls.get(), 0);
+        assert!(render_snapshot_tests::RENDER.take().is_some());
+
+        crate::speech::edit(&p.workspace, &pid, |project| {
+            let block = project.block_mut("line").unwrap();
+            block.review = "approved".into();
+            block.approved_take = Some(1);
+        }).unwrap();
+        mock_identity_render(&calls);
+        let progress = |event: Value| {
+            if event["stage"] == "speech_block_done" {
+                mock_identity_render(&calls);
+            }
+        };
+        let force = Scope { ids: Some(vec!["line".into()]), force: true, ..Default::default() };
+        let mut series = BTreeMap::new();
+        let made = render_series(&p, &pid, "line", 2, "multitake", &progress, Some(&force), &mut series).unwrap();
+        assert_eq!(made, [2, 3]);
+        assert_eq!(calls.get(), 2);
+        assert!(render_snapshot_tests::RENDER.take().is_some());
+        assert_eq!(series["line"].key, modern);
+
+        for n in made {
+            let loaded = load_for_checks(&p, &pid).unwrap();
+            let mut one = BTreeMap::from([("line".into(), vec![n])]);
+            assert!(check_series(&p, &pid, &loaded, &mut one, &|_| {}, Some(&mut series)).unwrap().is_empty());
+        }
+
+        let saved = crate::speech::load(&p.workspace, &pid).unwrap();
+        let block = &saved.chapters[0].blocks[0];
+        assert!(series["line"].current(block, &modern));
+        assert_eq!((block.active, block.review.as_str(), block.approved_take), (Some(1), "approved", Some(1)));
+        assert_eq!(serde_json::to_value(&block.takes[0]).unwrap(), before_v1);
+        assert_eq!(block.takes[0].key, v1);
+        for n in [2, 3] {
+            let take = block.takes.iter().find(|take| take.n == n).unwrap();
+            assert_eq!(take.key, modern);
+            assert!(take.qc.as_ref().is_some_and(crate::audio::qc::Check::ok), "take {n} has no passed QC");
+        }
+        assert_eq!(fs::read_dir(takes_dir(&p, &pid)).unwrap().count(), 3);
+        assert_eq!(block_key(&p, &saved, block).unwrap(), v1);
+        assert_eq!(keys_cached(&p, &saved)["line"], v1);
+    }
+
+    #[test]
+    fn render_identity_cancelled_or_model_changed_attempt_leaves_legacy_v1_untouched() {
+        let _language = crate::i18n::test_language("en");
+        for conflict in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let (p, pid, _, _) = legacy_fixture(root.path());
+            let before = crate::speech::load(&p.workspace, &pid).unwrap();
+            render_snapshot_tests::RENDER.set(Some(Box::new(move |_, _| {
+                if conflict {
+                    Err(t!("render-model-changed"))
+                } else {
+                    Err(crate::jobs::CANCELLED.into())
+                }
+            })));
+            let scope = Scope { ids: Some(vec!["line".into()]), force: true, ..Default::default() };
+            let error = voice_block_in_scope(&p, &pid, "line", 1, "synth", &|_| {}, Some(&scope)).unwrap_err();
+            assert_eq!(error, if conflict { t!("render-model-changed") } else { crate::jobs::CANCELLED.to_string() });
+            assert_eq!(crate::speech::load(&p.workspace, &pid).unwrap(), before);
+            assert_eq!(fs::read_dir(takes_dir(&p, &pid)).unwrap().count(), 1);
         }
     }
 }
