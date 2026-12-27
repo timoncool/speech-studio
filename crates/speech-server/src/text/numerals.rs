@@ -70,7 +70,7 @@ impl Locale {
         } else {
             (third, second, first)
         };
-        if year.len() != 4 || *year == "0000" || chinese && self.base != "zh" {
+        if year.len() != 4 || *year == "0000" || month.len() > 2 || day.len() > 2 || chinese && self.base != "zh" {
             return None;
         }
         let date = NaiveDate::from_ymd_opt(year.parse().ok()?, month.parse().ok()?, day.parse().ok()?)?;
@@ -154,7 +154,7 @@ impl Locale {
         let (minus, point, singular, plural, celsius, fahrenheit) = match base {
             "ru" => ("минус ", " запятая ", "градус", "градусов", " по Цельсию", " по Фаренгейту"),
             "en" => ("minus ", " point ", "degree", "degrees", " Celsius", " Fahrenheit"),
-            "es" => ("menos ", " coma ", "grado", "grados", " Celsius", " Fahrenheit"),
+            "es" => ("menos ", if decimal == '.' { " punto " } else { " coma " }, "grado", "grados", " Celsius", " Fahrenheit"),
             "fr" => ("moins ", " virgule ", "degré", "degrés", " Celsius", " Fahrenheit"),
             "pt" => ("menos ", " vírgula ", "grau", "graus", " Celsius", " Fahrenheit"),
             "zh" if matches!(self.region.as_str(), "tw" | "hk") => ("負", "點", "度", "度", "攝氏", "華氏"),
@@ -210,9 +210,10 @@ impl Locale {
 static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r#"(?i:<say-as\b(?:[^<>"']|"[^"]*"|'[^']*')*>(?s:.*?)</say-as\s*>)|"#,
-        r#"<(?:[^<>"']|"[^"]*"|'[^']*')*>|\[[^\[\]]*\]|【[^【】]*】|\{\\[^{}]*\}|"#,
-        r"(?i:(?:[a-z]+://|www\.)[^\s<>]+)|[\w.+-]+@[\w.-]+|",
-        r"[0-9]+:[0-9]+(?::[0-9]+)?(?:[.,][0-9]+)?|",
+        r#"<(?:/?[A-Za-z_:][\w.:-]*|\||\[|!|\?)(?:[^<>"']|"[^"]*"|'[^']*')*>|"#,
+        r"\[[^\[\]]*\]|【[^【】]*】|\{\\[^{}]*\}|",
+        r"(?i:(?:[a-z]+://|www\.)[^\s<>，。！？；：、]+)|[\w.+-]+@[\w.-]+|",
+        r"[-−]?[0-9]+:[0-9]+(?::[0-9]+)?(?:[.,][0-9]+)?|",
         r"(?P<date>[0-9]{4}年[0-9]{1,2}月[0-9]{1,2}日|",
         r"[0-9]+(?:-[0-9]+){2,}|[0-9]+(?:/[0-9]+){2,}|[0-9]+\.[0-9]{1,2}(?:\.[0-9]+)+)|",
         r"(?P<number>[-−]?[0-9]+(?:[ \x{a0}\x{202f}][0-9]{3}(?-u:\b))*(?:[.,][0-9]+)*)",
@@ -273,10 +274,14 @@ pub(crate) fn spell(text: &str, language: &str, user_locale: &str, drama: bool) 
         if !range && left.ends_with(attached) || right.starts_with(attached) {
             continue;
         }
-        if right.starts_with('-') && tokens.peek().is_some_and(|next| {
-            next.get(0).is_some_and(|end| end.start() == token.end() && text[end.end()..].starts_with(attached))
-        }) {
-            continue;
+        if let Some(suffix) = right.strip_prefix('-') {
+            if suffix.starts_with(|c: char| !c.is_ascii_digit() && attached(c))
+                || tokens.peek().is_some_and(|next| {
+                    next.get(0).is_some_and(|end| end.start() == token.end() && text[end.end()..].starts_with(attached))
+                })
+            {
+                continue;
+            }
         }
         let words = if let Some(number) = caps.name("number") {
             if range {
@@ -356,6 +361,20 @@ mod tests {
         assert_eq!(spell("1.234.567; 1.234.567,89; 31.02.2026", "pt-BR", "en", false).unwrap(), expected);
         assert_eq!(spell("共1 234人", "zh", "en", false).unwrap(), "共一千二百三十四人");
         assert_eq!(spell("11.12.2026", "pt-BR", "en", false), spell("2026-12-11", "pt-BR", "en", false));
+    }
+
+    #[test]
+    fn protected_ranges_and_identifiers_do_not_hide_speech() {
+        let fixed = "09:15-10:30 123-ABC 1234-001-002 001/02/2026 12/003/2026";
+        let input = format!("{fixed} 1 < 2 and 3 > 0");
+        let expected = format!("{fixed} one < two and three > zero");
+        assert_eq!(spell(&input, "en", "ru", false).unwrap(), expected);
+        assert_eq!(spell(&expected, "en", "ru", false).unwrap(), expected);
+        assert_eq!(spell("https://example.org/42，气温5°C。", "auto", "en", false).unwrap(),
+            "https://example.org/42，气温五摄氏度。");
+        for locale in ["es-MX", "es-US"] {
+            assert_eq!(spell("1.5", "es", locale, false).unwrap(), "uno punto cinco");
+        }
     }
 
     #[test]
