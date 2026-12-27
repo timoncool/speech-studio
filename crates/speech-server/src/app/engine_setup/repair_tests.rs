@@ -5,7 +5,7 @@ use std::fs;
 const HASH: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 const CODEC: &str = "models/qwen3-tts/qwen-tokenizer-12hz-Q8_0.gguf";
 
-pub(super) fn tiny(id: &'static str, dest_rel: &'static str) -> Component {
+pub(in crate::app) fn tiny(id: &'static str, dest_rel: &'static str) -> Component {
     Component {
         id, name: id.into(), purpose: String::new(), delivery: Delivery::Download, requirement: Requirement::Optional,
         files: vec![FileSpec { dest_rel, url: "fixture", sha256: HASH, size: 3, extract: Extract::None }].leak(),
@@ -107,7 +107,9 @@ fn all_modes_repair_one_codec_from_the_captured_pins() {
     assert_eq!(after[5].download_bytes, 3);
     assert_eq!(after[6].download_bytes, 3);
     let base = repair::Prepared::from_modes(data, &models, all.clone(), &["qwen-base:Q8_0".into()]).unwrap();
+    fs::write(&active, r#"{"tts_backend":"cpu","local_backend":"vulkan","qwen_tts_quant":"Q8_0"}"#).unwrap();
     base.run(&|| false, &|_| {}).unwrap();
+    assert_eq!(models::load_selection(&models)["local_backend"], "vulkan");
     fs::write(&active, r#"{"tts_backend":"cpu","qwen_tts_quant":"Q4_K_M"}"#).unwrap();
     assert_eq!(base.run(&|| false, &|_| {}).unwrap_err().code, "requirement_changed");
 }

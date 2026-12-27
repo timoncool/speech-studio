@@ -7,11 +7,12 @@ import { fmtBytes } from "../../lib/format";
 import ConfirmDialog from "../ConfirmDialog";
 import Hint from "../Hint";
 
-export default function SetupRequirements({ status, quant, disabled, start }: {
+export default function SetupRequirements({ status, quant, disabled, start, activate }: {
   status: SetupStatus;
   quant?: Quant;
   disabled: boolean;
   start: (key: ModeKey) => Promise<void>;
+  activate?: () => Promise<void>;
 }) {
   const { t } = useTranslation();
   const [asking, setAsking] = useState<ModeKey | null>(null);
@@ -42,7 +43,14 @@ export default function SetupRequirements({ status, quant, disabled, start }: {
             {noSpace && t("downloads.errDiskSpace")}{noVram && t("setup.noVram")}
           </div>}
         </div>
-        {row.state === "ready" ? <span>{t("synthesisSetup.ready")}</span> :
+        {row.state === "ready" ? <>
+          <span>{t("synthesisSetup.ready")}</span>
+          {activate && quant && <button type="button" data-activate={key} disabled={disabled}
+            className="text-[var(--color-accent-2)] disabled:opacity-40" onClick={activate}
+            aria-label={t("synthesisSetup.activate") + " · " + name}>
+            {t("synthesisSetup.activate")} {quant}
+          </button>}
+        </> :
           <button type="button" data-repair={key} disabled={disabled || noSpace || noVram} aria-label={action + " · " + name}
             className="inline-flex items-center gap-1 text-[var(--color-accent-2)] disabled:opacity-40" onClick={() => setAsking(key)}>
             {partial ? <RefreshCw size={12} /> : <Download size={12} />}{action}

@@ -1,6 +1,19 @@
 use super::*;
 use axum::body::to_bytes;
 
+async fn post_download(st: &AppState, body: &str) -> Response {
+    use axum::handler::Handler;
+    let request = axum::http::Request::post("/setup/download")
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(body.to_owned())).unwrap();
+    Handler::call(setup_download, request, st.clone()).await
+}
+
+async fn response_json(response: Response) -> Value {
+    assert_eq!(response.status(), StatusCode::OK);
+    serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap()
+}
+
 async fn error(response: Response) -> Value {
     assert_eq!(response.status(), StatusCode::CONFLICT);
     serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap()
@@ -33,7 +46,7 @@ async fn conflicts() {
     let moving = model_storage::reserve(&st.repo_root).unwrap();
     let ids = || Json(json!({"ids":["langid"]}));
     assert_eq!(error(setup_storage_move(State(st.clone()), request()).await).await["error"], "move_in_progress");
-    assert_eq!(error(setup_download(State(st.clone()), ids()).await).await["code"], "busy");
+    assert_eq!(error(post_download(&st, &ids().0.to_string()).await).await["code"], "busy");
     assert_eq!(error(setup_remove(State(st.clone()), ids()).await).await["code"], "busy");
     assert_eq!(error(setup_import(State(st.clone()), Json(json!({"path":tmp.path()}))).await).await["code"], "busy");
     assert_eq!(error(setup_open_models(State(st.clone())).await).await["code"], "busy");
@@ -74,14 +87,87 @@ async fn downloads_accept_only_a_single_host_resolved_target() {
         json!({"requirement":key,"destRel":"models/test"}), json!({"ids":["langid"],"url":"fixture"}),
         json!({"requirement":key,"parts":[]}), json!({"requirement":key,"selection":{}}),
     ] {
-        let response = setup_download(State(st.clone()), Json(body)).await;
+        let response = post_download(&st, &body.to_string()).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         assert!(st.downloads.active().is_none());
     }
     let _moving = model_storage::reserve(&st.repo_root).unwrap();
-    let reply = setup_download(State(st.clone()), Json(json!({"requirement":key}))).await;
+    let reply = post_download(&st, &json!({"requirement":key}).to_string()).await;
     assert_eq!(error(reply).await["code"], "busy");
     assert!(!st.models_root.join("active.json").exists());
+}
+
+#[tokio::test]
+async fn repeated_download_fields_are_rejected_before_dispatch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = AppState::new(tmp.path().join("data"));
+    let _moving = model_storage::reserve(&st.repo_root).unwrap();
+    for body in [
+        r#"{"requirement":"supertonic","requirement":"qwen-base:Q8_0"}"#,
+        r#"{"ids":["langid"],"ids":["parakeet"]}"#,
+    ] {
+        let response = post_download(&st, body).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(st.downloads.active().is_none());
+    }
+}
+
+#[tokio::test]
+async fn q8_base_post_repairs_the_codec_and_reopens_without_selecting_q8() {
+    use crate::app::engine_setup::repair_tests::tiny;
+    use std::fs;
+    const CODEC: &str = "models/qwen3-tts/qwen-tokenizer-12hz-Q8_0.gguf";
+    const BASE: &str = "models/qwen3-tts/qwen-talker-1.7b-base-Q8_0.gguf";
+    const KEY: &str = "qwen-base:Q8_0";
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let mut st = AppState::new(&data);
+    fs::create_dir_all(st.models_root.join("qwen3-tts")).unwrap();
+    let active = st.models_root.join("active.json");
+    let selection = r#"{"tts_backend":"cpu","local_backend":"cpu","qwen_tts_quant":"Q4_K_M"}"#;
+    fs::write(&active, selection).unwrap();
+    st.downloads.catalog = || {
+        use acpp_server::asset::Build;
+        let build = if cfg!(target_os = "macos") { Build::Metal } else { Build::Cpu };
+        vec![
+            tiny(crate::engines::acpp::component(build), "models/server.bin"),
+            tiny("qwen3-tts-engine", CODEC),
+            tiny("qwen3-tts-q8_0", BASE),
+        ]
+    };
+    fs::write(data.join("models/server.bin"), b"abc").unwrap();
+    fs::write(data.join(BASE), b"abc").unwrap();
+    fs::write(data.join(format!("{CODEC}.part")), b"abc").unwrap();
+    let mode = |status: &Value| status["requirements"].as_array().unwrap().iter()
+        .find(|r| r["key"] == KEY).unwrap().clone();
+    let before = response_json(setup_status(State(st.clone())).await).await;
+    assert_eq!(mode(&before)["downloadBytes"], 3);
+    assert_eq!(mode(&before)["state"], "missing");
+    let reply = response_json(post_download(&st, r#"{"requirement":"qwen-base:Q8_0"}"#).await).await;
+    let job = &reply["download"];
+    assert_eq!(job["requirement"], KEY);
+    assert_eq!(job["status"], "downloading");
+    assert_eq!(job["ids"].as_array().unwrap().len(), 3);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let state = st.downloads.active().unwrap();
+            if state.status != crate::app::downloads::DownloadStatus::Downloading {
+                assert_eq!(state.status, crate::app::downloads::DownloadStatus::Completed, "{:?}", state.error);
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+    let mut reopened = AppState::new(&data);
+    reopened.downloads.catalog = st.downloads.catalog;
+    let status = response_json(setup_status(State(reopened)).await).await;
+    assert_eq!(status["active"]["id"], job["id"]);
+    assert_eq!(status["active"]["requirement"], KEY);
+    assert_eq!(status["active"]["status"], "completed");
+    assert_eq!(mode(&status)["state"], "ready");
+    assert_eq!(mode(&status)["downloadBytes"], 0);
+    assert_eq!(fs::read(data.join(CODEC)).unwrap(), b"abc");
+    assert_eq!(fs::read_to_string(active).unwrap(), selection);
 }
 
 #[tokio::test]

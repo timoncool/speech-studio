@@ -16,7 +16,7 @@ fn voice_design_only_prepares_the_selected_design_and_stops_before_loading() {
             Err(crate::jobs::CANCELLED.into())
         }).unwrap_err();
         assert_eq!(error, crate::jobs::CANCELLED);
-        let incomplete = prepare_design(&p, |_| Ok(())).unwrap_err();
+        let incomplete = prepare_design(&p, |_| Ok(Vec::new())).unwrap_err();
         assert!(incomplete.contains("codec"), "{incomplete}");
         assert!(!p.voices_dir.exists());
     }

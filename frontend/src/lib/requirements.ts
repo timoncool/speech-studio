@@ -29,8 +29,19 @@ export function requirementFor(rows: Requirement[], key: ModeKey) {
     || row.reason !== null || !Array.isArray(row.parts) || !row.parts.length
     || !row.parts.every(p => p && roles.includes(p.role) && typeof p.componentId === "string" && p.componentId
       && typeof p.missing === "boolean" && typeof p.external === "boolean"
-      && Number.isSafeInteger(p.bytes) && (p.external ? p.destRel === null && !p.missing && p.bytes === 0
+      && Number.isSafeInteger(p.bytes) && (p.external ? p.role === "server" && p.destRel === null && !p.missing && p.bytes === 0
         : typeof p.destRel === "string" && p.destRel && p.bytes > 0))) return null;
+  const present = new Set(row.parts.map(p => p.role));
+  const native = key.startsWith("qwen-custom:") || key.startsWith("qwen-design:");
+  const required: Requirement["parts"][number]["role"][] = key === "supertonic"
+    ? ["server", "graph", "config", "style", "license"]
+    : [native ? "library" : "server", "codec", "talker"];
+  if (key.startsWith("qwen-base-ru:")) required.push("stress");
+  const cuda = row.backend === "cuda12" || row.backend === "cuda13";
+  if (native && (cuda || row.backend === "vulkan")) required.push("module");
+  if (cuda && !row.parts.some(p => p.external)) required.push("runtime");
+  if (required.some(role => !present.has(role)) || row.parts.some(p => !required.includes(p.role))
+    || new Set(row.parts.map(p => p.destRel)).size !== row.parts.length) return null;
   const missing = row.parts.filter(p => p.missing);
   if (row.state !== (missing.length ? "missing" : "ready")
     || row.downloadBytes !== missing.reduce((sum, p) => sum + p.bytes, 0)) return null;

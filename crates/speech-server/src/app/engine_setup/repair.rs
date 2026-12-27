@@ -1,7 +1,20 @@
 use super::*;
+pub(crate) use requirements::Plan as SynthesisPlan;
 use requirements::{Plan, State};
-use std::path::PathBuf;
 use std::cell::Cell;
+use std::path::PathBuf;
+
+pub(crate) enum Readiness<'a> {
+    Repairable,
+    Ready,
+    Prepared(&'a [Plan]),
+}
+
+fn same_target(old: &Plan, new: &Plan) -> bool {
+    old.key == new.key && old.backend == new.backend && old.external_server == new.external_server
+        && old.parts.iter().map(|p| (p.component_id, p.dest_rel, p.bytes))
+            .eq(new.parts.iter().map(|p| (p.component_id, p.dest_rel, p.bytes)))
+}
 
 pub(in crate::app) struct Prepared {
     data: PathBuf,
@@ -52,7 +65,7 @@ impl Prepared {
         Self::from_modes(data, models, manifest(), keys)
     }
 
-    pub(super) fn from_modes(data: &Path, models: &Path, all: Vec<Component>, keys: &[String]) -> Result<Self, DlError> {
+    pub(in crate::app) fn from_modes(data: &Path, models: &Path, all: Vec<Component>, keys: &[String]) -> Result<Self, DlError> {
         let before = models::try_load_selection(models)?;
         let modes = modes(data, models, &all, keys)?;
         let addresses: Vec<_> = modes.iter().flat_map(|p| &p.parts)
@@ -67,10 +80,16 @@ impl Prepared {
         }
         let mut current = models::try_load_selection(&self.models)?;
         let qwen = self.modes.iter().any(|p| p.key.starts_with("qwen-"));
-        if !self.modes.is_empty() && (["tts_backend", "local_backend"].iter()
-            .any(|slot| current.get(*slot) != self.before.get(*slot))
-            || qwen && current.get("qwen_tts_quant") != self.before.get("qwen_tts_quant")) {
+        if qwen && current.get("qwen_tts_quant") != self.before.get("qwen_tts_quant") {
             return Err(changed());
+        }
+        if !self.modes.is_empty() && ["tts_backend", "local_backend"].iter()
+            .any(|slot| current.get(*slot) != self.before.get(*slot)) {
+            let keys: Vec<_> = self.modes.iter().map(|p| p.key.clone()).collect();
+            let resolved = modes(&self.data, &self.models, self.transfer.components(), &keys)?;
+            if self.modes.iter().zip(&resolved).any(|(old, new)| !same_target(old, new)) {
+                return Err(changed());
+            }
         }
         if self.choices.iter().any(|(slot, _)| current.get(*slot) != self.before.get(*slot)) {
             return Err(changed());
@@ -97,8 +116,7 @@ impl Prepared {
             let keys: Vec<_> = self.modes.iter().map(|p| p.key.clone()).collect();
             let after = modes(&self.data, &self.models, self.transfer.components(), &keys)?;
             for (old, new) in self.modes.iter().zip(after) {
-                if new.state != State::Ready || new.backend != old.backend || new.external_server != old.external_server ||
-                    !new.parts.iter().map(|p| (p.component_id, p.dest_rel)).eq(old.parts.iter().map(|p| (p.component_id, p.dest_rel))) {
+                if new.state != State::Ready || !same_target(old, &new) {
                     return Err(changed());
                 }
             }
@@ -107,13 +125,19 @@ impl Prepared {
     }
 
     pub(in crate::app) fn run(&self, cancel: &dyn Fn() -> bool, progress: &ProgressCb) -> Result<Value, DlError> {
+        self.run_with(cancel, progress, || Ok(()))
+    }
+
+    pub(in crate::app) fn run_with(
+        &self, cancel: &dyn Fn() -> bool, progress: &ProgressCb, before_commit: impl FnOnce() -> Result<(), DlError>,
+    ) -> Result<Value, DlError> {
         let activated = Cell::new(false);
         setup::fetch_plan(&self.transfer, cancel, progress, || {
             let guard = models::selection_writes();
             let bytes = self.selection()?;
             activated.set(bytes.is_some());
             Ok((bytes, guard))
-        }, || self.verify(), |_| ())?;
+        }, || self.verify().and_then(|_| before_commit()), |_| ())?;
         if activated.get() {
             models::apply_faces_backend(&self.models);
         }
@@ -144,25 +168,39 @@ fn check_selection(models: &Path, keys: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn check_requirements(data: &Path, models: &Path, keys: &[String]) -> Result<(), (&'static str, String)> {
+pub(crate) fn check_requirements(
+    data: &Path, models: &Path, keys: &[String], readiness: Readiness<'_>,
+) -> Result<(), (&'static str, String)> {
     if keys.is_empty() { return Ok(()); }
     check_selection(models, keys).map_err(|e| ("model_missing", e))?;
     let plans = modes(data, models, &manifest(), keys).map_err(|e| {
         let code = if e.detail.ends_with("backend_unavailable") { "no_device" } else { "model_missing" };
         (code, e.detail)
     })?;
+    check_plans(&plans, readiness)
+}
+
+pub(super) fn check_plans(plans: &[Plan], readiness: Readiness<'_>) -> Result<(), (&'static str, String)> {
     for plan in plans {
+        if plan.state == State::Missing && matches!(readiness, Readiness::Repairable) {
+            continue;
+        }
         if plan.state != State::Ready {
             let missing: Vec<_> = plan.parts.iter().filter(|p| p.missing).map(|p| p.role).collect();
             return Err(("model_missing", format!("{}: {}", plan.key, missing.join(", "))));
+        }
+        if let Readiness::Prepared(expected) = &readiness {
+            if !expected.iter().any(|old| same_target(old, plan)) {
+                return Err(("model_missing", changed().detail));
+            }
         }
     }
     Ok(())
 }
 
-pub(crate) fn ensure_requirements(data: &Path, models: &Path, keys: &[String], progress: &ProgressCb) -> Result<(), String> {
+pub(crate) fn ensure_requirements(data: &Path, models: &Path, keys: &[String], progress: &ProgressCb) -> Result<Vec<Plan>, String> {
     jobs::check_cancelled()?;
-    if keys.is_empty() { return Ok(()); }
+    if keys.is_empty() { return Ok(Vec::new()); }
     let _permit = crate::model_storage::writer(data).map_err(|e| e.detail)?;
     let prepared = Prepared::requirements(data, models, keys).map_err(|e| e.detail)?;
     check_selection(models, keys)?;
@@ -174,5 +212,6 @@ pub(crate) fn ensure_requirements(data: &Path, models: &Path, keys: &[String], p
     prepared.run(&cancel, progress).map_err(|e| {
         if e.code == setup::CANCELLED { jobs::CANCELLED.to_owned() } else { e.detail }
     })?;
-    jobs::check_cancelled()
+    jobs::check_cancelled()?;
+    Ok(prepared.modes)
 }

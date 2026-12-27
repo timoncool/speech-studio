@@ -39,7 +39,10 @@ pub(super) fn body_ids(body: &Value) -> Vec<String> {
 /// Полный статус «Первого запуска» с фоновой закачкой (ФС-обход и первая проба драйвера — в блокирующем пуле).
 /// Ошибка — текст для ответа 500 (internal_error).
 pub(super) async fn full_setup_status(root: std::path::PathBuf, downloads: &super::Downloads) -> Result<Value, String> {
-    let mut status = tokio::task::spawn_blocking(move || app::engine_setup::setup_status(&root))
+    let catalog = downloads.catalog;
+    let mut status = tokio::task::spawn_blocking(move || {
+        app::engine_setup::status_from(&root, &app::models_root(&root), &catalog())
+    })
         .await
         .map_err(|e| e.to_string())?;
     status.active = downloads.active();
@@ -64,25 +67,25 @@ pub(super) async fn setup_status(State(st): State<AppState>) -> Response {
 }
 
 #[derive(serde::Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
-enum DownloadRequest {
-    Components { ids: Vec<String> },
-    Mode { requirement: String },
+pub(super) enum DownloadRequest {
+    #[serde(rename = "ids")]
+    Components(Vec<String>),
+    #[serde(rename = "requirement")]
+    Mode(String),
 }
 
 /// POST /setup/download {ids:[...]} | {requirement} — запустить фоновую закачку (мимо GPU-очереди): {download}. Идущая
 /// закачка — 409 busy, нехватка места — 507 disk_space. Прогресс — в GET /setup/status (active).
-pub(super) async fn setup_download(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
-    if !body.as_object().is_some_and(|object| object.len() == 1) {
-        return dl_error_response(setup::DlError::new("invalid_request", t!("setup-no-ids")));
-    }
-    let Ok(request) = serde_json::from_value::<DownloadRequest>(body) else {
+pub(super) async fn setup_download(
+    State(st): State<AppState>, body: Result<Json<DownloadRequest>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let Ok(Json(request)) = body else {
         return dl_error_response(setup::DlError::new("invalid_request", t!("setup-no-ids")));
     };
     let dl = st.downloads.clone();
     match tokio::task::spawn_blocking(move || match request {
-        DownloadRequest::Components { ids } if !ids.is_empty() && ids.iter().all(|id| !id.trim().is_empty()) => dl.start(ids),
-        DownloadRequest::Mode { requirement } if !requirement.trim().is_empty() => dl.start_requirement(requirement),
+        DownloadRequest::Components(ids) if !ids.is_empty() && ids.iter().all(|id| !id.trim().is_empty()) => dl.start(ids),
+        DownloadRequest::Mode(requirement) if !requirement.trim().is_empty() => dl.start_requirement(requirement),
         _ => Err(setup::DlError::new("no_ids", t!("setup-no-ids"))),
     }).await {
         Ok(Ok(job)) => Json(json!({ "download": job })).into_response(),

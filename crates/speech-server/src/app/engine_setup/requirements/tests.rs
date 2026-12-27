@@ -177,6 +177,32 @@ fn only_native_talkers_use_the_library_and_device_module() {
 }
 
 #[test]
+fn ready_replacement_cannot_change_the_prepared_backend_server_or_address() {
+    use crate::app::engine_setup::repair::{check_plans, Readiness};
+    let fixture = Fixture::ready();
+    let blocked = plans_for(fixture.snapshot(), Err("unavailable".into()), None);
+    assert!(check_plans(&blocked, Readiness::Repairable).is_err());
+    let cpu = fixture.plans(Build::Cpu);
+    let expected = Readiness::Prepared(&cpu);
+    check_plans(&cpu[4..5], expected).unwrap();
+    let vulkan = fixture.plans(Build::Vulkan);
+    assert_eq!(vulkan[4].state, State::Ready);
+    assert!(check_plans(&vulkan[4..5], Readiness::Prepared(&cpu)).is_err());
+    let mut other = cpu[4].clone();
+    other.parts[0].dest_rel = Some("tools/other/_server.zip");
+    assert!(check_plans(&[other], Readiness::Prepared(&cpu)).is_err());
+    let tmp = tempfile::tempdir().unwrap();
+    let external = |name: &str| {
+        let path = tmp.path().join(name);
+        std::fs::write(&path, b"server").unwrap();
+        plans_for(fixture.snapshot(), Ok((Build::Cpu, "higgs-engine")), Some(&path))
+    };
+    let first = external("first");
+    let second = external("second");
+    assert!(check_plans(&second[4..5], Readiness::Prepared(&first)).is_err());
+}
+
+#[test]
 fn a_runtime_marker_points_to_its_own_wheel() {
     let mut fixture = Fixture::ready();
     fixture.missing("cuda-runtime", "models/higgs-engine/cublasLt64_13.dll");

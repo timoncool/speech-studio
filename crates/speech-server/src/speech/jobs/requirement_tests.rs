@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn enqueue_accepts_repairable_modes_while_preview_reports_missing_files() {
+    let root = tempfile::tempdir().unwrap();
+    let p = SpeechPaths {
+        repo_root: root.path().into(), workspace: root.path().join("workspace"),
+        models_root: root.path().join("models"), voices_dir: root.path().join("voices"),
+    };
+    std::fs::create_dir(&p.models_root).unwrap();
+    std::fs::write(p.models_root.join("active.json"), br#"{"tts_backend":"cpu"}"#).unwrap();
+    let mut project = SpeechProject::default();
+    project.settings.lang = "en".into();
+    project.settings.engine = "supertonic".into();
+    project.settings.voice = Some("M1".into());
+    project.chapters.push(sp::Chapter {
+        id: "chapter".into(),
+        blocks: vec![Block { id: "one".into(), text: "Hello".into(), ..Default::default() }],
+        ..Default::default()
+    });
+    let scope = Scope { ids: Some(vec!["one".into()]), force: true, ..Default::default() };
+    let ids = wanted(&project, &scope);
+    assert_eq!(not_ready(&p, &project, &ids).unwrap().0, "model_missing");
+    assert_eq!(preflight(&p, &project, &ids, &scope), None);
+    assert!(!p.models_root.join(".setup-download.json").exists());
+}
+
+#[test]
 fn selected_blocks_share_one_preparation_before_voice_work() {
     let root = tempfile::tempdir().unwrap();
     let p = SpeechPaths {
@@ -33,9 +58,9 @@ fn selected_blocks_share_one_preparation_before_voice_work() {
             Err(crate::jobs::CANCELLED.into())
         });
         assert_eq!(result.unwrap_err(), crate::jobs::CANCELLED);
-        let missing = prepare_modes(&p, &project, &blocks, |_| Ok(())).unwrap_err();
+        let missing = prepare_modes(&p, &project, &blocks, |_| Ok(Vec::new())).unwrap_err();
         assert!(missing.contains("codec"), "{missing}");
-        let absent = prepare_modes(&p, &project, &blocks[3..4], |_| Ok(())).unwrap_err();
+        let absent = prepare_modes(&p, &project, &blocks[3..4], |_| Ok(Vec::new())).unwrap_err();
         assert!(absent.contains("style"), "{absent}");
     }
 }

@@ -374,6 +374,21 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   const requirementsProps = {
     status, start: startDownload, disabled: downloading || pending || statusErr !== null || status === initialStatus,
   };
+  const activeQuant = selv("qwen_tts_quant") || "Q4_K_M";
+  const activateQwen = async () => {
+    if (starting.current || downloading) return;
+    starting.current = true;
+    setPending(true);
+    setErr(null);
+    try {
+      await api.selectModel(qwenPick);
+    } catch (e) {
+      setupErr(e);
+    } finally {
+      starting.current = false;
+      setPending(false);
+    }
+  };
   const requirementVersion = JSON.stringify(status.requirements);
   const variantPicker = (base: string, ids: string[], i18n?: VariantI18n) => {
     const variants = ids.map(get).filter(Boolean) as SetupComponent[];
@@ -634,7 +649,8 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
               </div>
             ) : status !== initialStatus && rowOf("voxcpm2")}
             {variantPicker("Qwen3-TTS 1.7B", qwenIds)}
-            <SetupRequirements key={quant + requirementVersion} {...requirementsProps} quant={quant} />
+            <SetupRequirements key={quant + requirementVersion} {...requirementsProps} quant={quant}
+              activate={cap && !capError && get(qwenPick) && activeQuant !== quant ? activateQwen : undefined} />
             {rowOf("qwen3-tts-ru-stress")}
             {rowOf(quant === "Q8_0" ? "qwen3-tts-design-q8_0" : "qwen3-tts-design")}
           </>

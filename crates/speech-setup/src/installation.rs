@@ -131,11 +131,31 @@ pub(super) fn check_space(root: &Path, all: &[Component], ids: &[String]) -> Res
 }
 
 pub(super) fn check_space_in(roots: &Roots, all: &[Component], ids: &[String]) -> Result<(), DlError> {
-    let (files, _) = plan(roots, &selection(all, ids), &[], &mut Names::default())?;
-    check_pins(roots, &files.iter().map(|p| p.f).collect::<Vec<_>>())
+    let selected = selection(all, ids);
+    let (files, _) = plan(roots, &selected, &[], &mut Names::default())?;
+    check_pins(roots, &selected, &files.iter().map(|p| p.f).collect::<Vec<_>>())
 }
 
-pub(super) fn check_pins(roots: &Roots, pins: &[&FileSpec]) -> Result<(), DlError> {
+fn complete_archive(selected: &[&Component], file: &FileSpec, record: &Receipt) -> bool {
+    let has_member = |path: &str, expect: u64| record.record.files.iter().any(|member|
+        member.path == path && (expect == 0 || member.size == expect));
+    if file.extract == Extract::Pick {
+        let dir = Path::new(file.dest_rel).parent().unwrap();
+        if !FFMPEG_PICK.iter().all(|name| record.record.files.iter().any(|member|
+            key(Path::new(&member.path)) == key(&dir.join(name)))) {
+            return false;
+        }
+    }
+    selected.iter().filter(|c| c.files.iter().any(|f| f.dest_rel == file.dest_rel)).all(|c| {
+        c.files.iter().filter(|pin| pin.extract != Extract::None).count() != 1 ||
+            c.markers.iter().all(|marker| {
+                c.files.iter().any(|pin| pin.extract == Extract::None && pin.dest_rel == marker.rel)
+                    || has_member(marker.rel, marker.expect)
+            })
+    })
+}
+
+pub(super) fn check_pins(roots: &Roots, selected: &[&Component], pins: &[&FileSpec]) -> Result<(), DlError> {
     let mut budget = storage::Budget::default();
     for &f in pins {
         let base = roots.base(f.dest_rel);
@@ -144,7 +164,7 @@ pub(super) fn check_pins(roots: &Roots, pins: &[&FileSpec]) -> Result<(), DlErro
             regular_below(&base, &dest)?.is_some_and(|m| m.len() == f.size)
                 && (!is_program(f) || receipt(roots, f)?.is_some_and(|r| program_receipt(f, &r)))
         } else if let Some(record) = receipt(roots, f)? {
-            let valid = valid_archive(roots, f, &record, None)?;
+            let valid = valid_archive(roots, f, &record, None)? && complete_archive(selected, f, &record);
             #[cfg(unix)]
             if valid {
                 for member in &record.record.files {
@@ -854,14 +874,7 @@ pub(super) fn execute<'a, T, G>(
                 }
             }
         } else if let Some(r) = receipt(roots, f)? {
-            let component = selected[p.ci];
-            let single_archive = component.files.iter().filter(|pin| pin.extract != Extract::None).count() == 1;
-            let complete = !single_archive || component.markers.iter().all(|marker| {
-                component.files.iter().any(|pin| pin.extract == Extract::None && pin.dest_rel == marker.rel)
-                    || r.record.files.iter().any(|member| member.path == marker.rel
-                        && (marker.expect == 0 || marker.expect == member.size))
-            });
-            if valid_archive(roots, f, &r, Some(cancel))? && complete {
+            if valid_archive(roots, f, &r, Some(cancel))? && complete_archive(&selected, f, &r) {
                 for x in r.record.files {
                     let path = roots.checked(&x.path)?;
                     install.prepared.insert(x.path.clone(), x.size);

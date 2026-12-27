@@ -5,7 +5,7 @@
 //! чанков), пауза — то же самое по кнопке.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -65,6 +65,16 @@ struct PersistentState {
     active: Option<DownloadJob>,
 }
 
+const RUNNING: u8 = 0;
+const PAUSED: u8 = 1;
+const COMMITTING: u8 = 2;
+
+fn seal(pause: &AtomicU8) -> Result<(), DlError> {
+    // The last verification checkpoint and pause must have a single winner.
+    pause.compare_exchange(RUNNING, COMMITTING, Ordering::SeqCst, Ordering::SeqCst)
+        .map(|_| ()).map_err(|_| DlError::new(setup::CANCELLED, t!("setup-paused")))
+}
+
 struct Inner {
     repo_root: PathBuf,
     models_root: PathBuf,
@@ -72,13 +82,14 @@ struct Inner {
     state: Mutex<PersistentState>,
     /// Флаг паузы текущей закачки. У каждой закачки свой: поток прошлой, ещё дочитывающий кусок после паузы,
     /// не оживает от старта следующей.
-    pause: Mutex<Arc<AtomicBool>>,
+    pause: Mutex<Arc<AtomicU8>>,
     last_persist: Mutex<Instant>,
 }
 
 #[derive(Clone)]
 pub struct Downloads {
     inner: Arc<Inner>,
+    pub(super) catalog: fn() -> Vec<setup::Component>,
 }
 
 fn now_s() -> u64 {
@@ -146,12 +157,13 @@ impl Downloads {
             }
         }
         Downloads {
+            catalog: setup::manifest,
             inner: Arc::new(Inner {
                 repo_root: repo_root.to_path_buf(),
                 models_root: library.to_owned(),
                 state_path,
                 state: Mutex::new(state),
-                pause: Mutex::new(Arc::new(AtomicBool::new(false))),
+                pause: Mutex::new(Arc::new(AtomicU8::new(RUNNING))),
                 last_persist: Mutex::new(Instant::now()),
             }),
         }
@@ -196,12 +208,12 @@ impl Downloads {
         let data = &self.inner.repo_root;
         let models = &self.inner.models_root;
         let prepared = match &requirement {
-            Some(key) => Prepared::requirements(data, models, std::slice::from_ref(key))?,
+            Some(key) => Prepared::from_modes(data, models, (self.catalog)(), std::slice::from_ref(key))?,
             None => Prepared::full(data, models, &ids, true)?,
         };
         drop(setup::try_claim_storage(data, models)?);
         prepared.transfer.check_space()?;
-        let pause = Arc::new(AtomicBool::new(false));
+        let pause = Arc::new(AtomicU8::new(RUNNING));
         *lock(&self.inner.pause) = pause.clone();
         let now = now_s();
         let job = DownloadJob {
@@ -244,12 +256,12 @@ impl Downloads {
         Ok(job)
     }
 
-    fn run(&self, id: &str, prepared: Prepared, pause: Arc<AtomicBool>) {
-        let stop = move || pause.load(Ordering::SeqCst);
+    fn run(&self, id: &str, prepared: Prepared, pause: Arc<AtomicU8>) {
+        let stop = || pause.load(Ordering::SeqCst) == PAUSED;
         let on_progress = |ev: Value| self.apply_progress(id, &ev);
         // a panic in the download must end the job as failed: a thread gone silently leaves it «downloading» for good
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            prepared.run(&stop, &on_progress)
+            prepared.run_with(&stop, &on_progress, || seal(&pause))
         }))
         .unwrap_or_else(|_| {
             Err(setup::DlError::new("panic", t!("downloads-panicked", error = "setup".to_string())))
@@ -261,7 +273,6 @@ impl Downloads {
             job.waiting_s = 0;
             job.updated_at = now_s();
             match res {
-                Ok(_) if job.status == DownloadStatus::Paused => {}
                 Ok(_) => {
                     job.status = DownloadStatus::Completed;
                     job.phase.clear();
@@ -329,7 +340,9 @@ impl Downloads {
     pub fn pause(&self) -> bool {
         let mut state = lock(&self.inner.state);
         let Some(job) = state.active.as_mut().filter(|j| j.status == DownloadStatus::Downloading) else { return false };
-        lock(&self.inner.pause).store(true, Ordering::SeqCst);
+        if lock(&self.inner.pause).compare_exchange(RUNNING, PAUSED, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+            return false;
+        }
         job.status = DownloadStatus::Paused;
         job.speed_bps = 0;
         job.waiting_s = 0;
@@ -407,11 +420,12 @@ mod tests {
     fn pause_is_immediate_and_a_late_result_of_an_old_job_is_ignored() {
         let root = std::env::temp_dir().join(format!("dub-dl-{}", uuid::Uuid::new_v4().simple()));
         let d = Downloads::open(&root);
-        let flag = Arc::new(AtomicBool::new(false));
+        let flag = Arc::new(AtomicU8::new(RUNNING));
         *lock(&d.inner.pause) = flag.clone();
         lock(&d.inner.state).active = Some(job(DownloadStatus::Downloading));
         assert!(d.pause());
-        assert!(flag.load(Ordering::SeqCst), "воркеры получают стоп");
+        assert_eq!(flag.load(Ordering::SeqCst), PAUSED, "воркеры получают стоп");
+        assert_eq!(seal(&flag).unwrap_err().code, setup::CANCELLED);
         let j = d.active().unwrap();
         assert_eq!((j.status, j.speed_bps), (DownloadStatus::Paused, 0), "статус «пауза» сразу");
         d.apply_progress("x", &serde_json::json!({ "downloaded": 9 }));
@@ -421,6 +435,17 @@ mod tests {
         d.apply_progress("x", &serde_json::json!({ "downloaded": 9 }));
         assert_eq!(d.active().unwrap().downloaded, 5, "прогресс старой закачки не попадает в новую");
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn pause_cannot_win_after_final_verification() {
+        let root = tempfile::tempdir().unwrap();
+        let d = Downloads::open(root.path());
+        lock(&d.inner.state).active = Some(job(DownloadStatus::Downloading));
+        let flag = lock(&d.inner.pause).clone();
+        seal(&flag).unwrap();
+        assert!(!d.pause());
+        assert_eq!(d.active().unwrap().status, DownloadStatus::Downloading);
     }
 
     #[test]

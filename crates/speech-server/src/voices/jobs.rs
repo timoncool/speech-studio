@@ -3,16 +3,19 @@
 #[cfg(test)]
 mod requirement_tests;
 
-fn prepare_design(p: &VoicePaths, ensure: impl FnOnce(&[String]) -> Result<(), String>) -> Result<(), String> {
+fn prepare_design(
+    p: &VoicePaths, ensure: impl FnOnce(&[String]) -> Result<Vec<crate::app::SynthesisPlan>, String>,
+) -> Result<(), String> {
     crate::jobs::check_cancelled()?;
     let quant = crate::engines::models::qwen_quant(&p.models_root);
     let keys = [format!("qwen-design:{quant}")];
-    ensure(&keys)?;
+    let prepared = ensure(&keys)?;
     crate::jobs::check_cancelled()?;
     if crate::engines::models::qwen_quant(&p.models_root) != quant {
         return Err(t!("render-qwen-missing"));
     }
-    crate::app::check_requirements(&p.repo_root, &p.models_root, &keys).map_err(|(_, e)| e)
+    crate::app::check_requirements(&p.repo_root, &p.models_root, &keys, crate::app::Readiness::Prepared(&prepared))
+        .map_err(|(_, e)| e)
 }
 
 

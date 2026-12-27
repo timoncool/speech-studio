@@ -61,7 +61,8 @@ impl TransferPlan {
         status_at(&self.roots.data, &self.roots.models, c)
     }
     pub fn check_space(&self) -> Result<(), DlError> {
-        installation::check_pins(&self.roots, &self.pins)
+        let selected = installation::selection(&self.all, &self.ids);
+        installation::check_pins(&self.roots, &selected, &self.pins)
     }
 }
 

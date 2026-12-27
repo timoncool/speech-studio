@@ -18,7 +18,7 @@ const { api, SetupError, WINDOW_ID } = await import("../src/lib/api");
 const { fmtBytes } = await import("../src/lib/format");
 
 const leaves = [
-  "base", "ru", "custom", "design", "supertonic", "ready", "repair", "missing", "size", "resume", "unknown", "changed",
+  "base", "ru", "custom", "design", "supertonic", "ready", "repair", "activate", "missing", "size", "resume", "unknown", "changed",
   "backend_unavailable", "external_server_missing", "unsupported_platform", "missing_pin", "missing_status", "invalid_pin_path",
   "library", "module", "server", "runtime", "codec", "talker", "stress", "graph", "config", "style", "license",
 ] as const;
@@ -72,6 +72,9 @@ const modes = (quant: "Q4_K_M" | "Q8_0", codec: boolean) => [
   row(`qwen-design:${quant}`, codec ? "library" : "codec"),
 ];
 let rows: Requirement[] | undefined;
+let q8Complete: boolean;
+let activeQuant: string;
+const selections: unknown[] = [];
 let root: Root;
 let container: HTMLDivElement;
 let download: () => Promise<Response>;
@@ -81,6 +84,9 @@ const response = (body: unknown, status = 200) => new Response(JSON.stringify(bo
 beforeEach(async () => {
   vi.stubGlobal("fetch", transport);
   posts.length = 0;
+  selections.length = 0;
+  q8Complete = true;
+  activeQuant = "Q4_K_M";
   rows = [...modes("Q4_K_M", false), ...modes("Q8_0", false), row("supertonic")];
   download = async () => response({ download: { status: "completed" } });
   transport.mockImplementation(async (input, init = {}) => {
@@ -92,11 +98,18 @@ beforeEach(async () => {
     if (path === "/setup/status") return response({
       requirements: rows, updates: [], active: null, gpu: { cards: [] }, freeBytes: 100000, modelsDir: "models",
       components: ["qwen3-tts", "qwen3-tts-q8_0", "qwen3-tts-design", "qwen3-tts-design-q8_0", "supertonic3"].map(id =>
-        ({ id, name: id, installed: true, delivery: "download", size: 50000, bytesOnDisk: 50000, missing: [], spaceNeeded: 0 })),
+        ({ id, name: id, installed: id !== "qwen3-tts-q8_0" || q8Complete, delivery: "download",
+          size: 50000, bytesOnDisk: 50000, missing: [], spaceNeeded: 0 })),
     });
-    if (path === "/engine/capabilities") return response({ selection: { qwen_tts_quant: "Q4_K_M" } });
+    if (path === "/engine/capabilities") return response({ selection: { qwen_tts_quant: activeQuant } });
+    if (path === "/engine/select") {
+      const body = JSON.parse(String(init.body));
+      selections.push(body);
+      if (body.id === "qwen3-tts-q8_0") activeQuant = "Q8_0";
+      return response({ qwen_tts_quant: activeQuant });
+    }
     if (path === "/setup/catalogue") return response({ revision: 1, status: "current" });
-    if (["/settings/ui-lang", "/engine/select"].includes(path)) return response({});
+    if (path === "/settings/ui-lang") return response({});
     throw new Error(path);
   });
   await i18n.changeLanguage("en");
@@ -154,6 +167,49 @@ it("invalidates confirmation, submits one exact repair and waits for fresh mode 
   expect(mode("qwen-custom:Q8_0").textContent).toContain("device module");
   expect(mode("qwen-design:Q8_0").textContent).toContain("native library");
   expect(mode("supertonic").textContent).toContain("voice styles");
+});
+
+it("can explicitly select repaired Q8 Base without a CustomVoice download", async () => {
+  q8Complete = false;
+  await mount();
+  await switchQuant();
+  expect(selections).toHaveLength(0);
+  download = async () => {
+    rows = [row(base), row("qwen-custom:Q8_0", "talker")];
+    return response({ download: { requirement: base, status: "completed" } });
+  };
+  await ask(base);
+  await click(confirm());
+  expect(activeQuant).toBe("Q4_K_M");
+  expect(selections).toHaveLength(0);
+  expect(mode("qwen-custom:Q8_0").textContent).toContain("voice weights");
+  await click(mode(base).querySelector<HTMLButtonElement>("[data-activate]")!);
+  expect(selections).toEqual([{ id: "qwen3-tts-q8_0" }]);
+  expect(posts.map(post => JSON.parse(String(post.body)))).toEqual([{ requirement: base }]);
+  await act(async () => root.render(null));
+  await mount();
+  expect(mode(base).textContent).toContain("Ready to speak");
+  expect(mode(base).querySelector("[data-activate]")).toBeNull();
+});
+
+it("rejects truncated ready rows for every mode", async () => {
+  const incomplete = (key: ModeKey, absent: Role[], backend: Requirement["backend"] = "vulkan") => {
+    const plan = row(key);
+    return { ...plan, backend, parts: plan.parts.filter(part => !absent.includes(part.role)) };
+  };
+  rows = [
+    incomplete("qwen-base:Q4_K_M", ["server", "codec"]),
+    incomplete("qwen-base-ru:Q4_K_M", ["stress"]),
+    incomplete("qwen-custom:Q4_K_M", ["module"]),
+    incomplete("qwen-design:Q4_K_M", [], "cuda13"),
+    incomplete("supertonic", ["style"]),
+  ];
+  await mount();
+  for (const plan of rows) {
+    expect(mode(plan.key).textContent).toContain("Mode unavailable");
+    expect(mode(plan.key).querySelector("button")).toBeNull();
+  }
+  expect(posts).toHaveLength(0);
 });
 
 it("does not offer repairs for a missing external server or incomplete data", async () => {

@@ -13,7 +13,7 @@ use crate::engines::models;
 
 pub(super) mod requirements;
 pub(super) mod repair;
-pub(crate) use repair::{check_requirements, ensure_requirements};
+pub(crate) use repair::{check_requirements, ensure_requirements, Readiness, SynthesisPlan};
 
 // ── Полный статус (для GET /setup/status) ────────────────────────────────────
 
@@ -107,7 +107,7 @@ pub fn setup_status(repo_root: &Path) -> SetupStatus {
     status_from(repo_root, &crate::app::models_root(repo_root), &manifest())
 }
 
-fn status_from(repo_root: &Path, mroot: &Path, manifest: &[Component]) -> SetupStatus {
+pub(super) fn status_from(repo_root: &Path, mroot: &Path, manifest: &[Component]) -> SetupStatus {
     let mut comps: Vec<ComponentStatus> = manifest.iter().map(|c| setup::status_at(repo_root, mroot, c)).collect();
     // Облачный пресет (OpenRouter) снимает ОБЯЗАТЕЛЬНОСТЬ тяжёлых локальных движков: если стадия перевода/
     // TTS идёт через облако (флаг + ключ), её локальную модель качать НЕ обязательно — не гейтит ready и не
@@ -360,6 +360,6 @@ fn ensure_job_components_with(
 }
 
 #[cfg(test)]
-mod repair_tests;
+pub(super) mod repair_tests;
 #[cfg(test)]
 mod tests;

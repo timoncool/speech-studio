@@ -550,6 +550,20 @@ fn addressed_budget_ignores_the_unrequested_archive_but_not_an_impossible_select
     prepare(small.dest_rel).unwrap().check_space().unwrap();
     assert_eq!(prepare(large.dest_rel).unwrap().check_space().unwrap_err().code, "disk_space");
     assert!(!models.exists());
+
+    let roots = Roots::new(tmp.path(), &models);
+    write(&models.join("test/other.dll"), b"abc");
+    write(&roots.record(&large), json!({
+        "url": large.url, "sha256": large.sha256, "archive": large.dest_rel,
+        "files": [{"path":"models/test/other.dll","size":3}]
+    }).to_string().as_bytes());
+    prepare(large.dest_rel).unwrap().check_space().unwrap();
+    let incomplete = Component {
+        markers: &[Marker { rel: "models/test/required.dll", expect: 3 }],
+        ..mixed.clone()
+    };
+    let plan = TransferPlan::addressed(tmp.path(), &models, vec![incomplete], &[("budget", large.dest_rel)]).unwrap();
+    assert_eq!(plan.check_space().unwrap_err().code, "disk_space");
 }
 
 #[test]
