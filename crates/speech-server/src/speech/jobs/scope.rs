@@ -172,7 +172,28 @@ fn validate_order(p: &SpeechPaths, project: &SpeechProject, blocks: &[(usize, &B
     Ok(())
 }
 
+struct ScopedSeed {
+    previous: Option<u64>,
+    thread_bound: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+impl ScopedSeed {
+    fn enter(scope: &Scope) -> Self {
+        Self {
+            previous: REPEAT_SEED.replace(scope.seed),
+            thread_bound: std::marker::PhantomData,
+        }
+    }
+}
+
+impl Drop for ScopedSeed {
+    fn drop(&mut self) {
+        REPEAT_SEED.set(self.previous);
+    }
+}
+
 pub(crate) fn preflight(p: &SpeechPaths, project: &SpeechProject, ids: &[String], scope: &Scope) -> Option<(&'static str, String)> {
+    let _seed = ScopedSeed::enter(scope);
     let blocks = match planned_blocks(p, project, ids, scope) {
         Ok(blocks) => blocks,
         Err(e) => return Some(("dictionary_error", e)),
@@ -261,11 +282,10 @@ fn engines_not_ready(p: &SpeechPaths, project: &SpeechProject, blocks: &[(usize,
 }
 
 fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Value)) -> Result<Value, String> {
+    let _seed = ScopedSeed::enter(scope);
     crate::jobs::check_cancelled()?;
-    REPEAT_SEED.with(|s| s.set(scope.seed));
     let project = crate::speech::load(&p.workspace, pid)?;
     let qc = project.settings.qc.clone();
-    let random_seed = project.settings.params.seed_mode != "fixed";
     let wanted = wanted(&project, scope);
     let blocks = planned_blocks(p, &project, &wanted, scope)?;
     let mut skipped = wanted.len() - blocks.len();
@@ -393,33 +413,19 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
     }
     let mut qc_failed = Vec::new();
     if checking && !made.is_empty() {
-        qc_failed = check_series(p, pid, &mut made, progress, Some(&mut series))?;
-        if random_seed && !qc_failed.is_empty() {
-            let mut again: BTreeMap<String, Vec<u32>> = BTreeMap::new();
-            for id in std::mem::take(&mut qc_failed) {
-                match render_series(p, pid, &id, 1, "retry", progress, Some(scope), &mut series) {
-                    Ok(ns) if ns.is_empty() => continue,
-                    Ok(ns) => { again.insert(id, ns); }
-                    Err(e) if e.starts_with(crate::jobs::ENGINE_STUCK) || e == crate::jobs::CANCELLED => return Err(e),
-                    Err(e) => {
-                        tracing::warn!("voicing retry for block {id} failed: {e}");
-                        qc_failed.push(id);
-                    }
-                }
-            }
-            if !again.is_empty() {
-                qc_failed.extend(check_series(p, pid, &mut again, progress, Some(&mut series))?);
-            }
+        let checked = crate::speech::load(&p.workspace, pid)?;
+        qc_failed = check_series(p, pid, &checked, &mut made, progress, Some(&mut series))?;
+        let mut unresolved = Vec::new();
+        if !qc_failed.is_empty() {
+            let again = retry_failed_series(&checked, scope, &qc_failed, &mut series, |id, states| {
+                render_series(p, pid, id, 1, "retry", progress, Some(scope), states)
+            })?;
+            unresolved = again.recheck(p, pid, &mut qc_failed, progress, &mut series)?;
         }
         if !qc_failed.is_empty() {
-            let project = crate::speech::load(&p.workspace, pid)?;
-            qc_failed = speech_selection(p, &project, &qc_failed)?.render.into_iter()
-                .filter(|(_, b)| auto_select(b) && same_selection(b, &series[&b.id].block))
-                .map(|(_, b)| b.id.clone()).collect();
-            if !qc_failed.is_empty() {
-                mark_checked_for(p, pid, &qc_failed, &qc_failed, Some(&project))?;
-            }
+            qc_failed = publish_series_failures(p, pid, qc_failed, &series)?;
         }
+        qc_failed.extend(unresolved);
     }
     crate::jobs::check_cancelled()?;
     if done == 0 && !failed.is_empty() {
@@ -428,24 +434,127 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
     Ok(json!({ "done": done, "failed": failed, "skipped": skipped, "qc_failed": qc_failed }))
 }
 
+fn publish_series_failures(
+    p: &SpeechPaths, pid: &str, failed: Vec<String>, series: &BTreeMap<String, RenderSeries>,
+) -> Result<Vec<String>, String> {
+    let project = crate::speech::load(&p.workspace, pid)?;
+    let present: BTreeMap<_, _> = project.blocks().map(|b| (b.id.as_str(), b)).collect();
+    let (known, missing): (Vec<_>, Vec<_>) = failed.into_iter().partition(|id| {
+        let Some(state) = series.get(id) else { return false };
+        let Some(current) = present.get(id.as_str()) else { return false };
+        state.block.takes.iter().find(|take| Some(take.n) == state.block.active)
+            .is_some_and(|take| same_recording(current, take))
+    });
+    let mut report: Vec<_> = speech_selection(p, &project, &known)?.render.into_iter()
+        .filter(|(_, b)| auto_select(b) && same_selection(b, &series[&b.id].block))
+        .map(|(_, b)| b.id.clone()).collect();
+    if !report.is_empty() {
+        mark_checked_for(p, pid, &report, &report, Some(&project))?;
+    }
+    report.extend(missing);
+    Ok(report)
+}
+
+#[derive(Default)]
+struct QcRetries {
+    made: BTreeMap<String, Vec<u32>>,
+    discarded: std::collections::HashSet<String>,
+}
+
+impl QcRetries {
+    fn recheck(
+        &self, p: &SpeechPaths, pid: &str, failed: &mut Vec<String>, progress: &dyn Fn(Value),
+        series: &mut BTreeMap<String, RenderSeries>,
+    ) -> Result<Vec<String>, String> {
+        let mut unresolved = Vec::new();
+        // Only a published verdict on the new take can clear or renew the original failure.
+        let mut eligible = self.made.clone();
+        let rejected = if eligible.is_empty() {
+            Vec::new()
+        } else {
+            let project = crate::speech::load(&p.workspace, pid)?;
+            // Synthesis can prefill QC with guard defects. Only publish_checks refreshes
+            // this in-memory copy after ranking; the raw verdict is in rejected.
+            for (id, numbers) in &eligible {
+                if let Some(state) = series.get_mut(id) {
+                    for take in state.block.takes.iter_mut().filter(|t| numbers.contains(&t.n)) {
+                        take.qc = None;
+                    }
+                }
+            }
+            check_series(p, pid, &project, &mut eligible, progress, Some(series))?
+        };
+        let rejected: std::collections::HashSet<_> = rejected.into_iter().collect();
+        failed.retain(|id| {
+            if self.discarded.contains(id) {
+                unresolved.push(id.clone());
+                return false;
+            }
+            let Some(numbers) = self.made.get(id) else { return true };
+            if rejected.contains(id) {
+                return true;
+            }
+            let published = eligible.contains_key(id) && series.get(id).is_some_and(|state| {
+                state.block.takes.iter().any(|take| numbers.contains(&take.n) && take.qc.is_some())
+            });
+            if !published {
+                unresolved.push(id.clone());
+            }
+            false
+        });
+        Ok(unresolved)
+    }
+}
+
+fn retry_failed_series(
+    project: &SpeechProject, scope: &Scope, failed: &[String],
+    series: &mut BTreeMap<String, RenderSeries>,
+    mut render: impl FnMut(&str, &mut BTreeMap<String, RenderSeries>) -> Result<Vec<u32>, String>,
+) -> Result<QcRetries, String> {
+    let mut again = QcRetries::default();
+    if scope.seed.is_some() {
+        return Ok(again);
+    }
+    for id in failed {
+        if series.get(id).is_some_and(|checked| project.params_of(&checked.block).seed_mode != "fixed") {
+            match render(id, series) {
+                Ok(ns) if !ns.is_empty() => {
+                    again.made.insert(id.clone(), ns);
+                }
+                Ok(_) => {
+                    again.discarded.insert(id.clone());
+                }
+                Err(e) if e.starts_with(crate::jobs::ENGINE_STUCK) || e == crate::jobs::CANCELLED => return Err(e),
+                Err(e) => tracing::warn!("voicing retry for block {id} failed: {e}"),
+            }
+        }
+    }
+    Ok(again)
+}
+
 #[cfg(test)]
 fn check_rendered(p: &SpeechPaths, pid: &str, made: &mut BTreeMap<String, Vec<u32>>, progress: &dyn Fn(Value)) -> Result<Vec<String>, String> {
-    check_series(p, pid, made, progress, None)
+    let project = crate::speech::load(&p.workspace, pid)?;
+    check_series(p, pid, &project, made, progress, None)
 }
 
 fn check_series(
-    p: &SpeechPaths, pid: &str, made: &mut BTreeMap<String, Vec<u32>>, progress: &dyn Fn(Value),
+    p: &SpeechPaths, pid: &str, project: &SpeechProject, made: &mut BTreeMap<String, Vec<u32>>, progress: &dyn Fn(Value),
     series: Option<&mut BTreeMap<String, RenderSeries>>,
 ) -> Result<Vec<String>, String> {
-    let project = crate::speech::load(&p.workspace, pid)?;
     let ids: Vec<_> = made.keys().cloned().collect();
-    let selection = speech_selection(p, &project, &ids)?;
-    let current: std::collections::HashSet<_> = selection.render.iter().map(|(_, b)| &b.id).collect();
-    made.retain(|id, _| current.contains(id));
+    let selection = speech_selection(p, project, &ids)?;
+    let current: BTreeMap<_, _> = selection.render.into_iter().map(|(_, b)| (&b.id, b)).collect();
+    made.retain(|id, _| current.contains_key(id));
     if made.is_empty() {
         return Ok(Vec::new());
     }
-    check_takes_for(p, pid, made, false, progress, series)
+    crate::jobs::check_cancelled()?;
+    let keys = selected_keys(p, project, &made.keys().map(String::as_str).collect())?;
+    if let Some(expected) = &series {
+        made.retain(|id, _| expected.get(id).is_some_and(|state| state.current(current[id], &keys[id])));
+    }
+    run_checks(p, pid, project, made, &keys, false, progress, series, None).map(|(_, failed)| failed)
 }
 
 /// The speed of the card the voicing ran on: the seconds of speech the local engines made in this job and the seconds
@@ -463,6 +572,184 @@ fn report_speed(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>) -
         crate::app::hub_worked(crate::jobs::JobKind::Synth.as_str(), media, std::time::Duration::from_secs_f64(work));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod scope_seed_qc_tests {
+    use super::*;
+
+    fn paths(root: &Path) -> SpeechPaths {
+        SpeechPaths {
+            repo_root: root.into(), workspace: root.join("workspace"),
+            voices_dir: root.join("voices"), models_root: root.join("models"),
+        }
+    }
+
+    #[test]
+    fn load_error_restores_previous_seed() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let scope = Scope { seed: Some(0), ..Default::default() };
+        assert!(synth_scope(&p, &sp::new_id(), &scope, &|_| unreachable!()).is_err());
+        assert_eq!(REPEAT_SEED.get(), None);
+    }
+
+    #[test]
+    fn nested_scope_clears_then_restores_zero_even_on_unwind() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let pid = sp::new_id();
+        let mut project = sp::from_text("Book", "Hello.", "Narrator");
+        project.settings.auto_stress = false;
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        let outer = Scope { seed: Some(0), ..Default::default() };
+        let called = std::cell::Cell::new(false);
+        let result = synth_scope(&p, &pid, &outer, &|event| {
+            assert_eq!(event["stage"], "speech_synth");
+            assert_eq!(REPEAT_SEED.get(), Some(0));
+            let inner = Scope::default();
+            let _ = preflight(&p, &project, &[], &inner);
+            assert_eq!(REPEAT_SEED.get(), Some(0));
+            let unwind = std::panic::catch_unwind(|| {
+                synth_scope(&p, &pid, &inner, &|_| {
+                    std::panic::panic_any(REPEAT_SEED.get());
+                })
+            }).unwrap_err();
+            assert_eq!(unwind.downcast_ref::<Option<u64>>(), Some(&None));
+            called.set(true);
+            assert_eq!(REPEAT_SEED.get(), Some(0));
+            crate::speech::edit(&p.workspace, &pid, |fresh| fresh.chapters[0].blocks[0].hidden = true).unwrap();
+        }).unwrap();
+        assert_eq!(result["skipped"], 1);
+        assert!(called.get());
+        assert_eq!(REPEAT_SEED.get(), None);
+    }
+
+    #[test]
+    fn mixed_failures_retry_once_by_effective_mode_and_keep_unresolved_ids() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let pid = sp::new_id();
+        let mut project = SpeechProject::default();
+        let params = |mode: &str| tts_host::Params { seed_mode: mode.into(), ..Default::default() };
+        project.cast_params.insert("Reader".into(), params("fixed"));
+        let blocks = [
+            ("default", "", None), ("cast", "Reader", None), ("own", "", Some("fixed")),
+            ("override", "Reader", Some("random")), ("up", "", Some("inc")), ("down", "", Some("dec")),
+        ].map(|(id, speaker, mode)| Block {
+            id: id.into(), speaker: speaker.into(), params: mode.map(params), ..Default::default()
+        });
+        project.chapters.push(sp::Chapter { id: "chapter".into(), blocks: blocks.into(), ..Default::default() });
+        let ids = ["default", "cast", "missing", "own", "override", "up", "down"];
+        for (mode, one_voice, seed, expected) in [
+            ("random", false, None, &["default", "override", "up", "down"][..]),
+            ("fixed", false, None, &["override", "up", "down"]),
+            ("random", true, None, &["default", "cast", "own", "override", "up", "down"]),
+            ("fixed", true, None, &[]),
+            ("random", false, Some(0), &[]),
+            ("random", false, Some(42), &[]),
+        ] {
+            project.settings.params = params(mode);
+            project.settings.one_voice = one_voice;
+            let scope = Scope { seed, ..Default::default() };
+            let mut failed = ids.map(String::from).to_vec();
+            let mut calls = Vec::new();
+            let mut series = project.blocks().map(|b| (b.id.clone(), RenderSeries {
+                block: b.clone(), key: String::new(),
+            })).collect();
+            let again = retry_failed_series(&project, &scope, &failed, &mut series, |id, _| {
+                calls.push(id.to_string());
+                match id {
+                    "up" => Err("render failed".into()),
+                    "down" => Ok(vec![2]),
+                    _ => Ok(Vec::new()),
+                }
+            }).unwrap();
+            assert_eq!(calls, expected);
+            assert_eq!(again.made.contains_key("down"), expected.contains(&"down"));
+            assert_eq!(failed, ids);
+            let mut fresh = project.clone();
+            fresh.chapters[0].blocks.retain(|b| b.id != "down");
+            crate::speech::save(&p.workspace, &pid, &fresh).unwrap();
+            let unresolved = again.recheck(&p, &pid, &mut failed, &|_| unreachable!(), &mut series).unwrap();
+            let report_only = expected.iter().copied().filter(|id| *id != "up").collect::<Vec<_>>();
+            assert_eq!(unresolved, report_only);
+            assert_eq!(failed, ids.into_iter().filter(|id| !report_only.contains(id)).collect::<Vec<_>>());
+            failed.extend(unresolved);
+            failed.sort();
+            let mut all = ids.map(String::from);
+            all.sort();
+            assert_eq!(failed, all);
+        }
+    }
+
+    #[test]
+    fn only_a_checked_retry_clears_the_failure() {
+        check_retry_publication(Vec::new(), false);
+        check_retry_publication(vec!["guard".into()], false);
+        check_retry_publication(vec!["guard".into()], true);
+    }
+
+    fn check_retry_publication(flawed: Vec<String>, pinned: bool) {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let pid = sp::new_id();
+        let mut project = sp::from_text("Book", "Hello.", "Narrator");
+        project.settings.qc.heuristics.clear();
+        project.settings.auto_stress = false;
+        let block = &project.chapters[0].blocks[0];
+        let key = block_key(&p, &project, block).unwrap();
+        let id = block.id.clone();
+        let block = project.block_mut(&id).unwrap();
+        block.active = Some(2);
+        block.pinned = pinned.then_some(2);
+        block.takes.push(Take {
+            n: 2, key: key.clone(), text: block.text.clone(), source: "retry".into(),
+            qc: marked(None, &flawed), flawed: flawed.clone(), ..Default::default()
+        });
+        let mut series = BTreeMap::from([(id.clone(), RenderSeries { block: block.clone(), key })]);
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        let again = QcRetries {
+            made: BTreeMap::from([(id.clone(), vec![2])]), ..Default::default()
+        };
+        let mut failed = vec![id.clone()];
+        let progress = |event: Value| assert_eq!(event["stage"], "speech_qc");
+        let unresolved = again.recheck(&p, &pid, &mut failed, &progress, &mut series).unwrap();
+        if pinned {
+            assert!(failed.is_empty());
+            assert_eq!(unresolved, [id]);
+            return;
+        }
+        assert!(failed.is_empty() && unresolved.is_empty());
+        let stored = series[&id].block.takes[0].qc.as_ref().unwrap();
+        assert_eq!(stored.issues, flawed);
+        assert_eq!(stored.ok(), flawed.is_empty());
+    }
+
+    #[test]
+    fn removed_checked_take_is_reported_but_a_manual_switch_is_respected() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let pid = sp::new_id();
+        let mut project = sp::from_text("Book", "Hello.", "Narrator");
+        project.settings.params.seed_mode = "fixed".into();
+        let block = &mut project.chapters[0].blocks[0];
+        let id = block.id.clone();
+        block.takes = [1, 2].map(|n| Take {
+            n, file: format!("take-{n}.flac"), text: block.text.clone(), ..Default::default()
+        }).into();
+        block.active = Some(2);
+        let series = BTreeMap::from([(id.clone(), RenderSeries { block: block.clone(), key: String::new() })]);
+        block.active = Some(1);
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        assert!(publish_series_failures(&p, &pid, vec![id.clone()], &series).unwrap().is_empty());
+        assert_eq!(project.block_mut(&id).unwrap().takes.pop().unwrap().n, 2);
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        assert_eq!(publish_series_failures(&p, &pid, vec![id.clone()], &series).unwrap(), [id]);
+        let fresh = crate::speech::load(&p.workspace, &pid).unwrap();
+        assert!(fresh.chapters[0].blocks[0].error.is_none());
+        assert_eq!(fresh.chapters[0].blocks[0].active, Some(1));
+    }
 }
 
 #[cfg(test)]
