@@ -345,7 +345,10 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
                 }
             }
         })();
-        if let Err(e) = encoded.and_then(|()| std::fs::rename(&unfinished, &target).map_err(|e| format!("{}: {e}", target.display()))) {
+        if let Err(e) = encoded.and_then(|()| {
+            crate::jobs::check_cancelled()?;
+            std::fs::rename(&unfinished, &target).map_err(|e| format!("{}: {e}", target.display()))
+        }) {
             if unfinished.exists() {
                 if let Err(gone) = std::fs::remove_file(&unfinished) {
                     tracing::error!("[ERROR] the unfinished export {} is left: {gone}", unfinished.display());

@@ -34,7 +34,7 @@ mod export_tail {
         samples
     }
 
-    fn export_wav(root: &Path, samples: &[f32], format: &str) -> PathBuf {
+    fn fixture(root: &Path, samples: &[f32], format: &str) -> (SpeechPaths, String, ExportOpts) {
         let paths = SpeechPaths {
             repo_root: root.into(),
             workspace: root.join("ws"),
@@ -81,6 +81,12 @@ mod export_tail {
             allow_unvoiced: false,
             quality: Default::default(),
         };
+        (paths, pid, opts)
+    }
+
+    fn export_wav(root: &Path, samples: &[f32], format: &str) -> PathBuf {
+        let (paths, pid, opts) = fixture(root, samples, format);
+        let duration = samples.len() as f64 / SR as f64;
         let made = export(&paths, &pid, &opts, &|_| {}).unwrap();
         assert_eq!(made["tag_problems"], json!([]));
         assert_eq!(made["duration"], duration);
@@ -177,7 +183,7 @@ mod export_tail {
         Tail { start, matched_ms, energy_ratio: energy(actual) / energy(tail) }
     }
 
-    fn check_export(format: &str, frames: usize) {
+    fn check_export(format: &str, frames: usize, require_tail: bool) {
         let root = tempfile::tempdir().unwrap();
         let source = signal(frames, SR as usize);
         let path = export_wav(root.path(), &source, format);
@@ -209,13 +215,15 @@ mod export_tail {
                  missing_ms={:.3} {measured:?} tail={}",
                 samples.len(), missing_frames as f64 / ms as f64, if passed { "pass" } else { "fail" }
             );
-            // MP3 is a baseline measurement, not an assertion that the current encoder keeps or loses the tail.
             if format == "flac" {
                 assert!(passed);
                 assert_eq!(delay, 0);
                 assert_eq!(samples.len(), frames);
                 // extract_audio goes through PCM16 before the 24-bit FLAC writer.
                 assert!(samples.iter().zip(&source).all(|(x, y)| (x - y).abs() <= 2.0 / 32768.0));
+            }
+            if require_tail || format == "flac" {
+                assert!(passed, "{format} input={frames} ch={channel} {measured:?}");
                 let cut = end - 12 * ms;
                 assert!(!measure_tail(&samples[..cut], expected, &reference[tail..], ms).passes(expected));
                 let mut padded = samples.clone();
@@ -229,14 +237,110 @@ mod export_tail {
     #[test]
     fn flac_keeps_the_final_sweep() {
         for frames in INPUT_FRAMES {
-            check_export("flac", frames);
+            check_export("flac", frames, true);
         }
     }
 
     #[test]
     fn mp3_tail_baseline() {
         for frames in INPUT_FRAMES {
-            check_export("mp3", frames);
+            check_export("mp3", frames, false);
+        }
+    }
+
+    #[test]
+    fn mp3_keeps_the_final_sweep() {
+        for frames in INPUT_FRAMES {
+            check_export("mp3", frames, true);
+        }
+    }
+
+    #[test]
+    fn exported_book_keeps_title_and_chapter_positions() {
+        use lofty::config::ParseOptions;
+        use lofty::file::{AudioFile, TaggedFileExt};
+        use lofty::tag::Accessor;
+
+        for format in ["mp3", "flac"] {
+            let root = tempfile::tempdir().unwrap();
+            let (paths, pid, opts) = fixture(root.path(), &signal(SR as usize, SR as usize), format);
+            let mut project = crate::speech::load(&paths.workspace, &pid).unwrap();
+            project.name = "Книга".into();
+            project.settings.timeline = true;
+            project.chapters[0].title = "Начало".into();
+            let mut second = project.chapters[0].clone();
+            second.id = sp::new_id();
+            second.title = "Конец".into();
+            second.blocks[0].id = sp::new_id();
+            second.blocks[0].start = Some(1.25);
+            project.chapters.push(second);
+            let keys = keys(&paths, &project);
+            for chapter in &mut project.chapters {
+                let block = &mut chapter.blocks[0];
+                block.takes[0].key = keys[&block.id].clone();
+            }
+            crate::speech::save(&paths.workspace, &pid, &project).unwrap();
+            let made = export(&paths, &pid, &opts, &|_| {}).unwrap();
+            assert_eq!(made["tag_problems"], json!([]));
+            let path = Path::new(made["path"].as_str().unwrap());
+            let tagged = lofty::read_from_path(path).unwrap();
+            assert_eq!(tagged.primary_tag().unwrap().title().as_deref(), Some("Книга"));
+            let mut input = std::fs::File::open(path).unwrap();
+            if format == "mp3" {
+                let file = lofty::mpeg::MpegFile::read_from(&mut input, ParseOptions::new()).unwrap();
+                let marks: Vec<_> = file.id3v2().unwrap().iter().filter_map(|frame| match frame {
+                    lofty::id3::v2::Frame::Chapter(c) => Some((c.times.clone(), c.title().unwrap())),
+                    _ => None,
+                }).collect();
+                assert_eq!(marks, [(0..1250, "Начало"), (1250..2250, "Конец")]);
+            } else {
+                let file = lofty::flac::FlacFile::read_from(&mut input, ParseOptions::new()).unwrap();
+                let tags = file.vorbis_comments().unwrap();
+                assert_eq!(tags.get("CHAPTER001"), Some("00:00:00.000"));
+                assert_eq!(tags.get("CHAPTER001NAME"), Some("Начало"));
+                assert_eq!(tags.get("CHAPTER002"), Some("00:00:01.250"));
+                assert_eq!(tags.get("CHAPTER002NAME"), Some("Конец"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelled_export_keeps_previous_file() {
+        use crate::jobs::{JobKind, JobMeta, JobQueue};
+        use std::time::Duration;
+
+        for format in ["mp3", "flac"] {
+            let root = tempfile::tempdir().unwrap();
+            let (paths, pid, opts) = fixture(root.path(), &signal(INPUT_FRAMES[0], SR as usize), format);
+            let made = export(&paths, &pid, &opts, &|_| {}).unwrap();
+            let path = PathBuf::from(made["path"].as_str().unwrap());
+            let before = std::fs::read(&path).unwrap();
+            let mut project = crate::speech::load(&paths.workspace, &pid).unwrap();
+            project.chapters[0].blocks[0].pause_ms = Some(500);
+            crate::speech::save(&paths.workspace, &pid, &project).unwrap();
+
+            let queue = JobQueue::new();
+            let meta = JobMeta::new(JobKind::Export, Some(&pid));
+            let (ready, mut reached) = tokio::sync::mpsc::unbounded_channel();
+            let (resume, gate) = std::sync::mpsc::channel();
+            let id = queue.enqueue(meta, Box::new(move |progress| {
+                export(&paths, &pid, &opts, &|event| {
+                    let encoding = event["stage"] == "speech_export" && event["pct"] == 94;
+                    progress(event);
+                    if encoding {
+                        ready.send(()).unwrap();
+                        gate.recv_timeout(Duration::from_secs(10)).unwrap();
+                    }
+                })
+            })).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(10), reached.recv()).await.unwrap().unwrap();
+            assert_eq!(queue.cancel(&id).await.unwrap()["status"], "cancelling");
+            resume.send(()).unwrap();
+            let done = queue.wait(&id, 10).await.unwrap();
+            assert_eq!(done["status"], "cancelled");
+            assert!(done.get("result").is_none());
+            assert!(std::fs::read(&path).unwrap() == before);
+            assert!(!path.with_extension(format!("part.{format}")).try_exists().unwrap());
         }
     }
 }
