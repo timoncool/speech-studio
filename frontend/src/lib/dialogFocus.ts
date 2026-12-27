@@ -51,7 +51,7 @@ function stayInside(e: FocusEvent) {
   if (top?.isConnected && e.target instanceof Node && !top.contains(e.target)) focusFirst(top);
 }
 
-export function useDialogFocus(ref: RefObject<HTMLDivElement | null>, active = true) {
+export function useDialogFocus(ref: RefObject<HTMLDivElement | null>, active = true, contentKey?: string) {
   useLayoutEffect(() => {
     const panel = ref.current;
     if (!panel || !active) return;
@@ -82,4 +82,8 @@ export function useDialogFocus(ref: RefObject<HTMLDivElement | null>, active = t
       } else if (next) focusFirst(next);
     };
   }, [ref, active]);
+  useLayoutEffect(() => {
+    const panel = ref.current;
+    if (active && panel && layers.at(-1)?.panel === panel && !panel.contains(document.activeElement)) focusFirst(panel);
+  }, [ref, active, contentKey]);
 }

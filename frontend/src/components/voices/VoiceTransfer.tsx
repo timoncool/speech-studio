@@ -27,7 +27,10 @@ function suggestedName(voice: string, lang: TransferLanguage) {
 type Props = { source: VoiceEntry; onClose: () => void; onKept: (name: string) => void };
 
 export default function VoiceTransfer(props: Props) {
-  return <TransferSession key={transferKey(props.source)} {...props} />;
+  const sessionKey = transferKey(props.source);
+  // Do not dismiss this layer when closing a native select.
+  useEscapeLayer(() => {});
+  return <TransferDialog sessionKey={sessionKey}><TransferSession key={sessionKey} {...props} /></TransferDialog>;
 }
 
 function TransferSession({ source, onClose, onKept }: Props) {
@@ -60,8 +63,6 @@ function TransferSession({ source, onClose, onKept }: Props) {
       if (ownedJob.current) cancelAbandonedJob(ownedJob.current);
     };
   }, []);
-  // Do not close this draft or the library underneath it when dismissing a native select.
-  useEscapeLayer(() => {});
   useLayoutEffect(() => {
     writeTransferDraft(sourceKey, { lang, texts, name });
   }, [sourceKey, lang, texts, name]);
@@ -81,35 +82,42 @@ function TransferSession({ source, onClose, onKept }: Props) {
     setPreview(null);
     const kind = "voice_transfer";
     const jobLabel = t("jobs.kind.voice_transfer");
+    let admitted: string | null = null;
+    const updateOwnedProgress = (stage: string, msg: string, pct: number | null = null) => {
+      const store = useStore.getState();
+      if (admitted && store.progress.jobId === admitted) store.setProgress(stage, msg, pct, admitted);
+    };
     try {
       const { job_id } = await api.voiceTransfer(source.name, lang, text.trim());
       if (!active.current) {
         cancelAbandonedJob(job_id);
         return;
       }
+      admitted = job_id;
       ownedJob.current = job_id;
       setJobId(job_id);
       useStore.getState().setProgress(kind, "", null, job_id);
       const result = (await api.watchJob(job_id, (event) => {
         if (!active.current) return;
         if (event.type === "progress" || event.type === "running" || event.type === "queued") {
-          useStore.getState().setProgress(event.stage || kind, event.msg || "", event.pct ?? null, job_id);
+          updateOwnedProgress(event.stage || kind, event.msg || "", event.pct ?? null);
           if (event.msg) setStatus(event.msg);
         }
       })) as { id: string };
+      updateOwnedProgress("done", t("bridge.jobDone", { kind: jobLabel }));
       if (!active.current) return;
-      useStore.getState().setProgress("done", t("bridge.jobDone", { kind: jobLabel }), null, job_id);
       playSfx("success");
       setPreview(result.id);
     } catch (e) {
-      if (!active.current) return;
       if (e instanceof JobCancelledError) {
         const cancelled = t("jobs.cancelledKind", { kind: jobLabel });
-        useStore.getState().setProgress("done", cancelled, null);
+        updateOwnedProgress("done", cancelled);
+        if (!active.current) return;
         setStatus(cancelled);
       } else {
         const detail = e instanceof Error ? e.message : String(e);
-        useStore.getState().setProgress("error", t("bridge.jobFailed", { kind: jobLabel, error: detail }), null);
+        updateOwnedProgress("error", t("bridge.jobFailed", { kind: jobLabel, error: detail }));
+        if (!active.current) return;
         playSfx("error");
         setStatus("");
         setError({ detail: errorText(e), missingModel: e instanceof ApiError && e.code === "transfer_model_missing" });
@@ -153,7 +161,7 @@ function TransferSession({ source, onClose, onKept }: Props) {
   };
 
   return (
-    <TransferDialog>
+    <>
         <div className="flex items-center justify-between gap-3">
           <h2 id="voice-transfer-title" className="flex items-center gap-2 font-semibold"><Languages size={17} className="text-[var(--color-accent)]" />{t("voices.transfer")}</h2>
           <button type="button" onClick={onClose} disabled={!!busy} {...named(t("a11y.close"))} className="p-1 text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-40"><X size={16} /></button>
@@ -195,6 +203,6 @@ function TransferSession({ source, onClose, onKept }: Props) {
             {error.missingModel && <button type="button" onClick={() => { onClose(); openSettings("models"); }} className={secondary}>{t("prefs.sections.models")}</button>}
           </div>
         )}
-    </TransferDialog>
+    </>
   );
 }

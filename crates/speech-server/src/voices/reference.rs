@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use super::{library, ref_pick};
 
-const CJK_CACHE_EPOCH: &str = "cjk-sentence-end-v4";
+const CJK_CACHE_EPOCH: &str = "cjk-sentence-end-v5";
 
 fn cache_tag(key: &str) -> String {
     blake3::hash(key.as_bytes()).to_hex()[..16].to_string()

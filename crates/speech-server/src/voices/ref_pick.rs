@@ -73,7 +73,9 @@ pub(super) fn whole_words_in(words: &[Word], total: f64, start: f64, end: f64) -
         if !valid_span(word, total) {
             return None;
         }
-        if word.end <= start || word.start >= end {
+        if word.end <= start || word.start >= end
+            || (word.end <= start + TIME_EPS && word.start < start)
+            || (word.start >= end - TIME_EPS && word.end > end) {
             continue;
         }
         if word.start < start - TIME_EPS || word.end > end + TIME_EPS {
@@ -143,6 +145,52 @@ pub(super) fn bounded_candidates(words: &[Word], samples: &[f32], rates: (u32, u
     find_candidates(words, samples, rates, min_len, max_len, limit, true)
 }
 
+// A source-aligned span must also have a whole number of output frames after resampling.
+fn snap_timed_window(
+    (start, end): (f64, f64), (spoken_start, spoken_end): (f64, f64),
+    (before, after): (f64, f64), native_rate: u32, max_len: f64,
+) -> Option<(f64, f64)> {
+    let rate = f64::from(native_rate);
+    let floor = |seconds: f64| ((seconds + TIME_EPS) * rate).floor() as i64;
+    let ceil = |seconds: f64| ((seconds - TIME_EPS) * rate).ceil() as i64;
+    let mut a = floor(start).max(ceil(before));
+    let mut z = ceil(end).min(floor(after));
+    let max_frames = floor(max_len);
+    if z - a > max_frames {
+        a = floor(spoken_start).max(ceil(before));
+        z = ceil(spoken_end).min(floor(after));
+    }
+    let out_rate = native_rate.min(crate::audio::media::REF_MAX_RATE);
+    let (mut gcd, mut remainder) = (native_rate, out_rate);
+    while remainder != 0 {
+        (gcd, remainder) = (remainder, gcd % remainder);
+    }
+    let stride = i64::from(native_rate / gcd);
+    if stride > 1 {
+        let a_max = floor(spoken_start);
+        let z_min = ceil(spoken_end);
+        let a_min = ceil(before).max(a - stride + 1);
+        let z_max = floor(after).min(z + stride - 1);
+        if a_min > a_max || z_min > z_max {
+            return None;
+        }
+        // All feasible lengths form a continuous interval before imposing the common grid.
+        let lo = ((z_min - a_max).max(1) + stride - 1) / stride;
+        let hi = (z_max - a_min).min(max_frames) / stride;
+        if lo > hi {
+            return None;
+        }
+        let length = ((z - a + stride / 2) / stride).clamp(lo, hi) * stride;
+        a = a.clamp(a_min.max(z_min - length), a_max.min(z_max - length));
+        z = a + length;
+    }
+    if a < ceil(before) || a > floor(spoken_start) || z < ceil(spoken_end)
+        || z > floor(after) || z - a > max_frames || z <= a {
+        return None;
+    }
+    Some((a as f64 / rate, z as f64 / rate))
+}
+
 fn find_candidates(words: &[Word], samples: &[f32], (sr, native_rate): (u32, u32), min_len: f64, max_len: f64, limit: usize, bound_padding: bool) -> Vec<Candidate> {
     if sr == 0 || native_rate == 0 || limit == 0 {
         return Vec::new();
@@ -189,21 +237,9 @@ fn find_candidates(words: &[Word], samples: &[f32], (sr, native_rate): (u32, u32
         // Never solve a floating-point padding overrun by shortening spoken audio.
         let (start, end) = if (cjk || bound_padding) && end - start > max_len { (spoken_start, spoken_end) } else { (start, end) };
         let (start, end) = if cjk {
-            let rate = f64::from(native_rate);
-            let floor = |value: f64| ((value * rate + TIME_EPS).floor()) / rate;
-            let ceil = |value: f64| ((value * rate - TIME_EPS).ceil()) / rate;
             let before = if i == 0 { 0.0 } else { ends[i - 1] };
             let after = words.get(j + 1).map_or(total, |next| next.start);
-            let mut a = floor(start).max(ceil(before));
-            let mut z = ceil(end).min(floor(after));
-            if z - a > max_len + TIME_EPS {
-                a = floor(spoken_start).max(ceil(before));
-                z = ceil(spoken_end).min(floor(after));
-            }
-            if a > spoken_start + TIME_EPS || z < spoken_end - TIME_EPS || z - a > max_len + TIME_EPS || z <= a {
-                return None;
-            }
-            (a, z)
+            snap_timed_window((start, end), (spoken_start, spoken_end), (before, after), native_rate, max_len)?
         } else { (start, end) };
         Some((start, end))
     };
@@ -270,6 +306,29 @@ pub fn words_within(words: &[Word], start: f64, end: f64) -> Vec<Word> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_and_output_grid_preserve_a_touching_sentence() {
+        for rate in [88_200, 96_000, 192_000] {
+            let start = 0.1 + 3.0 / f64::from(rate);
+            let words = [w("\u{7532}\u{3002}", start, 9.0), w("\u{4e59}\u{3002}", 9.0, 14.0)];
+            let found = candidates(&words, &vec![0.1; 15_000], (1000, rate), 4.8, 12.0, 5);
+            let first = found.iter().find(|c| c.text == words[0].word).unwrap();
+            assert_eq!(first.end, 9.0);
+            let frames = first.duration * 48_000.0;
+            assert!((frames - frames.round()).abs() < 1e-6);
+            assert_eq!(whole_words_in(&words, 15.0, first.start, first.end).unwrap(), [&words[0]]);
+        }
+    }
+
+    #[test]
+    fn pcm_grid_at_long_timestamps_uses_seconds_tolerance() {
+        let start = 2048.0000625;
+        let end = start + 6.0;
+        let (a, z) = snap_timed_window((start, end), (start, end), (start, end), 96_000, 12.0).unwrap();
+        assert!((a - start).abs() < TIME_EPS);
+        assert!((z - end).abs() < TIME_EPS);
+    }
 
     #[test]
     fn native_pcm_grid_tries_an_earlier_complete_window() {

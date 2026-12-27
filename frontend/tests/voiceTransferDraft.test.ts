@@ -2,9 +2,10 @@ import { createElement as h } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import VoiceTransfer from "../src/components/voices/VoiceTransfer";
-import { api, type VoiceEntry } from "../src/lib/api";
+import { api, JobCancelledError, type VoiceEntry } from "../src/lib/api";
 import { dropTransferDraft, readTransferDraft, transferKey, writeTransferDraft } from "../src/components/voices/transferDraft";
 import { act_ } from "./support/mount";
+import { useStore } from "../src/store";
 
 vi.mock("react-i18next", async original => ({
   ...await original<typeof import("react-i18next")>(),
@@ -140,5 +141,34 @@ it("cancels a job admitted after its source session was replaced", async () => {
   } finally {
     await m.close();
     dropTransferDraft(transferKey(other));
+  }
+});
+
+it.each(["cancel", "success", "failure", "newer"] as const)("settles abandoned admitted job progress: %s", async outcome => {
+  let finish!: (value: unknown) => void;
+  let fail!: (error: Error) => void;
+  vi.spyOn(api, "voiceTransfer").mockResolvedValue({ job_id: "old-job" });
+  vi.spyOn(api, "watchJob").mockImplementation(() => new Promise((resolve, reject) => { finish = resolve; fail = reject; }));
+  const cancel = vi.spyOn(api, "cancelJob").mockResolvedValue(undefined as never);
+  const other = { ...source, audio_revision: "v4" };
+  const m = await mount();
+  try {
+    await act_(() => [...m.node.querySelectorAll("button")].find(b => b.textContent === "voices.transferGenerate")!.click());
+    expect(useStore.getState().progress.jobId).toBe("old-job");
+    await m.render(other);
+    expect(cancel).toHaveBeenCalledWith("old-job");
+    if (outcome === "newer") useStore.getState().setProgress("working", "new", 5, "new-job");
+    await act_(() => {
+      if (outcome === "success") finish({ id: "old-preview" });
+      else fail(outcome === "failure" ? new Error("failed") : new JobCancelledError());
+    });
+    expect(useStore.getState().progress.jobId).toBe(outcome === "newer" ? "new-job" : "old-job");
+    expect(useStore.getState().progress.stage).toBe(outcome === "newer" ? "working" : outcome === "failure" ? "error" : "done");
+    expect(m.node.querySelector("audio")).toBeNull();
+    expect(m.node.querySelector('[role="alert"]')).toBeNull();
+  } finally {
+    await m.close();
+    dropTransferDraft(transferKey(other));
+    useStore.getState().setProgress("", "", null);
   }
 });
