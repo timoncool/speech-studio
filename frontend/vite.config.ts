@@ -9,7 +9,26 @@ const appVersion = JSON.parse(readFileSync(new URL("../desktop/src-tauri/tauri.c
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), {
+    name: "acting-editor-entry",
+    configureServer(server) {
+      server.middlewares.use((request, response, next) => {
+        if (request.url?.split("?")[0] !== "/assets/acting-editor.js") return next();
+        response.setHeader("Content-Type", "text/javascript");
+        response.end('export * from "/src/acting-editor.ts";');
+      });
+    },
+  }],
+  build: {
+    rolldownOptions: {
+      input: { index: "index.html", "acting-editor": "src/acting-editor.ts" },
+      preserveEntrySignatures: "strict",
+      output: {
+        entryFileNames: chunk => chunk.name === "acting-editor"
+          ? "assets/acting-editor.js" : "assets/[name]-[hash].js",
+      },
+    },
+  },
   base: "./", // portable: assets load from any path (FastAPI-served / file://)
   server: {
     port: 5173,
