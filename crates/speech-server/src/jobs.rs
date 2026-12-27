@@ -232,6 +232,38 @@ pub(crate) struct JobCompletion {
     pub pid: Option<String>,
 }
 
+thread_local! {
+    static COMPLETION_MODELS: RefCell<Option<(String, Vec<String>)>> = const { RefCell::new(None) };
+}
+
+impl JobCompletion {
+    pub(crate) fn actual_models(&self) -> Option<Vec<String>> {
+        if self.kind != JobKind::VoiceTranscript || self.status != JobStatus::Done {
+            return None;
+        }
+        COMPLETION_MODELS.with(|slot| {
+            let binding = slot.borrow();
+            let (id, models) = binding.as_ref()?;
+            (id == &self.job_id).then(|| models.clone())
+        })
+    }
+}
+
+fn voice_models(result: &Value) -> Option<Vec<String>> {
+    // Only absence of the ASR field denotes an older result. Never report an arbitrary result string.
+    let id = result.get("asr")?.get("id").and_then(Value::as_str);
+    let key = match id {
+        Some("parakeet-v3") => "asr:parakeet-int8",
+        Some("parakeet-ultra") => "asr:parakeet-ultra-int8",
+        Some("nemotron") => "asr:nemotron-3.5-int8",
+        Some("gigaam-v4") => "asr:gigaam-v4",
+        Some("gigaam-multilingual") => "asr:gigaam-multilingual-v2",
+        Some("whisper" | "crisperwhisper") => "asr:crisperwhisper-turbo",
+        _ => return Some(Vec::new()),
+    };
+    Some(vec![key.to_owned()])
+}
+
 type CompletionObserver = Arc<dyn Fn(&JobCompletion) + Send + Sync>;
 type ActivityObserver = Arc<dyn Fn(bool) + Send + Sync>;
 static ACTIVITY: OnceLock<ActivityObserver> = OnceLock::new();
@@ -263,10 +295,13 @@ impl Drop for Busy {
     }
 }
 
-fn notify_completion(observer: Option<&CompletionObserver>, completion: &JobCompletion) {
+fn notify_completion(observer: Option<&CompletionObserver>, completion: &JobCompletion, models: Option<Vec<String>>) {
     let Some(observer) = observer else { return };
+    let previous = COMPLETION_MODELS.replace(models.map(|keys| (completion.job_id.clone(), keys)));
     // The job is already committed; an observer must not abort result delivery.
-    if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| observer(completion))) {
+    let observed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| observer(completion)));
+    COMPLETION_MODELS.replace(previous);
+    if let Err(panic) = observed {
         let cause = panic.downcast_ref::<String>().map(String::as_str)
             .or_else(|| panic.downcast_ref::<&str>().copied())
             .unwrap_or("non-string panic");
@@ -749,7 +784,11 @@ impl JobQueue {
                     }
                 };
                 if let Some(completion) = &completion {
-                    notify_completion(observer.as_ref(), completion);
+                    let models = match (kind, completion.status, &res) {
+                        (JobKind::VoiceTranscript, JobStatus::Done, Ok(result)) => voice_models(result),
+                        _ => None,
+                    };
+                    notify_completion(observer.as_ref(), completion, models);
                 }
                 let drop_frame = if let Some(sender) = sender {
                     let delivered = if cancelled {
@@ -955,6 +994,38 @@ mod completion_tests;
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[tokio::test]
+    async fn actual_voice_models_are_scoped_to_the_confirmed_job() {
+        let (send, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let queue = JobQueue::with_completion_observer(move |completion| {
+            let mut other = completion.clone();
+            other.job_id.push('x');
+            send.send((completion.clone(), completion.actual_models(), other.actual_models())).unwrap();
+        });
+        for (kind, answer, expected) in [
+            (JobKind::VoiceTranscript, Ok(json!({"asr":{"id":"parakeet-v3"}, "transcript":"private"})), Some(vec!["asr:parakeet-int8"])),
+            (JobKind::VoiceTranscript, Ok(json!({"asr":{"id":"parakeet-ultra"}})), Some(vec!["asr:parakeet-ultra-int8"])),
+            (JobKind::VoiceTranscript, Ok(json!({"asr":{"id":"gigaam-v4"}})), Some(vec!["asr:gigaam-v4"])),
+            (JobKind::VoiceTranscript, Ok(json!({"asr":{"id":"gigaam-multilingual"}})), Some(vec!["asr:gigaam-multilingual-v2"])),
+            (JobKind::VoiceTranscript, Ok(json!({"asr":{"id":"whisper"}})), Some(vec!["asr:crisperwhisper-turbo"])),
+            (JobKind::VoiceTranscript, Ok(json!({"asr":{"id":"private/path"}})), Some(vec![])),
+            (JobKind::VoiceTranscript, Ok(json!({"asr":{"id":""}})), Some(vec![])),
+            (JobKind::VoiceTranscript, Ok(json!({"asr":null})), Some(vec![])),
+            (JobKind::VoiceTranscript, Ok(json!({"transcript":"legacy"})), None),
+            (JobKind::VoiceTranscript, Err("failed".to_string()), None),
+            (JobKind::Analyze, Ok(json!({"asr":{"id":"nemotron"}})), None),
+        ] {
+            let result = answer.clone();
+            let (id, delivered) = queue.enqueue_awaitable(JobMeta::new(kind, None), Box::new(move |_| result)).await.unwrap();
+            assert_eq!(delivered.await.unwrap(), answer);
+            let (completion, actual, wrong_id) = received.try_recv().unwrap();
+            assert_eq!(completion.job_id, id);
+            assert_eq!(actual, expected.map(|keys| keys.into_iter().map(String::from).collect()));
+            assert_eq!(wrong_id, None);
+            assert_eq!(completion.actual_models(), None);
+        }
+    }
 
     /// Джоба, которая ждёт сигнала (или отмены) — держит воркер занятым.
     fn gated(rx: mpsc::Receiver<()>) -> JobFn {

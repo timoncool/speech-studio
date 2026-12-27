@@ -161,10 +161,11 @@ it("drops old clips on revision change and rejects a delayed search even after s
   await render(voice);
   await render(applied);
   expect(button("voices.findPieces").disabled).toBe(false);
-  await find({ ...current, candidates: [{ ...clip, text: "fresh choice" }] });
+  await find({ ...current, audio_revision: applied.audio_revision, candidates: [{ ...clip, text: "fresh choice" }] });
   await act(async () => delayed.resolve(Response.json(current)));
   expect(container.textContent).toContain("fresh choice");
   expect(container.textContent).not.toContain(clip.text);
+  expect(play().url.searchParams.get("rev")).toBe(applied.audio_revision);
   expect(changed).not.toHaveBeenCalled();
 });
 

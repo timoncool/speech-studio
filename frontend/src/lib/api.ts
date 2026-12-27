@@ -701,7 +701,7 @@ export const api = {
   voicesDeleteMany: (names: string[]) => postCoded<VoiceListing & { deleted: string[] }>("/voices/delete", { names }),
   voiceSetCard: (name: string, card: Partial<VoiceCard>, expected_revision?: string) => postCoded<{ voice: VoiceEntry }>("/voices/card", { name, card, expected_revision }),
   voiceSetTranscript: (name: string, text: string, expected_revision?: string) => postCoded<{ voice: VoiceEntry }>("/voices/transcript", { name, text, expected_revision }),
-  voiceTranscribe: (name: string) => postCoded<{ job_id: string }>("/voices/transcribe", { name }),
+  voiceTranscribe: (name: string, asr = "auto") => postCoded<{ job_id: string }>("/voices/transcribe", { name, asr }),
   voiceClean: (name: string) => postCoded<{ job_id: string }>("/voices/clean", { name }),
   voiceDenoise: (name: string, db: number) => postCoded<{ job_id: string }>("/voices/denoise", { name, db }),
   voiceDesign: (description: string, sample: string, lang: string, count: number) => postCoded<{ job_id: string }>("/voices/design", { description, sample, lang, count }),

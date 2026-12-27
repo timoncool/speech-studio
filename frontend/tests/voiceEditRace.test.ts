@@ -131,7 +131,7 @@ it.each(["typed", "", "   ", "old"])("keeps an edit during recognition (%j) thro
   request.mockResolvedValueOnce(Response.json({ voice: { ...next, transcript: text.trim() || null, revision: "d".repeat(64) } }));
   await click("voices.save");
   expect(request.mock.calls).toEqual([
-    ["/voices/transcribe", "POST", { name: "Anna" }],
+    ["/voices/transcribe", "POST", { name: "Anna", asr: "auto" }],
     ["/voices/transcript", "POST", { name: "Anna", text: text.trim(), expected_revision: next.revision }],
   ]);
   expect(area().value).toBe(text.trim());

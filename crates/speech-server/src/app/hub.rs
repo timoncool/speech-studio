@@ -278,6 +278,12 @@ fn record_job(hub: Option<&studio_hub_client::Hub>, completion: &JobCompletion) 
     hub.count(&counter, 1);
     match status {
         JobStatus::Done => {
+            if let Some(models) = completion.actual_models() {
+                if !models.is_empty() {
+                    hub.used_models(None, &models, 1);
+                }
+                return;
+            }
             let stages: &[&str] = match kind {
                 JobKind::Analyze => &["asr", "llm", "vision", "sep"],
                 JobKind::Retranslate => &["llm"],
@@ -402,16 +408,30 @@ mod loopback_tests {
     async fn consent_and_delivery() {
         if let Some(case) = std::env::var_os(CASE) {
             let case = case.to_str().unwrap();
-            assert!(matches!(case, "ordinary" | "dnt" | "off"));
+            assert!(matches!(case, "ordinary" | "dnt" | "off" | "voice"));
             let root = std::env::current_dir().unwrap();
             assert_eq!(std::env::var_os("TIMONCOOL_SHARED_DIR").as_deref(), Some(root.as_os_str()));
             assert!(std::env::var_os("STUDIO_HUB_URL").is_none());
+            if case == "voice" {
+                let sets = check_voice_accounting(&root).await;
+                std::fs::write(root.join("result"), format!("voice {sets}")).unwrap();
+                return;
+            }
             let (before, total) = run_case(&root.join("speech"), case != "ordinary").await;
             std::fs::write(root.join("result"), format!("{case} {before} {total}")).unwrap();
             return;
         }
 
-        for (case, expected) in [("ordinary", 1), ("dnt", 0), ("off", 0)] {
+        run_isolated([("ordinary", "0 1"), ("dnt", "0 0"), ("off", "0 0")]).await;
+    }
+
+    #[tokio::test]
+    async fn actual_voice_record_job_counts_only_confirmed_models() {
+        run_isolated([("voice", "2")]).await;
+    }
+
+    async fn run_isolated<const N: usize>(cases: [(&str, &str); N]) {
+        for (case, expected) in cases {
             let root = tempfile::tempdir().unwrap();
             let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
             child.args(["--exact", TEST, "--format", "pretty", "--color", "never"])
@@ -433,8 +453,53 @@ mod loopback_tests {
             assert!(stdout.lines().any(|line| line == format!("test {TEST} ... ok")), "{case}");
             assert!(stdout.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"), "{case}");
             let result = std::fs::read_to_string(root.path().join("result")).unwrap();
-            assert_eq!(result, format!("{case} 0 {expected}"));
+            assert_eq!(result, format!("{case} {expected}"));
         }
+    }
+
+    async fn check_voice_accounting(root: &Path) -> usize {
+        let controller = open(root, "127.0.0.1:1".parse().unwrap());
+        choose(&controller, true, false).await;
+        MODELS.set(root.to_owned()).unwrap();
+        let active = root.join("active.json");
+        std::fs::write(&active, r#"{"asr_engine":"nemotron"}"#).unwrap();
+        let actual = models_in_use(root, &["asr"]);
+        let queue = crate::jobs::JobQueue::with_completion_observer(move |completion| {
+            record_job(Some(&controller.hub), completion);
+        });
+        for answer in [
+            Ok(json!({"asr":{"id":"nemotron"}, "transcript":"PrivateText"})),
+            Ok(json!({"asr":{"id":"PrivatePath"}})),
+            Ok(json!({"asr":{"id":""}})),
+            Ok(json!({"transcript":"legacy"})),
+            Err("recognition failed".to_string()),
+        ] {
+            let active = active.clone();
+            let meta = crate::jobs::JobMeta::new(JobKind::VoiceTranscript, None);
+            let expected = answer.clone();
+            let (_, result) = queue.enqueue_awaitable(meta, Box::new(move |_| {
+                std::fs::write(active, r#"{"asr_engine":"whisper"}"#).unwrap();
+                answer
+            })).await.unwrap();
+            assert_eq!(result.await.unwrap(), expected);
+        }
+        let raw = std::fs::read_to_string(root.join("studio-hub.json")).unwrap();
+        assert!(!raw.contains("PrivateText") && !raw.contains("PrivatePath"));
+        let state: Value = serde_json::from_str(&raw).unwrap();
+        let days = state["days"].as_object().unwrap();
+        let total = |counter: &str| {
+            days.values()
+                .filter_map(|day| day["counts"].as_object().unwrap().get(counter))
+                .map(|count| count.as_u64().unwrap())
+                .sum::<u64>()
+        };
+        assert_eq!(total("voice_transcript_done"), 4);
+        assert_eq!(total("voice_transcript_failed"), 1);
+        let sets: Vec<_> = days.values().flat_map(|day| day["model_sets"].as_array().unwrap()).collect();
+        for keys in [actual, models_in_use(root, &["asr"])] {
+            assert!(sets.iter().any(|set| set["components"] == json!(keys) && set["count"] == 1));
+        }
+        sets.len()
     }
 
     fn open(root: &Path, address: SocketAddr) -> Arc<StudioHub> {
