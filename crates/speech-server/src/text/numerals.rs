@@ -19,7 +19,7 @@ impl Locale {
         let explicit = language.trim().to_ascii_lowercase().replace('-', "_");
         let selected = match explicit.as_str() {
             "" | "auto" => {
-                let speech = PROTECTED.replace_all(text, " $date ").replace("°С", "");
+                let speech = text.replace("°С", "");
                 if speech.contains(['ё', 'Ё']) || speech.chars().any(|c| ('А'..='я').contains(&c)) {
                     "ru"
                 } else if HAN.is_match(&speech) {
@@ -229,18 +229,24 @@ impl Locale {
     }
 }
 
-static PROTECTED: LazyLock<Regex> = LazyLock::new(|| {
+// Only non-speech is hidden from script detection. A slash can also join words (км/ч).
+static OPAQUE: LazyLock<Regex> = LazyLock::new(|| {
     let spans = concat!(
         r#"(?i:<say-as\b(?:[^<>"']|"[^"]*"|'[^']*')*>(?s:.*?)</say-as\s*>)|"#,
         r#"<(?:/?[A-Za-z_:][\w.:-]*|\||\[|!|\?)(?:[^<>"']|"[^"]*"|'[^']*')*>|"#,
         r"\[\[[^\[\]]+\]\]|\{\\[^{}]*\}|",
         r"&#(?:[0-9]+|[xX][0-9a-fA-F]+);|",
-        r"(?i:(?:[a-z]+://)?\[[0-9a-f.]*:[0-9a-f:.]*(?:%[\w.-]+)?\](?::[0-9]+)?",
-        r"(?:[/?#][^\s<>\[\]【】{}，。！？；：、]*)?)|",
-        r"(?i:(?:[a-z]+://|www\.|(?:[a-z0-9-]+\.)+[a-z]{2,}(?::[0-9]+)?[/?#])[^\s<>\[\]【】{}，。！？；：、]*)|",
-        r"[\w.+-]+@[\w.-]+|",
-        r"(?-u:\b)(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9]{1,2})\.){3}",
-        r"(?:25[0-5]|2[0-4][0-9]|[01]?[0-9]{1,2})(?-u:\b)(?::[0-9]+)?(?:/[0-9]+)?|",
+        r"(?i:(?:(?:[a-z]+://)?\[[0-9a-f.]*:[0-9a-f:.]*(?:%[\w.-]+)?\](?::[0-9]+)?|",
+        r"[a-z]+://|www\.|(?:[a-z0-9-]+\.)+[a-z]{2,}(?::[0-9]+)?[/?#])",
+        r"(?:[^\s<>\[\]【】{}，。！？；：、]|(?:\[[\w.-]*\])+=)*)|",
+        r"[\w.+-]+@[\w.-]+"
+    );
+    Regex::new(&format!("(?:{})|{spans}", markup::PAUSE.as_str())).expect("markup and links")
+});
+
+static STRUCTURED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"[.,…]{2,}|",
         r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}(?::[0-9]{2})?",
         r"(?:[.,][0-9]+)?(?:[Zz]|[+-][0-9]{2}:?[0-9]{2})?|",
         r"[vV][0-9]+(?:\.[0-9]+)+(?:[-+][0-9A-Za-z.-]+)*|",
@@ -248,11 +254,12 @@ static PROTECTED: LazyLock<Regex> = LazyLock::new(|| {
         r"[a-zA-Z_\p{Cyrillic}][a-zA-Z_0-9\p{Cyrillic}-]*/[a-zA-Z_0-9\p{Cyrillic}/-]+|",
         r"[0-9]+(?:[/−-][0-9]+)*[/−-][0-9]*[a-zA-Z_\p{Cyrillic}][\w/-]*|",
         r"[0-9]+:[0-9]+(?::[0-9]+)?|",
+        r"[0-9]+(?:\.[0-9]+){3}(?::[0-9]+(?:/[0-9]+)?|/[0-9]+)|",
+        r"(?P<dotted>[0-9]+(?:\.[0-9]+){2,})|",
         r"(?P<date>[0-9]+\s*年\s*[0-9]+\s*月\s*[0-9]+\s*日|",
-        r"[0-9]+(?:-[0-9]+){2,}|[0-9]+(?:/[0-9]+){2,}|[0-9]+\.[0-9]{1,2}(?:\.[0-9]+)+)|",
+        r"[0-9]+(?:-[0-9]+){2,}|[0-9]+(?:/[0-9]+){2,})|",
         r"[0-9]+/[0-9]+"
-    );
-    Regex::new(&format!("(?:{})|{spans}", markup::PAUSE.as_str())).expect("protected spans and calendar candidates")
+    )).expect("structured numeric candidates")
 });
 
 fn number_pattern(groups: &str) -> Regex {
@@ -320,9 +327,9 @@ pub(crate) fn spell(text: &str, language: &str, user_locale: &str, drama: bool) 
     static RANGE_GAP: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"\A(?:\*\*|</[A-Za-z_:][\w.:-]*\s*>)*\z").expect("closing formatting before a range")
     });
-    let mut speech = std::borrow::Cow::Borrowed(text);
+    // Non-word, non-space padding keeps source byte offsets without joining adjacent numeric groups.
+    let mut speech = OPAQUE.replace_all(text, |caps: &regex::Captures| "!".repeat(caps[0].len()));
     if drama {
-        // Non-word, non-space padding keeps source byte offsets without joining adjacent numeric groups.
         for span in drama_remarks(text, language) {
             let blank = "!".repeat(span.len());
             speech.to_mut().replace_range(span, &blank);
@@ -336,8 +343,22 @@ pub(crate) fn spell(text: &str, language: &str, user_locale: &str, drama: bool) 
     let mut number_end = None;
     // Bound number matching to gaps so a leading decimal cannot take the start of a date or time.
     let mut cursor = 0;
-    let spans = PROTECTED.captures_iter(speech).map(|caps| {
-        (caps.get(0).unwrap().range(), caps.name("date").is_some())
+    let spans = STRUCTURED.captures_iter(speech).filter_map(|caps| {
+        let span = caps.get(0).unwrap().range();
+        if let Some(dotted) = caps.name("dotted") {
+            let raw = dotted.as_str();
+            let fraction = speech[span.end..].strip_prefix(',')
+                .is_some_and(|tail| tail.starts_with(|c: char| c.is_ascii_digit()));
+            // Return the entire magnitude (including sign, fraction and unit) to the number parser.
+            // An unambiguous address without a decimal suffix stays opaque even in comma locales.
+            if locale.decimal == ',' && raw.split('.').skip(1).all(|group| group.len() == 3)
+                && (fraction || raw.parse::<std::net::Ipv4Addr>().is_err())
+            {
+                return None;
+            }
+            return Some((span, raw.split('.').count() == 3));
+        }
+        Some((span, caps.name("date").is_some()))
     }).chain(std::iter::once((text.len()..text.len(), false)));
     let candidates = spans.flat_map(|(span, date)| {
         let offset = cursor;
@@ -359,7 +380,11 @@ pub(crate) fn spell(text: &str, language: &str, user_locale: &str, drama: bool) 
             .filter(|_| previous.is_some_and(|end| RANGE_GAP.is_match(&text[end..start])));
         let chinese_date = number.is_none() && text[token.clone()].ends_with('日');
         let hour_after_date = chinese_date && right.starts_with(|c: char| c.is_ascii_digit());
-        if range.is_none() && left.ends_with(attached) || !hour_after_date && right.starts_with(attached) {
+        let embedded_date = number.is_none() && (
+            left.strip_suffix(['-', '−', '/']).is_some_and(|prefix| prefix.ends_with(attached))
+            || right.strip_prefix(['-', '−', '/']).is_some_and(|suffix| suffix.starts_with(attached))
+        );
+        if embedded_date || range.is_none() && left.ends_with(attached) || !hour_after_date && right.starts_with(attached) {
             continue;
         }
         let words = if let Some((end, unit)) = number {
@@ -384,6 +409,35 @@ pub(crate) fn spell(text: &str, language: &str, user_locale: &str, drama: bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn punctuation_identifiers_and_units_keep_their_context() {
+        for (lang, drama, raw, expected) in [
+            ("en", false, "2...5; 2..5; .5°C", "two...five; two..five; zero point five degrees Celsius"),
+            ("es", false, "2...5; -,05", "dos...cinco; menos cero coma cero cinco"),
+            ("en-US", false, "INV-2026-12-11 INV-123/456 2026-12-11 2-5",
+                "INV-2026-12-11 INV-123/456 December eleventh, twenty twenty-six two-five"),
+            ("en", false, "INV-11.12.2026 2026-02-30 2026-12-11T09:15 2",
+                "INV-11.12.2026 2026-02-30 2026-12-11T09:15 two"),
+            ("auto", false, "5 км/ч", "пять км/ч"),
+            ("auto", true, "(тихо)共3人", "(тихо)共三人"),
+            ("auto", false, "https://example.org/км/ч 5", "https://example.org/км/ч five"),
+        ] {
+            let result = spell(raw, lang, "en-US", drama).unwrap();
+            assert_eq!(result, expected, "{raw}");
+            assert_eq!(spell(&result, lang, "en-US", drama).unwrap(), result);
+        }
+    }
+
+    #[test]
+    fn dotted_magnitudes_and_network_addresses() {
+        let billion = get_lang_by_key("pt_BR").unwrap().to_cardinal(&BigInt::from(1_000_000_000)).unwrap();
+        let addresses = "192.168.1.1 127.0.0.1:8797 10.0.0.1/24 123.123.123.123";
+        let raw = format!("{addresses} 1.000.000.000,50");
+        let expected = format!("{addresses} {billion} vírgula cinco zero");
+        assert_eq!(spell(&raw, "pt-BR", "en", false).unwrap(), expected);
+        assert_eq!(spell(&expected, "pt-BR", "en", false).unwrap(), expected);
+    }
 
     #[test]
     fn words_and_dates() {
@@ -520,7 +574,11 @@ mod tests {
     #[test]
     fn addresses_timestamps_and_adjacent_markup_stay_whole() {
         let fixed = "192.168.1.1 127.0.0.1:8797 10.0.0.1/24 2026-12-11T09:15 2026-12-11T09:15:30.125+03:00";
-        for link in ["https://example.org/42", "example.org/42?item=5", "www.example.org/42"] {
+        for link in [
+            "https://example.org/42", "example.org/42?item=5", "www.example.org/42",
+            "https://example.org/items?ids[]=42", "example.org/items?ids[0]=42&ids[1]=43",
+            "https://[::1]:8080/42?filter[id][]=42",
+        ] {
             let prefix = format!("{fixed} {link}[pause 500][rate:0.75]");
             let expected = format!("{prefix} two");
             assert_eq!(spell(&format!("{prefix} 2"), "en", "ru", false).unwrap(), expected);
