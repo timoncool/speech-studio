@@ -6,6 +6,7 @@ import { api, llmProviderOf, SELECTION_CHANGED, slot, SetupError, type Capabilit
 import { OPEN_SETTINGS_EVENT, openSettings } from "../../lib/settingsNav";
 import { SETTINGS_CHANGED, useChanged } from "../../lib/mcpBridge";
 import { useSetupStatus, cachedStatus } from "../../lib/useSetupStatus";
+import { refreshEngines, subscribeEngines, useEngines } from "../../lib/engines";
 import { useDownloadErrorText, useGpuReasonText } from "../../lib/setupText";
 import { fmtBytes } from "../../lib/format";
 import OpenRouterKey from "../OpenRouterKey";
@@ -96,6 +97,57 @@ function StorageMoveCard({ disabled, onDone }: { disabled: boolean; onDone: () =
   );
 }
 
+function VoxCpmStatus({ installed, refreshAfterInstall }: { installed: boolean; refreshAfterInstall: boolean }) {
+  const { t } = useTranslation();
+  // Invalidate before useEngines subscribes so this row joins the open pickers' request.
+  useEffect(() => {
+    if (refreshAfterInstall) refreshEngines();
+  }, [refreshAfterInstall]);
+  const engines = useEngines();
+  // useEngines returns the cached snapshot first; only a new response can confirm readiness.
+  const [staleSnapshot, setStaleSnapshot] = useState(engines);
+  const checking = installed && (refreshAfterInstall || !engines || engines === staleSnapshot);
+  const [timedOut, setTimedOut] = useState(false);
+  // useEngines exposes no rejection. Bound the wait without discarding a late successful response.
+  useEffect(() => {
+    if (!checking || timedOut) return;
+    const timer = setTimeout(() => setTimedOut(true), 10_000);
+    return () => clearTimeout(timer);
+  }, [checking, timedOut]);
+  useLayoutEffect(() => subscribeEngines(() => {
+    setStaleSnapshot(engines);
+    setTimedOut(false);
+  }), [engines]);
+  useChanged(SETTINGS_CHANGED, () => {
+    if (checking && timedOut) refreshEngines();
+  });
+  const engine = engines?.find((item) => item.id === "voxcpm2");
+  const reason = typeof engine?.unavailable === "string" ? engine.unavailable.trim() : "";
+  let message = t("settings.notInstalled");
+  let failed = false;
+  if (installed) {
+    if (checking) {
+      failed = timedOut;
+      message = t(timedOut ? "speech.engineUnavailable" : "settings.voxcpm2.checking");
+    } else if (engine?.unavailable === null) message = t("settings.voxcpm2.ready");
+    else {
+      failed = true;
+      if (!engine) message = t("settings.voxcpm2.notRegistered");
+      else if (reason) message = t("settings.voxcpm2.unavailable", { reason });
+      else message = t("speech.engineUnavailable");
+    }
+  }
+  return (
+    <div className="text-[11px] text-[var(--color-muted)] break-words">
+      <p>{t("settings.voxcpm2.hint")}</p>
+      <p role="status" className={failed ? "text-[var(--color-bad)]" : undefined}>{message}</p>
+      {checking && timedOut && (
+        <button type="button" className="text-[var(--color-accent-2)] underline" onClick={refreshEngines}>{t("url.retry")}</button>
+      )}
+    </div>
+  );
+}
+
 export default function ModelsSection({ part = "models", focus }: { part?: "models" | "cloud"; focus?: string }) {
   const { t } = useTranslation();
   const errText = useDownloadErrorText();
@@ -144,7 +196,17 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   }, []);
   // Статус компонентов + фоновая закачка (опрос, пока она идёт). Скачанный вариант становится активным на
   // бэке — после закачки перечитываем выбор.
-  const { status, error: statusErr, refresh: refreshStatus, adopt, downloading, catalogue, catalogueErr, catalogueBusy, refreshCatalogue, rollbackCatalogue } = useSetupStatus(() => { loadCap(); }, cachedStatus());
+  const [initialStatus] = useState(cachedStatus);
+  const { status, error: statusErr, refresh: refreshStatus, adopt, downloading, catalogue, catalogueErr, catalogueBusy, refreshCatalogue, rollbackCatalogue } = useSetupStatus(() => { loadCap(); }, initialStatus);
+  const voxInstalled = status?.components.find(c => c.id === "voxcpm2")?.installed;
+  const [awaitingInstall, setAwaitingInstall] = useState(voxInstalled === false);
+  useLayoutEffect(() => {
+    if (voxInstalled === false) setAwaitingInstall(true);
+  }, [voxInstalled]);
+  // Settlement and import publish status before invalidating engines, even while the row is unmounted.
+  useLayoutEffect(() => subscribeEngines(() => {
+    if (cachedStatus()?.components.some(c => c.id === "voxcpm2" && c.installed)) setAwaitingInstall(false);
+  }), []);
   const prog = downloading ? status?.active ?? null : null;
   const partPct = (id: string) => {
     const p = prog?.parts.find((x) => x.id === id);
@@ -190,6 +252,10 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   const confirmDownload = () => {
     if (!asking || !status) return null;
     const comps = asking.map((id) => status.components.find((c) => c.id === id)).filter((c): c is SetupComponent => !!c);
+    if (comps.length !== asking.length || (statusErr !== null && asking.includes("voxcpm2"))) {
+      setAsking(null);
+      return null;
+    }
     const size = comps.reduce((n, c) => n + Math.max(0, c.size - c.bytesOnDisk), 0);
     const need = comps.reduce((n, c) => n + c.spaceNeeded, 0);
     const vram = Math.max(0, ...comps.map((c) => c.vram ?? 0));
@@ -255,6 +321,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
         <div className="min-w-0 flex-1">
           <div className="text-[12px] font-medium truncate">{c.name} {c.purpose && <Hint text={c.purpose} />}</div>
           <div className="mono text-[10px] text-[var(--color-muted)] break-words">{c.vram ? `${fmtBytes(c.vram)} VRAM · ` : ""}{fmtBytes(c.size)} {t("settings.disk")}</div>
+          {c.id === "voxcpm2" && <VoxCpmStatus installed={c.installed} refreshAfterInstall={c.installed && awaitingInstall} />}
           {c.takenFrom && <div className="text-[10px] text-[var(--color-accent)]">{takenFromLabel(t, c.takenFrom)}</div>}
         </div>
         {active ? (
@@ -533,6 +600,13 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
             </>}
             {rowOf("supertonic3")}
             {rowOf("audio8")}
+            {statusErr !== null && get("voxcpm2") ? (
+              <div role="alert" className="px-1 text-[11px] text-[var(--color-bad)]">
+                {get("voxcpm2")?.name} · {t("setup.catalogError")}{" "}
+                <button type="button" className="text-[var(--color-accent-2)] underline"
+                  onClick={() => refreshStatus().catch(setupErr)}>{t("url.retry")}</button>
+              </div>
+            ) : status !== initialStatus && rowOf("voxcpm2")}
             {variantPicker("Qwen3-TTS 1.7B", ["qwen3-tts", "qwen3-tts-q8_0"])}
             {rowOf("qwen3-tts-ru-stress")}
             {rowOf(selv("qwen_tts_quant") === "Q8_0" ? "qwen3-tts-design-q8_0" : "qwen3-tts-design")}
