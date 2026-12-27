@@ -80,6 +80,7 @@ pub(crate) mod talk {
         guard_mic, listen_mute, listen_next, listen_start, listen_stop, listen_text, mic_state_route, start, state, stop, stop_all, text,
         voice_get, voice_set,
     };
+    pub(crate) use super::say::archive::{archive_lease, archive_policy_get, archive_policy_put, archive_promote};
     pub(crate) use super::floor::{say_continue, voice_floor};
     pub(crate) use super::metrics::{lines as listen_lines, metrics as listen_metrics};
     pub(crate) use super::bench::route as bench;

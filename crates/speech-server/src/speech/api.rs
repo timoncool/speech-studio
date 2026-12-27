@@ -127,6 +127,8 @@ pub async fn list(State(st): State<AppState>, Query(query): Query<Vec<(String, S
         Err(error) => return error,
     };
     let p = paths(&st);
+    let workspace = p.workspace.clone();
+    let jobs = st.jobs.clone();
     let res = joined(tokio::task::spawn_blocking(move || -> Result<Value, String> {
         let mut out = Vec::new();
         let mut errors = Vec::new();
@@ -158,7 +160,19 @@ pub async fn list(State(st): State<AppState>, Query(query): Query<Vec<(String, S
     })
     .await);
     match res {
-        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Ok(mut v)) => {
+            if let Some(projects) = v.get_mut("projects").and_then(Value::as_array_mut) {
+                for card in projects {
+                    if card.get("live").is_none() {
+                        continue;
+                    }
+                    let Some(pid) = card["pid"].as_str().map(str::to_owned) else { continue };
+                    let busy = archive::busy(&workspace, &jobs, &pid).await;
+                    card["live"]["busy"] = json!(busy);
+                }
+            }
+            Json(v).into_response()
+        }
         Ok(Err(e)) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "list_failed", e),
         Err(r) => r,
     }
@@ -241,29 +255,51 @@ pub async fn delete(
         return refuse(StatusCode::BAD_REQUEST, "bad_request", format!("bad project id {pid}"));
     }
     let id = pid.clone();
+    let workspace = st.workspace.clone();
+    let jobs = st.jobs.clone();
+    let reservation = match archive::reserve_manual_delete(&workspace, &jobs, &id).await {
+        Ok(reservation) => reservation,
+        Err(error) => return archive::target_error_response(error),
+    };
     let res = joined(tokio::task::spawn_blocking(move || {
-        with_project_lock(&st.workspace, &id, || {
-            let dir = st.workspace.join(&id);
+        with_project_lock(&workspace, &id, || {
+            let dir = workspace.join(&id);
             let document = dir.join("project.json");
             if !document.try_exists().map_err(|e| format!("{}: {e}", document.display()))? {
-                return Ok(None);
+                return Ok((None, None));
             }
-            AppState::delete_with_revision(&dir, || {
-                #[cfg(test)]
-                return (bin.expect("test recycle bin").delete)(&dir);
-                #[cfg(not(test))]
-                trash::delete(&dir).map_err(|e| e.to_string())
+            let outcome = archive::manual_delete_locked(&workspace, &id, reservation.as_ref(), || {
+                AppState::delete_with_revision(&dir, || {
+                    #[cfg(test)]
+                    return (bin.expect("test recycle bin").delete)(&dir);
+                    #[cfg(not(test))]
+                    trash::delete(&dir).map_err(|e| e.to_string())
+                })?;
+                Ok(Some(()))
             })?;
-            Ok(Some(()))
+            match outcome {
+                Ok(deleted) => {
+                    if deleted.is_some() {
+                        if let Some(reservation) = reservation {
+                            reservation.commit();
+                        }
+                        archive::forget_session(&workspace, &id);
+                    }
+                    Ok((deleted, None))
+                }
+                Err(error) => Ok((None, Some(error))),
+            }
         })
     }).await);
     match res {
-        Ok(Ok(Some(()))) => {
+        Ok(Ok((Some(()), None))) => {
             let by = crate::app::current_actor();
             crate::app::publish(json!({ "changed": "project", "pid": pid, "deleted": true, "by": by }));
             Json(json!({ "deleted": pid })).into_response()
         }
-        Ok(Ok(None)) => refuse(StatusCode::NOT_FOUND, "no_project", t!("speech-no-project", pid = pid)),
+        Ok(Ok((Some(()), Some(error)))) => archive::target_error_response(error),
+        Ok(Ok((None, Some(error)))) => archive::target_error_response(error),
+        Ok(Ok((None, None))) => refuse(StatusCode::NOT_FOUND, "no_project", t!("speech-no-project", pid = pid)),
         Ok(Err(e)) if e.starts_with(PROJECT_CHANGED) => refuse(StatusCode::CONFLICT, PROJECT_CHANGED, e),
         Ok(Err(e)) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "delete_failed", e),
         Err(r) => r,
@@ -292,17 +328,25 @@ pub async fn restore(
                 bin_failed = result.is_err();
                 result
             });
-            Ok((restored, bin_failed))
+            let pin_error = if restored.is_ok() {
+                archive::pin_after_restore(&st.workspace, &id).err()
+            } else {
+                None
+            };
+            Ok((restored, bin_failed, pin_error))
         })
     }).await);
     match res {
-        Ok(Ok((Ok(()), _))) => {
+        Ok(Ok((Ok(()), _, None))) => {
             let by = crate::app::current_actor();
             crate::app::publish(json!({ "changed": "project", "pid": pid, "restored": true, "by": by }));
             Json(json!({ "restored": pid })).into_response()
         }
-        Ok(Ok((Err(e), _))) if e.is_already_exists() => refuse(StatusCode::CONFLICT, "project_exists", t!("speech-restore-exists")),
-        Ok(Ok((Err(e), bin_failed))) => {
+        Ok(Ok((Ok(()), _, Some(error)))) => {
+            refuse(StatusCode::INTERNAL_SERVER_ERROR, "restore_failed", format!("Live marker: {error}"))
+        }
+        Ok(Ok((Err(e), _, _))) if e.is_already_exists() => refuse(StatusCode::CONFLICT, "project_exists", t!("speech-restore-exists")),
+        Ok(Ok((Err(e), bin_failed, _))) => {
             let detail = e.to_string();
             if detail.starts_with(PROJECT_CHANGED) {
                 return refuse(StatusCode::CONFLICT, PROJECT_CHANGED, detail);
@@ -737,6 +781,12 @@ mod route_tests {
 
     async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
         let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    async fn direct(response: Response) -> (StatusCode, Value) {
         let status = response.status();
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         (status, serde_json::from_slice(&bytes).unwrap())
@@ -1261,5 +1311,135 @@ mod route_tests {
         let (_, read) = send(&app, request("GET", &format!("/projects/{pid}"), Value::Null)).await;
         assert_eq!(read["name"].as_str(), Some("Новое имя"), "the replacement keeps the change the other edit made");
         assert_eq!(blocks(&read), vec![(t!("speech-narrator"), "Новый текст.".to_string())], "the replacement is the one saved");
+    }
+
+    #[tokio::test]
+    async fn manual_live_delete_is_refused_while_active_and_restore_pins_the_returned_project() {
+        use chrono::TimeZone;
+
+        let _slot = crate::listening::recognition::TEST_SLOT.lock().unwrap_or_else(|p| p.into_inner());
+        let _air = crate::speech::live::AIR_TEST.lock().unwrap_or_else(|p| p.into_inner());
+        let t0 = chrono::Utc
+            .with_ymd_and_hms(2025, 1, 31, 12, 30, 0)
+            .single()
+            .unwrap()
+            .timestamp() as u64;
+        let clock = crate::speech::say::archive::test_clock(t0);
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new(root.path());
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("x-speech-window", "window-a".parse().unwrap());
+        assert_eq!(
+            direct(
+                crate::speech::talk::archive_policy_put(
+                    State(state.clone()),
+                    headers,
+                    Json(json!({"revision":"0", "retention":"none"})),
+                )
+                .await,
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        let _window = crate::speech::live::events(axum::extract::Query(HashMap::new())).await;
+        let (status, made) = direct(
+            crate::speech::say::start(State(state.clone()), Json(json!({"name":"Manual Live"}))).await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{made}");
+        let pid = made["session"].as_str().unwrap().to_owned();
+        let dir = state.workspace.join(&pid);
+        let user_bytes = b"kept by the person";
+        std::fs::write(dir.join("keep.bin"), user_bytes).unwrap();
+
+        let refused = delete(
+            State(state.clone()),
+            AxPath(pid.clone()),
+            Some(axum::Extension(TestBin {
+                delete: |_| panic!("active Live reached the recycle bin"),
+                restore: return_from_bin,
+            })),
+        )
+        .await;
+        let (status, refusal) = direct(refused).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(refusal["error"], "say_archive_busy");
+        assert_eq!(refusal["detail"], t!("say-archive-busy"));
+        assert!(dir.is_dir() && !dir.with_extension("bin").exists());
+
+        let closed = crate::speech::say::text(
+            State(state.clone()),
+            AxPath(pid.clone()),
+            Json(json!({"text":"", "end":true})),
+        )
+        .await;
+        assert_eq!(direct(closed).await.0, StatusCode::OK);
+        let marker_path = dir.join(".live-session.json");
+        let marker: Value = serde_json::from_slice(&std::fs::read(&marker_path).unwrap()).unwrap();
+        assert_eq!(marker["status"], "ended");
+        assert_eq!(marker["ended_at"], t0);
+        assert_eq!(marker["expires_at"], t0);
+        assert_eq!(marker["pinned"], false);
+
+        clock.set(t0 + 10);
+        assert!(crate::speech::say::archive::cleanup_allowed(&state.workspace, &state.jobs, &pid).await);
+
+        let bin = TestBin {
+            delete: move_to_bin,
+            restore: return_from_bin,
+        };
+        let (status, deleted) = direct(
+            delete(State(state.clone()), AxPath(pid.clone()), Some(axum::Extension(bin.clone()))).await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{deleted}");
+        assert_eq!(deleted, json!({"deleted": pid}));
+        let moved = dir.with_extension("bin");
+        assert!(moved.is_dir() && !dir.exists());
+        let moved_marker: Value =
+            serde_json::from_slice(&std::fs::read(moved.join(".live-session.json")).unwrap()).unwrap();
+        assert_eq!(moved_marker["pinned"], true);
+        assert_eq!(std::fs::read(moved.join("keep.bin")).unwrap(), user_bytes);
+
+        let (status, restored) = direct(
+            restore(State(state.clone()), AxPath(pid.clone()), Some(axum::Extension(bin))).await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{restored}");
+        assert_eq!(restored, json!({"restored": pid}));
+        assert_eq!(std::fs::read(dir.join("keep.bin")).unwrap(), user_bytes);
+        let restored_marker: Value = serde_json::from_slice(&std::fs::read(&marker_path).unwrap()).unwrap();
+        assert_eq!(restored_marker["pinned"], true);
+        assert!(!crate::speech::say::archive::cleanup_allowed(&state.workspace, &state.jobs, &pid).await);
+
+        let live_uri: axum::http::Uri = "/projects?scope=live".parse().unwrap();
+        let live = direct(
+            list(
+                State(state.clone()),
+                Query::try_from_uri(&live_uri).unwrap(),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(live.0, StatusCode::OK);
+        assert!(live.1["projects"].as_array().unwrap().is_empty());
+        let library_uri: axum::http::Uri = "/projects".parse().unwrap();
+        let library = direct(
+            list(
+                State(state),
+                Query::try_from_uri(&library_uri).unwrap(),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(library.0, StatusCode::OK);
+        let card = library.1["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|card| card["pid"] == pid)
+            .unwrap();
+        assert!(card.get("live").is_none());
     }
 }

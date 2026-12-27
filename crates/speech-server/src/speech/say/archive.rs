@@ -4,15 +4,48 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use axum::{http::StatusCode, response::Response};
+use axum::extract::{Path as AxPath, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::app::{joined, refuse};
 use crate::jobs::JobQueue;
 use crate::platform::fs::write_atomic;
 use crate::speech::{self, project as sp, storage::with_project_lock};
+use crate::AppState;
 
 const FILE: &str = ".live-session.json";
+const LEGACY_KEYS: [&str; 7] = ["version", "origin", "session", "created_at", "ended_at", "status", "pinned"];
+const METADATA_KEYS: [&str; 4] = ["retention", "expires_at", "revision", "generation"];
+const MARKER_KEYS: [&str; 11] = [
+    "version",
+    "origin",
+    "session",
+    "created_at",
+    "ended_at",
+    "status",
+    "pinned",
+    "retention",
+    "expires_at",
+    "revision",
+    "generation",
+];
+
+mod policy;
+
+#[cfg(test)]
+pub(in crate::speech) use policy::test_clock;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::speech) enum TargetError {
+    NoLive,
+    Busy,
+    Changed,
+    Failed(String),
+}
 
 #[derive(Clone, Copy)]
 pub(in crate::speech) enum Scope {
@@ -42,7 +75,7 @@ impl Scope {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Status {
     Open,
@@ -51,21 +84,147 @@ enum Status {
     Failed,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone)]
 struct Marker {
     version: u8,
     origin: String,
     session: String,
     created_at: u64,
-    #[serde(deserialize_with = "Option::<u64>::deserialize")]
+    ended_at: Option<u64>,
+    status: Status,
+    pinned: bool,
+    retention: policy::Retention,
+    expires_at: Option<u64>,
+    revision: String,
+    generation: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct MarkerFile {
+    version: u8,
+    origin: String,
+    session: String,
+    created_at: u64,
+    ended_at: Option<u64>,
+    status: Status,
+    pinned: bool,
+    retention: policy::Retention,
+    expires_at: Option<u64>,
+    revision: String,
+    generation: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyMarker {
+    version: u8,
+    origin: String,
+    session: String,
+    created_at: u64,
     ended_at: Option<u64>,
     status: Status,
     pinned: bool,
 }
 
+fn exact_keys(object: &serde_json::Map<String, Value>, keys: &[&str]) -> bool {
+    object.len() == keys.len() && keys.iter().all(|key| object.contains_key(*key))
+}
+
+fn valid_marker_token(value: &str, max: usize) -> bool {
+    !value.is_empty()
+        && value.len() <= max
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
+}
+
+fn next_revision(current: &str) -> Result<String, String> {
+    let next = current
+        .parse::<u64>()
+        .ok()
+        .and_then(|value| value.checked_add(1))
+        .ok_or_else(|| format!("invalid Live marker revision {current:?}"))?;
+    Ok(next.to_string())
+}
+
+fn legacy_generation(pid: &str, created_at: u64) -> String {
+    format!("legacy:{pid}:{created_at}")
+}
+
 impl Marker {
+    fn parse(bytes: &[u8]) -> Result<Self, String> {
+        let value: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+        let object = value.as_object().ok_or("Live marker is not an object")?;
+        let has_metadata = METADATA_KEYS.iter().any(|key| object.contains_key(*key));
+        if has_metadata {
+            if !exact_keys(object, &MARKER_KEYS) {
+                return Err("invalid Live marker fields".into());
+            }
+            let file: MarkerFile = serde_json::from_value(value).map_err(|error| error.to_string())?;
+            Ok(Self {
+                version: file.version,
+                origin: file.origin,
+                session: file.session,
+                created_at: file.created_at,
+                ended_at: file.ended_at,
+                status: file.status,
+                pinned: file.pinned,
+                retention: file.retention,
+                expires_at: file.expires_at,
+                revision: file.revision,
+                generation: file.generation,
+            })
+        } else {
+            if !exact_keys(object, &LEGACY_KEYS) {
+                return Err("invalid Live marker fields".into());
+            }
+            let legacy: LegacyMarker = serde_json::from_value(value).map_err(|error| error.to_string())?;
+            Ok(Self {
+                version: legacy.version,
+                origin: legacy.origin,
+                session: legacy.session.clone(),
+                created_at: legacy.created_at,
+                ended_at: legacy.ended_at,
+                status: legacy.status,
+                pinned: legacy.pinned,
+                retention: policy::Retention::Keep,
+                expires_at: None,
+                revision: "0".into(),
+                generation: legacy_generation(&legacy.session, legacy.created_at),
+            })
+        }
+    }
+
+    fn validate(&self, pid: &str) -> Result<(), String> {
+        let now = policy::now();
+        if self.version != 1 || self.origin != "say" || self.session != pid
+            || self.created_at == 0 || self.created_at > now
+            || (self.status == Status::Open) != self.ended_at.is_none()
+            || self.ended_at.is_some_and(|end| end < self.created_at || end > now)
+            || !valid_marker_token(&self.revision, 64)
+            || !valid_marker_token(&self.generation, 128)
+            || (self.status == Status::Open && self.expires_at.is_some())
+            || (self.retention == policy::Retention::Keep && self.expires_at.is_some())
+        {
+            return Err("invalid Live marker identity, times or metadata".into());
+        }
+        if let (Some(end), Some(expires)) = (self.ended_at, self.expires_at) {
+            let expected = self
+                .retention
+                .expires_at(end)
+                .ok_or("invalid Live marker expiry")?;
+            if expires != expected {
+                return Err("invalid Live marker expiry".into());
+            }
+        }
+        Ok(())
+    }
+
     fn read(workspace: &Path, pid: &str) -> Result<Option<Self>, String> {
+        if !sp::is_pid(pid) {
+            return Err(format!("bad project id {pid}"));
+        }
         let path = workspace.join(pid).join(FILE);
         let meta = match fs::symlink_metadata(&path) {
             Ok(meta) => meta,
@@ -76,27 +235,63 @@ impl Marker {
             return Err("invalid Live marker path or size".into());
         }
         let bytes = fs::read(&path).map_err(|e| e.to_string())?;
-        let marker: Self = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-        if marker.version != 1 || marker.origin != "say" || marker.session != pid
-            || marker.created_at == 0 || marker.created_at > sp::now()
-            || (marker.status == Status::Open) != marker.ended_at.is_none()
-            || marker.ended_at.is_some_and(|end| end < marker.created_at || end > sp::now())
-        {
-            return Err("invalid Live marker identity or times".into());
-        }
+        let marker = Self::parse(&bytes)?;
+        marker.validate(pid)?;
         Ok(Some(marker))
     }
 
     fn write(&self, workspace: &Path) -> Result<(), String> {
-        let bytes = serde_json::to_vec(self).map_err(|e| e.to_string())?;
+        let file = MarkerFile {
+            version: self.version,
+            origin: self.origin.clone(),
+            session: self.session.clone(),
+            created_at: self.created_at,
+            ended_at: self.ended_at,
+            status: self.status,
+            pinned: self.pinned,
+            retention: self.retention,
+            expires_at: self.expires_at,
+            revision: self.revision.clone(),
+            generation: self.generation.clone(),
+        };
+        let bytes = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
         write_atomic(&workspace.join(&self.session).join(FILE), &bytes)
     }
+}
+
+fn activity_busy_sync(workspace: &Path, marker: &Marker, pid: &str) -> bool {
+    if marker.pinned {
+        return false;
+    }
+    marker.status == Status::Open
+        || policy::guard_state(workspace, pid).leases > 0
+        || super::sessions().contains_key(pid)
+        || speech::jobs::voicing(pid)
+        || speech::live::aired_blocks()
+            .iter()
+            .any(|aired| aired.project == pid && aired.to > Instant::now())
+}
+
+fn card_busy(workspace: &Path, marker: &Marker, pid: &str) -> bool {
+    activity_busy_sync(workspace, marker, pid) || policy::guard_state(workspace, pid).reservation
+}
+
+fn live_card(workspace: &Path, marker: &Marker) -> Value {
+    json!({
+        "session": marker.session,
+        "created_at": marker.created_at,
+        "ended_at": marker.ended_at,
+        "retention": marker.retention,
+        "expires_at": marker.expires_at,
+        "revision": marker.revision,
+        "busy": card_busy(workspace, marker, &marker.session),
+    })
 }
 
 // Called inside read_snapshot. Unverified provenance never hides an ordinary project.
 pub(in crate::speech) fn card(workspace: &Path, pid: &str) -> Option<Value> {
     match Marker::read(workspace, pid) {
-        Ok(marker) => marker.map(|m| json!({"session": m.session, "created_at": m.created_at, "ended_at": m.ended_at})),
+        Ok(marker) => marker.filter(|marker| !marker.pinned).map(|marker| live_card(workspace, &marker)),
         Err(error) => {
             tracing::warn!("say: ignoring {pid}/{FILE}: {error}");
             None
@@ -109,14 +304,19 @@ pub(super) fn create(workspace: &Path, pid: &str, project: &sp::SpeechProject) -
         return Err(format!("bad project id {pid}"));
     }
     speech::validate(project)?;
+    let selection = policy::read(workspace).map_err(|error| format!("Live archive policy: {error}"))?;
     let marker = Marker {
         version: 1,
         origin: "say".into(),
         session: pid.into(),
-        created_at: sp::now(),
+        created_at: policy::now(),
         ended_at: None,
         status: Status::Open,
         pinned: false,
+        retention: selection.retention,
+        expires_at: None,
+        revision: "0".into(),
+        generation: uuid::Uuid::new_v4().simple().to_string(),
     };
     let dir = workspace.join(pid);
     fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -140,6 +340,7 @@ pub(super) fn create(workspace: &Path, pid: &str, project: &sp::SpeechProject) -
             Err(e) => Err(format!("{error}; Live cleanup failed: {e}")),
         };
     }
+    policy::init_session(workspace, pid);
     Ok(Arc::new(Activity { created_at: marker.created_at, outcome: Mutex::new(Status::Ended) }))
 }
 
@@ -162,45 +363,475 @@ impl Activity {
         *self.outcome.lock().unwrap_or_else(|p| p.into_inner()) = Status::Stopped;
     }
 
-    fn finish(&self, workspace: &Path, pid: &str) -> Result<(), String> {
+    fn try_finish(&self, workspace: &Path, pid: &str) -> Result<bool, String> {
         with_project_lock(workspace, pid, || {
             crate::app::project_revision_at(&workspace.join(pid))?;
             let mut marker = Marker::read(workspace, pid)?.ok_or("missing Live marker")?;
             if marker.created_at != self.created_at {
                 return Err("Live session changed".into());
             }
-            if marker.ended_at.is_none() {
-                marker.status = *self.outcome.lock().unwrap_or_else(|p| p.into_inner());
-                marker.ended_at = Some(sp::now());
-                marker.write(workspace)?;
+            if marker.ended_at.is_some() {
+                return Ok(true);
             }
-            Ok(())
+            if marker.pinned {
+                return Err("Live session is already pinned".into());
+            }
+            let reservation = match policy::reserve(workspace, pid, &marker.generation, policy::Target::Close) {
+                Ok(reservation) => reservation,
+                Err(policy::ReserveError::Busy) => return Ok(false),
+            };
+            let now = policy::now();
+            let ended_at = now.max(marker.created_at);
+            let expires_at = if now < marker.created_at {
+                None
+            } else {
+                marker.retention.expires_at(ended_at)
+            };
+            marker.status = *self.outcome.lock().unwrap_or_else(|p| p.into_inner());
+            marker.ended_at = Some(ended_at);
+            marker.expires_at = expires_at;
+            marker.revision = next_revision(&marker.revision)?;
+            marker.write(workspace)?;
+            reservation.commit();
+            Ok(true)
         })
     }
 
     pub(super) async fn close(self: Arc<Self>, workspace: &Path, pid: &str, queue: &JobQueue) -> Result<(), String> {
-        if Arc::strong_count(&self) == 1 && !busy(queue, pid).await {
-            return self.finish(workspace, pid);
+        if Arc::strong_count(&self) == 1 && !session_runtime_busy(workspace, queue, pid).await {
+            if self.try_finish(workspace, pid)? {
+                return Ok(());
+            }
         }
         let (workspace, pid, queue) = (workspace.to_owned(), pid.to_owned(), queue.clone());
         tokio::spawn(async move {
-            while Arc::strong_count(&self) > 1 || busy(&queue, &pid).await {
+            while Arc::strong_count(&self) > 1 || session_runtime_busy(&workspace, &queue, &pid).await {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            if let Err(error) = self.finish(&workspace, &pid) {
-                tracing::error!("say: cannot close {pid}: {error}");
+            loop {
+                match self.try_finish(&workspace, &pid) {
+                    Ok(true) => break,
+                    Ok(false) => tokio::time::sleep(Duration::from_millis(100)).await,
+                    Err(error) => {
+                        tracing::error!("say: cannot close {pid}: {error}");
+                        break;
+                    }
+                }
             }
         });
         Ok(())
     }
 }
 
-pub(in crate::speech) async fn busy(queue: &JobQueue, pid: &str) -> bool {
+async fn session_runtime_busy(workspace: &Path, queue: &JobQueue, pid: &str) -> bool {
     let open = super::sessions().contains_key(pid);
     open
+        || policy::guard_state(workspace, pid).busy()
         || queue.active_for(pid).await.is_some()
         || speech::jobs::voicing(pid)
         || speech::live::aired_blocks().iter().any(|a| a.project == pid && a.to > Instant::now())
+}
+
+async fn target_activity_busy(workspace: &Path, queue: &JobQueue, pid: &str) -> bool {
+    let marker = match Marker::read(workspace, pid) {
+        Ok(Some(marker)) if !marker.pinned => marker,
+        _ => return true,
+    };
+    activity_busy_sync(workspace, &marker, pid) || queue.active_for(pid).await.is_some()
+}
+
+pub(in crate::speech) async fn busy(workspace: &Path, queue: &JobQueue, pid: &str) -> bool {
+    let marker = match Marker::read(workspace, pid) {
+        Ok(Some(marker)) if !marker.pinned => marker,
+        Ok(Some(_)) => return policy::guard_state(workspace, pid).reservation,
+        Ok(None) => return policy::guard_state(workspace, pid).busy(),
+        Err(_) => return true,
+    };
+    activity_busy_sync(workspace, &marker, pid)
+        || policy::guard_state(workspace, pid).reservation
+        || queue.active_for(pid).await.is_some()
+}
+
+pub(in crate::speech) async fn cleanup_allowed(workspace: &Path, queue: &JobQueue, pid: &str) -> bool {
+    let marker = match Marker::read(workspace, pid) {
+        Ok(Some(marker)) if !marker.pinned => marker,
+        _ => return false,
+    };
+    if marker.status == Status::Open {
+        return false;
+    }
+    let guard = policy::guard_state(workspace, pid);
+    if !guard.known || guard.busy() || guard.playback_uncertain() {
+        return false;
+    }
+    let Some(expires_at) = marker.expires_at else {
+        return false;
+    };
+    if policy::now() < expires_at || activity_busy_sync(workspace, &marker, pid) {
+        return false;
+    }
+    queue.active_for(pid).await.is_none()
+}
+
+pub(in crate::speech) fn target_error_response(error: TargetError) -> Response {
+    match error {
+        TargetError::NoLive => refuse(StatusCode::NOT_FOUND, "no_live_session", "no confirmed Live session"),
+        TargetError::Busy => refuse(StatusCode::CONFLICT, "say_archive_busy", t!("say-archive-busy")),
+        TargetError::Changed => refuse(
+            StatusCode::CONFLICT,
+            "archive_changed",
+            "the Live session changed; reload it and try again",
+        ),
+        TargetError::Failed(error) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "archive_failed", error),
+    }
+}
+
+fn authorize_window(headers: &HeaderMap) -> Result<String, Response> {
+    let denied = || refuse(StatusCode::FORBIDDEN, "say_archive_window_only", "window");
+    if crate::app::agent::by_agent(headers) {
+        return Err(denied());
+    }
+    let mut values = headers.get_all("x-speech-window").iter();
+    let Some(value) = values.next() else {
+        return Err(denied());
+    };
+    if values.next().is_some() {
+        return Err(denied());
+    }
+    let window = value
+        .to_str()
+        .ok()
+        .filter(|window| {
+            !window.is_empty()
+                && window.len() <= 64
+                && window
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+        .ok_or_else(denied)?;
+    Ok(window.to_string())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PolicyRequest {
+    revision: String,
+    retention: policy::Retention,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum LeaseOp {
+    Acquire,
+    Renew,
+    Release,
+}
+
+pub(crate) async fn archive_policy_get(State(st): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(response) = authorize_window(&headers) {
+        return response;
+    }
+    let workspace = st.workspace.clone();
+    match joined(tokio::task::spawn_blocking(move || policy::read(&workspace)).await) {
+        Ok(Ok(policy)) => Json(policy).into_response(),
+        Ok(Err(error)) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "archive_policy_invalid", error),
+        Err(response) => response,
+    }
+}
+
+pub(crate) async fn archive_policy_put(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Err(response) = authorize_window(&headers) {
+        return response;
+    }
+    let request: PolicyRequest = match serde_json::from_value(body) {
+        Ok(request) => request,
+        Err(error) => return refuse(StatusCode::BAD_REQUEST, "bad_policy", error.to_string()),
+    };
+    if request.revision.is_empty() || request.revision.len() > 64 {
+        return refuse(StatusCode::BAD_REQUEST, "bad_policy", "invalid policy revision");
+    }
+    let workspace = st.workspace.clone();
+    let revision = request.revision;
+    let retention = request.retention;
+    match joined(
+        tokio::task::spawn_blocking(move || policy::update(&workspace, &revision, retention)).await,
+    ) {
+        Ok(Ok(policy)) => Json(policy).into_response(),
+        Ok(Err(policy::PolicyError::Changed)) => refuse(
+            StatusCode::CONFLICT,
+            "archive_policy_changed",
+            "the retention policy changed; reload it and try again",
+        ),
+        Ok(Err(policy::PolicyError::Invalid(error))) => {
+            refuse(StatusCode::INTERNAL_SERVER_ERROR, "archive_policy_invalid", error)
+        }
+        Ok(Err(policy::PolicyError::Write(error))) => {
+            refuse(StatusCode::INTERNAL_SERVER_ERROR, "archive_policy_failed", error)
+        }
+        Err(response) => response,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PromoteRequest {
+    revision: String,
+}
+
+fn promote_marker(workspace: &Path, pid: &str, revision: &str, generation: &str) -> Result<(), TargetError> {
+    let result = with_project_lock(workspace, pid, || -> Result<Result<(), TargetError>, String> {
+        crate::app::project_revision_at(&workspace.join(pid))?;
+        let mut marker = match Marker::read(workspace, pid) {
+            Ok(Some(marker)) if !marker.pinned => marker,
+            Ok(_) | Err(_) => return Ok(Err(TargetError::NoLive)),
+        };
+        if marker.generation != generation {
+            return Ok(Err(TargetError::NoLive));
+        }
+        if marker.revision != revision {
+            return Ok(Err(TargetError::Changed));
+        }
+        if marker.status == Status::Open || activity_busy_sync(workspace, &marker, pid) {
+            return Ok(Err(TargetError::Busy));
+        }
+        marker.pinned = true;
+        marker.revision = next_revision(&marker.revision)?;
+        marker.write(workspace)?;
+        Ok(Ok(()))
+    });
+    match result {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(error)) => Err(error),
+        Err(error) if error.starts_with(crate::app::PROJECT_CHANGED) => Err(TargetError::Busy),
+        Err(error) => Err(TargetError::Failed(error)),
+    }
+}
+
+pub(crate) async fn archive_promote(
+    State(st): State<AppState>,
+    AxPath(pid): AxPath<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Err(response) = authorize_window(&headers) {
+        return response;
+    }
+    if !sp::is_pid(&pid) {
+        return target_error_response(TargetError::NoLive);
+    }
+    let request: PromoteRequest = match serde_json::from_value(body) {
+        Ok(request) => request,
+        Err(error) => return refuse(StatusCode::BAD_REQUEST, "bad_promote", error.to_string()),
+    };
+    if request.revision.is_empty() || request.revision.len() > 64 {
+        return refuse(StatusCode::BAD_REQUEST, "bad_promote", "invalid Live revision");
+    }
+    let workspace = st.workspace.clone();
+    let read_pid = pid.clone();
+    let read_workspace = workspace.clone();
+    let marker = match joined(
+        tokio::task::spawn_blocking(move || Marker::read(&read_workspace, &read_pid)).await,
+    ) {
+        Ok(Ok(Some(marker))) if !marker.pinned => marker,
+        Ok(Ok(_)) => return target_error_response(TargetError::NoLive),
+        Ok(Err(error)) => return refuse(StatusCode::NOT_FOUND, "no_live_session", error),
+        Err(response) => return response,
+    };
+    if marker.revision != request.revision {
+        return target_error_response(TargetError::Changed);
+    }
+    let reservation =
+        match policy::reserve(&workspace, &pid, &marker.generation, policy::Target::Promote) {
+            Ok(reservation) => reservation,
+            Err(policy::ReserveError::Busy) => return target_error_response(TargetError::Busy),
+        };
+    if target_activity_busy(&workspace, &st.jobs, &pid).await {
+        return target_error_response(TargetError::Busy);
+    }
+    let generation = reservation.generation().to_string();
+    let promote_workspace = workspace.clone();
+    let promote_pid = pid.clone();
+    let revision = request.revision;
+    let result = joined(
+        tokio::task::spawn_blocking(move || {
+            promote_marker(&promote_workspace, &promote_pid, &revision, &generation)
+        })
+        .await,
+    );
+    match result {
+        Ok(Ok(())) => {
+            if !reservation.is_active() {
+                return target_error_response(TargetError::Busy);
+            }
+            reservation.commit();
+            let by = crate::app::current_actor();
+            crate::app::publish(json!({ "changed": "projects", "pid": pid, "by": by }));
+            Json(json!({ "pid": pid, "promoted": true })).into_response()
+        }
+        Ok(Err(error)) => target_error_response(error),
+        Err(response) => response,
+    }
+}
+
+fn lease_request(body: Value) -> Result<(LeaseOp, Option<policy::LeaseKind>, Option<String>), String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request {
+        op: LeaseOp,
+        #[serde(default)]
+        kind: Option<policy::LeaseKind>,
+        #[serde(default)]
+        lease: Option<String>,
+    }
+
+    let request: Request = serde_json::from_value(body).map_err(|error| error.to_string())?;
+    match (&request.op, &request.kind, &request.lease) {
+        (LeaseOp::Acquire, Some(_), None) => {}
+        (LeaseOp::Renew | LeaseOp::Release, None, Some(_)) => {}
+        _ => return Err("expected acquire with kind, or renew/release with lease".into()),
+    }
+    Ok((request.op, request.kind, request.lease))
+}
+
+pub(crate) async fn archive_lease(
+    State(st): State<AppState>,
+    AxPath(pid): AxPath<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let window = match authorize_window(&headers) {
+        Ok(window) => window,
+        Err(response) => return response,
+    };
+    if !sp::is_pid(&pid) {
+        return target_error_response(TargetError::NoLive);
+    }
+    let (op, kind, token) = match lease_request(body) {
+        Ok(request) => request,
+        Err(error) => return refuse(StatusCode::BAD_REQUEST, "bad_lease", error),
+    };
+    if let Some(token) = &token {
+        if token.is_empty()
+            || token.len() > 128
+            || !token
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        {
+            return target_error_response(TargetError::NoLive);
+        }
+    }
+    let read_workspace = st.workspace.clone();
+    let read_pid = pid.clone();
+    let marker = match joined(
+        tokio::task::spawn_blocking(move || Marker::read(&read_workspace, &read_pid)).await,
+    ) {
+        Ok(Ok(Some(marker))) if !marker.pinned => marker,
+        Ok(Ok(_)) => return target_error_response(TargetError::NoLive),
+        Ok(Err(_)) => return target_error_response(TargetError::NoLive),
+        Err(response) => return response,
+    };
+    let workspace = st.workspace;
+    match op {
+        LeaseOp::Acquire => {
+            let kind = kind.expect("validated acquire kind");
+            match policy::acquire(&workspace, &pid, &marker.generation, &window, kind) {
+                Ok(lease) => Json(json!({ "lease": lease })).into_response(),
+                Err(policy::ReserveError::Busy) => target_error_response(TargetError::Busy),
+            }
+        }
+        LeaseOp::Renew => {
+            let token = token.expect("validated renew token");
+            match policy::renew(&workspace, &pid, &marker.generation, &window, &token) {
+                Ok(()) => Json(json!({ "ok": true })).into_response(),
+                Err(policy::LeaseError::NotFound) => target_error_response(TargetError::NoLive),
+            }
+        }
+        LeaseOp::Release => {
+            let token = token.expect("validated release token");
+            match policy::release(&workspace, &pid, &marker.generation, &window, &token) {
+                Ok(()) => Json(json!({ "ok": true })).into_response(),
+                Err(policy::LeaseError::NotFound) => target_error_response(TargetError::NoLive),
+            }
+        }
+    }
+}
+
+pub(in crate::speech) async fn reserve_manual_delete(
+    workspace: &Path,
+    queue: &JobQueue,
+    pid: &str,
+) -> Result<Option<policy::Reservation>, TargetError> {
+    let marker = match Marker::read(workspace, pid) {
+        Ok(Some(marker)) if !marker.pinned => marker,
+        _ => return Ok(None),
+    };
+    if marker.status == Status::Open {
+        return Err(TargetError::Busy);
+    }
+    let reservation = policy::reserve(workspace, pid, &marker.generation, policy::Target::Delete)
+        .map_err(|_| TargetError::Busy)?;
+    if target_activity_busy(workspace, queue, pid).await {
+        return Err(TargetError::Busy);
+    }
+    Ok(Some(reservation))
+}
+
+pub(in crate::speech) fn manual_delete_locked<T>(
+    workspace: &Path,
+    pid: &str,
+    reservation: Option<&policy::Reservation>,
+    delete: impl FnOnce() -> Result<T, String>,
+) -> Result<Result<T, TargetError>, String> {
+    let Some(reservation) = reservation else {
+        return delete().map(Ok);
+    };
+    if !reservation.is_active() || reservation.target() != policy::Target::Delete {
+        return Ok(Err(TargetError::Busy));
+    }
+    let mut marker = match Marker::read(workspace, pid) {
+        Ok(Some(marker)) if !marker.pinned && marker.generation == reservation.generation() => marker,
+        _ => return Ok(Err(TargetError::NoLive)),
+    };
+    if marker.status == Status::Open || activity_busy_sync(workspace, &marker, pid) {
+        return Ok(Err(TargetError::Busy));
+    }
+    let path = workspace.join(pid).join(FILE);
+    let original = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    marker.pinned = true;
+    marker.revision = next_revision(&marker.revision)?;
+    marker.write(workspace)?;
+    match delete() {
+        Ok(value) => Ok(Ok(value)),
+        Err(error) => match write_atomic(&path, &original) {
+            Ok(()) => Err(error),
+            Err(rollback) => Err(format!("{error}; Live marker rollback failed: {rollback}")),
+        },
+    }
+}
+
+pub(in crate::speech) fn pin_after_restore(workspace: &Path, pid: &str) -> Result<(), String> {
+    let mut marker = match Marker::read(workspace, pid) {
+        Ok(Some(marker)) => marker,
+        Ok(None) => return Ok(()),
+        Err(error) => {
+            tracing::warn!("say: restored {pid} has an unreadable Live marker: {error}");
+            return Ok(());
+        }
+    };
+    if marker.pinned {
+        return Ok(());
+    }
+    marker.pinned = true;
+    marker.revision = next_revision(&marker.revision)?;
+    marker.write(workspace)
+}
+
+pub(in crate::speech) fn forget_session(workspace: &Path, pid: &str) {
+    policy::forget_session(workspace, pid);
 }
 
 #[cfg(test)]
@@ -245,6 +876,10 @@ pub(super) mod tests {
         let pid = reply["session"].as_str().unwrap();
         let marker = Marker::read(&st.workspace, pid).unwrap().unwrap();
         assert!(marker.ended_at.is_none() && !marker.pinned);
+        assert_eq!(marker.retention, policy::Retention::Keep);
+        assert_eq!(marker.expires_at, None);
+        assert_eq!(marker.revision, "0");
+        assert!(!marker.generation.is_empty());
         assert!(say::sessions().contains_key(pid));
         pid.to_owned()
     }
@@ -268,6 +903,598 @@ pub(super) mod tests {
         let params = Query::try_from_uri(&format!("/history?{query}").parse().unwrap()).unwrap();
         let result = ok(api::history(State(st.clone()), params).await).await;
         result["takes"].as_array().unwrap().clone()
+    }
+
+    fn utc(year: i32, month: u32, day: u32, hour: u32, minute: u32, second: u32) -> u64 {
+        use chrono::TimeZone;
+        chrono::Utc
+            .with_ymd_and_hms(year, month, day, hour, minute, second)
+            .single()
+            .unwrap()
+            .timestamp() as u64
+    }
+
+    fn window_headers(window: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-speech-window", window.parse().unwrap());
+        headers
+    }
+
+    async fn reply(response: Response) -> (StatusCode, Value) {
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (status, value)
+    }
+
+    fn live_card(cards: &[Value], pid: &str) -> Option<Value> {
+        cards.iter().find(|card| card["pid"] == pid).cloned()
+    }
+
+    fn pid_events(page: &mut tokio::sync::broadcast::Receiver<String>, pid: &str) -> Vec<Value> {
+        let mut events = Vec::new();
+        while let Ok(raw) = page.try_recv() {
+            let Ok(event) = serde_json::from_str::<Value>(&raw) else { continue };
+            if event["pid"] == pid {
+                events.push(event);
+            }
+        }
+        events
+    }
+
+    async fn closed_marker(st: &AppState, pid: &str) -> Marker {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(marker) = Marker::read(&st.workspace, pid).unwrap().filter(|marker| marker.ended_at.is_some()) {
+                    break marker;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+
+    async fn lease_request_at(st: &AppState, pid: &str, window: &str, body: Value) -> (StatusCode, Value) {
+        reply(
+            archive_lease(
+                State(st.clone()),
+                AxPath(pid.into()),
+                window_headers(window),
+                Json(body),
+            )
+            .await,
+        )
+        .await
+    }
+
+    async fn promote_request(st: &AppState, pid: &str, revision: &str) -> (StatusCode, Value) {
+        reply(
+            archive_promote(
+                State(st.clone()),
+                AxPath(pid.into()),
+                window_headers("window-a"),
+                Json(json!({ "revision": revision })),
+            )
+            .await,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn live_archive_policy_is_versioned_atomic_and_survives_restart() {
+        let _slot = crate::listening::recognition::TEST_SLOT.lock().unwrap_or_else(|p| p.into_inner());
+        let _clock = policy::test_clock(utc(2025, 1, 31, 12, 30, 0));
+        let root = tempfile::tempdir().unwrap();
+        let st = AppState::new(root.path());
+        let headers = window_headers("window-a");
+        assert_eq!(
+            reply(archive_policy_get(State(st.clone()), headers.clone()).await).await,
+            (StatusCode::OK, json!({"revision":"0", "retention":"keep"}))
+        );
+        assert_eq!(
+            reply(archive_policy_get(State(st.clone()), HeaderMap::new()).await).await.0,
+            StatusCode::FORBIDDEN
+        );
+        let mut agent = headers.clone();
+        agent.insert("x-speech-agent", "1".parse().unwrap());
+        assert_eq!(
+            reply(archive_policy_get(State(st.clone()), agent.clone()).await).await.0,
+            StatusCode::FORBIDDEN
+        );
+        for body in [
+            json!({"revision":"0", "retention":"hour"}),
+            json!({"revision":"0", "retention":"day", "extra":true}),
+            json!({"retention":"day"}),
+        ] {
+            assert_eq!(
+                reply(archive_policy_put(State(st.clone()), headers.clone(), Json(body)).await).await.0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        let stale = reply(
+            archive_policy_put(
+                State(st.clone()),
+                headers.clone(),
+                Json(json!({"revision":"9", "retention":"day"})),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(stale.0, StatusCode::CONFLICT);
+        assert_eq!(stale.1["error"], "archive_policy_changed");
+        assert!(!st.workspace.join(".live-archive-policy.json").exists());
+
+        let day = archive_policy_put(
+            State(st.clone()),
+            headers.clone(),
+            Json(json!({"revision":"0", "retention":"day"})),
+        );
+        let week = archive_policy_put(
+            State(st.clone()),
+            headers.clone(),
+            Json(json!({"revision":"0", "retention":"week"})),
+        );
+        let (day, week) = tokio::join!(day, week);
+        let (day, week) = (reply(day).await, reply(week).await);
+        let winning = if day.0 == StatusCode::OK { &day } else { &week };
+        let losing = if day.0 == StatusCode::OK { &week } else { &day };
+        assert_eq!(winning.0, StatusCode::OK, "{winning:?}");
+        assert_eq!(winning.1["revision"], "1");
+        assert!(matches!(winning.1["retention"].as_str(), Some("day" | "week")));
+        assert_eq!(losing.0, StatusCode::CONFLICT);
+        assert_eq!(losing.1["error"], "archive_policy_changed");
+        let saved = reply(archive_policy_get(State(st.clone()), headers.clone()).await).await.1;
+        assert_eq!(saved, winning.1);
+
+        let restarted = AppState::new(root.path());
+        assert_eq!(
+            reply(archive_policy_get(State(restarted.clone()), headers.clone()).await).await.1,
+            saved
+        );
+        let _window = live::events(Query(HashMap::new())).await;
+        let made = ok(say::start(State(restarted.clone()), Json(json!({"name":"Policy"}))).await).await;
+        let pid = made["session"].as_str().unwrap().to_owned();
+        let before_card = live_card(&cards(&restarted, "scope=live").await, &pid).unwrap();
+        let marker_path = restarted.workspace.join(&pid).join(FILE);
+        let marker_bytes = fs::read(&marker_path).unwrap();
+        let policy_path = restarted.workspace.join(".live-archive-policy.json");
+        let good_policy = fs::read(&policy_path).unwrap();
+        fs::write(&policy_path, b"{").unwrap();
+        let broken = reply(archive_policy_get(State(restarted.clone()), headers.clone()).await).await;
+        assert_eq!(broken.0, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(broken.1["error"], "archive_policy_invalid");
+        let refused = reply(
+            archive_policy_put(
+                State(restarted.clone()),
+                headers.clone(),
+                Json(json!({"revision": saved["revision"], "retention":"keep"})),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(refused.0, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(fs::read(&policy_path).unwrap(), b"{");
+        assert_eq!(live_card(&cards(&restarted, "scope=live").await, &pid).unwrap(), before_card.clone());
+        assert_eq!(fs::read(&marker_path).unwrap(), marker_bytes);
+        let before_dirs = fs::read_dir(&restarted.workspace)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .count();
+        assert_eq!(
+            say::start(State(restarted.clone()), Json(json!({"name":"Broken"}))).await.status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(
+            fs::read_dir(&restarted.workspace)
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                .count(),
+            before_dirs
+        );
+        fs::write(&policy_path, &good_policy).unwrap();
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+
+            let lock = fs::OpenOptions::new().read(true).share_mode(1).open(&policy_path).unwrap();
+            let failed = reply(
+                archive_policy_put(
+                    State(restarted.clone()),
+                    headers,
+                    Json(json!({"revision": saved["revision"], "retention":"keep"})),
+                )
+                .await,
+            )
+            .await;
+            assert_eq!(failed.0, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(failed.1["error"], "archive_policy_failed");
+            drop(lock);
+            assert_eq!(
+                reply(archive_policy_get(State(restarted.clone()), window_headers("window-a")).await).await.1,
+                saved
+            );
+            assert_eq!(live_card(&cards(&restarted, "scope=live").await, &pid).unwrap(), before_card.clone());
+            assert_eq!(fs::read(&marker_path).unwrap(), marker_bytes);
+        }
+        ok(say::text(State(restarted.clone()), AxPath(pid.clone()), Json(json!({"text":"", "end":true}))).await).await;
+        live::silence(&pid);
+    }
+
+    #[tokio::test]
+    async fn live_retention_is_fixed_at_creation_and_expiry_is_recorded_once() {
+        let _slot = crate::listening::recognition::TEST_SLOT.lock().unwrap_or_else(|p| p.into_inner());
+        let clock = policy::test_clock(utc(2025, 1, 31, 12, 30, 0));
+        let root = tempfile::tempdir().unwrap();
+        let st = AppState::new(root.path());
+        let _window = live::events(Query(HashMap::new())).await;
+        let keep_pid = ok(say::start(State(st.clone()), Json(json!({"name":"Keep"}))).await).await["session"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            reply(
+                archive_policy_put(
+                    State(st.clone()),
+                    window_headers("window-a"),
+                    Json(json!({"revision":"0", "retention":"day"})),
+                )
+                .await
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        let day_pid = ok(
+            say::start(
+                State(st.clone()),
+                Json(json!({"name":"Day", "retention":"none"})),
+            )
+            .await,
+        )
+        .await["session"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let day_marker = Marker::read(&st.workspace, &day_pid).unwrap().unwrap();
+        assert_eq!(day_marker.retention, policy::Retention::Day);
+        assert_eq!(day_marker.expires_at, None);
+        assert_eq!(
+            reply(
+                archive_policy_put(
+                    State(st.clone()),
+                    window_headers("window-a"),
+                    Json(json!({"revision":"1", "retention":"week"})),
+                )
+                .await
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+
+        let closed_at = utc(2025, 1, 31, 13, 0, 0);
+        clock.set(closed_at);
+        text(&st, &keep_pid, "", true).await;
+        text(&st, &day_pid, "", true).await;
+        let keep_marker = Marker::read(&st.workspace, &keep_pid).unwrap().unwrap();
+        assert_eq!(keep_marker.retention, policy::Retention::Keep);
+        assert_eq!(keep_marker.expires_at, None);
+        assert_eq!(keep_marker.ended_at, Some(closed_at));
+        assert_eq!(keep_marker.revision, "1");
+        let day_marker = Marker::read(&st.workspace, &day_pid).unwrap().unwrap();
+        assert_eq!(day_marker.retention, policy::Retention::Day);
+        assert_eq!(day_marker.ended_at, Some(closed_at));
+        assert_eq!(day_marker.expires_at, Some(closed_at + 24 * 60 * 60));
+        assert_eq!(day_marker.revision, "1");
+        let card = live_card(&cards(&st, "scope=live").await, &day_pid).unwrap();
+        assert_eq!(card["live"]["retention"], "day");
+        assert_eq!(card["live"]["expires_at"], closed_at + 24 * 60 * 60);
+        assert_eq!(card["live"]["revision"], "1");
+        assert_eq!(card["live"]["busy"], false);
+
+        clock.set(closed_at + 24 * 60 * 60 + 10);
+        assert_eq!(
+            say::stop(State(st.clone()), AxPath(day_pid.clone())).await.status(),
+            StatusCode::OK
+        );
+        assert_eq!(Marker::read(&st.workspace, &day_pid).unwrap().unwrap().expires_at, Some(closed_at + 24 * 60 * 60));
+
+        let keep_path = st.workspace.join(&keep_pid).join(FILE);
+        let mut legacy: Value = serde_json::from_slice(&fs::read(&keep_path).unwrap()).unwrap();
+        for key in METADATA_KEYS {
+            legacy.as_object_mut().unwrap().remove(key);
+        }
+        let legacy = serde_json::to_vec(&legacy).unwrap();
+        fs::write(&keep_path, &legacy).unwrap();
+        let card = live_card(&cards(&st, "scope=live").await, &keep_pid).unwrap();
+        assert_eq!(card["live"]["retention"], "keep");
+        assert!(card["live"]["expires_at"].is_null());
+        assert_eq!(card["live"]["revision"], "0");
+        assert_eq!(fs::read(&keep_path).unwrap(), legacy);
+    }
+
+    #[tokio::test]
+    async fn live_leases_are_unique_window_bound_and_playback_extends_closure() {
+        let _slot = crate::listening::recognition::TEST_SLOT.lock().unwrap_or_else(|p| p.into_inner());
+        let _air = live::AIR_TEST.lock().unwrap_or_else(|p| p.into_inner());
+        let t0 = utc(2025, 1, 31, 12, 30, 0);
+        let clock = policy::test_clock(t0);
+        let root = tempfile::tempdir().unwrap();
+        let st = AppState::new(root.path());
+        assert_eq!(
+            reply(
+                archive_policy_put(
+                    State(st.clone()),
+                    window_headers("window-a"),
+                    Json(json!({"revision":"0", "retention":"day"})),
+                )
+                .await
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        let _window = live::events(Query(HashMap::new())).await;
+        let pid = ok(say::start(State(st.clone()), Json(json!({"name":"Leases"}))).await).await["session"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (status, first) = lease_request_at(&st, &pid, "window-a", json!({"op":"acquire", "kind":"reader"})).await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        let first = first["lease"].as_str().unwrap().to_owned();
+        let (status, second) = lease_request_at(&st, &pid, "window-a", json!({"op":"acquire", "kind":"reader"})).await;
+        assert_eq!(status, StatusCode::OK, "{second}");
+        let second = second["lease"].as_str().unwrap().to_owned();
+        let (status, player) = lease_request_at(&st, &pid, "window-b", json!({"op":"acquire", "kind":"player"})).await;
+        assert_eq!(status, StatusCode::OK, "{player}");
+        let player = player["lease"].as_str().unwrap().to_owned();
+        assert_ne!(first, second);
+        assert_ne!(first, player);
+        assert_ne!(second, player);
+
+        let card = live_card(&cards(&st, "scope=live").await, &pid).unwrap();
+        assert_eq!(card["live"]["busy"], true);
+        let printed = card.to_string();
+        for token in [&first, &second, &player] {
+            assert!(!printed.contains(token), "a lease token reached the card");
+        }
+
+        let mut agent = window_headers("window-a");
+        agent.insert("x-speech-agent", "1".parse().unwrap());
+        let denied = reply(
+            archive_lease(
+                State(st.clone()),
+                AxPath(pid.clone()),
+                agent,
+                Json(json!({"op":"acquire", "kind":"reader"})),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(denied.0, StatusCode::FORBIDDEN);
+        assert_eq!(denied.1["error"], "say_archive_window_only");
+
+        let foreign = lease_request_at(
+            &st,
+            &pid,
+            "window-b",
+            json!({"op":"release", "lease": first}),
+        )
+        .await;
+        assert_eq!(foreign.0, StatusCode::NOT_FOUND);
+        assert_eq!(foreign.1["error"], "no_live_session");
+        assert!(!foreign.1.to_string().contains(&first));
+        assert_eq!(policy::guard_state(&st.workspace, &pid).leases, 3);
+
+        assert_eq!(
+            lease_request_at(&st, &pid, "window-a", json!({"op":"renew", "lease": second})).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            lease_request_at(&st, &pid, "window-a", json!({"op":"release", "lease": first})).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            lease_request_at(&st, &pid, "window-a", json!({"op":"release", "lease": second})).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            lease_request_at(&st, &pid, "window-a", json!({"op":"renew", "lease": player})).await.0,
+            StatusCode::NOT_FOUND
+        );
+        clock.set(t0 + 31);
+        assert_eq!(live_card(&cards(&st, "scope=live").await, &pid).unwrap()["live"]["busy"], true);
+        let guard = policy::guard_state(&st.workspace, &pid);
+        assert_eq!((guard.leases, guard.players, guard.stale_leases), (1, 1, 1));
+        assert!(!cleanup_allowed(&st.workspace, &st.jobs, &pid).await);
+        assert_eq!(
+            lease_request_at(&st, &pid, "window-b", json!({"op":"renew", "lease": player})).await.0,
+            StatusCode::OK
+        );
+
+        text(&st, &pid, "", true).await;
+        assert!(Marker::read(&st.workspace, &pid).unwrap().unwrap().ended_at.is_none());
+        assert_eq!(live_card(&cards(&st, "scope=live").await, &pid).unwrap()["live"]["busy"], true);
+        let mut page = crate::app::subscribe_project_events();
+        let refused = promote_request(&st, &pid, "0").await;
+        assert_eq!(refused.0, StatusCode::CONFLICT);
+        assert_eq!(refused.1["error"], "say_archive_busy");
+        assert_eq!(refused.1["detail"], t!("say-archive-busy"));
+        assert!(pid_events(&mut page, &pid).is_empty());
+        let deleted = reply(api::delete(State(st.clone()), AxPath(pid.clone()), None).await).await;
+        assert_eq!(deleted.0, StatusCode::CONFLICT);
+        assert_eq!(deleted.1["error"], "say_archive_busy");
+        assert!(st.workspace.join(&pid).join("project.json").is_file());
+
+        assert_eq!(
+            lease_request_at(&st, &pid, "window-b", json!({"op":"release", "lease": player})).await.0,
+            StatusCode::OK
+        );
+        let marker = closed_marker(&st, &pid).await;
+        let ended_at = marker.ended_at.unwrap();
+        let expires_at = ended_at + 24 * 60 * 60;
+        assert_eq!(marker.retention, policy::Retention::Day);
+        assert_eq!(marker.expires_at, Some(expires_at));
+        assert_eq!(marker.revision, "1");
+        let card = live_card(&cards(&st, "scope=live").await, &pid).unwrap();
+        assert_eq!(card["live"]["busy"], false);
+        assert!(!cleanup_allowed(&st.workspace, &st.jobs, &pid).await);
+        clock.set(expires_at - 1);
+        assert!(!cleanup_allowed(&st.workspace, &st.jobs, &pid).await);
+        clock.set(expires_at);
+        assert!(cleanup_allowed(&st.workspace, &st.jobs, &pid).await);
+
+        let reader = lease_request_at(&st, &pid, "window-a", json!({"op":"acquire", "kind":"reader"})).await;
+        assert_eq!(reader.0, StatusCode::OK, "{}", reader.1);
+        let reader = reader.1["lease"].as_str().unwrap();
+        assert!(!cleanup_allowed(&st.workspace, &st.jobs, &pid).await);
+        assert_eq!(live_card(&cards(&st, "scope=live").await, &pid).unwrap()["live"]["busy"], true);
+        assert_eq!(
+            lease_request_at(&st, &pid, "window-a", json!({"op":"release", "lease": reader})).await.0,
+            StatusCode::OK
+        );
+        assert!(cleanup_allowed(&st.workspace, &st.jobs, &pid).await);
+    }
+
+    #[tokio::test]
+    async fn promotion_blocks_readers_and_delete_and_publishes_once_without_touching_user_files() {
+        let _slot = crate::listening::recognition::TEST_SLOT.lock().unwrap_or_else(|p| p.into_inner());
+        let _air = live::AIR_TEST.lock().unwrap_or_else(|p| p.into_inner());
+        let _clock = policy::test_clock(utc(2025, 1, 31, 12, 30, 0));
+        let root = tempfile::tempdir().unwrap();
+        let st = AppState::new(root.path());
+        assert_eq!(
+            reply(
+                archive_policy_put(
+                    State(st.clone()),
+                    window_headers("window-a"),
+                    Json(json!({"revision":"0", "retention":"day"})),
+                )
+                .await
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        let _window = live::events(Query(HashMap::new())).await;
+        let pid = ok(say::start(State(st.clone()), Json(json!({"name":"Promote"}))).await).await["session"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        speech::edit(&st.workspace, &pid, |project| {
+            project.chapters.push(sp::Chapter {
+                id: sp::new_id(),
+                title: "Kept".into(),
+                blocks: vec![sp::Block {
+                    id: sp::new_id(),
+                    speaker: "Narrator".into(),
+                    text: "Kept words.".into(),
+                    takes: vec![sp::Take {
+                        n: 1,
+                        file: "keep.wav".into(),
+                        text: "Kept words.".into(),
+                        created: policy::now(),
+                        ..Default::default()
+                    }],
+                    active: Some(1),
+                    ..Default::default()
+                }],
+            });
+            project.dictionary.push(crate::text::pron_dict::Entry {
+                id: "e1".into(),
+                find: "Live".into(),
+                say: "Live".into(),
+                ..Default::default()
+            });
+        })
+        .unwrap();
+        let dir = st.workspace.join(&pid);
+        fs::create_dir_all(dir.join("takes")).unwrap();
+        fs::write(dir.join("takes").join("keep.wav"), b"RIFF-keep").unwrap();
+        text(&st, &pid, "", true).await;
+        let marker = closed_marker(&st, &pid).await;
+        let revision = marker.revision.clone();
+        assert!(cards(&st, "").await.is_empty());
+        let card = live_card(&cards(&st, "scope=live").await, &pid).unwrap();
+        assert_eq!(card["live"]["revision"], revision);
+        let reader = lease_request_at(&st, &pid, "window-a", json!({"op":"acquire", "kind":"reader"})).await;
+        assert_eq!(reader.0, StatusCode::OK);
+        let reader = reader.1["lease"].as_str().unwrap().to_owned();
+        let mut page = crate::app::subscribe_project_events();
+
+        let wrong = promote_request(&st, &pid, "999").await;
+        assert_eq!(wrong.0, StatusCode::CONFLICT);
+        assert_eq!(wrong.1["error"], "archive_changed");
+        let busy = promote_request(&st, &pid, &revision).await;
+        assert_eq!(busy.0, StatusCode::CONFLICT);
+        assert_eq!(busy.1["error"], "say_archive_busy");
+        let deleted = reply(api::delete(State(st.clone()), AxPath(pid.clone()), None).await).await;
+        assert_eq!(deleted.0, StatusCode::CONFLICT);
+        assert_eq!(deleted.1["error"], "say_archive_busy");
+        assert!(dir.join("project.json").is_file());
+        assert!(pid_events(&mut page, &pid).is_empty());
+        assert_eq!(
+            lease_request_at(&st, &pid, "window-a", json!({"op":"release", "lease": reader})).await.0,
+            StatusCode::OK
+        );
+
+        let mut names_before: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names_before.sort();
+        let project_before = fs::read(dir.join("project.json")).unwrap();
+        let dictionary_before = fs::read(dir.join("dictionary.json")).unwrap();
+        let take_before = fs::read(dir.join("takes").join("keep.wav")).unwrap();
+        let promoted = promote_request(&st, &pid, &revision).await;
+        assert_eq!(
+            promoted,
+            (StatusCode::OK, json!({"pid":pid, "promoted":true}))
+        );
+        let events = pid_events(&mut page, &pid);
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0]["changed"], "projects");
+        let mut names_after: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names_after.sort();
+        assert_eq!(names_after, names_before);
+        assert_eq!(fs::read(dir.join("project.json")).unwrap(), project_before);
+        assert_eq!(fs::read(dir.join("dictionary.json")).unwrap(), dictionary_before);
+        assert_eq!(fs::read(dir.join("takes").join("keep.wav")).unwrap(), take_before);
+
+        assert!(!cards(&st, "scope=live").await.iter().any(|card| card["pid"] == pid));
+        let library = live_card(&cards(&st, "scope=library").await, &pid).unwrap();
+        assert!(library.get("live").is_none());
+        assert!(live_card(&cards(&st, "").await, &pid).is_some());
+        let takes = history(&st, &format!("pid={pid}")).await;
+        assert_eq!(takes.len(), 1);
+        assert_eq!(takes[0]["pid"], pid);
+        assert!(!cleanup_allowed(&st.workspace, &st.jobs, &pid).await);
+
+        let repeated = promote_request(&st, &pid, &revision).await;
+        assert_eq!(repeated.0, StatusCode::NOT_FOUND);
+        assert_eq!(repeated.1["error"], "no_live_session");
+        assert!(pid_events(&mut page, &pid).is_empty());
+        let mut agent = window_headers("window-a");
+        agent.insert("x-speech-agent", "1".parse().unwrap());
+        let denied = reply(
+            archive_promote(
+                State(st.clone()),
+                AxPath(pid.clone()),
+                agent,
+                Json(json!({"revision": revision})),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(denied.0, StatusCode::FORBIDDEN);
+        assert_eq!(denied.1["error"], "say_archive_window_only");
     }
 
     #[tokio::test]
@@ -321,7 +1548,7 @@ pub(super) mod tests {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }).await.unwrap();
-        assert!(busy(&st.jobs, &pid).await);
+        assert!(busy(&st.workspace, &st.jobs, &pid).await);
         assert!(marker().ended_at.is_none());
         live::silence(&pid);
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -407,7 +1634,11 @@ pub(super) mod tests {
             assert!(sessions.contains(card["pid"].as_str().unwrap()));
             assert_eq!(card["live"]["session"], card["pid"]);
             assert!(card["live"]["ended_at"].is_u64());
-            assert_eq!(card["live"].as_object().unwrap().len(), 3);
+            assert_eq!(card["live"].as_object().unwrap().len(), 7);
+            assert_eq!(card["live"]["retention"], "keep");
+            assert!(card["live"]["expires_at"].is_null());
+            assert!(card["live"]["revision"].is_string());
+            assert!(card["live"]["busy"].is_boolean());
         }
         assert_eq!(history(&restarted, "scope=live").await.len(), 39);
     }

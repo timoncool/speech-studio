@@ -358,6 +358,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/projects/{pid}/queue/{n}", axum::routing::delete(speech_api::queue_remove))
         .route("/history", get(speech_api::history))
         .route("/speech/live", get(live::events))
+        .route(
+            "/speech/live/archive/policy",
+            get(say_api::archive_policy_get).put(say_api::archive_policy_put),
+        )
+        .route("/speech/live/archive/{pid}/promote", post(say_api::archive_promote))
+        .route("/speech/live/archive/{pid}/lease", post(say_api::archive_lease))
         .route("/speech/say", post(say_api::start).delete(say_api::stop_all))
         .route(
             "/speech/say/{session}",
