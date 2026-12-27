@@ -456,6 +456,37 @@ it.each(["local", "cloud", "stop"])("waits for a job-triggered document refresh 
   await view.unmount();
 });
 
+it.each([false, true])("requests fresh consent when the engine changes during consent: allow=%s", async allow => {
+  const view = await mount(editor("p"));
+  let acceptFirst!: (answer: boolean) => void;
+  let answerSecond!: (answer: boolean) => void;
+  const ask = vi.spyOn(consent, "askCloud")
+    .mockReturnValueOnce(new Promise(resolve => { acceptFirst = resolve; }))
+    .mockReturnValueOnce(new Promise(resolve => { answerSecond = resolve; }));
+  const synth = vi.spyOn(speechApi, "synth").mockResolvedValue({ job_id: "run" });
+  await act(async () => {
+    model.edit(p => { p.settings.engine = "google"; return p; });
+    void model.runSynth({ ids: ["a"] });
+  });
+  expect(ask).toHaveBeenNthCalledWith(1, "speech", "Gemini");
+  await act(async () => {
+    model.edit(p => { p.settings.engine = "openrouter"; return p; });
+    acceptFirst(true);
+  });
+  expect(ask).toHaveBeenNthCalledWith(2, "speech", "OpenRouter");
+  expect(synth).not.toHaveBeenCalled();
+  const saved = structuredClone(book);
+  saved.settings.engine = "openrouter";
+  saved.settings.autoplay = true;
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json(saved, { headers: { "x-project-rev": "2" } }));
+  await act(async () => { answerSecond(allow); });
+  expect(model.jobError).toBeNull();
+  expect(model.project?.settings.engine).toBe("openrouter");
+  expect(ask).toHaveBeenCalledTimes(2);
+  expect(synth).toHaveBeenCalledTimes(allow ? 1 : 0);
+  await view.unmount();
+});
+
 it.each(["decline", "allow", "cloud to local"])("checks the engine merged during flush: %s", async mode => {
   const allow = mode !== "decline";
   if (mode === "cloud to local") {

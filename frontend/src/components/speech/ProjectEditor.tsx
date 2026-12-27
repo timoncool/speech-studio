@@ -1387,7 +1387,7 @@ function useEditorModel(pid: string, onBack: () => void) {
     try {
       // Both consent and flushing may yield to an engine change.
       while (currentRun() && latestProject.current) {
-        const engine = latestProject.current.settings.engine;
+        const engine: SpeechProject["settings"]["engine"] = latestProject.current.settings.engine;
         const provider = CLOUD_ENGINE_NAMES[engine];
         if (provider && !(await Promise.race([askCloud("speech", provider), cancelled]))) return;
         if (!currentRun()) return;
