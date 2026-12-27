@@ -1,11 +1,18 @@
+import { readdirSync } from "node:fs";
+import { join, relative } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useStore } from "../src/store";
 import * as editor from "../src/acting-editor";
 
 vi.mock("../src/lib/i18n", () => ({ default: { t: (key: string) => key } }));
 
-const current = { m1: false, m2: true };
-const snapshot = { supported: true, current, pending: null, restart_required: false };
+const current = { m1: false, m2: false };
+const snapshot = {
+  supported: { m1: true, m2: false },
+  current,
+  pending: { ...current },
+  restart_required: false,
+};
 
 afterEach(() => {
   useStore.setState({ stage: "boot", mode: "speech" });
@@ -57,6 +64,10 @@ it("requires a connection, passes only flags and rejects results from a previous
   await expect(editor.readActing()).resolves.toEqual(snapshot);
   await expect(editor.saveActing(pending)).resolves.toEqual(saved);
   expect(save).toHaveBeenCalledWith(pending);
+  read.mockResolvedValueOnce({ ...snapshot, supported: JSON.parse("true") });
+  await expect(editor.readActing()).rejects.toThrow("Invalid acting settings");
+  read.mockResolvedValueOnce({ ...snapshot, pending: JSON.parse("null") });
+  await expect(editor.readActing()).rejects.toThrow("Invalid acting settings");
   const lateRead = editor.readActing();
   const lateSave = editor.saveActing(current);
   setMode("talk");
@@ -118,14 +129,69 @@ it("never enables the widget even with a ready Speech store", async () => {
   expect(() => widget.connectActing({ read: vi.fn(), save: vi.fn() })).toThrow();
 });
 
+const stableEntry = "assets/acting-editor.js";
+
+function reachable(graph: Map<string, string[]>, root: string) {
+  const visited = new Set([root]);
+  for (const file of visited) {
+    const imports = graph.get(file);
+    if (!imports) throw new Error(`Missing asset: ${file}`);
+    for (const dependency of imports) visited.add(dependency);
+  }
+  return visited;
+}
+
+function verifyInventory(graph: Map<string, string[]>) {
+  if (!graph.has(stableEntry)) throw new Error("Missing editor entry");
+  const linked = reachable(graph, "index.html");
+  for (const file of graph.keys()) {
+    if (!linked.has(file)) throw new Error(`Unreferenced asset: ${file}`);
+    if (file === "index.html" || file === "favicon.svg" || file === stableEntry) continue;
+    if (!/^assets\/[^./][^/]*-[A-Za-z0-9_-]{8}\.(js|css|svg|png|jpg|webp|woff2|woff|wasm)$/.test(file)) {
+      throw new Error(`Unexpected asset: ${file}`);
+    }
+  }
+}
+
 it("builds the desktop ESM and the page with one shared store", async () => {
   const { build } = await import("vite");
   const result = await build({ build: { write: false }, logLevel: "error" });
   if (!("output" in result)) throw new Error("Expected one frontend bundle");
   const chunks = result.output.filter(item => item.type === "chunk");
-  const bridge = chunks.find(chunk => chunk.fileName === "assets/acting-editor.js");
+  const bridge = chunks.find(chunk => chunk.fileName === stableEntry);
   const page = chunks.find(chunk => chunk.isEntry && chunk.name === "index");
-  expect(result.output.some(item => item.fileName === "index.html")).toBe(true);
+  const index = result.output.find(item => item.fileName === "index.html");
+  if (index?.type !== "asset" || typeof index.source !== "string") throw new Error("Missing index.html");
+  if (!page || !bridge) throw new Error("Missing frontend entry");
+  expect(index.source).toContain('rel="modulepreload" href="./assets/acting-editor.js"');
+  expect(index.source).not.toContain('src="./assets/acting-editor.js"');
+  expect(bridge?.isEntry).toBe(true);
+  expect(page?.imports).not.toContain("assets/acting-editor.js");
+  const graph = new Map<string, string[]>();
+  for (const file of readdirSync("public", { recursive: true, withFileTypes: true })) {
+    if (file.isFile()) {
+      graph.set(relative("public", join(file.parentPath, file.name)).replaceAll("\\", "/"), []);
+    }
+  }
+  for (const item of result.output) {
+    expect(graph.has(item.fileName)).toBe(false);
+    const dependencies: string[] = [];
+    if (item.type === "chunk") {
+      dependencies.push(...item.imports, ...item.dynamicImports);
+      if (item.viteMetadata) dependencies.push(...item.viteMetadata.importedCss, ...item.viteMetadata.importedAssets);
+    }
+    graph.set(item.fileName, dependencies);
+  }
+  const links = Array.from(index.source.matchAll(/(?:src|href)="\.\/([^"]+)"/g), match => match[1]);
+  graph.set("index.html", links);
+  verifyInventory(graph);
+  const missing = new Map(graph);
+  missing.delete(stableEntry);
+  expect(() => verifyInventory(missing)).toThrow("Missing editor entry");
+  const unlinked = new Map(graph).set("index.html", links.filter(link => link !== stableEntry));
+  expect(() => verifyInventory(unlinked)).toThrow("Unreferenced asset: " + stableEntry);
+  const extra = new Map(graph).set("index.html", [...links, "assets/extra.css"]).set("assets/extra.css", []);
+  expect(() => verifyInventory(extra)).toThrow("Unexpected asset: assets/extra.css");
   expect(bridge?.exports.slice().sort()).toEqual(Object.keys(editor).sort());
   const stores = chunks.filter(chunk => chunk.moduleIds.some(id => /[/\\]src[/\\]store\.ts$/.test(id)));
   expect(stores).toHaveLength(1);
@@ -133,4 +199,9 @@ it("builds the desktop ESM and the page with one shared store", async () => {
   expect(shared).toMatch(/^assets\/.+-.+\.js$/);
   expect(page?.imports).toContain(shared);
   expect(bridge?.imports).toContain(shared);
+  const fromPage = reachable(graph, page.fileName);
+  const fromBridge = reachable(graph, stableEntry);
+  expect(fromPage.has(stableEntry)).toBe(false);
+  expect(fromBridge.has(page.fileName)).toBe(false);
+  expect(fromPage.has(shared) && fromBridge.has(shared)).toBe(true);
 }, 30000);

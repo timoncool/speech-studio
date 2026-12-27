@@ -2,9 +2,9 @@ import { useStore } from "./store";
 
 export type ActingSettings = { m1: boolean; m2: boolean };
 export type ActingSnapshot = {
-  supported: boolean;
+  supported: ActingSettings;
   current: ActingSettings;
-  pending: ActingSettings | null;
+  pending: ActingSettings;
   restart_required: boolean;
 };
 export type ActingAdapter = {
@@ -52,6 +52,7 @@ export function connectActing(api: ActingAdapter): void {
 }
 
 function settings(value: ActingSettings): ActingSettings {
+  if (!value || typeof value !== "object") throw new TypeError("Invalid acting settings");
   const { m1, m2 } = value;
   if (typeof m1 !== "boolean" || typeof m2 !== "boolean" || Object.keys(value).length !== 2) {
     throw new TypeError("Invalid acting settings");
@@ -74,13 +75,13 @@ async function request(value?: ActingSettings): Promise<ActingSnapshot> {
   }
   checkSession();
   const { supported, current, pending, restart_required } = snapshot;
-  if (typeof supported !== "boolean" || typeof restart_required !== "boolean") {
+  if (typeof restart_required !== "boolean") {
     throw new TypeError("Invalid acting snapshot");
   }
   return {
-    supported,
+    supported: settings(supported),
     current: settings(current),
-    pending: pending === null ? null : settings(pending),
+    pending: settings(pending),
     restart_required,
   };
 }

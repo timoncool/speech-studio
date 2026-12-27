@@ -11,6 +11,11 @@ const appVersion = JSON.parse(readFileSync(new URL("../desktop/src-tauri/tauri.c
 export default defineConfig({
   plugins: [react(), tailwindcss(), {
     name: "acting-editor-entry",
+    transformIndexHtml(_, context) {
+      if (!context.bundle) return;
+      // Standalone traces UI resources from index.html; preload without executing the editor.
+      return [{ tag: "link", attrs: { rel: "modulepreload", href: "./assets/acting-editor.js" } }];
+    },
     configureServer(server) {
       server.middlewares.use((request, response, next) => {
         if (request.url?.split("?")[0] !== "/assets/acting-editor.js") return next();
