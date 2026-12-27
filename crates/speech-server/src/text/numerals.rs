@@ -77,8 +77,8 @@ impl Locale {
     }
 
     fn date(&self, raw: &str) -> Option<String> {
-        let chinese = raw.ends_with('日');
-        let parts: Vec<_> = raw.trim_end_matches('日').split(['-', '/', '.', '年', '月']).map(str::trim).collect();
+        let chinese = raw.ends_with(['日', '号', '號']);
+        let parts: Vec<_> = raw.trim_end_matches(['日', '号', '號']).split(['-', '/', '.', '年', '月']).map(str::trim).collect();
         let [first, second, third] = parts.as_slice() else { return None };
         let (year, month, day) = if chinese || first.len() == 4 {
             (first, second, third)
@@ -239,7 +239,9 @@ static OPAQUE: LazyLock<Regex> = LazyLock::new(|| {
         r"(?i:(?:(?:[a-z]+://)?\[[0-9a-f.]*:[0-9a-f:.]*(?:%[\w.-]+)?\](?::[0-9]+)?|",
         r"[a-z]+://|www\.|(?:[a-z0-9-]+\.)+[a-z]{2,}(?::[0-9]+)?[/?#])",
         r"(?:[^\s<>\[\]【】{}，。！？；：、]|(?:\[[\w.-]*\])+=)*)|",
-        r"[\w.+-]+@[\w.-]+"
+        r"[\w.+-]+@[\w.-]+|",
+        r"(?P<ipv6>(?:[0-9A-Fa-f]{0,4}:){2,8}[0-9A-Fa-f]{0,4}(?:\.[0-9]{1,3}){0,3})",
+        r"(?:%[\w.-]+)?(?:/[0-9]{1,3})?"
     );
     Regex::new(&format!("(?:{})|{spans}", markup::PAUSE.as_str())).expect("markup and links")
 });
@@ -256,7 +258,7 @@ static STRUCTURED: LazyLock<Regex> = LazyLock::new(|| {
         r"[0-9]+:[0-9]+(?::[0-9]+)?|",
         r"[0-9]+(?:\.[0-9]+){3}(?::[0-9]+(?:/[0-9]+)?|/[0-9]+)|",
         r"(?P<dotted>[0-9]+(?:\.[0-9]+){2,})|",
-        r"(?P<date>[0-9]+\s*年\s*[0-9]+\s*月\s*[0-9]+\s*日|",
+        r"(?P<date>[0-9]+\s*年\s*[0-9]+\s*月\s*[0-9]+\s*[日号號]|",
         r"[0-9]+(?:-[0-9]+){2,}|[0-9]+(?:/[0-9]+){2,})|",
         r"[0-9]+/[0-9]+"
     )).expect("structured numeric candidates")
@@ -264,7 +266,7 @@ static STRUCTURED: LazyLock<Regex> = LazyLock::new(|| {
 
 fn number_pattern(groups: &str) -> Regex {
     Regex::new(&format!(
-        r"(?P<number>[-−]?(?:[0-9]+{groups}(?:[.,][0-9]+)*|[.,][0-9]+))(?:[ \x{{a0}}\x{{202f}}]*(?P<unit>°[CСF]?|℃|℉))?"
+        r"(?P<number>[-−]?(?:[0-9]+{groups}|[.,][0-9]+)(?:[.,][0-9]+)*)(?:[ \x{{a0}}\x{{202f}}]*(?P<unit>°[CСF]?|℃|℉))?"
     )).expect("number and optional degree unit")
 }
 
@@ -324,11 +326,17 @@ fn drama_remarks(text: &str, language: &str) -> Vec<std::ops::Range<usize>> {
 }
 
 pub(crate) fn spell(text: &str, language: &str, user_locale: &str, drama: bool) -> Option<String> {
-    static RANGE_GAP: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"\A(?:\*\*|</[A-Za-z_:][\w.:-]*\s*>)*\z").expect("closing formatting before a range")
+    static CLOSING_FORMAT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\A(?:\*\*|</[A-Za-z_:][\w.:-]*\s*>)*\z").expect("closing formatting after a number")
     });
     // Non-word, non-space padding keeps source byte offsets without joining adjacent numeric groups.
-    let mut speech = OPAQUE.replace_all(text, |caps: &regex::Captures| "!".repeat(caps[0].len()));
+    let mut speech = OPAQUE.replace_all(text, |caps: &regex::Captures| {
+        // Times and other colon-separated text are not necessarily network addresses.
+        if caps.name("ipv6").is_some_and(|ip| ip.as_str().parse::<std::net::Ipv6Addr>().is_err()) {
+            return caps[0].to_owned();
+        }
+        "!".repeat(caps[0].len())
+    });
     if drama {
         for span in drama_remarks(text, language) {
             let blank = "!".repeat(span.len());
@@ -372,17 +380,27 @@ pub(crate) fn spell(text: &str, language: &str, user_locale: &str, drama: bool) 
     });
     for (token, number) in candidates {
         let mut start = token.start;
+        let follows_number = number_end.take().is_some_and(|end| CLOSING_FORMAT.is_match(&text[end..start]));
+        // A separator after a completed expression belongs to the source, not the fraction.
+        let prefix = &text[..start];
+        if text[token.clone()].starts_with(['.', ','])
+            && (follows_number || prefix.ends_with(['°', '℃', '℉', '%', ')', '】', '）', '»', '”'])
+                || prefix.strip_suffix(['C', 'С', 'F']).is_some_and(|p| p.ends_with('°'))
+                || text[start..].starts_with(',') && prefix.ends_with(char::is_alphanumeric))
+        {
+            start += 1;
+        }
         let left = &text[..start];
         let right = &text[token.end..];
         let attached = |c: char| c == '_' || c.is_alphanumeric() && !(locale.base == "zh" && ('一'..='鿿').contains(&c));
-        let previous = number_end.take();
-        let range = text[token.clone()].strip_prefix(['-', '−'])
-            .filter(|_| previous.is_some_and(|end| RANGE_GAP.is_match(&text[end..start])));
-        let chinese_date = number.is_none() && text[token.clone()].ends_with('日');
+        let range = text[token.clone()].strip_prefix(['-', '−']).filter(|_| follows_number);
+        let chinese_date = number.is_none() && text[token.clone()].ends_with(['日', '号', '號']);
         let hour_after_date = chinese_date && right.starts_with(|c: char| c.is_ascii_digit());
         let embedded_date = number.is_none() && (
             left.strip_suffix(['-', '−', '/']).is_some_and(|prefix| prefix.ends_with(attached))
-            || right.strip_prefix(['-', '−', '/']).is_some_and(|suffix| suffix.starts_with(attached))
+            || right.strip_prefix(['-', '−', '/']).is_some_and(|suffix| {
+                suffix.starts_with(|c: char| attached(c) && !(chinese_date && c.is_ascii_digit()))
+            })
         );
         if embedded_date || range.is_none() && left.ends_with(attached) || !hour_after_date && right.starts_with(attached) {
             continue;
@@ -527,8 +545,38 @@ mod tests {
     }
 
     #[test]
+    fn measurement_lists_keep_separators_and_fractional_endpoints() {
+        for (lang, raw, expected) in [
+            ("ru", "90°,45°", "девяносто градусов,сорок пять градусов"),
+            ("en", "90°,45°", "ninety degrees,forty-five degrees"),
+            ("en", "**90°**,45° [pause 500].5°", "**ninety degrees**,forty-five degrees [pause 500]zero point five degrees"),
+            ("en", "1°C,2.5℉", "one degree Celsius,two point five degrees Fahrenheit"),
+            ("es", "1°,2,5°; ,5°", "un grado,dos coma cinco grados; cero coma cinco grados"),
+        ] {
+            let result = spell(raw, lang, "en", false).unwrap();
+            assert_eq!(result, expected, "{raw}");
+            assert_eq!(spell(&result, lang, "en", false).unwrap(), result);
+        }
+    }
+
+    #[test]
+    fn bare_ipv6_addresses_are_not_speech() {
+        for address in ["2001:db8::42", "::1", "2001:db8::/32", "fe80::1%eth0",
+            "2001:0db8:0000:0000:0000:0000:0000:0042", "::ffff:192.0.2.1"] {
+            let raw = format!("{address}. 09:15:30 2");
+            let result = spell(&raw, "en", "en", false).unwrap();
+            assert_eq!(result, format!("{address}. 09:15:30 two"));
+            assert_eq!(spell(&result, "en", "en", false).unwrap(), result);
+        }
+    }
+
+    #[test]
     fn chinese_dates_and_hours_convert_in_one_pass() {
         for (raw, expected) in [
+            ("2026年12月11日-2026年12月12日", "二零二六年十二月十一日-二零二六年十二月十二日"),
+            ("2025年2月29号", "2025年2月29号"),
+            ("2024年2月29号9时", "二零二四年二月二十九号九时"),
+            ("2024年2月29號-2025年2月29號", "二零二四年二月二十九號-2025年2月29號"),
             ("2026年12月11日9时", "二零二六年十二月十一日九时"),
             ("2026年12月11日9:15", "二零二六年十二月十一日9:15"),
             ("2025年2月29日9时", "2025年2月29日九时"),
