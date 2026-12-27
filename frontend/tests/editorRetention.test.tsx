@@ -5,12 +5,16 @@ import ProjectEditor from "../src/components/speech/ProjectEditor";
 import { api } from "../src/lib/api";
 import { PROJECT_CHANGED } from "../src/lib/mcpBridge";
 import { speechApi } from "../src/lib/speech";
+import { langName } from "../src/lib/voices";
 import type {} from "../src/locales/additions/fk003";
 import { block, project, take } from "./support/factories";
 import { createFakeStudio } from "./support/fakeStudio";
 import { mount } from "./support/mounted";
 
-vi.mock("../src/lib/i18n", () => ({ default: { language: "en", t: (key: string) => key } }));
+vi.mock("../src/lib/i18n", () => ({
+  default: { language: "en", t: (key: string) => key },
+  DUB_LANGS: [{ code: "ru", name: "Русский" }],
+}));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }),
 }));
@@ -32,6 +36,11 @@ vi.mock("../src/components/speech/QualityReport", () => ({ QualityButton: () => 
 vi.mock("@dnd-kit/sortable", async (original) => ({
   ...await original<typeof import("@dnd-kit/sortable")>(), useSortable: () => ({ transform: null }),
 }));
+
+it("retains the voice language catalogue with the editor translation stub", () => {
+  expect(langName("ru")).toBe("Русский");
+  expect(langName("zz")).toBe("ZZ");
+});
 
 const created: FakeAudio[] = [];
 const played: FakeAudio[] = [];

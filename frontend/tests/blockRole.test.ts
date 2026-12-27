@@ -6,6 +6,11 @@ import type { Block } from "../src/lib/speech";
 import { block, project, settings, take } from "./support/factories";
 import { mount } from "./support/mounted";
 
+// BlockDictation imports voices. Do not bootstrap i18n or PUT settings in a row test.
+vi.mock("../src/lib/i18n", () => ({
+  default: { language: "en", t: (key: string) => key },
+  DUB_LANGS: [{ code: "ru", name: "Русский" }],
+}));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("../src/lib/api", () => ({ api: {}, BASE: "" }));
 vi.mock("../src/lib/engines", () => ({ useEngines: () => [] }));
