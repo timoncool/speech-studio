@@ -46,6 +46,7 @@ pub(crate) struct Provenance {
     pub(crate) best_epoch: Option<u32>,
     /// Digests in epoch order, from the runner before publication.
     pub(crate) epoch_sha256: Vec<String>,
+    pub(crate) primary_sha256: String,
 }
 
 impl Provenance {
