@@ -356,6 +356,105 @@ mod tests {
         assert_eq!(take_language(&project, &b), "uk");
     }
 
+    #[test]
+    fn both_export_recipes_identify_the_running_studio() {
+        use crate::app::{agent, diagnostics, service};
+        use crate::speech::{bench, package};
+
+        const CHILD: &str = "SPEECH_TEST_EXPORT_VERSION_CHILD";
+        const DONE: &str = "both export recipes verified";
+        const VERSION: &str = "9.8.7-preview.4+LOCAL";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "speech::jobs::tests::both_export_recipes_identify_the_running_studio", "--nocapture"])
+                .env(CHILD, "1")
+                .output().unwrap();
+            assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains(DONE), "{output:?}");
+            return;
+        }
+
+        let work = tempfile::tempdir().unwrap();
+        let root = work.path();
+        let config: Value = serde_json::from_str(include_str!("../../../../../desktop/src-tauri/tauri.conf.json")).unwrap();
+        assert_ne!(config["version"], VERSION);
+        assert_eq!(service::health_json(root).unwrap()["version"], config["version"]);
+        assert_eq!(agent::app_version(), config["version"].as_str().unwrap());
+        service::set_app_version("");
+        service::set_app_version("  ");
+        assert_eq!(config["version"], service::app_version());
+        service::set_app_version(VERSION);
+        service::set_app_version("1.2.3");
+        let health = service::health_json(root).unwrap();
+        assert_eq!(health["version"], VERSION);
+        assert_eq!(agent::app_version(), VERSION);
+        diagnostics::assert_diagnostic_version(VERSION);
+        let run = bench::live_bench(root, "floor", 1).unwrap();
+        let saved: Value = serde_json::from_slice(&std::fs::read(run["file"].as_str().unwrap()).unwrap()).unwrap();
+        assert_eq!(run["version"], VERSION);
+        assert_eq!(saved["version"], VERSION);
+
+        let p = SpeechPaths {
+            repo_root: root.into(), workspace: root.join("ws"), voices_dir: root.join("voices"), models_root: root.join("models"),
+        };
+        let pid = sp::new_id();
+        let mut project = sp::from_text("Book", "First phrase.\n\nSecond phrase.", "n");
+        let keys = keys(&p, &project);
+        let dir = takes_dir(&p, &pid);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tone: Vec<f32> = (0..SR as usize).map(|i| 0.1 * (i as f32 * 0.05).sin()).collect();
+        for (i, block) in project.chapters[0].blocks.iter_mut().enumerate() {
+            block.note = format!("Clip{}", i + 1);
+            let file = format!("{}-1.flac", block.id);
+            crate::audio::wavio::write_mono_f32(&dir.join(&file), &tone, SR).unwrap();
+            let bytes = std::fs::metadata(dir.join(&file)).unwrap().len();
+            block.takes.push(Take { n: 1, file, key: keys[&block.id].clone(), bytes, duration: 1.0, ..Default::default() });
+            block.active = Some(1);
+        }
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        let exports = p.workspace.join(&pid).join("exports");
+        let (archive, _) = package::pack(&p, &pid, false).unwrap();
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(exports.join(archive)).unwrap()).unwrap();
+        let manifest: Value = serde_json::from_reader(zip.by_name("manifest.json").unwrap()).unwrap();
+        assert_eq!(manifest["version"], package::VERSION);
+        assert_eq!(manifest["app_version"], health["version"]);
+
+        let opts = ExportOpts {
+            format: "mp3".into(), chapter: None, per_block: false, part_minutes: None, per_chapter: false,
+            stems: false, allow_duration: false, allow_unvoiced: false, quality: Default::default(),
+        };
+        let book = export(&p, &pid, &opts, &|_| {}).unwrap();
+        let clips = export(&p, &pid, &ExportOpts { per_block: true, ..opts }, &|_| {}).unwrap();
+        assert_eq!(book["file"], "Book.mp3");
+        assert_eq!(book["recipe"], "Book.mp3.recipe.json");
+        assert_eq!(clips["recipe"], "Book/recipe.json");
+        assert!(std::fs::metadata(exports.join(book["file"].as_str().unwrap())).unwrap().len() > 0);
+        let read_recipe = |result: &Value| -> Value {
+            let path = exports.join(result["recipe"].as_str().unwrap());
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+        };
+        let whole = read_recipe(&book);
+        let split = read_recipe(&clips);
+        assert_eq!(whole["file"], book["file"]);
+        assert!(whole["export"].get("per_block").is_none());
+        assert!(split.get("file").is_none());
+        assert_eq!(split["export"]["per_block"], true);
+        assert_eq!(clips["files"].as_array().unwrap().len(), 2);
+        for recipe in [&whole, &split] {
+            assert_eq!(recipe["blocks"].as_array().unwrap().len(), 2);
+            assert_eq!(recipe["made_with"], "Speech Studio 9.8.7-preview.4+LOCAL");
+            assert_eq!(recipe["made_with"], format!("Speech Studio {}", manifest["app_version"].as_str().unwrap()));
+        }
+        for (i, block) in project.blocks().enumerate() {
+            assert_eq!(whole["blocks"][i]["block"], block.id);
+            assert_eq!(split["blocks"][i]["block"], block.id);
+            let name = format!("{:03} {}.mp3", i + 1, block.note);
+            assert_eq!(split["blocks"][i]["file"], name);
+            assert_eq!(clips["files"][i], format!("Book/{name}"));
+            assert!(std::fs::metadata(exports.join(clips["files"][i].as_str().unwrap())).unwrap().len() > 0);
+        }
+        println!("{DONE}");
+    }
+
     /// An export that fails while it encodes leaves the file exported before under the same name as it was, and no
     /// piece of its own.
     #[test]

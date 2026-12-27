@@ -394,7 +394,7 @@ pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(V
         subtitle_files.push(lyrics);
         let recipe = format!("{file}.recipe.json");
         let body = json!({
-            "made_with": format!("Speech Studio {}", env!("CARGO_PKG_VERSION")),
+            "made_with": format!("Speech Studio {}", crate::app::service::app_version()),
             "project": project.name,
             "file": file,
             "export": { "format": opts.format, "quality": opts.quality, "chapter": opts.chapter, "part": (bounds.len() > 1).then_some(k + 1), "parts": bounds.len() },
@@ -521,7 +521,7 @@ fn export_clips(p: &SpeechPaths, pid: &str, project: &SpeechProject, blocks: &[&
         files.push(format!("{base}/{name}"));
     }
     let body = json!({
-        "made_with": format!("Speech Studio {}", env!("CARGO_PKG_VERSION")),
+        "made_with": format!("Speech Studio {}", crate::app::service::app_version()),
         "project": project.name,
         "export": { "format": opts.format, "quality": opts.quality, "chapter": opts.chapter, "per_block": true },
         "settings": project.settings,

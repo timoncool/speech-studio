@@ -146,7 +146,7 @@ fn pack_project(p: &SpeechPaths, pid: &str, mut project: SpeechProject, with_aud
     let manifest = Manifest {
         format: FORMAT.into(),
         version: VERSION,
-        app_version: env!("CARGO_PKG_VERSION").into(),
+        app_version: crate::app::service::app_version().into(),
         created: sp::now(),
         name: project.name.clone(),
         engines: engines_of(&project, crate::speech::jobs::engine_tag(p, &project, &project.settings.engine)),

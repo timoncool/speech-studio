@@ -51,14 +51,26 @@ pub async fn author_acting_settings(update: Option<Value>) -> Result<Value, Stri
     }
 }
 
-/// Версия приложения знает только оболочка (tauri.conf.json); вызывается до старта сервиса.
+/// Оболочка сообщает версию приложения до старта сервиса.
 pub fn set_app_version(version: impl Into<String>) {
-    let _ = APP_VERSION.set(version.into());
+    let version = version.into();
+    if !version.trim().is_empty() {
+        let _ = APP_VERSION.set(version);
+    }
 }
 
-/// Версия оболочки, а у standalone speech-server — версия воркспейса.
+/// Отдельный кэш для standalone: раннее чтение не занимает слот оболочки.
 pub fn app_version() -> &'static str {
-    APP_VERSION.get().map(String::as_str).unwrap_or(env!("CARGO_PKG_VERSION"))
+    static STANDALONE: OnceLock<String> = OnceLock::new();
+    if let Some(version) = APP_VERSION.get() {
+        return version;
+    }
+    STANDALONE.get_or_init(|| {
+        let conf: Value =
+            serde_json::from_str(include_str!("../../../../desktop/src-tauri/tauri.conf.json")).expect("tauri.conf.json is JSON");
+        conf["version"].as_str().filter(|v| !v.trim().is_empty())
+            .expect("tauri.conf.json names the app's version").to_owned()
+    })
 }
 
 /// Порт сервиса: `SPEECH_STUDIO_PORT`, иначе 8797. Неразборчивое значение — ошибка, а не молчаливый дефолт.

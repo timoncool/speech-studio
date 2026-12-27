@@ -164,18 +164,7 @@ async fn fetch(path: &str) -> Result<Value, String> {
     serde_json::from_str(&text).map(redact).map_err(|error| format!("GET {path} did not answer JSON: {error}"))
 }
 
-/// The app's version: tauri.conf.json is its single source, as for the window.
-pub(crate) fn app_version() -> &'static str {
-    static VERSION: OnceLock<String> = OnceLock::new();
-    VERSION.get_or_init(|| {
-        let conf: Value =
-            serde_json::from_str(include_str!("../../../../desktop/src-tauri/tauri.conf.json")).expect("tauri.conf.json is JSON");
-        conf["version"]
-            .as_str()
-            .expect("tauri.conf.json names the app's version")
-            .to_string()
-    })
-}
+pub(crate) use super::service::app_version;
 
 // ---------------------------------------------------------------- tools
 

@@ -112,7 +112,7 @@ pub fn log_to_file(root: &Path) {
             return;
         }
     }
-    to_file(&format!("==== Speech Studio {} started {} (pid {})", env!("CARGO_PKG_VERSION"), chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), std::process::id()));
+    to_file(&startup_line());
     let earlier = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current();
@@ -121,6 +121,10 @@ pub fn log_to_file(root: &Path) {
     }));
     #[cfg(windows)]
     crash::watch();
+}
+
+fn startup_line() -> String {
+    format!("==== Speech Studio {} started {} (pid {})", super::service::app_version(), chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), std::process::id())
 }
 
 /// The log file, the one of the last start moved aside when it has grown past `LOG_FILE_MAX` (`rotate_big`).
@@ -278,8 +282,7 @@ fn report(root: &Path) -> Value {
     };
     #[cfg(not(windows))]
     let dll = json!([]);
-    json!({
-        "version": env!("CARGO_PKG_VERSION"),
+    versioned_report(json!({
         "os": format!("{} ({})", sysinfo::System::long_os_version().or_else(|_| sysinfo::System::name()).unwrap_or_else(|_| std::env::consts::OS.to_string()), std::env::consts::ARCH),
         "gpu": gpu,
         "memory": { "vram_total": hw.total_vram, "vram_free": hw.free_vram, "ram_total": hw.total_ram, "ram_used": hw.used_ram },
@@ -290,7 +293,20 @@ fn report(root: &Path) -> Value {
         "components": components,
         "dll_missing": dll,
         "data_dir": root.to_string_lossy(),
-    })
+    }))
+}
+
+fn versioned_report(mut data: Value) -> Value {
+    data["version"] = json!(super::service::app_version());
+    data
+}
+
+#[cfg(test)]
+pub(crate) fn assert_diagnostic_version(expected: &str) {
+    let report = versioned_report(json!({}));
+    assert_eq!(report["version"], expected);
+    assert!(text(&report, &[]).starts_with(&format!("Speech Studio {expected}\n")));
+    assert!(startup_line().starts_with(&format!("==== Speech Studio {expected} started ")));
 }
 
 /// The diagnostics as text to paste into an issue.
