@@ -81,6 +81,11 @@ async fn downloads_accept_only_a_single_host_resolved_target() {
     let tmp = tempfile::tempdir().unwrap();
     let st = AppState::new(tmp.path().join("data"));
     let key = "qwen-base:Q8_0";
+    let empty = post_download(&st, r#"{"padding":"extra","ids":[]}"#).await;
+    assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
+    let value: Value = serde_json::from_slice(&to_bytes(empty.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(value["code"], "no_ids");
+    assert!(st.downloads.active().is_none());
     for body in [
         json!({"requirement":""}), json!({"requirement":"unknown"}), json!({"ids":["langid",false]}),
         json!({"ids":["langid","missing"]}), json!({"ids":["langid"],"requirement":key}),

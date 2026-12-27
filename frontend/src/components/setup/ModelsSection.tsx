@@ -247,11 +247,14 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   const starting = useRef(false);
   const [pending, setPending] = useState(false);
   const dl = (ids: string[]) => { if (!downloading && !starting.current) setAsking(ids); };
+  useEffect(() => {
+    if (downloading) setAsking(null);
+  }, [downloading]);
   const startDownload = async (target: string[] | string) => {
+    setAsking(null);
     if (starting.current || downloading || cachedStatus()?.active?.status === "downloading") return;
     starting.current = true;
     setPending(true);
-    setAsking(null);
     setErr(null);
     try {
       if (typeof target === "string") await api.setupRequirement(target);

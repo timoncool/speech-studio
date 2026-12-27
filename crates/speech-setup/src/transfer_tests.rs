@@ -587,6 +587,41 @@ fn addressed_archive_requires_its_marker_and_never_owns_selection() {
 }
 
 #[test]
+fn truncated_cuda_receipt_repairs_only_the_owning_wheel() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let blas = tar(&[("cublas64.dll", b"abc", None), ("cublasLt64.dll", b"xyz", None)]);
+    let runtime = tar(&[("cudart64.dll", b"def", None)]);
+    let a = spec("models/test/_cublas.tgz", &blas, Extract::Flat);
+    let b = spec("models/test/_cudart.tgz", &runtime, Extract::Flat);
+    let c = component("cuda-test", vec![a.clone(), b.clone()], &[
+        Marker { rel: "models/test/cublas64.dll", expect: 3 },
+        Marker { rel: "models/test/cublasLt64.dll", expect: 3 },
+        Marker { rel: "models/test/cudart64.dll", expect: 3 },
+    ]);
+    let plan = TransferPlan::addressed(root, &root.join("models"), vec![c.clone()],
+        &[(c.id, a.dest_rel), (c.id, b.dest_rel)]).unwrap();
+    let fetch = || installation::fetch(root, std::slice::from_ref(&c), plan.ids(), &|| false, &|_| {}, no_neighbor, |_| ());
+    cached(root, &a, &blas);
+    cached(root, &b, &runtime);
+    fetch().unwrap();
+    let intact = fs::read(record_path(root, &b)).unwrap();
+    let path = root.join("models/test/cublas64.dll");
+    write_record(root, &a, &[path]).unwrap();
+    fs::remove_file(root.join("models/test/cublasLt64.dll")).unwrap();
+    assert!(!plan.intact(&|| false).unwrap());
+    assert!(plan.status(&c).missing.iter().any(|p| p == a.dest_rel));
+    assert!(!plan.status(&c).missing.iter().any(|p| p == b.dest_rel));
+    cached(root, &a, &blas);
+    plan.check_space().unwrap();
+    fetch().unwrap();
+    assert!(plan.intact(&|| false).unwrap());
+    assert_eq!(fs::read(root.join("models/test/cublasLt64.dll")).unwrap(), b"xyz");
+    fetch().unwrap();
+    assert_eq!(fs::read(record_path(root, &b)).unwrap(), intact);
+}
+
+#[test]
 fn mixed_profile_uses_one_snapshot_for_cache_programs_receipts_and_removal() {
     let tmp = tempfile::tempdir().unwrap();
     let roots = Roots::new(&tmp.path().join("данные"), &tmp.path().join("音声"));

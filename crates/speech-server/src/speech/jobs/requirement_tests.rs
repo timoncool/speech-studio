@@ -1,6 +1,36 @@
 use super::*;
 
 #[test]
+#[cfg(not(target_os = "macos"))]
+fn changing_backend_between_takes_and_before_retry_stops_binding() {
+    let root = tempfile::tempdir().unwrap();
+    let p = SpeechPaths {
+        repo_root: root.path().into(), workspace: root.path().join("workspace"),
+        models_root: root.path().join("models"), voices_dir: root.path().join("voices"),
+    };
+    crate::engines::ready_binding_fixture(root.path(), "qwen-base:Q4_K_M", "vulkan");
+    let plan = crate::engines::ready_binding_fixture(root.path(), "qwen-base:Q4_K_M", "cpu");
+    let keys = [plan.key.clone()];
+    let prepared = [plan];
+    let calls = std::cell::Cell::new(0);
+    let take = || -> Result<(), String> {
+        let snapshot = tts_host::RenderSnapshot::capture(&p.models_root, crate::engines::qwen_tts::ENGINE, None)?;
+        assert!(snapshot.is_some());
+        calls.set(calls.get() + 1);
+        Ok(())
+    };
+    render_prepared(&p, &keys, &prepared, || {
+        take()?;
+        crate::engines::models::set_selection(&p.models_root, "tts_backend", "vulkan").unwrap();
+        assert!(take().is_err());
+        Ok(())
+    }).unwrap();
+    assert!(render_prepared(&p, &keys, &prepared, take).is_err());
+    assert_eq!(calls.get(), 1);
+    take().unwrap(); // The second build is ready outside the pinned series.
+}
+
+#[test]
 fn enqueue_accepts_repairable_modes_while_preview_reports_missing_files() {
     let root = tempfile::tempdir().unwrap();
     let p = SpeechPaths {

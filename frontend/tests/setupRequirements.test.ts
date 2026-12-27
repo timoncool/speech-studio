@@ -14,7 +14,7 @@ const { default: i18n } = await import("../src/lib/i18n");
 const { bundles, LANGS } = await import("../src/locales/additions");
 const { default: ModelsSection } = await import("../src/components/setup/ModelsSection");
 const { default: DownloadProgress } = await import("../src/components/DownloadProgress");
-const { api, SetupError, WINDOW_ID } = await import("../src/lib/api");
+const { api, SELECTION_CHANGED, SetupError, WINDOW_ID } = await import("../src/lib/api");
 const { fmtBytes } = await import("../src/lib/format");
 
 const leaves = [
@@ -56,12 +56,16 @@ it("resolves every translated key locally with strict types", () => {
 
 type Role = Requirement["parts"][number]["role"];
 function row(key: ModeKey, missing?: Role): Requirement {
-  const roles: Role[] = key === "supertonic" ? ["server", "graph", "config", "license", "style"]
+  const roles: Role[] = key === "supertonic"
+    ? ["server", ...Array<Role>(4).fill("graph"), "config", "config", "license", ...Array<Role>(10).fill("style")]
     : key.startsWith("qwen-base") ? ["server", "codec", "talker"] : ["library", "module", "codec", "talker"];
   if (key.startsWith("qwen-base-ru")) roles.push("stress");
   return {
     key, backend: "vulkan", reason: null, state: missing ? "missing" : "ready", downloadBytes: missing ? 1024 : 0,
-    parts: roles.map(role => ({ role, componentId: role, destRel: "models/" + role, bytes: 1024, missing: role === missing, external: false })),
+    parts: roles.map((role, index) => ({
+      role, componentId: role, destRel: "models/" + role + index, bytes: 1024,
+      missing: role === missing && index === roles.indexOf(role), external: false,
+    })),
   };
 }
 
@@ -72,6 +76,7 @@ const modes = (quant: "Q4_K_M" | "Q8_0", codec: boolean) => [
   row(`qwen-design:${quant}`, codec ? "library" : "codec"),
 ];
 let rows: Requirement[] | undefined;
+let downloading: boolean;
 let q8Complete: boolean;
 let activeQuant: string;
 const selections: unknown[] = [];
@@ -85,6 +90,7 @@ beforeEach(async () => {
   vi.stubGlobal("fetch", transport);
   posts.length = 0;
   selections.length = 0;
+  downloading = false;
   q8Complete = true;
   activeQuant = "Q4_K_M";
   rows = [...modes("Q4_K_M", false), ...modes("Q8_0", false), row("supertonic")];
@@ -96,7 +102,8 @@ beforeEach(async () => {
       return download();
     }
     if (path === "/setup/status") return response({
-      requirements: rows, updates: [], active: null, gpu: { cards: [] }, freeBytes: 100000, modelsDir: "models",
+      requirements: rows, updates: [], gpu: { cards: [] }, freeBytes: 100000, modelsDir: "models",
+      active: downloading ? { ids: ["supertonic3"], parts: [], status: "downloading", total: 0, phase: "" } : null,
       components: ["qwen3-tts", "qwen3-tts-q8_0", "qwen3-tts-design", "qwen3-tts-design-q8_0", "supertonic3"].map(id =>
         ({ id, name: id, installed: id !== "qwen3-tts-q8_0" || q8Complete, delivery: "download",
           size: 50000, bytesOnDisk: 50000, missing: [], spaceNeeded: 0 })),
@@ -190,6 +197,34 @@ it("can explicitly select repaired Q8 Base without a CustomVoice download", asyn
   await mount();
   expect(mode(base).textContent).toContain("Ready to speak");
   expect(mode(base).querySelector("[data-activate]")).toBeNull();
+});
+
+it.each(["graph", "config", "style"])("requires every Supertonic %s", async role => {
+  const plan = row("supertonic");
+  plan.parts.splice(plan.parts.findIndex(part => part.role === role), 1);
+  rows = [plan];
+  await mount();
+  expect(mode("supertonic").textContent).toContain("Mode unavailable");
+  expect(mode("supertonic").querySelector("button")).toBeNull();
+});
+
+it("dismisses a stale component confirmation when another download starts", async () => {
+  await mount();
+  const open = () => click([...container.querySelectorAll<HTMLButtonElement>('[data-model="qwen3-tts-design"] button')]
+    .find(button => button.textContent === i18n.t("settings.redownload"))!);
+  const refresh = () => act(async () => { window.dispatchEvent(new Event(SELECTION_CHANGED)); });
+  await open();
+  expect(confirm()).not.toBeNull();
+  downloading = true;
+  await refresh();
+  expect(confirm()).toBeNull();
+  expect(posts).toHaveLength(0);
+  downloading = false;
+  await refresh();
+  await open();
+  await click(confirm());
+  expect(posts).toHaveLength(1);
+  expect(JSON.parse(String(posts[0].body))).toEqual({ ids: ["qwen3-tts-design"] });
 });
 
 it("rejects truncated ready rows for every mode", async () => {

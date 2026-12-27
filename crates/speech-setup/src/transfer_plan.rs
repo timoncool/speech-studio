@@ -60,6 +60,11 @@ impl TransferPlan {
     pub fn status(&self, c: &Component) -> ComponentStatus {
         status_at(&self.roots.data, &self.roots.models, c)
     }
+    pub fn intact(&self, cancel: &dyn Fn() -> bool) -> Result<bool, DlError> {
+        let selected = installation::selection(&self.all, &self.ids);
+        installation::intact(&self.roots, &selected, &self.addresses, cancel)
+    }
+
     pub fn check_space(&self) -> Result<(), DlError> {
         let selected = installation::selection(&self.all, &self.ids);
         installation::check_pins(&self.roots, &selected, &self.pins)

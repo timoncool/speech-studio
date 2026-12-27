@@ -5,7 +5,7 @@ mod requirement_tests;
 
 fn prepare_design(
     p: &VoicePaths, ensure: impl FnOnce(&[String]) -> Result<Vec<crate::app::SynthesisPlan>, String>,
-) -> Result<(), String> {
+) -> Result<crate::app::SynthesisPlan, String> {
     crate::jobs::check_cancelled()?;
     let quant = crate::engines::models::qwen_quant(&p.models_root);
     let keys = [format!("qwen-design:{quant}")];
@@ -15,7 +15,8 @@ fn prepare_design(
         return Err(t!("render-qwen-missing"));
     }
     crate::app::check_requirements(&p.repo_root, &p.models_root, &keys, crate::app::Readiness::Prepared(&prepared))
-        .map_err(|(_, e)| e)
+        .map_err(|(_, e)| e)?;
+    prepared.into_iter().find(|plan| plan.key == keys[0]).ok_or_else(|| t!("render-model-changed"))
 }
 
 
@@ -242,11 +243,13 @@ pub fn design_dir(voices: &Path, id: &str) -> PathBuf {
 /// Кандидаты голоса по описанию (Qwen3-TTS VoiceDesign): образец текста озвучен `count` раз разными сидами в
 /// `.design/<ид>/<k>.wav`; ответ — ид пачки и длительность каждого кандидата.
 pub fn design(p: &VoicePaths, description: &str, sample: &str, lang: &str, count: u32, progress: &dyn Fn(Value)) -> Result<Value, String> {
-    prepare_design(p, |keys| {
+    let prepared = prepare_design(p, |keys| {
         crate::app::ensure_requirements(&p.repo_root, &p.models_root, keys, &|ev| progress(ev))
     })?;
     crate::engines::tts_host::make_room(&p.models_root);
-    let engine = crate::engines::tts_host::qwen_design(&p.models_root)?;
+    let engine = crate::engines::with_prepared(&p.repo_root, &p.models_root, &prepared, || {
+        crate::engines::tts_host::qwen_design(&p.models_root)
+    })?;
     drop_old_designs(&p.voices_dir);
     let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
     let dir = design_dir(&p.voices_dir, &id);

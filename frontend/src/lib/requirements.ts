@@ -42,6 +42,10 @@ export function requirementFor(rows: Requirement[], key: ModeKey) {
   if (cuda && !row.parts.some(p => p.external)) required.push("runtime");
   if (required.some(role => !present.has(role)) || row.parts.some(p => !required.includes(p.role))
     || new Set(row.parts.map(p => p.destRel)).size !== row.parts.length) return null;
+  if (key === "supertonic") {
+    const count = (role: typeof roles[number]) => row.parts.filter(p => p.role === role).length;
+    if (count("graph") !== 4 || count("config") !== 2 || count("style") !== 10 || count("license") !== 1) return null;
+  }
   const missing = row.parts.filter(p => p.missing);
   if (row.state !== (missing.length ? "missing" : "ready")
     || row.downloadBytes !== missing.reduce((sum, p) => sum + p.bytes, 0)) return null;

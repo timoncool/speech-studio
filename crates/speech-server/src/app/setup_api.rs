@@ -66,12 +66,45 @@ pub(super) async fn setup_status(State(st): State<AppState>) -> Response {
     }
 }
 
-#[derive(serde::Deserialize)]
 pub(super) enum DownloadRequest {
-    #[serde(rename = "ids")]
     Components(Vec<String>),
-    #[serde(rename = "requirement")]
     Mode(String),
+}
+
+impl<'de> serde::Deserialize<'de> for DownloadRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Target;
+        impl<'de> serde::de::Visitor<'de> for Target {
+            type Value = DownloadRequest;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("one download target")
+            }
+
+            fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                let mut target = None;
+                let mut invalid = false;
+                while let Some(field) = map.next_key::<String>()? {
+                    invalid |= target.is_some();
+                    match field.as_str() {
+                        "ids" => target = Some(DownloadRequest::Components(map.next_value()?)),
+                        "requirement" => target = Some(DownloadRequest::Mode(map.next_value()?)),
+                        _ => {
+                            invalid = true;
+                            map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                // Empty IDs still produce the router's no_ids response, never a download.
+                match target {
+                    Some(DownloadRequest::Components(ids)) if ids.is_empty() => Ok(DownloadRequest::Components(ids)),
+                    Some(request) if !invalid => Ok(request),
+                    _ => Err(serde::de::Error::custom("invalid download target")),
+                }
+            }
+        }
+        deserializer.deserialize_map(Target)
+    }
 }
 
 /// POST /setup/download {ids:[...]} | {requirement} — запустить фоновую закачку (мимо GPU-очереди): {download}. Идущая

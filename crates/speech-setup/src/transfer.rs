@@ -5,7 +5,64 @@ pub use transfer_plan::{fetch_plan, TransferPlan};
 
 pub fn status_at(data: &Path, models: &Path, c: &Component) -> ComponentStatus {
     let system = if FOUND_IN_SYSTEM_DIR.contains(&c.id) { system_dir() } else { None };
-    installed::status_in(&Roots::new(data, models), c, system.as_deref())
+    let roots = Roots::new(data, models);
+    let mut status = installed::status_in(&roots, c, system.as_deref());
+    if c.delivery == Delivery::Download && status.detail.as_deref() != Some("PATH") {
+        for f in c.files.iter().filter(|f| f.extract != Extract::None) {
+            if status.missing.iter().any(|path| path == f.dest_rel) {
+                continue;
+            }
+            match installation::receipt(&roots, f) {
+                Ok(Some(record)) if installation::complete_archive(&[c], f, &record) => continue,
+                Err(e) => tracing::warn!("{}: {e}", f.dest_rel),
+                _ => {}
+            }
+            status.installed = false;
+            status.missing.push(f.dest_rel.to_owned());
+            status.bytes_on_disk = status.bytes_on_disk.saturating_sub(f.size);
+            match installation::pending_file_space(&roots, f, false, &mut storage::Budget::default()) {
+                Ok((resumed, needed)) => {
+                    status.bytes_on_disk = status.bytes_on_disk.saturating_add(resumed);
+                    status.space_needed = status.space_needed.saturating_add(needed);
+                }
+                Err(e) => {
+                    tracing::warn!("{}: {e}", f.dest_rel);
+                    status.space_needed = u64::MAX;
+                }
+            }
+        }
+    }
+    status
+}
+
+/// CUDA wheels share a directory. The _cublas wheel owns both cublas and cublasLt.
+pub fn archive_marker_owner(c: &Component, marker: &Marker) -> Option<&'static str> {
+    if c.files.iter().any(|f| f.extract == Extract::None && f.dest_rel == marker.rel) {
+        return None;
+    }
+    let archives = c.files.iter().filter(|f| f.extract != Extract::None);
+    if archives.clone().count() == 1 {
+        return archives.into_iter().next().map(|f| f.dest_rel);
+    }
+    let path = Path::new(marker.rel);
+    let candidates = archives.filter(|f| {
+        let dir = Path::new(f.dest_rel).parent();
+        if f.extract == Extract::Tree {
+            dir.is_some_and(|d| path.starts_with(d))
+        } else {
+            dir == path.parent()
+        }
+    });
+    if candidates.clone().count() == 1 {
+        return candidates.into_iter().next().map(|f| f.dest_rel);
+    }
+    let name = path.file_name()?.to_str()?.trim_start_matches("lib");
+    let mut owners = candidates.filter(|f| {
+        let stem = leaf_of(f.dest_rel).trim_start_matches('_').split('.').next().unwrap_or("");
+        !stem.is_empty() && name.starts_with(stem)
+    });
+    let owner = owners.next()?;
+    owners.next().is_none().then_some(owner.dest_rel)
 }
 use installed::storage::{self, Roots};
 #[cfg(test)]

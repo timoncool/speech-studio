@@ -136,7 +136,7 @@ pub(super) fn check_space_in(roots: &Roots, all: &[Component], ids: &[String]) -
     check_pins(roots, &selected, &files.iter().map(|p| p.f).collect::<Vec<_>>())
 }
 
-fn complete_archive(selected: &[&Component], file: &FileSpec, record: &Receipt) -> bool {
+pub(super) fn complete_archive(selected: &[&Component], file: &FileSpec, record: &Receipt) -> bool {
     let has_member = |path: &str, expect: u64| record.record.files.iter().any(|member|
         member.path == path && (expect == 0 || member.size == expect));
     if file.extract == Extract::Pick {
@@ -147,12 +147,52 @@ fn complete_archive(selected: &[&Component], file: &FileSpec, record: &Receipt) 
         }
     }
     selected.iter().filter(|c| c.files.iter().any(|f| f.dest_rel == file.dest_rel)).all(|c| {
-        c.files.iter().filter(|pin| pin.extract != Extract::None).count() != 1 ||
-            c.markers.iter().all(|marker| {
-                c.files.iter().any(|pin| pin.extract == Extract::None && pin.dest_rel == marker.rel)
-                    || has_member(marker.rel, marker.expect)
-            })
+        c.markers.iter().all(|marker| {
+            archive_marker_owner(c, marker) != Some(file.dest_rel) || has_member(marker.rel, marker.expect)
+        })
     })
+}
+
+pub(super) fn intact(
+    roots: &Roots, selected: &[&Component], addresses: &[(&str, &str)], cancel: &dyn Fn() -> bool,
+) -> Result<bool, DlError> {
+    let mut names = Names::default();
+    let (files, markers) = plan(roots, selected, addresses, &mut names)?;
+    let mut members = HashMap::new();
+    for p in files {
+        checkpoint(cancel)?;
+        let f = p.f;
+        if f.extract == Extract::None {
+            let path = roots.checked(f.dest_rel)?;
+            if !regular_below(&roots.base(f.dest_rel), &path)?.is_some_and(|m| m.len() == f.size)
+                || executable_copy_needed(&path, f.dest_rel)?
+                || digest(&path, cancel)? != f.sha256
+                || (is_program(f) && !receipt(roots, f)?.is_some_and(|r| program_receipt(f, &r))) {
+                return Ok(false);
+            }
+            members.insert(f.dest_rel.to_owned(), f.size);
+        } else {
+            let Some(record) = receipt(roots, f)? else { return Ok(false) };
+            if !complete_archive(selected, f, &record) || !valid_archive(roots, f, &record, Some(cancel))? {
+                return Ok(false);
+            }
+            for member in record.record.files {
+                let path = roots.checked(&member.path)?;
+                names.reserve(&path, false).map_err(invalid)?;
+                if executable_copy_needed(&path, &member.path)? {
+                    return Ok(false);
+                }
+                members.insert(member.path, member.size);
+            }
+        }
+    }
+    checkpoint(cancel)?;
+    for marker in markers {
+        if !members.contains_key(marker.rel) || !file_ok(&roots.checked(marker.rel)?, marker.expect) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub(super) fn check_pins(roots: &Roots, selected: &[&Component], pins: &[&FileSpec]) -> Result<(), DlError> {
@@ -742,7 +782,7 @@ impl Installation<'_> {
         Ok(())
     }
 
-    fn verify(&self, files: &[Planned], markers: &[Marker]) -> Result<(), DlError> {
+    fn verify(&self, selected: &[&Component], files: &[Planned], markers: &[Marker]) -> Result<(), DlError> {
         let roots = self.roots;
         let mut members = HashMap::new();
         for p in files {
@@ -756,7 +796,7 @@ impl Installation<'_> {
                 members.insert(f.dest_rel.to_string(), f.size);
             } else {
                 let r = receipt(roots, f)?.ok_or_else(|| invalid(format!("missing receipt: {}", f.dest_rel)))?;
-                if !valid_archive(roots, f, &r, Some(self.cancel))? {
+                if !valid_archive(roots, f, &r, Some(self.cancel))? || !complete_archive(selected, f, &r) {
                     return Err(invalid(format!("invalid archive installation: {}", f.dest_rel)));
                 }
                 members.extend(r.record.files.into_iter().map(|x| (x.path, x.size)));
@@ -960,7 +1000,7 @@ pub(super) fn execute<'a, T, G>(
                 return Err(io::Error::other("active selection changed"));
             }
         }
-        install.verify(&files, &markers).and_then(|_| verify()).map_err(|e| {
+        install.verify(&selected, &files, &markers).and_then(|_| verify()).map_err(|e| {
             let kind = if e.code == CANCELLED { ErrorKind::Interrupted } else { ErrorKind::InvalidData };
             io::Error::new(kind, e.detail)
         })

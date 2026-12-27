@@ -24,6 +24,8 @@ pub enum State {
 pub struct Plan {
     pub key: String,
     pub backend: Option<&'static str>,
+    #[serde(skip)]
+    pub(crate) build: Option<Build>,
     pub state: State,
     pub reason: Option<&'static str>,
     pub parts: Vec<Part>,
@@ -41,6 +43,8 @@ pub struct Part {
     pub bytes: u64,
     pub missing: bool,
     pub external: bool,
+    #[serde(skip)]
+    pub(super) pin: Option<(&'static str, Extract)>,
 }
 
 struct Snapshot<'a> {
@@ -110,6 +114,7 @@ impl Plan {
                 bytes: file.size,
                 missing,
                 external: false,
+                pin: Some((file.sha256, file.extract)),
             });
         }
         if !found {
@@ -123,20 +128,9 @@ impl Plan {
 }
 
 fn archive_marker_missing(component: &Component, status: &ComponentStatus, file: &FileSpec) -> bool {
-    let archive = Path::new(file.dest_rel);
-    let single = component.files.iter().filter(|f| f.extract != Extract::None).count() == 1;
     component.markers.iter().any(|marker| {
-        if !status.missing.iter().any(|path| path == marker.rel) || component.files.iter().any(|f| f.dest_rel == marker.rel) {
-            return false;
-        }
-        if single {
-            return true;
-        }
-        // CUDA runtime wheels share a directory; _cublas owns both (lib)cublas and (lib)cublasLt.
-        let path = Path::new(marker.rel);
-        let Some(stem) = archive.file_stem().and_then(|s| s.to_str()) else { return false };
-        let Some(name) = path.file_name().and_then(|s| s.to_str()) else { return false };
-        path.parent() == archive.parent() && name.trim_start_matches("lib").starts_with(stem.trim_start_matches('_'))
+        status.missing.iter().any(|path| path == marker.rel)
+            && speech_setup::archive_marker_owner(component, marker) == Some(file.dest_rel)
     })
 }
 
@@ -151,7 +145,7 @@ pub(super) fn requested(data: &Path, models: &Path, manifest: &[Component], keys
 }
 
 fn resolve(repo_root: &Path, models_root: &Path, snapshot: Snapshot<'_>) -> Vec<Plan> {
-    let device = qwen::build(models_root).map(|build| (build, acpp::component(build)));
+    let device = qwen::resolve_build(models_root).map(|build| (build, acpp::component(build)));
     let external = device.as_ref().ok().and_then(|&(build, _)| {
         std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").map(|_| acpp::exe(repo_root, build))
     });
@@ -170,6 +164,7 @@ fn plans_for(snapshot: Snapshot<'_>, device: Result<(Build, &'static str), Strin
     let new_plan = |key, native: bool| {
         let mut plan = Plan {
             key, backend, state: State::Ready, reason: None, parts: Vec::new(), download_bytes: 0,
+            build: device.as_ref().ok().map(|(build, _)| *build),
             external_server: None,
         };
         let Ok((build, server)) = device else {
@@ -190,6 +185,7 @@ fn plans_for(snapshot: Snapshot<'_>, device: Result<(Build, &'static str), Strin
                 bytes: 0,
                 missing: external_missing,
                 external: true,
+                pin: None,
             });
             if external_missing {
                 plan.block("external_server_missing");

@@ -12,8 +12,8 @@ pub(crate) enum Readiness<'a> {
 
 fn same_target(old: &Plan, new: &Plan) -> bool {
     old.key == new.key && old.backend == new.backend && old.external_server == new.external_server
-        && old.parts.iter().map(|p| (p.component_id, p.dest_rel, p.bytes))
-            .eq(new.parts.iter().map(|p| (p.component_id, p.dest_rel, p.bytes)))
+        && old.parts.iter().map(|p| (p.component_id, p.dest_rel, p.bytes, p.pin))
+            .eq(new.parts.iter().map(|p| (p.component_id, p.dest_rel, p.bytes, p.pin)))
 }
 
 pub(in crate::app) struct Prepared {
@@ -124,6 +124,16 @@ impl Prepared {
         Ok(())
     }
 
+    pub(super) fn ensure_modes(&self, cancel: &dyn Fn() -> bool, progress: &ProgressCb) -> Result<(), DlError> {
+        if self.modes.iter().all(|p| p.state == State::Ready) && self.transfer.intact(cancel)? {
+            let _guard = models::selection_writes();
+            self.selection()?;
+            return self.verify();
+        }
+        progress(json!({ "stage": "download", "msg": t!("setup-fetching-missing") }));
+        self.run(cancel, progress).map(|_| ())
+    }
+
     pub(in crate::app) fn run(&self, cancel: &dyn Fn() -> bool, progress: &ProgressCb) -> Result<Value, DlError> {
         self.run_with(cancel, progress, || Ok(()))
     }
@@ -204,12 +214,9 @@ pub(crate) fn ensure_requirements(data: &Path, models: &Path, keys: &[String], p
     let _permit = crate::model_storage::writer(data).map_err(|e| e.detail)?;
     let prepared = Prepared::requirements(data, models, keys).map_err(|e| e.detail)?;
     check_selection(models, keys)?;
-    if prepared.modes.iter().any(|p| p.state != State::Ready) {
-        progress(json!({ "stage": "download", "msg": t!("setup-fetching-missing") }));
-    }
     let ctl = jobs::current();
     let cancel = || ctl.as_ref().is_some_and(|c| c.is_cancelled());
-    prepared.run(&cancel, progress).map_err(|e| {
+    prepared.ensure_modes(&cancel, progress).map_err(|e| {
         if e.code == setup::CANCELLED { jobs::CANCELLED.to_owned() } else { e.detail }
     })?;
     jobs::check_cancelled()?;

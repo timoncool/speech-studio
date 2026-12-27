@@ -189,6 +189,11 @@ fn ready_replacement_cannot_change_the_prepared_backend_server_or_address() {
     assert_eq!(vulkan[4].state, State::Ready);
     assert!(check_plans(&vulkan[4..5], Readiness::Prepared(&cpu)).is_err());
     let mut other = cpu[4].clone();
+    let codec = other.parts.iter_mut().find(|p| p.role == "codec").unwrap();
+    codec.pin = Some(("same-size-replacement", Extract::None));
+    assert!(!serde_json::to_string(&other).unwrap().contains("same-size-replacement"));
+    assert!(check_plans(&[other], Readiness::Prepared(&cpu)).is_err());
+    let mut other = cpu[4].clone();
     other.parts[0].dest_rel = Some("tools/other/_server.zip");
     assert!(check_plans(&[other], Readiness::Prepared(&cpu)).is_err());
     let tmp = tempfile::tempdir().unwrap();

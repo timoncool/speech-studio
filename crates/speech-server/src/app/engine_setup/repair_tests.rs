@@ -97,8 +97,22 @@ fn all_modes_repair_one_codec_from_the_captured_pins() {
     plan.transfer.check_space().unwrap();
     plan.run(&|| false, &|_| {}).unwrap();
     assert!(snapshot().iter().all(|p| p.state == requirements::State::Ready));
+    {
+        let _writer = speech_setup::try_claim_storage(data, &models).unwrap();
+        for key in ["qwen-base:Q8_0", "qwen-design:Q8_0", "supertonic"] {
+            let ready = repair::Prepared::from_modes(data, &models, all.clone(), &[key.into()]).unwrap();
+            ready.ensure_modes(&|| false, &|_| panic!("unexpected transfer")).unwrap();
+            assert_eq!(ready.ensure_modes(&|| true, &|_| {}).unwrap_err().code, setup::CANCELLED);
+        }
+    }
     repair::Prepared::from_modes(data, &models, all.clone(), &keys).unwrap().run(&|| false, &|_| {}).unwrap();
     assert_eq!(fs::read_to_string(&active).unwrap(), original);
+    let intact = repair::Prepared::from_modes(data, &models, all.clone(), &["qwen-base:Q8_0".into()]).unwrap();
+    fs::write(data.join(CODEC), b"bad").unwrap();
+    assert!(!intact.transfer.intact(&|| false).unwrap());
+    fs::write(data.join(format!("{CODEC}.part")), b"abc").unwrap();
+    intact.ensure_modes(&|| false, &|_| {}).unwrap();
+    assert_eq!(fs::read(data.join(CODEC)).unwrap(), b"abc");
     let stress = rows[1].parts.iter().find(|p| p.role == "stress").unwrap().dest_rel.unwrap();
     fs::remove_file(data.join(stress)).unwrap();
     fs::remove_file(data.join(member)).unwrap();
