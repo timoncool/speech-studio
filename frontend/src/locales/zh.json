@@ -730,6 +730,7 @@
     },
     "busy": "项目忙碌中：正在进行{{kind}}",
     "waitingFor": "正在等待此项目的{{kind}}完成",
+    "cancelFailed": "无法取消任务 {{id}}：{{error}}",
     "cancelledKind": "{{kind}}：已取消"
   },
   "url": {

@@ -128,7 +128,7 @@ it("cancels a job admitted after its source session was replaced", async () => {
   let admit!: (value: { job_id: string }) => void;
   vi.spyOn(api, "voiceTransfer").mockImplementation(() => new Promise(resolve => { admit = resolve; }));
   const cancel = vi.spyOn(api, "cancelJob").mockResolvedValue(undefined as never);
-  const watch = vi.spyOn(api, "watchJob").mockResolvedValue({ id: "old" });
+  const watch = vi.spyOn(api, "watchJob").mockRejectedValue(new JobCancelledError());
   const other = { ...source, audio_revision: "v3" };
   const m = await mount();
   try {
@@ -136,7 +136,7 @@ it("cancels a job admitted after its source session was replaced", async () => {
     await m.render(other);
     await act_(() => admit({ job_id: "old-job" }));
     expect(cancel).toHaveBeenCalledWith("old-job");
-    expect(watch).not.toHaveBeenCalled();
+    expect(watch).toHaveBeenCalledWith("old-job", expect.any(Function));
     expect(m.node.querySelector("audio")).toBeNull();
   } finally {
     await m.close();
@@ -169,6 +169,58 @@ it.each(["cancel", "success", "failure", "newer"] as const)("settles abandoned a
   } finally {
     await m.close();
     dropTransferDraft(transferKey(other));
+    useStore.getState().setProgress("", "", null);
+  }
+});
+
+it("journals late-admission cancellation failure and watches the abandoned job", async () => {
+  let admit!: (value: { job_id: string }) => void;
+  let fail!: (error: Error) => void;
+  vi.spyOn(api, "voiceTransfer").mockImplementation(() => new Promise(resolve => { admit = resolve; }));
+  vi.spyOn(api, "cancelJob").mockRejectedValue(new Error("offline"));
+  const watch = vi.spyOn(api, "watchJob").mockImplementation(() => new Promise((_, reject) => { fail = reject; }));
+  const activity = vi.spyOn(useStore.getState(), "pushActivity");
+  const other = { ...source, audio_revision: "v5" };
+  const m = await mount();
+  try {
+    useStore.getState().setProgress("working", "new", 5, "new-job");
+    await act_(() => [...m.node.querySelectorAll("button")].find(b => b.textContent === "voices.transferGenerate")!.click());
+    await m.render(other);
+    await act_(() => admit({ job_id: "late-job" }));
+    expect(watch).toHaveBeenCalledWith("late-job", expect.any(Function));
+    expect(activity).toHaveBeenCalledWith(expect.stringContaining("late-job"), "error");
+    await act_(() => fail(new Error("stream lost")));
+    expect(activity).toHaveBeenCalledWith("bridge.jobFailed", "error");
+    expect(useStore.getState().progress.jobId).toBe("new-job");
+    expect(m.node.querySelector('[role="alert"]')).toBeNull();
+  } finally {
+    await m.close();
+    dropTransferDraft(transferKey(other));
+    useStore.getState().setProgress("", "", null);
+  }
+});
+
+it("reacquires shared progress when an active queued transfer starts running", async () => {
+  let receive!: (event: import("../src/lib/api").JobEvent) => void;
+  let finish!: (value: unknown) => void;
+  vi.spyOn(api, "voiceTransfer").mockResolvedValue({ job_id: "transfer-job" });
+  vi.spyOn(api, "watchJob").mockImplementation((_, callback) => new Promise(resolve => {
+    receive = callback;
+    finish = resolve;
+  }));
+  const m = await mount();
+  try {
+    useStore.getState().setProgress("transcript", "old", 6, "old-job");
+    await act_(() => [...m.node.querySelectorAll("button")].find(b => b.textContent === "voices.transferGenerate")!.click());
+    expect(useStore.getState().progress.jobId).toBe("old-job");
+    await act_(() => receive({ type: "queued" }));
+    expect(useStore.getState().progress.jobId).toBe("old-job");
+    await act_(() => receive({ type: "running", stage: "voice_transfer" }));
+    expect(useStore.getState().progress.jobId).toBe("transfer-job");
+    await act_(() => finish({ id: "preview" }));
+    expect(useStore.getState().progress.stage).toBe("done");
+  } finally {
+    await m.close();
     useStore.getState().setProgress("", "", null);
   }
 });

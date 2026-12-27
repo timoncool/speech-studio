@@ -423,3 +423,17 @@ fn cjk_reference_survives_high_rate_output_resampling() {
         }
     }
 }
+
+#[test]
+fn cjk_narrow_88200_reference_preserves_its_transcript() {
+    let (dir, _) = voice(34.0, 88_200, 1);
+    let words = [
+        Word { word: "\u{524d}。".into(), start: 0.0, end: 20.1992 },
+        Word { word: "\u{4e2d}。".into(), start: 20.1999, end: 29.0 },
+        Word { word: "\u{5f8c}。".into(), start: 29.0007, end: 33.5 },
+    ];
+    library::write_words(dir.path(), NAME, &words).unwrap();
+    library::write_transcript(dir.path(), NAME, "\u{524d}。\u{4e2d}。\u{5f8c}。").unwrap();
+    let (_, text) = prepare_reference(dir.path(), NAME, 12.0, 1).unwrap();
+    assert_eq!(text.as_deref(), Some(words[1].word.as_str()));
+}

@@ -5,6 +5,7 @@ import samples from "../../data/voiceTransferSamples.json";
 import { named } from "../../lib/a11y";
 import { api, ApiError, JobCancelledError, type VoiceEntry } from "../../lib/api";
 import { useEscapeLayer } from "../../lib/escape";
+import i18n from "../../lib/i18n";
 import { openSettings } from "../../lib/settingsNav";
 import { playSfx } from "../../lib/sfx";
 import { useStore } from "../../store";
@@ -33,6 +34,12 @@ export default function VoiceTransfer(props: Props) {
   return <TransferDialog sessionKey={sessionKey}><TransferSession key={sessionKey} {...props} /></TransferDialog>;
 }
 
+function cancelAbandonedJob(id: string) {
+  void api.cancelJob(id).catch((e: unknown) => {
+    useStore.getState().pushActivity(i18n.t("jobs.cancelFailed", { id, error: errorText(e) }), "error");
+  });
+}
+
 function TransferSession({ source, onClose, onKept }: Props) {
   const { t, i18n } = useTranslation();
   const label = voiceLabel(source);
@@ -53,9 +60,6 @@ function TransferSession({ source, onClose, onKept }: Props) {
   const [error, setError] = useState<{ detail: string; missingModel?: boolean } | null>(null);
   const active = useRef(true);
   const ownedJob = useRef<string | null>(null);
-  const cancelAbandonedJob = (id: string) => {
-    void api.cancelJob(id).catch((e: unknown) => console.warn("[voice transfer] cancellation failed:", errorText(e)));
-  };
   useLayoutEffect(() => {
     active.current = true;
     return () => {
@@ -83,40 +87,43 @@ function TransferSession({ source, onClose, onKept }: Props) {
     const kind = "voice_transfer";
     const jobLabel = t("jobs.kind.voice_transfer");
     let admitted: string | null = null;
-    const updateOwnedProgress = (stage: string, msg: string, pct: number | null = null) => {
+    const publishProgress = (stage: string, msg: string, pct: number | null = null, running = false) => {
       const store = useStore.getState();
-      if (admitted && store.progress.jobId === admitted) store.setProgress(stage, msg, pct, admitted);
+      const current = store.progress;
+      if (admitted && (current.jobId === admitted || !current.stage || current.stage === "done" ||
+        current.stage === "error" || (active.current && running))) store.setProgress(stage, msg, pct, admitted);
+    };
+    const finishProgress = (stage: "done" | "error", msg: string) => {
+      const store = useStore.getState();
+      if (admitted && store.progress.jobId === admitted) store.setProgress(stage, msg, null, admitted);
+      else if (admitted || !active.current || stage === "error") store.pushActivity(msg, stage);
     };
     try {
       const { job_id } = await api.voiceTransfer(source.name, lang, text.trim());
-      if (!active.current) {
-        cancelAbandonedJob(job_id);
-        return;
-      }
       admitted = job_id;
       ownedJob.current = job_id;
-      setJobId(job_id);
-      useStore.getState().setProgress(kind, "", null, job_id);
+      publishProgress(kind, "");
+      if (active.current) setJobId(job_id);
+      else cancelAbandonedJob(job_id);
       const result = (await api.watchJob(job_id, (event) => {
-        if (!active.current) return;
         if (event.type === "progress" || event.type === "running" || event.type === "queued") {
-          updateOwnedProgress(event.stage || kind, event.msg || "", event.pct ?? null);
-          if (event.msg) setStatus(event.msg);
+          publishProgress(event.stage || kind, event.msg || "", event.pct ?? null, event.type !== "queued");
+          if (active.current && event.msg) setStatus(event.msg);
         }
       })) as { id: string };
-      updateOwnedProgress("done", t("bridge.jobDone", { kind: jobLabel }));
+      finishProgress("done", t("bridge.jobDone", { kind: jobLabel }));
       if (!active.current) return;
       playSfx("success");
       setPreview(result.id);
     } catch (e) {
       if (e instanceof JobCancelledError) {
         const cancelled = t("jobs.cancelledKind", { kind: jobLabel });
-        updateOwnedProgress("done", cancelled);
+        finishProgress("done", cancelled);
         if (!active.current) return;
         setStatus(cancelled);
       } else {
         const detail = e instanceof Error ? e.message : String(e);
-        updateOwnedProgress("error", t("bridge.jobFailed", { kind: jobLabel, error: detail }));
+        finishProgress("error", t("bridge.jobFailed", { kind: jobLabel, error: detail }));
         if (!active.current) return;
         playSfx("error");
         setStatus("");
