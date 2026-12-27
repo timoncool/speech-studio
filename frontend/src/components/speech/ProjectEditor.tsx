@@ -151,6 +151,7 @@ function useEditorModel(pid: string, onBack: () => void) {
   const session = useMemo(() => new PlaybackSession(audio, pid), [pid]);
   type BookChoice = { session: PlaybackSession; file: File };
   type CompletedBook = { choice: BookChoice; preview: BookPreview };
+  type Departure = { completed?: CompletedBook };
   type Selection = {
     latest: BookChoice;
     retiring: boolean;
@@ -164,7 +165,7 @@ function useEditorModel(pid: string, onBack: () => void) {
   const releaseSubmission = useRef<(() => void) | null>(null);
   const pendingBook = useRef<Selection | null>(null);
   const preparingSession = useRef<PlaybackSession | null>(null);
-  const departure = useRef<{ completed?: CompletedBook } | null>(null);
+  const departure = useRef<Departure | null>(null);
   const leavingSession = useRef<PlaybackSession | null>(null);
   const [handoff, setHandoff] = useState<BookChoice | null>(null);
   const publication = useRef<{ attempt: symbol; preview: string | null; phase: "applying" | "uncertain" | "saved"; duringSave?: number } | null>(null);
@@ -229,7 +230,7 @@ function useEditorModel(pid: string, onBack: () => void) {
       // A file selection supersedes Back. If Back wins again, give it its
       // own flush once the previous invocation releases the transition key.
       while (session.active && departure.current) {
-        const leaving = departure.current;
+        const leaving: Departure = departure.current;
         await afterSave("back", () => {
           if (!session.active || departure.current !== leaving) return;
           closeBook();
