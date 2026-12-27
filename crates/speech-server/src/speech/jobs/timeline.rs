@@ -33,6 +33,10 @@ pub(crate) struct Placer<'a> {
     prev: Option<(&'a str, Option<usize>, Option<i64>)>,
 }
 
+fn sample_at(seconds: f64, rate: u32) -> usize {
+    (seconds * rate as f64).round() as usize
+}
+
 impl<'a> Placer<'a> {
     pub fn new(project: &'a SpeechProject, sr: u32) -> Self {
         let chapter_of = project.chapters.iter().enumerate().flat_map(|(ci, c)| c.blocks.iter().map(move |b| (b.id.as_str(), ci))).collect();
@@ -49,7 +53,7 @@ impl<'a> Placer<'a> {
             self.cursor = (self.cursor + self.sr as i64 * ms / 1000).max(0);
         }
         let at = match (s.timeline, b.start) {
-            (true, Some(start)) => ((start - lead).max(0.0) * self.sr as f64) as usize,
+            (true, Some(start)) => sample_at(start, self.sr).saturating_sub(sample_at(lead, self.sr)),
             _ => self.cursor as usize,
         };
         self.cursor = self.cursor.max((at + len) as i64);
@@ -82,7 +86,10 @@ fn lines_csv(rows: &[(&(f64, f64, String, String), &(f64, Value))], chapters: &[
     let fail = |e: csv::Error| e.to_string();
     out.write_record(["n", "start", "end", "chapter", "speaker", "text", "take", "engine", "voice", "block"]).map_err(fail)?;
     for (k, ((start, end, speaker, text), (_, made))) in rows.iter().enumerate() {
-        let chapter = chapters.iter().rev().find(|c| c.0 <= *start + 1e-6).map(|c| c.2.as_str()).unwrap_or_default();
+        // Simultaneous cues in a joined timeline may have different source chapters.
+        let chapter = made["chapter_title"].as_str().or_else(|| {
+            chapters.iter().rev().find(|c| c.0 <= *start + 1e-6).map(|c| c.2.as_str())
+        }).unwrap_or_default();
         let field = |key: &str| made[key].as_str().map(str::to_string).or_else(|| made[key].as_u64().map(|n| n.to_string())).unwrap_or_default();
         out.write_record([(k + 1).to_string(), clock(start - from), clock(end - from), chapter.to_string(), speaker.clone(), text.clone(), field("take"), field("engine"), field("voice"), field("block")]).map_err(fail)?;
     }
@@ -201,15 +208,18 @@ fn pause_preserving_take_secs(path: &Path) -> Result<f64, String> {
 }
 
 fn timeline_with<'a>(project: &'a SpeechProject, blocks: impl Iterator<Item = &'a Block>, measured: Option<&BTreeMap<String, f64>>) -> Vec<Value> {
-    const RATE: u32 = 1000;
-    let mut placer = Placer::new(project, RATE);
-    let mut furthest: Option<(&str, f64)> = None;
+    // Two distinct export frames can have the same millisecond label.
+    let display = |frame: usize| (frame as f64 * 1000.0 / SR as f64).round() / 1000.0;
+    let mut placer = Placer::new(project, SR);
+    let mut furthest: Option<(&str, usize)> = None;
+    let mut before_previous = None;
+    let mut previous_interval = None;
     let mut rows: Vec<Value> = Vec::new();
     for b in blocks {
         let take = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n));
         let lang = match project.lang_of(b) { "auto" => if crate::engines::stress::is_russian(&b.text, "auto") { "ru" } else { "en" }, own => own };
         let secs = take.map(|t| match t.cut {
-            Some([a, z]) => z - a,
+            Some([a, z]) => export_sample(z).saturating_sub(export_sample(a)) as f64 / SR as f64,
             None if project.settings.tidy_pauses => t.tidy_pauses.unwrap_or_else(|| {
                 // An old take stored only the plain tidy length, which shortens a pause over 1.2 s to 0.6 s while the
                 // export with written pauses keeps it as recorded: put back only what the text asked for beyond that.
@@ -249,26 +259,29 @@ fn timeline_with<'a>(project: &'a SpeechProject, blocks: impl Iterator<Item = &'
             }),
             None => t.duration,
         }).unwrap_or_else(|| dub_core::fit::estimate(&crate::speech::text::visible(&b.text), dub_core::fit::table_cps(lang)));
-        let start = placer.place(b, take.map(|t| t.fit_lead).unwrap_or(0.0), (secs * RATE as f64) as usize) as f64 / RATE as f64;
-        let end = start + secs;
-        let overlap = furthest.filter(|(_, prev_end)| *prev_end > start + 1e-3).map(|(id, prev_end)| json!({ "with": id, "secs": round3(prev_end - start) }));
-        if let (true, Some(last)) = (b.cut_previous && overlap.is_some(), rows.last_mut()) {
-            last["end"] = json!(round3(start));
+        let length = export_sample(secs);
+        let start = placer.place(b, take.map(|t| t.fit_lead).unwrap_or(0.0), length);
+        let end = start + length;
+        let overlap = furthest.filter(|(_, prev_end)| *prev_end > start + SR as usize / 1000)
+            .map(|(id, prev_end)| json!({ "with": id, "secs": display(prev_end - start) }));
+        // cut_tail leaves simultaneous and earlier interruptions untouched.
+        let cuts = b.cut_previous && previous_interval.is_some_and(|(a, z)| a < start && start < z);
+        if let (true, Some(last)) = (cuts, rows.last_mut()) {
+            last["end"] = json!(display(start));
+            furthest = before_previous;
         }
+        previous_interval = Some((start, end));
+        before_previous = furthest;
         let prev = rows.last().and_then(|r| r["block"].as_str().map(str::to_string));
         rows.push(json!({
-            "block": b.id, "speaker": b.speaker, "start": round3(start), "end": round3(end), "voiced": take.is_some(), "overlap": overlap, "cut_previous": b.cut_previous,
+            "block": b.id, "speaker": b.speaker, "start": display(start), "end": display(end), "voiced": take.is_some(), "overlap": overlap, "cut_previous": b.cut_previous,
             "prev": prev, "take": take.map(|t| t.file.clone()), "take_secs": take.map(|t| t.duration), "cut": take.and_then(|t| t.cut), "mix": b.mix,
         }));
-        if b.cut_previous || furthest.is_none_or(|(_, e)| end >= e) {
+        if furthest.is_none_or(|(_, e)| end >= e) {
             furthest = Some((b.id.as_str(), end));
         }
     }
     rows
-}
-
-fn round3(v: f64) -> f64 {
-    (v * 1000.0).round() / 1000.0
 }
 
 /// Что мешает экспорту: блоки без звука, устаревшие, упавшие, со стёртым или изменённым после записи файлом дубля, не
@@ -281,33 +294,104 @@ pub fn export_check(p: &SpeechPaths, pid: &str, project: &SpeechProject) -> Vec<
 }
 
 pub(super) fn export_selection<'a>(p: &SpeechPaths, pid: &str, project: &'a SpeechProject, chapter: Option<&str>) -> Result<(Vec<&'a Block>, Vec<Value>), String> {
+    select_export(p, pid, project, chapter, None).map_err(ExportSelectionError::detail)
+}
+
+enum ExportSelectionError {
+    Dictionary(String),
+    Other(String),
+}
+
+impl From<String> for ExportSelectionError {
+    fn from(detail: String) -> Self {
+        Self::Other(detail)
+    }
+}
+
+impl ExportSelectionError {
+    fn detail(self) -> String {
+        match self {
+            Self::Dictionary(detail) | Self::Other(detail) => detail,
+        }
+    }
+}
+
+pub(super) fn export_check_problems(
+    p: &SpeechPaths, pid: &str, project: &SpeechProject, chapter: Option<&str>,
+) -> Result<Vec<Value>, String> {
+    // Only the whole-book check accepts a problem without a block identity.
+    match select_export(p, pid, project, chapter, None) {
+        Ok((_, problems)) => Ok(problems),
+        Err(ExportSelectionError::Dictionary(detail)) if chapter.is_none() => {
+            Ok(vec![json!({ "state": "dictionary_error", "detail": detail })])
+        }
+        Err(error) => Err(error.detail()),
+    }
+}
+
+fn select_export<'a>(
+    p: &SpeechPaths, pid: &str, project: &'a SpeechProject, chapter: Option<&str>, snapshot: Option<&Path>,
+) -> Result<(Vec<&'a Block>, Vec<Value>), ExportSelectionError> {
+    if chapter.is_some_and(|id| id.trim().is_empty() || project.chapters.iter().filter(|c| c.id == id).count() != 1) {
+        return Err(t!("speech-export-empty").into());
+    }
     let mut blocks: Vec<_> = project.chapters.iter()
         .filter(|c| chapter.is_none_or(|id| c.id == id))
         .flat_map(|c| &c.blocks)
         .collect();
     let ids: Vec<_> = blocks.iter().map(|b| b.id.clone()).collect();
-    let silent = silent_ids(p, project, &ids)?;
+    let silent = silent_ids(p, project, &ids).map_err(ExportSelectionError::Dictionary)?;
     blocks.retain(|b| !silent.contains(&b.id));
-    let keys = selected_keys(p, project, &blocks.iter().map(|b| b.id.as_str()).collect())?;
-    let problems = blocks.iter()
-        .filter_map(|b| {
-            match sp::status_for(project, b, &keys[&b.id]) {
-                "skipped" => None,
-                "ready" => {
-                    let take = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n));
-                    let size = take.and_then(|t| std::fs::metadata(takes_dir(p, pid).join(&t.file)).ok()).filter(|m| m.is_file()).map(|m| m.len());
-                    let state = match (take, size) {
-                        (_, None) => "missing",
-                        (Some(t), Some(len)) if t.bytes > 0 && t.bytes != len => "modified",
-                        (Some(t), _) if t.fit_over => "duration",
-                        _ => return None,
-                    };
-                    Some(json!({ "block": b.id, "state": state }))
+    let keys = selected_keys(p, project, &blocks.iter().map(|b| b.id.as_str()).collect())
+        .map_err(ExportSelectionError::Dictionary)?;
+    if chapter.is_some() && blocks.is_empty() {
+        return Err(t!("speech-export-empty").into());
+    }
+    let mut problems = Vec::new();
+    for b in &blocks {
+        let state = match sp::status_for(project, b, &keys[&b.id]) {
+            "skipped" => continue,
+            "ready" => {
+                let take = selected_take(b)?;
+                let src = takes_dir(p, pid).join(&take.file);
+                if snapshot.is_some() {
+                    crate::jobs::check_cancelled()?;
                 }
-                state => Some(json!({ "block": b.id, "state": state })),
+                // Metadata alone does not establish read access. Check the opened
+                // take in both paths, without opening special files such as FIFOs.
+                let opened = src.metadata().and_then(|metadata| {
+                    if !metadata.is_file() {
+                        return Err(std::io::ErrorKind::InvalidInput.into());
+                    }
+                    std::fs::File::open(&src)
+                });
+                let size = match opened {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                    Err(e) => Err(e),
+                    Ok(mut input) => {
+                        if let Some(dir) = snapshot {
+                            // Validate the private copy, not a path the editor can replace between check and decode.
+                            let dest = snapshot_path(dir, b, take);
+                            let mut output = std::fs::File::create_new(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+                            std::io::copy(&mut input, &mut output).map(Some)
+                        } else {
+                            std::io::Read::read(&mut input, &mut [0; 1])
+                                .and_then(|_| input.metadata()).map(|m| Some(m.len()))
+                        }
+                    }
+                };
+                match size {
+                    Err(e) => return Err(format!("{}: {e}", src.display()).into()),
+                    Ok(None) => "missing",
+                    Ok(Some(len)) if take.bytes > 0 && take.bytes != len => "modified",
+                    Ok(Some(_)) if take.fit_over => "duration",
+                    _ => continue,
+                }
             }
-        })
-        .collect();
+            state => state,
+        };
+        problems.push(json!({ "block": b.id, "state": state }));
+    }
     Ok((blocks, problems))
 }
 
@@ -385,6 +469,82 @@ fn voiced<'a>(b: &'a sp::Block, state: &str, key: &str) -> Option<&'a sp::Take> 
         "ready" => Some(take),
         "failed" if take.key == key && take.qc.is_some() => Some(take),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod timeline {
+    use super::*;
+
+    #[test]
+    fn interrupts_on_distinct_export_frames_even_with_identical_display_times() {
+        let mut project = sp::from_lines("Book", "First.\nSecond.", "N");
+        project.settings.timeline = true;
+        project.settings.tidy_pauses = false;
+        for block in &mut project.chapters[0].blocks {
+            block.active = Some(1);
+            block.takes.push(Take { n: 1, duration: 1.0, ..Default::default() });
+        }
+        project.chapters[0].blocks[1].cut_previous = true;
+        let frame = 1.0 / SR as f64;
+        for (first, next, lead, cut) in [
+            (1.0006, 1.001, 0.0, true),
+            (1.001, 1.0006, 0.0, false),
+            (1.001, 1.001, 0.0, false),
+            (1.001, 1.001 + frame, 0.0, true),
+            (1.001, 1.001 + frame, frame, false),
+            (1.00049, 1.00051, 0.0, false),
+        ] {
+            project.chapters[0].blocks[0].start = Some(first);
+            project.chapters[0].blocks[1].start = Some(next);
+            project.chapters[0].blocks[1].takes[0].fit_lead = lead;
+            let rows = timeline(&project);
+            assert_eq!(rows[0]["start"], 1.001);
+            assert_eq!(rows[1]["start"], 1.001);
+            assert_eq!(rows[0]["end"], if cut { 1.001 } else { 2.001 });
+        }
+    }
+
+    #[test]
+    fn selection_scopes_problems_and_checks_the_approved_take() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths { repo_root: root.path().into(), workspace: root.path().join("ws"),
+            voices_dir: root.path().join("voices"), models_root: root.path().join("models") };
+        let pid = sp::new_id();
+        let mut project = sp::from_marked_text("Book", "# Intro\nMissing.\n# Intro\nReady.\n\nHidden.", "N");
+        let id = project.chapters[1].id.clone();
+        let dir = takes_dir(&p, &pid);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("one.wav"), b"audio").unwrap();
+        project.chapters[1].blocks[1].hidden = true;
+        let b = &mut project.chapters[1].blocks[0];
+        b.active = Some(1);
+        b.review = "approved".into();
+        b.approved_take = Some(1);
+        b.takes.push(Take { n: 1, file: "one.wav".into(), bytes: 5, key: "old".into(), ..Default::default() });
+        b.takes.push(Take { n: 2, file: "two.wav".into(), bytes: 5, key: "old".into(), ..Default::default() });
+        let problems = |book: &SpeechProject| export_selection(&p, &pid, book, Some(&id)).unwrap().1;
+        assert!(problems(&project).is_empty());
+        assert_eq!(export_check(&p, &pid, &project)[0]["state"], "pending");
+        project.chapters[1].blocks[0].active = Some(2);
+        assert_eq!(problems(&project)[0]["state"], "stale");
+        project.chapters[1].blocks[0].active = Some(1);
+        project.chapters[1].blocks[0].takes[0].fit_over = true;
+        let mut opts = ExportOpts { format:"wav".into(), chapter: Some(id.clone()), per_block:false, per_chapter:false,
+            part_minutes:None, stems:false, allow_duration:false, allow_unvoiced:true, quality:Default::default() };
+        assert_eq!(problems(&project)[0]["state"], "duration");
+        assert!(export_blocks(&p, &pid, &project, &opts).is_err());
+        opts.allow_duration = true;
+        assert_eq!(export_blocks(&p, &pid, &project, &opts).unwrap().0.len(), 1);
+        std::fs::write(dir.join("one.wav"), b"changed").unwrap();
+        assert_eq!(problems(&project)[0]["state"], "modified");
+        assert!(export_blocks(&p, &pid, &project, &opts).is_err());
+        std::fs::remove_file(dir.join("one.wav")).unwrap();
+        assert_eq!(problems(&project)[0]["state"], "missing");
+        project.chapters[1].blocks[0].hidden = true;
+        for chapter in [id.as_str(), "", "unknown"] {
+            assert!(export_selection(&p, &pid, &project, Some(chapter)).is_err());
+        }
     }
 }
 

@@ -183,6 +183,15 @@ export type TimelineBlock = { block: string; speaker: string; start: number; end
   /** The block before it in the export, its take file, the take's whole length, the part kept and the clip's montage. */
   prev: string | null; take: string | null; take_secs: number | null; cut: [number, number] | null; mix: Mix };
 export type ExportProblem = { block: string; state: BlockState | "missing" | "modified" | "duration" };
+export type ExportPart = {
+  file: string; duration: number; chapter?: string | null; chapter_number?: number | null; chapter_title?: string | null;
+  part_number?: number | null; acx?: AcxReport | null;
+  subtitles?: string; subtitle_files?: string[]; table?: string | null; player?: string | null;
+  recipe?: string | null; timings?: string; chapters?: string | null;
+};
+export type ExportResult = (ExportPart & {
+  parts?: ExportPart[] | null; stems?: string | null; stems_float?: string | null; manifest?: string; skipped?: number;
+}) | { files: string[]; recipe?: string; parts?: ExportPart[]; duration?: number; acx?: AcxReport | null; skipped?: number };
 
 /** How the voicing sounds by the check of the active takes; `light` by the share of checked takes that passed. */
 /** A side of a blind comparison: an engine, a voice (null — the block's) and the take it made. */
@@ -225,7 +234,9 @@ export const speechApi = {
   history: (pid?: string) => getCoded<{ takes: HistoryTake[] }>(pid ? `/history?pid=${pid}` : "/history"),
   lint: (pid: string) => getCoded<{ issues: LintIssue[] }>(`/projects/${pid}/lint`),
   autoCast: (pid: string) => getCoded<{ picks: { speaker: string; voice: string | null }[] }>(`/projects/${pid}/auto-cast`),
-  exportCheck: (pid: string) => getCoded<{ problems: ExportProblem[] }>(`/projects/${pid}/export-check`),
+  exportCheck: (pid: string, chapter?: string) => getCoded<{ problems: ExportProblem[] }>(
+    `/projects/${pid}/export-check${chapter === undefined ? "" : `?chapter=${encodeURIComponent(chapter)}`}`,
+  ),
   /** Mends the block's failed take where it went wrong, or voices the block again whole. */
   fix: (pid: string, bid: string) => postCoded<{ job_id: string }>(`/projects/${pid}/blocks/${bid}/fix`, {}),
   /** A take of the block by each side's engine and voice, the active take kept; the job's result names the takes. */

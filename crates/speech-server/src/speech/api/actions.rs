@@ -1,6 +1,6 @@
 use super::{
     jobs, joined, json, paths, refuse, sp, speech_jobs,
-    AppState, AxPath, IntoResponse, Json, Response, State, StatusCode, Value,
+    AppState, AxPath, IntoResponse, Json, Response, SpeechPaths, State, StatusCode, Value,
 };
 
 /// GET /projects/{pid}/timeline — блоки проекта на общей шкале экспорта с перекрытиями.
@@ -121,13 +121,129 @@ pub async fn check(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json
     }
 }
 
-pub async fn export_check(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Response {
-    let p = paths(&st);
-    let res = joined(tokio::task::spawn_blocking(move || crate::speech::load(&p.workspace, &pid).map(|project| speech_jobs::export_check(&p, &pid, &project))).await);
+#[derive(serde::Deserialize)]
+pub struct ExportQuery {
+    chapter: Option<String>,
+}
+
+impl axum::extract::FromRef<AppState> for SpeechPaths {
+    fn from_ref(state: &AppState) -> Self {
+        paths(state)
+    }
+}
+
+pub async fn export_check(
+    State(p): State<SpeechPaths>, AxPath(pid): AxPath<String>, axum::extract::Query(query): axum::extract::Query<ExportQuery>,
+) -> Response {
+    let res = joined(tokio::task::spawn_blocking(move || {
+        let project = crate::speech::load(&p.workspace, &pid).map_err(|e| (StatusCode::NOT_FOUND, "no_project", e))?;
+        speech_jobs::export_check_problems(&p, &pid, &project, query.chapter.as_deref())
+            .map_err(|e| (StatusCode::BAD_REQUEST, "bad_request", e))
+    }).await);
     match res {
         Ok(Ok(problems)) => Json(json!({ "problems": problems })).into_response(),
-        Ok(Err(e)) => refuse(StatusCode::NOT_FOUND, "no_project", e),
+        Ok(Err((code, kind, e))) => refuse(code, kind, e),
         Err(r) => r,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::extract::Query;
+
+    fn test_paths(root: &std::path::Path) -> SpeechPaths {
+        SpeechPaths {
+            repo_root: root.into(),
+            workspace: root.join("workspace"),
+            voices_dir: root.join("voices"),
+            models_root: root.join("models"),
+        }
+    }
+
+    #[tokio::test]
+    async fn whole_book_dictionary_failure_is_a_problem_not_an_http_refusal() {
+        use crate::text::pron_dict;
+        let root = tempfile::tempdir().unwrap();
+        let p = test_paths(root.path());
+        let pid = sp::new_id();
+        let project = sp::from_marked_text("Book", "# Intro\nOne.", "N");
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        pron_dict::save_global(&p.repo_root, &[]).unwrap();
+        let dictionary = pron_dict::global_path(&p.repo_root);
+        std::fs::write(&dictionary, "{").unwrap();
+        let check = |chapter| export_check(State(p.clone()), AxPath(pid.clone()), Query(ExportQuery { chapter }));
+        let response = check(None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+        let data = serde_json::from_slice::<Value>(&body).unwrap();
+        let problems = &data["problems"];
+        assert_eq!(problems.as_array().unwrap().len(), 1);
+        assert_eq!(problems[0]["state"], "dictionary_error");
+        assert!(problems[0]["detail"].as_str().unwrap().contains(&dictionary.display().to_string()));
+        let montage_error = crate::speech::review_montage::Inputs::read(&p, &pid).err().unwrap();
+        assert_eq!(problems[0]["detail"], montage_error);
+        assert_eq!(check(Some(project.chapters[0].id.clone())).await.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(check(Some("unknown".into())).await.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn chapter_query_selects_only_the_named_id() {
+        let root = tempfile::tempdir().unwrap();
+        let p = test_paths(root.path());
+        let pid = sp::new_id();
+        let mut project = sp::from_marked_text("Book", "# Intro\nOne.\n# Intro\nTwo.", "N");
+        let id = project.chapters[1].id.clone();
+        let keys = speech_jobs::keys_checked(&p, &project).unwrap();
+        let block = &mut project.chapters[1].blocks[0];
+        block.active = Some(1);
+        block.takes.push(sp::Take { n: 1, key: keys[&block.id].clone(), file: "take.wav".into(), ..Default::default() });
+        let dir = speech_jobs::takes_dir(&p, &pid);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("take.wav"), b"ready").unwrap();
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        let check = |uri: &str| {
+            let query = Query::<ExportQuery>::try_from_uri(&uri.parse().unwrap()).unwrap();
+            export_check(State(p.clone()), AxPath(pid.clone()), query)
+        };
+        for (uri, expected) in [
+            ("/export-check".to_owned(), json!([{"block":project.chapters[0].blocks[0].id,"state":"pending"}])),
+            (format!("/export-check?chapter=%{:02X}{}", id.as_bytes()[0], &id[1..]), json!([])),
+        ] {
+            let response = check(&uri).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({"problems":expected}));
+        }
+        for uri in ["/export-check?chapter=", "/export-check?chapter=unknown"] {
+            assert_eq!(check(uri).await.status(), StatusCode::BAD_REQUEST);
+        }
+
+        let take = dir.join("take.wav");
+        std::fs::remove_file(&take).unwrap();
+        std::fs::create_dir(&take).unwrap();
+        let selected = format!("/export-check?chapter={id}");
+        for uri in ["/export-check", selected.as_str()] {
+            let response = check(uri).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+            let error: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(error["error"], "bad_request");
+            assert!(error["detail"].as_str().unwrap().contains("take.wav"));
+        }
+        let other = format!("/export-check?chapter={}", project.chapters[0].id);
+        assert_eq!(check(&other).await.status(), StatusCode::OK);
+        std::fs::remove_dir(&take).unwrap();
+        let missing = check(&selected).await;
+        assert_eq!(missing.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(missing.into_body(), 4096).await.unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["problems"],
+            json!([{"block": project.chapters[1].blocks[0].id, "state": "missing"}]));
+        std::fs::write(&take, b"ready").unwrap();
+        let retried = check(&selected).await;
+        assert_eq!(retried.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(retried.into_body(), 4096).await.unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["problems"], json!([]));
     }
 }
 

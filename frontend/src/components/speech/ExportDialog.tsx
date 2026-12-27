@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Download, FolderInput, Loader2, Package, Sparkles, X } from "lucide-react";
-import { EXPORT_FORMATS, speechApi, type AcxReport, type ExportFormat, type ExportProblem, type SpeechProject } from "../../lib/speech";
+import { EXPORT_FORMATS, speechApi, type AcxReport, type ExportFormat, type ExportPart, type ExportProblem, type ExportResult, type SpeechProject } from "../../lib/speech";
 import { followJob } from "../../lib/followJob";
 import { errorText } from "../../lib/voices";
 import { named } from "../../lib/a11y";
@@ -10,10 +10,54 @@ import { useEscapeLayer } from "../../lib/escape";
 import Hint from "../Hint";
 import { clock } from "../../lib/listen";
 
-/** Export: what keeps it back (blocks not voiced, out of date, with a lost or changed take file, or a take too long for
- * its cue, the one problem that can be let through), the format and the finished file to save. */
+function AcxChecks({ report }: { report: AcxReport }) {
+  const { t, i18n } = useTranslation();
+  return (
+    <div role="status" className={`rounded-lg border p-3 space-y-1 ${report.passed ? "border-[var(--color-accent)]/40" : "border-[var(--color-warn)]/40"}`}>
+      <p className="text-[12px] font-semibold">{report.passed ? t("speech.acxPassed") : t("speech.acxFailed")}</p>
+      <ul className="text-[11px] space-y-0.5">
+        {report.checks.map((c) => {
+          const digits = ["rms", "peak", "noise_floor", "length"].includes(c.name) ? 1 : 2;
+          const value = c.name === "length" ? c.value / 60 : c.value;
+          const v = value.toLocaleString(i18n.language, { minimumFractionDigits: digits, maximumFractionDigits: digits });
+          return (
+            <li key={c.name} className={c.passed ? "text-[var(--color-muted)]" : "text-[var(--color-warn)]"}>
+              {c.passed ? "✓" : "✗"} {t(`speech.acx_${c.name}`, { v })}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+function subtitles(part: Pick<ExportPart, "subtitle_files" | "subtitles">) {
+  const files = new Set(part.subtitle_files);
+  if (part.subtitles) files.add(part.subtitles);
+  return [...files];
+}
+
+async function checkSavedExport(pid: string, chapter: string | undefined, flush: () => Promise<unknown>, current: () => boolean) {
+  await flush();
+  if (!current()) return null;
+  const { problems } = await speechApi.exportCheck(pid, chapter);
+  if (!current()) return null;
+  const failure = problems.find((p) => "detail" in p);
+  if (failure && "detail" in failure) throw new Error(String(failure.detail));
+  return problems;
+}
+
 // -1: a file per chapter
 const PART_MINUTES = [0, -1, 60, 120, 300, 600] as const;
+
+// In the scrollable dialog the ShareMenu needs its own row, not an absolute
+// box extending past the final file or to the right of a long filename.
+const shareLayout = [
+  "[&_div:has(>div>[role=menu])]:grid [&_div:has(>div>[role=menu])]:grid-cols-[minmax(0,1fr)_auto_auto]",
+  "[&_div:has(>[role=menu])]:contents",
+  "[&_[role=menu]]:relative [&_[role=menu]]:inset-auto [&_[role=menu]]:col-span-full [&_[role=menu]]:justify-self-end",
+  "[&_[role=menu]]:max-w-full [&_[role=menu]]:max-h-[45vh] [&_[role=menu]]:overflow-y-auto",
+].join(" ");
 
 export default function ExportDialog({ pid, project, onChange, flush, onClose, onVoiceMissing, onDone }: {
   pid: string;
@@ -24,29 +68,35 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
   onVoiceMissing: (ids: string[]) => void;
   onDone: (file: string) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const [chapter, setChapter] = useState<string>();
+  const chapterIndex = project.chapters.findIndex((c) => c.id === chapter);
+  const missingChapter = chapter !== undefined && chapterIndex < 0;
+  const empty = !project.chapters.some((c) => (chapter === undefined || chapter === c.id) && c.blocks.some((b) => !b.hidden));
+  const generation = useRef(0);
+  const exportName = project.settings.export_name ?? "";
+  const clipName = project.settings.clip_name ?? "";
+  // Editing the naming template must not unmount the focused input or revoke an exception for the same takes.
+  const scope = useMemo(() => JSON.stringify({
+    ...project, settings: { ...project.settings, clip_name: undefined, export_name: undefined },
+  }), [project]);
   const [problems, setProblems] = useState<ExportProblem[] | null>(null);
+  const [checkError, setCheckError] = useState<string | null>(null);
+  const [retry, setRetry] = useState(0);
   const [format, setFormat] = useState<ExportFormat>(project.settings.loudness === "acx" ? "mp3" : "wav");
-  const [busy, setBusy] = useState(false);
-  const [file, setFile] = useState<string | null>(null);
-  const [subs, setSubs] = useState<string[]>([]);
-  const [chapterList, setChapterList] = useState<string | null>(null);
-  const [acx, setAcx] = useState<AcxReport | null>(null);
+  const [operation, setOperation] = useState<{ kind: "check" | "job" | "save"; owner: number } | null>(null);
+  const busy = operation !== null;
+  const [result, setResult] = useState<ExportResult | null>(null);
+  const joined = result && "file" in result ? result : null;
+  const clips = result && "files" in result ? result.files : null;
   const [files, setFiles] = useState<{ file: string; bytes: number; mtime: number }[] | null>(null);
   const [perBlock, setPerBlock] = useState(false);
   const [partMinutes, setPartMinutes] = useState(0);
+  const [chapterMinutes, setChapterMinutes] = useState(0);
+  const split = chapter === undefined ? partMinutes : chapterMinutes;
   const [allowDuration, setAllowDuration] = useState(false);
   const [allowUnvoiced, setAllowUnvoiced] = useState(false);
   const [withStems, setWithStems] = useState(false);
-  const [stems, setStems] = useState<string | null>(null);
-  const [table, setTable] = useState<string | null>(null);
-  const [manifest, setManifest] = useState<string | null>(null);
-  type Part = { file: string; subtitles: string; subtitle_files?: string[]; table?: string | null; player?: string | null; recipe?: string | null; timings: string; chapters: string | null; duration: number };
-  const [parts, setParts] = useState<Part[] | null>(null);
-  const [timings, setTimings] = useState<string | null>(null);
-  const [player, setPlayer] = useState<string | null>(null);
-  const [recipe, setRecipe] = useState<string | null>(null);
-  const [clips, setClips] = useState<string[] | null>(null);
   const [savedFolder, setSavedFolder] = useState<string | null>(null);
   /** An error shows beside what failed: the export (and the check before it), the package or the list of files. */
   const [error, setFailure] = useState<{ at: "export" | "pack" | "files"; text: string } | null>(null);
@@ -65,99 +115,201 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
     try { setPack(await speechApi.pack(pid, withAudio)); } catch (e) { setError(errorText(e), "pack"); } finally { setPacking(false); }
   };
   useEscapeLayer(() => { if (!busy) onClose(); });
-  useEffect(() => { speechApi.exportCheck(pid).then((r) => setProblems(r.problems), (e: unknown) => setError(errorText(e))); }, [pid]);
+  const resetOutput = useCallback(() => {
+    generation.current++;
+    setOperation((active) => active?.kind === "check" ? null : active);
+    setResult(null);
+    setSavedFolder(null);
+    setFailure((failure) => failure?.at === "export" ? null : failure);
+  }, []);
+  // A parent can replace either template without going through the input handler.
+  useLayoutEffect(() => {
+    resetOutput();
+    return () => { generation.current++; };
+  }, [resetOutput, pid, chapter, scope, empty, retry, exportName, clipName]);
 
+  const preflight = useEffectEvent((current: () => boolean) => checkSavedExport(pid, chapter, flush, current));
+  useLayoutEffect(() => {
+    let active = true;
+    setFailure(null);
+    setProblems(null);
+    setCheckError(null);
+    setAllowDuration(false);
+    setAllowUnvoiced(false);
+    if (!empty) {
+      preflight(() => active).then((checked) => {
+        if (checked && active) setProblems(checked);
+      }, (e: unknown) => {
+        if (active) setCheckError(errorText(e));
+      });
+    }
+    return () => { active = false; };
+  }, [pid, chapter, scope, empty, retry]);
+
+  const counts: Record<string, number> = {};
+  const unvoiced: string[] = [];
+  const repair: string[] = [];
+  let blocking = 0;
+  if (problems) {
+    for (const p of problems) {
+      counts[p.state] = (counts[p.state] ?? 0) + 1;
+      const canSkip = p.state === "pending" || p.state === "missing" || p.state === "failed" || p.state === "stale";
+      if (canSkip) unvoiced.push(p.block);
+      if (canSkip || p.state === "modified") repair.push(p.block);
+      if (!(allowDuration && p.state === "duration") && !(allowUnvoiced && canSkip)) blocking++;
+    }
+  }
+  const tooLong = counts.duration > 0;
   const run = async () => {
-    setBusy(true);
-    setError(null);
-    // Every result is from this run only: a previous joined export must not leave subtitles, tables or players behind.
-    setFile(null); setSubs([]); setClips(null); setChapterList(null); setAcx(null);
-    setTimings(null); setPlayer(null); setRecipe(null); setParts(null); setStems(null);
-    setTable(null); setManifest(null);
+    if (busy || !problems || blocking || empty) return;
+    resetOutput();
+    const current = generation.current;
+    setOperation({ kind: "check", owner: current });
+    let checked: ExportProblem[] | null = null;
     try {
-      await flush();
-      const { job_id } = await speechApi.export(pid, format, undefined, perBlock, perBlock ? 0 : Math.max(partMinutes, 0), allowDuration, { sample_rate: rate || undefined, bits: bits || undefined, kbps: kbps || undefined }, !perBlock && partMinutes === -1, !perBlock && withStems, allowUnvoiced);
-      const r = (await followJob(job_id, "export")) as { file: string; files?: string[]; subtitles?: string; subtitle_files?: string[]; timings?: string; player?: string; recipe?: string; chapters?: string | null; parts?: Part[] | null; acx?: AcxReport | null; stems?: string | null; table?: string; manifest?: string };
-      if (r.files) { setClips(r.files); setRecipe(r.recipe ?? null); return; }
-      setAcx(r.acx ?? null);
-      setFile(r.file);
-      setSubs(r.subtitle_files ?? (r.subtitles ? [r.subtitles] : []));
-      setChapterList(r.chapters ?? null);
-      setTimings(r.timings ?? null);
-      setPlayer(r.player ?? null);
-      setRecipe(r.recipe ?? null);
-      setParts(r.parts ?? null);
-      setStems(r.stems ?? null);
-      setTable(r.table ?? null);
-      setManifest(r.manifest ?? null);
-      onDone(r.file);
-    } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+      checked = await checkSavedExport(pid, chapter, flush, () => current === generation.current);
+      if (!checked || current !== generation.current) return;
+      if (checked.length !== problems.length || checked.some((p, i) =>
+        p.block !== problems[i].block || p.state !== problems[i].state)) {
+        setProblems(checked);
+        setAllowDuration(false);
+        setAllowUnvoiced(false);
+        return;
+      }
+      setOperation({ kind: "job", owner: current });
+      const { job_id } = await speechApi.export(pid, format, chapter, perBlock, perBlock ? 0 : Math.max(split, 0),
+        tooLong && allowDuration, { sample_rate: rate || undefined, bits: bits || undefined, kbps: kbps || undefined },
+        !perBlock && chapter === undefined && split === -1, !perBlock && withStems, unvoiced.length > 0 && allowUnvoiced);
+      // The server owns the project slot until this job finishes, even if its output is no longer wanted.
+      const output = await followJob(job_id, "export") as ExportResult;
+      if (current !== generation.current) return;
+      setResult(output);
+      if ("file" in output) onDone(output.file);
+    } catch (e) {
+      if (current !== generation.current) return;
+      if (checked) {
+        setError(errorText(e));
+      } else {
+        setProblems(null);
+        setCheckError(errorText(e));
+      }
+    } finally {
+      setOperation((active) => active?.owner === current ? null : active);
+    }
   };
-  const blocking = (problems ?? []).filter((p) => !(allowDuration && p.state === "duration") && !(allowUnvoiced && p.state !== "duration"));
-  const unvoiced = (problems ?? []).filter((p) => p.state !== "duration").map((p) => p.block);
-  const tooLong = (problems ?? []).some((p) => p.state === "duration");
-  const counts = (problems ?? []).reduce<Record<string, number>>((a, p) => { a[p.state] = (a[p.state] ?? 0) + 1; return a; }, {});
-  // Every file the export made: a folder takes them together, so a set of chapter parts does not mean clicking each one.
-  const allFiles = (() => {
-    const out: string[] = [];
-    if (clips) out.push(...clips);
-    if (file) out.push(file);
-    for (const p of parts ?? []) {
-      out.push(p.file, p.subtitles, p.timings);
-      if (p.chapters) out.push(p.chapters);
-      if (p.table) out.push(p.table);
-      if (p.player) out.push(p.player);
-      if (p.recipe) out.push(p.recipe);
-      out.push(...(p.subtitle_files ?? []));
+  const parts: (Partial<ExportPart> & { file: string })[] = result?.parts?.length ? result.parts.map((part) => {
+    if (!joined || part.file !== joined.file) return part;
+    // Some multipart responses list sidecars only on the top-level file. Its report is never a part report.
+    return {
+      ...part, subtitle_files: [...subtitles(joined), ...subtitles(part)],
+      chapters: part.chapters ?? joined.chapters, table: part.table ?? joined.table,
+      player: part.player ?? joined.player, timings: part.timings ?? joined.timings, recipe: part.recipe ?? joined.recipe,
+    };
+  }) : joined ? [joined] : clips && project.settings.loudness === "acx" ? clips.map((file, index) => ({
+    file, part_number: index + 1, duration: clips.length === 1 ? result?.duration : undefined,
+    acx: clips.length === 1 ? result?.acx : null,
+  })) : [];
+  const showAcx = project.settings.loudness === "acx" || result?.acx || parts.some((p) => p.acx);
+  const allFiles = new Set<string>(clips || undefined);
+  if (clips && result?.recipe) allFiles.add(result.recipe);
+  for (const part of parts) {
+    for (const file of [part.file, ...subtitles(part), part.chapters, part.table, part.player, part.timings, part.recipe]) {
+      if (file) allFiles.add(file);
     }
-    if (chapterList) out.push(chapterList);
-    out.push(...subs);
-    for (const one of [table, player, timings, recipe, stems, manifest]) {
-      if (one) out.push(one);
-    }
-    return [...new Set(out)];
-  })();
+  }
+  if (joined?.stems) allFiles.add(joined.stems);
+  if (joined?.stems_float) allFiles.add(joined.stems_float);
+  if (joined?.manifest) allFiles.add(joined.manifest);
+  const nameEditor = (clips: boolean) => {
+    const setting = clips ? "clip_name" : "export_name";
+    return (
+      <label className="block text-[12px] space-y-1">
+        <span>{t(clips ? "speech.clipName" : "speech.exportName")} <Hint text={t(clips ? "speech.clipNameHint" : "speech.exportNameHint")} /></span>
+        <input name={setting} value={clips ? clipName : exportName} spellCheck={false}
+          onChange={(e) => {
+            const value = e.target.value;
+            resetOutput();
+            onChange((p) => ({ ...p, settings: { ...p.settings, [setting]: value } }));
+          }}
+          placeholder={t(clips ? "speech.clipNamePlaceholder" : "speech.exportNamePlaceholder")}
+          className="w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px] mono focus:border-[var(--color-accent)] outline-none" />
+      </label>
+    );
+  };
   const saveAll = async () => {
-    setBusy(true);
+    const current = generation.current;
+    setOperation({ kind: "save", owner: current });
     setError(null);
     try {
-      setSavedFolder((await speechApi.exportsToFolder(pid, allFiles)).folder);
-    } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+      const { folder } = await speechApi.exportsToFolder(pid, [...allFiles]);
+      if (current === generation.current) setSavedFolder(folder);
+    } catch (e) {
+      if (current === generation.current) setError(errorText(e));
+    } finally {
+      setOperation((active) => active?.owner === current ? null : active);
+    }
   };
   return (
     <div className="fixed inset-0 z-[60] overflow-y-auto glass-scrim anim-fade" onClick={() => { if (!busy) onClose(); }}>
       <div className="min-h-full flex items-start justify-center p-4 sm:p-6">
-      <div role="dialog" aria-modal="true" aria-labelledby="ex-title" className="w-[min(94vw,460px)] rounded-xl glass-panel anim-pop p-5 space-y-4" onClick={(e) => e.stopPropagation()}>
+      <div role="dialog" aria-modal="true" aria-labelledby="ex-title" className={`w-[min(94vw,460px)] min-w-0 rounded-xl glass-panel anim-pop p-5 space-y-4 ${shareLayout}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          const trigger = e.target instanceof Element && e.target.closest('button[aria-haspopup="menu"]');
+          if (!trigger) return;
+          requestAnimationFrame(() => {
+            if (trigger.isConnected) trigger.parentElement?.querySelector('[role="menu"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+          });
+        }}>
         <div className="flex items-center justify-between">
           <h2 id="ex-title" className="font-semibold">{t("speech.exportTitle")}</h2>
           <button onClick={onClose} disabled={busy} {...named(t("a11y.close"))} className="text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30"><X size={16} /></button>
         </div>
-        {problems === null && (error ? shown("export") : <Loader2 size={16} className="animate-spin text-[var(--color-muted)]" />)}
+        <label className="flex items-center gap-2 text-[12px]">
+          {t("speech.exportScope")}
+          <select value={chapter ?? ""} onChange={(e) => setChapter(e.target.value || undefined)}
+            className={`${pickClass} min-w-0 flex-1`}>
+            <option value="">{t("speech.exportWholeBook")}</option>
+            {missingChapter && <option value={chapter} disabled>{t("speech.exportChapterGone")}</option>}
+            {project.chapters.map((c, i) => (
+              <option key={c.id} value={c.id}>{t("speech.exportChapterOption", { n: (i + 1).toLocaleString(i18n.language), title: c.title })}</option>
+            ))}
+          </select>
+        </label>
+        {empty ? <p role="alert" className="text-[12px]">{t(missingChapter ? "speech.exportChapterGone" : "speech.exportScopeEmpty")}</p>
+          : problems === null && (checkError !== null ? (
+            <>
+              <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{checkError}</p>
+              {nameEditor(false)}
+              {nameEditor(true)}
+              <button className={pickClass} disabled={busy} onClick={() => setRetry((n) => n + 1)}>{t("speech.exportCheckAgain")}</button>
+            </>
+          ) : <Loader2 size={16} className="animate-spin text-[var(--color-muted)]" />)}
         {problems && problems.length > 0 && (
           <div role="alert" className="rounded-lg border border-[var(--color-warn)]/40 bg-[color-mix(in_oklab,var(--color-warn)_8%,transparent)] p-3 space-y-2">
-            <p className="text-[13px]">{blocking.length ? t("speech.exportBlocked", { n: blocking.length }) : t("speech.exportDurationAllowed")}</p>
+            <p className="text-[13px]">{blocking ? t("speech.exportBlocked", { n: blocking }) : allowUnvoiced ? t("speech.allowUnvoiced", { n: unvoiced.length }) : t("speech.exportDurationAllowed")}</p>
             <ul className="text-[12px] text-[var(--color-muted)] space-y-0.5">
               {Object.entries(counts).map(([state, n]) => <li key={state}>{t(`speech.state_${state as ExportProblem["state"]}`)}: {n}</li>)}
             </ul>
-            {unvoiced.length > 0 && <button onClick={() => onVoiceMissing(unvoiced)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[12px] font-semibold"><Sparkles size={13} />{t("speech.voiceTheMissing")}</button>}
+            {repair.length > 0 && <button disabled={busy} onClick={() => onVoiceMissing(repair)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[12px] font-semibold"><Sparkles size={13} />{t("speech.voiceTheMissing")}</button>}
             {counts.failed > 0 && <p className="text-[12px] text-[var(--color-muted)]">{t("speech.exportApproveHint")}</p>}
             {tooLong && (
               <label className="flex items-center gap-2 text-[12px] cursor-pointer">
-                <input type="checkbox" checked={allowDuration} onChange={(e) => setAllowDuration(e.target.checked)} className="w-4 h-4 accent-[var(--color-accent)]" />{t("speech.allowDuration")} <Hint text={t("hint.allowDuration")} />
+                <input type="checkbox" checked={allowDuration} onChange={(e) => { resetOutput(); setAllowDuration(e.target.checked); }} className="w-4 h-4 accent-[var(--color-accent)]" />{t("speech.allowDuration")} <Hint text={t("hint.allowDuration")} />
               </label>
             )}
             {unvoiced.length > 0 && (
               <label className="flex items-center gap-2 text-[12px] cursor-pointer">
-                <input type="checkbox" checked={allowUnvoiced} onChange={(e) => setAllowUnvoiced(e.target.checked)} className="w-4 h-4 accent-[var(--color-accent)]" />{t("speech.allowUnvoiced", { n: unvoiced.length })} <Hint text={t("hint.allowUnvoiced")} />
+                <input type="checkbox" checked={allowUnvoiced} onChange={(e) => { resetOutput(); setAllowUnvoiced(e.target.checked); }} className="w-4 h-4 accent-[var(--color-accent)]" />{t("speech.allowUnvoiced", { n: unvoiced.length })} <Hint text={t("hint.allowUnvoiced")} />
               </label>
             )}
           </div>
         )}
-        {problems && blocking.length === 0 && (
+        {problems && blocking === 0 && (
           <>
             <div className="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label={t("speech.format")}>
               {EXPORT_FORMATS.map((f) => (
-                <button key={f} role="radio" aria-checked={format === f} onClick={() => { setFormat(f); setRate(0); setBits(0); setKbps(0); setFile(null); setSubs([]); setChapterList(null); setAcx(null); setClips(null); }}
+                <button key={f} role="radio" aria-checked={format === f} onClick={() => { resetOutput(); setFormat(f); setRate(0); setBits(0); setKbps(0); }}
                   className={`px-3 py-1.5 rounded-lg border text-[12px] font-semibold uppercase ${format === f ? "border-[var(--color-accent)] text-[var(--color-accent)]" : "border-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}>{f}</button>
               ))}
               <Hint text={t("hint.exportFormat")} />
@@ -165,14 +317,14 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
             <fieldset className="flex flex-wrap items-center gap-2 text-[12px]">
               <legend className="sr-only">{t("speech.quality")}</legend>
               <label className="inline-flex items-center gap-1.5">{t("speech.rate")}
-                <select value={rate} onChange={(e) => setRate(Number(e.target.value))} className={pickClass}>
+                <select value={rate} onChange={(e) => { resetOutput(); setRate(Number(e.target.value)); }} className={pickClass}>
                   <option value={0}>{t("speech.qualityAuto")}</option>
                   {(format === "mp3" ? [32000, 44100, 48000] : [16000, 22050, 24000, 32000, 44100, 48000]).map((r) => <option key={r} value={r}>{t("speech.rateKhz", { v: (r / 1000).toLocaleString() })}</option>)}
                 </select>
               </label>
               {(format === "wav" || format === "flac") && (
                 <label className="inline-flex items-center gap-1.5">{t("speech.bits")}
-                  <select value={bits} onChange={(e) => setBits(Number(e.target.value))} className={pickClass}>
+                  <select value={bits} onChange={(e) => { resetOutput(); setBits(Number(e.target.value)); }} className={pickClass}>
                     <option value={0}>{t("speech.qualityAuto")}</option>
                     {(format === "wav" ? [16, 24, 32] : [16, 24]).map((b) => <option key={b} value={b}>{b === 32 ? t("speech.bitsFloat") : b}</option>)}
                   </select>
@@ -180,7 +332,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
               )}
               {format !== "wav" && format !== "flac" && (
                 <label className="inline-flex items-center gap-1.5">{t("speech.kbps")}
-                  <select value={kbps} onChange={(e) => setKbps(Number(e.target.value))} className={pickClass}>
+                  <select value={kbps} onChange={(e) => { resetOutput(); setKbps(Number(e.target.value)); }} className={pickClass}>
                     <option value={0}>{t("speech.qualityAuto")}</option>
                     {[96, 128, 160, 192, 256, 320].map((k) => <option key={k} value={k}>{k}</option>)}
                   </select>
@@ -189,77 +341,78 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
               <Hint text={t("hint.exportQuality")} />
             </fieldset>
             <label className="flex items-center gap-2 text-[12px] cursor-pointer">
-              <input type="checkbox" checked={perBlock} onChange={(e) => { setPerBlock(e.target.checked); setFile(null); setClips(null); }} className="w-4 h-4 accent-[var(--color-accent)]" />{t("speech.perBlock")} <Hint text={t("hint.perBlock")} />
+              <input type="checkbox" checked={perBlock} onChange={(e) => { resetOutput(); setPerBlock(e.target.checked); }} className="w-4 h-4 accent-[var(--color-accent)]" />{t("speech.perBlock")} <Hint text={t("hint.perBlock")} />
             </label>
             {!perBlock && (
               <label className="flex flex-wrap items-center gap-2 text-[12px]">{t("speech.parts")}
-                <select value={partMinutes} onChange={(e) => { setPartMinutes(Number(e.target.value)); setFile(null); setParts(null); }} className="bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]">
-                  {PART_MINUTES.map((m) => <option key={m} value={m}>{m === -1 ? t("speech.partsChapters") : m ? t("speech.partsEvery", { h: m / 60 }) : t("speech.partsNone")}</option>)}
+                <select value={split} onChange={(e) => { resetOutput(); (chapter === undefined ? setPartMinutes : setChapterMinutes)(Number(e.target.value)); }} className="bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]">
+                  {PART_MINUTES.map((m) => <option key={m} value={m} disabled={chapter !== undefined && m === -1}>{m === -1 ? t("speech.partsChapters") : m ? t("speech.partsEvery", { h: m / 60 }) : t("speech.partsNone")}</option>)}
                 </select>
                 <Hint text={t("speech.partsHint")} />
               </label>
             )}
-            <label className="block text-[12px] space-y-1">
-              <span>{t(perBlock ? "speech.clipName" : "speech.exportName")} <Hint text={t(perBlock ? "speech.clipNameHint" : "speech.exportNameHint")} /></span>
-              <input value={perBlock ? project.settings.clip_name ?? "" : project.settings.export_name ?? ""} spellCheck={false}
-                onChange={(e) => { const v = e.target.value; setFile(null); setClips(null); onChange((p) => ({ ...p, settings: { ...p.settings, [perBlock ? "clip_name" : "export_name"]: v } })); }}
-                placeholder={t(perBlock ? "speech.clipNamePlaceholder" : "speech.exportNamePlaceholder")}
-                className="w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px] mono focus:border-[var(--color-accent)] outline-none" />
-            </label>
+            {nameEditor(perBlock)}
             {!perBlock && (
               <label className="flex items-start gap-2 text-[12px] cursor-pointer">
-                <input type="checkbox" checked={withStems} onChange={(e) => { setWithStems(e.target.checked); setFile(null); setStems(null); }} className="mt-0.5 w-4 h-4 accent-[var(--color-accent)]" />
+                <input type="checkbox" checked={withStems} onChange={(e) => { resetOutput(); setWithStems(e.target.checked); }} className="mt-0.5 w-4 h-4 accent-[var(--color-accent)]" />
                 <span>{t("speech.stems")} <Hint text={t("speech.stemsHint")} /></span>
               </label>
             )}
-            {(file || clips) && allFiles.length > 0 && (
+            {result && allFiles.size > 0 && (
               <div className="space-y-1.5">
                 {clips && <p className="text-[12px]">{t("speech.clipsDone", { n: clips.length })}</p>}
-                {allFiles.length > 1 && (
+                {result.skipped != null && <p className="text-[12px]">{t("speech.exportSkippedResult", { n: result.skipped.toLocaleString(i18n.language) })}</p>}
+                {allFiles.size > 1 && (
                   <button onClick={() => void saveAll()} disabled={busy} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[12px] font-semibold disabled:opacity-40">
-                    {busy ? <Loader2 size={13} className="animate-spin" /> : <FolderInput size={13} />}{t("speech.saveAllToFolder", { n: allFiles.length })}
+                    {busy ? <Loader2 size={13} className="animate-spin" /> : <FolderInput size={13} />}{t("speech.saveAllToFolder", { n: allFiles.size })}
                   </button>
                 )}
                 {savedFolder && <p className="text-[11px] text-[var(--color-muted)] break-all">{t("files.savedTo", { path: savedFolder })}</p>}
               </div>
             )}
             <p className="text-[12px] text-[var(--color-muted)]">{t("speech.exportLoudness", { preset: t(`speech.loudness_${project.settings.loudness}`) })}</p>
-            {file ? (
+            {parts.length > 0 && (
               <div className="space-y-1.5">
-                {parts ? parts.map((part, k) => (
-                  <div key={part.file} className="space-y-1">
-                    <p className="text-[11px] text-[var(--color-muted)]">{t("speech.partN", { n: k + 1, time: clock(part.duration) })}</p>
-                    <FileActions pid={pid} file={part.file} primary={k === 0} />
-                  </div>
-                )) : <FileActions pid={pid} file={file} primary />}
-                {!parts && chapterList && <FileActions pid={pid} file={chapterList} label={t("speech.saveChapters")} />}
-                {!parts && subs.map((f) => <FileActions key={f} pid={pid} file={f} label={t("speech.saveSubs", { ext: f.slice(f.lastIndexOf(".")) })} />)}
-                {!parts && table && <FileActions pid={pid} file={table} label={t("speech.saveTable")} />}
-                {!parts && player && <FileActions pid={pid} file={player} label={t("speech.savePlayer")} />}
-                {!parts && timings && <FileActions pid={pid} file={timings} label={t("speech.saveTimings")} />}
-                {!parts && recipe && <FileActions pid={pid} file={recipe} label={t("speech.saveRecipe")} />}
-                {stems && <FileActions pid={pid} file={stems} label={t("speech.saveStems")} />}
-                {manifest && <FileActions pid={pid} file={manifest} label={t("speech.saveManifest")} />}
+                <ol tabIndex={0} aria-label={t("speech.exportOutputs")} className="space-y-3 max-h-[55vh] overflow-y-auto">
+                  {parts.map((part, k) => {
+                    const sourceNumber = part.chapter_number ?? (chapterIndex >= 0 ? chapterIndex + 1 : undefined);
+                    const ordinal = part.part_number ?? (chapterIndex >= 0 && parts.length > 1 ? k + 1 : undefined);
+                    const number = ordinal ?? sourceNumber ?? k + 1;
+                    return (
+                      <li key={part.file} className="space-y-1">
+                        <p className="text-[12px] break-all">
+                          {ordinal && sourceNumber && <span className="block">{t("speech.exportChapterOption", {
+                            n: sourceNumber.toLocaleString(i18n.language),
+                            title: part.chapter_title ?? project.chapters[sourceNumber - 1]?.title ?? "",
+                          })}</span>}
+                          {part.duration !== undefined && Number.isFinite(part.duration) && t("speech.partN", { n: number.toLocaleString(i18n.language), time: clock(part.duration) })} {part.file}
+                        </p>
+                        {joined && <FileActions pid={pid} file={part.file} primary={k === 0} />}
+                        {part.acx ? <AcxChecks report={part.acx} /> :
+                          showAcx &&
+                            <p role="status" className="text-[12px]">{t("speech.acxUnavailable")}</p>}
+                        {part.chapters && <FileActions pid={pid} file={part.chapters} label={t("speech.saveChapters")} />}
+                        {subtitles(part).map((f) => <FileActions key={f} pid={pid} file={f} label={t("speech.saveSubs", { ext: f.slice(f.lastIndexOf(".")) })} />)}
+                        {part.table && <FileActions pid={pid} file={part.table} label={t("speech.saveTable")} />}
+                        {part.player && <FileActions pid={pid} file={part.player} label={t("speech.savePlayer")} />}
+                        {part.timings && <FileActions pid={pid} file={part.timings} label={t("speech.saveTimings")} />}
+                        {part.recipe && <FileActions pid={pid} file={part.recipe} label={t("speech.saveRecipe")} />}
+                      </li>
+                    );
+                  })}
+                </ol>
+                {joined?.stems && <FileActions pid={pid} file={joined.stems} label={t("speech.saveStems")} />}
+                {joined?.stems_float && <FileActions pid={pid} file={joined.stems_float} label={joined.stems_float} />}
+                {joined?.manifest && <FileActions pid={pid} file={joined.manifest} label={t("speech.saveManifest")} />}
               </div>
-            ) : (
+            )}
+            {!joined && (
               <button onClick={run} disabled={busy} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
                 {busy ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}{t("speech.exportRun")}
               </button>
             )}
             {shown("export")}
           </>
-        )}
-        {acx && (
-          <div role="status" className={`rounded-lg border p-3 space-y-1 ${acx.passed ? "border-[var(--color-accent)]/40" : "border-[var(--color-warn)]/40"}`}>
-            <p className="text-[12px] font-semibold">{acx.passed ? t("speech.acxPassed") : t("speech.acxFailed")}</p>
-            <ul className="text-[11px] space-y-0.5">
-              {acx.checks.map((c) => (
-                <li key={c.name} className={c.passed ? "text-[var(--color-muted)]" : "text-[var(--color-warn)]"}>
-                  {c.passed ? "✓" : "✗"} {t(`speech.acx_${c.name}`, { v: ["rms", "peak", "noise_floor"].includes(c.name) ? c.value.toFixed(1) : c.name === "length" ? (c.value / 60).toFixed(1) : c.value.toFixed(2) })}
-                </li>
-              ))}
-            </ul>
-          </div>
         )}
         <div className="pt-3 border-t border-[var(--color-border)] space-y-2">
           <h3 className="text-[12px] font-semibold">{t("speech.packTitle")} <Hint text={t("speech.packHint")} /></h3>
@@ -275,9 +428,18 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
           )}
           {shown("pack")}
         </div>
-        <details onToggle={(e) => { if (e.currentTarget.open) speechApi.exports(pid).then((r) => setFiles(r.files), (er: unknown) => setError(errorText(er), "files")); }} className="pt-3 border-t border-[var(--color-border)]">
+        <details key={JSON.stringify([pid, chapter])} onToggle={(e) => {
+          const details = e.currentTarget;
+          if (!details.open) return;
+          setFiles(null);
+          speechApi.exports(pid).then((r) => {
+            if (details.isConnected && details.open) setFiles(r.files);
+          }, (er: unknown) => {
+            if (details.isConnected && details.open) setError(errorText(er), "files");
+          });
+        }} className="pt-3 border-t border-[var(--color-border)]">
           <summary className="cursor-pointer text-[12px] font-semibold">{t("files.title")}</summary>
-          <ul className="mt-2 space-y-1.5 max-h-48 overflow-y-auto">
+          <ul tabIndex={0} aria-label={t("files.title")} className="mt-2 space-y-1.5 max-h-48 has-[[role=menu]]:max-h-[55vh] overflow-y-auto">
             {files?.length === 0 && <li className="text-[11px] text-[var(--color-muted)]">{t("files.none")}</li>}
             {files?.map((f) => <li key={f.file}><FileActions pid={pid} file={f.file} label={f.file} /></li>)}
           </ul>

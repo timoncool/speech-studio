@@ -1,0 +1,38 @@
+{
+  "en": {
+    "speech": {
+      "exportOutputs": "Exported audio files",
+      "acxUnavailable": "No ACX report is available for this file."
+    }
+  },
+  "ru": {
+    "speech": {
+      "exportOutputs": "Экспортированные аудиофайлы",
+      "acxUnavailable": "Для этого файла нет отчёта ACX."
+    }
+  },
+  "zh": {
+    "speech": {
+      "exportOutputs": "已导出的音频文件",
+      "acxUnavailable": "此文件没有可用的 ACX 报告。"
+    }
+  },
+  "es": {
+    "speech": {
+      "exportOutputs": "Archivos de audio exportados",
+      "acxUnavailable": "No hay informe de ACX para este archivo."
+    }
+  },
+  "pt": {
+    "speech": {
+      "exportOutputs": "Arquivos de áudio exportados",
+      "acxUnavailable": "Não há relatório ACX para este arquivo."
+    }
+  },
+  "fr": {
+    "speech": {
+      "exportOutputs": "Fichiers audio exportés",
+      "acxUnavailable": "Aucun rapport ACX disponible pour ce fichier."
+    }
+  }
+}
