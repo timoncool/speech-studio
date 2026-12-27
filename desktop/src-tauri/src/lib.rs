@@ -256,8 +256,15 @@ fn hide_console_window() {
 /// The port of the studio's own service and whether the close question is on screen.
 #[derive(Default)]
 struct Shell {
+    repo_root: PathBuf,
     port: std::sync::atomic::AtomicU16,
     asking: std::sync::atomic::AtomicBool,
+}
+
+fn sync_autostart_on_exit(shell: Option<&Shell>, sync: impl FnOnce(&std::path::Path)) {
+    if let Some(started) = shell {
+        sync(&started.repo_root);
+    }
 }
 
 /// A call to the studio's own service on 127.0.0.1: the shell needs no HTTP client for two small requests. Answers the
@@ -433,8 +440,6 @@ pub fn run() {
     speech_server::ensure_library_path(&repo_root);
     #[cfg(target_os = "linux")]
     let _gst_cache = gst_cache::activate(&placed.state_root);
-    // the exit handler re-syncs launch-on-login, so a setting changed during a session is in force by the next login
-    let repo_for_exit = repo_root.clone();
 
     let mut builder = tauri::Builder::default();
     if !standalone && single_instance_wanted() {
@@ -483,7 +488,7 @@ pub fn run() {
                     return Ok(());
                 }
             };
-            app.manage(Shell::default());
+            app.manage(Shell { repo_root: repo_root.clone(), ..Shell::default() });
             app.manage(TalkKey::default());
             let (to_key, keys) = std::sync::mpsc::channel::<bool>();
             app.manage(std::sync::Mutex::new(to_key));
@@ -567,7 +572,7 @@ pub fn run() {
                 std::thread::spawn(move || confirm_close(&app));
             }
             tauri::RunEvent::Exit => {
-                sync_autostart(app, &repo_for_exit);
+                sync_autostart_on_exit(app.try_state::<Shell>().as_deref(), |root| sync_autostart(app, root));
                 speech_server::flush_hub_on_exit();
                 // the servers and engines the studio started end with it, also where no job object ends them (macOS)
                 speech_server::process_group::terminate_group_members();
@@ -579,6 +584,15 @@ pub fn run() {
 #[cfg(test)]
 mod runtime_version {
     use super::runtime_version_script;
+
+    #[test]
+    fn exit_sync_requires_a_started_service() {
+        super::sync_autostart_on_exit(None, |_| panic!("unrecovered profile"));
+        let shell = super::Shell { repo_root: "profile".into(), ..Default::default() };
+        let mut synced = None;
+        super::sync_autostart_on_exit(Some(&shell), |root| synced = Some(root.to_owned()));
+        assert_eq!(synced, Some(shell.repo_root));
+    }
 
     #[test]
     fn resource_check_precedes_the_shell_even_in_an_ordinary_build() {

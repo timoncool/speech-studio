@@ -4,7 +4,7 @@ use crate::listening::watching as listen_watch;
 use crate::{setup, AppState};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{self, TryRecvError};
 use std::time::{Duration, Instant};
 
 /// Поднять axum-сервер БЛОКИРУЮЩЕ на собственном tokio-рантайме. Для встраивания в десктоп-оболочку ОДНИМ
@@ -75,7 +75,9 @@ pub fn start_embedded(
             let _ = tx.send(Startup::Stopped(result));
         })
         .map_err(|e| format!("Не удалось запустить поток сервера Speech Studio: {e}"))?;
-    wait_for_own_service(port, &rx, Instant::now, || service::wait_until_serving(port, Duration::from_millis(500)))?;
+    wait_for_own_service(port, || rx.recv(), || rx.try_recv(), Instant::now, || {
+        service::wait_until_serving(port, Duration::from_millis(500))
+    })?;
     Ok(port)
 }
 
@@ -111,7 +113,8 @@ pub(super) enum Startup {
 
 pub(super) fn wait_for_own_service(
     port: u16,
-    events: &Receiver<Startup>,
+    receive: impl FnOnce() -> Result<Startup, mpsc::RecvError>,
+    poll: impl Fn() -> Result<Startup, TryRecvError>,
     now: impl Fn() -> Instant,
     health: impl Fn() -> bool,
 ) -> Result<(), String> {
@@ -120,23 +123,23 @@ pub(super) fn wait_for_own_service(
         Ok(()) => "Встроенный сервер Speech Studio остановился сразу после запуска.".to_string(),
     };
     let disconnected = "Поток встроенного сервера Speech Studio аварийно завершился при запуске.";
-    match events.recv().map_err(|_| disconnected)? {
+    match receive().map_err(|_| disconnected)? {
         Startup::Prepared => {}
         Startup::Stopped(result) => return Err(stopped(result)),
     }
     let deadline = now() + Duration::from_secs(30);
     loop {
-        match events.try_recv() {
+        match poll() {
             Ok(Startup::Stopped(result)) => return Err(stopped(result)),
             Ok(Startup::Prepared) => return Err("Повторное подтверждение подготовки сервера.".into()),
             Err(TryRecvError::Disconnected) => return Err(disconnected.into()),
             Err(TryRecvError::Empty) => {}
         }
-        if health() {
-            return Ok(());
-        }
         if now() >= deadline {
             return Err(format!("Встроенный сервер Speech Studio не ответил на 127.0.0.1:{port} за 30 с."));
+        }
+        if health() {
+            return Ok(());
         }
     }
 }

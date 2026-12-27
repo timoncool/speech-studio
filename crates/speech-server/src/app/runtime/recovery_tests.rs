@@ -15,7 +15,7 @@ fn prepare(data: &Path, models: &Path) -> anyhow::Result<()> {
     let events = RefCell::new(Vec::new());
     let result = prepare_with(
         data,
-        models,
+        Some(models.as_os_str().to_owned()),
         |root, weights| {
             assert_eq!((root, weights), (data, models));
             events.borrow_mut().push("recover");
@@ -36,6 +36,44 @@ fn prepare(data: &Path, models: &Path) -> anyhow::Result<()> {
         assert_eq!(events.into_inner(), ["recover"]);
     }
     result
+}
+
+#[test]
+fn only_explicit_models_override_requires_unicode() {
+    use std::ffi::OsString;
+    #[cfg(windows)]
+    let native = {
+        use std::os::windows::ffi::OsStringExt;
+        OsString::from_wide(&[0xd800])
+    };
+    #[cfg(unix)]
+    let native = {
+        use std::os::unix::ffi::OsStringExt;
+        OsString::from_vec(vec![0xff])
+    };
+    let data = PathBuf::from("profile").join(native);
+    let models = data.join("models");
+    let recovered = Cell::new(false);
+    let start = |setting| prepare_with(
+        &data,
+        setting,
+        |root, weights| {
+            assert_eq!(root, data);
+            assert_eq!(weights, models);
+            assert!(!recovered.replace(true));
+            Ok(())
+        },
+        |_| {},
+        |_| {},
+        |_| {},
+        |_| {},
+        |_| {},
+    );
+    let error = start(Some(models.clone().into_os_string())).unwrap_err();
+    assert!(error.to_string().contains("SPEECH_STUDIO_MODELS_ROOT"));
+    assert!(!recovered.get());
+    start(None).unwrap();
+    assert!(recovered.get());
 }
 
 #[test]
@@ -108,23 +146,46 @@ fn health_budget_starts_after_preparation_and_requires_a_positive_probe() {
     let elapsed = Cell::new(0);
     let probes = Cell::new(0);
     let now = || start + Duration::from_secs(elapsed.get());
-    elapsed.set(120);
-    tx.send(Startup::Prepared).unwrap();
-    wait_for_own_service(8797, &rx, now, || {
+    let delayed_preparation = || {
+        elapsed.set(120);
+        tx.send(Startup::Prepared).unwrap();
+        rx.recv()
+    };
+    let poll = || rx.try_recv();
+    wait_for_own_service(8797, delayed_preparation, poll, now, || {
         probes.set(probes.get() + 1);
         elapsed.set(149);
         probes.get() == 2
     }).unwrap();
     assert_eq!(probes.get(), 2);
     tx.send(Startup::Prepared).unwrap();
-    assert!(wait_for_own_service(8797, &rx, now, || {
+    assert!(wait_for_own_service(8797, || rx.recv(), poll, now, || {
         elapsed.set(179);
         false
     }).unwrap_err().contains("30"));
     tx.send(Startup::Stopped(Err("recovery failed".into()))).unwrap();
-    assert!(wait_for_own_service(8797, &rx, || panic!(), || panic!()).unwrap_err().contains("recovery failed"));
+    assert!(wait_for_own_service(8797, || rx.recv(), poll, || panic!(), || panic!()).unwrap_err().contains("recovery failed"));
     drop(tx);
-    assert!(wait_for_own_service(8797, &rx, || panic!(), || panic!()).is_err());
+    assert!(wait_for_own_service(8797, || rx.recv(), poll, || panic!(), || panic!()).is_err());
+}
+
+#[test]
+fn final_failed_probe_reports_server_failure_before_timeout() {
+    for failure in [Some("startup failed"), None] {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Startup::Prepared).unwrap();
+        let sender = Cell::new(Some(tx));
+        let now = Cell::new(Instant::now());
+        let error = wait_for_own_service(8797, || rx.recv(), || rx.try_recv(), || now.get(), || {
+            let tx = sender.take().unwrap();
+            if let Some(reason) = failure {
+                tx.send(Startup::Stopped(Err(reason.into()))).unwrap();
+            }
+            now.set(now.get() + Duration::from_secs(30));
+            false
+        }).unwrap_err();
+        assert!(error.contains(failure.unwrap_or("аварийно завершился")), "{error}");
+    }
 }
 
 #[test]

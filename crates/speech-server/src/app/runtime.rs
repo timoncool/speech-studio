@@ -7,7 +7,11 @@ use std::path::PathBuf;
 
 /// Корень моделей: env SPEECH_STUDIO_MODELS_ROOT, иначе <repo_root>/models.
 pub(crate) fn models_root(repo_root: &Path) -> PathBuf {
-    library_path(repo_root, std::env::var_os("SPEECH_STUDIO_MODELS_ROOT"))
+    library_path(repo_root, models_override())
+}
+
+fn models_override() -> Option<std::ffi::OsString> {
+    std::env::var_os("SPEECH_STUDIO_MODELS_ROOT")
 }
 
 fn library_path(repo_root: &Path, setting: Option<std::ffi::OsString>) -> PathBuf {
@@ -17,7 +21,7 @@ fn library_path(repo_root: &Path, setting: Option<std::ffi::OsString>) -> PathBu
 pub fn prepare_service(repo_root: &Path) -> anyhow::Result<crate::AppState> {
     prepare_with(
         repo_root,
-        &models_root(repo_root),
+        models_override(),
         crate::setup::recover_installation,
         apply_gpu_choice,
         augment_path_for_tools,
@@ -29,7 +33,7 @@ pub fn prepare_service(repo_root: &Path) -> anyhow::Result<crate::AppState> {
 
 fn prepare_with<T>(
     repo_root: &Path,
-    models: &Path,
+    setting: Option<std::ffi::OsString>,
     recover: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
     gpu: impl FnOnce(&Path),
     tools: impl FnOnce(&Path),
@@ -37,8 +41,12 @@ fn prepare_with<T>(
     ort: impl FnOnce(&Path),
     state: impl FnOnce(&Path) -> T,
 ) -> anyhow::Result<T> {
-    anyhow::ensure!(models.to_str().is_some(), "Восстановление установки: SPEECH_STUDIO_MODELS_ROOT не является путём Unicode");
-    recover(repo_root, models).with_context(|| {
+    anyhow::ensure!(
+        setting.as_ref().is_none_or(|path| path.to_str().is_some()),
+        "Восстановление установки: SPEECH_STUDIO_MODELS_ROOT не является путём Unicode"
+    );
+    let models = library_path(repo_root, setting);
+    recover(repo_root, &models).with_context(|| {
         format!("Не удалось восстановить установку (данные: {}, модели: {})", repo_root.display(), models.display())
     })?;
     gpu(repo_root);
