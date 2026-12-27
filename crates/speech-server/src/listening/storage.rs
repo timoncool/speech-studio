@@ -96,6 +96,88 @@ mod tests {
 
     const PID: &str = "recording1";
 
+    type ReadGate = (PathBuf, std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+    static GATE: std::sync::Mutex<Option<ReadGate>> = std::sync::Mutex::new(None);
+
+    impl ListenProject {
+        pub(crate) fn card_read(dir: &Path) {
+            let gate = GATE.lock().unwrap().take_if(|(target, _, _)| target == dir);
+            if let Some((_, read, published)) = gate {
+                read.send(()).unwrap();
+                published.recv().unwrap();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn card_across_commit() {
+        use axum::extract::{Query, State};
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::AppState::new(root.path());
+        let ws = &state.workspace;
+        let dir = project_dir(ws, PID);
+        let file = dir.join("project.json");
+        let stamp = UNIX_EPOCH + Duration::from_secs(1700000000);
+        let stamp_file = || std::fs::File::options().write(true).open(&file).unwrap().set_modified(stamp).unwrap();
+        let mut a = ListenProject::new("A", "a.wav", "test");
+        a.duration = 1.0;
+        a.lines.push(Line { text: "x".into(), ..Default::default() });
+        save(ws, PID, &a).unwrap();
+        stamp_file();
+        let before = std::fs::read(&file).unwrap();
+        let (mut b, revision) = snapshot(ws, PID).unwrap();
+        b.name = "B".into();
+        b.source = "b.wav".into();
+        b.duration = 2.0;
+        b.lines[0].text = " ".into();
+        let list = || {
+            let state = state.clone();
+            async move {
+                let response = crate::speech::http::list(State(state), Query(vec![])).await;
+                assert_eq!(response.status(), StatusCode::OK);
+                let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+                serde_json::from_slice::<Value>(&bytes).unwrap()
+            }
+        };
+        let expected = |project| {
+            let mut card = crate::listening::summary(project);
+            card["pid"] = json!(PID);
+            card["kind"] = json!(KIND);
+            card["mtime"] = json!(1700000000);
+            json!({"projects":[card]})
+        };
+        assert_eq!(list().await, expected(&a));
+        assert_eq!(snapshot(ws, PID).unwrap(), (a.clone(), revision));
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        let (read, observed) = std::sync::mpsc::channel();
+        let (published, release) = std::sync::mpsc::channel();
+        *GATE.lock().unwrap() = Some((dir, read, release));
+        let writer = {
+            let ws = ws.clone();
+            let next = b.clone();
+            let file = file.clone();
+            std::thread::spawn(move || {
+                observed.recv().unwrap();
+                commit_recognition(&ws, PID, revision, next).unwrap();
+                std::fs::File::options().write(true).open(file).unwrap().set_modified(stamp).unwrap();
+                published.send(()).unwrap();
+            })
+        };
+        let during = list().await;
+        writer.join().unwrap();
+        assert_eq!(during, json!({"projects":[]}), "a changed revision must skip the contested card");
+        let after = std::fs::read(&file).unwrap();
+        assert_eq!(before.len(), after.len());
+        b.recognition_generation += 1;
+        assert_eq!(load(ws, PID).unwrap(), b);
+        assert_eq!(list().await, expected(&b));
+        assert_eq!(snapshot(ws, PID).unwrap(), (b, revision + 1));
+        assert_eq!(std::fs::read(&file).unwrap(), after);
+        assert_eq!(file.metadata().unwrap().modified().unwrap(), stamp);
+    }
+
     fn interview(ws: &Path) -> ListenProject {
         let dir = project_dir(ws, PID);
         std::fs::create_dir_all(&dir).unwrap();

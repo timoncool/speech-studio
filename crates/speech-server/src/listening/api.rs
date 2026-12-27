@@ -533,6 +533,63 @@ mod tests {
     use axum::http::Request;
     use tower::ServiceExt;
 
+    #[tokio::test]
+    async fn library_recording() {
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new(root.path());
+        let ws = &state.workspace;
+        let pid = "recording1";
+        let dir = storage::project_dir(ws, pid);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("project.json");
+        let router = crate::build_router(state.clone());
+        let library = || async {
+            let response = crate::speech::http::list(State(state.clone()), axum::extract::Query(vec![])).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            serde_json::from_slice::<Value>(&bytes).unwrap()
+        };
+        assert_eq!(request(&router, None, StatusCode::NOT_FOUND).await.1["error"], "no_project");
+        assert_eq!(library().await, json!({"projects":[]}));
+        std::fs::write(&file, "{").unwrap();
+        assert_eq!(request(&router, None, StatusCode::NOT_FOUND).await.1["error"], "no_project");
+        let broken = library().await;
+        assert_eq!(broken["projects"], json!([]));
+        assert_eq!(broken["errors"][0]["pid"], pid);
+        for malformed in [
+            json!({"kind":"listening","made":"subs"}),
+            json!({"kind":"listening","lines":[{"text":"visible","words":[{"start":"bad"}]}]}),
+            json!({"kind":"listening","recognition_generation":-1}),
+        ] {
+            std::fs::write(&file, malformed.to_string()).unwrap();
+            assert_eq!(request(&router, None, StatusCode::NOT_FOUND).await.1["error"], "no_project");
+            let result = library().await;
+            assert_eq!(result["projects"], json!([]));
+            assert_eq!(result["errors"][0]["pid"], pid);
+        }
+        let empty = ListenProject::new("Empty", "source.wav", "test");
+        storage::save(ws, pid, &empty).unwrap();
+        for legacy in [false, true] {
+            if legacy {
+                std::fs::write(&file, json!({
+                    "created":123,"kind":"listening","name":"Old","source":"source.wav",
+                    "duration":4.5,"speakers":{"a":"Lee","b":"Jo"},"made":{"by":"subs"},
+                    "lines":[{"text":"shown","words":[{"text":"shown"}]},{"text":"hide","hidden":true},{"text":" "}]
+                }).to_string()).unwrap();
+            }
+            let full = storage::load(ws, pid).unwrap();
+            let (_, opened) = request(&router, None, StatusCode::OK).await;
+            assert_eq!(opened, json!(full));
+            let mut expected = crate::listening::summary(&full);
+            expected["pid"] = json!(pid);
+            expected["kind"] = json!(lp::KIND);
+            let time = file.metadata().unwrap().modified().unwrap();
+            expected["mtime"] = json!(time.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
+            assert_eq!(expected["lines"], usize::from(legacy));
+            assert_eq!(library().await, json!({"projects":[expected]}));
+        }
+    }
+
     async fn post_aligned(router: &axum::Router, body: Value, status: StatusCode) -> Value {
         let request = Request::post("/listen/recording1/aligned")
             .header("host", "127.0.0.1:8797")

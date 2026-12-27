@@ -55,14 +55,23 @@ fn cached(key: Digest) -> Option<Arc<Vec<Entry>>> {
     cache.iter().find(|(hash, _)| *hash == key).map(|(_, entries)| entries.clone())
 }
 
-fn read_dictionary(dir: &Path) -> Result<Option<Vec<Entry>>, String> {
+fn read_dictionary(dir: &Path, snapshot: &Recovery) -> Result<Option<Vec<Entry>>, String> {
     let file = dictionary_file(dir);
-    let Some(bytes) = read_optional(&file)? else { return Ok(None) };
-    let key = digest(&bytes);
+    let live;
+    let bytes = match snapshot.get(&file) {
+        Some(Some((bytes, _))) => bytes,
+        Some(None) => return Ok(None),
+        None => {
+            live = read_optional(&file)?;
+            let Some(bytes) = &live else { return Ok(None) };
+            bytes
+        }
+    };
+    let key = digest(bytes);
     if let Some(entries) = cached(key) {
         return Ok(Some((*entries).clone()));
     }
-    let entries: Vec<Entry> = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+    let entries: Vec<Entry> = serde_json::from_slice(bytes).map_err(|e| format!("{}: {e}", file.display()))?;
     let copy = Arc::new(entries.clone());
     let mut cache = CACHE.lock().unwrap_or_else(|p| p.into_inner());
     cache.retain(|(hash, _)| *hash != key);
@@ -146,14 +155,26 @@ fn finish(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn recover(dir: &Path) -> Result<(), String> {
+// Missing entry: keep the live file. None: the file did not exist before publication.
+type Previous = Option<(Vec<u8>, fs::Metadata)>;
+
+#[derive(Default)]
+pub(super) struct Recovery(Vec<(PathBuf, Previous)>);
+
+impl Recovery {
+    pub(super) fn get(&self, path: &Path) -> Option<&Previous> {
+        self.0.iter().find(|(file, _)| file == path).map(|(_, previous)| previous)
+    }
+}
+
+fn recovery_plan(dir: &Path) -> Result<Recovery, String> {
     let pending = Pending::read(dir)?;
     let document = dir.join(PROJECT_FILE);
     let dictionary = dictionary_file(dir);
     let project_hash = read_optional(&document)?.as_deref().map(digest);
     let dictionary_hash = read_optional(&dictionary)?.as_deref().map(digest);
     if project_hash == Some(pending.new_project) && dictionary_hash == Some(pending.new_dictionary) {
-        return finish(dir);
+        return Ok(Recovery::default());
     }
 
     // Prove the entire old snapshot before changing either half. Keep both backups until
@@ -168,11 +189,18 @@ fn recover(dir: &Path) -> Result<(), String> {
         }
         let bytes = if let Some(expected) = old {
             let backup = file.with_extension("json.bak");
-            let data = read_optional(&backup)?;
-            if data.as_deref().map(digest) != Some(expected) {
-                return Err(format!("{}: missing or invalid snapshot backup", backup.display()));
+            let invalid = || format!("{}: missing or invalid snapshot backup", backup.display());
+            if !present(&backup)? {
+                return Err(invalid());
             }
-            data
+            let failed = |error: std::io::Error| format!("{}: {error}", backup.display());
+            let mut handle = fs::File::open(&backup).map_err(failed)?;
+            let mut data = Vec::new();
+            std::io::Read::read_to_end(&mut handle, &mut data).map_err(failed)?;
+            if digest(&data) != expected {
+                return Err(invalid());
+            }
+            Some((data, handle.metadata().map_err(failed)?))
         } else if actual == Some(new) {
             None
         } else {
@@ -180,9 +208,13 @@ fn recover(dir: &Path) -> Result<(), String> {
         };
         restore.push((file, bytes));
     }
-    for (file, previous) in restore {
+    Ok(Recovery(restore))
+}
+
+fn recover(dir: &Path) -> Result<(), String> {
+    for (file, previous) in recovery_plan(dir)?.0 {
         match previous {
-            Some(bytes) => write_atomic(&file, &bytes)?,
+            Some((bytes, _)) => write_atomic(&file, &bytes)?,
             None => remove_file(&file)?,
         }
     }
@@ -222,6 +254,15 @@ pub(super) fn with_project_lock<T>(
     pid: &str,
     operation: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
+    with_snapshot_lock(workspace, pid, true, |_| operation())
+}
+
+pub(super) fn with_snapshot_lock<T>(
+    workspace: &Path,
+    pid: &str,
+    allow_recovery: bool,
+    operation: impl FnOnce(&Recovery) -> Result<T, String>,
+) -> Result<T, String> {
     static WRITERS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = LazyLock::new(Default::default);
     if !is_pid(pid) {
         return Err(format!("bad project id {pid}"));
@@ -232,9 +273,14 @@ pub(super) fn with_project_lock<T>(
     let dir = workspace.join(pid);
     if present(&dir.join(PENDING)).map_err(|error| format!("{}: {error}", dir.display()))? {
         crate::app::project_revision_at(&dir)?;
-        recover(&dir)?;
+        if allow_recovery {
+            recover(&dir)?;
+        } else {
+            let plan = recovery_plan(&dir).map_err(|error| format!("{}: {error}", dir.join(PENDING).display()))?;
+            return operation(&plan);
+        }
     }
-    operation()
+    operation(&Recovery::default())
 }
 
 pub fn load(workspace: &Path, pid: &str) -> Result<SpeechProject, String> {
@@ -271,8 +317,12 @@ pub fn attach_dictionary(workspace: &Path, pid: &str, project: &mut SpeechProjec
     if present(&dir.join(PENDING))? {
         return Err(format!("{}: incomplete project snapshot", dir.join(PENDING).display()));
     }
+    attach_verified_dictionary(&dir, project, &Recovery::default())
+}
+
+pub(super) fn attach_verified_dictionary(dir: &Path, project: &mut SpeechProject, snapshot: &Recovery) -> Result<(), String> {
     if project.dictionary.is_empty() {
-        if let Some(entries) = read_dictionary(&dir)? {
+        if let Some(entries) = read_dictionary(dir, snapshot)? {
             project.dictionary = entries;
         }
     }
@@ -358,6 +408,151 @@ pub(crate) fn try_edit<R>(
 mod tests {
     use super::*;
     use crate::speech::project as sp;
+
+    #[tokio::test]
+    async fn interrupted_pair_card() {
+        use axum::extract::{Query, State};
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::AppState::new(root.path());
+        let ws = &state.workspace;
+        let pid = "interrupted";
+        let dir = ws.join(pid);
+        let mut book = sp::from_text("Before", "Замок стоял.", "N");
+        book.dictionary.push(entry("rule"));
+        let paths = super::super::api::paths(&state);
+        let keys = super::super::jobs::keys_checked(&paths, &book).unwrap();
+        let block = &mut book.chapters[0].blocks[0];
+        block.active = Some(1);
+        block.takes.push(sp::Take { n: 1, key: keys[&block.id].clone(), file: "one.wav".into(), ..Default::default() });
+        save(ws, pid, &book).unwrap();
+        let revision = crate::app::project_revision_at(&dir).unwrap();
+        let document = path(ws, pid);
+        let dictionary = dictionary_file(&dir);
+        let old_project = fs::read(&document).unwrap();
+        let old_dictionary = fs::read(&dictionary).unwrap();
+        book.name = "After".into();
+        let mut entries = std::mem::take(&mut book.dictionary);
+        entries[0].say = "зам+ок".into();
+        let new_project = serde_json::to_vec_pretty(&book).unwrap();
+        let pending = stage_dictionary(&dir, &entries, &new_project).unwrap().unwrap();
+        pending.record(&dir).unwrap();
+        let new_dictionary = fs::read(dictionary.with_extension("json.tmp")).unwrap();
+        fs::rename(dictionary.with_extension("json.tmp"), &dictionary).unwrap();
+        let marker = fs::read(dir.join(PENDING)).unwrap();
+        for (project_bytes, dictionary_bytes) in [(&old_project, &new_dictionary), (&new_project, &old_dictionary)] {
+            fs::write(&document, project_bytes).unwrap();
+            fs::write(&dictionary, dictionary_bytes).unwrap();
+            let response = crate::speech::http::list(State(state.clone()), Query(vec![])).await;
+            assert!(response.status().is_success());
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let result: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(result["projects"][0]["name"], "Before", "{result}");
+            assert_eq!(result["projects"][0]["ready"], 1);
+            assert!(result.get("errors").is_none());
+            assert_eq!(fs::read(dir.join(PENDING)).unwrap(), marker);
+            assert_eq!(&fs::read(&document).unwrap(), project_bytes);
+            assert_eq!(&fs::read(&dictionary).unwrap(), dictionary_bytes);
+            assert_eq!(fs::read(document.with_extension("json.bak")).unwrap(), old_project);
+            assert_eq!(fs::read(dictionary.with_extension("json.bak")).unwrap(), old_dictionary);
+            assert_eq!(crate::app::project_revision_at(&dir).unwrap(), revision);
+        }
+    }
+
+    #[tokio::test]
+    async fn committed_pending_card() {
+        use axum::extract::{Query, State};
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::AppState::new(root.path());
+        let ws = &state.workspace;
+        let pid = "confirmed";
+        let dir = ws.join(pid);
+        let mut book = sp::from_text("Committed", "Замок стоял.", "N");
+        book.dictionary.push(entry("rule"));
+        let paths = super::super::api::paths(&state);
+        let keys = super::super::jobs::keys_checked(&paths, &book).unwrap();
+        let block = &mut book.chapters[0].blocks[0];
+        block.active = Some(1);
+        block.takes.push(sp::Take { n: 1, key: keys[&block.id].clone(), file: "one.wav".into(), ..Default::default() });
+        save(ws, pid, &book).unwrap();
+        let document = fs::read(path(ws, pid)).unwrap();
+        let dictionary = fs::read(dictionary_file(&dir)).unwrap();
+        let revision = crate::app::project_revision_at(&dir).unwrap();
+        for phase in ["published", "project", "dictionary", "previous"] {
+            let old_project = matches!(phase, "previous" | "project");
+            let old_dictionary = matches!(phase, "previous" | "dictionary");
+            let pending = Pending {
+                old_project: Some(if old_project { digest(&document) } else { digest(b"missing old project") }),
+                old_dictionary: Some(if old_dictionary { digest(&dictionary) } else { digest(b"missing old dictionary") }),
+                new_project: if old_project { digest(b"other") } else { digest(&document) },
+                new_dictionary: if old_dictionary { digest(b"other") } else { digest(&dictionary) },
+            };
+            pending.record(&dir).unwrap();
+            let marker = fs::read(dir.join(PENDING)).unwrap();
+            let response = crate::speech::http::list(State(state.clone()), Query(vec![])).await;
+            assert!(response.status().is_success());
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let result: Value = serde_json::from_slice(&body).unwrap();
+            if matches!(phase, "published" | "previous") {
+                assert_eq!(result["projects"][0]["pid"], pid);
+                assert_eq!(result["projects"][0]["ready"], 1);
+                assert!(result["projects"][0].get("dictionary_error").is_none());
+                assert!(result.get("errors").is_none());
+            } else {
+                assert_eq!(result["projects"], serde_json::json!([]));
+                assert_eq!(result["errors"][0]["pid"], pid);
+                assert!(result["errors"][0]["detail"].as_str().unwrap().contains(PENDING));
+            }
+            assert_eq!(fs::read(dir.join(PENDING)).unwrap(), marker);
+            assert_eq!(fs::read(path(ws, pid)).unwrap(), document);
+            assert_eq!(fs::read(dictionary_file(&dir)).unwrap(), dictionary);
+            assert_eq!(crate::app::project_revision_at(&dir).unwrap(), revision);
+        }
+    }
+
+    #[tokio::test]
+    async fn same_time_ready() {
+        use axum::extract::{Query, State};
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::AppState::new(root.path());
+        let ws = &state.workspace;
+        let pid = "book1";
+        let dir = ws.join(pid);
+        let file = path(ws, pid);
+        let dictionary = dictionary_file(&dir);
+        let mut book = sp::from_text("Book", "cat", "N");
+        book.dictionary.push(Entry { id: "one".into(), find: "cat".into(), say: "dog".into(), ..Default::default() });
+        let paths = super::super::api::paths(&state);
+        let keys = super::super::jobs::keys_checked(&paths, &book).unwrap();
+        let block = &mut book.chapters[0].blocks[0];
+        block.active = Some(1);
+        block.takes.push(sp::Take { n: 1, key: keys[&block.id].clone(), file: "one.wav".into(), ..Default::default() });
+        let stamp = UNIX_EPOCH + Duration::from_secs(1700000000);
+        let mut lengths = None;
+        for (word, say, ready) in [("cat", "dog", 1), ("cot", "dog", 0), ("cat", "dog", 1), ("cat", "hen", 0)] {
+            book.chapters[0].blocks[0].text = word.into();
+            book.dictionary[0].say = say.into();
+            save(ws, pid, &book).unwrap();
+            for path in [&file, &dictionary] {
+                fs::File::options().write(true).open(path).unwrap().set_modified(stamp).unwrap();
+            }
+            let revision = crate::app::project_revision_at(&dir).unwrap();
+            let bytes = || (fs::read(&file).unwrap(), fs::read(&dictionary).unwrap());
+            let before = bytes();
+            let sizes = (before.0.len(), before.1.len());
+            assert_eq!(*lengths.get_or_insert(sizes), sizes);
+            let response = crate::speech::http::list(State(state.clone()), Query(vec![])).await;
+            assert!(response.status().is_success());
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let result: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(result["projects"][0]["ready"], ready, "{result}");
+            assert_eq!(result["projects"][0]["mtime"], 1700000000);
+            assert_eq!(bytes(), before);
+            assert_eq!(crate::app::project_revision_at(&dir).unwrap(), revision);
+            assert_eq!(dictionary.metadata().unwrap().modified().unwrap(), stamp);
+        }
+    }
 
     fn entry(id: &str) -> Entry {
         Entry { id: id.into(), find: "замок".into(), say: "з+амок".into(), ..Default::default() }

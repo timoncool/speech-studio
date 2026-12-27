@@ -27,6 +27,8 @@ mod actions;
 mod books;
 mod exports;
 mod project_input;
+mod project_list;
+use project_list::summary;
 mod takes;
 mod tracks;
 
@@ -72,88 +74,50 @@ fn read_snapshot<T>(
     pid: &str,
     render: impl FnOnce(Value, std::fs::Metadata) -> Result<Option<T>, String>,
 ) -> Result<Option<T>, String> {
-    with_project_lock(workspace, pid, || {
+    read_document(workspace, pid, true, |text, metadata, _| {
+        let path = crate::speech::project_path(workspace, pid);
+        let value = serde_json::from_str(text).map_err(|e| format!("{}: {e}", path.display()))?;
+        render(value, metadata)
+    })
+}
+
+fn read_document<T>(
+    workspace: &Path,
+    pid: &str,
+    allow_recovery: bool,
+    render: impl FnOnce(&str, std::fs::Metadata, &super::storage::Recovery) -> Result<Option<T>, String>,
+) -> Result<Option<T>, String> {
+    super::storage::with_snapshot_lock(workspace, pid, allow_recovery, |plan| {
         let dir = workspace.join(pid);
         let before = project_revision_at(&dir)?;
         let path = crate::speech::project_path(workspace, pid);
         let failed = |error: std::io::Error| format!("{}: {error}", path.display());
-        let mut file = match std::fs::File::open(&path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(failed(error)),
+        let snapshot = match plan.get(&path) {
+            Some(None) => Ok(None),
+            Some(Some((bytes, metadata))) => {
+                let text = std::str::from_utf8(bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+                render(text, metadata.clone(), plan)
+            }
+            None => {
+                let mut file = match std::fs::File::open(&path) {
+                    Ok(file) => file,
+                    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+                    Err(error) => return Err(failed(error)),
+                };
+                let mut text = String::new();
+                file.read_to_string(&mut text).map_err(failed)?;
+                let metadata = file.metadata().map_err(failed)?;
+                // An open handle can block a concurrent Listening replacement on Windows.
+                drop(file);
+                render(&text, metadata, plan)
+            }
         };
-        let mut text = String::new();
-        file.read_to_string(&mut text).map_err(failed)?;
-        let metadata = file.metadata().map_err(failed)?;
-        // An open handle can block a concurrent Listening replacement on Windows.
-        drop(file);
-        let value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-        let snapshot = render(value, metadata)?;
         // Listening saves use revisions but do not take the Speech writer.
         if project_revision_at(&dir)? != before {
             return Err(format!("{PROJECT_CHANGED}: project {pid} changed during read"));
         }
-        Ok(snapshot)
+        snapshot
     })
-}
-
-/// Карточка проекта для списка: вид, имя, время, число блоков и готовых.
-fn summary(p: &SpeechPaths, pid: &str, scope: Scope) -> Result<Option<Value>, String> {
-    let snapshot = read_snapshot(&p.workspace, pid, |v, metadata| {
-        let modified = metadata.modified().map_err(|e| e.to_string())?;
-        let mtime = modified.duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs();
-        let kind = v.get("kind").and_then(Value::as_str).unwrap_or("").to_string();
-        let mut card = json!({ "pid": pid, "kind": kind, "mtime": mtime });
-        if kind == sp::KIND {
-            let live = archive::card(&p.workspace, pid);
-            if !scope.includes(live.is_some()) {
-                return Ok(None);
-            }
-            if let Some(live) = live {
-                card["live"] = live;
-            }
-            let mut project: SpeechProject = serde_json::from_value(v).map_err(|e| e.to_string())?;
-            // Нечитаемый словарь не прячет проект из списка, но счёт готовых может быть занижен.
-            if let Err(e) = crate::speech::attach_dictionary(&p.workspace, pid, &mut project) {
-                card["dictionary_error"] = json!(e);
-            }
-            return Ok(Some((card, Some(project))));
-        } else if kind == crate::listening::KIND && scope.includes(false) {
-            let project: crate::listening::ListenProject = serde_json::from_value(v).map_err(|e| e.to_string())?;
-            if let Value::Object(extra) = crate::listening::summary(&project) {
-                card.as_object_mut().expect("project card is an object").extend(extra);
-            }
-        } else {
-            return Ok(None);
-        }
-        Ok(Some((card, None)))
-    })?;
-    let Some((mut card, project)) = snapshot else { return Ok(None) };
-    if let Some(project) = project {
-        card["name"] = json!(project.name);
-        card["created"] = json!(project.created);
-        let silent = if card.get("dictionary_error").is_some() {
-            None
-        } else {
-            match speech_jobs::output_silence(p, &project) {
-                Ok(ids) => Some(ids),
-                Err(error) => {
-                    card["dictionary_error"] = json!(error);
-                    None
-                }
-            }
-        };
-        let (total, ready) = if let Some(silent) = silent {
-            let keys = speech_jobs::keys_cached(p, &project);
-            let ready = project.blocks().filter(|b| !silent.contains(&b.id) && sp::status_for(&project, b, &keys[&b.id]) == "ready").count();
-            (project.blocks().count() - silent.len(), ready)
-        } else {
-            (project.blocks().filter(|b| !b.hidden && !sp::silent_for(&project, b)).count(), 0)
-        };
-        card["blocks"] = json!(total);
-        card["ready"] = json!(ready);
-    }
-    Ok(Some(card))
 }
 
 /// GET /projects — проекты Speech и Listening, новые первыми.
