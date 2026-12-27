@@ -106,7 +106,8 @@ num-bigint = "0.4"
 # импорт книг (book_import.rs): EPUB, PDF с оглавлением, DOCX, HTML, Markdown, FB2, TXT в любой кодировке.
 rbook = "0.7"
 pdf-extract = "0.12"
-lopdf = "0.47"
+# В 0.48.0 get_toc может связать GoToR с локальной страницей или оставить вложенные закладки без родителя.
+lopdf = "=0.47.0"
 docx-rs = "0.4"
 scraper = "0.29"
 ego-tree = "0.11"
