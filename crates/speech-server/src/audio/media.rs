@@ -235,7 +235,7 @@ const REF_FADES: &str = "afade=t=in:d=0.015:curve=hsin,areverse,afade=t=in:d=0.0
 
 /// Самая высокая частота рефа: выше неё wav-мюксер ffmpeg пишет заголовок EXTENSIBLE, который Higgs не
 /// читает (голос, записанный на 96 или 192 кГц).
-const REF_MAX_RATE: u32 = 48_000;
+pub(crate) const REF_MAX_RATE: u32 = 48_000;
 
 fn trim_ref_args(src: &Path, dst: &Path, start: f64, end: f64, rate: Option<u32>) -> Vec<OsString> {
     trim_ref_args_at_precision(src, dst, start, end, rate, 3)
