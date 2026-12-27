@@ -89,6 +89,27 @@ impl RenderSeries {
     }
 }
 
+// The host returns localized strings, but neither the UI language nor the diagnostic
+// translation history is stable for the lifetime of a render.
+fn model_conflict(error: &str) -> bool {
+    use fluent_templates::{static_loader, Loader};
+
+    static_loader! {
+        static MESSAGES = {
+            locales: "../speech-i18n/locales",
+            fallback_language: "en",
+            customise: |bundle| bundle.set_use_isolating(false),
+        };
+    }
+    static CONFLICTS: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+        crate::i18n::LANGUAGES.iter().map(|code| {
+            let language = code.parse().expect("interface language");
+            MESSAGES.lookup(&language, "render-model-changed")
+        }).collect()
+    });
+    CONFLICTS.iter().any(|message| message == error)
+}
+
 fn render_series(
     p: &SpeechPaths, pid: &str, id: &str, count: u32, source: &str, progress: &dyn Fn(Value),
     scope: Option<&Scope>, series: &mut BTreeMap<String, RenderSeries>,
@@ -107,18 +128,29 @@ fn render_series(
                 return Ok(made);
             }
         }
-        let (key, snapshot) = attempt_key(p, &project, b)?;
-        if series.get(id).is_some_and(|expected| !expected.current(b, &key))
+        let expected = series.get(id);
+        if expected.is_some_and(|series| !unchanged_series(b, &series.block))
             || (source == "retry" && !auto_select(b))
             || (scope.is_none() && sp::active_approved(b))
         {
             return Ok(made);
         }
+        let (key, snapshot) = attempt_key(p, &project, b)?;
         if let Some(scope) = scope {
             // A take in this series makes the block ready, not the series complete.
-            if made.is_empty() && source != "retry" && !needs_synthesis(&project, b, &key, scope) {
+            let requested_key = expected.map_or(&key, |series| &series.key);
+            if made.is_empty() && source != "retry" && !needs_synthesis(&project, b, requested_key, scope) {
                 return Ok(made);
             }
+        }
+        // Failed capture can yield a discovery key for another installed quant.
+        if let Err(error) = &snapshot {
+            if model_conflict(error) {
+                return Err(error.clone());
+            }
+        }
+        if expected.is_some_and(|series| series.key != key) {
+            return Ok(made);
         }
         // the number seeds and caches the synthesis; the take it makes is numbered under the commit lock, where a
         // recording imported meanwhile is numbered too
@@ -144,22 +176,13 @@ fn render_series(
                 })
             }
             Ok(None) => synth_block(p, pid, &project, b, attempt),
-            Ok(Some(selected)) => {
-                let generate = || {
-                    #[cfg(test)]
-                    if let Some(render) = render_snapshot_tests::RENDER.take() {
-                        return render(selected, attempt);
-                    }
-                    synth_local(p, pid, &project, b, attempt, &dictionary(p, &project), None, Some(selected))
-                };
-                generate()
-            }
+            Ok(Some(selected)) => synth_local(p, pid, &project, b, attempt, &dictionary(p, &project), None, Some(selected)),
         };
         if let Err(e) = &result {
             if e == DISCARDED {
                 return Ok(made);
             }
-            if e == crate::jobs::CANCELLED {
+            if e == crate::jobs::CANCELLED || model_conflict(e) {
                 return Err(e.clone());
             }
         }
@@ -300,6 +323,123 @@ mod manual_choice_tests {
                 engine: snapshot.tag(), n, text: "Hello.".into(), duration: 0.2, ..Default::default()
             }))
         })));
+    }
+
+    #[test]
+    fn capture_conflict_precedes_a_fallback_key_but_not_manual_edits() {
+        let _language = crate::i18n::test_language("en");
+        for prepopulated in [false, true] {
+            for edit in [false, true] {
+                let root = tempfile::tempdir().unwrap();
+                let (p, pid, mut scope) = fixture(root.path());
+                let settings = p.models_root.join("active.json");
+                fs::create_dir_all(p.models_root.join("higgs-q6_k")).unwrap();
+                fs::write(p.models_root.join("higgs-q6_k/q6_k.gguf"), b"marker").unwrap();
+                fs::write(&settings, r#"{"tts":"q6_k","tts_backend":"cpu"}"#).unwrap();
+                if prepopulated {
+                    scope.force = false;
+                } else {
+                    crate::speech::edit(&p.workspace, &pid, |project| {
+                        let b = project.block_mut("line").unwrap();
+                        b.review = "approved".into();
+                        b.approved_take = b.active;
+                    }).unwrap();
+                }
+                let before = crate::speech::load(&p.workspace, &pid).unwrap();
+                let b = &before.chapters[0].blocks[0];
+                let key = block_key(&p, &before, b).unwrap();
+                assert!(needs_synthesis(&before, b, &key, &scope));
+                let mut series = BTreeMap::new();
+                let invalidate = || {
+                    fs::write(&settings, "{").unwrap();
+                    if edit {
+                        crate::speech::edit(&p.workspace, &pid, |project| {
+                            project.block_mut("line").unwrap().direction = "quiet".into();
+                        }).unwrap();
+                    }
+                };
+                if prepopulated {
+                    series.insert(b.id.clone(), RenderSeries { block: b.clone(), key: key.clone() });
+                    invalidate();
+                } else {
+                    render_snapshot_tests::RENDER.set(Some(Box::new(|snapshot, n| {
+                        assert_eq!(snapshot.tag(), "higgs:q6_k");
+                        Ok((vec![0.2; 4800], Value::Null, Take { engine: snapshot.tag(), n, ..Default::default() }))
+                    })));
+                }
+                let done = Cell::new(0);
+                let progress = |event: Value| {
+                    assert_eq!(event["stage"], "speech_block_done");
+                    assert!(!prepopulated && done.replace(1) == 0);
+                    invalidate();
+                };
+                let result = render_series(&p, &pid, "line", 2, "multitake", &progress, Some(&scope), &mut series);
+                let after = crate::speech::load(&p.workspace, &pid).unwrap();
+                let current = &after.chapters[0].blocks[0];
+                let (fallback, capture) = attempt_key(&p, &after, current).unwrap();
+                assert_ne!(fallback, key);
+                let conflict = capture.err().expect("invalid selection");
+                assert_eq!(conflict, t!("render-model-changed"));
+                if edit {
+                    assert_eq!(result.unwrap(), if prepopulated { vec![] } else { vec![3u32] });
+                    assert_eq!(current.direction, "quiet");
+                } else {
+                    assert_eq!(result.unwrap_err(), conflict);
+                }
+                assert_eq!(done.get(), usize::from(!prepopulated));
+                assert_eq!((current.active, current.approved_take), (b.active, b.approved_take));
+                assert!(current.error.is_none() && current.takes.starts_with(&b.takes));
+                assert_eq!(current.takes.len(), b.takes.len() + done.get());
+                let dir = takes_dir(&p, &pid);
+                if prepopulated {
+                    assert!(!dir.exists());
+                } else {
+                    assert_eq!(current.takes[2].key, key);
+                    assert_eq!(current.takes[2].engine, "higgs:q6_k");
+                    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+                    assert!(fs::read(dir.join("line-3.flac")).unwrap().starts_with(b"fLaC"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn model_conflict_survives_a_changed_key_and_preserves_approval() {
+        let _language = crate::i18n::test_language("ru");
+        let original = t!("render-model-changed");
+        let root = tempfile::tempdir().unwrap();
+        let (p, pid, scope) = fixture(root.path());
+        crate::speech::edit(&p.workspace, &pid, |project| {
+            let b = project.block_mut("line").unwrap();
+            b.review = "approved".into();
+            b.approved_take = b.active;
+        }).unwrap();
+        let before = crate::speech::load(&p.workspace, &pid).unwrap();
+        let key = block_key(&p, &before, &before.chapters[0].blocks[0]).unwrap();
+        let settings = p.models_root.join("active.json");
+        fs::create_dir_all(p.models_root.join("higgs-q6_k")).unwrap();
+        fs::write(p.models_root.join("higgs-q6_k/q6_k.gguf"), b"marker").unwrap();
+        render_snapshot_tests::RENDER.set(Some(Box::new(move |snapshot, _| {
+            assert_eq!(snapshot.tag(), "higgs:q8_0");
+            fs::write(settings, r#"{"tts":"q6_k","tts_backend":"cpu"}"#).unwrap();
+            let conflict = t!("render-model-changed");
+            // Concurrent renders must not refresh the Russian entry during eviction.
+            crate::i18n::set_language("fr").unwrap();
+            let diagnostics: std::collections::HashSet<_> = (0..513)
+                .map(|n| t!("render-higgs-model-missing", path = format!("model-{n}.gguf")))
+                .collect();
+            assert_eq!(diagnostics.len(), 513);
+            crate::i18n::set_language("en").unwrap();
+            assert_ne!(conflict, t!("render-model-changed"));
+            assert_eq!(crate::i18n::in_english(&conflict), conflict);
+            Err(conflict)
+        })));
+        let result = voice_block_in_scope(&p, &pid, "line", 1, "synth", &|_| panic!("not committed"), Some(&scope));
+        assert_eq!(result.unwrap_err(), original);
+        let after = crate::speech::load(&p.workspace, &pid).unwrap();
+        assert_ne!(key, block_key(&p, &after, &after.chapters[0].blocks[0]).unwrap());
+        assert!(before == after);
+        assert!(!takes_dir(&p, &pid).exists());
     }
 
     #[test]
@@ -585,6 +725,7 @@ mod render_snapshot_tests {
 
     #[test]
     fn commit_rechecks_quant_and_weights_before_writing_a_take() {
+        let _language = crate::i18n::test_language("en");
         let root = tempfile::tempdir().unwrap();
         let p = SpeechPaths {
             repo_root: root.path().into(), models_root: root.path().join("models"),

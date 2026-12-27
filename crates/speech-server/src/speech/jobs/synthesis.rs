@@ -51,11 +51,6 @@ fn synth_block_spoken(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &B
     synth_block_with_spoken(p, pid, project, b, n, &dictionary(p, project), spoken)
 }
 
-/// A block voiced locally with these dictionary rules.
-fn synth_block_with(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Block, n: u32, entries: &[crate::text::pron_dict::Entry]) -> Result<(Vec<f32>, Value, Take), String> {
-    synth_block_with_spoken(p, pid, project, b, n, entries, None)
-}
-
 fn synth_block_with_spoken(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Block, n: u32, entries: &[crate::text::pron_dict::Entry], spoken: Option<&str>) -> Result<(Vec<f32>, Value, Take), String> {
     let snapshot = tts_host::RenderSnapshot::capture(&p.models_root, project.engine_of(b), render_preset(project, b))?;
     synth_local(p, pid, project, b, n, entries, spoken, snapshot.as_ref())
@@ -65,6 +60,12 @@ fn synth_local(
     p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Block, n: u32,
     entries: &[crate::text::pron_dict::Entry], spoken: Option<&str>, snapshot: Option<&tts_host::RenderSnapshot>,
 ) -> Result<(Vec<f32>, Value, Take), String> {
+    #[cfg(test)]
+    if let Some(selected) = snapshot {
+        if let Some(render) = render_snapshot_tests::RENDER.take() {
+            return render(selected, n);
+        }
+    }
     let own = project.engine_of(b);
     let drama = own == crate::engines::models::DRAMA_TTS;
     let manifest = crate::engines::get(own);
@@ -497,21 +498,165 @@ pub fn try_rule(p: &SpeechPaths, pid: &str, phrase: &str, rule: crate::text::pro
     let rule = crate::text::pron_dict::Entry { enabled: true, ..rule };
     let dir = p.workspace.join(pid).join("tries");
     let voice_of = project.voice_of(&b).unwrap_or_default();
+    let engine = project.engine_of(&b);
+    let preset = render_preset(&project, &b);
+    let snapshot = tts_host::RenderSnapshot::capture(&p.models_root, engine, preset.clone())?;
+    let version = match &snapshot {
+        Some(selected) => selected.tag(),
+        None => higgs_quant(p),
+    };
+    let verify = |tag: &str| {
+        match &snapshot {
+            Some(selected) => selected.verify(engine, preset.clone(), tag),
+            None => Ok(()),
+        }
+    };
+    let params = serde_json::to_string(project.params_of(&b)).map_err(|e| e.to_string())?;
     let mut out = json!({});
     for (name, entries) in [("before", Vec::new()), ("after", vec![rule])] {
         let stress = sp::stress_applies(&project, &b, &b.text);
         let read = preparation::prepare(&b.text, &prep_opts(p, &project, project.lang_of(&b), project.engine_of(&b), Some(voice_of.as_str()).filter(|v| !v.is_empty()), &entries, stress)).map_err(|e| t!("stress-failed", detail = e))?.text;
-        let made_of = format!("{read}|{voice_of}|{}|{}|{}", project.engine_of(&b), higgs_quant(p), serde_json::to_string(project.params_of(&b)).unwrap_or_default());
+        let made_of = format!("{read}|{voice_of}|{engine}|{version}|{params}");
         let file = format!("{}.flac", &blake3::hash(made_of.as_bytes()).to_hex()[..20]);
         let path = dir.join(&file);
-        if !path.is_file() {
+        verify(&version)?;
+        if !path.try_exists().map_err(|e| format!("{}: {e}", path.display()))? {
             progress(json!({ "type": "progress", "stage": "speech_synth", "msg": if name == "before" { t!("dict-try-before") } else { t!("dict-try-after") } }));
-            let (samples, _, _) = synth_block_with(p, pid, &project, &b, 1, &entries)?;
-            write_flac(&samples, &path)?;
+            let (samples, _, take) = synth_local(p, pid, &project, &b, 1, &entries, Some(&read), snapshot.as_ref())?;
+            verify(&take.engine)?;
+            std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let staged = tempfile::Builder::new().suffix(".flac").tempfile_in(&dir)
+                .map_err(|e| e.to_string())?.into_temp_path();
+            write_flac(&samples, &staged)?;
+            verify(&take.engine)?;
+            if let Err(e) = staged.persist_noclobber(&path) {
+                if e.error.kind() != std::io::ErrorKind::AlreadyExists || !path.is_file() {
+                    return Err(format!("{}: {e}", path.display()));
+                }
+            }
+        } else if !path.is_file() {
+            return Err(format!("{}: not a file", path.display()));
         }
         out[name] = json!({ "file": file, "text": read });
     }
+    verify(&version)?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod preview_snapshot_tests {
+    use super::*;
+    use std::{cell::Cell, fs};
+
+    fn select(root: &Path, quant: &str) {
+        fs::write(root.join("active.json"), json!({"tts": quant, "tts_backend": "cpu"}).to_string()).unwrap();
+    }
+
+    fn fixture(root: &Path) -> (SpeechPaths, String) {
+        let p = SpeechPaths {
+            repo_root: root.into(), models_root: root.join("models"),
+            voices_dir: root.join("voices"), workspace: root.join("workspace"),
+        };
+        for quant in ["q8_0", "q6_k"] {
+            let dir = p.models_root.join(format!("higgs-{quant}"));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(format!("{quant}.gguf")), b"marker").unwrap();
+        }
+        select(&p.models_root, "q8_0");
+        let pid = sp::new_id();
+        let mut project = sp::from_text("Book", "cot", "Narrator");
+        project.settings.engine = "higgs".into();
+        project.settings.auto_stress = false;
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        (p, pid)
+    }
+
+    fn preview(p: &SpeechPaths, pid: &str, progress: &dyn Fn(Value)) -> Result<Value, String> {
+        let rule = crate::text::pron_dict::Entry {
+            id: "test".into(), find: "cot".into(), say: "cat".into(), ..Default::default()
+        };
+        try_rule(p, pid, "cot", rule, None, progress)
+    }
+
+    fn render(tag: &'static str, sample: f32) {
+        render_snapshot_tests::RENDER.set(Some(Box::new(move |snapshot, _| {
+            assert_eq!(snapshot.tag(), tag);
+            Ok((vec![sample; 4800], Value::Null, Take { engine: snapshot.tag(), ..Default::default() }))
+        })));
+    }
+
+    #[test]
+    fn change_after_lookup_cannot_publish_or_mix_the_pair() {
+        let _language = crate::i18n::test_language("en");
+        for switch_at in [1, 2] {
+            let root = tempfile::tempdir().unwrap();
+            let (p, pid) = fixture(root.path());
+            let calls = Cell::new(0);
+            let result = preview(&p, &pid, &|_| {
+                calls.set(calls.get() + 1);
+                if calls.get() == switch_at {
+                    select(&p.models_root, "q6_k");
+                }
+                render("higgs:q8_0", 0.1);
+            });
+            assert_eq!(result.unwrap_err(), t!("render-model-changed"));
+            assert_eq!(calls.get(), switch_at);
+            let dir = p.workspace.join(&pid).join("tries");
+            if dir.exists() {
+                assert_eq!(fs::read_dir(dir).unwrap().count(), switch_at - 1);
+            }
+        }
+    }
+
+    #[test]
+    fn restoring_selection_does_not_authorize_a_foreign_render() {
+        let _language = crate::i18n::test_language("en");
+        let root = tempfile::tempdir().unwrap();
+        let (p, pid) = fixture(root.path());
+        let result = preview(&p, &pid, &|_| {
+            select(&p.models_root, "q6_k");
+            let models = p.models_root.clone();
+            render_snapshot_tests::RENDER.set(Some(Box::new(move |snapshot, _| {
+                assert_eq!(snapshot.tag(), "higgs:q8_0");
+                select(&models, "q8_0");
+                Ok((vec![0.2; 4800], Value::Null, Take { engine: "higgs:q6_k".into(), ..Default::default() }))
+            })));
+        });
+        assert_eq!(result.unwrap_err(), t!("render-model-changed"));
+        assert!(!p.workspace.join(pid).join("tries").exists());
+    }
+
+    #[test]
+    fn returning_to_a_reuses_only_its_files_and_requires_access() {
+        let root = tempfile::tempdir().unwrap();
+        let (p, pid) = fixture(root.path());
+        let dir = p.workspace.join(&pid).join("tries");
+        let audio = |pair: &Value| ["before", "after"].map(|side| {
+            fs::read(dir.join(pair[side]["file"].as_str().unwrap())).unwrap()
+        });
+        let cached = || preview(&p, &pid, &|_| panic!("unexpected synthesis"));
+        let a = preview(&p, &pid, &|_| render("higgs:q8_0", 0.1)).unwrap();
+        assert_eq!(a["before"]["text"], "cot");
+        assert_eq!(a["after"]["text"], "cat");
+        let original = audio(&a);
+        assert!(original.iter().all(|bytes| bytes.starts_with(b"fLaC")));
+        assert_eq!(cached().unwrap(), a);
+        select(&p.models_root, "q6_k");
+        let b = preview(&p, &pid, &|_| render("higgs:q6_k", 0.2)).unwrap();
+        for side in ["before", "after"] {
+            assert_ne!(a[side]["file"], b[side]["file"]);
+        }
+        assert!(original.iter().zip(audio(&b)).all(|(old, new)| *old != new));
+        select(&p.models_root, "q8_0");
+        assert_eq!(cached().unwrap(), a);
+        fs::write(p.models_root.join("active.json"), "{").unwrap();
+        assert!(cached().is_err());
+        select(&p.models_root, "q8_0");
+        fs::remove_file(p.models_root.join("higgs-q8_0/q8_0.gguf")).unwrap();
+        assert!(cached().is_err());
+        assert_eq!(audio(&a), original);
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 4);
+    }
 }
 
 pub(crate) fn write_flac(samples: &[f32], dst: &Path) -> Result<(), String> {
