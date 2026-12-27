@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::voxcpm_train::{Factors, VerifiedAdapter};
 pub(crate) use format::validate;
-pub(crate) use storage::{Attempt, Library};
+pub(crate) use storage::{ArtifactWriter, Attempt, Library, Production, Success};
 
 pub(crate) const VOXR: &str = "6e48c3f1b66ce9106e6e885810d1b57304dd23e4";
 pub(crate) const CAN_RESUME: bool = false;
@@ -25,16 +25,16 @@ pub(crate) struct Profile {
     pub(crate) voxr_archive_sha256: String,
 }
 
-/// Supplied by the verified run, never inferred from a safetensors header.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Provenance {
+pub(crate) struct RunContext {
     pub(crate) profile: Profile,
     pub(crate) run_id: String,
     pub(crate) attempt: u32,
     pub(crate) dataset_id: String,
     pub(crate) revision: u64,
     pub(crate) dataset_sha256: String,
+    /// "cpu" or the producer's persistent physical card identity, never just "cuda".
     pub(crate) device_id: String,
     pub(crate) rank: u32,
     pub(crate) alpha: f32,
@@ -45,8 +45,23 @@ pub(crate) struct Provenance {
     pub(crate) activation_checkpointing: bool,
     pub(crate) warm_start_adapter_id: Option<String>,
     pub(crate) eval_rows: usize,
+}
+
+impl std::ops::Deref for Provenance {
+    type Target = RunContext;
+    fn deref(&self) -> &Self::Target {
+        &self.run
+    }
+}
+
+/// Supplied by the verified run, never inferred from a safetensors header.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Provenance {
+    #[serde(flatten)]
+    pub(crate) run: RunContext,
     pub(crate) best_epoch: Option<u32>,
-    /// Digests in epoch order, from the runner before publication.
+    /// Digests in epoch order, computed while streaming the original artifacts.
     pub(crate) epoch_sha256: Vec<String>,
     pub(crate) primary_sha256: String,
 }

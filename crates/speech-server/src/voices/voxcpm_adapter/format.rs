@@ -1,7 +1,7 @@
 use std::{collections::HashSet, fmt};
 
 use anyhow::{ensure, Context, Result};
-use safetensors::tensor::{Dtype, SafeTensors};
+use safetensors::tensor::{Dtype, Metadata, SafeTensors};
 use serde::de::{DeserializeSeed, Error, IgnoredAny, MapAccess, Visitor};
 use serde::Deserializer;
 
@@ -36,7 +36,10 @@ fn header_end(
 ) -> Result<usize> {
     ensure!(factors.rank > 0 && factors.alpha.is_finite() && factors.alpha > 0., "invalid factors");
     let size = u64::from_le_bytes(prefix.get(..8).context("missing header")?.try_into()?);
-    ensure!((2..=HEADER_LIMIT as u64).contains(&size), "invalid header size");
+    // Even without JSON punctuation every factor name must occur verbatim
+    // or in a longer escaped representation.
+    let minimum: usize = modules.iter().map(|(name, _, _)| 2 * (name.len() + ".lora_a".len())).sum();
+    ensure!((minimum.max(2) as u64..=HEADER_LIMIT as u64).contains(&size), "invalid header size");
     let end = size as usize + 8;
     let mut expected = end;
     for (_, input, output) in modules {
@@ -52,6 +55,39 @@ fn header_end(
 
 pub(super) fn check_size(prefix: &[u8], total: usize, factors: Factors) -> Result<()> {
     header_end(prefix, total, factors, &projections())?;
+    Ok(())
+}
+
+/// Reject impossible maps before allocating the file-sized safetensors buffer.
+pub(super) fn check_header(header: &[u8], factors: Factors) -> Result<()> {
+    check_map_header(header, factors, &projections())
+}
+
+fn check_map_header(header: &[u8], factors: Factors, modules: &[(String, usize, usize)]) -> Result<()> {
+    serde_json::Deserializer::from_slice(header).deserialize_map(UniqueKeys(false))?;
+    // Metadata::deserialize uses the crate's checked Metadata::new, including
+    // contiguous offsets and checked byte counts for every tensor.
+    let metadata: Metadata = serde_json::from_slice(header)?;
+    check_factors(&metadata, factors)?;
+    ensure!(metadata.tensors().len() == 2 * modules.len(), "wrong tensor count");
+    for (name, input, output) in modules {
+        let rank = factors.rank as usize;
+        for (suffix, shape) in [("a", [rank, *input]), ("b", [*output, rank])] {
+            let info = metadata.info(&format!("{name}.lora_{suffix}")).context("missing factor")?;
+            ensure!(info.dtype == Dtype::F32 && info.shape == shape,
+                "invalid factor header");
+        }
+    }
+    Ok(())
+}
+
+fn check_factors(header: &Metadata, factors: Factors) -> Result<()> {
+    let meta = header.metadata().as_ref().context("missing LoRA metadata")?;
+    let rank = meta.get("lora_rank").context("missing rank")?.parse::<u32>()?;
+    let alpha = meta.get("lora_alpha").context("missing alpha")?.parse::<f32>()?;
+    ensure!(rank == factors.rank && alpha == factors.alpha, "LoRA factors mismatch");
+    ensure!(matches!(meta.get("lora_targets").map(String::as_str),
+        Some("q_proj,v_proj" | "v_proj,q_proj")), "LoRA targets mismatch");
     Ok(())
 }
 
@@ -99,14 +135,10 @@ pub(super) fn validate_map(
     modules: &[(String, usize, usize)],
 ) -> Result<()> {
     let end = header_end(bytes, bytes.len(), factors, modules)?;
-    serde_json::Deserializer::from_slice(&bytes[8..end]).deserialize_map(UniqueKeys(false))?;
-    let (_, header) = SafeTensors::read_metadata(bytes)?;
-    let meta = header.metadata().as_ref().context("missing LoRA metadata")?;
-    let rank = meta.get("lora_rank").context("missing rank")?.parse::<u32>()?;
-    let alpha = meta.get("lora_alpha").context("missing alpha")?.parse::<f32>()?;
-    ensure!(rank == factors.rank && alpha == factors.alpha, "LoRA factors mismatch");
-    ensure!(matches!(meta.get("lora_targets").map(String::as_str),
-        Some("q_proj,v_proj" | "v_proj,q_proj")), "LoRA targets mismatch");
+    // Establish the exact checked payload size before safetensors adds the
+    // header length to the last offset in read_metadata.
+    check_map_header(&bytes[8..end], factors, modules)?;
+    let rank = factors.rank;
 
     let tensors = SafeTensors::deserialize(bytes)?;
     ensure!(tensors.len() == modules.len() * 2, "wrong tensor count");
