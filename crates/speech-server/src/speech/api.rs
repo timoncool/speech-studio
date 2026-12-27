@@ -33,7 +33,7 @@ mod takes;
 mod tracks;
 
 pub use actions::{ab, auto_cast, check, export_check, fix, fragment, lint, quality, timeline};
-pub use books::{book_chapter, book_preview, from_book};
+pub use books::{book_chapter, book_preview, cancel_book_import, from_book};
 pub use exports::{export, export_file, export_reveal, export_save_as, exports_list, exports_to_folder, renders, save_export};
 pub use project_input::{create, from_subtitles, replace_text};
 pub use takes::{media_file, media_peaks, own_ref, take_file, take_peaks};

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
+import studioI18n from "../../lib/i18n";
 import { api, ApiError, isObsoleteSnapshot, JobCancelledError, projectRev } from "../../lib/api";
 import type { VoiceAge, VoiceGender } from "../../lib/api";
 import { activeTake, engineOf, fxOf, newId, reviewableTake, sameRecording, sourceOffsets, spliceChars, SPEAKER_TINTS, speechApi, stressDoubts, voiceOf, type Block, type BlockState, type Take, type SpeechProject, type QueuedSynth, type StressWord, type BookPreview } from "../../lib/speech";
@@ -7,6 +9,7 @@ import { openSettings } from "../../lib/settingsNav";
 import { useSpeechProject } from "../../lib/useSpeechProject";
 import { numeralBlocks } from "../../lib/numerals";
 import { savedProjectAction } from "../../lib/savedProjectAction";
+import { useBookPreview } from "../../lib/bookOperation";
 import VersionConflict from "../VersionConflict";
 import { sentenceAt, wordAt, wordTimes } from "../../lib/readAlong";
 import { useLivePlayback } from "../../lib/livePlayback";
@@ -82,6 +85,45 @@ const FORGET_ROWS = "speech:forget-rows";
 const SEEK_THROTTLE_MS = 120;
 /** The inter-block pause is waited in slices of this length, so holding it can keep the part that is left. */
 const GAP_SLICE_MS = 250;
+// A request can outlive its editor. The local token identifies the attempt
+// without retaining the dialog, file or server operation ID.
+const detachedBookApplies = new Map<string, symbol>();
+const bookRefusals = new Set([
+  "project_changed", "book-refused", "book-invalid-selection", "book-import-cancelled",
+  "book-import-active", "invalid_revision", "bad_request", "forbidden",
+  "http_400", "http_403", "http_413", "http_415", "http_422",
+]);
+
+// BookImport calls the shared transport immediately after its void barrier.
+// Bind just that submission, not subsequent unconditional uses of this preview.
+function bindBookRevision(pid: string, preview: string, dryRun: boolean, rev: number, onRefused: () => void) {
+  const send = speechApi.fromBook;
+  const restore = () => {
+    if (speechApi.fromBook === submit) speechApi.fromBook = send;
+  };
+  const submit: typeof send = (body, request) => {
+    if (body.into !== pid || body.id !== preview || body.dry_run !== dryRun) return send(body, request);
+    restore();
+    const confirmed = { ...body, rev };
+    return send(confirmed, request).catch((problem: unknown) => {
+      if (!dryRun && problem instanceof ApiError && bookRefusals.has(problem.code)) onRefused();
+      throw problem;
+    });
+  };
+  speechApi.fromBook = submit;
+  return restore;
+}
+
+function bookCloseButton(dialog: HTMLElement | null) {
+  return dialog?.querySelector("#book-title")?.parentElement?.querySelector("button");
+}
+
+function bookCancelled(dialog: HTMLElement, cancelled: string) {
+  return [...dialog.querySelectorAll('[role="status"]')].some(
+    status => !status.closest("fieldset") && status.textContent === cancelled,
+  );
+}
+
 /** Whether the window is wide enough for the block panel to stand beside the list. */
 function useWide(): boolean {
   return useSyncExternalStore((change) => {
@@ -103,23 +145,68 @@ export type EditorModel = ReturnType<typeof useEditorModel>;
 
 function useEditorModel(pid: string, onBack: () => void) {
   const { t, i18n } = useTranslation();
-  const { project, error, saving, edit: writeEdit, undo: stepBack, redo: stepForward, canUndo, canRedo, flushStrict, reload: readProject, replace, conflict, resolveConflict,
+  const { project, error, saving, edit: writeEdit, undo: stepBack, redo: stepForward, canUndo, canRedo, flushStrict, reload: readProject, clearHistory, replace, conflict, resolveConflict,
     diagnosticActivity, isDiagnosticCurrent, spellSelected, spellingReady, cancelSpelling } = useSpeechProject(pid);
   const audio = useRef<HTMLAudioElement | null>(null);
   const session = useMemo(() => new PlaybackSession(audio, pid), [pid]);
+  type BookChoice = { session: PlaybackSession; file: File };
+  type CompletedBook = { choice: BookChoice; preview: BookPreview };
+  type Selection = {
+    latest: BookChoice;
+    retiring: boolean;
+    savedGeneration?: number;
+    completed?: CompletedBook;
+  };
+  const bookChoice = useRef<BookChoice | null>(null);
+  const activePreview = useRef<{ cancel: () => Promise<void> } | null>(null);
+  const countedRevision = useRef<number | undefined>(undefined);
+  const bookSubmission = useRef<symbol | null>(null);
+  const releaseSubmission = useRef<(() => void) | null>(null);
+  const pendingBook = useRef<Selection | null>(null);
+  const preparingSession = useRef<PlaybackSession | null>(null);
+  const departure = useRef<{ completed?: CompletedBook } | null>(null);
+  const leavingSession = useRef<PlaybackSession | null>(null);
+  const [handoff, setHandoff] = useState<BookChoice | null>(null);
+  const publication = useRef<{ attempt: symbol; preview: string | null; phase: "applying" | "uncertain" | "saved"; duringSave?: number } | null>(null);
+  const bookDialog = useRef<HTMLDivElement>(null);
+  const [book, setBook] = useState<{ choice: BookChoice; preview: BookPreview | null; guardEscape?: boolean } | null>(null);
+  const currentBook = book?.choice.session === session ? book : null;
   const roleRequest = useRef<symbol | null>(null);
   const splitGeneration = useRef(0);
+  // Keep the player's initial storage error visible for this session.
+  const [storedContinuous] = useState(() => readContinuous(() => window.localStorage));
+  const [jobError, setJobError] = useState<string | null>(storedContinuous.error);
+  // Already running actions finish normally, including their edits. Count
+  // and apply drain them before flushing the existing document writer.
+  const pendingEdits = useRef(new Set<Promise<void>>());
+  useLayoutEffect(() => {
+    const actions = pendingEdits.current;
+    return () => { actions.clear(); };
+  }, [session]);
+  function editingAction<Args extends unknown[]>(action: (...args: Args) => Promise<void>) {
+    return async (...args: Args) => {
+      if (!session.active || bookDialog.current) return;
+      const work = action(...args);
+      pendingEdits.current.add(work);
+      try { await work; } finally { pendingEdits.current.delete(work); }
+    };
+  }
   // The writer changes its current snapshot synchronously, before React publishes the next project.
   const edit = useCallback((change: Parameters<typeof writeEdit>[0]) => {
     splitGeneration.current++;
     writeEdit(change);
   }, [writeEdit]);
-  const undo = useCallback(() => { splitGeneration.current++; stepBack(); }, [stepBack]);
-  const redo = useCallback(() => { splitGeneration.current++; stepForward(); }, [stepForward]);
+  const undo = useCallback(() => {
+    if (bookDialog.current) return;
+    splitGeneration.current++;
+    stepBack();
+  }, [stepBack]);
+  const redo = useCallback(() => {
+    if (bookDialog.current) return;
+    splitGeneration.current++;
+    stepForward();
+  }, [stepForward]);
   const reload = useCallback(() => { splitGeneration.current++; readProject(); }, [readProject]);
-  useChanged(PROJECT_CHANGED, (notice) => {
-    if (notice.changed === "everything" || notice.pid === pid) splitGeneration.current++;
-  });
   useLayoutEffect(() => () => { roleRequest.current = null; }, [pid]);
   const [job, setJob] = useState<{ id: string; ids: string[] | null; suffix?: string[] | null; forced?: boolean; candidates?: ReadonlySet<string> } | null>(null);
   const [stoppingJob, setStoppingJob] = useState<string | null>(null);
@@ -130,12 +217,32 @@ function useEditorModel(pid: string, onBack: () => void) {
   const [autoplayView, setAutoplayView] = useState<AutoplaySnapshot | null>(null);
   const generation = useRef(0);
   useLayoutEffect(() => { latestProject.current = project; }, [project]);
-  // The player's setting is read before the editor's error state: a window whose storage refuses the read says why in
-  // that state, and the setting then lasts for the session rather than being quietly off.
-  const [storedContinuous] = useState(() => readContinuous(() => window.localStorage));
-  const [jobError, setJobError] = useState<string | null>(storedContinuous.error);
-  const afterSave = useMemo(() => savedProjectAction(flushStrict, setJobError), [flushStrict]);
-  const leaveProject = () => void afterSave("back", onBack);
+  const afterSave = useMemo(() => savedProjectAction(flushStrict, (message) => {
+    if (session.active) setJobError(message);
+  }), [flushStrict, session]);
+  const leaveProject = async () => {
+    if (bookDialog.current || departure.current) return;
+    departure.current = {};
+    if (leavingSession.current === session) return;
+    leavingSession.current = session;
+    try {
+      // A file selection supersedes Back. If Back wins again, give it its
+      // own flush once the previous invocation releases the transition key.
+      while (session.active && departure.current) {
+        const leaving = departure.current;
+        await afterSave("back", () => {
+          if (!session.active || departure.current !== leaving) return;
+          closeBook();
+          onBack();
+        });
+        if (departure.current !== leaving) continue;
+        departure.current = null;
+        if (session.active && leaving.completed) setBook(leaving.completed);
+      }
+    } finally {
+      if (leavingSession.current === session) leavingSession.current = null;
+    }
+  };
   const [playing, setPlaying] = useState<string | null>(null);
   const [sounding, setSounding] = useState<Take | null>(null);
   const playingTake = sounding?.n ?? null;
@@ -217,7 +324,7 @@ function useEditorModel(pid: string, onBack: () => void) {
   const [asking, setAsking] = useState<{ mode: "extend" | "rewrite"; error: string | null } | null>(null);
   /** The director asked inside the project: the script's next lines are added after the last block, the chosen blocks
    * worded anew are shown to keep or drop. Either is one edit, so Undo takes it back. */
-  const direct = async (text: string, minutes: number) => {
+  const direct = editingAction(async (text: string, minutes: number) => {
     if (!asking) return;
     const mode = asking.mode;
     setEnriching(true);
@@ -242,7 +349,7 @@ function useEditorModel(pid: string, onBack: () => void) {
       }
       setAsking(null);
     } catch (e) { if (!(e instanceof JobCancelledError)) setAsking({ mode, error: errorText(e) }); } finally { setEnriching(false); }
-  };
+  });
   // The selected blocks that still exist: a whole-text replacement made by another window or an agent reloads the
   // chapters under this one, and the removed ids must not stay and act on the new list.
   const [selectedIds, setSelected] = useState<string[]>([]);
@@ -257,6 +364,7 @@ function useEditorModel(pid: string, onBack: () => void) {
   const spellRequest = useRef<symbol | null>(null);
   const [spelling, setSpelling] = useState(false);
   const selectionKey = JSON.stringify([...new Set(selected)].sort());
+  const bookOpen = !!currentBook?.preview;
   useLayoutEffect(() => () => {
     if (spellRequest.current) {
       spellRequest.current = null;
@@ -264,9 +372,9 @@ function useEditorModel(pid: string, onBack: () => void) {
       setSpelling(false);
     }
   }, [pid, selectionKey, cancelSpelling, conflict, textDialog]);
-  const canSpell = spellingReady && !textDialog && !!project && selected.length > 0 && numeralBlocks(project, selected).size > 0;
-  const spellSelection = async () => {
-    if (!canSpell || !session.active || spellRequest.current) return;
+  const canSpell = spellingReady && !textDialog && !bookOpen && !!project && selected.length > 0 && numeralBlocks(project, selected).size > 0;
+  const spellSelection = editingAction(async () => {
+    if (!canSpell || spellRequest.current) return;
     const request = Symbol();
     spellRequest.current = request;
     setSpelling(true);
@@ -285,7 +393,7 @@ function useEditorModel(pid: string, onBack: () => void) {
         setSpelling(false);
       }
     }
-  };
+  });
   useLayoutEffect(() => { splitGeneration.current++; }, [project, conflict, textDialog]);
   const [menu, setMenu] = useState<{ left: number; top: number; id: string } | null>(null);
   // The player runs the book as one when asked: blocks with the project pauses between them, on one scale.
@@ -320,6 +428,7 @@ function useEditorModel(pid: string, onBack: () => void) {
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
+      if (bookDialog.current) return;
       if (matches(e, "search")) { e.preventDefault(); setSearching(true); return; }
       if (typingIn(e.target)) return;
       if (matches(e, "undo")) { e.preventDefault(); undo(); }
@@ -1134,7 +1243,7 @@ function useEditorModel(pid: string, onBack: () => void) {
     setQueue(rest.map((b) => b.id));
   };
 
-  const splitSpeech = async (ids: string[] | null) => {
+  const splitSpeech = editingAction(async (ids: string[] | null) => {
     if (!project || roleRequest.current || conflict || textDialog || !session.active) return;
     const request = Symbol();
     roleRequest.current = request;
@@ -1174,14 +1283,247 @@ function useEditorModel(pid: string, onBack: () => void) {
         setSplitting(false);
       }
     }
-  };
-  const bookFile = useRef<HTMLInputElement>(null);
-  const [bookUpdate, setBookUpdate] = useState<BookPreview | null>(null);
-  const openEditedBook = (f: File) => afterSave("book", async () => {
-    setBookUpdate(await speechApi.bookPreview(f));
   });
+  const bookFile = useRef<HTMLInputElement>(null);
+  const retirePreview = useCallback((reason: "close" | "deleted" = "close") => {
+    const active = activePreview.current;
+    // Deletion invalidates the selection immediately, but the editor stays
+    // mounted and must still own a parser that refuses cancellation.
+    if (reason !== "deleted") activePreview.current = null;
+    bookChoice.current = null;
+    countedRevision.current = undefined;
+    bookSubmission.current = null;
+    releaseSubmission.current?.();
+    releaseSubmission.current = null;
+    pendingBook.current = null;
+    departure.current = null;
+    if (active) void active.cancel();
+  }, []);
+  // Register before useBookPreview's transport cleanup so a running parser
+  // receives its UUID cancellation even on a direct unmount.
+  useLayoutEffect(() => {
+    const detached = detachedBookApplies.get(pid);
+    if (detached) {
+      detachedBookApplies.delete(pid);
+      publication.current = { attempt: detached, preview: null, phase: "uncertain" };
+    }
+    return () => {
+      const pending = publication.current;
+      const dialog = bookDialog.current;
+      if (pending && pending.phase !== "saved" && !(pending.phase === "applying" && dialog
+        && bookCancelled(dialog, studioI18n.t("jobs.state.cancelled")))) {
+        detachedBookApplies.set(pid, pending.attempt);
+      }
+      retirePreview();
+      publication.current = null;
+    };
+  }, [session, pid, retirePreview]);
+  const bookPreview = useBookPreview();
+  const privatePreview = !!currentBook && !!bookPreview.phase && bookPreview.phase !== "cancelled";
+  useLayoutEffect(() => {
+    if (currentBook && !bookChoice.current && !privatePreview) {
+      activePreview.current = null;
+      setBook(null);
+    }
+  }, [currentBook, privatePreview]);
+  const reconcileBook = useCallback(() => {
+    publication.current = null;
+    clearHistory();
+    reload();
+  }, [clearHistory, reload]);
+  useLayoutEffect(() => {
+    const pending = publication.current;
+    if (saving || pending?.duringSave === undefined) return;
+    // Wait for the PUT's own revision before interpreting a coincident notice.
+    const known = projectRev(pid);
+    if (known === undefined || pending.duringSave > known) reconcileBook();
+    else delete pending.duringSave;
+  }, [pid, saving, reconcileBook]);
+  // BookImport shares one status between apply, count and chapter reads. Capture
+  // an acknowledged cancellation before another click can replace it.
+  // Definitive server refusals retire their own attempt at the transport.
+  const rememberApplyOutcome = (target?: EventTarget | null) => {
+    const pending = publication.current;
+    const dialog = bookDialog.current;
+    const button = target instanceof Element ? target.closest("button") : null;
+    if (button && dialog?.contains(button) && !button.closest("fieldset") && button.textContent === t("common.cancel")) {
+      bookSubmission.current = null;
+    }
+    if (pending?.phase !== "applying" || pending.preview !== currentBook?.preview?.id
+      || !dialog || dialog.querySelector("fieldset[disabled]")) return;
+    if (bookCancelled(dialog, t("jobs.state.cancelled"))) {
+      publication.current = null;
+    } else {
+      pending.phase = "uncertain";
+    }
+  };
+  // The editor normally ignores its own saves. Remember a publication even
+  // if the HTTP reply is lost, without reloading twice on a normal apply.
+  useChanged(PROJECT_CHANGED, (notice) => {
+    if (notice.changed === "everything" || notice.pid === pid) splitGeneration.current++;
+    if (notice.pid === pid && notice.deleted) {
+      retirePreview(privatePreview ? "deleted" : "close");
+      publication.current = null;
+      setHandoff(null);
+      if (!privatePreview) setBook(null);
+      return;
+    }
+    rememberApplyOutcome();
+    const pending = publication.current;
+    if (!pending || notice.pid !== pid || !isMine(notice) || notice.job || notice.rev === undefined) return;
+    const known = projectRev(pid);
+    if (known !== undefined && notice.rev <= known) return;
+    if (currentBook && pending.preview === currentBook.preview?.id && bookChoice.current === currentBook.choice) {
+      pending.phase = "saved";
+    } else if (saving) {
+      pending.duringSave = Math.max(pending.duringSave ?? 0, notice.rev);
+    } else {
+      reconcileBook();
+    }
+  });
+  const closeBook = () => {
+    rememberApplyOutcome();
+    const pending = publication.current;
+    retirePreview();
+    setHandoff(null);
+    setBook(null);
+    if (pending?.phase === "saved" && pending.preview === currentBook?.preview?.id) reconcileBook();
+  };
+  // Follow BookImport's close button: count and apply both own server work,
+  // whereas an open chapter read can be dropped locally.
+  useEscapeLayer(() => {
+    const close = bookCloseButton(bookDialog.current);
+    if (close && !close.disabled) closeBook();
+  }, !!currentBook?.guardEscape, false);
+  const showPreview = useCallback((completed: CompletedBook) => {
+    if (pendingBook.current) pendingBook.current.completed = completed;
+    else if (departure.current) departure.current.completed = completed;
+    else setBook(completed);
+  }, []);
+  const prepareBook = useCallback(async () => {
+    // Deletion clears the selection, not the session's in-flight "book" key.
+    // Drain the restored project's choice only after that key is released.
+    if (preparingSession.current === session) return;
+    preparingSession.current = session;
+    try {
+      while (session.active) {
+        const selection = pendingBook.current;
+        if (!selection || selection.latest.session !== session) return;
+        const choice = selection.latest;
+        let saved = false;
+        await afterSave("book", async () => {
+          if (!session.active || pendingBook.current !== selection || choice !== selection.latest) return;
+          selection.savedGeneration = splitGeneration.current;
+          if (activePreview.current && bookChoice.current && !selection.retiring) {
+            selection.retiring = true;
+            await activePreview.current.cancel();
+          }
+          saved = true;
+        });
+        if (pendingBook.current !== selection || choice !== selection.latest) continue;
+        if (!session.active) return;
+        if (saved) setHandoff(choice);
+        else {
+          pendingBook.current = null;
+          setHandoff(null);
+          if (selection.completed) showPreview(selection.completed);
+        }
+        return;
+      }
+    } finally {
+      if (preparingSession.current === session) preparingSession.current = null;
+    }
+  }, [afterSave, session, showPreview]);
+  const openEditedBook = (file: File) => {
+    if (bookDialog.current) return;
+    const next = { session, file };
+    const selection: Selection = pendingBook.current ?? { latest: next, retiring: false };
+    if (departure.current?.completed) selection.completed = departure.current.completed;
+    departure.current = null;
+    selection.latest = next;
+    pendingBook.current = selection;
+    return prepareBook();
+  };
+  useLayoutEffect(() => {
+    const selection = pendingBook.current;
+    if (!handoff || selection?.latest !== handoff || !session.active || handoff.session !== session) return;
+    // A refused cancellation can precede the old preview's successful reply.
+    // Keep the latest selection queued until the old operation settles.
+    if (activePreview.current && (bookPreview.phase === "canceling" || bookPreview.phase === "processing")) return;
+    // An edit, undo, replacement or project notice invalidates the earlier
+    // flush while we wait for cancellation or a late parser response.
+    if (selection.savedGeneration !== splitGeneration.current) {
+      setHandoff(null);
+      void prepareBook();
+      return;
+    }
+    pendingBook.current = null;
+    setHandoff(null);
+    const choice = handoff;
+    bookChoice.current = choice;
+    countedRevision.current = undefined;
+    activePreview.current = { cancel: bookPreview.cancel };
+    setBook({ choice, preview: null });
+    void bookPreview.start(choice.file).then((preview) => {
+      if (!session.active || bookChoice.current !== choice) return;
+      activePreview.current = null;
+      if (!preview) return;
+      showPreview({ choice, preview });
+    }, (problem: unknown) => {
+      if (!session.active || bookChoice.current !== choice) return;
+      activePreview.current = null;
+      setJobError(errorText(problem));
+    });
+  }, [handoff, bookPreview, session, showPreview, prepareBook]);
+  const beforeBookSubmit = async () => {
+    if (!session.active || !currentBook?.preview || currentBook.choice !== bookChoice.current) throw new Error(t("speech.changedElsewhere"));
+    // BookImport locks the fieldset for apply only. Commit that render before
+    // inspecting it; never arm the publication listener for a dry run or PUT.
+    flushSync(() => setBook({ ...currentBook, guardEscape: true }));
+    const applying = !!bookDialog.current?.querySelector("fieldset[disabled]");
+    const submission = Symbol();
+    bookSubmission.current = submission;
+    const checkSubmission = () => {
+      if (!session.active || currentBook.choice !== bookChoice.current || bookSubmission.current !== submission) {
+        throw new Error(t("speech.changedElsewhere"));
+      }
+    };
+    if (pendingEdits.current.size) await Promise.all(pendingEdits.current);
+    checkSubmission();
+    await flushStrict();
+    checkSubmission();
+    bookSubmission.current = null;
+    const revision = projectRev(pid);
+    if (revision === undefined) throw new Error(t("speech.changedElsewhere"));
+    if (applying) {
+      if (revision !== countedRevision.current) throw new Error(t("speech.changedElsewhere"));
+      // A notice names the project, not the preview. The latest apply owns
+      // reconciliation, even if a previous preview lost its reply. Keep the
+      // uncertainty so cancelling this attempt cannot dismiss that older write.
+      const preview = currentBook.preview.id;
+      if (publication.current) publication.current.preview = preview;
+      else publication.current = { attempt: submission, preview, phase: "applying" };
+    } else {
+      countedRevision.current = revision;
+    }
+    releaseSubmission.current?.();
+    releaseSubmission.current = bindBookRevision(pid, currentBook.preview.id, !applying, revision, () => {
+      // A rejected retry says nothing about a previous lost response.
+      if (publication.current?.attempt === submission) publication.current = null;
+      if (detachedBookApplies.get(pid) === submission) detachedBookApplies.delete(pid);
+    });
+  };
+  const bookCreated = (updated: string) => {
+    if (!session.active || !currentBook?.preview || currentBook.choice !== bookChoice.current) return;
+    if (updated !== pid) {
+      setJobError(t("speech.changedElsewhere"));
+      return;
+    }
+    publication.current = { attempt: Symbol(), preview: currentBook.preview.id, phase: "saved" };
+    closeBook();
+  };
   const [picking, setPicking] = useState(false);
-  const autoCast = async () => {
+  const autoCast = editingAction(async () => {
     if (picking) return;
     setPicking(true);
     setJobError(null);
@@ -1197,7 +1539,7 @@ function useEditorModel(pid: string, onBack: () => void) {
         none.length ? t("speech.autoCastNone", { list: none.join(", ") }) : "",
       ].filter(Boolean).join(" "));
     } catch (e) { setJobError(errorText(e)); } finally { setPicking(false); }
-  };
+  });
   const setCharacter = (speaker: string, patch: { gender?: VoiceGender; age?: VoiceAge }) => edit((p) => {
     const all = { ...(p.characters ?? {}) };
     const c = { ...all[speaker], ...patch };
@@ -1207,7 +1549,7 @@ function useEditorModel(pid: string, onBack: () => void) {
     p.characters = all;
     return p;
   });
-  const stressBlocks = async (ids: string[] | null) => {
+  const stressBlocks = editingAction(async (ids: string[] | null) => {
     if (!project || stressing) return;
     const todo = blockList(project).filter((b) => b.text.trim() && (ids === null || ids.includes(b.id)));
     setStressing(todo.map((b) => b.id));
@@ -1239,7 +1581,7 @@ function useEditorModel(pid: string, onBack: () => void) {
       for (const id of changed) next[id] = { text: done[id].text, words: done[id].words };
       return next;
     });
-  };
+  });
   const pickVariant = (b: Block, w: StressWord, value: string) => {
     const note = notes[b.id];
     if (!note || note.text !== b.text) return;
@@ -1533,7 +1875,7 @@ function useEditorModel(pid: string, onBack: () => void) {
     settings, setSettings, exporting, setExporting, exported, setExported, dictionary, setDictionary, onDictionarySaved,
     searching, setSearching, found, setFound, onFound, timelineOpen, setTimelineOpen, musicOpen, setMusicOpen,
     history, setHistory, linting, setLinting, quality, setQuality, comparing, setComparing, fragment, setFragment,
-    textDialog, setTextDialog, bookFile, bookUpdate, setBookUpdate, openEditedBook,
+    textDialog, setTextDialog, bookFile, bookDialog, currentBook, bookPreview, privatePreview, openEditedBook, closeBook, rememberApplyOutcome, beforeBookSubmit, bookCreated,
     castOpen, setCastOpen, casting: casting || splitting, castCharacters, picking, autoCast, speakers, tintOf, castVoice, setCharacter,
     recast, setRecast, castBlocks, setCast, emotions, setEmotion, variantsFor,
     enriching, enrich, enriched, setEnriched, asking, setAsking, direct, splitting: splitting || casting, splitSpeech,

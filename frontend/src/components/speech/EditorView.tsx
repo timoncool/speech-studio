@@ -8,6 +8,11 @@ import { activeTake, engineOf, newId, reviewableTake, VOICE_FX, speechApi, voice
 import { openSettings } from "../../lib/settingsNav";
 import { followJob } from "../../lib/followJob";
 import { named } from "../../lib/a11y";
+import i18n from "../../lib/i18n";
+import { LAYER_OPENED } from "../../lib/escape";
+import { AGENT_ACTION, bridgeError, SECRET } from "../../lib/mcpBridge";
+import { matches } from "../../lib/shortcuts";
+import { useStore } from "../../store";
 import { STATUS_FILTERS, type StatusFilter } from "../../lib/blockFilter";
 import { chapterVoiceEngine, patchReviewedBlock } from "../../lib/blockEdits";
 import { runCovers } from "../../lib/playbackQueue";
@@ -28,7 +33,7 @@ import Transport from "./Transport";
 import RecastDialog from "./RecastDialog";
 import BlockRow, { ChapterVoicePicker } from "./BlockRow";
 import BlockDictation from "./BlockDictation";
-import { createRef } from "react";
+import { createRef, type SyntheticEvent } from "react";
 import LazyBlock from "./LazyBlock";
 import { LAZY_FROM } from "./blockRows";
 import VoicePicker from "./VoicePicker";
@@ -42,6 +47,214 @@ import ProjectTimeline, { type Montage, type OverlapChoice } from "./ProjectTime
 import MusicDialog from "./MusicDialog";
 import EngineSelect from "./EngineSelect";
 import HistoryDialog from "./HistoryDialog";
+
+// The shortcut displayed in this window can differ from shared storage.
+// Match the localized command around its interpolated shortcut instead.
+function newProjectLabel() {
+  const [prefix, suffix] = i18n.t("nav.newTitle", { keys: "\u0000" }).split("\u0000");
+  return (label: string) => label.startsWith(prefix) && label.endsWith(suffix);
+}
+
+function paletteNavigation() {
+  const fresh = newProjectLabel();
+  const listening = i18n.t("hotkeys.modeListening");
+  const live = i18n.t("hotkeys.modeLive");
+  return (option: Element) => {
+    const label = option.firstElementChild?.textContent;
+    return !!label && (fresh(label) || label === listening || label === live);
+  };
+}
+
+function protectBookNavigation() {
+  const marked = new Set<Element>();
+  const protect = (control: Element) => {
+    if (control.hasAttribute(SECRET)) return;
+    control.setAttribute(SECRET, "book-navigation");
+    marked.add(control);
+  };
+  const fresh = newProjectLabel();
+  for (const list of document.querySelectorAll('[role="tablist"]')) {
+    if (list.getAttribute("aria-label") === i18n.t("modes.label")) {
+      list.querySelectorAll('[role="tab"][aria-selected="false"]').forEach(protect);
+    }
+  }
+  for (const item of document.querySelectorAll('[role="group"] button[aria-label]')) {
+    if (fresh(item.getAttribute("aria-label")!)) protect(item);
+  }
+  const home = document.querySelector('#speech-way-panel[aria-labelledby="speech-way-book"]');
+  const markProjects = (root: Element) => {
+    root.querySelectorAll('section[aria-labelledby="recent-title"] li:not([data-mcp-row]) > button:first-child').forEach(protect);
+    for (const control of root.querySelectorAll("li[data-mcp-row] button")) {
+      if (control.getAttribute("aria-label") === i18n.t("renders.openProject") || control.textContent === i18n.t("batch.open")) protect(control);
+    }
+  };
+  const projects = new MutationObserver(records => {
+    for (const record of records) {
+      if (record.addedNodes.length && record.target instanceof Element) markProjects(record.target);
+    }
+  });
+  if (home) {
+    document.querySelectorAll('[aria-controls="speech-way-panel"]:not(#speech-way-book)').forEach(protect);
+    home.closest("main")?.querySelectorAll('section[aria-labelledby="recent-title"], section[aria-label]').forEach(section => {
+      if (section.getAttribute("aria-labelledby") !== "recent-title" && section.getAttribute("aria-label") !== i18n.t("batch.speechTitle")) return;
+      markProjects(section);
+      projects.observe(section, { subtree: true, childList: true });
+    });
+  }
+  let palette: Element | null = null;
+  const markOptions = () => {
+    const navigates = paletteNavigation();
+    palette?.querySelectorAll('[role="option"]').forEach(option => {
+      if (navigates(option)) protect(option);
+    });
+  };
+  const options = new MutationObserver(markOptions);
+  const watchPalette = () => {
+    const list = Array.from(document.querySelectorAll('[role="listbox"]')).find(el => el.getAttribute("aria-label") === i18n.t("palette.title"));
+    if (!list || list === palette) return;
+    palette = list;
+    options.disconnect();
+    options.observe(list, { childList: true, characterData: true, subtree: true });
+    markOptions();
+  };
+  watchPalette();
+  // The palette registers its Escape layer even in a background window,
+  // where focusing its input need not dispatch focusin.
+  window.addEventListener(LAYER_OPENED, watchPalette);
+  return () => {
+    projects.disconnect();
+    options.disconnect();
+    window.removeEventListener(LAYER_OPENED, watchPalette);
+    for (const control of marked) {
+      if (control.getAttribute(SECRET) === "book-navigation") control.removeAttribute(SECRET);
+    }
+  };
+}
+
+function previewGuard(button: HTMLButtonElement | null) {
+  return button ? protectBookNavigation() : undefined;
+}
+
+// SpeechPage loads this module for both entry points. BookStart and BookImport
+// own their controls: watch just the action row from dispatch until settlement.
+if (typeof document !== "undefined" && typeof MutationObserver !== "undefined") {
+  let watching: { actions: Element; ownsEscape: () => boolean; sync: () => void; stop: () => void } | undefined;
+  const busy = () => {
+    watching?.sync();
+    return !!document.querySelector(`button[${SECRET}="book-cancel"]`);
+  };
+  const watchActions = (actions: Element, chapter?: Element) => {
+    if (watching?.actions === actions) return;
+    watching?.stop();
+    const book = actions.closest('[aria-labelledby="book-title"]');
+    const overlays = () => document.querySelectorAll('[aria-modal="true"], body > [role="listbox"], [role="menu"]');
+    const existing = new Set(book ? overlays() : undefined);
+    const ownsEscape = () => {
+      if (!book) return false;
+      // During editor count/apply the editor's own Escape layer already
+      // guards the book. Let the stack dispatch to any newer layer first.
+      if (!chapter && book.closest("[data-book-escape-guard]")) return false;
+      // Home and chapter reads share BookImport's unconditional close.
+      // A later dialog or combobox portal need not follow the book in DOM order.
+      return !Array.from(overlays()).some(layer => !existing.has(layer));
+    };
+    let release: (() => void) | undefined;
+    let cancel: Element | undefined;
+    const sync = () => {
+      const label = i18n.t("common.cancel");
+      const button = actions.isConnected && Array.from(actions.querySelectorAll("button")).find(item => item.textContent === label);
+      if (!button) {
+        stop();
+        return;
+      }
+      if (button === cancel) return;
+      if (cancel?.getAttribute(SECRET) === "book-cancel") cancel.removeAttribute(SECRET);
+      cancel = button;
+      cancel.setAttribute(SECRET, "book-cancel");
+      release ??= protectBookNavigation();
+    };
+    const observer = new MutationObserver(records => {
+      if (watching?.actions !== actions) return;
+      if (!actions.isConnected || records.some(record => record.target === chapter || actions.contains(record.target))) sync();
+    });
+    observer.observe(actions, { childList: true, characterData: true, subtree: true });
+    // A cached chapter toggles without ever showing a Cancel button.
+    if (chapter) observer.observe(chapter, { attributes: true, attributeFilter: ["aria-expanded"] });
+    // Detect removal of an ancestor without observing its other descendants.
+    for (let parent = actions.parentElement; parent; parent = parent.parentElement) {
+      observer.observe(parent, { childList: true });
+    }
+    const stop = () => {
+      observer.disconnect();
+      if (cancel?.getAttribute(SECRET) === "book-cancel") cancel.removeAttribute(SECRET);
+      release?.();
+      watching = undefined;
+    };
+    watching = { actions, ownsEscape, sync, stop };
+  };
+  document.addEventListener("change", event => {
+    const input = event.target;
+    if (input instanceof HTMLInputElement && input.files?.length && input.parentElement
+      && input.closest('#speech-way-panel[aria-labelledby="speech-way-book"]')) watchActions(input.parentElement);
+  }, true);
+  document.addEventListener("click", event => {
+    const button = event.target instanceof Element ? event.target.closest("button") : null;
+    if (!button || button.hasAttribute(SECRET)) return;
+    const footer = button.closest('[role="dialog"][aria-labelledby="book-title"]')?.lastElementChild;
+    if (!footer) return;
+    if (footer.contains(button) && button.textContent !== i18n.t("book.rebuildBack")) watchActions(footer);
+    else if (button.matches("li button[aria-expanded]")) watchActions(footer, button);
+  }, true);
+
+  // Escape layers also listen in the window capture phase. Register ahead
+  // of the dialogs, but arm only for the bridge's synchronous key dispatch.
+  let agentKey = false;
+  window.addEventListener("keydown", key => {
+    if (!agentKey || key.isTrusted) return;
+    agentKey = false;
+    const dismissBook = key.key === "Escape" && watching?.ownsEscape();
+    // ui_type can filter the palette and dispatch Enter in the same task,
+    // before any observer sees the new selection.
+    const navigation = key.key === "Enter" && Array.from(document.querySelectorAll('[role="listbox"] [role="option"][aria-selected="true"]'))
+      .filter(option => option.closest('[role="listbox"]')?.getAttribute("aria-label") === i18n.t("palette.title"))
+      .some(paletteNavigation());
+    if (!dismissBook && !matches(key, "modeListening") && !matches(key, "modeLive") && !matches(key, "new")
+      && !navigation) return;
+    key.preventDefault();
+    key.stopImmediatePropagation();
+  }, true);
+
+  let restoreNavigation: (() => void) | undefined;
+  window.addEventListener(AGENT_ACTION, event => {
+    const { command } = (event as CustomEvent<{ command: string }>).detail;
+    if (command === "navigate" || command === "editor_open") {
+      // BridgeHost takes its store snapshot immediately, even for editor_open
+      // which then awaits the project list. Reject at setMode, before either
+      // the mode or requestOpen's remembered project can change.
+      restoreNavigation?.();
+      if (command === "navigate" && !busy()) return;
+      const { setMode } = useStore.getState();
+      const guarded: typeof setMode = mode => {
+        restore();
+        if (busy() && (command === "editor_open" || mode !== "speech")) {
+          throw bridgeError("failed", { command, reason: "A book operation is active. Wait for it to finish." });
+        }
+        setMode(mode);
+      };
+      const restore = () => {
+        if (restoreNavigation !== restore) return;
+        restoreNavigation = undefined;
+        if (useStore.getState().setMode === guarded) useStore.setState({ setMode });
+      };
+      restoreNavigation = restore;
+      useStore.setState({ setMode: guarded });
+      queueMicrotask(restore);
+    } else if ((command === "press_key" || command === "type") && busy()) {
+      agentKey = true;
+      queueMicrotask(() => { agentKey = false; });
+    }
+  });
+}
 
 // After a large scroll the closest mounted row can be pages away. Expanding its neighbors
 // would walk the entire gap before the observer reports the new viewport.
@@ -64,7 +277,7 @@ export function renderEditor(model: EditorModel) {
     settings, setSettings, exporting, setExporting, exported, setExported, dictionary, setDictionary, onDictionarySaved,
     searching, setSearching, found, setFound, onFound, timelineOpen, setTimelineOpen, musicOpen, setMusicOpen,
     history, setHistory, linting, setLinting, quality, setQuality, comparing, setComparing, fragment, setFragment,
-    textDialog, setTextDialog, bookFile, bookUpdate, setBookUpdate, openEditedBook,
+    textDialog, setTextDialog, bookFile, bookDialog, currentBook, bookPreview, privatePreview, openEditedBook, closeBook, rememberApplyOutcome, beforeBookSubmit, bookCreated,
     castOpen, setCastOpen, casting, castCharacters, picking, autoCast, speakers, tintOf, castVoice, setCharacter,
     recast, setRecast, castBlocks, setCast, emotions, setEmotion, variantsFor,
     enriching, enrich, enriched, setEnriched, asking, setAsking, direct, splitting, splitSpeech,
@@ -80,6 +293,24 @@ export function renderEditor(model: EditorModel) {
     skip, changeRate, showBlock, editSpoken,
   } = model;
 
+  const previewStatus = (
+    <>
+      {currentBook && bookPreview.phase && (
+        <div className="flex flex-wrap items-center gap-2 px-5 py-2 text-[12px]">
+          <span role="status">
+            {bookPreview.phase === "uploading" ? t("listen.uploading") : bookPreview.phase === "processing" ? t("book.processing")
+              : bookPreview.phase === "canceling" ? t("jobs.cancelling") : t("jobs.state.cancelled")}
+          </span>
+          <span className="truncate">{currentBook.choice.file.name}</span>
+          {bookPreview.phase !== "cancelled" && (
+            <button ref={previewGuard} type="button" data-mcp-secret="book-cancel" disabled={bookPreview.phase === "canceling"} onClick={() => void bookPreview.cancel()}
+              className="text-[var(--color-accent)] underline disabled:opacity-40">{t("common.cancel")}</button>
+          )}
+        </div>
+      )}
+      {currentBook && bookPreview.error && <p role="alert" className="px-5 py-2 text-[12px] text-[var(--color-warn)] break-words">{bookPreview.error}</p>}
+    </>
+  );
   if (!project) {
     return (
       <main className="flex-1 grid place-items-center px-4">
@@ -91,7 +322,8 @@ export function renderEditor(model: EditorModel) {
               <Loader2 aria-hidden="true" size={20} className="animate-spin" />{t("status.working")}
             </div>
           )}
-          <button type="button" onClick={onBack} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]"><ArrowLeft aria-hidden="true" size={13} />{t("speech.allProjects")}</button>
+          {privatePreview && previewStatus}
+          <button type="button" data-mcp-secret={privatePreview ? "book-navigation" : undefined} onClick={onBack} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]"><ArrowLeft aria-hidden="true" size={13} />{t("speech.allProjects")}</button>
         </div>
       </main>
     );
@@ -104,13 +336,22 @@ export function renderEditor(model: EditorModel) {
   const canApprove = menuPresent.some(id => reviewableTake(blocks[blockIndex.get(id)!]));
   const menuItem = "w-full inline-flex items-center gap-2 px-2 py-1.5 rounded-md hover:bg-[var(--color-surface-2)] text-left";
   const bar = "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] font-medium hover:border-[var(--color-accent)] disabled:opacity-40 transition-colors";
+  // React also bubbles portal events through main. Only its DOM subtree
+  // is inert; a recorder above the book must still receive its Stop click.
+  const guardEditorInput = currentBook?.preview ? (event: SyntheticEvent<HTMLElement>) => {
+    if (event.target instanceof Node && event.currentTarget.contains(event.target)) event.stopPropagation();
+  } : undefined;
   return (
     <BlockDictation key={pid} pid={pid} blocks={blocks} selected={selected} edit={edit} locate={locate} flushStrict={flushStrict}
       isCurrent={model.isDiagnosticCurrent} undo={undo} canUndo={canUndo}
       subscribe={model.diagnosticActivity.subscribe} editorBack={editorBack}>
-    <main className="flex-1 min-h-0 flex flex-col" data-mcp-page={`Speech: ${project.name}`}>
+    <main inert={!!currentBook?.preview}
+      onChangeCapture={guardEditorInput}
+      onClickCapture={guardEditorInput}
+      className="flex-1 min-h-0 flex flex-col" data-mcp-page={`Speech: ${project.name}`}>
       <div className="flex flex-wrap lg:flex-nowrap items-center gap-x-2 gap-y-2 px-3 md:px-5 py-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)]/60">
-        <button ref={editorBack} onClick={leaveProject} onKeyDown={event => { if (event.key === "Delete") event.stopPropagation(); }}
+        <button ref={editorBack} data-mcp-secret={privatePreview ? "book-navigation" : undefined}
+          onClick={leaveProject} onKeyDown={event => { if (event.key === "Delete") event.stopPropagation(); }}
           className="grid place-items-center w-9 h-9 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("speech.allProjects"))}><ArrowLeft size={16} /></button>
         <input value={project.name} onChange={(e) => edit((p) => ({ ...p, name: e.target.value }))} aria-label={t("speech.name")}
           className="min-w-0 flex-1 md:flex-initial md:w-56 xl:w-72 lg:min-w-24 bg-transparent text-[15px] font-semibold focus:outline-none rounded px-1 focus:bg-[var(--color-surface-2)]" />
@@ -220,6 +461,7 @@ export function renderEditor(model: EditorModel) {
           onJump={(id) => revealBlock(id)}
           onReplace={(changes) => edit((p) => { for (const b of blockList(p)) if (changes[b.id] !== undefined) b.text = changes[b.id]; return p; })} />
       )}
+      {previewStatus}
       <div className="relative flex-1 min-h-0 flex">
         <aside id="speech-cast" aria-labelledby="speech-cast-title"
           className={`${castOpen ? "absolute inset-y-0 left-0 z-20 flex bg-[var(--color-surface)] shadow-xl" : "hidden"} lg:static lg:flex lg:shadow-none w-64 min-h-0 shrink-0 flex-col border-r border-[var(--color-border)]`}>
@@ -277,7 +519,6 @@ export function renderEditor(model: EditorModel) {
           {error && <ErrorNote text={error} />}
           {jobError && <ErrorNote text={jobError} onClose={() => setJobError(null)} />}
           <input ref={bookFile} type="file" accept=".epub,.fb2,.pdf,.docx,.html,.htm,.md,.txt" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void openEditedBook(f); }} />
-          {bookUpdate && <BookImport preview={bookUpdate} into={pid} onClose={() => setBookUpdate(null)} onCreated={() => { setBookUpdate(null); reload(); }} />}
           {note && (
             <div role="status" className="mb-3 px-3 py-2 rounded-lg border border-[var(--color-border)] text-[12px] text-[var(--color-muted)] flex items-center gap-2">
               <span className="flex-1 min-w-0">{note}</span>
@@ -514,6 +755,11 @@ export function renderEditor(model: EditorModel) {
         </>
       )}
     </main>
+    {currentBook?.preview && <div ref={bookDialog} className="contents" data-book-escape-guard={currentBook.guardEscape}
+      onClickCapture={event => rememberApplyOutcome(event.target)}>
+      <BookImport preview={currentBook.preview} into={pid} beforeSubmit={beforeBookSubmit}
+        onClose={closeBook} onCreated={bookCreated} />
+    </div>}
     </BlockDictation>
   );
 }

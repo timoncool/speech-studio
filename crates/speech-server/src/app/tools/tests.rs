@@ -404,6 +404,7 @@ fn route_of(pattern: &str, path: &str) -> bool {
 const NOT_TOOLS: &[(&str, &str, &str)] = &[
     ("GET", "/settings/acting", "only the trusted local author window may inspect acting preferences, never an agent"),
     ("PUT", "/settings/acting", "only the trusted local author window may change acting preferences, never an agent"),
+    ("POST", "/books/imports/{id}/cancel", "private cancellation of an upload or import by its own window, not an agent action"),
     ("POST", "/audio-tools/fish/batch", "interactive indexed WAV preview/download cancelled on window close, not a persistent job or MCP file"),
     (
         "GET",
@@ -561,6 +562,33 @@ fn reached_by(tool: &Tool, file: &std::path::Path) -> Vec<(String, String)> {
         reached.push((call.method.to_string(), call.path.clone()));
     }
     reached
+}
+
+#[test]
+fn book_tools_reach_only_the_public_book_routes() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("book.txt");
+    std::fs::write(&file, "One page.").unwrap();
+    let cancel = "/books/imports/{id}/cancel";
+    let exceptions: Vec<_> = NOT_TOOLS.iter().filter(|(_, path, _)| *path == cancel).collect();
+    assert_eq!(exceptions.len(), 1);
+    assert_eq!(exceptions[0].0, "POST");
+    assert!(!exceptions[0].2.trim().is_empty());
+    for (name, method, pattern) in [
+        ("book_preview", "POST", "/books/preview"),
+        ("book_chapter", "GET", "/books/{id}/chapters/{index}"),
+        ("project_create_from_book", "POST", "/projects/from-book"),
+    ] {
+        let tool = tools().iter().find(|tool| tool.name == name).unwrap();
+        assert!(reached_by(tool, &file).iter().any(|(verb, path)| verb == method && route_of(pattern, path)));
+    }
+    for tool in tools() {
+        assert!(!reached_by(tool, &file).iter().any(|(_, path)| route_of(cancel, path)), "{}", tool.name);
+    }
+    for name in ["book_import_cancel", "cancel_book_import"] {
+        assert!(!tools().iter().any(|tool| tool.name == name));
+        assert!(!chat_tools().iter().any(|tool| tool["function"]["name"] == name));
+    }
 }
 
 #[test]

@@ -21,6 +21,7 @@ use crate::engines::tts_host;
 use crate::listening::http as listen_api;
 use crate::{mcp, AppState};
 use crate::speech::{http as speech_api, stream as live, talk as say_api};
+use crate::speech::book_operations::{full_uuid, BookWindow, IMPORT_HEADER};
 use crate::speech::http::director as director_api;
 use crate::voices::http as voice_api;
 use axum::routing::{delete, get, post};
@@ -28,6 +29,125 @@ use axum::Router;
 
 #[cfg(test)]
 mod tests;
+
+async fn book_window(mut request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    use axum::http::{header, HeaderMap, Method};
+
+    let headers = request.headers();
+    let route = request.extensions().get::<axum::extract::MatchedPath>().map(|path| path.as_str());
+    let cancel = route == Some("/books/imports/{id}/cancel");
+    let private_start = request.method() == Method::POST
+        && matches!(route, Some("/books/preview" | "/projects/from-book")) && headers.contains_key(IMPORT_HEADER);
+    if !cancel && !private_start {
+        return next.run(request).await;
+    }
+    let single = |key: &str| {
+        let mut values = headers.get_all(key).into_iter();
+        let value = values.next()?.to_str().ok()?;
+        values.next().is_none().then_some(value)
+    };
+    let host = if headers.contains_key(header::HOST) {
+        single("host")
+    } else {
+        request.uri().authority().map(|authority| authority.as_str())
+    };
+    let authority = |value: &str| {
+        value.parse::<axum::http::uri::Authority>().is_ok_and(|name| {
+            !name.host().is_empty() && !value.contains('@') && (value == name.host() || name.port_u16().is_some())
+        })
+    };
+    let Some(host) = host.filter(|name| authority(name)) else {
+        return BookWindow::forbidden();
+    };
+    // Reject before origin_guard can log the private cancellation path.
+    let mut local = HeaderMap::new();
+    let Ok(origin) = format!("http://{host}").to_ascii_lowercase().parse() else {
+        return BookWindow::forbidden();
+    };
+    local.insert(header::ORIGIN, origin);
+    let serialized_origin = single("origin").and_then(|value| value.split_once("://")).is_some_and(|(scheme, name)| {
+        scheme.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            && scheme.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
+            && authority(name)
+    });
+    if !serialized_origin || !guard::local_origin(&local) || !guard::local_origin(headers) {
+        return BookWindow::forbidden();
+    }
+    // A preflight names the window header but doesn't carry its value.
+    let agent = crate::app::agent::by_agent(headers);
+    if request.method() != Method::POST {
+        if agent { return BookWindow::forbidden(); }
+        return next.run(request).await;
+    }
+    let Some(window) = single("x-speech-window").and_then(full_uuid).filter(|_| !agent) else {
+        // This refusal precedes the CORS layer. Only the already validated
+        // local origin may read its detail, never a rejected origin above.
+        let mut response = BookWindow::forbidden();
+        response.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, headers[header::ORIGIN].clone());
+        response.headers_mut().insert(header::VARY, axum::http::HeaderValue::from_static("Origin"));
+        return response;
+    };
+    request.extensions_mut().insert(BookWindow(window));
+    next.run(request).await
+}
+
+#[derive(Clone)]
+struct BookReply;
+
+async fn track_request(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    if request.extensions().get::<axum::extract::MatchedPath>().is_some_and(|route| route.as_str() == "/projects/from-book") {
+        let response = tools::track(request, next).await;
+        // A revision race at storage commit makes track replace the handler's
+        // response. Do not translate cancellation or duplicate UUIDs as conflicts.
+        if response.status() == axum::http::StatusCode::CONFLICT && response.extensions().get::<BookReply>().is_none() {
+            return BookWindow::project_changed();
+        }
+        return response;
+    }
+    if request.method() == axum::http::Method::PUT && request.headers().contains_key("x-speech-window")
+        && request.extensions().get::<axum::extract::MatchedPath>().is_some_and(|route| route.as_str() == "/projects/{pid}")
+    {
+        // Dropping the HTTP future cannot stop a blocking PUT writer. Keep its
+        // rebuild guard alive with it, starting the request context in that task.
+        return match super::joined(tokio::spawn(tools::track(request, next)).await) {
+            Ok(response) | Err(response) => response,
+        };
+    }
+    tools::track(request, next).await
+}
+
+async fn put_project(
+    state: axum::extract::State<AppState>,
+    path: axum::extract::Path<String>,
+    #[cfg(test)] gate: Option<axum::Extension<std::sync::Arc<tokio::sync::Barrier>>>,
+    #[cfg(test)] waiting: Option<axum::Extension<std::sync::Arc<tokio::sync::Notify>>>,
+    body: axum::Json<serde_json::Value>,
+) -> axum::response::Response {
+    let origin = super::context::save_origin();
+    // track parsed the revision and validated the project segment. A book POST can
+    // outlive its HTTP client, so protect the PUT even before the window sees SSE.
+    let boundary;
+    let _snapshot = if let Some(base) = origin.expected.filter(|_| origin.observed.is_some() && origin.actor.starts_with("window:")) {
+        boundary = state.book_operations.rebuild_boundary(&path.0);
+        #[cfg(test)]
+        if let Some(axum::Extension(waiting)) = waiting { waiting.notify_one(); }
+        // Contention is not a conflict: cancellation and failed writes leave
+        // the previous boundary intact, including for a closing window's PUT.
+        let revision = boundary.read().await;
+        if base < *revision {
+            return BookWindow::project_changed();
+        }
+        Some(revision)
+    } else {
+        None
+    };
+    #[cfg(test)]
+    if let Some(axum::Extension(gate)) = gate {
+        gate.wait().await;
+        gate.wait().await;
+    }
+    speech_api::put(state, path, body).await
+}
 
 async fn profiles_window(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
     use axum::http::{header, HeaderValue, StatusCode};
@@ -226,7 +346,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/projects", get(speech_api::list).post(speech_api::create))
         .route(
             "/projects/{pid}",
-            get(speech_api::get).put(speech_api::put).delete(speech_api::delete),
+            get(speech_api::get).put(put_project).delete(speech_api::delete),
         )
         .route("/projects/{pid}/restore", post(speech_api::restore))
         .route("/projects/{pid}/text", post(speech_api::replace_text))
@@ -267,8 +387,13 @@ pub fn build_router(state: AppState) -> Router {
         .route("/speechproj/import", post(speech_api::import_package))
         .route("/projects/from-subtitles", post(speech_api::from_subtitles))
         .route("/books/preview", post(speech_api::book_preview))
+        .route("/books/imports/{id}/cancel", post(speech_api::cancel_book_import))
         .route("/books/{id}/chapters/{index}", get(speech_api::book_chapter))
-        .route("/projects/from-book", post(speech_api::from_book))
+        .route("/projects/from-book", post(|state, request| async move {
+            let mut response = speech_api::from_book(state, request).await;
+            response.extensions_mut().insert(BookReply);
+            response
+        }))
         .route("/projects/{pid}/export-check", get(speech_api::export_check))
         .route("/projects/{pid}/quality", get(speech_api::quality))
         .route("/projects/{pid}/check", post(speech_api::check))
@@ -309,7 +434,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/jobs/{job_id}/events", get(job_events))
         .fallback(spa_fallback)
         .layer(axum::extract::DefaultBodyLimit::disable())
-        .layer(axum::middleware::from_fn(tools::track))
+        .layer(axum::middleware::from_fn(track_request))
         .layer(axum::Extension(super::revisions::Workspace(state.workspace.clone())))
         .merge(hub::router())
         .with_state(state);
@@ -339,7 +464,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/mcp/window/focus", post(tools::window_focus))
         .route("/mcp/agent-llm/v1/chat/completions", post(tools::agent_llm))
         .layer(guard::cors())
-        .layer(axum::middleware::from_fn(guard::origin_guard));
+        .layer(axum::middleware::from_fn(guard::origin_guard))
+        .layer(axum::middleware::from_fn(book_window));
     service::connect_acting(&api);
     api
 }
