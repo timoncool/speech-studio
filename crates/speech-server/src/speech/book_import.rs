@@ -2,6 +2,7 @@
 //! целиком), DOCX (стили заголовков), HTML и Markdown (заголовки), TXT в любой кодировке («Глава N», «Chapter N»).
 //! Обложка, титул, оглавление и выходные данные помечаются к пропуску; окно показывает структуру до синтеза.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::LazyLock;
@@ -226,6 +227,35 @@ static EMPTY_RAW_TAG: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)<(title|script|style)(?:\s(?:[^>"']|"[^"]*"|'[^']*')*)?/\s*>"#).expect("empty XHTML tag")
 });
 
+fn normalize_xml_declaration(source: &str) -> Cow<'_, str> {
+    // roxmltree 0.21.3 recognizes the declaration only with a literal space after <?xml.
+    let xml = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let Some(rest) = xml.strip_prefix("<?xml") else {
+        return Cow::Borrowed(source);
+    };
+    if !rest.starts_with(['\t', '\r', '\n']) {
+        return Cow::Borrowed(source);
+    }
+    // Unlike processing instructions, roxmltree's declaration parser consumes ?> inside quoted values.
+    if let Some((declaration, _)) = rest.split_once("?>") {
+        let mut quote = None;
+        for byte in declaration.bytes() {
+            if quote == Some(byte) {
+                quote = None;
+            } else if quote.is_none() && matches!(byte, b'\'' | b'"') {
+                quote = Some(byte);
+            }
+        }
+        if quote.is_some() {
+            return Cow::Borrowed(source);
+        }
+    }
+    let separator = source.len() - rest.len();
+    let mut normalized = source.to_owned();
+    normalized.replace_range(separator..separator + 1, " ");
+    Cow::Owned(normalized)
+}
+
 struct EpubTarget<'a> {
     fragment: Option<String>,
     label: &'a str,
@@ -243,7 +273,8 @@ struct EpubText {
 impl EpubText {
     fn read(source: &str, check: Check<'_>) -> Result<Self, String> {
         let mut out = Self::default();
-        let parsed = roxmltree::Document::parse(source);
+        let xml = normalize_xml_declaration(source);
+        let parsed = roxmltree::Document::parse(&xml);
         check()?;
         match parsed {
             Ok(doc) => out.xml_children(doc.root(), check)?,
@@ -420,11 +451,26 @@ fn epub(bytes: &[u8], check: Check<'_>) -> Result<Book, String> {
     Ok(out)
 }
 
-fn fb2(xml: &str, check: Check<'_>) -> Result<Book, String> {
+fn fb2(source: &str, check: Check<'_>) -> Result<Book, String> {
     check()?;
-    let parsed = roxmltree::Document::parse_with_options(xml, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() });
+    let xml = normalize_xml_declaration(source);
+    let parsed = roxmltree::Document::parse_with_options(&xml, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() });
     check()?;
-    let doc = parsed.map_err(|e| t!("book-damaged", detail = e.to_string()))?;
+    let doc = parsed.map_err(|e| {
+        let mut detail = e.to_string();
+        // roxmltree counts only LF as a line break. Only the joined line also needs a column adjustment.
+        let declaration = source.strip_prefix('\u{feff}').unwrap_or(source);
+        if matches!(xml, Cow::Owned(_)) && declaration.starts_with("<?xml\n") {
+            let prefix_cols = "<?xml\n".len() as u32 + u32::from(source.starts_with('\u{feff}'));
+            let pos = e.pos();
+            if pos.row > 1 || pos.col > prefix_cols {
+                let col = if pos.row == 1 { pos.col - prefix_cols } else { pos.col };
+                let original = roxmltree::TextPos::new(pos.row + 1, col);
+                detail = detail.replace(&format!("at {pos}"), &format!("at {original}"));
+            }
+        }
+        t!("book-damaged", detail = detail)
+    })?;
     let root = doc.root_element();
     fn find<'a, 'i>(n: roxmltree::Node<'a, 'i>, name: &str) -> Option<roxmltree::Node<'a, 'i>> {
         n.children().find(|c| c.is_element() && c.tag_name().name() == name)
@@ -811,6 +857,70 @@ mod tests {
     }
 
     #[test]
+    fn xml_declaration_changes_only_the_first_separator_byte() {
+        let tail = "\tversion='1.0'?>\r\n<p>山  &amp;\tморе</p>";
+        for prefix in ["<?xml", "\u{feff}<?xml"] {
+            for (separator, expected) in [("\t", " "), ("\n", " "), ("\r", " "), ("\r\n", " \n")] {
+                let source = format!("{prefix}{separator}{tail}");
+                assert_eq!(normalize_xml_declaration(&source), format!("{prefix}{expected}{tail}"));
+            }
+        }
+        for source in [
+            "Текст", "<?xml version='1.0'?>", "\u{feff}<?xml \nversion='1.0'?>",
+            "<?xml-stylesheet\thref='style.css'?>", "<p><?xml\nversion='1.0'?></p>",
+            " <?xml\tversion='1.0'?>", "<?XML\rversion='1.0'?>", "<?xml\u{a0}version='1.0'?>",
+            "<?xml\u{c}version='1.0'?>", "<?xml",
+        ] {
+            assert!(matches!(normalize_xml_declaration(source), Cow::Borrowed(text) if text == source));
+        }
+    }
+
+    #[test]
+    fn fb2_xml_declaration_whitespace_preserves_chapters() {
+        for bom in ["", "\u{feff}"] {
+            for separator in [" ", "\t", "\n", "\r", "\r\n"] {
+                let xml = format!(r#"{bom}<?xml{separator}version="1.0" encoding="UTF-8"?>
+                    <FictionBook><body>
+                        <section><title><p>山</p></title><p>Утро &amp; café.</p><p>Путь.</p></section>
+                        <section><title><p>海</p></title><p>Вечер.</p></section>
+                    </body></FictionBook>"#);
+                let book = parse("journey.fb2", xml.as_bytes()).unwrap();
+                assert_eq!(chapter_pairs(&book), [("山", "Утро & café.\n\nПуть."), ("海", "Вечер.")]);
+            }
+        }
+        let damaged = "<?xml\nversion='1.0'?><FictionBook><body><section><p>Текст.</p></body></FictionBook>";
+        assert!(parse("broken.fb2", damaged.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn fb2_does_not_normalize_a_terminator_inside_a_declaration_value() {
+        for separator in ["\n", "\r", "\r\n", "\t"] {
+            for attributes in ["version='1.0?>'", r#"version="1.0?>""#, r#"version='1.0' encoding="UTF?>-8""#] {
+                let xml = format!("<?xml{separator}{attributes}?><FictionBook><body><p>Text</p></body></FictionBook>");
+                assert!(matches!(normalize_xml_declaration(&xml), Cow::Borrowed(text) if text == xml));
+                assert!(parse("broken.fb2", xml.as_bytes()).is_err());
+            }
+        }
+        let xml = "<?xml\nversion='1.0'?><FictionBook><body><p>It's ?> here.</p></body></FictionBook>";
+        let book = parse("valid.fb2", xml.as_bytes()).unwrap();
+        assert_eq!(chapter_pairs(&book), [("", "It's ?> here.")]);
+    }
+
+    #[test]
+    fn fb2_reports_original_error_coordinates_after_xml_declaration() {
+        for (separator, row) in [(" ", 3), ("\t", 3), ("\r", 3), ("\r\n", 4), ("\n", 4)] {
+            let xml = format!("<?xml{separator}version='1.0'?>\n<FictionBook><body>\n  </section></FictionBook>");
+            let error = parse("broken.fb2", xml.as_bytes()).unwrap_err();
+            assert!(error.contains(&format!("at {row}:3")), "{error}");
+        }
+        for bom in ["", "\u{feff}"] {
+            let xml = format!("{bom}<?xml\nversion='1.0'?><FictionBook>山</body>");
+            let error = fb2(&xml, &|| Ok(())).unwrap_err();
+            assert!(error.contains("at 2:30"), "{error}");
+        }
+    }
+
+    #[test]
     fn fb2_sections_author_and_notes() {
         let xml = r#"<?xml version="1.0" encoding="utf-8"?><FictionBook xmlns:l="http://www.w3.org/1999/xlink"><description><title-info><author><first-name>Лев</first-name><last-name>Толстой</last-name></author><book-title>Повесть</book-title><lang>ru</lang></title-info></description><body><section><title><p>Глава 1</p></title><p>Раз.</p><p>Два.</p></section><section><title><p>Глава 2</p></title><p>Три.</p></section></body><body name="notes"><section><p>Сноска</p></section></body></FictionBook>"#;
         let b = parse("b.fb2", xml.as_bytes()).unwrap();
@@ -912,6 +1022,20 @@ mod tests {
             zip.write_all(data.as_bytes()).unwrap();
         }
         zip.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn epub_xml_declaration_whitespace_preserves_prefixed_xhtml_anchors() {
+        for separator in [" ", "\t", "\n", "\r", "\r\n"] {
+            let xhtml = format!(r#"<?xml{separator}version="1.0"?>
+                <x:html xmlns:x="http://www.w3.org/1999/xhtml"><x:body>
+                    <x:p xml:id="a">Рассвет.</x:p><x:p>山.</x:p>
+                    <x:p xml:id="b">Закат.</x:p>
+                </x:body></x:html>"#);
+            let bytes = epub_fixture(&[("#a", "Утро"), ("#b", "Вечер")], &xhtml);
+            let book = parse("day.epub", &bytes).unwrap();
+            assert_eq!(chapter_pairs(&book), [("Утро", "Рассвет.\n\n山."), ("Вечер", "Закат.")]);
+        }
     }
 
     #[test]
