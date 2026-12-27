@@ -286,6 +286,7 @@ export type ProjectSummary = {
 };
 // Снапшот джобы из очереди сервера (GET /jobs, GET /jobs/{id}).
 export type JobSnapshot = {
+  started_at?: number | null; created_at?: number | null;
   id: string; kind: JobKind; pid: string | null;
   status: "queued" | "running" | "done" | "error" | "cancelled";
   stage: string | null; msg: string | null; pct: number | null; position?: number | null;
@@ -300,6 +301,7 @@ export type ProjectJob = {
 export class JobCancelledError extends Error {
   constructor() { super("job cancelled"); this.name = "JobCancelledError"; }
 }
+export class JobStreamError extends Error {}
 // 409 при постановке: по проекту уже идёт джоба того же класса (или любая — для resume/удаления).
 export class JobConflictError extends Error {
   readonly jobId: string;
@@ -340,7 +342,20 @@ export type Capabilities = {
   // Видимые лимиты RAM (настройки): prefill-батч Gemma + длина реф-клипа клона.
   llama_ubatches?: string[]; higgs_ref_secs_opts?: string[];
 };
-export type JobEvent = { type: "queued" | "running" | "progress" | "done" | "error" | "cancelled"; kind?: JobKind; stage?: string; pct?: number; msg?: string; result?: unknown; error?: string; component?: string; downloaded?: number; total?: number; parts?: { component: string; pct: number }[]; position?: number; resumed?: boolean };
+export type JobEvent = {
+  type: JobSnapshot["status"] | "progress"; kind?: JobKind; stage?: string; pct?: number; msg?: string; result?: unknown; error?: string;
+  component?: string; downloaded?: number; total?: number; parts?: { component: string; pct: number }[];
+  phase?: string; speed_bps?: number; speed_mbps?: number; waiting_s?: number;
+  position?: number; resumed?: boolean; block?: string;
+  ignored?: Partial<import("./speech").Prepared["ignored"]> | null;
+  started_at?: number | null; created_at?: number | null;
+};
+
+export function jobEvent(snapshot: JobSnapshot): JobEvent {
+  const { status, stage, msg, pct, position, started_at, created_at, result, error } = snapshot;
+  return { type: status, ...(status === "error" ? { kind: snapshot.kind } : {}), stage: stage ?? undefined, msg: msg ?? undefined, pct: pct ?? undefined,
+    position: position ?? undefined, started_at, created_at, result, error };
+}
 
 // Кастинг персонажей (#115): бэк детектит лица (SCRFD)+эмбеддинги (LVFace)+active-speaker (LR-ASD),
 // кластеризует в персонажей. GET отдаёт список; POST сохраняет имя/заметку о речи/голос дубляжа.
@@ -528,10 +543,38 @@ export async function coded<T>(r: Response): Promise<T> {
   }
   throw new ApiError(`http_${r.status}`, text);
 }
-export const sendCoded = <T>(method: "POST" | "PUT" | "DELETE", path: string, body?: unknown, headers?: Record<string, string>): Promise<T> =>
-  fetch(`${BASE}${path}`, body === undefined
-    ? { method, ...(headers ? { headers } : {}) }
+type QueueRemoval = (n: number | undefined, started: number) => void;
+const queueRemovals = new Set<{ pid: string; removed: QueueRemoval }>();
+const queueDeletions = new Map<string, Set<Promise<unknown>>>();
+export function onQueueRemoved(pid: string, removed: QueueRemoval) {
+  const listener = { pid, removed };
+  queueRemovals.add(listener);
+  return () => { queueRemovals.delete(listener); };
+}
+
+export const sendCoded = <T>(method: "POST" | "PUT" | "DELETE", path: string, body?: unknown, headers?: Record<string, string>): Promise<T> => {
+  // Capture the queue visible at DELETE start. Its follow-up GET can fail or see reused numbers.
+  const removal = method === "DELETE" && /^\/projects\/([^/]+)\/queue(?:\/(\d+))?$/.exec(path);
+  const listeners = removal && [...queueRemovals].filter(listener => listener.pid === removal[1]);
+  const started = listeners && listeners.length ? jobProgressVersion() : 0;
+  const request = fetch(`${BASE}${path}`, body === undefined
+    ? { method, ...(headers ? { headers } : {}), ...(removal ? { signal: AbortSignal.timeout(10000) } : {}) }
     : { method, headers: { ...JSON_HEADERS, ...headers }, body: JSON.stringify(body) }).then(coded<T>);
+  if (!removal || !listeners) return request;
+  const confirmed = request.then(result => {
+    for (const listener of listeners) listener.removed(removal[2] == null ? undefined : Number(removal[2]), started);
+    return result;
+  });
+  // Both DELETE routes can be followed by an indistinguishable replacement item.
+  const queuePath = `/projects/${removal[1]}/queue`;
+  const pending = queueDeletions.get(queuePath) ?? new Set<Promise<unknown>>();
+  queueDeletions.set(queuePath, pending);
+  pending.add(confirmed);
+  return confirmed.finally(() => {
+    pending.delete(confirmed);
+    if (!pending.size) queueDeletions.delete(queuePath);
+  });
+};
 
 export async function putDictionary<T>(pid: string | null, entries: T[], base?: string | number): Promise<{ entries: T[] }> {
   if (!Array.isArray(entries)) throw new ApiError("invalid_request", "entries");
@@ -554,8 +597,44 @@ export async function putDictionary<T>(pid: string | null, entries: T[], base?: 
 }
 
 export const getCoded = <T>(path: string): Promise<T> => fetch(`${BASE}${path}`).then(coded<T>);
+// speechApi.queue returns the poll promise directly. Bind cancellation to that particular
+// request rather than to the pid, which can have several independent readers.
+const queueRequests = new WeakMap<Promise<unknown>, AbortController>();
+const queueTickets = new WeakMap<object, number>();
+export function queueResponseTicket(queue: unknown[]) {
+  return queueTickets.get(queue);
+}
+export function bindQueueSignal<T>(request: Promise<T>, signal: AbortSignal): Promise<T> {
+  const controller = queueRequests.get(request);
+  if (!controller) return request;
+  const cancel = () => controller.abort(signal.reason);
+  if (signal.aborted) cancel();
+  else signal.addEventListener("abort", cancel, { once: true });
+  return request.finally(() => signal.removeEventListener("abort", cancel));
+}
+
 /** `getCoded` for a read the window makes by itself (see `POLLED`). */
-export const getCodedPolled = <T>(path: string): Promise<T> => fetch(`${BASE}${path}`, { headers: POLLED }).then(coded<T>);
+export function getCodedPolled<T>(path: string): Promise<T> {
+  const url = `${BASE}${path}`;
+  if (!/^\/projects\/[^/]+\/queue$/.test(path)) return fetch(url, { headers: POLLED }).then(coded<T>);
+  const controller = new AbortController();
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
+  const request = (async () => {
+    while (queueDeletions.has(path)) {
+      signal.throwIfAborted();
+      await Promise.allSettled(queueDeletions.get(path)!);
+    }
+    signal.throwIfAborted();
+    const ticket = jobProgressVersion();
+    const answer = await fetch(url, { headers: POLLED, signal }).then(coded<T>);
+    if (answer && typeof answer === "object" && "queue" in answer && Array.isArray(answer.queue)) {
+      queueTickets.set(answer.queue, ticket);
+    }
+    return answer;
+  })();
+  queueRequests.set(request, controller);
+  return request;
+}
 export const postCoded = <T>(path: string, body: unknown): Promise<T> =>
   fetch(`${BASE}${path}`, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(body) }).then(coded<T>);
 
@@ -634,6 +713,332 @@ const selectionChanged = <T,>(answer: T): T => {
   window.dispatchEvent(new Event(SELECTION_CHANGED));
   return answer;
 };
+
+export type JobCheckpoint = { replay?: JobEvent; version: number; firstPass: boolean; interrupted?: boolean };
+type JobListener = {
+  checkpoint?: JobCheckpoint;
+  receive: (event: JobEvent, version: number, displayOnly?: boolean, projection?: JobEvent) => void;
+  fail: (error: unknown) => void;
+  connection: (problem: JobStreamError | null) => void;
+};
+// The status bar needs read ordering and clock corrections, neither of which is a new public job event.
+type JobCallback = ((event: JobEvent) => void) & { ordered?: JobListener["receive"]; checkpoint?: JobCheckpoint };
+const streams = new Map<string, ReturnType<typeof openJobStream>>();
+export { i18n as jobI18n };
+
+let progressVersion = 0;
+
+/** Order foreground changes, discovery and stream reads even in the same millisecond. */
+export function jobProgressVersion(): number {
+  return ++progressVersion;
+}
+
+export function jobFailure(error?: string, kind?: JobKind): Error {
+  if (error !== "voice_source_changed") return new Error(error ?? i18n.t("common.streamLost"));
+  const conflict = new ApiError(error, "");
+  conflict.message = i18n.t(kind === "analyze" ? "voices.piecesChanged" : "voices.editConflict");
+  return conflict;
+}
+
+function validPercentage(value: number): boolean {
+  return Number.isFinite(value) && value >= 0 && value <= 100;
+}
+
+function validProgressFields(value: JobSnapshot | JobEvent): boolean {
+  return (value.stage == null || typeof value.stage === "string") && (value.msg == null || typeof value.msg === "string") &&
+    (value.pct == null || validPercentage(value.pct)) && (value.error == null || typeof value.error === "string") &&
+    (value.position == null || (Number.isSafeInteger(value.position) && value.position >= 0)) &&
+    (value.started_at == null || Number.isFinite(value.started_at)) &&
+    (value.created_at == null || Number.isFinite(value.created_at));
+}
+
+function validJobEvent(event: JobEvent): boolean {
+  if (!event || !["queued", "running", "progress", "done", "error", "cancelled"].includes(event.type) ||
+      !validProgressFields(event)) return false;
+  const { ignored, parts } = event;
+  return (event.block == null || typeof event.block === "string") &&
+    (event.component == null || typeof event.component === "string") &&
+    (event.downloaded == null || Number.isFinite(event.downloaded)) &&
+    (event.total == null || Number.isFinite(event.total)) &&
+    (event.resumed == null || typeof event.resumed === "boolean") &&
+    (parts == null || (Array.isArray(parts) && parts.every(part =>
+      typeof part?.component === "string" && validPercentage(part.pct)))) &&
+    (ignored == null || (typeof ignored === "object" && !Array.isArray(ignored) &&
+      [ignored.stress, ignored.accent, ignored.phonemes].every(flag => flag == null || typeof flag === "boolean") &&
+      (ignored.unknown_tags == null || (Array.isArray(ignored.unknown_tags) && ignored.unknown_tags.every(tag => typeof tag === "string")))));
+}
+
+export function validJobSnapshot(value: JobSnapshot): boolean {
+  return !!value && typeof value.id === "string" && value.id.length > 0 &&
+    ["queued", "running", "done", "error", "cancelled"].includes(value.status) && validProgressFields(value);
+}
+
+export function reconcileJobProgress(snapshot: JobSnapshot, started: number): boolean {
+  const stream = streams.get(snapshot.id);
+  if (!stream) return false;
+  return stream.reconcile(snapshot, started);
+}
+
+function openJobStream(jobId: string) {
+  let es: EventSource | undefined;
+  let connectionProblem: JobStreamError | null = null;
+  const listeners = new Set<JobListener>();
+  const poll = new AbortController();
+  let lastEvent = Date.now();
+  let sequence = 0;
+  let connection = 0;
+  let sourceGeneration = 0;
+  let checking = false;
+  let pendingCheck = false;
+  let failures = 0;
+  let replay: JobEvent | undefined;
+  let version = 0;
+  let firstPass = true;
+  let interrupted = false;
+
+  function disconnect() {
+    if (es) {
+      es.onmessage = null;
+      es.onopen = null;
+      es.onerror = null;
+      es.close();
+      es = undefined;
+    }
+  }
+  function close() {
+    if (poll.signal.aborted) return;
+    streams.delete(jobId);
+    disconnect();
+    poll.abort();
+    window.clearInterval(timer);
+  }
+  function fail(error: unknown) {
+    close();
+    for (const listener of listeners) {
+      if (listener.checkpoint) Object.assign(listener.checkpoint, { replay: structuredClone(replay), version, firstPass, interrupted: true });
+      listener.fail(error);
+    }
+  }
+  function progressReplay(event: JobEvent): JobEvent {
+    if (!replay || event.type === "queued" || replay.type === "queued" ||
+        (event.stage && event.stage !== replay.stage)) return event;
+    const type = event.pct == null && replay.pct != null ? replay.type : event.type;
+    return { ...event, type, stage: event.stage || replay.stage, pct: event.pct ?? replay.pct, msg: event.msg || replay.msg };
+  }
+  function receive(event: JobEvent, ticket: number, projection?: JobEvent) {
+    failures = 0;
+    if (event.type === "done" || event.type === "cancelled" || event.type === "error") close();
+    else if (event.stage !== "speech_block_done" && (event.type !== "queued" || !replay || replay.type === "queued")) {
+      version = ticket;
+      const next = projection ?? progressReplay(event);
+      if (replay && replay.type !== "queued") {
+        if ((replay.stage && next.stage && replay.stage !== next.stage) ||
+            (replay.pct != null && next.pct != null && next.pct < replay.pct)) firstPass = false;
+        replay = { ...next, stage: next.stage || replay.stage,
+          started_at: firstPass ? next.started_at ?? replay.started_at : undefined };
+      } else replay = next;
+    }
+    // Raw snapshot consumers need a complete projection. Followers journal only supplied text.
+    for (const listener of [...listeners]) {
+      if (listeners.has(listener)) listener.receive(event, ticket, false, projection);
+    }
+  }
+  function refreshDisplay() {
+    if (!replay) return;
+    for (const listener of [...listeners]) {
+      if (listeners.has(listener)) listener.receive(replay, version, true);
+    }
+  }
+  function correctTiming(event: JobEvent) {
+    if (!replay || replay.type === "queued" || !firstPass || (event.stage && event.stage !== replay.stage)) return;
+    const start = event.started_at;
+    if (start == null || !Number.isSafeInteger(start) || start <= 0 || start > Date.now()) return;
+    if (replay.started_at != null && Number.isSafeInteger(replay.started_at) &&
+        replay.started_at > 0 && replay.started_at <= Date.now()) return;
+    replay = { ...replay, started_at: start };
+    return true;
+  }
+  function livePayload(event: JobEvent) {
+    // Display fields are compared after inheritance; clocks are reconciled separately.
+    const payload = { ...event, stage: undefined, msg: undefined, pct: undefined,
+      position: undefined, started_at: undefined, created_at: undefined };
+    return JSON.stringify(payload, (_, value) => {
+      if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+      return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
+    });
+  }
+  function retainUnchanged(event: JobEvent, ticket: number, live = false) {
+    if (!replay || (replay.type === "queued") !== (event.type === "queued")) return false;
+    if (live && livePayload(event) !== livePayload(replay)) return false;
+    const next = progressReplay(event);
+    if ((replay.stage || "") !== (next.stage || "") || (replay.msg || "") !== (next.msg || "") ||
+        (replay.pct ?? null) !== (next.pct ?? null) || (replay.position ?? null) !== (event.position ?? null)) return false;
+    failures = 0;
+    version = ticket;
+    if (event.type === "queued") replay = { ...replay, created_at: event.created_at ?? replay.created_at };
+    else correctTiming(event);
+    refreshDisplay();
+    return true;
+  }
+  function reconcile(snapshot: JobSnapshot, started: number, fallback = false) {
+    if (!validJobSnapshot(snapshot) || snapshot.id !== jobId) {
+      throw new ApiError("invalid_response", "job");
+    }
+    const event = jobEvent(snapshot);
+    if (event.type === "done" || event.type === "error" || event.type === "cancelled") {
+      markInterrupted();
+      receive(event, started);
+      return true;
+    }
+    const queued = event.type === "queued";
+    if (version > started) {
+      // A live percentage supersedes the read, not the original stage's server clock.
+      if (!queued && correctTiming(event)) refreshDisplay();
+      return false;
+    }
+    if (queued && replay && replay.type !== "queued") return false;
+    // A queued snapshot may precede the very first SSE message. That message can
+    // already be terminal, without the intervening running transition.
+    if (queued) markInterrupted();
+    failures = 0;
+    if (event.stage === "speech_block_done") return false;
+    version = started;
+    if (retainUnchanged(event, started)) return false;
+    if (queued) {
+      receive(event, started);
+    } else {
+      const meaningful = !!event.stage || !!event.msg || event.pct != null;
+      if (replay?.type === "queued" || (!replay && (fallback || !meaningful))) receive(event, started);
+      if (!poll.signal.aborted && version === started && meaningful) {
+        receive({ ...event, type: "progress" }, started, { ...progressReplay(event), type: "progress" });
+      } else if (!meaningful && correctTiming(event)) refreshDisplay();
+    }
+    return true;
+  }
+  async function checkStatus(replacement = false) {
+    if (checking || poll.signal.aborted) return;
+    checking = true;
+    const started = sequence;
+    const source = connection;
+    const physical = sourceGeneration;
+    const ticket = jobProgressVersion();
+    // Recheck once across a reopen. Only real newer evidence can invalidate that
+    // replacement read; a silent socket isn't proof of a healthy service.
+    const superseded = () => poll.signal.aborted || started !== sequence || version > ticket;
+    const stale = () => superseded() || physical !== sourceGeneration || (!replacement && source !== connection);
+    const deadline = AbortSignal.timeout(5_000);
+    try {
+      const r = await fetch(`${BASE}/jobs/${jobId}`, { signal: AbortSignal.any([poll.signal, deadline]) });
+      if (stale()) return;
+      if (r.status === 404 && source === connection) {
+        fail(new JobStreamError(i18n.t("common.streamLost")));
+        return;
+      }
+      // A proxy response is not a job error. Never pass its body to the activity journal.
+      if (!r.ok) throw new ApiError(`http_${r.status}`, "");
+      const snap = await j<JobSnapshot>(r);
+      if (stale()) return;
+      // Only the single-job endpoint identifies a compact voice conflict without an id.
+      if (snap?.id === undefined && snap?.status === "error" && snap.error === "voice_source_changed" &&
+          (snap.kind === "analyze" || snap.kind === "voice_transcript" || snap.kind === "voice_clean")) {
+        snap.id = jobId;
+      }
+      reconcile(snap, ticket, true);
+      pendingCheck = false;
+    } catch (e) {
+      // A deadline measures silence across sockets, not a response from an obsolete socket.
+      const timedOut = deadline.aborted || (e instanceof Error && e.name === "TimeoutError");
+      if ((timedOut ? !superseded() : !stale()) && ++failures >= 3) {
+        const detail = e instanceof Error && !(e instanceof SyntaxError) && !(e instanceof ApiError) ? e.message : "";
+        fail(new JobStreamError(i18n.t("common.streamLost") + (detail ? `: ${detail}` : "")));
+      }
+    } finally {
+      checking = false;
+      if (pendingCheck && !poll.signal.aborted) {
+        pendingCheck = false;
+        void checkStatus(true);
+      }
+    }
+  }
+  const timer = window.setInterval(() => {
+    if (!es) connect();
+    if (Date.now() - lastEvent >= 5_000) void checkStatus();
+  }, 5_000);
+  function onMessage(m: MessageEvent) {
+    if (poll.signal.aborted) return;
+    pendingCheck = false;
+    sequence++;
+    lastEvent = Date.now();
+    try {
+      const event = JSON.parse(m.data) as JobEvent;
+      if (!validJobEvent(event)) {
+        throw new ApiError("invalid_response", "job event");
+      }
+      const ticket = jobProgressVersion();
+      if (event.stage !== "speech_block_done" && retainUnchanged(event, ticket, true)) return;
+      receive(event, ticket);
+    } catch (error) {
+      const detail = error instanceof SyntaxError ? "" : `: ${error instanceof Error ? error.message : String(error)}`;
+      fail(new JobStreamError(i18n.t("common.streamLost") + detail));
+    }
+  }
+  function markInterrupted() {
+    interrupted = true;
+    for (const listener of listeners) {
+      if (listener.checkpoint) listener.checkpoint.interrupted = true;
+    }
+  }
+  function newConnection() {
+    connection++;
+    // Coalesce a replacement read rather than losing every poll to the reconnect interval.
+    pendingCheck = checking;
+  }
+  function connect() {
+    try {
+      const source = new EventSource(`${BASE}/jobs/${jobId}/events`);
+      sourceGeneration++;
+      // A GET started by the previous source cannot settle the replacement, even before its first message.
+      newConnection();
+      es = source;
+      source.onmessage = event => { if (es === source) onMessage(event); };
+      source.onerror = () => {
+        if (es !== source) return;
+        markInterrupted();
+        // CONNECTING retries automatically; CLOSED needs a new source on the next tick.
+        if (source.readyState === 2) disconnect();
+        else source.onopen = () => { if (es === source) newConnection(); };
+        if (checking) pendingCheck = true;
+        else void checkStatus();
+      };
+      connectionProblem = null;
+    } catch (error) {
+      markInterrupted();
+      connectionProblem = new JobStreamError(`${i18n.t("common.streamLost")}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    for (const listener of listeners) listener.connection(connectionProblem);
+  }
+  connect();
+  return {
+    reconcile,
+    add(listener: JobListener) {
+      // The logical subscription can outlive the EventSource and its polling timer.
+      const saved = listener.checkpoint;
+      if (saved && interrupted) saved.interrupted = true;
+      if (saved?.replay && (!replay || saved.version > version)) {
+        replay = structuredClone(saved.replay);
+        version = saved.version;
+        firstPass = saved.firstPass;
+      }
+      listeners.add(listener);
+      if (connectionProblem) listener.connection(connectionProblem);
+      if (replay && listeners.has(listener)) listener.receive(replay, version);
+    },
+    remove(listener: JobListener) {
+      listeners.delete(listener);
+      if (!listeners.size) close();
+    },
+  };
+}
 
 export const api = {
   capabilities: () => getJson<Capabilities>("/engine/capabilities"),
@@ -829,7 +1234,11 @@ export const api = {
   saveOutput: (pid: string, dir: string, name: string) => postJson<{ ok: boolean; path?: string }>(`/projects/${pid}/save-output`, { dir, name }),   // копия готового output в dir под именем оригинала
   dubUrl: (pid: string, rev = 0) => `${BASE}/projects/${pid}/dub?rev=${rev}`,   // playable dubbed video (frames + dub audio)
   // Джобы: активные и недавние по проекту (+ его job.json), снапшот, отмена, продолжение с места остановки.
-  jobs: (pid: string) => getJson<{ jobs: JobSnapshot[]; project_job: ProjectJob | null }>(`/jobs?pid=${encodeURIComponent(pid)}`),
+  jobs: (pid: string, signal?: AbortSignal) => fetch(`${BASE}/jobs?pid=${encodeURIComponent(pid)}`, { signal })
+    .then(j<{ jobs: JobSnapshot[]; project_job: ProjectJob | null }>).then(answer => {
+      if (!Array.isArray(answer?.jobs) || !answer.jobs.every(validJobSnapshot)) throw new ApiError("invalid_response", "jobs");
+      return answer;
+    }),
   job: (jobId: string) => getJson<JobSnapshot>(`/jobs/${jobId}`),
   // Long-poll: снапшот при завершении джобы или через `secs` (≤55); null — джобы уже нет в истории.
   waitJob: (jobId: string, secs: number) => fetch(`${BASE}/jobs/${jobId}?wait=${secs}`).then((r) => (r.status === 404 ? null : j<JobSnapshot>(r))),
@@ -840,76 +1249,41 @@ export const api = {
   mcpStatus: () => getPolled<McpStatus>("/mcp/status"),
   // SSE job progress -> onEvent per message; resolves on done, rejects on error
   // signal: the watcher went away (unmount, project switch) — the stream closes, the promise rejects with AbortError.
-  watchJob: (jobId: string, onEvent: (e: JobEvent) => void, signal?: AbortSignal) =>
+  watchJob: (jobId: string, onEvent: JobCallback, signal?: AbortSignal, onConnection?: JobListener["connection"]) =>
     new Promise<unknown>((resolve, reject) => {
       if (signal?.aborted) { reject(new DOMException("aborted", "AbortError")); return; }
-      const es = new EventSource(`${BASE}/jobs/${jobId}/events`);
-      const poll = new AbortController();
-      let lastEvent = Date.now();
-      let checking = false;
-      let failures = 0;
+      const stream = streams.get(jobId) ?? openJobStream(jobId);
+      streams.set(jobId, stream);
+      let finished = false;
       const finish = (settle: () => void) => {
-        if (poll.signal.aborted) return;
-        es.close();
-        poll.abort();
-        window.clearInterval(timer);
+        if (finished) return;
+        finished = true;
+        stream.remove(listener);
         signal?.removeEventListener("abort", abort);
         settle();
       };
       const abort = () => finish(() => reject(new DOMException("aborted", "AbortError")));
-      const receive = (event: JobEvent) => {
-        if (poll.signal.aborted) return;
-        try { onEvent(event); } catch (e) {
-          finish(() => reject(e instanceof Error ? e : new Error(String(e))));
+      const receive: JobListener["receive"] = (event, version, displayOnly, projection) => {
+        try {
+          if (onEvent.ordered) onEvent.ordered(structuredClone(event), version, displayOnly);
+          else if (!displayOnly) onEvent(structuredClone(projection ?? event));
+        } catch (e) {
+          finish(() => reject(e));
           return;
         }
-        if (event.type === "done") finish(() => resolve(event.result));
-        else if (event.type === "error") finish(() => {
-          if (event.error === "voice_source_changed") {
-            // followJob journals the message; the editor needs the code for its own recovery.
-            const conflict = new ApiError(event.error, "");
-            conflict.message = i18n.t(event.kind === "analyze" ? "voices.piecesChanged" : "voices.editConflict");
-            reject(conflict);
-          } else reject(new Error(event.error ?? i18n.t("common.streamLost")));
-        });
+        if (event.type === "done") finish(() => resolve(structuredClone(event.result)));
+        else if (event.type === "error") finish(() => reject(jobFailure(event.error, event.kind)));
         else if (event.type === "cancelled") finish(() => reject(new JobCancelledError()));
       };
-      const checkStatus = async () => {
-        if (checking || poll.signal.aborted) return;
-        checking = true;
-        try {
-          const r = await fetch(`${BASE}/jobs/${jobId}`, { signal: AbortSignal.any([poll.signal, AbortSignal.timeout(5_000)]) });
-          if (poll.signal.aborted) return;
-          if (r.status === 404) {
-            finish(() => reject(new Error(i18n.t("common.streamLost"))));
-            return;
-          }
-          const snap = await j<JobSnapshot>(r);
-          if (poll.signal.aborted) return;
-          failures = 0;
-          if (snap.status === "done" || snap.status === "cancelled" || snap.status === "error") {
-            receive({ type: snap.status, kind: snap.kind, result: snap.result, error: snap.error });
-          }
-        } catch (e) {
-          if (!poll.signal.aborted && ++failures >= 3) {
-            finish(() => reject(new Error(`${i18n.t("common.streamLost")}: ${e instanceof Error ? e.message : String(e)}`)));
-          }
-        } finally {
-          checking = false;
-        }
+      const listener: JobListener = {
+        checkpoint: onEvent.checkpoint,
+        receive, fail: error => finish(() => reject(error)),
+        connection: problem => {
+          try { onConnection?.(problem); } catch (error) { finish(() => reject(error)); }
+        },
       };
-      const timer = window.setInterval(() => {
-        if (Date.now() - lastEvent >= 5_000) void checkStatus();
-      }, 5_000);
       signal?.addEventListener("abort", abort, { once: true });
-      es.onmessage = (m) => {
-        try {
-          lastEvent = Date.now();
-          failures = 0;
-          receive(JSON.parse(m.data) as JobEvent);
-        } catch (err) { finish(() => reject(err instanceof Error ? err : new Error(String(err)))); }
-      };
-      es.onerror = () => { void checkStatus(); };
+      stream.add(listener);
     }),
 };
 

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import studioI18n from "../../lib/i18n";
-import { api, ApiError, isObsoleteSnapshot, JobCancelledError, projectRev } from "../../lib/api";
+import { api, ApiError, bindQueueSignal, isObsoleteSnapshot, JobCancelledError, jobFailure, jobProgressVersion, JobStreamError, onQueueRemoved, projectRev, queueResponseTicket, reconcileJobProgress, type JobSnapshot } from "../../lib/api";
 import type { VoiceAge, VoiceGender } from "../../lib/api";
 import { activeTake, engineOf, fxOf, newId, reviewableTake, sameRecording, sourceOffsets, spliceChars, SPEAKER_TINTS, speechApi, stressDoubts, voiceOf, type Block, type BlockState, type Take, type SpeechProject, type QueuedSynth, type StressWord, type BookPreview } from "../../lib/speech";
 import { openSettings } from "../../lib/settingsNav";
@@ -137,11 +137,62 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const model = useEditorModel(pid, onBack);
   return <>
     {renderEditor(model)}
+    {model.pendingAutoplay && <button type="button" onClick={model.stopSynth}
+      className="fixed bottom-5 right-5 z-40 rounded-lg border border-[var(--color-warn)] bg-[var(--color-panel)] px-4 py-2 text-sm text-[var(--color-warn)] shadow-lg">
+      {model.t("speech.stop")}
+    </button>}
     {model.conflict && <VersionConflict key={pid} conflict={model.conflict} onResolve={model.resolveConflict} />}
   </>;
 }
 
 export type EditorModel = ReturnType<typeof useEditorModel>;
+type Discovery = { snapshot: JobSnapshot; discoveryVersion: number };
+type Verification = { jobs: JobSnapshot[]; version: number };
+type Submission = {
+  gate: Promise<void> | null;
+  foreignJobs: Set<string>;
+  dispatch?: { at: number; version: number; predecessors: Set<string>; baseline: boolean; searchUntil: number; append: boolean };
+  adopted?: JobSnapshot;
+  retry?: (result: Verification) => void;
+  invalidate: () => void;
+  terminals: Map<string, Discovery>;
+};
+
+// A delayed response needs recent evidence, not every result ever seen in this session.
+function rememberTerminal(submission: Submission, snapshot: JobSnapshot, discoveryVersion: number) {
+  const history = submission.terminals;
+  history.delete(snapshot.id);
+  if (history.size >= 500) history.delete(history.keys().next().value!);
+  history.set(snapshot.id, { snapshot, discoveryVersion });
+}
+
+// DELETE targets a number; only a view-only list difference needs full scope identity.
+type QueueRemoval = QueuedSynth | number;
+function withoutRemoved(queue: QueuedSynth[], removed: QueueRemoval[]) {
+  if (!removed.length) return queue;
+  return queue.filter(item => !removed.some(old => typeof old === "number" ? old === item.n : old.n === item.n && old.added === item.added &&
+    old.scope.from === item.scope.from && old.scope.force === item.scope.force && old.scope.seed === item.scope.seed &&
+    JSON.stringify(old.scope.ids) === JSON.stringify(item.scope.ids)));
+}
+
+// Bound the wait as well as the transport: a late response must not resume a timed-out continuation.
+async function jobRead<T>(owner: AbortSignal, read: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  owner.throwIfAborted();
+  const controller = new AbortController();
+  const abort = () => controller.abort(owner.reason);
+  owner.addEventListener("abort", abort, { once: true });
+  const timer = window.setTimeout(() => controller.abort(new JobStreamError(studioI18n.t("common.streamLost"))), 5000);
+  const { signal } = controller;
+  try {
+    const cancelled = new Promise<never>((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+    return await Promise.race([read(signal), cancelled]);
+  } finally {
+    window.clearTimeout(timer);
+    owner.removeEventListener("abort", abort);
+  }
+}
 
 function useEditorModel(pid: string, onBack: () => void) {
   const { t, i18n } = useTranslation();
@@ -167,7 +218,7 @@ function useEditorModel(pid: string, onBack: () => void) {
   const preparingSession = useRef<PlaybackSession | null>(null);
   const departure = useRef<Departure | null>(null);
   const leavingSession = useRef<PlaybackSession | null>(null);
-  const [handoff, setHandoff] = useState<BookChoice | null>(null);
+  const [bookHandoff, setHandoff] = useState<BookChoice | null>(null);
   const publication = useRef<{ attempt: symbol; preview: string | null; phase: "applying" | "uncertain" | "saved"; duringSave?: number } | null>(null);
   const bookDialog = useRef<HTMLDivElement>(null);
   const [book, setBook] = useState<{ choice: BookChoice; preview: BookPreview | null; guardEscape?: boolean } | null>(null);
@@ -192,10 +243,15 @@ function useEditorModel(pid: string, onBack: () => void) {
       try { await work; } finally { pendingEdits.current.delete(work); }
     };
   }
+  const latestProject = useRef(project);
   // The writer changes its current snapshot synchronously, before React publishes the next project.
   const edit = useCallback((change: Parameters<typeof writeEdit>[0]) => {
     splitGeneration.current++;
-    writeEdit(change);
+    writeEdit(draft => {
+      const next = change(draft);
+      latestProject.current = next;
+      return next;
+    });
   }, [writeEdit]);
   const undo = useCallback(() => {
     if (bookDialog.current) return;
@@ -209,15 +265,46 @@ function useEditorModel(pid: string, onBack: () => void) {
   }, [stepForward]);
   const reload = useCallback(() => { splitGeneration.current++; readProject(); }, [readProject]);
   useLayoutEffect(() => () => { roleRequest.current = null; }, [pid]);
-  const [job, setJob] = useState<{ id: string; ids: string[] | null; suffix?: string[] | null; forced?: boolean; candidates?: ReadonlySet<string> } | null>(null);
+  const [job, setJob] = useState<{ id: string; ids: string[] | null; suffix?: string[] | null; forced?: boolean; candidates?: ReadonlySet<string>; submittedAt?: number } | null>(null);
   const [stoppingJob, setStoppingJob] = useState<string | null>(null);
-  const latestProject = useRef(project);
+  const [pendingAutoplay, setPendingAutoplay] = useState(false);
   const latestJob = useRef(job);
+  const jobObserver = useRef<AbortController | null>(null);
+  const retiring = useRef(new Set<AbortController>());
+  const submitting = useRef<Submission | null>(null);
+  const knownSynth = useRef<Set<string> | null>(null);
+  const pendingOutcomes = useRef(new Set<string>());
+  const confirmedScopes = useRef(new Map<string, NonNullable<typeof job>>());
+  const adoptedRun = useRef<{
+    submission: Submission | null; observer: AbortController; completion: Promise<void>;
+    restoreScope: (owner: NonNullable<typeof job>) => void;
+  } | null>(null);
+  const submissionEpoch = useRef(0);
+  const recovery = useRef<((found: Discovery | undefined) => void) | null>(null);
+  const replacement = useRef<string | null>(null);
+  const pendingNotice = useRef<{ id: string | null; decision: Promise<void>; settle: () => void; terminal?: boolean; completed?: string; streamError?: string } | null>(null);
+  const peeking = useRef<string | null>(null);
+  const handoff = useRef<AbortController | null>(null);
+  const [jobRevision, refreshJobs] = useState(0);
+  const discoveryRequest = useRef<{ reconnect: boolean } | null>(null);
+  const [discoveryError, setDiscoveryError] = useState<string | null>(null);
+  const [queueError, setQueueError] = useState<string | null>(null);
   const listenRevision = useRef(0);
   const [waitingForJob, setWaitingForJob] = useState<string | null>(null);
   const [autoplayView, setAutoplayView] = useState<AutoplaySnapshot | null>(null);
   const generation = useRef(0);
+  const committedWriter = useRef(isDiagnosticCurrent);
+  const waitingForCommit = useRef<(() => void) | null>(null);
+  const [, requestCommit] = useState(0);
   useLayoutEffect(() => { latestProject.current = project; }, [project]);
+  useLayoutEffect(() => {
+    committedWriter.current = isDiagnosticCurrent;
+    if (!waitingForCommit.current) return;
+    // Speech flushes settle writes, but a job-triggered refresh can still be reading.
+    if (diagnosticActivity.isBusy() && !error && !conflict) return;
+    waitingForCommit.current?.();
+    waitingForCommit.current = null;
+  });
   const afterSave = useMemo(() => savedProjectAction(flushStrict, (message) => {
     if (session.active) setJobError(message);
   }), [flushStrict, session]);
@@ -412,6 +499,13 @@ function useEditorModel(pid: string, onBack: () => void) {
   const [gapElapsed, setGapElapsed] = useState(0);
 
   const [synthQueue, setQueueList] = useState<QueuedSynth[]>([]);
+  const queueSubmission = useRef(0);
+  const [queueRevision, setQueueRevision] = useState(0);
+  const publishedQueueTicket = useRef(0);
+  const invalidatedQueueTicket = useRef(0);
+  const acknowledgedRemoval = useRef(0);
+  const removalTickets = useRef(new WeakMap<QueuedSynth[], number>());
+  const queueRead = useRef<{ owner: NonNullable<typeof job>; controller: AbortController; ticket: number; refresh: boolean; removed: QueueRemoval[] } | null>(null);
   const [queueOpen, setQueueOpen] = useState(false);
   const [notes, setNotes] = useState<Record<string, { text: string; words: StressWord[] }>>({});
   const [stressing, setStressing] = useState<string[] | null>(null);
@@ -605,6 +699,7 @@ function useEditorModel(pid: string, onBack: () => void) {
     }
     seekWanted.current = Math.max(0, at);
     if (seekTimer.current !== null) return;
+    setPendingAutoplay(false);
     const revision = ++listenRevision.current;
     seekTimer.current = window.setTimeout(() => {
       if (!session.active || revision !== listenRevision.current || seekTimer.current === null) return;
@@ -643,6 +738,15 @@ function useEditorModel(pid: string, onBack: () => void) {
     }, SEEK_THROTTLE_MS);
   };
   const counts = blocks.reduce<Record<string, number>>((acc, b) => { const s = stateOf(b); acc[s] = (acc[s] ?? 0) + 1; return acc; }, {});
+  const displayCounts = useMemo(() => {
+    let ready = 0;
+    let skipped = 0;
+    for (const block of blocks) {
+      if (block.hidden || project?.status?.[block.id]?.state === "skipped") skipped++;
+      else if (project && currentPlaybackTake(project, block)) ready++;
+    }
+    return { ready, skipped };
+  }, [blocks, project]);
   // A row the reader is working in stays drawn whatever the filter says of its block: a status the save brings in must
   // not unmount the field that holds newer keystrokes. A row just inserted joins them until the caret leaves it.
   const [keptRows, setKeptRows] = useState<readonly string[]>([]);
@@ -811,6 +915,7 @@ function useEditorModel(pid: string, onBack: () => void) {
     setGapElapsed(0);
   }, []);
   const clearListen = useCallback(() => {
+    setPendingAutoplay(false);
     listenRevision.current++;
     listening.current = false;
     followTail.current = false;
@@ -829,6 +934,8 @@ function useEditorModel(pid: string, onBack: () => void) {
   // Reconcile the transport before publishing it; the layout cleanup owns the actual audio element.
   if (playbackPid !== pid) {
     setPlaybackPid(pid);
+    setPendingAutoplay(false);
+    setDiscoveryError(null);
     setTextDialog(false);
     setCasting(false);
     setSplitting(false);
@@ -851,7 +958,25 @@ function useEditorModel(pid: string, onBack: () => void) {
     });
     generation.current++;
     latestJob.current = null;
+    submitting.current = null;
+    knownSynth.current = null;
+    pendingOutcomes.current.clear();
+    confirmedScopes.current.clear();
+    adoptedRun.current = null;
+    replacement.current = null;
+    peeking.current = null;
     return () => {
+      generation.current++;
+      submissionEpoch.current++;
+      submitting.current?.invalidate();
+      waitingForCommit.current?.();
+      pendingNotice.current?.settle();
+      jobObserver.current?.abort();
+      jobObserver.current = null;
+      for (const observer of retiring.current) observer.abort();
+      retiring.current.clear();
+      handoff.current?.abort();
+      handoff.current = null;
       session.unmount();
       clearListen();
     };
@@ -876,7 +1001,10 @@ function useEditorModel(pid: string, onBack: () => void) {
     // A covering window that opens now is the newest window: the block menu, with its backdrop above the others, goes
     // first, and the sound pauses with it.
     const pause = () => {
-      if (seekTimer.current === null) listenRevision.current++;
+      if (seekTimer.current === null) {
+        setPendingAutoplay(false);
+        listenRevision.current++;
+      }
       setMenu(null);
       pauseLatest.current();
     };
@@ -967,16 +1095,83 @@ function useEditorModel(pid: string, onBack: () => void) {
     startTake(b, take, rest, at, hold);
   };
 
-  useEffect(() => {
-    if (!job) return;
-    const tick = () => speechApi.queue(pid).then((r) => {
-      if (session.active && latestJob.current === job) setQueueList(r.queue);
-    }, (error: unknown) => {
-      if (session.active && latestJob.current === job) setJobError(errorText(error));
+  const confirmRemoval = useCallback((removed: QueueRemoval[], scope: "single" | "empty" | "all" = "single", started = Infinity) => {
+    if (!job || !session.active || latestJob.current !== job || !jobObserver.current) return;
+    // A clear covers unseen scopes too, but a late response must not erase a subsequent submission.
+    if (!Number.isFinite(started) && queueRevision !== queueSubmission.current) return;
+    if (Number.isFinite(started)) invalidatedQueueTicket.current = Math.max(invalidatedQueueTicket.current, started);
+    const pending = queueRead.current;
+    const cutoff = scope === "single" && Number.isFinite(started)
+      ? jobProgressVersion() : started;
+    if (Number.isFinite(cutoff)) acknowledgedRemoval.current = Math.max(acknowledgedRemoval.current, cutoff);
+    if (scope !== "single") {
+      if (queueRead.current?.owner === job && queueRead.current.ticket < started) {
+        queueRead.current.controller.abort();
+        queueRead.current = null;
+      }
+      if (scope === "all" && publishedQueueTicket.current < started) {
+        setQueueList([]);
+        return;
+      }
+    }
+    if (!removed.length) return;
+    if (publishedQueueTicket.current >= cutoff) return;
+    setQueueList(current => withoutRemoved(current, removed));
+    // Invalidate these identities in an outstanding read without dropping newer scopes it may carry.
+    if (pending?.owner === job && pending.ticket < cutoff) pending.removed.push(...removed);
+  }, [job, session, queueRevision]);
+  useLayoutEffect(() => {
+    if (job) return onQueueRemoved(pid, (n, started) => {
+      removalTickets.current.set(synthQueue, started);
+      if (n == null) confirmRemoval(synthQueue, "all", started);
+      else confirmRemoval([n], "single", started);
     });
+  }, [pid, job, synthQueue, confirmRemoval]);
+  const readQueue = useCallback(async (owner: NonNullable<typeof job>) => {
+    const observer = jobObserver.current;
+    if (!observer || observer.signal.aborted || latestJob.current !== owner) return;
+    queueRead.current?.controller.abort();
+    const controller = new AbortController();
+    const read = { owner, controller, ticket: 0, refresh: false, removed: [] as QueueRemoval[] };
+    queueRead.current = read;
+    const signal = AbortSignal.any([observer.signal, controller.signal]);
+    const current = () => session.active && !signal.aborted && latestJob.current === owner;
+    try {
+      do {
+        read.refresh = false;
+        read.ticket = jobProgressVersion();
+        read.removed = [];
+        try {
+          const response = await jobRead(signal, request => bindQueueSignal(speechApi.queue(pid), request));
+          // A GET requested during DELETE is dispatched after the acknowledgement.
+          const dispatched = queueResponseTicket(response.queue);
+          const ticket = dispatched ?? read.ticket;
+          if (current() && ticket > Math.max(publishedQueueTicket.current, invalidatedQueueTicket.current)) {
+            publishedQueueTicket.current = ticket;
+            setQueueList(dispatched === undefined ? withoutRemoved(response.queue, read.removed) : response.queue);
+            setQueueError(null);
+          }
+        } catch (error) {
+          if (current()) setQueueError(errorText(error));
+        }
+      } while (read.refresh && current());
+    } finally {
+      if (queueRead.current?.controller === controller) queueRead.current = null;
+    }
+  }, [pid, session]);
+  useEffect(() => {
+    setQueueError(null);
+    if (!job) return;
+    const tick = () => {
+      if (queueRead.current?.owner !== job) void readQueue(job);
+    };
+    void tick();
     const timer = window.setInterval(tick, 2000);
-    return () => window.clearInterval(timer);
-  }, [job, pid, session]);
+    return () => {
+      window.clearInterval(timer);
+      if (queueRead.current?.owner === job) queueRead.current.controller.abort();
+    };
+  }, [job, readQueue]);
   useLayoutEffect(() => {
     if (!session.active || playing || !listening.current) return;
     if (audio.current) {
@@ -1053,45 +1248,373 @@ function useEditorModel(pid: string, onBack: () => void) {
     };
   }, [playing, queue, startTake, gap, paused, stopAudio, speed, session, waitingForJob, cancelSeek, clearListen]);
 
+  const retireControls = useCallback((finished: NonNullable<typeof job>) => {
+    if (!session.active || latestJob.current !== finished || !jobObserver.current) return;
+    jobObserver.current = null;
+    setJob(null);
+    setStoppingJob(null);
+    setQueueList([]);
+    setQueueOpen(false);
+  }, [session]);
+  const finishJob = useCallback((finished: NonNullable<typeof job>) => {
+    if (!session.active || latestJob.current !== finished) return;
+    pendingNotice.current?.settle();
+    handoff.current?.abort();
+    handoff.current = null;
+    peeking.current = null;
+    replacement.current = null;
+    retireControls(finished);
+    setPendingAutoplay(false);
+    latestJob.current = null;
+    refreshJobs(value => value + 1);
+  }, [session, retireControls]);
+  const observeSynth = useCallback(async (id: string, observer: AbortController, discovery?: Discovery) => {
+    const { signal } = observer;
+    const isCurrent = () => session.active && jobObserver.current === observer && latestJob.current?.id === id;
+    const onConnection = (problem: JobStreamError | null) => {
+      if (!signal.aborted && isCurrent()) setDiscoveryError(problem ? errorText(problem) : null);
+    };
+    // Keep the caller's scope and autoplay continuation alive while discovery reconnects.
+    while (!signal.aborted) {
+      const retryAt = Date.now() + 5000;
+      try {
+        await followJob(id, "synth", { pid, signal, isCurrent, onConnection, recoverStream: true, ...discovery });
+        return;
+      } catch (error) {
+        if (signal.aborted || !(error instanceof JobStreamError)) throw error;
+        if (!isCurrent()) {
+          await followJob(id, "synth", { pid, signal, isCurrent });
+          return;
+        }
+        setDiscoveryError(errorText(error));
+        discovery = await new Promise<Discovery | undefined>(resolve => {
+          let timer: number | undefined;
+          const abort = () => resume(undefined);
+          const resume = (found: Discovery | undefined) => {
+            unsubscribe();
+            window.clearTimeout(timer);
+            signal.removeEventListener("abort", abort);
+            if (recovery.current === resume) recovery.current = null;
+            resolve(found);
+          };
+          const unsubscribe = useStore.subscribe(state => {
+            if (state.terminalJobs.has(id)) resume(undefined);
+          });
+          recovery.current = resume;
+          if (useStore.getState().terminalJobs.has(id)) return resume(undefined);
+          signal.addEventListener("abort", abort, { once: true });
+          const delay = retryAt - Date.now();
+          if (delay > 0) timer = window.setTimeout(() => refreshJobs(value => value + 1), delay);
+          else refreshJobs(value => value + 1);
+        });
+        if (signal.aborted) throw error;
+        const terminal = useStore.getState().terminalJobs.get(id);
+        if (terminal) {
+          if (isCurrent()) setDiscoveryError(null);
+          if (terminal.status === "cancelled") throw new JobCancelledError();
+          if (terminal.status === "error") throw jobFailure(terminal.error ?? discovery?.snapshot.error, terminal.kind);
+          return;
+        }
+        if (!isCurrent()) {
+          await followJob(id, "synth", { pid, signal, isCurrent, ...discovery });
+          return;
+        }
+        if (!discovery) throw error;
+      }
+    }
+  }, [pid, session, t]);
   const runSynth = async (scope: { ids?: string[]; from?: string; force?: boolean; seed?: number }) => {
-    // The editor's copy when the run started: what changed while the completion read was on its way is a local edit, while
-    // a take the read brings is the run's own work and must not be mistaken for one.
-    const editorAtStart = latestProject.current;
-    if (!editorAtStart || !session.active) return;
-    const runGeneration = ++generation.current;
-    const currentRun = () => session.active && generation.current === runGeneration;
+    // Playback intent belongs to the click, even if another submission is still pending.
     const autoplayRevision = playing || queue.length || audio.current ? null : listenRevision.current;
+    const epoch = submissionEpoch.current;
+    const canSubmit = () => session.active && submissionEpoch.current === epoch;
+    if (!latestProject.current || !canSubmit() || stoppingJob) return;
+    while (submitting.current?.gate) {
+      await submitting.current.gate;
+      if (!canSubmit()) return;
+    }
+    submitting.current?.invalidate();
+    handoff.current?.abort();
+    handoff.current = null;
+    if (pendingNotice.current?.id) {
+      replacement.current = pendingNotice.current.id;
+      pendingNotice.current.settle();
+    }
+    let release!: () => void;
+    let cancel!: () => void;
+    let deadline: number | undefined;
+    const cancelled = new Promise<void>(resolve => { cancel = resolve; });
+    const verification = new AbortController();
+    let invalidated = false;
+    // The deadline releases serialization only. Until superseded, the response
+    // may still supply local scope to the observer discovered for this POST.
+    const submission: Submission = {
+      gate: new Promise<void>(resolve => { release = resolve; }),
+      foreignJobs: new Set(),
+      terminals: new Map(),
+      invalidate: () => {
+        invalidated = true;
+        verification.abort();
+        cancel();
+        waitingForCommit.current?.();
+        submitted();
+      },
+    };
+    const releaseGate = () => {
+      window.clearTimeout(deadline);
+      submission.gate = null;
+      release();
+    };
+    const submitted = () => {
+      if (submitting.current === submission) {
+        submitting.current = null;
+        if (!latestJob.current || recovery.current || replacement.current || pendingNotice.current) refreshJobs(value => value + 1);
+      }
+      releaseGate();
+    };
+    submitting.current = submission;
+    deadline = window.setTimeout(() => {
+      releaseGate();
+      if (submission.dispatch && !jobObserver.current) submission.dispatch.append = false;
+      if (!jobObserver.current || pendingNotice.current || replacement.current) refreshJobs(value => value + 1);
+    }, 5000);
+    if (!jobObserver.current || recovery.current) refreshJobs(value => value + 1);
+    const runGeneration = ++generation.current;
+    setPendingAutoplay(false);
+    const currentRun = () => !invalidated && canSubmit() && generation.current === runGeneration;
     setJobError(null);
     let startedJob: typeof job = null;
     try {
-      const provider = project ? CLOUD_ENGINE_NAMES[project.settings.engine] : undefined;
-      if (provider && !(await askCloud("speech", provider))) return;
-      if (!currentRun()) return;
-      await flushStrict();
-      if (!currentRun()) return;
-      const r = await speechApi.synth(pid, scope);
-      if (!currentRun()) return;
+      // Both consent and flushing may yield to an engine change.
+      while (currentRun() && latestProject.current) {
+        const engine = latestProject.current.settings.engine;
+        const provider = CLOUD_ENGINE_NAMES[engine];
+        if (provider && !(await Promise.race([askCloud("speech", provider), cancelled]))) return;
+        if (!currentRun()) return;
+        if (latestProject.current?.settings.engine !== engine) continue;
+        const beforeFlush = latestProject.current;
+        const idle = !diagnosticActivity.isBusy();
+        await Promise.race([flushStrict(), cancelled]);
+        if (!currentRun()) return;
+        // A merge can acknowledge a different engine before React commits the saved document.
+        const unchangedUnversioned = idle && beforeFlush === latestProject.current && !isObsoleteSnapshot(beforeFlush)
+          && projectRev(pid) === undefined && !diagnosticActivity.isBusy();
+        if (!unchangedUnversioned && !committedWriter.current()) {
+          await new Promise<void>(resolve => {
+            waitingForCommit.current = resolve;
+            requestCommit(value => value + 1);
+          });
+          if (!currentRun()) return;
+          if (!committedWriter.current()) throw new Error(t("speech.changedElsewhere"));
+        }
+        if (latestProject.current?.settings.engine === engine) break;
+      }
+      if (!currentRun() || !latestProject.current) return;
+      // Only recordings made after dispatch can be results of this synthesis.
+      const editorAtStart = latestProject.current;
+      const submittedAt = Date.now();
+      submission.dispatch = {
+        at: submittedAt, version: jobProgressVersion(),
+        append: !!jobObserver.current, searchUntil: submittedAt + 30_000,
+        baseline: knownSynth.current !== null,
+        predecessors: new Set(knownSynth.current),
+      };
+      for (const id of submission.terminals.keys()) submission.dispatch.predecessors.add(id);
+      if (latestJob.current) submission.dispatch.predecessors.add(latestJob.current.id);
+      if (!submission.gate && !jobObserver.current) refreshJobs(value => value + 1);
+      // Retiring the gate cannot retract an accepted POST. A late answer may request
+      // discovery, but must never install its own observer over a successor.
+      const response = speechApi.synth(pid, scope).then(async answer => {
+        const adopted = adoptedRun.current;
+        if (!currentRun() && canSubmit() && answer.queued == null &&
+            !useStore.getState().terminalJobs.has(answer.job_id)) {
+          // An append can win the gate before discovery. Only the original POST
+          // identifies the scope; it cannot take back controls or playback.
+          const run = autoplayRun(pid, runGeneration, answer.job_id, editorAtStart, scope);
+          const owner = { id: run.jobId, ids: run.ids, suffix: run.suffix, forced: run.forced,
+            candidates: run.candidates, submittedAt };
+          if (latestJob.current?.id === answer.job_id) {
+            if (adopted && adopted.observer === jobObserver.current && latestJob.current.submittedAt == null) {
+              adopted.restoreScope(owner);
+            }
+          } else if (!submission.terminals.has(answer.job_id)) {
+            const scopes = confirmedScopes.current;
+            if (scopes.size >= 500) scopes.delete(scopes.keys().next().value!);
+            scopes.set(answer.job_id, owner);
+          }
+        }
+        // Identifying a completed local job owes a notification even if the
+        // request has lost its right to install controls or start playback.
+        const outcome = submission.terminals.get(answer.job_id);
+        if (session.active && outcome && !useStore.getState().terminalJobs.has(answer.job_id)) {
+          await followJob(answer.job_id, "synth", { pid, ...outcome });
+        }
+        if (!currentRun() && session.active && latestJob.current?.id !== answer.job_id &&
+            !useStore.getState().terminalJobs.has(answer.job_id)) {
+          pendingOutcomes.current.add(answer.job_id);
+          if (!pendingNotice.current) beginValidation(answer.job_id);
+          refreshJobs(value => value + 1);
+        }
+        return answer;
+      });
+      const r = await Promise.race([response, cancelled]);
+      if (!r || !currentRun()) return;
+      const discovered = adoptedRun.current;
+      const ownerAtReply = latestJob.current;
+      let verified: Verification | undefined;
+      let confirmed: Discovery | undefined;
+      let terminal = submission.terminals.get(r.job_id);
+      let verifiedNewer = false;
+      if (r.queued == null && discovered?.submission === submission && ownerAtReply &&
+          ownerAtReply.id !== r.job_id && jobObserver.current === discovered.observer &&
+          !useStore.getState().terminalJobs.has(r.job_id)) {
+        // Verification belongs to this POST, not to the observer it may outlive.
+        pendingOutcomes.current.add(r.job_id);
+        const version = jobProgressVersion();
+        try {
+          const { jobs } = await jobRead(verification.signal, signal => api.jobs(pid, signal));
+          verified = { jobs, version };
+        } catch (error) {
+          if (!currentRun()) return;
+          setDiscoveryError(errorText(error));
+          if (!pendingNotice.current) beginValidation(r.job_id);
+          const retry = new Promise<Verification>(resolve => { submission.retry = resolve; });
+          refreshJobs(value => value + 1);
+          const result = await Promise.race([retry, cancelled]);
+          if (!result) return;
+          verified = result;
+        }
+        if (!currentRun()) return;
+        const jobs = verified.jobs.filter(j => j.pid === pid && j.kind === "synth");
+        const incoming = jobs.find(j => j.id === r.job_id);
+        const prior = jobs.find(j => j.id === ownerAtReply.id);
+        const current = latestJob.current;
+        if (prior && prior.status !== "running" && prior.status !== "queued" && current === ownerAtReply &&
+            incoming?.status !== "running" && incoming?.status !== "queued") {
+          if (recovery.current) recovery.current({ snapshot: prior, discoveryVersion: verified.version });
+          else reconcileJobProgress(prior, verified.version);
+          // The adopted observer handles its own error. Wait for its controls
+          // to retire before validating a completed local playback intent.
+          await Promise.allSettled([discovered.completion]);
+          if (!currentRun()) return;
+          finishJob(ownerAtReply);
+        }
+        if (!incoming) {
+          if (current?.id !== r.job_id) return;
+        } else {
+          confirmed = { snapshot: incoming, discoveryVersion: verified.version };
+          if (incoming.status !== "running" && incoming.status !== "queued") {
+            terminal = confirmed;
+            pendingOutcomes.current.delete(r.job_id);
+            verifiedNewer = !!prior && (incoming.created_at != null && prior.created_at != null &&
+              incoming.created_at !== prior.created_at ? incoming.created_at > prior.created_at :
+              jobs.indexOf(incoming) < jobs.indexOf(prior));
+          } else {
+            if (current && current !== ownerAtReply && current.id !== r.job_id) return;
+            if (incoming.status === "queued" && prior?.status === "running") return;
+          }
+        }
+      }
+      // A background follower may have published the result already. Its
+      // cached rejection still belongs to this local submission.
+      if (terminal || useStore.getState().terminalJobs.has(r.job_id)) {
+        await followJob(r.job_id, "synth", { pid, ...terminal });
+        if (!currentRun()) return;
+      }
+      const outcome = useStore.getState().terminalJobs.get(r.job_id);
+      if (outcome) {
+        const adopted = submission.adopted;
+        const earlier = adopted?.created_at != null && terminal?.snapshot.created_at != null &&
+          adopted.created_at < terminal.snapshot.created_at;
+        if (outcome.status !== "done" || r.queued != null || latestJob.current ||
+            (adopted && adopted.id !== r.job_id && !earlier && !(verifiedNewer && adopted.id === ownerAtReply?.id))) return;
+        // Reporting a terminal does not consume the local playback intent.
+        if (!pendingNotice.current) beginValidation(null);
+      }
+      if (r.queued != null && latestJob.current?.id !== r.job_id) {
+        pendingOutcomes.current.add(r.job_id);
+        replacement.current = r.job_id;
+      }
+      submitted();
       if (r.queued != null) {
         pushActivity(t("speech.queuedAt", { n: r.queued }), "work");
-        const pending = await speechApi.queue(pid);
-        if (currentRun()) setQueueList(pending.queue);
+        const owner = latestJob.current;
+        if (owner?.id === r.job_id) {
+          invalidatedQueueTicket.current = jobProgressVersion();
+          setQueueRevision(++queueSubmission.current);
+          void readQueue(owner);
+        }
         return;
       }
       const run = autoplayRun(pid, runGeneration, r.job_id, editorAtStart, scope);
-      startedJob = { id: run.jobId, ids: run.ids, suffix: run.suffix, forced: run.forced, candidates: run.candidates };
+      const previous = latestJob.current;
+      const oldObserver = jobObserver.current;
+      const matching = previous?.id === run.jobId && adoptedRun.current?.submission === submission && adoptedRun.current.observer === oldObserver
+        ? adoptedRun.current : null;
+      if (previous?.id === run.jobId && !matching) return;
+      if (!matching && previous && oldObserver && !peeking.current && !useStore.getState().terminalJobs.has(previous.id)) {
+        // The POST can overtake the preceding terminal SSE. Keep its listener until either source settles it.
+        retiring.current.add(oldObserver);
+        const resume = recovery.current;
+        recovery.current = null;
+        const discoveryVersion = verified?.version ?? jobProgressVersion();
+        const priorRead = verified ? Promise.resolve(verified) : jobRead(oldObserver.signal, signal => api.jobs(pid, signal));
+        void priorRead.then(({ jobs }) => {
+          if (oldObserver.signal.aborted || !retiring.current.has(oldObserver)) return;
+          const prior = jobs.find(j => j.pid === pid && j.kind === "synth" && j.id === previous.id);
+          if (resume) resume(prior && { snapshot: prior, discoveryVersion });
+          else if (prior && prior.status !== "queued" && prior.status !== "running") {
+            reconcileJobProgress(prior, discoveryVersion);
+          }
+        }, (error: unknown) => {
+          if (oldObserver.signal.aborted || !retiring.current.has(oldObserver)) return;
+          resume?.(undefined);
+          if (session.active && latestJob.current === previous && jobObserver.current === oldObserver) {
+            setDiscoveryError(errorText(error));
+          }
+        });
+      }
+      setDiscoveryError(null);
+      peeking.current = null;
+      replacement.current = null;
+      startedJob = { id: run.jobId, ids: run.ids, suffix: run.suffix, forced: run.forced, candidates: run.candidates, submittedAt };
       latestJob.current = startedJob;
-      setJob(startedJob);
-      await followJob(run.jobId, "synth");
+      if (!outcome) {
+        pendingOutcomes.current.delete(run.jobId);
+        const observer = matching?.observer ?? new AbortController();
+        jobObserver.current = observer;
+        if (!matching) {
+          setQueueList([]);
+          setQueueOpen(false);
+        }
+        setJob(startedJob);
+        await (matching?.completion ?? observeSynth(run.jobId, observer, confirmed)).finally(() => {
+          observer.abort();
+          retiring.current.delete(observer);
+        });
+        // Keep the run identity for handoff validation, not for queue or Stop controls.
+        retireControls(startedJob);
+      }
       const eligible = () => currentRun() && latestJob.current === startedJob &&
+        !replacement.current &&
         autoplayRevision === listenRevision.current && latestProject.current?.settings.autoplay && !coveringLayerOpen();
+      const waitForValidation = async () => {
+        while (pendingNotice.current && eligible()) await pendingNotice.current.decision;
+      };
       if (scope.from !== undefined || !run.candidates.size || !eligible()) return;
+      setPendingAutoplay(true);
+      if (pendingNotice.current) await waitForValidation();
+      if (!eligible()) return;
+      peeking.current = run.jobId;
       let fresh: SpeechProject;
       try {
         fresh = await speechApi.peek(pid);
       } catch (error) {
+        if (pendingNotice.current) await waitForValidation();
         if (eligible()) setJobError(errorText(error));
         return;
       }
+      if (pendingNotice.current) await waitForValidation();
       const live = latestProject.current;
       if (!live || !eligible()) return;
       const snapshot = { ...run, fresh };
@@ -1108,7 +1631,10 @@ function useEditorModel(pid: string, onBack: () => void) {
       startTake(head, take, order.slice(at + 1).map(b => b.id));
     } catch (e) {
       if (!currentRun()) return;
-      if (e instanceof JobCancelledError) { livePlayer?.stop(); return; }
+      if (e instanceof JobCancelledError) {
+        if (startedJob && latestJob.current === startedJob) livePlayer?.stop();
+        return;
+      }
       setJobError(errorText(e));
       if (e instanceof ApiError && e.code === "no_voice") {
         setCastOpen(true);
@@ -1118,73 +1644,337 @@ function useEditorModel(pid: string, onBack: () => void) {
       if (mend) openSettings(mend);
       if (e instanceof ApiError && e.code === "no_model") setSettings(true);
     } finally {
-      if (session.active && startedJob && latestJob.current === startedJob) {
-        latestJob.current = null;
-        setJob(null);
-        setStoppingJob(null);
-      }
+      submitted();
+      if (startedJob) finishJob(startedJob);
     }
   };
-  /** A voicing of this project started elsewhere (the agent, another window) is followed here as if started here. */
-  const adoptJob = useCallback((id: string) => {
-    if (!session.active || latestJob.current?.id === id) return;
-    generation.current++;
-    const adopted = { id, ids: null };
-    latestJob.current = adopted;
-    setJob(adopted);
-    void speechApi.queue(pid).then((r) => {
-      if (session.active && latestJob.current === adopted) setQueueList(r.queue);
-    }, (error: unknown) => {
-      if (session.active && latestJob.current === adopted) setJobError(errorText(error));
-    });
-    void api.watchJob(id, () => undefined).catch((e: unknown) => {
-      if (!session.active || latestJob.current !== adopted) return;
-      if (e instanceof JobCancelledError) livePlayer?.stop();
-      else setJobError(errorText(e));
-    }).finally(() => {
-      if (!session.active || latestJob.current !== adopted) return;
-      latestJob.current = null;
-      setJob(null);
-      setStoppingJob(null);
-    });
-  }, [pid, session, livePlayer, setQueueList]);
-  useChanged(JOBS_CHANGED, (n) => {
-    if (n.pid !== pid || n.kind !== "synth" || isMine(n) || !n.job_id) return;
-    adoptJob(n.job_id);
+  // A service reconnect has no announced id, but must gate autoplay just like a job notice.
+  const beginValidation = useCallback((id: string | null) => {
+    pendingNotice.current?.settle();
+    let resolve!: () => void;
+    const decision = new Promise<void>(done => { resolve = done; });
+    pendingNotice.current = {
+      id, decision,
+      settle: () => {
+        if (pendingNotice.current?.decision === decision) pendingNotice.current = null;
+        resolve();
+      },
+    };
+  }, []);
+  useChanged(JOBS_CHANGED, (notice) => {
+    if ((notice.pid ?? notice.project_id) !== pid || !notice.job_id ||
+        (notice.kind && notice.kind !== "synth" && notice.kind !== "resume")) return;
+    const submission = submitting.current;
+    if (isMine(notice)) {
+      if (submission?.dispatch && !submission.gate && !jobObserver.current) refreshJobs(value => value + 1);
+      return;
+    }
+    if (submission && (!submission.dispatch || Date.now() <= submission.dispatch.searchUntil)) {
+      submission.foreignJobs.add(notice.job_id);
+    }
+    if (useStore.getState().terminalJobs.has(notice.job_id) || latestJob.current?.id === notice.job_id) return;
+    if (pendingNotice.current?.id === notice.job_id) return;
+    beginValidation(notice.job_id);
+    if (latestJob.current && peeking.current === latestJob.current.id && notice.kind === "synth") {
+      // The replacement can finish before the queue read answers. Guard that interval on the shared stream.
+      const id = notice.job_id;
+      const original = latestJob.current;
+      const guard = new AbortController();
+      handoff.current?.abort();
+      handoff.current = guard;
+      const noteTerminal = () => {
+        if (!session.active || guard.signal.aborted || latestJob.current !== original ||
+            handoff.current !== guard || pendingNotice.current?.id !== id || pendingNotice.current.terminal) return;
+        pendingNotice.current.terminal = true;
+      };
+      void api.watchJob(id, event => {
+        if (event.type === "done" || event.type === "cancelled" || event.type === "error") {
+          useStore.getState().recordTerminal(id, event.type, event.result, event.error, event.kind ?? "synth");
+          noteTerminal();
+        }
+      }, guard.signal).then(noteTerminal, (error: unknown) => {
+        const pending = pendingNotice.current;
+        if (session.active && !guard.signal.aborted && handoff.current === guard && latestJob.current === original &&
+            pending?.id === id && !useStore.getState().terminalJobs.has(id) && !(error instanceof JobCancelledError)) {
+          pending.streamError = errorText(error);
+        }
+      });
+    }
+    if (!submitting.current?.gate) {
+      refreshJobs(value => value + 1);
+    }
+  });
+  useChanged(PROJECT_CHANGED, notice => {
+    if (notice.changed !== "everything") return;
+    if (discoveryRequest.current && !submitting.current?.gate) {
+      discoveryRequest.current.reconnect = true;
+      return;
+    }
+    if (!pendingNotice.current && (latestJob.current || submitting.current)) beginValidation(null);
+    if (!submitting.current?.gate) refreshJobs(value => value + 1);
   });
   useEffect(() => {
+    const submission = submitting.current;
+    if (submission?.gate) {
+      // The POST owns successor selection, not the existing observer's transport.
+      const resume = recovery.current;
+      const owner = latestJob.current;
+      const observer = jobObserver.current;
+      if (!resume || !owner || !observer) return;
+      const request = new AbortController();
+      const signal = AbortSignal.any([request.signal, observer.signal]);
+      const current = () => session.active && !signal.aborted && latestJob.current === owner &&
+        jobObserver.current === observer && recovery.current === resume;
+      let retry: number | undefined;
+      const discoveryVersion = jobProgressVersion();
+      void jobRead(signal, readSignal => api.jobs(pid, readSignal)).then(({ jobs }) => {
+        if (!current()) return;
+        const synth = jobs.filter(j => j.pid === pid && j.kind === "synth");
+        knownSynth.current = new Set(synth.map(item => item.id));
+        for (const item of synth) {
+          if (item.status !== "queued" && item.status !== "running") rememberTerminal(submission, item, discoveryVersion);
+        }
+        const own = synth.find(j => j.id === owner.id);
+        if (!pendingNotice.current && synth.some(j => j.id !== owner.id && (j.status === "running" || j.status === "queued"))) {
+          beginValidation(null);
+        }
+        setDiscoveryError(null);
+        resume(own && { snapshot: own, discoveryVersion });
+        if (!submission.gate && pendingNotice.current) refreshJobs(value => value + 1);
+      }, (problem: unknown) => {
+        if (!current()) return;
+        setDiscoveryError(errorText(problem));
+        retry = window.setTimeout(() => { if (current()) refreshJobs(value => value + 1); }, 5000);
+      });
+      return () => {
+        request.abort();
+        window.clearTimeout(retry);
+      };
+    }
+    if (jobObserver.current && !recovery.current && !replacement.current && !pendingNotice.current && !submission?.retry) return;
     const started = generation.current;
-    api.jobs(pid).then((r) => {
-      if (generation.current !== started || !session.active) return;
-      const running = r.jobs.find((j) => j.kind === "synth" && j.pid === pid && (j.status === "running" || j.status === "queued"));
-      if (running) adoptJob(running.id);
-    }, () => undefined);
-  }, [pid, adoptJob, session]);
+    const guard = handoff.current;
+    const observed = latestJob.current;
+    let retry: number | undefined;
+    let disposed = false;
+    const current = () => !disposed && generation.current === started && session.active && observed === latestJob.current &&
+      submitting.current === submission;
+    const discoveryVersion = jobProgressVersion();
+    const pending = pendingNotice.current;
+    const announced = pending?.id ?? replacement.current;
+    const canPoll = () => submission?.dispatch && Date.now() < submission.dispatch.searchUntil;
+    const request = new AbortController();
+    const discovery = { reconnect: false };
+    discoveryRequest.current = discovery;
+    void jobRead(request.signal, signal => api.jobs(pid, signal)).then(({ jobs }) => {
+      if (!current() || pending !== pendingNotice.current) return;
+      setDiscoveryError(null);
+      const { terminalJobs } = useStore.getState();
+      const projectJobs = jobs.filter(j => j.kind === "synth" && j.pid === pid);
+      knownSynth.current = new Set(projectJobs.map(j => j.id));
+      const dispatch = submission?.dispatch;
+      // Without a successful pre-dispatch listing, an unfamiliar id is not
+      // evidence of a new job. Older servers may supply only the start time.
+      const predecessor = (item: JobSnapshot) => !dispatch || discoveryVersion <= dispatch.version ||
+        dispatch.predecessors.has(item.id) ||
+        (item.created_at != null ? item.created_at < dispatch.at :
+          !dispatch.baseline && item.started_at != null && item.started_at < dispatch.at);
+      for (const id of pendingOutcomes.current) {
+        if (terminalJobs.has(id) || latestJob.current?.id === id) pendingOutcomes.current.delete(id);
+      }
+      const candidates = projectJobs.filter(j => !terminalJobs.has(j.id));
+      const snapshot = candidates.find(j => j.status === "running" && j.id === announced)
+        ?? candidates.find(j => j.status === "running") ?? candidates.find(j => j.status === "queued");
+      const active = latestJob.current;
+      const own = active ? projectJobs.find(j => j.id === active.id) : undefined;
+      const terminal = (item: JobSnapshot) => item.status !== "running" && item.status !== "queued";
+      for (const item of projectJobs) {
+        if (!terminal(item)) continue;
+        confirmedScopes.current.delete(item.id);
+        if (!pendingOutcomes.current.delete(item.id) || terminalJobs.has(item.id)) continue;
+        void followJob(item.id, "synth", { pid, snapshot: item, discoveryVersion }).catch((error: unknown) => {
+          if (session.active && !useStore.getState().terminalJobs.has(item.id)) setDiscoveryError(errorText(error));
+        });
+      }
+      if (submission) {
+        for (const item of projectJobs) {
+          if (!terminal(item)) continue;
+          rememberTerminal(submission, item, discoveryVersion);
+          // A history delta can end speculative reads, never identify the POST.
+          // Without a baseline or timing, keep looking until the search expires.
+          if (dispatch?.baseline && !submission.foreignJobs.has(item.id) &&
+              (item.created_at != null || item.started_at != null) && !predecessor(item)) {
+            dispatch.searchUntil = 0;
+          }
+        }
+      }
+      // A terminal SSE may be historical; a newer terminal GET can also beat the first SSE.
+      const relativeAge = (item: JobSnapshot) => {
+        const origin = own?.created_at ?? active?.submittedAt;
+        if (item.created_at != null && origin != null && item.created_at !== origin) return item.created_at - origin;
+        if (own?.started_at != null && item.started_at != null && item.started_at !== own.started_at) return item.started_at - own.started_at;
+        return own ? projectJobs.indexOf(own) - projectJobs.indexOf(item) : 0;
+      };
+      const other = projectJobs.find(j => j.id === announced);
+      const completed = active && projectJobs.find(j => j.id !== active.id && terminal(j) && relativeAge(j) > 0);
+      const replay = pending?.id && pending.id !== active?.id && (pending.terminal || (other && terminalJobs.has(pending.id)))
+        && (!other || relativeAge(other) >= 0) ? pending.id : null;
+      const finished = active && (terminalJobs.has(active.id) || peeking.current === active.id || (own && terminal(own)));
+      const successor = snapshot && snapshot.id !== active?.id && (finished || snapshot.status === "running") ? snapshot : null;
+      // A reconnect after the request started leaves its validation outstanding.
+      // Adopt positive evidence immediately, but don't release autoplay on an old absence.
+      if (discovery.reconnect && active && !successor) {
+        if (recovery.current) recovery.current(own && { snapshot: own, discoveryVersion });
+        if (!pendingNotice.current) beginValidation(null);
+        const validation = pendingNotice.current;
+        if (validation && (completed || replay)) validation.completed = completed?.id ?? replay ?? undefined;
+        refreshJobs(value => value + 1);
+        return;
+      }
+      replacement.current = successor?.id ?? completed?.id ?? replay ?? pending?.completed ?? null;
+      pending?.settle();
+      if (submission?.retry) {
+        submission.retry({ jobs, version: discoveryVersion });
+        submission.retry = undefined;
+      }
+      if (active && recovery.current && (finished || !successor)) {
+        recovery.current(own && { snapshot: own, discoveryVersion });
+      } else if (own && (terminal(own) || (!finished && !successor))) {
+        reconcileJobProgress(own, discoveryVersion);
+      }
+      if (!snapshot || (active && !successor)) return;
+      replacement.current = null;
+      // Discovery owns the observer, but a late POST still owns its scope and playback intent.
+      if (!submission) generation.current++;
+      // A reconciled terminal still owes its followers their Promise callbacks.
+      const prior = jobObserver.current;
+      if (prior && !prior.signal.aborted) {
+        if (finished) retiring.current.add(prior);
+        else prior.abort();
+      }
+      peeking.current = null;
+      setPendingAutoplay(false);
+      setQueueList([]);
+      setQueueOpen(false);
+      setStoppingJob(null);
+      let adopted: NonNullable<typeof job> = confirmedScopes.current.get(snapshot.id) ?? { id: snapshot.id, ids: null };
+      confirmedScopes.current.delete(snapshot.id);
+      const observer = new AbortController();
+      jobObserver.current = observer;
+      latestJob.current = adopted;
+      setJob(adopted);
+      if (discovery.reconnect) {
+        beginValidation(null);
+        refreshJobs(value => value + 1);
+      }
+      const completion = observeSynth(snapshot.id, observer, { snapshot, discoveryVersion });
+      if (submission) {
+        if (predecessor(snapshot)) {
+          // A later terminal snapshot may omit the timing that identified the predecessor.
+          if (dispatch && Date.now() <= dispatch.searchUntil) dispatch.predecessors.add(snapshot.id);
+        } else {
+          submission.adopted = snapshot;
+          if (dispatch && !submission.foreignJobs.has(snapshot.id)) dispatch.searchUntil = 0;
+        }
+      }
+      adoptedRun.current = { submission, observer, completion, restoreScope: owner => {
+        if (latestJob.current !== adopted || observer.signal.aborted) return;
+        adopted = owner;
+        latestJob.current = owner;
+        setJob(owner);
+      } };
+      void completion.catch((e: unknown) => {
+        if (!session.active || latestJob.current !== adopted) return;
+        if (e instanceof JobCancelledError) livePlayer?.stop();
+        else setJobError(errorText(e));
+      }).finally(() => {
+        observer.abort();
+        retiring.current.delete(observer);
+        if (adoptedRun.current?.observer === observer) adoptedRun.current = null;
+        finishJob(adopted);
+      });
+    }, (error: unknown) => {
+      if (!current() || pending !== pendingNotice.current) return;
+      if (pending) {
+        // Never hold a completed job open (or play an unverified take) across discovery retries.
+        replacement.current = pending.id ?? observed?.id ?? null;
+        pending.settle();
+      }
+      const message = errorText(error);
+      setDiscoveryError(pending?.streamError && pending.streamError !== message ? `${message}: ${pending.streamError}` : message);
+      if (!submission?.dispatch || submission.retry || recovery.current || pending || canPoll()) {
+        retry = window.setTimeout(() => refreshJobs(value => value + 1), 5000);
+      }
+    }).finally(() => {
+      if (discoveryRequest.current === discovery) {
+        discoveryRequest.current = null;
+        if (discovery.reconnect && current() && !latestJob.current && retry === undefined) {
+          refreshJobs(value => value + 1);
+        } else if (canPoll() &&
+            !jobObserver.current && current() && retry === undefined) {
+          // An append usually shares its predecessor. Probe once at the deadline
+          // in case retirement raced enqueue and its immediate GET was empty.
+          const dispatch = submission?.dispatch;
+          const delay = dispatch ? Math.min(dispatch.append ? 30_000 : 5000, dispatch.searchUntil - Date.now()) : 5000;
+          retry = window.setTimeout(() => refreshJobs(value => value + 1), delay);
+        }
+      }
+      if (!disposed && guard && handoff.current === guard && !(discovery.reconnect && pending && pendingNotice.current === pending)) {
+        guard.abort();
+        handoff.current = null;
+      }
+    });
+    return () => {
+      disposed = true;
+      if (discoveryRequest.current === discovery) discoveryRequest.current = null;
+      request.abort();
+      window.clearTimeout(retry);
+    };
+  }, [pid, session, livePlayer, finishJob, observeSynth, jobRevision, beginValidation]);
   const stopSynth = async () => {
-    if (!job || !session.active || latestJob.current !== job || stoppingJob === job.id) return;
-    const id = job.id;
-    generation.current++;
-    livePlayer?.stop();
-    setStoppingJob(id);
-    setJobError(null);
+    const target = latestJob.current;
+    if (!session.active || !target || (job && job !== target) || stoppingJob === target.id) return;
+    const id = target.id;
+    if (!jobObserver.current) {
+      // Controls retire before the autoplay continuation. Cancel only that run, not a new submission.
+      if (!submitting.current) generation.current++;
+      finishJob(target);
+      if (useStore.getState().terminalJobs.has(id)) return;
+    } else {
+      if (job !== target) return;
+      pendingNotice.current?.settle();
+      submissionEpoch.current++;
+      confirmedScopes.current.clear();
+      generation.current++;
+      submitting.current?.invalidate();
+      waitingForCommit.current?.();
+      if (recovery.current) refreshJobs(value => value + 1);
+      livePlayer?.stop();
+      setStoppingJob(id);
+      setJobError(null);
+    }
     try {
       await api.cancelJob(id);
     } catch (e) {
       if (e instanceof ApiError && e.code === "job_finished") return;
-      if (!session.active || latestJob.current !== job) return;
+      if (!session.active || latestJob.current !== job || !jobObserver.current) return;
       setJobError(errorText(e));
       setStoppingJob((current) => current === id ? null : current);
     }
   };
   /** A queued voicing taken back for editing: off the queue, its blocks selected to change and queue again. */
   const editQueued = async (q: QueuedSynth) => {
+    if (!session.active || !job || latestJob.current !== job || !jobObserver.current) return;
     const order = blocks.map((b) => b.id);
     const ids = q.scope.ids ?? (q.scope.from ? order.slice(Math.max(0, order.indexOf(q.scope.from))) : order);
     await speechApi.unqueue(pid, q.n);
-    setQueueList((await speechApi.queue(pid)).queue);
-    setQueueOpen(false);
+    if (!session.active) return;
     if (ids[0]) showBlock(ids[0]);
     setSelected(ids);
+    if (latestJob.current === job) {
+      setQueueOpen(false);
+      await readQueue(job);
+    }
   };
   const playExisting = (id: string, mode: "single" | "existingOnly", step?: 1 | -1) => {
     if (!session.active) return;
@@ -1203,6 +1993,7 @@ function useEditorModel(pid: string, onBack: () => void) {
           .filter((block) => currentPlaybackTake(source, block)).map((block) => block.id);
         if (outside) setAutoplayView(null);
         cancelSeek();
+        setPendingAutoplay(false);
         listenRevision.current++;
         followTail.current = mode === "existingOnly";
         setWaitingForJob(null);
@@ -1447,7 +2238,7 @@ function useEditorModel(pid: string, onBack: () => void) {
   };
   useLayoutEffect(() => {
     const selection = pendingBook.current;
-    if (!handoff || selection?.latest !== handoff || !session.active || handoff.session !== session) return;
+    if (!bookHandoff || selection?.latest !== bookHandoff || !session.active || bookHandoff.session !== session) return;
     // A refused cancellation can precede the old preview's successful reply.
     // Keep the latest selection queued until the old operation settles.
     if (activePreview.current && (bookPreview.phase === "canceling" || bookPreview.phase === "processing")) return;
@@ -1460,7 +2251,7 @@ function useEditorModel(pid: string, onBack: () => void) {
     }
     pendingBook.current = null;
     setHandoff(null);
-    const choice = handoff;
+    const choice = bookHandoff;
     bookChoice.current = choice;
     countedRevision.current = undefined;
     activePreview.current = { cancel: bookPreview.cancel };
@@ -1475,7 +2266,7 @@ function useEditorModel(pid: string, onBack: () => void) {
       activePreview.current = null;
       setJobError(errorText(problem));
     });
-  }, [handoff, bookPreview, session, showPreview, prepareBook]);
+  }, [bookHandoff, bookPreview, session, showPreview, prepareBook]);
   const beforeBookSubmit = async () => {
     if (!session.active || !currentBook?.preview || currentBook.choice !== bookChoice.current) throw new Error(t("speech.changedElsewhere"));
     // BookImport locks the fieldset for apply only. Commit that render before
@@ -1870,9 +2661,32 @@ function useEditorModel(pid: string, onBack: () => void) {
   return {
     pid, onBack, leaveProject, t, i18n, project, error, saving, edit, undo, redo, canUndo, canRedo, afterSave, flushStrict, reload, replace,
     conflict, resolveConflict, diagnosticActivity, isDiagnosticCurrent,
-    blockList, locate, pausedBeforeStart, blocks, blockIndex, counts, stateOf, engines, simple, keys, pushActivity,
-    job, stoppingJob, jobError, setJobError, runSynth, stopSynth, dirty, cost,
-    synthQueue, setQueueList, queueOpen, setQueueOpen, editQueued,
+    blockList, locate, pausedBeforeStart, blocks, blockIndex, counts: displayCounts, stateOf, engines, simple, keys, pushActivity,
+    job, stoppingJob, jobError: jobError ?? discoveryError ?? queueError,
+    setJobError: (message: string | null) => {
+      setJobError(message);
+      if (message === null) {
+        setDiscoveryError(null);
+        setQueueError(null);
+      }
+    },
+    runSynth, stopSynth, pendingAutoplay, dirty, cost,
+    synthQueue, setQueueList: (remaining: QueuedSynth[]) => {
+      if (!job || !session.active || latestJob.current !== job || !jobObserver.current) return;
+      // A post-delete GET carries a complete queue; a clear acknowledgement carries no snapshot.
+      const ticket = queueResponseTicket(remaining);
+      if (ticket !== undefined) {
+        if (ticket > Math.max(publishedQueueTicket.current, invalidatedQueueTicket.current, acknowledgedRemoval.current)) {
+          publishedQueueTicket.current = ticket;
+          setQueueList(remaining);
+          setQueueError(null);
+        }
+        return;
+      }
+      confirmRemoval(withoutRemoved(synthQueue, remaining), remaining.length ? "single" : "empty", removalTickets.current.get(synthQueue));
+      if (queueRead.current?.owner === job) queueRead.current.refresh = true;
+      else void readQueue(job);
+    }, queueOpen, setQueueOpen, editQueued,
     settings, setSettings, exporting, setExporting, exported, setExported, dictionary, setDictionary, onDictionarySaved,
     searching, setSearching, found, setFound, onFound, timelineOpen, setTimelineOpen, musicOpen, setMusicOpen,
     history, setHistory, linting, setLinting, quality, setQuality, comparing, setComparing, fragment, setFragment,
