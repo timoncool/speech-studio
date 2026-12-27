@@ -33,7 +33,15 @@ impl Locale {
         if !matches!(base, "ru" | "en" | "es" | "fr" | "pt" | "zh") {
             return None;
         }
-        let region = parts.next().or_else(|| ui.split_once('_').filter(|(lang, _)| *lang == base).map(|(_, r)| r));
+        let locale = if selected == base && ui.split('_').next() == Some(base) { &ui } else { selected };
+        let mut subtags = locale.split('_').skip(1);
+        let region = match subtags.next() {
+            Some(script) if script.len() == 4 => subtags.next().or(match (base, script) {
+                ("zh", "hant") => Some("tw"),
+                _ => None,
+            }),
+            region => region,
+        };
         Some(Self { base: base.into(), region: region.unwrap_or_default().into() })
     }
 
@@ -60,10 +68,10 @@ impl Locale {
 
     fn date(&self, raw: &str) -> Option<String> {
         let chinese = raw.ends_with('日');
-        let parts: Vec<_> = raw.trim_end_matches('日').split(['-', '/', '.', '年', '月']).collect();
+        let parts: Vec<_> = raw.trim_end_matches('日').split(['-', '/', '.', '年', '月']).map(str::trim).collect();
         let [first, second, third] = parts.as_slice() else { return None };
         let us = self.base == "en" && matches!(self.region.as_str(), "" | "us");
-        let (year, month, day) = if first.len() == 4 {
+        let (year, month, day) = if chinese || first.len() == 4 {
             (first, second, third)
         } else if us {
             (third, first, second)
@@ -87,6 +95,10 @@ impl Locale {
                 let year = self.digits(year)?;
                 let month = self.count(&date.month().to_string())?;
                 let day = self.count(day)?;
+                if chinese {
+                    let mut gaps = raw.split(|c: char| c.is_ascii_digit()).filter(|s| !s.is_empty());
+                    return Some(format!("{year}{}{month}{}{day}{}", gaps.next()?, gaps.next()?, gaps.next()?));
+                }
                 return Some(format!("{year}年{month}月{day}日"));
             }
             _ => return None,
@@ -130,10 +142,15 @@ impl Locale {
         let negative = raw.starts_with(['-', '−']);
         let raw = raw.trim_start_matches(['-', '−']);
         let decimal = match (base, self.region.as_str()) {
-            ("en" | "zh", _) | ("es", "mx" | "us") | ("fr", "ch") => '.',
+            ("en" | "zh", _) | ("fr", "ch") => '.',
+            ("es", "419" | "do" | "gt" | "hn" | "mx" | "ni" | "pa" | "pe" | "pr" | "sv" | "us") => '.',
             _ => ',',
         };
         let (integer, fraction) = raw.split_once(decimal).unwrap_or((raw, ""));
+        if integer.starts_with(['.', ',']) {
+            return None;
+        }
+        let integer = if integer.is_empty() { "0" } else { integer };
         if !fraction.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
@@ -212,11 +229,14 @@ static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
         r#"(?i:<say-as\b(?:[^<>"']|"[^"]*"|'[^']*')*>(?s:.*?)</say-as\s*>)|"#,
         r#"<(?:/?[A-Za-z_:][\w.:-]*|\||\[|!|\?)(?:[^<>"']|"[^"]*"|'[^']*')*>|"#,
         r"\[[^\[\]]*\]|【[^【】]*】|\{\\[^{}]*\}|",
+        r"&#(?:[0-9]+|[xX][0-9a-fA-F]+);|",
         r"(?i:(?:[a-z]+://|www\.)[^\s<>，。！？；：、]+)|[\w.+-]+@[\w.-]+|",
+        r"[vV][0-9]+(?:\.[0-9]+)+(?:[-+][0-9A-Za-z.-]+)*|",
+        r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)+|",
         r"[-−]?[0-9]+:[0-9]+(?::[0-9]+)?(?:[.,][0-9]+)?|",
-        r"(?P<date>[0-9]{4}年[0-9]{1,2}月[0-9]{1,2}日|",
+        r"(?P<date>[0-9]+\s*年\s*[0-9]+\s*月\s*[0-9]+\s*日|",
         r"[0-9]+(?:-[0-9]+){2,}|[0-9]+(?:/[0-9]+){2,}|[0-9]+\.[0-9]{1,2}(?:\.[0-9]+)+)|",
-        r"(?P<number>[-−]?[0-9]+(?:[ \x{a0}\x{202f}][0-9]{3}(?-u:\b))*(?:[.,][0-9]+)*)",
+        r"(?P<number>[-−]?(?:[0-9]+(?:[ \x{a0}\x{202f}][0-9]{3}(?-u:\b))*(?:[.,][0-9]+)*|[.,][0-9]+))",
         r"(?:[ \x{a0}\x{202f}]*(?P<unit>°[CСF]?|℃|℉))?"
     )).expect("numerals and protected spans")
 });
@@ -249,6 +269,9 @@ fn drama_remarks(text: &str, language: &str) -> Vec<std::ops::Range<usize>> {
 }
 
 pub(crate) fn spell(text: &str, language: &str, user_locale: &str, drama: bool) -> Option<String> {
+    static RANGE_GAP: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\A(?:\*\*|</[A-Za-z_:][\w.:-]*\s*>)*\z").expect("closing formatting before a range")
+    });
     let locale = Locale::resolve(text, language, user_locale)?;
     let mut remarks = if drama { drama_remarks(text, language) } else { Vec::new() }.into_iter().peekable();
     let mut output = String::with_capacity(text.len());
@@ -270,11 +293,13 @@ pub(crate) fn spell(text: &str, language: &str, user_locale: &str, drama: bool) 
         let left = &text[..start];
         let right = &text[token.end()..];
         let attached = |c: char| c == '_' || c.is_alphanumeric() && !(locale.base == "zh" && ('一'..='鿿').contains(&c));
-        let range = token.as_str().starts_with('-') && number_end == Some(start);
-        if !range && left.ends_with(attached) || right.starts_with(attached) {
+        let previous = number_end.take();
+        let range = token.as_str().strip_prefix(['-', '−'])
+            .filter(|_| previous.is_some_and(|end| RANGE_GAP.is_match(&text[end..start])));
+        if range.is_none() && left.ends_with(attached) || right.starts_with(attached) {
             continue;
         }
-        if let Some(suffix) = right.strip_prefix('-') {
+        if let Some(suffix) = right.strip_prefix(['-', '−']) {
             if suffix.starts_with(|c: char| !c.is_ascii_digit() && attached(c))
                 || tokens.peek().is_some_and(|next| {
                     next.get(0).is_some_and(|end| end.start() == token.end() && text[end.end()..].starts_with(attached))
@@ -284,8 +309,8 @@ pub(crate) fn spell(text: &str, language: &str, user_locale: &str, drama: bool) 
             }
         }
         let words = if let Some(number) = caps.name("number") {
-            if range {
-                start += 1;
+            if let Some(endpoint) = range {
+                start = token.end() - endpoint.len();
             }
             let unit = caps.name("unit").map_or("", |m| m.as_str());
             locale.number(&text[start..number.end()], unit)
@@ -374,6 +399,52 @@ mod tests {
             "https://example.org/42，气温五摄氏度。");
         for locale in ["es-MX", "es-US"] {
             assert_eq!(spell("1.5", "es", locale, false).unwrap(), "uno punto cinco");
+        }
+    }
+
+    #[test]
+    fn xml_references_and_version_suffixes_are_opaque() {
+        let raw = "<speak>A&#160;B &#x20; v1.2.3+42 v1.2.3-rc.1 1.2.3-rc.2+15 2</speak>";
+        let expected = raw.replace(" 2</", " two</");
+        assert_eq!(spell(raw, "en", "en", false).unwrap(), expected);
+        assert_eq!(spell(&expected, "en", "en", false).unwrap(), expected);
+    }
+
+    #[test]
+    fn fractional_magnitudes_and_regional_subtags() {
+        for (lang, raw, expected) in [
+            ("en", ".5°C", "zero point five degrees Celsius"),
+            ("es", "-,05", "menos cero coma cero cinco"),
+            ("zh-Hant-TW", "-.5°C", "零下零點五攝氏度"),
+            ("zh_Hant_HK", "1.5°F", "一點五華氏度"),
+        ] {
+            assert_eq!(spell(raw, lang, "en", false).unwrap(), expected);
+        }
+        for locale in ["es-PR", "es-DO", "es-PE", "es-PA"] {
+            assert_eq!(spell("1,234", "es", locale, false).unwrap(), "mil doscientos treinta y cuatro");
+            assert_eq!(spell("1,234.5", locale, "es-ES", false).unwrap(), "mil doscientos treinta y cuatro punto cinco");
+        }
+        assert_eq!(spell("1.5°C", "zh", "zh-Hant-TW", false).unwrap(), "一點五攝氏度");
+    }
+
+    #[test]
+    fn chinese_dates_are_validated_whole_before_replacement() {
+        let raw = "2025 年 2 月 29 日，2026年2月300日，2024 年 2 月 29 日，共3人";
+        let expected = "2025 年 2 月 29 日，2026年2月300日，二零二四 年 二 月 二十九 日，共三人";
+        assert_eq!(spell(raw, "auto", "en", false).unwrap(), expected);
+        assert_eq!(spell(expected, "auto", "en", false).unwrap(), expected);
+    }
+
+    #[test]
+    fn range_separators_survive_formatting_and_repeated_processing() {
+        for (lang, raw, expected) in [
+            ("en", "**2**-5", "**two**-five"),
+            ("en", "<emphasis>2</emphasis>-5", "<emphasis>two</emphasis>-five"),
+            ("zh", "3−2", "三−二"),
+            ("zh", "−3−2", "负三−二"),
+        ] {
+            assert_eq!(spell(raw, lang, "en", false).unwrap(), expected);
+            assert_eq!(spell(expected, lang, "en", false).unwrap(), expected);
         }
     }
 
