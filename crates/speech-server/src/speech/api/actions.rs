@@ -121,9 +121,14 @@ pub async fn check(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json
     }
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
 pub struct ExportQuery {
     chapter: Option<String>,
+    scope: Option<String>,
+    template: Option<String>,
+    subfolder: Option<String>,
+    per_block: Option<bool>,
 }
 
 impl axum::extract::FromRef<AppState> for SpeechPaths {
@@ -135,9 +140,37 @@ impl axum::extract::FromRef<AppState> for SpeechPaths {
 pub async fn export_check(
     State(p): State<SpeechPaths>, AxPath(pid): AxPath<String>, axum::extract::Query(query): axum::extract::Query<ExportQuery>,
 ) -> Response {
+    if query.chapter.is_some() && query.scope.is_some() {
+        return refuse(StatusCode::BAD_REQUEST, "bad_request", "chapter and scope cannot be combined");
+    }
+    let scope = match query.scope.as_deref() {
+        Some(scope) => match speech_jobs::ExportScope::parse_json(scope) {
+            Ok(scope) => Some(scope),
+            Err(e) => return refuse(StatusCode::BAD_REQUEST, "bad_request", e),
+        },
+        None => None,
+    };
+    let opts = speech_jobs::ExportOpts {
+        format: "wav".into(),
+        chapter: query.chapter,
+        per_block: query.per_block.unwrap_or(false),
+        part_minutes: None,
+        per_chapter: false,
+        stems: false,
+        allow_duration: false,
+        allow_unvoiced: false,
+        quality: Default::default(),
+    };
+    let request = speech_jobs::ExportRequest {
+        scope,
+        template: query.template,
+        subfolder: query.subfolder,
+    };
     let res = joined(tokio::task::spawn_blocking(move || {
         let project = crate::speech::load(&p.workspace, &pid).map_err(|e| (StatusCode::NOT_FOUND, "no_project", e))?;
-        speech_jobs::export_check_problems(&p, &pid, &project, query.chapter.as_deref())
+        speech_jobs::validate_export_request(&project, &opts, &request)
+            .map_err(|e| (StatusCode::BAD_REQUEST, "bad_request", e))?;
+        speech_jobs::export_check_problems_scoped(&p, &pid, &project, opts.chapter.as_deref(), request.scope.as_ref())
             .map_err(|e| (StatusCode::BAD_REQUEST, "bad_request", e))
     }).await);
     match res {
@@ -172,7 +205,7 @@ mod tests {
         pron_dict::save_global(&p.repo_root, &[]).unwrap();
         let dictionary = pron_dict::global_path(&p.repo_root);
         std::fs::write(&dictionary, "{").unwrap();
-        let check = |chapter| export_check(State(p.clone()), AxPath(pid.clone()), Query(ExportQuery { chapter }));
+        let check = |chapter| export_check(State(p.clone()), AxPath(pid.clone()), Query(ExportQuery { chapter, ..Default::default() }));
         let response = check(None).await;
         assert_eq!(response.status(), StatusCode::OK);
         let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
@@ -244,6 +277,64 @@ mod tests {
         assert_eq!(retried.status(), StatusCode::OK);
         let body = axum::body::to_bytes(retried.into_body(), 4096).await.unwrap();
         assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["problems"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn scope_query_selects_blocks_and_ranges_with_book_order_qc() {
+        let root = tempfile::tempdir().unwrap();
+        let p = test_paths(root.path());
+        let pid = sp::new_id();
+        let project = sp::from_marked_text("Book", "# Intro\nOne.\n# Intro\nTwo.\n# Third\nThree.", "N");
+        let ids: Vec<String> = project.blocks().map(|b| b.id.clone()).collect();
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        let check = |uri: &str| {
+            let query = Query::<ExportQuery>::try_from_uri(&uri.parse().unwrap()).unwrap();
+            export_check(State(p.clone()), AxPath(pid.clone()), query)
+        };
+        let encoded = |scope: &Value| {
+            percent_encoding::utf8_percent_encode(&scope.to_string(), percent_encoding::NON_ALPHANUMERIC).to_string()
+        };
+        for (scope, expected) in [
+            (json!({"kind": "blocks", "ids": [ids[2].clone(), ids[0].clone()]}), json!([
+                {"block": ids[0].clone(), "state": "pending"},
+                {"block": ids[2].clone(), "state": "pending"},
+            ])),
+            (json!({"kind": "range", "first": ids[1].clone(), "last": ids[2].clone()}), json!([
+                {"block": ids[1].clone(), "state": "pending"},
+                {"block": ids[2].clone(), "state": "pending"},
+            ])),
+            (json!({"kind": "range", "first": ids[0].clone(), "last": ids[0].clone()}), json!([
+                {"block": ids[0].clone(), "state": "pending"},
+            ])),
+        ] {
+            let response = check(&format!("/export-check?scope={}", encoded(&scope))).await;
+            assert_eq!(response.status(), StatusCode::OK, "{scope}");
+            let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({"problems": expected}), "{scope}");
+        }
+        let project_scope = encoded(&json!({"kind": "project"}));
+        let response = check(&format!("/export-check?scope={project_scope}")).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(body["problems"].as_array().unwrap().len(), 3);
+
+        let mut invalid = vec![
+            "/export-check?scope=".to_string(),
+            "/export-check?scope=not-json".to_string(),
+            format!("/export-check?scope={}", encoded(&json!({"kind": "blocks", "ids": []}))),
+            format!("/export-check?scope={}", encoded(&json!({"kind": "blocks", "ids": [ids[0].clone(), ids[0].clone()]}))),
+            format!("/export-check?scope={}", encoded(&json!({"kind": "blocks", "ids": ["unknown"]}))),
+            format!("/export-check?scope={}", encoded(&json!({"kind": "blocks", "ids": "bad"}))),
+            format!("/export-check?scope={}", encoded(&json!({"kind": "range", "first": ids[2].clone(), "last": ids[0].clone()}))),
+            format!("/export-check?scope={}", encoded(&json!({"kind": "range", "first": ids[0].clone()}))),
+        ];
+        invalid.push(format!(
+            "/export-check?chapter={}&scope={}",
+            project.chapters[0].id, project_scope,
+        ));
+        for uri in invalid {
+            assert_eq!(check(&uri).await.status(), StatusCode::BAD_REQUEST, "{uri}");
+        }
     }
 }
 

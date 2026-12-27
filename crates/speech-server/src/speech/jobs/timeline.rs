@@ -293,10 +293,68 @@ pub fn export_check(p: &SpeechPaths, pid: &str, project: &SpeechProject) -> Vec<
     }
 }
 
-pub(super) fn export_selection<'a>(p: &SpeechPaths, pid: &str, project: &'a SpeechProject, chapter: Option<&str>) -> Result<(Vec<&'a Block>, Vec<Value>), String> {
-    select_export(p, pid, project, chapter, None).map_err(ExportSelectionError::detail)
+/// The blocks of an export: the whole project, one chapter, explicit IDs, or an inclusive book-order range.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExportScope {
+    Project,
+    Blocks(Vec<String>),
+    Range { first: String, last: String },
 }
 
+impl ExportScope {
+    pub fn parse_json(text: &str) -> Result<Self, String> {
+        let value: Value = serde_json::from_str(text).map_err(|e| format!("scope: {e}"))?;
+        Self::parse(&value)
+    }
+
+    pub fn parse(value: &Value) -> Result<Self, String> {
+        let object = value.as_object().ok_or_else(|| "scope must be a JSON object".to_string())?;
+        let kind = object.get("kind").and_then(Value::as_str).ok_or_else(|| "scope.kind must be a string".to_string())?;
+        let only = |allowed: &[&str]| object.keys().all(|key| allowed.contains(&key.as_str()));
+        match kind {
+            "project" if only(&["kind"]) => Ok(Self::Project),
+            "project" => Err("scope project has unexpected fields".into()),
+            "blocks" if only(&["kind", "ids"]) => {
+                let ids = object.get("ids").and_then(Value::as_array).ok_or_else(|| "scope.ids must be an array".to_string())?;
+                if ids.is_empty() {
+                    return Err("scope.ids must not be empty".into());
+                }
+                let mut out = Vec::with_capacity(ids.len());
+                let mut seen = std::collections::HashSet::with_capacity(ids.len());
+                for id in ids {
+                    let id = id.as_str().filter(|id| !id.is_empty()).ok_or_else(|| "scope.ids must contain block ID strings".to_string())?;
+                    if !seen.insert(id) {
+                        return Err(format!("scope.ids repeats block ID {id}"));
+                    }
+                    out.push(id.to_string());
+                }
+                Ok(Self::Blocks(out))
+            }
+            "blocks" => Err("scope blocks has invalid or unexpected fields".into()),
+            "range" if only(&["kind", "first", "last"]) => {
+                let first = object.get("first").and_then(Value::as_str).filter(|id| !id.is_empty())
+                    .ok_or_else(|| "scope.first must be a block ID string".to_string())?;
+                let last = object.get("last").and_then(Value::as_str).filter(|id| !id.is_empty())
+                    .ok_or_else(|| "scope.last must be a block ID string".to_string())?;
+                Ok(Self::Range { first: first.to_string(), last: last.to_string() })
+            }
+            "range" => Err("scope range has invalid or unexpected fields".into()),
+            other => Err(format!("unknown export scope kind: {other}")),
+        }
+    }
+
+    pub fn is_whole(&self) -> bool {
+        matches!(self, Self::Project)
+    }
+}
+
+pub(super) fn export_selection<'a>(p: &SpeechPaths, pid: &str, project: &'a SpeechProject, chapter: Option<&str>) -> Result<(Vec<&'a Block>, Vec<Value>), String> {
+    select_export(p, pid, project, chapter, None, None)
+        .map(|selected| (selected.blocks, selected.problems))
+        .map_err(ExportSelectionError::detail)
+}
+
+#[derive(Debug)]
 enum ExportSelectionError {
     Dictionary(String),
     Other(String),
@@ -316,37 +374,116 @@ impl ExportSelectionError {
     }
 }
 
+#[derive(Debug)]
+struct SelectedExport<'a> {
+    blocks: Vec<&'a Block>,
+    problems: Vec<Value>,
+    whole: bool,
+}
+
 pub(super) fn export_check_problems(
     p: &SpeechPaths, pid: &str, project: &SpeechProject, chapter: Option<&str>,
 ) -> Result<Vec<Value>, String> {
+    export_check_problems_scoped(p, pid, project, chapter, None)
+}
+
+pub(super) fn export_check_problems_scoped(
+    p: &SpeechPaths, pid: &str, project: &SpeechProject, chapter: Option<&str>, scope: Option<&ExportScope>,
+) -> Result<Vec<Value>, String> {
     // Only the whole-book check accepts a problem without a block identity.
-    match select_export(p, pid, project, chapter, None) {
-        Ok((_, problems)) => Ok(problems),
-        Err(ExportSelectionError::Dictionary(detail)) if chapter.is_none() => {
+    let whole = chapter.is_none() && scope.is_none_or(|scope| scope.is_whole());
+    match select_export(p, pid, project, chapter, scope, None) {
+        Ok(selected) => Ok(selected.problems),
+        Err(ExportSelectionError::Dictionary(detail)) if whole => {
             Ok(vec![json!({ "state": "dictionary_error", "detail": detail })])
         }
         Err(error) => Err(error.detail()),
     }
 }
 
-fn select_export<'a>(
-    p: &SpeechPaths, pid: &str, project: &'a SpeechProject, chapter: Option<&str>, snapshot: Option<&Path>,
-) -> Result<(Vec<&'a Block>, Vec<Value>), ExportSelectionError> {
-    if chapter.is_some_and(|id| id.trim().is_empty() || project.chapters.iter().filter(|c| c.id == id).count() != 1) {
-        return Err(t!("speech-export-empty").into());
+fn selection_blocks<'a>(
+    project: &'a SpeechProject, chapter: Option<&str>, scope: Option<&ExportScope>,
+) -> Result<(Vec<&'a Block>, bool), String> {
+    if chapter.is_some() && scope.is_some() {
+        return Err("chapter and scope cannot be combined".into());
     }
-    let mut blocks: Vec<_> = project.chapters.iter()
-        .filter(|c| chapter.is_none_or(|id| c.id == id))
-        .flat_map(|c| &c.blocks)
-        .collect();
+    let mut all = Vec::new();
+    let mut chapter_of = Vec::new();
+    let mut positions = std::collections::HashMap::new();
+    for (ci, chapter) in project.chapters.iter().enumerate() {
+        for block in &chapter.blocks {
+            let position = all.len();
+            if positions.insert(block.id.as_str(), position).is_some() {
+                return Err(format!("project repeats block ID {}", block.id));
+            }
+            all.push(block);
+            chapter_of.push(ci);
+        }
+    }
+    let (indices, whole): (Vec<usize>, bool) = if let Some(id) = chapter {
+        if id.trim().is_empty() {
+            return Err(t!("speech-export-empty").into());
+        }
+        let matches: Vec<usize> = project.chapters.iter().enumerate()
+            .filter(|(_, chapter)| chapter.id == id)
+            .map(|(index, _)| index)
+            .collect();
+        if matches.len() != 1 {
+            return Err(t!("speech-export-empty").into());
+        }
+        let ci = matches[0];
+        ((0..all.len()).filter(|&index| chapter_of[index] == ci).collect(), false)
+    } else {
+        match scope {
+            None | Some(ExportScope::Project) => ((0..all.len()).collect(), true),
+            Some(ExportScope::Blocks(ids)) => {
+                if ids.is_empty() {
+                    return Err("export scope selects no blocks".into());
+                }
+                let mut seen = std::collections::HashSet::with_capacity(ids.len());
+                let mut indices = Vec::with_capacity(ids.len());
+                for id in ids {
+                    if !seen.insert(id.as_str()) {
+                        return Err(format!("export scope repeats block ID {id}"));
+                    }
+                    let position = positions.get(id.as_str()).copied().ok_or_else(|| format!("export scope names no block: {id}"))?;
+                    indices.push(position);
+                }
+                indices.sort_unstable();
+                (indices, false)
+            }
+            Some(ExportScope::Range { first, last }) => {
+                let first = positions.get(first.as_str()).copied().ok_or_else(|| format!("export range starts at no block: {first}"))?;
+                let last = positions.get(last.as_str()).copied().ok_or_else(|| format!("export range ends at no block: {last}"))?;
+                if first > last {
+                    return Err("export range ends before it starts".into());
+                }
+                ((first..=last).collect(), false)
+            }
+        }
+    };
+    Ok((indices.into_iter().map(|index| all[index]).collect(), whole))
+}
+
+pub(super) fn validate_export_selection(
+    project: &SpeechProject, chapter: Option<&str>, scope: Option<&ExportScope>,
+) -> Result<(), String> {
+    selection_blocks(project, chapter, scope).map(|_| ())
+}
+
+fn select_export<'a>(
+    p: &SpeechPaths, pid: &str, project: &'a SpeechProject, chapter: Option<&str>,
+    scope: Option<&ExportScope>, snapshot: Option<&Path>,
+) -> Result<SelectedExport<'a>, ExportSelectionError> {
+    let (mut blocks, whole) = selection_blocks(project, chapter, scope).map_err(ExportSelectionError::Other)?;
     let ids: Vec<_> = blocks.iter().map(|b| b.id.clone()).collect();
     let silent = silent_ids(p, project, &ids).map_err(ExportSelectionError::Dictionary)?;
     blocks.retain(|b| !silent.contains(&b.id));
-    let keys = selected_keys(p, project, &blocks.iter().map(|b| b.id.as_str()).collect())
-        .map_err(ExportSelectionError::Dictionary)?;
-    if chapter.is_some() && blocks.is_empty() {
-        return Err(t!("speech-export-empty").into());
+    if !whole && blocks.is_empty() {
+        return Err(ExportSelectionError::Other(t!("speech-export-empty").into()));
     }
+    let selected: std::collections::HashSet<&str> = blocks.iter().map(|b| b.id.as_str()).collect();
+    let keys = selected_keys(p, project, &selected).map_err(ExportSelectionError::Dictionary)?;
     let mut problems = Vec::new();
     for b in &blocks {
         let state = match sp::status_for(project, b, &keys[&b.id]) {
@@ -392,7 +529,7 @@ fn select_export<'a>(
         };
         problems.push(json!({ "block": b.id, "state": state }));
     }
-    Ok((blocks, problems))
+    Ok(SelectedExport { blocks, problems, whole })
 }
 
 /// Share of checked takes that passed for each colour of the project's light: green from the first, amber from the second.
@@ -545,6 +682,76 @@ mod timeline {
         for chapter in [id.as_str(), "", "unknown"] {
             assert!(export_selection(&p, &pid, &project, Some(chapter)).is_err());
         }
+    }
+
+    #[test]
+    fn explicit_blocks_and_ranges_keep_book_order_and_scope_qc() {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths {
+            repo_root: root.path().into(), workspace: root.path().join("ws"),
+            voices_dir: root.path().join("voices"), models_root: root.path().join("models"),
+        };
+        let pid = sp::new_id();
+        let mut project = sp::from_marked_text(
+            "Book",
+            "# Intro\nFirst.\n\nOutside.\n# Intro\nMiddle.\n# Third\nHidden.",
+            "N",
+        );
+        let ids: Vec<String> = project.blocks().map(|b| b.id.clone()).collect();
+        assert_eq!(ids.len(), 4);
+        let keys = keys_checked(&p, &project).unwrap();
+        let dir = takes_dir(&p, &pid);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("first.wav"), b"audio").unwrap();
+        project.chapters[0].blocks[0].active = Some(1);
+        project.chapters[0].blocks[0].takes.push(Take {
+            n: 1, file: "first.wav".into(), bytes: 5, key: keys[&ids[0]].clone(), ..Default::default()
+        });
+        project.chapters[1].blocks[0].active = Some(1);
+        project.chapters[1].blocks[0].takes.push(Take {
+            n: 1, file: "missing.wav".into(), bytes: 5, key: keys[&ids[2]].clone(), ..Default::default()
+        });
+        project.chapters[2].blocks[0].hidden = true;
+
+        let blocks = ExportScope::Blocks(vec![ids[2].clone(), ids[0].clone(), ids[3].clone()]);
+        let selected = select_export(&p, &pid, &project, None, Some(&blocks), None).unwrap();
+        assert_eq!(
+            selected.blocks.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(),
+            [ids[0].as_str(), ids[2].as_str()]
+        );
+        assert_eq!(selected.problems, vec![json!({"block": ids[2].clone(), "state": "missing"})]);
+
+        let only_first = ExportScope::Blocks(vec![ids[0].clone()]);
+        let selected = select_export(&p, &pid, &project, None, Some(&only_first), None).unwrap();
+        assert!(selected.problems.is_empty(), "pending and missing blocks outside the scope do not count");
+
+        let range = ExportScope::Range { first: ids[0].clone(), last: ids[2].clone() };
+        let selected = select_export(&p, &pid, &project, None, Some(&range), None).unwrap();
+        assert_eq!(selected.blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(), vec!["First.", "Outside.", "Middle."]);
+        assert_eq!(selected.problems, vec![
+            json!({"block": ids[1].clone(), "state": "pending"}),
+            json!({"block": ids[2].clone(), "state": "missing"}),
+        ]);
+
+        let hidden_only = ExportScope::Blocks(vec![ids[3].clone()]);
+        assert_eq!(
+            select_export(&p, &pid, &project, None, Some(&hidden_only), None).unwrap_err().detail(),
+            t!("speech-export-empty")
+        );
+        assert_eq!(
+            select_export(
+                &p, &pid, &project, None,
+                Some(&ExportScope::Range { first: ids[2].clone(), last: ids[0].clone() }), None,
+            ).unwrap_err().detail(),
+            "export range ends before it starts"
+        );
+        assert!(validate_export_selection(&project, Some(&project.chapters[0].id), Some(&ExportScope::Project)).is_err());
+        assert!(ExportScope::parse_json(r#"{"kind":"blocks","ids":[]}"#).is_err());
+        assert!(ExportScope::parse_json(r#"{"kind":"blocks","ids":["a","a"]}"#).is_err());
+        assert!(ExportScope::parse_json(r#"{"kind":"blocks","ids":"a"}"#).is_err());
+        assert!(ExportScope::parse_json(r#"{"kind":"range","first":"a"}"#).is_err());
+        assert!(ExportScope::parse(&json!({"kind":"project","ids":[]})).is_err());
+        assert_eq!(ExportScope::parse_json(r#"{"kind":"project"}"#).unwrap(), ExportScope::Project);
     }
 }
 

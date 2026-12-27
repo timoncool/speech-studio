@@ -139,14 +139,64 @@ pub struct ExportOpts {
     pub quality: crate::audio::media::Quality,
 }
 
+/// Additive export controls that do not change the long-standing `ExportOpts` layout.
+#[derive(Clone, Debug, Default)]
+pub struct ExportRequest {
+    pub scope: Option<ExportScope>,
+    pub template: Option<String>,
+    pub subfolder: Option<String>,
+}
+
+fn export_template<'a>(project: &'a SpeechProject, opts: &ExportOpts, request: &'a ExportRequest) -> Option<&'a str> {
+    if let Some(template) = request.template.as_deref() {
+        return Some(template);
+    }
+    let configured = if opts.per_block { project.settings.clip_name.as_str() } else { project.settings.export_name.as_str() };
+    (!configured.is_empty()).then_some(configured)
+}
+
+fn export_subfolder(request: &ExportRequest) -> Result<Vec<String>, String> {
+    request.subfolder.as_deref().map(crate::speech::naming::export_subfolder).transpose().map(|parts| parts.unwrap_or_default())
+}
+
+pub fn validate_export_request(project: &SpeechProject, opts: &ExportOpts, request: &ExportRequest) -> Result<(), String> {
+    validate_export_selection(project, opts.chapter.as_deref(), request.scope.as_ref())?;
+    if let Some(template) = request.template.as_deref().filter(|template| template.trim().is_empty()) {
+        return Err(format!("export template must not be empty: {template:?}"));
+    }
+    if let Some(template) = export_template(project, opts, request) {
+        let allowed: &[&str] = if opts.per_block {
+            &crate::speech::naming::CLIP_NAME_KEYS[..]
+        } else {
+            &crate::speech::naming::EXPORT_NAME_KEYS[..]
+        };
+        name_keys(template, allowed)?;
+    }
+    if let Some(raw) = request.subfolder.as_deref() {
+        crate::speech::naming::export_subfolder(raw)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 fn export_blocks<'a>(p: &SpeechPaths, pid: &str, project: &'a SpeechProject, opts: &ExportOpts) -> Result<(Vec<&'a Block>, usize), String> {
     plan_export(p, pid, project, opts, None)
 }
 
 fn plan_export<'a>(p: &SpeechPaths, pid: &str, project: &'a SpeechProject, opts: &ExportOpts, snapshot: Option<&Path>) -> Result<(Vec<&'a Block>, usize), String> {
-    let (mut blocks, check) = select_export(p, pid, project, opts.chapter.as_deref(), snapshot)
+    plan_export_with(p, pid, project, opts, &ExportRequest::default(), snapshot)
+        .map(|(blocks, skipped, _)| (blocks, skipped))
+}
+
+fn plan_export_with<'a>(
+    p: &SpeechPaths, pid: &str, project: &'a SpeechProject, opts: &ExportOpts,
+    request: &ExportRequest, snapshot: Option<&Path>,
+) -> Result<(Vec<&'a Block>, usize, bool), String> {
+    validate_export_request(project, opts, request)?;
+    let selected = select_export(p, pid, project, opts.chapter.as_deref(), request.scope.as_ref(), snapshot)
         .map_err(ExportSelectionError::detail)?;
+    let whole = selected.whole;
+    let (mut blocks, check) = (selected.blocks, selected.problems);
     // allow_unvoiced lets the done part export: a block with no usable take (not voiced, failed, or its take file
     // gone) is left out of the file and counted; "duration" (a take that is there but too long) is allow_duration's.
     let skip_unvoiced: std::collections::HashSet<String> = if opts.allow_unvoiced {
@@ -170,12 +220,26 @@ fn plan_export<'a>(p: &SpeechPaths, pid: &str, project: &'a SpeechProject, opts:
     if blocks.is_empty() {
         return Err(t!("speech-export-empty"));
     }
-    Ok((blocks, skip_unvoiced.len()))
+    Ok((blocks, skip_unvoiced.len(), whole))
 }
 
 /// Склеить проект в файл `exports/<имя>.<формат>`.
 pub fn export(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(Value)) -> Result<Value, String> {
-    export_with(p, pid, opts, progress, &ExportCodec {
+    export_with_request_codec(p, pid, opts, &ExportRequest::default(), progress, &ExportCodec {
+        decode: decode_export,
+        encode: encode_part,
+        frame_slack: codec_frame_slack,
+        mix_tracks: crate::speech::tracks::mix_in,
+        encode_stem: |samples| {
+            audio_post::encode::flac(&audio_post::Stereo::new(samples.clone(), samples, SR)).map_err(|e| e.to_string())
+        },
+    })
+}
+
+pub fn export_request(
+    p: &SpeechPaths, pid: &str, opts: &ExportOpts, request: &ExportRequest, progress: &dyn Fn(Value),
+) -> Result<Value, String> {
+    export_with_request_codec(p, pid, opts, request, progress, &ExportCodec {
         decode: decode_export,
         encode: encode_part,
         frame_slack: codec_frame_slack,
@@ -275,21 +339,45 @@ fn decode_export(src: &Path, work: &Path, rate: Option<u32>) -> Result<(Vec<f32>
 }
 
 fn export_with(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(Value), codec: &ExportCodec) -> Result<Value, String> {
+    export_with_request_codec(p, pid, opts, &ExportRequest::default(), progress, codec)
+}
+
+fn export_with_request_codec(
+    p: &SpeechPaths, pid: &str, opts: &ExportOpts, request: &ExportRequest,
+    progress: &dyn Fn(Value), codec: &ExportCodec,
+) -> Result<Value, String> {
     let export_language = crate::i18n::language();
     if !crate::audio::media::EXPORT_FORMATS.contains(&opts.format.as_str()) {
         return Err(t!("media-bad-format", format = opts.format.clone()));
     }
     let mut project = crate::speech::load(&p.workspace, pid)?;
+    validate_export_request(&project, opts, request)?;
+    let subfolder = export_subfolder(request)?;
     let dir = p.workspace.join(pid);
+    let exports_root = dir.join("exports");
+    validate_export_destination(&exports_root, &subfolder)?;
     let work = tempfile::Builder::new().prefix("export-").tempdir_in(&dir).map_err(|e| e.to_string())?;
-    let (blocks, skipped) = plan_export(p, pid, &project, opts, Some(work.path()))?;
+    let (blocks, skipped, whole) = plan_export_with(p, pid, &project, opts, request, Some(work.path()))?;
     let chapter_of: std::collections::HashMap<&str, usize> = project.chapters.iter().enumerate()
         .flat_map(|(ci, c)| c.blocks.iter().map(move |b| (b.id.as_str(), ci))).collect();
+    let previous_source: std::collections::HashMap<&str, Option<&str>> = {
+        let mut previous = None;
+        let mut map = std::collections::HashMap::new();
+        for block in project.chapters.iter().flat_map(|chapter| &chapter.blocks) {
+            map.insert(block.id.as_str(), previous);
+            previous = Some(block.id.as_str());
+        }
+        map
+    };
     let first = chapter_of[blocks[0].id.as_str()];
-    let selected = (opts.chapter.is_some() || (skipped > 0 && project.chapters.len() > 1
-        && blocks.iter().all(|b| chapter_of[b.id.as_str()] == first))).then_some(first);
+    let same_chapter = blocks.iter().all(|b| chapter_of[b.id.as_str()] == first);
+    let selected = (opts.chapter.is_some() || (!whole && same_chapter)
+        || (skipped > 0 && project.chapters.len() > 1 && same_chapter)).then_some(first);
     if opts.per_block {
-        let mut result = export_clips(p, pid, &project, &blocks, selected, &export_language, opts, work.path(), progress, codec)?;
+        let mut result = export_clips_with_request(
+            p, pid, &project, &blocks, selected, &export_language, opts, request, &subfolder,
+            work.path(), progress, codec,
+        )?;
         result["skipped"] = json!(skipped);
         return Ok(result);
     }
@@ -312,13 +400,17 @@ fn export_with(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(
     let mut prev_end: Option<usize> = None;
     let mut stems: std::collections::BTreeMap<String, Vec<f32>> = std::collections::BTreeMap::new();
     let mut prev_speaker = String::new();
+    let mut prev_block: Option<&str> = None;
     for (i, b) in blocks.iter().enumerate() {
         progress(json!({ "type": "progress", "stage": "speech_export", "msg": t!("speech-export-block", n = (i + 1) as i64, total = blocks.len() as i64), "pct": (i * 90 / blocks.len()) as i64 }));
         crate::jobs::check_cancelled()?;
         let take = selected_take(b)?;
         let (samples, _) = (codec.decode)(&snapshot_path(work.path(), b, take), work.path(), Some(SR))?;
         let Rendered { take, at, samples, words, trimmed_words, word_indices } = render_samples(&mut placer, b, take, samples)?;
-        if let Some((prev_at, prev)) = prev_audio.as_ref().filter(|(pa, pv)| b.cut_previous && *pa < at && at < pa + pv.len()) {
+        let consecutive = whole || previous_source.get(b.id.as_str()).copied().flatten() == prev_block;
+        if let Some((prev_at, prev)) = prev_audio.as_ref()
+            .filter(|(pa, pv)| consecutive && b.cut_previous && *pa < at && at < pa + pv.len())
+        {
             cut_tail(&mut mix, *prev_at, prev, at);
             if let Some(track) = stems.get_mut(&prev_speaker) {
                 cut_tail(track, *prev_at, prev, at);
@@ -385,6 +477,7 @@ fn export_with(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(
             mix.resize(mix.len() + (SR as i64 * own.max(0) / 1000) as usize, 0.0);
         }
         prev_audio = Some((at, samples));
+        prev_block = Some(b.id.as_str());
     }
     // Interruptions and multipart global marks follow project order. All file-local records
     // follow playback order, with project order breaking ties within a chapter.
@@ -407,7 +500,7 @@ fn export_with(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(
         seen.insert(cue.chapter);
         chapter_starts.push((cue.chapter, cue.at));
     }
-    if !project.tracks.is_empty() && opts.chapter.is_none() {
+    if !project.tracks.is_empty() && whole {
         let position = |seconds| sample_center(export_sample(seconds));
         for clip in project.tracks.iter_mut().flat_map(|track| &mut track.clips) {
             clip.start = position(clip.start);
@@ -472,10 +565,11 @@ fn export_with(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(
             track.iter_mut().zip(&gains).for_each(|(s, g)| *s *= g);
         }
     }
-    let destination = dir.join("exports");
+    let destination = export_directory(&exports_root, &subfolder);
     let exports = work.path().join("outputs");
     std::fs::create_dir(&exports).map_err(|e| format!("{}: {e}", exports.display()))?;
     let single_chapter = selected.is_some() || opts.per_chapter;
+    let configured_template = export_template(&project, opts, request);
     let base = if single_chapter && chapters.len() == 1 {
         fill_name("{n} {project} - {chapter}", &[("n", &format!("{:02}", chapter_starts[0].0 + 1)),
             ("project", &project.name), ("chapter", &chapters[0].2)])
@@ -484,11 +578,13 @@ fn export_with(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(
     };
     let voice = project.settings.voice.clone().unwrap_or_default();
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    if bounds.len() > 1 && !project.settings.export_name.is_empty() {
-        let keys = name_keys(&project.settings.export_name, &EXPORT_NAME_KEYS)?;
-        let numbered = keys.iter().any(|key| *key == "n" || sequence_width(key).is_some());
-        if !numbered && !(opts.per_chapter && keys.contains(&"chapter")) {
-            return Err(t!("speech-name-template-same", template = project.settings.export_name.clone(), count = bounds.len() as i64));
+    if bounds.len() > 1 {
+        if let Some(template) = configured_template {
+            let keys = name_keys(template, &EXPORT_NAME_KEYS)?;
+            let numbered = keys.iter().any(|key| *key == "n" || sequence_width(key).is_some());
+            if !numbered && !(opts.per_chapter && keys.contains(&"chapter")) {
+                return Err(t!("speech-name-template-same", template = template.to_string(), count = bounds.len() as i64));
+            }
         }
     }
     let mut reserved = existing_names(&destination)?;
@@ -498,20 +594,14 @@ fn export_with(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(
         let index = chapters.iter().rposition(|c| c.0 <= from).unwrap_or(0);
         let number = if single_chapter { chapter_starts[index].0 + 1 } else { k + 1 };
         let title = &chapters[index].2;
-        let template = if !project.settings.export_name.is_empty() {
-            project.settings.export_name.as_str()
-        } else if single_chapter {
-            "{n} {project} - {chapter}"
-        } else {
-            "{project}"
-        };
+        let template = configured_template.unwrap_or(if single_chapter { "{n} {project} - {chapter}" } else { "{project}" });
         let suffix = if subdivisions {
             let part = crate::i18n::tr_in(&export_language, "speech-part-n", vec![("n", ((k + 1) as i64).into())]);
             format!(" ({part})")
         } else {
             String::new()
         };
-        let file_suffix = if single_chapter || project.settings.export_name.is_empty() {
+        let file_suffix = if single_chapter || configured_template.is_none() {
             suffix.as_str()
         } else {
             ""
@@ -527,6 +617,16 @@ fn export_with(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(
     let manifest = format!("{}.sha256", reserve_name(&mut reserved, &base, &["sha256"]));
     let zip_stem = format!("{base} - {}", crate::i18n::tr_in(&export_language, "speech-by-speaker", Vec::new()));
     let zip_name = format!("{}.zip", reserve_name(&mut reserved, &zip_stem, &["zip"]));
+    if !subfolder.is_empty() {
+        for (name, _, _) in &names {
+            for suffix in [opts.format.as_str(), "chapters.txt", "srt", "vtt", "ass", "csv", "lrc", "player.html", "timings.json"] {
+                public_export_id(&subfolder, &format!("{name}.{suffix}"))?;
+            }
+            public_export_id(&subfolder, &format!("{name}.{}.recipe.json", opts.format))?;
+        }
+        public_export_id(&subfolder, &manifest)?;
+        public_export_id(&subfolder, &zip_name)?;
+    }
     let mut outputs = Vec::new();
     let mut part_offsets = Vec::new();
     let mut total = 0.0;
@@ -744,7 +844,12 @@ fn export_with(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(
     built.extend(stems_float.clone());
     std::fs::write(exports.join(&manifest), sha256_manifest(&exports, &built)?).map_err(|e| format!("{manifest}: {e}"))?;
     built.push(manifest.clone());
-    crate::speech::storage::with_project_lock(&p.workspace, pid, || publish_export(&exports, &destination, &built))?;
+    crate::speech::storage::with_project_lock(&p.workspace, pid, || publish_export(&exports, &exports_root, &subfolder, &built))?;
+    if !subfolder.is_empty() {
+        for output in &mut outputs {
+            encode_output_ids(output, &subfolder)?;
+        }
+    }
     let mut result = outputs[0].clone();
     if outputs.len() > 1 {
         // Only multipart exports need a second, book-wide clock. A start on a
@@ -767,9 +872,12 @@ fn export_with(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(
     } else {
         result["parts"] = Value::Null;
     }
-    result["manifest"] = json!(manifest);
-    result["stems"] = json!(stems_zip);
-    result["stems_float"] = json!(stems_float);
+    let public_manifest = public_export_id(&subfolder, &manifest)?;
+    let public_stems = stems_zip.as_deref().map(|name| public_export_id(&subfolder, name)).transpose()?;
+    let public_stems_float = stems_float.as_deref().map(|name| public_export_id(&subfolder, name)).transpose()?;
+    result["manifest"] = json!(public_manifest);
+    result["stems"] = json!(public_stems);
+    result["stems_float"] = json!(public_stems_float);
     result["tag_problems"] = json!(tag_problems);
     result["duration"] = json!(total);
     result["skipped"] = json!(skipped);
@@ -1030,6 +1138,186 @@ fn existing_names(dir: &Path) -> Result<std::collections::HashSet<String>, Strin
     Ok(names)
 }
 
+fn export_directory(root: &Path, parts: &[String]) -> PathBuf {
+    let mut directory = root.to_path_buf();
+    for part in parts {
+        directory.push(part);
+    }
+    directory
+}
+
+fn public_export_id(subfolder: &[String], name: &str) -> Result<String, String> {
+    let mut parts = subfolder.to_vec();
+    parts.push(name.to_string());
+    crate::speech::naming::export_id(&parts)
+}
+
+fn encode_output_ids(output: &mut Value, subfolder: &[String]) -> Result<(), String> {
+    for key in ["file", "table", "subtitles", "timings", "player", "recipe", "chapters"] {
+        let name = output.get(key).and_then(Value::as_str).map(str::to_string);
+        if let Some(name) = name {
+            let id = public_export_id(subfolder, &name)?;
+            output[key] = json!(id);
+        }
+    }
+    if let Some(files) = output.get_mut("subtitle_files").and_then(Value::as_array_mut) {
+        for file in files {
+            let name = file.as_str().map(str::to_string);
+            if let Some(name) = name {
+                let id = public_export_id(subfolder, &name)?;
+                *file = json!(id);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(unix)]
+    {
+        metadata.file_type().is_symlink()
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
+fn existing_component(parent: &Path, name: &str) -> Result<Option<String>, String> {
+    let entries = match std::fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("{}: {error}", parent.display())),
+    };
+    let wanted = export_name_key(name);
+    let mut found = None;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("{}: {e}", parent.display()))?;
+        let actual = entry.file_name().to_string_lossy().into_owned();
+        if export_name_key(&actual) != wanted {
+            continue;
+        }
+        if actual != name {
+            return Err(format!("{}: export path case collision between {name:?} and {actual:?}", parent.display()));
+        }
+        if found.replace(actual).is_some() {
+            return Err(format!("{}: duplicate case-insensitive export path {name:?}", parent.display()));
+        }
+    }
+    Ok(found)
+}
+
+fn ensure_real_export_dir(path: &Path) -> Result<(), String> {
+    let metadata = std::fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !metadata.is_dir() || is_reparse_point(&metadata) {
+        return Err(format!("{}: export path is not a real directory", path.display()));
+    }
+    Ok(())
+}
+
+fn validate_export_destination(root: &Path, parts: &[String]) -> Result<(), String> {
+    if let Some(project) = root.parent() {
+        ensure_real_export_dir(project)?;
+    }
+    let mut current = root.to_path_buf();
+    match std::fs::symlink_metadata(&current) {
+        Ok(metadata) if metadata.is_dir() && !is_reparse_point(&metadata) => {}
+        Ok(_) => return Err(format!("{}: export root is not a real directory", current.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("{}: {error}", current.display())),
+    }
+    for part in parts {
+        if existing_component(&current, part)?.is_none() {
+            break;
+        }
+        current.push(part);
+        ensure_real_export_dir(&current)?;
+    }
+    Ok(())
+}
+
+fn create_export_directory(root: &Path, parts: &[String]) -> Result<PathBuf, String> {
+    if let Some(project) = root.parent() {
+        ensure_real_export_dir(project)?;
+    }
+    match std::fs::create_dir(root) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(format!("{}: {error}", root.display())),
+    }
+    ensure_real_export_dir(root)?;
+    let mut current = root.to_path_buf();
+    for part in parts {
+        if existing_component(&current, part)?.is_none() {
+            match std::fs::create_dir(current.join(part)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(format!("{}: {error}", current.join(part).display())),
+            }
+        }
+        let actual = existing_component(&current, part)?
+            .ok_or_else(|| format!("{}: export subdirectory {part:?} disappeared", current.display()))?;
+        if actual.as_str() != part.as_str() {
+            return Err(format!("{}: export subdirectory case collision for {part:?}", current.display()));
+        }
+        current.push(part);
+        ensure_real_export_dir(&current)?;
+    }
+    Ok(current)
+}
+
+fn pin_export_directory(root: &Path, parts: &[String]) -> Result<Vec<std::fs::File>, String> {
+    let mut paths = vec![root.to_path_buf()];
+    let mut current = root.to_path_buf();
+    for part in parts {
+        current.push(part);
+        paths.push(current.clone());
+    }
+    let mut pins = Vec::with_capacity(paths.len());
+    for path in paths {
+        #[cfg(windows)]
+        {
+            use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+            use windows_sys::Win32::Storage::FileSystem::{
+                BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+                GetFileInformationByHandle,
+            };
+            let file = std::fs::File::options().access_mode(0).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let mut info = BY_HANDLE_FILE_INFORMATION::default();
+            // SAFETY: the open handle and information buffer are live for this call.
+            if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0
+                || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                || info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0
+            {
+                return Err(format!("{}: export directory was redirected", path.display()));
+            }
+            pins.push(file);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let file = std::fs::File::options().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                .open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            ensure_real_export_dir(&path)?;
+            pins.push(file);
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            ensure_real_export_dir(&path)?;
+            pins.push(std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?);
+        }
+    }
+    Ok(pins)
+}
+
 // Component limits on Unix count encoded bytes, not Unicode scalar values.
 const EXPORT_COMPONENT_BYTES: usize = 255;
 
@@ -1060,8 +1348,13 @@ fn reserve_name(names: &mut std::collections::HashSet<String>, stem: &str, exten
     }
 }
 
-fn publish_export(stage: &Path, destination: &Path, files: &[String]) -> Result<(), String> {
-    publish_checked(stage, destination, files, |_| crate::jobs::check_cancelled())
+fn publish_export(stage: &Path, exports_root: &Path, subfolder: &[String], files: &[String]) -> Result<(), String> {
+    let destination = create_export_directory(exports_root, subfolder)?;
+    let _pins = pin_export_directory(exports_root, subfolder)?;
+    publish_checked(stage, &destination, files, |_| {
+        validate_export_destination(exports_root, subfolder)?;
+        crate::jobs::check_cancelled()
+    })
 }
 
 #[cfg(windows)]
@@ -1313,7 +1606,21 @@ fn export_clips(
     export_language: &crate::i18n::fluent_templates::LanguageIdentifier,
     opts: &ExportOpts, work: &Path, progress: &dyn Fn(Value), codec: &ExportCodec,
 ) -> Result<Value, String> {
-    let destination = p.workspace.join(pid).join("exports");
+    export_clips_with_request(
+        p, pid, project, blocks, source_chapter, export_language, opts,
+        &ExportRequest::default(), &[], work, progress, codec,
+    )
+}
+
+fn export_clips_with_request(
+    p: &SpeechPaths, pid: &str, project: &SpeechProject, blocks: &[&Block], source_chapter: Option<usize>,
+    export_language: &crate::i18n::fluent_templates::LanguageIdentifier,
+    opts: &ExportOpts, request: &ExportRequest, subfolder: &[String], work: &Path,
+    progress: &dyn Fn(Value), codec: &ExportCodec,
+) -> Result<Value, String> {
+    let exports_root = p.workspace.join(pid).join("exports");
+    let destination = export_directory(&exports_root, subfolder);
+    validate_export_destination(&exports_root, subfolder)?;
     let selected = source_chapter.map(|index| (index, &project.chapters[index]));
     let chapter_label = selected.map(|(index, chapter)| {
         let title = if chapter.title.trim().is_empty() {
@@ -1331,19 +1638,20 @@ fn export_clips(
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let stage = work.join("clips");
     let folder = stage.join(&base);
-    std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let configured_template = export_template(project, opts, request);
     let mut files = Vec::new();
     let mut made = Vec::new();
     let acx = project.settings.loudness == "acx";
     let mut parts = Vec::new();
     let mut duration = 0.0;
     let mut placer = Placer::new(project, SR);
-    let mut reserved = std::collections::HashSet::new();
+    let mut reserved = std::collections::HashSet::from([export_name_key("recipe.json")]);
     let mut names = Vec::new();
     let budget = EXPORT_COMPONENT_BYTES - 1 - opts.format.len();
     for (i, b) in blocks.iter().enumerate() {
         let label = if b.note.trim().is_empty() { crate::speech::text::visible(&b.text).chars().take(40).collect::<String>() } else { b.note.trim_end_matches(".txt").to_string() };
-        let stem = if project.settings.clip_name.is_empty() {
+        let chapter = project.chapters.iter().find(|c| c.blocks.iter().any(|x| x.id == b.id)).map(|c| c.title.as_str()).unwrap_or_default();
+        let stem = if configured_template.is_none() {
             // Save All flattens the directory, so the basename needs the chapter as well.
             let number = format!("{:03}", i + 1);
             let label = file_stem(&label, None);
@@ -1357,15 +1665,27 @@ fn export_clips(
                 None => format!("{number} {label}"),
             }
         } else {
-            let chapter = project.chapters.iter().find(|c| c.blocks.iter().any(|x| x.id == b.id)).map(|c| c.title.as_str()).unwrap_or_default();
-            fill_name(&project.settings.clip_name, &[("project", &project.name), ("chapter", chapter), ("n", &format!("{:03}", i + 1)), ("date", &today), ("speaker", &b.speaker), ("text", &label), ("block", &b.id)])
+            fill_name(configured_template.unwrap_or_default(), &[("project", &project.name), ("chapter", chapter), ("n", &format!("{:03}", i + 1)), ("date", &today), ("speaker", &b.speaker), ("text", &label), ("block", &b.id)])
         };
         let name = format!("{}.{}", filename_prefix(&stem, budget), opts.format);
         if !reserved.insert(export_name_key(&name)) {
-            return Err(t!("speech-name-template-same", template = project.settings.clip_name.clone(), count = blocks.len() as i64));
+            return Err(t!("speech-name-template-same", template = configured_template.unwrap_or_default().to_string(), count = blocks.len() as i64));
         }
         names.push(name);
     }
+    if !subfolder.is_empty() {
+        for name in &names {
+            let mut path = subfolder.to_vec();
+            path.push(base.clone());
+            path.push(name.clone());
+            crate::speech::naming::export_id(&path)?;
+        }
+        let mut recipe = subfolder.to_vec();
+        recipe.push(base.clone());
+        recipe.push("recipe.json".into());
+        crate::speech::naming::export_id(&recipe)?;
+    }
+    std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     for (i, (b, name)) in blocks.iter().zip(names).enumerate() {
         progress(json!({ "type": "progress", "stage": "speech_export", "msg": t!("speech-export-block", n = (i + 1) as i64, total = blocks.len() as i64), "pct": (i * 100 / blocks.len()) as i64 }));
         crate::jobs::check_cancelled()?;
@@ -1397,7 +1717,8 @@ fn export_clips(
             crate::audio::loudness::level(&mut samples, SR, target, peak_for(&opts.format, tp), true)?;
         }
         let text = crate::speech::text::visible(&b.text);
-        let title = match selected {
+        let source = project.chapters.iter().enumerate().find(|(_, c)| c.blocks.iter().any(|x| x.id == b.id));
+        let title = match source {
             Some((index, chapter)) => format!("{:02} {} - {text}", index + 1, chapter.title),
             None => text,
         };
@@ -1405,15 +1726,27 @@ fn export_clips(
         let target = folder.join(&name);
         (codec.encode)(&samples, &target, work, opts, acx, &meta)?;
         crate::jobs::check_cancelled()?;
-        let file = format!("{base}/{name}");
+        let file = if subfolder.is_empty() {
+            format!("{base}/{name}")
+        } else {
+            let mut path = subfolder.to_vec();
+            path.push(base.clone());
+            path.push(name.clone());
+            crate::speech::naming::export_id(&path)?
+        };
         let mut how = recipe_block(b, take);
         if acx {
             let (report, length) = verify_acx(codec, &target, work, samples.len(), None)?;
             duration += length;
             parts.push(json!({ "file": file, "part_number": i + 1, "duration": length, "acx": report,
-                "chapter": selected.map(|(_, c)| &c.id),
-                "chapter_number": selected.map(|(index, _)| index + 1), "chapter_title": selected.map(|(_, c)| &c.title) }));
+                "chapter": source.map(|(_, c)| &c.id),
+                "chapter_number": source.map(|(index, _)| index + 1), "chapter_title": source.map(|(_, c)| &c.title) }));
             how["start"] = json!(crate::speech::acx::HEAD);
+        }
+        if let Some((index, chapter)) = source {
+            how["chapter"] = json!(chapter.id);
+            how["chapter_number"] = json!(index + 1);
+            how["chapter_title"] = json!(chapter.title);
         }
         how["file"] = json!(name);
         made.push(how);
@@ -1429,8 +1762,16 @@ fn export_clips(
     });
     let recipe = folder.join("recipe.json");
     std::fs::write(&recipe, serde_json::to_vec_pretty(&body).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", recipe.display()))?;
-    crate::speech::storage::with_project_lock(&p.workspace, pid, || publish_export(&stage, &destination, std::slice::from_ref(&base)))?;
-    let mut result = json!({ "files": files, "recipe": format!("{base}/recipe.json"), "folder": destination.join(&base).to_string_lossy() });
+    crate::speech::storage::with_project_lock(&p.workspace, pid, || publish_export(&stage, &exports_root, subfolder, std::slice::from_ref(&base)))?;
+    let public_recipe = if subfolder.is_empty() {
+        format!("{base}/recipe.json")
+    } else {
+        let mut path = subfolder.to_vec();
+        path.push(base.clone());
+        path.push("recipe.json".into());
+        crate::speech::naming::export_id(&path)?
+    };
+    let mut result = json!({ "files": files, "recipe": public_recipe, "folder": destination.join(&base).to_string_lossy() });
     if acx {
         result["duration"] = json!(duration);
         result["acx"] = if parts.len() == 1 { parts[0]["acx"].clone() } else { Value::Null };
@@ -1902,7 +2243,13 @@ pub fn file_stem(project: &str, chapter: Option<&str>) -> String {
     });
     let clean: String = clean.chars().take(100).collect();
     let clean = clean.trim_end_matches(['.', ' ']);
-    if clean.is_empty() { "speech".into() } else { clean.to_string() }
+    if clean.is_empty() {
+        "speech".into()
+    } else if crate::speech::naming::is_windows_reserved_name(clean) || clean.starts_with("@export-") {
+        format!("_{clean}")
+    } else {
+        clean.to_string()
+    }
 }
 
 #[cfg(test)]
@@ -4503,5 +4850,222 @@ mod export {
         let part = read_mono_f32(Path::new(parts[0]["path"].as_str().unwrap())).unwrap().0;
         assert_eq!(part.len(), export_sample(62.0));
         assert_eq!(&part[..expected.len()], expected.as_slice());
+    }
+
+    #[test]
+    fn scope_preserves_book_order_original_chapter_numbers_and_qc() {
+        let root = tempfile::tempdir().unwrap();
+        let (p, pid, project) = book(
+            root.path(),
+            "# Intro\nFirst.\n\nOutside.\n# Intro\nMiddle.\n# Third\nLast.",
+            &[1],
+        );
+        let ids: Vec<String> = project.blocks().map(|b| b.id.clone()).collect();
+        assert_eq!(ids.len(), 4);
+
+        let selected_scope = ExportScope::Blocks(vec![ids[3].clone(), ids[2].clone()]);
+        let request = ExportRequest {
+            scope: Some(selected_scope.clone()),
+            template: None,
+            subfolder: None,
+        };
+        let (selected, skipped, _) = plan_export_with(&p, &pid, &project, &options(), &request, None).unwrap();
+        assert_eq!((selected.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), skipped),
+            (vec![ids[2].as_str(), ids[3].as_str()], 0));
+        assert!(plan_export_with(
+            &p, &pid, &project, &options(),
+            &ExportRequest { scope: Some(ExportScope::Range { first: ids[0].clone(), last: ids[2].clone() }), ..request.clone() },
+            None,
+        ).is_err(), "a pending block inside an inclusive range must block the export");
+        let (selected, _, _) = plan_export_with(
+            &p, &pid, &project, &options(),
+            &ExportRequest { scope: Some(ExportScope::Range { first: ids[2].clone(), last: ids[3].clone() }), ..request.clone() },
+            None,
+        ).unwrap();
+        assert_eq!(selected.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), vec![ids[2].as_str(), ids[3].as_str()]);
+        assert!(plan_export_with(&p, &pid, &project, &options(), &ExportRequest::default(), None).is_err());
+
+        let chapters = export_with_request_codec(
+            &p, &pid, &ExportOpts { per_chapter: true, ..options() }, &request, &|_| {}, &PCM,
+        ).unwrap();
+        let parts = chapters["parts"].as_array().unwrap();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0]["chapter_number"], 2);
+        assert_eq!(parts[1]["chapter_number"], 3);
+        assert_eq!(parts[0]["chapter_title"], "Intro");
+        assert_eq!(parts[1]["chapter_title"], "Third");
+        assert!(parts[0]["file"].as_str().unwrap().starts_with("02 Book - Intro"));
+        assert!(parts[1]["file"].as_str().unwrap().starts_with("03 Book - Third"));
+        let first_recipe: Value = serde_json::from_str(&sidecar(&chapters["parts"][0], "recipe")).unwrap();
+        let second_recipe: Value = serde_json::from_str(&sidecar(&chapters["parts"][1], "recipe")).unwrap();
+        assert_eq!(first_recipe["blocks"][0]["block"], ids[2]);
+        assert_eq!(second_recipe["blocks"][0]["block"], ids[3]);
+
+        let clips = export_with_request_codec(
+            &p, &pid,
+            &ExportOpts { per_block: true, ..options() },
+            &ExportRequest { scope: Some(ExportScope::Blocks(vec![ids[3].clone(), ids[0].clone()])), ..request.clone() },
+            &|_| {}, &PCM,
+        ).unwrap();
+        assert_eq!(clips["files"], json!(["Book/001 First.wav", "Book/002 Last.wav"]));
+        let recipe_path = p.workspace.join(&pid).join("exports").join(clips["recipe"].as_str().unwrap());
+        let recipe: Value = serde_json::from_slice(&fs::read(recipe_path).unwrap()).unwrap();
+        assert_eq!(recipe["blocks"][0]["block"], ids[0]);
+        assert_eq!(recipe["blocks"][0]["chapter_number"], 1);
+        assert_eq!(recipe["blocks"][1]["block"], ids[3]);
+        assert_eq!(recipe["blocks"][1]["chapter_number"], 3);
+
+        let mut hidden = project;
+        hidden.chapters[2].blocks[0].hidden = true;
+        let (selected, skipped, _) = plan_export_with(
+            &p, &pid, &hidden, &options(),
+            &ExportRequest { scope: Some(selected_scope), ..request },
+            None,
+        ).unwrap();
+        assert_eq!((selected.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), skipped),
+            (vec![ids[2].as_str()], 0));
+    }
+
+    #[test]
+    fn noncontiguous_selection_does_not_inherit_an_unselected_neighbours_interruption() {
+        let root = tempfile::tempdir().unwrap();
+        let (p, pid, mut project) = book(root.path(), "# Intro\nFirst.\n\nMiddle.\n\nLast.", &[]);
+        let ids: Vec<String> = project.blocks().map(|b| b.id.clone()).collect();
+        project.chapters[0].blocks[0].pause_ms = Some(-500);
+        project.chapters[0].blocks[2].cut_previous = true;
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        let request = ExportRequest {
+            scope: Some(ExportScope::Blocks(vec![ids[2].clone(), ids[0].clone()])),
+            template: None,
+            subfolder: None,
+        };
+        let output = export_with_request_codec(&p, &pid, &options(), &request, &|_| {}, &PCM).unwrap();
+        let mix = read_mono_f32(Path::new(output["path"].as_str().unwrap())).unwrap().0;
+        let first = read_mono_f32(&takes_dir(&p, &pid).join(project.chapters[0].blocks[0].takes[0].file.as_str())).unwrap().0;
+        let last = read_mono_f32(&takes_dir(&p, &pid).join(project.chapters[0].blocks[2].takes[0].file.as_str())).unwrap().0;
+        let at = export_sample(0.5);
+        assert_eq!(mix.len(), first.len() + last.len() / 2);
+        let sample = at + 6_000;
+        assert!((mix[sample] - (first[sample] + last[6_000])).abs() < 1e-6);
+    }
+
+    #[test]
+    fn template_subfolder_safe_ids_collision_and_redirect_guard() {
+        let root = tempfile::tempdir().unwrap();
+        let (p, pid, project) = book(root.path(), "# Intro\nFirst.\n# Intro\nSecond.\n# Third\nThird.", &[]);
+        let ids: Vec<String> = project.blocks().map(|b| b.id.clone()).collect();
+        let exports_root = p.workspace.join(&pid).join("exports");
+        let nested = exports_root.join("Nested").join("Set");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("02 Book Intro.wav"), b"old").unwrap();
+        fs::write(nested.join("02 Book Intro.wav.recipe.json"), b"old recipe").unwrap();
+        fs::write(exports_root.join("Book.wav"), b"root").unwrap();
+
+        let request = ExportRequest {
+            scope: Some(ExportScope::Blocks(vec![ids[1].clone()])),
+            template: Some("{n} {project} {chapter}".into()),
+            subfolder: Some("Nested/Set".into()),
+        };
+        let output = export_with_request_codec(&p, &pid, &options(), &request, &|_| {}, &PCM).unwrap();
+        let id = output["file"].as_str().unwrap();
+        assert_ne!(id, "02 Book Intro (2).wav");
+        assert!(crate::speech::naming::safe_file(id));
+        assert_eq!(
+            crate::speech::naming::resolve_export_id(id).unwrap(),
+            vec!["Nested".to_string(), "Set".to_string(), "02 Book Intro (2).wav".to_string()]
+        );
+        assert_eq!(PathBuf::from(output["path"].as_str().unwrap()), nested.join("02 Book Intro (2).wav"));
+        assert!(nested.join("02 Book Intro (2).wav").is_file());
+        assert!(nested.join("02 Book Intro (2).wav.recipe.json").is_file());
+        assert_eq!(fs::read(nested.join("02 Book Intro.wav")).unwrap(), b"old");
+        assert_eq!(fs::read(nested.join("02 Book Intro.wav.recipe.json")).unwrap(), b"old recipe");
+        assert_eq!(fs::read(exports_root.join("Book.wav")).unwrap(), b"root");
+        for key in ["recipe", "manifest"] {
+            let id = output[key].as_str().unwrap_or_else(|| panic!("missing {key}: {output}"));
+            assert!(crate::speech::naming::safe_file(id), "{key}: {id}");
+        }
+
+        for (template, subfolder) in [
+            (Some("{speaker}"), None),
+            (Some("{project} {unknown}"), None),
+            (None, Some("../outside")),
+            (None, Some("Nested/CON")),
+            (None, Some("/absolute")),
+        ] {
+            let bad = ExportRequest {
+                scope: Some(ExportScope::Blocks(vec![ids[0].clone()])),
+                template: template.map(str::to_string),
+                subfolder: subfolder.map(str::to_string),
+            };
+            assert!(validate_export_request(&project, &options(), &bad).is_err(), "{bad:?}");
+        }
+        let case_collision = ExportRequest {
+            scope: Some(ExportScope::Blocks(vec![ids[0].clone()])),
+            template: None,
+            subfolder: Some("nested/Set".into()),
+        };
+        let error = export_with_request_codec(&p, &pid, &options(), &case_collision, &|_| {}, &PCM).unwrap_err();
+        assert!(error.contains("case collision"), "{error}");
+
+        let clips = export_with_request_codec(
+            &p, &pid,
+            &ExportOpts { per_block: true, ..options() },
+            &ExportRequest {
+                scope: Some(ExportScope::Blocks(vec![ids[2].clone(), ids[0].clone()])),
+                template: Some("{n} {block}".into()),
+                subfolder: Some("Clips/Set".into()),
+            },
+            &|_| {}, &PCM,
+        ).unwrap();
+        let files = clips["files"].as_array().unwrap();
+        assert_eq!(files.len(), 2);
+        for file in files {
+            let id = file.as_str().unwrap();
+            assert!(crate::speech::naming::safe_file(id));
+            let parts = crate::speech::naming::resolve_export_id(id).unwrap();
+            assert_eq!(parts[0].as_str(), "Clips");
+            assert_eq!(parts[1].as_str(), "Set");
+            assert!(export_directory(&exports_root, &parts).is_file());
+        }
+        let recipe_id = clips["recipe"].as_str().unwrap();
+        let recipe_parts = crate::speech::naming::resolve_export_id(recipe_id).unwrap();
+        let recipe: Value = serde_json::from_slice(&fs::read(export_directory(&exports_root, &recipe_parts)).unwrap()).unwrap();
+        assert_eq!(recipe["blocks"][0]["block"], ids[0]);
+        assert_eq!(recipe["blocks"][0]["chapter_number"], 1);
+        assert_eq!(recipe["blocks"][1]["block"], ids[2]);
+        assert_eq!(recipe["blocks"][1]["chapter_number"], 3);
+
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink as symlink_dir;
+        #[cfg(windows)]
+        use std::os::windows::fs::symlink_dir;
+        let outside = root.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        let redirected = exports_root.join("Redirected");
+        let linked = symlink_dir(&outside, &redirected);
+        #[cfg(windows)]
+        let linked = linked.and_then(|()| {
+            if redirected.symlink_metadata().map(|m| !m.file_type().is_symlink()).unwrap_or(true) {
+                Err(std::io::Error::from_raw_os_error(1314))
+            } else {
+                Ok(())
+            }
+        });
+        if linked.is_ok() {
+            let error = export_with_request_codec(
+                &p, &pid, &options(),
+                &ExportRequest {
+                    scope: Some(ExportScope::Blocks(vec![ids[0].clone()])),
+                    template: None,
+                    subfolder: Some("Redirected/Set".into()),
+                },
+                &|_| {}, &PCM,
+            ).unwrap_err();
+            assert!(error.contains("not a real directory"), "{error}");
+        }
+
+        assert_eq!(file_stem("CON", None), "_CON");
+        assert_eq!(file_stem("con.txt", None), "_con.txt");
+        assert_eq!(file_stem("@export-abc", None), "_@export-abc");
     }
 }
