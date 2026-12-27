@@ -179,7 +179,7 @@ mod crash {
     }
 
     /// The module holding `addr` and the offset in it, as the Windows event log names a crash.
-    fn module_of(addr: usize) -> (String, usize) {
+    pub(super) fn module_of(addr: usize) -> (String, usize) {
         let mut module: HMODULE = std::ptr::null_mut();
         // SAFETY: the address is only looked up; the module's refcount is left as it is.
         let found = unsafe { GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, addr as *const u16, &mut module) } != 0;
@@ -409,6 +409,27 @@ pub async fn reveal_logs(State(st): State<AppState>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn crash_address_resolves_to_loaded_system_dll_and_offset() {
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+
+        // GetModuleHandleW borrows the already loaded module without changing its reference count.
+        let module = unsafe { GetModuleHandleW(windows_sys::w!("kernel32.dll")) };
+        assert!(!module.is_null(), "GetModuleHandleW: {}", std::io::Error::last_os_error());
+        let (name, offset) = crash::module_of(module as usize + 1);
+        assert!(name.to_ascii_lowercase().ends_with(r"\kernel32.dll"), "{name}");
+        assert_eq!(offset, 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn crash_address_outside_loaded_modules_keeps_the_original_address() {
+        let local = 0u8;
+        let address = (&raw const local) as usize;
+        assert_eq!(crash::module_of(address), ("?".to_string(), address));
+    }
 
     #[test]
     fn public_excerpt_reconstructs_only_job_codes_and_bounded_progress() {
