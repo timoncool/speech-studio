@@ -102,9 +102,9 @@ impl Locale {
             "fr" => "janvier février mars avril mai juin juillet août septembre octobre novembre décembre",
             "pt" => "janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro",
             "zh" => {
-                let year = self.digits(year)?;
-                let month = self.count(&date.month().to_string())?;
-                let day = self.count(day)?;
+                let year = decorate(year_field, self.digits(year)?);
+                let month = decorate(month_field, self.count(&date.month().to_string())?);
+                let day = decorate(day_field, self.count(day)?);
                 if chinese {
                     let mut gaps = raw.split(|c: char| c.is_ascii_digit()).filter(|s| !s.is_empty());
                     return Some(format!("{year}{}{month}{}{day}{}", gaps.next()?, gaps.next()?, gaps.next()?));
@@ -236,7 +236,7 @@ impl Locale {
 static OPAQUE: LazyLock<Regex> = LazyLock::new(|| {
     let spans = concat!(
         r#"(?i:<say-as\b(?:[^<>"']|"[^"]*"|'[^']*')*>(?s:.*?)</say-as\s*>)|"#,
-        r#"(?P<inline>(?i:</?(?:emphasis|strong|em|b|i|whisper|slow|prosody|span)(?:\s(?:[^<>"']|"[^"]*"|'[^']*')*)?>))|"#,
+        r#"(?P<inline>(?i:</?(?:emphasis|strong|em|b|i|whisper|slow|prosody|span|voice|lang|speak|s|p)(?:\s(?:[^<>"']|"[^"]*"|'[^']*')*)?>))|"#,
         r#"<(?:/?[A-Za-z_:][\w.:-]*|\||\[|!|\?)(?:[^<>"']|"[^"]*"|'[^']*')*>|"#,
         r"\[\[[^\[\]]+\]\]|\{\\[^{}]*\}|",
         r"&#(?:[0-9]+|[xX][0-9a-fA-F]+);"
@@ -247,10 +247,11 @@ static OPAQUE: LazyLock<Regex> = LazyLock::new(|| {
 static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| {
     let spans = concat!(
         r#"(?:[a-zA-Z]:[\\/]|\\{1,2}|\.\.?[\\/]|(?-u:\B)/[\p{L}_][\w.-]*/)[^\s<>:"'|?*\[\]，。！？；、]+|"#,
-        r"[0-9]+(?:[._-][0-9]+)*\.[a-zA-Z][a-zA-Z0-9]{0,15}(?-u:\b)|",
         r"(?i:(?:(?:[a-z]+://)?\[(?P<bracket>[0-9a-f.]*:[0-9a-f:.]*:[0-9a-f:.]*)(?:%[\w.-]+)?\](?::[0-9]+)?|",
         r"(?:(?:[a-z0-9-]+\.)+[a-z]{2,}|localhost):[0-9]+)(?:[/?#]{tail})?|",
-        r"(?:[a-z]+://|www\.|(?:[a-z0-9-]+\.)+[a-z]{2,}[/?#]){tail})|",
+        r"(?:[a-z]+://|www\.|(?:[a-z0-9-]+\.)+[a-z]{2,}[/?#]|",
+        r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?::[0-9]+)?[/?#]){tail})|",
+        r"[0-9]+(?:[._-][0-9]+)*\.[a-zA-Z][a-zA-Z0-9]{0,15}(?-u:\b)|",
         r"[\w.+-]+@[\w.-]+|",
         r"(?P<ipv6>(?:[0-9A-Fa-f]{0,4}:){2,8}[0-9A-Fa-f]{0,4}(?:\.[0-9]{1,3}){0,3})",
         r"(?:%[\w.-]+)?(?:/[0-9]{1,3})?"
@@ -263,11 +264,15 @@ static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| {
 static STRUCTURED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"[\[\]]|[.,…]{2,}|",
-        r"[0-9]{1,3}(?:[ \x{a0}\x{202f}][0-9]{3})+(?:[.,][0-9]+)?[_\p{L}--\p{Han}]|",
-        r"(?P<year_note>\([0-9]{4}\)[ \x{a0}\x{202f}]+[0-9]{4}-[0-9]{2}-[0-9]{2})|",
+        r"[0-9]{1,3}(?:[, \x{a0}\x{202f}.][0-9]{3})+(?:[.,][0-9]+)?(?:[-−/][0-9]*)?[_\p{L}--\p{Han}][\w/-]*|",
+        r"(?P<year_note>(?:[0-9]+[ \x{a0}\x{202f}]+)?\([0-9]{4}\)[ \x{a0}\x{202f}]+)",
+        r"(?:[0-9]{4}[./-][0-9]{1,2}[./-][0-9]{1,2}|[0-9]{1,2}[./-][0-9]{1,2}[./-][0-9]{4})|",
+        r"\+[1-9][0-9]{0,2}[ \x{a0}\x{202f}.-]?\(0\)[ \x{a0}\x{202f}.-]?",
+        r"(?:[0-9]{7,12}|[0-9]{1,4}(?:[ \x{a0}\x{202f}.-][0-9]{4}){2}|",
+        r"[0-9]{1,2}(?:[ \x{a0}\x{202f}.-][0-9]{2}){4}|[0-9]{3,5}[ \x{a0}\x{202f}.-][0-9]{5,8})(?-u:\b)|",
         r"(?:(?:\+?[0-9]{1,3}[ \x{a0}\x{202f}.-]?)?\([0-9]{2,5}\)[ \x{a0}\x{202f}.-]?|",
         r"\+[0-9]{1,3}[ \x{a0}\x{202f}.-][0-9]{2,4}[ \x{a0}\x{202f}.-])",
-        r"(?:[0-9]{6,8}|[0-9]{3,4}[ \x{a0}\x{202f}.-](?:[0-9]{4}|[0-9]{2}[ \x{a0}\x{202f}.-][0-9]{2}))(?-u:\b)|",
+        r"(?:[0-9]{6,9}|[0-9]{3,5}[ \x{a0}\x{202f}.-](?:[0-9]{4}|[0-9]{2}[ \x{a0}\x{202f}.-][0-9]{2}))(?-u:\b)|",
         r"\+[1-9][0-9]{7,14}(?-u:\b)|",
         r"(?P<international>\+[1-9][0-9]{0,2}[ \x{a0}\x{202f}.-][0-9]{1,5}",
         r"(?:[ \x{a0}\x{202f}.-][0-9]{2,5}){1,6})(?-u:\b)|",
@@ -278,7 +283,7 @@ static STRUCTURED: LazyLock<Regex> = LazyLock::new(|| {
         r"[0-9]+(?:\.[0-9]+)+/[0-9a-zA-Z_][0-9a-zA-Z_./-]*|",
         r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)+|",
         r"[a-zA-Z_\p{Cyrillic}][a-zA-Z_0-9\p{Cyrillic}-]*/[a-zA-Z_0-9\p{Cyrillic}/-]+|",
-        r"[0-9]+(?:[/−-][0-9]+)*[/−-][0-9]*[a-zA-Z_\p{Cyrillic}][\w/-]*|",
+        r"[0-9]+(?:[.,][0-9]+)?(?:[/−-][0-9]+)*[/−-][0-9]*[a-zA-Z_\p{Cyrillic}][\w/-]*|",
         r"(?P<time>[0-9]+:[0-9]+(?::[0-9]+)?)|",
         r"(?:[0-9]{4}(?:-[0-9]+[./]|/[0-9]+[.-]|\.[0-9]+[/-])[0-9]+|",
         r"[0-9]+(?:-[0-9]+[./]|/[0-9]+[.-]|\.[0-9]+[/-])[0-9]{4})|",
@@ -371,16 +376,12 @@ pub(crate) fn spell(source: &str, language: &str, user_locale: &str, drama: bool
         }
         "<".repeat(caps[0].len())
     });
-    let mut limited_accents = Vec::new();
+    let mut limited_accents: Vec<_> = markup::ACCENT.captures_iter(source).map(|accent| {
+        let inner = accent.get(1).unwrap();
+        (inner.range(), 80 - inner.as_str().chars().count())
+    }).collect();
     if drama {
         let remarks = drama_remarks(source, language);
-        for accent in markup::ACCENT.captures_iter(source) {
-            let inner = accent.get(1).unwrap();
-            let index = remarks.partition_point(|r| r.end <= inner.start());
-            if remarks.get(index).is_some_and(|r| r.start < inner.end()) {
-                limited_accents.push((inner.range(), 80 - inner.as_str().chars().count()));
-            }
-        }
         for span in remarks {
             let blank = "<".repeat(span.len());
             speech.to_mut().replace_range(span, &blank);
@@ -414,6 +415,7 @@ pub(crate) fn spell(source: &str, language: &str, user_locale: &str, drama: bool
         }
         "!".repeat(caps[0].len())
     });
+    let mut event_locale = None;
     if drama {
         static EVENT: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"\[\+?\p{L}[\p{L}+ '-]*\]").expect("Drama point event candidate")
@@ -421,6 +423,9 @@ pub(crate) fn spell(source: &str, language: &str, user_locale: &str, drama: bool
         if let std::borrow::Cow::Owned(masked) = EVENT.replace_all(&speech, |caps: &regex::Captures| {
             let plain = markup::STRESS.replace_all(&caps[0], "$1");
             if !plain.contains('+') && plain.chars().count() <= 41 {
+                if event_locale.is_none() {
+                    event_locale = Locale::resolve(&plain, language, "");
+                }
                 "!".repeat(caps[0].len())
             } else {
                 caps[0].to_owned()
@@ -460,10 +465,13 @@ pub(crate) fn spell(source: &str, language: &str, user_locale: &str, drama: bool
             }
         }
     }
-    let locale = Locale::resolve(&evidence, language, user_locale)?;
+    let detected = Locale::resolve(&evidence, language, user_locale);
+    let spoken_locale = detected.as_ref().or_else(|| brackets.first().map(|(_, local)| local));
+    // An event can establish an unchanged preview, never the language of a spoken quantity.
+    let locale = spoken_locale.or(event_locale.as_ref())?;
     let locale_at = |at: usize| {
         let index = brackets.partition_point(|(span, _)| span.end <= at);
-        brackets.get(index).filter(|(span, _)| span.contains(&at)).map_or(&locale, |(_, local)| local)
+        brackets.get(index).filter(|(span, _)| span.contains(&at)).map_or(locale, |(_, local)| local)
     };
     let mut output = String::with_capacity(text.len());
     let mut last = 0;
@@ -481,8 +489,8 @@ pub(crate) fn spell(source: &str, language: &str, user_locale: &str, drama: bool
     let mut spans = std::iter::from_fn(|| {
         let caps = STRUCTURED.captures_at(speech, scan)?;
         let mut span = caps.get(0).unwrap().range();
-        if caps.name("year_note").is_some() {
-            span.end = span.start + 6;
+        if let Some(note) = caps.name("year_note") {
+            span.end = note.end();
         }
         if let Some(phone) = caps.name("international") {
             let mut digits = 0;
@@ -492,10 +500,11 @@ pub(crate) fn spell(source: &str, language: &str, user_locale: &str, drama: bool
                 let width = group.trim_start_matches('+').len();
                 let next = &speech[from..];
                 // A comma after the last group can introduce a separate list item.
+                let complete_pairs = pairs >= 4 || pairs >= 3 && digits >= 11;
                 let comma_after_phone = from + group.len() == phone.end() && next[group.len()..].starts_with(',')
-                    && (locale_at(from).decimal != ',' || pairs < 4);
+                    && (locale_at(from).decimal != ',' || !complete_pairs);
                 if digits >= 8 && (CLOCK.is_match(next) || !comma_after_phone && MEASUREMENT.is_match(next)
-                    || DATE_START.is_match(next) || pairs >= 3 && width != 2)
+                    || DATE_START.is_match(next) || complete_pairs || pairs >= 3 && width != 2)
                 {
                     break;
                 }
@@ -521,9 +530,8 @@ pub(crate) fn spell(source: &str, language: &str, user_locale: &str, drama: bool
                 let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
                 if digits > 0 {
                     let seconds = speech[span.clone()].matches(':').count() == 2;
-                    let fraction_then_list = seconds && tail[digits..].starts_with(',');
-                    let measurement = !fraction_then_list && MEASUREMENT.is_match(tail);
-                    span.end += if measurement { 1 } else { 1 + digits };
+                    let fraction = seconds && (tail[digits..].starts_with(',') || !MEASUREMENT.is_match(tail));
+                    span.end += if fraction { 1 + digits } else { 1 };
                 }
             }
         }
@@ -599,68 +607,119 @@ pub(crate) fn spell(source: &str, language: &str, user_locale: &str, drama: bool
         {
             continue;
         }
-        let mut date_start = original(start);
-        let mut date_end = original(token.end - 1) + 1;
+        let mut first = original(start);
+        let mut after = original(token.end - 1) + 1;
         let mut decorated = false;
         let words = if let Some((end, unit)) = number {
             if let Some(endpoint) = range {
                 start = token.end - endpoint.len();
+                first = original(start);
             }
             locale.number(&text[start..end], unit)
         } else {
-            locale.date(&text[token.clone()], |field, word| {
+            // Keep source coordinates separate from the localized order of year, month and day.
+            let mut fields = Vec::new();
+            let Some(template) = locale.date(&text[token.clone()], |field, word| {
                 let at = field.as_ptr() as usize - text.as_ptr() as usize;
-                let first = original(at);
-                let after = original(at + field.len() - 1) + 1;
-                let index = formatting.partition_point(|tag| tag.end < first);
-                let (Some(open), Some(close)) = (formatting.get(index), formatting.get(index + 1)) else {
-                    return word;
-                };
-                if open.end != first || close.start != after || open.start < last {
-                    return word;
-                }
-                let left = &source[open.clone()];
-                let right = &source[close.clone()];
-                if !(left == "**" && right == "**" || left.starts_with('<') && !left.starts_with("</") && right.starts_with("</")) {
-                    return word;
-                }
-                date_start = date_start.min(open.start);
-                date_end = date_end.max(close.end);
-                decorated = true;
-                format!("{left}{word}{right}")
-            }).map(|words| ("", words, String::new()))
-        };
-        if let Some((sign, words, degree)) = words.filter(|(_, w, _)| !w.is_empty() && !w.contains(|c: char| c.is_ascii_digit())) {
-            if decorated {
-                output.push_str(&source[last..date_start]);
-                output.push_str(&words);
-                last = date_end;
+                fields.push((original(at)..original(at + field.len() - 1) + 1, word));
+                format!("\u{e000}{}", fields.len() - 1)
+            }) else { continue };
+            if fields.iter().any(|(_, word)| word.is_empty() || word.contains(|c: char| c.is_ascii_digit())) {
                 continue;
             }
-            let first = original(start);
+            let mut parts = template.split('\u{e000}');
+            let lead = parts.next().unwrap();
+            let mut ordered = Vec::new();
+            for part in parts {
+                let index = (part.as_bytes()[0] - b'0') as usize;
+                let (field, word) = &fields[index];
+                ordered.push((field, word.clone(), &part[1..]));
+            }
+            // Inner scopes are closed first. Reattach each pair around all fields it covered.
+            let mut consumed = 0;
+            let internal = formatting.partition_point(|tag| tag.start < after)
+                - formatting.partition_point(|tag| tag.end <= first);
+            if internal > 0 && !chinese_date {
+                let mut begin = formatting.partition_point(|tag| tag.end <= first);
+                let mut boundary = first;
+                while begin > 0 && formatting[begin - 1].end == boundary {
+                    begin -= 1;
+                    boundary = formatting[begin].start;
+                }
+                let mut stop = formatting.partition_point(|tag| tag.start < after);
+                boundary = after;
+                while stop < formatting.len() && formatting[stop].start == boundary {
+                    boundary = formatting[stop].end;
+                    stop += 1;
+                }
+                let mut stack: Vec<&std::ops::Range<usize>> = Vec::new();
+                for tag in &formatting[begin..stop] {
+                    let mark = &source[tag.clone()];
+                    if !mark.starts_with("</") && !(mark == "**" && stack.last().is_some_and(|open| &source[open.start..open.end] == "**")) {
+                        stack.push(tag);
+                        continue;
+                    }
+                    let Some(open) = stack.pop() else { continue };
+                    let covers = |field: &std::ops::Range<usize>| open.end <= field.start && field.end <= tag.start;
+                    let Some(lo) = ordered.iter().position(|(f, _, _)| covers(f)) else { continue };
+                    let hi = ordered.iter().rposition(|(f, _, _)| covers(f)).unwrap();
+                    if open.start < last || !ordered[lo..=hi].iter().all(|(f, _, _)| covers(f)) {
+                        continue;
+                    }
+                    ordered[lo].1.insert_str(0, &source[open.clone()]);
+                    ordered[hi].1.push_str(mark);
+                    consumed += usize::from(open.start >= original(start)) + usize::from(tag.end <= original(token.end - 1) + 1);
+                    first = first.min(open.start);
+                    after = after.max(tag.end);
+                }
+                if consumed != internal {
+                    continue;
+                }
+                decorated = true;
+            }
+            let mut rendered = lead.to_owned();
+            for (_, word, suffix) in ordered {
+                rendered.push_str(&word);
+                rendered.push_str(suffix);
+            }
+            Some(("", rendered, String::new()))
+        };
+        if let Some((sign, words, degree)) = words.filter(|(_, w, _)| !w.is_empty() && (number.is_none() || !w.contains(|c: char| c.is_ascii_digit()))) {
+            spoken_locale?;
             let sign_len = if sign.is_empty() { 0 } else { text[start..].chars().next().unwrap().len_utf8() };
             let magnitude_start = original(start + sign_len);
-            let after = original(token.end - 1) + 1;
             let (end, unit) = number.unwrap_or((token.end, ""));
             let magnitude_end = original(end - 1) + 1;
             let unit_start = if unit.is_empty() { after } else { original(token.end - unit.len()) };
             let raw = &text[start + sign_len..end];
             let mut cuts = Vec::new();
-            if magnitude_end - magnitude_start != raw.len() {
+            if !decorated && magnitude_end - magnitude_start != raw.len() {
                 // Anchor markup to the same calendar markers or decimal components in the reading.
                 let mut anchors = vec![(0, 0)];
+                let mut fraction_start = None;
                 if chinese_date {
                     for (at, marker) in raw.match_indices(['年', '月', '日', '号', '號']) {
                         let spoken = words.find(marker).unwrap();
                         anchors.extend([(at, spoken), (at + marker.len(), spoken + marker.len())]);
                     }
                 } else if let Some((integer, fraction)) = raw.split_once(locale.decimal) {
-                    if let (Some(head), Some(tail)) = (
-                        locale.count(&integer.replace([' ', '\u{a0}', '\u{202f}', '.', ','], "")),
-                        locale.digits(fraction),
-                    ) {
+                    let digits = integer.replace([' ', '\u{a0}', '\u{202f}', '.', ','], "");
+                    let head = locale.count(if digits.is_empty() { "0" } else { &digits });
+                    if let (Some(head), Some(tail)) = (head, locale.digits(fraction)) {
                         if words.starts_with(&head) && words.ends_with(&tail) {
-                            anchors.extend([(integer.len(), head.len()), (integer.len() + 1, words.len() - tail.len())]);
+                            let first_digit = integer.len() + 1;
+                            fraction_start = Some(first_digit);
+                            let tail_start = words.len() - tail.len();
+                            if !integer.is_empty() {
+                                anchors.push((integer.len(), head.len()));
+                            }
+                            anchors.push((first_digit, tail_start));
+                            for (index, (at, _)) in tail.char_indices()
+                                .filter(|&(at, c)| if locale.base == "zh" { at != 0 } else { c == ' ' })
+                                .enumerate()
+                            {
+                                anchors.push((first_digit + index + 1, tail_start + at));
+                            }
                         }
                     }
                 }
@@ -677,14 +736,32 @@ pub(crate) fn spell(source: &str, language: &str, user_locale: &str, drama: bool
                             let count = part.chars().count() * (at - prev) / (pos - prev);
                             before + part.char_indices().nth(count).map_or(part.len(), |(j, _)| j)
                         };
-                        cuts.push((target, gap));
+                        // Between fractional digits the separator belongs outside both scopes.
+                        if fraction_start.is_some_and(|first| at > first) && words[target..].starts_with(' ') {
+                            let begin = formatting.partition_point(|tag| tag.end <= gap.start);
+                            let stop = formatting.partition_point(|tag| tag.start < gap.end);
+                            let mut position = target;
+                            for tag in &formatting[begin..stop] {
+                                let mark = &source[tag.clone()];
+                                let closes = mark.starts_with("</") || mark == "**"
+                                    && limited_accents.binary_search_by_key(&tag.start, |(span, _)| span.end).is_ok();
+                                if !closes {
+                                    position = target + 1;
+                                }
+                                cuts.push((position, tag.clone()));
+                            }
+                        } else {
+                            cuts.push((target, gap));
+                        }
                     }
                 }
             }
             let checkpoint = output.len();
             output.push_str(&source[last..first]);
             output.push_str(sign);
-            output.push_str(&source[first + sign_len..magnitude_start]);
+            if !decorated {
+                output.push_str(&source[first + sign_len..magnitude_start]);
+            }
             let mut written = 0;
             for (at, gap) in cuts {
                 output.push_str(&words[written..at]);
@@ -713,15 +790,16 @@ pub(crate) fn spell(source: &str, language: &str, user_locale: &str, drama: bool
                     }
                 }
             }
-            // Expanding past ACCENT's limit would change the adapter's remark classification.
+            // Expanding past ACCENT's limit changes the visible token boundaries on a second pass.
             let index = limited_accents.partition_point(|(span, _)| span.end <= first);
-            if let Some((span, remaining)) = limited_accents.get_mut(index) {
-                if span.start < after {
-                    let added = output[checkpoint + first - last..].chars().count().saturating_sub(source[first..after].chars().count());
-                    if added > *remaining {
-                        output.truncate(checkpoint);
-                        continue;
-                    }
+            let stop = limited_accents.partition_point(|(span, _)| span.start < after);
+            if index < stop {
+                let added = output[checkpoint + first - last..].chars().count().saturating_sub(source[first..after].chars().count());
+                if limited_accents[index..stop].iter().any(|(_, remaining)| added > *remaining) {
+                    output.truncate(checkpoint);
+                    continue;
+                }
+                for (_, remaining) in &mut limited_accents[index..stop] {
                     *remaining -= added;
                 }
             }
@@ -736,6 +814,87 @@ pub(crate) fn spell(source: &str, language: &str, user_locale: &str, drama: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scope_and_fraction_boundaries_survive_preview() {
+        for (language, input, expected) in [
+            ("en-GB", r#"31/<voice name="Alex">02</voice>/2026 2"#, r#"31/<voice name="Alex">02</voice>/2026 two"#),
+            ("en-GB", r#"31/<lang xml:lang="en">02</lang>/2026"#, r#"31/<lang xml:lang="en">02</lang>/2026"#),
+            ("en", "1.**3**1", "one point **three** one"),
+            ("en", ".3**1**", "zero point three **one**"),
+            ("en", "1.<em>3</em><b>1</b>", "one point <em>three</em> <b>one</b>"),
+            ("zh", "<emphasis>2026年</emphasis>12月11日", "<emphasis>二零二六年</emphasis>十二月十一日"),
+            ("zh", "2026年**12月**11日", "二零二六年**十二月**十一日"),
+        ] {
+            let result = spell(input, language, "en", false).unwrap();
+            assert_eq!(result, expected, "{input}");
+            assert_eq!(spell(&result, language, "en", false).unwrap(), result);
+        }
+    }
+
+    #[test]
+    fn structured_tokens_leave_spoken_quantities_outside() {
+        for (input, expected) in [
+            ("12.5-ABC 12,5-ABC 2", "12.5-ABC 12,5-ABC two"),
+            ("192.168.1.1:8080/?page=42 2", "192.168.1.1:8080/?page=42 two"),
+            ("192.168.1.1/42#3 2", "192.168.1.1/42#3 two"),
+            ("+55 (11) 91234-5678 2", "+55 (11) 91234-5678 two"),
+            ("+34 612 34 56 78 20 miles", "+34 612 34 56 78 twenty miles"),
+            ("(2020) 2026.12.11", "(two thousand and twenty) the eleventh of December twenty twenty-six"),
+            ("At 09:15,2 passengers boarded", "At 09:15,two passengers boarded"),
+        ] {
+            let result = spell(input, "en-GB", "en", false).unwrap();
+            assert_eq!(result, expected, "{input}");
+            assert_eq!(spell(&result, "en-GB", "en", false).unwrap(), result);
+        }
+        for tail in ["09:15", "A12", "12.5-ABC"] {
+            let result = spell(&format!("[глава 2] {tail}"), "auto", "de", true).unwrap();
+            assert_eq!(result, format!("[глава два] {tail}"));
+            assert_eq!(spell(&result, "auto", "de", true).unwrap(), result);
+        }
+        assert_eq!(spell("[вздыхает] 2", "auto", "de", true), None);
+    }
+
+    #[test]
+    fn calendar_scopes_follow_their_fields_without_validating_attribute_digits() {
+        for (lang, input, expected) in [
+            ("en-GB", "**2026**-<emphasis>04-03</emphasis>",
+                "the <emphasis>third of April</emphasis> **twenty twenty-six**"),
+            ("en-GB", r#"<prosody rate="90%">2026</prosody>-04-03"#,
+                r#"the third of April <prosody rate="90%">twenty twenty-six</prosody>"#),
+            ("en-GB", "<strong>**2026**</strong>-04-03", "the third of April <strong>**twenty twenty-six**</strong>"),
+            ("zh", "**2026**-04-03", "**二零二六**年四月三日"),
+            ("zh", "**2025**-02-29", "**2025**-02-29"),
+        ] {
+            let result = spell(input, lang, "en", false).unwrap();
+            assert_eq!(result, expected, "{input}");
+            assert_eq!(spell(&result, lang, "en", false).unwrap(), result);
+        }
+    }
+
+    #[test]
+    fn ambiguous_identifiers_and_phones_stop_before_spoken_neighbors() {
+        for drama in [false, true] {
+            for (input, expected) in [
+                ("**123456789 A**12", "**123456789 A**12"),
+                ("1,234-ABC 1 234-ABC 2", "1,234-ABC 1 234-ABC two"),
+                ("123.com/42 2", "123.com/42 two"),
+                ("2 (2020) 2026-12-11", "two (two thousand and twenty) the eleventh of December twenty twenty-six"),
+                ("+33 6 12 34 56 78 20 miles", "+33 6 12 34 56 78 twenty miles"),
+                ("+44 (0)20 7946 0958 2", "+44 (0)20 7946 0958 two"),
+                ("+33 (0)6 12 34 56 78 2", "+33 (0)6 12 34 56 78 two"),
+            ] {
+                let result = spell(input, "en-GB", "en", drama).unwrap();
+                assert_eq!(result, expected, "{input}");
+                assert_eq!(spell(&result, "en-GB", "en", drama).unwrap(), result);
+            }
+            let result = spell("**123456789 (say 12** softly)", "en", "en", drama).unwrap();
+            assert_eq!(spell(&result, "en", "en", drama).unwrap(), result);
+        }
+        let result = spell("[глава 2]", "auto", "de", true).unwrap();
+        assert_eq!(result, "[глава два]");
+        assert_eq!(spell(&result, "auto", "de", true).unwrap(), result);
+    }
 
     #[test]
     fn complete_boundaries_and_reordered_markup_survive_repeated_preview() {
