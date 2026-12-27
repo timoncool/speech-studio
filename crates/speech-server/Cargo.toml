@@ -100,7 +100,7 @@ subtle = "2.6"
 tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
 fst = "0.4"
 # словарь произношения (pron_dict.rs): правила Balabolka REX с обратными ссылками и границами слов.
-fancy-regex = "0.20"
+fancy-regex = "=0.20.2"
 # обратная нормализация (itn.rs): числа dub_core::normalize_ru, та же версия, что у dub-core.
 num-bigint = "0.4"
 # импорт книг (book_import.rs): EPUB, PDF с оглавлением, DOCX, HTML, Markdown, FB2, TXT в любой кодировке.

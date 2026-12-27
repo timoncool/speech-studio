@@ -13,7 +13,8 @@ ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dy
 serde = { workspace = true }
 serde_json = { workspace = true }
 regex = "1"
-fancy-regex = "0.20"
+# Совместимость REX: (?i)(.)\1 не заменяет KK, а (b?)+ на bb возвращает в $1 обе буквы.
+fancy-regex = "=0.20.2"
 fst = "0.4"
 tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
 flate2 = "1"
