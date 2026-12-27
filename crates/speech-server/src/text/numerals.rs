@@ -235,8 +235,12 @@ static PROTECTED: LazyLock<Regex> = LazyLock::new(|| {
         r#"<(?:/?[A-Za-z_:][\w.:-]*|\||\[|!|\?)(?:[^<>"']|"[^"]*"|'[^']*')*>|"#,
         r"\[[^\[\]]*\]|【[^【】]*】|\{\\[^{}]*\}|",
         r"&#(?:[0-9]+|[xX][0-9a-fA-F]+);|",
-        r"(?i:(?:[a-z]+://|www\.|(?:[a-z0-9-]+\.)+[a-z]{2,}(?::[0-9]+)?[/?#])[^\s<>，。！？；：、]*)|",
+        r"(?i:(?:[a-z]+://|www\.|(?:[a-z0-9-]+\.)+[a-z]{2,}(?::[0-9]+)?[/?#])[^\s<>\[\]【】{}，。！？；：、]*)|",
         r"[\w.+-]+@[\w.-]+|",
+        r"(?-u:\b)(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9]{1,2})\.){3}",
+        r"(?:25[0-5]|2[0-4][0-9]|[01]?[0-9]{1,2})(?-u:\b)(?::[0-9]+)?(?:/[0-9]+)?|",
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}(?::[0-9]{2})?",
+        r"(?:[.,][0-9]+)?(?:[Zz]|[+-][0-9]{2}:?[0-9]{2})?|",
         r"[vV][0-9]+(?:\.[0-9]+)+(?:[-+][0-9A-Za-z.-]+)*|",
         r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)+|",
         r"[0-9]+(?:[-−][0-9]+)*[-−][0-9]*[a-zA-Z_\p{Cyrillic}][\w-]*|",
@@ -260,12 +264,28 @@ fn drama_remarks(text: &str, language: &str) -> Vec<std::ops::Range<usize>> {
         let piece = &text[from..pause.start];
         let offset = from;
         from = pause.end;
+        if !piece.contains(['(', '（']) || !piece.contains(|c: char| c.is_ascii_digit()) {
+            continue;
+        }
+        let mut remarks = adapter::for_drama(piece, language).1.remarks.into_iter().peekable();
+        if remarks.peek().is_none() {
+            continue;
+        }
+        // Drama strips these layers before classifying remarks. None removes parentheses,
+        // so the paired delimiters retain their order even when emphasis crosses a boundary.
+        let plain = markup::ACCENT.replace_all(piece, "$1");
+        let plain = markup::ACCENT_MARK.replace_all(&plain, "");
+        let plain = markup::PHONEMES.replace_all(&plain, "$1");
+        let plain = markup::STRESS.replace_all(&plain, "$1");
+        let delimiters = ['(', '（', ')', '）'];
         let mut start = 0;
+        let mut plain_start = 0;
         let mut depth = 0;
-        for (at, ch) in piece.match_indices(['(', '（', ')', '）']) {
+        for ((at, ch), (plain_at, _)) in piece.match_indices(delimiters).zip(plain.match_indices(delimiters)) {
             if matches!(ch, "(" | "（") {
                 if depth == 0 {
                     start = offset + at;
+                    plain_start = plain_at;
                 }
                 depth += 1;
                 continue;
@@ -275,13 +295,9 @@ fn drama_remarks(text: &str, language: &str) -> Vec<std::ops::Range<usize>> {
             }
             depth -= 1;
             if depth == 0 {
-                let end = offset + at + ch.len();
-                let span = &text[start..end];
-                // The adapter classifies the single outer pair after removing emphasis and stress marks.
-                if span.contains(|c: char| c.is_ascii_digit())
-                    && !adapter::for_drama(span, language).1.remarks.is_empty()
-                {
-                    ranges.push(start..end);
+                let span = &plain[plain_start..plain_at + ch.len()];
+                if remarks.next_if(|remark| remark == span).is_some() {
+                    ranges.push(start..offset + at + ch.len());
                 }
             }
         }
@@ -438,6 +454,26 @@ mod tests {
         assert_eq!(spell(&expected, "en-GB", "en", false).unwrap(), expected);
         assert_eq!(spell("example.org/42，气温5°C。", "auto", "en", false).unwrap(),
             "example.org/42，气温五摄氏度。");
+    }
+
+    #[test]
+    fn addresses_timestamps_and_adjacent_markup_stay_whole() {
+        let fixed = "192.168.1.1 127.0.0.1:8797 10.0.0.1/24 2026-12-11T09:15 2026-12-11T09:15:30.125+03:00";
+        for link in ["https://example.org/42", "example.org/42?item=5", "www.example.org/42"] {
+            let prefix = format!("{fixed} {link}[pause 500][rate:0.75]");
+            let expected = format!("{prefix} two");
+            assert_eq!(spell(&format!("{prefix} 2"), "en", "ru", false).unwrap(), expected);
+            assert_eq!(spell(&expected, "en", "ru", false).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn drama_classifies_emphasis_crossing_remark_boundaries_in_context() {
+        let text = "\u{1f600} **(say 12** softly) 3 [pause 500] （say **12 softly）** (in (say 12 softly))";
+        let expected = "\u{1f600} **(say 12** softly) three [pause 500] （say **12 softly）** (in (say twelve softly))";
+        assert_eq!(spell(text, "en", "ru", true).unwrap(), expected);
+        assert_eq!(spell(expected, "en", "ru", true).unwrap(), expected);
+        assert_eq!(spell(text, "en", "ru", false).unwrap(), expected.replace("12", "twelve"));
     }
 
     #[test]
