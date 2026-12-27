@@ -11,6 +11,17 @@ const appVersion = JSON.parse(readFileSync(new URL("../desktop/src-tauri/tauri.c
 export default defineConfig({
   plugins: [react(), tailwindcss(), {
     name: "acting-editor-entry",
+    generateBundle(_, bundle) {
+      const chunks = Object.values(bundle).filter(item => item.type === "chunk");
+      const stores = chunks.flatMap(chunk => chunk.moduleIds
+        .filter(id => /[/\\]src[/\\]store\.ts(?:[?#]|$)/.test(id))
+        .map(() => chunk.fileName));
+      const page = chunks.find(chunk => chunk.isEntry && chunk.name === "index");
+      const bridge = chunks.find(chunk => chunk.isEntry && chunk.fileName === "assets/acting-editor.js");
+      if (stores.length !== 1 || !page?.imports.includes(stores[0]) || !bridge?.imports.includes(stores[0])) {
+        this.error("The page and acting editor must import one shared store");
+      }
+    },
     transformIndexHtml(_, context) {
       if (!context.bundle) return;
       // Standalone traces UI resources from index.html; preload without executing the editor.

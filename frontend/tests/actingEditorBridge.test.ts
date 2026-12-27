@@ -1,5 +1,5 @@
-import { readdirSync } from "node:fs";
-import { join, relative } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, posix, relative } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useStore } from "../src/store";
 import * as editor from "../src/acting-editor";
@@ -141,67 +141,68 @@ function reachable(graph: Map<string, string[]>, root: string) {
   return visited;
 }
 
-function verifyInventory(graph: Map<string, string[]>) {
-  if (!graph.has(stableEntry)) throw new Error("Missing editor entry");
-  const linked = reachable(graph, "index.html");
-  for (const file of graph.keys()) {
-    if (!linked.has(file)) throw new Error(`Unreferenced asset: ${file}`);
-    if (file === "index.html" || file === "favicon.svg" || file === stableEntry) continue;
-    if (!/^assets\/[^./][^/]*-[A-Za-z0-9_-]{8}\.(js|css|svg|png|jpg|webp|woff2|woff|wasm)$/.test(file)) {
-      throw new Error(`Unexpected asset: ${file}`);
-    }
-  }
+function unhashedFiles(graph: Map<string, string[]>) {
+  const hashed = /^assets\/[^./][^/]*-[A-Za-z0-9_-]{8}\.(js|css|svg|png|jpg|webp|woff2|woff|wasm)$/;
+  return [...graph.keys()].filter(file => !hashed.test(file)).sort();
 }
 
-it("builds the desktop ESM and the page with one shared store", async () => {
-  const { build } = await import("vite");
-  const result = await build({ build: { write: false }, logLevel: "error" });
-  if (!("output" in result)) throw new Error("Expected one frontend bundle");
-  const chunks = result.output.filter(item => item.type === "chunk");
-  const bridge = chunks.find(chunk => chunk.fileName === stableEntry);
-  const page = chunks.find(chunk => chunk.isEntry && chunk.name === "index");
-  const index = result.output.find(item => item.fileName === "index.html");
-  if (index?.type !== "asset" || typeof index.source !== "string") throw new Error("Missing index.html");
-  if (!page || !bridge) throw new Error("Missing frontend entry");
-  expect(index.source).toContain('rel="modulepreload" href="./assets/acting-editor.js"');
-  expect(index.source).not.toContain('src="./assets/acting-editor.js"');
-  expect(bridge?.isEntry).toBe(true);
-  expect(page?.imports).not.toContain("assets/acting-editor.js");
+function sharedStores(files: string[]) {
+  return files.filter(file => /^assets\/store-[A-Za-z0-9_-]{8}\.js$/.test(file));
+}
+
+// Inspect the production build without loading the native bundler in a Vitest worker thread.
+it("checks the desktop ESM and the page from npm run build", async () => {
+  const ts = await import("typescript");
+  const html = readFileSync("dist/index.html", "utf8");
+  expect(html).toContain('rel="modulepreload" href="./assets/acting-editor.js"');
+  expect(html).not.toContain('src="./assets/acting-editor.js"');
+  const page = html.match(/<script\b[^>]*src="\.\/(assets\/index-[^"]+\.js)"/)?.[1];
+  if (!page) throw new Error("Missing page entry");
   const graph = new Map<string, string[]>();
-  for (const file of readdirSync("public", { recursive: true, withFileTypes: true })) {
-    if (file.isFile()) {
-      graph.set(relative("public", join(file.parentPath, file.name)).replaceAll("\\", "/"), []);
+  const names: string[] = [];
+  for (const file of readdirSync("dist", { recursive: true, withFileTypes: true })) {
+    if (!file.isFile()) continue;
+    const path = join(file.parentPath, file.name);
+    const asset = relative("dist", path).replaceAll("\\", "/");
+    const imports: string[] = [];
+    graph.set(asset, imports);
+    if (!asset.endsWith(".js")) continue;
+    const code = readFileSync(path, "utf8");
+    const module = ts.createSourceFile(asset, code, ts.ScriptTarget.Latest);
+    function visit(node: import("typescript").Node) {
+      const specifier = ts.isImportDeclaration(node) || ts.isExportDeclaration(node) ? node.moduleSpecifier
+        : ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword ? node.arguments[0] : undefined;
+      if (specifier && ts.isStringLiteralLike(specifier)) {
+        imports.push(posix.join(posix.dirname(asset), specifier.text));
+      }
+      if (asset === stableEntry && ts.isExportDeclaration(node) && node.exportClause && ts.isNamedExports(node.exportClause)) {
+        names.push(...node.exportClause.elements.map(element => element.name.text));
+      }
+      ts.forEachChild(node, visit);
     }
+    visit(module);
   }
-  for (const item of result.output) {
-    expect(graph.has(item.fileName)).toBe(false);
-    const dependencies: string[] = [];
-    if (item.type === "chunk") {
-      dependencies.push(...item.imports, ...item.dynamicImports);
-      if (item.viteMetadata) dependencies.push(...item.viteMetadata.importedCss, ...item.viteMetadata.importedAssets);
-    }
-    graph.set(item.fileName, dependencies);
-  }
-  const links = Array.from(index.source.matchAll(/(?:src|href)="\.\/([^"]+)"/g), match => match[1]);
+  expect(names.sort()).toEqual(Object.keys(editor).sort());
+  const links = Array.from(html.matchAll(/(?:src|href)="\.\/([^"]+)"/g), match => match[1]);
   graph.set("index.html", links);
-  verifyInventory(graph);
+  expect(reachable(graph, "index.html")).toEqual(new Set(graph.keys()));
+  expect(unhashedFiles(graph)).toEqual([stableEntry, "favicon.svg", "index.html"]);
   const missing = new Map(graph);
   missing.delete(stableEntry);
-  expect(() => verifyInventory(missing)).toThrow("Missing editor entry");
+  expect(() => reachable(missing, "index.html")).toThrow("Missing asset: " + stableEntry);
   const unlinked = new Map(graph).set("index.html", links.filter(link => link !== stableEntry));
-  expect(() => verifyInventory(unlinked)).toThrow("Unreferenced asset: " + stableEntry);
+  expect(reachable(unlinked, "index.html").has(stableEntry)).toBe(false);
   const extra = new Map(graph).set("index.html", [...links, "assets/extra.css"]).set("assets/extra.css", []);
-  expect(() => verifyInventory(extra)).toThrow("Unexpected asset: assets/extra.css");
-  expect(bridge?.exports.slice().sort()).toEqual(Object.keys(editor).sort());
-  const stores = chunks.filter(chunk => chunk.moduleIds.some(id => /[/\\]src[/\\]store\.ts$/.test(id)));
+  expect(unhashedFiles(extra)).toEqual([stableEntry, "assets/extra.css", "favicon.svg", "index.html"]);
+  const stores = sharedStores([...graph.keys()]);
   expect(stores).toHaveLength(1);
-  const shared = stores[0].fileName;
-  expect(shared).toMatch(/^assets\/.+-.+\.js$/);
-  expect(page?.imports).toContain(shared);
-  expect(bridge?.imports).toContain(shared);
-  const fromPage = reachable(graph, page.fileName);
+  const shared = stores[0];
+  expect(sharedStores([...graph.keys(), "assets/store-12345678.js"])).toHaveLength(2);
+  expect(graph.get(page)).toContain(shared);
+  expect(graph.get(stableEntry)).toContain(shared);
+  const fromPage = reachable(graph, page);
   const fromBridge = reachable(graph, stableEntry);
   expect(fromPage.has(stableEntry)).toBe(false);
-  expect(fromBridge.has(page.fileName)).toBe(false);
+  expect(fromBridge.has(page)).toBe(false);
   expect(fromPage.has(shared) && fromBridge.has(shared)).toBe(true);
 }, 30000);
