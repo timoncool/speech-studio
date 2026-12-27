@@ -24,6 +24,7 @@ import HeardDiff from "./HeardDiff";
 import { cues, spans, withoutCue, type Cue } from "../../lib/prosody";
 import { wordAt, wordTimes } from "../../lib/readAlong";
 import Hint, { Tip } from "../Hint";
+import { DictateButton } from "./BlockDictation";
 
 /** A click that lands on one of these belongs to the control, not to the row's empty space: the row only moves its
  * panel to it. The voice list's options are divs portaled out of the row, so the roles carry them like the tag name does
@@ -632,6 +633,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         </div>
         <div className="col-span-full @sm/row:col-span-1 flex flex-wrap items-start gap-0.5 shrink-0">
           {!insertInPanel && insertAfter}
+          <DictateButton pid={pid} block={block} area={text} panel={panelRef} />
           <button onClick={a.play} disabled={!take} className={icon} {...named(playing ? t("speech.stopPlaying") : t("speech.play"))}>{playing ? <Pause size={14} /> : <Play size={14} />}</button>
           {take && (state === "ready" || state === "failed") && <button onClick={a.fragment} disabled={rendering} className={icon} {...named(t("speech.fragmentRevoice"))}><AudioLines size={14} /></button>}
           <button onClick={() => (rendering ? a.cancel() : a.synth(state === "ready"))} disabled={!rendering && state === "skipped"}
