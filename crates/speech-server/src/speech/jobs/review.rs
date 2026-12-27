@@ -1,5 +1,5 @@
 
-fn comparison_side(p: &SpeechPaths, project: &SpeechProject, before: &Block, original_key: &str, side: &sp::AbSide) -> Result<(Block, String), String> {
+fn comparison_side(p: &SpeechPaths, project: &SpeechProject, before: &Block, original_key: &str, side: &sp::AbSide) -> Result<Block, String> {
     let current = project.blocks().find(|b| b.id == before.id).ok_or_else(|| t!("speech-no-block", id = before.id.clone()))?;
     if !same_selection(current, before) || block_key(p, project, current)? != original_key {
         return Err(t!("speech-fragment-edited"));
@@ -9,10 +9,7 @@ fn comparison_side(p: &SpeechPaths, project: &SpeechProject, before: &Block, ori
     if side.voice.is_some() {
         block.voice = side.voice.clone();
     }
-    block.active = None;
-    let key = block_key(p, project, &block)?;
-    block.active = current.active;
-    Ok((block, key))
+    Ok(block)
 }
 
 /// A take of block `id` by each side of a blind comparison: the engine and voice set on a copy of the block, the take
@@ -34,17 +31,32 @@ pub fn ab_takes(p: &SpeechPaths, pid: &str, id: &str, sides: &[sp::AbSide], prog
         }
         progress(json!({ "type": "progress", "stage": "speech_ab", "msg": t!("speech-ab-side", n = (i + 1) as i64), "pct": (i * 50) as i64 }));
         let project = crate::speech::load(&p.workspace, pid)?;
-        let (b, key) = comparison_side(p, &project, before, &original_key, side)?;
+        let mut b = comparison_side(p, &project, before, &original_key, side)?;
+        let active = b.active.take();
+        let (key, snapshot) = attempt_key(p, &project, &b)?;
+        let snapshot = snapshot?;
+        b.active = active;
         // the number seeds and caches the synthesis; the take it makes is numbered under the commit lock, where a
         // recording imported meanwhile is numbered too
-        let attempt = b.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
-        let (samples, _, mut take) = synth_block(p, pid, &project, &b, attempt)?;
+        let attempt = last_attempt(&b, 1)?;
+        let (samples, _, mut take) = match &snapshot {
+            Some(selected) => synth_local(p, pid, &project, &b, attempt, &dictionary(p, &project), None, Some(selected)),
+            None => synth_block(p, pid, &project, &b, attempt),
+        }?;
         let n = crate::speech::storage::try_edit(&p.workspace, pid, |fresh| {
-            if comparison_side(p, fresh, before, &original_key, side)?.1 != key {
+            let mut current = comparison_side(p, fresh, before, &original_key, side)?;
+            if let Some(selected) = &snapshot {
+                if fresh.voice_of(&current) != project.voice_of(&b) {
+                    return Err(t!("render-model-changed"));
+                }
+                selected.verify(fresh.engine_of(&current), render_preset(fresh, &current), &take.engine)?;
+            }
+            current.active = None;
+            if block_key(p, fresh, &current)? != key {
                 return Err(t!("speech-fragment-edited"));
             }
             let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
-            let n = block.takes.iter().map(|t| t.n).max().unwrap_or(0) + 1;
+            let n = last_attempt(block, 1)?;
             let file = format!("{}-{n}.flac", b.id);
             let path = takes_dir(p, pid).join(&file);
             write_flac(&samples, &path)?;
@@ -282,6 +294,129 @@ mod review {
 }
 
 #[cfg(test)]
+mod ab_model_tests {
+    use super::*;
+    use super::render_snapshot_tests::RENDER;
+    use std::fs;
+
+    const A: &str = r#"{"tts":"q8_0","tts_backend":"cpu"}"#;
+    const B: &str = r#"{"tts":"q6_k","tts_backend":"cpu"}"#;
+
+    fn compare(conflict: bool, second: impl FnOnce(&SpeechPaths, &str) -> String + 'static) {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths {
+            repo_root: root.path().into(), workspace: root.path().join("ws"),
+            voices_dir: root.path().join("voices"), models_root: root.path().join("models"),
+        };
+        for quant in ["q8_0", "q6_k"] {
+            let dir = p.models_root.join(format!("higgs-{quant}"));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(format!("{quant}.gguf")), b"marker").unwrap();
+        }
+        fs::write(p.models_root.join("active.json"), A).unwrap();
+        let pid = sp::new_id();
+        let mut project = sp::from_text("Book", "Hello.", "N");
+        project.settings.engine = crate::engines::supertonic::ENGINE.into();
+        project.settings.one_voice = false;
+        project.settings.voice = Some("Original".into());
+        let block = &mut project.chapters[0].blocks[0];
+        let id = block.id.clone();
+        let dir = takes_dir(&p, &pid);
+        let original = dir.join("original.flac");
+        write_flac(&[0.1; 4800], &original).unwrap();
+        let bytes = fs::read(&original).unwrap();
+        block.takes.push(Take {
+            n: 7, file: "original.flac".into(), engine: "higgs:q8_0".into(),
+            key: "previous".into(), text: block.text.clone(), ..Default::default()
+        });
+        block.active = Some(7);
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        let sides = [
+            sp::AbSide { engine: "higgs".into(), voice: Some("First".into()), ..Default::default() },
+            sp::AbSide { engine: "higgs".into(), ..Default::default() },
+        ];
+        let keys = sides.each_ref().map(|side| {
+            let mut probe = project.chapters[0].blocks[0].clone();
+            probe.active = None;
+            probe.engine = Some(side.engine.clone());
+            probe.voice = side.voice.clone();
+            block_key(&p, &project, &probe).unwrap()
+        });
+        let paths = p.clone();
+        let book = pid.clone();
+        RENDER.set(Some(Box::new(move |snapshot, n| {
+            assert_eq!(n, 8);
+            assert_eq!(snapshot.tag(), "higgs:q8_0");
+            RENDER.set(Some(Box::new(move |snapshot, n| {
+                assert_eq!(n, 9);
+                assert_eq!(snapshot.tag(), "higgs:q8_0");
+                let engine = second(&paths, &book);
+                Ok((vec![0.3; 4800], Value::Null, Take { n, engine, ..Default::default() }))
+            })));
+            Ok((vec![0.2; 4800], Value::Null, Take { n, engine: snapshot.tag(), ..Default::default() }))
+        })));
+        let result = ab_takes(&p, &pid, &id, &sides, &|_| {});
+        assert!(RENDER.take().is_none());
+        let saved = crate::speech::load(&p.workspace, &pid).unwrap();
+        let block = &saved.chapters[0].blocks[0];
+        assert_eq!(block.active, Some(7));
+        assert_eq!(block.takes[0], project.chapters[0].blocks[0].takes[0]);
+        assert_eq!(fs::read(original).unwrap(), bytes);
+        if conflict {
+            assert!(result.is_err(), "{result:?}");
+            assert!(!dir.join(format!("{id}-9.flac")).exists());
+            assert_eq!(block.takes.len(), 2);
+        } else {
+            assert_eq!(result.unwrap(), json!({"takes":[8,9]}));
+            assert_eq!(block.takes.len(), 3);
+        }
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), block.takes.len());
+        for (take, key) in block.takes[1..].iter().zip(keys) {
+            assert_eq!(take.key, key);
+            assert_eq!(take.source, "ab");
+            assert_eq!(take.engine, "higgs:q8_0");
+            assert!(fs::read(dir.join(&take.file)).unwrap().starts_with(b"fLaC"));
+        }
+    }
+
+    #[test]
+    fn rejects_aba_tag() {
+        compare(true, |p, _| {
+            let settings = p.models_root.join("active.json");
+            fs::write(&settings, B).unwrap();
+            let tag = tts_host::RenderSnapshot::capture(&p.models_root, "higgs", None).unwrap().unwrap().tag();
+            assert_eq!(tag, "higgs:q6_k");
+            fs::write(settings, A).unwrap();
+            tag
+        });
+    }
+
+    #[test]
+    fn rejects_missing_weights() {
+        compare(true, |p, _| {
+            fs::remove_file(p.models_root.join("higgs-q8_0/q8_0.gguf")).unwrap();
+            "higgs:q8_0".into()
+        });
+    }
+
+    #[test]
+    fn rejects_voice_change() {
+        compare(true, |p, pid| {
+            crate::speech::storage::try_edit(&p.workspace, pid, |fresh| {
+                fresh.chapters[0].blocks[0].voice = Some("Changed".into());
+                Ok(())
+            }).unwrap();
+            "higgs:q8_0".into()
+        });
+    }
+
+    #[test]
+    fn keeps_both_sides() {
+        compare(false, |_, _| "higgs:q8_0".into());
+    }
+}
+
+#[cfg(test)]
 mod review_approval_tests {
     use super::*;
 
@@ -309,7 +444,7 @@ mod review_approval_tests {
         block.approved_take_inferred = true;
         let before = block.clone();
         let side = sp::AbSide { engine: "higgs".into(), ..Default::default() };
-        let (probe, _) = comparison_side(&p, &project, &before, &key, &side).unwrap();
+        let probe = comparison_side(&p, &project, &before, &key, &side).unwrap();
         assert!(same_selection(&probe, &before));
         assert_eq!(probe.pinned, None);
         let mut changed = project.clone();
