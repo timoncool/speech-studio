@@ -249,13 +249,18 @@ static OPAQUE: LazyLock<Regex> = LazyLock::new(|| {
 static STRUCTURED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"[.,…]{2,}|",
+        r"(?:(?:\+?[0-9]{1,3}[ \x{a0}\x{202f}.-]?)?\([0-9]{2,5}\)[ \x{a0}\x{202f}.-]?|",
+        r"\+[0-9]{1,3}[ \x{a0}\x{202f}.-][0-9]{2,4}[ \x{a0}\x{202f}.-])",
+        r"(?:[0-9]{6,8}|[0-9]{3,4}[ \x{a0}\x{202f}.-](?:[0-9]{4}|[0-9]{2}[ \x{a0}\x{202f}.-][0-9]{2}))(?-u:\b)|",
+        r"\+[1-9][0-9]{7,14}(?-u:\b)|",
+        r"(?-u:\b)[0-9]{3}[ \x{a0}\x{202f}.-][0-9]{3}[ \x{a0}\x{202f}.-][0-9]{4}(?-u:\b)|",
         r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}(?::[0-9]{2})?",
         r"(?:[.,][0-9]+)?(?:[Zz]|[+-][0-9]{2}:?[0-9]{2})?|",
         r"[vV][0-9]+(?:\.[0-9]+)+(?:[-+][0-9A-Za-z.-]+)*|",
         r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)+|",
         r"[a-zA-Z_\p{Cyrillic}][a-zA-Z_0-9\p{Cyrillic}-]*/[a-zA-Z_0-9\p{Cyrillic}/-]+|",
         r"[0-9]+(?:[/−-][0-9]+)*[/−-][0-9]*[a-zA-Z_\p{Cyrillic}][\w/-]*|",
-        r"[0-9]+:[0-9]+(?::[0-9]+)?|",
+        r"(?P<time>[0-9]+:[0-9]+(?::[0-9]+)?)|",
         r"[0-9]+(?:\.[0-9]+){3}(?::[0-9]+(?:/[0-9]+)?|/[0-9]+)|",
         r"(?P<dotted>[0-9]+(?:\.[0-9]+){2,})|",
         r"(?P<date>[0-9]+\s*年\s*[0-9]+\s*月\s*[0-9]+\s*[日号號]|",
@@ -264,17 +269,21 @@ static STRUCTURED: LazyLock<Regex> = LazyLock::new(|| {
     )).expect("structured numeric candidates")
 });
 
-fn number_pattern(groups: &str) -> Regex {
+fn number_pattern(magnitude: &str) -> Regex {
     Regex::new(&format!(
-        r"(?P<number>[-−]?(?:[0-9]+{groups}|[.,][0-9]+)(?:[.,][0-9]+)*)(?:[ \x{{a0}}\x{{202f}}]*(?P<unit>°[CСF]?|℃|℉))?"
+        // Consume an attached numeric suffix before space grouping can reach the next word.
+        r"[_\p{{L}}--\p{{Han}}][-−]?[0-9]+(?:[-−.][0-9]+)*|(?P<number>[-−]?(?:{magnitude}))(?:[ \x{{a0}}\x{{202f}}]*(?P<unit>°[CСF]?|℃|℉))?"
     )).expect("number and optional degree unit")
 }
 
-static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
-    number_pattern(r"(?:[ \x{a0}\x{202f}][0-9]{3}(?-u:\b))*")
+static COMMA_DECIMAL: LazyLock<Regex> = LazyLock::new(|| {
+    number_pattern(r"(?:[0-9]+(?:[ \x{a0}\x{202f}][0-9]{3}(?-u:\b))*|[.,][0-9]+)(?:[.,][0-9]+)*")
+});
+static DOT_DECIMAL: LazyLock<Regex> = LazyLock::new(|| {
+    number_pattern(r"(?:[0-9]{1,3}(?:[, \x{a0}\x{202f}][0-9]{3}(?-u:\b))+|[0-9]+)(?:\.[0-9]+)?|\.[0-9]+")
 });
 static INDIAN_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
-    number_pattern(r"(?:(?:[ \x{a0}\x{202f}][0-9]{2})*[ \x{a0}\x{202f}][0-9]{3}(?-u:\b))?")
+    number_pattern(r"(?:[0-9]{1,2}(?:[, \x{a0}\x{202f}][0-9]{2})*[, \x{a0}\x{202f}][0-9]{3}(?-u:\b)|[0-9]{3}[, \x{a0}\x{202f}][0-9]{3}(?-u:\b)|[0-9]+)(?:\.[0-9]+)?|\.[0-9]+")
 });
 
 fn drama_remarks(text: &str, language: &str) -> Vec<std::ops::Range<usize>> {
@@ -345,14 +354,32 @@ pub(crate) fn spell(text: &str, language: &str, user_locale: &str, drama: bool) 
     }
     let speech = speech.as_ref();
     let locale = Locale::resolve(speech, language, user_locale)?;
-    let numbers = if locale.key() == "en_IN" { &*INDIAN_NUMBER } else { &*NUMBER };
+    let numbers = match (locale.key(), locale.decimal) {
+        ("en_IN", _) => &*INDIAN_NUMBER,
+        (_, ',') => &*COMMA_DECIMAL,
+        _ => &*DOT_DECIMAL,
+    };
     let mut output = String::with_capacity(text.len());
     let mut last = 0;
     let mut number_end = None;
     // Bound number matching to gaps so a leading decimal cannot take the start of a date or time.
     let mut cursor = 0;
-    let spans = STRUCTURED.captures_iter(speech).filter_map(|caps| {
-        let span = caps.get(0).unwrap().range();
+    let mut spans = STRUCTURED.captures_iter(speech).peekable();
+    let spans = std::iter::from_fn(|| {
+        let caps = spans.next()?;
+        let mut span = caps.get(0).unwrap().range();
+        // A fractional timestamp cannot consume the first field of a neighboring time or date.
+        if caps.name("time").is_some() {
+            let limit = spans.peek().map_or(speech.len(), |next| next.get(0).unwrap().start());
+            if let Some(tail) = speech[span.end..limit].strip_prefix([',', '.']) {
+                let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+                if digits > 0 {
+                    span.end += 1 + digits;
+                }
+            }
+        }
+        Some((span, caps))
+    }).filter_map(|(span, caps)| {
         if let Some(dotted) = caps.name("dotted") {
             let raw = dotted.as_str();
             let fraction = speech[span.end..].strip_prefix(',')
@@ -371,11 +398,11 @@ pub(crate) fn spell(text: &str, language: &str, user_locale: &str, drama: bool) 
     let candidates = spans.flat_map(|(span, date)| {
         let offset = cursor;
         cursor = span.end;
-        numbers.captures_iter(&speech[offset..span.start]).map(move |caps| {
+        numbers.captures_iter(&speech[offset..span.start]).filter_map(move |caps| {
             let token = caps.get(0).unwrap();
             let unit = caps.name("unit").map_or("", |m| m.as_str());
-            let number_end = offset + caps.name("number").unwrap().end();
-            (offset + token.start()..offset + token.end(), Some((number_end, unit)))
+            let number_end = offset + caps.name("number")?.end();
+            Some((offset + token.start()..offset + token.end(), Some((number_end, unit))))
         }).chain(date.then_some((span, None)))
     });
     for (token, number) in candidates {
@@ -542,6 +569,44 @@ mod tests {
         assert_eq!(spell(&expected, "en-GB", "en", false).unwrap(), expected);
         assert_eq!(spell("example.org/42，气温5°C。", "auto", "en", false).unwrap(),
             "example.org/42，气温五摄氏度。");
+    }
+
+    #[test]
+    fn subtitle_times_and_phone_numbers_preserve_all_components() {
+        for fixed in [
+            "09:15:30,500 --> 09:15:34,001",
+            "09:15:30.500,10:00:00,002",
+            "09:15,10:30,31/02/2026",
+            "+1 (415) 555-0123",
+            "+14155550123",
+            "(415) 555-0123",
+            "415 555-0123",
+            "415 555 0123",
+            "+44 20 7946 0958",
+            "+7 (999) 123-45-67",
+        ] {
+            let raw = format!("{fixed}; 2");
+            let result = spell(&raw, "en", "en", false).unwrap();
+            assert_eq!(result, format!("{fixed}; two"));
+            assert_eq!(spell(&result, "en", "en", false).unwrap(), result);
+        }
+    }
+
+    #[test]
+    fn grouping_stops_at_identifiers_and_list_boundaries() {
+        for (lang, raw, expected) in [
+            ("en", "BA123 500 miles", "BA123 five hundred miles"),
+            ("en", "BA-123\u{a0}500 miles", "BA-123\u{a0}five hundred miles"),
+            ("fr", "BA123\u{202f}500", "BA123\u{202f}cinq cents"),
+            ("en", "Count: 1,2,3!", "Count: one,two,three!"),
+            ("en", "1.5,2.5,3.5", "one point five,two point five,three point five"),
+            ("en", "1,000,2", "one thousand,two"),
+            ("es", "1,2", "uno coma dos"),
+        ] {
+            let result = spell(raw, lang, "en", false).unwrap();
+            assert_eq!(result, expected, "{raw}");
+            assert_eq!(spell(&result, lang, "en", false).unwrap(), result);
+        }
     }
 
     #[test]
