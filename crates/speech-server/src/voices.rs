@@ -73,6 +73,7 @@ mod ref_selection;
 mod reference;
 mod transfer;
 pub(crate) mod voxcpm_train;
+pub(crate) mod voxcpm_adapter;
 pub(crate) mod voxcpm_profile;
 pub(crate) mod voxcpm_data;
 pub(crate) mod voxcpm_process;
