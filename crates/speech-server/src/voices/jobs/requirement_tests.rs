@@ -1,5 +1,24 @@
 use super::*;
 
+#[tokio::test]
+async fn design_selection_is_carried_to_the_worker_before_any_transfer() {
+    let root = tempfile::tempdir().unwrap();
+    let p = VoicePaths {
+        repo_root: root.path().into(), models_root: root.path().join("models"), voices_dir: root.path().join("voices"),
+    };
+    std::fs::create_dir(&p.models_root).unwrap();
+    let active = p.models_root.join("active.json");
+    std::fs::write(&active, br#"{"qwen_tts_quant":"Q4_K_M","tts_backend":"cpu"}"#).unwrap();
+    let roots = std::sync::Arc::new((p.repo_root.clone(), p.models_root.clone()));
+    let job = crate::app::submission_scope(Some(roots), async move {
+        crate::app::carry_job(move |()| design(&p, "warm", "Hello", "en", 1, &|_| panic!("unexpected transfer")))
+    }).await;
+    std::fs::write(&active, br#"{"qwen_tts_quant":"Q8_0","tts_backend":"cpu"}"#).unwrap();
+    let error = std::thread::spawn(move || job(())).join().unwrap().unwrap_err();
+    assert!(error.contains("selection changed"), "{error}");
+    assert!(!root.path().join("voices/.design").exists());
+}
+
 #[test]
 fn worker_rechecks_the_resident_before_each_candidate() {
     let root = tempfile::tempdir().unwrap();

@@ -1,5 +1,28 @@
 use super::*;
 
+#[tokio::test]
+async fn independent_submissions_carry_their_own_targets_to_job_queue_workers() {
+    let root = tempfile::tempdir().unwrap();
+    let models = root.path().join("models");
+    std::fs::create_dir(&models).unwrap();
+    let mut jobs = Vec::new();
+    for quant in ["Q4_K_M", "Q8_0"] {
+        std::fs::write(models.join("active.json"), json!({"tts_backend":"cpu","qwen_tts_quant":quant}).to_string()).unwrap();
+        jobs.push(crate::app::submission_scope(None, async {
+            crate::app::check_requirements(root.path(), &models, &[format!("qwen-base:{quant}")],
+                crate::app::Readiness::Repairable).unwrap();
+            crate::app::carry_job(|()| crate::app::take_submission().unwrap().unwrap())
+        }).await);
+    }
+    let current = jobs.pop().unwrap()(());
+    assert_eq!(current[0].key, "qwen-base:Q8_0");
+    let old = jobs.pop().unwrap()(());
+    assert_eq!(old[0].key, "qwen-base:Q4_K_M");
+    let result = crate::app::SynthesisPlan::ensure_matching(root.path(), &models, &[current[0].key.clone()], &old,
+        &|_| panic!("unexpected transfer"));
+    assert!(result.unwrap_err().contains("selection changed"));
+}
+
 #[test]
 fn external_library_named_models_does_not_move_the_native_runtime() {
     let data = Path::new("service");

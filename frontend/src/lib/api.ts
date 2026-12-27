@@ -1047,6 +1047,7 @@ export const api = {
   setupStatus: () => getPolled<SetupStatus>("/setup/status"),
   setupDownload: (ids: string[]) => setupPost<{ download: DownloadJob }>("/setup/download", { ids }),
   setupRequirement: (requirement: string) => setupPost<{ download: DownloadJob }>("/setup/download", { requirement }),
+  resumeRequirement: (resume: string) => setupPost<{ download: DownloadJob }>("/setup/download", { resume }),
   setupCancel: () => setupPost<{ paused: boolean }>("/setup/cancel", {}),   // пауза: скачанное остаётся, «Продолжить» докачивает
   setupRemove: (ids: string[]) => setupPost<{ removed: string[]; freedBytes: number; errors: string[]; status: SetupStatus }>("/setup/remove", { ids }),
   setupOpenModels: () => setupPost<{ path: string }>("/setup/open-models", {}),

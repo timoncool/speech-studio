@@ -5,7 +5,7 @@ pub use self::transfer_plan::{fetch_plan, TransferPlan};
 
 /// Bind a verified program or model to the same file and change generation without
 /// hashing gigabytes again while the voice host owns the selection lock.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct FileIdentity {
     length: u64,
     modified: std::time::SystemTime,
@@ -48,10 +48,13 @@ pub fn opened_identity(file: &File) -> std::io::Result<FileIdentity> {
     Ok(FileIdentity { length: meta.len(), modified: meta.modified()?, generation })
 }
 
+fn synthesis_component(c: &Component) -> bool {
+    c.id.starts_with("qwen3-tts") || c.id.starts_with("audiocpp-")
+        || matches!(c.id, "supertonic3" | "higgs-engine" | "cuda-runtime" | "cuda12-runtime")
+}
+
 pub fn status_at(data: &Path, models: &Path, c: &Component) -> ComponentStatus {
-    let verify = c.id.starts_with("qwen3-tts") || c.id.starts_with("audiocpp-")
-        || matches!(c.id, "supertonic3" | "higgs-engine" | "cuda-runtime" | "cuda12-runtime");
-    inspect_status(data, models, c, verify)
+    inspect_status(data, models, c, synthesis_component(c))
 }
 
 // Live callers already verify the addressed subset via intact() or compare
@@ -60,7 +63,7 @@ pub fn availability_at(data: &Path, models: &Path, c: &Component) -> ComponentSt
     inspect_status(data, models, c, false)
 }
 
-fn matches_digest(roots: &Roots, rel: &str, expected: &str) -> std::io::Result<bool> {
+fn matches_digest(roots: &Roots, rel: &str, expected: &str, cancel: &dyn Fn() -> bool) -> Result<bool, DlError> {
     use std::collections::HashMap;
     // Setup is polled repeatedly; cache both outcomes only for a stable file
     // generation and the precise digest from this catalogue revision.
@@ -73,7 +76,7 @@ fn matches_digest(roots: &Roots, rel: &str, expected: &str) -> std::io::Result<b
             return Ok(*valid);
         }
     }
-    let valid = sha256_file(&path, &|| false)?.as_deref() == Some(expected);
+    let valid = installation::digest(&path, cancel)? == expected;
     if identity != file_identity(&roots.data, &roots.models, rel)? {
         return Ok(false);
     }
@@ -91,7 +94,7 @@ fn inspect_status(data: &Path, models: &Path, c: &Component, verify: bool) -> Co
                 continue;
             }
             if f.extract == Extract::None {
-                match matches_digest(&roots, f.dest_rel, f.sha256) {
+                match installation::direct_ready(&roots, f, &|| false) {
                     Ok(true) => continue,
                     Ok(false) => {}
                     Err(e) => tracing::warn!("{}: {e}", f.dest_rel),

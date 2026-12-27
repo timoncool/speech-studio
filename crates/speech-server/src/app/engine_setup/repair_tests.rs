@@ -74,7 +74,7 @@ fn all_modes_repair_one_codec_from_the_captured_pins() {
     }].leak();
     fs::write(data.join(member), b"abc").unwrap();
     fs::write(data.join(format!("{archive}.json")), json!({
-        "archive":archive, "url":"fixture", "sha256":HASH, "files":[{"path":member,"size":3}]
+        "archive":archive, "url":"fixture", "sha256":HASH, "files":[{"path":member,"size":3}], "digests":{(member):HASH}
     }).to_string()).unwrap();
     all.push(engine);
     let keys: Vec<_> = ["Q4_K_M", "Q8_0"].iter().flat_map(|quant| {

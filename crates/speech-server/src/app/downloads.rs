@@ -43,6 +43,8 @@ pub struct DownloadJob {
     pub ids: Vec<String>,
     #[serde(default)]
     pub requirement: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resume_target: Option<String>,
     pub status: DownloadStatus,
     /// Что делается сейчас: waiting (эти компоненты качает кто-то ещё) | verify (SHA-256) | download | extract.
     pub phase: String,
@@ -198,10 +200,26 @@ impl Downloads {
         })
     }
 
+    pub fn resume_requirement(&self, id: String) -> Result<DownloadJob, DlError> {
+        self.start_checked(Vec::new(), None, Some(id), |run| {
+            std::thread::Builder::new().name("setup-download".into()).spawn(run).map(|_| ())
+        })
+    }
+
     fn start_with(
         &self,
         ids: Vec<String>,
         requirement: Option<String>,
+        spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+    ) -> Result<DownloadJob, DlError> {
+        self.start_checked(ids, requirement, None, spawn)
+    }
+
+    fn start_checked(
+        &self,
+        ids: Vec<String>,
+        mut requirement: Option<String>,
+        resume: Option<String>,
         spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
     ) -> Result<DownloadJob, DlError> {
         let permit = Arc::new(crate::model_storage::writer(&self.inner.repo_root)?);
@@ -212,15 +230,28 @@ impl Downloads {
             Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => return Err(DlError::new("busy", t!("downloads-busy"))),
         };
-        if self.active().is_some_and(|j| j.status == DownloadStatus::Downloading) {
+        let active = self.active();
+        if active.as_ref().is_some_and(|j| j.status == DownloadStatus::Downloading) {
             return Err(DlError::new("busy", t!("downloads-busy")));
         }
+        let changed = || DlError::new("requirement_changed", "Repair target changed");
+        let expected = if let Some(id) = resume {
+            let job = active.filter(|j| j.id == id && j.status != DownloadStatus::Completed).ok_or_else(changed)?;
+            requirement = Some(job.requirement.ok_or_else(changed)?);
+            Some(job.resume_target.ok_or_else(changed)?)
+        } else {
+            None
+        };
         let data = &self.inner.repo_root;
         let models = &self.inner.models_root;
         let prepared = match &requirement {
             Some(key) => Prepared::from_modes(data, models, (self.catalog)(), std::slice::from_ref(key))?,
             None => Prepared::full(data, models, &ids, true)?,
         };
+        let resume_target = prepared.resume_target();
+        if expected.is_some() && expected != resume_target {
+            return Err(changed());
+        }
         prepared.transfer.reserve()?;
         prepared.transfer.check_space()?;
         prepared.check_admission()?;
@@ -232,6 +263,7 @@ impl Downloads {
             id: uuid::Uuid::new_v4().simple().to_string(),
             ids: prepared.transfer.ids().to_vec(),
             requirement,
+            resume_target,
             status: DownloadStatus::Downloading,
             phase: String::new(),
             downloaded: 0,
@@ -400,6 +432,7 @@ mod tests {
             id: "x".into(),
             ids: vec!["gemma-q8_0".into()],
             requirement: None,
+            resume_target: None,
             status,
             phase: "download".into(),
             downloaded: 5,
@@ -544,6 +577,25 @@ mod tests {
         assert_eq!(reopened.requirement.as_deref(), Some(key));
         assert_eq!(reopened.status, DownloadStatus::Paused);
         assert_eq!(std::fs::read_to_string(root.join("models/active.json")).unwrap(), settings);
+        assert!(reopened.resume_target.is_some());
+        let resumed = Downloads::open(root);
+        #[cfg(not(target_os = "macos"))]
+        {
+            std::fs::write(root.join("models/active.json"), settings.replace("cpu", "vulkan")).unwrap();
+            let retry = resumed.start_checked(vec![], None, Some(reopened.id.clone()), |_| panic!("different backend"));
+            assert!(matches!(retry.unwrap_err().code, "requirement_changed" | "requirement_blocked"));
+            assert_eq!(resumed.active().unwrap().id, reopened.id);
+        }
+        std::fs::write(root.join("models/active.json"), settings.replace("Q8_0", "Q4_K_M")).unwrap();
+        let retry = resumed.start_checked(vec![], None, Some(reopened.id.clone()), |_| panic!("obsolete target"));
+        assert_eq!(retry.unwrap_err().code, "requirement_changed");
+        assert_eq!(resumed.active().unwrap().id, reopened.id);
+        std::fs::write(root.join("models/active.json"), settings).unwrap();
+        let mut work = None;
+        let retry = resumed.start_checked(vec![], None, Some(reopened.id.clone()), |run| { work = Some(run); Ok(()) }).unwrap();
+        assert_eq!(retry.resume_target, reopened.resume_target);
+        assert!(resumed.pause());
+        work.unwrap()();
         let mut legacy = serde_json::to_value(reopened).unwrap();
         legacy.as_object_mut().unwrap().remove("requirement");
         assert!(serde_json::from_value::<DownloadJob>(legacy).unwrap().requirement.is_none());

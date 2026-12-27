@@ -252,7 +252,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   useEffect(() => {
     if (downloading) setAsking(null);
   }, [downloading]);
-  const startDownload = async (target: string[] | string) => {
+  const startDownload = async (target: string[] | string | { resume: string }) => {
     setAsking(null);
     if (starting.current || downloading || cachedStatus()?.active?.status === "downloading") return;
     starting.current = true;
@@ -260,7 +260,8 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
     setErr(null);
     try {
       if (typeof target === "string") await api.setupRequirement(target);
-      else await api.setupDownload(target);
+      else if (Array.isArray(target)) await api.setupDownload(target);
+      else await api.resumeRequirement(target.resume);
     } catch (e) {
       if (e instanceof SetupError && (e.code === "requirement_changed" || e.code === "requirement_blocked")) {
         setErr(t("synthesisSetup.changed"));
@@ -394,6 +395,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
     setErr(null);
     try {
       await api.selectModel(id);
+      refreshEngines();
       await loadCap();
     } catch (e) {
       setupErr(e);
@@ -588,7 +590,8 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
           </label>
         )}
         {status.active && status.active.status !== "completed" && (
-          <DownloadProgress job={status.active} onPause={pause} onResume={startDownload} onResumeRequirement={startDownload} />
+          <DownloadProgress job={status.active} onPause={pause} onResume={startDownload}
+            onResumeRequirement={() => startDownload({ resume: status.active!.id })} />
         )}
       </div>
       {err && (

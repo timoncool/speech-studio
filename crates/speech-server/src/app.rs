@@ -58,7 +58,21 @@ pub(crate) use files::{file_revealer, open_folder, reveal_in_explorer, serve_fil
 #[cfg(test)]
 pub(crate) use files::REVEAL_SPAWN;
 pub(crate) use jobs_api::enqueue_error;
-pub use router::build_router;
+pub fn build_router(state: AppState) -> axum::Router {
+    let roots = std::sync::Arc::new((state.repo_root.clone(), state.models_root.clone()));
+    router::build_router(state).layer(axum::middleware::from_fn(
+        move |request: axum::extract::Request, next: axum::middleware::Next| {
+            let roots = roots.clone();
+            async move {
+                if request.method() != axum::http::Method::POST {
+                    return next.run(request).await;
+                }
+                let design = (request.uri().path() == "/voices/design").then_some(roots);
+                submission_scope(design, next.run(request)).await
+            }
+        },
+    ))
+}
 pub use runtime::{apply_gpu_choice, augment_path_for_tools, ensure_library_path, init_proxy_route, prepare_service, set_ort_dylib_env};
 pub(crate) use runtime::{models_root, ort_session, point_ort};
 pub use state::AppState;
@@ -73,7 +87,42 @@ pub(crate) use http::{joined, refuse};
 
 #[cfg(test)]
 pub(crate) use context::RequestContext;
-pub(crate) use context::{carry, carry_job, current_actor};
+pub(crate) use context::{carry, current_actor};
+
+type SubmissionRoots = std::sync::Arc<(std::path::PathBuf, std::path::PathBuf)>;
+type SubmittedPlans = Result<Vec<SynthesisPlan>, String>;
+
+tokio::task_local! {
+    static SUBMISSION: (Option<SubmissionRoots>, std::cell::RefCell<Option<Vec<SynthesisPlan>>>);
+    static JOB_PLANS: std::cell::RefCell<Option<SubmittedPlans>>;
+}
+
+pub(crate) async fn submission_scope<T>(design: Option<SubmissionRoots>, work: impl std::future::Future<Output = T>) -> T {
+    SUBMISSION.scope((design, Default::default()), work).await
+}
+
+pub(crate) fn remember_submission(plans: Vec<SynthesisPlan>) {
+    let _ = SUBMISSION.try_with(|(_, slot)| slot.replace(Some(plans)));
+}
+
+pub(crate) fn take_submission() -> Option<SubmittedPlans> {
+    JOB_PLANS.try_with(|slot| slot.take()).ok().flatten()
+}
+
+pub(crate) fn carry_job<A, R>(work: impl FnOnce(A) -> R + Send + 'static) -> impl FnOnce(A) -> R + Send + 'static {
+    // Capture only when the handler actually submits a job, after request validation.
+    // Each closure owns its snapshot, even for identical concurrent requests.
+    let plans = SUBMISSION.try_with(|(design, speech)| {
+        if let Some(roots) = design {
+            let quant = crate::engines::models::qwen_quant(&roots.1);
+            Some(SynthesisPlan::targets(&roots.0, &roots.1, &[format!("qwen-design:{quant}")]))
+        } else {
+            speech.take().map(Ok)
+        }
+    }).ok().flatten();
+    let job = context::carry_job(work);
+    move |argument| JOB_PLANS.sync_scope(std::cell::RefCell::new(plans), || job(argument))
+}
 
 pub(crate) use events::publish;
 #[cfg(test)]
@@ -97,7 +146,7 @@ pub(crate) use timings::{arrived, note, recent_timings, since_arrival};
 
 #[cfg(test)]
 pub(crate) use engine_setup::{remove_components, setup_status};
-pub(crate) use engine_setup::{check_requirements, ensure_requirements, Readiness, SynthesisPlan};
+pub(crate) use engine_setup::{check_requirements, Readiness, SynthesisPlan};
 pub(crate) use engine_setup::{ensure_components, ensure_job_components, ensure_llm_components};
 
 pub(crate) use listening::{paths as listening_paths, watch_dependencies};

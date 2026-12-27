@@ -69,6 +69,7 @@ pub(super) async fn setup_status(State(st): State<AppState>) -> Response {
 pub(super) enum DownloadRequest {
     Components(Vec<String>),
     Mode(String),
+    Resume(String),
 }
 
 impl<'de> serde::Deserialize<'de> for DownloadRequest {
@@ -89,6 +90,7 @@ impl<'de> serde::Deserialize<'de> for DownloadRequest {
                     match field.as_str() {
                         "ids" => target = Some(DownloadRequest::Components(map.next_value()?)),
                         "requirement" => target = Some(DownloadRequest::Mode(map.next_value()?)),
+                        "resume" => target = Some(DownloadRequest::Resume(map.next_value()?)),
                         _ => {
                             invalid = true;
                             map.next_value::<serde::de::IgnoredAny>()?;
@@ -107,7 +109,7 @@ impl<'de> serde::Deserialize<'de> for DownloadRequest {
     }
 }
 
-/// POST /setup/download {ids:[...]} | {requirement} — запустить фоновую закачку (мимо GPU-очереди): {download}. Идущая
+/// POST /setup/download {ids:[...]} | {requirement} | {resume: jobId} — запустить фоновую закачку (мимо GPU-очереди): {download}. Идущая
 /// закачка — 409 busy, нехватка места — 507 disk_space. Прогресс — в GET /setup/status (active).
 pub(super) async fn setup_download(
     State(st): State<AppState>, body: Result<Json<DownloadRequest>, axum::extract::rejection::JsonRejection>,
@@ -119,6 +121,7 @@ pub(super) async fn setup_download(
     match tokio::task::spawn_blocking(move || match request {
         DownloadRequest::Components(ids) if !ids.is_empty() && ids.iter().all(|id| !id.trim().is_empty()) => dl.start(ids),
         DownloadRequest::Mode(requirement) if !requirement.trim().is_empty() => dl.start_requirement(requirement),
+        DownloadRequest::Resume(id) if !id.trim().is_empty() => dl.resume_requirement(id),
         _ => Err(setup::DlError::new("no_ids", t!("setup-no-ids"))),
     }).await {
         Ok(Ok(job)) => Json(json!({ "download": job })).into_response(),

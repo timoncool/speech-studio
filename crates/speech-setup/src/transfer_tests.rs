@@ -628,13 +628,26 @@ fn archived_residents_track_members_in_their_actual_roots() {
         let pin = spec(archive, b"pin", Extract::Flat);
         let target = roots.target(rel);
         write(&target, b"abc");
+        #[cfg(unix)]
+        if rel.starts_with("tools/") {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+        }
         write(&roots.record(&pin), json!({
             "archive":archive, "url":pin.url, "sha256":pin.sha256, "files":[{"path":rel,"size":3}],
             "digests":{(rel):spec(rel, b"abc", Extract::None).sha256}
         }).to_string().as_bytes());
-        let c = component(id, vec![pin], &[]);
+        let c = component(id, vec![pin.clone()], &[]);
         let plan = TransferPlan::addressed(&data, &models, vec![c.clone()], &[(id, archive)]).unwrap();
         assert!(status_at(&data, &models, &c).installed);
+        let record = fs::read(roots.record(&pin)).unwrap();
+        let mut old: Value = serde_json::from_slice(&record).unwrap();
+        old.as_object_mut().unwrap().remove("digests");
+        write(&roots.record(&pin), old.to_string().as_bytes());
+        assert_eq!(status_at(&data, &models, &c).missing, [archive]);
+        assert!(!plan.intact(&|| false).unwrap());
+        write(&roots.record(&pin), &record);
+        assert!(plan.intact(&|| false).unwrap());
         let before = plan.identities(archive).unwrap();
         assert_eq!(before, plan.identities(archive).unwrap());
         let replacement = target.with_extension("new");
@@ -644,6 +657,11 @@ fn archived_residents_track_members_in_their_actual_roots() {
         assert_ne!(before, plan.identities(archive).unwrap());
         assert_eq!(status_at(&data, &models, &c).missing, [archive]);
         write(&target, b"abc");
+        #[cfg(unix)]
+        if rel.starts_with("tools/") {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+        }
         assert!(status_at(&data, &models, &c).installed);
     }
 }
@@ -670,13 +688,17 @@ fn a_verified_program_without_a_receipt_needs_no_download_budget_and_keeps_host_
     let tmp = tempfile::tempdir().unwrap();
     let roots = Roots::new(&tmp.path().join("data"), &tmp.path().join("external"));
     let f = spec("models/test/device.dll", b"abc", Extract::None);
-    let c = component("device-test", vec![f.clone()], &[]);
-    let plan = TransferPlan::addressed(&roots.data, &roots.models, vec![c], &[("device-test", f.dest_rel)]).unwrap();
+    let c = component("qwen3-tts-vulkan", vec![f.clone()], &[]);
+    let plan = TransferPlan::addressed(&roots.data, &roots.models, vec![c.clone()], &[(c.id, f.dest_rel)]).unwrap();
     write(&roots.target(f.dest_rel), b"xyz");
     assert!(!plan.intact(&|| false).unwrap());
     write(&roots.target(f.dest_rel), b"abc");
     assert!(plan.intact(&|| false).unwrap());
     assert!(!roots.record(&f).exists());
+    assert!(plan.status(&c).installed);
+    write(&roots.record(&f), b"{");
+    assert_eq!(plan.status(&c).missing, [f.dest_rel]);
+    assert!(!plan.intact(&|| false).unwrap());
     write(&roots.record(&f), br#"{"sha256":"other","url":"","files":[]}"#);
     assert!(!plan.intact(&|| false).unwrap());
     fs::remove_file(roots.record(&f)).unwrap();
@@ -826,6 +848,58 @@ fn storage_guard_serializes_writers_and_releases_on_unwind_or_error() {
         assert_eq!(fs::read_dir(dir.join(".speech-txn")).unwrap().count(), 1);
     }
     recover_installation(data, &next).unwrap();
+}
+
+#[test]
+fn cached_integrity_is_bound_to_the_pin_and_honors_cancellation() {
+    let temp = tempfile::tempdir().unwrap();
+    let roots = Roots::new(temp.path(), &temp.path().join("models"));
+    let file = spec("models/test/codec", b"abc", Extract::None);
+    write(&roots.target(file.dest_rel), b"abc");
+    assert!(matches_digest(&roots, file.dest_rel, file.sha256, &|| false).unwrap());
+    assert!(matches_digest(&roots, file.dest_rel, file.sha256, &|| panic!("unexpected rehash")).unwrap());
+    let plan = TransferPlan::full(&roots.data, &roots.models,
+        vec![component("codec", vec![file.clone()], &[])], &["codec".into()]).unwrap();
+    assert_eq!(plan.intact(&|| true).unwrap_err().code, CANCELLED);
+    assert!(!matches_digest(&roots, file.dest_rel, "wrong", &|| false).unwrap());
+    assert!(plan.intact(&|| false).unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn losing_execute_permission_marks_the_server_archive_for_repair() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let bytes = tar(&[("audiocpp_server", b"abc", None)]);
+    let f = spec("tools/audiocpp-cpu/_server.tgz", &bytes, Extract::Flat);
+    let c = component("audiocpp-cpu", vec![f.clone()], &[]);
+    let plan = TransferPlan::full(root, &root.join("models"), vec![c.clone()], &[c.id.into()]).unwrap();
+    cached(root, &f, &bytes);
+    let repair = || fetch_plan(&plan, &|| false, &|_| {}, || Ok((None, ())), || Ok(()), |_| ()).unwrap();
+    repair();
+    let server = root.join("tools/audiocpp-cpu/audiocpp_server");
+    fs::set_permissions(server, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(plan.status(&c).missing, [f.dest_rel]);
+    assert!(!plan.intact(&|| false).unwrap());
+    repair();
+    assert!(plan.status(&c).installed);
+    assert!(plan.intact(&|| false).unwrap());
+}
+
+#[test]
+fn whole_file_parts_without_offsets_need_only_publication_space() {
+    let temp = tempfile::tempdir().unwrap();
+    let roots = Roots::new(temp.path(), &temp.path().join("external"));
+    for (kind, stage) in [(Extract::None, 3), (Extract::Flat, 6)] {
+        let f = spec("models/test/archive.zip", b"abc", kind);
+        let space = || installation::admission_space(&roots, &f, &mut storage::Budget::default()).unwrap();
+        write(&roots.part(&f), b"xyz");
+        assert_eq!(space(), (0, stage + 3));
+        write(&roots.part(&f), b"abc");
+        assert_eq!(space(), (3, stage));
+        assert!(!done_manifest_path(&roots.part(&f)).exists());
+    }
 }
 
 #[test]

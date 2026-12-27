@@ -148,6 +148,9 @@ pub(super) fn complete_archive(
         (addresses.is_empty() || addresses.contains(&(c.id, file.dest_rel)))
             && c.files.iter().any(|f| f.dest_rel == file.dest_rel)
     }).all(|c| {
+        if super::synthesis_component(c) && record.record.files.iter().any(|x| !record.digests.contains_key(&x.path)) {
+            return false;
+        }
         // A single bundle must supply both binaries. For split packages the
         // individual markers establish ownership; check_markers checks the pair.
         if file.extract == Extract::Pick && c.files.iter().filter(|f| f.extract == Extract::Pick).count() == 1 {
@@ -176,6 +179,21 @@ fn missing_program(files: &[Planned], members: &HashMap<String, u64>) -> Option<
     None
 }
 
+pub(super) fn direct_ready(roots: &Roots, f: &FileSpec, cancel: &dyn Fn() -> bool) -> Result<bool, DlError> {
+    let path = roots.checked(f.dest_rel)?;
+    if !regular_below(&roots.base(f.dest_rel), &path)?.is_some_and(|m| m.len() == f.size)
+        || executable_copy_needed(&path, f.dest_rel)?
+        || !super::matches_digest(roots, f.dest_rel, f.sha256, cancel)? {
+        return Ok(false);
+    }
+    if !is_program(f) { return Ok(true); }
+    match receipt(roots, f)? {
+        Some(r) => Ok(program_receipt(f, &r)),
+        None => Ok(roots.models != roots.data.join("models")
+            && regular_below(&roots.base(f.dest_rel), &roots.record(f))?.is_none()),
+    }
+}
+
 pub(super) fn intact(
     roots: &Roots, selected: &[&Component], addresses: &[(&str, &str)], cancel: &dyn Fn() -> bool,
 ) -> Result<bool, DlError> {
@@ -186,32 +204,18 @@ pub(super) fn intact(
         checkpoint(cancel)?;
         let f = p.f;
         if f.extract == Extract::None {
-            let path = roots.checked(f.dest_rel)?;
-            if !regular_below(&roots.base(f.dest_rel), &path)?.is_some_and(|m| m.len() == f.size)
-                || executable_copy_needed(&path, f.dest_rel)?
-                || digest(&path, cancel)? != f.sha256 {
+            if !direct_ready(roots, f, cancel)? {
                 return Ok(false);
-            }
-            if is_program(f) {
-                match receipt(roots, f)? {
-                    Some(r) if program_receipt(f, &r) => {}
-                    None if roots.models != roots.data.join("models")
-                        && regular_below(&roots.base(f.dest_rel), &roots.record(f))?.is_none() => {}
-                    _ => return Ok(false),
-                }
             }
             members.insert(f.dest_rel.to_owned(), f.size);
         } else {
             let Some(record) = receipt(roots, f)? else { return Ok(false) };
-            if !complete_archive(selected, addresses, f, &record) || !valid_archive(roots, f, &record, Some(cancel))? {
+            if !complete_archive(selected, addresses, f, &record) || !archive_ready(roots, f, &record, true, cancel)? {
                 return Ok(false);
             }
             for member in record.record.files {
                 let path = roots.checked(&member.path)?;
                 names.reserve(&path, false).map_err(invalid)?;
-                if executable_copy_needed(&path, &member.path)? {
-                    return Ok(false);
-                }
                 members.insert(member.path, member.size);
             }
         }
@@ -254,12 +258,21 @@ pub(super) fn check_pins(
             false
         };
         if !installed {
-            pending_file_space(roots, f, false, &mut budget)?;
+            admission_space(roots, f, &mut budget)?;
         } else if f.extract == Extract::None && executable_copy_needed(&dest, f.dest_rel)? {
             budget.add(roots, &base, f.size);
         }
     }
     budget.check(roots)
+}
+
+pub(super) fn admission_space(roots: &Roots, f: &FileSpec, budget: &mut storage::Budget) -> Result<(u64, u64), DlError> {
+    let part = roots.part(f);
+    let cache = roots.cache_base(f);
+    regular_below(&cache, &done_manifest_path(&part))?;
+    let ready = regular_below(&cache, &part)?.is_some_and(|m| m.len() == f.size)
+        && digest(&part, &|| false)? == f.sha256;
+    pending_file_space(roots, f, ready, budget)
 }
 
 /// The part survives until commit. Staging is a private copy or extraction;
@@ -331,7 +344,7 @@ pub(super) fn regular_below(root: &Path, path: &Path) -> Result<Option<fs::Metad
     }
 }
 
-fn digest(path: &Path, cancel: &dyn Fn() -> bool) -> Result<String, DlError> {
+pub(super) fn digest(path: &Path, cancel: &dyn Fn() -> bool) -> Result<String, DlError> {
     checkpoint(cancel)?;
     sha256_file(path, cancel)?.ok_or_else(cancelled)
 }
@@ -443,13 +456,17 @@ pub(super) fn removable_members(roots: &Roots, all: &[Component], f: &FileSpec) 
 
 pub(super) fn status_archive(roots: &Roots, c: &Component, f: &FileSpec, verify: bool) -> Result<bool, DlError> {
     let Some(r) = receipt(roots, f)? else { return Ok(false) };
-    if !complete_archive(&[c], &[], f, &r) || !valid_archive(roots, f, &r, None)? {
-        return Ok(false);
-    }
-    if verify && !r.digests.is_empty() {
-        for member in &r.record.files {
+    Ok(complete_archive(&[c], &[], f, &r) && archive_ready(roots, f, &r, verify, &|| false)?)
+}
+
+fn archive_ready(roots: &Roots, f: &FileSpec, r: &Receipt, verify: bool, cancel: &dyn Fn() -> bool) -> Result<bool, DlError> {
+    if !valid_archive(roots, f, r, None)? { return Ok(false); }
+    for member in &r.record.files {
+        checkpoint(cancel)?;
+        if executable_copy_needed(&roots.target(&member.path), &member.path)? { return Ok(false); }
+        if verify && !r.digests.is_empty() {
             let Some(hash) = r.digests.get(&member.path) else { return Ok(false) };
-            if !super::matches_digest(roots, &member.path, hash)? {
+            if !super::matches_digest(roots, &member.path, hash, cancel)? {
                 return Ok(false);
             }
         }

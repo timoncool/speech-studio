@@ -13,7 +13,7 @@ use crate::engines::models;
 
 pub(super) mod requirements;
 pub(super) mod repair;
-pub(crate) use repair::{check_requirements, ensure_requirements, Readiness, SynthesisPlan};
+pub(crate) use repair::{check_requirements, Readiness, SynthesisPlan};
 
 // ── Полный статус (для GET /setup/status) ────────────────────────────────────
 

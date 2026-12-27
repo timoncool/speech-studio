@@ -46,6 +46,13 @@ impl Plan {
         same_target(self, other) && self.verified == other.verified
     }
 
+    pub(crate) fn verified_server(&self, generation: &speech_setup::FileIdentity) -> bool {
+        match &self.external_identity {
+            Some(expected) => expected == generation,
+            None => self.verified.iter().any(|(path, id)| path.starts_with("tools/") && id == generation),
+        }
+    }
+
     pub(crate) fn native_library(&self) -> Option<&speech_setup::FileIdentity> {
         self.verified.iter().find(|(path, _)| Path::new(path).ends_with(crate::engines::qwen_tts::LIBRARY))
             .map(|(_, identity)| identity)
@@ -59,7 +66,7 @@ impl Plan {
 
     pub(crate) fn ensure_matching(data: &Path, models: &Path, keys: &[String], expected: &[Self],
         progress: &ProgressCb) -> Result<Vec<Self>, String> {
-        ensure_selected(data, models, keys, Some(expected), progress)
+        ensure_selected(data, models, keys, expected, progress)
     }
 
     pub(crate) fn preview(data: &Path, models: &Path, key: String) -> Result<Self, String> {
@@ -107,6 +114,21 @@ fn changed() -> DlError {
 }
 
 impl Prepared {
+    pub(in crate::app) fn resume_target(&self) -> Option<String> {
+        let mode = self.modes.first()?;
+        let pins: Vec<_> = mode.parts.iter().map(|p| {
+            (p.component_id, p.dest_rel, p.bytes, p.pin.map(|(sha, extract)| (sha, format!("{extract:?}"))))
+        }).collect();
+        // Never publish the override path or include transient missing/installed state.
+        let target = json!([
+            mode.key, mode.backend, pins,
+            mode.external_server.as_ref().map(|p| p.as_os_str().as_encoded_bytes()),
+            mode.external_identity,
+            mode.key.starts_with("qwen-").then(|| self.before.get("qwen_tts_quant")),
+        ]);
+        Some(blake3::hash(target.to_string().as_bytes()).to_hex().to_string())
+    }
+
     pub(in crate::app) fn full(data: &Path, models: &Path, ids: &[String], activate: bool) -> Result<Self, DlError> {
         Self::from_components(data, models, manifest(), ids, activate)
     }
@@ -291,7 +313,12 @@ pub(super) fn ready_plans(data: &Path, models: &Path, keys: &[String], all: Vec<
 pub(crate) fn check_requirements(
     data: &Path, models: &Path, keys: &[String], readiness: Readiness<'_>,
 ) -> Result<(), (&'static str, String)> {
-    if keys.is_empty() { return Ok(()); }
+    if keys.is_empty() {
+        if matches!(readiness, Readiness::Repairable) {
+            crate::app::remember_submission(Vec::new());
+        }
+        return Ok(());
+    }
     if matches!(readiness, Readiness::Ready) {
         return ready_plans(data, models, keys, manifest()).map(|_| ());
     }
@@ -305,7 +332,12 @@ pub(crate) fn check_requirements(
             plan.check_files(data, models).map_err(|e| ("model_missing", e.detail))?;
         }
     }
-    check_plans(&plans, readiness)
+    let submitting = matches!(readiness, Readiness::Repairable);
+    check_plans(&plans, readiness)?;
+    if submitting {
+        crate::app::remember_submission(plans);
+    }
+    Ok(())
 }
 
 pub(super) fn check_plans(plans: &[Plan], readiness: Readiness<'_>) -> Result<(), (&'static str, String)> {
@@ -326,21 +358,15 @@ pub(super) fn check_plans(plans: &[Plan], readiness: Readiness<'_>) -> Result<()
     Ok(())
 }
 
-pub(crate) fn ensure_requirements(data: &Path, models: &Path, keys: &[String], progress: &ProgressCb) -> Result<Vec<Plan>, String> {
-    ensure_selected(data, models, keys, None, progress)
-}
-
-fn ensure_selected(data: &Path, models: &Path, keys: &[String], expected: Option<&[Plan]>,
+fn ensure_selected(data: &Path, models: &Path, keys: &[String], expected: &[Plan],
     progress: &ProgressCb) -> Result<Vec<Plan>, String> {
     jobs::check_cancelled()?;
     if keys.is_empty() { return Ok(Vec::new()); }
     let _permit = crate::model_storage::writer(data).map_err(|e| e.detail)?;
     let prepared = Prepared::requirements(data, models, keys).map_err(|e| e.detail)?;
     check_selection(models, keys)?;
-    if let Some(submitted) = expected {
-        if prepared.modes.iter().any(|plan| !submitted.iter().any(|old| same_target(old, plan))) {
-            return Err(changed().detail);
-        }
+    if prepared.modes.iter().any(|plan| !expected.iter().any(|old| same_target(old, plan))) {
+        return Err(changed().detail);
     }
     let ctl = jobs::current();
     let cancel = || ctl.as_ref().is_some_and(|c| c.is_cancelled());

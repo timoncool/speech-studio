@@ -110,6 +110,8 @@ async fn repeated_download_fields_are_rejected_before_dispatch() {
     for body in [
         r#"{"requirement":"supertonic","requirement":"qwen-base:Q8_0"}"#,
         r#"{"ids":["langid"],"ids":["parakeet"]}"#,
+        r#"{"resume":"job","resume":"other"}"#,
+        r#"{"resume":"job","requirement":"supertonic"}"#,
     ] {
         let response = post_download(&st, body).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);

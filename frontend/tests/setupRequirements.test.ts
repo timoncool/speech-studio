@@ -16,6 +16,7 @@ const { default: ModelsSection } = await import("../src/components/setup/ModelsS
 const { default: DownloadProgress } = await import("../src/components/DownloadProgress");
 const { api, SELECTION_CHANGED, SetupError, WINDOW_ID } = await import("../src/lib/api");
 const { fmtBytes } = await import("../src/lib/format");
+const { subscribeEngines } = await import("../src/lib/engines");
 
 const leaves = [
   "base", "ru", "custom", "design", "supertonic", "ready", "repair", "activate", "missing", "size", "resume", "unknown", "changed",
@@ -77,6 +78,7 @@ const modes = (quant: "Q4_K_M" | "Q8_0", codec: boolean) => [
 ];
 let rows: Requirement[] | undefined;
 let downloading: boolean;
+let pausedRepair: boolean;
 let fitsVram: boolean;
 let freeBytes: number;
 let q8Complete: boolean;
@@ -94,6 +96,7 @@ beforeEach(async () => {
   posts.length = 0;
   selections.length = 0;
   downloading = false;
+  pausedRepair = false;
   fitsVram = true;
   freeBytes = 100000;
   q8Complete = true;
@@ -109,7 +112,8 @@ beforeEach(async () => {
     }
     if (path === "/setup/status") return response({
       requirements: rows, updates: [], gpu: { cards: [] }, freeBytes, modelsDir: "models",
-      active: downloading ? { ids: ["supertonic3"], parts: [], status: "downloading", total: 0, phase: "" } : null,
+      active: downloading ? { ids: ["supertonic3"], parts: [], status: "downloading", total: 0, phase: "" }
+        : pausedRepair ? { id: "paused-plan", ids: ["wide"], requirement: base, parts: [], status: "paused", total: 0, phase: "" } : null,
       components: ["qwen3-tts", "qwen3-tts-q8_0", "qwen3-tts-design", "qwen3-tts-design-q8_0", "supertonic3"].map(id =>
         ({ id, fitsVram, name: id, installed: id !== "qwen3-tts-q8_0" || q8Complete, delivery: "download",
           size: 50000, bytesOnDisk: 50000, missing: [], spaceNeeded: 0 })),
@@ -199,6 +203,8 @@ it("can explicitly select repaired Q8 Base without a CustomVoice download", asyn
   expect(mode("qwen-custom:Q8_0").textContent).toContain("voice weights");
   let release!: () => void;
   selectionDelay = new Promise<void>(resolve => { release = resolve; });
+  const enginesChanged = vi.fn();
+  const unsubscribe = subscribeEngines(enginesChanged);
   await click(mode(base).querySelector<HTMLButtonElement>("[data-activate]")!);
   const picker = container.querySelector<HTMLSelectElement>('[data-model="qwen3-tts-q8_0"] select')!;
   expect(picker.disabled).toBe(true);
@@ -208,6 +214,8 @@ it("can explicitly select repaired Q8 Base without a CustomVoice download", asyn
     release();
   });
   expect(picker.disabled).toBe(false);
+  unsubscribe();
+  expect(enginesChanged).toHaveBeenCalled();
   expect(selections).toEqual([{ id: "qwen3-tts-q8_0" }]);
   expect(posts.map(post => JSON.parse(String(post.body)))).toEqual([{ requirement: base }]);
   await act(async () => root.render(null));
@@ -338,6 +346,15 @@ it("shows setup errors without treating a response as installation", async () =>
   await click(confirm());
   expect(container.textContent).toContain("fixture volume");
   expect(mode("qwen-base:Q4_K_M").textContent).toContain("shared codec");
+});
+
+it("resumes the saved job rather than authorizing a new backend for the mode", async () => {
+  pausedRepair = true;
+  download = async () => response({ code: "requirement_changed", detail: "obsolete" }, 409);
+  await mount();
+  await click([...container.querySelectorAll("button")].find(b => b.textContent === i18n.t("downloads.resume"))!);
+  expect(posts.map(post => JSON.parse(String(post.body)))).toEqual([{ resume: "paused-plan" }]);
+  expect(container.textContent).toContain(i18n.t("synthesisSetup.changed"));
 });
 
 it("resumes only the recorded mode, or legacy IDs when there was no mode", async () => {
