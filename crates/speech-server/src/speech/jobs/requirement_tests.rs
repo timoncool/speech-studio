@@ -1,6 +1,49 @@
 use super::*;
 
 #[test]
+fn unbound_preview_checks_the_exact_server_before_reference_work() {
+    let root = tempfile::tempdir().unwrap();
+    let models = root.path().join("models");
+    let plan = crate::engines::ready_binding_fixture(root.path(), "qwen-base:Q4_K_M", "cpu");
+    let server = plan.parts.iter().find(|p| p.role == "server").unwrap();
+    let rel = server.dest_rel.unwrap();
+    let path = match crate::setup::manifest().into_iter().find(|c| c.id == server.component_id).unwrap()
+        .files.iter().find(|f| f.dest_rel == rel).unwrap().extract {
+        speech_setup::Extract::None => root.path().join(rel),
+        _ => root.path().join(format!("{rel}.json")),
+    };
+    std::fs::remove_file(path).unwrap();
+    let error = tts_host::RenderSnapshot::capture(&models, crate::engines::qwen_tts::ENGINE, None).unwrap_err();
+    assert!(error.contains("server"), "{error}");
+    assert!(!models.join(".setup-download.json").exists());
+}
+
+#[test]
+fn binding_rejects_same_length_replacements_after_preparation() {
+    use std::io::Write;
+    for role in ["codec", "talker"] {
+        let root = tempfile::tempdir().unwrap();
+        let models = root.path().join("models");
+        let plan = crate::engines::ready_binding_fixture(root.path(), "qwen-base:Q4_K_M", "cpu");
+        let part = plan.parts.iter().find(|p| p.role == role).unwrap();
+        let path = root.path().join(part.dest_rel.unwrap());
+        crate::engines::with_prepared(root.path(), &models, &plan, || {
+            let capture = || tts_host::RenderSnapshot::capture(&models, crate::engines::qwen_tts::ENGINE, None);
+            assert!(capture()?.is_some());
+            let replacement = path.with_extension("replacement");
+            let mut file = std::fs::File::create(&replacement).unwrap();
+            file.set_len(part.bytes).unwrap();
+            file.write_all(b"x").unwrap();
+            drop(file);
+            std::fs::remove_file(&path).unwrap();
+            std::fs::rename(replacement, &path).unwrap();
+            assert!(capture().is_err(), "{role}");
+            Ok(())
+        }).unwrap();
+    }
+}
+
+#[test]
 #[cfg(not(target_os = "macos"))]
 fn changing_backend_between_takes_and_before_retry_stops_binding() {
     let root = tempfile::tempdir().unwrap();

@@ -368,10 +368,16 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   // модель с выбором кванта: дропдаун вариантов + скачать выбранный. КОНТРОЛИРУЕМЫЙ — выбранное значение
   // берётся из поднятого picks / активного выбора (active.json), НЕ из внутреннего useState (иначе ре-рендер
   // секции сбрасывал бы дропдаун на дефолт). При смене — пишем picks и активируем на бэке (если установлен).
+  const qwenIds = ["qwen3-tts", "qwen3-tts-q8_0"];
+  const exceedsVram = (v: SetupComponent) => {
+    if (v.fitsVram !== false) return false;
+    if (!qwenIds.includes(v.id) || !Array.isArray(status.requirements)) return true;
+    const suffix = v.id === qwenIds[1] ? ":Q8_0" : ":Q4_K_M";
+    return !status.requirements.some(row => row?.backend === "cpu" && typeof row.key === "string" && row.key.endsWith(suffix));
+  };
   const shownVariant = (ids: string[], variants: SetupComponent[]) =>
     picks[ids[0]] ?? activeVariantId(ids, cap?.selection ?? {}) ?? variants.find(v => v.installed)?.id ??
-    variants.find(v => v.fitsVram !== false)?.id ?? variants[0]?.id ?? "";
-  const qwenIds = ["qwen3-tts", "qwen3-tts-q8_0"];
+    variants.find(v => !exceedsVram(v))?.id ?? variants[0]?.id ?? "";
   const qwenPick = shownVariant(qwenIds, qwenIds.map(get).filter(Boolean) as SetupComponent[]);
   const quant = qwenPick === "qwen3-tts-q8_0" ? "Q8_0" : "Q4_K_M";
   const requirementsProps = {
@@ -418,7 +424,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
               if (sv?.installed) api.selectModel(id).then(loadCap).catch((er) => setErr(er instanceof Error ? er.message : String(er)));
             }}
             className="shrink-0 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[11px] mono focus:border-[var(--color-accent)] focus:outline-none">
-            {variants.map((v) => <option key={v.id} value={v.id} disabled={v.fitsVram === false && !v.installed}>{quant(v)}{v.installed ? " ✓" : ""} · {fmtBytes(v.size)}{v.vram ? ` / ${fmtBytes(v.vram)} VRAM` : ""}{v.fitsVram === false ? ` · ${t("setup.noVramShort")}` : ""}</option>)}
+            {variants.map((v) => <option key={v.id} value={v.id} disabled={exceedsVram(v) && !v.installed}>{quant(v)}{v.installed ? " ✓" : ""} · {fmtBytes(v.size)}{v.vram ? ` / ${fmtBytes(v.vram)} VRAM` : ""}{exceedsVram(v) ? ` · ${t("setup.noVramShort")}` : ""}</option>)}
           </select>
           {active ? (
             <span className="mono text-[11px] text-[var(--color-accent)] w-10 text-right">{Math.round(pct ?? 0)}%</span>
@@ -426,7 +432,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
             <>
               <RemoveComponent c={c} disabled={!!prog} onDone={(s) => { adopt(s); loadCap(); }} onError={setErr} />
               {browseBtn(c.id)}
-              <button onClick={() => dl([c.id])} disabled={!!prog || (c.fitsVram === false && !c.installed)} title={c.fitsVram === false && !c.installed ? t("setup.noVram") : c.installed ? t("settings.redownload") : t("setup.downloadOne")}
+              <button onClick={() => dl([c.id])} disabled={!!prog || (exceedsVram(c) && !c.installed)} title={exceedsVram(c) && !c.installed ? t("setup.noVram") : c.installed ? t("settings.redownload") : t("setup.downloadOne")}
                 className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-md text-[12px] border border-[var(--color-border)] text-[var(--color-accent-2)] hover:border-[var(--color-accent)] disabled:opacity-40">
                 {c.installed ? <RefreshCw size={12} /> : <Download size={12} />}
               </button>

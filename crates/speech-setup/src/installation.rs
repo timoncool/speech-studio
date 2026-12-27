@@ -9,6 +9,9 @@ use transaction::Transaction;
 mod legacy_tcpp;
 
 pub(super) fn io_error(error: io::Error) -> DlError {
+    if let Some(cause) = error.get_ref().and_then(|e| e.downcast_ref::<DlError>()) {
+        return cause.clone();
+    }
     let detail = error.to_string();
     if detail.contains("recovery failed:") || detail.starts_with("committed;") {
         return DlError::new("io", detail);
@@ -228,7 +231,6 @@ pub(super) fn check_pins(
         let installed = if f.extract == Extract::None {
             regular_below(&base, &dest)?.is_some_and(|m| m.len() == f.size)
                 && digest(&dest, &|| false)? == f.sha256
-                && (!is_program(f) || receipt(roots, f)?.is_some_and(|r| program_receipt(f, &r)))
         } else if let Some(record) = receipt(roots, f)? {
             let valid = valid_archive(roots, f, &record, Some(&|| false))?
                 && complete_archive(selected, addresses, f, &record);
@@ -1021,9 +1023,13 @@ pub(super) fn execute<'a, T, G>(
                 return Err(io::Error::other("active selection changed"));
             }
         }
-        install.verify(&selected, addresses, &files, &markers).and_then(|_| verify()).map_err(|e| {
+        install.verify(&selected, addresses, &files, &markers).map_err(|e| {
             let kind = if e.code == CANCELLED { ErrorKind::Interrupted } else { ErrorKind::InvalidData };
             io::Error::new(kind, e.detail)
+        })?;
+        verify().map_err(|e| {
+            let kind = if e.code == CANCELLED { ErrorKind::Interrupted } else { ErrorKind::InvalidData };
+            io::Error::new(kind, e)
         })
     })?;
     drop(guard);

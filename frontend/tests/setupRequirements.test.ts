@@ -78,6 +78,7 @@ const modes = (quant: "Q4_K_M" | "Q8_0", codec: boolean) => [
 let rows: Requirement[] | undefined;
 let downloading: boolean;
 let fitsVram: boolean;
+let freeBytes: number;
 let q8Complete: boolean;
 let activeQuant: string;
 const selections: unknown[] = [];
@@ -93,6 +94,7 @@ beforeEach(async () => {
   selections.length = 0;
   downloading = false;
   fitsVram = true;
+  freeBytes = 100000;
   q8Complete = true;
   activeQuant = "Q4_K_M";
   rows = [...modes("Q4_K_M", false), ...modes("Q8_0", false), row("supertonic")];
@@ -104,7 +106,7 @@ beforeEach(async () => {
       return download();
     }
     if (path === "/setup/status") return response({
-      requirements: rows, updates: [], gpu: { cards: [] }, freeBytes: 100000, modelsDir: "models",
+      requirements: rows, updates: [], gpu: { cards: [] }, freeBytes, modelsDir: "models",
       active: downloading ? { ids: ["supertonic3"], parts: [], status: "downloading", total: 0, phase: "" } : null,
       components: ["qwen3-tts", "qwen3-tts-q8_0", "qwen3-tts-design", "qwen3-tts-design-q8_0", "supertonic3"].map(id =>
         ({ id, fitsVram, name: id, installed: id !== "qwen3-tts-q8_0" || q8Complete, delivery: "download",
@@ -256,6 +258,22 @@ it("does not offer repairs for a missing external server or incomplete data", as
   expect(mode("supertonic").querySelector("button")).toBeNull();
   expect(mode("qwen-base:Q4_K_M").textContent).toContain("Mode unavailable");
   expect(posts).toHaveLength(0);
+});
+
+it("allows CPU Q8 selection and leaves the actual volume budget to the server", async () => {
+  fitsVram = false;
+  q8Complete = false;
+  freeBytes = 0;
+  rows = [{ ...row(base, "talker"), backend: "cpu" }];
+  download = async () => response({ code: "disk_space", detail: "fixture volume" }, 507);
+  await mount();
+  expect(container.querySelector<HTMLOptionElement>('option[value="qwen3-tts-q8_0"]')!.disabled).toBe(false);
+  await switchQuant();
+  await ask(base);
+  await click(confirm());
+  expect(posts).toHaveLength(1);
+  expect(JSON.parse(String(posts[0].body))).toEqual({ requirement: base });
+  expect(container.textContent).toContain("fixture volume");
 });
 
 it.each(["cpu", "vulkan"] as const)("applies device memory limits to the resolved %s backend", async backend => {

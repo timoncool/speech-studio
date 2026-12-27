@@ -3,6 +3,47 @@ mod installation;
 mod transfer_plan;
 pub use transfer_plan::{fetch_plan, TransferPlan};
 
+/// Bind a verified direct pin to the same file and change generation without
+/// hashing gigabytes again while the voice host owns the selection lock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileIdentity {
+    length: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    generation: (u64, u64, i64, i64),
+    #[cfg(windows)]
+    generation: (i64, i64, [u64; 3]),
+}
+
+pub fn file_identity(data: &Path, models: &Path, rel: &str) -> std::io::Result<FileIdentity> {
+    let file = File::open(Roots::new(data, models).checked(rel)?)?;
+    let meta = file.metadata()?;
+    #[cfg(unix)]
+    let generation = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
+    };
+    #[cfg(windows)]
+    let generation = {
+        use std::os::windows::io::AsRawHandle;
+        extern "system" {
+            fn GetFileInformationByHandleEx(handle: *mut std::ffi::c_void, class: i32, data: *mut std::ffi::c_void, size: u32) -> i32;
+        }
+        // FILE_BASIC_INFO: creation, access, write, change, attributes/padding.
+        let mut basic = [0i64; 5];
+        // FILE_ID_INFO: volume serial and 128-bit file ID.
+        let mut id = [0u64; 3];
+        unsafe {
+            if GetFileInformationByHandleEx(file.as_raw_handle(), 0, basic.as_mut_ptr().cast(), 40) == 0
+                || GetFileInformationByHandleEx(file.as_raw_handle(), 18, id.as_mut_ptr().cast(), 24) == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        (basic[0], basic[3], id)
+    };
+    Ok(FileIdentity { length: meta.len(), modified: meta.modified()?, generation })
+}
+
 pub fn status_at(data: &Path, models: &Path, c: &Component) -> ComponentStatus {
     let system = if FOUND_IN_SYSTEM_DIR.contains(&c.id) { system_dir() } else { None };
     let roots = Roots::new(data, models);
@@ -56,10 +97,17 @@ pub fn archive_marker_owner(c: &Component, marker: &Marker) -> Option<&'static s
     if candidates.clone().count() == 1 {
         return candidates.into_iter().next().map(|f| f.dest_rel);
     }
-    let name = path.file_name()?.to_str()?.trim_start_matches("lib");
-    let mut owners = candidates.filter(|f| {
-        let stem = leaf_of(f.dest_rel).trim_start_matches('_').split('.').next().unwrap_or("");
-        !stem.is_empty() && name.starts_with(stem)
+    let name = path.file_name()?.to_str()?;
+    let mut owners = candidates.filter(|f| match Path::new(f.dest_rel).file_stem().and_then(|s| s.to_str()) {
+        Some("_ffmpeg") if f.extract == Extract::Pick => name == FFMPEG_PICK[0],
+        Some("_ffprobe") if f.extract == Extract::Pick => name == FFMPEG_PICK[1],
+        Some("_cublas") => matches!(name,
+            "cublas64.dll" | "cublasLt64.dll" | "cublas64_12.dll" | "cublasLt64_12.dll" | "cublas64_13.dll" | "cublasLt64_13.dll"
+            | "libcublas.so.12" | "libcublasLt.so.12" | "libcublas.so.13" | "libcublasLt.so.13"),
+        Some("_cudart") => matches!(name, "cudart64.dll" | "cudart64_12.dll" | "cudart64_13.dll" | "libcudart.so.12" | "libcudart.so.13"),
+        Some("_cufft") => matches!(name, "cufft64_11.dll" | "cufft64_12.dll" | "libcufft.so.11" | "libcufft.so.12"),
+        Some("_curand") => name == "libcurand.so.10",
+        _ => false,
     });
     let owner = owners.next()?;
     owners.next().is_none().then_some(owner.dest_rel)
@@ -734,6 +782,8 @@ impl DlError {
         }
     }
 }
+
+impl std::error::Error for DlError {}
 
 impl std::fmt::Display for DlError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

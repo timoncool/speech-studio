@@ -37,6 +37,27 @@ fn modes(data: &Path, models: &Path, all: &[Component], keys: &[String]) -> Resu
     }).collect()
 }
 
+impl Plan {
+    pub(crate) fn capture_files(&mut self, data: &Path, models: &Path) -> Result<(), DlError> {
+        self.verified.clear();
+        for part in &self.parts {
+            if let (Some(path), Some((_, setup::Extract::None))) = (part.dest_rel, part.pin) {
+                self.verified.push((path, setup::file_identity(data, models, path)?));
+            }
+        }
+        Ok(())
+    }
+
+    fn check_files(&self, data: &Path, models: &Path) -> Result<(), DlError> {
+        for (path, identity) in &self.verified {
+            if setup::file_identity(data, models, path)? != *identity {
+                return Err(changed());
+            }
+        }
+        Ok(())
+    }
+}
+
 fn changed() -> DlError {
     DlError::new("requirement_changed", "Synthesis selection changed".to_string())
 }
@@ -124,14 +145,31 @@ impl Prepared {
         Ok(())
     }
 
-    pub(super) fn ensure_modes(&self, cancel: &dyn Fn() -> bool, progress: &ProgressCb) -> Result<(), DlError> {
-        if self.modes.iter().all(|p| p.state == State::Ready) && self.transfer.intact(cancel)? {
-            let _guard = models::selection_writes();
-            self.selection()?;
-            return self.verify();
+    pub(super) fn ensure_modes(&self, cancel: &dyn Fn() -> bool, progress: &ProgressCb) -> Result<Vec<Plan>, DlError> {
+        let mut verified = self.modes.clone();
+        let intact = |plans: &mut [Plan]| -> Result<bool, DlError> {
+            for plan in plans.iter_mut() {
+                plan.capture_files(&self.data, &self.models)?;
+            }
+            if !self.transfer.intact(cancel)? {
+                return Ok(false);
+            }
+            for plan in plans {
+                plan.check_files(&self.data, &self.models)?;
+            }
+            Ok(true)
+        };
+        if !verified.iter().all(|p| p.state == State::Ready) || !intact(&mut verified)? {
+            progress(json!({ "stage": "download", "msg": t!("setup-fetching-missing") }));
+            self.run(cancel, progress)?;
+            if !intact(&mut verified)? {
+                return Err(changed());
+            }
         }
-        progress(json!({ "stage": "download", "msg": t!("setup-fetching-missing") }));
-        self.run(cancel, progress).map(|_| ())
+        let _guard = models::selection_writes();
+        self.selection()?;
+        self.verify()?;
+        Ok(verified)
     }
 
     pub(in crate::app) fn run(&self, cancel: &dyn Fn() -> bool, progress: &ProgressCb) -> Result<Value, DlError> {
@@ -187,6 +225,11 @@ pub(crate) fn check_requirements(
         let code = if e.detail.ends_with("backend_unavailable") { "no_device" } else { "model_missing" };
         (code, e.detail)
     })?;
+    if let Readiness::Prepared(expected) = &readiness {
+        for plan in expected.iter().filter(|p| keys.contains(&p.key)) {
+            plan.check_files(data, models).map_err(|e| ("model_missing", e.detail))?;
+        }
+    }
     check_plans(&plans, readiness)
 }
 
@@ -216,9 +259,9 @@ pub(crate) fn ensure_requirements(data: &Path, models: &Path, keys: &[String], p
     check_selection(models, keys)?;
     let ctl = jobs::current();
     let cancel = || ctl.as_ref().is_some_and(|c| c.is_cancelled());
-    prepared.ensure_modes(&cancel, progress).map_err(|e| {
+    let verified = prepared.ensure_modes(&cancel, progress).map_err(|e| {
         if e.code == setup::CANCELLED { jobs::CANCELLED.to_owned() } else { e.detail }
     })?;
     jobs::check_cancelled()?;
-    Ok(prepared.modes)
+    Ok(verified)
 }

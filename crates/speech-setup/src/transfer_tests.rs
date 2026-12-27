@@ -594,6 +594,44 @@ fn addressed_archive_requires_its_marker_and_never_owns_selection() {
 }
 
 #[test]
+fn a_marker_prefix_does_not_identify_an_archive() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let first = tar(&[("other.dll", b"abc", None)]);
+    let second = tar(&[("foobar.dll", b"xyz", None)]);
+    let a = spec("models/test/_foo.tgz", &first, Extract::Flat);
+    let b = spec("models/test/_engine.tgz", &second, Extract::Flat);
+    let c = component("shared-dir", vec![a.clone(), b.clone()], &[Marker { rel: "models/test/foobar.dll", expect: 3 }]);
+    let plan = TransferPlan::addressed(root, &root.join("models"), vec![c.clone()],
+        &[(c.id, a.dest_rel), (c.id, b.dest_rel)]).unwrap();
+    cached(root, &a, &first);
+    cached(root, &b, &second);
+    installation::fetch(root, &[c], plan.ids(), &|| false, &|_| {}, no_neighbor, |_| ()).unwrap();
+    assert!(plan.intact(&|| false).unwrap());
+}
+
+#[test]
+fn a_verified_program_without_a_receipt_needs_no_download_budget_and_keeps_host_errors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let roots = Roots::new(&tmp.path().join("data"), &tmp.path().join("external"));
+    let f = spec("models/test/device.dll", b"abc", Extract::None);
+    let c = component("device-test", vec![f.clone()], &[]);
+    let plan = TransferPlan::addressed(&roots.data, &roots.models, vec![c], &[("device-test", f.dest_rel)]).unwrap();
+    write(&roots.target(f.dest_rel), b"abc");
+    fs::create_dir(roots.part(&f)).unwrap();
+    plan.check_space().unwrap();
+    fs::remove_dir(roots.part(&f)).unwrap();
+    for code in ["requirement_blocked", "requirement_changed"] {
+        let err = fetch_plan(&plan, &|| false, &|_| {}, || Ok((None, ())),
+            || Err(DlError::new(code, "host refused")), |_| ()).unwrap_err();
+        assert_eq!((err.code, err.detail.as_str()), (code, "host refused"));
+        assert!(!roots.record(&f).exists());
+    }
+    fetch_plan(&plan, &|| false, &|_| {}, || Ok((None, ())), || Ok(()), |_| ()).unwrap();
+    assert!(roots.record(&f).exists());
+}
+
+#[test]
 fn truncated_cuda_receipt_repairs_only_the_owning_wheel() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

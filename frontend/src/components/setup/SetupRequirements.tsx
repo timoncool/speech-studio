@@ -34,14 +34,13 @@ export default function SetupRequirements({ status, quant, disabled, start, acti
       const action = partial ? t("synthesisSetup.repair") : t("setup.downloadOne");
       const size = fmtBytes(row.downloadBytes);
       const message = t("synthesisSetup.size", { size });
-      const noSpace = status.freeBytes !== null && row.downloadBytes > status.freeBytes;
       const noVram = row.backend !== "cpu" && missing.some(p =>
         status.components.some(c => c.id === p.componentId && c.fitsVram === false));
       return <div key={key} data-requirement={key} className="flex items-center gap-2 py-1 text-[11px]">
         <div className="flex-1">{name}
           {row.state === "missing" && <div className="text-[var(--color-muted)]">
             {t("synthesisSetup.missing", { parts })} · {size} <Hint text={message} />
-            {noSpace && t("downloads.errDiskSpace")}{noVram && t("setup.noVram")}
+            {noVram && t("setup.noVram")}
           </div>}
         </div>
         {row.state === "ready" ? <>
@@ -52,12 +51,12 @@ export default function SetupRequirements({ status, quant, disabled, start, acti
             {t("synthesisSetup.activate")} {quant}
           </button>}
         </> :
-          <button type="button" data-repair={key} disabled={disabled || noSpace || noVram} aria-label={action + " · " + name}
+          <button type="button" data-repair={key} disabled={disabled || noVram} aria-label={action + " · " + name}
             className="inline-flex items-center gap-1 text-[var(--color-accent-2)] disabled:opacity-40" onClick={() => setAsking(key)}>
             {partial ? <RefreshCw size={12} /> : <Download size={12} />}{action}
           </button>}
         {asking === key && row.state === "missing" && <ConfirmDialog title={t("settings.dlTitle", { name })}
-          message={message} confirmLabel={action} disabled={disabled || noSpace || noVram}
+          message={message} confirmLabel={action} disabled={disabled || noVram}
           onCancel={() => setAsking(null)} onConfirm={() => { setAsking(null); return start(key); }} />}
       </div>;
     })}

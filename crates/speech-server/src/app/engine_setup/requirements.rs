@@ -29,6 +29,8 @@ pub struct Plan {
     pub state: State,
     pub reason: Option<&'static str>,
     pub parts: Vec<Part>,
+    #[serde(skip)]
+    pub(super) verified: Vec<(&'static str, speech_setup::FileIdentity)>,
     pub download_bytes: u64,
     #[serde(skip)]
     pub(super) external_server: Option<std::path::PathBuf>,
@@ -166,6 +168,7 @@ fn plans_for(snapshot: Snapshot<'_>, device: Result<(Build, &'static str), Strin
             key, backend, state: State::Ready, reason: None, parts: Vec::new(), download_bytes: 0,
             build: device.as_ref().ok().map(|(build, _)| *build),
             external_server: None,
+            verified: Vec::new(),
         };
         let Ok((build, server)) = device else {
             plan.block("backend_unavailable");
