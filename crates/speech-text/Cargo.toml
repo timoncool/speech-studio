@@ -16,6 +16,8 @@ regex = "1"
 # Совместимость REX: (?i)(.)\1 не заменяет KK, а (b?)+ на bb возвращает в $1 обе буквы.
 fancy-regex = "=0.20.2"
 fst = "0.4"
+# ruaccent::tokenizer_parity: после NFC «Те\u{308}мный» должен сохранить исходный диапазон байтов 0..14.
+# В tokenizers 1.0.1 у Encoding нет get_offsets(), а feature regex включает fancy-regex вместо onig.
 tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
 flate2 = "1"
 tempfile = "3"
