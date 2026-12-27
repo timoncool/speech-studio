@@ -23,15 +23,18 @@ fn is_digest(s: &str) -> bool {
 }
 
 fn opaque(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    (1..=128).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
 impl Provenance {
     fn check(&self) -> Result<()> {
-        ensure!(!self.profile.voxr_revision.is_empty() && is_digest(&self.profile.train_gguf_sha256)
+        ensure!(opaque(&self.profile.voxr_revision) && is_digest(&self.profile.train_gguf_sha256)
+            && is_digest(&self.profile.voxr_archive_sha256)
+            && !self.profile.voxr_version.trim().is_empty() && self.profile.voxr_version.len() <= 128
             && is_digest(&self.dataset_sha256), "invalid profile or dataset fingerprint");
         ensure!([&self.run_id, &self.dataset_id, &self.profile.profile_id].iter().all(|s| opaque(s))
-            && !self.device_id.is_empty(), "invalid provenance");
+            && (1..=128).contains(&self.device_id.len())
+            && self.warm_start_adapter_id.as_deref().is_none_or(opaque), "invalid provenance");
         ensure!(self.epochs > 0 && self.epochs as usize == self.epoch_sha256.len()
             && is_digest(&self.primary_sha256)
             && self.epoch_sha256.iter().all(|s| is_digest(s)), "invalid artifact digests");
@@ -181,8 +184,14 @@ fn tensor_digest(bytes: &[u8]) -> Result<[u8; 32]> {
 }
 
 pub(crate) struct Attempt {
+    // On Windows release directory locks before TempDir cleanup. Linux cleanup
+    // itself needs the parent descriptor, so it must run first.
+    #[cfg(windows)]
     _guards: Vec<File>,
     dir: TempDir,
+    #[cfg(not(windows))]
+    _guards: Vec<File>,
+    owner: PathBuf,
     runner: PathBuf,
     out: PathBuf,
 }
@@ -199,14 +208,48 @@ impl Attempt {
 
 pub(crate) struct Library {
     root: PathBuf,
+    publication_key: [u8; 32],
+}
+
+struct Directories {
+    adapters: PathBuf,
+    ledger: PathBuf,
+    guards: Vec<File>,
+}
+
+// Each next lookup starts at the opened directory, never its replaceable Unix name.
+fn pin_dir(path: &Path, guards: &mut Vec<File>) -> Result<PathBuf> {
+    let file = guard(path, true)?;
+    #[cfg(target_os = "linux")]
+    let pinned = {
+        use std::os::fd::AsRawFd;
+        PathBuf::from(format!("/proc/{}/fd/{}", std::process::id(), file.as_raw_fd()))
+    };
+    #[cfg(windows)]
+    let pinned = path.to_owned();
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let pinned: PathBuf = anyhow::bail!("unsupported adapter storage platform");
+    guards.push(file);
+    Ok(pinned)
 }
 
 impl Library {
-    pub(crate) fn new(data_root: &Path) -> Self {
-        Self { root: data_root.to_owned() }
+    /// The trusted runner supplies its persistent private key independently of the
+    /// adapter tree. Never derive it from, or store it in, a publication receipt.
+    pub(crate) fn new(data_root: &Path, publication_key: [u8; 32]) -> Self {
+        Self { root: data_root.to_owned(), publication_key }
     }
 
-    fn directory(&self, create: bool) -> Result<Option<(PathBuf, Vec<File>)>> {
+    pub(super) fn receipt_tag(&self, body: &[u8]) -> blake3::Hash {
+        let mut mac = blake3::Hasher::new_keyed(&self.publication_key);
+        mac.update(b"speech/voxcpm2/publication/v1\0");
+        mac.update(self.root.as_os_str().as_encoded_bytes());
+        mac.update(&[0]);
+        mac.update(body);
+        mac.finalize()
+    }
+
+    fn directory(&self, create: bool) -> Result<Option<Directories>> {
         ensure!(self.root.is_absolute(), "absolute data root required");
         let mut path = PathBuf::new();
         let mut guards = Vec::new();
@@ -216,34 +259,37 @@ impl Library {
                 Component::Prefix(_) | Component::RootDir => {}
                 Component::Normal(name) => {
                     ensure!(!name.to_string_lossy().contains(':'), "invalid data root");
-                    guards.push(guard(&path, true)?);
+                    path = pin_dir(&path, &mut guards)?;
                 }
                 _ => anyhow::bail!("invalid data root"),
             }
         }
-        let training = path.join("training");
-        let model = training.join("voxcpm2");
-        let adapters = model.join("adapters");
-        let ledger = model.join("publications");
-        for path in [&training, &model, &adapters, &ledger] {
+        let mut child = |parent: &Path, name: &str| -> Result<Option<PathBuf>> {
+            let path = parent.join(name);
             if create {
-                if let Err(error) = fs::create_dir(path) {
+                if let Err(error) = fs::create_dir(&path) {
                     ensure!(error.kind() == std::io::ErrorKind::AlreadyExists, "{error}");
                 }
-            } else if !path.try_exists()? {
+            } else if matches!(fs::symlink_metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
                 return Ok(None);
             }
-            guards.push(guard(path, true)?);
-        }
-        Ok(Some((adapters, guards)))
+            pin_dir(&path, &mut guards).map(Some)
+        };
+        let Some(training) = child(&path, "training")? else { return Ok(None) };
+        let Some(model) = child(&training, "voxcpm2")? else { return Ok(None) };
+        let Some(adapters) = child(&model, "adapters")? else { return Ok(None) };
+        let Some(ledger) = child(&model, "publications")? else { return Ok(None) };
+        Ok(Some(Directories { adapters, ledger, guards }))
     }
 
     pub(crate) fn begin(&self) -> Result<Attempt> {
-        let (root, mut guards) = self.directory(true)?.context("missing adapter directory")?;
-        let dir = tempfile::Builder::new().prefix(".attempt-").tempdir_in(root)?;
-        guards.push(guard(dir.path(), true)?);
-        let runner = dir.path().join("output");
-        Ok(Attempt { out: runner.join("adapter.safetensors"), runner, dir, _guards: guards })
+        let mut dirs = self.directory(true)?.context("missing adapter directory")?;
+        let dir = tempfile::Builder::new().prefix(".attempt-").tempdir_in(&dirs.adapters)?;
+        let runner = pin_dir(dir.path(), &mut dirs.guards)?.join("output");
+        Ok(Attempt {
+            out: runner.join("adapter.safetensors"), runner, dir,
+            owner: self.root.clone(), _guards: dirs.guards,
+        })
     }
 
     pub(crate) fn register(
@@ -255,11 +301,17 @@ impl Library {
     ) -> Result<Vec<Adapter>> {
         record.check()?;
         ensure!(record.profile.voxr_revision == VOXR && record.profile == *current.profile, "profile changed");
-        let (root, _guards) = self.directory(false)?.context("missing adapter directory")?;
-        ensure!(attempt.dir.path().parent() == Some(root.as_path()) && plan.out == attempt.out,
-            "foreign attempt");
-        let _attempt = guard(attempt.dir.path(), true)?;
-        let _output = guard(attempt.runner_dir(), true)?;
+        let dirs = self.directory(false)?.context("missing adapter directory")?;
+        ensure!(attempt.owner == self.root && plan.out == attempt.out, "foreign attempt");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let original = fs::metadata(attempt.dir.path().parent().context("missing attempt parent")?)?;
+            let current = fs::metadata(&dirs.adapters)?;
+            ensure!((original.dev(), original.ino()) == (current.dev(), current.ino()), "attempt root changed");
+        }
+        let mut pinned = Vec::new();
+        let output = pin_dir(attempt.runner_dir(), &mut pinned)?;
         ensure!(matches!((&plan.primary, record.best_epoch),
             (Primary::LowestEvalTotal, Some(_)) | (Primary::LastEpoch, None)), "wrong primary");
         plan.epoch_path(record.epochs)?;
@@ -270,14 +322,16 @@ impl Library {
         let manifest = serde_json::to_vec(record)?;
         ensure!(manifest.len() as u64 <= MAX_RECORD, "oversized provenance");
         let id = digest(&manifest);
-        let staging = tempfile::Builder::new().prefix("version-").rand_bytes(24).tempdir_in(&root)?;
-        let mut pinned = vec![guard(staging.path(), true)?];
+        let staging = tempfile::Builder::new().prefix("version-").rand_bytes(24).tempdir_in(&dirs.adapters)?;
+        let mut installed_guards = Vec::new();
+        let version = pin_dir(staging.path(), &mut installed_guards)?;
         let mut saved = HashSet::new();
         let selected = record.primary().1 as usize - 1;
         let mut selected_tensors = None;
         for (index, sha) in record.epoch_sha256.iter().chain([&record.primary_sha256]).enumerate() {
             let primary = index == record.epoch_sha256.len();
             let source = if primary { plan.out.clone() } else { plan.epoch_path(index as u32 + 1)? };
+            let source = output.join(source.file_name().context("missing output name")?);
             let (_, bytes) = read_weights(&source, record.factors(), sha)?;
             if record.primary_sha256 != record.epoch_sha256[selected] {
                 if index == selected {
@@ -287,26 +341,36 @@ impl Library {
                 }
             }
             if saved.insert(sha) {
-                let installed = staging.path().join(format!("{sha}.safetensors"));
+                let installed = version.join(format!("{sha}.safetensors"));
                 write_new(&installed, &bytes)?;
                 drop(bytes);
-                pinned.push(read_weights(&installed, record.factors(), sha)?.0);
+                installed_guards.push(read_weights(&installed, record.factors(), sha)?.0);
             }
         }
-        write_new(&staging.path().join("record.json"), &manifest)?;
+        write_new(&version.join("record.json"), &manifest)?;
         // Only the runner-owned ledger outside adapters makes a directory discoverable.
         // Publish its receipt last, without renaming a directory of locked children.
-        let ledger = root.with_file_name("publications");
+        let ledger = &dirs.ledger;
         let name = staging.path().file_name().and_then(|n| n.to_str()).context("invalid staging name")?;
-        let mut receipt = tempfile::Builder::new().prefix(".pending-").tempfile_in(&ledger)?;
-        writeln!(receipt, "{name}")?;
-        receipt.write_all(&manifest)?;
+        let mut receipt = tempfile::Builder::new().prefix(".pending-").tempfile_in(ledger)?;
+        let mut body = format!("{name}\n").into_bytes();
+        body.extend_from_slice(&manifest);
+        receipt.write_all(&body)?;
+        write!(receipt, "{}", self.receipt_tag(&body).to_hex())?;
         receipt.as_file().sync_all()?;
         #[cfg(not(windows))]
         for sha in saved {
-            read_weights(&staging.path().join(format!("{sha}.safetensors")), record.factors(), sha)?;
+            read_weights(&version.join(format!("{sha}.safetensors")), record.factors(), sha)?;
         }
-        Self::verify_record(staging.path(), &id, &mut pinned)?;
+        Self::verify_record(&version, &id, &mut installed_guards)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let installed = guard(staging.path(), true)?.metadata()?;
+            let checked = fs::metadata(&version)?;
+            ensure!((installed.dev(), installed.ino()) == (checked.dev(), checked.ino()),
+                "staged directory replaced");
+        }
         receipt.into_temp_path().persist_noclobber(ledger.join(&id))
             .context("cannot publish adapter receipt")?;
         staging.keep();
@@ -314,7 +378,6 @@ impl Library {
     }
 
     fn verify_record(dir: &Path, id: &str, guards: &mut Vec<File>) -> Result<()> {
-        guards.push(guard(dir, true)?);
         let mut file = guard(&dir.join("record.json"), false)?;
         let mut bytes = Vec::new();
         (&mut file).take(MAX_RECORD + 1).read_to_end(&mut bytes)?;
@@ -323,11 +386,14 @@ impl Library {
         Ok(())
     }
 
-    fn publication(root: &Path, id: &str, guards: &mut Vec<File>) -> Result<(PathBuf, Provenance)> {
+    fn publication(&self, dirs: &Directories, id: &str, guards: &mut Vec<File>) -> Result<(PathBuf, Provenance)> {
         ensure!(is_digest(id), "invalid publication ID");
-        let mut file = guard(&root.with_file_name("publications").join(id), false)?;
+        let mut file = guard(&dirs.ledger.join(id), false)?;
         let mut bytes = Vec::new();
-        (&mut file).take(MAX_RECORD + 128).read_to_end(&mut bytes)?;
+        (&mut file).take(MAX_RECORD + 192).read_to_end(&mut bytes)?;
+        let (bytes, tag) = bytes.split_at(bytes.len().checked_sub(64).context("unsigned receipt")?);
+        let tag = blake3::Hash::from_hex(std::str::from_utf8(tag)?).context("invalid receipt tag")?;
+        ensure!(self.receipt_tag(bytes) == tag, "untrusted publication");
         let end = bytes.iter().position(|&b| b == b'\n').context("missing publication name")?;
         let name = std::str::from_utf8(&bytes[..end])?;
         ensure!(name.starts_with("version-") && name.len() < 100
@@ -337,13 +403,13 @@ impl Library {
         let record: Provenance = serde_json::from_slice(manifest)?;
         record.check()?;
         guards.push(file);
-        Ok((root.join(name), record))
+        Ok((dirs.adapters.join(name), record))
     }
 
     pub(crate) fn list(&self, current: &Current<'_>) -> Result<Vec<Adapter>> {
         let mut versions = Vec::new();
-        let Some((root, _guards)) = self.directory(false)? else { return Ok(versions) };
-        for entry in fs::read_dir(root.with_file_name("publications"))? {
+        let Some(dirs) = self.directory(false)? else { return Ok(versions) };
+        for entry in fs::read_dir(&dirs.ledger)? {
             let entry = entry?;
             let name = entry.file_name();
             let id = name.to_string_lossy();
@@ -351,25 +417,29 @@ impl Library {
                 continue;
             }
             let mut guards = Vec::new();
-            let (dir, record) = match Self::publication(&root, &id, &mut guards) {
+            let (dir, record) = match self.publication(&dirs, &id, &mut guards) {
                 Ok(publication) => publication,
                 Err(error) => {
                     tracing::warn!(%error, "invalid VoxCPM publication receipt");
                     continue;
                 }
             };
-            let valid_record = Self::verify_record(&dir, &id, &mut guards).is_ok();
+            let verified = pin_dir(&dir, &mut guards).and_then(|dir| {
+                Self::verify_record(&dir, &id, &mut guards)?;
+                Ok(dir)
+            });
             let mut checked = HashMap::new();
             for (mut version, sha) in record.versions(&id, current).into_iter()
                 .zip(record.epoch_sha256.iter().chain([&record.primary_sha256]))
             {
-                if !valid_record || !*checked.entry(sha).or_insert_with(|| {
+                let available = verified.as_ref().is_ok_and(|dir| *checked.entry(sha).or_insert_with(|| {
                     read_weights(&dir.join(format!("{sha}.safetensors")), record.factors(), sha).is_ok()
-                }) {
+                }));
+                if !available {
                     version.can_compare = false;
                     version.can_render = false;
                     version.can_warm_start = false;
-                    version.reason = Some(if valid_record { "invalid_weights" } else { "invalid_record" });
+                    version.reason = Some(if verified.is_ok() { "invalid_weights" } else { "invalid_record" });
                 }
                 versions.push(version);
             }
@@ -381,8 +451,11 @@ impl Library {
     pub(crate) fn open(&self, adapter_id: &str, profile: &Profile) -> Result<Snapshot> {
         let (id, suffix) = adapter_id.split_once('-').context("invalid adapter ID")?;
         ensure!(is_digest(id), "invalid adapter ID");
-        let (root, mut guards) = self.directory(false)?.context("unknown adapter")?;
-        let (dir, record) = Self::publication(&root, id, &mut guards)?;
+        let dirs = self.directory(false)?.context("unknown adapter")?;
+        let mut guards = Vec::new();
+        let (dir, record) = self.publication(&dirs, id, &mut guards)?;
+        guards.extend(dirs.guards);
+        let dir = pin_dir(&dir, &mut guards)?;
         Self::verify_record(&dir, id, &mut guards)?;
         ensure!(record.profile.voxr_revision == VOXR && record.profile == *profile, "incompatible profile");
         let (epoch, sha) = match (suffix, record.primary()) {

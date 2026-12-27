@@ -21,6 +21,8 @@ pub(crate) struct Profile {
     pub(crate) profile_id: String,
     pub(crate) train_gguf_sha256: String,
     pub(crate) voxr_revision: String,
+    pub(crate) voxr_version: String,
+    pub(crate) voxr_archive_sha256: String,
 }
 
 /// Supplied by the verified run, never inferred from a safetensors header.
