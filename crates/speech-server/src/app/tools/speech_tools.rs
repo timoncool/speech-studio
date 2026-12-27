@@ -629,6 +629,26 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn numeral_preview_preserves_authored_block_strings_like_http() {
+        let root = tempfile::tempdir().unwrap();
+        let api = crate::app::text_api::router().with_state(crate::AppState::new(root.path()));
+        let args = json!({"locale":"en-US", "blocks":[
+            {"text":"Say {name} \"hello\"", "lang":"en", "engine":"other"},
+            {"text":"Say {name} \"hello\" 2", "lang":"en", "engine":"other"},
+            {"text":"2", "lang":"de", "engine":"other"}
+        ]});
+        let request = Request::post("/text/spell-numerals")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(args.to_string())).unwrap();
+        let reply = api.clone().oneshot(request).await.unwrap();
+        assert_eq!(reply.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(reply.into_body(), 4096).await.unwrap();
+        let http: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(http, json!({"blocks":["Say {name} \"hello\"", "Say {name} \"hello\" two", null]}));
+        assert_eq!(invoke(&api, "text_spell_numerals", &args).await.unwrap(), http);
+    }
+
     #[test]
     fn project_update_accepts_only_one_consistent_safe_base() {
         let update = tool("project_update");

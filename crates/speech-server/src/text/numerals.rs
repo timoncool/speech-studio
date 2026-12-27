@@ -146,7 +146,7 @@ impl Locale {
         Some(words.join(if self.base == "zh" { "" } else { " " }))
     }
 
-    fn number(&self, raw: &str, unit: &str) -> Option<String> {
+    fn number(&self, raw: &str, unit: &str) -> Option<(String, String)> {
         let base = self.base.as_str();
         let negative = raw.starts_with(['-', '−']);
         let raw = raw.trim_start_matches(['-', '−']);
@@ -200,7 +200,7 @@ impl Locale {
         }
         if !unit.is_empty() {
             if base == "zh" {
-                return Some(format!("{words}{scale}度"));
+                return Some((words, format!("{scale}度")));
             }
             if base == "es" && fraction.is_empty() {
                 if let Some(prefix) = words.strip_suffix("veintiuno") {
@@ -223,9 +223,9 @@ impl Locale {
             } else {
                 plural
             };
-            words.push_str(&format!(" {degree}{scale}"));
+            return Some((words, format!("{degree}{scale}")));
         }
-        Some(words)
+        Some((words, String::new()))
     }
 }
 
@@ -233,16 +233,21 @@ impl Locale {
 static OPAQUE: LazyLock<Regex> = LazyLock::new(|| {
     let spans = concat!(
         r#"(?i:<say-as\b(?:[^<>"']|"[^"]*"|'[^']*')*>(?s:.*?)</say-as\s*>)|"#,
+        r#"(?P<inline>(?i:</?(?:emphasis|strong|em|b|i|whisper|slow|prosody|span)(?:\s(?:[^<>"']|"[^"]*"|'[^']*')*)?>))|"#,
         r#"<(?:/?[A-Za-z_:][\w.:-]*|\||\[|!|\?)(?:[^<>"']|"[^"]*"|'[^']*')*>|"#,
         r"\[\[[^\[\]]+\]\]|\{\\[^{}]*\}|",
         r"&#(?:[0-9]+|[xX][0-9a-fA-F]+);|",
-        r"(?i:(?:(?:[a-z]+://)?\[[0-9a-f.]*:[0-9a-f:.]*(?:%[\w.-]+)?\](?::[0-9]+)?|",
-        r"[a-z]+://|www\.|(?:[a-z0-9-]+\.)+[a-z]{2,}(?::[0-9]+)?[/?#])",
-        r"(?:[^\s<>\[\]【】{}，。！？；：、]|(?:\[[\w.-]*\])+=)*)|",
+        r#"(?:[a-zA-Z]:[\\/]|\\{1,2}|\.\.?[\\/]|(?-u:\B)/[\p{L}_][\w.-]*/)[^\s<>:"'|?*\[\]，。！？；、]+|"#,
+        r"[0-9]+(?:[._-][0-9]+)*\.[a-zA-Z][a-zA-Z0-9]{0,15}(?-u:\b)|",
+        r"(?i:(?:(?:[a-z]+://)?\[(?P<bracket>[0-9a-f.]*:[0-9a-f:.]*:[0-9a-f:.]*)(?:%[\w.-]+)?\](?::[0-9]+)?|",
+        r"(?:(?:[a-z0-9-]+\.)+[a-z]{2,}|localhost):[0-9]+)(?:[/?#]{tail})?|",
+        r"(?:[a-z]+://|www\.|(?:[a-z0-9-]+\.)+[a-z]{2,}[/?#]){tail})|",
         r"[\w.+-]+@[\w.-]+|",
         r"(?P<ipv6>(?:[0-9A-Fa-f]{0,4}:){2,8}[0-9A-Fa-f]{0,4}(?:\.[0-9]{1,3}){0,3})",
         r"(?:%[\w.-]+)?(?:/[0-9]{1,3})?"
     );
+    let tail = r"(?:[^\s<>\[\]【】{}，。！？；：、]|(?:\[[\w.-]*\])+=)*";
+    let spans = spans.replace("{tail}", tail);
     Regex::new(&format!("(?:{})|{spans}", markup::PAUSE.as_str())).expect("markup and links")
 });
 
@@ -253,10 +258,13 @@ static STRUCTURED: LazyLock<Regex> = LazyLock::new(|| {
         r"\+[0-9]{1,3}[ \x{a0}\x{202f}.-][0-9]{2,4}[ \x{a0}\x{202f}.-])",
         r"(?:[0-9]{6,8}|[0-9]{3,4}[ \x{a0}\x{202f}.-](?:[0-9]{4}|[0-9]{2}[ \x{a0}\x{202f}.-][0-9]{2}))(?-u:\b)|",
         r"\+[1-9][0-9]{7,14}(?-u:\b)|",
-        r"(?-u:\b)[0-9]{3}[ \x{a0}\x{202f}.-][0-9]{3}[ \x{a0}\x{202f}.-][0-9]{4}(?-u:\b)|",
+        r"(?P<international>\+[1-9][0-9]{0,2}[ \x{a0}\x{202f}.-][0-9]{1,5}",
+        r"(?:[ \x{a0}\x{202f}.-][0-9]{2,5}){1,6})(?-u:\b)|",
+        r"(?-u:\b)[0-9]{3}[ \x{a0}\x{202f}-][0-9]{3}[ \x{a0}\x{202f}-][0-9]{4}(?-u:\b)|",
         r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}(?::[0-9]{2})?",
         r"(?:[.,][0-9]+)?(?:[Zz]|[+-][0-9]{2}:?[0-9]{2})?|",
         r"[vV][0-9]+(?:\.[0-9]+)+(?:[-+][0-9A-Za-z.-]+)*|",
+        r"[0-9]+(?:\.[0-9]+)+/[0-9a-zA-Z_][0-9a-zA-Z_./-]*|",
         r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)+|",
         r"[a-zA-Z_\p{Cyrillic}][a-zA-Z_0-9\p{Cyrillic}-]*/[a-zA-Z_0-9\p{Cyrillic}/-]+|",
         r"[0-9]+(?:[/−-][0-9]+)*[/−-][0-9]*[a-zA-Z_\p{Cyrillic}][\w/-]*|",
@@ -334,25 +342,79 @@ fn drama_remarks(text: &str, language: &str) -> Vec<std::ops::Range<usize>> {
     ranges
 }
 
-pub(crate) fn spell(text: &str, language: &str, user_locale: &str, drama: bool) -> Option<String> {
-    static CLOSING_FORMAT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"\A(?:\*\*|</[A-Za-z_:][\w.:-]*\s*>)*\z").expect("closing formatting after a number")
+pub(crate) fn spell(source: &str, language: &str, user_locale: &str, drama: bool) -> Option<String> {
+    static ENDPOINT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?-u:\b)(?:[0-9]{4}[./-][0-9]{1,2}[./-][0-9]{1,2}|",
+            r"[0-9]{1,2}[./-][0-9]{1,2}[./-][0-9]{4}|",
+            r"[0-9]{4}\s*年\s*[0-9]{1,2}\s*月\s*[0-9]{1,2}\s*[日号號])"
+        )).expect("date range endpoint")
     });
+    let mut formatting = Vec::new();
     // Non-word, non-space padding keeps source byte offsets without joining adjacent numeric groups.
-    let mut speech = OPAQUE.replace_all(text, |caps: &regex::Captures| {
+    let mut speech = OPAQUE.replace_all(source, |caps: &regex::Captures| {
+        if let Some(tag) = caps.name("inline") {
+            formatting.push(tag.range());
+        }
         // Times and other colon-separated text are not necessarily network addresses.
-        if caps.name("ipv6").is_some_and(|ip| ip.as_str().parse::<std::net::Ipv6Addr>().is_err()) {
+        if caps.name("ipv6").or_else(|| caps.name("bracket"))
+            .is_some_and(|ip| ip.as_str().parse::<std::net::Ipv6Addr>().is_err())
+        {
             return caps[0].to_owned();
         }
         "!".repeat(caps[0].len())
     });
     if drama {
-        for span in drama_remarks(text, language) {
+        // Match the adapter's point events, not authored bracketed text containing numbers.
+        static EVENT: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"\[\p{L}[\p{L} '-]{0,38}\]").expect("Drama point event")
+        });
+        for span in drama_remarks(source, language) {
             let blank = "!".repeat(span.len());
             speech.to_mut().replace_range(span, &blank);
         }
+        if EVENT.is_match(&speech) {
+            speech = std::borrow::Cow::Owned(EVENT.replace_all(&speech, |caps: &regex::Captures| {
+                "!".repeat(caps[0].len())
+            }).into_owned());
+        }
+    }
+    // Transparent formatting joins token fragments, unlike a pause or an ignored direction.
+    for accent in markup::ACCENT.captures_iter(&speech) {
+        let whole = accent.get(0).unwrap();
+        let inner = accent.get(1).unwrap();
+        formatting.extend([whole.start()..inner.start(), inner.end()..whole.end()]);
+    }
+    let mut offsets = Vec::new();
+    if !formatting.is_empty() {
+        formatting.sort_unstable_by_key(|r| r.start);
+        let mut visible = String::with_capacity(speech.len());
+        let mut from = 0;
+        for tag in formatting.into_iter().chain(std::iter::once(source.len()..source.len())) {
+            visible.push_str(&speech[from..tag.start]);
+            offsets.extend(from..tag.start);
+            from = tag.end;
+        }
+        speech = std::borrow::Cow::Owned(visible);
+    }
+    let original = |byte: usize| if offsets.is_empty() { byte } else { offsets[byte] };
+    // Separate complete endpoints before the identifier scanner can merge an ISO range.
+    let mut previous = None;
+    let mut separators = Vec::new();
+    for endpoint in ENDPOINT.find_iter(&speech) {
+        if let Some(end) = previous {
+            if matches!(&speech[end..endpoint.start()], "-" | "−") {
+                separators.push(end..endpoint.start());
+            }
+        }
+        previous = Some(endpoint.end());
+    }
+    for gap in separators {
+        let blank = "!".repeat(gap.len());
+        speech.to_mut().replace_range(gap, &blank);
     }
     let speech = speech.as_ref();
+    let text = speech;
     let locale = Locale::resolve(speech, language, user_locale)?;
     let numbers = match (locale.key(), locale.decimal) {
         ("en_IN", _) => &*INDIAN_NUMBER,
@@ -374,12 +436,27 @@ pub(crate) fn spell(text: &str, language: &str, user_locale: &str, drama: bool) 
             if let Some(tail) = speech[span.end..limit].strip_prefix([',', '.']) {
                 let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
                 if digits > 0 {
-                    span.end += 1 + digits;
+                    let measurement = numbers.captures(tail).is_some_and(|reading| {
+                        reading.get(0).unwrap().start() == 0 && reading.name("unit").is_some()
+                    });
+                    span.end += if measurement { 1 } else { 1 + digits };
                 }
             }
         }
         Some((span, caps))
     }).filter_map(|(span, caps)| {
+        if let Some(phone) = caps.name("international") {
+            let mut span = span;
+            let groups: Vec<_> = phone.as_str().split([' ', '\u{a0}', '\u{202f}', '.', '-']).collect();
+            // A change of width after a run of pairs starts a neighboring quantity.
+            let pairs = groups.iter().skip(2).take_while(|g| g.len() == 2).count();
+            if pairs >= 3 && groups.len() > pairs + 2 {
+                span.end = span.start + phone.as_str().match_indices([' ', '\u{a0}', '\u{202f}', '.', '-'])
+                    .nth(pairs + 1).unwrap().0;
+            }
+            let digits = speech[span.clone()].bytes().filter(u8::is_ascii_digit).count();
+            return (8..=15).contains(&digits).then_some((span, false));
+        }
         if let Some(dotted) = caps.name("dotted") {
             let raw = dotted.as_str();
             let fraction = speech[span.end..].strip_prefix(',')
@@ -407,7 +484,7 @@ pub(crate) fn spell(text: &str, language: &str, user_locale: &str, drama: bool) 
     });
     for (token, number) in candidates {
         let mut start = token.start;
-        let follows_number = number_end.take().is_some_and(|end| CLOSING_FORMAT.is_match(&text[end..start]));
+        let follows_number = number_end.take() == Some(start);
         // A separator after a completed expression belongs to the source, not the fraction.
         let prefix = &text[..start];
         if text[token.clone()].starts_with(['.', ','])
@@ -422,14 +499,18 @@ pub(crate) fn spell(text: &str, language: &str, user_locale: &str, drama: bool) 
         let attached = |c: char| c == '_' || c.is_alphanumeric() && !(locale.base == "zh" && ('一'..='鿿').contains(&c));
         let range = text[token.clone()].strip_prefix(['-', '−']).filter(|_| follows_number);
         let chinese_date = number.is_none() && text[token.clone()].ends_with(['日', '号', '號']);
-        let hour_after_date = chinese_date && right.starts_with(|c: char| c.is_ascii_digit());
+        let chinese_measure = locale.base == "zh" && number.is_some_and(|(_, unit)| !unit.is_empty());
+        let next_component = (chinese_date || chinese_measure) && right.starts_with(|c: char| c.is_ascii_digit());
         let embedded_date = number.is_none() && (
             left.strip_suffix(['-', '−', '/']).is_some_and(|prefix| prefix.ends_with(attached))
             || right.strip_prefix(['-', '−', '/']).is_some_and(|suffix| {
                 suffix.starts_with(|c: char| attached(c) && !(chinese_date && c.is_ascii_digit()))
             })
         );
-        if embedded_date || range.is_none() && left.ends_with(attached) || !hour_after_date && right.starts_with(attached) {
+        let joined_measure = locale.base == "zh" && follows_number;
+        if embedded_date || range.is_none() && !joined_measure && left.ends_with(attached)
+            || !next_component && right.starts_with(attached)
+        {
             continue;
         }
         let words = if let Some((end, unit)) = number {
@@ -438,16 +519,36 @@ pub(crate) fn spell(text: &str, language: &str, user_locale: &str, drama: bool) 
             }
             locale.number(&text[start..end], unit)
         } else {
-            locale.date(&text[token.clone()])
+            locale.date(&text[token.clone()]).map(|words| (words, String::new()))
         };
-        if let Some(words) = words.filter(|w| !w.is_empty() && !w.contains(|c: char| c.is_ascii_digit())) {
-            output.push_str(&text[last..start]);
+        if let Some((words, degree)) = words.filter(|(w, _)| !w.is_empty() && !w.contains(|c: char| c.is_ascii_digit())) {
+            let first = original(start);
+            let after = original(token.end - 1) + 1;
+            let (end, unit) = number.unwrap_or((token.end, ""));
+            let magnitude_end = original(end - 1) + 1;
+            let unit_start = after - unit.len();
+            // A formatting boundary between the magnitude and unit belongs to neither replacement.
+            if magnitude_end - first != end - start || !unit.is_empty() && original(token.end - unit.len()) != unit_start {
+                continue;
+            }
+            output.push_str(&source[last..first]);
             output.push_str(&words);
-            last = token.end;
-            number_end = number.map(|_| last);
+            if !degree.is_empty() {
+                let gap = &source[magnitude_end..unit_start];
+                let formatted = gap.len() > token.end - unit.len() - end;
+                if formatted {
+                    output.push_str(gap);
+                }
+                if locale.base != "zh" && (!formatted || end == token.end - unit.len()) {
+                    output.push(' ');
+                }
+                output.push_str(&degree);
+            }
+            last = after;
+            number_end = number.map(|_| token.end);
         }
     }
-    output.push_str(&text[last..]);
+    output.push_str(&source[last..]);
     Some(output)
 }
 
@@ -572,6 +673,103 @@ mod tests {
     }
 
     #[test]
+    fn filenames_and_paths_leave_following_speech_visible() {
+        for name in [r"C:\takes\42.wav", r"C:\takes\42\007", r"\\studio\42\take", "/takes/42/audio",
+            "42.wav", "2026-12-11.mp3", "./42/track.flac"] {
+            let raw = format!("{name} 2");
+            let result = spell(&raw, "en", "en", false).unwrap();
+            assert_eq!(result, format!("{name} two"));
+            assert_eq!(spell(&result, "en", "en", false).unwrap(), result);
+        }
+    }
+
+    #[test]
+    fn measurements_keep_formatting_and_timestamp_separators() {
+        for (lang, raw, expected) in [
+            ("en", "**90**°", "**ninety** degrees"),
+            ("en", "<emphasis>5</emphasis> °C", "<emphasis>five</emphasis> degrees Celsius"),
+            ("es", "**21**°", "**veintiún** grados"),
+            ("zh", "**30**°15分", "**三十**度十五分"),
+            ("en", "09:15,20°C", "09:15,twenty degrees Celsius"),
+            ("en", "09:15:30.500,20.5 °F", "09:15:30.500,twenty point five degrees Fahrenheit"),
+            ("ru", "09:15,20,5 °С", "09:15,двадцать запятая пять градуса по Цельсию"),
+        ] {
+            let result = spell(raw, lang, "en", false).unwrap();
+            assert_eq!(result, expected, "{raw}");
+            assert_eq!(spell(&result, lang, "en", false).unwrap(), result);
+        }
+    }
+
+    #[test]
+    fn bracketed_times_and_chinese_measurements_do_not_hide_speech() {
+        for (raw, expected) in [
+            ("[09:15]气温-5°C", "[09:15]气温零下五摄氏度"),
+            ("[09:15:30]气温-5°C", "[09:15:30]气温零下五摄氏度"),
+            ("[::1]:8080角度30°15分", "[::1]:8080角度三十度十五分"),
+            ("角度30°15分20秒", "角度三十度十五分二十秒"),
+        ] {
+            let result = spell(raw, "auto", "en", false).unwrap();
+            assert_eq!(result, expected, "{raw}");
+            assert_eq!(spell(&result, "auto", "en", false).unwrap(), result);
+        }
+    }
+
+    #[test]
+    fn grouped_decimals_are_not_phone_suffixes() {
+        let integer = get_lang_by_key("en").unwrap().to_cardinal(&BigInt::from(1234567)).unwrap();
+        for gap in [" ", "\u{a0}", "\u{202f}"] {
+            let raw = format!("1{gap}234{gap}567.8900");
+            let result = spell(&raw, "en-US", "en", false).unwrap();
+            assert_eq!(result, format!("{integer} point eight nine zero zero"));
+            assert_eq!(spell(&result, "en-US", "en", false).unwrap(), result);
+        }
+    }
+
+    #[test]
+    fn formatting_does_not_split_structured_tokens() {
+        for fixed in [
+            r#"31/<emphasis level="strong">02</emphasis>/2026"#,
+            "31/<prosody rate='90%'>02</prosody>/2026",
+            "DOI: 10.1234/5678", "10.1234/56.78/90", "example.org:8080", "localhost:8797",
+            "**31**/02/2026", "31/<emphasis>02</emphasis>/2026", "v**1**.2.3+42",
+            "INV-**123**/456", "**BA**123", "123-**456**-ABC", "INV-**2026-12-11**",
+        ] {
+            let raw = format!("{fixed} **5**");
+            let result = spell(&raw, "en-GB", "en", false).unwrap();
+            assert_eq!(result, format!("{fixed} **five**"));
+            assert_eq!(spell(&result, "en-GB", "en", false).unwrap(), result);
+        }
+    }
+
+    #[test]
+    fn complete_date_endpoints_are_not_identifier_fragments() {
+        let third = "the third of April twenty twenty-six";
+        let fourth = "the fourth of April twenty twenty-six";
+        for (raw, expected) in [
+            ("03/04/2026-04/04/2026", format!("{third}-{fourth}")),
+            ("2026-04-03-2026-04-04", format!("{third}-{fourth}")),
+            ("**03.04.2026**-04.04.2026", format!("**{third}**-{fourth}")),
+            ("31/02/2026-04/04/2026", format!("31/02/2026-{fourth}")),
+            ("2026-04-03-2026-02-29", format!("{third}-2026-02-29")),
+        ] {
+            let result = spell(raw, "en-GB", "en", false).unwrap();
+            assert_eq!(result, expected, "{raw}");
+            assert_eq!(spell(&result, "en-GB", "en", false).unwrap(), result);
+        }
+    }
+
+    #[test]
+    fn international_grouping_leaves_following_quantities_alone() {
+        for gap in [" ", "\u{a0}", "\u{202f}"] {
+            let phone = "+33 6 12 34 56 78".replace(' ', gap);
+            let raw = format!("{phone} 500 miles; 1 000");
+            let result = spell(&raw, "en", "en", false).unwrap();
+            assert_eq!(result, format!("{phone} five hundred miles; one thousand"));
+            assert_eq!(spell(&result, "en", "en", false).unwrap(), result);
+        }
+    }
+
+    #[test]
     fn subtitle_times_and_phone_numbers_preserve_all_components() {
         for fixed in [
             "09:15:30,500 --> 09:15:34,001",
@@ -583,6 +781,7 @@ mod tests {
             "415 555-0123",
             "415 555 0123",
             "+44 20 7946 0958",
+            "+33 6 12 34 56 78",
             "+7 (999) 123-45-67",
         ] {
             let raw = format!("{fixed}; 2");
@@ -653,7 +852,7 @@ mod tests {
 
     #[test]
     fn drama_language_uses_speech_and_keeps_remarks_verbatim() {
-        for cue in ["(тихо)", "（шёпотом）", "(тихо)[pause 500]", "(**тихо**)[rate:1]"] {
+        for cue in ["(тихо)", "（шёпотом）", "(тихо)[pause 500]", "(**тихо**)[rate:1]", "[вздыхает]", "[тихо вздыхает]"] {
             let raw = format!("{cue}共3人");
             assert_eq!(spell(&raw, "auto", "en", true).unwrap(), format!("{cue}共三人"));
             assert_eq!(spell(&raw, "auto", "en", false).unwrap(), raw);
