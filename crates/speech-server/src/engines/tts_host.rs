@@ -39,6 +39,7 @@ enum Voice {
     Supertonic(crate::engines::supertonic::Model),
     Qwen(crate::engines::qwen_tts::Engine),
     Audio8(crate::engines::audio8::Model),
+    Voxcpm(crate::engines::voxcpm::Model),
 }
 
 impl Tts {
@@ -51,6 +52,7 @@ impl Tts {
             Voice::Supertonic(e) => e.cancel(),
             Voice::Qwen(e) => e.cancel(),
             Voice::Audio8(e) => e.cancel(),
+            Voice::Voxcpm(e) => e.cancel(),
         }
     }
 
@@ -61,6 +63,7 @@ impl Tts {
             Voice::Supertonic(_) => "Supertonic 3",
             Voice::Qwen(_) => "Qwen3-TTS",
             Voice::Audio8(_) => "Audio8 TTS",
+            Voice::Voxcpm(_) => "VoxCPM2",
         }
     }
 }
@@ -495,6 +498,30 @@ pub fn audio8(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
         let e = crate::engines::audio8::Model::load(repo_root, models_root).map_err(|e| t!("render-audio8-load-failed", error = e))?;
         tracing::info!("voicing: Audio8 TTS on audiocpp_server {:?}", e.backend());
         Ok(Voice::Audio8(e))
+    })
+}
+
+fn voxcpm_cache_key(build: Build, path: &Path, content_key: &str) -> String {
+    format!(
+        "{}:{}:{}:{content_key}",
+        crate::engines::acpp::VOXCPM2,
+        crate::engines::models::build_name(build),
+        path.display()
+    )
+}
+
+/// VoxCPM2 на сервере audio.cpp в сборке устройства озвучки (`tts_backend`); тёплый клиент переиспользуется для
+/// того же содержимого GGUF и перезагружается при смене key или сборки.
+pub fn voxcpm(repo_root: &Path, models_root: &Path, expected_key: &str) -> Result<Tts, String> {
+    let source = crate::engines::voxcpm::current_source(models_root)?;
+    crate::engines::voxcpm::ensure_key(&source, expected_key)?;
+    let build = crate::engines::acpp::build_for(crate::engines::models::server_choice(models_root, "tts_backend"))
+        .map_err(crate::engines::voxcpm::load_failed)?;
+    let key = voxcpm_cache_key(build, &source.gguf, &source.key);
+    voice(key, build.backend(), || {
+        let e = crate::engines::voxcpm::Model::load_for(repo_root, models_root, source, build)?;
+        tracing::info!("voicing: VoxCPM2 on audiocpp_server {:?}", e.backend());
+        Ok(Voice::Voxcpm(e))
     })
 }
 
@@ -1068,6 +1095,17 @@ fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<cra
                     })
                     .map(|samples| (samples, sr as i32, None))
                 })
+            }
+            (Voice::Voxcpm(e), rw) => {
+                streamed = live.is_some();
+                let sr = e.sample_rate();
+                let options = crate::engines::voxcpm::speak_options(seed, max_tokens);
+                e.speak(&t, &lang, rw.as_deref(), rt.as_deref(), options, &mut |piece| {
+                    if let Some(phrase) = &live {
+                        phrase.chunk(piece, sr);
+                    }
+                })
+                .map(|samples| (samples, sr as i32, None))
             }
             (Voice::Drama(e), Some(rw)) => match rt.as_deref().filter(|t| !t.trim().is_empty()) {
                 Some(rt) => {
@@ -2227,5 +2265,99 @@ pub(crate) mod tests {
         assert!(keep_loaded(root.path()), "the setting keeps it");
         std::fs::write(root.path().join("active.json"), r#"{"tts_keep_loaded":"0"}"#).unwrap();
         assert!(!keep_loaded(root.path()), "turned off, it gives the room again");
+    }
+
+    #[test]
+    fn voxcpm_host_checks_the_model_and_key_then_reaches_the_real_loader() {
+        let models = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let path = speech_engines::voxcpm::gguf(models.path());
+        assert_eq!(
+            super::voxcpm(repo.path(), models.path(), "not-yet-captured").err().expect("missing VoxCPM2 must fail"),
+            t!("render-voxcpm-model-missing", path = path.display().to_string())
+        );
+
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"GGUFmodel").unwrap();
+        let source = crate::engines::voxcpm::current_source(models.path()).unwrap();
+        assert_eq!(
+            super::voxcpm(repo.path(), models.path(), "wrong-key").err().expect("wrong key must fail"),
+            crate::engines::voxcpm::load_failed(format!("VoxCPM2: expected model key does not match {}", path.display()))
+        );
+
+        std::fs::write(models.path().join("active.json"), r#"{"tts_backend":"cpu"}"#).unwrap();
+        let exe = crate::engines::acpp::exe(repo.path(), Build::Cpu);
+        assert_eq!(
+            super::voxcpm(repo.path(), models.path(), &source.key).err().expect("missing server must fail"),
+            crate::engines::voxcpm::load_failed(t!("acpp-no-server", path = exe.display().to_string()))
+        );
+
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(
+            super::voxcpm(repo.path(), models.path(), &source.key).err().expect("removed GGUF must fail"),
+            t!("render-voxcpm-model-missing", path = path.display().to_string())
+        );
+    }
+
+    #[test]
+    fn voxcpm_warm_host_reuses_the_same_content_key_and_reloads_a_changed_key() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let host = Mutex::new(None);
+        let pending = PendingUnloads::default();
+        let path = Path::new("models/voxcpm2/voxcpm2-q8_0.gguf");
+        let one = super::voxcpm_cache_key(Build::Cpu, path, "voxcpm2-v1-one");
+        let same = super::voxcpm_cache_key(Build::Cpu, path, "voxcpm2-v1-one");
+        let two = super::voxcpm_cache_key(Build::Cpu, path, "voxcpm2-v1-two");
+        let other_device = super::voxcpm_cache_key(Build::Vulkan, path, "voxcpm2-v1-one");
+        assert_eq!(one, same);
+        assert_ne!(one, two);
+        assert_ne!(one, other_device);
+
+        let loads = AtomicUsize::new(0);
+        let first = load_or_reuse(&host, HostKey::Other(one), Backend::Cpu, &pending, || Ok(()), || {
+            loads.fetch_add(1, Ordering::SeqCst);
+            Ok(1)
+        })
+        .unwrap();
+        let reused = load_or_reuse(&host, HostKey::Other(same), Backend::Cpu, &pending, || Ok(()), || {
+            panic!("the warm VoxCPM2 client was loaded twice for the same content key")
+        })
+        .unwrap();
+        assert!(Arc::ptr_eq(&first, &reused));
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+
+        drop(reused);
+        drop(first);
+        let reloaded = load_or_reuse(&host, HostKey::Other(two), Backend::Cpu, &pending, || Ok(()), || {
+            loads.fetch_add(1, Ordering::SeqCst);
+            Ok(2)
+        })
+        .unwrap();
+        assert_eq!(reloaded.engine, 2);
+        assert_eq!(loads.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn voxcpm_host_sends_only_the_allowed_request_options() {
+        let no_cap = crate::engines::voxcpm::speak_options(99, 0);
+        assert_eq!(
+            no_cap,
+            json!({
+                "seed": 99,
+                "num_inference_steps": 10,
+                "guidance_scale": 2.0,
+                "retry_badcase": true,
+            })
+            .as_object()
+            .unwrap()
+            .clone()
+        );
+        let capped = crate::engines::voxcpm::speak_options(99, 256);
+        assert_eq!(capped["max_tokens"], json!(256));
+        assert!(!capped.contains_key("temperature"));
+        assert!(!capped.contains_key("top_k"));
+        assert!(!capped.contains_key("top_p"));
+        assert!(!capped.contains_key("allow_incomplete_generation"));
     }
 }

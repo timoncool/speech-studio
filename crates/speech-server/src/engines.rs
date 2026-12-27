@@ -32,6 +32,7 @@ pub(crate) mod supertonic;
 pub(crate) mod stress;
 pub(crate) mod tcpp_asr;
 pub(crate) mod tts_host;
+pub(crate) mod voxcpm;
 pub(crate) mod vad;
 
 /// Движки для окна: у Higgs, Drama 3, Supertonic, Audio8 и Qwen3-TTS — почему они здесь не пойдут (видеокарта или
@@ -47,6 +48,8 @@ pub fn for_window(models_root: &std::path::Path) -> Vec<Engine> {
             e.unavailable = Some(t!("render-supertonic-missing"));
         } else if e.id == crate::engines::audio8::ENGINE && !crate::engines::audio8::installed(models_root) {
             e.unavailable = Some(t!("render-audio8-missing"));
+        } else if e.id == speech_engines::voxcpm::ENGINE && !speech_engines::voxcpm::installed(models_root) {
+            e.unavailable = Some(t!("render-voxcpm-missing"));
         } else if e.id == crate::engines::qwen_tts::ENGINE && !crate::engines::qwen_tts::installed(models_root, &crate::engines::models::qwen_quant(models_root), false, false) {
             e.unavailable = Some(t!("render-qwen-missing"));
         } else if e.id == crate::engines::qwen_tts::ENGINE_STRESS && !crate::engines::qwen_tts::installed(models_root, &crate::engines::models::qwen_quant(models_root), true, true) {

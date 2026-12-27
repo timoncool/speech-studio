@@ -63,6 +63,10 @@ pub(super) fn request_local(url: &str, body: Option<&Value>, timeout: Duration, 
 }
 
 pub(super) fn request_wav(url: &str, body: &Value, timeout: Duration, cancel: &AtomicBool) -> Result<Vec<f32>, String> {
+    request_wav_rate(url, body, timeout, cancel).map(|(samples, _)| samples)
+}
+
+pub(super) fn request_wav_rate(url: &str, body: &Value, timeout: Duration, cancel: &AtomicBool) -> Result<(Vec<f32>, u32), String> {
     let bytes = request_local(url, Some(body), timeout, cancel)?;
     let mut file = tempfile::Builder::new().prefix("acpp-").suffix(".wav").tempfile().map_err(|e| e.to_string())?;
     std::io::Write::write_all(&mut file, &bytes).map_err(|e| e.to_string())?;
@@ -73,7 +77,7 @@ pub(super) fn request_wav(url: &str, body: &Value, timeout: Duration, cancel: &A
     if rate == 0 || samples.is_empty() {
         return Err("audiocpp_server: invalid WAV".into());
     }
-    Ok(samples)
+    Ok((samples, rate))
 }
 
 /// The server serves one request at a time: a second one arriving while a phrase streams makes it drop the first, which
@@ -451,6 +455,10 @@ pub(super) struct SpeechServer<S = Server> {
 impl SpeechServer {
     pub(super) fn load(repo_root: &Path, models_root: &Path, model: &'static str) -> Result<(Self, u32), String> {
         let build = build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
+        Self::load_on(repo_root, models_root, build, model)
+    }
+
+    pub(super) fn load_on(repo_root: &Path, models_root: &Path, build: Build, model: &'static str) -> Result<(Self, u32), String> {
         let server = server(repo_root, models_root, build, model)?;
         let rate = server.speech_rate(model).map_err(|e| localize(&e))?;
         Ok((Self {
@@ -1232,5 +1240,46 @@ pub(super) mod tests {
         ms.sort_by(f64::total_cmp);
         let backend = super::build_for(crate::engines::models::server_choice(&models, "tts_backend")).unwrap();
         eprintln!("Smart Turn on {backend:?}: {} decisions, median {:.0} ms, slowest {:.0} ms; {finished} heard finished", ms.len(), ms[ms.len() / 2], ms[ms.len() - 1]);
+    }
+
+    #[test]
+    fn voxcpm_model_entry_is_offline_48k_with_empty_load_options() {
+        let root = tempfile::tempdir().unwrap();
+        let path = speech_engines::voxcpm::gguf(root.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"GGUFmodel").unwrap();
+
+        let config = super::config(root.path(), root.path(), Build::Cpu);
+        let entries: Vec<_> = config.models.iter().filter(|model| model.id == super::VOXCPM2).collect();
+        assert_eq!(entries.len(), 1);
+        let entry = entries[0];
+        assert_eq!(entry.id, speech_engines::voxcpm::ENGINE);
+        assert_eq!(entry.family, "voxcpm2");
+        assert_eq!(entry.path, path);
+        assert_eq!(entry.task, "tts");
+        assert_eq!(entry.mode, acpp_server::Mode::Offline);
+        assert_eq!(entry.output_rate, Some(48_000));
+        assert!(entry.load_options.is_empty());
+        assert!(entry.session_options.is_empty());
+        assert!(entry.default_request_options.is_empty());
+        assert_eq!(entry.busy_timeout_ms, None);
+
+        std::fs::remove_file(&path).unwrap();
+        assert!(super::models(root.path()).iter().all(|model| model.id != super::VOXCPM2));
+    }
+
+    #[test]
+    fn voxcpm_missing_in_window_does_not_block_other_engines() {
+        let root = tempfile::tempdir().unwrap();
+        let higgs = root.path().join("higgs-q8_0").join("q8_0.gguf");
+        std::fs::create_dir_all(higgs.parent().unwrap()).unwrap();
+        std::fs::write(&higgs, b"GGUFmodel").unwrap();
+
+        let engines = crate::engines::for_window(root.path());
+        let vox = engines.iter().find(|engine| engine.id == speech_engines::voxcpm::ENGINE).unwrap();
+        let missing = t!("render-voxcpm-missing");
+        assert_eq!(vox.unavailable.as_deref(), Some(missing.as_str()));
+        let higgs = engines.iter().find(|engine| engine.id == "higgs").unwrap();
+        assert!(higgs.unavailable.is_none(), "{:?}", higgs.unavailable);
     }
 }
