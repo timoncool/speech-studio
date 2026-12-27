@@ -91,4 +91,6 @@ include!("jobs/timeline.rs");
 include!("jobs/repair.rs");
 include!("jobs/review.rs");
 include!("jobs/export.rs");
+#[cfg(test)]
+include!("jobs/export_tail.rs");
 include!("jobs/tests.rs");
