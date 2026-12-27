@@ -35,6 +35,7 @@ async function editor(start = 5, end = 8) {
     history.undo.push(structuredClone(writer));
     history.redo.length = 0;
     change(writer);
+    if (area.current) area.current.value = writer.chapters[0].blocks[0].text.replace(/\r\n/g, "\n");
   });
   const isCurrent = vi.fn(() => true);
   const locate = (snapshot: SpeechProject, id: string): [number, number] | null => {
@@ -56,8 +57,8 @@ async function editor(start = 5, end = 8) {
     }
   });
   vi.stubGlobal("fetch", network);
-  const render = (current = original, visible = true, pid = "p") =>
-    h(BlockDictation, { key: pid, pid, blocks: [current], flushStrict, edit, locate, isCurrent },
+  const render = (current = writer.chapters[0].blocks[0], visible = true, pid = "p", selected = ["a"]) =>
+    h(BlockDictation, { key: pid, pid, blocks: [current, block("b", "other")], selected, flushStrict, edit, locate, isCurrent },
       visible && h("li", null,
         h("textarea", { ref: area, defaultValue: current.text }),
         h(DictateButton, { pid, block: current, area, panel })),
@@ -143,6 +144,34 @@ it("ignores a draft arriving after the final syllable", async () => {
   expect(ui.result().value).toBe("мой codec");
 });
 
+it("finishes before the server's idle lease expires during a stalled draft", async () => {
+  const ui = await editor();
+  await ui.begin();
+  const slow = deferredResponse();
+  ui.network.mockReturnValueOnce(slow.promise);
+  await ui.tick();
+  await act(async () => { await vi.advanceTimersByTimeAsync(13500); });
+  expect(ui.network).toHaveBeenCalledTimes(3);
+  expect(ui.calls.at(-1)).toEqual({ op: "finish", session: "token" });
+  await act(async () => slow.resolve(reply({ text: "partial", final: false })));
+  expect(ui.result().value).toBe("мой codec");
+  expect(ui.edit).not.toHaveBeenCalled();
+});
+
+it("renews promptly after a slow draft and clears the old idle deadline", async () => {
+  const ui = await editor();
+  await ui.begin();
+  const slow = deferredResponse();
+  ui.network.mockReturnValueOnce(slow.promise);
+  await ui.tick();
+  await act(async () => { await vi.advanceTimersByTimeAsync(11000); });
+  await act(async () => slow.resolve(reply({ text: "partial", final: false })));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+  expect(ui.calls.map(call => call.op)).toEqual(["start", "draft"]);
+  await ui.click("finish");
+  expect(ui.calls.at(-1)?.op).toBe("finish");
+});
+
 it("checks the writer's merged text even before React renders it", async () => {
   const ui = await editor();
   await ui.begin();
@@ -176,6 +205,91 @@ it("keeps recording when the same panel's portaled voice option is picked", asyn
   expect(ui.calls.map(call => call.op)).toEqual(["start"]);
   await ui.click("finish");
   expect(ui.button("apply").disabled).toBe(false);
+});
+
+it.each([false, true])("distinguishes the committed replacement from external changes during save: external=%s", async external => {
+  const ui = await editor();
+  await ui.begin();
+  await ui.click("finish");
+  let saved!: () => void;
+  const saving = new Promise<void>(resolve => { saved = resolve; });
+  ui.flushStrict.mockResolvedValueOnce(undefined).mockReturnValueOnce(saving);
+  await act(async () => ui.button("apply").focus());
+  await ui.click("apply");
+  expect(document.activeElement).toBe(ui.result());
+  expect(ui.result().readOnly).toBe(true);
+  const replacement = ui.writer.chapters[0].blocks[0];
+  await ui.rerender(ui.render(replacement));
+  await act(async () => {
+    ui.input.value = replacement.text.replace(/\r\n/g, "\n");
+    ui.input.setSelectionRange(ui.input.value.length, ui.input.value.length);
+    ui.input.dispatchEvent(new Event("selectionchange"));
+  });
+  expect(ui.container.querySelector('[role="alert"]')).toBeNull();
+  if (external) {
+    await ui.rerender(ui.render({ ...replacement, text: "external" }));
+    expect(ui.container.querySelector('[role="alert"]')?.textContent).toBe("idea15.changed");
+  }
+  await act(async () => saved());
+  if (external) {
+    expect(document.activeElement).not.toBe(ui.input);
+    expect(ui.result().value).toBe("мой codec");
+    expect(ui.button("apply").disabled).toBe(true);
+  }
+  else expect(document.activeElement).toBe(ui.input);
+});
+
+it("retains the dictated result when undo restores the source during the final save", async () => {
+  const ui = await editor();
+  await ui.begin();
+  await ui.click("finish");
+  const saving = deferredResponse();
+  ui.flushStrict.mockResolvedValueOnce(undefined).mockReturnValueOnce(saving.promise.then(() => undefined));
+  await ui.click("apply");
+  expect(ui.flushStrict).toHaveBeenCalledTimes(2);
+  ui.input.value = ui.original.text.replace(/\r\n/g, "\n");
+  ui.input.setSelectionRange(5, 8);
+  await ui.rerender(ui.render(ui.original));
+  await act(async () => saving.resolve(reply({})));
+  expect(ui.result().value).toBe("мой codec");
+  expect(ui.container.querySelector('[role="alert"]')?.textContent).toBe("idea15.changed");
+  expect(ui.edit).toHaveBeenCalledTimes(1);
+});
+
+it("does not return focus to the abandoned row when closing a retained proposal", async () => {
+  const ui = await editor();
+  await ui.begin();
+  await act(async () => ui.container.querySelector<HTMLButtonElement>("#other")!.focus());
+  const close = ui.container.querySelector<HTMLButtonElement>("dialog button:last-child")!;
+  await act(async () => {
+    close.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    close.focus();
+    close.click();
+  });
+  expect(ui.container.querySelector("dialog")).toBeNull();
+  expect(document.activeElement).not.toBe(ui.input);
+});
+
+it.each(["cancel", "apply"])("keeps Delete inside the dialog while %s is pending", async operation => {
+  const ui = await editor();
+  await ui.begin();
+  const late = deferredResponse();
+  if (operation === "apply") {
+    await ui.click("finish");
+    ui.flushStrict.mockReturnValueOnce(late.promise.then(() => undefined));
+  } else ui.network.mockReturnValueOnce(late.promise);
+  await act(async () => ui.button(operation).focus());
+  await ui.click(operation);
+  expect(document.activeElement).toBe(ui.result());
+  const shortcut = vi.fn();
+  window.addEventListener("keydown", shortcut);
+  try {
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
+    expect(shortcut).not.toHaveBeenCalled();
+  } finally {
+    window.removeEventListener("keydown", shortcut);
+    await act(async () => late.resolve(reply({ ok: true })));
+  }
 });
 
 it("does not return focus to the old row after a slow save", async () => {
@@ -269,7 +383,8 @@ it("isolates editor shortcuts on the language selector and recording buttons", a
     expect(document.activeElement).toBe(ui.container.querySelector("select"));
     pressDelete();
     await ui.begin();
-    expect(document.activeElement).toBe(ui.button("cancel"));
+    expect(document.activeElement).toBe(ui.button("finish"));
+    await act(async () => ui.button("cancel").focus());
     pressDelete();
     expect(shortcut).not.toHaveBeenCalled();
   } finally {
@@ -299,6 +414,62 @@ it.each(["blur", "switch", "virtualize", "edit"])("keeps late final for manual r
   expect(ui.edit).not.toHaveBeenCalled();
 });
 
+it("keeps a retained proposal below the editor's z-50 and z-60 dialogs", async () => {
+  const ui = await editor();
+  await ui.begin();
+  await act(async () => ui.container.querySelector<HTMLButtonElement>("#other")!.focus());
+  const dialog = ui.container.querySelector("dialog")!;
+  expect(dialog.classList.contains("z-40")).toBe(true);
+  expect(ui.result().value).toBe("мой codec");
+});
+
+it.each(["finishing", "review"])("keeps Escape active without refocusing after virtualization during %s", async phase => {
+  const ui = await editor();
+  await ui.begin();
+  const control = ui.button("cancel");
+  await act(async () => control.focus());
+  expect(document.activeElement).toBe(control);
+  const late = deferredResponse();
+  ui.network.mockReturnValueOnce(late.promise);
+  await ui.rerender(ui.render(ui.original, false));
+  await ui.tick();
+  expect(ui.input.isConnected).toBe(false);
+  if (phase === "review") await act(async () => late.resolve(reply({ text: "retained", final: true })));
+  expect(document.activeElement).toBe(control);
+  await act(async () => {
+    control.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  if (phase === "finishing") {
+    expect(ui.calls.at(-1)).toEqual({ op: "cancel", session: "token" });
+    await act(async () => late.resolve(reply({ text: "late", final: true })));
+    expect(ui.container.querySelector('[role="status"]')?.textContent).toBe("idea15.cancelled");
+  } else {
+    expect(ui.container.querySelector("dialog")).toBeNull();
+  }
+  expect(ui.edit).not.toHaveBeenCalled();
+});
+
+it("keeps Escape active after refocusing a virtualized proposal through later mutations", async () => {
+  const ui = await editor();
+  await ui.begin();
+  const late = deferredResponse();
+  ui.network.mockReturnValueOnce(late.promise);
+  await ui.rerender(ui.render(ui.original, false));
+  await ui.tick();
+  await act(async () => ui.result().focus());
+  await act(async () => late.resolve(reply({ text: "retained", final: true })));
+  await act(async () => {
+    ui.container.querySelector("#other")!.append(document.createElement("span"));
+    await vi.advanceTimersByTimeAsync(10);
+  });
+  expect(document.activeElement).toBe(ui.result());
+  expect(ui.result().value).toBe("retained");
+  await act(async () => {
+    ui.result().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  expect(ui.container.querySelector("dialog")).toBeNull();
+});
+
 it("stops on focus loss and retains the last draft when finish fails", async () => {
   const ui = await editor();
   await ui.begin();
@@ -310,6 +481,158 @@ it("stops on focus loss and retains the last draft when finish fails", async () 
   expect(ui.container.textContent).toContain("offline");
   expect(ui.result().value).toBe("мой co");
   expect(ui.edit).not.toHaveBeenCalled();
+});
+
+it.each([[0, 2, "select"], [4, 4, "selectionchange"]] as const)(
+  "invalidates confirmation after changing the original range to %i..%i", async (start, end, event) => {
+    const ui = await editor();
+    await ui.begin();
+    await ui.click("finish");
+    await act(async () => {
+      ui.input.focus();
+      ui.input.setSelectionRange(start, end);
+      ui.input.dispatchEvent(new Event(event));
+    });
+    expect(ui.button("apply").disabled).toBe(true);
+    await act(async () => ui.input.setSelectionRange(5, 8));
+    await ui.click("apply");
+    expect(ui.edit).not.toHaveBeenCalled();
+    expect(ui.result().value).toBe("мой codec");
+  });
+
+it("keeps Escape active after a programmatic selection change in the source", async () => {
+  const ui = await editor();
+  await ui.begin();
+  await ui.click("finish");
+  expect(document.activeElement).toBe(ui.result());
+  await act(async () => {
+    ui.input.setSelectionRange(0, 0);
+    ui.input.dispatchEvent(new Event("selectionchange"));
+  });
+  expect(ui.button("apply").disabled).toBe(true);
+  expect(document.activeElement).toBe(ui.result());
+  await act(async () => {
+    ui.result().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  expect(ui.container.querySelector("dialog")).toBeNull();
+  expect(ui.edit).not.toHaveBeenCalled();
+});
+
+it("focuses Finish before Cancel in the forward tab order", async () => {
+  const ui = await editor();
+  await ui.begin();
+  const finish = ui.button("finish");
+  expect(document.activeElement).toBe(finish);
+  expect(finish.nextElementSibling).toBe(ui.button("cancel"));
+  await ui.click("finish");
+  expect(ui.button("apply").disabled).toBe(false);
+});
+
+it("finishes recording when the source caret moves", async () => {
+  const ui = await editor(5, 5);
+  await ui.begin();
+  await act(async () => {
+    ui.input.setSelectionRange(0, 0);
+    ui.input.dispatchEvent(new Event("selectionchange"));
+  });
+  expect(ui.calls.map(call => call.op)).toEqual(["start", "finish"]);
+  expect(ui.button("apply").disabled).toBe(true);
+});
+
+it.each([true, false])("waits for cancel acknowledgement before allowing dismissal, ok=%s", async ok => {
+  const ui = await editor();
+  await ui.begin();
+  await ui.tick();
+  const late = deferredResponse();
+  ui.network.mockReturnValueOnce(late.promise);
+  await ui.click("cancel");
+  const status = ui.container.querySelector('[role="status"]')!;
+  expect(status.textContent).toBe("idea15.cancelling");
+  expect(ui.container.querySelector<HTMLButtonElement>("dialog button")!.disabled).toBe(true);
+  await act(async () => {
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  expect(ui.result().readOnly).toBe(true);
+  expect(ui.network).toHaveBeenCalledTimes(3);
+  await act(async () => late.resolve(ok ? reply({ ok }) :
+    new Response(JSON.stringify({ error: "record_failed" }), { status: 500 })));
+  expect(status.textContent).toBe(ok ? "idea15.cancelled" : "idea15.failed");
+  if (!ok) expect(ui.container.querySelector('[role="alert"]')?.textContent).toBe("idea15.record_failed");
+  expect(ui.result().value).toBe("мой co");
+  expect(ui.container.querySelector<HTMLButtonElement>("dialog button")!.disabled).toBe(false);
+});
+
+it.each(["recording", "finishing"])("restores an editable draft after pagehide during %s", async phase => {
+  const ui = await editor();
+  await ui.begin();
+  await ui.tick();
+  const late = deferredResponse();
+  if (phase === "finishing") {
+    ui.network.mockReturnValueOnce(late.promise);
+    await ui.click("finish");
+  }
+  await act(async () => { window.dispatchEvent(new Event("pagehide")); });
+  await act(async () => {
+    window.dispatchEvent(new Event("pageshow"));
+    late.resolve(reply({ text: "late", final: true }));
+  });
+  expect(ui.calls.filter(call => call.op === "cancel")).toEqual([{ op: "cancel", session: "token" }]);
+  expect(ui.container.querySelector('[role="status"]')?.textContent).toBe("idea15.cancelled");
+  expect(ui.result().readOnly).toBe(false);
+  expect(ui.result().value).toBe("мой co");
+  expect(ui.edit).not.toHaveBeenCalled();
+});
+
+it("stops on an editor selection switch without DOM focus movement, even after switching back", async () => {
+  const ui = await editor();
+  await ui.begin();
+  await ui.rerender(ui.render(ui.original, true, "p", ["a"]));
+  expect(ui.calls.map(call => call.op)).toEqual(["start"]);
+  await act(async () => ui.button("cancel").focus());
+  const focused = document.activeElement;
+  await ui.rerender(ui.render(ui.original, true, "p", ["b"]));
+  expect(document.activeElement).toBe(focused);
+  expect(ui.input.isConnected).toBe(true);
+  expect(ui.calls.map(call => call.op)).toEqual(["start", "finish"]);
+  await ui.rerender(ui.render());
+  expect(ui.result().value).toBe("мой codec");
+  expect(ui.button("apply").disabled).toBe(true);
+  await ui.click("apply");
+  expect(ui.edit).not.toHaveBeenCalled();
+});
+
+it("unlocks the retained draft on cancel timeout and ignores a late acknowledgement", async () => {
+  const ui = await editor();
+  await ui.begin();
+  await ui.tick();
+  const late = deferredResponse();
+  ui.network.mockReturnValueOnce(late.promise);
+  await ui.click("cancel");
+  expect(ui.result().readOnly).toBe(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(16000); });
+  expect(ui.network.mock.calls[2][1].signal?.aborted).toBe(true);
+  expect(ui.result().readOnly).toBe(false);
+  expect(ui.result().value).toBe("мой co");
+  await act(async () => late.resolve(reply({ ok: true })));
+  expect(ui.container.querySelector('[role="alert"]')?.textContent).toBe("idea15.cancel_timeout");
+  await act(async () => ui.container.querySelector<HTMLButtonElement>("dialog button")!.click());
+  expect(ui.container.querySelector("dialog")).toBeNull();
+  expect(ui.container.querySelector("li button")).not.toBeNull();
+  expect(ui.network).toHaveBeenCalledTimes(3);
+});
+
+it("still cancels a delayed start after the cancellation deadline", async () => {
+  const ui = await editor();
+  const late = deferredResponse();
+  ui.network.mockReturnValueOnce(late.promise);
+  await ui.begin();
+  await ui.click("cancel");
+  await act(async () => { await vi.advanceTimersByTimeAsync(16000); });
+  expect(ui.container.querySelector('[role="alert"]')?.textContent).toBe("idea15.cancel_timeout");
+  await ui.unmount();
+  await act(async () => late.resolve(reply({ session: "late" })));
+  expect(ui.calls).toEqual([{ op: "cancel", session: "late" }]);
+  expect(ui.network.mock.calls[1][1].signal?.aborted).toBe(false);
 });
 
 it("cancels only once, keeping the draft until dismissal", async () => {
@@ -326,7 +649,7 @@ it("cancels only once, keeping the draft until dismissal", async () => {
 it("handles Escape at window capture even after the start button disappears", async () => {
   const ui = await editor();
   await ui.begin();
-  expect(document.activeElement).toBe(ui.button("cancel"));
+  expect(document.activeElement).toBe(ui.button("finish"));
   await act(async () => {
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   });

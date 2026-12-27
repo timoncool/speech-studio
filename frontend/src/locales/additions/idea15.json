@@ -1,6 +1,8 @@
 {
   "en": {
     "idea15": {
+      "cancel_timeout": "No response to cancellation. Check that the microphone has stopped.",
+      "cancelling": "Cancelling recording…",
       "invalid_dictation": "Check language and names. Use letters, spaces, hyphens or apostrophes in names.",
       "dictation_asr": "Local recognition unavailable. Check the installed model.",
       "dictation_session": "Session ended. Start again.",
@@ -26,6 +28,8 @@
   },
   "ru": {
     "idea15": {
+      "cancel_timeout": "Нет ответа на запрос отмены. Проверьте, выключился ли микрофон.",
+      "cancelling": "Отменяем запись…",
       "invalid_dictation": "Проверьте язык и имена. В именах допустимы буквы, пробелы, дефисы и апострофы.",
       "dictation_asr": "Локальное распознавание недоступно. Проверьте установленную модель.",
       "dictation_session": "Сеанс завершён. Начните заново.",
@@ -51,6 +55,8 @@
   },
   "zh": {
     "idea15": {
+      "cancel_timeout": "取消请求未收到响应。请确认麦克风已停止录音。",
+      "cancelling": "正在取消录音…",
       "invalid_dictation": "请检查语言和人名。人名只能包含字母、空格、连字符或撇号。",
       "dictation_asr": "本地识别不可用。请检查已安装的模型。",
       "dictation_session": "会话已结束。请重新开始。",
@@ -76,6 +82,8 @@
   },
   "es": {
     "idea15": {
+      "cancel_timeout": "La cancelación no recibió respuesta. Comprueba que el micrófono haya dejado de grabar.",
+      "cancelling": "Cancelando la grabación…",
       "invalid_dictation": "Revisa el idioma y los nombres. Usa letras, espacios, guiones o apóstrofos en los nombres.",
       "dictation_asr": "Reconocimiento local no disponible. Revisa el modelo instalado.",
       "dictation_session": "La sesión terminó. Vuelve a empezar.",
@@ -101,6 +109,8 @@
   },
   "pt": {
     "idea15": {
+      "cancel_timeout": "Não houve resposta ao cancelamento. Verifique se o microfone parou de gravar.",
+      "cancelling": "Cancelando a gravação…",
       "invalid_dictation": "Confira o idioma e os nomes. Use letras, espaços, hífens ou apóstrofos nos nomes.",
       "dictation_asr": "Reconhecimento local indisponível. Confira o modelo instalado.",
       "dictation_session": "A sessão terminou. Comece novamente.",
@@ -126,6 +136,8 @@
   },
   "fr": {
     "idea15": {
+      "cancel_timeout": "Aucune réponse à la demande d’annulation. Vérifiez que le micro a cessé d’enregistrer.",
+      "cancelling": "Annulation de l’enregistrement…",
       "invalid_dictation": "Vérifiez la langue et les noms. Utilisez des lettres, espaces, traits d’union ou apostrophes dans les noms.",
       "dictation_asr": "Reconnaissance locale indisponible. Vérifiez le modèle installé.",
       "dictation_session": "La session est terminée. Recommencez.",

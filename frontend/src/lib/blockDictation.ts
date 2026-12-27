@@ -7,6 +7,7 @@ export function captureSelection(pid: string, block: Block, area: HTMLTextAreaEl
   const [from, to] = textareaSourceRange(block.text, area.value, area.selectionStart, area.selectionEnd);
   return {
     pid, id: block.id, text: block.text, review: block.review, active: block.active, pinned: block.pinned,
+    selectionStart: area.selectionStart, selectionEnd: area.selectionEnd,
     from: charOffset(block.text, from), to: charOffset(block.text, to),
     before: block.text.slice(0, from), selected: block.text.slice(from, to), after: block.text.slice(to),
   };
@@ -20,12 +21,18 @@ export type Target = ReturnType<typeof captureSelection> & {
 
 export const DictationTarget = createContext<((target: Target) => void) | null>(null);
 
-export function matchesTarget(target: Target, pid: string, block: Block | undefined) {
-  return pid === target.pid && block?.id === target.id && block.text === target.text &&
+export function sameSelection(target: Target) {
+  return target.area.selectionStart === target.selectionStart && target.area.selectionEnd === target.selectionEnd;
+}
+
+export function matchesTarget(target: Target, pid: string, block: Block | undefined, committed: string | null = null) {
+  return pid === target.pid && block?.id === target.id &&
+    (block.text === target.text || block.text === committed) &&
     block.review !== "approved" && block.review === target.review &&
     block.active === target.active && block.pinned === target.pinned &&
     target.area.isConnected && target.row.contains(target.area) && !target.area.readOnly &&
-    target.area.value === textareaText(target.text);
+    ((sameSelection(target) && target.area.value === textareaText(target.text)) ||
+      (committed !== null && target.area.value === textareaText(committed)));
 }
 
 export function replaceSelection(target: Target, phrase: string) {
@@ -38,27 +45,42 @@ type Answer = { text: string; final: boolean };
 export function recordPhrase(lang: string, names: string[], update: {
   recording: () => void;
   finishing: () => void;
+  cancelling: () => void;
+  cancelled: () => void;
   answer: (answer: Answer) => void;
   failed: (error: unknown) => void;
 }) {
   let session: string | undefined;
   let terminal: "finish" | "cancel" | undefined;
   const finishing = new AbortController();
+  const cancelling = new AbortController();
+  let cancelDeadline: number;
+  let cancelTimedOut = false;
   let finished = false;
-  let cleaningUp = false;
+  let cleanup: { cause: unknown } | undefined;
   let hasFinalText = false;
   let timer: number;
   let limit: number;
 
+  function cancelTimeout() {
+    cancelTimedOut = true;
+    // A delayed start still needs its own cancel once the server supplies a token.
+    if (session) cancelling.abort();
+    update.failed(new Error("cancel_timeout"));
+  }
+
   async function close(op: "finish" | "cancel", token: string) {
     try {
       const response = await apiFetch(BASE + path, {
-        signal: op === "finish" ? finishing.signal : undefined,
+        signal: op === "finish" ? finishing.signal : cancelling.signal,
         method: "POST", keepalive: true, headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ op, session: token }),
       });
       if (op === "cancel") {
-        if (!(await coded<{ ok: boolean }>(response)).ok) throw new Error("invalid_dictation");
+        if ((await coded<{ ok: boolean }>(response)).ok !== true) throw new Error("invalid_dictation");
+        if (cancelTimedOut) return;
+        if (cleanup) update.failed(cleanup.cause);
+        else update.cancelled();
       } else {
         const answer = await coded<Answer>(response);
         if (finishing.signal.aborted) return;
@@ -70,13 +92,20 @@ export function recordPhrase(lang: string, names: string[], update: {
     } catch (error) {
       if (op === "finish") {
         if (finishing.signal.aborted) return;
-        cleaningUp = true;
+        cleanup = { cause: error };
         stop("cancel");
-      } else if ((cleaningUp || finishing.signal.aborted) && error instanceof ApiError && error.code === "dictation_session") {
+        return;
+      } else if (cancelTimedOut) {
+        return;
+      } else if ((cleanup || finishing.signal.aborted) && error instanceof ApiError && error.code === "dictation_session") {
         // Failed recognition and completed finish both consume the server session.
+        if (cleanup) update.failed(cleanup.cause);
+        else update.cancelled();
         return;
       }
       update.failed(error);
+    } finally {
+      if (op === "cancel") window.clearTimeout(cancelDeadline);
     }
   }
 
@@ -85,23 +114,34 @@ export function recordPhrase(lang: string, names: string[], update: {
     if (terminal === "finish") finishing.abort();
     terminal = op;
     if (op === "finish") update.finishing();
+    else {
+      update.cancelling();
+      cancelDeadline = window.setTimeout(cancelTimeout, 16000);
+    }
     window.clearTimeout(timer);
     window.clearTimeout(limit);
     if (session) void close(op, session);
   }
 
   async function draft() {
+    // The 15 s idle lease starts on receipt, and a second draft cannot renew it during recognition.
+    const started = performance.now();
+    timer = window.setTimeout(() => stop("finish"), 12000);
     try {
       const answer = await postCoded<Answer>(path, { op: "draft", session });
-      if (hasFinalText || (terminal === "cancel" && !cleaningUp)) return;
+      if (hasFinalText || (terminal === "cancel" && !cleanup)) return;
       if (answer.final !== false || typeof answer.text !== "string") throw new Error("invalid_dictation");
       if (answer.text.trim()) update.answer(answer);
-      if (!terminal) timer = window.setTimeout(draft, 1500);
+      if (!terminal) {
+        window.clearTimeout(timer);
+        const elapsed = performance.now() - started;
+        if (elapsed >= 12000) stop("finish");
+        else timer = window.setTimeout(draft, Math.max(0, 1500 - elapsed));
+      }
     } catch (error) {
       if (terminal) return;
-      cleaningUp = true;
+      cleanup = { cause: error };
       stop("cancel");
-      update.failed(error);
     }
   }
 
@@ -113,6 +153,10 @@ export function recordPhrase(lang: string, names: string[], update: {
     timer = window.setTimeout(draft, 1500);
     // Leave time for the final snapshot before the server's 90-second lease ends.
     limit = window.setTimeout(() => stop("finish"), 85000);
-  }).catch(update.failed);
+  }).catch(error => {
+    finished = true;
+    window.clearTimeout(cancelDeadline);
+    if (!cancelTimedOut) update.failed(error);
+  });
   return stop;
 }

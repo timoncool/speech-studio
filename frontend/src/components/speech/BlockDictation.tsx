@@ -1,9 +1,10 @@
 import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { Mic } from "lucide-react";
-import { captureSelection, DictationTarget, matchesTarget, recordPhrase, replaceSelection, type Target } from "../../lib/blockDictation";
+import { captureSelection, DictationTarget, matchesTarget, recordPhrase, replaceSelection, sameSelection, type Target } from "../../lib/blockDictation";
 import { byPerson, PERSON_ONLY } from "../../lib/person";
 import { useEscapeLayer } from "../../lib/escape";
+import { textareaText } from "../../lib/textareaSource";
 import type { Block, SpeechProject } from "../../lib/speech";
 import { errorText } from "../../lib/voices";
 import { LANG_CHOICES } from "./langs";
@@ -39,6 +40,7 @@ export function DictateButton({ pid, block, area, panel }: {
 type Editor = {
   pid: string;
   blocks: Block[];
+  selected: readonly string[];
   edit: (change: (project: SpeechProject) => SpeechProject) => void;
   locate: (project: SpeechProject, id: string) => [number, number] | null;
   flushStrict: () => Promise<void>;
@@ -53,9 +55,9 @@ export default function BlockDictation({ children, ...editor }: Editor & { child
   </DictationTarget.Provider>;
 }
 
-type Phase = "setup" | "starting" | "recording" | "finishing" | "review" | "cancelled" | "failed";
+type Phase = "setup" | "starting" | "recording" | "finishing" | "review" | "cancelling" | "cancelled" | "failed";
 
-function Proposal({ pid, blocks, edit, locate, flushStrict, isCurrent, target, dismiss }: Editor & { target: Target; dismiss: () => void }) {
+function Proposal({ pid, blocks, selected, edit, locate, flushStrict, isCurrent, target, dismiss }: Editor & { target: Target; dismiss: () => void }) {
   const { t } = useTranslation();
   const [lang, setLang] = useState("");
   const [names, setNames] = useState("");
@@ -65,35 +67,54 @@ function Proposal({ pid, blocks, edit, locate, flushStrict, isCurrent, target, d
   const [interrupted, setInterrupted] = useState(false);
   const [dialogActive, setDialogActive] = useState(true);
   const restoreFocus = useRef(true);
+  const abandoned = useRef(false);
   const stop = useRef<ReturnType<typeof recordPhrase> | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const language = useRef<HTMLSelectElement>(null);
-  const cancelButton = useRef<HTMLButtonElement>(null);
+  const finishButton = useRef<HTMLButtonElement>(null);
   const result = useRef<HTMLTextAreaElement>(null);
   const pending = useRef(false);
   const edited = useRef(false);
   const [applying, setApplying] = useState(false);
+  const [committed, setCommitted] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
   const block = blocks.find(item => item.id === target.id);
-  const valid = matchesTarget(target, pid, block);
+  const [initialSelection] = useState(() => selected.slice());
+  const sameBlocks = selected.length === initialSelection.length &&
+    selected.every((id, index) => id === initialSelection[index]);
+  const valid = sameBlocks && matchesTarget(target, pid, block, committed);
   const running = phase === "starting" || phase === "recording" || phase === "finishing";
   const manual = interrupted || !valid;
   const [ready, setReady] = useState(false);
 
   useLayoutEffect(() => {
-    if (phase === "setup" || interrupted || !restoreFocus.current) return;
-    if (running) cancelButton.current?.focus();
+    if (phase === "setup" || !restoreFocus.current) return;
+    if (phase === "cancelling" || applying || phase === "finishing") {
+      if (interrupted && dialog.current?.contains(document.activeElement) && phase === "finishing") return;
+      result.current?.focus();
+      return;
+    }
+    if (interrupted) return;
+    if (phase === "recording") finishButton.current?.focus();
     else result.current?.focus();
-  }, [phase, running, interrupted]);
+  }, [phase, interrupted, applying]);
   const button = "rounded-md border border-[var(--color-border)] px-3 py-2 hover:border-[var(--color-accent)] disabled:opacity-40";
   const field = "block w-full rounded-md border border-[var(--color-border)] bg-[var(--color-surface-2)] p-2";
 
+  const selectionIsExpected = useEffectEvent(() =>
+    sameSelection(target) || (committed !== null && target.area.value === textareaText(committed)));
+
   useLayoutEffect(() => {
     language.current?.focus();
+    const invalidateTarget = () => {
+      abandoned.current = true;
+      setInterrupted(true);
+      stop.current?.("finish");
+    };
     const leave = () => {
       restoreFocus.current = false;
       setDialogActive(false);
-      setInterrupted(true);
-      stop.current?.("finish");
+      invalidateTarget();
     };
     const outside = (event: Event) => {
       const node = event.target;
@@ -111,17 +132,23 @@ function Proposal({ pid, blocks, edit, locate, flushStrict, isCurrent, target, d
       }
       leave();
     };
-    const changed = () => { if (!target.area.isConnected) leave(); };
-    const observer = new MutationObserver(changed);
+    const observer = new MutationObserver(() => {
+      if (target.area.isConnected) return;
+      observer.disconnect();
+      invalidateTarget();
+    });
     observer.observe(document.body, { childList: true, subtree: true });
     const hidden = () => { if (document.hidden) leave(); };
     const cancel = () => stop.current?.("cancel");
+    const selectionChanged = () => { if (!selectionIsExpected()) invalidateTarget(); };
     window.addEventListener("blur", leave);
     window.addEventListener("pagehide", cancel);
     document.addEventListener("visibilitychange", hidden);
     document.addEventListener("focusin", outside);
     document.addEventListener("pointerdown", outside, true);
     target.area.addEventListener("input", leave);
+    target.area.addEventListener("select", selectionChanged);
+    target.area.addEventListener("selectionchange", selectionChanged);
     return () => {
       pending.current = false;
       observer.disconnect();
@@ -131,26 +158,29 @@ function Proposal({ pid, blocks, edit, locate, flushStrict, isCurrent, target, d
       document.removeEventListener("focusin", outside);
       document.removeEventListener("pointerdown", outside, true);
       target.area.removeEventListener("input", leave);
+      target.area.removeEventListener("select", selectionChanged);
+      target.area.removeEventListener("selectionchange", selectionChanged);
       cancel();
     };
   }, [target]);
 
   useLayoutEffect(() => {
     if (!valid) {
+      abandoned.current = true;
       setInterrupted(true);
       stop.current?.("finish");
     }
   }, [valid]);
 
   const close = () => {
+    if (phase === "cancelling") return;
     if (running) {
       stop.current?.("cancel");
-      setPhase("cancelled");
       return;
     }
     pending.current = false;
     dismiss();
-    if (restoreFocus.current && target.area.isConnected) target.area.focus();
+    if (!abandoned.current && restoreFocus.current && target.area.isConnected) target.area.focus();
   };
   useEscapeLayer(close, dialogActive);
 
@@ -179,12 +209,13 @@ function Proposal({ pid, blocks, edit, locate, flushStrict, isCurrent, target, d
         setInterrupted(true);
         return;
       }
+      const replacement = replaceSelection(target, phrase);
       let applied = false;
       edit(project => {
         const at = locate(project, target.id);
         const actual = at && project.chapters[at[0]].blocks[at[1]];
         if (actual && matchesTarget(target, pid, actual)) {
-          actual.text = replaceSelection(target, phrase);
+          actual.text = replacement;
           applied = true;
         }
         return project;
@@ -193,8 +224,9 @@ function Proposal({ pid, blocks, edit, locate, flushStrict, isCurrent, target, d
         setInterrupted(true);
         return;
       }
+      setCommitted(replacement);
       await flushStrict();
-      if (pending.current) close();
+      if (pending.current) setSaved(true);
     } catch (cause) {
       setError(errorText(cause));
     } finally {
@@ -206,10 +238,22 @@ function Proposal({ pid, blocks, edit, locate, flushStrict, isCurrent, target, d
     if (ready) void commit();
   }, [ready]);
 
+  const checkSaved = useEffectEvent(() => {
+    if (!isCurrent() || committed === null || block?.text !== committed || !valid ||
+        target.area.value !== textareaText(committed)) {
+      setInterrupted(true);
+      return;
+    }
+    close();
+  });
+  useEffect(() => {
+    if (saved) checkSaved();
+  }, [saved]);
+
   return <dialog open ref={dialog} aria-label={t("idea15.title")} onClick={event => event.stopPropagation()}
     onClickCapture={() => { restoreFocus.current = true; setDialogActive(true); }}
     onKeyDown={event => event.stopPropagation()}
-    className="fixed inset-x-0 top-auto bottom-3 z-[60] mx-auto max-h-[90dvh] w-[min(94vw,34rem)] overflow-y-auto rounded-xl glass-panel text-[var(--color-text)] p-4 space-y-3 text-sm">
+    className="fixed inset-x-0 top-auto bottom-3 z-40 mx-auto max-h-[90dvh] w-[min(94vw,34rem)] overflow-y-auto rounded-xl glass-panel text-[var(--color-text)] p-4 space-y-3 text-sm">
     <h2 className="font-semibold">{t("idea15.title")}</h2>
     <p className="max-h-28 overflow-auto whitespace-pre-wrap wrap-anywhere" tabIndex={0}>
       {target.before.slice(-120)}<mark>{target.selected || "│"}</mark>{target.after.slice(0, 120)}
@@ -227,7 +271,7 @@ function Proposal({ pid, blocks, edit, locate, flushStrict, isCurrent, target, d
     </>}
     <p role="status">{t(`idea15.${phase}`)}</p>
     {phase !== "setup" && <textarea ref={result} data-mcp-secret="" aria-label={t("idea15.review")} className={field} rows={3}
-      readOnly={running || applying} value={phrase} onChange={event => {
+      readOnly={running || phase === "cancelling" || applying} value={phrase} onChange={event => {
         edited.current = true;
         setPhrase(event.target.value);
       }} />}
@@ -241,6 +285,8 @@ function Proposal({ pid, blocks, edit, locate, flushStrict, isCurrent, target, d
           stop.current = recordPhrase(lang, names.split(",").map(name => name.trim()).filter(Boolean), {
             recording: () => setPhase("recording"),
             finishing: () => setPhase("finishing"),
+            cancelling: () => setPhase("cancelling"),
+            cancelled: () => setPhase("cancelled"),
             answer: answer => {
               if (!edited.current && answer.text.trim()) setPhrase(answer.text);
               if (answer.final) setPhase(answer.text.trim() ? "review" : "failed");
@@ -249,7 +295,7 @@ function Proposal({ pid, blocks, edit, locate, flushStrict, isCurrent, target, d
               const code = errorText(cause);
               switch (code) {
                 case "invalid_dictation": case "dictation_asr": case "dictation_session":
-                case "record_busy": case "record_failed": case "mic_only_person":
+                case "record_busy": case "record_failed": case "mic_only_person": case "cancel_timeout":
                   setError(t(`idea15.${code}`));
                   break;
                 default: setError(code);
@@ -258,10 +304,10 @@ function Proposal({ pid, blocks, edit, locate, flushStrict, isCurrent, target, d
             },
           });
         }}>{t("idea15.start")}</button>}
-      {phase === "recording" && <button type="button" className={button} onClick={() => stop.current?.("finish")}>{t("idea15.finish")}</button>}
-      {phase === "review" && <button type="button" {...PERSON_ONLY} className={button} disabled={applying || manual || !phrase.trim()}
+      {phase === "recording" && <button ref={finishButton} type="button" className={button} onClick={() => stop.current?.("finish")}>{t("idea15.finish")}</button>}
+      {phase === "review" && <button type="button" {...PERSON_ONLY} className={button} disabled={applying || committed !== null || manual || !phrase.trim()}
         onClick={event => { if (byPerson(event)) void apply(); }}>{t("idea15.apply")}</button>}
-      <button ref={cancelButton} type="button" className={button} onClick={close}>
+      <button type="button" className={button} disabled={phase === "cancelling"} onClick={close}>
         {running ? t("idea15.cancel") : t("a11y.close")}
       </button>
     </div>
