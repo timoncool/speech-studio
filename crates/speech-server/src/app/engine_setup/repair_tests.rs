@@ -14,6 +14,33 @@ pub(in crate::app) fn tiny(id: &'static str, dest_rel: &'static str) -> Componen
 }
 
 #[test]
+fn retained_device_module_cannot_change_under_the_same_native_library() {
+    use crate::engines::{qwen_tts, ready_binding_fixture};
+    let root = tempfile::tempdir().unwrap();
+    let mut plan = ready_binding_fixture(root.path(), "qwen-custom:Q4_K_M", "cpu");
+    let loaded = std::sync::OnceLock::new();
+    qwen_tts::check_library(&loaded, &plan).unwrap();
+    let rel = "models/qwen3-tts/ggml-vulkan.dll";
+    let mut module = plan.parts[0].clone();
+    module.role = "module";
+    module.dest_rel = Some(rel);
+    plan.parts.push(module);
+    for (name, first) in [("original", true), ("replacement", false)] {
+        let path = root.path().join(name);
+        fs::write(&path, b"dll").unwrap();
+        let id = speech_setup::opened_identity(&fs::File::open(path).unwrap()).unwrap();
+        plan.verified.push((rel.into(), id));
+        let result = qwen_tts::check_library(&loaded, &plan);
+        if first {
+            result.unwrap();
+        } else {
+            assert!(result.unwrap_err().contains("restart"));
+        }
+        plan.verified.pop();
+    }
+}
+
+#[test]
 fn selection_errors_and_concurrent_changes_abort_before_publication() {
     let root = tempfile::tempdir().unwrap();
     let data = root.path();
@@ -133,11 +160,21 @@ fn all_modes_repair_one_codec_from_the_captured_pins() {
     let mut external = rows[4].clone();
     let executable = root.path().join("external-server");
     fs::write(&executable, b"abc").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+    }
     external.external_server = Some(executable.clone());
     external.capture_files(&intact.transfer).unwrap();
     external.check_files(data, &models).unwrap();
     let replacement = root.path().join("replacement");
     fs::write(&replacement, b"xyz").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&replacement, fs::Permissions::from_mode(0o755)).unwrap();
+    }
     fs::remove_file(&executable).unwrap();
     assert_eq!(external.check_files(data, &models).unwrap_err().code, "requirement_blocked");
     fs::rename(replacement, executable).unwrap();

@@ -60,6 +60,8 @@ pub(crate) use files::REVEAL_SPAWN;
 pub(crate) use jobs_api::enqueue_error;
 pub fn build_router(state: AppState) -> axum::Router {
     let roots = std::sync::Arc::new((state.repo_root.clone(), state.models_root.clone()));
+    let _ = TOOL_ROOTS.set(roots.clone());
+    crate::engines::tts_host::register_profile(&roots);
     router::build_router(state).layer(axum::middleware::from_fn(
         move |request: axum::extract::Request, next: axum::middleware::Next| {
             let roots = roots.clone();
@@ -90,11 +92,14 @@ pub(crate) use context::RequestContext;
 pub(crate) use context::{carry, current_actor};
 
 type SubmissionRoots = std::sync::Arc<(std::path::PathBuf, std::path::PathBuf)>;
+// tools::install retains the first in-process API router for the lifetime of the service.
+static TOOL_ROOTS: std::sync::OnceLock<SubmissionRoots> = std::sync::OnceLock::new();
 type SubmittedPlans = Result<Vec<SynthesisPlan>, String>;
 
 tokio::task_local! {
     static SUBMISSION: (Option<SubmissionRoots>, std::cell::RefCell<Option<Vec<SynthesisPlan>>>);
     static JOB_PLANS: std::cell::RefCell<Option<SubmittedPlans>>;
+    static TOOL_DESIGN: std::cell::RefCell<Option<SubmittedPlans>>;
 }
 
 pub(crate) async fn submission_scope<T>(design: Option<SubmissionRoots>, work: impl std::future::Future<Output = T>) -> T {
@@ -103,6 +108,26 @@ pub(crate) async fn submission_scope<T>(design: Option<SubmissionRoots>, work: i
 
 pub(crate) fn remember_submission(plans: Vec<SynthesisPlan>) {
     let _ = SUBMISSION.try_with(|(_, slot)| slot.replace(Some(plans)));
+}
+
+pub(crate) fn remember_blocks(assignments: &std::collections::BTreeMap<String, String>) {
+    let _ = SUBMISSION.try_with(|(_, slot)| {
+        if let Some(plans) = slot.borrow_mut().as_mut() {
+            for plan in plans {
+                plan.submitted_blocks = assignments.iter().filter(|(_, key)| **key == plan.key)
+                    .map(|(id, _)| id.clone()).collect();
+            }
+        }
+    });
+}
+
+pub(crate) fn take_design_submission() -> Option<SubmittedPlans> {
+    TOOL_DESIGN.try_with(|slot| slot.take()).ok().flatten().or_else(take_submission)
+}
+
+fn design_target(roots: &SubmissionRoots) -> SubmittedPlans {
+    let quant = crate::engines::models::qwen_quant(&roots.1);
+    SynthesisPlan::targets(&roots.0, &roots.1, &[format!("qwen-design:{quant}")])
 }
 
 pub(crate) fn take_submission() -> Option<SubmittedPlans> {
@@ -114,14 +139,19 @@ pub(crate) fn carry_job<A, R>(work: impl FnOnce(A) -> R + Send + 'static) -> imp
     // Each closure owns its snapshot, even for identical concurrent requests.
     let plans = SUBMISSION.try_with(|(design, speech)| {
         if let Some(roots) = design {
-            let quant = crate::engines::models::qwen_quant(&roots.1);
-            Some(SynthesisPlan::targets(&roots.0, &roots.1, &[format!("qwen-design:{quant}")]))
+            Some(design_target(roots))
         } else {
             speech.take().map(Ok)
         }
     }).ok().flatten();
+    let tool_design = if plans.is_none() && current_actor() == "agent" {
+        TOOL_ROOTS.get().map(design_target)
+    } else {
+        None
+    };
     let job = context::carry_job(work);
-    move |argument| JOB_PLANS.sync_scope(std::cell::RefCell::new(plans), || job(argument))
+    move |argument| JOB_PLANS.sync_scope(std::cell::RefCell::new(plans), ||
+        TOOL_DESIGN.sync_scope(std::cell::RefCell::new(tool_design), || job(argument)))
 }
 
 pub(crate) use events::publish;

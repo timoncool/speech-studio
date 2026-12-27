@@ -22,6 +22,10 @@ pub enum State {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
+    #[serde(skip)]
+    pub(crate) submitted_blocks: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
     pub key: String,
     pub backend: Option<&'static str>,
     #[serde(skip)]
@@ -139,7 +143,14 @@ fn archive_marker_missing(component: &Component, status: &ComponentStatus, file:
 }
 
 pub(super) fn plans(repo_root: &Path, models_root: &Path, manifest: &[Component], statuses: &[ComponentStatus]) -> Vec<Plan> {
-    resolve(repo_root, models_root, Snapshot { manifest, statuses, live: None })
+    let mut plans = resolve(repo_root, models_root, Snapshot { manifest, statuses, live: None });
+    let selection = crate::engines::models::load_selection(models_root);
+    for plan in &mut plans {
+        if plan.state != State::Blocked {
+            plan.target = Some(plan.fingerprint(&selection));
+        }
+    }
+    plans
 }
 
 pub(super) fn requested(data: &Path, models: &Path, manifest: &[Component], keys: &[String]) -> Vec<Plan> {
@@ -156,6 +167,25 @@ fn resolve(repo_root: &Path, models_root: &Path, snapshot: Snapshot<'_>) -> Vec<
     plans_for(snapshot, device, external.as_deref())
 }
 
+pub(super) fn executable_identity(path: &Path) -> std::io::Result<speech_setup::FileIdentity> {
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let file = std::fs::File::open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+    }
+    speech_setup::opened_identity(&file)
+}
+
 fn plans_for(snapshot: Snapshot<'_>, device: Result<(Build, &'static str), String>, external: Option<&Path>) -> Vec<Plan> {
     let backend = device.as_ref().ok().map(|(build, _)| match build {
         Build::Cpu => "cpu",
@@ -164,12 +194,13 @@ fn plans_for(snapshot: Snapshot<'_>, device: Result<(Build, &'static str), Strin
         Build::Cuda13 => "cuda13",
         Build::Metal => "metal",
     });
-    let external_missing = external.is_some_and(|path| !path.is_file());
+    let external_identity = external.and_then(|path| executable_identity(path).ok());
+    let external_missing = external.is_some() && external_identity.is_none();
     let new_plan = |key, native: bool| {
         let mut plan = Plan {
             key, backend, state: State::Ready, reason: None, parts: Vec::new(), download_bytes: 0,
             build: device.as_ref().ok().map(|(build, _)| *build),
-            external_server: None,
+            submitted_blocks: Vec::new(), target: None, external_server: None,
             external_identity: None,
             verified: Vec::new(),
         };
@@ -184,6 +215,7 @@ fn plans_for(snapshot: Snapshot<'_>, device: Result<(Build, &'static str), Strin
             }
         } else if let Some(path) = external {
             plan.external_server = Some(path.to_path_buf());
+            plan.external_identity = external_identity.clone();
             plan.parts.push(Part {
                 role: "server",
                 component_id: server,

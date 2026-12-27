@@ -200,6 +200,13 @@ fn ready_replacement_cannot_change_the_prepared_backend_server_or_address() {
     let external = |name: &str| {
         let path = tmp.path().join(name);
         std::fs::write(&path, b"server").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(executable_identity(&path).is_err());
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         plans_for(fixture.snapshot(), Ok((Build::Cpu, "higgs-engine")), Some(&path))
     };
     let first = external("first");
@@ -226,6 +233,11 @@ fn an_external_server_never_offers_the_bundled_server_or_discloses_its_path() {
     for exists in [false, true] {
         if exists {
             std::fs::write(&external, b"server").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&external, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
         }
         let plans = plans_for(fixture.snapshot(), Ok((Build::Cuda12, "higgs-engine")), Some(&external));
         assert!(!serde_json::to_string(&plans).unwrap().contains("private-override"));

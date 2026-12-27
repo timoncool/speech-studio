@@ -54,37 +54,45 @@ fn synthesis_component(c: &Component) -> bool {
 }
 
 pub fn status_at(data: &Path, models: &Path, c: &Component) -> ComponentStatus {
-    inspect_status(data, models, c, synthesis_component(c))
+    inspect_status(data, models, c, synthesis_component(c), true)
+}
+
+pub fn summary_at(data: &Path, models: &Path, c: &Component) -> ComponentStatus {
+    inspect_status(data, models, c, false, true)
 }
 
 // Live callers already verify the addressed subset via intact() or compare
 // its verified identities. Never hash unrequested siblings on the voice path.
 pub fn availability_at(data: &Path, models: &Path, c: &Component) -> ComponentStatus {
-    inspect_status(data, models, c, false)
+    inspect_status(data, models, c, false, false)
 }
 
 fn matches_digest(roots: &Roots, rel: &str, expected: &str, cancel: &dyn Fn() -> bool) -> Result<bool, DlError> {
+    cached_digest(roots.checked(rel)?, expected, cancel, || file_identity(&roots.data, &roots.models, rel))
+}
+
+fn cached_digest(path: PathBuf, expected: &str, cancel: &dyn Fn() -> bool,
+    identify: impl Fn() -> std::io::Result<FileIdentity>) -> Result<bool, DlError> {
     use std::collections::HashMap;
     // Setup is polled repeatedly; cache both outcomes only for a stable file
     // generation and the precise digest from this catalogue revision.
     static CACHE: OnceLock<Mutex<HashMap<PathBuf, (FileIdentity, String, bool)>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
-    let path = roots.checked(rel)?;
-    let identity = file_identity(&roots.data, &roots.models, rel)?;
+    let identity = identify()?;
     if let Some((prior, hash, valid)) = lock(cache).get(&path) {
         if prior == &identity && hash == expected {
             return Ok(*valid);
         }
     }
     let valid = installation::digest(&path, cancel)? == expected;
-    if identity != file_identity(&roots.data, &roots.models, rel)? {
+    if identity != identify()? {
         return Ok(false);
     }
     lock(cache).insert(path, (identity, expected.to_owned(), valid));
     Ok(valid)
 }
 
-fn inspect_status(data: &Path, models: &Path, c: &Component, verify: bool) -> ComponentStatus {
+fn inspect_status(data: &Path, models: &Path, c: &Component, verify: bool, budget: bool) -> ComponentStatus {
     let system = if FOUND_IN_SYSTEM_DIR.contains(&c.id) { system_dir() } else { None };
     let roots = Roots::new(data, models);
     let mut status = installed::status_in(&roots, c, system.as_deref());
@@ -109,14 +117,24 @@ fn inspect_status(data: &Path, models: &Path, c: &Component, verify: bool) -> Co
             status.installed = false;
             status.missing.push(f.dest_rel.to_owned());
             status.bytes_on_disk = status.bytes_on_disk.saturating_sub(f.size);
-            match installation::pending_file_space(&roots, f, false, &mut storage::Budget::default()) {
-                Ok((resumed, needed)) => {
-                    status.bytes_on_disk = status.bytes_on_disk.saturating_add(resumed);
-                    status.space_needed = status.space_needed.saturating_add(needed);
+        }
+        if budget && !status.installed {
+            status.bytes_on_disk = 0;
+            status.space_needed = 0;
+            for f in c.files {
+                if !status.missing.iter().any(|path| path == f.dest_rel) {
+                    status.bytes_on_disk = status.bytes_on_disk.saturating_add(f.size);
+                    continue;
                 }
-                Err(e) => {
-                    tracing::warn!("{}: {e}", f.dest_rel);
-                    status.space_needed = u64::MAX;
+                match installation::admission_space(&roots, f, &mut storage::Budget::default()) {
+                    Ok((resumed, needed)) => {
+                        status.bytes_on_disk = status.bytes_on_disk.saturating_add(resumed);
+                        status.space_needed = status.space_needed.saturating_add(needed);
+                    }
+                    Err(e) => {
+                        tracing::warn!("{}: {e}", f.dest_rel);
+                        status.space_needed = u64::MAX;
+                    }
                 }
             }
         }

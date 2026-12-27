@@ -1,6 +1,28 @@
 use super::*;
 
 #[tokio::test]
+async fn mixed_submission_keeps_each_blocks_talker() {
+    let root = tempfile::tempdir().unwrap();
+    let models = root.path().join("models");
+    std::fs::create_dir(&models).unwrap();
+    std::fs::write(models.join("active.json"), br#"{"tts_backend":"cpu","qwen_tts_quant":"Q4_K_M"}"#).unwrap();
+    let base = "qwen-base:Q4_K_M".to_owned();
+    let custom = "qwen-custom:Q4_K_M".to_owned();
+    let library = "library".to_owned();
+    let preset = "preset".to_owned();
+    let job = crate::app::submission_scope(None, async {
+        crate::app::check_requirements(root.path(), &models, &[base.clone(), custom.clone()],
+            crate::app::Readiness::Repairable).unwrap();
+        crate::app::remember_blocks(&BTreeMap::from([(library.clone(), base.clone()), (preset.clone(), custom.clone())]));
+        crate::app::carry_job(|()| crate::app::take_submission().unwrap().unwrap())
+    }).await;
+    let plans = job(());
+    assert_eq!(submitted_mode(&plans, &library), Some(&base));
+    assert_eq!(submitted_mode(&plans, &preset), Some(&custom));
+    assert_ne!(submitted_mode(&plans, &library), Some(&custom));
+}
+
+#[tokio::test]
 async fn independent_submissions_carry_their_own_targets_to_job_queue_workers() {
     let root = tempfile::tempdir().unwrap();
     let models = root.path().join("models");
@@ -46,6 +68,15 @@ fn base_uses_the_verified_service_for_cold_and_worker_requests() {
     let resolve = move || binding.run(|| acpp::server_root(&shared, &models, build, qwen_tts::ENGINE));
     assert_eq!(resolve().unwrap(), data);
     assert_eq!(std::thread::spawn(resolve).join().unwrap().unwrap(), data);
+}
+
+#[test]
+fn embedded_profile_owns_preview_tools_even_for_an_external_library() {
+    use crate::engines::tts_host::{register_profile, service_profile};
+    let root = tempfile::tempdir().unwrap();
+    let roots = std::sync::Arc::new((root.path().join("service"), root.path().join("shared/models")));
+    register_profile(&roots);
+    assert_eq!(service_profile(&roots.1).unwrap(), Some(roots.0.clone()));
 }
 
 #[test]

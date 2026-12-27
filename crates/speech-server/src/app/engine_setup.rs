@@ -29,6 +29,7 @@ pub struct ComponentUpdate {
 #[serde(rename_all = "camelCase")]
 pub struct SetupStatus {
     pub components: Vec<ComponentStatus>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub requirements: Vec<requirements::Plan>,
     /// The required components this release replaces on a computer that has their earlier version, each with the
     /// reason: with them and nothing else missing, the window shows an update, not a first start.
@@ -108,7 +109,12 @@ pub fn setup_status(repo_root: &Path) -> SetupStatus {
 }
 
 pub(super) fn status_from(repo_root: &Path, mroot: &Path, manifest: &[Component]) -> SetupStatus {
-    let mut comps: Vec<ComponentStatus> = manifest.iter().map(|c| setup::status_at(repo_root, mroot, c)).collect();
+    status_for(repo_root, mroot, manifest, true)
+}
+
+pub(super) fn status_for(repo_root: &Path, mroot: &Path, manifest: &[Component], detailed: bool) -> SetupStatus {
+    let inspect = if detailed { setup::status_at } else { setup::summary_at };
+    let mut comps: Vec<ComponentStatus> = manifest.iter().map(|c| inspect(repo_root, mroot, c)).collect();
     // Облачный пресет (OpenRouter) снимает ОБЯЗАТЕЛЬНОСТЬ тяжёлых локальных движков: если стадия перевода/
     // TTS идёт через облако (флаг + ключ), её локальную модель качать НЕ обязательно — не гейтит ready и не
     // преселектится на первом запуске (юзер выбрал облако -> не тянет ненужные гигабайты Gemma/Higgs).
@@ -174,7 +180,7 @@ pub(super) fn status_from(repo_root: &Path, mroot: &Path, manifest: &[Component]
         .collect();
     SetupStatus {
         updates,
-        requirements: requirements::plans(repo_root, mroot, manifest, &comps),
+        requirements: if detailed { requirements::plans(repo_root, mroot, manifest, &comps) } else { Vec::new() },
         components: comps,
         ready,
         download_pending,

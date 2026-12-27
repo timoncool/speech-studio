@@ -62,7 +62,7 @@ function row(key: ModeKey, missing?: Role): Requirement {
     : key.startsWith("qwen-base") ? ["server", "codec", "talker"] : ["library", "module", "codec", "talker"];
   if (key.startsWith("qwen-base-ru")) roles.push("stress");
   return {
-    key, backend: "vulkan", reason: null, state: missing ? "missing" : "ready", downloadBytes: missing ? 1024 : 0,
+    key, target: "approved-" + key, backend: "vulkan", reason: null, state: missing ? "missing" : "ready", downloadBytes: missing ? 1024 : 0,
     parts: roles.map((role, index) => ({
       role, componentId: role, destRel: "models/" + role + index, bytes: 1024,
       missing: role === missing && index === roles.indexOf(role), external: false,
@@ -175,6 +175,7 @@ it("invalidates confirmation, submits one exact repair and waits for fresh mode 
   expect(posts[0].method).toBe("POST");
   expect(JSON.parse(String(posts[0].body))).toEqual({ requirement: base });
   const headers = new Headers(posts[0].headers);
+  expect(headers.get("x-setup-target")).toBe("approved-" + base);
   expect(headers.get("x-speech-window")).toBe(WINDOW_ID);
   expect(headers.has("x-project-rev")).toBe(false);
   expect(headers.has("x-dictionary-rev")).toBe(false);
@@ -353,7 +354,8 @@ it("resumes the saved job rather than authorizing a new backend for the mode", a
   download = async () => response({ code: "requirement_changed", detail: "obsolete" }, 409);
   await mount();
   await click([...container.querySelectorAll("button")].find(b => b.textContent === i18n.t("downloads.resume"))!);
-  expect(posts.map(post => JSON.parse(String(post.body)))).toEqual([{ resume: "paused-plan" }]);
+  expect(posts.map(post => JSON.parse(String(post.body)))).toEqual([{ requirement: base }]);
+  expect(new Headers(posts[0].headers).has("x-setup-target")).toBe(false);
   expect(container.textContent).toContain(i18n.t("synthesisSetup.changed"));
 });
 

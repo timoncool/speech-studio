@@ -11,7 +11,7 @@ export default function SetupRequirements({ status, quant, disabled, start, acti
   status: SetupStatus;
   quant?: Quant;
   disabled: boolean;
-  start: (key: ModeKey) => Promise<void>;
+  start: (key: ModeKey, target?: string) => Promise<void>;
   activate?: () => Promise<void>;
 }) {
   const { t } = useTranslation();
@@ -57,7 +57,7 @@ export default function SetupRequirements({ status, quant, disabled, start, acti
           </button>}
         {asking === key && row.state === "missing" && <ConfirmDialog title={t("settings.dlTitle", { name })}
           message={message} confirmLabel={action} disabled={disabled || noVram}
-          onCancel={() => setAsking(null)} onConfirm={() => { setAsking(null); return start(key); }} />}
+          onCancel={() => setAsking(null)} onConfirm={() => { setAsking(null); return start(key, row.target); }} />}
       </div>;
     })}
   </div>;

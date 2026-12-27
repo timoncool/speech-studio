@@ -110,6 +110,7 @@ async fn repeated_download_fields_are_rejected_before_dispatch() {
     for body in [
         r#"{"requirement":"supertonic","requirement":"qwen-base:Q8_0"}"#,
         r#"{"ids":["langid"],"ids":["parakeet"]}"#,
+        r#"{"resume":"job"}"#,
         r#"{"resume":"job","resume":"other"}"#,
         r#"{"resume":"job","requirement":"supertonic"}"#,
     ] {
@@ -147,7 +148,9 @@ async fn q8_base_post_repairs_the_codec_and_reopens_without_selecting_q8() {
     fs::write(data.join(format!("{CODEC}.part")), b"abc").unwrap();
     let mode = |status: &Value| status["requirements"].as_array().unwrap().iter()
         .find(|r| r["key"] == KEY).unwrap().clone();
-    let before = response_json(setup_status(State(st.clone())).await).await;
+    let summary = response_json(setup_status(State(st.clone()), axum::http::Uri::from_static("/setup/status?summary=1")).await).await;
+    assert!(summary.get("requirements").is_none());
+    let before = response_json(setup_status(State(st.clone()), axum::http::Uri::from_static("/setup/status")).await).await;
     assert_eq!(mode(&before)["downloadBytes"], 3);
     assert_eq!(mode(&before)["state"], "missing");
     let reply = response_json(post_download(&st, r#"{"requirement":"qwen-base:Q8_0"}"#).await).await;
@@ -167,7 +170,7 @@ async fn q8_base_post_repairs_the_codec_and_reopens_without_selecting_q8() {
     }).await.unwrap();
     let mut reopened = AppState::new(&data);
     reopened.downloads.catalog = st.downloads.catalog;
-    let status = response_json(setup_status(State(reopened)).await).await;
+    let status = response_json(setup_status(State(reopened), axum::http::Uri::from_static("/setup/status")).await).await;
     assert_eq!(status["active"]["id"], job["id"]);
     assert_eq!(status["active"]["requirement"], KEY);
     assert_eq!(status["active"]["status"], "completed");

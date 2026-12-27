@@ -39,9 +39,13 @@ pub(super) fn body_ids(body: &Value) -> Vec<String> {
 /// Полный статус «Первого запуска» с фоновой закачкой (ФС-обход и первая проба драйвера — в блокирующем пуле).
 /// Ошибка — текст для ответа 500 (internal_error).
 pub(super) async fn full_setup_status(root: std::path::PathBuf, downloads: &super::Downloads) -> Result<Value, String> {
+    read_status(root, downloads, true).await
+}
+
+async fn read_status(root: std::path::PathBuf, downloads: &super::Downloads, detailed: bool) -> Result<Value, String> {
     let catalog = downloads.catalog;
     let mut status = tokio::task::spawn_blocking(move || {
-        app::engine_setup::status_from(&root, &app::models_root(&root), &catalog())
+        app::engine_setup::status_for(&root, &app::models_root(&root), &catalog(), detailed)
     })
         .await
         .map_err(|e| e.to_string())?;
@@ -59,8 +63,8 @@ pub(super) fn internal_error(detail: String) -> Response {
 
 /// GET /setup/status — статус каждого компонента (installed/missing/размер/место), папка моделей и свободное
 /// место, видеокарта против CUDA 13 и фоновая закачка (active). Читает только диск — безопасно до закачки.
-pub(super) async fn setup_status(State(st): State<AppState>) -> Response {
-    match full_setup_status(st.repo_root.clone(), &st.downloads).await {
+pub(super) async fn setup_status(State(st): State<AppState>, uri: axum::http::Uri) -> Response {
+    match read_status(st.repo_root.clone(), &st.downloads, uri.query() != Some("summary=1")).await {
         Ok(v) => Json(v).into_response(),
         Err(e) => internal_error(e),
     }
@@ -69,7 +73,6 @@ pub(super) async fn setup_status(State(st): State<AppState>) -> Response {
 pub(super) enum DownloadRequest {
     Components(Vec<String>),
     Mode(String),
-    Resume(String),
 }
 
 impl<'de> serde::Deserialize<'de> for DownloadRequest {
@@ -90,7 +93,6 @@ impl<'de> serde::Deserialize<'de> for DownloadRequest {
                     match field.as_str() {
                         "ids" => target = Some(DownloadRequest::Components(map.next_value()?)),
                         "requirement" => target = Some(DownloadRequest::Mode(map.next_value()?)),
-                        "resume" => target = Some(DownloadRequest::Resume(map.next_value()?)),
                         _ => {
                             invalid = true;
                             map.next_value::<serde::de::IgnoredAny>()?;
@@ -109,19 +111,20 @@ impl<'de> serde::Deserialize<'de> for DownloadRequest {
     }
 }
 
-/// POST /setup/download {ids:[...]} | {requirement} | {resume: jobId} — запустить фоновую закачку (мимо GPU-очереди): {download}. Идущая
+/// POST /setup/download {ids:[...]} | {requirement} — запустить фоновую закачку (мимо GPU-очереди): {download}. Идущая
 /// закачка — 409 busy, нехватка места — 507 disk_space. Прогресс — в GET /setup/status (active).
 pub(super) async fn setup_download(
-    State(st): State<AppState>, body: Result<Json<DownloadRequest>, axum::extract::rejection::JsonRejection>,
+    State(st): State<AppState>, headers: axum::http::HeaderMap,
+    body: Result<Json<DownloadRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
     let Ok(Json(request)) = body else {
         return dl_error_response(setup::DlError::new("invalid_request", t!("setup-no-ids")));
     };
     let dl = st.downloads.clone();
+    let target = headers.get("x-setup-target").map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
     match tokio::task::spawn_blocking(move || match request {
         DownloadRequest::Components(ids) if !ids.is_empty() && ids.iter().all(|id| !id.trim().is_empty()) => dl.start(ids),
-        DownloadRequest::Mode(requirement) if !requirement.trim().is_empty() => dl.start_requirement(requirement),
-        DownloadRequest::Resume(id) if !id.trim().is_empty() => dl.resume_requirement(id),
+        DownloadRequest::Mode(requirement) if !requirement.trim().is_empty() => dl.start_requirement(requirement, target),
         _ => Err(setup::DlError::new("no_ids", t!("setup-no-ids"))),
     }).await {
         Ok(Ok(job)) => Json(json!({ "download": job })).into_response(),

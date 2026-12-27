@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { ASR_VARIANT_I18N, GIGAAM_VARIANT_I18N, activeVariantId, type VariantI18n } from "../../lib/modelVariants";
 import { useTranslation } from "react-i18next";
 import { Download, FolderDown, LoaderCircle, RefreshCw, Undo2, X } from "lucide-react";
-import { api, llmProviderOf, SELECTION_CHANGED, slot, SetupError, type Capabilities, type SetupComponent } from "../../lib/api";
+import { api, llmProviderOf, requestSetupDetails, SELECTION_CHANGED, slot, SetupError, type Capabilities, type SetupComponent } from "../../lib/api";
 import { OPEN_SETTINGS_EVENT, openSettings } from "../../lib/settingsNav";
 import { SETTINGS_CHANGED, useChanged } from "../../lib/mcpBridge";
 import { useSetupStatus, cachedStatus } from "../../lib/useSetupStatus";
@@ -198,6 +198,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   // Статус компонентов + фоновая закачка (опрос, пока она идёт). Скачанный вариант становится активным на
   // бэке — после закачки перечитываем выбор.
   const [initialStatus] = useState(cachedStatus);
+  useLayoutEffect(requestSetupDetails, []);
   const { status, error: statusErr, refresh: refreshStatus, adopt, downloading, catalogue, catalogueErr, catalogueBusy, refreshCatalogue, rollbackCatalogue } = useSetupStatus(() => { loadCap(); }, initialStatus);
   const voxInstalled = status?.components.find(c => c.id === "voxcpm2")?.installed;
   const [awaitingInstall, setAwaitingInstall] = useState(voxInstalled === false);
@@ -211,7 +212,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   const prog = downloading ? status?.active ?? null : null;
   const partPct = (id: string) => {
     const p = prog?.parts.find((x) => x.id === id);
-    return p && p.total > 0 ? (p.done / p.total) * 100 : prog?.ids.includes(id) ? 0 : null;
+    return p && p.total > 0 ? (p.done / p.total) * 100 : !prog?.requirement && prog?.ids.includes(id) ? 0 : null;
   };
   useEffect(() => {
     if (!focusId) scrolledFor.current = null;
@@ -252,22 +253,29 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   useEffect(() => {
     if (downloading) setAsking(null);
   }, [downloading]);
-  const startDownload = async (target: string[] | string | { resume: string }) => {
+  const startDownload = async (target: string[] | string, confirmed?: string) => {
     setAsking(null);
     if (starting.current || downloading || cachedStatus()?.active?.status === "downloading") return;
     starting.current = true;
     setPending(true);
     setErr(null);
+    let started = false;
     try {
-      if (typeof target === "string") await api.setupRequirement(target);
-      else if (Array.isArray(target)) await api.setupDownload(target);
-      else await api.resumeRequirement(target.resume);
+      if (typeof target === "string") await api.setupRequirement(target, confirmed);
+      else await api.setupDownload(target);
+      started = true;
     } catch (e) {
       if (e instanceof SetupError && (e.code === "requirement_changed" || e.code === "requirement_blocked")) {
         setErr(t("synthesisSetup.changed"));
       } else setupErr(e);
     } finally {
-      try { await refreshStatus(); } catch (e) { setupErr(e); }
+      try {
+        const current = await refreshStatus();
+        if (started && current.active?.status !== "downloading") {
+          refreshEngines();
+          await loadCap();
+        }
+      } catch (e) { setupErr(e); }
       starting.current = false;
       setPending(false);
     }
@@ -591,7 +599,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
         )}
         {status.active && status.active.status !== "completed" && (
           <DownloadProgress job={status.active} onPause={pause} onResume={startDownload}
-            onResumeRequirement={() => startDownload({ resume: status.active!.id })} />
+            onResumeRequirement={startDownload} />
         )}
       </div>
       {err && (

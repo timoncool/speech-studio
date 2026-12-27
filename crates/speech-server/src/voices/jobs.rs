@@ -243,7 +243,7 @@ pub fn design_dir(voices: &Path, id: &str) -> PathBuf {
 /// Кандидаты голоса по описанию (Qwen3-TTS VoiceDesign): образец текста озвучен `count` раз разными сидами в
 /// `.design/<ид>/<k>.wav`; ответ — ид пачки и длительность каждого кандидата.
 pub fn design(p: &VoicePaths, description: &str, sample: &str, lang: &str, count: u32, progress: &dyn Fn(Value)) -> Result<Value, String> {
-    let submitted = crate::app::take_submission().ok_or_else(|| t!("render-model-changed"))??;
+    let submitted = crate::app::take_design_submission().ok_or_else(|| t!("render-model-changed"))??;
     let prepared = prepare_design(p, |keys| {
         crate::app::SynthesisPlan::ensure_matching(&p.repo_root, &p.models_root, keys, &submitted, &|ev| progress(ev))
     })?;

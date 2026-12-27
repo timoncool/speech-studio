@@ -271,7 +271,9 @@ pub(super) fn admission_space(roots: &Roots, f: &FileSpec, budget: &mut storage:
     let cache = roots.cache_base(f);
     regular_below(&cache, &done_manifest_path(&part))?;
     let ready = regular_below(&cache, &part)?.is_some_and(|m| m.len() == f.size)
-        && digest(&part, &|| false)? == f.sha256;
+        && super::cached_digest(part.clone(), f.sha256, &|| false, || {
+            super::opened_identity(&std::fs::File::open(&part)?)
+        })?;
     pending_file_space(roots, f, ready, budget)
 }
 

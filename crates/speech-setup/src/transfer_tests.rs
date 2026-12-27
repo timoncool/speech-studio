@@ -898,6 +898,16 @@ fn whole_file_parts_without_offsets_need_only_publication_space() {
         assert_eq!(space(), (0, stage + 3));
         write(&roots.part(&f), b"abc");
         assert_eq!(space(), (3, stage));
+        let c = component("qwen3-tts-engine", vec![f.clone()], &[]);
+        for status in [status_at(&roots.data, &roots.models, &c), summary_at(&roots.data, &roots.models, &c)] {
+            assert_eq!((status.bytes_on_disk, status.space_needed), (3, stage));
+        }
+        if kind == Extract::None {
+            write(&roots.target(f.dest_rel), b"xyz");
+            let status = status_at(&roots.data, &roots.models, &c);
+            assert!(!status.installed);
+            assert_eq!(status.space_needed, stage);
+        }
         assert!(!done_manifest_path(&roots.part(&f)).exists());
     }
 }

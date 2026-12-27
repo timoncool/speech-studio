@@ -4,6 +4,7 @@ export type ModeKey = "supertonic" | `qwen-${typeof modes[number]}:${Quant}`;
 const roles = ["library", "module", "server", "runtime", "codec", "talker", "stress", "graph", "config", "style", "license"] as const;
 const reasons = ["backend_unavailable", "external_server_missing", "unsupported_platform", "missing_pin", "missing_status", "invalid_pin_path"] as const;
 export type Requirement = {
+  target?: string;
   key: ModeKey;
   backend: "cpu" | "vulkan" | "cuda12" | "cuda13" | "metal" | null;
   state: "ready" | "missing" | "blocked";

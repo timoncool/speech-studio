@@ -53,9 +53,15 @@ impl Plan {
         }
     }
 
-    pub(crate) fn native_library(&self) -> Option<&speech_setup::FileIdentity> {
-        self.verified.iter().find(|(path, _)| Path::new(path).ends_with(crate::engines::qwen_tts::LIBRARY))
-            .map(|(_, identity)| identity)
+    pub(crate) fn native_files(&self) -> Option<Vec<(String, speech_setup::FileIdentity)>> {
+        let library = crate::engines::qwen_tts::LIBRARY;
+        let (_, identity) = self.verified.iter().find(|(path, _)| Path::new(path).ends_with(library))?;
+        let mut files = vec![(library.to_owned(), identity.clone())];
+        for module in self.parts.iter().filter(|part| part.role == "module") {
+            let rel = module.dest_rel?;
+            files.push(self.verified.iter().find(|(path, _)| path == rel)?.clone());
+        }
+        Some(files)
     }
 
     pub(crate) fn targets(data: &Path, models: &Path, keys: &[String]) -> Result<Vec<Self>, String> {
@@ -76,7 +82,7 @@ impl Plan {
 
     fn server_identity(&self) -> Result<Option<speech_setup::FileIdentity>, DlError> {
         self.external_server.as_ref().map(|path| {
-            std::fs::File::open(path).and_then(|file| speech_setup::opened_identity(&file))
+            requirements::executable_identity(path)
                 .map_err(|_| DlError::new("requirement_blocked", "external_server_missing"))
         }).transpose()
     }
@@ -113,9 +119,9 @@ fn changed() -> DlError {
     DlError::new("requirement_changed", "Synthesis selection changed".to_string())
 }
 
-impl Prepared {
-    pub(in crate::app) fn resume_target(&self) -> Option<String> {
-        let mode = self.modes.first()?;
+impl Plan {
+    pub(super) fn fingerprint(&self, selection: &Value) -> String {
+        let mode = self;
         let pins: Vec<_> = mode.parts.iter().map(|p| {
             (p.component_id, p.dest_rel, p.bytes, p.pin.map(|(sha, extract)| (sha, format!("{extract:?}"))))
         }).collect();
@@ -124,9 +130,15 @@ impl Prepared {
             mode.key, mode.backend, pins,
             mode.external_server.as_ref().map(|p| p.as_os_str().as_encoded_bytes()),
             mode.external_identity,
-            mode.key.starts_with("qwen-").then(|| self.before.get("qwen_tts_quant")),
+            mode.key.starts_with("qwen-").then(|| selection.get("qwen_tts_quant")),
         ]);
-        Some(blake3::hash(target.to_string().as_bytes()).to_hex().to_string())
+        blake3::hash(target.to_string().as_bytes()).to_hex().to_string()
+    }
+}
+
+impl Prepared {
+    pub(in crate::app) fn resume_target(&self) -> Option<String> {
+        self.modes.first().map(|mode| mode.fingerprint(&self.before))
     }
 
     pub(in crate::app) fn full(data: &Path, models: &Path, ids: &[String], activate: bool) -> Result<Self, DlError> {

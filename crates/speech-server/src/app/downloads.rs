@@ -194,14 +194,8 @@ impl Downloads {
         })
     }
 
-    pub fn start_requirement(&self, key: String) -> Result<DownloadJob, DlError> {
-        self.start_with(Vec::new(), Some(key), |run| {
-            std::thread::Builder::new().name("setup-download".into()).spawn(run).map(|_| ())
-        })
-    }
-
-    pub fn resume_requirement(&self, id: String) -> Result<DownloadJob, DlError> {
-        self.start_checked(Vec::new(), None, Some(id), |run| {
+    pub fn start_requirement(&self, key: String, target: Option<String>) -> Result<DownloadJob, DlError> {
+        self.start_checked(Vec::new(), Some(key), target, |run| {
             std::thread::Builder::new().name("setup-download".into()).spawn(run).map(|_| ())
         })
     }
@@ -218,8 +212,8 @@ impl Downloads {
     fn start_checked(
         &self,
         ids: Vec<String>,
-        mut requirement: Option<String>,
-        resume: Option<String>,
+        requirement: Option<String>,
+        confirmed: Option<String>,
         spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
     ) -> Result<DownloadJob, DlError> {
         let permit = Arc::new(crate::model_storage::writer(&self.inner.repo_root)?);
@@ -235,12 +229,11 @@ impl Downloads {
             return Err(DlError::new("busy", t!("downloads-busy")));
         }
         let changed = || DlError::new("requirement_changed", "Repair target changed");
-        let expected = if let Some(id) = resume {
-            let job = active.filter(|j| j.id == id && j.status != DownloadStatus::Completed).ok_or_else(changed)?;
-            requirement = Some(job.requirement.ok_or_else(changed)?);
-            Some(job.resume_target.ok_or_else(changed)?)
-        } else {
-            None
+        let expected = match (confirmed, active) {
+            (Some(target), _) => Some(target),
+            (None, Some(job)) if requirement.is_some() && job.requirement == requirement && job.status != DownloadStatus::Completed =>
+                Some(job.resume_target.ok_or_else(changed)?),
+            _ => None,
         };
         let data = &self.inner.repo_root;
         let models = &self.inner.models_root;
@@ -567,10 +560,12 @@ mod tests {
         let d = Downloads::open(root);
         let key = "qwen-base:Q8_0";
         let mut held = None;
+        let stale = d.start_checked(vec![], Some(key.into()), Some("obsolete".into()), |_| panic!("stale confirmation"));
+        assert_eq!(stale.unwrap_err().code, "requirement_changed");
         let job = d.start_with(vec![], Some(key.into()), |run| { held = Some(run); Ok(()) }).unwrap();
         assert_eq!(job.requirement.as_deref(), Some(key));
         assert!(!job.ids.iter().any(|id| id == "qwen3-tts" || id == "qwen3-tts-ru-stress"));
-        assert_eq!(d.start_requirement(key.into()).unwrap_err().code, "busy");
+        assert_eq!(d.start_requirement(key.into(), None).unwrap_err().code, "busy");
         assert!(d.pause());
         held.unwrap()();
         let reopened = Downloads::open(root).active().unwrap();
@@ -582,17 +577,17 @@ mod tests {
         #[cfg(not(target_os = "macos"))]
         {
             std::fs::write(root.join("models/active.json"), settings.replace("cpu", "vulkan")).unwrap();
-            let retry = resumed.start_checked(vec![], None, Some(reopened.id.clone()), |_| panic!("different backend"));
+            let retry = resumed.start_checked(vec![], Some(key.into()), None, |_| panic!("different backend"));
             assert!(matches!(retry.unwrap_err().code, "requirement_changed" | "requirement_blocked"));
             assert_eq!(resumed.active().unwrap().id, reopened.id);
         }
         std::fs::write(root.join("models/active.json"), settings.replace("Q8_0", "Q4_K_M")).unwrap();
-        let retry = resumed.start_checked(vec![], None, Some(reopened.id.clone()), |_| panic!("obsolete target"));
+        let retry = resumed.start_checked(vec![], Some(key.into()), None, |_| panic!("obsolete target"));
         assert_eq!(retry.unwrap_err().code, "requirement_changed");
         assert_eq!(resumed.active().unwrap().id, reopened.id);
         std::fs::write(root.join("models/active.json"), settings).unwrap();
         let mut work = None;
-        let retry = resumed.start_checked(vec![], None, Some(reopened.id.clone()), |run| { work = Some(run); Ok(()) }).unwrap();
+        let retry = resumed.start_checked(vec![], Some(key.into()), None, |run| { work = Some(run); Ok(()) }).unwrap();
         assert_eq!(retry.resume_target, reopened.resume_target);
         assert!(resumed.pause());
         work.unwrap()();
