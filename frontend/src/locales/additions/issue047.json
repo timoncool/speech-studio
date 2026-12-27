@@ -1,0 +1,116 @@
+{
+  "en": {
+    "speech": {
+      "stagesTitle": "Book stages",
+      "stagePreparation": "Preparation",
+      "stageReview": "Listen and approve",
+      "preparationRaw": "Raw: {{n}}",
+      "preparationPrepared": "Prepared: {{n}}",
+      "preparationUnchecked": "Not checked: {{n}}",
+      "uncheckedHint": "Preparation was not checked for every block; open a block to inspect it.",
+      "missingTake": "Missing current take: {{n}}",
+      "hiddenCount": "Hidden: {{n}}",
+      "skippedCount": "Skipped: {{n}}",
+      "previousResult": "Previous result",
+      "nextResult": "Next result",
+      "blockResults": "Block results: {{current}} of {{total}}",
+      "returnSelection": "Return to previous selection",
+      "noResults": "No blocks in this group"
+    }
+  },
+  "ru": {
+    "speech": {
+      "stagesTitle": "Этапы книги",
+      "stagePreparation": "Подготовка",
+      "stageReview": "Прослушивание и согласование",
+      "preparationRaw": "Сырые блоки: {{n}}",
+      "preparationPrepared": "Подготовленные блоки: {{n}}",
+      "preparationUnchecked": "Не проверено: {{n}}",
+      "uncheckedHint": "Подготовка проверена не для всех блоков; откройте блок, чтобы посмотреть его.",
+      "missingTake": "Нет текущего дубля: {{n}}",
+      "hiddenCount": "Скрытые: {{n}}",
+      "skippedCount": "Пропущенные: {{n}}",
+      "previousResult": "Предыдущий результат",
+      "nextResult": "Следующий результат",
+      "blockResults": "Результаты по блокам: {{current}} из {{total}}",
+      "returnSelection": "Вернуться к прежнему выбору",
+      "noResults": "В этой группе нет блоков"
+    }
+  },
+  "zh": {
+    "speech": {
+      "stagesTitle": "书籍阶段",
+      "stagePreparation": "准备",
+      "stageReview": "试听与确认",
+      "preparationRaw": "原始块：{{n}}",
+      "preparationPrepared": "已准备块：{{n}}",
+      "preparationUnchecked": "未检查：{{n}}",
+      "uncheckedHint": "并非每个块都检查了准备情况；请打开一个块查看。",
+      "missingTake": "缺少当前录音：{{n}}",
+      "hiddenCount": "已隐藏：{{n}}",
+      "skippedCount": "已跳过：{{n}}",
+      "previousResult": "上一个结果",
+      "nextResult": "下一个结果",
+      "blockResults": "块结果：第 {{current}} 个，共 {{total}} 个",
+      "returnSelection": "返回之前的选择",
+      "noResults": "此组中没有块"
+    }
+  },
+  "es": {
+    "speech": {
+      "stagesTitle": "Etapas del libro",
+      "stagePreparation": "Preparación",
+      "stageReview": "Escuchar y aprobar",
+      "preparationRaw": "Bloques sin procesar: {{n}}",
+      "preparationPrepared": "Bloques preparados: {{n}}",
+      "preparationUnchecked": "Sin comprobar: {{n}}",
+      "uncheckedHint": "No se comprobó la preparación de todos los bloques; abre un bloque para revisarlo.",
+      "missingTake": "Falta la toma actual: {{n}}",
+      "hiddenCount": "Ocultos: {{n}}",
+      "skippedCount": "Omitidos: {{n}}",
+      "previousResult": "Resultado anterior",
+      "nextResult": "Resultado siguiente",
+      "blockResults": "Resultados de bloques: {{current}} de {{total}}",
+      "returnSelection": "Volver a la selección anterior",
+      "noResults": "No hay bloques en este grupo"
+    }
+  },
+  "pt": {
+    "speech": {
+      "stagesTitle": "Etapas do livro",
+      "stagePreparation": "Preparação",
+      "stageReview": "Ouvir e aprovar",
+      "preparationRaw": "Blocos brutos: {{n}}",
+      "preparationPrepared": "Blocos preparados: {{n}}",
+      "preparationUnchecked": "Não verificado: {{n}}",
+      "uncheckedHint": "A preparação não foi verificada em todos os blocos; abra um bloco para conferir.",
+      "missingTake": "Falta a tomada atual: {{n}}",
+      "hiddenCount": "Ocultos: {{n}}",
+      "skippedCount": "Ignorados: {{n}}",
+      "previousResult": "Resultado anterior",
+      "nextResult": "Próximo resultado",
+      "blockResults": "Resultados dos blocos: {{current}} de {{total}}",
+      "returnSelection": "Voltar à seleção anterior",
+      "noResults": "Não há blocos neste grupo"
+    }
+  },
+  "fr": {
+    "speech": {
+      "stagesTitle": "Étapes du livre",
+      "stagePreparation": "Préparation",
+      "stageReview": "Écoute et validation",
+      "preparationRaw": "Blocs bruts : {{n}}",
+      "preparationPrepared": "Blocs préparés : {{n}}",
+      "preparationUnchecked": "Non vérifié : {{n}}",
+      "uncheckedHint": "La préparation n'a pas été vérifiée pour tous les blocs ; ouvrez un bloc pour l'examiner.",
+      "missingTake": "Prise actuelle absente : {{n}}",
+      "hiddenCount": "Masqués : {{n}}",
+      "skippedCount": "Ignorés : {{n}}",
+      "previousResult": "Résultat précédent",
+      "nextResult": "Résultat suivant",
+      "blockResults": "Résultats par bloc : {{current}} sur {{total}}",
+      "returnSelection": "Revenir à la sélection précédente",
+      "noResults": "Aucun bloc dans ce groupe"
+    }
+  }
+}

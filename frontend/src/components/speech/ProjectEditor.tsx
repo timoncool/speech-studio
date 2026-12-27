@@ -36,7 +36,7 @@ import { rowId, showBlockRow } from "./blockRows";
 import { applyBlockDrop, currentPointerDrop } from "./blockDrop";
 import { createDragNeighborhood, dragNeighborhood } from "./dragNeighborhood";
 import { useRowRetention } from "../../lib/rowRetention";
-import { visibleBlocks, type ReviewFilter, type StatusFilter } from "../../lib/blockFilter";
+import { DEFAULT_STAGE_FACT, FACT_STAGE, summarizeBookStages, visibleBlocks, type BookStage, type BookStageFact, type ReviewFilter, type StatusFilter } from "../../lib/blockFilter";
 import { cloneProject, duplicateBlocks, insertBlock, patchReviewedBlock, planSpeechSplit, removeBlocks, unvoicedCopy } from "../../lib/blockEdits";
 import { timelineOf, pauseAfter, pausePosition, seekProject } from "../../lib/transportTimeline";
 import { QUEUE_POLL_MS, pauseLeftNow, queueMove, startPause, type PauseWait } from "../../lib/playbackQueue";
@@ -398,6 +398,12 @@ function useEditorModel(pid: string, onBack: () => void) {
   const [shownState, setShownState] = useState<StatusFilter>("all");
   const [filterQuery, setFilterQuery] = useState("");
   const [matchAt, setMatchAt] = useState(0);
+  const [stageView, setStageView] = useState<{ stage: BookStage; fact: BookStageFact } | null>(null);
+  const [returnSelection, setReturnSelection] = useState<string[]>([]);
+  useLayoutEffect(() => {
+    setStageView(null);
+    setReturnSelection([]);
+  }, [pid]);
   const [enriched, setEnriched] = useState<{ changes: EnrichChange[]; refused: number; mode: EnrichMode } | null>(null);
   /** The director's tags for the selected blocks, or every block: shown to keep or drop before anything changes. */
   const enrich = async (ids: string[] | null, mode: "tags" | "punctuation" = "tags") => {
@@ -747,6 +753,16 @@ function useEditorModel(pid: string, onBack: () => void) {
     }
     return { ready, skipped };
   }, [blocks, project]);
+  const bookStages = useMemo(() => summarizeBookStages(project, engines), [project, engines]);
+  const primarySelected = selected[0] ?? null;
+  const stageResultIndex = useMemo(() => {
+    if (!stageView || selected.length !== 1 || !primarySelected) return -1;
+    return bookStages.ids[stageView.fact].indexOf(primarySelected);
+  }, [bookStages, primarySelected, selected.length, stageView]);
+  const liveReturnSelection = useMemo(
+    () => returnSelection.filter((id) => blockIndex.has(id)),
+    [blockIndex, returnSelection],
+  );
   // A row the reader is working in stays drawn whatever the filter says of its block: a status the save brings in must
   // not unmount the field that holds newer keystrokes. A row just inserted joins them until the caret leaves it.
   const [keptRows, setKeptRows] = useState<readonly string[]>([]);
@@ -791,6 +807,7 @@ function useEditorModel(pid: string, onBack: () => void) {
   // A jump asked for from outside the list — the search bar, the quality report, the timeline, another window — must
   // reach a block the filter hides: the filters that hide it are cleared, and the row is shown once the list has it.
   const [revealNonce, setRevealNonce] = useState(0);
+  const [revealKeep, setRevealKeep] = useState<string | null>(null);
   const revealWant = useRef<{ id: string; focus?: boolean } | null>(null);
   const revealBlock = useCallback((id: string, how: { focus?: boolean } = {}) => {
     if (!shownIds.has(id)) {
@@ -800,14 +817,20 @@ function useEditorModel(pid: string, onBack: () => void) {
       setMatchAt(0);
     }
     revealWant.current = { id, focus: how.focus };
+    setRevealKeep(id);
     setRevealNonce((n) => n + 1);
   }, [shownIds]);
   useEffect(() => {
     const want = revealWant.current;
     if (!want || !shownIds.has(want.id)) return;
+    const row = document.getElementById(rowId(want.id));
+    if (!row || row.hasAttribute("data-cold-block")) return;
     revealWant.current = null;
     showBlockRow(want.id, { smooth: true, focus: want.focus });
-  }, [revealNonce, shownIds]);
+  }, [revealNonce, revealKeep, shownIds]);
+  useLayoutEffect(() => {
+    if (revealKeep && !blockIndex.has(revealKeep)) setRevealKeep(null);
+  }, [blockIndex, revealKeep]);
   // dnd-kit keeps its sortable items by the identity of the array: one walk per project or filter, not per list render.
   const chapterItemIds = useMemo(
     () => new Map((project?.chapters ?? []).map((c) => [c.id, c.blocks.filter((b) => shownIds.has(b.id)).map((b) => b.id)])),
@@ -2010,10 +2033,55 @@ function useEditorModel(pid: string, onBack: () => void) {
   const skip = (step: 1 | -1) => {
     if (playing) playExisting(playing, continuous || followTail.current ? "existingOnly" : "single", step);
   };
+  const rememberSelection = () => {
+    if (!selected.length) return;
+    setReturnSelection((current) => {
+      const live = current.filter((id) => blockIndex.has(id));
+      return live.length ? current : [...selected];
+    });
+  };
   const showBlock = (id: string) => {
+    if (!blockIndex.has(id)) return;
+    if (!(selected.length === 1 && selected[0] === id)) rememberSelection();
     setSelected([id]);
     setAnchor(id);
     revealBlock(id);
+  };
+  const returnToSelection = () => {
+    setReturnSelection([]);
+    const first = liveReturnSelection[0];
+    if (!first) return;
+    setSelected(liveReturnSelection);
+    setAnchor(first);
+    revealBlock(first);
+  };
+  const applyStageFilter = (fact: BookStageFact) => {
+    const status: StatusFilter = fact === "unvoiced" ? "pending"
+      : fact === "stale" ? "stale" : fact === "failed" ? "failed" : "all";
+    const review: ReviewFilter = fact === "awaiting" ? "none"
+      : fact === "confirmed" ? "approved" : fact === "fix" ? "fix" : "all";
+    setShownState(status);
+    setShownReview(review);
+    setMatchAt(0);
+  };
+  const openBookStage = (stage: BookStage) => {
+    const fact = DEFAULT_STAGE_FACT[stage];
+    setStageView({ stage, fact });
+    applyStageFilter(fact);
+  };
+  const focusStageFact = (fact: BookStageFact, stage?: BookStage) => {
+    setStageView({ stage: stage ?? stageView?.stage ?? FACT_STAGE[fact], fact });
+    applyStageFilter(fact);
+    const first = bookStages.ids[fact][0];
+    if (first) showBlock(first);
+  };
+  const stepStageResult = (step: 1 | -1) => {
+    if (!stageView) return;
+    const ids = bookStages.ids[stageView.fact];
+    if (!ids.length) return;
+    const at = selected.length === 1 ? ids.indexOf(selected[0]) : -1;
+    const next = at < 0 ? (step > 0 ? 0 : ids.length - 1) : (at + step + ids.length) % ids.length;
+    showBlock(ids[next]);
   };
 
   const playFromHere = (id: string) => {
@@ -2698,6 +2766,7 @@ function useEditorModel(pid: string, onBack: () => void) {
     canSpell, spelling, spellSelection,
     selected, setSelected, shownState, setShownState, shownReview, setShownReview, filterQuery, setFilterQuery,
     matchAt, setMatchAt, jumpMatch, countOf, countText, shownBlocks, shownIds, keptIds, revealBlock,
+    bookStages, stageView, stageResultIndex, openBookStage, focusStageFact, stepStageResult, returnSelection: liveReturnSelection, returnToSelection, revealKeep,
     sensors, neighbors, onDragPending, onDragStart, onDragOver, onDragEnd, clearDrag, announcements, chapterItemIds,
     actions, panel, wide, side, setSide, touchBlock,
     menu, setMenu, menuRef, menuIds, cloneChosen, addNear, markReview, deleteChosen,

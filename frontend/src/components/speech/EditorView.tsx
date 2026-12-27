@@ -13,7 +13,7 @@ import { LAYER_OPENED } from "../../lib/escape";
 import { AGENT_ACTION, bridgeError, SECRET } from "../../lib/mcpBridge";
 import { matches } from "../../lib/shortcuts";
 import { useStore } from "../../store";
-import { STATUS_FILTERS, type StatusFilter } from "../../lib/blockFilter";
+import { BOOK_STAGES, STAGE_FACTS, STATUS_FILTERS, type BookStage, type BookStageFact, type StatusFilter } from "../../lib/blockFilter";
 import { chapterVoiceEngine, patchReviewedBlock } from "../../lib/blockEdits";
 import { runCovers } from "../../lib/playbackQueue";
 import EditorMore from "../EditorMore";
@@ -285,6 +285,7 @@ export function renderEditor(model: EditorModel) {
     canSpell, spelling, spellSelection,
     selected, setSelected, shownState, setShownState, shownReview, setShownReview, filterQuery, setFilterQuery,
     matchAt, setMatchAt, jumpMatch, countOf, countText, shownBlocks, shownIds, keptIds, revealBlock,
+    bookStages, stageView, stageResultIndex, openBookStage, focusStageFact, stepStageResult, returnSelection, returnToSelection, revealKeep,
     sensors, neighbors, onDragPending, onDragStart, onDragOver, onDragEnd, clearDrag, announcements, chapterItemIds,
     actions, panel, wide, side, setSide, touchBlock,
     menu, setMenu, menuRef, menuIds, cloneChosen, addNear, markReview, deleteChosen,
@@ -341,6 +342,47 @@ export function renderEditor(model: EditorModel) {
   const guardEditorInput = currentBook?.preview ? (event: SyntheticEvent<HTMLElement>) => {
     if (event.target instanceof Node && event.currentTarget.contains(event.target)) event.stopPropagation();
   } : undefined;
+  const stageTitle = (stage: BookStage) => stage === "preparation" ? t("issue047.stagePreparation")
+    : stage === "voicing" ? t("simple.step_voice")
+    : stage === "review" ? t("issue047.stageReview")
+    : t("speech.export");
+  const stageIcon = (stage: BookStage) => stage === "preparation" ? <BookOpen aria-hidden="true" size={12} />
+    : stage === "voicing" ? <Play aria-hidden="true" size={12} />
+    : stage === "review" ? <ListChecks aria-hidden="true" size={12} />
+    : <Download aria-hidden="true" size={12} />;
+  const stageCount = (stage: BookStage) => stage === "preparation"
+    ? bookStages.ids.raw.length + bookStages.ids.unchecked.length
+    : stage === "voicing" ? bookStages.ids.unvoiced.length
+    : stage === "review" ? bookStages.ids.awaiting.length
+    : bookStages.ids.voiced.length;
+  const factLabel = (fact: BookStageFact) => {
+    const n = countText(bookStages.ids[fact].length);
+    switch (fact) {
+      case "raw": return t("issue047.preparationRaw", { n });
+      case "prepared": return t("issue047.preparationPrepared", { n });
+      case "unchecked": return t("issue047.preparationUnchecked", { n });
+      case "unvoiced": return t("speech.filter_pending", { n });
+      case "voiced": return t("speech.filter_ready", { n });
+      case "missing": return t("issue047.missingTake", { n });
+      case "awaiting": return t("review.filter_none", { n });
+      case "confirmed": return t("review.filter_approved", { n });
+      case "fix": return t("review.filter_fix", { n });
+      case "stale": return t("speech.filter_stale", { n });
+      case "failed": return t("speech.filter_failed", { n });
+      case "hidden": return t("issue047.hiddenCount", { n });
+      case "skipped": return t("issue047.skippedCount", { n });
+    }
+  };
+  const stageFactButton = (fact: BookStageFact, stage: BookStage) => {
+    const active = stageView?.fact === fact;
+    return (
+      <button key={fact} type="button" data-stage-fact={fact} aria-pressed={active}
+        onClick={() => focusStageFact(fact, stage)}
+        className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] ${active ? "border-[var(--color-accent)] text-[var(--color-text)]" : "border-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}>
+        {factLabel(fact)}
+      </button>
+    );
+  };
   return (
     <BlockDictation key={pid} pid={pid} blocks={blocks} selected={selected} edit={edit} locate={locate} flushStrict={flushStrict}
       isCurrent={model.isDiagnosticCurrent} undo={undo} canUndo={canUndo}
@@ -417,6 +459,68 @@ export function renderEditor(model: EditorModel) {
           { icon: Download, label: t("speech.export"), act: () => setExporting(true), narrowOnly: true },
         ]} />
       </div>
+      {!simple && (
+        <section aria-label={t("issue047.stagesTitle")} className="shrink-0 border-b border-[var(--color-border)] bg-[var(--color-surface)]/40">
+          <div className="flex flex-wrap items-center gap-1.5 px-3 md:px-5 py-2">
+            <ol className="flex flex-wrap items-center gap-1">
+              {BOOK_STAGES.map((stage, index) => (
+                <li key={stage} className="flex items-center gap-1">
+                  {index > 0 && <span aria-hidden="true" className="h-px w-3 bg-[var(--color-border)]" />}
+                  <button type="button" data-book-stage={stage} aria-pressed={stageView?.stage === stage}
+                    onClick={() => openBookStage(stage)}
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] ${stageView?.stage === stage ? "border-[var(--color-accent)] text-[var(--color-text)]" : "border-transparent text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}>
+                    {stageIcon(stage)}
+                    <span>{stageTitle(stage)}</span>
+                    <span className="tabnum rounded bg-[var(--color-surface-2)] px-1 text-[10px] text-[var(--color-muted)]">{countText(stageCount(stage))}</span>
+                  </button>
+                </li>
+              ))}
+            </ol>
+            {returnSelection.length > 0 && (
+              <button type="button" data-return-selection="" onClick={returnToSelection}
+                className="inline-flex items-center gap-1 rounded-md border border-[var(--color-border)] px-2 py-1 text-[11px] text-[var(--color-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-text)]">
+                <ArrowLeft aria-hidden="true" size={11} />{t("issue047.returnSelection")}
+              </button>
+            )}
+          </div>
+          {stageView && (() => {
+            const ids = bookStages.ids[stageView.fact];
+            const total = ids.length;
+            const current = stageResultIndex >= 0 ? stageResultIndex + 1 : 0;
+            return (
+              <div role="group" aria-label={stageTitle(stageView.stage)} className="flex flex-wrap items-center gap-1.5 border-t border-[var(--color-border)] px-3 md:px-5 py-1.5 text-[11px]">
+                {STAGE_FACTS[stageView.stage].map((fact) => stageFactButton(fact, stageView.stage))}
+                {bookStages.ids.hidden.length > 0 && stageFactButton("hidden", stageView.stage)}
+                {bookStages.ids.skipped.length > 0 && stageFactButton("skipped", stageView.stage)}
+                <div className="ml-auto flex items-center gap-1.5">
+                  {total > 0 ? (
+                    <>
+                      <button type="button" data-stage-prev="" aria-label={t("issue047.previousResult")} onClick={() => stepStageResult(-1)} className="grid h-6 w-6 place-items-center rounded border border-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-text)]"><ArrowLeft aria-hidden="true" size={11} /></button>
+                      <span className="tabnum whitespace-nowrap text-[var(--color-muted)]">{t("issue047.blockResults", { current: countText(current), total: countText(total) })}</span>
+                      <button type="button" data-stage-next="" aria-label={t("issue047.nextResult")} onClick={() => stepStageResult(1)} className="grid h-6 w-6 place-items-center rounded border border-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-text)]"><ArrowLeft aria-hidden="true" size={11} className="rotate-180" /></button>
+                    </>
+                  ) : <span className="text-[var(--color-muted)]">{t("issue047.noResults")}</span>}
+                  {stageView.stage === "preparation" && (
+                    <button type="button" onClick={() => { setCastOpen(true); document.getElementById("speech-cast")?.scrollIntoView({ block: "nearest" }); }}
+                      className="inline-flex items-center gap-1 rounded-md border border-[var(--color-border)] px-2 py-1 text-[var(--color-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-text)]">
+                      <Users aria-hidden="true" size={11} />{t("speech.cast")}
+                    </button>
+                  )}
+                  {stageView.stage === "export" && (
+                    <button type="button" onClick={() => setExporting(true)}
+                      className="inline-flex items-center gap-1 rounded-md border border-[var(--color-border)] px-2 py-1 text-[var(--color-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-text)]">
+                      <Download aria-hidden="true" size={11} />{t("speech.export")}
+                    </button>
+                  )}
+                </div>
+                {stageView.stage === "preparation" && bookStages.ids.unchecked.length > 0 && (
+                  <p className="basis-full text-[11px] text-[var(--color-muted)]">{t("issue047.uncheckedHint")}</p>
+                )}
+              </div>
+            );
+          })()}
+        </section>
+      )}
       {simple && (
         <StepBar steps={[
           { id: "text", done: blocks.some((b) => b.text.trim()), run: () => { const first = blocks[0]; if (first) revealBlock(first.id, { focus: true }); } },
@@ -424,6 +528,14 @@ export function renderEditor(model: EditorModel) {
           { id: "voice", done: (counts.ready ?? 0) > 0 && (counts.ready ?? 0) >= blocks.length - (counts.skipped ?? 0), run: () => { if (!job) void runSynth({}); } },
           { id: "export", done: exported, run: () => setExporting(true) },
         ]} />
+      )}
+      {simple && returnSelection.length > 0 && (
+        <div className="shrink-0 border-b border-[var(--color-border)] px-3 md:px-5 py-1.5">
+          <button type="button" data-return-selection="" onClick={returnToSelection}
+            className="inline-flex items-center gap-1 rounded-md border border-[var(--color-border)] px-2 py-1 text-[11px] text-[var(--color-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-text)]">
+            <ArrowLeft aria-hidden="true" size={11} />{t("issue047.returnSelection")}
+          </button>
+        </div>
       )}
 
       {selected.length > 0 && (
@@ -588,7 +700,7 @@ export function renderEditor(model: EditorModel) {
                     selected={selected.includes(b.id)} selecting={selected.length > 0} open={panel === b.id} side={wide ? side : null} a={actions(b)}
                     found={found.re} foundHere={found.current === b.id} />;
                   if (blocks.length < LAZY_FROM) return row();
-                  return <LazyBlock key={b.id} id={b.id} neighbors={neighbors} chars={b.text.length} keep={panel === b.id || playing === b.id || found.current === b.id || keptIds.has(b.id)} label={t("speech.blockN", { n: index + 1 })}>{row}</LazyBlock>;
+                  return <LazyBlock key={b.id} id={b.id} neighbors={neighbors} chars={b.text.length} keep={panel === b.id || playing === b.id || found.current === b.id || keptIds.has(b.id) || revealKeep === b.id} label={t("speech.blockN", { n: index + 1 })}>{row}</LazyBlock>;
                 })}
               </ol>
             </section>
@@ -694,8 +806,8 @@ export function renderEditor(model: EditorModel) {
       {quality && <QualityReport pid={pid} blocks={blocks} onClose={() => setQuality(false)} onChanged={reload}
         flushStrict={flushStrict} strictness={project.settings.qc.strictness}
         diagnosticStatus={project.status} diagnosticActivity={model.diagnosticActivity} isDiagnosticCurrent={model.isDiagnosticCurrent}
-        onJump={(id) => { setSelected([id]); revealBlock(id); }} />}
-      {linting && <LintDialog pid={pid} blocks={blocks} onClose={() => setLinting(false)} onJump={(id) => { setSelected([id]); revealBlock(id); }} />}
+        onJump={showBlock} />}
+      {linting && <LintDialog pid={pid} blocks={blocks} onClose={() => setLinting(false)} onJump={showBlock} />}
       {exporting && <ExportDialog pid={pid} project={project} onChange={edit} flush={flushStrict} onClose={() => setExporting(false)} onVoiceMissing={(ids) => { setExporting(false); void runSynth({ ids, force: true }); }} onDone={(file) => { setExported(true); pushActivity(t("speech.exported", { file }), "done"); }} />}
       {menu && menuTarget && (
         <>
