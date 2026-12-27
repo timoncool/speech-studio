@@ -23,6 +23,7 @@ class Stream {
   send(data: unknown) { this.onmessage!({ data: JSON.stringify(data) }); }
 }
 const request = vi.fn<typeof fetch>();
+const jobListener = () => vi.fn<Parameters<typeof api.watchJob>[1]>();
 const snap: JobSnapshot = { id: "a", pid: "p", kind: "synth", status: "running", stage: "voice", msg: "half", pct: 50, started_at: 90000 };
 const progress = () => useStore.getState().progress;
 const tick = () => vi.advanceTimersByTimeAsync(0);
@@ -46,10 +47,10 @@ afterEach(() => {
 });
 
 it.each(["voice", undefined, "speech_qc"])("merges percentage-only replay for stage %s", async stage => {
-  const first = api.watchJob("a", vi.fn());
+  const first = api.watchJob("a", jobListener());
   streams[0].send({ type: "progress", stage: "voice", pct: 40, msg: "block" });
   streams[0].send({ type: "progress", stage, pct: 60 });
-  const joined = vi.fn();
+  const joined = jobListener();
   const second = api.watchJob("a", joined);
   streams[0].send({ type: "done" });
   await Promise.all([first, second]);
@@ -60,7 +61,7 @@ it.each(["voice", undefined, "speech_qc"])("merges percentage-only replay for st
 it.each([{ msg: {} }, { stage: 5 }, { pct: "50" }, { position: -1 }, { error: [] }, { parts: [{}] }])(
   "rejects malformed live fields before shared replay: %j", async fields => {
     const controller = new AbortController();
-    const received = vi.fn();
+    const received = jobListener();
     const watch = api.watchJob("a", received, controller.signal).catch(error => error);
     const local = followJob("a", "synth", { signal: controller.signal, recoverStream: true }).catch(error => error);
     streams[0].send({ type: "progress", stage: "voice", msg: "good", pct: 30 });
@@ -81,7 +82,7 @@ it.each(["done", "cancelled", "error"])("isolates mutable %s deliveries", async 
     (event.result as { value: number }).value++;
     throw new Error("listener");
   });
-  const seen = vi.fn();
+  const seen = jobListener();
   const other = api.watchJob("a", seen);
   const terminal = { type, result: { value: 1 }, error: "failed" };
   streams[0].send(terminal);
@@ -95,7 +96,7 @@ it.each(["done", "cancelled", "error"])("isolates mutable %s deliveries", async 
 });
 
 it("replays changing telemetry without sharing mutable parts or journaling again", async () => {
-  const seen = vi.fn();
+  const seen = jobListener();
   const raw = api.watchJob("a", seen);
   const local = followJob("a", "synth");
   const mutateLive = api.watchJob("a", e => { if (e.ignored) e.ignored.stress = false; });
@@ -108,7 +109,7 @@ it("replays changing telemetry without sharing mutable parts or journaling again
   streams[0].send(next);
   streams[0].send(next);
   const mutate = api.watchJob("a", e => { if (e.parts) e.parts[0].pct = 0; });
-  const replay = vi.fn();
+  const replay = jobListener();
   const late = api.watchJob("a", replay);
   expect(seen.mock.calls).toEqual([[event], [next]]);
   expect(replay.mock.calls).toEqual([[next]]);
@@ -121,7 +122,7 @@ it("replays changing telemetry without sharing mutable parts or journaling again
 it("isolates an unprintable listener failure", async () => {
   const failure = Object.create(null);
   const bad = api.watchJob("unprintable", () => { throw failure; }).catch(error => error);
-  const seen = vi.fn();
+  const seen = jobListener();
   const other = api.watchJob("unprintable", seen).catch(error => error);
   streams[0].send({ type: "progress", pct: 25 });
   expect(seen).toHaveBeenCalledOnce();
@@ -154,13 +155,13 @@ it("restores display eligibility when a retired job is reacquired", async () => 
 });
 
 it("shares replay and isolates listeners", async () => {
-  const events = vi.fn();
+  const events = jobListener();
   const first = api.watchJob("a", events);
   const bad = api.watchJob("a", () => { throw new Error("listener"); });
   const stream = streams[0];
   stream.send({ type: "progress", stage: "voice", pct: 40 });
   stream.send({ type: "progress", stage: "speech_block_done", block: "b", ignored: { stress: true } });
-  const replay = vi.fn();
+  const replay = jobListener();
   const controller = new AbortController();
   const second = api.watchJob("a", replay, controller.signal);
   controller.abort();
@@ -211,7 +212,7 @@ it("keeps newer foreground progress through another job's late poll and terminal
   let reply!: (response: Response) => void;
   request.mockReturnValueOnce(new Promise(resolve => { reply = resolve; }));
   streams[0].onerror!();
-  const raw = vi.fn();
+  const raw = jobListener();
   const other = api.watchJob("a", raw);
   const active = followJob("b", "synth");
   streams[1].send({ type: "progress", stage: "speech_qc", pct: 50, started_at: 90000 });
@@ -232,7 +233,7 @@ it("keeps newer foreground progress through another job's late poll and terminal
 });
 
 it("does not repeat unchanged poll events after SSE or another poll", async () => {
-  const events = vi.fn();
+  const events = jobListener();
   const result = api.watchJob("a", events);
   streams[0].send({ type: "progress", stage: "voice", msg: "half", pct: 50 });
   request.mockResolvedValueOnce(Response.json(snap))
@@ -251,7 +252,7 @@ it.each(["poll", "stream"])("restores initially hidden discovery from identical 
   setProgress("transfer", "download", 25);
   const foreground = progress();
   const local = followJob("a", "synth", { snapshot: snap, discoveryVersion });
-  const events = vi.fn();
+  const events = jobListener();
   const raw = api.watchJob("a", events);
   expect(progress()).toBe(foreground);
   setProgress("", "", null);
@@ -270,7 +271,7 @@ it.each(["poll", "stream"])("restores initially hidden discovery from identical 
 });
 
 it.each(["queued", "new"])("projects bare discovery as a running transition for a %s listener", async phase => {
-  const events = vi.fn();
+  const events = jobListener();
   const raw = api.watchJob("a", events);
   if (phase === "queued") streams[0].send({ type: "queued", position: 1 });
   events.mockClear();
@@ -294,7 +295,7 @@ it.each(["poll", "stream"])("restores unchanged queued work after the foreground
   const queued = { ...snap, status: "queued" as const, position: 2, stage: null, msg: "waiting",
     pct: null, started_at: null, created_at: 90000 };
   const local = followJob("a", "synth", { snapshot: queued });
-  const events = vi.fn();
+  const events = jobListener();
   const raw = api.watchJob("a", events);
   const repeat = async () => {
     if (source === "poll") {
@@ -366,7 +367,7 @@ it("does not rotate the foreground between unchanged queued jobs", async () => {
 });
 
 it("polls queued running done", async () => {
-  const events = vi.fn();
+  const events = jobListener();
   request.mockResolvedValueOnce(Response.json({ ...snap, status: "queued", position: 3, pct: null }))
     .mockResolvedValueOnce(Response.json(snap))
     .mockResolvedValueOnce(Response.json({ ...snap, status: "done", result: 42 }));
@@ -399,7 +400,7 @@ it.each([-1, 150])("rejects out-of-range progress %s across discovery, fallback 
   const local = followJob("a", "synth", { ...options, snapshot: snap }).catch(error => error);
   const discoveryVersion = jobProgressVersion();
   const before = progress();
-  const raw = vi.fn();
+  const raw = jobListener();
   const watch = api.watchJob("a", raw).catch(error => error);
   const discovery = followJob("a", "synth", { snapshot: invalid }).catch(error => error);
   request.mockResolvedValueOnce(Response.json(invalid));
@@ -425,7 +426,7 @@ it.each([0, 100, null])("accepts discovery percentage %s and fails three invalid
   const options = { signal: controller.signal, recoverStream: true };
   const local = followJob("a", "synth", { ...options, snapshot: { ...snap, pct } });
   const failed = expect(local).rejects.toBeInstanceOf(JobStreamError);
-  const listener = vi.fn();
+  const listener = jobListener();
   const raw = expect(api.watchJob("a", listener)).rejects.toBeInstanceOf(JobStreamError);
   const initial = progress();
   for (const invalid of [-1, 150, -1]) {
@@ -442,7 +443,7 @@ it.each([0, 100, null])("accepts discovery percentage %s and fails three invalid
 
 it.each(["live", "poll"])("keeps inherited text out of the journal via %s", async source => {
   const local = followJob("a", "synth");
-  const raw = vi.fn();
+  const raw = jobListener();
   const listener = api.watchJob("a", raw);
   const send = async (pct: number | null, msg: string | null) => {
     if (source === "live") streams[0].send({ type: "progress", stage: "voice", pct, msg });
@@ -475,7 +476,7 @@ it("recovers the last valid percentage and message after malformed SSE", async (
   streams[0].send({ type: "progress", pct: 80, msg: { invalid: true } });
   await expect(first).rejects.toBeInstanceOf(JobStreamError);
   const resumed = followJob("a", "synth", { ...options, snapshot: snap, discoveryVersion });
-  const listener = vi.fn();
+  const listener = jobListener();
   const raw = api.watchJob("a", listener);
   streams[1].send({ type: "done" });
   await Promise.all([resumed, raw]);
@@ -496,7 +497,7 @@ it("keeps the accepted replay and clock across recovery ahead of delayed discove
   vi.setSystemTime(110000);
   const resumed = followJob("a", "synth", { ...options, snapshot: snap, discoveryVersion });
   expect(progress()).toEqual(latest);
-  const listener = vi.fn();
+  const listener = jobListener();
   const raw = api.watchJob("a", listener);
   expect(listener.mock.calls[0][0]).toMatchObject({ pct: 70, msg: "newer" });
   streams[1].send({ type: "progress", stage: "voice", pct: 0 });
@@ -507,7 +508,7 @@ it("keeps the accepted replay and clock across recovery ahead of delayed discove
 
 it.each(["poll", "stream"])("restores idle progress silently on identical %s", async source => {
   const local = followJob("a", "synth", { snapshot: snap });
-  const listener = vi.fn();
+  const listener = jobListener();
   const raw = api.watchJob("a", listener);
   const repeat = async () => {
     if (source === "poll") {
@@ -720,7 +721,7 @@ it.each(["http", "network"])("counts delayed %s failures through silent automati
     if (mode === "network") throw new Error("offline");
     return new Response(null, { status: 503 });
   });
-  const result = expect(api.watchJob("a", vi.fn())).rejects.toThrow(i18n.t("common.streamLost"));
+  const result = expect(api.watchJob("a", jobListener())).rejects.toThrow(i18n.t("common.streamLost"));
   const stream = streams[0];
   stream.onerror!();
   for (let i = 0; i < 5; i++) {
@@ -739,7 +740,7 @@ it("accepts a terminal poll despite automatic silent reopens every three seconds
     await new Promise(resolve => setTimeout(resolve, 4000));
     return Response.json({ ...snap, status: "done", result: 42 });
   });
-  const events = vi.fn();
+  const events = jobListener();
   const result = api.watchJob("a", events);
   const stream = streams[0];
   stream.onerror!();
@@ -760,7 +761,7 @@ it("checks a second outage immediately after an obsolete read settles", async ()
   let release!: (response: Response) => void;
   request.mockReturnValueOnce(new Promise(resolve => { release = resolve; }))
     .mockResolvedValueOnce(Response.json({ ...snap, status: "done", result: 17 }));
-  const result = api.watchJob("a", vi.fn());
+  const result = api.watchJob("a", jobListener());
   streams[0].onerror!();
   streams[0].send({ type: "progress", stage: "voice", pct: 60 });
   streams[0].onerror!();
@@ -799,7 +800,7 @@ it.each(["progress", "failure"])("discards replacement poll %s across another ph
       await new Promise(resolve => setTimeout(resolve, 2000));
       return Response.json(snap);
     }).mockReturnValueOnce(delayed).mockReturnValueOnce(new Promise<Response>(() => {}));
-  const events = vi.fn();
+  const events = jobListener();
   const result = api.watchJob("a", events);
   streams[0].onerror!();
   await tick();
@@ -827,7 +828,7 @@ it("counts consecutive status timeouts across immediate CLOSED replacements", as
   request.mockImplementation(() => new Promise<Response>((_, reject) => {
     setTimeout(() => reject(new DOMException("timeout", "TimeoutError")), 5000);
   }));
-  const result = expect(api.watchJob("a", vi.fn())).rejects.toThrow(i18n.t("common.streamLost"));
+  const result = expect(api.watchJob("a", jobListener())).rejects.toThrow(i18n.t("common.streamLost"));
   for (let i = 0; i < 3; i++) {
     Object.assign(streams[i], { readyState: 2 });
     streams[i].onerror!();
@@ -847,7 +848,7 @@ it("coalesces a fresh poll after CLOSED reconnects invalidate delayed reads", as
     busy--;
     return Response.json({ ...snap, status: "done", result: 42 });
   });
-  const events = vi.fn();
+  const events = jobListener();
   const result = api.watchJob("a", events);
   await vi.advanceTimersByTimeAsync(4000);
   Object.assign(streams[0], { readyState: 2 });
@@ -973,7 +974,7 @@ it("rejects invalid job snapshots without leaking diagnostics or settling a fore
     { ...snap, id: "foreign", status: "error", error: "private diagnostic" },
   ];
   for (const body of bad) request.mockResolvedValueOnce(Response.json(body));
-  const events = vi.fn();
+  const events = jobListener();
   const raw = api.watchJob("a", events).catch((error: unknown) => error);
   const result = followJob("a", "synth").catch((error: unknown) => error);
   await vi.advanceTimersByTimeAsync(10000);
@@ -1010,7 +1011,7 @@ it("orders legacy foreground updates between a delayed poll and newer SSE", asyn
 
 it("resets failures and rejects 404", async () => {
   request.mockRejectedValue(new Error("offline"));
-  const failed = expect(api.watchJob("a", vi.fn())).rejects.toThrow("offline");
+  const failed = expect(api.watchJob("a", jobListener())).rejects.toThrow("offline");
   await vi.advanceTimersByTimeAsync(10000);
   streams[0].send({ type: "running" });
   await vi.advanceTimersByTimeAsync(10000);
@@ -1018,7 +1019,7 @@ it("resets failures and rejects 404", async () => {
   await vi.advanceTimersByTimeAsync(5000);
   await failed;
   request.mockResolvedValueOnce(new Response(null, { status: 404 }));
-  const gone = api.watchJob("b", vi.fn());
+  const gone = api.watchJob("b", jobListener());
   streams[1].onerror!();
   await expect(gone).rejects.toThrow();
   expect(vi.getTimerCount()).toBe(0);
@@ -1114,7 +1115,7 @@ it.each(["404", "offline", "shared", "editor-first"])("reports bridge loss by re
 });
 
 it.each(["poll", "stream"])("deduplicates SSE replay after %s without losing live blocks", async source => {
-  const listener = vi.fn();
+  const listener = jobListener();
   const raw = api.watchJob("a", listener);
   const event = { type: "progress", stage: "voice", pct: 50, msg: "half" };
   if (source === "stream") streams[0].send(event);
@@ -1133,7 +1134,7 @@ it.each(["poll", "stream"])("deduplicates SSE replay after %s without losing liv
 });
 
 it("does not rebroadcast identical discovery progress", async () => {
-  const listener = vi.fn();
+  const listener = jobListener();
   const raw = api.watchJob("a", listener);
   streams[0].send({ type: "progress", stage: "voice", pct: 50, msg: "half" });
   const joined = followJob("a", "synth", { snapshot: snap, discoveryVersion: jobProgressVersion() });
@@ -1149,7 +1150,7 @@ it("settles shared watchers from a terminal snapshot", async () => {
   let answer!: (response: Response) => void;
   request.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
   const first = followJob("a", "synth");
-  const raw = api.watchJob("a", vi.fn());
+  const raw = api.watchJob("a", jobListener());
   streams[0].onerror!();
   const recovered = followJob("a", "synth", { snapshot: { ...snap, status: "done", result: 17 } });
   expect(await recovered).toBe(17);
@@ -1298,7 +1299,7 @@ it.each(["done", "cancelled", "error"])("reuses bridge terminal %s for a delayed
 it.each(["replacement", "automatic"])("keeps a %s connection alive after the previous connection's delayed 404", async mode => {
   let answer!: (response: Response) => void;
   request.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
-  const events = vi.fn();
+  const events = jobListener();
   const result = api.watchJob("a", events);
   streams[0].send({ type: "progress", stage: "voice", pct: 50 });
   await vi.advanceTimersByTimeAsync(4900);
@@ -1317,7 +1318,7 @@ it.each(["replacement", "automatic"])("keeps a %s connection alive after the pre
 });
 
 it("merges message-only fallback progress within a stage but not across stages or live blocks", async () => {
-  const events = vi.fn();
+  const events = jobListener();
   const result = api.watchJob("a", events);
   streams[0].send({ type: "progress", stage: "voice", pct: 60 });
   request.mockResolvedValueOnce(Response.json({ ...snap, msg: "retry", pct: null }))
@@ -1336,7 +1337,7 @@ it("merges message-only fallback progress within a stage but not across stages o
 
 it("reopens a closed source and ignores its late callbacks", async () => {
   request.mockImplementation(async () => Response.json(snap));
-  const receive = vi.fn();
+  const receive = jobListener();
   const result = api.watchJob("a", receive);
   const old = streams[0];
   const delayed = old.onmessage!;
@@ -1438,7 +1439,7 @@ it("logs overlapping completions", async () => {
 
 it.each(["stream", "poll"])("preserves voice source conflict through shared %s", async source => {
   const error = "voice_source_changed";
-  const result = expect(api.watchJob("a", vi.fn())).rejects.toMatchObject({
+  const result = expect(api.watchJob("a", jobListener())).rejects.toMatchObject({
     code: error, message: i18n.t("voices.piecesChanged"),
   });
   if (source === "stream") streams[0].send({ type: "error", kind: "analyze", error });
@@ -1502,7 +1503,7 @@ it("preserves revision bases", async () => {
   const project = await api.getProject("A");
   const dict = await getCoded<{ entries: string[] }>("/projects/A/dictionary");
   const global = await getCoded<{ entries: string[] }>("/dictionary");
-  const done = api.watchJob("a", vi.fn());
+  const done = api.watchJob("a", jobListener());
   streams[0].onerror!();
   await tick();
   streams[0].onopen!();
