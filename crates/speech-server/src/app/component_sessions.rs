@@ -9,6 +9,7 @@ use tokio::sync::OwnedRwLockReadGuard;
 
 #[cfg(test)]
 mod tests;
+pub(crate) mod devices;
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
@@ -101,6 +102,8 @@ impl Receipt {
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 struct Index {
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    devices: Map<String, devices::Intent>,
     installed: Map<String, Receipt>,
     selected: Map<String, String>,
     previous: Map<String, String>,
@@ -137,6 +140,7 @@ pub(crate) struct Plan {
 
 #[derive(Default)]
 struct Live {
+    devices: devices::Registry,
     index: Index,
     bytes: Option<Vec<u8>>,
     users: Map<String, usize>,
@@ -297,15 +301,16 @@ impl Sessions {
 
     pub(crate) fn pin(self: &Arc<Self>) -> Result<JobSnapshot> {
         let permit = self.permit()?;
-        let selected = self.access(|live| {
+        let (selected, devices) = self.access(|live| {
             ensure!(live.removing.is_empty(), "busy");
-            live.index.selected.iter().map(|(unit, key)| {
+            let selected = live.index.selected.iter().map(|(unit, key)| {
                 let receipt = live.index.installed.get(key).context("missing_receipt")?;
                 ensure!(receipt.unit == *unit && receipt.key == *key, "invalid_receipt");
                 Ok((unit.clone(), receipt.clone()))
-            }).collect::<Result<Map<_, _>>>()
+            }).collect::<Result<Map<_, _>>>()?;
+            Ok((selected, live.devices.plans.clone()))
         })?;
-        Ok(JobSnapshot(Arc::new(Pinned { owner: self.clone(), selected, _permit: permit, leases: Mutex::default() })))
+        Ok(JobSnapshot(Arc::new(Pinned { owner: self.clone(), selected, devices, _permit: permit, leases: Mutex::default() })))
     }
 }
 
@@ -441,6 +446,7 @@ impl Plan {
 }
 
 struct Pinned {
+    devices: Map<String, devices::Assignment>,
     owner: Arc<Sessions>,
     selected: Map<String, Receipt>,
     _permit: OwnedRwLockReadGuard<()>,
@@ -477,6 +483,13 @@ impl JobSnapshot {
         let pinned = &self.0;
         let mut leases = pinned.leases.lock().map_err(|_| anyhow::anyhow!("lease_poisoned"))?;
         if let Some(lease) = leases.get(unit) { return Ok(lease.clone()); }
+        let lease = self.acquire_resource(unit)?;
+        leases.insert(unit.to_owned(), lease.clone());
+        Ok(lease)
+    }
+
+    fn acquire_resource(&self, unit: &str) -> Result<Arc<Lease>> {
+        let pinned = &self.0;
         let receipt = pinned.selected.get(unit).context("not_selected")?;
         let permit = pinned.owner.permit()?;
         pinned.owner.verify(receipt)?;
@@ -486,7 +499,6 @@ impl JobSnapshot {
             Ok(())
         })?;
         let lease = Arc::new(Lease { owner: pinned.owner.clone(), receipt: receipt.clone(), _permit: permit });
-        leases.insert(unit.to_owned(), lease.clone());
         Ok(lease)
     }
 }

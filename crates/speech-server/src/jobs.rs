@@ -583,12 +583,12 @@ fn child_hook(pid: u32, alive: bool) {
     }
 }
 
-fn carry_current() -> Box<dyn FnOnce() -> Box<dyn std::any::Any> + Send> {
+pub(crate) fn carry_current() -> Box<dyn FnOnce() -> Box<dyn std::any::Any> + Send> {
     let ctl = current();
     let components = current_components();
     Box::new(move || {
         let previous = CARRIED.replace(components);
-        Box::new((ctl.map(enter), Carried(previous)))
+        Box::new((Entered(CURRENT.replace(ctl)), Carried(previous)))
     })
 }
 

@@ -1,0 +1,317 @@
+use super::{JobSnapshot, Lease, Live, Map, Sessions};
+use crate::components::capabilities::targets::target_device;
+use crate::engines::hw::{DeviceKey, LocalDevice, LocalInventory, MemoryGroup};
+use anyhow::{ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use std::time::Instant;
+use uuid::Uuid;
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct Request {
+    pub route_id: String,
+    pub unit: String,
+    pub requested_target_id: String,
+    pub automatic: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Intent {
+    pub request: Request,
+    pub revision: u64,
+    pub previous: Option<Request>,
+    confirmed: Option<Request>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Requirements {
+    pub ram: u64,
+    pub vram: u64,
+    pub estimate: Option<u64>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Pool {
+    System,
+    Physical(MemoryGroup),
+    #[cfg(test)]
+    Fixture(u8),
+}
+
+pub(crate) struct Resources {
+    target: String,
+    pool: Pool,
+    ram: Option<u64>,
+    vram: Option<u64>,
+    pub device: Option<DeviceKey>,
+}
+
+impl Resources {
+    pub(crate) fn read(inventory: &LocalInventory, target: &str, ram: Option<u64>) -> Result<Self> {
+        let device = target_device(inventory, target).map_err(anyhow::Error::msg)?;
+        let group = inventory.memory_group(&device).map_err(|_| anyhow::anyhow!("identity_unknown"))?;
+        let vram = match &group {
+            MemoryGroup::Unknown => anyhow::bail!("identity_unknown"),
+            MemoryGroup::Cuda(id) => match inventory.resolve(&DeviceKey::Cuda(id.clone())) {
+                Ok(LocalDevice::Cuda(card)) => card.free_bytes,
+                _ => anyhow::bail!("device_missing"),
+            },
+            MemoryGroup::Vulkan(_) | MemoryGroup::System => None,
+        };
+        let pool = if group == MemoryGroup::System { Pool::System } else { Pool::Physical(group) };
+        Ok(Self { target: target.into(), pool, ram, vram, device: Some(device) })
+    }
+}
+
+/// Supplied by the route owner from a ready capability, never from client memory estimates.
+#[derive(Clone)]
+pub(crate) struct Candidate {
+    pub target_id: String,
+    pub release_id: String,
+    pub abi: String,
+    pub digest: [u8; 32],
+    pub expires: Instant,
+    pub requirements: Requirements,
+    pub process_slot: Option<String>,
+    pub fixed_dll: bool,
+}
+
+#[derive(Clone)]
+pub(crate) struct Assignment {
+    pub request: Request,
+    pub revision: u64,
+    pub candidate: Candidate,
+    pub generation: String,
+    pool: Pool,
+    token: Uuid,
+}
+
+pub(crate) struct Status {
+    pub requested: Intent,
+    pub planned: Option<Assignment>,
+    pub running: Vec<Assignment>,
+    pub pending: bool,
+    pub restart: bool,
+}
+
+struct Reservation {
+    assignment: Assignment,
+    confirmed: bool,
+    outstanding: Requirements,
+}
+
+#[derive(Default)]
+pub(super) struct Registry {
+    pub(super) plans: Map<String, Assignment>,
+    active: Map<Uuid, Reservation>,
+    fixed: Map<String, Assignment>,
+    materializations: u64,
+}
+
+impl Assignment {
+    fn compatible(&self, other: &Self) -> bool {
+        self.generation == other.generation && self.candidate.target_id == other.candidate.target_id
+            && self.candidate.abi == other.candidate.abi
+    }
+
+    fn conflicts(&self, other: &Self) -> bool {
+        self.request.route_id == other.request.route_id ||
+            self.candidate.process_slot.is_some() && self.candidate.process_slot == other.candidate.process_slot
+    }
+
+    fn check(&self, live: &Live) -> Result<()> {
+        let route = &self.request.route_id;
+        ensure!(live.index.devices.get(route).is_some_and(|i| i.revision == self.revision && i.request == self.request),
+            "selection_changed");
+        ensure!(live.index.selected.get(&self.request.unit) == Some(&self.generation), "generation_changed");
+        ensure!(self.candidate.expires > Instant::now(), "confirmation_expired");
+        Ok(())
+    }
+
+    fn budget(&self, live: &Live, sample: &Resources, epoch: u64) -> Result<()> {
+        self.check(live)?;
+        ensure!(epoch == live.devices.materializations, "memory_changed");
+        ensure!(sample.target == self.candidate.target_id && sample.pool == self.pool, "device_changed");
+        let mut total = self.candidate.requirements;
+        for reservation in live.devices.active.values() {
+            let pending = reservation.outstanding;
+            total.ram = total.ram.checked_add(pending.ram).context("insufficient_ram")?;
+            if reservation.assignment.pool == self.pool {
+                total.vram = total.vram.checked_add(pending.vram).context("insufficient_vram")?;
+            } else if reservation.assignment.pool == Pool::System {
+                total.ram = total.ram.checked_add(pending.vram).context("insufficient_ram")?;
+            }
+        }
+        if self.pool == Pool::System {
+            total.ram = total.ram.checked_add(total.vram).context("insufficient_ram")?;
+        } else if total.vram > 0 {
+            ensure!(sample.vram.context("vram_unknown")? >= total.vram, "insufficient_vram");
+        }
+        if total.ram > 0 {
+            ensure!(sample.ram.context("ram_unknown")? >= total.ram, "insufficient_ram");
+        }
+        Ok(())
+    }
+
+    fn restart(&self, live: &Live) -> bool {
+        live.devices.fixed.values().any(|old| self.conflicts(old) && !self.compatible(old))
+    }
+}
+
+impl Sessions {
+    pub(crate) fn request_device(&self, request: Request) -> Result<u64> {
+        let _permit = self.permit()?;
+        ensure!(!request.route_id.is_empty() && !request.unit.is_empty() && !request.requested_target_id.is_empty(),
+            "invalid_request");
+        self.access(|live| {
+            let mut index = live.index.clone();
+            let route = request.route_id.clone();
+            let intent = index.devices.entry(route.clone()).or_insert_with(|| Intent {
+                request: request.clone(), revision: 0, previous: None, confirmed: None,
+            });
+            intent.request = request;
+            intent.revision = intent.revision.checked_add(1).context("revision_overflow")?;
+            let revision = intent.revision;
+            self.publish(live, index)?;
+            live.devices.plans.remove(&route);
+            Ok(revision)
+        })
+    }
+
+    pub(crate) fn device_status(&self, route: &str) -> Result<Status> {
+        self.access(|live| {
+            let requested = live.index.devices.get(route).context("not_requested")?.clone();
+            let planned = live.devices.plans.get(route).filter(|p| p.check(live).is_ok()).cloned();
+            let running: Vec<_> = live.devices.active.values()
+                .filter(|r| r.confirmed && r.assignment.request.route_id == route)
+                .map(|r| r.assignment.clone()).collect();
+            let pending = !running.iter().any(|r| r.revision == requested.revision);
+            let restart = planned.as_ref().is_some_and(|p| p.restart(live));
+            Ok(Status { requested, planned, running, pending, restart })
+        })
+    }
+
+    pub(crate) fn prepare_device(&self, route: &str, revision: u64, candidate: Candidate,
+        probe: impl FnOnce(&str) -> Result<Resources>) -> Result<Assignment>
+    {
+        let _permit = self.permit()?;
+        let (request, receipt, epoch) = self.access(|live| {
+            let intent = live.index.devices.get(route).context("not_requested")?;
+            ensure!(intent.revision == revision, "selection_changed");
+            let key = live.index.selected.get(&intent.request.unit).context("not_selected")?;
+            let receipt = live.index.installed.get(key).context("missing_receipt")?;
+            Ok((intent.request.clone(), receipt.clone(), live.devices.materializations))
+        })?;
+        ensure!(request.automatic || request.requested_target_id == candidate.target_id, "device_changed");
+        self.verify(&receipt)?;
+        let catalogue = self.catalogue();
+        ensure!(candidate.digest == catalogue.digest(), "digest_changed");
+        let (_, selection) = super::Receipt::resolve(&catalogue, &request.unit, &receipt.release, &receipt.variant)?;
+        let choice = selection.choices().iter().find(|c| c.unit_id == request.unit).context("missing_unit")?;
+        ensure!(candidate.release_id == choice.release_id && candidate.abi == choice.abi, "incompatible_abi");
+        let sample = probe(&candidate.target_id)?;
+        let plan = Assignment { request, revision, candidate, generation: receipt.key,
+            pool: sample.pool.clone(), token: Uuid::new_v4() };
+        self.access(|live| {
+            plan.budget(live, &sample, epoch)?;
+            live.devices.plans.insert(route.into(), plan.clone());
+            Ok(plan)
+        })
+    }
+}
+
+impl JobSnapshot {
+    pub(crate) fn device(&self, route: &str) -> Result<&Assignment> {
+        self.0.devices.get(route).context("not_planned")
+    }
+
+    pub(crate) fn start_device(&self, route: &str, probe: impl FnOnce(&str) -> Result<Resources>) -> Result<DeviceLease> {
+        let plan = self.device(route)?;
+        let owner = &self.0.owner;
+        let epoch = owner.access(|live| Ok(live.devices.materializations))?;
+        let lease = self.acquire_resource(&plan.request.unit)?;
+        ensure!(lease.generation() == plan.generation, "generation_changed");
+        let sample = probe(&plan.candidate.target_id)?;
+        ensure!(owner.catalogue().digest() == plan.candidate.digest, "digest_changed");
+        let id = Uuid::new_v4();
+        let job = crate::jobs::current();
+        owner.access(|live| {
+            ensure!(!job.as_ref().is_some_and(|ctl| ctl.is_cancelled()), "job cancelled");
+            ensure!(live.devices.plans.get(route).is_some_and(|p| p.token == plan.token), "selection_changed");
+            ensure!(!plan.restart(live), "restart_required");
+            ensure!(!live.devices.active.values().any(|r| plan.conflicts(&r.assignment)), "busy");
+            plan.budget(live, &sample, epoch)?;
+            live.devices.active.insert(id, Reservation { assignment: plan.clone(), confirmed: false,
+                outstanding: plan.candidate.requirements });
+            Ok(())
+        })?;
+        Ok(DeviceLease { id, lease, assignment: plan.clone(), device: sample.device, job })
+    }
+}
+
+/// Keep in the actual request or process owner until unload/exit, not in job history.
+pub(crate) struct DeviceLease {
+    id: Uuid,
+    lease: Arc<Lease>,
+    assignment: Assignment,
+    device: Option<DeviceKey>,
+    job: Option<Arc<crate::jobs::JobCtl>>,
+}
+
+impl DeviceLease {
+    pub(crate) fn component(&self) -> &Lease { &self.lease }
+    pub(crate) fn assignment(&self) -> &Assignment { &self.assignment }
+    pub(crate) fn device(&self) -> Option<&DeviceKey> { self.device.as_ref() }
+
+    pub(crate) fn confirm(&self, target: &str, generation: &str) -> Result<()> {
+        let plan = &self.assignment;
+        let owner = &self.lease.owner;
+        ensure!(target == plan.candidate.target_id && generation == plan.generation, "device_changed");
+        owner.verify(&self.lease.receipt)?;
+        ensure!(owner.catalogue().digest() == plan.candidate.digest, "digest_changed");
+        let route = &plan.request.route_id;
+        owner.access(|live| {
+            plan.check(live)?;
+            ensure!(live.devices.plans.get(route).is_some_and(|p| p.token == plan.token), "selection_changed");
+            ensure!(!self.job.as_ref().is_some_and(|ctl| ctl.is_cancelled()), "job cancelled");
+            let mut index = live.index.clone();
+            let intent = index.devices.get_mut(route).context("not_requested")?;
+            if intent.confirmed.as_ref() != Some(&plan.request) {
+                intent.previous = intent.confirmed.replace(plan.request.clone());
+                owner.publish(live, index)?;
+            }
+            live.devices.active.get_mut(&self.id).context("unmatched_lease")?.confirmed = true;
+            if plan.candidate.fixed_dll {
+                live.devices.fixed.insert(route.clone(), plan.clone());
+            }
+            Ok(())
+        })?;
+        self.lease.confirm(generation, !plan.candidate.fixed_dll)
+    }
+
+    /// Only bytes already reflected by subsequent free-memory probes may be retired.
+    pub(crate) fn materialized(&self, ram: u64, vram: u64) -> Result<()> {
+        self.lease.owner.access(|live| {
+            let pending = &mut live.devices.active.get_mut(&self.id).context("unmatched_lease")?.outstanding;
+            ensure!(ram <= pending.ram && vram <= pending.vram, "invalid_materialization");
+            pending.ram -= ram;
+            pending.vram -= vram;
+            live.devices.materializations += 1;
+            Ok(())
+        })
+    }
+}
+
+impl Drop for DeviceLease {
+    fn drop(&mut self) {
+        if let Err(error) = self.lease.owner.access(|live| {
+            live.devices.active.remove(&self.id).context("unmatched_lease")?;
+            Ok(())
+        }) {
+            tracing::error!("device release: {error}");
+        }
+    }
+}
