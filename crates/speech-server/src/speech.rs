@@ -76,6 +76,7 @@ pub(crate) mod http {
         pub(crate) use super::super::director_api::{cast, enrich, extend, podcast};
         pub(crate) use super::super::director_baseline::{baselines, create_baseline, replace_baseline, compare_baseline};
         pub(crate) use super::super::director_review::{review, previews, preview_audio};
+        pub(crate) use super::super::director_review::compare::{pronunciation, candidate, compare, compare_decision};
     }
 }
 

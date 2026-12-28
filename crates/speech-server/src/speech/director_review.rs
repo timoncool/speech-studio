@@ -7,6 +7,7 @@ use std::{collections::{HashMap, HashSet}, path::PathBuf, sync::{Arc, LazyLock, 
 
 #[cfg(test)]
 mod tests;
+pub(super) mod compare;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -114,14 +115,18 @@ impl Pace {
                 local.push((sample(*start), sample(*end)));
             }
         } else if !row.words.is_empty() {
-            // Adding the montage offset can erase sub-sample precision. Match only
-            // the words retained by render_block, in order, to their local QC times.
+            // render_block rounds the cut and each endpoint independently before placement.
+            // Match on that grid but retain the original QC precision for pause thresholds.
             let take = take.ok_or("missing timed take")?;
             let from = take.cut.map_or(0.0, |cut| cut[0]);
+            let frame = |time: f64| (time * SR as f64).round() as usize;
+            let placed = |time: f64| {
+                frame(time).checked_sub(frame(from))?.checked_add(row.at).map(|at| at as f64 / SR as f64)
+            };
             let mut timed = take.qc.iter().flat_map(|qc| &qc.timed);
             for (word, start, end) in &row.words {
                 let (_, a, z) = timed.find(|(text, a, z)| {
-                    text == word && offset + (*a - from) == *start && offset + (*z - from) == *end
+                    text == word && placed(*a) == Some(*start) && placed(*z) == Some(*end)
                 }).ok_or_else(|| format!("block {}: unmatched rendered word", row.id))?;
                 local.push((*a - from, *z - from));
             }
@@ -447,6 +452,9 @@ pub(crate) async fn preview_audio(State(state): State<AppState>, Path((pid, toke
     let (batch, path) = joined(tokio::task::spawn_blocking(move || {
         let missing = || refuse(StatusCode::NOT_FOUND, "preview_missing", "token");
         let project = cache(&p, &pid)?;
+        if let Some(audio) = compare::audio(&p, &pid, &token)? {
+            return Ok(audio);
+        }
         let slot = project.lock().map_err(failed)?;
         let cache = slot.as_ref().ok_or_else(missing)?;
         let (name, batch) = cache.files.values().find(|(name, _)| name == &token).ok_or_else(missing)?;
