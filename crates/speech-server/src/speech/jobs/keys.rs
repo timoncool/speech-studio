@@ -152,6 +152,7 @@ struct KeyBatch<'a> {
 
 impl<'a> KeyBatch<'a> {
     fn render_generation(&self, b: &Block) -> Result<Option<std::rc::Rc<crate::voices::VoiceGeneration>>, String> {
+        if b.match_previous.is_some() { return Ok(None); }
         let engine = self.project.engine_of(b);
         let Some(name) = self.project.voice_of(b) else { return Ok(None) };
         if crate::engines::is_cloud(engine) || preset_of(engine, Some(&name)).is_some()
@@ -301,7 +302,7 @@ impl<'a> KeyBatch<'a> {
         } else {
             b
         };
-        let independent = !cloud && !sp::comparison_replaces_reference(project, b)
+        let independent = b.match_previous.is_some() || !cloud && !sp::comparison_replaces_reference(project, b)
             && (b.own_ref.as_ref().is_some_and(|r| !r.file.is_empty())
                 || (crate::engines::get(own).is_some_and(|m| m.continuation)
                     && source.is_some_and(|(_, t)| t.duration > 0.5 && t.duration <= self.limit + 0.5)));
@@ -378,7 +379,7 @@ impl<'a> KeyBatch<'a> {
         // Cache preparation, not the compatibility verdict: even a hit must check today's selected take and file time.
         let identity = |prepared: &PreparedKey| {
             let render_only = || KeyIdentity { render: prepared.current.clone(), legacy: None };
-            if own == VOXCPM { return render_only() }
+            if own == VOXCPM || b.match_previous.is_some() { return render_only() }
             let Some(take) = active else { return render_only() };
             if take.key == prepared.current || take.key.len() != 20 { return render_only() }
             let recorded = take.key_recording.as_ref().or(take.metadata_recording.as_ref()).or_else(|| match &take.origin {

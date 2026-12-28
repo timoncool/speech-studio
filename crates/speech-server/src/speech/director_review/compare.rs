@@ -256,6 +256,7 @@ impl Compare {
             }
         };
         if number == self.candidate { return Err(invalid("identical sides")); }
+        jobs::director_candidate::verify_trial(p, pid, book, block, self.candidate).map_err(|_| stale())?;
         Ok((number, baseline))
     }
 }
@@ -323,6 +324,13 @@ pub(crate) async fn compare_decision(State(state): State<AppState>, Path(pid): P
             app::with_exact_project_revision(entry.revision, || storage::try_edit(&p.workspace, &pid, |book| {
                 verify(book).map_err(|_| format!("{PROJECT_CHANGED}: comparison changed"))?;
                 let b = book.block_mut(id).ok_or_else(|| format!("{PROJECT_CHANGED}: missing block"))?;
+                if selected == Some(pair.request.candidate) {
+                    let take = b.takes.iter_mut().find(|t| Some(t.n) == selected)
+                        .ok_or_else(|| format!("{PROJECT_CHANGED}: missing candidate"))?;
+                    if let Some(trial) = take.alignment_trial.take() {
+                        b.match_previous = trial.link;
+                    }
+                }
                 b.active = selected;
                 if b.pinned.is_some() { b.pinned = selected; }
                 Ok(())

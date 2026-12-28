@@ -327,7 +327,16 @@ fn analyze(p: &SpeechPaths, pid: &str, body: Review, expected: Option<(&str, &st
         if !selected.contains(&true) { return Err(stale()); }
     }
     let contexts = super::director_annotations::contexts(&input.project, &cache.rows, &selected, p, pid).map_err(failed)?;
-    let value = report(cache, &selected, revision, body.threshold_pct, &input.project, &contexts);
+    let mut value = report(cache, &selected, revision, body.threshold_pct, &input.project, &contexts);
+    let lines = input.project.blocks().zip(&selected).filter(|(_, selected)| **selected);
+    for (row, (block, _)) in value["blocks"].as_array_mut().expect("review blocks").iter_mut().zip(lines) {
+        if input.project.engine_of(block) != crate::engines::models::DRAMA_TTS { continue; }
+        row["match_previous"] = match super::jobs::alignment::match_previous(&input.project, block) {
+            Ok(previous) => json!({"block_id":previous.source.id,"take":previous.take.n,"correction":previous.correction}),
+            Err(reason) => json!({"reason":reason}),
+        };
+        row["linked_to"] = json!(block.match_previous.as_ref().map(|link| &link.source));
+    }
     if let Some((snapshot, _)) = expected {
         let latest = current(p, pid, snapshot)?;
         let refreshed = super::director_annotations::contexts(&latest.project, &cache.rows, &selected, p, pid).map_err(failed)?;

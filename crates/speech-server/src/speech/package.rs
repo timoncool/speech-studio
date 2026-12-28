@@ -286,6 +286,16 @@ pub(super) fn pack_for_agent(p: &SpeechPaths, pid: &str) -> Result<(String, u64)
 
 fn validate_pending(project: &SpeechProject, with_audio: bool, declared: &BTreeMap<&str, &Asset>) -> Result<(), String> {
     for block in project.blocks() {
+        if block.match_previous.is_some() && with_audio {
+            if let Some(take) = block.takes.iter().find(|t| Some(t.n) == block.active) {
+                if let (Some(expected), Ok(previous)) = (&take.matched_audio, super::jobs::alignment::match_previous(project, block)) {
+                    let path = format!("audio/{}", previous.take.file);
+                    if declared.get(path.as_str()).is_none_or(|asset| &asset.sha256 != expected) {
+                        return Err(t!("speechproj-asset-damaged", path = path));
+                    }
+                }
+            }
+        }
         let approval = block.approved_take.or_else(|| sp::approved_number(block));
         for take in &block.takes {
             let Some(digest) = &take.pending_recording else { continue };

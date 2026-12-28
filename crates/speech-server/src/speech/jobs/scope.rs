@@ -265,7 +265,7 @@ fn retain_needed<'a>(
         selection.verify(p, project, &blocks)?;
     }
     let readiness_tag = scope.selection.as_ref().and_then(|selection| selection.higgs_readiness_tag(p));
-    let defer_key = |b: &Block| project.settings.continuation
+    let defer_key = |b: &Block| b.match_previous.is_some() || project.settings.continuation
         && project.engine_of(b) != VOXCPM && !crate::engines::is_cloud(project.engine_of(b))
         && !(scope.selection.is_some() && crate::engines::qwen_tts::is_engine(project.engine_of(b)))
         && !(readiness_tag.is_some() && project.engine_of(b) == "higgs");
@@ -764,7 +764,7 @@ fn prepare_scope(
     }
     // a library voice without its reference text is heard once here, before the takes' keys are made of that text
     let mut heard: Vec<String> = Vec::new();
-    for &(_, b) in blocks.iter().filter(|(_, b)| b.own_ref.as_ref().is_none_or(|r| r.file.is_empty())) {
+    for &(_, b) in blocks.iter().filter(|(_, b)| b.match_previous.is_none() && b.own_ref.as_ref().is_none_or(|r| r.file.is_empty())) {
         if project.engine_of(b) == VOXCPM { continue; }
         let Some(voice) = project.voice_of(b) else { continue };
         let clones = crate::engines::get(project.engine_of(b)).is_some_and(|e| e.clone != "none" && !e.presets.iter().any(|x| x.id == voice));
@@ -1060,9 +1060,25 @@ fn execute_scope(p: &SpeechPaths, pid: &str, scope: &mut Scope, progress: &dyn F
     let mut made: BTreeMap<String, Vec<u32>> = BTreeMap::new();
     let total = wanted.len();
     let mut series = BTreeMap::new();
+    let mut checked_count = 0;
+    let mut qc_failed = Vec::new();
     for (i, id) in wanted.iter().enumerate() {
         let Some(before) = planned.get(id.as_str()) else { continue };
         crate::jobs::check_cancelled()?;
+        if checking {
+            if let Some(link) = &before.match_previous {
+                if let Some(numbers) = made.remove(&link.source) {
+                    // Resolve only after QC has selected the final take, including a possible retry.
+                    let mut source = BTreeMap::from([(link.source.clone(), numbers)]);
+                    checked_count += 1;
+                    qc_failed.extend(finish_series(p, pid, &mut source, progress, &mut series, scope, &bindings, &modes)?);
+                    if qc_failed.contains(&link.source) {
+                        skipped += 1;
+                        continue;
+                    }
+                }
+            }
+        }
         let current = crate::speech::load(&p.workspace, pid)?;
         if let Some(selection) = &scope.selection {
             selection.verify(p, &current, &selection.execution_blocks(&current, scope)?)?;
@@ -1092,7 +1108,7 @@ fn execute_scope(p: &SpeechPaths, pid: &str, scope: &mut Scope, progress: &dyn F
             skipped += 1;
             continue;
         };
-        if !unchanged_series(b, before) || current.engine_of(b) != project.engine_of(before) {
+        if !unchanged_series(b, before) || current.engine_of(b) != project.engine_of(before) || b.match_previous != before.match_previous {
             skipped += 1;
             continue;
         }
@@ -1134,7 +1150,7 @@ fn execute_scope(p: &SpeechPaths, pid: &str, scope: &mut Scope, progress: &dyn F
             },
         };
         let mut key = identity.render.clone();
-        let mut changed_key = (!project.settings.continuation || current.engine_of(b) == VOXCPM || crate::engines::is_cloud(current.engine_of(b)))
+        let mut changed_key = b.match_previous.is_none() && (!project.settings.continuation || current.engine_of(b) == VOXCPM || crate::engines::is_cloud(current.engine_of(b)))
             && key != initial_keys[id];
         if changed_key && scope.late_stress.get().is_some() && sp::stress_applies(&current, b, &b.text) {
             // A preceding paragraph may have installed RUAccent after planning.
@@ -1201,34 +1217,42 @@ fn execute_scope(p: &SpeechPaths, pid: &str, scope: &mut Scope, progress: &dyn F
         }
     }
     crate::jobs::check_cancelled()?;
-    let done = made.len();
+    let done = made.len() + checked_count;
     if !made.is_empty() {
         if let Err(e) = report_speed(p, pid, &made) {
             tracing::warn!("hub: the voicing speed of project {pid} was not reported: {e}");
         }
     }
-    let mut qc_failed = Vec::new();
     if checking && !made.is_empty() {
-        let checked = load_for_checks(p, pid)?;
-        qc_failed = check_series(p, pid, &checked, &mut made, progress, Some(&mut series), scope)?;
-        let mut unresolved = Vec::new();
-        if !qc_failed.is_empty() {
-            let again = retry_failed_series(&checked.0, scope, &qc_failed, &mut series, |id, states| {
-                render_prepared(p, bindings.get(id).map(std::slice::from_ref).unwrap_or_default(), &modes, || {
-                    render_series(p, pid, id, 1, "retry", progress, Some(scope), states)
-                })
-                    .map_err(|error| scope.reconcile_error(p, pid, error))
-                    .map_err(|error| scope.diagnostic(p, error))
-            })?;
-            unresolved = again.recheck(p, pid, &mut qc_failed, progress, &mut series, scope)?;
-        }
-        if !qc_failed.is_empty() {
-            qc_failed = publish_series_failures(p, pid, qc_failed, &series)?;
-        }
-        qc_failed.extend(unresolved);
+        qc_failed.extend(finish_series(p, pid, &mut made, progress, &mut series, scope, &bindings, &modes)?);
     }
     crate::jobs::check_cancelled()?;
     Ok(json!({ "done": done, "failed": failed, "skipped": skipped, "qc_failed": qc_failed }))
+}
+
+fn finish_series(
+    p: &SpeechPaths, pid: &str, made: &mut BTreeMap<String, Vec<u32>>, progress: &dyn Fn(Value),
+    series: &mut BTreeMap<String, RenderSeries>, scope: &Scope, bindings: &BTreeMap<String, String>,
+    modes: &[crate::app::SynthesisPlan],
+) -> Result<Vec<String>, String> {
+    let checked = load_for_checks(p, pid)?;
+    let mut qc_failed = check_series(p, pid, &checked, made, progress, Some(series), scope)?;
+    let mut unresolved = Vec::new();
+    if !qc_failed.is_empty() {
+        let again = retry_failed_series(&checked.0, scope, &qc_failed, series, |id, states| {
+            render_prepared(p, bindings.get(id).map(std::slice::from_ref).unwrap_or_default(), modes, || {
+                render_series(p, pid, id, 1, "retry", progress, Some(scope), states)
+            })
+                .map_err(|error| scope.reconcile_error(p, pid, error))
+                .map_err(|error| scope.diagnostic(p, error))
+        })?;
+        unresolved = again.recheck(p, pid, &mut qc_failed, progress, series, scope)?;
+    }
+    if !qc_failed.is_empty() {
+        qc_failed = publish_series_failures(p, pid, qc_failed, series)?;
+    }
+    qc_failed.extend(unresolved);
+    Ok(qc_failed)
 }
 
 fn publish_series_failures(

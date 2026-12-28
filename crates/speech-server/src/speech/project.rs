@@ -223,6 +223,10 @@ impl TakeOrigin {
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct Take {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alignment_trial: Option<AlignmentTrial>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matched_audio: Option<String>,
     pub n: u32,
     pub file: String,
     pub duration: f64,
@@ -438,7 +442,23 @@ macro_rules! block_fields {
     };
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Alignment {
+    pub target: String,
+    pub source: String,
+    pub baseline_wpm: Option<f64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AlignmentTrial {
+    pub link: Option<Alignment>,
+    pub inputs: String,
+    pub audio: String,
+}
+
 block_fields! {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub match_previous: Option<Alignment>,
     pub text: String,
     pub direction: String,
     pub pause_ms: Option<i64>,
@@ -2334,6 +2354,16 @@ fn hash_key(
     reference: Option<&str>,
 ) -> String {
     let mut h = blake3::Hasher::new();
+    let matched;
+    let reference = if b.match_previous.is_some() {
+        matched = match super::jobs::alignment::match_previous(project, b) {
+            Ok(previous) => previous.fingerprint,
+            Err(reason) => return format!("!match-previous:{reason}"),
+        };
+        Some(matched.as_str())
+    } else {
+        reference
+    };
     for part in [
         version,
         b.text.trim(),
@@ -2469,6 +2499,12 @@ pub fn reset_moved_checks(project: &mut SpeechProject, was: &SpeechProject) {
                     project.transition_error = Some(format!("block {}: renumbered unverified recording", block.id));
                 }
                 super::acting::clear_new_block(block);
+            }
+            block.match_previous = old.and_then(|b| b.match_previous.clone());
+            for take in &mut block.takes {
+                let prior = recordings.get(&(block.id.as_str(), take.n)).filter(|t| t.file == take.file);
+                take.alignment_trial = prior.and_then(|t| t.alignment_trial.clone());
+                take.matched_audio = prior.and_then(|t| t.matched_audio.clone());
             }
             if block.own_ref.is_none() && !block.own_ref_cleared {
                 block.own_ref = old.and_then(|b| b.own_ref.clone());
@@ -2847,6 +2883,9 @@ fn active_take(b: &Block) -> Option<&Take> {
 
 fn take_status(b: &Block, key: &str) -> &'static str {
     let active = active_take(b);
+    if b.match_previous.is_some() && active.is_some_and(|t| t.key != key || t.matched_audio.is_none() || key.starts_with('!')) {
+        return "stale";
+    }
     if active.is_some_and(|t| t.pending_recording.is_some()) {
         return "pending";
     }

@@ -9,6 +9,7 @@ pub(crate) struct Candidate {
     pub block_id: String,
     voice: Option<String>,
     rate: Option<f64>,
+    match_previous: Option<bool>,
     #[serde(default)]
     check: bool,
 }
@@ -80,6 +81,15 @@ impl Candidate {
         if b.hidden || sp::silent_for(&book, b) || b.active.is_none() {
             return Err("missing spoken block".into());
         }
+        if let Some(enable) = self.match_previous {
+            if self.rate.is_some() || self.voice.is_some() {
+                return Err("match_previous is a separate action".into());
+            }
+            if !enable && b.match_previous.is_none() { return Err("not linked".into()); }
+            let link = enable.then(|| alignment::propose(&book, b)).transpose()?;
+            book.block_mut(&self.block_id).ok_or("unknown block")?.match_previous = link;
+            return Ok(book);
+        }
         let mut params = book.params_of(b).clone();
         if let Some(rate) = self.rate {
             if !manifest.params.iter().any(|s| s.key == "speed") { return Err("unsupported rate".into()); }
@@ -116,6 +126,13 @@ impl Candidate {
         let original = binding(p, pid, &book, &self.block_id, &[b.active.ok_or("no current take")?])?;
         let view = self.view(p, book)?;
         let target = view.blocks().find(|b| b.id == self.block_id).ok_or("unknown block")?;
+        if target.match_previous.is_some() {
+            let previous = alignment::match_previous(&view, target)?;
+            alignment::recording(p, pid, &previous)?;
+            if previous.take.duration > reference_limit_for(p, view.engine_of(target)) + 0.5 {
+                return Err("reference too long".into());
+            }
+        }
         let key = block_identity(p, &view, target)?.into_render();
         Ok(digest(&json!([original, key, binding(p, pid, &view, &self.block_id, &[])?])))
     }
@@ -136,7 +153,14 @@ impl Candidate {
         if input.snapshot != self.snapshot || self.prepare(p, pid, input.project.clone())? != expected {
             return Err(t!("speech-fragment-edited"));
         }
-        let book = self.view(p, input.project)?;
+        let book = self.view(p, input.project.clone())?;
+        let verify_trial = || -> Result<(), String> {
+            guard()?;
+            if self.match_previous.is_some() && self.prepare(p, pid, input.project.clone())? != expected {
+                return Err(t!("speech-fragment-edited"));
+            }
+            Ok(())
+        };
         let id = &self.block_id;
         let b = book.blocks().find(|b| b.id == *id).ok_or("unknown block")?;
         let first = last_attempt(b, 1)?;
@@ -144,6 +168,7 @@ impl Candidate {
         let (take, audio, snapshot) = loop {
             guard()?;
             progress(json!({"type":"progress","stage":"speech_synth","block":id}));
+            verify_trial()?;
             let mut batch = KeyBatch::new(p, &book)?;
             let (identity, snapshot) = batch.attempt_identity(b);
             let snapshot = snapshot?;
@@ -152,7 +177,7 @@ impl Candidate {
             if let Some(selected) = &snapshot {
                 selected.verify(book.engine_of(b), render_preset(&book, b), &take.engine)?;
             }
-            guard()?;
+            verify_trial()?;
             take.key = identity.into_render();
             take.n = attempt;
             take.file = format!("{}.flac", uuid::Uuid::new_v4().simple());
@@ -161,6 +186,7 @@ impl Candidate {
             }
             progress(json!({"type":"progress","stage":"speech_qc","block":id}));
             let (audio, qc) = checked(p, &book, b, &take, &samples, &guard)?;
+            verify_trial()?;
             if !qc.ok() && attempt == first {
                 attempt = attempt.checked_add(1).ok_or("attempt overflow")?;
                 continue;
@@ -176,6 +202,11 @@ impl Candidate {
             .map_err(|e| e.to_string())?;
         audio.verify_encoded(|| guard().map_err(FlacError::Cancelled)).map_err(|e| e.to_string())?;
         if hash(staged.path())? != hash(audio.path())? { return Err("candidate changed".into()); }
+        if self.match_previous.is_some() {
+            take.alignment_trial = Some(sp::AlignmentTrial {
+                link: b.match_previous.clone(), inputs: expected.clone(), audio: hash(staged.path())?,
+            });
+        }
         let result = json!({"block_id":id,"take":take.n,"check":take.qc});
         let mut published = None;
         let commit = app::with_exact_project_revision(revision, || storage::try_edit(&p.workspace, pid, |fresh| {
@@ -201,6 +232,37 @@ impl Candidate {
         }
         Ok(result)
     }
+}
+
+pub(in crate::speech) fn verify_trial(
+    p: &SpeechPaths, pid: &str, book: &SpeechProject, block: &Block, number: u32,
+) -> Result<(), String> {
+    let take = block.takes.iter().find(|t| t.n == number).ok_or("missing candidate")?;
+    let Some(trial) = &take.alignment_trial else { return Ok(()) };
+    if !sp::recording_file(&take.file) || hash(&takes_dir(p, pid).join(&take.file))? != trial.audio {
+        return Err(t!("speech-fragment-edited"));
+    }
+    let mut original = book.clone();
+    original.block_mut(&block.id).ok_or("missing candidate")?.takes.retain(|t| t.n != number);
+    let request = Candidate {
+        snapshot: String::new(), block_id:block.id.clone(), voice:None, rate:None,
+        match_previous:Some(trial.link.is_some()), check:false,
+    };
+    if request.prepare(p, pid, original.clone())? != trial.inputs {
+        return Err(t!("speech-fragment-edited"));
+    }
+    let view = request.view(p, original)?;
+    let target = view.blocks().find(|b| b.id == block.id).ok_or("missing target")?;
+    if target.match_previous != trial.link || block_identity(p, &view, target)?.into_render() != take.key {
+        return Err(t!("speech-fragment-edited"));
+    }
+    if trial.link.is_some() {
+        let previous = alignment::match_previous(&view, target)?;
+        if Some(alignment::recording(p, pid, &previous)?) != take.matched_audio {
+            return Err(t!("speech-fragment-edited"));
+        }
+    }
+    Ok(())
 }
 
 fn checked(
@@ -249,7 +311,7 @@ mod tests {
             }).unwrap();
             let input = Inputs::read(&p, &pid).unwrap();
             let revision = app::project_revision_at(&p.workspace.join(&pid)).unwrap();
-            let request = Candidate { snapshot:input.snapshot, block_id:"line".into(), voice:None, rate:None, check:false };
+            let request = Candidate { snapshot:input.snapshot, block_id:"line".into(), voice:None, rate:None, match_previous:None, check:false };
             let expected = request.prepare(&p, &pid, input.project.clone()).unwrap();
             let calls = Rc::new(Cell::new(0));
             let workspace = p.workspace.clone();

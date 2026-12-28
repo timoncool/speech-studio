@@ -272,13 +272,20 @@ fn synth_using_bound<E>(
     let clones = preset.is_none();
     let continues = manifest.as_ref().is_some_and(|m| m.continuation);
     let explicit = sp::comparison_replaces_reference(project, b);
-    let own_ref = b.own_ref.as_ref().filter(|r| !explicit && clones && !r.file.is_empty());
+    let matched = b.match_previous.as_ref().map(|_| alignment::match_previous(project, b)).transpose()?;
+    let matched_audio = matched.as_ref().map(|previous| alignment::recording(p, pid, previous)).transpose()?;
+    let own_ref = b.own_ref.as_ref().filter(|r| matched.is_none() && !explicit && clones && !r.file.is_empty());
     if let (Some(JobSnapshot::Vox { reference, .. }), Some(r)) = (snapshot, own_ref) {
         let path = recording_path(&p.workspace.join(pid).join("refs"), &r.file)?;
         let digest = vox_digest(&path)?;
         reference.set((path, digest)).map_err(|_| t!("render-model-changed"))?;
     }
-    let continued = sp::continuation_source(project, b).filter(|(_, t)| !explicit && own_ref.is_none() && clones && continues && t.duration > 0.5 && t.duration <= limit + 0.5);
+    let continued = if let Some(previous) = &matched {
+        if previous.take.duration > limit + 0.5 { return Err("reference too long".into()); }
+        Some((previous.source, previous.take))
+    } else {
+        sp::continuation_source(project, b).filter(|(_, t)| !explicit && own_ref.is_none() && clones && continues && t.duration > 0.5 && t.duration <= limit + 0.5)
+    };
     let mut library = None;
     let admitted;
     let mut generation = generation;
@@ -286,7 +293,15 @@ fn synth_using_bound<E>(
         (Some(r), _, _) => Some(own_reference(&p.workspace.join(pid), r, limit)?),
         (None, Some((src, take)), _) => {
             let transcript = take_transcript(p, project, src, take, entries)?;
-            Some(continuation_ref(&takes_dir(p, pid), take, &transcript)?)
+            let reference = continuation_ref(&takes_dir(p, pid), take, &transcript)?;
+            if let Some(previous) = &matched {
+                let (samples, sr) = crate::audio::wavio::read_mono_f32(&reference.path)?;
+                alignment::verify_samples(&samples, sr, take.duration)?;
+                if Some(alignment::recording(p, pid, previous)?) != matched_audio {
+                    return Err(t!("speech-fragment-edited"));
+                }
+            }
+            Some(reference)
         }
         (None, None, Some(v)) => {
             // Prepare from the same immutable bundle as the card, not a name/mtime cache shared with older audio.
@@ -385,7 +400,8 @@ fn synth_using_bound<E>(
         let mut out: Vec<f32> = Vec::new();
         let mut words = RequestWords::default();
         let (mut seed, mut temperature) = (0u64, params.temperature);
-        let mut rate = 1.0f64;
+        let correction = matched.as_ref().and_then(|m| m.correction).unwrap_or(1.0);
+        let mut rate = correction;
         let mut phrase_number = 0;
         for (k, piece) in stx::pieces(&text).into_iter().enumerate() {
             match piece {
@@ -395,7 +411,7 @@ fn synth_using_bound<E>(
                     }
                     out.extend(std::iter::repeat_n(0.0, (SR as u64 * ms as u64 / 1000) as usize))
                 }
-                Piece::Rate(r) => rate = r,
+                Piece::Rate(r) => rate = r * correction,
                 Piece::Say(text) => {
                     let retimed = (rate - 1.0).abs() > 1e-3;
                     let (cut, ig) = local_phrases(&text, lang, own, max_chars);
@@ -507,8 +523,14 @@ fn synth_using_bound<E>(
         voice.verify(&p.voices_dir)?;
     }
     origin.host_reference = words.host_reference;
+    if let Some(previous) = &matched {
+        if Some(alignment::recording(p, pid, previous)?) != matched_audio {
+            return Err(t!("speech-fragment-edited"));
+        }
+    }
     origin.delivery(&words.input);
     let take = Take {
+        matched_audio,
         n,
         seed,
         temperature,

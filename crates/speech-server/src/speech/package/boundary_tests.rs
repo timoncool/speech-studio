@@ -515,6 +515,51 @@ fn invalid_package_projects_are_refused_before_voice_import_or_audio_publication
 }
 
 #[test]
+fn drama_links_follow_ids_across_voice_collisions_with_and_without_audio() {
+    let root = tempfile::tempdir().unwrap();
+    let p = paths(root.path());
+    let mut book = sp::from_text("Drama", "Hello.\n\nGoodbye.", "Reader");
+    book.settings.lang = "en".into();
+    book.settings.engine = crate::engines::models::DRAMA_TTS.into();
+    book.settings.voice = Some("Anna".into());
+    std::fs::create_dir_all(&p.voices_dir).unwrap();
+    crate::audio::wavio::write_mono_f32(&p.voices_dir.join("Anna.wav"), &[0.1; 2400], 24000).unwrap();
+    let dir = p.workspace.join("book/takes");
+    std::fs::create_dir_all(&dir).unwrap();
+    for b in &mut book.chapters[0].blocks {
+        let file = format!("{}.wav", b.id);
+        crate::audio::wavio::write_mono_f32(&dir.join(&file), &[0.1; 24000], 24000).unwrap();
+        b.active = Some(1);
+        b.takes.push(sp::Take {
+            file, n:1, text:b.text.clone(), spoken_text:Some(b.text.clone()), duration:1.0, ..Default::default()
+        });
+    }
+    let source = &book.chapters[0].blocks[0];
+    let digest = sha(&std::fs::read(dir.join(&source.takes[0].file)).unwrap());
+    let link = sp::Alignment { source:source.id.clone(), target:book.chapters[0].blocks[1].id.clone(), baseline_wpm:None };
+    let target = &mut book.chapters[0].blocks[1];
+    target.match_previous = Some(link.clone());
+    target.takes[0].matched_audio = Some(digest);
+    let keys = crate::speech::jobs::keys_checked(&p, &book).unwrap();
+    for b in &mut book.chapters[0].blocks { b.takes[0].key.clone_from(&keys[&b.id]); }
+    crate::speech::save(&p.workspace, "book", &book).unwrap();
+    for audio in [true, false] {
+        let dest = paths(&root.path().join(audio.to_string()));
+        std::fs::create_dir_all(&dest.voices_dir).unwrap();
+        crate::audio::wavio::write_mono_f32(&dest.voices_dir.join("Anna.wav"), &[0.5; 2400], 24000).unwrap();
+        let (name, _) = pack(&p, "book", audio).unwrap();
+        let bytes = std::fs::read(p.workspace.join("book/exports").join(name)).unwrap();
+        let (id, added) = unpack(&dest, &bytes).unwrap();
+        assert_eq!(added, ["Anna 2"]);
+        let back = crate::speech::load(&dest.workspace, &id).unwrap();
+        let target = &back.chapters[0].blocks[1];
+        assert_eq!(target.match_previous.as_ref(), Some(&link));
+        let keys = crate::speech::jobs::keys_checked(&dest, &back).unwrap();
+        assert_eq!(sp::status_for(&back, target, &keys[&target.id]), if audio { "ready" } else { "pending" });
+    }
+}
+
+#[test]
 fn audio_packages_round_trip_take_bytes_keys_and_active_selection() {
     let root = tempfile::tempdir().unwrap();
     let p = paths(root.path());

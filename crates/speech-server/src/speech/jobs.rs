@@ -65,6 +65,7 @@ pub(super) mod preparation {
 }
 
 mod take_origin;
+pub(super) mod alignment;
 pub(super) mod director_candidate;
 mod export_sources;
 mod reference_bleed;
