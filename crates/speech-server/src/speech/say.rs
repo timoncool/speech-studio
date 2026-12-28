@@ -18,6 +18,7 @@ use crate::{AppState, jobs};
 use super::SpeechPaths;
 
 pub(super) mod archive;
+pub(super) mod played;
 
 #[cfg(not(test))]
 use super::{jobs::warm, synthesis::enqueue};
@@ -439,6 +440,7 @@ async fn voice(paths: SpeechPaths, queue: jobs::JobQueue, sid: String, phrases: 
         Ok(ids) => ids,
         Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, "save_failed", e),
     };
+    activity.playback.register(&ids, &phrases);
     {
         let mut said = SAID.lock().unwrap_or_else(|p| p.into_inner());
         said.retain(|(at, _, _, _)| at.elapsed().as_secs() < SAID_KEEP_SECS);
@@ -531,6 +533,10 @@ pub async fn state(State(st): State<AppState>, AxPath(sid): AxPath<String>, axum
         Err(e) => return refuse(StatusCode::NOT_FOUND, "no_project", e),
     };
     let pending = sessions().get(&sid).map(|s| s.buf.clone());
+    let playback = match archive::playback_state(&st.workspace, &sid) {
+        Ok(playback) => playback,
+        Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, "archive_failed", e),
+    };
     let last = q.get("last").and_then(|n| n.parse::<usize>().ok()).unwrap_or(usize::MAX);
     let skip = project.blocks().count().saturating_sub(last);
     let phrases: Vec<Value> = project
@@ -538,7 +544,11 @@ pub async fn state(State(st): State<AppState>, AxPath(sid): AxPath<String>, axum
         .skip(skip)
         .map(|b| {
             let take = b.takes.iter().find(|t| Some(t.n) == b.active);
-            json!({ "id": b.id, "text": b.text, "state": phrase_state(b), "error": b.error.as_ref().map(|e| e.text.clone()), "first_ms": take.and_then(|t| t.first_ms), "heard_ms": take.and_then(|t| t.heard_ms), "queue_wait_ms": super::live::queue_wait_ms(&b.id), "seconds": take.map(|t| t.duration) })
+            let mut phrase = json!({ "id": b.id, "text": b.text, "state": phrase_state(b), "error": b.error.as_ref().map(|e| e.text.clone()), "first_ms": take.and_then(|t| t.first_ms), "heard_ms": take.and_then(|t| t.heard_ms), "queue_wait_ms": super::live::queue_wait_ms(&b.id), "seconds": take.map(|t| t.duration) });
+            if let Some(played) = playback.as_ref().and_then(|session| session.state(b)) {
+                phrase["played"] = played;
+            }
+            phrase
         })
         .collect();
     let waits: Vec<u64> = phrases.iter().filter_map(|p| p["queue_wait_ms"].as_u64()).collect();

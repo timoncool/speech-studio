@@ -16,6 +16,7 @@ use crate::jobs::JobQueue;
 use crate::platform::fs::write_atomic;
 use crate::speech::{self, project as sp, storage::with_project_lock};
 use crate::AppState;
+use super::played;
 
 const FILE: &str = ".live-session.json";
 const LEGACY_KEYS: [&str; 7] = ["version", "origin", "session", "created_at", "ended_at", "status", "pinned"];
@@ -35,6 +36,7 @@ const MARKER_KEYS: [&str; 11] = [
 ];
 
 mod policy;
+pub(in crate::speech) use policy::live_block;
 
 #[cfg(test)]
 pub(in crate::speech) use policy::test_clock;
@@ -340,8 +342,15 @@ pub(super) fn create(workspace: &Path, pid: &str, project: &sp::SpeechProject) -
             Err(e) => Err(format!("{error}; Live cleanup failed: {e}")),
         };
     }
-    policy::init_session(workspace, pid);
-    Ok(Arc::new(Activity { created_at: marker.created_at, outcome: Mutex::new(Status::Ended) }))
+    let playback = policy::init_session(workspace, pid, marker.generation);
+    Ok(Arc::new(Activity { created_at: marker.created_at, outcome: Mutex::new(Status::Ended), playback }))
+}
+
+pub(super) fn playback_state(workspace: &Path, pid: &str) -> Result<Option<Arc<played::Session>>, String> {
+    let Some(session) = policy::playback(workspace, pid) else { return Ok(None) };
+    Ok(Marker::read(workspace, pid)?
+        .filter(|marker| !marker.pinned && marker.generation == session.generation)
+        .map(|_| session))
 }
 
 // Each accepted batch owns a reference from the session lock through enqueue and
@@ -349,6 +358,7 @@ pub(super) fn create(workspace: &Path, pid: &str, project: &sp::SpeechProject) -
 pub(super) struct Activity {
     created_at: u64,
     outcome: Mutex<Status>,
+    pub(super) playback: Arc<played::Session>,
 }
 
 impl Activity {
@@ -367,7 +377,7 @@ impl Activity {
         with_project_lock(workspace, pid, || {
             crate::app::project_revision_at(&workspace.join(pid))?;
             let mut marker = Marker::read(workspace, pid)?.ok_or("missing Live marker")?;
-            if marker.created_at != self.created_at {
+            if marker.created_at != self.created_at || marker.generation != self.playback.generation {
                 return Err("Live session changed".into());
             }
             if marker.ended_at.is_some() {
@@ -520,11 +530,12 @@ struct PolicyRequest {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum LeaseOp {
-    Acquire,
-    Renew,
-    Release,
+    Acquire { kind: policy::LeaseKind },
+    Renew { lease: String },
+    Release { lease: String },
+    Played { lease: String, block: String, attempt: u64, from: usize, to: usize, end: played::End },
 }
 
 pub(crate) async fn archive_policy_get(State(st): State<AppState>, headers: HeaderMap) -> Response {
@@ -677,24 +688,14 @@ pub(crate) async fn archive_promote(
     }
 }
 
-fn lease_request(body: Value) -> Result<(LeaseOp, Option<policy::LeaseKind>, Option<String>), String> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Request {
-        op: LeaseOp,
-        #[serde(default)]
-        kind: Option<policy::LeaseKind>,
-        #[serde(default)]
-        lease: Option<String>,
+fn lease_request(body: Value) -> Result<LeaseOp, String> {
+    let op: LeaseOp = serde_json::from_value(body).map_err(|error| error.to_string())?;
+    if let LeaseOp::Played { block, attempt, from, to, .. } = &op {
+        if !valid_marker_token(block, 128) || *attempt == 0 || from > to {
+            return Err("invalid playback range or identity".into());
+        }
     }
-
-    let request: Request = serde_json::from_value(body).map_err(|error| error.to_string())?;
-    match (&request.op, &request.kind, &request.lease) {
-        (LeaseOp::Acquire, Some(_), None) => {}
-        (LeaseOp::Renew | LeaseOp::Release, None, Some(_)) => {}
-        _ => return Err("expected acquire with kind, or renew/release with lease".into()),
-    }
-    Ok((request.op, request.kind, request.lease))
+    Ok(op)
 }
 
 pub(crate) async fn archive_lease(
@@ -710,11 +711,11 @@ pub(crate) async fn archive_lease(
     if !sp::is_pid(&pid) {
         return target_error_response(TargetError::NoLive);
     }
-    let (op, kind, token) = match lease_request(body) {
+    let op = match lease_request(body) {
         Ok(request) => request,
         Err(error) => return refuse(StatusCode::BAD_REQUEST, "bad_lease", error),
     };
-    if let Some(token) = &token {
+    if let LeaseOp::Renew { lease: token } | LeaseOp::Release { lease: token } | LeaseOp::Played { lease: token, .. } = &op {
         if token.is_empty()
             || token.len() > 128
             || !token
@@ -736,25 +737,42 @@ pub(crate) async fn archive_lease(
     };
     let workspace = st.workspace;
     match op {
-        LeaseOp::Acquire => {
-            let kind = kind.expect("validated acquire kind");
+        LeaseOp::Acquire { kind } => {
             match policy::acquire(&workspace, &pid, &marker.generation, &window, kind) {
                 Ok(lease) => Json(json!({ "lease": lease })).into_response(),
                 Err(policy::ReserveError::Busy) => target_error_response(TargetError::Busy),
             }
         }
-        LeaseOp::Renew => {
-            let token = token.expect("validated renew token");
+        LeaseOp::Renew { lease: token } => {
             match policy::renew(&workspace, &pid, &marker.generation, &window, &token) {
                 Ok(()) => Json(json!({ "ok": true })).into_response(),
                 Err(policy::LeaseError::NotFound) => target_error_response(TargetError::NoLive),
             }
         }
-        LeaseOp::Release => {
-            let token = token.expect("validated release token");
+        LeaseOp::Release { lease: token } => {
             match policy::release(&workspace, &pid, &marker.generation, &window, &token) {
                 Ok(()) => Json(json!({ "ok": true })).into_response(),
                 Err(policy::LeaseError::NotFound) => target_error_response(TargetError::NoLive),
+            }
+        }
+        LeaseOp::Played { lease, block, attempt, from, to, end } => {
+            if marker.status != Status::Open {
+                return target_error_response(TargetError::NoLive);
+            }
+            let root = workspace.clone();
+            let session = pid.clone();
+            let project = match joined(tokio::task::spawn_blocking(move || speech::load(&root, &session)).await) {
+                Ok(Ok(project)) => project,
+                Ok(Err(error)) => return target_error_response(TargetError::Failed(error)),
+                Err(response) => return response,
+            };
+            let Some(phrase) = project.blocks().find(|b| b.id == block) else {
+                return target_error_response(TargetError::NoLive);
+            };
+            let receipt = played::Receipt { attempt, from, to, end };
+            match policy::played(&workspace, &pid, &marker.generation, &window, &lease, phrase, receipt) {
+                Some(played) => Json(json!({ "ok": true, "played": played })).into_response(),
+                None => target_error_response(TargetError::NoLive),
             }
         }
     }
@@ -835,7 +853,7 @@ pub(in crate::speech) fn forget_session(workspace: &Path, pid: &str) {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(in crate::speech) mod tests {
     use super::*;
     use crate::speech::{api, live, say, SpeechPaths};
     use crate::{jobs, AppState};
@@ -871,7 +889,7 @@ pub(super) mod tests {
         value
     }
 
-    async fn start(st: &AppState) -> String {
+    pub(in crate::speech) async fn start(st: &AppState) -> String {
         let reply = ok(say::start(State(st.clone()), Json(json!({"name":"Talk"}))).await).await;
         let pid = reply["session"].as_str().unwrap();
         let marker = Marker::read(&st.workspace, pid).unwrap().unwrap();
@@ -884,12 +902,17 @@ pub(super) mod tests {
         pid.to_owned()
     }
 
-    async fn text(st: &AppState, pid: &str, piece: &str, end: bool) -> Value {
+    pub(in crate::speech) async fn text(st: &AppState, pid: &str, piece: &str, end: bool) -> Value {
         ok(say::text(State(st.clone()), AxPath(pid.into()), Json(json!({"text":piece, "end":end}))).await).await
     }
 
-    async fn state(st: &AppState, pid: &str) -> Value {
+    pub(in crate::speech) async fn state(st: &AppState, pid: &str) -> Value {
         ok(say::state(State(st.clone()), AxPath(pid.into()), Query(HashMap::new())).await).await
+    }
+
+    pub(in crate::speech) fn forget_playback(st: &AppState, pid: &str) {
+        forget_session(&st.workspace, pid);
+        say::SAID.lock().unwrap().retain(|(_, id, _, _)| id != pid);
     }
 
     async fn cards(st: &AppState, query: &str) -> Vec<Value> {
@@ -955,7 +978,7 @@ pub(super) mod tests {
         .unwrap()
     }
 
-    async fn lease_request_at(st: &AppState, pid: &str, window: &str, body: Value) -> (StatusCode, Value) {
+    pub(in crate::speech) async fn lease_request_at(st: &AppState, pid: &str, window: &str, body: Value) -> (StatusCode, Value) {
         reply(
             archive_lease(
                 State(st.clone()),
@@ -1215,6 +1238,109 @@ pub(super) mod tests {
         assert!(card["live"]["expires_at"].is_null());
         assert_eq!(card["live"]["revision"], "0");
         assert_eq!(fs::read(&keep_path).unwrap(), legacy);
+    }
+
+    #[tokio::test]
+    async fn only_the_current_player_can_confirm_issued_frames_without_renewing_its_lease() {
+        let _slot = crate::listening::recognition::TEST_SLOT.lock().unwrap_or_else(|p| p.into_inner());
+        let _air = live::AIR_TEST.lock().unwrap_or_else(|p| p.into_inner());
+        let t0 = utc(2025, 1, 31, 12, 30, 0);
+        let clock = policy::test_clock(t0);
+        let root = tempfile::tempdir().unwrap();
+        let st = AppState::new(root.path());
+        let window = |name: &str| live::events(Query(HashMap::from([
+            ("aloud".into(), "1".into()), ("window".into(), name.into()),
+        ])));
+        let first = window("first").await;
+        let _second = window("second").await;
+        let pid = start(&st).await;
+        let blocks = text(&st, &pid, "Номер сто двадцать три. Запись сохранена. ", false).await;
+        let block = blocks["blocks"][0].as_str().unwrap();
+        let lease = |window, body| lease_request_at(&st, &pid, window, body);
+        let acquire = json!({"op":"acquire", "kind":"player"});
+        let token = lease("first", acquire.clone()).await.1["lease"].as_str().unwrap().to_owned();
+        let other = lease("second", acquire).await.1["lease"].as_str().unwrap().to_owned();
+        let reader = lease("first", json!({"op":"acquire", "kind":"reader"})).await.1["lease"].as_str().unwrap().to_owned();
+        let _aloud = live::aloud(&pid).unwrap();
+        let phrase = live::Phrase::begin(&pid, block);
+        phrase.voiced(&st.workspace, "test", None);
+        phrase.chunk(&[0.3; 8], 24_000);
+        let before = state(&st, &pid).await;
+        let attempt = before["phrases"][0]["played"]["attempt"].as_u64().unwrap();
+        let receipt = |from: usize, to: usize, end: &str| json!({
+            "op":"played", "lease":token, "block":block, "attempt":attempt, "from":from, "to":to, "end":end,
+        });
+        assert_eq!(before["phrases"][0]["state"], "said");
+        assert_eq!(before["phrases"][0]["played"], json!({"attempt":attempt,"status":"unknown","frames":0,"prefix":""}));
+        let progress = receipt(0, 3, "progress");
+        for (name, key) in [("first", &reader), ("first", &other), ("second", &token), ("second", &other)] {
+            let mut bad = progress.clone();
+            bad["lease"] = json!(key);
+            assert_eq!(lease(name, bad).await.0, StatusCode::NOT_FOUND);
+        }
+        let mut agent = window_headers("first");
+        agent.insert("x-speech-agent", "1".parse().unwrap());
+        assert_eq!(
+            archive_lease(State(st.clone()), AxPath(pid.clone()), agent, Json(progress.clone())).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        for (key, value) in [
+            ("to", json!(9)), ("to", json!(u64::MAX)), ("from", json!(-1)), ("from", json!(1.5)),
+            ("attempt", json!(attempt + 1)), ("block", blocks["blocks"][1].clone()), ("end", json!("finished")),
+            ("text", json!("подмена")), ("seconds", json!(0.01)), ("kind", json!("player")),
+        ] {
+            let mut bad = progress.clone();
+            bad[key] = value;
+            assert!(lease("first", bad).await.0.is_client_error(), "{key}");
+        }
+        let marker = Marker::read(&st.workspace, &pid).unwrap().unwrap();
+        let mut changed = marker.clone();
+        changed.generation = "replacement".into();
+        changed.write(&st.workspace).unwrap();
+        assert_eq!(lease("first", progress.clone()).await.0, StatusCode::NOT_FOUND);
+        assert!(state(&st, &pid).await["phrases"][0].get("played").is_none());
+        marker.write(&st.workspace).unwrap();
+        let other_root = tempfile::tempdir().unwrap();
+        let other_st = AppState::new(other_root.path());
+        create(&other_st.workspace, &pid, &speech::load(&st.workspace, &pid).unwrap()).unwrap();
+        assert_eq!(lease_request_at(&other_st, &pid, "first", progress.clone()).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(state(&st, &pid).await, before);
+
+        clock.set(t0 + 20);
+        let partial = lease("first", progress.clone()).await;
+        assert_eq!(partial, (StatusCode::OK, json!({"ok":true,"played":{"attempt":attempt,"frames":3,"status":"partial","prefix":""}})));
+        assert_eq!(lease("first", progress.clone()).await, partial);
+        assert!(lease("first", receipt(4, 6, "progress")).await.0.is_client_error());
+        assert!(lease("first", receipt(5, 4, "progress")).await.0.is_client_error());
+        assert_eq!(state(&st, &pid).await["phrases"][0]["played"], partial.1["played"]);
+        clock.set(t0 + 31);
+        assert_eq!(policy::guard_state(&st.workspace, &pid).stale_leases, 3);
+        assert_eq!(lease("first", receipt(3, 4, "progress")).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(lease("first", json!({"op":"renew","lease":token})).await.0, StatusCode::OK);
+        let cut = lease("first", receipt(3, 4, "interrupted")).await;
+        assert_eq!(cut.1["played"], json!({"attempt":attempt,"frames":4,"status":"interrupted","prefix":""}));
+        assert_eq!(lease("first", receipt(3, 4, "interrupted")).await, cut);
+        assert_eq!(lease("first", json!({"op":"release","lease":token})).await.0, StatusCode::OK);
+        assert_eq!(lease("first", receipt(4, 8, "progress")).await.0, StatusCode::NOT_FOUND);
+        drop(first);
+        assert_eq!(lease("second", json!({"op":"renew","lease":other})).await.0, StatusCode::OK);
+        let mut stale = receipt(4, 8, "progress");
+        stale["lease"] = json!(other);
+        assert_eq!(lease("second", stale).await.0, StatusCode::NOT_FOUND);
+        let after = state(&st, &pid).await;
+        assert_eq!(after["phrases"][0]["played"], cut.1["played"]);
+        assert_eq!(after["phrases"][0]["state"], "said");
+        assert_eq!(policy::guard_state(&st.workspace, &pid).leases, 2);
+        phrase.end(true);
+        live::silence(&pid);
+        for (name, key) in [("first", reader), ("second", other)] {
+            assert_eq!(lease(name, json!({"op":"release","lease":key})).await.0, StatusCode::OK);
+        }
+        text(&st, &pid, "", true).await;
+        assert_eq!(state(&st, &pid).await["phrases"][0]["played"], cut.1["played"]);
+        forget_playback(&st, &pid);
+        forget_session(&other_st.workspace, &pid);
+        assert!(state(&st, &pid).await["phrases"][0].get("played").is_none());
     }
 
     #[tokio::test]

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::platform::fs::write_atomic;
+use super::played;
 
 const POLICY_FILE: &str = ".live-archive-policy.json";
 const MAX_DOCUMENT: u64 = 4096;
@@ -291,6 +292,8 @@ struct ReservationState {
 struct RuntimeEntry {
     leases: HashMap<String, Lease>,
     reservation: Option<ReservationState>,
+    playback: Option<Arc<played::Session>>,
+    closed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -319,13 +322,50 @@ fn state_key(workspace: &Path, pid: &str) -> StateKey {
     }
 }
 
-pub(super) fn init_session(workspace: &Path, pid: &str) {
-    let key = state_key(workspace, pid);
-    RUNTIME
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .entry(key)
-        .or_default();
+pub(super) fn init_session(workspace: &Path, pid: &str, generation: String) -> Arc<played::Session> {
+    let session = Arc::new(played::Session::new(generation));
+    let mut map = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+    let entry = map.entry(state_key(workspace, pid)).or_default();
+    entry.playback = Some(session.clone());
+    entry.closed = false;
+    session
+}
+
+pub(super) fn playback(workspace: &Path, pid: &str) -> Option<Arc<played::Session>> {
+    let map = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+    map.get(&state_key(workspace, pid))?.playback.clone()
+}
+
+pub(in crate::speech) fn live_block(workspace: &Path, pid: &str, block: &str) -> Option<Arc<Mutex<played::Playback>>> {
+    let map = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+    let entry = map.get(&state_key(workspace, pid))?;
+    if entry.closed {
+        return None;
+    }
+    entry.playback.as_ref()?.block(block)
+}
+
+pub(super) fn played(
+    workspace: &Path,
+    pid: &str,
+    generation: &str,
+    window: &str,
+    token: &str,
+    block: &super::sp::Block,
+    receipt: played::Receipt,
+) -> Option<serde_json::Value> {
+    // Release must not be able to slip between validation and advancing the cursor.
+    let map = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+    let entry = map.get(&state_key(workspace, pid))?;
+    let lease = entry.leases.get(token)?;
+    let session = entry.playback.as_ref()?;
+    if entry.closed || lease.kind != LeaseKind::Player || lease.window != window
+        || lease.generation != generation || session.generation != generation
+        || now().saturating_sub(lease.heartbeat) > LEASE_HEARTBEAT_SECS
+    {
+        return None;
+    }
+    crate::speech::live::with_player(window, |player| session.confirm(block, player, receipt))
 }
 
 pub(super) fn forget_session(workspace: &Path, pid: &str) {
@@ -461,15 +501,20 @@ impl Reservation {
     }
 
     pub(in crate::speech) fn commit(mut self) {
-        Self::clear(&self.key, self.id);
+        self.clear(true);
         self.active = false;
     }
 
-    fn clear(key: &StateKey, id: u64) {
+    fn clear(&self, committed: bool) {
         let mut map = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(entry) = map.get_mut(key) {
-            if entry.reservation.as_ref().is_some_and(|reservation| reservation.id == id) {
-                entry.reservation = None;
+        let Some(entry) = map.get_mut(&self.key) else { return };
+        if entry.reservation.as_ref().is_some_and(|reservation| reservation.id == self.id) {
+            entry.reservation = None;
+            if committed {
+                match self.target {
+                    Target::Close => entry.closed = true,
+                    Target::Delete | Target::Promote => entry.playback = None,
+                }
             }
         }
     }
@@ -478,7 +523,7 @@ impl Reservation {
 impl Drop for Reservation {
     fn drop(&mut self) {
         if self.active {
-            Self::clear(&self.key, self.id);
+            self.clear(false);
         }
     }
 }
@@ -592,7 +637,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let workspace = root.path();
         let generation = "generation-a";
-        init_session(workspace, "session1");
+        init_session(workspace, "session1", generation.into());
         let one = acquire(workspace, "session1", generation, "window-a", LeaseKind::Reader).unwrap();
         let two = acquire(workspace, "session1", generation, "window-b", LeaseKind::Player).unwrap();
         assert_ne!(one, two);

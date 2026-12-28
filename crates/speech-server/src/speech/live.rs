@@ -3,7 +3,7 @@
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -11,6 +11,8 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
+
+use super::say::{archive, played::Playback};
 
 fn channel() -> &'static broadcast::Sender<Value> {
     static TX: OnceLock<broadcast::Sender<Value>> = OnceLock::new();
@@ -201,8 +203,8 @@ pub fn unduck_for_test() {
 
 /// The windows that play what is said aloud, by connection, in the order they opened: only the first plays it, so a
 /// second window does not sound the same phrase again a moment later.
-fn players() -> &'static Mutex<std::collections::BTreeSet<u64>> {
-    static SET: OnceLock<Mutex<std::collections::BTreeSet<u64>>> = OnceLock::new();
+fn players() -> &'static Mutex<std::collections::BTreeMap<u64, Option<String>>> {
+    static SET: OnceLock<Mutex<std::collections::BTreeMap<u64, Option<String>>>> = OnceLock::new();
     SET.get_or_init(Default::default)
 }
 
@@ -210,10 +212,10 @@ fn players() -> &'static Mutex<std::collections::BTreeSet<u64>> {
 struct Player(u64);
 
 impl Player {
-    fn join() -> Self {
+    fn join(window: Option<String>) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        players().lock().unwrap_or_else(|p| p.into_inner()).insert(id);
+        players().lock().unwrap_or_else(|p| p.into_inner()).insert(id, window);
         Player(id)
     }
 }
@@ -226,7 +228,16 @@ impl Drop for Player {
 
 /// The window that plays what is said aloud now.
 fn player() -> Option<u64> {
-    players().lock().unwrap_or_else(|p| p.into_inner()).first().copied()
+    players().lock().unwrap_or_else(|p| p.into_inner()).first_key_value().map(|(&id, _)| id)
+}
+
+pub(super) fn with_player<T>(window: &str, confirm: impl FnOnce(u64) -> Option<T>) -> Option<T> {
+    let players = players().lock().unwrap_or_else(|p| p.into_inner());
+    let (&id, owner) = players.first_key_value()?;
+    if owner.as_deref() != Some(window) {
+        return None;
+    }
+    confirm(id)
 }
 
 /// Whether a window is there to play what is said aloud.
@@ -237,7 +248,7 @@ pub fn has_player() -> bool {
 /// A window playing aloud while the guard lives, for tests.
 #[cfg(test)]
 pub fn player_for_test() -> impl Drop {
-    Player::join()
+    Player::join(None)
 }
 
 fn is_aloud(project: &str) -> bool {
@@ -268,6 +279,7 @@ pub(crate) struct Mark {
 #[derive(Default)]
 struct Stream {
     attempt: u64,
+    playback: Option<Arc<Mutex<Playback>>>,
     ended: bool,
     from: usize,
     first_ms: Option<u64>,
@@ -307,25 +319,33 @@ impl Phrase {
     /// phrases measured before it ask for (`stream_gain_db`), or as `usual` (the voice's takes' loudness, LUFS) says
     /// when none was; its own loudness and peak are kept for the next ones, beside the studio's `workspace`.
     pub fn voiced(&self, workspace: &Path, voice: &str, usual: Option<f64>) {
+        if let Some(track) = archive::live_block(workspace, &self.project, &self.block) {
+            let mut stream = self.stream();
+            let current = player();
+            track.lock().unwrap_or_else(|p| p.into_inner()).begin(stream.attempt, current);
+            stream.playback = Some(track);
+        }
         let level = voice_levels(workspace).get(voice).copied().or(usual.map(|lufs| VoiceLevel { lufs, peak_db: None }));
         *self.gain_db.lock().unwrap_or_else(|p| p.into_inner()) = level.map_or(0.0, stream_gain_db);
         *self.voice.lock().unwrap_or_else(|p| p.into_inner()) = Some((workspace.to_path_buf(), voice.to_string()));
     }
 
-    fn send(&self, kind: &str, attempt: u64, extra: Value) {
+    fn send(&self, kind: &str, attempt: u64, extra: Value) -> Option<u64> {
         let tx = channel();
         if tx.receiver_count() == 0 {
-            return;
+            return None;
         }
         let aloud = is_aloud(&self.project);
+        let current = player();
         let mut ev = json!({ "kind": kind, "project": self.project, "block": self.block, "aloud": aloud, "attempt": attempt });
         if aloud {
-            ev["player"] = json!(player());
+            ev["player"] = json!(current);
         }
         if let (Some(ev), Value::Object(extra)) = (ev.as_object_mut(), extra) {
             ev.extend(extra);
         }
-        let _ = tx.send(ev);
+        tx.send(ev).ok()?;
+        current
     }
 
     fn stream(&self) -> std::sync::MutexGuard<'_, Stream> {
@@ -345,7 +365,11 @@ impl Phrase {
         if stream.ended || self.is_aloud() {
             return;
         }
+        let previous = stream.attempt;
         stream.attempt = next_attempt();
+        if let Some(track) = &stream.playback {
+            track.lock().unwrap_or_else(|p| p.into_inner()).rewind(previous, stream.attempt, mark.from);
+        }
         stream.from = mark.from;
         stream.heard.truncate(mark.heard);
         stream.first_ms = mark.first_ms;
@@ -381,7 +405,7 @@ impl Phrase {
             return;
         }
         let from = stream.from;
-        stream.from += samples.len();
+        stream.from = from.checked_add(samples.len()).expect("Live sample position overflow");
         if channel().receiver_count() == 0 {
             return;
         }
@@ -390,7 +414,10 @@ impl Phrase {
             aired(&self.project, &self.block, samples.len() as f64 / sr.max(1) as f64, rms(samples) * 10f32.powf(gain_db as f32 / 20.0));
         }
         let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
-        self.send("chunk", stream.attempt, json!({ "from": from, "sr": sr, "data": base64::engine::general_purpose::STANDARD.encode(bytes), "gain_db": gain_db }));
+        let sent = self.send("chunk", stream.attempt, json!({ "from": from, "sr": sr, "data": base64::engine::general_purpose::STANDARD.encode(bytes), "gain_db": gain_db }));
+        if let (Some(track), Some(player)) = (&stream.playback, sent) {
+            track.lock().unwrap_or_else(|p| p.into_inner()).issued(stream.attempt, player, from, samples);
+        }
     }
 
     /// Silence the block's text asks for between its pieces; it is not the block's first sound.
@@ -404,7 +431,12 @@ impl Phrase {
     pub fn restart(&self) {
         let mut stream = self.stream();
         if !stream.ended {
-            *stream = Stream { attempt: next_attempt(), ..Default::default() };
+            let playback = stream.playback.take();
+            *stream = Stream { attempt: next_attempt(), playback, ..Default::default() };
+            if let Some(track) = &stream.playback {
+                let current = player();
+                track.lock().unwrap_or_else(|p| p.into_inner()).begin(stream.attempt, current);
+            }
             self.send("restart", stream.attempt, json!({}));
         }
     }
@@ -435,6 +467,9 @@ impl Phrase {
             return;
         }
         stream.ended = true;
+        if let Some(track) = &stream.playback {
+            track.lock().unwrap_or_else(|p| p.into_inner()).finish(stream.attempt, stream.from, ok);
+        }
         let heard = std::mem::take(&mut stream.heard);
         let (attempt, first_ms, rate) = (stream.attempt, stream.first_ms, stream.rate);
         drop(stream);
@@ -532,10 +567,10 @@ fn keep_voice_level(workspace: &Path, voice: &str, now: VoiceLevel) {
 
 /// GET /speech/live[?aloud=1] — every block voiced from now on, while it is voiced; a window that plays what is said
 /// aloud asks with `aloud=1`, learns its number from the first event and plays an aloud phrase only when it is that
-/// phrase's `player`.
+/// phrase's `player`. To confirm playback it also gives its x-speech-window ID as `window`.
 pub async fn events(axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>) -> Response {
     let mut rx = channel().subscribe();
-    let player = (q.get("aloud").map(String::as_str) == Some("1")).then(Player::join);
+    let player = (q.get("aloud").map(String::as_str) == Some("1")).then(|| Player::join(q.get("window").cloned()));
     let stream = async_stream::stream! {
         let player = player;
         if let Some(p) = &player {
@@ -574,11 +609,109 @@ mod tests {
     #[test]
     fn the_first_open_window_plays_what_is_said_aloud() {
         let _air = AIR_TEST.lock().unwrap_or_else(|p| p.into_inner());
-        let first = Player::join();
-        let second = Player::join();
+        let first = Player::join(None);
+        let second = Player::join(None);
         assert_eq!(player(), Some(first.0));
         drop(first);
         assert_eq!(player(), Some(second.0), "the next window plays once the first closes");
+    }
+
+    #[tokio::test]
+    async fn playback_tracks_emitted_samples_through_pauses_rewind_restart_and_resume() {
+        use crate::speech::say;
+        use archive::tests::{forget_playback, lease_request_at, start, state, text};
+        let _slot = crate::listening::recognition::TEST_SLOT.lock().unwrap_or_else(|p| p.into_inner());
+        let _air = AIR_TEST.lock().unwrap_or_else(|p| p.into_inner());
+        let root = tempfile::tempdir().unwrap();
+        let st = crate::AppState::new(root.path());
+        let mut rx = channel().subscribe();
+        let _player = Player::join(Some("main".into()));
+        let pid = start(&st).await;
+        let words = "Записано сто двадцать три.";
+        let batch = text(&st, &pid, &format!("{words} "), false).await;
+        let id = batch["blocks"][0].as_str().unwrap();
+        let lease = |body| lease_request_at(&st, &pid, "main", body);
+        let key = lease(json!({"op":"acquire","kind":"player"})).await.1["lease"].as_str().unwrap().to_owned();
+        let report = |attempt: u64, from: usize, to: usize, end: &str| lease(json!({
+            "op":"played", "lease":key, "block":id, "attempt":attempt, "from":from, "to":to, "end":end,
+        }));
+        let phrase = Phrase::begin(&pid, id);
+        phrase.voiced(&st.workspace, "test", None);
+        let first = phrase.stream().attempt;
+        let stopped = report(first, 0, 0, "interrupted").await;
+        assert_eq!(stopped.1["played"], json!({"attempt":first,"frames":0,"status":"interrupted","prefix":""}));
+        assert!(report(first, 0, 1, "progress").await.0.is_client_error());
+        phrase.chunk(&[0.1; 2], 24_000);
+        phrase.pause(10, 24_000);
+        let mark = phrase.mark();
+        assert_eq!(mark.from, 242);
+        phrase.chunk(&[0.2; 8], 24_000);
+        assert_eq!(report(first, 0, 250, "progress").await.1["played"]["frames"], 250);
+        assert!(report(first, 250, 250, "finished").await.0.is_client_error());
+        phrase.rewind(mark);
+        let retry = phrase.stream().attempt;
+        assert!(retry > first);
+        assert_eq!(state(&st, &pid).await["phrases"][0]["played"],
+            json!({"attempt":retry,"frames":242,"status":"partial","prefix":""}));
+        assert!(report(first, 0, 250, "progress").await.0.is_client_error());
+        assert!(report(retry, 242, 250, "progress").await.0.is_client_error());
+        phrase.chunk(&[0.4; 3], 24_000);
+        assert_eq!(report(retry, 242, 245, "progress").await.1["played"]["frames"], 245);
+        phrase.restart();
+        let restart = phrase.stream().attempt;
+        assert!(restart > retry);
+        assert!(report(retry, 242, 245, "progress").await.0.is_client_error());
+        phrase.chunk(&[0.0; 5], 24_000);
+        phrase.end(true);
+        assert!(report(restart, 0, 5, "finished").await.0.is_client_error());
+        assert_eq!(state(&st, &pid).await["phrases"][0]["played"],
+            json!({"attempt":restart,"frames":0,"status":"unknown","prefix":""}));
+
+        let late = Phrase::begin(&pid, id);
+        late.voiced(&st.workspace, "test", None);
+        late.chunk(&[0.2; 7], 24_000);
+        late.end(true);
+        let suffix = late.stream().attempt;
+        assert_eq!(report(suffix, 3, 7, "finished").await.1["played"],
+            json!({"attempt":suffix,"frames":0,"status":"partial","prefix":""}));
+        let _aloud = aloud(&pid).unwrap();
+        let spoken = Phrase::begin(&pid, id);
+        spoken.voiced(&st.workspace, "test", None);
+        let current = spoken.stream().attempt;
+        spoken.chunk(&[0.3; 5], 24_000);
+        spoken.chunk(&[0.0; 48_000], 24_000);
+        spoken.chunk(&[0.4; 5], 24_000);
+        spoken.end(true);
+        let mut frames = 0;
+        for event in std::iter::from_fn(|| rx.try_recv().ok()).filter(|ev| ev["attempt"] == current && ev["kind"] == "chunk") {
+            assert_eq!(event["from"], frames);
+            frames += base64::engine::general_purpose::STANDARD.decode(event["data"].as_str().unwrap()).unwrap().len() / 4;
+        }
+        assert!(frames > 10 && frames < 48_010);
+        assert!(report(current, 0, 48_010, "finished").await.0.is_client_error());
+        let mid = report(current, 0, 5, "interrupted").await;
+        assert_eq!(mid.1["played"], json!({"attempt":current,"frames":5,"status":"interrupted","prefix":""}));
+        assert!(!say::takes_the_floor("Кхм."));
+        assert!(!say::takes_the_floor(""));
+        assert!(report(current, 6, frames, "finished").await.0.is_client_error());
+        let resumed = report(current, 5, frames, "progress").await;
+        assert_eq!(resumed.1["played"]["status"], "partial");
+        let done = report(current, frames, frames, "finished").await;
+        assert_eq!(done.1["played"], json!({"attempt":current,"frames":frames,"status":"complete","prefix":words}));
+        assert_eq!(report(current, frames, frames, "finished").await, done);
+        let result = state(&st, &pid).await;
+        assert_eq!(result["phrases"][0]["played"], done.1["played"]);
+        assert_eq!(result["phrases"][0]["state"], "said");
+        assert_eq!(result["phrases"].as_array().unwrap().len(), 1);
+        crate::speech::edit(&st.workspace, &pid, |project| {
+            project.block_mut(id).unwrap().text = "Посторонняя фраза.".into();
+        }).unwrap();
+        assert!(report(current, frames, frames, "finished").await.0.is_client_error());
+        assert!(state(&st, &pid).await["phrases"][0].get("played").is_none());
+        silence(&pid);
+        assert!(lease(json!({"op":"release","lease":key})).await.0.is_success());
+        text(&st, &pid, "", true).await;
+        forget_playback(&st, &pid);
     }
 
     /// Sound the window dropped on a stop is not heard back: the half-duplex does not hold the microphone for it.
