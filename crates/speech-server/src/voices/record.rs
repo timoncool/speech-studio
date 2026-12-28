@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use super::{library, namespace};
 
 struct RecState {
+    library: Option<LibraryTake>,
     stop_tx: Sender<()>,
     finalized: std::sync::mpsc::Receiver<Result<(), String>>,
     private: Option<Arc<Mutex<PrivatePcm>>>,
@@ -35,7 +36,7 @@ impl Dictation {
     pub(crate) fn start(device: Option<String>) -> Result<Self, String> {
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let pcm = Arc::new(Mutex::new(PrivatePcm::default()));
-        begin(&dir.path().join("input.wav"), device, false, Some(pcm.clone()))?;
+        begin(&dir.path().join("input.wav"), device, false, Some(pcm.clone()), None)?;
         Ok(Self { _dir: dir, pcm, active: true })
     }
 
@@ -65,7 +66,7 @@ impl Dictation {
         });
         rate_cell().store(16000, Ordering::Relaxed);
         *guard = Some(RecState {
-            stop_tx, finalized, path, private: Some(pcm.clone()), test: false, since: std::time::Instant::now(),
+            stop_tx, finalized, path, private: Some(pcm.clone()), library: None, test: false, since: std::time::Instant::now(),
         });
         Ok(Self { _dir: dir, pcm, active: true })
     }
@@ -161,21 +162,132 @@ pub fn input_devices() -> Vec<String> {
 
 /// Начать запись в WAV по пути `path`. `device` — имя микрофона (None = системный).
 pub fn start(path: &std::path::Path, device: Option<String>) -> Result<(), String> {
-    begin(path, device, false, None)
+    begin(path, device, false, None, None)
 }
 
 /// A microphone test (`start` for a recording that gives way): it holds the microphone until a real recording starts.
 pub fn start_test(path: &std::path::Path, device: Option<String>) -> Result<(), String> {
-    begin(path, device, true, None)
+    begin(path, device, true, None, None)
 }
 
-fn begin(path: &Path, device: Option<String>, test: bool, private: Option<Arc<Mutex<PrivatePcm>>>) -> Result<(), String> {
+pub(crate) struct LibraryTake {
+    stage: tempfile::TempDir,
+    actor: String,
+    id: uuid::Uuid,
+    pub(crate) name: String,
+}
+
+impl LibraryTake {
+    pub(crate) fn new(dir: &Path, name: String, actor: String) -> Result<Self, String> {
+        if library::check_name(&name)? != name {
+            return Err(t!("voices-bad-name"));
+        }
+        let work = dir.join(library::WORK);
+        std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+        let stage = tempfile::tempdir_in(work).map_err(|e| e.to_string())?;
+        Ok(Self { stage, actor, name, id: uuid::Uuid::new_v4() })
+    }
+
+    pub(crate) fn path(&self) -> PathBuf {
+        self.stage.path().join("input.wav")
+    }
+
+    fn matches(&self, dir: &Path, actor: &str, id: Option<&str>) -> bool {
+        self.stage.path().parent().is_some_and(|parent| parent == dir.join(library::WORK))
+            && self.actor == actor && id.is_none_or(|id| id == self.id.to_string())
+    }
+
+    pub(crate) fn save(&self, dir: &Path) -> Result<Option<String>, String> {
+        let bytes = std::fs::read(self.path()).map_err(|e| e.to_string())?;
+        let mut reader = hound::WavReader::new(bytes.as_slice()).map_err(|e| e.to_string())?;
+        let spec = reader.spec();
+        if spec.channels != 1 || spec.sample_rate == 0 || spec.bits_per_sample != 16
+            || spec.sample_format != hound::SampleFormat::Int || reader.len() == 0
+            || bytes.len() as u64 != 44 + u64::from(reader.len()) * 2
+            || u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize != bytes.len() - 8
+        {
+            return Err(t!("voice-bad-audio", name = self.name.clone()));
+        }
+        if sample_peak(&mut reader)? < SILENT_PEAK {
+            return Ok(None);
+        }
+        library::save_microphone(dir, &self.name, &bytes, library::write_card).map(Some)
+    }
+}
+
+pub(crate) fn start_library(dir: &Path, name: String, actor: String, device: Option<String>) -> Result<String, String> {
+    let take = LibraryTake::new(dir, name, actor)?;
+    let id = take.id.to_string();
+    begin(&take.path(), device, false, None, Some(take))?;
+    Ok(id)
+}
+
+pub(crate) fn library_session(dir: &Path, actor: &str, id: Option<&str>) -> Result<String, String> {
+    let guard = recorder().try_lock().map_err(|_| t!("record-busy"))?;
+    let running = guard.as_ref().ok_or_else(|| t!("record-not-recording"))?;
+    running.library.as_ref().filter(|take| take.matches(dir, actor, id))
+        .map(|take| take.id.to_string()).ok_or_else(|| t!("record-test-other"))
+}
+
+pub(crate) fn stop_library(dir: &Path, actor: &str, id: &str) -> Result<LibraryTake, String> {
+    finish_session(recorder(), dir, actor, id)
+}
+
+fn finish_session(slot: &Mutex<Option<RecState>>, dir: &Path, actor: &str, id: &str) -> Result<LibraryTake, String> {
+    let mut guard = slot.lock().map_err(|_| "recorder poisoned")?;
+    let running = guard.as_mut().ok_or_else(|| t!("record-not-recording"))?;
+    let take = running.library.take_if(|take| take.matches(dir, actor, Some(id)))
+        .ok_or_else(|| t!("record-test-other"))?;
+    finalize(guard.take().unwrap())?;
+    Ok(take)
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct FakeRecorder(Mutex<Option<RecState>>);
+
+#[cfg(test)]
+impl FakeRecorder {
+    pub(crate) fn install(&self, take: Option<LibraryTake>, test: bool) -> (
+        String, std::sync::mpsc::Receiver<()>, Sender<Result<(), String>>,
+    ) {
+        let (stop_tx, stop) = std::sync::mpsc::channel();
+        let (done, finalized) = std::sync::mpsc::channel();
+        let id = take.as_ref().map(|t| t.id).unwrap_or_else(uuid::Uuid::new_v4);
+        let path = take.as_ref().map_or_else(|| PathBuf::from("other.wav"), LibraryTake::path);
+        let mut guard = self.0.lock().unwrap();
+        assert!(guard.is_none());
+        *guard = Some(RecState {
+            library: take, stop_tx, finalized, private: None, path, test, since: std::time::Instant::now(),
+        });
+        (id.to_string(), stop, done)
+    }
+
+    pub(crate) fn finish(&self, dir: &Path, actor: &str, id: &str) -> Result<LibraryTake, String> {
+        finish_session(&self.0, dir, actor, id)
+    }
+}
+
+pub(crate) fn level_saved(dir: &Path, name: &str, revision: &str) -> Result<String, String> {
+    let voice = library::level_expected(dir, name, Some(revision))?;
+    Ok(voice["revision"].as_str().expect("voice revision").to_owned())
+}
+
+pub(crate) fn pin_saved(dir: &Path, name: &str, revision: &str) -> Result<std::fs::File, String> {
+    let guard = library::read_lock(dir, name)?;
+    if library::voice_revision(dir, name)? != revision {
+        return Err(library::CHANGED.into());
+    }
+    Ok(guard)
+}
+
+fn begin(path: &Path, device: Option<String>, test: bool, private: Option<Arc<Mutex<PrivatePcm>>>, library: Option<LibraryTake>) -> Result<(), String> {
     let mut guard = recorder().lock().map_err(|_| "recorder poisoned".to_string())?;
     if let Some(running) = guard.as_ref() {
         // A real recording (a voice recording, or Live listening) is never interrupted. A test recording only holds the
         // microphone until a real recording starts, so any new recording — a real one, or another test — reclaims it:
         // this lets a fresh check take over a check left running by a page reload instead of dead-ending on "busy".
-        if !running.test || private.is_some() {
+        if !running.test || private.is_some() || library.is_some() {
             return Err(t!("record-busy"));
         }
         finalize(guard.take().unwrap())?;
@@ -185,7 +297,7 @@ fn begin(path: &Path, device: Option<String>, test: bool, private: Option<Arc<Mu
     }
     let path_buf = path.to_path_buf();
     let thread_path = path_buf.clone();
-    let reservation = if !test && private.is_none() {
+    let reservation = if !test && private.is_none() && library.is_none() {
         let dir = path.parent().ok_or(library::CHANGED)?;
         let name = path.file_stem().and_then(|s| s.to_str()).ok_or(library::CHANGED)?;
         let writers = namespace::writers(dir, [name])?;
@@ -202,6 +314,7 @@ fn begin(path: &Path, device: Option<String>, test: bool, private: Option<Arc<Mu
     let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
     let (done, finalized) = std::sync::mpsc::channel();
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
+    let library_capture = library.is_some();
     if let Ok(file) = std::env::var("SPEECH_STUDIO_MIC_FILE") {
         if private.is_some() {
             return Err("file input unavailable for dictation".into());
@@ -219,11 +332,16 @@ fn begin(path: &Path, device: Option<String>, test: bool, private: Option<Arc<Mu
                 let chunk = if at < samples.len() { &samples[at..(at + step).min(samples.len())] } else { &silence[..] };
                 at += step;
                 for &v in chunk {
-                    let _ = writer.write_sample((v.clamp(-1.0, 1.0) * i16::MAX as f32) as i16);
+                    if let Err(e) = writer.write_sample((v.clamp(-1.0, 1.0) * i16::MAX as f32) as i16) {
+                        let _ = done.send(Err(e.to_string()));
+                        return;
+                    }
                 }
                 peak_cell().store(chunk.iter().fold(0f32, |m, v| m.max(v.abs())).min(1.0).to_bits(), Ordering::Relaxed);
-                if let Some(to) = tap_cell().lock().ok().as_deref().and_then(Option::as_ref) {
-                    let _ = to.send(chunk.to_vec());
+                if !library_capture {
+                    if let Some(to) = tap_cell().lock().ok().as_deref().and_then(Option::as_ref) {
+                        let _ = to.send(chunk.to_vec());
+                    }
                 }
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
@@ -231,7 +349,7 @@ fn begin(path: &Path, device: Option<String>, test: bool, private: Option<Arc<Mu
             drop(reservation);
             let _ = done.send(result);
         });
-        *guard = Some(RecState { stop_tx, finalized, private, path: path_buf, test, since: std::time::Instant::now() });
+        *guard = Some(RecState { stop_tx, finalized, private, library, path: path_buf, test, since: std::time::Instant::now() });
         return Ok(());
     }
 
@@ -268,9 +386,11 @@ fn begin(path: &Path, device: Option<String>, test: bool, private: Option<Arc<Mu
         let emit_every = (sr / 20).max(1) as usize;
         rate_cell().store(sr, Ordering::Relaxed);
 
+        let capture_failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         macro_rules! cb {
             ($ty:ty, $to_f:expr) => {{
                 let w = writer.clone();
+                let failure = capture_failed.clone();
                 let private = capture.clone();
                 let mut peak = 0f32;
                 let mut frames = 0usize;
@@ -282,10 +402,14 @@ fn begin(path: &Path, device: Option<String>, test: bool, private: Option<Arc<Mu
                             for frame in data.chunks(ch) {
                                 let mono = frame.iter().map(|&s| $to_f(s)).sum::<f32>() / ch as f32;
                                 peak = peak.max(mono.abs());
+                                failed |= !mono.is_finite();
                                 failed |= wr.write_sample((mono.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).is_err();
                                 heard.push(mono);
                             }
                         }
+                    }
+                    if failed {
+                        failure.store(true, Ordering::Relaxed);
                     }
                     if let Some(private) = &private {
                         let mut pcm = private.lock().unwrap_or_else(|p| p.into_inner());
@@ -293,8 +417,10 @@ fn begin(path: &Path, device: Option<String>, test: bool, private: Option<Arc<Mu
                         pcm.samples.extend(heard);
                         return;
                     }
-                    if let Some(to) = tap_cell().lock().ok().as_deref().and_then(Option::as_ref) {
-                        let _ = to.send(heard);
+                    if !library_capture {
+                        if let Some(to) = tap_cell().lock().ok().as_deref().and_then(Option::as_ref) {
+                            let _ = to.send(heard);
+                        }
                     }
                     frames += data.len() / ch;
                     if frames >= emit_every {
@@ -306,7 +432,9 @@ fn begin(path: &Path, device: Option<String>, test: bool, private: Option<Arc<Mu
             }};
         }
         let errors = capture.clone();
+        let stream_failed = capture_failed.clone();
         let err_fn = move |e| {
+            stream_failed.store(true, Ordering::Relaxed);
             if let Some(pcm) = &errors {
                 pcm.lock().unwrap_or_else(|p| p.into_inner()).failed = true;
             } else {
@@ -332,13 +460,14 @@ fn begin(path: &Path, device: Option<String>, test: bool, private: Option<Arc<Mu
         drop(stream);
         let result = writer.lock().ok().and_then(|mut g| g.take())
             .ok_or_else(|| "writer unavailable".to_owned())
-            .and_then(|w| w.finalize().map_err(|e| e.to_string()));
+            .and_then(|w| w.finalize().map_err(|e| e.to_string()))
+            .and_then(|_| if capture_failed.load(Ordering::Relaxed) { Err("capture failed".into()) } else { Ok(()) });
         drop(reservation);
         let _ = done.send(result);
     });
 
     match ready_rx.recv().map_err(|e| e.to_string())? {
-        Ok(()) => { *guard = Some(RecState { stop_tx, finalized, private, path: path_buf, test, since: std::time::Instant::now() }); Ok(()) }
+        Ok(()) => { *guard = Some(RecState { stop_tx, finalized, private, library, path: path_buf, test, since: std::time::Instant::now() }); Ok(()) }
         Err(e) => Err(e),
     }
 }
@@ -366,7 +495,7 @@ fn stop_matching(path: Option<&Path>, owner: Option<&Arc<Mutex<PrivatePcm>>>) ->
         (Some(actual), Some(expected)) => Arc::ptr_eq(actual, expected),
         _ => false,
     };
-    if !matches {
+    if !matches || running.library.is_some() {
         return Err(t!("record-test-other"));
     }
     finalize(guard.take().unwrap())
@@ -391,7 +520,14 @@ pub const SILENT_PEAK: f32 = 0.001;
 /// The loudest sample of a recorded WAV, 0..1.
 pub fn peak(path: &std::path::Path) -> Result<f32, String> {
     let mut r = hound::WavReader::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(r.samples::<i16>().filter_map(Result::ok).fold(0f32, |m, s| m.max((s as f32 / i16::MAX as f32).abs())))
+    sample_peak(&mut r)
+}
+
+fn sample_peak<R: std::io::Read>(reader: &mut hound::WavReader<R>) -> Result<f32, String> {
+    reader.samples::<i16>().try_fold(0f32, |peak, sample| {
+        let value = sample.map_err(|e| e.to_string())?;
+        Ok(peak.max((value as f32 / i16::MAX as f32).abs()))
+    })
 }
 
 // Пак голосов VibeVoice (HF) закреплён коммитом: размер и SHA-256 (lfs.oid) — этой ревизии.

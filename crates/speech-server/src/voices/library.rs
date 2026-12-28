@@ -1535,17 +1535,36 @@ pub const QUIET_LUFS: f64 = -26.0;
 /// The voice's sound brought to the reference loudness (−20 LUFS, as a voice added from a file), its sound before kept in
 /// `.originals` as a cleaning keeps it. Answers the loudness it has now. A sound with too little speech to measure is
 /// refused untouched: raised to the target, its noise would be.
+pub(super) fn save_microphone(
+    dir: &Path, name: &str, wav: &[u8],
+    write: impl FnOnce(&Path, &str, &VoiceCard) -> Result<(), String>,
+) -> Result<String, String> {
+    let tx = Transaction::new(dir, name, "")?;
+    std::fs::write(tx.next.join(format!("{name}.wav")), wav).map_err(|e| e.to_string())?;
+    write(&tx.next, name, &VoiceCard {
+        source: "mic".into(),
+        consent: "own".into(),
+        ..Default::default()
+    })?;
+    let saved = tx.commit_edit(name, Change::Import)?;
+    Ok(saved["revision"].as_str().expect("voice revision").to_owned())
+}
+
 pub(crate) fn level_recording(dir: &Path, name: &str) -> Result<f64, String> {
     let _recording = recording_access(dir)?;
     level_voice(dir, name)
 }
 
 pub fn level_voice(dir: &Path, name: &str) -> Result<f64, String> {
-    let snapshot = Snapshot::capture(dir, name, None)?;
+    let voice = level_expected(dir, name, None)?;
+    voice["card"]["lufs"].as_f64().ok_or_else(|| t!("media-loudnorm-silent"))
+}
+
+pub(super) fn level_expected(dir: &Path, name: &str, expected: Option<&str>) -> Result<Value, String> {
+    let snapshot = Snapshot::capture(dir, name, expected)?;
     loudness(&snapshot.audio)?;
     let source = snapshot.audio.clone();
-    let voice = snapshot.replace_audio(name, &source, false, normalize_reference, loudness)?;
-    voice["card"]["lufs"].as_f64().ok_or_else(|| t!("media-loudnorm-silent"))
+    snapshot.replace_audio(name, &source, false, normalize_reference, loudness)
 }
 
 /// The voice's loudness (LUFS of its reference), measured and kept on its card.
@@ -1766,6 +1785,23 @@ pub(super) fn restore(dir: &Path, name: &str) -> Result<Value, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn failed_microphone_card_discards_only_its_private_transaction() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let wav = crate::audio::wavio::encode_wav(&[0.5; 80], 16000, 1);
+        let result = save_microphone(dir, "Anna", &wav, |stage, name, card| {
+            assert_eq!(std::fs::read(stage.join("Anna.wav")).unwrap(), wav);
+            assert!(!dir.join("Anna.wav").exists());
+            std::fs::create_dir(stage.join("Anna.json")).unwrap();
+            write_card(stage, name, card)
+        });
+        assert!(result.is_err());
+        assert!(!dir.join("Anna.wav").exists());
+        assert!(!dir.join("Anna.json").exists());
+        assert!(save_microphone(dir, "Anna", &wav, write_card).is_ok());
+    }
 
     #[test]
     fn download_cannot_claim_an_alias_between_selection_and_publication() {
