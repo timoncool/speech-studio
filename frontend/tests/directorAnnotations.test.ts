@@ -352,18 +352,19 @@ describe("director mark translations", () => {
         const value = pr051[lang].directorMarksUi[key];
         expect(bundles[lang], `${lang}:${path}`).toHaveProperty(path, value);
         expect(i18n.getResource(lang, "t", path), `${lang}:${path}`).toBe(value);
-        const args = key === "rangeLabel"
-          ? { start: `begin-${lang}`, end: `finish-${lang}` }
-          : {};
+        const start = `begin-${lang}`;
+        const end = `finish-${lang}`;
+        const args = key === "rangeLabel" ? { start, end } : {};
         const expected = key === "rangeLabel"
-          ? value.replace("{{start}}", args.start).replace("{{end}}", args.end)
+          ? value.replace("{{start}}", start).replace("{{end}}", end)
           : value;
         if (key === "rangeLabel") {
-          expect(args.start).not.toBe(args.end);
-          expect(expected).toContain(args.start);
-          expect(expected).toContain(args.end);
+          expect(start).not.toBe(end);
+          expect(expected).toContain(start);
+          expect(expected).toContain(end);
         }
-        expect(t(path, { ...args, returnDetails: true }), `${lang}:${path}`).toMatchObject({
+        const translate = t as unknown as (key: string, options?: Record<string, unknown>) => unknown;
+        expect(translate(path, { ...args, returnDetails: true }), `${lang}:${path}`).toMatchObject({
           usedLng: lang,
           usedNS: "t",
           res: expected,

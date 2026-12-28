@@ -6,7 +6,7 @@ import { api, resetProjectRevisions } from "../src/lib/api";
 import { CONTINUOUS_KEY } from "../src/lib/continuousPlayback";
 import { summarizeBookStages } from "../src/lib/blockFilter";
 import { PROJECT_CHANGED } from "../src/lib/mcpBridge";
-import { speechApi, type Block, type BlockState, type EngineCaps, type SpeechProject, type Take } from "../src/lib/speech";
+import { speechApi, type Block, type BlockState, type EngineCaps, type SpeechProject } from "../src/lib/speech";
 import { block, project, settings, take } from "./support/factories";
 import { createFakeStudio } from "./support/fakeStudio";
 

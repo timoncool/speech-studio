@@ -5,7 +5,6 @@ import { clock } from "../src/lib/listen";
 import { followJob } from "../src/lib/followJob";
 import { JobCancelledError } from "../src/lib/api";
 import { speechApi, type SpeechProject } from "../src/lib/speech";
-import { bundles } from "../src/locales/additions";
 import en from "../src/locales/en.json";
 import idea05 from "../src/locales/additions/idea05.json";
 import { block, project, settings } from "./support/factories";

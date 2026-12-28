@@ -560,8 +560,8 @@ it("restores focus on close and closes the standard dialog with Escape", async (
     onEditor: (editor) => { latest = editor; },
     onClose,
   }));
-  for (let attempt = 0; attempt < 8 && !latest?.project; attempt++) await settle();
-  expect(latest?.project).toBeTruthy();
+  for (let attempt = 0; attempt < 8 && !(latest as ReturnType<typeof useListenProject> | null)?.project; attempt++) await settle();
+  expect((latest as ReturnType<typeof useListenProject> | null)?.project).toBeTruthy();
   const opener = mounted.container.querySelector<HTMLButtonElement>("#boundary-opener")!;
   opener.focus();
   await click(opener);
