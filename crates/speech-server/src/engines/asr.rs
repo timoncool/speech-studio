@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, MutexGuard};
 
+use dub_asr::acpp::Language;
+
 use crate::engines::acpp;
 use crate::app::component_sessions::JobSnapshot;
 use crate::engines::tcpp_asr;
@@ -106,6 +108,12 @@ impl dub_asr::AsrEngine for Unloading {
     }
 }
 
+struct WhisperInputs {
+    engine_dir: PathBuf,
+    langid: PathBuf,
+    prompt: Option<String>,
+}
+
 /// A recogniser in the server of a job: its weights leave the card when the job lets it go, the server stays.
 struct ServerUnloading {
     repo_root: PathBuf,
@@ -113,8 +121,7 @@ struct ServerUnloading {
     build: acpp_server::asset::Build,
     id: &'static str,
     snapshot: JobSnapshot,
-    whisper: Option<(PathBuf, PathBuf)>,
-    prompt: Option<String>,
+    whisper: Option<WhisperInputs>,
     last: Option<Arc<acpp_server::Server>>,
     /// The stop flag of the Live conversation this recogniser hears, when it hears one.
     stop: Option<Arc<LiveStop>>,
@@ -129,12 +136,22 @@ impl Drop for ServerUnloading {
             acpp::defer_unload_one(server, self.id);
             return;
         }
-        // Only the server that carried this recogniser is unloaded: the same model is also in the configuration of the
-        // other stage's server, and waiting for its gate would make Stop recording wait for unrelated voicing.
-        let _one = acpp::one_at_a_time(acpp::backend_key(server.config().backend));
-        if let Err(e) = server.unload(&[self.id]) {
-            tracing::error!("[ERROR] audiocpp_server {} did not unload {}: {e}", server.pid(), self.id);
-        }
+        let backend = server.config().backend;
+        unload_batch(acpp::backend_key(backend), &server, || acpp_server::SERVERS.running(backend), |server| {
+            if let Err(e) = server.unload(&[self.id]) {
+                tracing::error!("[ERROR] audiocpp_server {} did not unload {}: {e}", server.pid(), self.id);
+            }
+        });
+    }
+}
+
+fn unload_batch<S>(
+    key: &str, last: &Arc<S>, running: impl FnOnce() -> Option<Arc<S>>, unload: impl FnOnce(&S),
+) {
+    let _held = acpp::one_at_a_time(key);
+    // A catalogue change can replace the process while Drop waits for its gate.
+    if running().is_some_and(|current| Arc::ptr_eq(last, &current)) {
+        unload(last);
     }
 }
 
@@ -155,9 +172,25 @@ impl LiveStop {
     }
 }
 
+pub(crate) fn job_gate(
+    key: &str, check_cancelled: impl Fn() -> Result<(), String>,
+) -> Result<MutexGuard<'static, ()>, String> {
+    loop {
+        check_cancelled()?;
+        if let Some(held) = acpp::try_one_at_a_time(key) {
+            check_cancelled()?;
+            return Ok(held);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 pub(crate) fn recognition_gate(key: &str, stop: Option<&LiveStop>) -> Result<std::sync::MutexGuard<'static, ()>, String> {
     let Some(stop) = stop else {
-        return Ok(crate::engines::acpp::one_at_a_time(key));
+        return match crate::jobs::current() {
+            Some(_) => job_gate(key, crate::jobs::check_cancelled),
+            None => Ok(acpp::one_at_a_time(key)),
+        };
     };
     // Only a request entering after a normal finish may flush. Never restart an interrupted wait.
     if stop.stopped.load(Ordering::Acquire) {
@@ -179,15 +212,16 @@ fn server_recognition<S, T>(
     mut request: impl FnMut(Arc<S>) -> Result<T, dub_asr::AsrError>,
 ) -> Result<T, dub_asr::AsrError> {
     let held = recognition_gate(key, stop).map_err(dub_asr::AsrError::Parakeet)?;
+    let cancelled = || stop.map_or_else(crate::jobs::cancelled, LiveStop::switched);
     let mut retried = false;
     loop {
         let server = resolve(&held).map_err(dub_asr::AsrError::Parakeet)?;
-        if stop.is_some_and(LiveStop::switched) {
+        if cancelled() {
             return Err(dub_asr::AsrError::Parakeet(crate::jobs::CANCELLED.to_string()));
         }
         *last = Some(server.clone());
         match request(server) {
-            Err(e) if !retried && dropped(&e) && !stop.is_some_and(LiveStop::switched) => {
+            Err(e) if !retried && dropped(&e) && !cancelled() => {
                 tracing::warn!("audiocpp_server dropped the recognition ({e}); asking once more");
                 retried = true;
             }
@@ -203,6 +237,20 @@ pub(crate) fn test_recognition<T>(
     server_recognition(key, stop, &mut None, |_| Ok(Arc::new(())), |_| request())
 }
 
+fn recognition_options(
+    id: &str, whisper: Option<&WhisperInputs>,
+) -> Result<(Language, Option<String>), dub_asr::AsrError> {
+    match id {
+        acpp::CRISPERWHISPER => {
+            let WhisperInputs { engine_dir, langid, prompt } = whisper.ok_or_else(||
+                dub_asr::AsrError::Parakeet("missing Whisper language inputs".into()))?;
+            Ok((Language::Whisper { engine_dir: engine_dir.clone(), langid: langid.clone() }, prompt.clone()))
+        }
+        acpp::NEMOTRON | acpp::GIGAAM_MULTILINGUAL => Ok((Language::Told, None)),
+        _ => Ok((Language::Own, None)),
+    }
+}
+
 impl ServerUnloading {
     fn recognize<T>(
         &mut self, mut request: impl FnMut(&mut dub_asr::acpp::AcppAsr) -> Result<T, dub_asr::AsrError>,
@@ -211,17 +259,8 @@ impl ServerUnloading {
             acpp::backend_key(self.build.backend()), self.stop.as_deref(), &mut self.last,
             |held| acpp::open_pinned(&self.repo_root, &self.models_root, self.build, self.id, held, &self.snapshot),
             |server| {
-                use dub_asr::acpp::Language;
-                let language = match self.id {
-                    acpp::CRISPERWHISPER => {
-                        let (engine_dir, langid) = self.whisper.as_ref().ok_or_else(||
-                            dub_asr::AsrError::Parakeet("missing Whisper language inputs".into()))?;
-                        Language::Whisper { engine_dir: engine_dir.clone(), langid: langid.clone() }
-                    },
-                    acpp::NEMOTRON | acpp::GIGAAM_MULTILINGUAL => Language::Told,
-                    _ => Language::Own,
-                };
-                let mut engine = dub_asr::acpp::AcppAsr::new(server, self.id, language).with_prompt(self.prompt.clone());
+                let (language, prompt) = recognition_options(self.id, self.whisper.as_ref())?;
+                let mut engine = dub_asr::acpp::AcppAsr::new(server, self.id, language).with_prompt(prompt);
                 request(&mut engine)
             },
         )
@@ -275,14 +314,18 @@ fn build(choice: &AsrChoice, prompt: Option<String>, stop: Option<Arc<LiveStop>>
         }
         AsrChoice::CrisperWhisper { repo_root, models_root, choice: device, build: language_build }
         | AsrChoice::Server { repo_root, models_root, choice: device, build: language_build, .. } => {
-            let (id, prompt) = if let AsrChoice::Server { model, .. } = choice {
-                (model.id, None)
+            let id = if let AsrChoice::Server { model, .. } = choice {
+                model.id
             } else {
-                (acpp::CRISPERWHISPER, prompt)
+                acpp::CRISPERWHISPER
             };
             let build = acpp::build_for(device)?;
-            let whisper = (id == acpp::CRISPERWHISPER)
-                .then(|| tcpp_asr::inputs(&snapshot, models_root, *language_build, None)).transpose()?;
+            let whisper = if id == acpp::CRISPERWHISPER {
+                let (engine_dir, langid) = tcpp_asr::inputs(&snapshot, models_root, *language_build, None)?;
+                Some(WhisperInputs { engine_dir, langid, prompt })
+            } else {
+                None
+            };
             let held = recognition_gate(acpp::backend_key(build.backend()), stop.as_deref())?;
             // Validate at construction, but only a server that actually receives a request needs unloading.
             acpp::open_pinned(repo_root, models_root, build, id, &held, &snapshot)?;
@@ -293,7 +336,6 @@ fn build(choice: &AsrChoice, prompt: Option<String>, stop: Option<Arc<LiveStop>>
                 id,
                 snapshot: snapshot.clone(),
                 whisper,
-                prompt,
                 last: None,
                 stop,
             })
@@ -460,6 +502,68 @@ mod tests {
         assert_eq!(test_recognition(KEY, Some(&finish), &mut recognize).unwrap(), "last words");
         assert_eq!(calls, 1);
         assert!(crate::engines::acpp::try_one_at_a_time(KEY).is_some());
+    }
+
+    #[test]
+    fn batch_unload_rechecks_the_process_after_waiting_for_the_gate() {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        use std::time::Duration;
+
+        const KEY: &str = "test-asr-batch-unload";
+        let last = Arc::new(7);
+        let deadline = Duration::from_secs(5);
+        let (ready, waiting) = channel();
+        let (send, result) = channel();
+        std::thread::scope(|scope| {
+            let held = acpp::one_at_a_time(KEY);
+            scope.spawn(|| {
+                ready.send(()).unwrap();
+                unload_batch(KEY, &last, || {
+                    assert!(acpp::try_one_at_a_time(KEY).is_none());
+                    Some(Arc::new(7))
+                }, |_| panic!("unloaded a replaced process"));
+                send.send(()).unwrap();
+            });
+            waiting.recv_timeout(deadline).unwrap();
+            let before_release = result.recv_timeout(Duration::from_millis(150));
+            drop(held);
+            assert_eq!(before_release, Err(RecvTimeoutError::Timeout));
+            result.recv_timeout(deadline).unwrap();
+        });
+        let mut unloaded = Vec::new();
+        unload_batch(KEY, &last, || Some(last.clone()), |server| {
+            assert!(acpp::try_one_at_a_time(KEY).is_none());
+            unloaded.push(*server);
+        });
+        assert_eq!(unloaded, [7]);
+        assert!(acpp::try_one_at_a_time(KEY).is_some());
+    }
+
+    #[test]
+    fn reconnect_preserves_language_inputs_and_whisper_prompt() {
+        let whisper = WhisperInputs {
+            engine_dir: "engine".into(),
+            langid: "langid".into(),
+            prompt: Some("studio".to_string()),
+        };
+        let mut attempts = 0;
+        server_recognition("test-asr-whisper-reconnect", None, &mut None, |_| Ok(Arc::new(())), |_| {
+            let (language, prompt) = recognition_options(acpp::CRISPERWHISPER, Some(&whisper))?;
+            let Language::Whisper { engine_dir, langid } = language else { panic!("wrong language mode") };
+            assert_eq!(engine_dir, whisper.engine_dir);
+            assert_eq!(langid, whisper.langid);
+            assert_eq!(prompt, whisper.prompt);
+            attempts += 1;
+            if attempts == 1 { Err(dub_asr::AsrError::Parakeet("connection closed".into())) } else { Ok(()) }
+        }).unwrap();
+        assert_eq!(attempts, 2);
+        assert!(recognition_options(acpp::CRISPERWHISPER, None).is_err());
+        for id in [acpp::NEMOTRON, acpp::GIGAAM_MULTILINGUAL] {
+            assert!(matches!(recognition_options(id, None), Ok((Language::Told, None))));
+        }
+        for id in [acpp::PARAKEET, acpp::GIGAAM] {
+            assert!(matches!(recognition_options(id, None), Ok((Language::Own, None))));
+        }
     }
 
     #[test]

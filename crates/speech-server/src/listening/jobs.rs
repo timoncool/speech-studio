@@ -290,14 +290,7 @@ fn diarize_under_gate<S, E, T>(
     turns: impl FnOnce(&S, Option<(usize, E)>) -> Result<T, String>,
     unload: impl FnOnce(&S),
 ) -> Result<T, String> {
-    let held = loop {
-        check_cancelled()?;
-        if let Some(held) = acpp::try_one_at_a_time(key) {
-            break held;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    };
-    check_cancelled()?;
+    let held = crate::engines::asr::job_gate(key, &check_cancelled)?;
     let server = resolve(&held)?;
     let result = (|| {
         check_cancelled()?;
@@ -309,7 +302,9 @@ fn diarize_under_gate<S, E, T>(
         turns(&server, fixed)
     })();
     unload(&server);
-    result
+    let turns = result?;
+    check_cancelled()?;
+    Ok(turns)
 }
 
 #[derive(Clone, Copy)]
@@ -860,7 +855,47 @@ mod tests {
             drop(held);
             assert_eq!(stopped.unwrap().unwrap_err(), crate::jobs::CANCELLED);
         });
+        let stopped = diarize_under_gate::<(), (), ()>(KEY, 0, || {
+            if acpp::try_one_at_a_time(KEY).is_none() { Err(crate::jobs::CANCELLED.into()) } else { Ok(()) }
+        }, |_| panic!("resolved after gate cancellation"), || Ok(()),
+            |_, _| panic!("called after gate cancellation"), |_| panic!("unloaded without a server"));
+        assert_eq!(stopped.unwrap_err(), crate::jobs::CANCELLED);
         assert!(test_recognition(KEY, None, || Ok(())).is_ok());
+    }
+
+    #[test]
+    fn cancellation_after_resolution_unloads_diarization_before_returning() {
+        use std::cell::Cell;
+
+        const KEY: &str = "test-diar-cancel-under-gate";
+        for cancel_at in ["resolve", "embedder", "turns", "unload"] {
+            let cancelled = Cell::new(false);
+            let mut unloaded = Vec::new();
+            let result = diarize_under_gate(KEY, 2, || {
+                if cancelled.get() { Err(crate::jobs::CANCELLED.into()) } else { Ok(()) }
+            }, |_| {
+                cancelled.set(cancel_at == "resolve");
+                Ok(17)
+            }, || {
+                assert!(!cancelled.get());
+                cancelled.set(cancel_at == "embedder");
+                Ok(())
+            }, |_, fixed| {
+                assert!(!cancelled.get());
+                assert_eq!(fixed, Some((2, ())));
+                cancelled.set(cancel_at == "turns");
+                Ok(())
+            }, |server| {
+                assert!(acpp::try_one_at_a_time(KEY).is_none());
+                unloaded.push(*server);
+                if cancel_at == "unload" {
+                    cancelled.set(true);
+                }
+            });
+            assert_eq!(result.unwrap_err(), crate::jobs::CANCELLED);
+            assert_eq!(unloaded, [17]);
+            assert!(acpp::try_one_at_a_time(KEY).is_some());
+        }
     }
 
     #[test]
