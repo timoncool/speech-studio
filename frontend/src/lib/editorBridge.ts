@@ -89,8 +89,16 @@ export type OpenEditor = {
   state: () => Record<string, unknown>;
   /** Selects a block or a line by id and brings it into view; false when there is none. */
   select: (id: string) => boolean;
+  proposeEdits?: (plan: EditProposal) => { plan_id: string; status: "pending"; count: number };
   /** The editor's player, for the agent's player_* commands. */
   player: EditorPlayer;
+};
+
+export type EditProposal = {
+  plan_id: string;
+  editor_token: string;
+  base_rev: number;
+  edits: { chapter_id: string; block_id: string; start: number; end: number; before: string; after: string }[];
 };
 
 /** What the agent asks the open editor's player to play: a block or a line, from it on, or from a moment. */
@@ -122,6 +130,7 @@ export function usePublishEditor(editor: OpenEditor): void {
       pid,
       state: () => latest.current.state(),
       select: (id) => latest.current.select(id),
+      get proposeEdits() { return latest.current.proposeEdits; },
       player: {
         state: () => latest.current.player.state(),
         play: (asked) => latest.current.player.play(asked),
