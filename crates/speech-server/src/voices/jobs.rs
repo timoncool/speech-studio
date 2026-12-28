@@ -314,17 +314,19 @@ pub fn clean_ready(p: &VoicePaths) -> bool {
 
 /// Куски рефа по словам распознавания, не длиннее лимита рефа движка (настройка `higgs_ref_secs`, 12 с).
 pub fn ref_candidates(p: &VoicePaths, name: &str) -> Result<Value, String> {
-    let source = lib::Snapshot::capture(&p.voices_dir, name, None)?;
-    let words = lib::read_words(source.audio.parent().expect("source folder"), name)
+    let source = super::snapshot::capture(p, name, "current")?;
+    let words = source.words.as_ref()
         .ok_or_else(|| t!("voice-no-words", name = name.to_string()))?;
     let sel = crate::engines::models::load_selection(&p.models_root);
     let max_len = sel.get("higgs_ref_secs").and_then(Value::as_str).and_then(|v| v.parse::<f64>().ok()).unwrap_or(12.0);
     let work = work_dir(&p.voices_dir, name, "pick")?;
     let wav = work.path().join("ref-16k.wav");
-    crate::audio::media::to_16k_mono(&source.audio, &wav)?;
+    let audio = source.freeze_audio()?;
+    crate::audio::media::to_16k_mono(&audio.path, &wav)?;
     let (samples, sr) = crate::audio::wavio::read_mono_f32(&wav)?;
-    let found = crate::voices::ref_pick::candidates(&words, &samples, sr, (max_len * 0.4).min(5.0), max_len, 5);
-    if lib::voice_revision(&p.voices_dir, name)? != source.revision {
+    let found = crate::voices::ref_pick::candidates(words, &samples, sr, (max_len * 0.4).min(5.0), max_len, 5);
+    audio.verify()?;
+    if !super::snapshot::same_snapshot(p, &source)? {
         return Err(lib::CHANGED.into());
     }
     Ok(json!({ "name": name, "max_len": max_len, "duration": samples.len() as f64 / sr.max(1) as f64, "candidates": found }))
