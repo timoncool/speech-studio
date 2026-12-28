@@ -240,6 +240,27 @@ fn recovery_refuses_an_external_link_and_the_wrong_volume() {
 }
 
 #[test]
+fn released_family_can_be_recovered_after_a_second_interruption() {
+    let (_a, _b, p) = fixture();
+    interrupt(&p, "project-dir");
+    voices::checked_zip::inject_failure("voice-clean");
+    assert!(recover_imports(&p.workspace, &p.voices_dir).unwrap_err().contains("voice-clean"));
+    assert_pair(&p, Pending, Ordinary);
+    let second = prepare(&p);
+    voices::checked_zip::inject_failure("committed");
+    assert!(run(&p, "second", second).unwrap_err().contains("committed"));
+    for _ in 0..2 {
+        recover_imports(&p.workspace, &p.voices_dir).unwrap();
+        assert_pair(&p, Ordinary, Ordinary);
+        assert!(!p.workspace.join("book").exists());
+        assert_eq!(crate::speech::load(&p.workspace, "second").unwrap().settings.voice.as_deref(), Some("Anna"));
+        assert_eq!(fs::read(p.voices_dir.join("Anna.wav")).unwrap(), b"new voice");
+        assert!(records(&p.workspace, false).unwrap().is_empty());
+        assert!(records(&p.voices_dir, true).unwrap().is_empty());
+    }
+}
+
+#[test]
 fn delayed_cleanup_never_rolls_back_a_new_revision() {
     let (_a, _b, p) = fixture();
     interrupt(&p, "committed");

@@ -44,6 +44,34 @@ fn pid() -> String {
 }
 
 #[tokio::test]
+async fn startup_defers_committed_cleanup_to_the_live_owner_and_keeps_later_edits() {
+    let root = tempfile::tempdir().unwrap();
+    let state = AppState::new(root.path());
+    let id = pid();
+    let document = crate::speech::from_text("import", "Text.", "Reader");
+    state.interrupt_test_import(&id, "committed", json!(document));
+    let claims = state.workspace.join(".archive-claims");
+    let before = contents(&claims);
+    assert_eq!(before.len(), 1);
+    let owner = crate::speech::archive_import::project_write_guard(&state.workspace, &id).unwrap();
+    let mut restarted = AppState::new(root.path());
+    restarted.voices_dir = root.path().join("testLibrary");
+    restarted.recover_archive_imports();
+    assert_eq!(contents(&claims), before);
+    drop(owner);
+    crate::speech::edit(&state.workspace, &id, |book| book.name = "edited".into()).unwrap();
+    let file = state.workspace.join(&id).join("project.json");
+    let saved = fs::read(&file).unwrap();
+    for _ in 0..2 {
+        restarted.recover_archive_imports();
+        assert!(contents(&claims).is_empty());
+        assert_eq!(fs::read(&file).unwrap(), saved);
+        assert_eq!(Kind::Speech.load(&state.workspace, &id).unwrap()["name"], "edited");
+        assert_eq!(revisions::revision_at(&state.workspace.join(&id)).unwrap(), 2);
+    }
+}
+
+#[tokio::test]
 async fn startup_retries_only_known_claims_when_the_library_returns() {
     for point in ["project-dir", "committed"] {
         let root = tempfile::tempdir().unwrap();

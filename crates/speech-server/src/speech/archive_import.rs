@@ -210,7 +210,9 @@ fn family(name: &str) -> Result<BTreeSet<String>, String> {
 fn family_keys(name: &str) -> BTreeSet<String> {
     let mut keys = BTreeSet::from(portable_keys(name));
     if let Some((base, suffix)) = name.rsplit_once('.') {
-        if matches!(suffix.to_ascii_lowercase().as_str(), "words" | "wav" | "flac" | "m4a" | "mp3" | "ogg") {
+        if portable_keys(suffix).iter().any(|key| matches!(
+            key.to_ascii_lowercase().as_str(), "words" | "wav" | "flac" | "m4a" | "mp3" | "ogg"
+        )) {
             keys.extend(portable_keys(base));
         }
     }
@@ -533,13 +535,20 @@ fn selected(root: &Path, keys: &BTreeSet<String>) -> Result<BTreeSet<String>, St
     Ok(files)
 }
 
-#[derive(PartialEq, Eq)]
 pub(super) struct Destination {
+    snapshot: PreparedSnapshot,
+    voices: Option<voices::http::PreparedVoiceArchive>,
+}
+
+#[derive(PartialEq, Eq)]
+struct PreparedSnapshot {
     workspace: String,
     library: Option<String>,
     project: Tree,
     reused: Tree,
     originals: Tree,
+    renamed_keys: BTreeSet<String>,
+    occupied: Tree,
 }
 
 fn members(root: &Path, keys: &BTreeSet<String>) -> Result<Tree, String> {
@@ -551,17 +560,42 @@ fn members(root: &Path, keys: &BTreeSet<String>) -> Result<Tree, String> {
 
 impl Destination {
     pub(super) fn capture(
+        paths: &SpeechPaths, project: &Path, voices: Option<voices::http::PreparedVoiceArchive>,
+    ) -> Result<Self, String> {
+        let snapshot = PreparedSnapshot::capture(paths, project, voices.as_ref())?;
+        Ok(Self { snapshot, voices })
+    }
+
+    pub(super) fn voices(&self) -> Option<&voices::http::PreparedVoiceArchive> {
+        self.voices.as_ref()
+    }
+}
+
+impl PreparedSnapshot {
+    fn capture(
         paths: &SpeechPaths, project: &Path, voices: Option<&voices::http::PreparedVoiceArchive>,
     ) -> Result<Self, String> {
         let mut destination = Self {
             workspace: root_key(&paths.workspace)?, library: None, project: snapshot(project, false)?,
             reused: Tree::new(), originals: Tree::new(),
+            renamed_keys: BTreeSet::new(), occupied: Tree::new(),
         };
         if let Some(plan) = voices {
             let root = &paths.voices_dir;
             destination.library = Some(root_key(root)?);
             let added = voice_keys(plan.added.iter().map(|(_, name)| name))?;
             let reused = voice_keys(plan.reused.keys())?;
+            for (source, target) in &plan.added {
+                let base = voices::sanitize(source);
+                if base != *target {
+                    destination.renamed_keys.extend(family_keys(&base));
+                }
+            }
+            if !destination.renamed_keys.is_empty()
+                && lookup(root, &destination.renamed_keys, true)? == ImportState::Pending {
+                return Err("voice_source_changed".into());
+            }
+            destination.occupied = members(root, &destination.renamed_keys)?;
             let originals = root.join(".originals");
             if !selected(root, &added)?.is_empty() {
                 return Err("voice_source_changed".into());
@@ -571,13 +605,14 @@ impl Destination {
                 if !selected(&originals, &added)?.is_empty() {
                     return Err("voice_source_changed".into());
                 }
-                destination.originals = members(&originals, &reused)?;
+                let keys = reused.union(&destination.renamed_keys).cloned().collect();
+                destination.originals = members(&originals, &keys)?;
             }
         }
         Ok(destination)
     }
 
-    pub(super) fn verify(
+    fn verify(
         &self, paths: &SpeechPaths, project: &Path, voices: Option<&voices::http::PreparedVoiceArchive>,
     ) -> Result<(), String> {
         if Self::capture(paths, project, voices)? != *self {
@@ -602,9 +637,9 @@ fn capture_reused(root: &Path, mirror: &Path, keys: &BTreeSet<String>) -> Result
     Ok(existing)
 }
 
-fn acquire_voices(root: &Path, plan: &Plan) -> Result<WriteGuard, String> {
+fn acquire_voices(root: &Path, plan: &Plan, keys: &BTreeSet<String>) -> Result<WriteGuard, String> {
     let names: BTreeSet<_> = plan.added.iter().chain(plan.reused.keys()).collect();
-    let mut guard = reserve(root, &voice_keys(names.iter().copied())?)?;
+    let mut guard = reserve(root, keys)?;
     if !names.is_empty() {
         let work = root.join(".work");
         directory(&work)?;
@@ -712,12 +747,19 @@ pub(super) fn coordinate(
     voices: Option<voices::http::PreparedVoiceArchive>,
     finish: impl FnOnce(&SpeechPaths) -> Result<(), String>,
 ) -> Result<(), String> {
-    coordinate_prepared(paths, pid, project_stage, voices, None, finish)
+    publish(paths, pid, project_stage, voices, None, finish)
 }
 
 pub(super) fn coordinate_prepared(
     paths: &SpeechPaths, pid: &str, project_stage: TempDir,
-    voices: Option<voices::http::PreparedVoiceArchive>, destination: Option<Destination>,
+    destination: Destination, finish: impl FnOnce(&SpeechPaths) -> Result<(), String>,
+) -> Result<(), String> {
+    publish(paths, pid, project_stage, destination.voices, Some(destination.snapshot), finish)
+}
+
+fn publish(
+    paths: &SpeechPaths, pid: &str, project_stage: TempDir,
+    voices: Option<voices::http::PreparedVoiceArchive>, destination: Option<PreparedSnapshot>,
     finish: impl FnOnce(&SpeechPaths) -> Result<(), String>,
 ) -> Result<(), String> {
     project_keys(pid)?;
@@ -764,6 +806,14 @@ pub(super) fn coordinate_prepared(
     let marker = project.join(".project.rev");
     File::create_new(&marker).and_then(|mut f| f.write_all(b"1")).map_err(failure(&marker))?;
     let staged = snapshot(&project, true)?;
+    if let Some(owner) = &destination {
+        // Finalization can rewrite the document and dictionary, but never the verified media.
+        let resources = |key: &str| !matches!(key, "/project.json" | "/dictionary.json" | "/.project.rev");
+        if !owner.project.iter().filter(|(key, _)| resources(key))
+            .eq(staged.iter().filter(|(key, _)| resources(key))) {
+            return Err("prepared project resources changed".into());
+        }
+    }
     if !staged.get("/project.json").is_some_and(|file| file.data.is_some()) {
         return Err("missing staged project document".into());
     }
@@ -778,6 +828,9 @@ pub(super) fn coordinate_prepared(
                     return Err("import workspace changed".into());
                 }
                 check_tree(&project, &staged)?;
+                #[cfg(test)]
+                boundary("before-decision")?;
+                crate::jobs::check_cancelled()?;
                 move_exclusive(&project, &ws.join(pid))?;
                 if let Err(error) = flush_dir(ws).and_then(|()| flush_dir(project_stage.path())) {
                     tracing::error!("committed project directory sync: {error}");
@@ -824,15 +877,22 @@ pub(super) fn coordinate_prepared(
     vacant_project(ws, pid)?;
     super::storage::with_project_lock(ws, pid, || {
         vacant_project(ws, pid)?;
-        let _voices = acquire_voices(library, &plan)?;
+        let mut keys = voice_keys(plan.added.iter().chain(plan.reused.keys()))?;
+        if let Some(owner) = &destination {
+            keys.extend(owner.renamed_keys.iter().cloned());
+        }
+        let _voices = acquire_voices(library, &plan, &keys)?;
         if let Some(owner) = &destination {
             if owner.workspace != plan.workspace || owner.library.as_ref() != Some(&plan.voices)
                 || owner.reused != plan.existing {
                 return Err("prepared import destination changed".into());
             }
+            if members(library, &owner.renamed_keys)? != owner.occupied {
+                return Err("voice_source_changed".into());
+            }
             let originals = library.join(".originals");
             let current = if exists(&originals)? {
-                members(&originals, &voice_keys(plan.added.iter().chain(plan.reused.keys()))?)?
+                members(&originals, &keys)?
             } else {
                 Tree::new()
             };
@@ -840,7 +900,6 @@ pub(super) fn coordinate_prepared(
                 return Err("voice_source_changed".into());
             }
         }
-        let keys = voice_keys(plan.added.iter().chain(plan.reused.keys()))?;
         if lookup(library, &keys, true)? != ImportState::Ordinary {
             return Err("voice import claim already exists".into());
         }
@@ -885,6 +944,7 @@ pub(super) fn coordinate_prepared(
             plan.verify(ws, "pending")?;
             #[cfg(test)]
             boundary("before-decision")?;
+            crate::jobs::check_cancelled()?;
             move_exclusive(&plan.record(ws, "pending"), &plan.record(ws, "committed"))
         };
         if let Err(error) = install() {
@@ -1034,9 +1094,13 @@ pub(crate) fn recover_imports(workspace: &Path, voices_dir: &Path) -> Result<(),
     let (ws, library) = register(workspace, voices_dir)?;
     let mut pids = BTreeSet::new();
     let mut claimed = BTreeSet::new();
-    for (plan, _) in &projects {
+    for (plan, phase) in &projects {
         if plan.workspace != ws || plan.voices != library || !pids.insert(plan.pid.to_ascii_lowercase()) {
             return Err(format!("{}: conflicting import roots or pid", plan.operation));
+        }
+        // Once cleanup removes the mirror, another import can own the same family.
+        if matches!(phase.as_str(), "aborted" | "committed") && !exists(&plan.record(voices_dir, "claim"))? {
+            continue;
         }
         for key in voice_keys(plan.added.iter())? {
             if !claimed.insert(key) {
@@ -1057,7 +1121,8 @@ pub(crate) fn recover_imports(workspace: &Path, voices_dir: &Path) -> Result<(),
             let Some(_project) = try_lock(&lock_path(&locks, &plan.pid.to_ascii_lowercase()), false)? else {
                 return Ok(());
             };
-            let _voices = acquire_voices(voices_dir, &plan)?;
+            let keys = voice_keys(plan.added.iter().chain(plan.reused.keys()))?;
+            let _voices = acquire_voices(voices_dir, &plan, &keys)?;
             plan.resolve(workspace, voices_dir, &phase)
         };
         if let Err(error) = recover() {

@@ -45,7 +45,6 @@ pub(super) struct PreparedImport {
     destination: archive_import::Destination,
     project_root: std::path::PathBuf,
     project: SpeechProject,
-    voices: Option<voices::http::PreparedVoiceArchive>,
     proof: Proof,
     before: Vec<Option<(usize, u32)>>,
 }
@@ -257,12 +256,8 @@ pub(super) fn prepare_import<R: Read + Seek>(
         added = voices.added.clone();
         same = voices.same.clone();
         reused = voices.reused.clone();
-        let mut targets: BTreeMap<String, String> = added.iter().cloned().collect();
-        for source in &same {
-            targets.insert(source.clone(), voices::sanitize(source));
-        }
         portable::visit(&mut project, |name| {
-            if let Some(target) = targets.get(name) {
+            if let Some(target) = names.get(name) {
                 name.clone_from(target);
             }
         });
@@ -271,11 +266,11 @@ pub(super) fn prepare_import<R: Read + Seek>(
     media::prepare(&project_root, &resources, &mut archive, &declared)?;
     let resources = stage_resources(resources, &project_root)?;
     write_private_project(project_stage.path(), &pid, &project)?;
-    let destination = archive_import::Destination::capture(p, &project_root, prepared_voices.as_ref())?;
+    let destination = archive_import::Destination::capture(p, &project_root, prepared_voices)?;
 
     Ok(PreparedImport {
         destination,
-        pid, names, added, same, reused, resources, project_stage, project_root, project, voices: prepared_voices,
+        pid, names, added, same, reused, resources, project_stage, project_root, project,
         proof, before,
     })
 }
@@ -284,10 +279,10 @@ pub(super) fn publish_prepared(
     p: &SpeechPaths, prepared: PreparedImport,
 ) -> Result<(String, Vec<String>), String> {
     let PreparedImport {
-        pid, project_stage, project_root, resources, mut project, voices, proof, before,
+        pid, project_stage, project_root, resources, mut project, proof, before,
         names, added, same, reused, destination,
     } = prepared;
-    if project_stage.path().join(&pid) != project_root || match &voices {
+    if project_stage.path().join(&pid) != project_root || match destination.voices() {
         Some(plan) => plan.names != names || plan.added != added || plan.same != same || plan.reused != reused,
         None => !names.is_empty() || !added.is_empty() || !same.is_empty() || !reused.is_empty(),
     } {
@@ -300,7 +295,7 @@ pub(super) fn publish_prepared(
             return Err(format!("{}: staged resource changed", file.display()));
         }
     }
-    archive_import::coordinate_prepared(p, &pid, project_stage, voices, Some(destination), |private| {
+    archive_import::coordinate_prepared(p, &pid, project_stage, destination, |private| {
         finish_project_keys(private, &mut project, &proof, &before)?;
         write_private_project(&private.workspace, &pid, &project)
     })?;
@@ -454,6 +449,92 @@ mod tests {
                     assert_eq!(crate::speech::load(&dst.workspace, &id).unwrap().name, "Later");
                     assert_eq!(crate::app::project_revision_at(&dst.workspace.join(&id)).unwrap(), 2);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_changed_collision_does_not_publish_the_old_rename_plan() {
+        let root = tempfile::tempdir().unwrap();
+        let dst = paths(root.path());
+        let mut book = sp::from_text("Book", "Hello.", "Reader");
+        book.settings.voice = Some("Anna".into());
+        let bytes = package(&book, &[("Anna", b"new", None, None)], &[], false);
+        fs::create_dir(&dst.voices_dir).unwrap();
+        let original = dst.voices_dir.join("Anna.wav");
+        fs::write(&original, b"old").unwrap();
+        let prepared = prepare_import(&dst, Cursor::new(bytes)).unwrap();
+        assert_eq!(prepared.names["Anna"], "Anna 2");
+        let pid = prepared.pid.clone();
+        fs::write(&original, b"new").unwrap();
+        assert!(publish_prepared(&dst, prepared).is_err());
+        assert_eq!(fs::read(original).unwrap(), b"new");
+        assert!(!dst.voices_dir.join("Anna 2.wav").exists());
+        assert!(!dst.workspace.join(pid).exists());
+    }
+
+    #[test]
+    fn simultaneous_prepared_packages_publish_only_one_pair() {
+        let root = tempfile::tempdir().unwrap();
+        let library = tempfile::tempdir().unwrap();
+        let mut dst = paths(root.path());
+        dst.voices_dir = library.path().join("voices");
+        let mut book = sp::from_text("Book", "Hello.", "Reader");
+        book.settings.voice = Some("Anna".into());
+        let bytes = package(&book, &[("Anna", b"new", Some("text"), None)], &[], false);
+        let first = prepare_import(&dst, Cursor::new(&bytes)).unwrap();
+        let second = prepare_import(&dst, Cursor::new(&bytes)).unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let publish = |prepared: PreparedImport| {
+            let id = prepared.pid.clone();
+            barrier.wait();
+            (id, publish_prepared(&dst, prepared))
+        };
+        let results = std::thread::scope(|scope| {
+            let worker = scope.spawn(|| publish(first));
+            let local = publish(second);
+            [worker.join().unwrap(), local]
+        });
+        assert_eq!(results.iter().filter(|(_, result)| result.is_ok()).count(), 1);
+        for (id, result) in results {
+            if let Ok((published, added)) = result {
+                assert_eq!(published, id);
+                assert_eq!(added, ["Anna"]);
+                assert_eq!(crate::speech::load(&dst.workspace, &id).unwrap().settings.voice.as_deref(), Some("Anna"));
+            } else {
+                assert!(!dst.workspace.join(id).exists());
+            }
+        }
+        assert_eq!(fs::read(dst.voices_dir.join("Anna.wav")).unwrap(), b"new");
+        assert_eq!(fs::read(dst.voices_dir.join("Anna.txt")).unwrap(), b"text");
+        assert!(!dst.voices_dir.join("Anna 2.wav").exists());
+    }
+
+    #[test]
+    fn last_precommit_failure_leaves_no_project_or_voice() {
+        for point in ["move-voice", "move-project", "before-decision", "project-only"] {
+            let root = tempfile::tempdir().unwrap();
+            let dst = paths(root.path());
+            let mut book = sp::from_text("Book", "Hello.", "Reader");
+            let bytes = if point == "project-only" {
+                package(&book, &[], &[], false)
+            } else {
+                book.settings.voice = Some("Anna".into());
+                package(&book, &[("Anna", b"new", Some("text"), None)], &[], false)
+            };
+            let failure = if point == "project-only" { "before-decision" } else { point };
+            voices::checked_zip::inject_failure(failure);
+            assert!(unpack(&dst, &bytes).unwrap_err().contains(failure));
+            for _ in 0..2 {
+                archive_import::recover_imports(&dst.workspace, &dst.voices_dir).unwrap();
+                assert!(fs::read_dir(&dst.workspace).unwrap().all(|entry| {
+                    !sp::is_pid(&entry.unwrap().file_name().to_string_lossy())
+                }));
+                assert!(!dst.voices_dir.join("Anna.wav").exists());
+                assert!(!dst.voices_dir.join("Anna.txt").exists());
+            }
+            if point == "project-only" {
+                assert!(!dst.voices_dir.exists());
             }
         }
     }
