@@ -5,6 +5,7 @@
 
 use base64::Engine as _;
 use acpp_server::asset::Build;
+use crate::app::component_sessions::{JobSnapshot, Lease};
 use acpp_server::{AcppError, Backend, Flow, ModelEntry, Server, ServerConfig, SpeechRequest, VoiceRef};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
@@ -176,6 +177,9 @@ pub fn exe(repo_root: &Path, build: Build) -> PathBuf {
 /// The CUDA libraries a CUDA build imports that are in none of the places they come to: beside the program, the CUDA
 /// 13 runtime component (`models/higgs-engine`), the CUDA 12.9 one (`models/cuda12-runtime`).
 pub fn missing_libraries(repo_root: &Path, build: Build) -> Vec<&'static str> {
+    if std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_some() {
+        return Vec::new();
+    }
     let beside = repo_root.join("tools").join(build.folder());
     let cuda13 = repo_root.join("models").join("higgs-engine");
     let cuda12 = repo_root.join("models").join("cuda12-runtime");
@@ -298,7 +302,7 @@ fn catalogue(models_root: &Path, higgs: Option<(&Path, Option<&str>)>) -> Vec<Mo
     models
 }
 
-fn config(repo_root: &Path, models: Vec<ModelEntry>, build: Build) -> ServerConfig {
+pub(crate) fn config(repo_root: &Path, models: Vec<ModelEntry>, build: Build) -> ServerConfig {
     ServerConfig {
         exe: exe(repo_root, build),
         backend: build.backend(),
@@ -342,14 +346,99 @@ fn with_server_gate<T>(
 /// The caller owns the gate of `build.backend()` through the request. Reading the catalogue before taking
 /// that gate could replace a newer server with a configuration that went stale while waiting.
 pub(super) fn open_under_gate(
-    repo_root: &Path, models_root: &Path, build: Build, model: &str, _held: &MutexGuard<'_, ()>,
+    repo_root: &Path, models_root: &Path, build: Build, model: &str, held: &MutexGuard<'_, ()>,
 ) -> Result<Arc<Server>, String> {
-    let config = config(repo_root, models(models_root), build);
-    shared_or_start(config, model, acpp_server::SERVERS.running(build.backend()),
-        Server::config, Server::alive, |config| configured_server(repo_root, config, build, model))
+    let snapshot = audio_snapshot(repo_root)?;
+    open_pinned(repo_root, models_root, build, model, held, &snapshot)
 }
 
-fn shared_or_start<S>(
+pub(crate) fn audio_snapshot(root: &Path) -> Result<JobSnapshot, String> {
+    if let Some(snapshot) = crate::jobs::current_components() {
+        return Ok(snapshot);
+    }
+    crate::model_storage::sessions(root).pin().map_err(|e| format!("audio: {e:#}"))
+}
+
+pub(crate) fn selected(snapshot: &JobSnapshot, unit: &str) -> Result<Option<Arc<Lease>>, String> {
+    match snapshot.acquire(unit) {
+        Ok(lease) => Ok(Some(lease)),
+        Err(error) if error.to_string() == "not_selected" => Ok(None),
+        Err(error) => Err(format!("{unit}: {error:#}")),
+    }
+}
+
+pub(super) fn open_pinned(
+    repo_root: &Path, models_root: &Path, build: Build, model: &str, _held: &MutexGuard<'_, ()>,
+    snapshot: &JobSnapshot,
+) -> Result<Arc<Server>, String> {
+    let config = config(repo_root, models(models_root), build);
+    launch(repo_root, config, build, model, snapshot)
+}
+
+fn launch(repo: &Path, mut config: ServerConfig, build: Build, model: &str, snapshot: &JobSnapshot)
+    -> Result<Arc<Server>, String>
+{
+    let mut leases = Vec::new();
+    if std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_none() {
+        let unit = match build {
+            Build::Cuda13 => "audiocpp-cuda13",
+            Build::Cuda12 => "audiocpp-cuda12",
+            Build::Cpu => "audiocpp-cpu",
+            Build::Vulkan => "audiocpp-vulkan",
+            Build::Metal => "audiocpp-metal",
+        };
+        if let Some(lease) = selected(snapshot, unit)? {
+            let program = if cfg!(windows) { "audiocpp_server.exe" } else { "audiocpp_server" };
+            config.exe = lease.lookup(&format!("tools/{}/{program}", build.folder())).map_err(|e| e.to_string())?;
+            leases.push(lease);
+        }
+    }
+    let weights = match model {
+        HIGGS if std::env::var_os("SPEECH_STUDIO_HIGGS_MODEL").is_none() => {
+            let entry = config.models.iter().find(|m| m.id == HIGGS).ok_or_else(|| t!("render-model-changed"))?;
+            match entry.path.file_name().and_then(|s| s.to_str()) {
+                Some("q8_0.gguf") => Some(("higgs", "higgs-q8_0/q8_0.gguf".into())),
+                Some("q6_k.gguf") => Some(("higgs-q6_k", "higgs-q6_k/q6_k.gguf".into())),
+                Some("q4_k_m.gguf") => Some(("higgs-q4_k_m", "higgs-q4_k_m/q4_k_m.gguf".into())),
+                _ => None,
+            }
+        }
+        AUDIO8 => Some(("audio8", format!("audio8/{}", speech_engines::audio8::GGUF))),
+        CRISPERWHISPER if std::env::var_os("SPEECH_STUDIO_CRISPERWHISPER").is_none() =>
+            Some(("crisperwhisper-turbo", format!("{CRISPERWHISPER_DIR}/model.safetensors"))),
+        _ => SERVER_ASR.iter().find(|&&id| id == model || live_id(id) == Some(model))
+            .and_then(|id| dub_tcpp::model(id)).map(|m| (m.component, format!("{}/{}", m.dir, m.file))),
+    };
+    if let Some((unit, member)) = weights {
+        if let Some(lease) = selected(snapshot, unit)? {
+            let path = lease.lookup(&format!("models/{member}")).map_err(|e| e.to_string())?;
+            bind_model(&mut config, model, &path)?;
+            leases.push(lease);
+        }
+    }
+    let server = shared_or_start(config, model, acpp_server::SERVERS.running(build.backend()),
+        Server::config, Server::alive, |config| configured_server(repo, config, build, model))?;
+    // SERVERS owns the process beyond the last job and exposes no final-unload notification.
+    for lease in leases {
+        lease.confirm(lease.generation(), false).map_err(|e| e.to_string())?;
+    }
+    Ok(server)
+}
+
+pub(crate) fn bind_model(config: &mut ServerConfig, model: &str, path: &Path) -> Result<(), String> {
+    let root = path.parent().and_then(Path::parent).ok_or_else(|| t!("render-model-changed"))?;
+    let entries = speech_engines::acpp::server_models(root, (model == HIGGS).then_some(path), None);
+    let pair = SERVER_ASR.iter().find(|&&id| live_id(id) == Some(model) || id == model);
+    let wanted = |id: &str| id == model || pair.is_some_and(|&base| base == id || live_id(base) == Some(id));
+    if !path.is_file() || !entries.iter().any(|entry| entry.id == model) {
+        return Err(t!("acpp-no-model", model = model.to_string()));
+    }
+    config.models.retain(|entry| !wanted(&entry.id));
+    config.models.extend(entries.into_iter().filter(|entry| wanted(&entry.id)));
+    Ok(())
+}
+
+pub(crate) fn shared_or_start<S>(
     requested: ServerConfig, model: &str, running: Option<Arc<S>>,
     config: impl FnOnce(&S) -> &ServerConfig, alive: impl FnOnce(&S) -> bool,
     start: impl FnOnce(ServerConfig) -> Result<Arc<S>, String>,
@@ -362,9 +451,21 @@ fn shared_or_start<S>(
         config
     };
     if let Some(server) = running {
+        let current = config(&server);
+        let managed = |path: &Path| path.iter().any(|part| part == ".speech-generations");
+        let replaces_generation = (requested.exe != current.exe && (managed(&requested.exe) || managed(&current.exe)))
+            || current.models.iter().any(|old| requested.models.iter().any(|new|
+                old.id == new.id && old.path != new.path && (managed(&old.path) || managed(&new.path))));
+        if replaces_generation {
+            // Servers::get kills the old process before checking the replacement's health.
+            if alive(&server) {
+                return Err("audio: restart_required".into());
+            }
+            return start(requested);
+        }
         if model != HIGGS && !model.starts_with("higgs-custom-")
             && requested.models.iter().any(|m| m.id == model)
-            && without_higgs(&requested) == without_higgs(config(&server)) && alive(&server)
+            && without_higgs(&requested) == without_higgs(current) && alive(&server)
         {
             return Ok(server);
         }
@@ -2114,7 +2215,7 @@ impl Higgs {
         let inputs = HiggsInputs::prepare(repo_root, &model)?;
         let (server, rate) = with_server_gate(build.backend(), None, |held| {
             let server = open_higgs(repo_root, models_root, &model, held, |repo, config, build, id| {
-                configured_server(repo, inputs.configure(config, id)?, build, id)
+                launch(repo, inputs.configure(config, id)?, build, id, &audio_snapshot(repo)?)
             })?;
             let rate = server.speech_rate(&higgs_id(model.higgs_entry().1)).map_err(|e| localize(&e))?;
             Ok((server, rate))
@@ -2195,7 +2296,7 @@ impl Higgs {
                 None
             };
             let server = self.connection.refresh_higgs(&speaking, &self.cancel, Some(operation), running, |repo, config, build, id| {
-                configured_server(repo, self.inputs.configure(config, id)?, build, id)
+                launch(repo, self.inputs.configure(config, id)?, build, id, &audio_snapshot(repo)?)
             })?;
             if self.cancel.load(Ordering::SeqCst) {
                 return Err(crate::jobs::CANCELLED.into());

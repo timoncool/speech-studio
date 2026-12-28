@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, MutexGuard};
 
 use crate::engines::acpp;
+use crate::app::component_sessions::JobSnapshot;
+use crate::engines::tcpp_asr;
 
 /// Выбор ASR-движка для одной джобы: модель transcribe.cpp (Parakeet, Nemotron) либо Whisper (бинарь + модель + квант + девайс).
 #[derive(Debug, Clone)]
@@ -81,7 +83,7 @@ impl AsrChoice {
 
 /// A transcribe.cpp recogniser that unloads the process's model when its holder lets it go: a Listening job or a take
 /// check at its end, Live when it is switched off (it holds one recogniser for the whole conversation).
-struct Unloading(dub_asr::tcpp::TcppEngine);
+struct Unloading(dub_asr::tcpp::TcppEngine, JobSnapshot);
 
 impl Drop for Unloading {
     fn drop(&mut self) {
@@ -110,7 +112,8 @@ struct ServerUnloading {
     models_root: PathBuf,
     build: acpp_server::asset::Build,
     id: &'static str,
-    language_build: crate::engines::tcpp_asr::Build,
+    snapshot: JobSnapshot,
+    whisper: Option<(PathBuf, PathBuf)>,
     prompt: Option<String>,
     last: Option<Arc<acpp_server::Server>>,
     /// The stop flag of the Live conversation this recogniser hears, when it hears one.
@@ -206,13 +209,14 @@ impl ServerUnloading {
     ) -> Result<T, dub_asr::AsrError> {
         server_recognition(
             acpp::backend_key(self.build.backend()), self.stop.as_deref(), &mut self.last,
-            |held| acpp::server_under_gate(&self.repo_root, &self.models_root, self.build, self.id, held),
+            |held| acpp::open_pinned(&self.repo_root, &self.models_root, self.build, self.id, held, &self.snapshot),
             |server| {
                 use dub_asr::acpp::Language;
                 let language = match self.id {
-                    acpp::CRISPERWHISPER => Language::Whisper {
-                        engine_dir: dub_asr::tcpp::engine_dir(&self.models_root, self.language_build),
-                        langid: dub_asr::tcpp::helper_path(&self.models_root, &dub_asr::tcpp::LANGID),
+                    acpp::CRISPERWHISPER => {
+                        let (engine_dir, langid) = self.whisper.as_ref().ok_or_else(||
+                            dub_asr::AsrError::Parakeet("missing Whisper language inputs".into()))?;
+                        Language::Whisper { engine_dir: engine_dir.clone(), langid: langid.clone() }
                     },
                     acpp::NEMOTRON | acpp::GIGAAM_MULTILINGUAL => Language::Told,
                     _ => Language::Own,
@@ -259,8 +263,16 @@ pub fn build_engine_live(choice: &AsrChoice, stop: Arc<LiveStop>) -> Result<Box<
 
 fn build(choice: &AsrChoice, prompt: Option<String>, stop: Option<Arc<LiveStop>>) -> Result<Box<dyn dub_asr::AsrEngine>, String> {
     tracing::info!("recognition: {} [{}]", choice.label(), choice.describe());
+    let repo = match choice {
+        AsrChoice::Ggml { models_root, .. } => models_root.parent().ok_or("transcribe: missing studio root")?,
+        AsrChoice::CrisperWhisper { repo_root, .. } | AsrChoice::Server { repo_root, .. } => repo_root.as_path(),
+    };
+    let snapshot = acpp::audio_snapshot(repo)?;
     let engine: Box<dyn dub_asr::AsrEngine> = match choice {
-        AsrChoice::Ggml { models_root, build, model } => Box::new(Unloading(dub_asr::tcpp::TcppEngine::new(models_root, *build, model))),
+        AsrChoice::Ggml { models_root, build, model } => {
+            let root = tcpp_asr::common_root(&snapshot, models_root, *build, Some(model))?;
+            Box::new(Unloading(dub_asr::tcpp::TcppEngine::new(&root, *build, model), snapshot.clone()))
+        }
         AsrChoice::CrisperWhisper { repo_root, models_root, choice: device, build: language_build }
         | AsrChoice::Server { repo_root, models_root, choice: device, build: language_build, .. } => {
             let (id, prompt) = if let AsrChoice::Server { model, .. } = choice {
@@ -269,15 +281,18 @@ fn build(choice: &AsrChoice, prompt: Option<String>, stop: Option<Arc<LiveStop>>
                 (acpp::CRISPERWHISPER, prompt)
             };
             let build = acpp::build_for(device)?;
+            let whisper = (id == acpp::CRISPERWHISPER)
+                .then(|| tcpp_asr::inputs(&snapshot, models_root, *language_build, None)).transpose()?;
             let held = recognition_gate(acpp::backend_key(build.backend()), stop.as_deref())?;
             // Validate at construction, but only a server that actually receives a request needs unloading.
-            acpp::server_under_gate(repo_root, models_root, build, id, &held)?;
+            acpp::open_pinned(repo_root, models_root, build, id, &held, &snapshot)?;
             Box::new(ServerUnloading {
                 repo_root: repo_root.clone(),
                 models_root: models_root.clone(),
                 build,
                 id,
-                language_build: *language_build,
+                snapshot: snapshot.clone(),
+                whisper,
                 prompt,
                 last: None,
                 stop,
@@ -288,7 +303,12 @@ fn build(choice: &AsrChoice, prompt: Option<String>, stop: Option<Arc<LiveStop>>
     // needs them; LoadRetry re-attempts a recognition whose only failure was that transient load (#21).
     match choice {
         AsrChoice::Ggml { models_root, build, model } | AsrChoice::Server { models_root, build, model, .. } => {
-            Ok(Box::new(LoadRetry(dub_asr::tcpp::with_heard_language(engine, models_root, *build, model))))
+            let root = if dub_asr::tcpp::told_the_language(model) {
+                tcpp_asr::common_root(&snapshot, models_root, *build, None)?
+            } else {
+                models_root.clone()
+            };
+            Ok(Box::new(LoadRetry(dub_asr::tcpp::with_heard_language(engine, &root, *build, model))))
         }
         _ => Ok(Box::new(LoadRetry(engine))),
     }

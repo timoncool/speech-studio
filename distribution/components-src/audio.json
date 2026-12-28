@@ -1,0 +1,1772 @@
+{
+  "format": 1,
+  "files": [
+    {
+      "file_id": "audio8-weights",
+      "url": "https://huggingface.co/Hansda/Audio8-TTS-Realistic-Air-GGUF/resolve/10f8bcf54be8b20b53abaaa1a074a62b34089ab2/Audio8-TTS-Realistic-Air-Q8_0.gguf",
+      "bytes": 1495693728,
+      "sha256": "b679845dbced6cbf6d4642c7260372dc2c422d96e0e568eaac860a778dd7702e",
+      "marker": "audio8/Audio8-TTS-Realistic-Air-Q8_0.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "audio8/Audio8-TTS-Realistic-Air-Q8_0.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "higgs-chat-template",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q8_0/chat_template.jinja",
+      "bytes": 2427,
+      "sha256": "44d5f08f3f72b837eaad09f13a54c1f9f4eb58d75240334548b7fd52a5437fa5",
+      "marker": null,
+      "contents": [],
+      "role": "chat-template",
+      "root": "models",
+      "path": "higgs-q8_0/chat_template.jinja",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "higgs-config",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q8_0/config.json",
+      "bytes": 2755,
+      "sha256": "2ead4442c079ee35c2123a5b197e126e18eccfc0bdb65d31c94767e75d7864d4",
+      "marker": "higgs-q8_0/config.json",
+      "contents": [],
+      "role": "config",
+      "root": "models",
+      "path": "higgs-q8_0/config.json",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "higgs-higgs-audio-v2-tokenizer-config",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q8_0/higgs_audio_v2_tokenizer_config.json",
+      "bytes": 2251,
+      "sha256": "1f96f10516c2bb59d5a127e04e659a331a50fb1684217b1492fabd1dc94def26",
+      "marker": null,
+      "contents": [],
+      "role": "higgs-audio-v2-tokenizer-config",
+      "root": "models",
+      "path": "higgs-q8_0/higgs_audio_v2_tokenizer_config.json",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "higgs-weights",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q8_0/q8_0.gguf",
+      "bytes": 5519235296,
+      "sha256": "b857344af06b1b2497f4f8c1d0f0c134d0eeaf9c089c0d28ae6e58084d90f901",
+      "marker": "higgs-q8_0/q8_0.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "higgs-q8_0/q8_0.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "higgs-tokenizer",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q8_0/tokenizer.json",
+      "bytes": 11433924,
+      "sha256": "eb883de2de5adc5113f1f02b54830a0ea7cd6ef191cde65c41aceb3737d4d1c1",
+      "marker": "higgs-q8_0/tokenizer.json",
+      "contents": [],
+      "role": "tokenizer",
+      "root": "models",
+      "path": "higgs-q8_0/tokenizer.json",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "higgs-tokenizer-config",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q8_0/tokenizer_config.json",
+      "bytes": 1937,
+      "sha256": "b4d632e1239569fb1829bf0bfa3c674fa54f22c42e9cb2669d77c438d4b4e02c",
+      "marker": null,
+      "contents": [],
+      "role": "tokenizer-config",
+      "root": "models",
+      "path": "higgs-q8_0/tokenizer_config.json",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "higgs-q6_k-chat-template",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q6_k/chat_template.jinja",
+      "bytes": 2427,
+      "sha256": "44d5f08f3f72b837eaad09f13a54c1f9f4eb58d75240334548b7fd52a5437fa5",
+      "marker": null,
+      "contents": [],
+      "role": "chat-template",
+      "root": "models",
+      "path": "higgs-q6_k/chat_template.jinja",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "higgs-q6_k-config",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q6_k/config.json",
+      "bytes": 2755,
+      "sha256": "2ead4442c079ee35c2123a5b197e126e18eccfc0bdb65d31c94767e75d7864d4",
+      "marker": null,
+      "contents": [],
+      "role": "config",
+      "root": "models",
+      "path": "higgs-q6_k/config.json",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "higgs-q6_k-higgs-audio-v2-tokenizer-config",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q6_k/higgs_audio_v2_tokenizer_config.json",
+      "bytes": 2251,
+      "sha256": "1f96f10516c2bb59d5a127e04e659a331a50fb1684217b1492fabd1dc94def26",
+      "marker": null,
+      "contents": [],
+      "role": "higgs-audio-v2-tokenizer-config",
+      "root": "models",
+      "path": "higgs-q6_k/higgs_audio_v2_tokenizer_config.json",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "higgs-q6_k-weights",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q6_k/q6_k.gguf",
+      "bytes": 5023637248,
+      "sha256": "764399ced4439adaf3d5d3ca95720276b8ab06fc92a6439f9ce28f3ad671ba4c",
+      "marker": "higgs-q6_k/q6_k.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "higgs-q6_k/q6_k.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "higgs-q6_k-tokenizer",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q6_k/tokenizer.json",
+      "bytes": 11433924,
+      "sha256": "eb883de2de5adc5113f1f02b54830a0ea7cd6ef191cde65c41aceb3737d4d1c1",
+      "marker": "higgs-q6_k/tokenizer.json",
+      "contents": [],
+      "role": "tokenizer",
+      "root": "models",
+      "path": "higgs-q6_k/tokenizer.json",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "higgs-q6_k-tokenizer-config",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q6_k/tokenizer_config.json",
+      "bytes": 1937,
+      "sha256": "b4d632e1239569fb1829bf0bfa3c674fa54f22c42e9cb2669d77c438d4b4e02c",
+      "marker": null,
+      "contents": [],
+      "role": "tokenizer-config",
+      "root": "models",
+      "path": "higgs-q6_k/tokenizer_config.json",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "higgs-q4_k_m-chat-template",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q4_k_m/chat_template.jinja",
+      "bytes": 2427,
+      "sha256": "44d5f08f3f72b837eaad09f13a54c1f9f4eb58d75240334548b7fd52a5437fa5",
+      "marker": null,
+      "contents": [],
+      "role": "chat-template",
+      "root": "models",
+      "path": "higgs-q4_k_m/chat_template.jinja",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "higgs-q4_k_m-config",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q4_k_m/config.json",
+      "bytes": 2755,
+      "sha256": "2ead4442c079ee35c2123a5b197e126e18eccfc0bdb65d31c94767e75d7864d4",
+      "marker": null,
+      "contents": [],
+      "role": "config",
+      "root": "models",
+      "path": "higgs-q4_k_m/config.json",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "higgs-q4_k_m-higgs-audio-v2-tokenizer-config",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q4_k_m/higgs_audio_v2_tokenizer_config.json",
+      "bytes": 2251,
+      "sha256": "1f96f10516c2bb59d5a127e04e659a331a50fb1684217b1492fabd1dc94def26",
+      "marker": null,
+      "contents": [],
+      "role": "higgs-audio-v2-tokenizer-config",
+      "root": "models",
+      "path": "higgs-q4_k_m/higgs_audio_v2_tokenizer_config.json",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "higgs-q4_k_m-weights",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q4_k_m/q4_k_m.gguf",
+      "bytes": 4086922976,
+      "sha256": "a6c8a9b5c8c72965865988c6ef411d32446aeb0df730f59e7bd4a3e801cea3a1",
+      "marker": "higgs-q4_k_m/q4_k_m.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "higgs-q4_k_m/q4_k_m.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "higgs-q4_k_m-tokenizer",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q4_k_m/tokenizer.json",
+      "bytes": 11433924,
+      "sha256": "eb883de2de5adc5113f1f02b54830a0ea7cd6ef191cde65c41aceb3737d4d1c1",
+      "marker": "higgs-q4_k_m/tokenizer.json",
+      "contents": [],
+      "role": "tokenizer",
+      "root": "models",
+      "path": "higgs-q4_k_m/tokenizer.json",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "higgs-q4_k_m-tokenizer-config",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q4_k_m/tokenizer_config.json",
+      "bytes": 1937,
+      "sha256": "b4d632e1239569fb1829bf0bfa3c674fa54f22c42e9cb2669d77c438d4b4e02c",
+      "marker": null,
+      "contents": [],
+      "role": "tokenizer-config",
+      "root": "models",
+      "path": "higgs-q4_k_m/tokenizer_config.json",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "parakeet-weights",
+      "url": "https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf/resolve/d8d8c32cb2017c57e5307767343e97870f8a7f53/parakeet-tdt-0.6b-v3-Q8_0.gguf",
+      "bytes": 739508576,
+      "sha256": "5859f77944efcd8eafa23a6350731960b2b55b2203df51f319665c807d802cc7",
+      "marker": "asr-gguf-parakeet-v3/parakeet-tdt-0.6b-v3-Q8_0.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "asr-gguf-parakeet-v3/parakeet-tdt-0.6b-v3-Q8_0.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "parakeet-ultra-weights",
+      "url": "https://huggingface.co/handy-computer/parakeet-ultra-gguf/resolve/a1539be1b849ea7463b88343e5277b373d0c4ea9/parakeet-ultra-Q8_0.gguf",
+      "bytes": 740363168,
+      "sha256": "007a59761e9258779f189df396b50d12b83bb5b79e66df4b955c230d2f2a0a59",
+      "marker": "asr-gguf-parakeet-ultra/parakeet-ultra-Q8_0.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "asr-gguf-parakeet-ultra/parakeet-ultra-Q8_0.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "asr-gguf-nemotron-weights",
+      "url": "https://huggingface.co/handy-computer/nemotron-3.5-asr-streaming-0.6b-gguf/resolve/53ce288f69326b415aeef030cfcb02a08a8096dd/nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf",
+      "bytes": 751094240,
+      "sha256": "b94545b313b3223fda7b2857a52681da813935c2127643d1e9ff0c23d988089c",
+      "marker": "asr-gguf-nemotron/nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "asr-gguf-nemotron/nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "asr-gguf-gigaam-v4-weights",
+      "url": "https://huggingface.co/handy-computer/gigaam-v4-e2e-rnnt-gguf/resolve/442d9ac7b0e71f6db48ad8021600a51bf48509c8/gigaam-v4-e2e-rnnt-Q6_K.gguf",
+      "bytes": 198385536,
+      "sha256": "2a026b8f602b657009440404c58babff079ca459d947f2af9b481e6e0cb2a38b",
+      "marker": "asr-gguf-gigaam-v4/gigaam-v4-e2e-rnnt-Q6_K.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "asr-gguf-gigaam-v4/gigaam-v4-e2e-rnnt-Q6_K.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "asr-gguf-gigaam-multilingual-weights",
+      "url": "https://huggingface.co/handy-computer/gigaam-multilingual-v2-e2e-rnnt-gguf/resolve/900498822f139362454a97a487a9e9778ca57b01/gigaam-multilingual-v2-e2e-rnnt-Q4_K_M.gguf",
+      "bytes": 465101952,
+      "sha256": "787de12c943d14c947376447260da75272e92a1ff3eb981203b3985fb82379b6",
+      "marker": "asr-gguf-gigaam-multilingual/gigaam-multilingual-v2-e2e-rnnt-Q4_K_M.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "asr-gguf-gigaam-multilingual/gigaam-multilingual-v2-e2e-rnnt-Q4_K_M.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "crisperwhisper-turbo-license",
+      "url": "https://huggingface.co/nyralabs/CrisperWhisper2.0_turbo/resolve/de0369c8a68025b7f6e86387b6eb5a3b369787c8/LICENSE.md",
+      "bytes": 17784,
+      "sha256": "42f43bf4dc72ef422f91f6ca143f4514e21a68b353940d99091c1addcd0aee79",
+      "marker": null,
+      "contents": [],
+      "role": "license",
+      "root": "models",
+      "path": "crisperwhisper2-turbo/LICENSE.md",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "crisperwhisper-turbo-readme",
+      "url": "https://huggingface.co/nyralabs/CrisperWhisper2.0_turbo/resolve/de0369c8a68025b7f6e86387b6eb5a3b369787c8/README.md",
+      "bytes": 10974,
+      "sha256": "ddc82a301a1b59035eefcc1a8b2ec90d56257104df7365b00493c58135a6b029",
+      "marker": null,
+      "contents": [],
+      "role": "readme",
+      "root": "models",
+      "path": "crisperwhisper2-turbo/README.md",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "crisperwhisper-turbo-added-tokens",
+      "url": "https://huggingface.co/nyralabs/CrisperWhisper2.0_turbo/resolve/de0369c8a68025b7f6e86387b6eb5a3b369787c8/added_tokens.json",
+      "bytes": 35319,
+      "sha256": "228ddf33a2c2b94033dc0fad8e7847b554b1c9f7d2054f5455ffd562b6a30dc7",
+      "marker": null,
+      "contents": [],
+      "role": "added-tokens",
+      "root": "models",
+      "path": "crisperwhisper2-turbo/added_tokens.json",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "crisperwhisper-turbo-config",
+      "url": "https://huggingface.co/nyralabs/CrisperWhisper2.0_turbo/resolve/de0369c8a68025b7f6e86387b6eb5a3b369787c8/config.json",
+      "bytes": 1211,
+      "sha256": "9d823d0eacddfc5ee920fac73897abfd29fbecac7d9e49b5d8e7f0bd63a56144",
+      "marker": null,
+      "contents": [],
+      "role": "config",
+      "root": "models",
+      "path": "crisperwhisper2-turbo/config.json",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "crisperwhisper-turbo-generation-config",
+      "url": "https://huggingface.co/nyralabs/CrisperWhisper2.0_turbo/resolve/de0369c8a68025b7f6e86387b6eb5a3b369787c8/generation_config.json",
+      "bytes": 3880,
+      "sha256": "e20fb70a44ce2b3cb3b2bbbea852e064638563b072719640a286d2a6865066e1",
+      "marker": null,
+      "contents": [],
+      "role": "generation-config",
+      "root": "models",
+      "path": "crisperwhisper2-turbo/generation_config.json",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "crisperwhisper-turbo-merges",
+      "url": "https://huggingface.co/nyralabs/CrisperWhisper2.0_turbo/resolve/de0369c8a68025b7f6e86387b6eb5a3b369787c8/merges.txt",
+      "bytes": 493869,
+      "sha256": "2df2990a395e35e8dfbc7511e08c12d56018d8d04691e0133e5d63b21e154dc6",
+      "marker": null,
+      "contents": [],
+      "role": "merges",
+      "root": "models",
+      "path": "crisperwhisper2-turbo/merges.txt",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "crisperwhisper-turbo-weights",
+      "url": "https://huggingface.co/nyralabs/CrisperWhisper2.0_turbo/resolve/de0369c8a68025b7f6e86387b6eb5a3b369787c8/model.safetensors",
+      "bytes": 1617907538,
+      "sha256": "0121a185b87ada7497f22dfbcd6c86b5f599b69dfcc8676e37f36447caf0b630",
+      "marker": "crisperwhisper2-turbo/model.safetensors",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "crisperwhisper2-turbo/model.safetensors",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "crisperwhisper-turbo-normalizer",
+      "url": "https://huggingface.co/nyralabs/CrisperWhisper2.0_turbo/resolve/de0369c8a68025b7f6e86387b6eb5a3b369787c8/normalizer.json",
+      "bytes": 52666,
+      "sha256": "bf1c507dc8724ca9cf9903640dacfb69dae2f00edee4f21ceba106a7392f26dd",
+      "marker": null,
+      "contents": [],
+      "role": "normalizer",
+      "root": "models",
+      "path": "crisperwhisper2-turbo/normalizer.json",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "crisperwhisper-turbo-preprocessor-config",
+      "url": "https://huggingface.co/nyralabs/CrisperWhisper2.0_turbo/resolve/de0369c8a68025b7f6e86387b6eb5a3b369787c8/preprocessor_config.json",
+      "bytes": 357,
+      "sha256": "654cf18d3e163b948ceaf9766da56ce0b52de265d58673cf61c9376f126bd499",
+      "marker": null,
+      "contents": [],
+      "role": "preprocessor-config",
+      "root": "models",
+      "path": "crisperwhisper2-turbo/preprocessor_config.json",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "crisperwhisper-turbo-special-tokens-map",
+      "url": "https://huggingface.co/nyralabs/CrisperWhisper2.0_turbo/resolve/de0369c8a68025b7f6e86387b6eb5a3b369787c8/special_tokens_map.json",
+      "bytes": 2186,
+      "sha256": "baea4ea09372eb4fca86b4e4346139fd73cb807d5087e9de0948e971739c3e74",
+      "marker": null,
+      "contents": [],
+      "role": "special-tokens-map",
+      "root": "models",
+      "path": "crisperwhisper2-turbo/special_tokens_map.json",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "crisperwhisper-turbo-tokenizer",
+      "url": "https://huggingface.co/nyralabs/CrisperWhisper2.0_turbo/resolve/de0369c8a68025b7f6e86387b6eb5a3b369787c8/tokenizer.json",
+      "bytes": 3937105,
+      "sha256": "00e6dce8d06acafefaea8d5d1e57e89c69b3237d08ecbe2bf6eb7124e248bcde",
+      "marker": null,
+      "contents": [],
+      "role": "tokenizer",
+      "root": "models",
+      "path": "crisperwhisper2-turbo/tokenizer.json",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "crisperwhisper-turbo-tokenizer-config",
+      "url": "https://huggingface.co/nyralabs/CrisperWhisper2.0_turbo/resolve/de0369c8a68025b7f6e86387b6eb5a3b369787c8/tokenizer_config.json",
+      "bytes": 288287,
+      "sha256": "3089ab61ce4745667a41e91620081cd3e7d61a9ae1f79fdf91b1bc8983916f4e",
+      "marker": null,
+      "contents": [],
+      "role": "tokenizer-config",
+      "root": "models",
+      "path": "crisperwhisper2-turbo/tokenizer_config.json",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "crisperwhisper-turbo-vocab",
+      "url": "https://huggingface.co/nyralabs/CrisperWhisper2.0_turbo/resolve/de0369c8a68025b7f6e86387b6eb5a3b369787c8/vocab.json",
+      "bytes": 835528,
+      "sha256": "6788c80b082e9b0d1393147d3a3e62ba19285ac0c82ace8e5ef00f37ead58971",
+      "marker": null,
+      "contents": [],
+      "role": "vocab",
+      "root": "models",
+      "path": "crisperwhisper2-turbo/vocab.json",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "langid-weights",
+      "url": "https://huggingface.co/handy-computer/lang-id-voxlingua107-ecapa-gguf/resolve/e59f0f3847e77723b7d58447ef9456fa0c7e9436/lang-id-voxlingua107-ecapa-Q8_0.gguf",
+      "bytes": 26693632,
+      "sha256": "063e6cb0af3d53085fc7d68356dfde5ecee2ffa7bc79855f7e4ff930081bfe3a",
+      "marker": "langid-voxlingua107/lang-id-voxlingua107-ecapa-Q8_0.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "langid-voxlingua107/lang-id-voxlingua107-ecapa-Q8_0.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "transcribe-macos-arm64",
+      "url": "https://github.com/timoncool/transcribe.cpp/releases/download/engine-0.1.4/libtranscribe_engine-macos-arm64.dylib",
+      "bytes": 9012648,
+      "sha256": "2a5204cd63156a58ac476610acdb0333bddf929dc9b941da422e8ba703a2e17c",
+      "marker": "transcribe-engine-cpu/libtranscribe_engine.dylib",
+      "contents": [],
+      "role": "library",
+      "root": "models",
+      "path": "transcribe-engine-cpu/libtranscribe_engine.dylib",
+      "mirrors": [],
+      "extract": "none"
+    }
+  ],
+  "proofs": [
+    {
+      "file_id": "audio8-weights",
+      "url": "https://huggingface.co/Hansda/Audio8-TTS-Realistic-Air-GGUF/resolve/10f8bcf54be8b20b53abaaa1a074a62b34089ab2/Audio8-TTS-Realistic-Air-Q8_0.gguf",
+      "bytes": 1495693728,
+      "sha256": "b679845dbced6cbf6d4642c7260372dc2c422d96e0e568eaac860a778dd7702e",
+      "marker": "audio8/Audio8-TTS-Realistic-Air-Q8_0.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "higgs-chat-template",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q8_0/chat_template.jinja",
+      "bytes": 2427,
+      "sha256": "44d5f08f3f72b837eaad09f13a54c1f9f4eb58d75240334548b7fd52a5437fa5",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "higgs-config",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q8_0/config.json",
+      "bytes": 2755,
+      "sha256": "2ead4442c079ee35c2123a5b197e126e18eccfc0bdb65d31c94767e75d7864d4",
+      "marker": "higgs-q8_0/config.json",
+      "contents": []
+    },
+    {
+      "file_id": "higgs-higgs-audio-v2-tokenizer-config",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q8_0/higgs_audio_v2_tokenizer_config.json",
+      "bytes": 2251,
+      "sha256": "1f96f10516c2bb59d5a127e04e659a331a50fb1684217b1492fabd1dc94def26",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "higgs-weights",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q8_0/q8_0.gguf",
+      "bytes": 5519235296,
+      "sha256": "b857344af06b1b2497f4f8c1d0f0c134d0eeaf9c089c0d28ae6e58084d90f901",
+      "marker": "higgs-q8_0/q8_0.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "higgs-tokenizer",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q8_0/tokenizer.json",
+      "bytes": 11433924,
+      "sha256": "eb883de2de5adc5113f1f02b54830a0ea7cd6ef191cde65c41aceb3737d4d1c1",
+      "marker": "higgs-q8_0/tokenizer.json",
+      "contents": []
+    },
+    {
+      "file_id": "higgs-tokenizer-config",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q8_0/tokenizer_config.json",
+      "bytes": 1937,
+      "sha256": "b4d632e1239569fb1829bf0bfa3c674fa54f22c42e9cb2669d77c438d4b4e02c",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "higgs-q6_k-chat-template",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q6_k/chat_template.jinja",
+      "bytes": 2427,
+      "sha256": "44d5f08f3f72b837eaad09f13a54c1f9f4eb58d75240334548b7fd52a5437fa5",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "higgs-q6_k-config",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q6_k/config.json",
+      "bytes": 2755,
+      "sha256": "2ead4442c079ee35c2123a5b197e126e18eccfc0bdb65d31c94767e75d7864d4",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "higgs-q6_k-higgs-audio-v2-tokenizer-config",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q6_k/higgs_audio_v2_tokenizer_config.json",
+      "bytes": 2251,
+      "sha256": "1f96f10516c2bb59d5a127e04e659a331a50fb1684217b1492fabd1dc94def26",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "higgs-q6_k-weights",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q6_k/q6_k.gguf",
+      "bytes": 5023637248,
+      "sha256": "764399ced4439adaf3d5d3ca95720276b8ab06fc92a6439f9ce28f3ad671ba4c",
+      "marker": "higgs-q6_k/q6_k.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "higgs-q6_k-tokenizer",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q6_k/tokenizer.json",
+      "bytes": 11433924,
+      "sha256": "eb883de2de5adc5113f1f02b54830a0ea7cd6ef191cde65c41aceb3737d4d1c1",
+      "marker": "higgs-q6_k/tokenizer.json",
+      "contents": []
+    },
+    {
+      "file_id": "higgs-q6_k-tokenizer-config",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q6_k/tokenizer_config.json",
+      "bytes": 1937,
+      "sha256": "b4d632e1239569fb1829bf0bfa3c674fa54f22c42e9cb2669d77c438d4b4e02c",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "higgs-q4_k_m-chat-template",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q4_k_m/chat_template.jinja",
+      "bytes": 2427,
+      "sha256": "44d5f08f3f72b837eaad09f13a54c1f9f4eb58d75240334548b7fd52a5437fa5",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "higgs-q4_k_m-config",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q4_k_m/config.json",
+      "bytes": 2755,
+      "sha256": "2ead4442c079ee35c2123a5b197e126e18eccfc0bdb65d31c94767e75d7864d4",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "higgs-q4_k_m-higgs-audio-v2-tokenizer-config",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q4_k_m/higgs_audio_v2_tokenizer_config.json",
+      "bytes": 2251,
+      "sha256": "1f96f10516c2bb59d5a127e04e659a331a50fb1684217b1492fabd1dc94def26",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "higgs-q4_k_m-weights",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q4_k_m/q4_k_m.gguf",
+      "bytes": 4086922976,
+      "sha256": "a6c8a9b5c8c72965865988c6ef411d32446aeb0df730f59e7bd4a3e801cea3a1",
+      "marker": "higgs-q4_k_m/q4_k_m.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "higgs-q4_k_m-tokenizer",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q4_k_m/tokenizer.json",
+      "bytes": 11433924,
+      "sha256": "eb883de2de5adc5113f1f02b54830a0ea7cd6ef191cde65c41aceb3737d4d1c1",
+      "marker": "higgs-q4_k_m/tokenizer.json",
+      "contents": []
+    },
+    {
+      "file_id": "higgs-q4_k_m-tokenizer-config",
+      "url": "https://huggingface.co/drbaph/Higgs-Audio-v3-Studio/resolve/c6e9db5a2062c15accc1b9bfa54d927bbdb124dc/models/higgs-q4_k_m/tokenizer_config.json",
+      "bytes": 1937,
+      "sha256": "b4d632e1239569fb1829bf0bfa3c674fa54f22c42e9cb2669d77c438d4b4e02c",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "parakeet-weights",
+      "url": "https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf/resolve/d8d8c32cb2017c57e5307767343e97870f8a7f53/parakeet-tdt-0.6b-v3-Q8_0.gguf",
+      "bytes": 739508576,
+      "sha256": "5859f77944efcd8eafa23a6350731960b2b55b2203df51f319665c807d802cc7",
+      "marker": "asr-gguf-parakeet-v3/parakeet-tdt-0.6b-v3-Q8_0.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "parakeet-ultra-weights",
+      "url": "https://huggingface.co/handy-computer/parakeet-ultra-gguf/resolve/a1539be1b849ea7463b88343e5277b373d0c4ea9/parakeet-ultra-Q8_0.gguf",
+      "bytes": 740363168,
+      "sha256": "007a59761e9258779f189df396b50d12b83bb5b79e66df4b955c230d2f2a0a59",
+      "marker": "asr-gguf-parakeet-ultra/parakeet-ultra-Q8_0.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "asr-gguf-nemotron-weights",
+      "url": "https://huggingface.co/handy-computer/nemotron-3.5-asr-streaming-0.6b-gguf/resolve/53ce288f69326b415aeef030cfcb02a08a8096dd/nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf",
+      "bytes": 751094240,
+      "sha256": "b94545b313b3223fda7b2857a52681da813935c2127643d1e9ff0c23d988089c",
+      "marker": "asr-gguf-nemotron/nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "asr-gguf-gigaam-v4-weights",
+      "url": "https://huggingface.co/handy-computer/gigaam-v4-e2e-rnnt-gguf/resolve/442d9ac7b0e71f6db48ad8021600a51bf48509c8/gigaam-v4-e2e-rnnt-Q6_K.gguf",
+      "bytes": 198385536,
+      "sha256": "2a026b8f602b657009440404c58babff079ca459d947f2af9b481e6e0cb2a38b",
+      "marker": "asr-gguf-gigaam-v4/gigaam-v4-e2e-rnnt-Q6_K.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "asr-gguf-gigaam-multilingual-weights",
+      "url": "https://huggingface.co/handy-computer/gigaam-multilingual-v2-e2e-rnnt-gguf/resolve/900498822f139362454a97a487a9e9778ca57b01/gigaam-multilingual-v2-e2e-rnnt-Q4_K_M.gguf",
+      "bytes": 465101952,
+      "sha256": "787de12c943d14c947376447260da75272e92a1ff3eb981203b3985fb82379b6",
+      "marker": "asr-gguf-gigaam-multilingual/gigaam-multilingual-v2-e2e-rnnt-Q4_K_M.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "crisperwhisper-turbo-license",
+      "url": "https://huggingface.co/nyralabs/CrisperWhisper2.0_turbo/resolve/de0369c8a68025b7f6e86387b6eb5a3b369787c8/LICENSE.md",
+      "bytes": 17784,
+      "sha256": "42f43bf4dc72ef422f91f6ca143f4514e21a68b353940d99091c1addcd0aee79",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "crisperwhisper-turbo-readme",
+      "url": "https://huggingface.co/nyralabs/CrisperWhisper2.0_turbo/resolve/de0369c8a68025b7f6e86387b6eb5a3b369787c8/README.md",
+      "bytes": 10974,
+      "sha256": "ddc82a301a1b59035eefcc1a8b2ec90d56257104df7365b00493c58135a6b029",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "crisperwhisper-turbo-added-tokens",
+      "url": "https://huggingface.co/nyralabs/CrisperWhisper2.0_turbo/resolve/de0369c8a68025b7f6e86387b6eb5a3b369787c8/added_tokens.json",
+      "bytes": 35319,
+      "sha256": "228ddf33a2c2b94033dc0fad8e7847b554b1c9f7d2054f5455ffd562b6a30dc7",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "crisperwhisper-turbo-config",
+      "url": "https://huggingface.co/nyralabs/CrisperWhisper2.0_turbo/resolve/de0369c8a68025b7f6e86387b6eb5a3b369787c8/config.json",
+      "bytes": 1211,
+      "sha256": "9d823d0eacddfc5ee920fac73897abfd29fbecac7d9e49b5d8e7f0bd63a56144",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "crisperwhisper-turbo-generation-config",
+      "url": "https://huggingface.co/nyralabs/CrisperWhisper2.0_turbo/resolve/de0369c8a68025b7f6e86387b6eb5a3b369787c8/generation_config.json",
+      "bytes": 3880,
+      "sha256": "e20fb70a44ce2b3cb3b2bbbea852e064638563b072719640a286d2a6865066e1",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "crisperwhisper-turbo-merges",
+      "url": "https://huggingface.co/nyralabs/CrisperWhisper2.0_turbo/resolve/de0369c8a68025b7f6e86387b6eb5a3b369787c8/merges.txt",
+      "bytes": 493869,
+      "sha256": "2df2990a395e35e8dfbc7511e08c12d56018d8d04691e0133e5d63b21e154dc6",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "crisperwhisper-turbo-weights",
+      "url": "https://huggingface.co/nyralabs/CrisperWhisper2.0_turbo/resolve/de0369c8a68025b7f6e86387b6eb5a3b369787c8/model.safetensors",
+      "bytes": 1617907538,
+      "sha256": "0121a185b87ada7497f22dfbcd6c86b5f599b69dfcc8676e37f36447caf0b630",
+      "marker": "crisperwhisper2-turbo/model.safetensors",
+      "contents": []
+    },
+    {
+      "file_id": "crisperwhisper-turbo-normalizer",
+      "url": "https://huggingface.co/nyralabs/CrisperWhisper2.0_turbo/resolve/de0369c8a68025b7f6e86387b6eb5a3b369787c8/normalizer.json",
+      "bytes": 52666,
+      "sha256": "bf1c507dc8724ca9cf9903640dacfb69dae2f00edee4f21ceba106a7392f26dd",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "crisperwhisper-turbo-preprocessor-config",
+      "url": "https://huggingface.co/nyralabs/CrisperWhisper2.0_turbo/resolve/de0369c8a68025b7f6e86387b6eb5a3b369787c8/preprocessor_config.json",
+      "bytes": 357,
+      "sha256": "654cf18d3e163b948ceaf9766da56ce0b52de265d58673cf61c9376f126bd499",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "crisperwhisper-turbo-special-tokens-map",
+      "url": "https://huggingface.co/nyralabs/CrisperWhisper2.0_turbo/resolve/de0369c8a68025b7f6e86387b6eb5a3b369787c8/special_tokens_map.json",
+      "bytes": 2186,
+      "sha256": "baea4ea09372eb4fca86b4e4346139fd73cb807d5087e9de0948e971739c3e74",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "crisperwhisper-turbo-tokenizer",
+      "url": "https://huggingface.co/nyralabs/CrisperWhisper2.0_turbo/resolve/de0369c8a68025b7f6e86387b6eb5a3b369787c8/tokenizer.json",
+      "bytes": 3937105,
+      "sha256": "00e6dce8d06acafefaea8d5d1e57e89c69b3237d08ecbe2bf6eb7124e248bcde",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "crisperwhisper-turbo-tokenizer-config",
+      "url": "https://huggingface.co/nyralabs/CrisperWhisper2.0_turbo/resolve/de0369c8a68025b7f6e86387b6eb5a3b369787c8/tokenizer_config.json",
+      "bytes": 288287,
+      "sha256": "3089ab61ce4745667a41e91620081cd3e7d61a9ae1f79fdf91b1bc8983916f4e",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "crisperwhisper-turbo-vocab",
+      "url": "https://huggingface.co/nyralabs/CrisperWhisper2.0_turbo/resolve/de0369c8a68025b7f6e86387b6eb5a3b369787c8/vocab.json",
+      "bytes": 835528,
+      "sha256": "6788c80b082e9b0d1393147d3a3e62ba19285ac0c82ace8e5ef00f37ead58971",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "langid-weights",
+      "url": "https://huggingface.co/handy-computer/lang-id-voxlingua107-ecapa-gguf/resolve/e59f0f3847e77723b7d58447ef9456fa0c7e9436/lang-id-voxlingua107-ecapa-Q8_0.gguf",
+      "bytes": 26693632,
+      "sha256": "063e6cb0af3d53085fc7d68356dfde5ecee2ffa7bc79855f7e4ff930081bfe3a",
+      "marker": "langid-voxlingua107/lang-id-voxlingua107-ecapa-Q8_0.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "transcribe-macos-arm64",
+      "url": "https://github.com/timoncool/transcribe.cpp/releases/download/engine-0.1.4/libtranscribe_engine-macos-arm64.dylib",
+      "bytes": 9012648,
+      "sha256": "2a5204cd63156a58ac476610acdb0333bddf929dc9b941da422e8ba703a2e17c",
+      "marker": "transcribe-engine-cpu/libtranscribe_engine.dylib",
+      "contents": []
+    }
+  ],
+  "units": [
+    {
+      "unit_id": "audio8",
+      "kind": "model",
+      "family": "audio",
+      "label": {
+        "en": "Speech synthesis: Audio8 Realistic Air Q8_0",
+        "ru": "Синтез речи: Audio8 Realistic Air Q8_0",
+        "zh": "语音合成: Audio8 Realistic Air Q8_0",
+        "es": "Síntesis de voz: Audio8 Realistic Air Q8_0",
+        "fr": "Synthèse vocale: Audio8 Realistic Air Q8_0",
+        "pt": "Síntese de voz: Audio8 Realistic Air Q8_0"
+      },
+      "releases": [
+        {
+          "release_id": "10f8bcf54be8b20b53abaaa1a074a62b34089ab2",
+          "version": "10f8bcf54be8",
+          "order": 1,
+          "protocol": "audio8",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q8_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "audio8-weights"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "higgs",
+      "kind": "model",
+      "family": "audio",
+      "label": {
+        "en": "Speech synthesis: Higgs Audio v3 Q8_0",
+        "ru": "Синтез речи: Higgs Audio v3 Q8_0",
+        "zh": "语音合成: Higgs Audio v3 Q8_0",
+        "es": "Síntesis de voz: Higgs Audio v3 Q8_0",
+        "fr": "Synthèse vocale: Higgs Audio v3 Q8_0",
+        "pt": "Síntese de voz: Higgs Audio v3 Q8_0"
+      },
+      "releases": [
+        {
+          "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
+          "version": "c6e9db5a2062",
+          "order": 1,
+          "protocol": "higgs",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q8_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "chat-template",
+                  "file_id": "higgs-chat-template"
+                },
+                {
+                  "role": "config",
+                  "file_id": "higgs-config"
+                },
+                {
+                  "role": "higgs-audio-v2-tokenizer-config",
+                  "file_id": "higgs-higgs-audio-v2-tokenizer-config"
+                },
+                {
+                  "role": "weights",
+                  "file_id": "higgs-weights"
+                },
+                {
+                  "role": "tokenizer",
+                  "file_id": "higgs-tokenizer"
+                },
+                {
+                  "role": "tokenizer-config",
+                  "file_id": "higgs-tokenizer-config"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "higgs-q6_k",
+      "kind": "model",
+      "family": "audio",
+      "label": {
+        "en": "Speech synthesis: Higgs Audio v3 Q6_K",
+        "ru": "Синтез речи: Higgs Audio v3 Q6_K",
+        "zh": "语音合成: Higgs Audio v3 Q6_K",
+        "es": "Síntesis de voz: Higgs Audio v3 Q6_K",
+        "fr": "Synthèse vocale: Higgs Audio v3 Q6_K",
+        "pt": "Síntese de voz: Higgs Audio v3 Q6_K"
+      },
+      "releases": [
+        {
+          "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
+          "version": "c6e9db5a2062",
+          "order": 1,
+          "protocol": "higgs",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q6_k",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "chat-template",
+                  "file_id": "higgs-q6_k-chat-template"
+                },
+                {
+                  "role": "config",
+                  "file_id": "higgs-q6_k-config"
+                },
+                {
+                  "role": "higgs-audio-v2-tokenizer-config",
+                  "file_id": "higgs-q6_k-higgs-audio-v2-tokenizer-config"
+                },
+                {
+                  "role": "weights",
+                  "file_id": "higgs-q6_k-weights"
+                },
+                {
+                  "role": "tokenizer",
+                  "file_id": "higgs-q6_k-tokenizer"
+                },
+                {
+                  "role": "tokenizer-config",
+                  "file_id": "higgs-q6_k-tokenizer-config"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "higgs-q4_k_m",
+      "kind": "model",
+      "family": "audio",
+      "label": {
+        "en": "Speech synthesis: Higgs Audio v3 Q4_K_M",
+        "ru": "Синтез речи: Higgs Audio v3 Q4_K_M",
+        "zh": "语音合成: Higgs Audio v3 Q4_K_M",
+        "es": "Síntesis de voz: Higgs Audio v3 Q4_K_M",
+        "fr": "Synthèse vocale: Higgs Audio v3 Q4_K_M",
+        "pt": "Síntese de voz: Higgs Audio v3 Q4_K_M"
+      },
+      "releases": [
+        {
+          "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
+          "version": "c6e9db5a2062",
+          "order": 1,
+          "protocol": "higgs",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q4_k_m",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "chat-template",
+                  "file_id": "higgs-q4_k_m-chat-template"
+                },
+                {
+                  "role": "config",
+                  "file_id": "higgs-q4_k_m-config"
+                },
+                {
+                  "role": "higgs-audio-v2-tokenizer-config",
+                  "file_id": "higgs-q4_k_m-higgs-audio-v2-tokenizer-config"
+                },
+                {
+                  "role": "weights",
+                  "file_id": "higgs-q4_k_m-weights"
+                },
+                {
+                  "role": "tokenizer",
+                  "file_id": "higgs-q4_k_m-tokenizer"
+                },
+                {
+                  "role": "tokenizer-config",
+                  "file_id": "higgs-q4_k_m-tokenizer-config"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "parakeet",
+      "kind": "model",
+      "family": "analysis",
+      "label": {
+        "en": "Speech recognition: Parakeet TDT v3 Q8_0",
+        "ru": "Распознавание речи: Parakeet TDT v3 Q8_0",
+        "zh": "语音识别: Parakeet TDT v3 Q8_0",
+        "es": "Reconocimiento de voz: Parakeet TDT v3 Q8_0",
+        "fr": "Reconnaissance vocale: Parakeet TDT v3 Q8_0",
+        "pt": "Reconhecimento de fala: Parakeet TDT v3 Q8_0"
+      },
+      "releases": [
+        {
+          "release_id": "d8d8c32cb2017c57e5307767343e97870f8a7f53",
+          "version": "d8d8c32cb201",
+          "order": 1,
+          "protocol": "parakeet-tdt-v3",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q8_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "parakeet-weights"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "parakeet-ultra",
+      "kind": "model",
+      "family": "audio",
+      "label": {
+        "en": "Speech recognition: Parakeet Ultra Q8_0",
+        "ru": "Распознавание речи: Parakeet Ultra Q8_0",
+        "zh": "语音识别: Parakeet Ultra Q8_0",
+        "es": "Reconocimiento de voz: Parakeet Ultra Q8_0",
+        "fr": "Reconnaissance vocale: Parakeet Ultra Q8_0",
+        "pt": "Reconhecimento de fala: Parakeet Ultra Q8_0"
+      },
+      "releases": [
+        {
+          "release_id": "a1539be1b849ea7463b88343e5277b373d0c4ea9",
+          "version": "a1539be1b849",
+          "order": 1,
+          "protocol": "parakeet-ultra",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q8_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "parakeet-ultra-weights"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "asr-gguf-nemotron",
+      "kind": "model",
+      "family": "audio",
+      "label": {
+        "en": "Speech recognition: Nemotron 3.5 Q8_0",
+        "ru": "Распознавание речи: Nemotron 3.5 Q8_0",
+        "zh": "语音识别: Nemotron 3.5 Q8_0",
+        "es": "Reconocimiento de voz: Nemotron 3.5 Q8_0",
+        "fr": "Reconnaissance vocale: Nemotron 3.5 Q8_0",
+        "pt": "Reconhecimento de fala: Nemotron 3.5 Q8_0"
+      },
+      "releases": [
+        {
+          "release_id": "53ce288f69326b415aeef030cfcb02a08a8096dd",
+          "version": "53ce288f6932",
+          "order": 1,
+          "protocol": "nemotron",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q8_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "asr-gguf-nemotron-weights"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "asr-gguf-gigaam-v4",
+      "kind": "model",
+      "family": "audio",
+      "label": {
+        "en": "Speech recognition: GigaAM v4 Q6_K",
+        "ru": "Распознавание речи: GigaAM v4 Q6_K",
+        "zh": "语音识别: GigaAM v4 Q6_K",
+        "es": "Reconocimiento de voz: GigaAM v4 Q6_K",
+        "fr": "Reconnaissance vocale: GigaAM v4 Q6_K",
+        "pt": "Reconhecimento de fala: GigaAM v4 Q6_K"
+      },
+      "releases": [
+        {
+          "release_id": "442d9ac7b0e71f6db48ad8021600a51bf48509c8",
+          "version": "442d9ac7b0e7",
+          "order": 1,
+          "protocol": "gigaam-v4",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q6_k",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "asr-gguf-gigaam-v4-weights"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "asr-gguf-gigaam-multilingual",
+      "kind": "model",
+      "family": "audio",
+      "label": {
+        "en": "Speech recognition: GigaAM Multilingual v2 Q4_K_M",
+        "ru": "Распознавание речи: GigaAM Multilingual v2 Q4_K_M",
+        "zh": "语音识别: GigaAM Multilingual v2 Q4_K_M",
+        "es": "Reconocimiento de voz: GigaAM Multilingual v2 Q4_K_M",
+        "fr": "Reconnaissance vocale: GigaAM Multilingual v2 Q4_K_M",
+        "pt": "Reconhecimento de fala: GigaAM Multilingual v2 Q4_K_M"
+      },
+      "releases": [
+        {
+          "release_id": "900498822f139362454a97a487a9e9778ca57b01",
+          "version": "900498822f13",
+          "order": 1,
+          "protocol": "gigaam-multilingual",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q4_k_m",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "asr-gguf-gigaam-multilingual-weights"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "crisperwhisper-turbo",
+      "kind": "model",
+      "family": "audio",
+      "label": {
+        "en": "Speech recognition: CrisperWhisper 2.0 turbo",
+        "ru": "Распознавание речи: CrisperWhisper 2.0 turbo",
+        "zh": "语音识别: CrisperWhisper 2.0 turbo",
+        "es": "Reconocimiento de voz: CrisperWhisper 2.0 turbo",
+        "fr": "Reconnaissance vocale: CrisperWhisper 2.0 turbo",
+        "pt": "Reconhecimento de fala: CrisperWhisper 2.0 turbo"
+      },
+      "releases": [
+        {
+          "release_id": "de0369c8a68025b7f6e86387b6eb5a3b369787c8",
+          "version": "de0369c8a680",
+          "order": 1,
+          "protocol": "crisperwhisper",
+          "abi": "safetensors",
+          "builds": [
+            {
+              "variant": "turbo",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "license",
+                  "file_id": "crisperwhisper-turbo-license"
+                },
+                {
+                  "role": "readme",
+                  "file_id": "crisperwhisper-turbo-readme"
+                },
+                {
+                  "role": "added-tokens",
+                  "file_id": "crisperwhisper-turbo-added-tokens"
+                },
+                {
+                  "role": "config",
+                  "file_id": "crisperwhisper-turbo-config"
+                },
+                {
+                  "role": "generation-config",
+                  "file_id": "crisperwhisper-turbo-generation-config"
+                },
+                {
+                  "role": "merges",
+                  "file_id": "crisperwhisper-turbo-merges"
+                },
+                {
+                  "role": "weights",
+                  "file_id": "crisperwhisper-turbo-weights"
+                },
+                {
+                  "role": "normalizer",
+                  "file_id": "crisperwhisper-turbo-normalizer"
+                },
+                {
+                  "role": "preprocessor-config",
+                  "file_id": "crisperwhisper-turbo-preprocessor-config"
+                },
+                {
+                  "role": "special-tokens-map",
+                  "file_id": "crisperwhisper-turbo-special-tokens-map"
+                },
+                {
+                  "role": "tokenizer",
+                  "file_id": "crisperwhisper-turbo-tokenizer"
+                },
+                {
+                  "role": "tokenizer-config",
+                  "file_id": "crisperwhisper-turbo-tokenizer-config"
+                },
+                {
+                  "role": "vocab",
+                  "file_id": "crisperwhisper-turbo-vocab"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "langid",
+      "kind": "model",
+      "family": "analysis",
+      "label": {
+        "en": "Language detection: VoxLingua107 Q8_0",
+        "ru": "Определение языка: VoxLingua107 Q8_0",
+        "zh": "语言识别: VoxLingua107 Q8_0",
+        "es": "Detección de idioma: VoxLingua107 Q8_0",
+        "fr": "Détection de langue: VoxLingua107 Q8_0",
+        "pt": "Detecção de idioma: VoxLingua107 Q8_0"
+      },
+      "releases": [
+        {
+          "release_id": "e59f0f3847e77723b7d58447ef9456fa0c7e9436",
+          "version": "e59f0f3847e7",
+          "order": 1,
+          "protocol": "langid",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q8_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "langid-weights"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "transcribe-engine-cpu",
+      "kind": "engine",
+      "family": "audio",
+      "label": {
+        "en": "Recognition engine: transcribe.cpp (Metal)",
+        "ru": "Движок распознавания: transcribe.cpp (Metal)",
+        "zh": "识别引擎：transcribe.cpp (Metal)",
+        "es": "Motor de reconocimiento: transcribe.cpp (Metal)",
+        "fr": "Moteur de reconnaissance : transcribe.cpp (Metal)",
+        "pt": "Motor de reconhecimento: transcribe.cpp (Metal)"
+      },
+      "releases": [
+        {
+          "release_id": "engine-0.1.4",
+          "version": "0.1.4",
+          "order": 1,
+          "protocol": "transcribe",
+          "abi": "0.1.4",
+          "builds": [
+            {
+              "variant": "metal",
+              "os": "macos",
+              "arch": "aarch64",
+              "backend": "metal",
+              "roles": [
+                {
+                  "role": "library",
+                  "file_id": "transcribe-macos-arm64"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "bindings": [
+    {
+      "platform": "all",
+      "id": "audio8",
+      "dest_rel": "models/audio8/Audio8-TTS-Realistic-Air-Q8_0.gguf",
+      "alias": "audio8",
+      "unit_id": "audio8",
+      "release_id": "10f8bcf54be8b20b53abaaa1a074a62b34089ab2",
+      "variant": "q8_0",
+      "file_id": "audio8-weights"
+    },
+    {
+      "platform": "all",
+      "id": "higgs",
+      "dest_rel": "models/higgs-q8_0/chat_template.jinja",
+      "alias": "higgs",
+      "unit_id": "higgs",
+      "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
+      "variant": "q8_0",
+      "file_id": "higgs-chat-template"
+    },
+    {
+      "platform": "all",
+      "id": "higgs",
+      "dest_rel": "models/higgs-q8_0/config.json",
+      "alias": "higgs",
+      "unit_id": "higgs",
+      "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
+      "variant": "q8_0",
+      "file_id": "higgs-config"
+    },
+    {
+      "platform": "all",
+      "id": "higgs",
+      "dest_rel": "models/higgs-q8_0/higgs_audio_v2_tokenizer_config.json",
+      "alias": "higgs",
+      "unit_id": "higgs",
+      "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
+      "variant": "q8_0",
+      "file_id": "higgs-higgs-audio-v2-tokenizer-config"
+    },
+    {
+      "platform": "all",
+      "id": "higgs",
+      "dest_rel": "models/higgs-q8_0/q8_0.gguf",
+      "alias": "higgs",
+      "unit_id": "higgs",
+      "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
+      "variant": "q8_0",
+      "file_id": "higgs-weights"
+    },
+    {
+      "platform": "all",
+      "id": "higgs",
+      "dest_rel": "models/higgs-q8_0/tokenizer.json",
+      "alias": "higgs",
+      "unit_id": "higgs",
+      "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
+      "variant": "q8_0",
+      "file_id": "higgs-tokenizer"
+    },
+    {
+      "platform": "all",
+      "id": "higgs",
+      "dest_rel": "models/higgs-q8_0/tokenizer_config.json",
+      "alias": "higgs",
+      "unit_id": "higgs",
+      "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
+      "variant": "q8_0",
+      "file_id": "higgs-tokenizer-config"
+    },
+    {
+      "platform": "all",
+      "id": "higgs-q6_k",
+      "dest_rel": "models/higgs-q6_k/chat_template.jinja",
+      "alias": "higgs-q6_k",
+      "unit_id": "higgs-q6_k",
+      "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
+      "variant": "q6_k",
+      "file_id": "higgs-q6_k-chat-template"
+    },
+    {
+      "platform": "all",
+      "id": "higgs-q6_k",
+      "dest_rel": "models/higgs-q6_k/config.json",
+      "alias": "higgs-q6_k",
+      "unit_id": "higgs-q6_k",
+      "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
+      "variant": "q6_k",
+      "file_id": "higgs-q6_k-config"
+    },
+    {
+      "platform": "all",
+      "id": "higgs-q6_k",
+      "dest_rel": "models/higgs-q6_k/higgs_audio_v2_tokenizer_config.json",
+      "alias": "higgs-q6_k",
+      "unit_id": "higgs-q6_k",
+      "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
+      "variant": "q6_k",
+      "file_id": "higgs-q6_k-higgs-audio-v2-tokenizer-config"
+    },
+    {
+      "platform": "all",
+      "id": "higgs-q6_k",
+      "dest_rel": "models/higgs-q6_k/q6_k.gguf",
+      "alias": "higgs-q6_k",
+      "unit_id": "higgs-q6_k",
+      "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
+      "variant": "q6_k",
+      "file_id": "higgs-q6_k-weights"
+    },
+    {
+      "platform": "all",
+      "id": "higgs-q6_k",
+      "dest_rel": "models/higgs-q6_k/tokenizer.json",
+      "alias": "higgs-q6_k",
+      "unit_id": "higgs-q6_k",
+      "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
+      "variant": "q6_k",
+      "file_id": "higgs-q6_k-tokenizer"
+    },
+    {
+      "platform": "all",
+      "id": "higgs-q6_k",
+      "dest_rel": "models/higgs-q6_k/tokenizer_config.json",
+      "alias": "higgs-q6_k",
+      "unit_id": "higgs-q6_k",
+      "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
+      "variant": "q6_k",
+      "file_id": "higgs-q6_k-tokenizer-config"
+    },
+    {
+      "platform": "all",
+      "id": "higgs-q4_k_m",
+      "dest_rel": "models/higgs-q4_k_m/chat_template.jinja",
+      "alias": "higgs-q4_k_m",
+      "unit_id": "higgs-q4_k_m",
+      "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
+      "variant": "q4_k_m",
+      "file_id": "higgs-q4_k_m-chat-template"
+    },
+    {
+      "platform": "all",
+      "id": "higgs-q4_k_m",
+      "dest_rel": "models/higgs-q4_k_m/config.json",
+      "alias": "higgs-q4_k_m",
+      "unit_id": "higgs-q4_k_m",
+      "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
+      "variant": "q4_k_m",
+      "file_id": "higgs-q4_k_m-config"
+    },
+    {
+      "platform": "all",
+      "id": "higgs-q4_k_m",
+      "dest_rel": "models/higgs-q4_k_m/higgs_audio_v2_tokenizer_config.json",
+      "alias": "higgs-q4_k_m",
+      "unit_id": "higgs-q4_k_m",
+      "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
+      "variant": "q4_k_m",
+      "file_id": "higgs-q4_k_m-higgs-audio-v2-tokenizer-config"
+    },
+    {
+      "platform": "all",
+      "id": "higgs-q4_k_m",
+      "dest_rel": "models/higgs-q4_k_m/q4_k_m.gguf",
+      "alias": "higgs-q4_k_m",
+      "unit_id": "higgs-q4_k_m",
+      "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
+      "variant": "q4_k_m",
+      "file_id": "higgs-q4_k_m-weights"
+    },
+    {
+      "platform": "all",
+      "id": "higgs-q4_k_m",
+      "dest_rel": "models/higgs-q4_k_m/tokenizer.json",
+      "alias": "higgs-q4_k_m",
+      "unit_id": "higgs-q4_k_m",
+      "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
+      "variant": "q4_k_m",
+      "file_id": "higgs-q4_k_m-tokenizer"
+    },
+    {
+      "platform": "all",
+      "id": "higgs-q4_k_m",
+      "dest_rel": "models/higgs-q4_k_m/tokenizer_config.json",
+      "alias": "higgs-q4_k_m",
+      "unit_id": "higgs-q4_k_m",
+      "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
+      "variant": "q4_k_m",
+      "file_id": "higgs-q4_k_m-tokenizer-config"
+    },
+    {
+      "platform": "all",
+      "id": "parakeet",
+      "dest_rel": "models/asr-gguf-parakeet-v3/parakeet-tdt-0.6b-v3-Q8_0.gguf",
+      "alias": "parakeet",
+      "unit_id": "parakeet",
+      "release_id": "d8d8c32cb2017c57e5307767343e97870f8a7f53",
+      "variant": "q8_0",
+      "file_id": "parakeet-weights"
+    },
+    {
+      "platform": "all",
+      "id": "parakeet-ultra",
+      "dest_rel": "models/asr-gguf-parakeet-ultra/parakeet-ultra-Q8_0.gguf",
+      "alias": "parakeet-ultra",
+      "unit_id": "parakeet-ultra",
+      "release_id": "a1539be1b849ea7463b88343e5277b373d0c4ea9",
+      "variant": "q8_0",
+      "file_id": "parakeet-ultra-weights"
+    },
+    {
+      "platform": "all",
+      "id": "asr-gguf-nemotron",
+      "dest_rel": "models/asr-gguf-nemotron/nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf",
+      "alias": "asr-gguf-nemotron",
+      "unit_id": "asr-gguf-nemotron",
+      "release_id": "53ce288f69326b415aeef030cfcb02a08a8096dd",
+      "variant": "q8_0",
+      "file_id": "asr-gguf-nemotron-weights"
+    },
+    {
+      "platform": "all",
+      "id": "asr-gguf-gigaam-v4",
+      "dest_rel": "models/asr-gguf-gigaam-v4/gigaam-v4-e2e-rnnt-Q6_K.gguf",
+      "alias": "asr-gguf-gigaam-v4",
+      "unit_id": "asr-gguf-gigaam-v4",
+      "release_id": "442d9ac7b0e71f6db48ad8021600a51bf48509c8",
+      "variant": "q6_k",
+      "file_id": "asr-gguf-gigaam-v4-weights"
+    },
+    {
+      "platform": "all",
+      "id": "asr-gguf-gigaam-multilingual",
+      "dest_rel": "models/asr-gguf-gigaam-multilingual/gigaam-multilingual-v2-e2e-rnnt-Q4_K_M.gguf",
+      "alias": "asr-gguf-gigaam-multilingual",
+      "unit_id": "asr-gguf-gigaam-multilingual",
+      "release_id": "900498822f139362454a97a487a9e9778ca57b01",
+      "variant": "q4_k_m",
+      "file_id": "asr-gguf-gigaam-multilingual-weights"
+    },
+    {
+      "platform": "all",
+      "id": "crisperwhisper-turbo",
+      "dest_rel": "models/crisperwhisper2-turbo/LICENSE.md",
+      "alias": "crisperwhisper-turbo",
+      "unit_id": "crisperwhisper-turbo",
+      "release_id": "de0369c8a68025b7f6e86387b6eb5a3b369787c8",
+      "variant": "turbo",
+      "file_id": "crisperwhisper-turbo-license"
+    },
+    {
+      "platform": "all",
+      "id": "crisperwhisper-turbo",
+      "dest_rel": "models/crisperwhisper2-turbo/README.md",
+      "alias": "crisperwhisper-turbo",
+      "unit_id": "crisperwhisper-turbo",
+      "release_id": "de0369c8a68025b7f6e86387b6eb5a3b369787c8",
+      "variant": "turbo",
+      "file_id": "crisperwhisper-turbo-readme"
+    },
+    {
+      "platform": "all",
+      "id": "crisperwhisper-turbo",
+      "dest_rel": "models/crisperwhisper2-turbo/added_tokens.json",
+      "alias": "crisperwhisper-turbo",
+      "unit_id": "crisperwhisper-turbo",
+      "release_id": "de0369c8a68025b7f6e86387b6eb5a3b369787c8",
+      "variant": "turbo",
+      "file_id": "crisperwhisper-turbo-added-tokens"
+    },
+    {
+      "platform": "all",
+      "id": "crisperwhisper-turbo",
+      "dest_rel": "models/crisperwhisper2-turbo/config.json",
+      "alias": "crisperwhisper-turbo",
+      "unit_id": "crisperwhisper-turbo",
+      "release_id": "de0369c8a68025b7f6e86387b6eb5a3b369787c8",
+      "variant": "turbo",
+      "file_id": "crisperwhisper-turbo-config"
+    },
+    {
+      "platform": "all",
+      "id": "crisperwhisper-turbo",
+      "dest_rel": "models/crisperwhisper2-turbo/generation_config.json",
+      "alias": "crisperwhisper-turbo",
+      "unit_id": "crisperwhisper-turbo",
+      "release_id": "de0369c8a68025b7f6e86387b6eb5a3b369787c8",
+      "variant": "turbo",
+      "file_id": "crisperwhisper-turbo-generation-config"
+    },
+    {
+      "platform": "all",
+      "id": "crisperwhisper-turbo",
+      "dest_rel": "models/crisperwhisper2-turbo/merges.txt",
+      "alias": "crisperwhisper-turbo",
+      "unit_id": "crisperwhisper-turbo",
+      "release_id": "de0369c8a68025b7f6e86387b6eb5a3b369787c8",
+      "variant": "turbo",
+      "file_id": "crisperwhisper-turbo-merges"
+    },
+    {
+      "platform": "all",
+      "id": "crisperwhisper-turbo",
+      "dest_rel": "models/crisperwhisper2-turbo/model.safetensors",
+      "alias": "crisperwhisper-turbo",
+      "unit_id": "crisperwhisper-turbo",
+      "release_id": "de0369c8a68025b7f6e86387b6eb5a3b369787c8",
+      "variant": "turbo",
+      "file_id": "crisperwhisper-turbo-weights"
+    },
+    {
+      "platform": "all",
+      "id": "crisperwhisper-turbo",
+      "dest_rel": "models/crisperwhisper2-turbo/normalizer.json",
+      "alias": "crisperwhisper-turbo",
+      "unit_id": "crisperwhisper-turbo",
+      "release_id": "de0369c8a68025b7f6e86387b6eb5a3b369787c8",
+      "variant": "turbo",
+      "file_id": "crisperwhisper-turbo-normalizer"
+    },
+    {
+      "platform": "all",
+      "id": "crisperwhisper-turbo",
+      "dest_rel": "models/crisperwhisper2-turbo/preprocessor_config.json",
+      "alias": "crisperwhisper-turbo",
+      "unit_id": "crisperwhisper-turbo",
+      "release_id": "de0369c8a68025b7f6e86387b6eb5a3b369787c8",
+      "variant": "turbo",
+      "file_id": "crisperwhisper-turbo-preprocessor-config"
+    },
+    {
+      "platform": "all",
+      "id": "crisperwhisper-turbo",
+      "dest_rel": "models/crisperwhisper2-turbo/special_tokens_map.json",
+      "alias": "crisperwhisper-turbo",
+      "unit_id": "crisperwhisper-turbo",
+      "release_id": "de0369c8a68025b7f6e86387b6eb5a3b369787c8",
+      "variant": "turbo",
+      "file_id": "crisperwhisper-turbo-special-tokens-map"
+    },
+    {
+      "platform": "all",
+      "id": "crisperwhisper-turbo",
+      "dest_rel": "models/crisperwhisper2-turbo/tokenizer.json",
+      "alias": "crisperwhisper-turbo",
+      "unit_id": "crisperwhisper-turbo",
+      "release_id": "de0369c8a68025b7f6e86387b6eb5a3b369787c8",
+      "variant": "turbo",
+      "file_id": "crisperwhisper-turbo-tokenizer"
+    },
+    {
+      "platform": "all",
+      "id": "crisperwhisper-turbo",
+      "dest_rel": "models/crisperwhisper2-turbo/tokenizer_config.json",
+      "alias": "crisperwhisper-turbo",
+      "unit_id": "crisperwhisper-turbo",
+      "release_id": "de0369c8a68025b7f6e86387b6eb5a3b369787c8",
+      "variant": "turbo",
+      "file_id": "crisperwhisper-turbo-tokenizer-config"
+    },
+    {
+      "platform": "all",
+      "id": "crisperwhisper-turbo",
+      "dest_rel": "models/crisperwhisper2-turbo/vocab.json",
+      "alias": "crisperwhisper-turbo",
+      "unit_id": "crisperwhisper-turbo",
+      "release_id": "de0369c8a68025b7f6e86387b6eb5a3b369787c8",
+      "variant": "turbo",
+      "file_id": "crisperwhisper-turbo-vocab"
+    },
+    {
+      "platform": "all",
+      "id": "langid",
+      "dest_rel": "models/langid-voxlingua107/lang-id-voxlingua107-ecapa-Q8_0.gguf",
+      "alias": "langid",
+      "unit_id": "langid",
+      "release_id": "e59f0f3847e77723b7d58447ef9456fa0c7e9436",
+      "variant": "q8_0",
+      "file_id": "langid-weights"
+    },
+    {
+      "platform": "macos",
+      "id": "transcribe-engine-cpu",
+      "dest_rel": "models/transcribe-engine-cpu/libtranscribe_engine.dylib",
+      "alias": "transcribe-engine-cpu@macos",
+      "unit_id": "transcribe-engine-cpu",
+      "release_id": "engine-0.1.4",
+      "variant": "metal",
+      "file_id": "transcribe-macos-arm64"
+    }
+  ]
+}
