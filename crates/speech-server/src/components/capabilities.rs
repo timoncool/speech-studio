@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use speech_engines::qwen;
 use std::{io::Read, path::Path, sync::Arc, time::Duration};
 
-mod targets;
+pub(crate) mod targets;
 
 #[cfg(test)]
 mod tests;

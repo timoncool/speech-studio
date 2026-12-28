@@ -96,7 +96,9 @@ fn apple_package_is_not_a_cpu_switch() {
 #[test]
 fn no_free_memory_is_inferred_from_vulkan_and_missing_choice_is_not_replaced() {
     let mut inventory = devices(HostPackage::Cpu);
-    inventory.cards.push(Card { id: target_id("vulkan", 42), build: Build::Vulkan, slot: 0, free: None });
+    inventory.cards.push(Card {
+        id: target_id("vulkan", 42), build: Build::Vulkan, slot: 0, free: None, memory_known: true,
+    });
     let mut row = base("vulkan", "vulkan");
     let saved = target_id("vulkan", 41);
     row["requestedTargetId"] = saved.clone().into();
@@ -105,4 +107,28 @@ fn no_free_memory_is_inferred_from_vulkan_and_missing_choice_is_not_replaced() {
     assert_eq!(row["requestedTargetId"], saved);
     assert_eq!(row["targets"][2]["reason"], "device_missing");
     assert!(row["plannedTargetId"].is_null());
+
+    inventory.cards[0].memory_known = false;
+    let mut row = base("auto", "vulkan");
+    inventory.publish(&mut row, Ok(Build::Vulkan), Ok(true), false, [0; 32]);
+    assert!(row["plannedTargetId"].is_null());
+    for target in row["targets"].as_array().unwrap() {
+        assert_eq!(target["state"], "unknown");
+        assert_eq!(target["reason"], "identity_unknown");
+        assert!(target["requiredBytes"].is_null());
+    }
+}
+
+#[test]
+fn only_the_physical_plan_resolves_to_a_memory_group() {
+    let inventory = LocalInventory {
+        host: HostPackage::Cpu, cuda: Availability::NoDevices, vulkan: Availability::NoDevices,
+    };
+    let mut row = base("auto", "cpu");
+    Devices::from_inventory(&inventory).publish(&mut row, Ok(Build::Cpu), Ok(true), false, [0; 32]);
+    let resolve = |field: &str| target_device(&inventory, row[field].as_str().unwrap());
+    assert!(resolve("requestedTargetId").is_err());
+    let key = resolve("plannedTargetId").unwrap();
+    assert!(matches!(inventory.memory_group(&key), Ok(MemoryGroup::System)));
+    assert!(target_device(&inventory, &target_id("cuda", 0)).is_err());
 }

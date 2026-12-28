@@ -1,5 +1,5 @@
 use super::{acpp, Build, Check};
-use crate::engines::hw::{self, Availability, HostPackage, LocalInventory};
+use crate::engines::hw::{self, Availability, DeviceKey, HostPackage, LocalInventory, MemoryGroup};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use speech_setup::build;
@@ -30,11 +30,38 @@ fn target_id(kind: &str, key: impl Hash) -> String {
     format!("t1-{hex}")
 }
 
+/// A policy is not a device. Resolve plannedTargetId in the caller's snapshot,
+/// then use that same inventory's memory_group for cross-backend reservations.
+pub(crate) fn target_device(inventory: &LocalInventory, id: &str) -> Check<DeviceKey> {
+    if inventory.host == HostPackage::Cpu && id == target_id("cpu", ()) {
+        return Ok(DeviceKey::Cpu);
+    }
+    let mut found = None;
+    if let Availability::Available(cuda) = &inventory.cuda {
+        if cuda.complete {
+            for key in cuda.cards.iter().filter_map(|card| card.id.as_ref()) {
+                if target_id("cuda", key) == id && found.replace(DeviceKey::Cuda(key.clone())).is_some() {
+                    return Err("identity_unknown");
+                }
+            }
+        }
+    }
+    if let Availability::Available(cards) = &inventory.vulkan {
+        for card in cards {
+            if target_id("vulkan", &card.id) == id && found.replace(DeviceKey::Vulkan(card.id.clone())).is_some() {
+                return Err("identity_unknown");
+            }
+        }
+    }
+    found.ok_or("device_missing")
+}
+
 struct Card {
     id: String,
     slot: u32,
     build: Build,
     free: Option<u64>,
+    memory_known: bool,
 }
 
 pub(super) struct Devices {
@@ -67,9 +94,22 @@ impl Devices {
         match &inventory.vulkan {
             Availability::Available(cards) => {
                 for card in cards {
+                    let id = target_id("vulkan", &card.id);
+                    let Ok(key) = target_device(inventory, &id) else {
+                        devices.vulkan_error = "identity_unknown";
+                        continue;
+                    };
+                    let (memory_known, free) = match inventory.memory_group(&key) {
+                        Ok(MemoryGroup::Cuda(id)) => match inventory.resolve(&DeviceKey::Cuda(id)) {
+                            Ok(hw::LocalDevice::Cuda(cuda)) => (true, cuda.free_bytes),
+                            _ => (false, None),
+                        },
+                        Ok(MemoryGroup::System | MemoryGroup::Vulkan(_)) => (true, None),
+                        Ok(MemoryGroup::Unknown) | Err(_) => (false, None),
+                    };
                     devices.cards.push(Card {
-                        id: target_id("vulkan", &card.id), slot: card.visible_index,
-                        build: Build::Vulkan, free: None,
+                        id, slot: card.visible_index,
+                        build: Build::Vulkan, free, memory_known,
                     });
                 }
             }
@@ -98,7 +138,7 @@ impl Devices {
             self.cuda_error = "identity_unknown";
             return;
         };
-        self.cards.push(Card { id: target_id("cuda", key), slot, build, free });
+        self.cards.push(Card { id: target_id("cuda", key), slot, build, free, memory_known: true });
     }
 
     pub(super) fn build(&self, choice: &str) -> Check<Build> {
@@ -154,6 +194,9 @@ impl Devices {
                     Some("backend_conflict")
                 } else {
                     found = true;
+                    if !card.memory_known {
+                        reason = reason.or(Some("identity_unknown"));
+                    }
                     if reason.is_none() {
                         planned = Some(card.id.clone());
                     }
