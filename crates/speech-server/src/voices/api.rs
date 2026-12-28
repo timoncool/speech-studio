@@ -367,10 +367,23 @@ pub async fn transfer_sample(
     Query(q): Query<std::collections::HashMap<String, String>>,
     req: axum::http::Request<axum::body::Body>,
 ) -> Response {
-    let id = q.get("id").map(String::as_str).unwrap_or("");
-    match voice_transfer::preview_audio(&st.voices_dir, id) {
-        Some(path) => crate::app::serve_file_range(&path, req, None).await,
-        None => refuse(StatusCode::NOT_FOUND, "transfer_gone", t!("voice-transfer-gone")),
+    let Some(id) = q.get("id").cloned() else { return bad(t!("voice-transfer-gone")) };
+    let owner = crate::app::current_actor();
+    let p = paths(&st);
+    match joined(tokio::task::spawn_blocking(move || {
+        let work = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let path = work.path().join("sample.wav");
+        voice_transfer::compare::sample(&p, &owner, &id, &path)?;
+        Ok::<_, String>((work, path))
+    }).await) {
+        Ok(Ok((_work, path))) => {
+            let mut response = crate::app::serve_file_range(&path, req, None).await;
+            response.headers_mut().insert(axum::http::header::CACHE_CONTROL, "no-store".parse().unwrap());
+            response
+        }
+        Ok(Err(e)) if e == t!("voice-transfer-gone") => refuse(StatusCode::NOT_FOUND, "transfer_gone", e),
+        Ok(Err(e)) => bad(e),
+        Err(r) => r,
     }
 }
 
@@ -381,13 +394,15 @@ pub async fn transfer_keep(State(st): State<AppState>, Json(body): Json<Value>) 
     if !name.chars().any(char::is_alphanumeric) {
         return bad(t!("voice-transfer-name"));
     }
-    let dir = st.voices_dir.clone();
+    let p = paths(&st);
+    let owner = crate::app::current_actor();
     match joined(tokio::task::spawn_blocking(move || {
-        let _namespace = lib::namespace_access(&dir)?;
-        let _guard = lib::lock(&dir, &name)?;
-        let _visible = lib::published(&dir, &name)?;
-        voice_transfer::keep(&dir, &id, &name)?;
-        lib::versioned(&dir, &name)
+        let variant = match (body.get("variant_of"), body.get("variant")) {
+            (None, None) => None,
+            (Some(Value::String(parent)), Some(Value::String(label))) => Some((parent.as_str(), label.as_str())),
+            _ => return Err(t!("voice-ref-invalid")),
+        };
+        voice_transfer::compare::keep(&p, &owner, &id, &name, variant)
     }).await) {
         Ok(Ok(voice)) => {
             crate::app::publish(json!({ "changed": "voices" }));

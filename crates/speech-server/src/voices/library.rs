@@ -1790,6 +1790,41 @@ pub(super) fn prepare_import<'a, R: std::io::Read>(
     Ok(PreparedImport { tx, name: name.to_owned(), files: installed })
 }
 
+pub(super) fn save_transfer(
+    dir: &Path, name: &str, card: &VoiceCard, text: &str, audio: &[u8], normalize: bool,
+    source: &super::snapshot::VoiceSnapshot, verify: impl FnOnce() -> Result<(), String>,
+) -> Result<Value, String> {
+    if sanitize(name) != name || !name.chars().any(char::is_alphanumeric) {
+        return Err(t!("voice-transfer-name"));
+    }
+    let tx = Transaction::new(dir, name, "")?;
+    let wav = tx.next.join(format!("{name}.wav"));
+    if normalize {
+        let raw = tx.next.with_file_name("sample.wav");
+        std::fs::write(&raw, audio).map_err(|e| e.to_string())?;
+        normalize_reference(&raw, &wav)?;
+    } else {
+        std::fs::write(&wav, audio).map_err(|e| e.to_string())?;
+    }
+    write_card(&tx.next, name, card)?;
+    write_transcript(&tx.next, name, text)?;
+    let staged = voice_revision(&tx.next, name)?;
+    let parent = source.parent.as_ref().map(|p| p.name.as_str());
+    let _writers = namespace::writers(dir, [name, &source.name].into_iter().chain(parent))?;
+    let _moves = edit_access(dir)?;
+    tx.commit_checked(Change::Import, |from, to| std::fs::rename(from, to), || {
+        check_pending(dir, name)?;
+        namespace::vacant(dir, name)?;
+        check_variant(dir, name, card)?;
+        if !super::snapshot::same_snapshot_in(dir, source)?
+            || voice_revision(wav.parent().ok_or(CHANGED)?, name)? != staged
+        {
+            return Err(CHANGED.into());
+        }
+        verify()
+    })
+}
+
 pub(super) fn normalize_reference(src: &Path, dst: &Path) -> Result<(), String> {
     crate::audio::media::loudnorm(src, dst, -20.0, -2.0, 11.0)
 }
