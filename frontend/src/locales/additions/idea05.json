@@ -100,8 +100,8 @@
       "epubDuration": "Durée audio : {{time}}",
       "epubSync": "Précision du surlignage : {{sync}}",
       "epubSync_word": "mot",
-      "epubSync_phrase": "phrase",
-      "epubSync_mixed": "mixte (mot et phrase)",
+      "epubSync_phrase": "groupe de mots",
+      "epubSync_mixed": "mixte (mot et groupe de mots)",
       "epubPhraseLimit": "Certains blocs sont surlignés par phrase, car la synchronisation mot par mot n’a pas été confirmée par le texte entendu ; le livre reste synchronisé au niveau de la phrase.",
       "epubManifest": "Fichier SHA-256 {{file}}",
       "epubInvalidResult": "Le serveur a renvoyé un résultat EPUB invalide."
