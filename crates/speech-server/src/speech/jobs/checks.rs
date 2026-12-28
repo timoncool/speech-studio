@@ -795,6 +795,7 @@ impl KeyBatch<'_> {
 struct CheckSnapshot<'a> {
     batch: KeyBatch<'a>,
     scope: CheckScope,
+    render_scope: Option<&'a Scope>,
     index: std::sync::Arc<CheckIndex>,
     blocks: Vec<CheckBlock<'a>>,
     by_id: std::collections::HashMap<&'a str, usize>,
@@ -845,7 +846,7 @@ impl<'a> CheckSnapshot<'a> {
             }
             Ok::<_, String>((index.clone(), blocks, by_id))
         })?;
-        Ok(Self { batch, scope, index, blocks, by_id })
+        Ok(Self { batch, scope, render_scope: None, index, blocks, by_id })
     }
 
     fn get(&self, id: &str) -> Option<&CheckBlock<'a>> {
@@ -1570,10 +1571,10 @@ fn run_checks(
                     && (!recognise || b.active.is_none_or(|n| checks.iter().any(|c| c.0 == n)));
                 if !incomplete {
                     let entry = snapshot.get(id).expect("planned check");
-                    match publish_checks(p, pid, b, &entry.key, &group, &checks, guard, expected, rank) {
+                    match publish_checks(p, pid, b, &entry.key, &group, &checks, guard, expected, rank, snapshot.render_scope) {
                         Ok(true) => failed.push(id.clone()),
                         Ok(false) => {}
-                        Err(e) if e == crate::jobs::CANCELLED || errors.is_empty() => return Err(e),
+                        Err(e) if e == crate::jobs::CANCELLED || e == QUEUED_MODEL_CHANGED || errors.is_empty() => return Err(e),
                         Err(e) => {
                             errors.push(e);
                             return Err(errors.join("\n"));
@@ -1603,7 +1604,7 @@ fn save_checks(
     checks: &[(u32, crate::audio::qc::Check)],
     check_cancelled: impl FnOnce() -> Result<(), String>,
 ) -> Result<bool, String> {
-    publish_checks(p, pid, b, current_key, group, checks, check_cancelled, None, true)
+    publish_checks(p, pid, b, current_key, group, checks, check_cancelled, None, true, None)
 }
 
 fn publish_checks(
@@ -1616,6 +1617,7 @@ fn publish_checks(
     check_cancelled: impl FnOnce() -> Result<(), String>,
     series: Option<&mut RenderSeries>,
     allow_rank: bool,
+    render_scope: Option<&Scope>,
 ) -> Result<bool, String> {
     let id = &b.id;
     let rank = |c: &crate::audio::qc::Check| (!c.ok(), c.wer, -c.similarity.unwrap_or(0.0));
@@ -1629,6 +1631,8 @@ fn publish_checks(
             }
         }
     }
+    // Keep the settings reservation until try_edit has saved the new ranking.
+    let mut publication = None;
     crate::speech::storage::try_edit(&p.workspace, pid, |fresh| {
         let changed = || format!("{id}: block changed during check");
         let planned = group.first().and_then(|input| input.index);
@@ -1741,6 +1745,13 @@ fn publish_checks(
             check_cancelled()?;
             return Ok(failed);
         }
+        // ASR verification may itself read settings under the non-reentrant writer lock.
+        check_cancelled()?;
+        if let Some((scope, selection)) = render_scope.and_then(|s| s.selection.as_ref().map(|selection| (s, selection))) {
+            let active = selection.execution_blocks(fresh, scope)?;
+            let required = selection.required_choices(fresh, &active)?;
+            publication = RenderChoice::lock_verified(p, &required)?;
+        }
         let select = allow_rank && auto_select(block) && same_selection(block, b);
         let block = &mut fresh.chapters[position.chapter].blocks[position.row];
         for (n, c) in checks {
@@ -1751,7 +1762,7 @@ fn publish_checks(
         if select {
             block.active = Some(best.0);
         }
-        check_cancelled()?;
+        crate::jobs::check_cancelled()?;
         if let Some(expected) = series {
             if !select {
                 return Ok(false);
@@ -2270,7 +2281,7 @@ mod checks {
                 .map_err(CheckFailure::message)?;
             input.settings = Some(&project.settings);
             publish_checks(&p, "test", b, &key, &[input], &result,
-                || if cancel { Err(crate::jobs::CANCELLED.into()) } else { Ok(()) }, None, false)
+                || if cancel { Err(crate::jobs::CANCELLED.into()) } else { Ok(()) }, None, false, None)
         };
         let source = CheckSource::capture(take_audio(&file).unwrap()).unwrap();
         for change in ["active", "pin", "review", "strictness", "cut", "deleted", "cancel", "missing", "replaced"] {

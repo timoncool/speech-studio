@@ -262,6 +262,18 @@ pub struct Done {
     pub submitted: bool,
 }
 
+#[cfg(test)]
+impl Run<'_> {
+    pub(crate) fn expect_no_submission(&self, provider: Provider) -> String {
+        let form: ModelForm = serde_json::from_value(json!({
+            "provider":"fal", "id":"model", "fields":[], "delivery":"async",
+            "price":{"rates":[{"amount":0.25,"unit":"output"}]}
+        })).unwrap();
+        run_with(provider, "model", &form, &Map::new(), self,
+            || panic!("obsolete paid request"), |_| panic!("unexpected poll")).err().expect("rejected")
+    }
+}
+
 fn run(cloud: &Cloud, provider: Provider, id: &str, form: &ModelForm, values: &Map<String, Value>, r: &Run) -> Result<Done, String> {
     let (key, _) = credentials::provider_key(provider).ok_or_else(|| t!("cloud-no-key", provider = provider.as_str()))?;
     run_with(
@@ -318,6 +330,9 @@ fn run_with(
         Some(h) => (h, false),
         None => {
             check_limit(r.repo_root, r.models_root, estimate)?;
+            if r.task == Task::Speech {
+                crate::speech::SpeechPaths::check_dispatch()?;
+            }
             let result = submit().map_err(|e| t!("cloud-failed", provider = provider.as_str(), error = e.to_string()))?;
             match result {
                 Submitted::Done { outputs, cost } => return Ok(finish(outputs, cost, true)),
@@ -364,6 +379,7 @@ pub fn speak(r: &Run, provider: &str, id: &str, values: &Map<String, Value>, tex
     let src = dir.path().join("out.bin");
     let wav = dir.path().join("out.wav");
     std::fs::write(&src, &bytes).map_err(|e| e.to_string())?;
+    crate::speech::SpeechPaths::check_dispatch()?;
     crate::audio::media::extract_audio(&src, &wav, 24_000, 1)?;
     let (samples, _) = crate::audio::wavio::read_mono_f32(&wav)?;
     Ok((samples, done))

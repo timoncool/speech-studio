@@ -14,9 +14,9 @@ mod tests;
 pub(super) async fn enqueue(paths: &SpeechPaths, queue: &jobs::JobQueue, pid: String, body: Value) -> Response {
     let project = match crate::speech::load(&paths.workspace, &pid) {
         Ok(project) => project,
-        Err(e) => return refuse(StatusCode::NOT_FOUND, "no_project", e),
+        Err(e) => return refuse(StatusCode::NOT_FOUND, "no_project", speech_jobs::checked_diagnostic(paths, "", e)),
     };
-    let scope = Scope {
+    let mut scope = Scope {
         ids: body
             .get("ids")
             .and_then(Value::as_array)
@@ -24,12 +24,16 @@ pub(super) async fn enqueue(paths: &SpeechPaths, queue: &jobs::JobQueue, pid: St
         from: body.get("from").and_then(Value::as_str).map(str::to_string),
         force: body.get("force").and_then(Value::as_bool).unwrap_or(false),
         seed: body.get("seed").and_then(Value::as_u64),
+        ..Default::default()
     };
     // blocks with no voice are told before voicing starts, so the window takes the person to choosing one
     let wanted = speech_jobs::wanted(&project, &scope);
-    let targets = match speech_jobs::preflight(paths, &project, &wanted, &scope) {
-        Ok(targets) => targets,
-        Err((code, e)) => return refuse(StatusCode::CONFLICT, code, e),
+    let targets = match speech_jobs::checked_order(paths, &project, &wanted, &scope) {
+        Ok((selection, targets)) => {
+            scope.selection = Some(selection);
+            targets
+        }
+        Err((code, e)) => return refuse(StatusCode::CONFLICT, code, speech_jobs::checked_diagnostic(paths, "", e)),
     };
     let aloud = body.get("aloud").and_then(Value::as_bool).unwrap_or(false);
     for _ in 0..40 {
@@ -43,7 +47,7 @@ pub(super) async fn enqueue(paths: &SpeechPaths, queue: &jobs::JobQueue, pid: St
         let submitted = targets.clone();
         let playing = match aloud.then(|| crate::speech::live::aloud(&pid)).transpose() {
             Ok(playing) => playing,
-            Err(e) => return refuse(StatusCode::CONFLICT, "no_window", e),
+            Err(e) => return refuse(StatusCode::CONFLICT, "no_window", speech_jobs::checked_diagnostic(paths, "", e)),
         };
         let job: jobs::JobFn = Box::new(move |progress: jobs::ProgressFn| {
             let _playing = playing;

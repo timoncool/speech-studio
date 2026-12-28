@@ -40,6 +40,7 @@ fn request_options(voice: &str, steps: u32, speed: f64, seed: u64) -> Map<String
 impl Model {
     /// On the build of the voicing device chosen in the settings (`tts_backend`; «auto» — see `acpp::build_for`).
     pub fn load(repo_root: &Path, models_root: &Path) -> Result<Model, String> {
+        let _selection = crate::speech::SpeechPaths::queued_backend(models_root)?;
         let (connection, rate) = acpp::SpeechServer::load(repo_root, models_root, acpp::SUPERTONIC)?;
         Ok(Model { connection, rate, cancel: AtomicBool::new(false) })
     }

@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::speech::SpeechPaths;
 use serde_json::{json, Value};
 
 const SR: u32 = 24_000;
@@ -41,6 +42,23 @@ pub struct Want {
     pub text: String,
     pub style: String,
     pub n: u32,
+}
+
+#[cfg(test)]
+impl Want {
+    pub(crate) fn cache_in_worker(dir: &Path, before_write: impl FnOnce() + Send) -> Result<(), String> {
+        let bind = SpeechPaths::dispatch_worker();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let _binding = bind();
+                let response = json!({"candidates":[{"content":{"parts":[{"inlineData":{
+                    "mimeType":"audio/L16", "data":"AAAA".repeat(80)
+                }}]}}]});
+                before_write();
+                keep(dir, "test", &response).map(drop)
+            }).join().unwrap()
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +145,7 @@ fn samples_of(mime: &str, bytes: &[u8]) -> Result<Vec<f32>, String> {
     let dir = tempfile::Builder::new().prefix("google-").tempdir().map_err(|e| e.to_string())?;
     let (src, wav) = (dir.path().join("in.bin"), dir.path().join("out.wav"));
     std::fs::write(&src, bytes).map_err(|e| e.to_string())?;
+    SpeechPaths::check_dispatch()?;
     crate::audio::media::extract_audio(&src, &wav, SR, 1)?;
     crate::audio::wavio::read_mono_f32(&wav).map(|(s, _)| s)
 }
@@ -152,6 +171,7 @@ fn spend(repo_root: &Path, pid: &str, s: &Setup, usage: &Value, batch: bool) -> 
 fn keep(project_dir: &Path, key: &str, response: &Value) -> Result<Vec<f32>, String> {
     let (mime, bytes) = crate::integrations::google_tts::audio(response)?;
     let samples = samples_of(&mime, &bytes)?;
+    let _publication = SpeechPaths::queued_guard()?;
     let path = cache(project_dir, key);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -198,6 +218,7 @@ fn retried<T>(what: &str, progress: &dyn Fn(Value), mut f: impl FnMut() -> Resul
     let mut attempt = 0;
     loop {
         attempt += 1;
+        SpeechPaths::check_dispatch()?;
         match f() {
             Ok(v) => return Ok(v),
             Err(e) if attempt < READ_ATTEMPTS => {
@@ -243,6 +264,7 @@ fn direct(c: &crate::integrations::google_tts::Client, s: &Setup, text: &str, st
     let mut attempt = 0;
     loop {
         attempt += 1;
+        SpeechPaths::check_dispatch()?;
         match c.generate(&s.model, &request) {
             Ok(r) => return Ok(r),
             Err(e) if attempt < DIRECT_ATTEMPTS && !account_refused(&e) && (e.contains(" 429 ") || e.contains(" 500 ") || e.contains(" 502 ") || e.contains(" 503 ") || e.contains(" 504 ")) => {
@@ -388,8 +410,10 @@ fn direct_run_requests(
     std::thread::scope(|scope| {
         for _ in 0..threads {
             let (next, done, failed, cost, ctl, tell, refused, request, on_take) = (&next, &done, &failed, &cost, ctl.clone(), tell.clone(), &refused, request, on_take);
+            let bind = SpeechPaths::dispatch_worker();
             scope.spawn(move || {
                 let _entered = ctl.map(crate::jobs::enter);
+                let _binding = bind();
                 loop {
                     if cancelled() {
                         break;
@@ -399,24 +423,27 @@ fn direct_run_requests(
                     let stopped = refused.lock().unwrap_or_else(|p| p.into_inner()).clone();
                     let got = match stopped {
                         Some(reason) => Err(reason),
-                        None => request(w).and_then(|r| {
-                            keep_observed(project_dir, key, Some((**w).clone()), &r, TakeOrigin::Direct, on_take)?;
-                            Ok(r)
-                        }),
-                    };
-                    match got {
-                        Ok(r) => {
+                        None => SpeechPaths::check_dispatch().and_then(|()| request(w)).and_then(|r| {
+                            let kept = keep_observed(project_dir, key, Some((**w).clone()), &r, TakeOrigin::Direct, on_take);
+                            // A stopped order can discard a paid response, unlike a malformed reply.
+                            if kept.is_err() && SpeechPaths::check_dispatch().is_ok() {
+                                return kept;
+                            }
                             if let Some(usd) = spend(repo_root, pid, s, &r["usageMetadata"], false) {
                                 let mut sum = cost.lock().unwrap_or_else(|p| p.into_inner());
                                 *sum = Some(sum.unwrap_or(0.0) + usd);
                             }
+                            kept
+                        }),
+                    };
+                    if let Err(e) = got {
+                        if SpeechPaths::check_dispatch().is_err() {
+                            break;
                         }
-                        Err(e) => {
-                            if account_refused(&e) {
-                                refused.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(|| e.clone());
-                            }
-                            failed.lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone(), e);
+                        if account_refused(&e) {
+                            refused.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(|| e.clone());
                         }
+                        failed.lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone(), e);
                     }
                     let _ = tell.send(done.fetch_add(1, Ordering::SeqCst) + 1);
                 }
@@ -430,6 +457,7 @@ fn direct_run_requests(
     if cancelled() {
         return Err(crate::jobs::CANCELLED.to_string());
     }
+    SpeechPaths::check_dispatch()?;
     Ok((failed.into_inner().unwrap_or_default(), cost.into_inner().unwrap_or_default(), None))
 }
 
@@ -529,6 +557,7 @@ fn batch_run_with(
         crate::app::spending::check_limit(repo_root, models_root, None)?;
         if journal["input_file"].is_null() {
             progress(json!({ "type": "progress", "stage": "speech_synth", "msg": t!("google-batch-sending", n = rows.len() as i64) }));
+            SpeechPaths::check_dispatch()?;
             journal["input_file"] = c.upload_requests(&Value::Array(rows))?.into();
             save(&path, &journal)?;
         }
@@ -538,6 +567,11 @@ fn batch_run_with(
         journal["submitted"] = true.into();
         journal["submitted_at"] = chrono::Utc::now().timestamp().into();
         save(&path, &journal)?;
+        if let Err(error) = SpeechPaths::check_dispatch() {
+            // No request left this process. Do not make the next job search for a lost batch.
+            std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            return Err(error);
+        }
         match c.batch_create(&s.model, &display, journal["input_file"].as_str().unwrap_or_default())? {
             crate::integrations::google_tts::Created::Name(name) => {
                 journal["name"] = name.into();
@@ -591,6 +625,7 @@ fn batch_run_with(
     let mut failed: HashMap<String, String> = HashMap::new();
     let mut cost: Option<f64> = None;
     let mut seen: Vec<String> = Vec::new();
+    let mut usage = Vec::new();
     for row in &rows {
         let Some(key) = row.pointer("/metadata/key").and_then(Value::as_str) else { continue };
         seen.push(key.to_string());
@@ -601,14 +636,17 @@ fn batch_run_with(
             None
         };
         match keep_observed(project_dir, key, want, &response, origin, on_take) {
-            Ok(()) => {
-                if let Some(usd) = spend(repo_root, pid, s, &response["usageMetadata"], true) {
-                    cost = Some(cost.unwrap_or(0.0) + usd);
-                }
-            }
+            Ok(()) => usage.push(response["usageMetadata"].clone()),
             Err(e) => {
+                SpeechPaths::check_dispatch()?;
                 failed.insert(key.to_string(), row.get("error").filter(|e| !e.is_null()).map(Value::to_string).unwrap_or(e));
             }
+        }
+    }
+    // A stopped download resumes from the same journal; account for the rows only once.
+    for metadata in usage {
+        if let Some(usd) = spend(repo_root, pid, s, &metadata, true) {
+            cost = Some(cost.unwrap_or(0.0) + usd);
         }
     }
     for key in wanted.iter().filter(|k| !seen.contains(k)) {

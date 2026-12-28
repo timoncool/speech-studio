@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use super::{library, ref_pick};
+use crate::speech::SpeechPaths;
 
 /// Реф голоса под лимит движка: короткий — как есть (WAV); длинный — лучший кусок по словам распознавания с его
 /// текстом (у голоса с `rotate` — кусок по очереди для дубля `take`), а без таймингов — первые `limit` секунд без
@@ -31,10 +32,11 @@ pub(crate) fn prepare_reference(voices: &Path, name: &str, limit: f64, take: u32
     let (start, end, text) = if duration <= limit + 0.5 {
         (0.0, duration, lib.transcript.clone())
     } else if let Some(words) = words {
-        let tmp = cache.join(format!("{tag}-16k.wav"));
+        SpeechPaths::check_dispatch()?;
+        let tmp = tempfile::Builder::new().suffix(".wav").tempfile_in(&cache)
+            .map_err(|e| e.to_string())?.into_temp_path();
         crate::audio::media::to_16k_mono(&audio, &tmp)?;
         let (samples, sr) = crate::audio::wavio::read_mono_f32(&tmp)?;
-        let _ = std::fs::remove_file(&tmp);
         let pieces = ref_pick::candidates(
             &words,
             &samples,
@@ -50,8 +52,9 @@ pub(crate) fn prepare_reference(voices: &Path, name: &str, limit: f64, take: u32
     } else {
         (0.0, limit, None)
     };
-    crate::audio::media::trim_ref(&audio, &wav, start, end)?;
-    std::fs::write(&txt, text.as_deref().unwrap_or("")).map_err(|e| format!("{}: {e}", txt.display()))?;
+    SpeechPaths::cache_reference(&wav, |staged| crate::audio::media::trim_ref(&audio, staged, start, end), || {
+        std::fs::write(&txt, text.as_deref().unwrap_or("")).map_err(|e| format!("{}: {e}", txt.display()))
+    })?;
     Ok((wav, text.filter(|t| !t.trim().is_empty())))
 }
 

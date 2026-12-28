@@ -6,10 +6,17 @@ pub(super) fn synth(
     if let Ok(mut q) = QUEUE.lock() {
         q.insert(pid.to_string(), Some(Vec::new()));
     }
+    let mut conflict = false;
+    let mut errors = Vec::new();
     let mut total = json!({ "done": 0, "failed": [], "skipped": 0, "qc_failed": [] });
     let result = loop {
-        match synth_scope_with_targets(p, pid, &scope, &targets, progress) {
+        scope.submitted = targets;
+        let result = synth_scope(p, pid, &scope, progress).map_err(|error| scope.diagnostic(p, error));
+        match result {
             Ok(v) => {
+                if v["done"] == 0 && v["failed"].as_array().is_some_and(|failures| !failures.is_empty()) {
+                    errors.push(t!("speech-synth-all-failed", error = v["failed"][0]["error"].as_str().unwrap_or("").to_string()));
+                }
                 total["done"] = json!(total["done"].as_u64().unwrap_or(0) + v["done"].as_u64().unwrap_or(0));
                 total["skipped"] = json!(total["skipped"].as_u64().unwrap_or(0) + v["skipped"].as_u64().unwrap_or(0));
                 for k in ["failed", "qc_failed"] {
@@ -18,7 +25,18 @@ pub(super) fn synth(
                     }
                 }
             }
-            Err(e) => break Err(e),
+            Err(e) if e == QUEUED_MODEL_CHANGED => conflict = true,
+            Err(e) if e.starts_with(QUEUED_UNAVAILABLE) => errors.push(e[QUEUED_UNAVAILABLE.len()..].to_string()),
+            Err(e) if e == crate::jobs::CANCELLED => break Err(e),
+            // Independently checked orders share a job ID, not their preparation or QC failures.
+            Err(e) if scope.selection.is_some() && !e.starts_with(crate::jobs::ENGINE_STUCK) => errors.push(e),
+            Err(e) => {
+                errors.insert(0, e);
+                if conflict {
+                    errors.push(t!("render-model-changed"));
+                }
+                break Err(errors.join("\n"));
+            }
         }
         let next = QUEUE.lock().ok().and_then(|mut q| {
             let slot = q.get_mut(pid)?;
@@ -31,8 +49,21 @@ pub(super) fn synth(
             }
         });
         match next {
-            Some(item) => (scope, targets) = (item.scope, item.targets),
-            None => break Ok(total.clone()),
+            Some(item) => {
+                #[cfg(test)]
+                if let Some(change) = queued_selection_tests::BEFORE_NEXT.take() {
+                    change();
+                }
+                (scope, targets) = (item.scope, item.targets);
+            }
+            None if !errors.is_empty() => {
+                if conflict {
+                    errors.push(t!("render-model-changed"));
+                }
+                break Err(errors.join("\n"));
+            }
+            None if conflict => break Err(t!("render-model-changed")),
+            None => break Ok(total),
         }
     };
     if let Ok(mut q) = QUEUE.lock() {
@@ -52,6 +83,7 @@ pub(crate) fn wanted(project: &SpeechProject, scope: &Scope) -> Vec<String> {
     };
     let selected = scope.ids.as_ref().map(|ids| ids.iter().collect::<std::collections::HashSet<_>>());
     project.blocks().skip(start)
+        .filter(|b| scope.execution_text.as_ref().is_none_or(|plan| plan.contains_key(&b.id)))
         .filter(|b| selected.as_ref().is_none_or(|ids| ids.contains(&b.id)))
         .map(|b| b.id.clone())
         .collect()
@@ -120,21 +152,48 @@ fn auto_select(b: &Block) -> bool {
 }
 
 fn keep_approval(project: &SpeechProject, b: &Block, scope: &Scope) -> bool {
-    sp::active_approved(b) && (crate::engines::is_cloud(project.engine_of(b))
-        || !scope.force || !scope.ids.as_ref().is_some_and(|ids| ids.contains(&b.id)))
+    scope.protects_approval(b, project.engine_of(b))
 }
 
 fn synthesis_candidates<'a>(p: &SpeechPaths, project: &'a SpeechProject, ids: &[String], scope: &Scope) -> Result<Vec<(usize, &'a Block)>, String> {
-    let mut blocks = speech_selection(p, project, ids)?.render;
     let wanted = wanted(project, scope).into_iter().collect::<std::collections::HashSet<_>>();
+    // A replacement engine can make an addressed block silent or approval-protected.
+    if let Some(selection) = &scope.selection {
+        for b in project.blocks().filter(|b| wanted.contains(&b.id)) {
+            if selection.blocks.contains_key(&b.id) {
+                selection.check_engine(project, b, scope)?;
+            }
+        }
+    }
+    let mut blocks = speech_selection(p, project, ids).or_else(|error| {
+        if let Some(queued) = &scope.selection {
+            crate::jobs::check_cancelled()?;
+            let mut active = queued.execution_blocks(project, scope)?;
+            active.retain(|(_, b)| queued.blocks.contains_key(&b.id));
+            queued.verify(p, project, &active)?;
+        }
+        Err(error)
+    })?.render;
     blocks.retain(|(_, b)| wanted.contains(&b.id) && !keep_approval(project, b, scope));
     if blocks.iter().any(|(_, b)| crate::engines::is_cloud(project.engine_of(b))) {
+        // New cloud paragraphs need a voice for projection, but only spoken
+        // paragraphs require a captured provider.
+        let local: Vec<_> = blocks.iter().copied().filter(|(_, b)| !crate::engines::is_cloud(project.engine_of(b))).collect();
+        if let Some(selection) = &scope.selection {
+            selection.verify(p, project, &local)?;
+        }
         let compiled = crate::text::pron_dict::compiled_with_global(&p.repo_root, &project.dictionary)?;
         let mut voices = BTreeMap::new();
         for &(_, b) in &blocks {
             let id = project.engine_of(b);
             if crate::engines::is_cloud(id) && !voices.contains_key(id) {
-                voices.insert(id, effective_voice(p, project, b)?);
+                let voice = effective_voice(p, project, b).or_else(|error| {
+                    if let Some(selection) = &scope.selection {
+                        selection.verify(p, project, &local)?;
+                    }
+                    Err(error)
+                })?;
+                voices.insert(id, voice);
             }
         }
         blocks.retain(|(_, b)| {
@@ -144,6 +203,11 @@ fn synthesis_candidates<'a>(p: &SpeechPaths, project: &'a SpeechProject, ids: &[
             let draft = crate::text::prep::prepare_compiled(&b.text, &opts.rules(), &compiled);
             !sp::says_nothing(&stx::projected_speech(&draft.prepared.text, &draft.lang, id, false))
         });
+    }
+    if let Some(selection) = &scope.selection {
+        if blocks.iter().any(|(_, b)| crate::engines::is_cloud(project.engine_of(b))) {
+            selection.verify(p, project, &blocks)?;
+        }
     }
     Ok(blocks)
 }
@@ -157,21 +221,64 @@ fn needs_synthesis(project: &SpeechProject, b: &Block, key: &str, scope: &Scope)
 }
 
 fn planned_blocks<'a>(p: &SpeechPaths, project: &'a SpeechProject, ids: &[String], scope: &Scope) -> Result<Vec<(usize, &'a Block)>, String> {
-    let blocks = synthesis_candidates(p, project, ids, scope)?;
-    retain_needed(p, project, blocks, scope, None)
+    let candidates = synthesis_candidates(p, project, ids, scope)?;
+    plan_candidates(p, project, &candidates, scope)
+}
+
+#[cfg(test)]
+fn scope_keys(
+    p: &SpeechPaths, project: &SpeechProject, blocks: &[(usize, &Block)], scope: &Scope,
+) -> Result<BTreeMap<String, String>, String> {
+    scope_keys_with_readiness(p, project, blocks, scope, None, KeyIdentity::into_render, None)
+}
+
+fn scope_keys_with_readiness(
+    p: &SpeechPaths, project: &SpeechProject, blocks: &[(usize, &Block)], scope: &Scope,
+    readiness_tag: Option<&str>, select: fn(KeyIdentity) -> String,
+    higgs: Option<&tts_host::RenderSnapshot>,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut batch = KeyBatch::prepared(p, project, higgs)?;
+    if let Some(tag) = readiness_tag {
+        batch.engines.insert("higgs".into(), tag.into());
+    }
+    blocks.iter().map(|&(_, b)| {
+        let identity = match &scope.selection {
+            Some(_) if readiness_tag.is_some() && project.engine_of(b) == "higgs" => batch.identity(b, None),
+            Some(selection) => selection.identity(&mut batch, b)?,
+            None => batch.identity(b, None),
+        };
+        Ok((b.id.clone(), select(identity)))
+    }).collect()
+}
+
+fn plan_candidates<'a>(
+    p: &SpeechPaths, project: &'a SpeechProject, candidates: &[(usize, &'a Block)], scope: &Scope,
+) -> Result<Vec<(usize, &'a Block)>, String> {
+    retain_needed(p, project, candidates.to_vec(), scope, None)
 }
 
 fn retain_needed<'a>(
     p: &SpeechPaths, project: &'a SpeechProject, mut blocks: Vec<(usize, &'a Block)>,
     scope: &Scope, higgs: Option<&tts_host::RenderSnapshot>,
 ) -> Result<Vec<(usize, &'a Block)>, String> {
+    if let Some(selection) = &scope.selection {
+        selection.verify(p, project, &blocks)?;
+    }
+    let readiness_tag = scope.selection.as_ref().and_then(|selection| selection.higgs_readiness_tag(p));
+    let defer_key = |b: &Block| project.settings.continuation
+        && project.engine_of(b) != VOXCPM && !crate::engines::is_cloud(project.engine_of(b))
+        && !(scope.selection.is_some() && crate::engines::qwen_tts::is_engine(project.engine_of(b)))
+        && !(readiness_tag.is_some() && project.engine_of(b) == "higgs");
     // A preceding take can change the continuation key before this block's turn.
-    let follows_previous = |b: &Block| project.settings.continuation
-        && project.engine_of(b) != VOXCPM && !crate::engines::is_cloud(project.engine_of(b));
-    if !scope.force && blocks.iter().any(|(_, b)| b.active.is_some() && !follows_previous(b)) {
-        let mut batch = KeyBatch::prepared(p, project, higgs)?;
-        blocks.retain(|(_, b)| follows_previous(b)
-            || needs_synthesis(project, b, &batch.key(b, None), scope));
+    if !scope.force && blocks.iter().any(|(_, b)| b.active.is_some() && !defer_key(b)) {
+        let keys = scope_keys_with_readiness(p, project, &blocks, scope, readiness_tag, KeyIdentity::into_selected, higgs)?;
+        blocks.retain(|(_, b)| defer_key(b) || needs_synthesis(project, b, &keys[&b.id], scope));
+    }
+    if let Some(selection) = &scope.selection {
+        selection.verify(p, project, &blocks)?;
+        if !selection.custom_sources_available(project, &blocks) {
+            return Err(custom_higgs_missing());
+        }
     }
     Ok(blocks)
 }
@@ -220,20 +327,64 @@ impl Drop for ScopedSeed {
     }
 }
 
+#[cfg(test)]
 pub(super) fn preflight(
     p: &SpeechPaths, project: &SpeechProject, ids: &[String], scope: &Scope,
 ) -> Result<SynthesisTargets, (&'static str, String)> {
+    checked_order(p, project, ids, scope).map(|(_, targets)| targets)
+}
+
+pub(super) fn checked_order(
+    p: &SpeechPaths, project: &SpeechProject, ids: &[String], scope: &Scope,
+) -> Result<(std::sync::Arc<QueuedSelection>, SynthesisTargets), (&'static str, String)> {
     let _seed = ScopedSeed::enter(scope);
-    let blocks = planned_blocks(p, project, ids, scope).map_err(|e| ("dictionary_error", e))?;
+    let candidates = synthesis_candidates(p, project, ids, scope).map_err(|e| ("dictionary_error", e))?;
+    let selection = QueuedSelection::capture_scope(p, project, &candidates, ids).map_err(|error| {
+        if let Some(why) = unknown_voices(project, &candidates, &crate::voices::list(&p.voices_dir).0) {
+            ("no_voice", why)
+        } else {
+            ("model_missing", present_selection_error(error))
+        }
+    })?;
+    let selection = std::sync::Arc::new(selection);
+    let checked = Scope { selection: Some(selection.clone()), ..scope.clone() };
+    let blocks = plan_candidates(p, project, &candidates, &checked).map_err(|e| {
+        if e == QUEUED_MODEL_CHANGED || e.starts_with(QUEUED_UNAVAILABLE) {
+            ("model_missing", present_selection_error(e))
+        } else {
+            ("dictionary_error", e)
+        }
+    })?;
     validate_order(p, project, &blocks, project.settings.qc.takes).map_err(|e| ("invalid_order", e))?;
-    if let Some(error) = missing_voice(p, project, &blocks)
+    let readiness = missing_voice(p, project, &blocks)
         .or_else(|| unknown_voices(project, &blocks, &crate::voices::list(&p.voices_dir).0))
         .map(|e| ("no_voice", e))
-        .or_else(|| other_engines_not_ready(p, project, &blocks))
-    {
-        return Err(error);
+        .or_else(|| engines_not_ready(p, project, &blocks, Some(&selection)));
+    let targets = match readiness {
+        Some(error) => Err(error),
+        None => {
+            // A ready Qwen continuation can become stale after the preceding take.
+            if project.settings.continuation {
+                let planned: std::collections::HashSet<_> = blocks.iter().map(|(_, b)| &b.id).collect();
+                let submitted: Vec<_> = candidates.iter().copied()
+                    .filter(|(_, b)| planned.contains(&b.id) || checked.can_defer(project, b)).collect();
+                synthesis_targets(p, project, &submitted)
+            } else {
+                synthesis_targets(p, project, &blocks)
+            }
+        }
+    };
+    #[cfg(test)]
+    if let Some(change) = queued_selection_tests::AFTER_READINESS.take() {
+        change();
     }
-    synthesis_targets(p, project, &blocks)
+    selection.verify(p, project, &candidates).map_err(|e| ("model_missing", present_selection_error(e)))?;
+    let targets = targets?;
+    // Only modes covered by a repair plan may be missing at submission.
+    let installed: Vec<_> = blocks.iter().copied()
+        .filter(|(_, b)| submitted_mode(&targets, &b.id).is_none()).collect();
+    selection.ready(p, project, &installed).map_err(|e| ("model_missing", present_selection_error(e)))?;
+    Ok((selection, targets))
 }
 
 /// Why the `wanted` blocks cannot be voiced for want of a voice: those whose engine speaks only a library voice and
@@ -282,7 +433,7 @@ fn missing_voice(p: &SpeechPaths, project: &SpeechProject, blocks: &[(usize, &Bl
 /// all can.
 pub(crate) fn not_ready(p: &SpeechPaths, project: &SpeechProject, wanted: &[String]) -> Option<(&'static str, String)> {
     match speech_selection(p, project, wanted) {
-        Ok(selection) => other_engines_not_ready(p, project, &selection.render).or_else(|| {
+        Ok(selection) => engines_not_ready(p, project, &selection.render, None).or_else(|| {
             let keys = mode_keys(p, project, &selection.render);
             crate::app::check_requirements(&p.repo_root, &p.models_root, &keys, crate::app::Readiness::Ready).err()
         }),
@@ -411,7 +562,9 @@ fn prepare_modes(
     Ok(Vec::new())
 }
 
-fn other_engines_not_ready(p: &SpeechPaths, project: &SpeechProject, blocks: &[(usize, &Block)]) -> Option<(&'static str, String)> {
+fn engines_not_ready(
+    p: &SpeechPaths, project: &SpeechProject, blocks: &[(usize, &Block)], selection: Option<&QueuedSelection>,
+) -> Option<(&'static str, String)> {
     if blocks.is_empty() {
         return None;
     }
@@ -440,11 +593,21 @@ fn other_engines_not_ready(p: &SpeechPaths, project: &SpeechProject, blocks: &[(
             _ => {}
         }
         if let Some(why) = window.iter().find(|e| e.id == id).and_then(|e| e.unavailable.clone()) {
-            return Some(("model_missing", why));
+            if id == "higgs" {
+                return Some(("model_missing", t!("render-higgs-model-missing", path = "Higgs GGUF")));
+            }
+            return Some(("model_missing", checked_diagnostic(p, id, why)));
         }
-        if id == VOXCPM {
-            if let Err(error) = voxcpm_source(&p.models_root) {
-                return Some(("model_missing", error));
+        // Repeated cloud dispatch checks must not hash the entire local GGUF.
+        if id == VOXCPM && selection.is_none_or(|s| s.vox_source.get().is_none()) {
+            let source = match voxcpm_source(&p.models_root) {
+                Ok(source) => source,
+                Err(error) => return Some(("model_missing", checked_diagnostic(p, id, error))),
+            };
+            if let Some(selection) = selection {
+                if let Err(error) = selection.check_vox(&source) {
+                    return Some(("model_missing", error));
+                }
             }
         }
         if ["higgs", crate::engines::audio8::ENGINE, VOXCPM].contains(&id) {
@@ -469,60 +632,136 @@ fn render_prepared<T>(
     crate::engines::with_prepared(&p.repo_root, &p.models_root, plan, render)
 }
 
-#[cfg(test)]
-fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Value)) -> Result<Value, String> {
-    synth_scope_with_targets(p, pid, scope, &[], progress)
+fn required_components(
+    p: &SpeechPaths, project: &SpeechProject, blocks: &[(usize, &Block)], scope: &Scope,
+) -> Result<std::collections::BTreeSet<&'static str>, String> {
+    use crate::engines::{acpp, audio8, qwen_tts, supertonic};
+    let mut components = std::collections::BTreeSet::new();
+    let mut devices = std::collections::HashSet::new();
+    for &(_, b) in blocks {
+        if project.engine_of(b) != VOXCPM && sp::stress_applies(project, b, &b.text) {
+            components.extend([crate::engines::stress::COMPONENT, "onnxruntime"]);
+        }
+        let id = project.engine_of(b);
+        if !RenderChoice::uses_settings(id) || submitted_mode(&scope.submitted, &b.id).is_some() {
+            continue;
+        }
+        let (base, backend) = match &scope.selection {
+            Some(selection) => {
+                let choice = selection.choice(project, b)?;
+                (choice.base_talker, choice.backend.ok_or_else(|| QUEUED_MODEL_CHANGED.to_string())?)
+            }
+            None => (RenderChoice::base_talker(project, b), crate::engines::models::server_choice(&p.models_root, "tts_backend")),
+        };
+        if !devices.insert((id, base, backend)) {
+            continue;
+        }
+        let installed = match id {
+            "higgs" => acpp::higgs_gguf(&p.models_root).is_file(),
+            supertonic::ENGINE => supertonic::installed(&p.models_root),
+            audio8::ENGINE => audio8::installed(&p.models_root),
+            VOXCPM => true,
+            _ => qwen_tts::dir(&p.models_root).join(qwen_tts::CODEC).is_file(),
+        };
+        if !installed {
+            continue;
+        }
+        let build = acpp::build_for(backend)?;
+        if qwen_tts::is_engine(id) && !base {
+            components.insert("qwen3-tts-engine");
+            components.extend(qwen_tts::module_component(build));
+        } else {
+            components.insert(acpp::component(build));
+        }
+        components.extend(acpp::runtime_component(build));
+    }
+    Ok(components)
 }
 
-fn synth_scope_with_targets(
-    p: &SpeechPaths, pid: &str, scope: &Scope, targets: &[crate::app::SynthesisPlan],
-    progress: &dyn Fn(Value),
-) -> Result<Value, String> {
-    let _seed = ScopedSeed::enter(scope);
-    crate::jobs::check_cancelled()?;
-    let project = crate::speech::load(&p.workspace, pid)?;
-    let qc = project.settings.qc.clone();
-    let wanted = wanted(&project, scope);
-    let candidates = synthesis_candidates(p, &project, &wanted, scope)?;
-    let higgs_plan = candidates.iter().find_map(|(_, b)| plan_higgs(p, &project, b));
-    let selected = higgs_plan.as_ref().and_then(|plan| plan.as_ref().ok());
-    let blocks = retain_needed(p, &project, candidates, scope, selected)?;
-    let mut skipped = wanted.len() - blocks.len();
-    if blocks.is_empty() {
-        crate::jobs::check_cancelled()?;
-        return Ok(json!({ "done": 0, "failed": [], "skipped": skipped, "qc_failed": [] }));
-    }
-    let mut used: Vec<&str> = Vec::new();
-    for &(_, b) in &blocks {
-        if !used.contains(&project.engine_of(b)) {
-            used.push(project.engine_of(b));
+impl Scope {
+    fn ensure_missing(
+        &self, p: &SpeechPaths, required: &std::collections::BTreeSet<&'static str>, progress: &dyn Fn(Value),
+    ) -> Result<bool, String> {
+        let missing: Vec<_> = required.difference(&self.prepared_components).copied()
+            .filter(|id| self.late_stress.get().is_none()
+                || ![crate::engines::stress::COMPONENT, "onnxruntime"].contains(id))
+            .collect();
+        if missing.is_empty() {
+            return Ok(false);
         }
+        let stress = missing.contains(&crate::engines::stress::COMPONENT);
+        let install = || crate::app::ensure_components(&p.repo_root, &missing, progress);
+        #[cfg(test)]
+        let install = || match queued_selection_tests::INSTALL.take() {
+            Some(mock) => mock(&missing),
+            None => install(),
+        };
+        install()?;
+        if stress {
+            self.late_stress.get_or_init(|| ());
+        }
+        Ok(true)
     }
-    validate_order(p, &project, &blocks, qc.takes)?;
+}
+
+struct PreparedScope {
+    ids: std::collections::HashSet<String>,
+    components: std::collections::BTreeSet<&'static str>,
+    modes: Vec<crate::app::SynthesisPlan>,
+    bindings: BTreeMap<String, String>,
+}
+
+fn prepare_scope(
+    p: &SpeechPaths, pid: &str, project: &SpeechProject, blocks: &[(usize, &Block)], used: &[&str],
+    scope: &Scope, progress: &dyn Fn(Value),
+) -> Result<PreparedScope, String> {
+    if let Some(selection) = &scope.selection {
+        selection.verify(p, project, blocks)?;
+    }
+    validate_order(p, project, blocks, project.settings.qc.takes)?;
+    if let Some(selection) = scope.selection.as_ref().filter(|_| used.contains(&VOXCPM)) {
+        selection.check_vox(&voxcpm_source(&p.models_root)?)?;
+    }
     if used.iter().any(|id| crate::engines::is_cloud(id)) {
-        if let Some((_, error)) = other_engines_not_ready(p, &project, &blocks) {
-            return Err(error);
+        if let Some(selection) = &scope.selection {
+            let installed: Vec<_> = blocks.iter().copied()
+                .filter(|(_, b)| submitted_mode(&scope.submitted, &b.id).is_none()).collect();
+            selection.require_local_engines(p, project, &installed)?;
         }
-    } else if used.contains(&VOXCPM) {
+        if let Some((_, error)) = engines_not_ready(p, project, blocks, scope.selection.as_deref()) {
+            return Err(format!("{QUEUED_UNAVAILABLE}{error}"));
+        }
+    } else if used.contains(&VOXCPM) && scope.selection.is_none() {
         voxcpm_source(&p.models_root)?;
     }
     // one error naming every block that cannot be voiced, before any model loads
-    if let Some(e) = missing_voice(p, &project, &blocks) {
+    if let Some(e) = missing_voice(p, project, blocks) {
         return Err(e);
     }
     let library = crate::voices::list(&p.voices_dir).0;
-    if let Some(error) = unknown_voices(&project, &blocks, &library) {
+    if let Some(error) = unknown_voices(project, blocks, &library) {
         return Err(error);
     }
-    let accepted = block_modes(p, &project, &blocks);
-    for (_, block) in &blocks {
-        if submitted_mode(targets, &block.id) != accepted.get(&block.id) {
-            return Err(t!("render-model-changed"));
+    let bindings = block_modes(p, project, blocks);
+    for (_, block) in blocks {
+        if submitted_mode(&scope.submitted, &block.id) != bindings.get(&block.id) {
+            return Err(QUEUED_MODEL_CHANGED.into());
         }
     }
-    let prepared_modes = prepare_modes(p, &project, &blocks, |keys| {
-        crate::app::SynthesisPlan::ensure_matching(&p.repo_root, &p.models_root, keys, targets, &|ev| progress(ev))
-    })?;
+    let install_modes = || prepare_modes(p, project, blocks, |keys| {
+        crate::app::SynthesisPlan::ensure_matching(&p.repo_root, &p.models_root, keys, &scope.submitted, &|ev| progress(ev))
+    });
+    #[cfg(test)]
+    let simulated = queued_selection_tests::PREPARE.take();
+    #[cfg(test)]
+    let install_modes = || if simulated.is_some() { Ok(scope.submitted.to_vec()) } else { install_modes() };
+    let modes = install_modes()?;
+    if let Some(selection) = &scope.selection {
+        selection.verify(p, project, blocks)?;
+        if used.iter().any(|id| crate::engines::is_cloud(id)) {
+            selection.require_local_engines(p, project, blocks)?;
+        }
+    }
     // a library voice without its reference text is heard once here, before the takes' keys are made of that text
     let mut heard: Vec<String> = Vec::new();
     for &(_, b) in blocks.iter().filter(|(_, b)| b.own_ref.as_ref().is_none_or(|r| r.file.is_empty())) {
@@ -536,29 +775,282 @@ fn synth_scope_with_targets(
             heard.push(voice);
         }
     }
-    // the build of the voicing device the local engines run on, once their models are here
-    let mut builds: Vec<&str> = Vec::new();
-    let higgs = used.contains(&"higgs") && crate::engines::acpp::higgs_gguf(&p.models_root).is_file();
-    let audio8 = used.contains(&crate::engines::audio8::ENGINE) && crate::engines::audio8::installed(&p.models_root);
-    if higgs || audio8 || used.contains(&VOXCPM) {
-        let build = crate::engines::acpp::build_for(crate::engines::models::server_choice(&p.models_root, "tts_backend"))?;
-        builds.push(crate::engines::acpp::component(build));
-        builds.extend(crate::engines::acpp::runtime_component(build));
-    }
-    if !builds.is_empty() {
-        crate::app::ensure_components(&p.repo_root, &builds, &|ev| progress(ev))?;
-    }
-    if blocks.iter().any(|(_, b)| project.engine_of(b) != VOXCPM && sp::stress_applies(&project, b, &b.text)) {
-        crate::app::ensure_components(&p.repo_root, &[crate::engines::stress::COMPONENT, "onnxruntime"], &|ev| progress(ev))?;
-    }
-    let planned: BTreeMap<_, _> = blocks.iter().map(|(_, b)| (b.id.as_str(), *b)).collect();
-    let initial_keys = if project.settings.continuation && !used.contains(&VOXCPM) && !used.iter().any(|id| crate::engines::is_cloud(id)) {
-        BTreeMap::new()
+    #[cfg(test)]
+    let simulated = simulated.map(|prepare| prepare()).transpose()?;
+    let fresh;
+    let mut eligible;
+    let (project, blocks) = if let Some(selection) = &scope.selection {
+        fresh = crate::speech::load(&p.workspace, pid)?;
+        eligible = selection.execution_blocks(&fresh, scope)?;
+        selection.verify(p, &fresh, &eligible)?;
+        let preparing: std::collections::HashSet<_> = blocks.iter().map(|(_, b)| b.id.as_str()).collect();
+        eligible.retain(|(_, b)| preparing.contains(b.id.as_str()));
+        (&fresh, eligible.as_slice())
     } else {
-        let mut batch = KeyBatch::prepared(p, &project, selected)?;
-        blocks.iter().map(|(_, b)| (b.id.clone(), batch.identity(b, None).into_render())).collect()
+        (project, blocks)
     };
-    let dispatched = if used.contains(&"google") {
+    let required = required_components(p, project, blocks, scope)?;
+    if let Some(selection) = &scope.selection {
+        let latest = crate::speech::load(&p.workspace, pid)?;
+        selection.verify(p, &latest, &selection.execution_blocks(&latest, scope)?)?;
+    }
+    let ids = blocks.iter().map(|(_, b)| b.id.clone()).collect();
+    #[cfg(test)]
+    if simulated.is_some() {
+        return Ok(PreparedScope { ids, components: required, modes, bindings });
+    }
+    scope.ensure_missing(p, &required, progress)?;
+    Ok(PreparedScope { ids, components: required, modes, bindings })
+}
+
+fn send_checked_batch(
+    p: &SpeechPaths, pid: &str, scope: &Scope, send: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    crate::jobs::check_cancelled()?;
+    if let Some(selection) = &scope.selection {
+        let fresh = crate::speech::load(&p.workspace, pid)?;
+        selection.verify_dispatch(p, &fresh, scope)?;
+    }
+    crate::jobs::check_cancelled()?;
+    with_dispatch(p, pid, Some(scope), send)
+}
+
+fn prefetch_checked(
+    p: &SpeechPaths, pid: &str, project: &SpeechProject, blocks: &[(usize, &Block)],
+    keys: &BTreeMap<String, String>, scope: &Scope, progress: &dyn Fn(Value),
+) -> Result<take_origin::SynthesisSession, String> {
+    let result = prefetch_order(p, pid, project, blocks, keys, scope, progress);
+    if result.as_ref().is_err_and(|e| e == crate::jobs::CANCELLED || e.starts_with(crate::jobs::ENGINE_STUCK) || e == QUEUED_MODEL_CHANGED) {
+        return result;
+    }
+    crate::jobs::check_cancelled()?;
+    if let Some(queued) = &scope.selection {
+        let fresh = crate::speech::load(&p.workspace, pid)?;
+        queued.verify_dispatch(p, &fresh, scope)?;
+    }
+    result
+}
+
+fn prefetch_order(
+    p: &SpeechPaths, pid: &str, project: &SpeechProject, blocks: &[(usize, &Block)],
+    keys: &BTreeMap<String, String>, scope: &Scope, progress: &dyn Fn(Value),
+) -> Result<take_origin::SynthesisSession, String> {
+    crate::jobs::check_cancelled()?;
+    let takes = project.settings.qc.takes;
+    let planned: BTreeMap<_, _> = blocks.iter().filter(|(_, b)| project.engine_of(b) == "google")
+        .map(|&(_, b)| (b.id.as_str(), b)).collect();
+    let fresh = crate::speech::load(&p.workspace, pid)?;
+    let project = &fresh;
+    if let Some(selection) = &scope.selection {
+        selection.verify_dispatch(p, project, scope)?;
+    }
+    // Filter before stress preparation: obsolete paragraphs may no longer
+    // have their language components installed.
+    let ids: Vec<_> = planned.values().map(|b| b.id.clone()).collect();
+    let mut blocks = synthesis_candidates(p, project, &ids, scope)?;
+    blocks.retain(|(_, b)| project.engine_of(b) == "google" && unchanged_series(b, planned[b.id.as_str()]));
+    if blocks.is_empty() {
+        return Ok(Default::default());
+    }
+    let selected = blocks.iter().map(|(_, b)| b.id.as_str()).collect();
+    let identities = job_identities(p, project, &selected)?;
+    blocks.retain(|(_, b)| {
+        let identity = &identities[&b.id];
+        keys[&b.id] == identity.render && needs_synthesis(project, b, identity.selected(), scope)
+    });
+    if blocks.is_empty() {
+        return Ok(Default::default());
+    }
+    validate_order(p, project, &blocks, takes)?;
+    scope.ensure_missing(p, &required_components(p, project, &blocks, scope)?, progress)?;
+    let g = crate::app::google::setup(&p.models_root, &project.settings.cloud_model, &project.settings.cloud_voice)?;
+    let entries = checked_dictionary(p, project)?;
+    let mut phrases = Vec::new();
+    for (_, b) in blocks {
+        crate::jobs::check_cancelled()?;
+        let stress = sp::stress_applies(project, b, &b.text);
+        let opts = prep_opts(p, project, project.lang_of(b), "google", Some(g.voice.as_str()), &entries, stress);
+        let prepared = preparation::prepare(&b.text, &opts).map_err(|e| t!("stress-failed", detail = e))?;
+        let lang = crate::text::prep::block_lang(&b.text, project.lang_of(b));
+        let first = last_attempt(b, 1)?;
+        let last = last_attempt(b, takes)?;
+        for piece in stx::pieces(&prepared.text) {
+            let Piece::Say(text) = piece else { continue };
+            let say = cloud_say(&text, &lang, "google");
+            if !say.trim().is_empty() {
+                for n in first..=last {
+                    phrases.push((b, crate::app::google::Want { text: say.clone(), style: b.direction.trim().to_string(), n }));
+                }
+            }
+        }
+    }
+    let dir = p.workspace.join(pid);
+    loop {
+        crate::jobs::check_cancelled()?;
+        let revision = crate::app::project_revision_at(&dir)?;
+        let order = phrases.iter().map(|(block, want)| (*block, crate::app::google::Want {
+            text: want.text.clone(), style: want.style.clone(), n: want.n,
+        })).collect();
+        let mut obsolete = false;
+        let mut series = take_origin::SynthesisSession::default();
+        let dispatched = dispatch_prefetch(p, pid, scope, keys, order, |wants| {
+            #[cfg(test)]
+            if let Some(change) = queued_selection_tests::AFTER_ORDER.take() {
+                change();
+            }
+            send_checked_batch(p, pid, scope, || {
+                // Rebuild both the deduplicated wants and the dispatched IDs together.
+                if crate::app::project_revision_at(&dir)? != revision {
+                    obsolete = true;
+                    return Ok(());
+                }
+                series.prefetch(&dir, &g.model, &g.voice, wants, |dir, _written| {
+                    #[cfg(test)]
+                    if let Some(send) = cloud_order_tests::PREFETCH.take() {
+                        return send(dir, &g.voice, wants, _written);
+                    }
+                    crate::app::google::prefetch(&p.repo_root, &p.models_root, dir, pid, &g, wants, progress).map(|_| ())
+                })
+            })
+        })?;
+        if !obsolete {
+            return Ok(series.dispatched(dispatched));
+        }
+    }
+}
+
+impl Scope {
+    fn can_defer(&self, project: &SpeechProject, b: &Block) -> bool {
+        project.settings.continuation && self.selection.is_some()
+            && (project.engine_of(b) == "higgs" || crate::engines::qwen_tts::is_engine(project.engine_of(b)))
+            && b.own_ref.as_ref().is_none_or(|r| r.file.is_empty())
+    }
+
+    fn execution_plan<'a>(
+        &mut self, project: &SpeechProject, candidates: &[(usize, &'a Block)], blocks: &[(usize, &'a Block)],
+    ) -> BTreeMap<&'a str, &'a Block> {
+        let mut plan: BTreeMap<_, _> = blocks.iter().map(|&(_, b)| (b.id.as_str(), b)).collect();
+        self.deferred.clear();
+        // Even an unselected source can change manually while another voice renders.
+        if project.settings.continuation && self.selection.is_some() {
+            for &(_, b) in candidates {
+                if !plan.contains_key(b.id.as_str()) && self.can_defer(project, b) {
+                    self.deferred.insert(b.id.clone());
+                    plan.insert(b.id.as_str(), b);
+                }
+            }
+        }
+        self.execution_text = Some(std::sync::Arc::new(plan.values().map(|b| (b.id.clone(), b.text.clone())).collect()));
+        plan
+    }
+
+    fn diagnostic(&self, p: &SpeechPaths, error: String) -> String {
+        if self.selection.is_some() {
+            checked_diagnostic(p, "", error)
+        } else {
+            error
+        }
+    }
+
+    // Do not depend on dictionary compilation to distinguish a changed selection
+    // from a failure in planning, rendering or quality checks.
+    fn reconcile_error(&self, p: &SpeechPaths, pid: &str, error: String) -> String {
+        let Some(queued) = &self.selection else { return error };
+        if model_conflict(&error) {
+            return QUEUED_MODEL_CHANGED.into();
+        }
+        if error == QUEUED_MODEL_CHANGED || error == crate::jobs::CANCELLED || error.starts_with(crate::jobs::ENGINE_STUCK) {
+            return error;
+        }
+        if let Err(cancelled) = crate::jobs::check_cancelled() {
+            return cancelled;
+        }
+        let Ok(fresh) = crate::speech::load(&p.workspace, pid) else { return error };
+        let check = queued.execution_blocks(&fresh, self).and_then(|mut blocks| {
+            if self.execution_text.is_none() {
+                blocks.retain(|(_, b)| queued.blocks.contains_key(&b.id));
+            }
+            queued.verify(p, &fresh, &blocks)
+        });
+        match check {
+            Ok(()) => error,
+            Err(conflict) => conflict,
+        }
+    }
+}
+
+fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Value)) -> Result<Value, String> {
+    let mut execution = scope.clone();
+    execute_scope(p, pid, &mut execution, progress).map_err(|error| execution.reconcile_error(p, pid, error))
+}
+
+fn execute_scope(p: &SpeechPaths, pid: &str, scope: &mut Scope, progress: &dyn Fn(Value)) -> Result<Value, String> {
+    crate::jobs::check_cancelled()?;
+    let _seed = ScopedSeed::enter(scope);
+    let project = crate::speech::load(&p.workspace, pid)?;
+    let qc = project.settings.qc.clone();
+    let wanted = wanted(&project, scope);
+    let candidates = synthesis_candidates(p, &project, &wanted, scope)?;
+    let higgs_plan = candidates.iter().find(|(_, b)| project.engine_of(b) == "higgs").and_then(|(_, b)| {
+        if let Some(selection) = &scope.selection {
+            if selection.custom_higgs().is_some() {
+                if let Some(snapshot) = selection.captured_higgs() {
+                    return Some(Ok(snapshot.clone()));
+                }
+            }
+            if selection.higgs_readiness_tag(p).is_some() {
+                return None;
+            }
+        }
+        plan_higgs(p, &project, b)
+    });
+    let selected = higgs_plan.as_ref().and_then(|plan| plan.as_ref().ok());
+    let blocks = retain_needed(p, &project, candidates.clone(), scope, selected)?;
+    let mut skipped = wanted.len() - blocks.len();
+    if blocks.is_empty() {
+        crate::jobs::check_cancelled()?;
+        return Ok(json!({ "done": 0, "failed": [], "skipped": skipped, "qc_failed": [] }));
+    }
+    let mut used: Vec<&str> = Vec::new();
+    for &(_, b) in &blocks {
+        if !used.contains(&project.engine_of(b)) {
+            used.push(project.engine_of(b));
+        }
+    }
+    let planned = scope.execution_plan(&project, &candidates, &blocks);
+    skipped -= scope.deferred.len();
+    let preparation = prepare_scope(p, pid, &project, &blocks, &used, scope, progress);
+    if !preparation.as_ref().is_err_and(|e| e == crate::jobs::CANCELLED || e.starts_with(crate::jobs::ENGINE_STUCK)) {
+        if let Some(selection) = &scope.selection {
+            crate::jobs::check_cancelled()?;
+            selection.verify_dispatch(p, &crate::speech::load(&p.workspace, pid)?, scope)?;
+        }
+    }
+    let PreparedScope { ids: prepared, components, mut modes, mut bindings } = preparation?;
+    scope.prepared_components = components;
+    // Only installations after the initial keys are established can
+    // account for a missing stress fingerprint in those keys.
+    scope.late_stress.take();
+    let initial_keys = if project.settings.continuation && !used.contains(&VOXCPM) && !used.iter().any(|id| crate::engines::is_cloud(id)) {
+        Ok(BTreeMap::new())
+    } else {
+        scope_keys_with_readiness(p, &project, &blocks, scope, None, KeyIdentity::into_render, selected)
+    };
+    if let Some(selection) = &scope.selection {
+        if used.iter().any(|id| crate::engines::is_cloud(id)) {
+            selection.verify_dispatch(p, &crate::speech::load(&p.workspace, pid)?, scope)?;
+        } else {
+            let fresh = crate::speech::load(&p.workspace, pid)?;
+            let mut current = selection.execution_blocks(&fresh, scope)?;
+            selection.verify(p, &fresh, &current)?;
+            current.retain(|(_, b)| !scope.deferred.contains(&b.id));
+            selection.verify_snapshots(p, &fresh, &current, false, &modes)?;
+        }
+    }
+    let initial_keys = initial_keys?;
+    let dispatched = if used.contains(&"google") && scope.selection.is_some() {
+        prefetch_checked(p, pid, &project, &blocks, &initial_keys, scope, progress)?
+    } else if used.contains(&"google") {
         prefetch_series(p, pid, &wanted, scope, qc.takes, progress, Some((&planned, &initial_keys)))?
     } else {
         Default::default()
@@ -568,15 +1060,34 @@ fn synth_scope_with_targets(
     let mut made: BTreeMap<String, Vec<u32>> = BTreeMap::new();
     let total = wanted.len();
     let mut series = BTreeMap::new();
-    let mut render_modes = BTreeMap::new();
     for (i, id) in wanted.iter().enumerate() {
         let Some(before) = planned.get(id.as_str()) else { continue };
+        crate::jobs::check_cancelled()?;
+        let current = crate::speech::load(&p.workspace, pid)?;
+        if let Some(selection) = &scope.selection {
+            selection.verify(p, &current, &selection.execution_blocks(&current, scope)?)?;
+        }
+        let deferred = scope.deferred.remove(id);
+        if deferred {
+            if let Some(plan) = &mut scope.execution_text {
+                std::sync::Arc::make_mut(plan).remove(id);
+            }
+        }
         if project.engine_of(before) == "google" && !dispatched.contains(id) {
             skipped += 1;
             continue;
         }
-        crate::jobs::check_cancelled()?;
-        let current = crate::speech::load(&p.workspace, pid)?;
+        let Some(addressed) = current.blocks().find(|b| &b.id == id && scope.includes(&current, b)) else {
+            skipped += 1;
+            continue;
+        };
+        if let Some(selection) = &scope.selection {
+            selection.check_engine(&current, addressed, scope)?;
+        }
+        if addressed.hidden || sp::says_nothing(&addressed.text) || keep_approval(&current, addressed, scope) {
+            skipped += 1;
+            continue;
+        }
         let Some((_, b)) = speech_selection(p, &current, std::slice::from_ref(id))?.render.pop() else {
             skipped += 1;
             continue;
@@ -585,45 +1096,108 @@ fn synth_scope_with_targets(
             skipped += 1;
             continue;
         }
-        let higgs = if current.engine_of(b) == "higgs" { higgs_plan.clone() } else { None };
+        let mut higgs = if current.engine_of(b) == "higgs" { higgs_plan.clone() } else { None };
         if let Some(Err(error)) = &higgs {
+            if error == crate::jobs::CANCELLED || error.starts_with(crate::jobs::ENGINE_STUCK) {
+                return Err(error.clone());
+            }
             if model_conflict(error) {
+                if scope.selection.is_some() {
+                    return Err(QUEUED_MODEL_CHANGED.into());
+                }
                 failed.push(json!({ "block": id, "error": error }));
                 continue;
+            }
+            // A missing checkpoint may have been installed during preparation.
+            if scope.selection.is_some() {
+                higgs = plan_higgs(p, &current, b);
             }
         }
         let observed = higgs.as_ref().and_then(|plan| plan.as_ref().ok());
-        let identity = match prepared_identity(p, &current, b, observed) {
-            Err(error) if observed.is_some() && model_conflict(&error) => {
-                failed.push(json!({ "block": id, "error": error }));
-                continue;
+        let identity = match &scope.selection {
+            Some(selection) if observed.is_none() && deferred && current.engine_of(b) == "higgs" => {
+                let mut batch = KeyBatch::new(p, &current)?;
+                if let Some(tag) = selection.higgs_readiness_tag(p) {
+                    batch.engines.insert("higgs".into(), tag.into());
+                    batch.identity(b, None)
+                } else {
+                    selection.identity(&mut batch, b)?
+                }
             }
-            result => result?,
+            Some(selection) if observed.is_none() => selection.identity(&mut KeyBatch::new(p, &current)?, b)?,
+            _ => match prepared_identity(p, &current, b, observed) {
+                Err(error) if scope.selection.is_none() && observed.is_some() && model_conflict(&error) => {
+                    failed.push(json!({ "block": id, "error": error }));
+                    continue;
+                }
+                result => result?,
+            },
         };
-        if ((!project.settings.continuation || current.engine_of(b) == VOXCPM || crate::engines::is_cloud(current.engine_of(b)))
-                && identity.render.as_str() != initial_keys[id].as_str())
+        let mut key = identity.render.clone();
+        let mut changed_key = (!project.settings.continuation || current.engine_of(b) == VOXCPM || crate::engines::is_cloud(current.engine_of(b)))
+            && key != initial_keys[id];
+        if changed_key && scope.late_stress.get().is_some() && sp::stress_applies(&current, b, &b.text) {
+            // A preceding paragraph may have installed RUAccent after planning.
+            // Compare all other inputs with the original, model-less key.
+            if let Some(selection) = &scope.selection {
+                let mut batch = KeyBatch::prepared(p, &current, observed)?;
+                batch.stress_model.set(None).expect("new key batch");
+                changed_key = selection.identity(&mut batch, b)?.render != initial_keys[id];
+            }
+        }
+        if changed_key
             || !needs_synthesis(&current, b, identity.selected(), scope)
         {
+            if let Some(selection) = &scope.selection {
+                let mut active = selection.execution_blocks(&current, scope)?;
+                if deferred {
+                    active.push((i, b));
+                }
+                selection.verify(p, &current, &active)?;
+            }
             skipped += 1;
             continue;
         }
-        let keys = mode_keys(p, &current, &[(i, b)]);
-        if keys.first() != accepted.get(id) {
-            return Err(t!("render-model-changed"));
+        if !prepared.contains(id) && !dispatched.contains(id) {
+            if let Some(selection) = &scope.selection {
+                selection.verify(p, &current, &[(i, b)])?;
+                if submitted_mode(&scope.submitted, id).is_none() {
+                    selection.require_local_engines(p, &current, &[(i, b)])?;
+                }
+                if let Some(plan) = &mut scope.execution_text {
+                    std::sync::Arc::make_mut(plan).insert(id.clone(), b.text.clone());
+                }
+                let extra = prepare_scope(p, pid, &current, &[(i, b)], &[current.engine_of(b)], scope, progress)?;
+                scope.prepared_components.extend(extra.components);
+                modes.extend(extra.modes);
+                bindings.extend(extra.bindings);
+                crate::jobs::check_cancelled()?;
+                let fresh = crate::speech::load(&p.workspace, pid)?;
+                selection.verify_dispatch(p, &fresh, scope)?;
+                if !extra.ids.contains(id) {
+                    skipped += 1;
+                    continue;
+                }
+                // Reference transcription can change the key during preparation.
+                key = selection.identity(&mut KeyBatch::prepared(p, &current, observed)?, b)?.into_render();
+            }
         }
-        render_modes.insert(id.clone(), keys);
-        series.insert(id.clone(), RenderSeries { block: b.clone(), key: identity.into_render(), higgs });
+        if mode_keys(p, &current, &[(i, b)]).first() != submitted_mode(&scope.submitted, id) {
+            return Err(QUEUED_MODEL_CHANGED.into());
+        }
+        series.insert(id.clone(), RenderSeries { block: b.clone(), key, higgs });
         progress(json!({ "type": "progress", "stage": "speech_synth", "msg": t!("speech-synth-block", n = (i + 1) as i64, total = total as i64, text = sp::visible_snippet(&b.text)), "pct": (i * 100 / total.max(1)) as i64 }));
         let source = if qc.takes > 1 { "multitake" } else { "synth" };
-        match render_prepared(p, &render_modes[id], &prepared_modes, || {
+        match render_prepared(p, bindings.get(id).map(std::slice::from_ref).unwrap_or_default(), &modes, || {
             render_series(p, pid, id, qc.takes, source, progress, Some(scope), &mut series)
-        }) {
+        }).map_err(|error| scope.reconcile_error(p, pid, error)) {
             Ok(ns) if ns.is_empty() => skipped += 1,
             Ok(ns) => {
                 made.insert(id.clone(), ns);
             }
             Err(e) if e.starts_with(crate::jobs::ENGINE_STUCK) || e == crate::jobs::CANCELLED => return Err(e),
-            Err(e) => failed.push(json!({ "block": id, "error": e })),
+            Err(e) if e == QUEUED_MODEL_CHANGED || e.starts_with(QUEUED_UNAVAILABLE) => return Err(e),
+            Err(e) => failed.push(json!({ "block": id, "error": scope.diagnostic(p, e) })),
         }
     }
     crate::jobs::check_cancelled()?;
@@ -636,15 +1210,17 @@ fn synth_scope_with_targets(
     let mut qc_failed = Vec::new();
     if checking && !made.is_empty() {
         let checked = load_for_checks(p, pid)?;
-        qc_failed = check_series(p, pid, &checked, &mut made, progress, Some(&mut series))?;
+        qc_failed = check_series(p, pid, &checked, &mut made, progress, Some(&mut series), scope)?;
         let mut unresolved = Vec::new();
         if !qc_failed.is_empty() {
             let again = retry_failed_series(&checked.0, scope, &qc_failed, &mut series, |id, states| {
-                render_prepared(p, &render_modes[id], &prepared_modes, || {
+                render_prepared(p, bindings.get(id).map(std::slice::from_ref).unwrap_or_default(), &modes, || {
                     render_series(p, pid, id, 1, "retry", progress, Some(scope), states)
                 })
+                    .map_err(|error| scope.reconcile_error(p, pid, error))
+                    .map_err(|error| scope.diagnostic(p, error))
             })?;
-            unresolved = again.recheck(p, pid, &mut qc_failed, progress, &mut series)?;
+            unresolved = again.recheck(p, pid, &mut qc_failed, progress, &mut series, scope)?;
         }
         if !qc_failed.is_empty() {
             qc_failed = publish_series_failures(p, pid, qc_failed, &series)?;
@@ -652,9 +1228,6 @@ fn synth_scope_with_targets(
         qc_failed.extend(unresolved);
     }
     crate::jobs::check_cancelled()?;
-    if done == 0 && !failed.is_empty() {
-        return Err(t!("speech-synth-all-failed", error = failed[0]["error"].as_str().unwrap_or("").to_string()));
-    }
     Ok(json!({ "done": done, "failed": failed, "skipped": skipped, "qc_failed": qc_failed }))
 }
 
@@ -688,7 +1261,7 @@ struct QcRetries {
 impl QcRetries {
     fn recheck(
         &self, p: &SpeechPaths, pid: &str, failed: &mut Vec<String>, progress: &dyn Fn(Value),
-        series: &mut BTreeMap<String, RenderSeries>,
+        series: &mut BTreeMap<String, RenderSeries>, scope: &Scope,
     ) -> Result<Vec<String>, String> {
         let mut unresolved = Vec::new();
         // Only a published verdict on the new take can clear or renew the original failure.
@@ -706,7 +1279,7 @@ impl QcRetries {
                     }
                 }
             }
-            check_series(p, pid, &project, &mut eligible, progress, Some(series))?
+            check_series(p, pid, &project, &mut eligible, progress, Some(series), scope)?
         };
         let rejected: std::collections::HashSet<_> = rejected.into_iter().collect();
         failed.retain(|id| {
@@ -750,6 +1323,7 @@ fn retry_failed_series(
                 }
                 Err(e) if e.starts_with(crate::jobs::ENGINE_STUCK) || e == crate::jobs::CANCELLED
                     || (series.get(id).is_some_and(|state| state.higgs.is_some()) && model_conflict(&e)) => return Err(e),
+                Err(e) if e == QUEUED_MODEL_CHANGED || e.starts_with(QUEUED_UNAVAILABLE) => return Err(e),
                 Err(e) => tracing::warn!("voicing retry for block {id} failed: {e}"),
             }
         }
@@ -760,15 +1334,27 @@ fn retry_failed_series(
 #[cfg(test)]
 fn check_rendered(p: &SpeechPaths, pid: &str, made: &mut BTreeMap<String, Vec<u32>>, progress: &dyn Fn(Value)) -> Result<Vec<String>, String> {
     let project = load_for_checks(p, pid)?;
-    check_series(p, pid, &project, made, progress, None)
+    check_series(p, pid, &project, made, progress, None, &Scope::default())
 }
 
 fn check_series(
     p: &SpeechPaths, pid: &str, loaded: &(SpeechProject, Option<u64>), made: &mut BTreeMap<String, Vec<u32>>, progress: &dyn Fn(Value),
-    series: Option<&mut BTreeMap<String, RenderSeries>>,
+    series: Option<&mut BTreeMap<String, RenderSeries>>, scope: &Scope,
 ) -> Result<Vec<String>, String> {
+    crate::jobs::check_cancelled()?;
+    let project = &loaded.0;
+    if let Some(queued) = &scope.selection {
+        let active = queued.execution_blocks(project, scope)?;
+        queued.verify(p, project, &active)?;
+        let eligible: std::collections::HashSet<_> = active.iter().map(|(_, b)| &b.id).collect();
+        made.retain(|id, _| eligible.contains(id));
+    }
+    if made.is_empty() {
+        return Ok(Vec::new());
+    }
     let ids = made.keys().map(String::as_str).collect();
-    let snapshot = CheckSnapshot::new(p, &loaded.0, Some(&ids), CheckScope::Rendered, pid, &KEY_CACHE, loaded.1)?;
+    let mut snapshot = CheckSnapshot::new(p, &loaded.0, Some(&ids), CheckScope::Rendered, pid, &KEY_CACHE, loaded.1)?;
+    snapshot.render_scope = Some(scope);
     made.retain(|id, _| snapshot.get(id).is_some());
     if made.is_empty() {
         return Ok(Vec::new());
@@ -779,7 +1365,18 @@ fn check_series(
             expected.get(id).is_some_and(|state| entry.matches_series(state))
         }));
     }
-    run_checks(pid, &snapshot, made, false, progress, series, None, #[cfg(test)] None).map(|(_, failed)| failed)
+    if let Some(queued) = &scope.selection {
+        queued.verify(p, project, &queued.execution_blocks(project, scope)?)?;
+    }
+    let result = run_checks(pid, &snapshot, made, false, progress, series, None, #[cfg(test)] None);
+    if let Some(queued) = &scope.selection {
+        if !result.as_ref().is_err_and(|e| e == crate::jobs::CANCELLED || e.starts_with(crate::jobs::ENGINE_STUCK)) {
+            crate::jobs::check_cancelled()?;
+            let fresh = crate::speech::load(&p.workspace, pid)?;
+            queued.verify(p, &fresh, &queued.execution_blocks(&fresh, scope)?)?;
+        }
+    }
+    result.map(|(_, failed)| failed)
 }
 
 /// The speed of the card the voicing ran on: the seconds of speech the local engines made in this job and the seconds
@@ -896,7 +1493,7 @@ mod scope_seed_qc_tests {
             let mut fresh = project.clone();
             fresh.chapters[0].blocks.retain(|b| b.id != "down");
             crate::speech::save(&p.workspace, &pid, &fresh).unwrap();
-            let unresolved = again.recheck(&p, &pid, &mut failed, &|_| unreachable!(), &mut series).unwrap();
+            let unresolved = again.recheck(&p, &pid, &mut failed, &|_| unreachable!(), &mut series, &Scope::default()).unwrap();
             let report_only = expected.iter().copied().filter(|id| *id != "up").collect::<Vec<_>>();
             assert_eq!(unresolved, report_only);
             assert_eq!(failed, ids.into_iter().filter(|id| !report_only.contains(id)).collect::<Vec<_>>());
@@ -939,7 +1536,7 @@ mod scope_seed_qc_tests {
         };
         let mut failed = vec![id.clone()];
         let progress = |event: Value| assert_eq!(event["stage"], "speech_qc");
-        let unresolved = again.recheck(&p, &pid, &mut failed, &progress, &mut series).unwrap();
+        let unresolved = again.recheck(&p, &pid, &mut failed, &progress, &mut series, &Scope::default()).unwrap();
         if pinned {
             assert!(failed.is_empty());
             assert_eq!(unresolved, [id]);
@@ -1058,7 +1655,7 @@ mod silent_scope_tests {
         batch_tests::QC_TAKE_LOOKUPS.set(0);
         let mut rejected = made.clone();
         let loaded = load_for_checks(&p, &pid).unwrap();
-        assert!(check_series(&p, &pid, &loaded, &mut rejected, &unexpected, Some(&mut series)).unwrap().is_empty());
+        assert!(check_series(&p, &pid, &loaded, &mut rejected, &unexpected, Some(&mut series), &Scope::default()).unwrap().is_empty());
         assert!(rejected.is_empty());
         assert_eq!(batch_tests::QC_TAKE_VISITS.get(), TAKES as usize);
         assert_eq!(batch_tests::QC_TAKE_LOOKUPS.get(), penultimate + 1);
@@ -1068,7 +1665,7 @@ mod silent_scope_tests {
         assert!(series[&id].current(current, &key));
         batch_tests::QC_TAKE_LOOKUPS.set(0);
         let loaded = load_for_checks(&p, &pid).unwrap();
-        assert!(check_series(&p, &pid, &loaded, &mut made, &|_| {}, Some(&mut series)).unwrap().is_empty());
+        assert!(check_series(&p, &pid, &loaded, &mut made, &|_| {}, Some(&mut series), &Scope::default()).unwrap().is_empty());
         assert_eq!(batch_tests::QC_TAKE_LOOKUPS.get(), TAKES as usize + 1);
         let saved = crate::speech::load(&p.workspace, &pid).unwrap();
         let selected = &saved.chapters[0].blocks[0];
@@ -1282,7 +1879,8 @@ mod silent_scope_tests {
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let body: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["error"], "dictionary_error");
-        assert_eq!(body["detail"], error);
+        assert_eq!(body["detail"], checked_diagnostic(&p, "", error));
+        assert!(!body["detail"].as_str().unwrap().contains(&path.display().to_string()));
         assert!(queue.list(None).await.is_empty());
     }
 

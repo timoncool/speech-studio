@@ -142,6 +142,7 @@ impl Model {
         if !gguf.is_file() {
             return Err(t!("render-audio8-model-missing", path = gguf.display().to_string()));
         }
+        let _selection = crate::speech::SpeechPaths::queued_backend(models_root)?;
         let (connection, rate) = acpp::SpeechServer::load(repo_root, models_root, acpp::AUDIO8)?;
         Ok(Model { connection, repo_root: repo_root.to_path_buf(), rate, cancel: std::sync::Mutex::new(Arc::new(AtomicBool::new(false))) })
     }
