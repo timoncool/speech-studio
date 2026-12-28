@@ -66,6 +66,7 @@ pub(super) mod preparation {
 
 mod take_origin;
 mod reference_bleed;
+mod pace_forecast;
 
 pub const SR: u32 = 24_000;
 
